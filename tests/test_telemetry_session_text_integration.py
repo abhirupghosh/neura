@@ -1422,3 +1422,104 @@ async def test_queued_prompt_attachment_is_a_human_unit(conn: asyncpg.Connection
         ("human", "use subagents, token [REDACTED:github_token]"),
     ]
     assert got[1]["redaction_hits"] == 1
+
+
+def _past_after(calls: int) -> Any:
+    """A ``_past`` stand-in whose deadline passes on its ``calls + 1``-th check."""
+    seen = 0
+
+    def past(deadline: float | None) -> bool:
+        nonlocal seen
+        seen += 1
+        return deadline is not None and seen > calls
+
+    return past
+
+
+async def test_deadline_stops_a_session_between_pages_and_it_resumes(
+    conn: asyncpg.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review round 3: the budget is checked per session and per page, not per batch."""
+    monkeypatch.setattr(std, "EVENT_PAGE_SIZE", 2)
+    seed = _Seeder(conn)
+    sid = await seed.session()
+    expected = await _seed_mixed(seed, sid)
+    # Checks: the batch's session loop, the session's start, then after its first page.
+    monkeypatch.setattr(std, "_past", _past_after(2))
+    stats = await project_session_batch(conn, [sid], deadline=1.0)
+    assert stats.deferred == 1 and stats.errors == 0 and stats.sessions == 1
+    st = await state(conn, sid)
+    assert st["last_error"] == INCOMPLETE_ERROR and st["projected_seq"] == 4
+    assert [r["text"] for r in await rows(conn, sid)] == ["p1", "a1"]
+    assert sid in await list_retry_sessions(conn)
+
+    monkeypatch.setattr(std, "_past", lambda deadline: False)
+    stats = await project_session_batch(conn, [sid])
+    assert stats.deferred == 0 and stats.errors == 0
+    assert [r["text"] for r in await rows(conn, sid)] == expected
+    assert (await state(conn, sid))["last_error"] is None
+
+
+async def test_no_session_starts_past_the_deadline(
+    conn: asyncpg.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seed = _Seeder(conn)
+    sids = [await seed.session() for _ in range(2)]
+    for sid in sids:
+        await seed.event(sid, "user_message", m(0), c_user("hello"))
+    monkeypatch.setattr(std, "_past", _past_after(0))
+    stats = await project_session_batch(conn, sids, deadline=1.0)
+    assert stats.deferred == 2 and stats.sessions == 0
+    assert [await state(conn, sid) for sid in sids] == [None, None]
+
+
+async def test_run_cut_short_inside_a_session_is_partial(
+    conn: asyncpg.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(std, "EVENT_PAGE_SIZE", 2)
+    seed = _Seeder(conn)
+    sid = await seed.session()
+    expected = await _seed_mixed(seed, sid)
+    # Checks: the chunk, the batch's session loop, the session's start, then
+    # after its first page.
+    monkeypatch.setattr(std, "_past", _past_after(3))
+    stats = await run_incremental(conn)
+    assert stats["status"] == "partial" and stats["sessions"] == 1
+    assert await watermark(conn) is None
+    assert (await state(conn, sid))["last_error"] == INCOMPLETE_ERROR
+
+    monkeypatch.setattr(std, "_past", lambda deadline: False)
+    stats = await run_incremental(conn)
+    assert stats["status"] == "completed"
+    assert [r["text"] for r in await rows(conn, sid)] == expected
+    assert await watermark(conn) is not None
+
+
+async def test_queued_human_prompt_passes_the_sql_prefilter(conn: asyncpg.Connection) -> None:
+    """Review round 3: a prompt typed mid-turn is stored only as an attachment."""
+    seed = _Seeder(conn)
+    sid = await seed.session()
+
+    def queued(prompt: str, mode: str, origin: dict | None) -> dict:
+        att: dict[str, Any] = {"type": "queued_command", "prompt": prompt, "commandMode": mode}
+        if origin is not None:
+            att["origin"] = origin
+        return {"type": "attachment", "isSidechain": False, "attachment": att}
+
+    await seed.event(sid, "user_message", m(0), c_user("start the refactor"))
+    await seed.event(sid, "attachment", m(1), queued("use subagents", "prompt", {"kind": "human"}))
+    await seed.event(
+        sid, "attachment", m(2), queued("<task-notification>x", "task-notification", None)
+    )
+    await seed.event(
+        sid,
+        "attachment",
+        m(3),
+        {"type": "attachment", "attachment": {"type": "hook_success", "content": "use subagents"}},
+    )
+    stats = await run_backfill(conn)
+    assert stats["errors"] == 0
+    assert [(r["seq"], r["speaker"], r["text"]) for r in await rows(conn, sid)] == [
+        (1, "human", "start the refactor"),
+        (2, "human", "use subagents"),
+    ]

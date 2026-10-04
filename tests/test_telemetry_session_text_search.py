@@ -31,6 +31,7 @@ from neura.db.repositories.telemetry_session_text_repo import (
     TAIL_BATCH_SIZE,
     FamilySearchFilters,
     TelemetrySessionTextRepository,
+    link_query,
     parse_headline,
     window_snippet,
 )
@@ -112,6 +113,17 @@ class TestWindowSnippet:
     def test_astral_prefix(self) -> None:
         snippet, offset, length = window_snippet("🎉🎉 result: foobar", "foobar") or ("", 0, 0)
         assert _js_slice(snippet, offset, length) == "foobar"
+
+
+class TestLinkQuery:
+    def test_carries_the_highlighted_words_once(self) -> None:
+        snippet = "🎉 Redis then redis and valkey"
+        spans = [(3, 5), (14, 5), (24, 6)]
+        assert link_query(snippet, spans, "redis or valkey -wip") == "Redis valkey"
+
+    def test_falls_back_to_the_query_without_usable_spans(self) -> None:
+        assert link_query("short", [], "redis -wip") == "redis -wip"
+        assert link_query("short", [(3, 9), (-1, 2), (0, 0)], "redis") == "redis"
 
 
 # ------------------------------------------------- in-session split (no DB)
@@ -258,6 +270,21 @@ class TestInSessionSplit:
         # Text outside the secret still finds the event.
         found = await repo.search_in_session(session_id="s1", query="deploy")
         assert [r["seq"] for r in found.rows] == [2]
+
+    async def test_tail_skips_harness_context_and_event_msg_copies(self) -> None:
+        """The tail keeps what L1 keeps: no injected context, no Codex copies."""
+        repo = _StubRepo(
+            watermark=-1,
+            tail=[
+                _tail_row(1, "# AGENTS.md instructions for /repo\n\nAlways deploy carefully."),
+                _tail_row(2, "<environment_context>deploy env</environment_context>"),
+                _tail_row(3, "deploy failed"),
+            ],
+        )
+        found = await repo.search_in_session(session_id="s1", query="deploy")
+        assert [r["seq"] for r in found.rows] == [3]
+        (query, _args) = repo.calls[0]
+        assert "<> 'event_msg'" in query
 
     async def test_tail_is_paged_by_seq_without_a_text_predicate(self) -> None:
         """The raw text is never filtered on: only redacted text is matched."""
@@ -519,6 +546,11 @@ class TestRuleVersionGuards:
         (query, args) = repo.calls[0]
         assert "st.rule_version = %s" in query
         assert RULE_VERSION in args
+        # The deep link from a cross-session hit re-runs the query here: an
+        # AND of the words (no operators, no adjacency) finds it again.
+        assert "plainto_tsquery('english', %s)" in query
+        assert "websearch_to_tsquery" not in query
+        assert "phraseto_tsquery" not in query
 
     async def test_family_search_binds_the_current_rule_version(self) -> None:
         repo = _ProbeRepo(nodes=2, indexable=True)
@@ -915,19 +947,6 @@ class TestInSessionUnmigrated:
         found = await repo.search_in_session(session_id="s1", query="deploy")
         assert found.scan == "complete"
         assert [r["seq"] for r in found.rows] == [4]
-
-    async def test_l1_read_on_missing_table_is_empty(self) -> None:
-        repo = _UnmigratedRepo(tail=[])
-        rows = await repo._l1_hits(
-            session_id="s1",
-            needle="deploy",
-            pattern="%deploy%",
-            after_seq=-1,
-            watermark=10,
-            limit=5,
-            timeout_ms=1000,
-        )
-        assert rows == []
 
 
 # ------------------------------------------------------------- integration
@@ -1419,6 +1438,65 @@ class TestInSessionSearchAgainstPostgres:
         assert [r["seq"] for r in stemmed.rows] == [3]
         assert stemmed.rows[0]["snippet_offset"] >= 0
 
+    async def test_dash_prefixed_flags_are_text_not_negation(self, db: Any) -> None:
+        """``-rf`` is a flag, not "not rf": only units that hold it match."""
+        seed = _Seed(db)
+        sid = await seed.session()
+        await seed.unit(sid, 1, "run rm -rf /tmp/build first", family=sid)
+        await seed.unit(sid, 2, "rm the stale lockfile", family=sid)
+        await seed.unit(sid, 3, "deploy the api", family=sid)
+        await seed.unit(sid, 4, "rm the file, then rf it", family=sid)
+        repo = TelemetrySessionTextRepository(db)
+
+        # Both words, any position: seq 4 holds "rm" and "rf" too.
+        phrase = await repo.search_in_session(session_id=sid, query="rm -rf")
+        assert [r["seq"] for r in phrase.rows] == [1, 4]
+        row = phrase.rows[0]
+        assert _js_slice(row["snippet"], row["snippet_offset"], row["match_length"]) == "rm -rf"
+
+        # Seq 4 holds the word "rf"; seqs 2 and 3 are what a negation matched.
+        flag = await repo.search_in_session(session_id=sid, query="-rf")
+        assert [r["seq"] for r in flag.rows] == [1, 4]
+
+    @pytest.mark.parametrize(
+        ("query", "seqs"),
+        [
+            ("redis timeout", [2]),
+            # Review round 4: the in-session find reads `-term` / `or` as
+            # words, so the link must not carry them ("worker eviction",
+            # "redis valkey" match neither seq 4 nor seq 5).
+            ("worker -eviction", [4]),
+            ("redis or valkey", [2, 5, 6]),
+            ('"redis eviction"', [6]),
+        ],
+    )
+    async def test_finds_every_cross_session_hit_on_its_deep_link(
+        self, db: Any, query: str, seqs: list[int]
+    ) -> None:
+        """Every team-search hit is found again in-session under the q its link carries."""
+        seed = _Seed(db)
+        sid = await seed.session()
+        await seed.unit(sid, 1, "deploy the api", family=sid)
+        await seed.unit(sid, 2, "the timeout came from redis", family=sid)
+        await seed.unit(sid, 3, "the worker hit an eviction storm", family=sid)
+        await seed.unit(sid, 4, "the worker restarted cleanly", family=sid)
+        await seed.unit(sid, 5, "we moved the cache to valkey", family=sid)
+        await seed.unit(sid, 6, "redis eviction is off", family=sid)
+        await seed.watermark(sid, sid, 6)
+        repo = TelemetrySessionTextRepository(db)
+
+        team = await repo.search_families(query=query)
+        matches = [m for h in team.hits for m in h.matches]
+        assert sorted(m.seq for m in matches) == seqs
+
+        for match in matches:
+            q = link_query(match.snippet, match.highlights, query)
+            found = await repo.search_in_session(session_id=match.session_id, query=q)
+            assert found.scan == "complete"
+            row = next((r for r in found.rows if r["seq"] == match.seq), None)
+            assert row is not None, (query, q, match.seq)
+            assert row["snippet_offset"] >= 0
+
     async def test_tail_reads_codex_and_claude_blocks_one_at_a_time(self, db: Any) -> None:
         """Content arrays are read block by block: no JSON text, no glued tokens."""
         seed = _Seed(db)
@@ -1461,6 +1539,55 @@ class TestInSessionSearchAgainstPostgres:
             assert hex64 not in row["snippet"]
             assert "output_text" not in row["snippet"]
         assert (await repo.search_in_session(session_id=sid, query="output_text")).rows == []
+
+    async def test_tail_skips_codex_event_msg_copies_and_injected_context(self, db: Any) -> None:
+        """An unprojected Codex session: one hit per message, none in AGENTS.md."""
+        seed = _Seed(db)
+        sid = await seed.session(tool="codex")
+
+        def item(role: str, kind: str, text: str) -> dict:
+            return {
+                "type": "response_item",
+                "payload": {
+                    "type": "message",
+                    "role": role,
+                    "content": [{"type": kind, "text": text}],
+                },
+            }
+
+        await seed.event(
+            sid,
+            1,
+            "user_message",
+            item("user", "input_text", "# AGENTS.md instructions for /repo\n\nDeploy rules."),
+        )
+        await seed.event(sid, 2, "user_message", item("user", "input_text", "deploy the worker"))
+        await seed.event(
+            sid,
+            3,
+            "user_message",
+            {
+                "type": "event_msg",
+                "payload": {"type": "user_message", "message": "deploy the worker"},
+            },
+        )
+        await seed.event(
+            sid, 4, "assistant_message", item("assistant", "output_text", "Deploy finished.")
+        )
+        await seed.event(
+            sid,
+            5,
+            "assistant_message",
+            {
+                "type": "event_msg",
+                "payload": {"type": "agent_message", "message": "Deploy finished."},
+            },
+        )
+        repo = TelemetrySessionTextRepository(db)
+        assert await repo.projected_seq(sid) == -1
+        found = await repo.search_in_session(session_id=sid, query="deploy")
+        assert found.scan == "complete"
+        assert [r["seq"] for r in found.rows] == [2, 4]
 
     async def test_keyset_pagination(self, db: Any) -> None:
         seed = _Seed(db)

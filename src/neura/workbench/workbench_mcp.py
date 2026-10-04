@@ -281,6 +281,18 @@ def _transcript_url(
     return f"{base}{path}" + (f"?{urlencode(params)}" if params else "")
 
 
+def _link_q(match: Any, query: str) -> str:
+    """A transcript deep link's ``q``: the match's highlighted words.
+
+    The transcript's find reads ``q`` as plain words and does not read the
+    search's ``or`` / ``-exclude``; see
+    :func:`~neura.db.repositories.telemetry_session_text_repo.link_query`.
+    """
+    from neura.db.repositories.telemetry_session_text_repo import link_query
+
+    return link_query(match.snippet, [(h.offset, h.length) for h in match.highlights], query)
+
+
 def _parse_search_instant(
     value: str | None, *, field_name: str, end_of_day: bool = False
 ) -> datetime | None:
@@ -375,7 +387,7 @@ async def _resolve_transcript_owner(ctx: Any, user: str | None, *, caller_id: st
         return caller_id
     if _UUID_RE.match(needle):
         return needle
-    repo = getattr(ctx, "user_repo", None) if ctx is not None else None
+    repo = getattr(ctx, "user_repo", None)
     if repo is None:
         raise MCPToolError(
             category="external",
@@ -2782,6 +2794,10 @@ def _build_mcp() -> MCPServer:
         hits = []
         for hit in found.hits:
             session = hit.session
+            # The family link opens the root: carry its best match's words.
+            lead = next((m for m in hit.matches if m.is_root), None) or next(
+                iter(hit.matches), None
+            )
             hits.append(
                 {
                     "family_root_session_id": hit.family_root_session_id,
@@ -2818,7 +2834,7 @@ def _build_mcp() -> MCPServer:
                         session.id,
                         kind=session.kind,
                         parent_external_id=session.parent_external_id,
-                        query=needle,
+                        query=_link_q(lead, needle) if lead is not None else needle,
                     ),
                     "matches": [
                         {
@@ -2834,7 +2850,7 @@ def _build_mcp() -> MCPServer:
                                 kind=m.kind,
                                 parent_external_id=m.parent_external_id,
                                 seq=m.seq,
-                                query=needle,
+                                query=_link_q(m, needle),
                             ),
                         }
                         for m in hit.matches

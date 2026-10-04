@@ -478,6 +478,27 @@ async def test_search_transcripts_returns_family_hits_with_urls(mcp: Any) -> Non
     assert result["stale_sessions"] == 0
 
 
+async def test_search_transcripts_links_carry_the_highlighted_words(mcp: Any) -> None:
+    """The transcript's find reads `q` as plain words: no `or` / `-exclude` in links."""
+    found = _family_result()
+    child, root = found.hits[0].matches
+    child.highlights = [(12, 7)]  # "alembic"
+    text = AsyncMock()
+    text.search_families.return_value = found
+    fn = _tool(mcp, "search_transcripts")
+    ctx = _ctx(session_text=text, sessions=_sessions_repo(), user_repo=_users())
+    with _install_scope(auth=_user_auth(), ctx=ctx):
+        result = await fn(query="alembic or inspect -wip")
+    assert "error" not in result, result
+    (hit,) = result["hits"]
+    # The family link opens the root, so it carries the root match's words.
+    assert hit["url"] == "https://neura.abhirupghosh.com/transcripts/root?q=inspect"
+    assert hit["matches"][0]["url"] == (
+        "https://neura.abhirupghosh.com/transcripts/agents/child?seq=12&q=alembic"
+    )
+    assert hit["matches"][1]["url"] == "https://neura.abhirupghosh.com/transcripts/root?seq=3&q=inspect"
+
+
 async def test_search_transcripts_reports_a_partial_scan(mcp: Any) -> None:
     """Sessions awaiting re-projection: the agent must not read a miss as absence."""
     text = AsyncMock()

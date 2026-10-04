@@ -85,13 +85,36 @@ export function renderHighlights(
   return <>{parts}</>;
 }
 
+/**
+ * The `q` a deep link to a match carries: the words it highlighted.
+ *
+ * The transcript's find reads `q` as plain words, all required, never as the
+ * search's `or` / `-exclude`: `redis -wip` would ask for "wip" too and
+ * `redis or valkey` for both words, missing the very message the link opens.
+ * The highlighted words are in that message by construction. With no usable
+ * spans (an older backend) it falls back to the query.
+ */
+export function linkQuery(
+  match: Pick<TelemetryFamilyMatch, "snippet" | "highlights">,
+  query: string,
+): string {
+  const words = new Map<string, string>();
+  for (const span of match.highlights ?? []) {
+    if (span.length <= 0 || span.offset < 0) continue;
+    if (span.offset + span.length > match.snippet.length) continue;
+    const word = match.snippet.slice(span.offset, span.offset + span.length);
+    if (!words.has(word.toLowerCase())) words.set(word.toLowerCase(), word);
+  }
+  return words.size > 0 ? [...words.values()].join(" ") : query;
+}
+
 function matchHref(match: TelemetryFamilyMatch, query: string): string {
   const base = sessionHref({
     id: match.session_id,
     kind: match.kind ?? null,
     parent_external_id: match.parent_external_id ?? null,
   });
-  return `${base}?seq=${match.seq}&q=${encodeURIComponent(query)}`;
+  return `${base}?seq=${match.seq}&q=${encodeURIComponent(linkQuery(match, query))}`;
 }
 
 interface FamilySearchResultsProps {
@@ -445,6 +468,15 @@ function FamilyHitCard({ hit, query }: { hit: TelemetryMessageSearchHit; query: 
   // "count - 1 subagents" was off by one whenever only subagents matched.
   const matchedSessions = Math.max(1, hit.session_count ?? 1);
   const extraMatches = Math.max(0, hit.match_count - matches.length);
+  // The title and the digest row open the root: carry its best match's
+  // words. A digest-only hit has no match, so it carries the digest's words.
+  const lead: Pick<TelemetryFamilyMatch, "snippet" | "highlights"> | undefined =
+    matches.find((m) => m.is_root) ??
+    matches[0] ??
+    (digestMatch
+      ? { snippet: digestMatch.snippet ?? "", highlights: digestMatch.highlights }
+      : undefined);
+  const sessionQuery = lead ? linkQuery(lead, query) : query;
 
   return (
     <article
@@ -477,7 +509,7 @@ function FamilyHitCard({ hit, query }: { hit: TelemetryMessageSearchHit; query: 
       </div>
       <div className="flex min-w-0 items-center gap-2">
         <Link
-          href={`${sessionHref(session)}?q=${encodeURIComponent(query)}`}
+          href={`${sessionHref(session)}?q=${encodeURIComponent(sessionQuery)}`}
           className="block min-w-0 truncate text-sm font-medium text-foreground hover:underline"
           title={fromDigest && prompt ? `Prompt: ${prompt}` : undefined}
           data-testid="search-hit-title"
@@ -492,7 +524,7 @@ function FamilyHitCard({ hit, query }: { hit: TelemetryMessageSearchHit; query: 
       </div>
       {digestMatch && (
         <Link
-          href={`${sessionHref(session)}?q=${encodeURIComponent(query)}`}
+          href={`${sessionHref(session)}?q=${encodeURIComponent(sessionQuery)}`}
           className="mt-2 flex min-w-0 items-start gap-2 rounded-md px-1.5 py-1 text-sm hover:bg-accent/50"
           data-testid="search-hit-digest"
         >

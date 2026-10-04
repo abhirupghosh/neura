@@ -69,7 +69,7 @@ MARKER = "[REDACTED:{kind}]"
 _MARKER_PREFIX = "[REDACTED:"
 
 #: Bump whenever a pattern, threshold or exemption below changes what is kept.
-REDACTION_VERSION = "4"
+REDACTION_VERSION = "13"
 
 #: Shortest token the entropy layer considers. Shorter random-looking ids
 #: (Anthropic ``toolu_…``, request ids) are common in transcripts and harmless.
@@ -110,35 +110,62 @@ _PEM_RE = re.compile(
     r"|(?:[ \t]*\r?\n?[ \t]*[A-Za-z0-9+/=]{16,})*)",
     re.S,
 )
-# ``scheme://user:password@host``. The password part must be present: a bare
-# ``https://token@github.com`` is caught by the provider patterns instead.
+# Where a secret may start: a word boundary, right after a literal ``\n`` /
+# ``\r`` / ``\t``, ``\uXXXX``, ``\xHH`` or octal ``\NNN`` escape, or right
+# after a percent escape (``%3D``, ``%20``). JSON-escaped tool output (``cat``
+# of a .jsonl file, printed JSON, ``\u0022`` for a quote), JS / C string
+# literals (``\x3d``, ``\042``) and URL-encoded query strings or form bodies
+# put a token straight after one, where ``\b`` sees two word characters and
+# never matches.
+_AFTER_ESCAPE = (
+    r"(?<=\\[nrt])|(?<=\\u[0-9A-Fa-f]{4})|(?<=\\x[0-9A-Fa-f]{2})|(?<=\\[0-7]{3})"
+    r"|(?<=%[0-9A-Fa-f]{2})"
+)
+_START = r"(?:\b|" + _AFTER_ESCAPE + ")"
+# ``://``, or ``:\/\/`` in JSON that escapes ``/`` (PHP, composer).
+_SCHEME_SEP = r":(?:\\?/){2}"
+# ``scheme://user:password@host``. A bare ``https://token@github.com`` is
+# :data:`_URL_TOKEN_USER_RE`'s.
 # Like :func:`neura.telemetry.git_context.strip_userinfo`, the userinfo runs to
 # the **last** ``@`` that is followed by a host: generated passwords carry
 # unencoded ``/ + @ # ?``, and stopping at the first one leaks the rest. The
 # host is matched whole (atomic) and must not run on into more name
 # characters, so any punctuation may follow it: ``…@db.example.com.``,
-# ``**…@host**``, ``{…@host:6379}``.
+# ``**…@host**``, ``{…@host:6379}``. A bracketed IPv6 literal is a host too
+# (``…@[2001:db8::1]:5432``), and so are a percent-encoded socket path
+# (``…@%2Fvar%2Frun%2Fpostgresql/db``) and libpq's empty host
+# (``…@/db?host=/cloudsql/…``). The password never crosses ``://`` (or ``:\/\/``): a credentialed
+# URL joined to an earlier one (``https://h:3000/proxy/postgres://u:p@db``,
+# ``…/x,postgres://u:p@db``) must not hide inside that URL's rejected match.
 _URL_USERINFO_RE = re.compile(
-    r"(?P<scheme>\b[a-zA-Z][a-zA-Z0-9+.\-]{1,20}://)(?P<user>[^\s:/'\"`<>]{0,256}):"
-    r"(?P<password>[^\s'\"`<>]{1,512})@"
-    r"(?=(?>[A-Za-z0-9._\-\[\]]{1,253})(?::\d{1,5})?(?![A-Za-z0-9\-\[\]@:]))"
+    r"(?P<scheme>" + _START + r"[a-zA-Z][a-zA-Z0-9+.\-]{1,20}" + _SCHEME_SEP + ")"
+    r"(?P<user>[^\s:/'\"`<>]{0,256}):"
+    r"(?P<password>(?:(?!" + _SCHEME_SEP + r")[^\s'\"`<>]){1,512})@"
+    r"(?=(?:(?>\[[0-9A-Za-z:.%]{2,64}\]|[A-Za-z0-9._%\-]{1,253})(?::\d{1,5})?"
+    r"(?![A-Za-z0-9\-\[\]@:])|[/?#]))"
 )
-# ``host:8080/path@x`` — a port, not a password, in front of a path ``@``.
-_PORT_THEN_PATH_RE = re.compile(r"^\d{1,5}(?:[/?#]|$)")
+# ``host:8080/path@x`` (or JSON's ``8080\/path``) — a port, not a password,
+# in front of a path ``@``.
+_PORT_THEN_PATH_RE = re.compile(r"^\d{1,5}(?:\\?/|[?#])")
 # ``scheme://<token>@host`` with no password part: a classic 40-hex GitHub PAT
 # or OAuth token in a git remote, a URL-safe token, a Sentry DSN key. The user
 # part only counts when it looks generated (:func:`_url_token_user`), so
-# ``ssh://git@host`` and ``https://alice@host`` survive.
+# ``ssh://git@host`` and ``https://alice@host`` survive. The host is
+# :data:`_URL_USERINFO_RE`'s (IPv6 literals and socket paths included).
 _URL_TOKEN_USER_RE = re.compile(
-    r"(?P<scheme>\b[a-zA-Z][a-zA-Z0-9+.\-]{1,20}://)(?P<user>[A-Za-z0-9._~%+\-]{16,256})@"
-    r"(?=(?>[A-Za-z0-9._\-\[\]]{1,253})(?::\d{1,5})?(?![A-Za-z0-9\-\[\]@:]))"
+    r"(?P<scheme>" + _START + r"[a-zA-Z][a-zA-Z0-9+.\-]{1,20}" + _SCHEME_SEP + ")"
+    r"(?P<user>[A-Za-z0-9._~%+\-]{16,256})@"
+    r"(?=(?:(?>\[[0-9A-Za-z:.%]{2,64}\]|[A-Za-z0-9._%\-]{1,253})(?::\d{1,5})?"
+    r"(?![A-Za-z0-9\-\[\]@:])|[/?#]))"
 )
 #: Shortest hex user part that counts as a token whatever else it looks like.
 MIN_HEX_USER_LENGTH = 32
 _JWT_RE = re.compile(
     r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"
 )
-_BEARER_RE = re.compile(r"(?P<prefix>\b[Bb]earer\s+)(?P<token>[A-Za-z0-9\-._~+/]{16,}=*)")
+_BEARER_RE = re.compile(
+    r"(?P<prefix>" + _START + r"(?i:bearer)\s+)(?P<token>[A-Za-z0-9\-._~+/]{16,}=*)"
+)
 # ``Authorization: Basic <base64(user:pass)>``.
 _BASIC_RE = re.compile(
     r"(?P<prefix>(?P<ctx>\b[Aa]uthorization\\?[\"']?\s*[:=]\s*\\?[\"']?)?\b[Bb]asic\s+)"
@@ -192,40 +219,42 @@ _CLI_TOKEN_RE = re.compile(
 _PROVIDER_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "github_token",
-        re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{36,255}|github_pat_[A-Za-z0-9_]{22,255})\b"),
+        re.compile(_START + r"(?:gh[pousr]_[A-Za-z0-9]{36,255}|github_pat_[A-Za-z0-9_]{22,255})\b"),
     ),
-    ("gitlab_token", re.compile(r"\bglpat-[A-Za-z0-9_\-]{20,}")),
-    ("anthropic_key", re.compile(r"\bsk-ant-[A-Za-z0-9_\-]{20,}")),
-    ("slack_token", re.compile(r"\bxox[abprse]-[A-Za-z0-9\-]{10,}")),
-    ("slack_app_token", re.compile(r"\bxapp-\d-[A-Za-z0-9\-]{20,}")),
+    ("gitlab_token", re.compile(_START + r"glpat-[A-Za-z0-9_\-]{20,}")),
+    ("anthropic_key", re.compile(_START + r"sk-ant-[A-Za-z0-9_\-]{20,}")),
+    ("slack_token", re.compile(_START + r"xox[abcdeprs]-[A-Za-z0-9%\-]{10,}")),
+    ("slack_app_token", re.compile(_START + r"xapp-\d-[A-Za-z0-9\-]{20,}")),
     (
         "slack_webhook",
         re.compile(r"https://hooks\.slack\.com/(?:services|workflows)/[A-Za-z0-9/_\-]{20,}"),
     ),
-    ("aws_access_key_id", re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")),
-    ("google_api_key", re.compile(r"\bAIza[0-9A-Za-z_\-]{35}\b")),
-    ("stripe_key", re.compile(r"\b(?:sk|rk|pk)_(?:live|test)_[0-9A-Za-z]{16,}\b")),
-    ("npm_token", re.compile(r"\bnpm_[A-Za-z0-9]{36}\b")),
-    ("huggingface_token", re.compile(r"\bhf_[A-Za-z0-9]{30,}\b")),
-    ("sendgrid_key", re.compile(r"\bSG\.[A-Za-z0-9_\-]{16,}\.[A-Za-z0-9_\-]{16,}")),
-    ("xai_key", re.compile(r"\bxai-[A-Za-z0-9]{40,}\b")),
-    ("digitalocean_token", re.compile(r"\bdo[por]_v1_[a-f0-9]{64}\b")),
-    ("shopify_token", re.compile(r"\bshp(?:at|ca|pa|ss)_[a-fA-F0-9]{32}\b")),
-    ("perplexity_key", re.compile(r"\bpplx-[A-Za-z0-9]{40,}\b")),
-    ("tavily_key", re.compile(r"\btvly-(?:[a-z]{2,8}-)?[A-Za-z0-9]{20,}\b")),
-    ("vault_token", re.compile(r"\bhv[sbr]\.[A-Za-z0-9_\-]{20,}")),
-    ("daytona_key", re.compile(r"\bdtn_[0-9a-f]{32,}\b")),
-    ("stripe_webhook_secret", re.compile(r"\bwhsec_[A-Za-z0-9]{24,}\b")),
-    ("google_oauth_secret", re.compile(r"\bGOCSPX-[A-Za-z0-9_\-]{20,}")),
+    ("aws_access_key_id", re.compile(_START + r"(?:AKIA|ASIA)[0-9A-Z]{16}\b")),
+    ("google_api_key", re.compile(_START + r"AIza[0-9A-Za-z_\-]{35}\b")),
+    ("stripe_key", re.compile(_START + r"(?:sk|rk|pk)_(?:live|test)_[0-9A-Za-z]{16,}\b")),
+    ("npm_token", re.compile(_START + r"npm_[A-Za-z0-9]{36}\b")),
+    ("huggingface_token", re.compile(_START + r"hf_[A-Za-z0-9]{30,}\b")),
+    ("sendgrid_key", re.compile(_START + r"SG\.[A-Za-z0-9_\-]{16,}\.[A-Za-z0-9_\-]{16,}")),
+    ("xai_key", re.compile(_START + r"xai-[A-Za-z0-9]{40,}\b")),
+    ("digitalocean_token", re.compile(_START + r"do[por]_v1_[a-f0-9]{64}\b")),
+    ("shopify_token", re.compile(_START + r"shp(?:at|ca|pa|ss)_[a-fA-F0-9]{32}\b")),
+    ("perplexity_key", re.compile(_START + r"pplx-[A-Za-z0-9]{40,}\b")),
+    ("tavily_key", re.compile(_START + r"tvly-(?:[a-z]{2,8}-)?[A-Za-z0-9]{20,}\b")),
+    ("vault_token", re.compile(_START + r"hv[sbr]\.[A-Za-z0-9_\-]{20,}")),
+    ("daytona_key", re.compile(_START + r"dtn_[0-9a-f]{32,}\b")),
+    ("stripe_webhook_secret", re.compile(_START + r"whsec_[A-Za-z0-9]{24,}\b")),
+    ("google_oauth_secret", re.compile(_START + r"GOCSPX-[A-Za-z0-9_\-]{20,}")),
     (
         "infisical_token",
-        re.compile(r"\bst\.[0-9a-f\-]{36}\.[0-9a-f]{32}\.[0-9a-f]{32}\b"),
+        re.compile(_START + r"st\.[0-9a-f\-]{36}\.[0-9a-f]{32}\.[0-9a-f]{32}\b"),
     ),
     # Modal ``ak-`` token ids / ``as-`` secrets; a digit and a letter are
     # required so kebab-case words survive.
     (
         "modal_token",
-        re.compile(r"\b(?:ak|as)-(?=[A-Za-z0-9]*\d)(?=[A-Za-z0-9]*[A-Za-z])[A-Za-z0-9]{20,}\b"),
+        re.compile(
+            _START + r"(?:ak|as)-(?=[A-Za-z0-9]*\d)(?=[A-Za-z0-9]*[A-Za-z])[A-Za-z0-9]{20,}\b"
+        ),
     ),
 )
 # ``sk-…`` / ``sk-proj-…`` (OpenAI, OpenRouter and friends). A digit and a
@@ -233,7 +262,8 @@ _PROVIDER_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 # and ``sk-xxxx…`` placeholders survive. Only at the start of a token run, so
 # ``sk-sk-sk-…`` is scanned once.
 _SK_RE = re.compile(
-    r"(?<![A-Za-z0-9_\-])sk-(?=[A-Za-z0-9_\-]{0,255}\d)(?=[A-Za-z0-9_\-]{0,255}[A-Za-z])"
+    r"(?:(?<![A-Za-z0-9_\-])|" + _AFTER_ESCAPE + r")"
+    r"sk-(?=[A-Za-z0-9_\-]{0,255}\d)(?=[A-Za-z0-9_\-]{0,255}[A-Za-z])"
     r"[A-Za-z0-9_\-]{20,}"
 )
 
@@ -837,8 +867,13 @@ _CREDENTIAL_WORD_RE = re.compile(
     r"(?![a-z])",
     re.I,
 )
+# Whole words only: as bare substrings ``share``, ``avoid``, ``android`` and
+# ``street`` would exempt a pasted token.
 _HASH_WORD_RE = re.compile(
-    r"sha|digest|hash|checksum|commit|blob|tree|oid|fingerprint|integrity|etag|md5", re.I
+    r"(?<![a-z])(?:sha(?:1|224|256|384|512)?(?:sum)?|digests?|hash(?:es|ed)?|checksums?"
+    r"|commit(?:s|ted)?|blobs?|trees?|oids?|fingerprints?|integrity|etags?|md5(?:sum)?)"
+    r"(?![a-z])",
+    re.I,
 )
 _MARKER_RE = re.compile(r"\[REDACTED:[a-z_]+\]")
 
@@ -973,12 +1008,13 @@ def redact(text: str | None, *, structural: bool = False) -> Redaction:
     out = text
     if "PRIVATE KEY" in out:
         out = _apply(out, _PEM_RE, kinds, "private_key")
-    if "://" in out:
+    has_url = "://" in out or ":\\/\\/" in out
+    if has_url:
         out = _apply(out, _URL_USERINFO_RE, kinds, "url_credentials", _url_userinfo)
     if "eyJ" in out:
         out = _apply(out, _JWT_RE, kinds, "jwt")
     lowered = out.lower()
-    if "earer" in out:
+    if "bearer" in lowered:
         out = _apply(out, _BEARER_RE, kinds, "bearer_token", _bearer)
     if "asic" in out:
         out = _apply(out, _BASIC_RE, kinds, "basic_auth", _basic)
@@ -995,7 +1031,7 @@ def redact(text: str | None, *, structural: bool = False) -> Redaction:
         out = _apply(out, pattern, kinds, kind)
     if "sk-" in out:
         out = _apply(out, _SK_RE, kinds, "api_key")
-    if "://" in out:
+    if has_url:
         out = _apply(out, _URL_TOKEN_USER_RE, kinds, "url_credentials", _url_token_user)
     out = _apply(out, _ASSIGN_RE, kinds, "secret_assignment", _assignment)
     if _has_separator(out):

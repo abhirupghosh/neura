@@ -72,7 +72,7 @@ from neura.telemetry.rule_fingerprint import fingerprint
 #: Bump when extraction (what is kept, and as which speaker) changes — here or
 #: in the shared classifier rules this module reuses. ``tests`` pin
 #: :func:`extraction_fingerprint` to it, so an edit to either fails CI first.
-EXTRACTION_VERSION = "3"
+EXTRACTION_VERSION = "7"
 #: What a session's stored rows were produced by: extraction plus redaction
 #: rules. A session whose state carries another value is re-projected from
 #: scratch — on its next pass, or by the hourly job's bounded stale sweep
@@ -142,10 +142,12 @@ _HARNESS_PREFIXES: tuple[str, ...] = tuple(
     )
 )
 
-_COMMAND_NAME_RE = re.compile(r"<command-name>\s*(.*?)\s*</command-name>", re.S)
-_COMMAND_ARGS_RE = re.compile(r"<command-args>(.*?)</command-args>", re.S)
+_COMMAND_NAME_RE = re.compile(r"<command-name>([^<]*)</command-name>")
+# A body stops at the next opener, so a run of unclosed openers is scanned
+# once, not once per opener.
+_COMMAND_ARGS_RE = re.compile(r"<command-args>((?:(?!<command-args>).)*?)</command-args>", re.S)
 _TEAMMATE_RE = re.compile(r"^\s*<teammate-message\b[^>]*>(.*?)(?:</teammate-message>\s*)?$", re.S)
-_USER_QUERY_RE = re.compile(r"<user_query>(.*?)</user_query>", re.S | re.I)
+_USER_QUERY_RE = re.compile(r"<user_query>((?:(?!<user_query>).)*?)</user_query>", re.S | re.I)
 _COMPACTION_PREFIX = "this session is being continued"
 #: How a message another agent sent into a Claude session starts.
 _PEER_PREFIX = "<agent-message"
@@ -267,22 +269,27 @@ def _queued_prompt(payload: Mapping[str, Any]) -> list[tuple[Speaker, str]]:
 
     Claude Code stores it only as an ``attachment`` line (``attachment.type =
     queued_command``) — no user line follows. Only a person's prompt counts:
-    ``commandMode = prompt`` and ``origin.kind = human`` (older versions
-    write no origin). Messages another agent sent (``origin.kind = peer``,
-    ``<agent-message …>``) and task notifications are dropped.
+    ``commandMode = prompt`` and ``origin.kind = human``. Older versions
+    write the prompt as a block list and no origin, so that legacy shape
+    counts without one; a plain-string prompt with no origin does not.
+    Messages another agent sent (``origin.kind = peer``, ``<agent-message …>``)
+    and task notifications are dropped.
     """
     att = _as_dict(payload.get("attachment"))
     if att.get("type") != "queued_command" or att.get("commandMode") != "prompt":
         return []
     origin = att.get("origin")
+    prompt = att.get("prompt")
+    if origin is None and not isinstance(prompt, list):
+        return []
     if origin is not None and _as_dict(origin).get("kind") != "human":
         return []
-    prompt = att.get("prompt")
     text = _join(_block_texts(prompt, frozenset({"text"})))
-    if not text or text.lower().startswith(_PEER_PREFIX) or is_harness_text(text):
+    if not text or text.lower().startswith(_PEER_PREFIX):
         return []
+    # A queued slash command is unwrapped first: its envelope is harness text.
     command = slash_command_text(text)
-    return [("human", command)] if command else []
+    return [("human", command)] if command and not is_harness_text(command) else []
 
 
 def _claude_units(
@@ -293,7 +300,8 @@ def _claude_units(
     if not ctx.is_child and (payload.get("isSidechain") is True or payload.get("agentId")):
         return []
     if event_type == "attachment":
-        return _queued_prompt(payload)
+        # A queued prompt in an agent-driven session is not a person's.
+        return [] if ctx.agent_driven else _queued_prompt(payload)
     if event_type == "user_message":
         text, is_tool_result = extract_user_text(payload)
         if is_tool_result or not text.strip():
@@ -384,20 +392,12 @@ def _codex_units(
 # ---------------------------------------------------------------- Grok
 
 
-def _grok_text(payload: Mapping[str, Any]) -> str:
-    text, _ = extract_user_text(payload)
-    return text
-
-
 def _grok_units(
     event_type: str, payload: Mapping[str, Any], ctx: SessionContext
 ) -> list[tuple[Speaker, str]]:
-    if event_type == "raw_event":
-        if payload.get("type") != "reasoning":
-            return []
-        text = _join(_block_texts(payload.get("summary"), frozenset({"summary_text"})))
-        return [("reasoning", text)] if text else []
-    if event_type == "reasoning":
+    if event_type == "reasoning" or (
+        event_type == "raw_event" and payload.get("type") == "reasoning"
+    ):
         text = _join(_block_texts(payload.get("summary"), frozenset({"summary_text"})))
         return [("reasoning", text)] if text else []
     if event_type == "assistant_message":
@@ -406,7 +406,7 @@ def _grok_units(
         return [("assistant", text)] if text else []
     if event_type != "user_message":
         return []
-    text = _grok_text(payload).strip()
+    text = extract_user_text(payload)[0].strip()
     if not text:
         return []
     synthetic = payload.get("synthetic_reason")
