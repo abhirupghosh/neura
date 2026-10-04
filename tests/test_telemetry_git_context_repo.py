@@ -1122,6 +1122,62 @@ class TestIngestReplacesUnverifiedFilePaths:
         assert [tuple(r) for r in fan] == [("neura-frontend", "file_paths")]
         assert await _facts(pool, sid) == {"neura-frontend"}
 
+    @pytest.mark.parametrize(
+        ("root_name", "remote"),
+        [
+            ("neura-frontend", FRONTEND_REMOTE),
+            ("neura", "https://github.com/abhirupghosh/neura.git"),
+        ],
+    )
+    async def test_sweep_replaces_jev_with_a_later_touched_root(
+        self, pool: asyncpg.Pool, repos: _Repos, root_name: str, remote: str
+    ) -> None:
+        """Review finding: the touch sweep skipped a jev session naming any host root.
+
+        The candidate query's "already names a host root" exclusion ignored
+        ``repo_source``, so a jev label matching *some* uploaded root kept
+        the session out of the sweep and git-verified touches never
+        replaced it (an idle session gets no further ingest batch).
+        """
+        user = _user()
+        cwd = "/home/u/projects"
+        root = f"{cwd}/foo"
+        # The host already knows the jev-named repo (at a root the session
+        # never touched), so the jev label matches one of its roots.
+        await repos.contexts.upsert_many(user_id=user, hostname=HOST, entries=[_entry()])
+        sid = await _session(repos, user, f"s-jev-sweep-{root_name}")
+        await _force(pool, sid, "abhirupghosh", "neura-frontend", "jev")
+        await pool.execute(
+            "INSERT INTO telemetry_session_repos "
+            "(session_id, repo_owner, repo_name, role, source, confidence) "
+            "VALUES ($1::uuid, 'abhirupghosh', 'neura-frontend', 'primary', 'jev', 0.7)",
+            sid,
+        )
+        await repos.events.insert_batch(
+            [_ev(sid, "k0", {"cwd": cwd, **_read_payload(f"{root}/app.py")}, type="tool_call")]
+        )
+        # Nothing verified the repo yet: jev still holds the slot, facts are unstamped.
+        assert await _attribution(pool, sid) == ("abhirupghosh", "neura-frontend", "jev")
+        assert await _facts(pool, sid) == {None}
+
+        stored = await repos.contexts.upsert_many(
+            user_id=user,
+            hostname=HOST,
+            entries=[_entry(root, remote=remote, name=root_name, kind="touched_path")],
+        )
+        result = await repos.contexts.reattribute(
+            user_id=user, hostname=HOST, root_paths=stored.reattribute_roots
+        )
+        assert result.written == 1
+        assert await _attribution(pool, sid) == ("abhirupghosh", root_name, "file_paths")
+        fan = await pool.fetch(
+            "SELECT repo_name, source FROM telemetry_session_repos "
+            "WHERE session_id = $1::uuid AND role = 'primary'",
+            sid,
+        )
+        assert [tuple(r) for r in fan] == [(root_name, "file_paths")]
+        assert await _facts(pool, sid) == {root_name}
+
     async def test_verified_file_paths_is_not_flipped_by_a_later_batch(
         self, pool: asyncpg.Pool, repos: _Repos
     ) -> None:
