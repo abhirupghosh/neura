@@ -1122,6 +1122,43 @@ class TestIngestReplacesUnverifiedFilePaths:
         assert [tuple(r) for r in fan] == [("neura-frontend", "file_paths")]
         assert await _facts(pool, sid) == {"neura-frontend"}
 
+    async def test_cwd_root_confirming_a_jev_reading_resyncs_and_restamps(
+        self, pool: asyncpg.Pool, repos: _Repos
+    ) -> None:
+        """Review finding: a git_context cwd naming jev's own repo changed nothing else.
+
+        X -> X skipped both the primary re-sync (left ``source='jev'``, so the
+        next re-inference deleted it) and the re-stamp of facts ingested while
+        jev held the slot.
+        """
+        user = _user()
+        sid = await _session(repos, user, "s-jev-cwd-confirmed")
+        await _force(pool, sid, "abhirupghosh", "neura-frontend", "jev")
+        await pool.execute(
+            "INSERT INTO telemetry_session_repos "
+            "(session_id, repo_owner, repo_name, role, source, confidence) "
+            "VALUES ($1::uuid, 'abhirupghosh', 'neura-frontend', 'primary', 'jev', 0.7)",
+            sid,
+        )
+        await repos.events.insert_batch([_ev(sid, "k0", {"text": "x"})])
+        assert await _facts(pool, sid) == {None}
+        await repos.contexts.upsert_many(user_id=user, hostname=HOST, entries=[_entry()])
+
+        await repos.events.insert_batch([_ev(sid, "k1", {"cwd": f"{ROOT}/src"})])
+
+        assert await _attribution(pool, sid) == (
+            "abhirupghosh",
+            "neura-frontend",
+            "git_context",
+        )
+        fan = await pool.fetch(
+            "SELECT repo_name, source FROM telemetry_session_repos "
+            "WHERE session_id = $1::uuid AND role = 'primary'",
+            sid,
+        )
+        assert [tuple(r) for r in fan] == [("neura-frontend", "git_context")]
+        assert await _facts(pool, sid) == {"neura-frontend"}
+
     @pytest.mark.parametrize(
         ("root_name", "remote"),
         [

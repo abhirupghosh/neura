@@ -23,7 +23,11 @@ import pytest_asyncio
 
 import neura.telemetry.repo_attribution as ra
 import neura.telemetry.repo_attribution_derivation as rad
-from neura.db.repositories.telemetry_repo import TelemetrySessionRepository
+from neura.db.repositories.telemetry_repo import (
+    EventInput,
+    TelemetryEventRepository,
+    TelemetrySessionRepository,
+)
 from neura.telemetry.jev import JevError, JevResult, QuestionSet
 from neura.telemetry.session_text_derivation import run_backfill as project_all
 from tests.test_telemetry_repo import _DatabasePoolAdapter
@@ -457,6 +461,65 @@ async def test_reinference_drops_stale_jev_rows_of_a_member_that_gained_a_repo(
     # No longer a target, so nothing new is written to it — and nothing old is left.
     assert tuple(await session(conn, child)) == ("abhirupghosh", "repobox", "file_paths")
     assert await fanout(conn, child) == {"repobox": ("primary", "file_paths", None)}
+
+
+async def ingest(sid: str, key: str, payload: dict[str, Any]) -> None:
+    """One upload batch for *sid* through the real ingest path."""
+    assert _DSN is not None
+    pool = await asyncpg.create_pool(
+        _DSN.replace("postgresql+asyncpg://", "postgresql://", 1), min_size=1, max_size=1
+    )
+    try:
+        events = TelemetryEventRepository(_DatabasePoolAdapter(pool))  # type: ignore[arg-type]
+        await events.insert_batch(
+            [
+                EventInput(
+                    session_id=sid,
+                    type="user_message",
+                    payload=payload,
+                    occurred_at=m(8),
+                    idempotency_key=key,
+                )
+            ]
+        )
+    finally:
+        await pool.close()
+
+
+async def test_a_cwd_confirming_jevs_repo_keeps_the_primary_row_through_reinference(
+    conn: asyncpg.Connection,
+) -> None:
+    """Review finding: a cwd naming jev's own repo left the primary row ``jev``.
+
+    The enrichment only re-synced the fan-out on a name change, so X -> X kept
+    ``(X, primary, jev)``; the next re-inference dropped every jev row and the
+    session (no longer a jev slot) was left with no primary row at all.
+    """
+    seed = _Seeder(conn)
+    await history(seed, conn)
+    root, (child,) = await family(seed)
+    await attribute(conn, root, None)
+    await attribute(conn, child, None)
+    await project_all(conn)
+    await run(conn, FakeJev(answer(NEURA, 0.9)))
+    assert tuple(await session(conn, root)) == ("abhirupghosh", "neura", "jev")
+
+    await ingest(root, "k-cwd-confirm", {"cwd": "/home/u/code/neura"})
+    seed.seq[root] = await conn.fetchval(
+        "SELECT max(seq) FROM telemetry_events WHERE session_id = $1::uuid", root
+    )
+
+    assert (await session(conn, root))["repo_source"] == "cwd_heuristic"
+    fan = await fanout(conn, root)
+    assert fan["neura"][:2] == ("primary", "cwd_heuristic")
+    # New text; the family is asked again and jev's rows are rewritten.
+    await seed.event(root, "user_message", m(9), c_user("Also bump the jev client"))
+    await project_all(conn)
+
+    await run(conn, FakeJev(answer(NEURA, 0.8)))
+
+    assert (await session(conn, root))["repo_name"] == "neura"
+    assert (await fanout(conn, root))["neura"] == ("primary", "cwd_heuristic", None)
 
 
 async def attribute_row(

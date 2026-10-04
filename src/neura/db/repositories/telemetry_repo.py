@@ -2268,7 +2268,7 @@ class TelemetryEventRepository(BaseRepository):
                 effective_branch = branch_value or derived_branch
                 # Every SET expression reads the pre-update row, so the rank
                 # comparison is the same one for all three repo columns and
-                # they move together. ``o`` is the pre-update ``repo_name``,
+                # they move together. ``o`` is the pre-update name and source,
                 # returned so the fan-out row is only re-synced on a change.
                 #
                 # Cast every bound text value. Catchup batches often have
@@ -2290,11 +2290,12 @@ class TelemetryEventRepository(BaseRepository):
                     "  repo_source = CASE "
                     f"    WHEN %s::int > {_REPO_SOURCE_RANK_SQL} THEN %s::text "
                     "    ELSE repo_source END "
-                    "FROM (SELECT repo_name AS old_repo_name "
+                    "FROM (SELECT repo_name AS old_repo_name, repo_source AS old_repo_source "
                     "      FROM telemetry_sessions WHERE id = %s) o "
                     "WHERE telemetry_sessions.id = %s "
                     "RETURNING telemetry_sessions.repo_name, telemetry_sessions.repo_owner, "
-                    "          telemetry_sessions.repo_source, o.old_repo_name",
+                    "          telemetry_sessions.repo_source, o.old_repo_name, "
+                    "          o.old_repo_source",
                     (
                         cwd_value,
                         incoming_rank,
@@ -2311,7 +2312,17 @@ class TelemetryEventRepository(BaseRepository):
                     ),
                 )
                 enriched = await cur.fetchone()
-                if enriched and enriched["repo_name"] != enriched["old_repo_name"]:
+                # Evidence confirming jev's own repo (X -> X) is still a
+                # change: the ``primary`` row must lose its ``jev`` source, or
+                # the next re-inference drops it, and facts jev never stamped
+                # need the now-deterministic name.
+                if enriched and (
+                    enriched["repo_name"] != enriched["old_repo_name"]
+                    or (
+                        enriched.get("old_repo_source") == REPO_SOURCE_JEV
+                        and enriched.get("repo_source") != REPO_SOURCE_JEV
+                    )
+                ):
                     await _sync_primary_session_repo_on_cursor(cur, session_id)
                     if (
                         has_prior_events
