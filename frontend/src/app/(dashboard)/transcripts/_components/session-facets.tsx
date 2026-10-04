@@ -241,7 +241,10 @@ export function repoFacetLabel(
  * `showSubagentRuns` is absent on purpose: it widens the result set, so it can
  * never be the reason rows are missing.
  */
-export function isNarrowed(value: SessionFacetValue): boolean {
+export function isNarrowed(
+  value: SessionFacetValue,
+  mode: FacetMode = "list",
+): boolean {
   return Boolean(
     value.repoKey ||
       value.tool ||
@@ -249,17 +252,21 @@ export function isNarrowed(value: SessionFacetValue): boolean {
       value.hasErrors ||
       value.hasIssueRef ||
       value.userId ||
-      value.speaker,
+      // Speaker only filters search: in list mode the facet is hidden, and a
+      // value left over from a cleared query narrows nothing.
+      (mode === "search" && value.speaker),
   );
 }
 
 /**
  * How many facets differ from {@link defaultSessionFacets}. Drives the mobile
- * `Filters (N)` label.
+ * `Filters (N)` label. Speaker counts only in search mode, the only mode that
+ * shows it.
  */
 export function countActiveFacets(
   value: SessionFacetValue,
   now: Date = new Date(),
+  mode: FacetMode = "list",
 ): number {
   let count = 0;
   if (value.repoKey) count += 1;
@@ -269,9 +276,12 @@ export function countActiveFacets(
   if (value.hasIssueRef) count += 1;
   if (value.showSubagentRuns) count += 1;
   if (value.userId) count += 1;
-  if (value.speaker) count += 1;
+  if (mode === "search" && value.speaker) count += 1;
   return count;
 }
+
+/** Which surface the rail drives. */
+export type FacetMode = "list" | "search";
 
 // ---------------------------------------------------------------------------
 // Component
@@ -282,13 +292,11 @@ export interface SessionFacetsProps {
   value: SessionFacetValue;
   onChange: (next: SessionFacetValue) => void;
   /** Which surface the facets drive. Search adds Speaker, idles list-only signals. */
-  mode?: "list" | "search";
+  mode?: FacetMode;
   /** The page's Mine / Team scope; decides what the Person facet offers. */
   scope?: TranscriptScope;
   /** Teammates for the Person facet under Team scope. */
   team?: TelemetryTeamMember[];
-  /** Rendered but inert. */
-  disabled?: boolean;
   /**
    * Message from a non-404 failure of the repo rollup fetch. The Repo facet
    * degrades to a retryable notice; every other facet, and the session list
@@ -308,7 +316,6 @@ export function SessionFacets({
   mode = "list",
   scope = "mine",
   team = [],
-  disabled = false,
   reposError = null,
   reposRollout = false,
   onRetryRepos,
@@ -318,7 +325,7 @@ export function SessionFacets({
   // One DOM tree, hidden by class — duplicating the sections for two
   // breakpoints would duplicate every label in the accessibility tree too.
   const [mobileOpen, setMobileOpen] = useState(false);
-  const activeCount = countActiveFacets(value);
+  const activeCount = countActiveFacets(value, new Date(), mode);
   const activeDays = activeWindowDays(value.since);
   const searching = mode === "search";
 
@@ -348,11 +355,9 @@ export function SessionFacets({
         type="button"
         onClick={() => setMobileOpen((prev) => !prev)}
         aria-expanded={mobileOpen}
-        disabled={disabled}
         className={cn(
           "mb-3 inline-flex h-9 items-center gap-2 rounded-md border px-3 text-sm font-medium lg:hidden",
           "text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground",
-          "disabled:pointer-events-none disabled:opacity-50",
         )}
         data-testid="session-facets-mobile-toggle"
       >
@@ -361,19 +366,13 @@ export function SessionFacets({
       </button>
 
       <div
-        className={cn(
-          mobileOpen ? "block" : "hidden",
-          "space-y-5 lg:block",
-          disabled && "pointer-events-none opacity-60",
-        )}
-        aria-disabled={disabled || undefined}
+        className={cn(mobileOpen ? "block" : "hidden", "space-y-5 lg:block")}
       >
         {/* ---------------- Repo ---------------- */}
         <FacetSection title="Repo">
           <FacetRow
             label="All repos"
             selected={!value.repoKey}
-            disabled={disabled}
             onSelect={() => patch({ repoKey: undefined })}
             testId="session-facet-repo-all"
           />
@@ -400,8 +399,7 @@ export function SessionFacets({
                 <button
                   type="button"
                   onClick={onRetryRepos}
-                  disabled={disabled}
-                  className="text-xs font-medium text-primary underline-offset-4 hover:underline disabled:pointer-events-none disabled:opacity-50"
+                  className="text-xs font-medium text-primary underline-offset-4 hover:underline"
                   data-testid="transcripts-repos-error-retry"
                 >
                   Retry
@@ -428,7 +426,6 @@ export function SessionFacets({
                 count={repoFacetCount(repo)}
                 countTitle={repoFacetCountTitle(repo)}
                 selected={value.repoKey === repo.repo_key}
-                disabled={disabled}
                 onSelect={() => patch({ repoKey: repo.repo_key })}
                 testId="session-facet-repo"
                 repoKey={repo.repo_key}
@@ -482,7 +479,6 @@ export function SessionFacets({
                       )
                     }
                     selected={value.repoKey === repo.repo_key}
-                    disabled={disabled}
                     onSelect={() => patch({ repoKey: repo.repo_key })}
                     testId="session-facet-repo"
                     repoKey={repo.repo_key}
@@ -500,7 +496,6 @@ export function SessionFacets({
               <FacetRow
                 label="Everyone"
                 selected={!value.userId}
-                disabled={disabled}
                 onSelect={() => patch({ userId: undefined })}
                 testId="session-facet-person-all"
               />
@@ -510,7 +505,6 @@ export function SessionFacets({
                   label={member.name}
                   labelTitle={member.name}
                   selected={value.userId === member.user_id}
-                  disabled={disabled}
                   onSelect={() => patch({ userId: member.user_id })}
                   testId="session-facet-person-member"
                 />
@@ -539,7 +533,6 @@ export function SessionFacets({
                   label={filter.label}
                   title={filter.title}
                   selected={(value.speaker ?? "") === filter.value}
-                  disabled={disabled}
                   onSelect={() => patch({ speaker: filter.value })}
                   testId={`session-facet-speaker-${filter.value || "any"}`}
                 />
@@ -556,7 +549,6 @@ export function SessionFacets({
                 key={filter.label}
                 label={filter.label}
                 selected={(value.tool ?? "") === filter.value}
-                disabled={disabled}
                 onSelect={() => patch({ tool: filter.value })}
                 testId={`session-facet-tool-${filter.value || "all"}`}
               />
@@ -582,7 +574,7 @@ export function SessionFacets({
                 : "Hook blocks, tool denials, or a detected stuck loop."
             }
             checked={value.hasErrors}
-            disabled={disabled || searching}
+            disabled={searching}
             onChange={(checked) => patch({ hasErrors: checked })}
             testId="session-facet-has-errors"
           />
@@ -594,7 +586,6 @@ export function SessionFacets({
                 : undefined
             }
             checked={value.hasIssueRef}
-            disabled={disabled}
             onChange={(checked) => patch({ hasIssueRef: checked })}
             testId="session-facet-has-issue-ref"
           />
@@ -606,7 +597,7 @@ export function SessionFacets({
                 : undefined
             }
             checked={value.showSubagentRuns}
-            disabled={disabled || searching}
+            disabled={searching}
             onChange={(checked) => patch({ showSubagentRuns: checked })}
             testId="session-facet-show-subagent-runs"
           />
@@ -620,7 +611,6 @@ export function SessionFacets({
                 key={window.label}
                 label={window.label}
                 selected={activeDays === window.days}
-                disabled={disabled}
                 onSelect={() => patch({ since: sinceForDays(window.days) })}
                 testId={`session-facet-date-${window.days ?? "all"}`}
               />
@@ -662,7 +652,6 @@ function FacetRow({
   icon,
   badge,
   selected,
-  disabled,
   onSelect,
   testId,
   repoKey,
@@ -677,7 +666,6 @@ function FacetRow({
   icon?: React.ReactNode;
   badge?: React.ReactNode;
   selected: boolean;
-  disabled?: boolean;
   onSelect: () => void;
   testId: string;
   repoKey?: string;
@@ -686,7 +674,6 @@ function FacetRow({
     <button
       type="button"
       onClick={onSelect}
-      disabled={disabled}
       aria-pressed={selected}
       // The visible label may be truncated or shortened to the bare repo
       // name; the accessible name stays the whole identity.
@@ -696,7 +683,6 @@ function FacetRow({
       data-repo-key={repoKey}
       className={cn(
         "flex min-h-[32px] w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-sm transition-colors",
-        "disabled:pointer-events-none disabled:opacity-50",
         // Three distinct fills, strongest first: selected (`accent`) >
         // hovered-unselected (`accent/60`) > resting (none). Full-strength
         // `hover:bg-accent` on the unselected branch was byte-identical to the
@@ -765,14 +751,12 @@ function Pill({
   label,
   title,
   selected,
-  disabled,
   onSelect,
   testId,
 }: {
   label: string;
   title?: string;
   selected: boolean;
-  disabled?: boolean;
   onSelect: () => void;
   testId: string;
 }) {
@@ -780,13 +764,11 @@ function Pill({
     <button
       type="button"
       onClick={onSelect}
-      disabled={disabled}
       aria-pressed={selected}
       title={title}
       data-testid={testId}
       className={cn(
         "rounded-full border px-2.5 py-1 text-xs font-medium transition-colors",
-        "disabled:pointer-events-none disabled:opacity-50",
         selected
           ? "border-primary bg-primary text-primary-foreground"
           : "border-border text-muted-foreground hover:bg-accent hover:text-accent-foreground",

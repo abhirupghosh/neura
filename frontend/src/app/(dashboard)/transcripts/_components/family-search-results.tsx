@@ -124,10 +124,11 @@ export function FamilySearchResults({
 
   const hits: TelemetryMessageSearchHit[] = useMemo(() => {
     const collected = pages.flatMap((page) => page.hits);
-    if (data && (pages.length === 0 || pages[pages.length - 1] !== data)) {
-      return [...collected, ...data.hits];
-    }
-    return collected;
+    const all =
+      data && (pages.length === 0 || pages[pages.length - 1] !== data)
+        ? [...collected, ...data.hits]
+        : collected;
+    return dedupeFamilies(all);
   }, [pages, data]);
 
   const nextCursor = data?.next_cursor ?? null;
@@ -247,6 +248,31 @@ function TimedOutNotice({ onRetry }: { onRetry: () => void }) {
   );
 }
 
+/**
+ * One card per family, first occurrence kept. Pages are offsets into a live
+ * ranking (hourly projection and re-projection keep moving it), so a family
+ * that slid across a page boundary comes back on the next page — and cards
+ * are keyed by family.
+ */
+export function dedupeFamilies(
+  hits: readonly TelemetryMessageSearchHit[],
+): TelemetryMessageSearchHit[] {
+  const seen = new Set<string>();
+  const out: TelemetryMessageSearchHit[] = [];
+  for (const hit of hits) {
+    const key = hit.family_root_session_id ?? hit.session.id;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(hit);
+  }
+  return out;
+}
+
+/** A match's identity: one event can yield several matching units. */
+export function matchKey(match: TelemetryFamilyMatch): string {
+  return `${match.session_id}:${match.seq}:${match.unit_index ?? 0}`;
+}
+
 function FamilyHitCard({ hit, query }: { hit: TelemetryMessageSearchHit; query: string }) {
   const { session } = hit;
   const { title } = stripHarnessPrefix(session.first_prompt_preview);
@@ -313,7 +339,7 @@ function FamilyHitCard({ hit, query }: { hit: TelemetryMessageSearchHit; query: 
       </Link>
       <ul className="mt-2 space-y-1">
         {matches.map((match) => (
-          <li key={`${match.session_id}:${match.seq}`}>
+          <li key={matchKey(match)}>
             <Link
               href={matchHref(match, query)}
               className="group flex min-w-0 items-start gap-2 rounded-md px-1.5 py-1 text-sm hover:bg-accent/50"

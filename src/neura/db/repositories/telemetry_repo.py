@@ -261,8 +261,6 @@ _TOOL_NAME_SQL = (
     "))"
 )
 
-_MESSAGE_EVENT_TYPES = ("user_message", "assistant_message")
-
 # Rewind lineage (Project 031). The read is keyset-friendly on
 # ``(session_id, seq)`` but every row detoasts its JSONB payload to
 # project ``uuid`` / ``parentUuid``, so it is budgeted like a scan
@@ -271,42 +269,6 @@ _MESSAGE_EVENT_TYPES = ("user_message", "assistant_message")
 # instead of hanging.
 LINEAGE_TIMEOUT_MS = 4_000
 LINEAGE_MAX_ROWS = 25_000
-
-# Pulls only the spoken/written message body — never tool names, paths, or
-# raw JSON keys. In-session search reads it for the events the L1 session
-# text has not projected yet (``telemetry_session_text_repo``).
-_MESSAGE_TEXT_LATERAL = """
-LEFT JOIN LATERAL (
-  SELECT COALESCE(
-    NULLIF(e.payload->>'text', ''),
-    CASE
-      WHEN jsonb_typeof(e.payload->'message'->'content') = 'string'
-      THEN NULLIF(e.payload#>>'{message,content}', '')
-    END,
-    NULLIF(e.payload#>>'{payload,text}', ''),
-    NULLIF(e.payload#>>'{payload,message}', ''),
-    NULLIF(e.payload#>>'{payload,content}', ''),
-    CASE
-      WHEN jsonb_typeof(e.payload->'content') = 'string'
-      THEN NULLIF(e.payload->>'content', '')
-    END,
-    (
-      SELECT string_agg(block->>'text', ' ')
-      FROM jsonb_array_elements(
-        CASE
-          WHEN jsonb_typeof(e.payload->'message'->'content') = 'array'
-            THEN e.payload->'message'->'content'
-          WHEN jsonb_typeof(e.payload->'content') = 'array'
-            THEN e.payload->'content'
-          ELSE '[]'::jsonb
-        END
-      ) AS block
-      WHERE COALESCE(block->>'text', '') <> ''
-        AND COALESCE(block->>'type', 'text') = 'text'
-    )
-  ) AS message_text
-) msg ON TRUE
-"""
 
 
 def _is_query_canceled(exc: BaseException) -> bool:
@@ -323,80 +285,6 @@ def _is_query_canceled(exc: BaseException) -> bool:
             return True
         cur = cur.__cause__ or cur.__context__
     return False
-
-
-@dataclass
-class SessionSearchResult:
-    """In-session search hits plus whether the scan finished."""
-
-    rows: list[dict]
-    scan: str  # "complete" | "timed_out" | "skipped"
-
-
-def _ilike_contains_pattern(query: str) -> str:
-    """Turn a user query into an ESCAPE-'\\\\' ILIKE '%query%' pattern."""
-    escaped = query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-    return f"%{escaped}%"
-
-
-# In-session snippet window, applied in SQL via ``substring`` so the
-# untruncated payload never crosses the wire: ``_LEAD`` characters of
-# context before the match, ``_WIDTH`` characters total.
-_SESSION_SNIPPET_LEAD = 120
-_SESSION_SNIPPET_WIDTH = 320
-
-
-def _utf16_len(text: str) -> int:
-    """Length of ``text`` in UTF-16 code units.
-
-    The offset contract with the reader is defined in UTF-16 code units,
-    NOT Python code points, because the only consumer is JavaScript
-    ``String.prototype.slice`` — and JS strings are indexed in UTF-16.
-    The two agree for the BMP and diverge by one unit per astral
-    character (emoji, which Claude transcripts carry routinely). A
-    Python code-point offset of 14 into ``"🎉🎉🎉🎉🎉 result: foobar"``
-    lands the client's slice five units early, mid-word.
-    """
-    return len(text.encode("utf-16-le")) // 2
-
-
-def _session_snippet(raw: str, query: str, *, match_pos: int) -> tuple[str, int, int]:
-    """Collapse a SQL-clipped payload window and locate the needle in it.
-
-    Returns ``(snippet, offset, match_length)``. It does not re-search the
-    full text — Postgres already clipped around the first match, so all we do is
-    normalise whitespace, mark the clip with ellipses, and report where
-    the needle landed. ``offset`` is ``-1`` when the clip lost the match
-    (it straddled the window edge).
-
-    Both ``offset`` and ``match_length`` are in UTF-16 code units (see
-    :func:`_utf16_len`), and ``match_length`` measures the WHITESPACE-
-    COLLAPSED needle rather than the raw query: the snippet is collapsed
-    before the search, so a query of ``"foo  bar"`` matches the 7-char
-    run ``"foo bar"``. Returning the raw query's length would make the
-    client's highlight over-run the match by one character per collapsed
-    whitespace run.
-    """
-    collapsed = " ".join(raw.split())
-    needle = " ".join(query.split())
-    if not collapsed:
-        return "", -1, _utf16_len(needle)
-    # ``substring(... from greatest(1, match_pos - LEAD) ...)``: the
-    # left edge moved only when ``match_pos - LEAD`` exceeded 1. A
-    # full-width window most likely has more text after it.
-    snippet = collapsed
-    if match_pos > _SESSION_SNIPPET_LEAD + 1:
-        snippet = "…" + snippet
-    if len(raw) >= _SESSION_SNIPPET_WIDTH:
-        snippet = snippet + "…"
-    # Case-insensitive search via ``re`` rather than ``snippet.lower()``:
-    # ``str.lower`` is not length-preserving for every character (U+0130
-    # lowercases to two code points), which would shift the offset it is
-    # supposed to be reporting.
-    found = re.search(re.escape(needle), snippet, re.IGNORECASE) if needle else None
-    if found is None:
-        return snippet, -1, _utf16_len(needle)
-    return snippet, _utf16_len(snippet[: found.start()]), _utf16_len(needle)
 
 
 _TOOL_CLASS_NAMES: dict[str, tuple[str, ...]] = {

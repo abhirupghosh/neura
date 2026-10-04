@@ -249,6 +249,17 @@ class UserRepository(BaseRepository):
             f"SELECT id, name, email FROM {self.TABLE} WHERE is_active = TRUE ORDER BY name, email"
         )
 
+    async def list_all_profiles(self) -> list[dict]:
+        """``id`` / ``name`` / ``email`` / ``is_active`` of every user, by name.
+
+        Resolves a transcript owner named by an agent: team search returns
+        deactivated colleagues' sessions too, so their names must resolve.
+        Display columns only.
+        """
+        return await self._execute(
+            f"SELECT id, name, email, is_active FROM {self.TABLE} ORDER BY name, email"
+        )
+
     async def search_active(self, query: str = "", limit: int = 20) -> list[dict]:
         """Search active users by name or email for membership autocomplete."""
         stripped = query.strip()

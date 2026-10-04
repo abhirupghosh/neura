@@ -16,13 +16,15 @@ here:
   in-session search. Matches the session's units by full text *or* literal
   substring (a path fragment or error code is not a word), so JSON keys in
   raw payloads no longer match. Events past the session's projection
-  watermark — the hour since the last projection, or a session the job has
-  not reached — are searched in their raw message text instead and redacted
-  on the way out, so a live session stays searchable.
+  watermark — the hour since the last projection, a session the job has not
+  reached, or one whose rows predate the current rule version — are searched
+  in their raw message text instead, and a raw match counts only if it
+  survives redaction, so a live session stays searchable without the search
+  becoming an oracle for redacted secrets.
 
 Snippets are plain text plus highlight spans in UTF-16 code units — the unit
 JavaScript's ``String.slice`` indexes by, matching the in-session contract
-(:func:`neura.db.repositories.telemetry_repo._utf16_len`). Everything returned
+(:func:`_utf16_len`). Everything returned
 is redacted: L1 rows are stored redacted, and raw tail text passes through
 :func:`neura.telemetry.redaction.redact_text` before it is windowed, so a
 window edge can never cut a secret in half and leak the remainder.
@@ -33,6 +35,7 @@ read here (team sees everything, D2).
 
 from __future__ import annotations
 
+import asyncio
 import re
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -41,15 +44,9 @@ from typing import Any
 import structlog
 
 from neura.db.repositories.base import BaseRepository
-from neura.db.repositories.telemetry_repo import (
-    _MESSAGE_EVENT_TYPES,
-    _MESSAGE_TEXT_LATERAL,
-    _ilike_contains_pattern,
-    _is_query_canceled,
-    _is_undefined_table,
-    _utf16_len,
-)
+from neura.db.repositories.telemetry_repo import _is_query_canceled, _is_undefined_table
 from neura.telemetry.redaction import redact_text
+from neura.telemetry.session_text import RULE_VERSION
 
 logger = structlog.get_logger(__name__)
 
@@ -83,6 +80,70 @@ WINDOW_LEAD = 120
 WINDOW_WIDTH = 320
 
 _MARKER_SPLIT_RE = re.compile(f"({HL_START}|{HL_STOP})")
+
+#: Event types whose raw message text the unprojected tail is searched in.
+_MESSAGE_EVENT_TYPES = ("user_message", "assistant_message")
+
+# Pulls only the spoken/written message body — never tool names, paths, or
+# raw JSON keys: the text of the events the L1 session text has not
+# projected yet.
+_MESSAGE_TEXT_LATERAL = """
+LEFT JOIN LATERAL (
+  SELECT COALESCE(
+    NULLIF(e.payload->>'text', ''),
+    CASE
+      WHEN jsonb_typeof(e.payload->'message'->'content') = 'string'
+      THEN NULLIF(e.payload#>>'{message,content}', '')
+    END,
+    NULLIF(e.payload#>>'{payload,text}', ''),
+    NULLIF(e.payload#>>'{payload,message}', ''),
+    NULLIF(e.payload#>>'{payload,content}', ''),
+    CASE
+      WHEN jsonb_typeof(e.payload->'content') = 'string'
+      THEN NULLIF(e.payload->>'content', '')
+    END,
+    (
+      SELECT string_agg(block->>'text', ' ')
+      FROM jsonb_array_elements(
+        CASE
+          WHEN jsonb_typeof(e.payload->'message'->'content') = 'array'
+            THEN e.payload->'message'->'content'
+          WHEN jsonb_typeof(e.payload->'content') = 'array'
+            THEN e.payload->'content'
+          ELSE '[]'::jsonb
+        END
+      ) AS block
+      WHERE COALESCE(block->>'text', '') <> ''
+        AND COALESCE(block->>'type', 'text') = 'text'
+    )
+  ) AS message_text
+) msg ON TRUE
+"""
+
+#: Round trips the unprojected tail may take to fill one page of in-session
+#: hits. A raw literal match that only occurs inside text redaction removes is
+#: dropped (otherwise whether a hit comes back would reveal a guessed prefix
+#: of somebody's secret), so a page can need several batches. Past this
+#: bound the page is returned short with a resume cursor.
+MAX_TAIL_BATCHES = 10
+
+
+def _ilike_contains_pattern(query: str) -> str:
+    """Turn a user query into an ESCAPE-'\\\\' ILIKE '%query%' pattern."""
+    escaped = query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
+def _utf16_len(text: str) -> int:
+    """Length of ``text`` in UTF-16 code units.
+
+    The offset contract with the reader is defined in UTF-16 code units,
+    NOT Python code points, because the only consumer is JavaScript
+    ``String.prototype.slice`` — and JS strings are indexed in UTF-16.
+    The two agree for the BMP and diverge by one unit per astral
+    character (emoji, which Claude transcripts carry routinely).
+    """
+    return len(text.encode("utf-16-le")) // 2
 
 
 @dataclass(frozen=True)
@@ -153,10 +214,16 @@ class FamilySearchResult:
 
 @dataclass
 class InSessionSearchResult:
-    """In-session hits (seq ASC) plus whether the scan finished."""
+    """In-session hits (seq ASC) plus whether the scan finished.
+
+    ``resume_after_seq`` is set when the tail scan stopped at
+    :data:`MAX_TAIL_BATCHES` before filling the page: the page may be short,
+    and the next one starts after that seq rather than ending the search.
+    """
 
     rows: list[dict[str, Any]]
     scan: str  # "complete" | "timed_out" | "skipped"
+    resume_after_seq: int | None = None
 
 
 def parse_headline(raw: str) -> tuple[str, list[tuple[int, int]]]:
@@ -257,7 +324,7 @@ class TelemetrySessionTextRepository(BaseRepository):
             return FamilySearchResult(hits=[], total=0, scan="skipped")
         f = filters or FamilySearchFilters()
 
-        args: list[Any] = [needle]
+        args: list[Any] = [needle, RULE_VERSION]
         where = ["t.tsv @@ p.tsq"]
 
         def add(clause: str, value: Any) -> None:
@@ -269,7 +336,14 @@ class TelemetrySessionTextRepository(BaseRepository):
         if f.repo_name_is_null:
             where.append("t.repo_name IS NULL")
         elif f.repo_name:
-            add("lower(t.repo_name) = lower(%s)", f.repo_name)
+            # The same repo the session list and the repo facet counts match:
+            # the session's primary repo or one it also worked in.
+            where.append(
+                "(lower(t.repo_name) = lower(%s) OR t.session_id IN ("
+                "SELECT r.session_id FROM telemetry_session_repos r "
+                "WHERE lower(r.repo_name) = lower(%s)))"
+            )
+            args.extend([f.repo_name, f.repo_name])
         if f.branch:
             add("t.branch = %s", f.branch)
         if f.tool:
@@ -297,6 +371,11 @@ hits AS MATERIALIZED (
   SELECT t.family_root_session_id AS family_id, t.session_id, t.seq, t.unit_index,
          t.occurred_at, ts_rank_cd(t.tsv, p.tsq, 1)::float8 AS rank
   FROM {self.TABLE} t CROSS JOIN p
+  -- Rows written under older redaction / extraction rules wait for their
+  -- re-projection instead of being served: they may hold what newer rules
+  -- redact.
+  JOIN telemetry_session_text_state st
+    ON st.session_id = t.session_id AND st.rule_version = %s
   WHERE {" AND ".join(where)}
 ),
 families AS (
@@ -392,10 +471,17 @@ ORDER BY pg.best_rank DESC, pg.last_match_at DESC, pg.family_id DESC, tp.rn
         return FamilySearchResult(hits=list(hits.values()), total=total, scan="complete")
 
     async def projected_seq(self, session_id: str) -> int:
-        """The session's projection watermark; ``-1`` when it has none."""
+        """The session's projection watermark; ``-1`` when it has none.
+
+        Also ``-1`` when the stored rows were produced under an older
+        :data:`~neura.telemetry.session_text.RULE_VERSION`: until the job
+        re-projects the session, its L1 rows may hold what the current rules
+        redact, so in-session search reads the raw events (redacted now)
+        instead.
+        """
         try:
             rows = await self._execute(
-                "SELECT projected_seq FROM telemetry_session_text_state "
+                "SELECT projected_seq, rule_version FROM telemetry_session_text_state "
                 "WHERE session_id = %s::uuid",
                 (session_id,),
             )
@@ -404,6 +490,8 @@ ORDER BY pg.best_rank DESC, pg.last_match_at DESC, pg.family_id DESC, tp.rn
                 return -1
             raise
         if not rows or rows[0].get("projected_seq") is None:
+            return -1
+        if rows[0].get("rule_version") != RULE_VERSION:
             return -1
         return int(rows[0]["projected_seq"])
 
@@ -427,8 +515,10 @@ ORDER BY pg.best_rank DESC, pg.last_match_at DESC, pg.family_id DESC, tp.rn
         Projected events (``seq`` up to the watermark) are matched in L1:
         full text or literal substring, the literal match preferred for the
         snippet. Later events are matched by literal substring in their raw
-        user / assistant message text. Keyset-paginated on ``after_seq``;
-        scoping is the caller's job.
+        user / assistant message text, and kept only when the needle survives
+        redaction of that text. Keyset-paginated on ``after_seq`` (see
+        :attr:`InSessionSearchResult.resume_after_seq`); scoping is the
+        caller's job.
         """
         needle = query.strip()
         if len(needle) < MIN_QUERY_CHARS:
@@ -436,6 +526,7 @@ ORDER BY pg.best_rank DESC, pg.last_match_at DESC, pg.family_id DESC, tp.rn
         pattern = _ilike_contains_pattern(needle)
         watermark = await self.projected_seq(session_id)
         rows: list[dict[str, Any]] = []
+        resume: int | None = None
         try:
             if after_seq < watermark:
                 rows.extend(
@@ -450,15 +541,14 @@ ORDER BY pg.best_rank DESC, pg.last_match_at DESC, pg.family_id DESC, tp.rn
                     )
                 )
             if len(rows) < limit:
-                rows.extend(
-                    await self._tail_hits(
-                        session_id=session_id,
-                        needle=needle,
-                        pattern=pattern,
-                        after_seq=max(after_seq, watermark),
-                        limit=limit - len(rows),
-                        timeout_ms=timeout_ms,
-                    )
+                resume = await self._tail_hits(
+                    rows,
+                    session_id=session_id,
+                    needle=needle,
+                    pattern=pattern,
+                    after_seq=max(after_seq, watermark),
+                    limit=limit,
+                    timeout_ms=timeout_ms,
                 )
         except Exception as exc:
             if not _is_query_canceled(exc):
@@ -469,7 +559,7 @@ ORDER BY pg.best_rank DESC, pg.last_match_at DESC, pg.family_id DESC, tp.rn
                 timeout_ms=timeout_ms,
             )
             return InSessionSearchResult(rows=rows, scan="timed_out")
-        return InSessionSearchResult(rows=rows, scan="complete")
+        return InSessionSearchResult(rows=rows, scan="complete", resume_after_seq=resume)
 
     async def _l1_hits(
         self,
@@ -491,6 +581,15 @@ m AS (
   FROM {self.TABLE} t CROSS JOIN p
   WHERE t.session_id = %s::uuid AND t.seq > %s AND t.seq <= %s
     AND (t.tsv @@ p.tsq OR t.text ILIKE %s ESCAPE '\\')
+    -- Before the LIMIT: a unit whose source event was purged has nothing to
+    -- jump to, and dropping it after the LIMIT would end the page early.
+    AND EXISTS (
+      SELECT 1 FROM telemetry_events e WHERE e.session_id = t.session_id AND e.seq = t.seq
+    )
+    AND EXISTS (
+      SELECT 1 FROM telemetry_session_text_state st
+      WHERE st.session_id = t.session_id AND st.rule_version = %s
+    )
   ORDER BY t.seq, (t.text ILIKE %s ESCAPE '\\') DESC, t.unit_index
   LIMIT %s
 )
@@ -519,6 +618,7 @@ ORDER BY t.seq
                             after_seq,
                             watermark,
                             pattern,
+                            RULE_VERSION,
                             pattern,
                             limit,
                             HEADLINE_OPTIONS,
@@ -560,6 +660,7 @@ ORDER BY t.seq
 
     async def _tail_hits(
         self,
+        out: list[dict[str, Any]],
         *,
         session_id: str,
         needle: str,
@@ -567,9 +668,22 @@ ORDER BY t.seq
         after_seq: int,
         limit: int,
         timeout_ms: int,
-    ) -> list[dict[str, Any]]:
-        if limit <= 0:
-            return []
+    ) -> int | None:
+        """Append raw-tail hits to ``out`` until it holds ``limit`` rows.
+
+        The SQL matches the raw, unredacted message text, so a row only counts
+        when the needle still occurs once that text is redacted: a match that
+        lived inside a secret must not come back at all, or a reader could
+        confirm a guessed prefix of somebody else's token one character at a
+        time. Dropped rows mean a batch can come up short, so batches continue
+        after the last raw seq read until the page fills, the tail runs out,
+        or :data:`MAX_TAIL_BATCHES` is reached — then the last seq read is
+        returned as the resume cursor. Appends in place so rows found before
+        a statement timeout are still served.
+        """
+        batch = limit - len(out)
+        if batch <= 0:
+            return None
         types = ", ".join(["%s"] * len(_MESSAGE_EVENT_TYPES))
         sql = (
             "SELECT e.id::text AS id, e.seq, e.type, e.occurred_at, msg.message_text "
@@ -579,31 +693,43 @@ ORDER BY t.seq
             "AND msg.message_text ILIKE %s ESCAPE '\\' "
             "ORDER BY e.seq ASC LIMIT %s"
         )
-        (raw,) = await self._timed(
-            [(sql, (session_id, after_seq, *_MESSAGE_EVENT_TYPES, pattern, limit))],
-            timeout_ms=timeout_ms,
-        )
-        out: list[dict[str, Any]] = []
-        for row in raw:
-            # Redact the whole message before windowing it: a window edge
-            # must never cut a secret short of the length its pattern needs.
-            text = redact_text(str(row.get("message_text") or ""))
-            window = window_snippet(text, needle)
-            if window is None:
-                # The literal hit was inside something redaction removed.
-                snippet, offset, length = _head_snippet(text), -1, 0
-            else:
-                snippet, offset, length = window
-            out.append(
-                {
-                    "id": str(row["id"]),
-                    "seq": int(row["seq"]),
-                    "type": str(row.get("type") or ""),
-                    "occurred_at": row.get("occurred_at"),
-                    "speaker": None,
-                    "snippet": snippet,
-                    "snippet_offset": offset,
-                    "match_length": length,
-                }
+        cursor = after_seq
+        for _ in range(MAX_TAIL_BATCHES):
+            (raw,) = await self._timed(
+                [(sql, (session_id, cursor, *_MESSAGE_EVENT_TYPES, pattern, batch))],
+                timeout_ms=timeout_ms,
             )
-        return out
+            # Redaction is CPU-bound regex over whole messages: off the event
+            # loop. The whole message is redacted before it is windowed, so a
+            # window edge never cuts a secret short of the length its pattern
+            # needs.
+            texts = await asyncio.to_thread(
+                _redact_all, [str(row.get("message_text") or "") for row in raw]
+            )
+            for row, text in zip(raw, texts, strict=True):
+                cursor = int(row["seq"])
+                window = window_snippet(text, needle)
+                if window is None:
+                    continue  # the literal hit was inside something redacted
+                snippet, offset, length = window
+                out.append(
+                    {
+                        "id": str(row["id"]),
+                        "seq": cursor,
+                        "type": str(row.get("type") or ""),
+                        "occurred_at": row.get("occurred_at"),
+                        "speaker": None,
+                        "snippet": snippet,
+                        "snippet_offset": offset,
+                        "match_length": length,
+                    }
+                )
+                if len(out) >= limit:
+                    return None
+            if len(raw) < batch:
+                return None
+        return cursor
+
+
+def _redact_all(texts: list[str]) -> list[str]:
+    return [redact_text(text) for text in texts]

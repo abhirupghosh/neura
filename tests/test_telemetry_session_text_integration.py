@@ -1323,11 +1323,102 @@ async def test_dead_connection_ends_the_run_with_its_real_error(
     assert stats["errors"] == 3 and sorted(failures) == sids
 
 
-def test_connection_errors_are_told_apart() -> None:
-    assert std._is_connection_error(asyncpg.ConnectionDoesNotExistError("x"))
-    assert std._is_connection_error(asyncpg.InterfaceError("connection is closed"))
-    assert std._is_connection_error(ConnectionResetError())
-    assert std._is_connection_error(asyncpg.AdminShutdownError("x"))
-    assert not std._is_connection_error(asyncpg.QueryCanceledError("statement timeout"))
-    assert not std._is_connection_error(asyncpg.DataError("invalid input"))
-    assert not std._is_connection_error(RuntimeError("x"))
+async def test_deadline_stops_a_session_between_pages(
+    conn: asyncpg.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review round 3: the budget is checked before every page, not only per batch."""
+    monkeypatch.setattr(std, "EVENT_PAGE_SIZE", 2)
+    seed = _Seeder(conn)
+    sid, later = sorted([await seed.session(), await seed.session()])
+    expected = await _seed_mixed(seed, sid)
+    await seed.event(later, "user_message", m(0), c_user("never started"))
+    spent = False
+    real_past, real_write = std._past, std.write_page
+
+    async def spend_after_first_page(conn_: Any, s: Any, root: Any, page: Any) -> None:
+        nonlocal spent
+        await real_write(conn_, s, root, page)
+        spent = True
+
+    monkeypatch.setattr(std, "_past", lambda deadline: spent or real_past(deadline))
+    monkeypatch.setattr(std, "write_page", spend_after_first_page)
+    stats = await run_incremental(conn, batch_size=2)
+    assert stats["status"] == "partial", "stopped inside the fresh work"
+    assert await watermark(conn) is None
+    st = await state(conn, sid)
+    assert st["last_error"] == INCOMPLETE_ERROR and st["projected_seq"] == 4
+    assert st["units"] == 0, "counts are refreshed on the final page only"
+    assert [r["text"] for r in await rows(conn, sid)] == ["p1", "a1"]
+    assert await state(conn, later) is None, "no session starts past the deadline"
+    assert sid in await list_retry_sessions(conn)
+
+    spent = False
+    monkeypatch.setattr(std, "write_page", real_write)
+    stats = await run_incremental(conn, batch_size=2)
+    assert stats["status"] == "completed"
+    assert [r["text"] for r in await rows(conn, sid)] == expected
+    st = await state(conn, sid)
+    assert st["last_error"] is None and st["projected_seq"] == 7 and st["units"] == 5
+    assert [r["text"] for r in await rows(conn, later)] == ["never started"]
+
+
+async def test_deadline_in_the_tail_counts_the_stopped_session_as_deferred(
+    conn: asyncpg.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(std, "EVENT_PAGE_SIZE", 2)
+    seed = _Seeder(conn)
+    old = sorted([await seed.session(user="user-l1-2") for _ in range(2)])
+    for sid in old:
+        await _seed_mixed(seed, sid)
+    await run_backfill(conn)
+    await make_old(conn, *old)
+    monkeypatch.setattr(std, "RULE_VERSION", "test-next")
+    spent = False
+    real_past, real_write = std._past, std.write_page
+
+    async def spend_after_first_page(conn_: Any, s: Any, root: Any, page: Any) -> None:
+        nonlocal spent
+        await real_write(conn_, s, root, page)
+        spent = True
+
+    monkeypatch.setattr(std, "_past", lambda deadline: spent or real_past(deadline))
+    monkeypatch.setattr(std, "write_page", spend_after_first_page)
+    before = await watermark(conn)
+    stats = await run_incremental(conn, lookback_hours=0, batch_size=2)
+    assert stats["status"] == "completed", "the window's work is done; only the tail waits"
+    assert stats["tail_deferred"] == 2
+    assert await watermark(conn) > before
+    assert (await state(conn, old[0]))["last_error"] == INCOMPLETE_ERROR
+
+
+async def test_queued_prompt_attachment_is_a_human_unit(conn: asyncpg.Connection) -> None:
+    """Review round 3: a prompt typed while Claude was busy reaches L1."""
+    seed = _Seeder(conn)
+    sid = await seed.session()
+
+    def queued(prompt: str, kind: str, mode: str = "prompt") -> dict:
+        return {
+            "type": "attachment",
+            "isSidechain": False,
+            "uuid": str(uuid.uuid4()),
+            "attachment": {
+                "type": "queued_command",
+                "prompt": prompt,
+                "commandMode": mode,
+                "origin": {"kind": kind},
+            },
+        }
+
+    await seed.event(sid, "user_message", m(0), c_user("start the migration"))
+    await seed.event(sid, "attachment", m(1), queued(f"use subagents, token {GHP}", "human"))
+    await seed.event(sid, "attachment", m(2), queued('<agent-message from="x">done', "peer"))
+    await seed.event(
+        sid, "attachment", m(3), {"type": "attachment", "attachment": {"type": "hook_success"}}
+    )
+    await project_session_batch(conn, [sid])
+    got = await rows(conn, sid)
+    assert [(r["speaker"], r["text"]) for r in got] == [
+        ("human", "start the migration"),
+        ("human", "use subagents, token [REDACTED:github_token]"),
+    ]
+    assert got[1]["redaction_hits"] == 1

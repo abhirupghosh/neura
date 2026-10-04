@@ -703,7 +703,8 @@ class TestContextualHex:
     def test_hex_token_after_a_credential_word(self, text: str) -> None:
         r = redact(text)
         assert HEX64 not in r.text
-        assert r.kinds == {"hex_token": 1}
+        # ``api key: <hex>`` is also a spaced-name assignment; one hit either way.
+        assert r.hits == 1 and set(r.kinds) <= {"hex_token", "secret_assignment"}, r.kinds
 
     @pytest.mark.parametrize(
         "text",
@@ -711,15 +712,345 @@ class TestContextualHex:
             f"sha256: {HEX64}",
             f"the token file's sha256 digest is {HEX64}",
             f"commit {HEX64} touched the auth module",
-            f"{HEX64}",
             f"checksum of the key {HEX64}",
             # a 40-char SHA-1 next to a credential word is still a hash
             "token rotation landed in 32a80a12f3b1c0e9d8a7b6c5d4e3f2a1b0c9d8e7",
-            # the credential word must be on the same line
-            f"token\n{HEX64}",
         ],
     )
     def test_hashes_survive(self, text: str) -> None:
+        assert redact_text(text) == text
+
+
+class TestMarkdownCredentials:
+    """Review round 3: credentials an assistant reports in markdown."""
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            (
+                "Email: test@x.ai, **Password:** Hunter2pass99",
+                "Email: test@x.ai, **Password:** [REDACTED:secret_assignment]",
+            ),
+            ("**Password**: Hunter2pass99", "**Password**: [REDACTED:secret_assignment]"),
+            ("__password__: Hunter2pass99", "__password__: [REDACTED:secret_assignment]"),
+            ("- **API key:** 9f2c41d7ab3e58c6", "- **API key:** [REDACTED:secret_assignment]"),
+            ("Password: **Hunter2pass99**", "Password: [REDACTED:secret_assignment]**"),
+        ],
+    )
+    def test_emphasised_labels(self, text: str, expected: str) -> None:
+        r = redact(text)
+        assert r.text == expected
+        assert r.hits == 1
+
+    @pytest.mark.parametrize(
+        ("text", "secret"),
+        [
+            ("| password | Hunter2pass99 |", "Hunter2pass99"),
+            ("| **DB_PASSWORD** | `Sup3rS3cret99` | prod |", "Sup3rS3cret99"),
+            (
+                "| Email | Password | Role |\n|---|---|---|\n"
+                "| `test@x.ai` | `***REMOVED***` | admin |\n"
+                "| `agent@x.ai` | `***REMOVED***` | agent |",
+                "neura-",
+            ),
+            (
+                "| Name | API key |\n| :--- | ---: |\n| prod | 9f2c41d7ab3e58c6aa01 |",
+                "9f2c41d7ab3e58c6aa01",
+            ),
+        ],
+    )
+    def test_table_cells(self, text: str, secret: str) -> None:
+        r = redact(text)
+        assert secret not in r.text, r.text
+        assert set(r.kinds) == {"secret_table_cell"}
+
+    def test_table_keeps_layout(self) -> None:
+        text = "| Email | Password |\n|---|---|\n| `a@x.ai` | `Hunter2pass99` |"
+        assert redact_text(text) == (
+            "| Email | Password |\n|---|---|\n| `a@x.ai` | `[REDACTED:secret_table_cell]` |"
+        )
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "| password | the user's password |",
+            "| token | string |",
+            "| Field | Type |\n|---|---|\n| password | str |\n| api_key | Optional[str] |",
+            "| Password | Notes |\n|---|---|\n| required | min 12 chars |",
+            "| max_tokens | 4096000 |",
+            "| api key | see vault |",
+            "| Email | Password |\n|---|---|\n| a@x.ai | <set in Infisical> |",
+            "a | b | c with no table",
+        ],
+    )
+    def test_table_lookalikes_survive(self, text: str) -> None:
+        assert redact_text(text) == text
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "password: *** (hidden)",
+            "**Note:** the password: is required",
+            "x = a ** b",
+        ],
+    )
+    def test_emphasis_lookalikes_survive(self, text: str) -> None:
+        assert redact_text(text) == text
+
+
+class TestSubscriptAssignments:
+    """Review round 3: ``os.environ["X_SECRET"] = "…"`` and friends."""
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            'os.environ["SLACK_SIGNING_SECRET"] = "14f7aa9c3b2d5e6f"',
+            'config["password"] = "Hunter2pass99"',
+            "os.environ['DB_PASSWORD'] = 'Hunter2pass99'",
+            "secrets['api_token'] = 'Zx9Lq2Wv8Rt5'",
+            '\\"env\\": {\\"API_TOKEN\\"]: \\"x\\"}; settings["client_secret"]="abcDEF123456"',
+        ],
+    )
+    def test_subscript_literals(self, line: str) -> None:
+        r = redact(line)
+        assert r.kinds == {"secret_assignment": 1}, r.text
+        for secret in ("14f7aa9c", "Hunter2pass99", "Zx9Lq2Wv8Rt5", "abcDEF123456"):
+            assert secret not in r.text
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            'password = os.environ["DB_PASSWORD"]',
+            'os.environ["API_TOKEN"] = os.environ["OTHER_TOKEN"]',
+            'config["password"] = get_password()',
+            'token = config["token"]',
+        ],
+    )
+    def test_subscript_references_survive(self, line: str) -> None:
+        assert redact_text(line) == line
+
+
+class TestUrlTokenUserinfo:
+    """Review round 3: ``scheme://<token>@host`` with no password part."""
+
+    @pytest.mark.parametrize(
+        ("text", "secret"),
+        [
+            (
+                "git remote set-url origin https://9cc70dec1b2a3c4d5e6f708192a3b4c5d66c1804"
+                "@github.com/o/r",
+                "9cc70dec",
+            ),
+            ("https://-RzF9FSGo0bYGU1wFSmy-w@github.com/o/r.git", "RzF9"),
+            (f"SENTRY_DSN https://{HEX32}@o12345.ingest.sentry.io/1", HEX32),
+        ],
+    )
+    def test_token_user_is_redacted(self, text: str, secret: str) -> None:
+        r = redact(text)
+        assert secret not in r.text
+        assert r.kinds == {"url_credentials": 1}, r.text
+
+    def test_host_and_path_stay(self) -> None:
+        assert redact_text(f"https://{HEX32}@o1.ingest.sentry.io/1") == (
+            "https://[REDACTED:url_credentials]@o1.ingest.sentry.io/1"
+        )
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "ssh://git@github.com/o/r",
+            "https://alice@github.com/o/r",
+            "https://john.smith2024dev@host.com/x",
+            "https://alice%40example.com@host.com/x",
+            "https://deploy-bot-production@host.com/x",
+            "https://${GITHUB_TOKEN}@github.com/o/r",
+            "https://github.com/someone@example.com",
+        ],
+    )
+    def test_users_survive(self, text: str) -> None:
+        assert redact_text(text) == text
+
+    def test_provider_token_user_keeps_its_kind(self) -> None:
+        r = redact(f"https://{GHP}@github.com/o/r")
+        assert r.kinds == {"github_token": 1}
+
+
+class TestStackProviderTokens:
+    """Review round 3: token shapes this stack uses."""
+
+    @pytest.mark.parametrize(
+        ("secret", "kind"),
+        [
+            ("dtn_" + HEX64, "daytona_key"),
+            ("whsec_" + "AbCdEf0123456789AbCdEf0123456789", "stripe_webhook_secret"),
+            ("GOCSPX-" + "AbCdEf0123456789AbCdEf01234", "google_oauth_secret"),
+            (
+                "st." + "12345678-1234-1234-1234-123456789abc." + HEX32 + "." + HEX32,
+                "infisical_token",
+            ),
+        ],
+    )
+    def test_provider_token_in_prose(self, secret: str, kind: str) -> None:
+        r = redact(f"daytona key {secret} for this")
+        assert secret not in r.text
+        assert r.kinds == {kind: 1}, r.text
+
+    def test_prefix_words_survive(self) -> None:
+        text = "the dtn_ prefix, whsec_ secrets, GOCSPX- ids and st.dev hosts"
+        assert redact_text(text) == text
+
+
+class TestCollectionNames:
+    """Review round 3: plural / collection secret names."""
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            "DB_CREDENTIALS=admin:Sup3rS3cretPw",
+            'credentials: "Sup3rS3cretPw!x"',
+            "API_KEYS=Abc123def456ghi789jkl",
+            'GITHUB_TOKENS="Q2x9Zk3mP8vR"',
+            'PASSWORDS="hunter2hunter2X9"',
+            "service_secrets: s3cr3tValue99",
+        ],
+    )
+    def test_plural_names(self, line: str) -> None:
+        r = redact(line)
+        assert r.kinds == {"secret_assignment": 1}, r.text
+        for secret in ("Sup3rS3cret", "Abc123def", "Q2x9Zk3m", "hunter2", "s3cr3t"):
+            assert secret not in r.text
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            "max_tokens: 1000000",
+            "maxTokens: 128000",
+            "num_tokens=12345678",
+            "total_tokens: abc12345678",
+            "max_output_tokens = 64000",
+            '"cachedTokens": 1234567',
+            "nextPageTokens: abcdef123456",
+            "credentials: 'include'",
+            'credentials: "same-origin"',
+            "secrets: inherit",
+            "passwords: [admin, guest]",
+            "TOKENS=1000000",
+        ],
+    )
+    def test_counts_and_settings_survive(self, line: str) -> None:
+        assert redact_text(line) == line
+
+
+class TestCookieFlagNeedsCurl:
+    """Review round 3: ``git checkout -b`` is not curl's cookie flag."""
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "git checkout -b feat/x && TOKEN_LIMIT=4096 uv run pytest tests/test_auth.py -k sess",
+            "run git checkout -b fix-auth then set auth_mode=interactive and continue",
+            "git checkout -b x && TOKEN_LIMIT=4096 make test",
+            "curl https://x\ngit checkout -b x && session_id=abcdef123456 make",
+        ],
+    )
+    def test_git_branch_flag_is_kept(self, text: str) -> None:
+        assert redact_text(text) == text
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            (
+                "curl -b session=abc123def456ghi https://x",
+                "curl -b session=[REDACTED:session_cookie] https://x",
+            ),
+            (
+                "curl https://x --cookie sid=abc123def456ghi -o out",
+                "curl https://x --cookie sid=[REDACTED:session_cookie] -o out",
+            ),
+        ],
+    )
+    def test_unquoted_curl_cookie_stops_at_whitespace(self, text: str, expected: str) -> None:
+        r = redact(text)
+        assert r.text == expected
+        assert r.kinds == {"session_cookie": 1}
+
+
+class TestCookieFlagAcrossContinuations:
+    """Review round 4: a curl split over backslash-continued lines is one command."""
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            (
+                "curl https://app.example.com/api \\\n  -b 'sid=4f9a8c7d6e5f4a3b2c1d'",
+                "curl https://app.example.com/api \\\n  -b 'sid=[REDACTED:session_cookie]'",
+            ),
+            (
+                "curl https://app.example.com/api \\\n  --cookie 'sid=4f9a8c7d6e5f4a3b2c1d'",
+                "curl https://app.example.com/api \\\n  --cookie 'sid=[REDACTED:session_cookie]'",
+            ),
+            (
+                # Trailing blanks after the backslash, and a CRLF line end.
+                "curl -sS https://x \\  \r\n  -H 'Accept: */*' \\\n  -b session=4f9a8c7d6e5f4a3b",
+                "curl -sS https://x \\  \r\n  -H 'Accept: */*' \\\n  "
+                "-b session=[REDACTED:session_cookie]",
+            ),
+            (
+                # ``--cookie`` is a cookie with or without curl on the line.
+                "http --session=x GET https://x --cookie 'sid=4f9a8c7d6e5f4a3b2c1d'",
+                "http --session=x GET https://x --cookie 'sid=[REDACTED:session_cookie]'",
+            ),
+        ],
+    )
+    def test_continued_curl_cookie_is_redacted(self, text: str, expected: str) -> None:
+        r = redact(text)
+        assert r.text == expected
+        assert r.kinds == {"session_cookie": 1}
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "git checkout -b feature",
+            "curl https://x\ngit checkout -b session=abcdef123456",
+            # A continuation joins lines, it does not reach past a real break.
+            "curl https://x \\\n  -o out.json\ngit checkout -b sid=abcdef123456",
+        ],
+    )
+    def test_git_branch_flag_is_still_kept(self, text: str) -> None:
+        assert redact_text(text) == text
+
+
+class TestStandaloneHex:
+    """Review round 3: a 64-hex token pasted on its own (the 2026-07-30 audit shape)."""
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            HEX64,
+            f"use this {HEX64}",
+            f"{HEX64}\n",
+            f"token\n{HEX64}",
+            f"here it is:\n\n`{HEX64}`\n\nthanks, now continue with the deploy as we discussed",
+            f"Rotated.\n- {HEX64}\nUse it for the preview environment from now on please",
+        ],
+    )
+    def test_lone_hex_is_redacted(self, text: str) -> None:
+        r = redact(text)
+        assert HEX64 not in r.text
+        assert r.kinds == {"hex_token": 1}, r.text
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            f"sha256: {HEX64}",
+            f"{HEX64}  dist/app.tar.gz",
+            f"SHA256 checksum:\n{HEX64}",
+            f"{HEX64} is the commit",
+            "The release artifact built from main yesterday has the value "
+            f"{HEX64} which matches what the upstream mirror published.",
+        ],
+    )
+    def test_digests_survive(self, text: str) -> None:
         assert redact_text(text) == text
 
 
@@ -743,13 +1074,37 @@ class TestLinearTime:
             "Cookie: " + "a=b;" * 50000,
             "password: a(" * 20000,
             '\\"password\\":\\"' * 20000,
+            # round 3: a call / subscript value with a long run of closers
+            "token: f[" + "]" * 20000 + "!",
+            "token=f(" + ")" * 20000 + "a",
+            "curl -b x " * 5000,
+            "-b a=b " * 5000,
+            "curl \\\n -b a=b " * 5000,
+            "\\" + " " * 60 + "\n" * 2 + "curl -b " * 5000,
+            f"use {HEX64} " * 2000,
+            "| password | x |\n" * 5000,
+            "| a |\n" + " " * 20000 + "x",
+            "| a |\n|" + "-" * 10000 + " " * 10000 + "x",
+            "https://" + "a1" * 10000 + "@h",
+            "**password:** " * 10000,
         ],
         ids=lambda t: repr(t[:12]),
     )
-    def test_pathological_input_is_fast(self, text: str) -> None:
-        started = time.perf_counter()
-        redact(text)
-        assert time.perf_counter() - started < 0.2
+    def test_pathological_input_is_linear(self, text: str) -> None:
+        """Doubling the input at most about doubles the time.
+
+        A ratio, not a wall-clock bound, so a slow runner cannot fail it; a
+        quadratic pattern quadruples. Each size is timed best-of-three.
+        """
+        small = min(_timed(text) for _ in range(3))
+        large = min(_timed(text * 2) for _ in range(3))
+        assert large < max(3 * small, 0.05), (small, large)
+
+
+def _timed(text: str) -> float:
+    started = time.perf_counter()
+    redact(text)
+    return time.perf_counter() - started
 
 
 class TestVersion:
@@ -761,4 +1116,4 @@ class TestVersion:
         of the session-text rule version, so the bump re-projects every
         stored session with the new rules.
         """
-        assert (REDACTION_VERSION, pattern_fingerprint()) == ("3", "0c91b10be18b955b")
+        assert (REDACTION_VERSION, pattern_fingerprint()) == ("4", "3321d2f8f3c8749f")

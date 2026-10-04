@@ -19,6 +19,8 @@ from neura.telemetry.session_text import (
     MAX_UNIT_CHARS,
     RULE_VERSION,
     SPEAKERS,
+    TEXT_EVENT_FILTER_SQL,
+    TEXT_EVENT_TYPES,
     SessionContext,
     extract_units,
     extraction_fingerprint,
@@ -64,6 +66,40 @@ def claude_assistant(*blocks: dict, **extra: Any) -> dict:
         "type": "assistant",
         "uuid": "00000000-0000-0000-0000-0000000000a2",
         "message": {"model": "claude-opus-4-7", "content": list(blocks)},
+        **extra,
+    }
+
+
+def claude_queued(
+    prompt: Any, *, origin: dict | None = None, mode: str = "prompt", **extra: Any
+) -> dict:
+    """A prompt typed while a turn ran: Claude Code writes only this attachment line."""
+    attachment: dict[str, Any] = {
+        "type": "queued_command",
+        "prompt": prompt,
+        "source_uuid": "8c7c43cc-6497-4472-b438-c53aa75aa952",
+        "commandMode": mode,
+        "timestamp": "2026-09-19T15:52:53.751Z",
+    }
+    if origin is not None:
+        attachment["origin"] = origin
+    return {
+        "parentUuid": "ada0034e-6349-411c-80c5-6a7aa27ba135",
+        "isSidechain": False,
+        "attachment": attachment,
+        "type": "attachment",
+        "uuid": "f13c82f1-843f-444a-ac21-34e0b89f4a80",
+        "timestamp": "2026-09-19T15:52:53.751Z",
+        "rendered": [
+            {
+                "content": "<system-reminder>\nThe user sent a new message while you were "
+                f"working:\n{prompt}\n</system-reminder>"
+            }
+        ],
+        "sessionId": "1114945d-3eee-4624-9a55-6f7f41e124f4",
+        "userType": "external",
+        "entrypoint": "cli",
+        "gitBranch": "HEAD",
         **extra,
     }
 
@@ -235,6 +271,63 @@ class TestClaude:
     def test_other_event_types_ignored(self) -> None:
         assert extract_units("system_message", {"type": "system", "content": "x"}, CLAUDE) == []
         assert extract_units("hook_event", {"type": "attachment"}, CLAUDE) == []
+
+
+class TestClaudeQueuedPrompt:
+    """Review round 3: prompts typed while Claude is busy exist only as attachments."""
+
+    def test_human_queued_prompt_is_human(self) -> None:
+        payload = claude_queued("use subagents", origin={"kind": "human"})
+        assert extract_units("attachment", payload, CLAUDE) == [("human", "use subagents")]
+
+    def test_block_list_prompt_without_origin(self) -> None:
+        """Older Claude Code writes the prompt as blocks and no origin."""
+        payload = claude_queued(
+            [{"type": "text", "text": "use opus for all subagents from here on please"}]
+        )
+        assert extract_units("attachment", payload, CLAUDE) == [
+            ("human", "use opus for all subagents from here on please")
+        ]
+
+    def test_queued_prompt_is_redacted(self) -> None:
+        payload = claude_queued(f"rotate it, the new one is {GHP}", origin={"kind": "human"})
+        (unit,) = project_event("attachment", payload, CLAUDE)
+        assert unit.speaker == "human" and GHP not in unit.text and unit.redaction_hits == 1
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            claude_queued(
+                '<agent-message from="evidence-877">\nPR #877 preview env is gone',
+                origin={"kind": "peer"},
+            ),
+            claude_queued(
+                "<task-notification>agent finished</task-notification>",
+                origin={"kind": "task-notification"},
+                mode="task-notification",
+            ),
+            claude_queued('<agent-message from="x">hi</agent-message>'),
+            claude_queued("<system-reminder>env</system-reminder>", origin={"kind": "human"}),
+            claude_queued("ls -la", origin={"kind": "human"}, mode="bash"),
+            claude_queued("   ", origin={"kind": "human"}),
+            {"type": "attachment", "attachment": {"type": "hook_success", "content": "ok"}},
+        ],
+    )
+    def test_non_human_attachments_dropped(self, payload: dict) -> None:
+        assert extract_units("attachment", payload, CLAUDE) == []
+
+    def test_sidechain_echo_dropped_in_parent(self) -> None:
+        payload = claude_queued("use subagents", origin={"kind": "human"}, isSidechain=True)
+        assert extract_units("attachment", payload, CLAUDE) == []
+
+    def test_bare_slash_command_dropped(self) -> None:
+        envelope = "<command-name>/clear</command-name><command-args></command-args>"
+        payload = claude_queued(envelope, origin={"kind": "human"})
+        assert extract_units("attachment", payload, CLAUDE) == []
+
+    def test_attachment_lines_reach_the_projection(self) -> None:
+        assert "attachment" in TEXT_EVENT_TYPES
+        assert "queued_command" in TEXT_EVENT_FILTER_SQL
 
 
 # ---------------------------------------------------------------- Codex
@@ -531,10 +624,13 @@ class TestRuleVersion:
         The fingerprint covers this module and the shared classifier rules it
         reuses (``prompt_classifier.classify_message`` / ``extract_user_text``
         and its prefix sets, ``chat_network.INJECT_PREFIXES`` /
-        ``looks_like_system_prompt``). An edit there for another feature still
-        changes stored attribution, so it must re-project stored sessions.
+        ``looks_like_system_prompt``), plus the SQL prefilter and copy / child
+        rules the projection applies (``TEXT_EVENT_FILTER_SQL``,
+        ``CODEX_COPY_TYPES``, ``CHILD_KINDS``). An edit there for another
+        feature still changes stored attribution, so it must re-project
+        stored sessions.
         """
-        assert (EXTRACTION_VERSION, extraction_fingerprint()) == ("2", "e2530484186bd328")
+        assert (EXTRACTION_VERSION, extraction_fingerprint()) == ("3", "81e52948682996fd")
 
     def test_speakers_match_the_migration_check(self) -> None:
         root = Path(__file__).resolve().parents[1]

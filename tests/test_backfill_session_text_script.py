@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import sys
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -95,3 +96,63 @@ async def test_exit_code(
     assert await script._amain(argv) == code
     assert calls == (["incremental"] if "--incremental" in argv else ["backfill"])
     assert conn.closed
+
+
+@pytest.mark.parametrize(
+    ("argv", "expected"),
+    [
+        ([], {"since": None, "batch_size": 50, "rebuild": False, "restart": False}),
+        (["--rebuild", "--restart"], {"since": None, "rebuild": True, "restart": True}),
+        (
+            ["--since", "2026-09-01", "--batch-size", "7"],
+            {"since": datetime(2026, 9, 1, tzinfo=UTC), "batch_size": 7, "rebuild": False},
+        ),
+        (
+            ["--rebuild", "--since", "2026-09-01"],
+            {"since": datetime(2026, 9, 1, tzinfo=UTC), "rebuild": True, "restart": False},
+        ),
+    ],
+)
+async def test_backfill_flags_reach_run_backfill(
+    script: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    argv: list[str],
+    expected: dict[str, Any],
+) -> None:
+    """Review round 3: a dropped ``--rebuild`` / ``--restart`` / ``--since`` must fail here."""
+    seen: dict[str, Any] = {}
+
+    async def connect(*_: Any, **__: Any) -> _Conn:
+        return _Conn()
+
+    async def fake_backfill(_conn: Any, **kwargs: Any) -> dict[str, Any]:
+        seen.update(kwargs)
+        return {"status": "completed", "errors": 0}
+
+    monkeypatch.setenv("TELEMETRY_DATABASE_URL", "postgresql://u:p@localhost:5432/t")
+    monkeypatch.setattr(script.asyncpg, "connect", connect)
+    monkeypatch.setattr(script, "run_backfill", fake_backfill)
+    assert await script._amain(argv) == 0
+    for key, value in expected.items():
+        assert seen[key] == value, key
+    assert callable(seen["progress"])
+
+
+async def test_incremental_flags_reach_run_incremental(
+    script: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: dict[str, Any] = {}
+
+    async def connect(*_: Any, **__: Any) -> _Conn:
+        return _Conn()
+
+    async def fake_incremental(_conn: Any, **kwargs: Any) -> dict[str, Any]:
+        seen.update(kwargs)
+        return {"status": "completed", "errors": 0}
+
+    monkeypatch.setenv("TELEMETRY_DATABASE_URL", "postgresql://u:p@localhost:5432/t")
+    monkeypatch.setattr(script.asyncpg, "connect", connect)
+    monkeypatch.setattr(script, "run_incremental", fake_incremental)
+    argv = ["--incremental", "--lookback-hours", "5", "--batch-size", "9"]
+    assert await script._amain(argv) == 0
+    assert seen == {"lookback_hours": 5, "batch_size": 9}

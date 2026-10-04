@@ -47,8 +47,6 @@ import { TranscriptsTabs } from "./_components/transcripts-tabs";
 
 export default function TranscriptsPage() {
   const [scope, setScope] = useState<TranscriptScope>("team");
-  const { data, error, mutate } = useTelemetryRepos({ scope });
-  const { data: teamData } = useTelemetryTeam();
   const [query, setQuery] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
   // Seeded once, at mount: recomputing `since` every render would re-key the
@@ -56,6 +54,12 @@ export default function TranscriptsPage() {
   const [facets, setFacets] = useState<SessionFacetValue>(() =>
     defaultSessionFacets(),
   );
+  // A teammate filter means nothing under Mine; the rail hides it there, so
+  // the queries must not carry it either. The repo rollup follows it too, so
+  // the Repo facet counts the selected teammate's sessions.
+  const userId = scope === "team" ? facets.userId : undefined;
+  const { data, error, mutate } = useTelemetryRepos({ scope, userId });
+  const { data: teamData } = useTelemetryTeam();
 
   useEffect(() => {
     const handle = window.setTimeout(() => setDebouncedQuery(query.trim()), 250);
@@ -73,8 +77,13 @@ export default function TranscriptsPage() {
     searching && !windowTouched ? { ...facets, since: undefined } : facets;
 
   function handleFacetsChange(next: SessionFacetValue) {
-    if (next.since !== railValue.since) setWindowTouched(true);
-    setFacets(next);
+    // The rail hands back `railValue` patched, so while searching with an
+    // untouched window its `since` is the search's `undefined`. Only a real
+    // window pick may replace the list's own default window; any other facet
+    // change keeps it, or clearing the query would show all time.
+    const touched = next.since !== railValue.since;
+    if (touched) setWindowTouched(true);
+    setFacets(touched ? next : { ...next, since: facets.since });
   }
   const repos = data?.repos ?? [];
   const rolloutPending = Boolean(error && error.status === 404);
@@ -84,9 +93,6 @@ export default function TranscriptsPage() {
   // narrowing in play.
   const windowOnly =
     narrowed && Boolean(facets.since) && countActiveFacets(facets) === 0;
-  // A teammate filter means nothing under Mine; the rail hides it there, so
-  // the queries must not carry it either.
-  const userId = scope === "team" ? facets.userId : undefined;
   const searchFilters: FamilySearchFilters = {
     scope,
     userId,
@@ -177,7 +183,7 @@ export default function TranscriptsPage() {
               key={`${debouncedQuery}::${scope}::${facetKey(railValue)}`}
               query={debouncedQuery}
               filters={searchFilters}
-              narrowed={isNarrowed(railValue)}
+              narrowed={isNarrowed(railValue, "search")}
             />
           ) : (
             <SessionsList

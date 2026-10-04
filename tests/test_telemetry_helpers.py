@@ -18,13 +18,13 @@ from neura.db.repositories.telemetry_repo import (
     _TOOL_CLASS_NAMES,
     _TOOL_NAME_SQL,
     TelemetrySessionRepository,
-    _ilike_contains_pattern,
     _is_query_canceled,
     _is_undefined_table,
     _payload_for_jsonb,
     _sanitize_for_jsonb,
     _tool_class_clause,
 )
+from neura.db.repositories.telemetry_session_text_repo import _ilike_contains_pattern
 
 
 def _decoded(rendered: str) -> dict:

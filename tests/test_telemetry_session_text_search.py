@@ -28,6 +28,7 @@ from neura.db.repositories.telemetry_session_text_repo import (
     parse_headline,
     window_snippet,
 )
+from neura.telemetry.session_text import RULE_VERSION
 
 GHP = "ghp_" + "aB3dE5fG7hI9jK1lM3nO5pQ7rS9tU1vW3xY5"
 
@@ -119,7 +120,12 @@ class _StubRepo(TelemetrySessionTextRepository):
         self.calls.append((query, args))
         if self.raises is not None:
             raise self.raises
-        return [self.tail if "FROM telemetry_events e" in query.split("\n")[0] else self.l1]
+        if "FROM telemetry_events e" not in query.split("\n")[0]:
+            return [self.l1]
+        # The tail SQL: ``seq > cursor`` ... ``LIMIT n`` — honour both so the
+        # batching loop sees what Postgres would hand it.
+        cursor, batch = args[1], args[-1]
+        return [[r for r in self.tail if r["seq"] > cursor][:batch]]
 
 
 def _l1_row(seq: int, text: str, headline: str = "") -> dict:
@@ -206,11 +212,42 @@ class TestInSessionSplit:
         assert GHP not in found.rows[0]["snippet"]
         assert "[REDACTED:" in found.rows[0]["snippet"]
 
-    async def test_tail_hit_inside_a_secret_has_no_highlight(self) -> None:
+    async def test_tail_hit_inside_a_secret_is_not_a_hit(self) -> None:
         repo = _StubRepo(watermark=-1, tail=[_tail_row(2, f"use {GHP}")])
         found = await repo.search_in_session(session_id="s1", query=GHP[4:14])
-        assert GHP[4:14] not in found.rows[0]["snippet"]
-        assert found.rows[0]["snippet_offset"] == -1
+        assert found.rows == []
+        assert found.resume_after_seq is None
+
+    async def test_secret_prefix_guesses_learn_nothing(self) -> None:
+        """Growing a guessed prefix one character at a time never gets a hit."""
+        repo = _StubRepo(watermark=-1, tail=[_tail_row(2, f"export GH={GHP} and deploy")])
+        for n in range(6, len(GHP) + 1, 3):
+            found = await repo.search_in_session(session_id="s1", query=GHP[:n])
+            assert found.rows == [], GHP[:n]
+        # Text outside the secret still finds the event.
+        found = await repo.search_in_session(session_id="s1", query="deploy")
+        assert [r["seq"] for r in found.rows] == [2]
+
+    async def test_dropped_tail_rows_do_not_end_the_page_early(self) -> None:
+        """Raw matches inside secrets are skipped; later real hits still fill the page."""
+        tail = [_tail_row(seq, f"token {GHP}") for seq in range(1, 6)]
+        tail += [_tail_row(seq, f"real ghp_ mention {seq}") for seq in (6, 7, 8)]
+        repo = _StubRepo(watermark=-1, tail=tail)
+        found = await repo.search_in_session(session_id="s1", query="ghp_", limit=2)
+        assert [r["seq"] for r in found.rows] == [6, 7]
+        # Batches resumed after the last raw seq read, not after the last hit.
+        assert [args[1] for _, args in repo.calls] == [-1, 2, 4, 6]
+        assert found.resume_after_seq is None
+
+    async def test_batch_bound_returns_a_resume_cursor(self) -> None:
+        from neura.db.repositories.telemetry_session_text_repo import MAX_TAIL_BATCHES
+
+        tail = [_tail_row(seq, f"token {GHP}") for seq in range(1, 200)]
+        repo = _StubRepo(watermark=-1, tail=tail)
+        found = await repo.search_in_session(session_id="s1", query=GHP[:8], limit=3)
+        assert found.rows == []
+        assert len(repo.calls) == MAX_TAIL_BATCHES
+        assert found.resume_after_seq == 3 * MAX_TAIL_BATCHES
 
     async def test_l1_row_without_source_event_is_skipped(self) -> None:
         row = _l1_row(3, "deploy") | {"event_id": None}
@@ -230,12 +267,75 @@ class TestInSessionSplit:
             await repo.search_in_session(session_id="s1", query="deploy")
 
 
+class UndefinedTableError(Exception):
+    """Stands in for asyncpg's ``UndefinedTableError`` (matched by name)."""
+
+
 class TestFamilySearchNoDb:
     async def test_short_query_is_skipped(self) -> None:
         repo = _StubRepo(watermark=-1)
         found = await repo.search_families(query="x")
         assert found.scan == "skipped"
         assert repo.calls == []
+
+    async def test_statement_timeout_is_timed_out(self) -> None:
+        repo = _StubRepo(watermark=-1, raises=QueryCanceledError("canceling statement"))
+        found = await repo.search_families(query="alembic lock")
+        assert found.scan == "timed_out"
+        assert found.hits == []
+        assert found.total == 0
+
+    async def test_unmigrated_table_is_unavailable(self) -> None:
+        repo = _StubRepo(watermark=-1, raises=UndefinedTableError("relation does not exist"))
+        found = await repo.search_families(query="alembic lock")
+        assert found.scan == "unavailable"
+        assert found.hits == []
+
+    async def test_other_errors_propagate(self) -> None:
+        repo = _StubRepo(watermark=-1, raises=RuntimeError("boom"))
+        with pytest.raises(RuntimeError, match="boom"):
+            await repo.search_families(query="alembic lock")
+
+
+class _UnmigratedRepo(TelemetrySessionTextRepository):
+    """Every L1 read fails as on a database without migration 024."""
+
+    def __init__(self, tail: list[dict]) -> None:
+        self.tail = tail
+
+    async def _execute(self, query, args=()):  # type: ignore[override]
+        raise UndefinedTableError("relation telemetry_session_text_state does not exist")
+
+    async def _timed(self, statements, *, timeout_ms):  # type: ignore[override]
+        (query, args) = statements[0]
+        if "FROM telemetry_events e" not in query.split("\n")[0]:
+            raise UndefinedTableError("relation telemetry_session_text does not exist")
+        return [[r for r in self.tail if r["seq"] > args[1]][: args[-1]]]
+
+
+class TestInSessionUnmigrated:
+    async def test_missing_state_table_reads_as_unprojected(self) -> None:
+        repo = _UnmigratedRepo(tail=[])
+        assert await repo.projected_seq("s1") == -1
+
+    async def test_falls_back_to_the_tail(self) -> None:
+        repo = _UnmigratedRepo(tail=[_tail_row(4, "deploy failed")])
+        found = await repo.search_in_session(session_id="s1", query="deploy")
+        assert found.scan == "complete"
+        assert [r["seq"] for r in found.rows] == [4]
+
+    async def test_l1_read_on_missing_table_is_empty(self) -> None:
+        repo = _UnmigratedRepo(tail=[])
+        rows = await repo._l1_hits(
+            session_id="s1",
+            needle="deploy",
+            pattern="%deploy%",
+            after_seq=-1,
+            watermark=10,
+            limit=5,
+            timeout_ms=1000,
+        )
+        assert rows == []
 
 
 # ------------------------------------------------------------- integration
@@ -349,13 +449,25 @@ class _Seed:
             "'abhirupghosh', %s, 'main', %s)",
             (sid, seq, family, speaker, at or T0 + timedelta(minutes=seq), user, tool, repo, text),
         )
-
-    async def watermark(self, sid: str, family: str, projected_seq: int) -> None:
+        # Projected under the current rules, up to this unit at least.
         await self.pool.execute(
             "INSERT INTO telemetry_session_text_state (session_id, family_root_session_id, "
             "root_complete, projected_seq, rule_version) VALUES (%s::uuid, %s::uuid, TRUE, %s, "
-            "'test')",
-            (sid, family, projected_seq),
+            "%s) ON CONFLICT (session_id) DO UPDATE SET projected_seq = "
+            "GREATEST(telemetry_session_text_state.projected_seq, EXCLUDED.projected_seq)",
+            (sid, family, seq, RULE_VERSION),
+        )
+
+    async def watermark(
+        self, sid: str, family: str, projected_seq: int, *, rule_version: str = RULE_VERSION
+    ) -> None:
+        await self.pool.execute(
+            "INSERT INTO telemetry_session_text_state (session_id, family_root_session_id, "
+            "root_complete, projected_seq, rule_version) VALUES (%s::uuid, %s::uuid, TRUE, %s, "
+            "%s) ON CONFLICT (session_id) DO UPDATE SET projected_seq = EXCLUDED.projected_seq, "
+            "family_root_session_id = EXCLUDED.family_root_session_id, "
+            "rule_version = EXCLUDED.rule_version",
+            (sid, family, projected_seq, rule_version),
         )
 
 
@@ -443,6 +555,40 @@ class TestFamilySearchAgainstPostgres:
         assert await roots(branch="other") == set()
         assert await roots(since=T0 + timedelta(days=1)) == {theirs}
         assert await roots(until=T0 + timedelta(days=1)) == {mine}
+
+    async def test_repo_filter_matches_extra_repos(self, db: Any) -> None:
+        """Same repo predicate as the session list: primary OR an extra repo."""
+        seed = _Seed(db)
+        primary = await seed.session(repo="neura")
+        extra = await seed.session(repo="company-brain")
+        await seed.unit(primary, 1, "cross repo refactor", family=primary)
+        await seed.unit(extra, 1, "cross repo refactor", family=extra, repo="company-brain")
+        await db.execute(
+            "INSERT INTO telemetry_session_repos (session_id, repo_owner, repo_name, role) "
+            "VALUES (%s::uuid, 'abhirupghosh', 'neura', 'extra')",
+            (extra,),
+        )
+        repo = TelemetrySessionTextRepository(db)
+        found = await repo.search_families(
+            query="refactor", filters=FamilySearchFilters(repo_name="Neura")
+        )
+        assert {h.family_root_session_id for h in found.hits} == {primary, extra}
+        only = await repo.search_families(
+            query="refactor", filters=FamilySearchFilters(repo_name="company-brain")
+        )
+        assert {h.family_root_session_id for h in only.hits} == {extra}
+
+    async def test_rows_from_older_rules_are_not_served(self, db: Any) -> None:
+        seed = _Seed(db)
+        fresh = await seed.session()
+        stale = await seed.session()
+        await seed.unit(fresh, 1, "rotate the infisical token", family=fresh)
+        await seed.unit(stale, 1, "rotate the infisical token", family=stale)
+        await seed.watermark(stale, stale, 1, rule_version="e1+r3")
+        repo = TelemetrySessionTextRepository(db)
+        found = await repo.search_families(query="infisical token")
+        assert [h.family_root_session_id for h in found.hits] == [fresh]
+        assert found.total == 1
 
     async def test_has_pr_is_family_level(self, db: Any) -> None:
         seed = _Seed(db)
@@ -542,6 +688,33 @@ class TestInSessionSearchAgainstPostgres:
         assert [r["seq"] for r in first.rows] == [1, 2]
         rest = await repo.search_in_session(session_id=sid, query="deploy", after_seq=2)
         assert [r["seq"] for r in rest.rows] == [3, 4, 5]
+
+    async def test_stale_rule_session_falls_back_to_the_raw_tail(self, db: Any) -> None:
+        seed = _Seed(db)
+        sid = await seed.session()
+        # Stored under older rules: the L1 row still holds the token.
+        await seed.unit(sid, 1, f"deploy with {GHP}", family=sid, with_event=False)
+        await seed.event(sid, 1, "user_message", {"text": f"deploy with {GHP}"})
+        await seed.watermark(sid, sid, 1, rule_version="e1+r3")
+        repo = TelemetrySessionTextRepository(db)
+        assert await repo.projected_seq(sid) == -1
+        found = await repo.search_in_session(session_id=sid, query="deploy")
+        assert [r["seq"] for r in found.rows] == [1]
+        assert found.rows[0]["speaker"] is None  # read from the raw event
+        assert GHP not in found.rows[0]["snippet"]
+        guess = await repo.search_in_session(session_id=sid, query=GHP[:10])
+        assert guess.rows == []
+
+    async def test_purged_source_events_do_not_shorten_the_page(self, db: Any) -> None:
+        seed = _Seed(db)
+        sid = await seed.session()
+        await seed.unit(sid, 1, "deploy one", family=sid, with_event=False)
+        for seq in (2, 3, 4):
+            await seed.unit(sid, seq, f"deploy step {seq}", family=sid)
+        await seed.watermark(sid, sid, 4)
+        repo = TelemetrySessionTextRepository(db)
+        first = await repo.search_in_session(session_id=sid, query="deploy", limit=2)
+        assert [r["seq"] for r in first.rows] == [2, 3]
 
     async def test_watermark_defaults_to_unprojected(self, db: Any) -> None:
         seed = _Seed(db)

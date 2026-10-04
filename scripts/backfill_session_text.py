@@ -24,7 +24,7 @@ Usage:
     infisical run -- uv run python scripts/backfill_session_text.py --incremental
 
 ``TELEMETRY_DATABASE_URL`` is required (telemetry migration 024 applied:
-``uv run alembic -c alembic_telemetry.ini upgrade head``).
+``infisical run -- uv run alembic -c alembic_telemetry.ini upgrade head``).
 """
 
 from __future__ import annotations

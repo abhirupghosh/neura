@@ -420,6 +420,13 @@ def _users() -> AsyncMock:
     ]
     users.list_active_profiles.return_value = rows
     users.list_profiles.return_value = rows
+    users.list_all_profiles.return_value = [
+        *({**row, "is_active": True} for row in rows),
+        # Deactivated, and named only by the email local-part search falls back to.
+        {"id": "user-9", "name": "", "email": "former@x.ai", "is_active": False},
+        {"id": "user-7", "name": "Sam", "email": "sam.a@x.ai", "is_active": True},
+        {"id": "user-8", "name": "Sam", "email": "sam.b@x.ai", "is_active": True},
+    ]
     return users
 
 
@@ -534,3 +541,65 @@ def test_transcript_url_deep_links_seq_and_query() -> None:
         "sess-1", kind="human_root", parent_external_id=None, seq=7, query="a b&c"
     )
     assert url == "https://neura.abhirupghosh.com/transcripts/sess-1?seq=7&q=a+b%26c"
+
+
+async def _owner_for(mcp: Any, user: str, users: Any = None) -> Any:
+    text = AsyncMock()
+    text.search_families.return_value = _family_result()
+    fn = _tool(mcp, "search_transcripts")
+    ctx = _ctx(session_text=text, sessions=_sessions_repo(), user_repo=users or _users())
+    with _install_scope(auth=_user_auth(), ctx=ctx):
+        result = await fn(query="drogo", user=user)
+    if "error" in result:
+        return result["error"]
+    return text.search_families.await_args.kwargs["filters"].user_id
+
+
+async def test_search_transcripts_user_me_is_the_caller(mcp: Any) -> None:
+    assert await _owner_for(mcp, "me") == "user-1"
+
+
+async def test_search_transcripts_accepts_values_search_returns(mcp: Any) -> None:
+    """``owner_user_id`` and ``owner`` of a hit, even for a deactivated owner."""
+    uuid_id = "0b1c2d3e-4f50-4172-8394-a5b6c7d8e9f0"
+    assert await _owner_for(mcp, uuid_id) == uuid_id
+    assert await _owner_for(mcp, "user-9") == "user-9"
+    # A user with no name is labelled by their email local-part.
+    assert await _owner_for(mcp, "former") == "user-9"
+    assert await _owner_for(mcp, "JORDAN") == "user-2"
+
+
+async def test_search_transcripts_ambiguous_name_is_invalid(mcp: Any) -> None:
+    error = await _owner_for(mcp, "Sam")
+    assert error["code"] == "invalid_input"
+    assert "2 do" in error["message"]
+
+
+async def test_search_transcripts_user_lookup_failure_is_external(mcp: Any) -> None:
+    users = _users()
+    users.list_all_profiles.side_effect = RuntimeError("main db down")
+    error = await _owner_for(mcp, "Jordan", users)
+    assert error["code"] == "users_unavailable"
+    assert error["category"] == "external"
+    assert "main db down" not in error["message"]
+
+
+async def test_search_transcripts_repo_round_trips_a_hit(mcp: Any) -> None:
+    """A hit's ``repo`` (``owner/name``) or ``repo_key`` fed back filters the same repo."""
+    text = AsyncMock()
+    text.search_families.return_value = _family_result()
+    fn = _tool(mcp, "search_transcripts")
+    ctx = _ctx(session_text=text, sessions=_sessions_repo(), user_repo=_users())
+    with _install_scope(auth=_user_auth(), ctx=ctx):
+        first = await fn(query="drogo")
+        (hit,) = first["hits"]
+        assert hit["repo"] == "abhirupghosh/neura"
+        assert hit["repo_key"] == "neura"
+        for value in (
+            hit["repo"],
+            hit["repo_key"],
+            "https://github.com/abhirupghosh/neura.git",
+        ):
+            await fn(query="drogo", repo=value)
+            f = text.search_families.await_args.kwargs["filters"]
+            assert f.repo_name == "neura", value

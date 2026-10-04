@@ -11,8 +11,10 @@ Kept, per tool:
 * **Claude Code** — human prompts (``user`` lines the productivity classifier
   calls ``human`` / ``slash``), the parent's brief in a subagent transcript
   (and a workflow harness's ``[Workflow harness …]`` brief in any transcript),
-  assistant ``text`` blocks, non-empty ``thinking`` blocks, and the
-  ``isCompactSummary`` line (a readable digest of the compacted history).
+  assistant ``text`` blocks, non-empty ``thinking`` blocks, the
+  ``isCompactSummary`` line (a readable digest of the compacted history), and
+  prompts typed while a turn was running (``queued_command`` attachments with
+  a human origin — no user line is written for those).
 * **Codex** — ``response_item`` messages only: role ``user`` prompts (human in
   an interactive root, the parent's brief in a child or headless run, or
   whenever it is a delegation / workflow harness envelope),
@@ -70,7 +72,7 @@ from neura.telemetry.rule_fingerprint import fingerprint
 #: Bump when extraction (what is kept, and as which speaker) changes — here or
 #: in the shared classifier rules this module reuses. ``tests`` pin
 #: :func:`extraction_fingerprint` to it, so an edit to either fails CI first.
-EXTRACTION_VERSION = "2"
+EXTRACTION_VERSION = "3"
 #: What a session's stored rows were produced by: extraction plus redaction
 #: rules. A session whose state carries another value is re-projected from
 #: scratch — on its next pass, or by the hourly job's bounded stale sweep
@@ -80,8 +82,33 @@ RULE_VERSION = f"{EXTRACTION_VERSION}+r{REDACTION_VERSION}"
 Speaker = Literal["human", "parent_agent", "assistant", "compaction", "reasoning"]
 SPEAKERS: tuple[Speaker, ...] = get_args(Speaker)
 
-#: Event types that can carry natural language (Grok reasoning arrives as ``raw_event``).
-TEXT_EVENT_TYPES = ("user_message", "assistant_message", "reasoning", "raw_event")
+#: Event types that can carry natural language (Grok reasoning arrives as
+#: ``raw_event``; a Claude prompt typed while a turn runs as an ``attachment``).
+TEXT_EVENT_TYPES = ("user_message", "assistant_message", "reasoning", "raw_event", "attachment")
+
+#: The SQL prefilter over ``telemetry_events e`` (on top of
+#: :data:`TEXT_EVENT_TYPES`) that leaves lines which cannot yield a unit in
+#: the database: Codex ``event_msg`` copies, ``raw_event`` lines other than Grok
+#: reasoning, attachments other than a queued prompt, Claude ``tool_result``
+#: user lines and assistant lines with no ``text`` / ``thinking`` block. It is
+#: part of what L1 keeps, so it lives here, under :func:`extraction_fingerprint`.
+TEXT_EVENT_FILTER_SQL = """
+  coalesce(e.payload->>'type', '') <> 'event_msg'
+  AND (e.type <> 'raw_event' OR e.payload->>'type' = 'reasoning')
+  AND (e.type <> 'attachment' OR e.payload->'attachment'->>'type' = 'queued_command')
+  AND (e.type <> 'user_message' OR (jsonb_typeof(e.payload->'message'->'content') = 'array'
+       AND e.payload->'message'->'content'->0->>'type' = 'tool_result') IS NOT TRUE)
+  AND (e.type <> 'assistant_message' OR (jsonb_typeof(e.payload->'message'->'content') = 'array'
+       AND NOT (e.payload->'message'->'content' @> '[{"type": "text"}]'
+                OR e.payload->'message'->'content' @> '[{"type": "thinking"}]')) IS NOT TRUE)
+"""
+
+#: Event types a forked Codex session replays from its parent (dropped as copies).
+CODEX_COPY_TYPES = ("user_message", "assistant_message", "reasoning")
+
+#: Session kinds that are always spawned by something: a family-root walk that
+#: tops out at one with no parent link yet is provisional, not a root.
+CHILD_KINDS = ("spawned_subagent", "workflow_agent", "workflow_run")
 
 #: Longest stored unit; longer text is split on whitespace into several units.
 MAX_UNIT_CHARS = 20_000
@@ -120,6 +147,8 @@ _COMMAND_ARGS_RE = re.compile(r"<command-args>(.*?)</command-args>", re.S)
 _TEAMMATE_RE = re.compile(r"^\s*<teammate-message\b[^>]*>(.*?)(?:</teammate-message>\s*)?$", re.S)
 _USER_QUERY_RE = re.compile(r"<user_query>(.*?)</user_query>", re.S | re.I)
 _COMPACTION_PREFIX = "this session is being continued"
+#: How a message another agent sent into a Claude session starts.
+_PEER_PREFIX = "<agent-message"
 
 
 @dataclass(frozen=True)
@@ -233,6 +262,29 @@ def _brief(text: str) -> str | None:
 # ---------------------------------------------------------------- Claude
 
 
+def _queued_prompt(payload: Mapping[str, Any]) -> list[tuple[Speaker, str]]:
+    """A prompt the user typed while a turn was running.
+
+    Claude Code stores it only as an ``attachment`` line (``attachment.type =
+    queued_command``) — no user line follows. Only a person's prompt counts:
+    ``commandMode = prompt`` and ``origin.kind = human`` (older versions
+    write no origin). Messages another agent sent (``origin.kind = peer``,
+    ``<agent-message …>``) and task notifications are dropped.
+    """
+    att = _as_dict(payload.get("attachment"))
+    if att.get("type") != "queued_command" or att.get("commandMode") != "prompt":
+        return []
+    origin = att.get("origin")
+    if origin is not None and _as_dict(origin).get("kind") != "human":
+        return []
+    prompt = att.get("prompt")
+    text = _join(_block_texts(prompt, frozenset({"text"})))
+    if not text or text.lower().startswith(_PEER_PREFIX) or is_harness_text(text):
+        return []
+    command = slash_command_text(text)
+    return [("human", command)] if command else []
+
+
 def _claude_units(
     event_type: str, payload: Mapping[str, Any], ctx: SessionContext
 ) -> list[tuple[Speaker, str]]:
@@ -240,6 +292,8 @@ def _claude_units(
     # subagent's own session.
     if not ctx.is_child and (payload.get("isSidechain") is True or payload.get("agentId")):
         return []
+    if event_type == "attachment":
+        return _queued_prompt(payload)
     if event_type == "user_message":
         text, is_tool_result = extract_user_text(payload)
         if is_tool_result or not text.strip():

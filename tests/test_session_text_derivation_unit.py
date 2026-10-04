@@ -1,0 +1,99 @@
+"""Unit tests for :mod:`neura.telemetry.session_text_derivation` that need no database.
+
+The projection itself is exercised against Timescale in
+``tests/test_telemetry_session_text_integration.py``; these pin the pure
+pieces that suite would otherwise only reach when a test database is set.
+"""
+
+from __future__ import annotations
+
+import asyncpg
+import pytest
+
+import neura.telemetry.session_text as session_text
+import neura.telemetry.session_text_derivation as std
+from neura.telemetry.session_text_derivation import TextSession, UnitRow
+
+
+def test_connection_errors_are_told_apart() -> None:
+    assert std._is_connection_error(asyncpg.ConnectionDoesNotExistError("x"))
+    assert std._is_connection_error(asyncpg.InterfaceError("connection is closed"))
+    assert std._is_connection_error(ConnectionResetError())
+    assert std._is_connection_error(asyncpg.AdminShutdownError("x"))
+    assert not std._is_connection_error(asyncpg.QueryCanceledError("statement timeout"))
+    assert not std._is_connection_error(asyncpg.DataError("invalid input"))
+    assert not std._is_connection_error(RuntimeError("x"))
+
+
+def _session(tool: str, kind: str, parent: str | None) -> TextSession:
+    return TextSession(
+        id="00000000-0000-0000-0000-000000000001",
+        user_id="u",
+        tool=tool,
+        external_session_id="ext",
+        kind=kind,
+        parent_external_id=parent,
+    )
+
+
+class TestSessionContext:
+    """Review round 3: who a fork's prompts are attributed to."""
+
+    def test_codex_user_fork_keeps_human_prompts(self) -> None:
+        """A Codex ``human_root`` naming a parent is a user fork, not a subagent."""
+        s = _session("codex", "human_root", "parent-ext")
+        assert s.context.is_child is False
+        assert s.context.agent_driven is False
+        assert s.context_key == "codex:0:0"
+
+    def test_claude_subagent_naming_a_parent_is_a_child(self) -> None:
+        s = _session("claude", "human_root", "parent-ext")
+        assert s.context.is_child is True
+        assert s.context_key == "claude:1:0"
+
+    def test_codex_spawned_subagent_is_a_child(self) -> None:
+        s = _session("codex", "spawned_subagent", "parent-ext")
+        assert s.context.is_child is True
+        assert s.context_key == "codex:1:0"
+
+    def test_codex_fork_prompt_is_stored_as_human(self) -> None:
+        payload = {
+            "type": "response_item",
+            "payload": {
+                "type": "message",
+                "role": "user",
+                "content": [{"type": "input_text", "text": "now try the other approach"}],
+            },
+        }
+        ctx = _session("codex", "human_root", "parent-ext").context
+        units = session_text.project_event("user_message", payload, ctx)
+        assert [(u.speaker, u.text) for u in units] == [("human", "now try the other approach")]
+
+
+class TestRulesLiveWithTheExtraction:
+    """Review round 3: the SQL prefilter and copy / child rules are fingerprinted."""
+
+    def test_events_query_applies_the_pinned_filter(self) -> None:
+        assert session_text.TEXT_EVENT_FILTER_SQL in std._EVENTS_SQL
+
+    def test_copy_and_child_rules_come_from_the_extraction_module(self) -> None:
+        assert std.CODEX_COPY_TYPES is session_text.CODEX_COPY_TYPES
+        assert std.CHILD_KINDS is session_text.CHILD_KINDS
+        assert not hasattr(std, "_CODEX_COPY_TYPES") and not hasattr(std, "_CHILD_KINDS")
+
+
+class TestUnitRow:
+    def test_columns_follow_the_row(self) -> None:
+        assert UnitRow._fields == std._UNIT_COLUMNS
+        assert std._UNIT_COLUMNS[-1] == "redaction_hits"
+        placeholders = std._UPSERT_UNIT_SQL.split("VALUES (")[1].split(")")[0]
+        assert placeholders.count("$") == len(UnitRow._fields)
+        assert "$1::uuid" in placeholders and "$4::uuid" in placeholders
+
+
+@pytest.mark.parametrize(
+    ("deadline", "past"),
+    [(None, False), (0.0, True), (float("inf"), False)],
+)
+def test_past_deadline(deadline: float | None, past: bool) -> None:
+    assert std._past(deadline) is past

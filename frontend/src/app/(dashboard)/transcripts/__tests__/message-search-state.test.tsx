@@ -501,6 +501,102 @@ describe("cross-session search — paging", () => {
   });
 });
 
+describe("cross-session search — page overlap", () => {
+  it("shows a family that slid across the page boundary once", async () => {
+    const s2 = makeHit({ family_root_session_id: "s2", session: { ...makeHit().session, id: "s2" } });
+    const s3 = makeHit({ family_root_session_id: "s3", session: { ...makeHit().session, id: "s3" } });
+    mockMessageSearchResolver = (opts: UseTelemetryMessageSearchOptions) =>
+      opts.cursor === "cursor-page-2"
+        ? { hits: [s2, s3], next_cursor: null, body_scan: "complete", total: 3 }
+        : { hits: [makeHit(), s2], next_cursor: "cursor-page-2", body_scan: "complete", total: 3 };
+    await mount(<TranscriptsPage />);
+    await typeMessageSearch("inspect");
+    const loadMore = Array.from(container.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("Load more"),
+    );
+    await click(loadMore ?? null);
+
+    const titles = Array.from(
+      container.querySelectorAll("[data-testid='transcripts-message-search-hit']"),
+    );
+    expect(titles).toHaveLength(3);
+  });
+
+  it("keys matches by unit, so two units of one event both render", async () => {
+    const base = makeHit().matches![0];
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    await searchWith({
+      hits: [
+        makeHit({
+          matches: [
+            { ...base, unit_index: 0, speaker: "reasoning", snippet: "thinking about inspect" },
+            { ...base, unit_index: 1, speaker: "assistant", snippet: "inspect done" },
+          ],
+        }),
+      ],
+      next_cursor: null,
+      body_scan: "complete",
+    });
+    const matches = container.querySelectorAll("[data-testid='search-hit-match']");
+    expect(matches).toHaveLength(2);
+    const duplicateKey = consoleError.mock.calls.some((args) =>
+      args.some((arg) => typeof arg === "string" && arg.includes("same key")),
+    );
+    consoleError.mockRestore();
+    expect(duplicateKey).toBe(false);
+  });
+});
+
+describe("cross-session search — facets and the list underneath", () => {
+  async function clearSearch(): Promise<void> {
+    await typeMessageSearch("");
+  }
+
+  it("keeps the list's default window when another facet changes mid-search", async () => {
+    await mount(<TranscriptsPage />);
+    const listSince = sessionsCalls[sessionsCalls.length - 1].since;
+    expect(listSince).toBeDefined();
+    await typeMessageSearch("inspect");
+    // Search runs all time; changing the tool must not adopt that.
+    await click(container.querySelector("[data-testid='session-facet-tool-codex']"));
+    expect(messageSearchCalls[messageSearchCalls.length - 1].since).toBeUndefined();
+    await clearSearch();
+
+    const last = sessionsCalls[sessionsCalls.length - 1];
+    expect(last.tool).toBe("codex");
+    expect(last.since).toBe(listSince);
+  });
+
+  it("drops a search-only Speaker filter from the list's narrowing", async () => {
+    await mount(<TranscriptsPage />);
+    await typeMessageSearch("inspect");
+    await click(container.querySelector("[data-testid='session-facet-speaker-human']"));
+    expect(messageSearchCalls[messageSearchCalls.length - 1].speakers).toEqual(["human"]);
+    await clearSearch();
+
+    // Only the default window narrows the (empty) list: it is blamed, not
+    // an invisible Speaker filter.
+    const empty = container.querySelector("[data-testid='transcripts-filtered-empty']");
+    expect(empty?.getAttribute("data-window-only")).toBe("true");
+    expect(
+      container.querySelector("[data-testid='session-facets-mobile-toggle']")?.textContent,
+    ).toBe("Filters (0)");
+  });
+
+  it("counts repos for the selected teammate", async () => {
+    await mount(<TranscriptsPage />);
+    expect(reposCalls[reposCalls.length - 1].userId).toBeUndefined();
+    const jordan = Array.from(
+      container.querySelectorAll("[data-testid='session-facet-person-member']"),
+    ).find((el) => el.textContent === "Jordan");
+    await click(jordan ?? null);
+    expect(reposCalls[reposCalls.length - 1]).toEqual({ scope: "team", userId: "user-2" });
+
+    await click(container.querySelector("[data-testid='transcripts-scope-mine']"));
+    expect(reposCalls[reposCalls.length - 1]).toEqual({ scope: "mine", userId: undefined });
+  });
+});
+
 describe("cross-session search — complete / skipped / unavailable", () => {
   it("renders no partial chrome for a complete scan", async () => {
     await searchWith({ hits: [makeHit()], next_cursor: null, body_scan: "complete" });

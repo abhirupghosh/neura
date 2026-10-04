@@ -58,12 +58,13 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import re
 import sys
 import time
 import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any
 
 import structlog
 from fastapi import FastAPI, Request
@@ -123,6 +124,7 @@ from neura.agent_workbench.storage import (
     is_private_r2_api_url,
 )
 from neura.config import get_settings
+from neura.server.api_telemetry import TranscriptScope
 from neura.server.mcp_auth import (
     MCP_MAX_REQUEST_BODY_SIZE,
     BearerAuthASGIMiddleware,
@@ -133,6 +135,7 @@ from neura.server.mcp_auth import (
     now_iso,
     unauthorized_response,
 )
+from neura.telemetry.session_text import Speaker as TranscriptSpeaker
 from neura.workbench.company_knowledge import (
     CompanyAgentClient,
     KnowledgeStoreClient,
@@ -292,28 +295,81 @@ def _parse_search_instant(value: str | None, *, field_name: str) -> datetime | N
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
 
 
+def _transcript_repo_key(repo: str | None) -> str | None:
+    """The ``repo`` filter as the bare repo name search matches on.
+
+    Hits label a repo ``owner/name``; sessions are attributed by name alone,
+    so an ``owner/`` prefix (or a GitHub URL's path) is dropped rather than
+    matching nothing.
+    """
+    key = (repo or "").strip().rstrip("/")
+    if key.endswith(".git"):
+        key = key[: -len(".git")]
+    if "/" in key:
+        key = key.rsplit("/", 1)[1]
+    return key or None
+
+
+_UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$")
+
+
 async def _resolve_transcript_owner(ctx: Any, user: str | None, *, caller_id: str) -> str | None:
-    """Map an MCP ``user`` argument (id, email, name or ``me``) to a user id."""
+    """Map an MCP ``user`` argument (id, email, name or ``me``) to a user id.
+
+    Accepts every value search itself hands back: ``owner_user_id`` passes
+    straight through as an id (as the REST ``user_id`` filter does — a
+    deactivated colleague's sessions stay searchable), and ``owner`` matches
+    a full name or, for users without one, the email local-part it falls
+    back to. Names match deactivated users too; an exact match among active
+    users wins a tie.
+    """
     if not user or not user.strip():
         return None
     needle = user.strip()
     if needle.lower() == "me":
         return caller_id
+    if _UUID_RE.match(needle):
+        return needle
     repo = getattr(ctx, "user_repo", None) if ctx is not None else None
-    rows = await repo.list_active_profiles() if repo is not None else []
+    if repo is None:
+        raise MCPToolError(
+            category="external",
+            code="users_unavailable",
+            message="The user directory is not configured; pass a user id or 'me'.",
+        )
+    try:
+        rows = await repo.list_all_profiles()
+    except Exception as exc:
+        logger.warning("workbench.transcripts.user_lookup_failed", exc_info=True)
+        raise MCPToolError(
+            category="external",
+            code="users_unavailable",
+            message="Could not look up users; retry, or pass a user id or 'me'.",
+            retry_after_s=5,
+        ) from exc
     lowered = needle.lower()
     for row in rows:
         if needle == str(row.get("id")) or lowered == str(row.get("email") or "").lower():
             return str(row["id"])
-    named = [row for row in rows if lowered == str(row.get("name") or "").strip().lower()]
+
+    def label_matches(row: dict[str, Any]) -> bool:
+        name = str(row.get("name") or "").strip().lower()
+        local = str(row.get("email") or "").split("@", 1)[0].lower()
+        return lowered == name or (bool(local) and lowered == local)
+
+    named = [row for row in rows if label_matches(row)]
+    if len(named) > 1:
+        # Prefer the one active match, when there is exactly one.
+        named = [row for row in named if row.get("is_active", True)] or named
     if len(named) == 1:
         return str(named[0]["id"])
     raise MCPToolError(
         category="client",
         code="invalid_input",
         message=(
-            f"No single active user matches user={needle!r}. Pass a user id, "
-            "an email, an exact name, or 'me'."
+            f"No single user matches user={needle!r}"
+            + (f" ({len(named)} do)" if named else "")
+            + ". Pass a user id (a hit's owner_user_id), an email, an exact name, or 'me'."
         ),
     )
 
@@ -2551,10 +2607,12 @@ def _build_mcp() -> MCPServer:
             "Results are session families (a root session and its subagents) "
             "ranked by best match, each with highlighted snippets, owner, repo, "
             "and Neura URLs (the family and each matching message). "
-            "scope='team' (default) or 'mine'; filters: user (id, email, name or "
-            "'me'), repo, branch, tool, speaker, since/until (ISO dates), has_pr, "
-            "days (lookback shorthand). body_scan='timed_out' means the query was "
-            "too broad — add words or filters. Requires a per-user bearer."
+            "scope='team' (default) or 'mine'; filters: user (a hit's "
+            "owner_user_id or owner, an email, or 'me'), repo (a hit's repo_key, "
+            "or its 'owner/name' repo), branch, tool, speaker, since/until (ISO "
+            "dates), has_pr, days (lookback shorthand). body_scan='timed_out' "
+            "means the query was too broad — add words or filters. Requires a "
+            "per-user bearer."
         ),
         annotations=_read_ann(title="Search transcripts"),
     )
@@ -2563,13 +2621,12 @@ def _build_mcp() -> MCPServer:
         query: str,
         limit: SmallLimitInt = 10,
         cursor: str | None = None,
-        scope: Literal["team", "mine"] = "team",
+        scope: TranscriptScope = "team",
         user: str | None = None,
         repo: str | None = None,
         branch: str | None = None,
         tool: str | None = None,
-        speaker: list[Literal["human", "parent_agent", "assistant", "compaction", "reasoning"]]
-        | None = None,
+        speaker: list[TranscriptSpeaker] | None = None,
         since: str | None = None,
         until: str | None = None,
         has_pr: bool = False,
@@ -2627,7 +2684,7 @@ def _build_mcp() -> MCPServer:
                 query=needle,
                 scope=scope,
                 owner_id=owner,
-                repo_key=(repo or "").strip() or None,
+                repo_key=_transcript_repo_key(repo),
                 branch=(branch or "").strip() or None,
                 tool=(tool or "").strip() or None,
                 speakers=list(speaker or []),
@@ -2659,6 +2716,8 @@ def _build_mcp() -> MCPServer:
                         if session.repo_owner and session.repo_name
                         else session.repo_name
                     ),
+                    # The bare repo name the ``repo`` filter matches on.
+                    "repo_key": session.repo_name,
                     "branch": session.branch,
                     "last_event_at": (
                         session.last_event_at.isoformat() if session.last_event_at else None

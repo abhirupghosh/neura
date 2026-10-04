@@ -116,6 +116,7 @@ from neura.telemetry.chat_network import (
     display_session_subject,
     edges_from_payload,
     session_identity_from_payloads,
+    trim_cut_subject,
 )
 from neura.telemetry.commits import EVENT_TYPE as COMMIT_EVENT_TYPE
 from neura.telemetry.commits import CommitRecord, normalize_commit
@@ -126,6 +127,7 @@ from neura.telemetry.redaction import redact_text
 from neura.telemetry.repo_derivation import REPO_KEY_NONE_SENTINEL
 from neura.telemetry.repo_matcher import RegistryIndex, build_registry_index, match
 from neura.telemetry.resume import infer_session_resume
+from neura.telemetry.session_text import Speaker
 
 log = structlog.get_logger(__name__)
 
@@ -146,6 +148,11 @@ MAX_EDGES_PER_BATCH = 2000
 # (≤50 visible rows; SWR refreshes every 5s).
 MAX_SESSIONS_LIMIT = 200
 MAX_EVENTS_LIMIT = 500
+# ``payload_mode=full`` returns raw payloads, each redacted whole (D2) — CPU
+# work proportional to megabytes of tool output. Its pages are clamped to
+# this many events (the reader fetches one full payload at a time); a larger
+# ``limit`` just pages, through ``next_after_seq``.
+MAX_FULL_EVENTS_LIMIT = 20
 MAX_SUMMARY_TEXT_CHARS = 500
 # Per-event cap on the structured ``blocks`` projection summary mode
 # emits for the conversation reader. A real turn is a handful of blocks;
@@ -334,8 +341,9 @@ _TranscriptScopeParam = Annotated[
     TranscriptScope,
     Query(description="mine = the caller's own sessions; team = every user's."),
 ]
-# Speakers of an L1 session-text unit (telemetry migration 024).
-SessionTextSpeaker = Literal["human", "parent_agent", "assistant", "compaction", "reasoning"]
+# Speakers of an L1 session-text unit (telemetry migration 024): the
+# projection's own type, so a speaker it starts writing is filterable here.
+SessionTextSpeaker = Speaker
 _SearchFromParam = Annotated[
     datetime | None, Query(alias="from", description="Only text at/after this instant.")
 ]
@@ -593,6 +601,9 @@ class SessionFamilyMatch(BaseModel):
 
     session_id: str
     seq: int
+    #: One event can yield several units (reasoning and assistant text, a
+    #: long text split): ``(session_id, seq, unit_index)`` identifies a match.
+    unit_index: int = 0
     event_id: str | None = None
     speaker: str
     occurred_at: datetime | None = None
@@ -1500,11 +1511,14 @@ def _session_rollup_fields(row: dict[str, Any]) -> dict[str, Any]:
 def _session_subject(row: dict[str, Any]) -> str | None:
     """The session's display subject, redacted.
 
-    ``first_prompt_preview`` is cut from the raw first prompt, so it can hold
-    a pasted credential; every team member sees it in lists and search.
+    ``first_prompt_preview`` is cut from the first prompt, so it can hold a
+    pasted credential; every team member sees it in lists and search. Rows
+    stored before ingest redacted ahead of the cut may end inside a token,
+    so a preview at the cut length loses its last word first
+    (:func:`trim_cut_subject`).
     """
     subject = display_session_subject(
-        first_prompt_preview=row.get("first_prompt_preview"),
+        first_prompt_preview=trim_cut_subject(row.get("first_prompt_preview")),
         nick=row.get("nick"),
     )
     return redact_text(subject) if subject else subject
@@ -1677,10 +1691,34 @@ def _row_to_event(
     )
 
 
+#: How far past a summary cut the redactor reads before the cut is made. A
+#: secret straddling the cut must be redacted at full length — clipped first,
+#: ``ghp_aB3dE5…`` is too short for its pattern and its prefix leaks. Bounded,
+#: so a megabyte of tool output is not redacted to keep 500 characters of it.
+SUMMARY_REDACT_LOOKAHEAD_CHARS = 8192
+
+
 def _truncate_summary_text(value: str, max_chars: int = MAX_SUMMARY_TEXT_CHARS) -> str:
+    """``value`` cut to ``max_chars``, redacted BEFORE the cut.
+
+    A value that fits is returned untouched (the event's payload is redacted
+    whole afterwards, in :func:`_row_to_event`). A value that does not is
+    redacted over the cut plus :data:`SUMMARY_REDACT_LOOKAHEAD_CHARS`,
+    stepped back to whitespace so the lookahead edge itself does not split a
+    token, and only then truncated; cutting a ``[REDACTED:…]`` marker leaks
+    nothing.
+    """
     if len(value) <= max_chars:
         return value
-    return value[: max_chars - 3] + "..."
+    head = value[: max_chars + SUMMARY_REDACT_LOOKAHEAD_CHARS]
+    if len(head) < len(value):
+        edge = max(head.rfind(" "), head.rfind("\n"), head.rfind("\t"))
+        if edge >= max_chars:
+            head = head[:edge]
+    redacted = redact_text(head)
+    if len(redacted) <= max_chars and len(head) == len(value):
+        return redacted
+    return redacted[: max_chars - 3] + "..."
 
 
 def _summary_string(value: Any) -> str | None:
@@ -3673,6 +3711,7 @@ async def search_session_families(
                 SessionFamilyMatch(
                     session_id=m.session_id,
                     seq=m.seq,
+                    unit_index=m.unit_index,
                     event_id=m.event_id,
                     speaker=m.speaker,
                     occurred_at=m.occurred_at,
@@ -3801,8 +3840,10 @@ async def list_team(request: Request) -> TeamResponse:
     try:
         rows = await repo.list_active_profiles()
     except Exception:
+        # A failed lookup is not a team with no members: a 200 here would be
+        # cached by the reader as an empty Person facet.
         log.warning("telemetry.team_members_failed", exc_info=True)
-        return TeamResponse(members=[])
+        raise HTTPException(503, "Team members are unavailable") from None
     return TeamResponse(
         members=[TeamMember(user_id=str(row["id"]), name=_display_name(row)) for row in rows]
     )
@@ -4006,7 +4047,9 @@ async def list_session_memory(
         repo_name=session_row.get("repo_name"),
         limit=limit,
     )
-    return MemoryFileListResponse(files=[_memory_row(row) for row in rows])
+    # Redaction is CPU-bound regex over whole files: off the event loop.
+    files = await asyncio.to_thread(lambda: [_memory_row(row) for row in rows])
+    return MemoryFileListResponse(files=files)
 
 
 @telemetry_read_router.get(
@@ -4022,7 +4065,10 @@ async def list_memory_files(
     user_id = _user_id(request)
     sessions_repo = _sessions_repo(request)
     rows = await sessions_repo.list_memory_files(user_id=user_id, provider=tool, limit=limit)
-    return MemoryFileListResponse(files=[_memory_row(row, include_provider=True) for row in rows])
+    files = await asyncio.to_thread(
+        lambda: [_memory_row(row, include_provider=True) for row in rows]
+    )
+    return MemoryFileListResponse(files=files)
 
 
 def _space_payload(rows: list[dict[str, Any]]) -> SpaceResponse:
@@ -4072,7 +4118,12 @@ async def list_session_events(
     tool_class: _ToolClassParam = None,
     speaker: _SpeakerParam = None,
     payload_mode: Literal["summary", "full"] = Query(default="full"),
-    limit: int = Query(default=200, ge=1, le=MAX_EVENTS_LIMIT),
+    limit: int = Query(
+        default=200,
+        ge=1,
+        le=MAX_EVENTS_LIMIT,
+        description=f"Page size; ``payload_mode=full`` pages hold at most {MAX_FULL_EVENTS_LIMIT}.",
+    ),
 ) -> EventListResponse:
     started_at = perf_counter()
     events_repo = _events_repo(request)
@@ -4080,6 +4131,8 @@ async def list_session_events(
     # Team-readable (D2); payloads are redacted for every viewer in
     # ``_row_to_event``.
     session_row = await _readable_session(request, session_id)
+    if payload_mode == "full":
+        limit = min(limit, MAX_FULL_EVENTS_LIMIT)
 
     rows = await events_repo.list_for_session(
         session_id=session_id,
@@ -4125,8 +4178,11 @@ async def list_session_events(
             fork_id_by_seq = {}
             forks = []
 
-    body = EventListResponse(
-        events=[
+    # Summarising and redacting a page is CPU-bound regex (about a second for
+    # 200 capped events): off the single event loop, so ingest, MCP and Slack
+    # keep moving while a reader pages through a session.
+    events = await asyncio.to_thread(
+        lambda: [
             _row_to_event(
                 r,
                 payload_mode=payload_mode,
@@ -4134,7 +4190,10 @@ async def list_session_events(
                 fork_id=fork_id_by_seq.get(int(r["seq"])),
             )
             for r in page
-        ],
+        ]
+    )
+    body = EventListResponse(
+        events=events,
         next_after_seq=next_after_seq,
         forks=forks,
         branching=branching,
@@ -4269,7 +4328,9 @@ async def search_session_events(
     rows = found.rows
     has_more = len(rows) > limit
     page = rows[:limit]
-    next_after_seq: int | None = None
+    # A short page can still have more behind it: the tail scan stops at a
+    # batch bound when most raw matches only occurred inside redacted text.
+    next_after_seq: int | None = found.resume_after_seq
     if has_more and page:
         next_after_seq = int(page[-1]["seq"])
 

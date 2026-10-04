@@ -1454,6 +1454,7 @@ class TestSearchSessionMessages:
         assert hit["matches"][0]["is_root"] is False
         assert hit["matches"][0]["kind"] == "spawned_subagent"
         assert hit["matches"][0]["parent_external_id"] == "ext-root"
+        assert hit["matches"][0]["unit_index"] == 0
         assert hit["matches"][1]["is_root"] is True
         assert hit["session_count"] == 2
         assert r.headers["x-neura-projection-mode"] == "sessions:family_search"
@@ -1646,6 +1647,16 @@ class TestListTeam:
 
         assert r.status_code == 200
         assert r.json()["members"] == []
+
+    def test_lookup_failure_is_503_not_an_empty_team(self) -> None:
+        users = AsyncMock()
+        users.list_active_profiles.side_effect = RuntimeError("main db down")
+        client = _client(user_repo=users)
+
+        r = client.get("/api/telemetry/team")
+
+        assert r.status_code == 503
+        assert "main db down" not in r.text
 
 
 # ---------------------------------------------------------------------------
@@ -2112,6 +2123,99 @@ class TestTeamReadAccess:
             assert block["tool_use_id"] == "toolu_01ABCdefGHIjklMNOpqrSTU"
             assert "[REDACTED:" in block["content"]
 
+    @staticmethod
+    def _one_event(payload: dict) -> AsyncMock:
+        events = AsyncMock()
+        t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
+        events.list_for_session.return_value = [
+            {
+                "id": "evt-0",
+                "session_id": "s1",
+                "seq": 0,
+                "type": "assistant_message",
+                "payload": payload,
+                "occurred_at": t0,
+                "ingested_at": t0,
+            }
+        ]
+        return events
+
+    @pytest.mark.parametrize("secret", [_GHP, "a1b2c3d4" * 8])
+    def test_summary_redacts_a_secret_straddling_the_cut(self, secret: str) -> None:
+        """Clipped first, a token is too short for its pattern and its prefix leaks."""
+        sessions = AsyncMock()
+        sessions.get.return_value = _other_users_session()
+        # The secret starts 16 characters before the 500-character cut.
+        lead = "x" * (MAX_SUMMARY_TEXT_CHARS - 30) + " api token "
+        text = f"{lead}{secret} and then more words after it"
+        events = self._one_event(
+            {"type": "assistant", "message": {"role": "assistant", "content": text}}
+        )
+        r = _client(sessions=sessions, events=events).get(
+            "/api/telemetry/sessions/s1/events?payload_mode=summary"
+        )
+        assert r.status_code == 200
+        serialized = json.dumps(r.json()["events"][0]["payload"])
+        assert "x" * 100 in serialized  # the clipped text is in the summary
+        assert secret[:10] not in serialized
+        assert secret[4:14] not in serialized
+
+    def test_summary_diff_preview_redacts_across_its_cap(self) -> None:
+        sessions = AsyncMock()
+        sessions.get.return_value = _other_users_session()
+        # The token starts 26 characters before the diff-preview cap.
+        new = "y" * (MAX_DIFF_PREVIEW_CHARS - 40) + f" pushed {_GHP}"
+        events = self._one_event(
+            {
+                "type": "assistant",
+                "message": {
+                    "role": "assistant",
+                    "content": [
+                        {
+                            "type": "tool_use",
+                            "id": "toolu_01",
+                            "name": "Edit",
+                            "input": {"file_path": "a.py", "old_string": "x", "new_string": new},
+                        }
+                    ],
+                },
+            }
+        )
+        r = _client(sessions=sessions, events=events).get(
+            "/api/telemetry/sessions/s1/events?payload_mode=summary"
+        )
+        serialized = json.dumps(r.json()["events"][0]["payload"])
+        assert "diff_preview" in serialized
+        assert _GHP[:10] not in serialized
+
+    def test_full_payload_pages_are_clamped(self) -> None:
+        from neura.server.api_telemetry import MAX_FULL_EVENTS_LIMIT
+
+        sessions = AsyncMock()
+        sessions.get.return_value = _other_users_session()
+        events = self._one_event({"text": "hi"})
+        client = _client(sessions=sessions, events=events)
+
+        client.get("/api/telemetry/sessions/s1/events?payload_mode=full&limit=500")
+        assert events.list_for_session.await_args.kwargs["limit"] == MAX_FULL_EVENTS_LIMIT + 1
+        client.get("/api/telemetry/sessions/s1/events?payload_mode=summary&limit=500")
+        assert events.list_for_session.await_args.kwargs["limit"] == 501
+
+    def test_stored_subject_cut_inside_a_token_loses_the_partial_word(self) -> None:
+        """Rows stored raw-cut at 180 chars can end in a token too short to match."""
+        from neura.telemetry.chat_network import SUBJECT_PREVIEW_CHARS
+
+        hex64 = "a1b2c3d4" * 8
+        lead = "please rotate the neura api token now and paste it below: "
+        stored = (lead + "w " * 60)[: SUBJECT_PREVIEW_CHARS - 30] + " " + hex64
+        stored = stored[:SUBJECT_PREVIEW_CHARS]
+        sessions = AsyncMock()
+        sessions.get.return_value = _other_users_session() | {"first_prompt_preview": stored}
+        r = _client(sessions=sessions).get("/api/telemetry/sessions/s1")
+        subject = r.json()["first_prompt_preview"]
+        assert hex64[:20] not in subject
+        assert subject.endswith("…")
+
 
 # ---------------------------------------------------------------------------
 # GET /sessions/{id}/events
@@ -2208,7 +2312,9 @@ class TestListSessionEvents:
         events.list_for_session.return_value = []
         client = _client(sessions=sessions, events=events)
 
-        r = client.get("/api/telemetry/sessions/s1/events?event_type=tool_call&limit=25")
+        r = client.get(
+            "/api/telemetry/sessions/s1/events?event_type=tool_call&limit=25&payload_mode=summary"
+        )
 
         assert r.status_code == 200
         events.list_for_session.assert_awaited_once_with(
@@ -2229,7 +2335,9 @@ class TestListSessionEvents:
         events.list_for_session.return_value = []
         client = _client(sessions=sessions, events=events)
 
-        r = client.get("/api/telemetry/sessions/s1/events?tool_class=shell&limit=25")
+        r = client.get(
+            "/api/telemetry/sessions/s1/events?tool_class=shell&limit=25&payload_mode=summary"
+        )
 
         assert r.status_code == 200
         events.list_for_session.assert_awaited_once_with(
@@ -2250,7 +2358,9 @@ class TestListSessionEvents:
         events.list_for_session.return_value = []
         client = _client(sessions=sessions, events=events)
 
-        r = client.get("/api/telemetry/sessions/s1/events?speaker=human&limit=25")
+        r = client.get(
+            "/api/telemetry/sessions/s1/events?speaker=human&limit=25&payload_mode=summary"
+        )
 
         assert r.status_code == 200
         events.list_for_session.assert_awaited_once_with(
@@ -3718,6 +3828,23 @@ class TestSearchSessionEvents:
         assert [h["seq"] for h in body["hits"]] == [4, 7]
         assert body["next_after_seq"] == 7
         assert text.search_in_session.await_args.kwargs["after_seq"] == 1
+
+    def test_short_page_with_a_resume_cursor_still_pages(self) -> None:
+        """The tail stopped at its batch bound: a short page is not the end."""
+        sessions = AsyncMock()
+        sessions.get.return_value = _session_row(
+            id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC)
+        )
+        text = AsyncMock()
+        text.search_in_session.return_value = InSessionSearchResult(
+            rows=[_search_hit(4)], scan="complete", resume_after_seq=900
+        )
+        client = _client(sessions=sessions, session_text=text)
+
+        body = client.get("/api/telemetry/sessions/s1/search?q=bash&limit=10").json()
+
+        assert [h["seq"] for h in body["hits"]] == [4]
+        assert body["next_after_seq"] == 900
 
     def test_timed_out_scan_surfaces_as_200(self) -> None:
         sessions = AsyncMock()

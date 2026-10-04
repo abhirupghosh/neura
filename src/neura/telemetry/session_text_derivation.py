@@ -81,7 +81,7 @@ from collections import defaultdict, deque
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, NamedTuple
 
 import asyncpg
 import structlog
@@ -99,7 +99,10 @@ from neura.telemetry.productivity_derivation import (
     put_state,
 )
 from neura.telemetry.session_text import (
+    CHILD_KINDS,
+    CODEX_COPY_TYPES,
     RULE_VERSION,
+    TEXT_EVENT_FILTER_SQL,
     TEXT_EVENT_TYPES,
     SessionContext,
     project_event,
@@ -130,9 +133,13 @@ MAX_REATTRIBUTED_PER_RUN = 500
 MAX_ROOT_REFRESH_PER_RUN = 2000
 MAX_FAMILY_DEPTH = 16
 #: Wall-clock budget of one incremental run, under the cron's 1800 s arq
-#: timeout: no new batch starts once it is spent, and the run reports
-#: ``partial`` without moving the watermark.
+#: timeout: once it is spent no new session or page starts (a pass stops
+#: between pages, resumable), and the run reports ``partial`` without moving
+#: the watermark.
 INCREMENTAL_BUDGET_SECONDS = 1500.0
+#: What the arq timeout must leave after the budget: one page in flight, then
+#: ``refresh_family_roots``, ``count_failed`` and ``put_state``.
+FINALIZE_RESERVE_SECONDS = 60.0
 #: Sessions an incremental run writes before it stops starting new batches.
 MAX_SESSIONS_PER_RUN = 5000
 #: Per-transaction bounds on every projection write. The FKs to
@@ -149,11 +156,6 @@ INCOMPLETE_ERROR = "projection incomplete"
 REAL_START = datetime(1970, 1, 2, tzinfo=UTC)
 #: How far back (in ``seq``) a placeholder-stamped event looks for a real stamp.
 STAMP_LOOKBACK_EVENTS = 5000
-#: Event types a Codex fork replays from its parent.
-_CODEX_COPY_TYPES = ("user_message", "assistant_message", "reasoning")
-#: Session kinds that are always spawned by something: a walk that tops out at
-#: one with no parent link yet is provisional, not a root.
-_CHILD_KINDS = ("spawned_subagent", "workflow_agent", "workflow_run")
 
 
 def _json(value: Any) -> Any:
@@ -299,7 +301,7 @@ async def resolve_family_roots(conn: Any, session_ids: Sequence[str]) -> dict[st
     if not session_ids:
         return {}
     rows = await conn.fetch(
-        _FAMILY_ROOTS_SQL, list(session_ids), MAX_FAMILY_DEPTH, list(_CHILD_KINDS)
+        _FAMILY_ROOTS_SQL, list(session_ids), MAX_FAMILY_DEPTH, list(CHILD_KINDS)
     )
     return {r["sid"]: FamilyRoot(r["root"], bool(r["complete"])) for r in rows}
 
@@ -374,7 +376,7 @@ async def load_codex_copied_event_ids(conn: Any, session_ids: Sequence[str]) -> 
         JOIN parent_ids p ON p.cid = c.cid AND p.item_id = e.payload->'payload'->>'id'
         """,
         list(session_ids),
-        list(_CODEX_COPY_TYPES),
+        list(CODEX_COPY_TYPES),
     )
     return [r["id"] for r in rows]
 
@@ -419,17 +421,13 @@ async def load_stored_seqs(conn: Any, copied: dict[str, set[int]]) -> dict[str, 
     return out
 
 
-_EVENTS_SQL = """
+# The keep / drop filter is :data:`~neura.telemetry.session_text.TEXT_EVENT_FILTER_SQL`,
+# pinned with the extraction rules; this only adds the keyset page around it.
+_EVENTS_SQL = f"""
 SELECT e.seq, e.type, e.payload, e.occurred_at
 FROM telemetry_events e
 WHERE e.session_id = $1::uuid AND e.seq > $2 AND e.seq <= $3 AND e.type = ANY($4::text[])
-  AND coalesce(e.payload->>'type', '') <> 'event_msg'
-  AND (e.type <> 'raw_event' OR e.payload->>'type' = 'reasoning')
-  AND (e.type <> 'user_message' OR (jsonb_typeof(e.payload->'message'->'content') = 'array'
-       AND e.payload->'message'->'content'->0->>'type' = 'tool_result') IS NOT TRUE)
-  AND (e.type <> 'assistant_message' OR (jsonb_typeof(e.payload->'message'->'content') = 'array'
-       AND NOT (e.payload->'message'->'content' @> '[{"type": "text"}]'
-                OR e.payload->'message'->'content' @> '[{"type": "thinking"}]')) IS NOT TRUE)
+  AND {TEXT_EVENT_FILTER_SQL}
 ORDER BY e.seq
 LIMIT $5
 """
@@ -511,24 +509,31 @@ class _StampCarry:
 
 # ---------------------------------------------------------------- writes
 
-_UNIT_COLUMNS = (
-    "session_id",
-    "seq",
-    "unit_index",
-    "family_root_session_id",
-    "speaker",
-    "occurred_at",
-    "user_id",
-    "tool",
-    "repo_owner",
-    "repo_name",
-    "branch",
-    "text",
-    "redaction_hits",
-)
+
+class UnitRow(NamedTuple):
+    """One ``telemetry_session_text`` row, in column order."""
+
+    session_id: str
+    seq: int
+    unit_index: int
+    family_root_session_id: str
+    speaker: str
+    occurred_at: datetime
+    user_id: str
+    tool: str
+    repo_owner: str | None
+    repo_name: str | None
+    branch: str | None
+    text: str
+    redaction_hits: int
+
+
+_UNIT_COLUMNS = UnitRow._fields
+_UNIT_CASTS = {"session_id": "::uuid", "family_root_session_id": "::uuid"}
 _UPSERT_UNIT_SQL = (
     f"INSERT INTO telemetry_session_text ({', '.join(_UNIT_COLUMNS)}) VALUES ("
-    "$1::uuid, $2, $3, $4::uuid, $5, $6, $7, $8, $9, $10, $11, $12, $13) "
+    + ", ".join(f"${i}{_UNIT_CASTS.get(c, '')}" for i, c in enumerate(_UNIT_COLUMNS, 1))
+    + ") "
     "ON CONFLICT (session_id, seq, unit_index) DO UPDATE SET "
     + ", ".join(
         f"{c} = EXCLUDED.{c}" for c in _UNIT_COLUMNS if c not in ("session_id", "seq", "unit_index")
@@ -547,13 +552,21 @@ INSERT INTO telemetry_session_text_state (
     rule_version, context_key, repo_owner, repo_name, projected_at, root_checked_at, last_error,
     attempts
 )
-SELECT $1::uuid, $2::uuid, $3, $4, count(*), coalesce(sum(redaction_hits), 0), $5, $6, $9, $10,
+SELECT $1::uuid, $2::uuid, $3, $4, c.units, c.hits, $5, $6, $9, $10,
     now(), now(), CASE WHEN $7 THEN NULL ELSE $8 END, 0
-FROM telemetry_session_text WHERE session_id = $1::uuid
+FROM (
+    SELECT CASE WHEN $11 THEN (SELECT count(*) FROM telemetry_session_text
+                               WHERE session_id = $1::uuid) ELSE 0 END AS units,
+           CASE WHEN $11 THEN (SELECT coalesce(sum(redaction_hits), 0)
+                               FROM telemetry_session_text WHERE session_id = $1::uuid)
+                ELSE 0 END AS hits
+) c
 ON CONFLICT (session_id) DO UPDATE SET
     family_root_session_id = EXCLUDED.family_root_session_id,
     root_complete = EXCLUDED.root_complete, projected_seq = EXCLUDED.projected_seq,
-    units = EXCLUDED.units, redaction_hits = EXCLUDED.redaction_hits,
+    units = CASE WHEN $11 THEN EXCLUDED.units ELSE telemetry_session_text_state.units END,
+    redaction_hits = CASE WHEN $11 THEN EXCLUDED.redaction_hits
+        ELSE telemetry_session_text_state.redaction_hits END,
     rule_version = EXCLUDED.rule_version, context_key = EXCLUDED.context_key,
     repo_owner = EXCLUDED.repo_owner, repo_name = EXCLUDED.repo_name,
     projected_at = now(), root_checked_at = now(),
@@ -570,8 +583,22 @@ async def _bound_transaction(conn: Any) -> None:
 
 
 async def _upsert_state(
-    conn: Any, s: TextSession, root: FamilyRoot, projected_seq: int, *, final: bool
+    conn: Any,
+    s: TextSession,
+    root: FamilyRoot,
+    projected_seq: int,
+    *,
+    final: bool,
+    recount: bool | None = None,
 ) -> None:
+    """Write the state row; ``recount`` (default: on the final page) refreshes
+    ``units`` / ``redaction_hits`` from the stored rows.
+
+    Counting is left to the last page because it scans every row of the
+    session, inside the bounded transaction ingest's ``FOR UPDATE`` waits on:
+    per page it would be quadratic across a large session's pages. While a
+    pass is in progress the counts are the previous pass's.
+    """
     await conn.execute(
         _UPSERT_STATE_SQL,
         s.id,
@@ -584,6 +611,7 @@ async def _upsert_state(
         INCOMPLETE_ERROR,
         s.repo_owner,
         s.repo_name,
+        final if recount is None else recount,
     )
 
 
@@ -597,7 +625,7 @@ async def reset_projection(conn: Any, s: TextSession, root: FamilyRoot) -> None:
     async with conn.transaction():
         await _bound_transaction(conn)
         await conn.execute("DELETE FROM telemetry_session_text WHERE session_id = $1::uuid", s.id)
-        await _upsert_state(conn, s, root, -1, final=False)
+        await _upsert_state(conn, s, root, -1, final=False, recount=True)
 
 
 async def purge_stale_rows(conn: Any, session_id: str) -> bool:
@@ -637,7 +665,7 @@ async def _fail_session(conn: Any, session_id: str, exc: BaseException) -> None:
 class PageWrite:
     """One page of a pass, ready to write."""
 
-    rows: list[tuple] = field(default_factory=list)
+    rows: list[UnitRow] = field(default_factory=list)
     #: ``seq``s of rows to delete first (lines proven to be another session's).
     drop_seqs: list[int] = field(default_factory=list)
     #: The watermark this page advances the session to.
@@ -705,6 +733,9 @@ class BatchResult:
     copied_lines: int = 0
     errors: int = 0
     failed: set[str] = field(default_factory=set)
+    #: Sessions the batch left for later because the run's deadline passed:
+    #: never started, or stopped between pages (resumable from the watermark).
+    deferred: int = 0
 
     _COUNTERS = (
         "sessions",
@@ -721,6 +752,7 @@ class BatchResult:
         for k in self._COUNTERS:
             setattr(self, k, getattr(self, k) + getattr(other, k))
         self.failed |= other.failed
+        self.deferred += other.deferred
 
     def as_dict(self) -> dict[str, Any]:
         return {k: getattr(self, k) for k in self._COUNTERS}
@@ -738,6 +770,13 @@ class SessionProjection:
     units: int = 0
     redaction_hits: int = 0
     copied_lines: int = 0
+    #: The deadline passed before the pass finished; the state row still
+    #: carries :data:`INCOMPLETE_ERROR` (or was not touched at all).
+    stopped: bool = False
+
+
+def _past(deadline: float | None) -> bool:
+    return deadline is not None and time.monotonic() >= deadline
 
 
 def _is_noop(
@@ -767,7 +806,15 @@ async def _project_one(
     stored_copies: set[int],
     *,
     rebuild: bool,
+    deadline: float | None = None,
 ) -> SessionProjection:
+    """One session's pass, page by page.
+
+    ``deadline`` (a :func:`time.monotonic` value) is checked before the pass
+    starts and before every page after the first: past it, the pass stops
+    with ``stopped`` set. Pages already written stand and the state row keeps
+    :data:`INCOMPLETE_ERROR`, so the retry queue resumes it from the watermark.
+    """
     rebuild = (
         rebuild
         or state is None
@@ -783,6 +830,9 @@ async def _project_one(
         session=s, root=root, rebuild=rebuild, copied_lines=len(copied if rebuild else pending)
     )
     if state is not None and not rebuild and _is_noop(state, s, root, upto, pending):
+        return p
+    if _past(deadline):
+        p.stopped = True
         return p
     if rebuild and state is not None:
         await reset_projection(conn, s, root)
@@ -827,20 +877,20 @@ async def _project_one(
             branch = extract_cwd_git(payload).get("branch") or s.branch
             for u in units:
                 write.rows.append(
-                    (
-                        s.id,
-                        cursor,
-                        u.unit_index,
-                        root.root_id,
-                        u.speaker,
-                        at,
-                        s.user_id,
-                        s.tool,
-                        s.repo_owner,
-                        s.repo_name,
-                        branch,
-                        u.text,
-                        u.redaction_hits,
+                    UnitRow(
+                        session_id=s.id,
+                        seq=cursor,
+                        unit_index=u.unit_index,
+                        family_root_session_id=root.root_id,
+                        speaker=u.speaker,
+                        occurred_at=at,
+                        user_id=s.user_id,
+                        tool=s.tool,
+                        repo_owner=s.repo_owner,
+                        repo_name=s.repo_name,
+                        branch=branch,
+                        text=u.text,
+                        redaction_hits=u.redaction_hits,
                     )
                 )
         write.final = len(page) < page_size
@@ -848,16 +898,27 @@ async def _project_one(
         await write_page(conn, s, root, write)
         p.written = True
         p.units += len(write.rows)
-        p.redaction_hits += sum(row[-1] for row in write.rows)
+        p.redaction_hits += sum(row.redaction_hits for row in write.rows)
         if write.final:
+            return p
+        if _past(deadline):
+            p.stopped = True
             return p
         write = PageWrite()
 
 
 async def project_session_batch(
-    conn: Any, session_ids: Sequence[str], *, rebuild: bool = False
+    conn: Any,
+    session_ids: Sequence[str],
+    *,
+    rebuild: bool = False,
+    deadline: float | None = None,
 ) -> BatchResult:
-    """Project a batch of sessions' new events into ``telemetry_session_text``."""
+    """Project a batch of sessions' new events into ``telemetry_session_text``.
+
+    Past ``deadline`` (:func:`time.monotonic`) no further session or page
+    starts; ``deferred`` counts the sessions left unfinished.
+    """
     result = BatchResult()
     if not session_ids:
         return result
@@ -879,7 +940,10 @@ async def project_session_batch(
             result.failed.add(sid)
             await _fail_session(conn, sid, exc)
         return result
-    for s in sessions:
+    for i, s in enumerate(sessions):
+        if _past(deadline):
+            result.deferred += len(sessions) - i
+            break
         try:
             p = await _project_one(
                 conn,
@@ -890,6 +954,7 @@ async def project_session_batch(
                 copied.get(s.id, set()),
                 stored.get(s.id, set()),
                 rebuild=rebuild,
+                deadline=deadline,
             )
         except Exception as exc:
             if _is_connection_error(exc):
@@ -899,6 +964,9 @@ async def project_session_batch(
             logger.warning("session_text.project_failed", session_id=s.id, exc_info=True)
             await _fail_session(conn, s.id, exc)
             continue
+        if p.stopped and not p.written:
+            result.deferred += len(sessions) - i
+            break
         if not p.written:
             result.unchanged += 1
             continue
@@ -908,6 +976,9 @@ async def project_session_batch(
         result.units += p.units
         result.redaction_hits += p.redaction_hits
         result.copied_lines += p.copied_lines
+        if p.stopped:
+            result.deferred += len(sessions) - i
+            break
     return result
 
 
@@ -1099,10 +1170,12 @@ async def run_incremental(
     version (the *tail*) and provisional family roots follow it.
 
     Bounded: once ``budget_seconds`` (default
-    :data:`INCREMENTAL_BUDGET_SECONDS`) have passed or ``max_sessions``
-    (default :data:`MAX_SESSIONS_PER_RUN`) sessions were written, no new batch
-    starts. Stopping inside the fresh work reports ``partial`` and leaves the
-    watermark where it was, so the next run scans the same window again;
+    :data:`INCREMENTAL_BUDGET_SECONDS`) have passed no new batch, session or
+    page starts — a session cut short between pages keeps
+    :data:`INCOMPLETE_ERROR` and is resumed by the retry queue — and once
+    ``max_sessions`` (default :data:`MAX_SESSIONS_PER_RUN`) sessions were
+    written no new batch starts. Stopping inside the fresh work reports
+    ``partial`` and leaves the watermark where it was, so the next run scans the same window again;
     sessions this run finished are no-ops then (nothing past their own
     watermark), so it picks up where this one stopped. Stopping inside the
     tail does not: the window's work is done, so the watermark moves and roots
@@ -1113,6 +1186,7 @@ async def run_incremental(
         return {"status": "locked"}
     started = time.monotonic()
     budget = INCREMENTAL_BUDGET_SECONDS if budget_seconds is None else budget_seconds
+    deadline = started + budget
     cap = MAX_SESSIONS_PER_RUN if max_sessions is None else max_sessions
     try:
         until = await db_now(conn)
@@ -1148,8 +1222,15 @@ async def run_incremental(
                 else:
                     tail_deferred = len(fresh) + len(tail) - done
                 break
-            total.merge(await project_session_batch(conn, chunk))
-            done += len(chunk)
+            batch = await project_session_batch(conn, chunk, deadline=deadline)
+            total.merge(batch)
+            done += len(chunk) - batch.deferred
+            if batch.deferred:
+                if is_fresh:
+                    partial = True
+                else:
+                    tail_deferred = len(fresh) + len(tail) - done
+                break
         roots_moved = 0 if partial else await refresh_family_roots(conn)
         stats = {
             "status": "partial" if partial else "completed",

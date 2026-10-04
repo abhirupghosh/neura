@@ -369,6 +369,11 @@ export interface TelemetryFamilyMatch {
   session_id: string;
   /** Source event to jump to (`?seq=`), in `session_id`'s transcript. */
   seq: number;
+  /**
+   * One event can yield several units (reasoning and assistant text, a long
+   * text split), so `(session_id, seq, unit_index)` identifies a match.
+   */
+  unit_index?: number;
   event_id?: string | null;
   speaker: TelemetryTextSpeaker | string;
   occurred_at: string | null;
