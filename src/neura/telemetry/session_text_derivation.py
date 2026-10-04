@@ -152,6 +152,12 @@ MAX_SESSIONS_PER_RUN = 5000
 #: ``telemetry_git_context_repo``'s re-attribution writes).
 WRITE_LOCK_TIMEOUT = "2s"
 WRITE_STATEMENT_TIMEOUT = "30s"
+#: Longest a write transaction may sit idle between statements or before its
+#: ``COMMIT``; only a stalled writer reaches it, and is rolled back rather than
+#: committing late. The digest export's settle window
+#: (``api_telemetry_export.SETTLE_SECONDS``) is sized over this and
+#: :data:`WRITE_STATEMENT_TIMEOUT`.
+WRITE_IDLE_TIMEOUT = "60s"
 #: Events extracted between yields to the event loop (shared arq worker).
 YIELD_EVERY = 50
 #: ``last_error`` of a session whose pass has started but not finished.
@@ -583,13 +589,15 @@ ON CONFLICT (session_id) DO UPDATE SET
 
 
 async def bound_write_transaction(conn: Any) -> None:
-    """Statement-level bounds (lock and statement timeouts) for the transaction just opened.
+    """Bounds (lock, statement and idle timeouts) for the transaction just opened.
 
     Shared with :mod:`neura.telemetry.session_digest_derivation`, whose writes
-    take the same bounds.
+    take the same bounds. The idle timeout covers what ``statement_timeout``
+    does not: the gaps between statements and before ``COMMIT``.
     """
     await conn.execute(f"SET LOCAL lock_timeout = '{WRITE_LOCK_TIMEOUT}'")
     await conn.execute(f"SET LOCAL statement_timeout = '{WRITE_STATEMENT_TIMEOUT}'")
+    await conn.execute(f"SET LOCAL idle_in_transaction_session_timeout = '{WRITE_IDLE_TIMEOUT}'")
 
 
 async def _upsert_state(

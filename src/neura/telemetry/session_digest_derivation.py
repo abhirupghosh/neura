@@ -633,6 +633,14 @@ def _structural(value: str | None) -> str | None:
     return redact(value, structural=True).text if value else value
 
 
+#: :func:`_structural` under a public name, for readers that serve identifiers
+#: the job stored raw (the digest's top-level ``repo_owner`` / ``repo_name`` /
+#: ``branch``; ``telemetry_session_digest_repo``), so they cannot drift from
+#: the copies in ``artifacts``. An alias, not a rename: :func:`input_fingerprint`
+#: hashes ``_structural``'s source, and a rename would force a prompt-version bump.
+redact_identifier = _structural
+
+
 def _preview_text(raw: str | None) -> str:
     """A question / answer preview, safe to put in a prompt.
 

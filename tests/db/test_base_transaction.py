@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import copy
+import pickle
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from neura.db.connection import DatabasePool, PoolNotConnectedError
 from neura.db.repositories.base import BaseRepository
 
 
@@ -117,12 +120,16 @@ class TestTransaction:
 
     @pytest.mark.asyncio
     async def test_pool_not_connected_raises(self) -> None:
-        """When pool is None, _transaction raises RuntimeError immediately."""
+        """When pool is None, _transaction raises PoolNotConnectedError immediately.
+
+        The subclass, not a bare ``RuntimeError``: routes map it to 503
+        ("database unavailable") rather than letting it surface as a 500.
+        """
         db = MagicMock()
         db.pool = None
 
         repo = BaseRepository(db)
-        with pytest.raises(RuntimeError, match="Database pool not connected"):
+        with pytest.raises(PoolNotConnectedError, match="Database pool not connected"):
             async with repo._transaction() as (_conn, _cur):
                 pass  # pragma: no cover
 
@@ -178,3 +185,29 @@ class TestTransaction:
         assert conn.tx.started is True
         assert conn.tx.committed is False
         assert conn.tx.rolled_back is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("method", "args"),
+    [
+        ("execute", ("SELECT 1",)),
+        ("execute_many", ("INSERT INTO t VALUES (%s)", [(1,)])),
+        ("fetchval_postgres", ("SELECT 1",)),
+    ],
+)
+async def test_an_unconnected_pool_raises_pool_not_connected(method: str, args: tuple) -> None:
+    """Every ``DatabasePool`` entry point raises the subclass callers map to 503."""
+    pool = DatabasePool()
+    assert pool._pool is None
+    with pytest.raises(PoolNotConnectedError, match="Database pool not connected"):
+        await getattr(pool, method)(*args)
+
+
+def test_pool_not_connected_error_round_trips_through_pickle_and_copy() -> None:
+    """arq pickles a failed job's exception; a rebuild failure would mask the real error."""
+    err = PoolNotConnectedError()
+    for clone in (pickle.loads(pickle.dumps(err)), copy.copy(err), copy.deepcopy(err)):
+        assert type(clone) is PoolNotConnectedError
+        assert str(clone) == "Database pool not connected"
+        assert isinstance(clone, RuntimeError)

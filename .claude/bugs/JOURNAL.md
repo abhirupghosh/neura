@@ -28,7 +28,7 @@ This file is a local cache. The source of truth is the GitHub Issue on `abhirupg
 Rules codified because three or more logged bugs share the root cause. Check
 new work against them before review does.
 
-### Redact before you transform (BUG-012, 013, 015, 016, 017, 018)
+### Redact before you transform (BUG-012, 013, 015, 016, 017, 018, 023)
 
 Every leak in the transcript and digest work came from text losing the context
 a redaction rule needs *before* redaction ran: a cut (preview clipping, a
@@ -44,6 +44,11 @@ tables). The rule:
   is read.
 - Legacy rows may already have lost structure: read-time redaction assumes the
   weakest shape.
+- A field stored raw next to a redacted copy of itself (a digest's top-level
+  `repo_owner` / `repo_name` / `branch` beside `artifacts`) is redacted on the
+  way out by the *same* helper that made the copy, inside the reader that
+  claims to return redacted rows — never by a second copy of the rule in a
+  route (BUG-023, BUG-024).
 
 ### Decide whether a failure is the item's or its dependency's (BUG-017, 018, 019, 020)
 
@@ -66,9 +71,87 @@ the dependency lets a single poisoned item stop every run. The rule:
   up the capped kind's allowance, and past the cap would stop moving at all.
 - Spend is reserved when committed and settled per call, whatever the outcome.
 
+### Classify every failure at an HTTP edge (BUG-022, 023, 024, 025)
+
+Four review rounds in a row on the digest export found the same defect class:
+an exception nobody classified reached the client as a bare 500, a client
+mistake surfaced as a server error, or a value the server built went back
+through a validator that blames the client. The rule, for every route an
+unattended client consumes:
+
+- Validate shape before parsing, and do the same arithmetic (rewinds, time
+  zone conversions) the code will later do with the value, so a bad input is
+  a 400 up front, never a 500 halfway through. Include `RecursionError` from
+  any parser of client or stored JSON.
+- Treat a present-but-empty parameter as absent at the edge.
+- Map pool exhaustion, connection loss, `OSError`, timeouts (via the shared
+  `_is_query_canceled`, which walks the cause chain) and SQLSTATE class 53 to
+  a retryable 503 with a machine-readable signal (a stable header plus
+  `Retry-After`), never only a `detail` string a client would have to match.
+- An item the feed cannot serve is a loud, non-transient 503 naming it,
+  carrying a code that says "page an operator", never a skip.
+- Never send a server-built value back through a client-facing validator:
+  pass the decoded value, and make every value the server hands out one it
+  accepts back.
+
 ## Entries
 
 <!-- New entries go below this line. Keep newest at the top. -->
+
+### BUG-025: The digest export's errors were distinguishable only by `detail` wording, a crafted cursor could rewind to one the server rejects, and its horizon SQL was untested in CI
+- **Date**: 2026-10-04
+- **Commit**: `fix(review): S4 round-4` (`feat/transcripts-digest-export`)
+- **File(s)**: `src/neura/server/{api_telemetry_export,links}.py`, `src/neura/workbench/workbench_mcp.py`, `src/neura/db/repositories/telemetry_session_digest_repo.py`, `src/neura/db/migrations_telemetry/versions/027_digest_export_feed.py`, `docs/telemetry-analytics.md`, `tests/test_{api_telemetry_export,telemetry_session_digest_repo}.py`, `tests/fixtures/telemetry/digest_export_schema.json`
+- **Root cause**: Every 503 (unconfigured, DB down, timeout, schema behind, owner lookup, one unservable row) was the same status with no header, so the unattended collector could tell a permanent stop from a transient one only by string-matching `detail`, and nothing sent `Retry-After`. `decode_cursor` checked the cursor's UTC conversion and its rewind subtraction separately but not the rewound instant's UTC conversion, so a positive offset near year 1 was accepted and rewound to a cursor it then rejected. A cursor nested past the recursion limit raised `RecursionError` (500), and so did deeply nested stored JSON in the export scrub (a bare 500 not naming the root). The route detected statement timeouts by top-level SQLSTATE instead of the shared cause-chain helper. The fake export connection applied `<= horizon` from the bound args without reading the SQL, so the horizon predicate could be flipped or dropped with CI green. The transcript URL rule was copied between the export and the workbench MCP. The external response schema reused the dashboard's digest models with no snapshot. The docs said `rewind_cursor` "covers" an unbounded `COMMIT` stall and called re-reads "always safe" without requiring a single-flight collector.
+- **Fix**: `X-Neura-Export-Error` on every error the route raises (`invalid_cursor`, `unauthorized`, `rate_limited`, `not_configured`, `unavailable`, `row_unservable`) with `Retry-After: 60` on the retryable two, built by one `export_error` helper over an `ERROR_CODES` table, documented as a table in §9.4 and pinned per case. `decode_cursor` probes `(t - SETTLE_SECONDS).astimezone(UTC)` for non-nil roots (a nil-root rewind cursor is never rewound again, so it only needs to bind) and catches `RecursionError`; `_scrub_export_rows` maps `RecursionError` to `UnservableDigestError`. `_is_query_canceled` replaces the raw SQLSTATE check. The fake connection asserts each read's horizon predicate and `_export_sql` is pinned for both keyset modes (mutation-checked). `neura.server.links.transcript_page_url` is the one URL rule. A checked-in OpenAPI snapshot of the export schemas, resolved through `$ref`. A test that failed auth never spends the shared rate-limit bucket. Docs reworded: the rewind widens the margin by one window; a periodic re-read is the backstop; runs must be single-flight.
+- **Lesson**: An unattended client needs a machine-readable error class and a retry hint on every non-2xx, not prose. A validator must accept exactly what the server will later hand out from it; prove it with an accept-then-rewind-then-accept test. A fake must refuse SQL whose semantics it does not implement. Do not say a mitigation "covers" an unbounded case.
+- **Triggered by**: ce-code-review S4 round 4 (testing, api-contract, ce-agent-native-reviewer, maintainability, correctness, kieran-python, security, adversarial, ce-learnings-researcher).
+- **Tags**: telemetry, export, api-contract, errors, retry-after, cursor, recursion, testing, docs
+- **Issue**: none
+
+### BUG-024: The digest export 400'd an empty `since=`, 500'd on out-of-range cursors and a full connection table, and walked its rewind cursor backwards on quiet runs
+- **Date**: 2026-10-04
+- **Commit**: `fix(review): S4 round-3` (`feat/transcripts-digest-export`)
+- **File(s)**: `src/neura/server/api_telemetry_export.py`, `src/neura/db/repositories/telemetry_session_digest_repo.py`, `src/neura/telemetry/session_digest_derivation.py`, `docs/telemetry-analytics.md`, `tests/test_{api_telemetry_export,telemetry_session_digest_repo}.py`
+- **Root cause**: `since=` (empty) was falsy for the decode but echoed back as `next_cursor`, then `rewind_cursor` (which guarded only `None`) decoded `""` and raised a 400 *after* the read, on exactly the request the §9.4 first-run curl sends. `rewind_cursor` took a cursor string and pushed server-built values back through the client-facing 400 validator; on an empty page it rewound from `since`, which under the documented protocol is already a rewind cursor, so every quiet run moved the resume point back another 300 s. `decode_cursor` accepted instants near `datetime`'s limits that overflow when rewound or converted to UTC (500). `asyncpg.TooManyConnectionsError` is SQLSTATE class 53, not a connection error, so a full connection table was a 500 instead of the retryable 503. The route kept a byte-for-byte copy of the digest job's identifier redaction, and `ExportPage` claimed fully-redacted items while the repository left those columns raw. `TELEMETRY_EXPORT_TOKEN_HASH` was re-parsed per request before rate limiting, so a malformed entry let unauthenticated probes write one warning each. The documented `openssl rand -hex 32` token is itself 64 hex characters, so pasted as its own hash it passes the malformed-hash guard silently. The fake connection discarded the horizon query's args, so dropping the settle window passed CI, and no test ran real `export_page` row shapes through the route.
+- **Fix**: `since = since or None` at the top of the route. `rewind_cursor` takes the decoded `(changed_at, root)` — the last item's, or the request's decoded `after` on an empty page — and returns a nil-root position unchanged. `decode_cursor` probes `astimezone(UTC)` and the rewind subtraction and maps `OverflowError` to 400. `_is_db_unavailable` includes `asyncpg.InsufficientResourcesError`. `session_digest_derivation.redact_identifier` (an alias of `_structural`, so `input_fingerprint` does not move) is applied to the raw identifier columns inside `_scrub_export_rows` (off-loop) and the route's copy is gone. `configured_token_hashes` is `lru_cache`d on the raw string (tuple result); the docs mint `nte_`-prefixed base64url tokens, and an `nte_` entry in the hash setting logs `telemetry_export.plaintext_token_in_hash_setting`. Tests: `?since=` on empty and non-empty pages, three overflow cursors, repeated empty pages from a rewind cursor, `TooManyConnectionsError` 503, warning-once, the recipe pinned in the docs, the horizon's bound settle seconds, repository identifier redaction, and the real repository over the fake connection with rows built from `_EXPORT_COLUMNS`, served through the route.
+- **Lesson**: Normalise "present but empty" query parameters to absent at the edge, before any branch reads them twice. Never round-trip a value the server built through a parser that blames the client; pass the decoded value. A resume point derived from the request must be idempotent when nothing changed. Validate a parsed timestamp by doing the arithmetic the code will do with it. A fake that ignores a statement's args cannot test the value those args carry. When dedup collides with a source-hash pin, alias the pinned definition instead of renaming it.
+- **Triggered by**: ce-code-review S4 round 3 (api-contract, correctness, adversarial, kieran-python, maintainability, reliability, testing, project-standards, ce-learnings-researcher).
+- **Tags**: telemetry, export, cursor, pagination, asyncpg, redaction, auth, logging, testing
+- **Issue**: none
+
+### BUG-023: The digest export shipped raw repo/branch identifiers, served or skipped unservable rows, re-scrubbed on the event loop, and left the rewind cursor to the client
+- **Date**: 2026-10-04
+- **Commit**: d8e2261a (`feat/transcripts-digest-export`)
+- **File(s)**: `src/neura/server/api_telemetry_export.py`, `src/neura/db/repositories/telemetry_session_digest_repo.py`, `src/neura/db/connection.py`, `docs/telemetry-analytics.md`, `tests/test_{api_telemetry_export,telemetry_session_digest_repo}.py`, `tests/db/test_base_transaction.py`
+- **Root cause**: The digest's top-level `repo_owner` / `repo_name` / `branch` are stored as the session captured them, while `artifacts` holds structurally redacted copies; the export served the raw columns, so a token in a branch name reached the external knowledge base. A digest that would not decode, re-scrub or validate surfaced as a bare 500 (and an earlier draft would have skipped it, moving the collector's cursor past the family for good). `export_page` decoded and re-scrubbed every merged row (including the `limit + 1` lookahead) on the event loop, and after a redaction-version bump that is a page of CPU-bound regex. The docs told the collector to rewind one settle window itself, but the cursor is opaque, so it could not. `PoolNotConnectedError` required its message positionally, so `pickle` / `copy` of it failed.
+- **Fix**: Structural redaction of the three identifier columns (and the derived `repo`) in the export; `UnservableDigestError` raised by the repository (arguments kept in `args` for pickling) and every validation failure mapped to a 503 naming the root, logged as `telemetry_export.row_unservable`; the merge sorts raw rows, slices to the page, then scrubs only that page's digests in `asyncio.to_thread`; the response carries a server-built `rewind_cursor`; `PoolNotConnectedError` takes its message as an optional parameter.
+- **Lesson**: Audit every field an external feed serves, not just the ones a redaction pass already covers: a raw column beside its redacted copy is a leak. A feed that cannot serve an item must stop on it, loudly, never skip it. CPU-bound per-row work in an async request goes off-loop and only over the rows actually returned. Anything a client must compute from an opaque value, the server computes.
+- **Triggered by**: ce-code-review S4 round 2.
+- **Tags**: telemetry, export, redaction, pagination, asyncio, pickle, api-contract
+- **Issue**: none
+
+### BUG-022: The digest export's settle window assumed every write committed in time, the purge left no tombstones, and the feed's merge was untested in CI
+- **Date**: 2026-10-04
+- **Commit**: `fix(review): S4 round-1` (`feat/transcripts-digest-export`)
+- **File(s)**: `src/neura/telemetry/session_text_derivation.py`, `src/neura/db/connection.py`, `src/neura/db/repositories/{base,telemetry_session_digest_repo}.py`, `src/neura/db/migrations_telemetry/versions/027_digest_export_feed.py`, `src/neura/server/api_telemetry_export.py`, `docs/telemetry-analytics.md`, `tests/test_{api_telemetry_export,telemetry_session_digest_repo,telemetry_migration_027,telemetry_digest_export_integration}.py`
+- **Root cause**: The 300 s settle window was described as a guarantee that no digest or tombstone write could commit behind a handed-out cursor, but `bound_write_transaction` set only `lock_timeout` and `statement_timeout`, which do not cover idle time between statements or before `COMMIT`; a stalled writer could hold its stamped transaction open indefinitely. The substrate purge's `TRUNCATE … CASCADE` fires no row trigger, so purged (possibly leaked) digests stayed in the knowledge base forever. Both export reads selected `family_root_session_id::text AS family_root_session_id` and ordered by the bare name, which binds to the text output column, so Postgres sorted by collation and could not use the new `(stamp, root)` indexes. `export_page`'s merge, `limit + 1` reads and `has_more` had no test CI runs. A digest page served with null owners when `user_repo` was unwired, contradicting the module's own fail-the-page rule. A cursor whose `id` was a JSON number raised `AttributeError` (500). Pool-not-connected and connection errors escaped as 500 though the contract promised 503. The mount test inspected the router, not the app.
+- **Fix**: `SET LOCAL idle_in_transaction_session_timeout = WRITE_IDLE_TIMEOUT` (60 s) in every bounded write, with a unit test pinning `SETTLE_SECONDS >= 1.5 x (2 statements x (statement + idle timeout))`, and the window reworded as a margin everywhere (the unbounded `COMMIT` named as the residual, with a re-read-one-window-back recommendation for the collector). 027 gains a `BEFORE TRUNCATE` statement trigger that tombstones every digest (verified against Timescale through the real `purge_substrate`). The export SQL orders and keysets on table-qualified uuid columns (EXPLAIN now shows an index-only scan with no sort). A fake-connection unit test walks the merge at limits 1-4 across interleaved digests, tombstones and a same-instant tie, and an integration test walks a real interleaved feed. `user_repo` missing with digests on the page is 503; cursor shape is validated before parsing; `PoolNotConnectedError` (a `RuntimeError` subclass) plus connection/OS errors map to 503. The mount test walks `create_app()`'s route dependency tree. Docs: owner details are a served-time snapshot; §9.6 rollback requires clearing the brain's pages, not just the cursor.
+- **Lesson**: `statement_timeout` bounds statements, not transactions: any invariant that needs "this write is visible within N seconds of its stamp" must also bound idle-in-transaction time, and still call the `COMMIT` an unbounded remainder. A row-trigger change feed must also handle `TRUNCATE` with a statement trigger. When a query aliases a cast column to its own name, qualify the column in `ORDER BY`. A merge of two paged reads needs a no-DB test that walks page boundaries.
+- **Triggered by**: ce-code-review S4 round 1 (reliability, adversarial, maintainability, correctness, kieran-python, testing, api-contract, data-migrations, ce-agent-native-reviewer, ce-learnings-researcher, security, project-standards).
+- **Tags**: telemetry, export, postgres, timeouts, triggers, truncate, keyset-pagination, api-contract, testing
+- **Issue**: none
+
+### BUG-021: The digest export's backend copy named the external knowledge provider
+- **Date**: 2026-10-04
+- **Commit**: 5b7753b0 (`feat/transcripts-digest-export`)
+- **File(s)**: `src/neura/server/api_telemetry_export.py`, `src/neura/db/migrations_telemetry/versions/027_digest_export_feed.py`, `src/neura/db/repositories/telemetry_session_digest_repo.py`, `src/neura/config.py`, `src/neura/main.py`
+- **Root cause**: The export module, the migration 027 docstring, a config comment and a `main.py` comment named the external knowledge provider and its ingest host, which `tests/test_neura_interface_copy_guard.py` forbids anywhere under `src/neura`.
+- **Fix**: Reworded to "knowledge base" / "knowledge-base collector"; the provider's name stays in `docs/` only.
+- **Lesson**: Provider and host names belong in `docs/`, never in `src/neura` copy, docstrings or comments included; run the copy-guard test before committing new backend modules.
+- **Triggered by**: self-discovered (`tests/test_neura_interface_copy_guard.py` failure).
+- **Tags**: telemetry, copy-guard, export
+- **Issue**: none
 
 ### BUG-020: A 429 shared the outage-deferral counter and stopped backing off past its cap; usage, midnight, digest coverage and dry-run gaps in the digest job
 - **Date**: 2026-10-04

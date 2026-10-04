@@ -1,12 +1,13 @@
 """Reads over ``telemetry_session_digests`` (L2 session digests, telemetry migration 025).
 
 A digest is one page per human session family, keyed by the family root;
-:mod:`neura.telemetry.session_digest_derivation` writes it. Three reads live
+:mod:`neura.telemetry.session_digest_derivation` writes it. Four reads live
 here: the digest of the family a session belongs to (any member resolves to
 its root through the L1 state row), the titles of digests whose root is in a
-list of sessions (session lists label root rows with them), and why a family
-has no digest (:meth:`TelemetrySessionDigestRepository.missing_reason`, by the
-job's own rules in :mod:`neura.telemetry.session_digest_rules`).
+list of sessions (session lists label root rows with them), why a family has
+no digest (:meth:`TelemetrySessionDigestRepository.missing_reason`, by the
+job's own rules in :mod:`neura.telemetry.session_digest_rules`), and the
+knowledge-base export feed (:meth:`TelemetrySessionDigestRepository.export_page`).
 Cross-session search reads digests inside its own ranking statement
 (:mod:`neura.db.repositories.telemetry_session_text_repo`).
 
@@ -21,7 +22,10 @@ a rule added since never waits for the job to reach a row.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 import structlog
@@ -30,6 +34,7 @@ from neura.db.repositories.base import BaseRepository
 from neura.db.repositories.telemetry_repo import _is_undefined_table
 from neura.telemetry.redaction import REDACTION_VERSION
 from neura.telemetry.session_digest import decode_digest_json, scrub_stored_digest
+from neura.telemetry.session_digest_derivation import redact_identifier
 from neura.telemetry.session_digest_rules import (
     EXCLUDED_CLASSES,
     MAX_ATTEMPTS,
@@ -87,11 +92,83 @@ _MISSING_REASON_SQL = (
 )
 
 
+#: The export feed's digest columns: the reads' set plus the change stamp (027).
+_EXPORT_COLUMNS = f"{_DIGEST_COLUMNS}, d.changed_at"
+#: Ceiling on one export page's reads; both are index range scans.
+EXPORT_TIMEOUT_MS = 10_000
+#: Digest columns stored as the root session captured them (not redacted on
+#: write); the export redacts them structurally, as ``artifacts`` already are.
+_RAW_IDENTIFIER_COLUMNS = ("repo_owner", "repo_name", "branch")
+
+
+@dataclass(frozen=True)
+class ExportPage:
+    """One page of the digest export feed, oldest change first.
+
+    ``items`` are redacted digest rows (``kind='digest'``) and tombstones
+    (``kind='deleted'``: only ``family_root_session_id`` and ``changed_at``).
+    ``horizon`` is the newest change the page could include.
+    """
+
+    items: list[dict[str, Any]]
+    has_more: bool
+    horizon: datetime
+
+
+def _export_sql(table: str, stamp: str, key: str, columns: str, *, keyset: bool) -> str:
+    """One table's page. ``stamp`` / ``key`` must be table-qualified: a bare
+    ``family_root_session_id`` in ``ORDER BY`` binds to the ``::text`` output
+    column and sorts by collation, which the ``(stamp, uuid)`` index cannot serve.
+    """
+    after = f" AND ({stamp}, {key}) > (%s::timestamptz, %s::uuid)"
+    return (
+        f"SELECT {columns} FROM {table} WHERE {stamp} <= %s"
+        f"{after if keyset else ''} ORDER BY {stamp}, {key} LIMIT %s"
+    )
+
+
 def scrub_row(row: dict[str, Any]) -> dict[str, Any]:
     """``row`` with JSON decoded and, when stored under an older redactor, redacted now."""
     if row.get("redaction_version") == REDACTION_VERSION:
         return decode_digest_json(row)
     return scrub_stored_digest(row)[0]
+
+
+class UnservableDigestError(Exception):
+    """A stored digest the export feed cannot serve: it will not decode or re-scrub.
+
+    Raised rather than skipped (the collector's cursor would pass the family
+    for good) or served as stored (it could ship unredacted text).
+    """
+
+    def __init__(self, root: str, changed_at: datetime, error: str) -> None:
+        super().__init__(root, changed_at, error)
+        self.root = root
+        self.changed_at = changed_at
+        self.error = error
+
+    def __str__(self) -> str:
+        return f"digest {self.root} (changed {self.changed_at.isoformat()}): {self.error}"
+
+
+def _scrub_export_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """``rows`` with every digest decoded and redacted (CPU-bound regex)."""
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        if row["kind"] != "digest":
+            out.append(row)
+            continue
+        try:
+            clean = scrub_row(row)
+            for key in _RAW_IDENTIFIER_COLUMNS:
+                if key in clean:
+                    clean[key] = redact_identifier(clean[key])
+            out.append(clean)
+        except (ValueError, TypeError, RecursionError) as exc:
+            raise UnservableDigestError(
+                str(row["family_root_session_id"]), row["changed_at"], type(exc).__name__
+            ) from exc
+    return out
 
 
 class TelemetrySessionDigestRepository(BaseRepository):
@@ -144,6 +221,69 @@ class TelemetrySessionDigestRepository(BaseRepository):
                 logger.warning("telemetry.digest_titles_failed", count=len(ids), exc_info=True)
             return {}
         return out
+
+    async def export_page(
+        self,
+        *,
+        after: tuple[datetime, str] | None,
+        limit: int,
+        settle_seconds: int,
+        timeout_ms: int = EXPORT_TIMEOUT_MS,
+    ) -> ExportPage:
+        """Digests and tombstones changed after ``after``, oldest first (migration 027).
+
+        Only changes stamped ``settle_seconds`` before the database clock are
+        served (why: ``api_telemetry_export.SETTLE_SECONDS``). Both reads share
+        one ``REPEATABLE READ`` snapshot and one horizon, so the merge never
+        skips a row one read saw and the other did not. Only the returned
+        page's digests are scrubbed, off the event loop. Raises
+        :class:`UnservableDigestError` for a digest that will not decode or
+        re-scrub; database errors propagate for the route to map.
+        """
+        keyset = after is not None
+        tail: tuple[Any, ...] = (*after, limit + 1) if after is not None else (limit + 1,)
+        async with self._transaction() as (conn, cur):
+            run = conn.execute  # type: ignore[attr-defined]
+            await run("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            await run(f"SET LOCAL statement_timeout = '{int(timeout_ms)}ms'")
+            await cur.execute(  # type: ignore[attr-defined]
+                "SELECT clock_timestamp() - make_interval(secs => %s) AS horizon",
+                (float(settle_seconds),),
+            )
+            horizon = (await cur.fetchall())[0]["horizon"]  # type: ignore[attr-defined]
+            await cur.execute(  # type: ignore[attr-defined]
+                _export_sql(
+                    f"{self.TABLE} d",
+                    "d.changed_at",
+                    "d.family_root_session_id",
+                    _EXPORT_COLUMNS,
+                    keyset=keyset,
+                ),
+                (horizon, *tail),
+            )
+            digests = await cur.fetchall()  # type: ignore[attr-defined]
+            await cur.execute(  # type: ignore[attr-defined]
+                _export_sql(
+                    "telemetry_session_digest_tombstones t",
+                    "t.deleted_at",
+                    "t.family_root_session_id",
+                    "t.family_root_session_id::text AS family_root_session_id, "
+                    "t.deleted_at AS changed_at",
+                    keyset=keyset,
+                ),
+                (horizon, *tail),
+            )
+            tombstones = await cur.fetchall()  # type: ignore[attr-defined]
+        merged = sorted(
+            [{**r, "kind": "digest"} for r in digests]
+            + [{**r, "kind": "deleted"} for r in tombstones],
+            # uuid order is byte order, which is lower-case hex text order.
+            key=lambda r: (r["changed_at"], str(r["family_root_session_id"])),
+        )
+        items = merged[:limit]
+        if any(r["kind"] == "digest" for r in items):
+            items = await asyncio.to_thread(_scrub_export_rows, items)
+        return ExportPage(items, len(merged) > limit, horizon)
 
     async def missing_reason(self, session_id: str, *, generation_enabled: bool) -> str:
         """Why ``session_id``'s family has no digest: one of the four reasons below.

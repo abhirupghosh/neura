@@ -8,11 +8,18 @@ the read path must redact it again; a current row is only decoded.
 from __future__ import annotations
 
 import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
+from neura.db.repositories import telemetry_session_digest_repo as digest_repo
 from neura.db.repositories.telemetry_session_digest_repo import (
     TelemetrySessionDigestRepository,
+    UnservableDigestError,
     scrub_row,
 )
 from neura.telemetry.redaction import REDACTION_VERSION
@@ -246,3 +253,338 @@ async def test_titles_for_scrubs_a_stale_title_and_dedupes_ids() -> None:
     assert out["s2"] == {"title": "Fix the head", "outcome": "partial"}
     ((_, args),) = repo.calls
     assert args == (["s1", "s2"],)
+
+
+# ---------------------------------------------------------------- export_page
+#
+# The feed's correctness is the Python merge of two keyset reads: each table
+# read with ``limit + 1``, merged on ``(changed_at, root)``, cut to ``limit``,
+# ``has_more`` from the merged length. A fake connection answers both reads
+# the way Postgres would (horizon, keyset, order, LIMIT), so a page boundary
+# that drops or repeats an item fails here, with no database.
+
+_H0 = datetime(2026, 10, 4, 9, 0, tzinfo=UTC)
+
+
+def _at(minutes: int) -> datetime:
+    return _H0 + timedelta(minutes=minutes)
+
+
+def _root(n: int) -> str:
+    return f"00000000-0000-4000-8000-{n:012d}"
+
+
+class _Tx:
+    async def start(self) -> None:
+        pass
+
+    async def commit(self) -> None:
+        pass
+
+    async def rollback(self) -> None:
+        pass
+
+
+class _ExportConn:
+    """Answers ``export_page``'s statements like Postgres over two canned tables."""
+
+    def __init__(
+        self, horizon: datetime, digests: list[dict[str, Any]], tombstones: list[dict[str, Any]]
+    ) -> None:
+        self.horizon = horizon
+        self.tables = {"digests": digests, "tombstones": tombstones}
+        self.executed: list[str] = []
+        self.reads: list[tuple[str, str, tuple[Any, ...]]] = []
+        #: The horizon statement and its bound args, as executed.
+        self.horizon_reads: list[tuple[str, tuple[Any, ...]]] = []
+
+    def transaction(self) -> _Tx:
+        return _Tx()
+
+    async def execute(self, query: str, *args: Any) -> str:
+        self.executed.append(query)
+        return "SET"
+
+    async def fetch(self, query: str, *args: Any) -> list[dict[str, Any]]:
+        if "clock_timestamp()" in query:
+            # Canned: the caller's settle window is checked from the bound args.
+            self.horizon_reads.append((query, args))
+            return [{"horizon": self.horizon}]
+        if "FROM telemetry_session_digests d " in query:
+            table, stamp = "digests", "changed_at"
+            # Only answer SQL whose horizon predicate matches what is applied below.
+            assert "WHERE d.changed_at <= $1" in query, query
+        else:
+            assert "FROM telemetry_session_digest_tombstones t " in query
+            table, stamp = "tombstones", "deleted_at"
+            assert "WHERE t.deleted_at <= $1" in query, query
+        self.reads.append((table, query, args))
+        horizon, *keyset, limit = args
+        rows = [r for r in self.tables[table] if r[stamp] <= horizon]
+        if keyset:
+            after = (keyset[0], keyset[1])
+            rows = [r for r in rows if (r[stamp], r["family_root_session_id"]) > after]
+        rows.sort(key=lambda r: (r[stamp], r["family_root_session_id"]))
+        out = []
+        for r in rows[:limit]:
+            row = dict(r)
+            if table == "tombstones":
+                row["changed_at"] = row.pop("deleted_at")
+            out.append(row)
+        return out
+
+
+class _ExportPool:
+    def __init__(self, conn: _ExportConn) -> None:
+        self.conn = conn
+
+    @asynccontextmanager
+    async def acquire(self) -> AsyncIterator[_ExportConn]:
+        yield self.conn
+
+
+def _export_repo(conn: _ExportConn) -> TelemetrySessionDigestRepository:
+    return TelemetrySessionDigestRepository(SimpleNamespace(pool=_ExportPool(conn)))  # type: ignore[arg-type]
+
+
+def _digest(n: int, minutes: int) -> dict[str, Any]:
+    return {
+        "family_root_session_id": _root(n),
+        "changed_at": _at(minutes),
+        "redaction_version": REDACTION_VERSION,
+        "title": f"Family {n}",
+        "decisions": "[]",
+    }
+
+
+def _tomb(n: int, minutes: int) -> dict[str, Any]:
+    return {"family_root_session_id": _root(n), "deleted_at": _at(minutes)}
+
+
+def _export_fixture() -> _ExportConn:
+    # Interleaved in time, with a same-instant tie across the two tables that
+    # only the root breaks, and one change of each kind past the horizon.
+    digests = [_digest(1, 1), _digest(3, 3), _digest(6, 5), _digest(7, 7), _digest(9, 60)]
+    tombstones = [_tomb(2, 2), _tomb(4, 4), _tomb(5, 5), _tomb(8, 61)]
+    return _ExportConn(_at(30), digests, tombstones)
+
+
+_EXPECTED = [
+    ("digest", _root(1)),
+    ("deleted", _root(2)),
+    ("digest", _root(3)),
+    ("deleted", _root(4)),
+    ("deleted", _root(5)),
+    ("digest", _root(6)),
+    ("digest", _root(7)),
+]
+
+
+def _kinds(items: list[dict[str, Any]]) -> list[tuple[str, str]]:
+    return [(i["kind"], i["family_root_session_id"]) for i in items]
+
+
+async def test_export_page_merges_both_tables_in_change_order() -> None:
+    conn = _export_fixture()
+    page = await _export_repo(conn).export_page(after=None, limit=50, settle_seconds=300)
+    assert _kinds(page.items) == _EXPECTED
+    assert page.has_more is False and page.horizon == _at(30)
+    # Digests come back decoded; tombstones carry only their key and stamp.
+    assert page.items[0]["decisions"] == [] and page.items[0]["title"] == "Family 1"
+    assert page.items[1] == {
+        "family_root_session_id": _root(2),
+        "changed_at": _at(2),
+        "kind": "deleted",
+    }
+
+
+async def test_export_page_cuts_the_merge_and_reads_one_more_from_each_table() -> None:
+    conn = _export_fixture()
+    page = await _export_repo(conn).export_page(after=None, limit=3, settle_seconds=300)
+    assert _kinds(page.items) == _EXPECTED[:3]
+    assert page.has_more is True
+    # Both reads asked for limit + 1, under the one horizon the page reports.
+    assert [(t, a[0], a[-1]) for t, _, a in conn.reads] == [
+        ("digests", _at(30), 4),
+        ("tombstones", _at(30), 4),
+    ]
+    # One snapshot for both reads, bounded.
+    assert conn.executed[0] == "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"
+    assert any("statement_timeout" in q for q in conn.executed)
+
+
+@pytest.mark.parametrize("settle_seconds", [300, 120])
+async def test_export_page_horizon_is_settle_seconds_behind_the_db_clock(
+    settle_seconds: int,
+) -> None:
+    """The settle window is the horizon: bound as given, subtracted from the clock."""
+    conn = _export_fixture()
+    await _export_repo(conn).export_page(after=None, limit=3, settle_seconds=settle_seconds)
+    assert len(conn.horizon_reads) == 1
+    query, args = conn.horizon_reads[0]
+    assert "clock_timestamp() - make_interval(secs => $1)" in query
+    assert args == (float(settle_seconds),)
+
+
+async def test_export_page_has_more_exactly_when_a_further_item_is_ready() -> None:
+    # Seven items behind the horizon: a page of seven is the last.
+    full = await _export_repo(_export_fixture()).export_page(
+        after=None, limit=7, settle_seconds=300
+    )
+    assert len(full.items) == 7 and full.has_more is False
+    short = await _export_repo(_export_fixture()).export_page(
+        after=None, limit=6, settle_seconds=300
+    )
+    assert len(short.items) == 6 and short.has_more is True
+
+
+@pytest.mark.parametrize("limit", [1, 2, 3, 4])
+async def test_export_page_keyset_walk_matches_the_whole_feed(limit: int) -> None:
+    conn = _export_fixture()
+    repo = _export_repo(conn)
+    walked: list[dict[str, Any]] = []
+    after = None
+    while True:
+        page = await repo.export_page(after=after, limit=limit, settle_seconds=300)
+        walked += page.items
+        if not page.has_more:
+            break
+        last = page.items[-1]
+        after = (last["changed_at"], last["family_root_session_id"])
+    assert _kinds(walked) == _EXPECTED
+    # The keyset reached both reads, typed for the uuid comparison.
+    keyset_reads = [q for _, q, a in conn.reads if len(a) == 4]
+    assert keyset_reads and all("%s::uuid" not in q for q in keyset_reads)
+    assert all(
+        ", d.family_root_session_id) > ($2::timestamptz, $3::uuid)" in q
+        or ", t.family_root_session_id) > ($2::timestamptz, $3::uuid)" in q
+        for q in keyset_reads
+    )
+
+
+@pytest.mark.parametrize("keyset", [True, False])
+def test_export_reads_order_by_the_uuid_column_not_its_text_alias(keyset: bool) -> None:
+    """A bare ``family_root_session_id`` in ORDER BY binds to the ``::text`` output column.
+
+    The settle horizon is pinned here too: the fake connection applies
+    ``<= horizon`` from the bound args, so only the SQL text proves it.
+    """
+    from neura.db.repositories.telemetry_session_digest_repo import _export_sql
+
+    sql = _export_sql("t_table t", "t.stamp", "t.family_root_session_id", "x", keyset=keyset)
+    assert sql.startswith("SELECT x FROM t_table t WHERE t.stamp <= %s")
+    assert sql.endswith("ORDER BY t.stamp, t.family_root_session_id LIMIT %s")
+    keyset_predicate = "(t.stamp, t.family_root_session_id) > (%s::timestamptz, %s::uuid)"
+    assert (keyset_predicate in sql) is keyset
+
+
+async def test_export_page_redacts_a_row_stored_under_an_older_redactor() -> None:
+    """The feed goes to an external store that keeps what it is given."""
+    stale = {**stored("0"), "family_root_session_id": _root(1), "changed_at": _at(1)}
+    conn = _ExportConn(_at(30), [stale], [])
+    page = await _export_repo(conn).export_page(after=None, limit=50, settle_seconds=300)
+    assert len(page.items) == 1
+    assert GHP not in json.dumps(page.items, default=str, ensure_ascii=False)
+    item = page.items[0]
+    assert isinstance(item["decisions"], list) and item["decisions"][0]["what"] == "rotate"
+    assert item["kind"] == "digest" and item["family_root_session_id"] == _root(1)
+
+
+async def test_export_page_redacts_the_raw_identifier_columns() -> None:
+    """``repo_owner`` / ``repo_name`` / ``branch`` are stored as captured; items are redacted."""
+    from neura.telemetry.session_digest_derivation import redact_identifier
+
+    row = {
+        **_digest(1, 1),
+        "repo_owner": f"o-{GHP}",
+        "repo_name": f"leak-{GHP}",
+        "branch": f"fix/{GHP}",
+    }
+    plain = {**_digest(3, 3), "repo_owner": "abhirupghosh", "repo_name": "neura", "branch": None}
+    conn = _ExportConn(_at(30), [row, plain], [])
+    page = await _export_repo(conn).export_page(after=None, limit=50, settle_seconds=300)
+    leaked, kept = page.items
+    assert GHP not in json.dumps(page.items, default=str)
+    for key in ("repo_owner", "repo_name", "branch"):
+        assert leaked[key] == redact_identifier(row[key]) and "[REDACTED" in leaked[key]
+    assert leaked["branch"].startswith("fix/")
+    assert (kept["repo_owner"], kept["repo_name"], kept["branch"]) == (
+        "abhirupghosh",
+        "neura",
+        None,
+    )
+
+
+async def test_export_page_scrubs_only_the_page_it_returns_off_the_event_loop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The ``limit + 1``-th row only decides ``has_more``; scrubbing it is wasted regex."""
+    scrubbed: list[str] = []
+    threads: list[object] = []
+    real = digest_repo.scrub_row
+
+    def spy(row: dict[str, Any]) -> dict[str, Any]:
+        scrubbed.append(row["family_root_session_id"])
+        return real(row)
+
+    real_to_thread = digest_repo.asyncio.to_thread
+
+    async def to_thread(fn: Any, *args: Any) -> Any:
+        threads.append(fn)
+        return await real_to_thread(fn, *args)
+
+    monkeypatch.setattr(digest_repo, "scrub_row", spy)
+    monkeypatch.setattr(digest_repo.asyncio, "to_thread", to_thread)
+    page = await _export_repo(_export_fixture()).export_page(
+        after=None, limit=3, settle_seconds=300
+    )
+    assert _kinds(page.items) == _EXPECTED[:3] and page.has_more is True
+    # Digests 1 and 3 are on the page; digest 6 (read as the limit + 1 row) is not.
+    assert scrubbed == [_root(1), _root(3)]
+    assert threads == [digest_repo._scrub_export_rows]
+
+
+async def test_export_page_tombstones_only_needs_no_thread(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def to_thread(*_: Any) -> Any:  # pragma: no cover - must not run
+        raise AssertionError("no digests, nothing to scrub")
+
+    monkeypatch.setattr(digest_repo.asyncio, "to_thread", to_thread)
+    conn = _ExportConn(_at(30), [], [_tomb(2, 2)])
+    page = await _export_repo(conn).export_page(after=None, limit=50, settle_seconds=300)
+    assert _kinds(page.items) == [("deleted", _root(2))]
+
+
+async def test_export_page_names_a_digest_that_will_not_decode() -> None:
+    """Raised with its root, never skipped and never served as stored."""
+    broken = {**_digest(3, 3), "decisions": "{not json"}
+    conn = _ExportConn(_at(30), [_digest(1, 1), broken], [])
+    with pytest.raises(UnservableDigestError) as info:
+        await _export_repo(conn).export_page(after=None, limit=50, settle_seconds=300)
+    assert info.value.root == _root(3) and info.value.changed_at == _at(3)
+    assert info.value.error == "JSONDecodeError" and _root(3) in str(info.value)
+
+
+async def test_export_page_names_a_digest_nested_past_the_recursion_limit() -> None:
+    """Stored JSON too deep to decode is that row's fault: unservable, not a bare 500."""
+    deep = {**_digest(3, 3), "decisions": "[" * 20_000 + "]" * 20_000}
+    conn = _ExportConn(_at(30), [_digest(1, 1), deep], [])
+    with pytest.raises(UnservableDigestError) as info:
+        await _export_repo(conn).export_page(after=None, limit=50, settle_seconds=300)
+    assert info.value.root == _root(3) and info.value.error == "RecursionError"
+
+
+async def test_a_rewind_cursor_re_reads_the_last_settle_window() -> None:
+    """Starting from ``rewind_cursor`` re-serves the cursor's own item and its window."""
+    from neura.server.api_telemetry_export import decode_cursor, rewind_cursor
+
+    repo = _export_repo(_export_fixture())
+    first = await repo.export_page(after=None, limit=50, settle_seconds=300)
+    last = first.items[-1]  # digest 7, minute 7
+    rewound = decode_cursor(
+        rewind_cursor((last["changed_at"], last["family_root_session_id"]))  # type: ignore[arg-type]
+    )
+    again = await repo.export_page(after=rewound, limit=50, settle_seconds=300)
+    # Everything stamped at or after minute 7 - 5 = 2, ending with the last item again.
+    assert _kinds(again.items) == _EXPECTED[1:]

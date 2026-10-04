@@ -126,6 +126,7 @@ from neura.agent_workbench.storage import (
     is_private_r2_api_url,
 )
 from neura.config import get_settings
+from neura.server.links import transcript_page_url
 from neura.server.mcp_auth import (
     MCP_MAX_REQUEST_BODY_SIZE,
     BearerAuthASGIMiddleware,
@@ -265,20 +266,13 @@ def _transcript_url(
     """Neura link to a transcript, optionally deep-linked to an event and term."""
     from urllib.parse import urlencode
 
-    from neura.config import get_settings
-
-    base = (get_settings().APP_PUBLIC_BASE_URL or "https://neura.abhirupghosh.com").rstrip("/")
-    path = (
-        f"/transcripts/agents/{session_id}"
-        if _child_session(kind, parent_external_id)
-        else f"/transcripts/{session_id}"
-    )
+    page = transcript_page_url(session_id, agent=_child_session(kind, parent_external_id))
     params: dict[str, str] = {}
     if seq is not None:
         params["seq"] = str(seq)
     if query:
         params["q"] = query
-    return f"{base}{path}" + (f"?{urlencode(params)}" if params else "")
+    return page + (f"?{urlencode(params)}" if params else "")
 
 
 def _link_q(match: Any, query: str) -> str:
