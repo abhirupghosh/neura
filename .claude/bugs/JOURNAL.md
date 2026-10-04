@@ -27,6 +27,28 @@ This file is a local cache. The source of truth is the GitHub Issue on `abhirupg
 
 <!-- New entries go below this line. Keep newest at the top. -->
 
+### BUG-015: Box-drawn tables, flattened JSON and glued tail blocks still leaked; search said "complete" over unscanned text
+- **Date**: 2026-10-04
+- **Commit**: a2bc686a (`feat/transcripts-team-search`)
+- **File(s)**: `src/neura/telemetry/redaction.py`, `src/neura/telemetry/payload_redaction.py`, `src/neura/telemetry/redacted_cut.py`, `src/neura/db/repositories/telemetry_session_text_repo.py`, `src/neura/server/api_telemetry.py`, `src/neura/telemetry/chat_network.py`, `src/neura/workbench/workbench_mcp.py`, `frontend/src/app/(dashboard)/transcripts/_components/{session-search-panel,family-search-results}.tsx`
+- **Root cause**: Three more places where context was lost before redaction. The table rule split cells only on ASCII `|`, so `railway variables` / `infisical secrets` box tables (short secrets, under the entropy floor) went through whole. Summary mode and the ingest preview `json.dumps`-ed a tool input before redacting it, and Codex `arguments` arrive as a JSON string, so `{"name": "DB_PASSWORD", "value": …}` lost the pairing key-aware redaction needs. The tail scan joined text blocks with a space before redacting, so a 64-hex token alone in its block landed mid-line, where the context-dependent hex rule keeps it; Codex `payload.content` arrays came back as raw JSON text. Separately, both searches said `complete` when they had not read everything: in-session at its batch / time bound with a resume cursor, cross-session while sessions waited for re-projection under a new rule version. The tsquery probe ran in the same round trip as the ranking, so `-wip` ranked the whole corpus until the timeout. Summary pages redacted an 8 KiB lookahead per clipped field, the same text several times.
+- **Fix**: Box verticals are cell separators and border rows are delimiters (rows under a rule are only headers at a table's start; wrapped values are redacted to their end). Embedded JSON strings are decoded and walked with their key, and `redact_json_preview` gives summaries and the ingest preview a bounded key-aware form. The tail lateral returns capped text blocks; each is redacted alone and joined with `"\n\n"`, with the deadline checked between rows. `scan="partial"` (plus `stale_sessions`) is a distinct, typed value the API, MCP and UI treat as incomplete. The probe runs first and rejects queries with no indexable term. Redaction is memoised per event, the lookahead is 2.5 KiB, and a token straddling the window is read to its end.
+- **Lesson**: "Redact before you flatten" also covers serialising (json.dumps, string_agg): judge every value with its key and its block boundary before turning it into one string. A search status is a claim about coverage. Any path that stops early or skips rows (cursor, batch cap, stale rows) must say so, and only a full read may say `complete`.
+- **Triggered by**: ce-code-review S2 round 4 (security, adversarial, correctness, reliability, performance, api-contract, testing, kieran-python, agent-native).
+- **Tags**: telemetry, redaction, security, search, transcripts, d2, scan-status, performance
+- **Issue**: none
+
+### BUG-014: /transcripts search window pinned by a re-click, stale pages across facet changes, a failed /team shown as one person
+- **Date**: 2026-10-04
+- **Commit**: 3e276079 (`feat/transcripts-team-search`)
+- **File(s)**: `frontend/src/app/(dashboard)/transcripts/page.tsx`, `frontend/src/app/(dashboard)/transcripts/_components/{family-search-results,session-facets}.tsx`, `frontend/src/app/(dashboard)/transcripts/_components/speaker-labels.ts`
+- **Root cause**: UI state was compared by value where it needed explicit intent. Re-clicking the active 30d pill minted a fresh timestamp, which read as a new pick and pinned search to 30 days. The family results page accumulator was not keyed to the request, so changing a facet could append page 2 of the old query to page 1 of the new one. A failed `/team` lookup fell back to a one-person list labelled "Everyone". The Filters badge counted list-only toggles that do nothing in search mode.
+- **Fix**: The search window is an explicit "default" or "picked" choice, reset by Clear filters, and picks compare windows rather than timestamps. The page accumulator is keyed on the first page's request. A `/team` failure shows a retryable notice in the Person facet. Filters (N) and `isNarrowed` count a window only when one is set and skip inert toggles. One `SPEAKER_LABELS` record feeds both the cards and the facet.
+- **Lesson**: Store user intent as intent ("picked") rather than inferring it from a derived value such as a timestamp. Key any client-side page accumulator to the exact request it belongs to. A failed lookup must look like a failure, never like a smaller real answer.
+- **Triggered by**: ce-code-review S2 round 3.
+- **Tags**: frontend, transcripts, search, state, pagination, error-states
+- **Issue**: none
+
 ### BUG-013: Transcript redaction still lost to a diff prefix, structured headers, a raw-text cursor and raw-cut previews
 - **Date**: 2026-10-04
 - **Commit**: this `fix(review)` commit on `feat/transcripts-team-search` (after f8ee2df8)
