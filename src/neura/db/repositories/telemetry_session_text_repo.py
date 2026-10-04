@@ -58,7 +58,7 @@ from neura.db.repositories.base import BaseRepository
 from neura.db.repositories.telemetry_repo import _is_query_canceled, _is_undefined_table
 from neura.telemetry.redacted_cut import drop_partial_token
 from neura.telemetry.redaction import redact_text
-from neura.telemetry.session_text import RULE_VERSION
+from neura.telemetry.session_text import RULE_VERSION, is_harness_text
 from neura.telemetry.session_text_derivation import STATE_COMPUTED_THROUGH
 from neura.telemetry.transcript_types import FamilySearchScan, SessionSearchScan
 
@@ -920,6 +920,9 @@ ORDER BY t.seq
             "FROM telemetry_events e "
             f"{_MESSAGE_TEXT_LATERAL} "
             f"WHERE e.session_id = %s::uuid AND e.seq > %s AND e.type IN ({types}) "
+            # Codex stores every message twice; L1 keeps the response_item
+            # and drops the event_msg copy, and so does the tail.
+            "AND coalesce(e.payload->>'type', '') <> 'event_msg' "
             "ORDER BY e.seq ASC LIMIT %s"
         )
         for _ in range(MAX_TAIL_BATCHES):
@@ -941,6 +944,10 @@ ORDER BY t.seq
             )
             for row, text in zip(raw, texts, strict=False):
                 scan.cursor = int(row["seq"])
+                # Injected context (AGENTS.md, environment, system reminders)
+                # arrives as a user message; L1 drops it, so the tail does too.
+                if row.get("type") == "user_message" and is_harness_text(text):
+                    continue
                 window = window_snippet(text, needle)
                 if window is None:
                     continue

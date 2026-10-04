@@ -14,6 +14,7 @@ import time
 
 import pytest
 
+from neura.telemetry.payload_redaction import redact_value
 from neura.telemetry.redaction import (
     ENTROPY_MIN_LENGTH,
     REDACTION_VERSION,
@@ -753,6 +754,40 @@ class TestNewProviderTokens:
         assert redact_text(text) == text
 
 
+class TestAfterLiteralEscape:
+    """JSON-escaped tool output puts a token right after a literal ``\\n``.
+
+    ``\\b`` sees two word characters there (``n`` then ``x``) and never
+    matches, so these leaked before the start anchor learned the escapes.
+    """
+
+    @pytest.mark.parametrize(
+        ("secret", "kind"),
+        [
+            ("xoxp-" + "1148123456789-1148123456789-8911cc", "slack_token"),
+            ("AKIA" + "58MSETVVV15339Y0", "aws_access_key_id"),
+            (AKIA, "aws_access_key_id"),
+            (SK_PROJ, "api_key"),
+            (GHP, "github_token"),
+        ],
+    )
+    @pytest.mark.parametrize("escape", ["\\n", "\\r", "\\t"])
+    def test_token_after_escape_is_redacted(self, secret: str, kind: str, escape: str) -> None:
+        r = redact(f"x{escape}{secret} done")
+        assert secret not in r.text
+        assert r.kinds == {kind: 1}, r.text
+        assert r.text.startswith(f"x{escape}[REDACTED:")
+
+    def test_payload_value_after_escape_is_redacted(self) -> None:
+        secret = "AKIA" + "58MSETVVV15339Y0"
+        out = redact_value({"content": "export FOO=1\\n" + secret})
+        assert secret not in out["content"]
+
+    def test_words_after_escape_survive(self) -> None:
+        text = "a\\nskip-this\\nAKIA docs\\tsk-learn"
+        assert redact_text(text) == text
+
+
 class TestContextualHex:
     @pytest.mark.parametrize(
         "text",
@@ -1386,4 +1421,4 @@ class TestVersion:
         of the session-text rule version, so the bump re-projects every
         stored session with the new rules.
         """
-        assert (REDACTION_VERSION, pattern_fingerprint()) == ("9", "c2176cf44b0dd91f")
+        assert (REDACTION_VERSION, pattern_fingerprint()) == ("10", "bdc853c673e83787")

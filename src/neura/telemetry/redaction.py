@@ -69,7 +69,7 @@ MARKER = "[REDACTED:{kind}]"
 _MARKER_PREFIX = "[REDACTED:"
 
 #: Bump whenever a pattern, threshold or exemption below changes what is kept.
-REDACTION_VERSION = "9"
+REDACTION_VERSION = "10"
 
 #: Shortest token the entropy layer considers. Shorter random-looking ids
 #: (Anthropic ``toolu_…``, request ids) are common in transcripts and harmless.
@@ -197,43 +197,50 @@ _CLI_TOKEN_RE = re.compile(
     r"(?P<q>[\"']?)(?P<val>[^\s'\"]+)(?P=q)",
     re.I,
 )
+# Where a provider token may start: a word boundary, or right after a literal
+# ``\n`` / ``\r`` / ``\t`` escape. JSON-escaped tool output (``cat`` of a
+# .jsonl file, printed JSON) puts a token straight after one, where ``\b``
+# sees two word characters and never matches.
+_START = r"(?:\b|(?<=\\[nrt]))"
 _PROVIDER_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "github_token",
-        re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{36,255}|github_pat_[A-Za-z0-9_]{22,255})\b"),
+        re.compile(_START + r"(?:gh[pousr]_[A-Za-z0-9]{36,255}|github_pat_[A-Za-z0-9_]{22,255})\b"),
     ),
-    ("gitlab_token", re.compile(r"\bglpat-[A-Za-z0-9_\-]{20,}")),
-    ("anthropic_key", re.compile(r"\bsk-ant-[A-Za-z0-9_\-]{20,}")),
-    ("slack_token", re.compile(r"\bxox[abcdeprs]-[A-Za-z0-9%\-]{10,}")),
-    ("slack_app_token", re.compile(r"\bxapp-\d-[A-Za-z0-9\-]{20,}")),
+    ("gitlab_token", re.compile(_START + r"glpat-[A-Za-z0-9_\-]{20,}")),
+    ("anthropic_key", re.compile(_START + r"sk-ant-[A-Za-z0-9_\-]{20,}")),
+    ("slack_token", re.compile(_START + r"xox[abcdeprs]-[A-Za-z0-9%\-]{10,}")),
+    ("slack_app_token", re.compile(_START + r"xapp-\d-[A-Za-z0-9\-]{20,}")),
     (
         "slack_webhook",
         re.compile(r"https://hooks\.slack\.com/(?:services|workflows)/[A-Za-z0-9/_\-]{20,}"),
     ),
-    ("aws_access_key_id", re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")),
-    ("google_api_key", re.compile(r"\bAIza[0-9A-Za-z_\-]{35}\b")),
-    ("stripe_key", re.compile(r"\b(?:sk|rk|pk)_(?:live|test)_[0-9A-Za-z]{16,}\b")),
-    ("npm_token", re.compile(r"\bnpm_[A-Za-z0-9]{36}\b")),
-    ("huggingface_token", re.compile(r"\bhf_[A-Za-z0-9]{30,}\b")),
-    ("sendgrid_key", re.compile(r"\bSG\.[A-Za-z0-9_\-]{16,}\.[A-Za-z0-9_\-]{16,}")),
-    ("xai_key", re.compile(r"\bxai-[A-Za-z0-9]{40,}\b")),
-    ("digitalocean_token", re.compile(r"\bdo[por]_v1_[a-f0-9]{64}\b")),
-    ("shopify_token", re.compile(r"\bshp(?:at|ca|pa|ss)_[a-fA-F0-9]{32}\b")),
-    ("perplexity_key", re.compile(r"\bpplx-[A-Za-z0-9]{40,}\b")),
-    ("tavily_key", re.compile(r"\btvly-(?:[a-z]{2,8}-)?[A-Za-z0-9]{20,}\b")),
-    ("vault_token", re.compile(r"\bhv[sbr]\.[A-Za-z0-9_\-]{20,}")),
-    ("daytona_key", re.compile(r"\bdtn_[0-9a-f]{32,}\b")),
-    ("stripe_webhook_secret", re.compile(r"\bwhsec_[A-Za-z0-9]{24,}\b")),
-    ("google_oauth_secret", re.compile(r"\bGOCSPX-[A-Za-z0-9_\-]{20,}")),
+    ("aws_access_key_id", re.compile(_START + r"(?:AKIA|ASIA)[0-9A-Z]{16}\b")),
+    ("google_api_key", re.compile(_START + r"AIza[0-9A-Za-z_\-]{35}\b")),
+    ("stripe_key", re.compile(_START + r"(?:sk|rk|pk)_(?:live|test)_[0-9A-Za-z]{16,}\b")),
+    ("npm_token", re.compile(_START + r"npm_[A-Za-z0-9]{36}\b")),
+    ("huggingface_token", re.compile(_START + r"hf_[A-Za-z0-9]{30,}\b")),
+    ("sendgrid_key", re.compile(_START + r"SG\.[A-Za-z0-9_\-]{16,}\.[A-Za-z0-9_\-]{16,}")),
+    ("xai_key", re.compile(_START + r"xai-[A-Za-z0-9]{40,}\b")),
+    ("digitalocean_token", re.compile(_START + r"do[por]_v1_[a-f0-9]{64}\b")),
+    ("shopify_token", re.compile(_START + r"shp(?:at|ca|pa|ss)_[a-fA-F0-9]{32}\b")),
+    ("perplexity_key", re.compile(_START + r"pplx-[A-Za-z0-9]{40,}\b")),
+    ("tavily_key", re.compile(_START + r"tvly-(?:[a-z]{2,8}-)?[A-Za-z0-9]{20,}\b")),
+    ("vault_token", re.compile(_START + r"hv[sbr]\.[A-Za-z0-9_\-]{20,}")),
+    ("daytona_key", re.compile(_START + r"dtn_[0-9a-f]{32,}\b")),
+    ("stripe_webhook_secret", re.compile(_START + r"whsec_[A-Za-z0-9]{24,}\b")),
+    ("google_oauth_secret", re.compile(_START + r"GOCSPX-[A-Za-z0-9_\-]{20,}")),
     (
         "infisical_token",
-        re.compile(r"\bst\.[0-9a-f\-]{36}\.[0-9a-f]{32}\.[0-9a-f]{32}\b"),
+        re.compile(_START + r"st\.[0-9a-f\-]{36}\.[0-9a-f]{32}\.[0-9a-f]{32}\b"),
     ),
     # Modal ``ak-`` token ids / ``as-`` secrets; a digit and a letter are
     # required so kebab-case words survive.
     (
         "modal_token",
-        re.compile(r"\b(?:ak|as)-(?=[A-Za-z0-9]*\d)(?=[A-Za-z0-9]*[A-Za-z])[A-Za-z0-9]{20,}\b"),
+        re.compile(
+            _START + r"(?:ak|as)-(?=[A-Za-z0-9]*\d)(?=[A-Za-z0-9]*[A-Za-z])[A-Za-z0-9]{20,}\b"
+        ),
     ),
 )
 # ``sk-…`` / ``sk-proj-…`` (OpenAI, OpenRouter and friends). A digit and a
@@ -241,7 +248,7 @@ _PROVIDER_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 # and ``sk-xxxx…`` placeholders survive. Only at the start of a token run, so
 # ``sk-sk-sk-…`` is scanned once.
 _SK_RE = re.compile(
-    r"(?<![A-Za-z0-9_\-])sk-(?=[A-Za-z0-9_\-]{0,255}\d)(?=[A-Za-z0-9_\-]{0,255}[A-Za-z])"
+    r"(?:(?<![A-Za-z0-9_\-])|(?<=\\[nrt]))sk-(?=[A-Za-z0-9_\-]{0,255}\d)(?=[A-Za-z0-9_\-]{0,255}[A-Za-z])"
     r"[A-Za-z0-9_\-]{20,}"
 )
 

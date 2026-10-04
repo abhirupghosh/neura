@@ -259,6 +259,21 @@ class TestInSessionSplit:
         found = await repo.search_in_session(session_id="s1", query="deploy")
         assert [r["seq"] for r in found.rows] == [2]
 
+    async def test_tail_skips_harness_context_and_event_msg_copies(self) -> None:
+        """The tail keeps what L1 keeps: no injected context, no Codex copies."""
+        repo = _StubRepo(
+            watermark=-1,
+            tail=[
+                _tail_row(1, "# AGENTS.md instructions for /repo\n\nAlways deploy carefully."),
+                _tail_row(2, "<environment_context>deploy env</environment_context>"),
+                _tail_row(3, "deploy failed"),
+            ],
+        )
+        found = await repo.search_in_session(session_id="s1", query="deploy")
+        assert [r["seq"] for r in found.rows] == [3]
+        (query, _args) = repo.calls[0]
+        assert "<> 'event_msg'" in query
+
     async def test_tail_is_paged_by_seq_without_a_text_predicate(self) -> None:
         """The raw text is never filtered on: only redacted text is matched."""
         repo = _StubRepo(watermark=-1, tail=[_tail_row(2, "deploy failed")])
@@ -1310,6 +1325,55 @@ class TestInSessionSearchAgainstPostgres:
             assert hex64 not in row["snippet"]
             assert "output_text" not in row["snippet"]
         assert (await repo.search_in_session(session_id=sid, query="output_text")).rows == []
+
+    async def test_tail_skips_codex_event_msg_copies_and_injected_context(self, db: Any) -> None:
+        """An unprojected Codex session: one hit per message, none in AGENTS.md."""
+        seed = _Seed(db)
+        sid = await seed.session(tool="codex")
+
+        def item(role: str, kind: str, text: str) -> dict:
+            return {
+                "type": "response_item",
+                "payload": {
+                    "type": "message",
+                    "role": role,
+                    "content": [{"type": kind, "text": text}],
+                },
+            }
+
+        await seed.event(
+            sid,
+            1,
+            "user_message",
+            item("user", "input_text", "# AGENTS.md instructions for /repo\n\nDeploy rules."),
+        )
+        await seed.event(sid, 2, "user_message", item("user", "input_text", "deploy the worker"))
+        await seed.event(
+            sid,
+            3,
+            "user_message",
+            {
+                "type": "event_msg",
+                "payload": {"type": "user_message", "message": "deploy the worker"},
+            },
+        )
+        await seed.event(
+            sid, 4, "assistant_message", item("assistant", "output_text", "Deploy finished.")
+        )
+        await seed.event(
+            sid,
+            5,
+            "assistant_message",
+            {
+                "type": "event_msg",
+                "payload": {"type": "agent_message", "message": "Deploy finished."},
+            },
+        )
+        repo = TelemetrySessionTextRepository(db)
+        assert await repo.projected_seq(sid) == -1
+        found = await repo.search_in_session(session_id=sid, query="deploy")
+        assert found.scan == "complete"
+        assert [r["seq"] for r in found.rows] == [2, 4]
 
     async def test_keyset_pagination(self, db: Any) -> None:
         seed = _Seed(db)

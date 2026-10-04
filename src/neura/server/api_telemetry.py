@@ -1270,6 +1270,12 @@ def _team_reader(request: Request) -> str:
     the one place that rule lives, so an org boundary lands here when one
     exists. Writes and admin routes keep their own gates. A deactivated
     account reads nothing (403).
+
+    Release precondition: "authenticated" is only "a teammate" once the
+    auth-server proves inbox ownership. With ``AUTH_REQUIRE_EMAIL_VERIFICATION``
+    unset, anyone can sign up with an unverified @abhirupghosh.com address, get a
+    first-login viewer row and read every transcript. Turn it on (see
+    docs/runbooks/auth-email-verification.md) before this route ships.
     """
     user_id = _user_id(request)
     if user_value(getattr(request.state, "user", None), "is_active", default=True) is False:
