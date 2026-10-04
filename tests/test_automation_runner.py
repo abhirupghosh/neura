@@ -523,3 +523,64 @@ class TestRunnerTraceTags:
             "phase",
         ):
             assert key in captured, key
+
+
+class TestRunnerModelCatalogFallback:
+    """Stored model configs naming retired (pre-gateway) models fall back to Luna."""
+
+    async def _run_with_model_config(
+        self, model_config: dict, cleanup: list[tuple[str, int]]
+    ) -> tuple[RunContext, _FakeConversationRepo]:
+        seen: list[RunContext] = []
+
+        async def _run(ctx: RunContext) -> Brief:
+            seen.append(ctx)
+            return Brief(blocks=[_UniqueBlock()])
+
+        kind_name = f"test_model_{uuid.uuid4().hex[:8]}"
+        _register_test_kind(name=kind_name, runner_callable=_run)
+        cleanup.append((kind_name, 1))
+        run_id = str(uuid.uuid4())
+        automation_id = str(uuid.uuid4())
+        row = _make_automation_row(automation_id, kind=kind_name)
+        row["model_config"] = model_config
+        run_repo = _FakeRunRepo()
+        run_repo.rows[run_id] = _make_run_row(run_id, automation_id)
+        conv_repo = _FakeConversationRepo()
+        runner = AutomationRunner(
+            automation_repo=_FakeAutomationRepo({automation_id: row}),
+            run_repo=run_repo,
+            conversation_repo=conv_repo,
+        )
+
+        outcome = await runner.execute(run_id)
+
+        assert outcome.status == "succeeded"
+        return seen[0], conv_repo
+
+    async def test_retired_model_falls_back_to_luna(self, _cleanup_test_kinds) -> None:
+        ctx, conv_repo = await self._run_with_model_config(
+            {
+                "provider": "deepseek",
+                "model_id": "deepseek/deepseek-v4-pro",
+                "reasoning_effort": "low",
+                "fallback_model": "z-ai/glm-4.7:nitro",
+            },
+            _cleanup_test_kinds,
+        )
+
+        assert ctx.model.model_id == "openai/gpt-6-luna"
+        assert ctx.model.provider == "openai"
+        assert ctx.model.reasoning_effort == "low"
+        assert ctx.model.fallback_model is None
+        brief = next(m for m in conv_repo.messages if m.get("finish_reason") == "structured_brief")
+        assert brief["model"] == "openai/gpt-6-luna"
+
+    async def test_catalog_override_is_kept(self, _cleanup_test_kinds) -> None:
+        ctx, _ = await self._run_with_model_config(
+            {"provider": "openai", "model_id": "openai/gpt-6.1-sol", "reasoning_effort": "high"},
+            _cleanup_test_kinds,
+        )
+
+        assert ctx.model.model_id == "openai/gpt-6.1-sol"
+        assert ctx.model.reasoning_effort == "high"

@@ -236,8 +236,6 @@ class SourceRefresh(AutomationKind):
     inputs_schema: ClassVar[type[BaseModel]] = SourceRefreshInputs
     block_types: ClassVar[list[type[BriefBlock]]] = [SourceRefreshStatusBlock]
     default_model_config: ClassVar[ModelConfig] = ModelConfig(
-        provider="deepseek",
-        model_id="deepseek/deepseek-v4-pro",
         reasoning_effort="low",
         max_output_tokens=512,
         fallback_model=None,

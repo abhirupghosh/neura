@@ -5,8 +5,8 @@ from typing import Any
 import pytest
 
 from neura.agents import chat_agent
-from neura.agents.openrouter_chat import DoneEvent, MessageCreatedEvent, MessageDeltaEvent
-from neura.server.api_chats import SLACK_DEFAULT_CHAT_MODEL
+from neura.agents.gateway_chat import DoneEvent, MessageCreatedEvent, MessageDeltaEvent
+from neura.llm.models import LUNA, SLACK_DEFAULT_CHAT_MODEL, SOL
 from neura.slack.chat_harness import SlackChatHarness, clean_slack_prompt, slack_legacy_session_id
 from neura.slack.thread_store import configure_user_map
 
@@ -87,7 +87,7 @@ class FakeConversationRepo:
 
 class FakeUserRepo:
     async def get_model_reasoning_prefs(self, user_id: str) -> dict[str, Any]:
-        return {"default_model": "openai/gpt-5.5", "reasoning_by_model": {"openai/gpt-5.5": "low"}}
+        return {"default_model": LUNA, "reasoning_by_model": {LUNA: "low"}}
 
     async def get_by_email(self, email: str) -> dict[str, Any] | None:
         return {"id": "u1", "email": email}
@@ -150,8 +150,8 @@ async def test_slack_chat_harness_persists_and_replies(
     }
 
 
-def test_slack_default_model_is_glm() -> None:
-    assert SLACK_DEFAULT_CHAT_MODEL == "z-ai/glm-4.7:nitro"
+def test_slack_default_model_is_gpt_6_1_sol() -> None:
+    assert SLACK_DEFAULT_CHAT_MODEL == SOL
 
 
 class FakeUserRepoNoPrefs:
@@ -364,3 +364,62 @@ async def test_run_completes_when_no_thread_replies(
     # Only the agent-appended user message exists; no backfill rows.
     user_msgs = [m for m in conversations.messages if m["role"] == "user"]
     assert len(user_msgs) == 1
+
+
+class _PrefsUserRepo(FakeUserRepoNoPrefs):
+    def __init__(self, prefs: dict[str, Any]) -> None:
+        self._prefs = prefs
+
+    async def get_model_reasoning_prefs(self, user_id: str) -> dict[str, Any]:
+        return self._prefs
+
+
+async def _slack_turn_kwargs(
+    monkeypatch: pytest.MonkeyPatch, prefs: dict[str, Any]
+) -> dict[str, Any]:
+    captured: dict[str, Any] = {}
+
+    async def fake_stream_completion(**kwargs: Any):
+        captured.update(kwargs)
+        yield MessageCreatedEvent(message_id="temp")
+        yield MessageDeltaEvent(message_id="temp", delta="ok")
+        yield DoneEvent(message_id="temp", model=kwargs["model"])
+
+    async def fake_summary(_: str) -> tuple[str, None]:
+        return "Slack Title", None
+
+    monkeypatch.setattr(chat_agent, "stream_completion", fake_stream_completion)
+    monkeypatch.setattr(chat_agent, "summarize_title_with_usage", fake_summary)
+    configure_user_map({"U1": "agent@abhirupghosh.com"})
+    result = await SlackChatHarness(
+        slack_client=FakeSlackClient(),
+        conversation_repo=FakeConversationRepo(),
+        user_repo=_PrefsUserRepo(prefs),
+    ).run({"channel": "C1", "user": "U1", "text": "ping", "ts": "123.456"})
+    assert result.success is True
+    return captured
+
+
+@pytest.mark.asyncio
+async def test_slack_chat_harness_uses_saved_catalog_model_and_effort(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured = await _slack_turn_kwargs(
+        monkeypatch, {"default_model": LUNA, "reasoning_by_model": {LUNA: "high"}}
+    )
+
+    assert captured["model"] == LUNA
+    assert captured["reasoning_effort"] == "high"
+
+
+@pytest.mark.asyncio
+async def test_slack_chat_harness_retired_saved_model_falls_back_to_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    retired = "z-ai/glm-4.7:nitro"
+    captured = await _slack_turn_kwargs(
+        monkeypatch, {"default_model": retired, "reasoning_by_model": {retired: "low"}}
+    )
+
+    assert captured["model"] == SLACK_DEFAULT_CHAT_MODEL
+    assert captured["reasoning_effort"] == "medium"

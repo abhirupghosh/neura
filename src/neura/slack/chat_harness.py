@@ -8,16 +8,17 @@ from typing import Any
 import structlog
 
 from neura.agents.chat_agent import ChatAgent
-from neura.agents.openrouter_chat import (
+from neura.agents.gateway_chat import (
     DoneEvent,
     ErrorEvent,
     MessageCreatedEvent,
     MessageDeltaEvent,
 )
 from neura.flows.base import FlowResult
-from neura.server.api_chats import (
+from neura.llm.models import (
     DEFAULT_REASONING_EFFORT,
     SLACK_DEFAULT_CHAT_MODEL,
+    model_and_effort_from_prefs,
 )
 
 logger = structlog.get_logger(__name__)
@@ -285,11 +286,7 @@ class SlackChatHarness:
                 exc_info=True,
             )
             return SLACK_DEFAULT_CHAT_MODEL, DEFAULT_REASONING_EFFORT
-        reasoning_by_model = prefs.get("reasoning_by_model", {})
-        if not isinstance(reasoning_by_model, dict):
-            reasoning_by_model = {}
-        model = str(prefs.get("default_model") or SLACK_DEFAULT_CHAT_MODEL)
-        return model, str(reasoning_by_model.get(model) or DEFAULT_REASONING_EFFORT)
+        return model_and_effort_from_prefs(prefs, SLACK_DEFAULT_CHAT_MODEL)
 
     async def _update_or_post(
         self,

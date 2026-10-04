@@ -2,7 +2,7 @@
 
 Covers (spec §Capture flow (@mention) + §Tests / verification — Unit, extraction):
 
-* fixture thread → structured items (OpenRouter stubbed via respx);
+* fixture thread → structured items (Vercel AI Gateway stubbed via respx);
 * owner resolution via ``user_identity_links`` (``provider='slack'``);
 * unresolved owners are dropped, never guessed;
 * idempotency — re-running capture on the same thread is a no-op for already
@@ -32,26 +32,27 @@ from neura.slack.todo_capture import (
     _slack_deep_link,
 )
 
-OPENROUTER_CHAT_URL = "https://openrouter.ai/api/v1/chat/completions"
+GATEWAY_CHAT_URL = "https://ai-gateway.vercel.sh/v1/chat/completions"
 
 
 @pytest.fixture(autouse=True)
 def _settings_env(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "test-secret")
-    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-test")
+    monkeypatch.setenv("AI_GATEWAY_API_KEY", "vck-test")
+    monkeypatch.delenv("TODO_CAPTURE_MODEL", raising=False)
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()
 
 
 def _completion_response(items: list[dict[str, Any]]) -> httpx.Response:
-    """A non-streaming OpenRouter chat completion whose content is the JSON wrap."""
+    """A non-streaming gateway chat completion whose content is the JSON wrap."""
     content = json.dumps({"items": items})
     return httpx.Response(
         200,
         json={
             "id": "cmpl-1",
-            "model": "openai/gpt-oss-120b",
+            "model": "openai/gpt-6-luna",
             "choices": [{"index": 0, "message": {"role": "assistant", "content": content}}],
         },
     )
@@ -154,13 +155,13 @@ THREAD = [
 
 
 # ---------------------------------------------------------------------------
-# Extraction (respx-stubbed OpenRouter)
+# Extraction (respx-stubbed Vercel AI Gateway)
 # ---------------------------------------------------------------------------
 
 
 @respx.mock
 async def test_extract_todos_parses_structured_items() -> None:
-    route = respx.post(OPENROUTER_CHAT_URL).mock(
+    route = respx.post(GATEWAY_CHAT_URL).mock(
         return_value=_completion_response(
             [
                 {
@@ -177,6 +178,11 @@ async def test_extract_todos_parses_structured_items() -> None:
     items = await extract_todos("UABHIRUP: Dana can you ship the migration by Friday?")
 
     assert route.called
+    body = json.loads(route.calls.last.request.content)
+    assert body["model"] == "openai/gpt-6-luna"
+    assert body["reasoning_effort"] == "low"
+    assert body["response_format"] == {"type": "json_object"}
+    assert route.calls.last.request.headers["authorization"] == "Bearer vck-test"
     assert len(items) == 1
     assert items[0].title == "Ship the migration"
     assert items[0].owner_hint == "<@UDANA>"
@@ -186,13 +192,13 @@ async def test_extract_todos_parses_structured_items() -> None:
 
 @respx.mock
 async def test_extract_todos_empty_on_no_items() -> None:
-    respx.post(OPENROUTER_CHAT_URL).mock(return_value=_completion_response([]))
+    respx.post(GATEWAY_CHAT_URL).mock(return_value=_completion_response([]))
     assert await extract_todos("just chatter") == []
 
 
 @respx.mock
 async def test_extract_todos_drops_titleless_and_clamps_confidence() -> None:
-    respx.post(OPENROUTER_CHAT_URL).mock(
+    respx.post(GATEWAY_CHAT_URL).mock(
         return_value=_completion_response(
             [
                 {"title": "", "confidence": 0.9},  # dropped: no title
@@ -206,8 +212,15 @@ async def test_extract_todos_drops_titleless_and_clamps_confidence() -> None:
 
 
 @respx.mock
+async def test_extract_todos_retired_model_falls_back_to_luna() -> None:
+    route = respx.post(GATEWAY_CHAT_URL).mock(return_value=_completion_response([]))
+    await extract_todos("text", model="openai/gpt-oss-120b:nitro")
+    assert json.loads(route.calls.last.request.content)["model"] == "openai/gpt-6-luna"
+
+
+@respx.mock
 async def test_extract_todos_api_error_is_empty() -> None:
-    respx.post(OPENROUTER_CHAT_URL).mock(return_value=httpx.Response(500, json={"error": "boom"}))
+    respx.post(GATEWAY_CHAT_URL).mock(return_value=httpx.Response(500, json={"error": "boom"}))
     assert await extract_todos("text") == []
 
 
@@ -497,7 +510,7 @@ async def test_capture_empty_thread_is_noop() -> None:
 
 @respx.mock
 async def test_capture_end_to_end_with_respx_extractor() -> None:
-    respx.post(OPENROUTER_CHAT_URL).mock(
+    respx.post(GATEWAY_CHAT_URL).mock(
         return_value=_completion_response(
             [
                 {

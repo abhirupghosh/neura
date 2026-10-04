@@ -398,7 +398,7 @@ def test_db_lifespan_runs_when_flag_unset(monkeypatch: pytest.MonkeyPatch) -> No
             async with app.router.lifespan_context(app):
                 pass
 
-        # The full lifespan touches Slack / MCP / openrouter shutdown handlers
+        # The full lifespan touches Slack / MCP / LLM gateway shutdown handlers
         # that don't tolerate a missing DB. We only need to assert that
         # connect() WAS called before the first downstream handler explodes,
         # so we suppress the inevitable mid-lifespan error and assert on

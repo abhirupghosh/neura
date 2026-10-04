@@ -192,8 +192,8 @@ class TestUserRepositoryModelReasoningPrefs:
         db._rows = [
             {
                 "model_reasoning_prefs": (
-                    '{"default_model":"openai/gpt-5.5",'
-                    '"reasoning_by_model":{"openai/gpt-5.5":"high"}}'
+                    '{"default_model":"openai/gpt-6.1-sol",'
+                    '"reasoning_by_model":{"openai/gpt-6.1-sol":"high"}}'
                 )
             }
         ]
@@ -202,13 +202,13 @@ class TestUserRepositoryModelReasoningPrefs:
         await repo.set_model_reasoning_prefs(
             "user-123",
             {
-                "default_model": "anthropic/claude-sonnet-4.5",
-                "reasoning_by_model": {"anthropic/claude-sonnet-4.5": "medium"},
+                "default_model": "openai/gpt-6-luna",
+                "reasoning_by_model": {"openai/gpt-6-luna": "medium"},
             },
         )
 
-        assert prefs["default_model"] == "openai/gpt-5.5"
-        assert prefs["reasoning_by_model"]["openai/gpt-5.5"] == "high"
+        assert prefs["default_model"] == "openai/gpt-6.1-sol"
+        assert prefs["reasoning_by_model"]["openai/gpt-6.1-sol"] == "high"
         assert "UPDATE users SET model_reasoning_prefs = %s" in db.last_query
         assert db.last_args[1] == "user-123"
 

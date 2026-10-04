@@ -549,7 +549,7 @@ main() {
 
     section "Required keys"
     local required_keys=(
-        OPENROUTER_API_KEY
+        AI_GATEWAY_API_KEY
         OPENAI_API_KEY
         GITHUB_WEBHOOK_SECRET
         SLACK_BOT_TOKEN

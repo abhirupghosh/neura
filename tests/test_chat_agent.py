@@ -8,7 +8,7 @@ import pytest
 
 from neura.agents import chat_agent
 from neura.agents.chat_agent import ChatAgent
-from neura.agents.openrouter_chat import (
+from neura.agents.gateway_chat import (
     DoneEvent,
     ErrorEvent,
     MessageCreatedEvent,
@@ -161,7 +161,7 @@ async def test_run_chat_turn_persists_user_before_streaming(
     async def fake_stream_completion(**_: Any):
         yield MessageCreatedEvent(message_id="temp")
         yield MessageDeltaEvent(message_id="temp", delta="hello")
-        yield DoneEvent(message_id="temp", model="openai/gpt-5.5")
+        yield DoneEvent(message_id="temp", model="openai/gpt-6.1-sol")
 
     async def fake_summary(_: str) -> tuple[str, None]:
         return "Short Title", None
@@ -175,7 +175,7 @@ async def test_run_chat_turn_persists_user_before_streaming(
             conversation_id=42,
             user_message="hi",
             user_id="u1",
-            model="openai/gpt-5.5",
+            model="openai/gpt-6.1-sol",
         )
     ]
 
@@ -206,7 +206,7 @@ async def test_run_chat_turn_invokes_project_scoped_tool(
         )
         yield ToolResultEvent(call_id="call-1", result=None, error=None)
         yield MessageDeltaEvent(message_id="temp", delta="done")
-        yield DoneEvent(message_id="temp", model="openai/gpt-5.5")
+        yield DoneEvent(message_id="temp", model="openai/gpt-6.1-sol")
 
     async def fake_summary(_: str) -> tuple[str, None]:
         return "Tool Title", None
@@ -224,7 +224,7 @@ async def test_run_chat_turn_invokes_project_scoped_tool(
             conversation_id=42,
             user_message="find NEURA-1",
             user_id="u1",
-            model="openai/gpt-5.5",
+            model="openai/gpt-6.1-sol",
         )
     ]
 
@@ -265,7 +265,7 @@ async def test_run_chat_turn_loops_after_tool_call_finish_reason(
             yield ToolResultEvent(call_id="call-1", result=None, error=None)
             yield DoneEvent(
                 message_id="temp-1",
-                model="openai/gpt-5.5",
+                model="openai/gpt-6.1-sol",
                 finish_reason="tool_calls",
             )
         else:
@@ -273,7 +273,7 @@ async def test_run_chat_turn_loops_after_tool_call_finish_reason(
             yield MessageDeltaEvent(message_id="temp-2", delta="The latest issue is NEURA-1.")
             yield DoneEvent(
                 message_id="temp-2",
-                model="openai/gpt-5.5",
+                model="openai/gpt-6.1-sol",
                 finish_reason="stop",
             )
 
@@ -293,7 +293,7 @@ async def test_run_chat_turn_loops_after_tool_call_finish_reason(
             conversation_id=42,
             user_message="what is the latest issue on Linear",
             user_id="u1",
-            model="openai/gpt-5.5",
+            model="openai/gpt-6.1-sol",
         )
     ]
 
@@ -340,7 +340,7 @@ async def test_run_chat_turn_attaches_graph_grounding_metadata(
             conversation_id=42,
             user_message="Why does the chat panel exist? Trace it from commits.",
             user_id="u1",
-            model="openai/gpt-5.5",
+            model="openai/gpt-6.1-sol",
         )
     ]
 
@@ -365,7 +365,7 @@ async def test_slash_profile_short_circuits_with_profile_grounding() -> None:
             conversation_id=42,
             user_message="/profile sapna-g",
             user_id="u1",
-            model="openai/gpt-5.5",
+            model="openai/gpt-6.1-sol",
         )
     ]
 
@@ -386,7 +386,7 @@ async def test_slash_profile_uses_argument_specific_fixture_source() -> None:
             conversation_id=42,
             user_message="/profile alice",
             user_id="u1",
-            model="openai/gpt-5.5",
+            model="openai/gpt-6.1-sol",
         )
     ]
 
@@ -408,7 +408,7 @@ async def test_slash_trace_unknown_artifact_does_not_fabricate_trace() -> None:
             conversation_id=42,
             user_message="/trace unknown-artifact",
             user_id="u1",
-            model="openai/gpt-5.5",
+            model="openai/gpt-6.1-sol",
         )
     ]
 
@@ -475,7 +475,7 @@ async def test_per_asker_addenda_requires_prior_touchpoint(
     async def fake_stream_completion(**_: Any):
         yield MessageCreatedEvent(message_id="temp")
         yield MessageDeltaEvent(message_id="temp", delta="Canonical answer.")
-        yield DoneEvent(message_id="temp", model="openai/gpt-5.5")
+        yield DoneEvent(message_id="temp", model="openai/gpt-6.1-sol")
 
     monkeypatch.setattr(chat_agent, "stream_completion", fake_stream_completion)
 
@@ -485,7 +485,7 @@ async def test_per_asker_addenda_requires_prior_touchpoint(
             conversation_id=42,
             user_message="What's Sapna's stance on Postgres?",
             user_id="u1",
-            model="openai/gpt-5.5",
+            model="openai/gpt-6.1-sol",
         )
     ]
 
@@ -512,7 +512,7 @@ async def test_per_asker_addenda_ignores_other_users_prior_touchpoint(
     async def fake_stream_completion(**_: Any):
         yield MessageCreatedEvent(message_id="temp")
         yield MessageDeltaEvent(message_id="temp", delta="Canonical answer.")
-        yield DoneEvent(message_id="temp", model="openai/gpt-5.5")
+        yield DoneEvent(message_id="temp", model="openai/gpt-6.1-sol")
 
     monkeypatch.setattr(chat_agent, "stream_completion", fake_stream_completion)
 
@@ -522,7 +522,7 @@ async def test_per_asker_addenda_ignores_other_users_prior_touchpoint(
             conversation_id=42,
             user_message="What's Sapna's stance on Postgres?",
             user_id="u1",
-            model="openai/gpt-5.5",
+            model="openai/gpt-6.1-sol",
         )
     ]
 
@@ -553,12 +553,12 @@ async def test_reasoning_effort_maps_to_provider(monkeypatch: pytest.MonkeyPatch
             conversation_id=42,
             user_message="think harder",
             user_id="u1",
-            model="openai/gpt-5.5",
+            model="openai/gpt-6.1-sol",
             reasoning_effort="high",
         )
     ]
 
-    assert captured["model"] == "openai/gpt-5.5"
+    assert captured["model"] == "openai/gpt-6.1-sol"
     assert captured["reasoning_effort"] == "high"
     assert events[-1].type == "done"
 
@@ -591,7 +591,7 @@ async def test_run_chat_turn_includes_attached_artifact_context(
             conversation_id=42,
             user_message="Use this",
             user_id="u1",
-            model="openai/gpt-5.5",
+            model="openai/gpt-6.1-sol",
             attachments=[{"artifact_id": 1, "kind": "prompt", "name": "Review prompt"}],
         )
     ]
@@ -606,13 +606,13 @@ async def test_run_chat_turn_includes_attached_artifact_context(
 
 
 @pytest.mark.asyncio
-async def test_run_chat_turn_records_openrouter_usage(
+async def test_run_chat_turn_records_gateway_usage(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     repo = FakeConversationRepo()
     usage_repo = FakeUsageRepo()
     turn_usage = LLMUsage(
-        model="openai/gpt-5.5",
+        model="openai/gpt-6.1-sol",
         provider_request_id="chatcmpl-1",
         prompt_tokens=12,
         completion_tokens=8,
@@ -620,7 +620,7 @@ async def test_run_chat_turn_records_openrouter_usage(
         cost_credits=0.001,
     )
     title_usage = LLMUsage(
-        model="openai/gpt-5.4-nano",
+        model="openai/gpt-6-luna",
         provider_request_id="chatcmpl-title",
         prompt_tokens=5,
         completion_tokens=3,
@@ -647,7 +647,7 @@ async def test_run_chat_turn_records_openrouter_usage(
             conversation_id=42,
             user_message="count this",
             user_id="u1",
-            model="openai/gpt-5.5",
+            model="openai/gpt-6.1-sol",
         )
     ]
 
@@ -666,7 +666,7 @@ async def test_run_chat_turn_records_langfuse_chat_generation_and_message_ids(
     repo = FakeConversationRepo()
     client = FakeLangfuseClient()
     usage = LLMUsage(
-        model="openai/gpt-5.5",
+        model="openai/gpt-6.1-sol",
         prompt_tokens=12,
         completion_tokens=8,
         total_tokens=20,
@@ -691,7 +691,7 @@ async def test_run_chat_turn_records_langfuse_chat_generation_and_message_ids(
             conversation_id=42,
             user_message="trace this full prompt",
             user_id="u1",
-            model="openai/gpt-5.5",
+            model="openai/gpt-6.1-sol",
         )
     ]
 
@@ -701,7 +701,8 @@ async def test_run_chat_turn_records_langfuse_chat_generation_and_message_ids(
     assert root.input["message"] == "trace this full prompt"
     assert root.metadata["conversation_id"] == 42
     generation = next(child for child in root.children if child.as_type == "generation")
-    assert generation.name == "neura.openrouter.chat_completion"
+    assert generation.name == "neura.gateway.chat_completion"
+    assert generation.metadata["provider"] == "vercel-ai-gateway"
     assert generation.input["messages"][-1]["content"] == "trace this full prompt"
     assert generation.updates[-1]["output"] == "observed"
     assert generation.updates[-1]["usage_details"]["input_tokens"] == 12
@@ -730,7 +731,7 @@ async def test_run_chat_turn_records_langfuse_tool_observation(
             arguments={"query": "bug"},
         )
         yield MessageDeltaEvent(message_id="temp", delta="done")
-        yield DoneEvent(message_id="temp", model="openai/gpt-5.5")
+        yield DoneEvent(message_id="temp", model="openai/gpt-6.1-sol")
 
     async def fake_summary(_: str) -> tuple[str, None]:
         return "Tool Trace Title", None
@@ -749,7 +750,7 @@ async def test_run_chat_turn_records_langfuse_tool_observation(
             conversation_id=42,
             user_message="find NEURA-1",
             user_id="u1",
-            model="openai/gpt-5.5",
+            model="openai/gpt-6.1-sol",
         )
     ]
 
@@ -777,7 +778,7 @@ async def test_system_prompt_includes_org_context_and_tool_surface(
         captured.update(kwargs)
         yield MessageCreatedEvent(message_id="temp")
         yield MessageDeltaEvent(message_id="temp", delta="ok")
-        yield DoneEvent(message_id="temp", model="openai/gpt-5.5")
+        yield DoneEvent(message_id="temp", model="openai/gpt-6.1-sol")
 
     async def fake_summary(_: str) -> tuple[str, None]:
         return "Title", None
@@ -795,7 +796,7 @@ async def test_system_prompt_includes_org_context_and_tool_surface(
             conversation_id=42,
             user_message="what meetings happened recently",
             user_id="u1",
-            model="openai/gpt-5.5",
+            model="openai/gpt-6.1-sol",
         )
     ]
 
@@ -832,7 +833,7 @@ async def test_budget_exceeded_falls_back_to_final_answer(
         else:
             yield MessageCreatedEvent(message_id="temp-2")
             yield MessageDeltaEvent(message_id="temp-2", delta="Here is what I found so far.")
-            yield DoneEvent(message_id="temp-2", model="openai/gpt-5.5", finish_reason="stop")
+            yield DoneEvent(message_id="temp-2", model="openai/gpt-6.1-sol", finish_reason="stop")
 
     async def fake_summary(_: str) -> tuple[str, None]:
         return "Budget Title", None
@@ -846,7 +847,7 @@ async def test_budget_exceeded_falls_back_to_final_answer(
             conversation_id=42,
             user_message="what was discussed yesterday",
             user_id="u1",
-            model="openai/gpt-5.5",
+            model="openai/gpt-6.1-sol",
         )
     ]
 
@@ -939,7 +940,7 @@ async def test_run_chat_turn_persists_ordered_content_blocks(
             yield ToolResultEvent(call_id="call-1", result=None, error=None)
             yield DoneEvent(
                 message_id="temp-1",
-                model="openai/gpt-5.5",
+                model="openai/gpt-6.1-sol",
                 finish_reason="tool_calls",
             )
         else:
@@ -947,7 +948,7 @@ async def test_run_chat_turn_persists_ordered_content_blocks(
             yield MessageDeltaEvent(message_id="temp-2", delta="The latest issue is NEURA-1.")
             yield DoneEvent(
                 message_id="temp-2",
-                model="openai/gpt-5.5",
+                model="openai/gpt-6.1-sol",
                 finish_reason="stop",
             )
 
@@ -967,7 +968,7 @@ async def test_run_chat_turn_persists_ordered_content_blocks(
             conversation_id=42,
             user_message="what is the latest issue on Linear",
             user_id="u1",
-            model="openai/gpt-5.5",
+            model="openai/gpt-6.1-sol",
         )
     ]
 

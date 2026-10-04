@@ -114,7 +114,7 @@ class MCPToolsetSelector:
         project_id: str | None,
         user_id: str,
     ) -> list[ToolDescriptor]:
-        """Return OpenRouter-ready tool descriptors for a project."""
+        """Return chat-completions-ready tool descriptors for a project."""
         if self._mcp_manager is None:
             return []
 

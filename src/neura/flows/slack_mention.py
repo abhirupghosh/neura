@@ -1,4 +1,4 @@
-"""Slack Mention flow — answers @Neura mentions via the OpenRouter ChatAgent.
+"""Slack Mention flow — answers @Neura mentions via the gateway-backed ChatAgent.
 
 A second, gated branch (project 016, capture flow) runs *before* the answer:
 when ``TODO_CAPTURE_ENABLED`` is set and the mention text carries the configured
@@ -24,7 +24,7 @@ logger = structlog.get_logger(__name__)
 
 
 class SlackMentionFlow(FlowDefinition):
-    """Flow that handles @Neura mentions in Slack via the OpenRouter chat path."""
+    """Flow that handles @Neura mentions in Slack via the gateway chat path."""
 
     def __init__(self, settings: Settings | None = None) -> None:
         self._settings = settings
@@ -102,7 +102,7 @@ class SlackMentionFlow(FlowDefinition):
             logger.warning("slack_mention.capture_failed", channel=channel, exc_info=True)
 
     async def execute(self, event: NormalizedEvent, context: dict[str, Any]) -> FlowResult:
-        """Delegate the mention to the OpenRouter-backed Slack chat harness."""
+        """Delegate the mention to the gateway-backed Slack chat harness."""
         start = time.monotonic()
         payload = event.payload
         channel = payload.get("channel", "")

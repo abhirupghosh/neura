@@ -1,13 +1,13 @@
 """Structured-output to-do extraction over a Slack thread (project 016).
 
 The capture flow (spec §Capture flow (@mention), step 3) passes the rendered
-text of a Slack thread to the OpenRouter chat agent with a **structured-output**
+text of a Slack thread to a Vercel AI Gateway model with a **structured-output**
 prompt and expects a list of candidate commitments back:
 
     [{title, owner_hint, due_hint, confidence, source_excerpt}]
 
 This module owns that single LLM call. It is deliberately isolated from the
-streaming :mod:`neura.agents.openrouter_chat` path so that:
+streaming :mod:`neura.agents.gateway_chat` path so that:
 
 * the extraction is a one-shot, non-streaming JSON completion (cheaper to mock,
   deterministic to test, no tool loop), and
@@ -28,8 +28,9 @@ import openai
 import structlog
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
-from neura.agents.openrouter_chat import _client
 from neura.config import get_settings
+from neura.llm.gateway import gateway_client, request_options
+from neura.llm.models import BACKGROUND_MODEL, resolve_model
 
 logger = structlog.get_logger(__name__)
 
@@ -149,16 +150,16 @@ async def extract_todos(
     """Run the structured-output extraction over rendered thread text.
 
     Returns the validated list of candidate commitments (possibly empty). Any
-    OpenRouter API error is swallowed and surfaced as an empty list — capture is
+    gateway API error is swallowed and surfaced as an empty list — capture is
     best-effort and must never break the @mention answer path.
     """
     if not thread_text.strip():
         return []
     settings = get_settings()
-    chat_model = model or settings.TODO_CAPTURE_MODEL
+    chat_model = resolve_model(model or settings.TODO_CAPTURE_MODEL, BACKGROUND_MODEL)
 
     try:
-        response = await _client(api_key).chat.completions.create(
+        response = await gateway_client(api_key).chat.completions.create(
             model=chat_model,
             messages=[
                 {"role": "system", "content": _SYSTEM_PROMPT},
@@ -166,6 +167,7 @@ async def extract_todos(
             ],
             response_format={"type": "json_object"},
             stream=False,
+            **request_options(reasoning_effort="low"),
         )
     except openai.APIError as exc:
         logger.warning("todo_extraction.api_error", error=str(exc))
