@@ -659,20 +659,17 @@ ORDER BY pg.best_rank DESC, pg.last_match_at DESC, pg.family_id DESC, tp.rn
         else:
             statements.append((coverage_sql, coverage_args))
         results = await self._timed(statements, timeout_ms=timeout_ms)
-        probe_rows = results[0]
         if coverage is None:
-            coverage_rows = results[1] if len(results) > 1 else []
-            row = coverage_rows[0] if coverage_rows else {}
+            # An aggregate without GROUP BY: always exactly one row.
+            row = results[1][0]
             coverage = SearchCoverage(
-                stale_sessions=int(row.get("stale") or 0),
-                pending_sessions=int(row.get("pending") or 0),
-                indexed_through=row.get("indexed_through"),
+                stale_sessions=int(row["stale"]),
+                pending_sessions=int(row["pending"]),
+                indexed_through=row["indexed_through"],
             )
             _remember_coverage(cache_key, now + COVERAGE_TTL_S, coverage)
-        if not probe_rows:
-            return 0, False, coverage
-        first = probe_rows[0]
-        return int(first.get("nodes") or 0), bool(first.get("indexable")), coverage
+        probe_row = results[0][0]
+        return int(probe_row["nodes"]), bool(probe_row["indexable"]), coverage
 
     async def projected_seq(self, session_id: str) -> int:
         """The session's projection watermark; ``-1`` when it has none.
@@ -848,30 +845,20 @@ LEFT JOIN LATERAL (
 ) ev ON TRUE
 ORDER BY t.seq
 """
-        try:
-            (raw,) = await self._timed(
-                [
-                    (
-                        sql,
-                        (
-                            needle,
-                            session_id,
-                            after_seq,
-                            watermark,
-                            pattern,
-                            RULE_VERSION,
-                            pattern,
-                            limit,
-                            HEADLINE_OPTIONS,
-                        ),
-                    )
-                ],
-                timeout_ms=timeout_ms,
-            )
-        except Exception as exc:
-            if _is_undefined_table(exc):
-                return []
-            raise
+        # Only reached with a watermark, so the L1 tables exist: an unmigrated
+        # database reads as unprojected in :meth:`projected_seq`.
+        args = (
+            needle,
+            session_id,
+            after_seq,
+            watermark,
+            pattern,
+            RULE_VERSION,
+            pattern,
+            limit,
+            HEADLINE_OPTIONS,
+        )
+        (raw,) = await self._timed([(sql, args)], timeout_ms=timeout_ms)
         out: list[dict[str, Any]] = []
         for row in raw:
             # Every row has a source event: the ``EXISTS`` before the LIMIT

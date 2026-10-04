@@ -344,7 +344,7 @@ async def _resolve_transcript_owner(ctx: Any, user: str | None, *, caller_id: st
         return caller_id
     if _UUID_RE.match(needle):
         return needle
-    repo = getattr(ctx, "user_repo", None) if ctx is not None else None
+    repo = getattr(ctx, "user_repo", None)
     if repo is None:
         raise MCPToolError(
             category="external",

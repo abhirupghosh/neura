@@ -778,19 +778,6 @@ class TestInSessionUnmigrated:
         assert found.scan == "complete"
         assert [r["seq"] for r in found.rows] == [4]
 
-    async def test_l1_read_on_missing_table_is_empty(self) -> None:
-        repo = _UnmigratedRepo(tail=[])
-        rows = await repo._l1_hits(
-            session_id="s1",
-            needle="deploy",
-            pattern="%deploy%",
-            after_seq=-1,
-            watermark=10,
-            limit=5,
-            timeout_ms=1000,
-        )
-        assert rows == []
-
 
 # ------------------------------------------------------------- integration
 

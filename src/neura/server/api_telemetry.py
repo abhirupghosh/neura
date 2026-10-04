@@ -1324,15 +1324,14 @@ async def _owner_names(ctx: Any, user_ids: Any) -> dict[str, str]:
     a join). Never fails a read: no user repo, or a lookup error, leaves the
     names unresolved and the rows still render.
     """
-    ids = sorted({str(uid) for uid in user_ids if uid})
     repo = getattr(ctx, "user_repo", None)
-    if not ids or repo is None:
+    if repo is None:
         return {}
     try:
-        rows = await repo.list_profiles(ids)
+        rows = await repo.list_profiles([str(uid) for uid in user_ids if uid])
         return {str(row["id"]): _display_name(row) for row in rows}
     except Exception:
-        log.warning("telemetry.owner_names_failed", count=len(ids), exc_info=True)
+        log.warning("telemetry.owner_names_failed", exc_info=True)
         return {}
 
 
