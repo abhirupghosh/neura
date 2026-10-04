@@ -41,7 +41,6 @@ recommended_next_docs:
 disclosure_group: reference
 source_paths:
   md: docs/architecture/tool-budget.md
-  html: docs/architecture/tool-budget.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -66,8 +65,6 @@ summary: "Architecture of the per-session/per-flow tool budget — accounting, e
 ---
 
 # Tool Budget Architecture
-
-> **Companion HTML:** [tool-budget.html](tool-budget.html)
 
 Per NEURA-293, agent context windows are finite — naïvely attaching every
 MCP tool to every chat turn pushes the system prompt past the model's

@@ -1,3 +1,76 @@
+---
+doc_id: decisions.0025-hosted-documents
+title: 0025 — Hosted documents with an origin-isolated public share service
+section: decisions
+type: adr
+doc_kind: adr_madr
+status: accepted
+sync_mode: manual
+owners:
+- team: platform
+created_at: '2026-06-14'
+last_updated: '2026-06-14'
+last_reviewed_at: '2026-06-14'
+review_due_at: '2027-06-14'
+review_cadence: 365d
+human_summary: Users and agents upload markdown or HTML documents to a project and share them internally
+  or publicly; public documents are served from a separate cookieless origin so hostile HTML cannot reach
+  the authenticated app.
+machine_summary: ADR-0025. Project-scoped document rows in the main DB with bytes in S3, visibility project|public
+  and a share_token; rendering goes through neura.documents.render (markdown-it-py html=False, nh3 sanitization,
+  strict CSP default-src 'none'); public documents are served by the origin-isolated neura.share.app (Railway
+  neura-share, share.neura.abhirupghosh.com).
+source_of_truth: markdown_frontmatter
+generated_from: null
+audiences:
+- engineer
+- agent
+- reviewer
+systems:
+- documents
+- share-service
+- security
+related_docs:
+  implements: []
+  depends_on: []
+  governed_by: []
+  verified_by:
+  - runbooks.share-service
+  supersedes: []
+  superseded_by: []
+  related_to: []
+disclosure_group: overview
+source_paths:
+  md: docs/decisions/0025-hosted-documents.md
+metadata_quality:
+  state: needs_human_review
+  inferred_from:
+  - document body
+  - git history
+  review_required_fields:
+  - owners
+  - systems
+  - related_docs
+  - machine_summary
+  - last_reviewed_at
+changelog:
+- date: '2026-06-14'
+  author: abhirup
+  change_type: created
+  summary: Created document (date from git history).
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-10-03'
+  author: docs-metadata-backfill
+  change_type: metadata_backfill
+  summary: Completed frontmatter to the DocMetadata contract when the HTML twin registry was removed;
+    metadata is inferred and needs human review.
+  content_changed: false
+  reviewers: []
+  related_pr: '407'
+---
+
 # 0025 — Hosted documents with an origin-isolated public share service
 
 - Status: accepted

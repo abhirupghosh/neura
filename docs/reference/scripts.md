@@ -19,7 +19,7 @@ machine_summary: Scripts inventory under scripts/; covers deploy/health/agent-en
   check-railway-watch-patterns, export-deployment-status-evidence,
   seed_users/reset_password/user-api-token, smoke-mcp-tools,
   sync-secrets-to-railway, perf_baseline, backfill, phase3_official_e2e,
-  test-frontend, setup, check-docs-parity, slack-reconsent-url, run-prd,
+  test-frontend, setup, slack-reconsent-url, run-prd,
   seed-preview-postgres-from-production.
 source_of_truth: markdown_frontmatter
 generated_from: null
@@ -40,7 +40,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/reference/scripts.md
-  html: docs/reference/scripts.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -86,8 +85,6 @@ changelog:
 
 # Scripts
 
-> **Companion HTML:** [scripts.html](scripts.html)
-
 Operational scripts under [`scripts/`][dir]. Most assume an Infisical-injected env
 (`infisical run -- ./scripts/foo.sh`) or a populated `.env`.
 
@@ -124,7 +121,6 @@ Operational scripts under [`scripts/`][dir]. Most assume an Infisical-injected e
 |---|---|
 | [`smoke-mcp-tools.py`][smoke-mcp] | Smoke-test all configured MCP servers. |
 | [`slack-reconsent-url.sh`][slack] | Generate the Slack reinstall/reconsent URL. |
-| [`check-docs-parity.sh`][docs-parity] | CI helper — runs `neura docs check`. Both `neura docs check` and `neura docs index check` are enforced by the `docs` job in `.github/workflows/ci.yml` (see [`docs-ci-gate`][docs-ci-gate]). |
 
 ## Test / perf
 
@@ -161,7 +157,6 @@ Operational scripts under [`scripts/`][dir]. Most assume an Infisical-injected e
 [sync-secrets]: ../../scripts/sync-secrets-to-railway.sh
 [smoke-mcp]: ../../scripts/smoke-mcp-tools.py
 [slack]: ../../scripts/slack-reconsent-url.sh
-[docs-parity]: ../../scripts/check-docs-parity.sh
 [docs-ci-gate]: ../runbooks/docs-ci-gate.md
 [test-fe]: ../../scripts/test-frontend.sh
 [perf]: ../../scripts/perf_baseline.py

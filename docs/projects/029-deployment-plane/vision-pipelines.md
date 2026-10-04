@@ -1,10 +1,73 @@
 ---
 doc_id: projects.029-deployment-plane.vision-pipelines
-title: "029 — Project pipelines (basic IA)"
+title: 029 — Project pipelines (basic IA)
 section: projects
 type: design_note
+doc_kind: design_note
 status: draft
+sync_mode: manual
+owners:
+- team: platform
 created_at: '2026-08-06'
+last_updated: '2026-08-06'
+last_reviewed_at: '2026-08-06'
+review_due_at: '2026-11-04'
+review_cadence: 90d
+human_summary: 'Basic product shape for v1: each project gets a CodePipeline-style pipeline view of delivery
+  stages with per-stage status, an optional canary stage, and a small control strip, not split by vendor.'
+machine_summary: 'Project 029 pipelines IA for v1 UI, superseding the control-room/Floor direction: horizontal
+  delivery stages with idle/running/succeeded/failed status, explicit canary stage, retry/promote/open-run
+  controls only when wired, sources (GitHub, Railway, Sentry) as metadata under a unified stage.'
+source_of_truth: markdown_frontmatter
+generated_from: null
+audiences:
+- engineer
+- architect
+- agent
+systems:
+- frontend
+- projects
+related_docs:
+  implements: []
+  depends_on: []
+  governed_by: []
+  verified_by: []
+  supersedes:
+  - projects.029-deployment-plane.vision-control-room
+  superseded_by: []
+  related_to:
+  - projects.029-deployment-plane.spec
+disclosure_group: project
+source_paths:
+  md: docs/projects/029-deployment-plane/vision-pipelines.md
+metadata_quality:
+  state: needs_human_review
+  inferred_from:
+  - existing frontmatter
+  - document body
+  - git history
+  review_required_fields:
+  - owners
+  - systems
+  - related_docs
+  - machine_summary
+  - last_reviewed_at
+changelog:
+- date: '2026-08-06'
+  author: abhirup
+  change_type: created
+  summary: Created document (date from git history).
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-10-03'
+  author: docs-metadata-backfill
+  change_type: metadata_backfill
+  summary: Completed frontmatter to the DocMetadata contract when the HTML twin registry was removed;
+    metadata is inferred and needs human review.
+  content_changed: false
+  reviewers: []
+  related_pr: '407'
 ---
 
 # Project pipelines — basic product shape

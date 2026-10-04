@@ -38,7 +38,6 @@ related_docs:
 disclosure_group: overview
 source_paths:
   md: docs/projects/009-langfuse-integration/spec.md
-  html: docs/projects/009-langfuse-integration/spec.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -64,7 +63,6 @@ summary: Langfuse integration spec — Python SDK wiring, observation lifecycle,
 
 # 009. Langfuse Integration (LLM Tracing + Chat Feedback Wiring)
 
-> **Companion HTML:** [spec.html](spec.html)
 > **Companion project:** [005-observability/spec.md](../005-observability/spec.md) — the broader observability rollout that this Langfuse integration is the concrete substrate for.
 
 ## Problem

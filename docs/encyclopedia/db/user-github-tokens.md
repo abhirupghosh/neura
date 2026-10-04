@@ -38,7 +38,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/encyclopedia/db/user-github-tokens.md
-  html: docs/encyclopedia/db/user-github-tokens.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -61,8 +60,6 @@ changelog:
 ---
 
 # `user_github_tokens` table
-
-> **Companion HTML:** [user_github_tokens.html](user_github_tokens.html)
 
 Per-user GitHub OAuth (deprecated by GitHub App) authorization. Each row holds the access token, refresh token, expiry, and OAuth scopes for one user. Tokens are encrypted at rest; the row is overwritten on refresh.
 

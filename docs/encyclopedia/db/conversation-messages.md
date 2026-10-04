@@ -39,7 +39,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/encyclopedia/db/conversation-messages.md
-  html: docs/encyclopedia/db/conversation-messages.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -62,8 +61,6 @@ changelog:
 ---
 
 # `conversation_messages` table
-
-> **Companion HTML:** [conversation_messages.html](conversation_messages.html)
 
 Append-only messages. Each row holds the message role, content, tool_calls (JSON list), attachments (JSON list), and Langfuse trace/span IDs for cross-system tracing.
 

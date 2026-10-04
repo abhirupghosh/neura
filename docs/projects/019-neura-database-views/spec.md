@@ -51,7 +51,6 @@ recommended_next_docs:
 disclosure_group: project
 source_paths:
   md: docs/projects/019-neura-database-views/spec.md
-  html: docs/projects/019-neura-database-views/spec.html
 metadata_quality:
   state: needs_human_review
   inferred_from:
@@ -77,7 +76,6 @@ summary: Discovery draft for a Notion-like Neura database and saved-view primiti
 
 # 019 - Neura Database Views
 
-> **Companion HTML:** not generated yet. This file is the agent-facing Markdown source.
 > **Prior inventory:** [018 - App Surface Simplification Inventory](../018-app-surface-simplification/app-surface-inventory.md)
 
 ## Purpose

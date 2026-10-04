@@ -42,7 +42,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/reference/agents/session-manager.md
-  html: docs/reference/agents/session-manager.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -65,8 +64,6 @@ changelog:
 ---
 
 # Session Manager
-
-> **Companion HTML:** [session-manager.html](session-manager.html)
 
 `SessionManager` in [`src/neura/agents/session_manager.py`][src] coordinates the
 lifecycle of long-running CLI-backend sessions (Claude CLI, Codex CLI). State

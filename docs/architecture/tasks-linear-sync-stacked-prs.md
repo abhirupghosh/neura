@@ -30,7 +30,6 @@ related_docs:
 disclosure_group: overview
 source_paths:
   md: docs/architecture/tasks-linear-sync-stacked-prs.md
-  html: docs/architecture/tasks-linear-sync-stacked-prs.html
 metadata_quality:
   state: needs_human_review
   inferred_from: ['file body']

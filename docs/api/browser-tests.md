@@ -42,7 +42,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/api/browser-tests.md
-  html: docs/api/browser-tests.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -65,8 +64,6 @@ changelog:
 ---
 
 # Browser Tests Router — /api/browser-tests
-
-> **Companion HTML:** [browser-tests.html](browser-tests.html)
 
 Define browser tests, store per-user credentials, trigger runs, and fetch run metadata,
 screenshots, and recorded video. Runs execute out-of-process; the API persists state

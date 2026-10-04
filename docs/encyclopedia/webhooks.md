@@ -38,7 +38,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/encyclopedia/webhooks.md
-  html: docs/encyclopedia/webhooks.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -61,8 +60,6 @@ changelog:
 ---
 
 # Webhooks — Glossary
-
-> **Companion HTML:** [webhooks.html](webhooks.html)
 
 Glossary for the webhook subsystem. Code lives in
 [`src/neura/server/adapters/`][adapters],

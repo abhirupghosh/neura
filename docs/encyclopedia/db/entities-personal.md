@@ -36,7 +36,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/encyclopedia/db/entities-personal.md
-  html: docs/encyclopedia/db/entities-personal.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -59,8 +58,6 @@ changelog:
 ---
 
 # `entities_personal` table
-
-> **Companion HTML:** [entities_personal.html](entities_personal.html)
 
 Per-user private mirror of entities. Each row carries a single user_id; never visible to other users.
 

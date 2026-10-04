@@ -41,7 +41,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/encyclopedia/agent-orchestration.md
-  html: docs/encyclopedia/agent-orchestration.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -57,8 +56,6 @@ changelog:
 ---
 
 # Agent Orchestration — Glossary
-
-> **Companion HTML:** [agent-orchestration.html](agent-orchestration.html)
 
 Domain terms for the agent-orchestration substrate introduced by [project 013](../projects/013-mcp-ticket-orchestration/spec.md). The reference schema lives at [reference/db/agent_orchestrator.md](../reference/db/agent_orchestrator.md); the governing decisions are [ADR-0017](../decisions/0017-ticket-claim-ownership.md) (claim state lives in Neura DB) and [ADR-0018](../decisions/0018-long-running-mcp-tools.md) (long-running MCP tool pattern).
 

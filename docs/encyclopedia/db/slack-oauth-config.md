@@ -37,7 +37,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/encyclopedia/db/slack-oauth-config.md
-  html: docs/encyclopedia/db/slack-oauth-config.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -60,8 +59,6 @@ changelog:
 ---
 
 # `slack_oauth_config` table
-
-> **Companion HTML:** [slack_oauth_config.html](slack_oauth_config.html)
 
 Singleton row with the Slack OAuth client credentials. Configured via `/api/slack/admin/config` (admin only).
 

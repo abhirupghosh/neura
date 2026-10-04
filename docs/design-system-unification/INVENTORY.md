@@ -1,3 +1,74 @@
+---
+doc_id: design-system-unification.inventory
+title: Design unification inventory
+section: design-system-unification
+type: reference
+doc_kind: inventory
+status: draft
+sync_mode: manual
+owners:
+- team: platform
+created_at: '2026-08-06'
+last_updated: '2026-08-06'
+last_reviewed_at: '2026-08-06'
+review_due_at: '2026-11-04'
+review_cadence: 90d
+human_summary: Inventory of design docs, tokens, components, and assets pulled from neura-frontend
+  and neura-website for the Neura pipelines-shell UI refactor, with candidates, risks, and a recommended
+  import order.
+machine_summary: 'Design unification inventory (2026-08-06): three design languages to reconcile, design
+  docs to treat as input, copied assets, P0/P1/P2 component candidates for the pipelines shell, Neura
+  keep-list, stack versions, recommended import order, and open decisions for a human.'
+source_of_truth: markdown_frontmatter
+generated_from: null
+audiences:
+- engineer
+- agent
+systems:
+- design-system
+- frontend
+related_docs:
+  implements: []
+  depends_on: []
+  governed_by: []
+  verified_by: []
+  supersedes: []
+  superseded_by: []
+  related_to:
+  - design-system-unification.readme
+  - projects.029-deployment-plane.vision-pipelines
+disclosure_group: project
+source_paths:
+  md: docs/design-system-unification/INVENTORY.md
+metadata_quality:
+  state: needs_human_review
+  inferred_from:
+  - document body
+  - git history
+  review_required_fields:
+  - owners
+  - systems
+  - related_docs
+  - machine_summary
+  - last_reviewed_at
+changelog:
+- date: '2026-08-06'
+  author: abhirup
+  change_type: created
+  summary: Created document (date from git history).
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-10-03'
+  author: docs-metadata-backfill
+  change_type: metadata_backfill
+  summary: Completed frontmatter to the DocMetadata contract when the HTML twin registry was removed;
+    metadata is inferred and needs human review.
+  content_changed: false
+  reviewers: []
+  related_pr: '407'
+---
+
 # Design unification inventory
 
 Pulled into this tree from **neura-frontend** and **neura-website** for the Neura UI refactor (pipelines shell + shared org design language).

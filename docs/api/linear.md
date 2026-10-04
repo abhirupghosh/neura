@@ -44,7 +44,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/api/linear.md
-  html: docs/api/linear.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -81,8 +80,6 @@ changelog:
 ---
 
 # Linear Router — /api/linear
-
-> **Companion HTML:** [linear.html](linear.html)
 
 Linear integration surface: per-user OAuth, admin-controlled OAuth client config, and
 authenticated proxy reads/writes against Linear's GraphQL API for teams, projects,

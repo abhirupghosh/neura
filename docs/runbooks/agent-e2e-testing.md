@@ -81,7 +81,6 @@ order: 20
 summary: Runbook for agent-led browser validation of Neura frontend changes using local HTTPS frontend builds, production auth/API services, disposable Better Auth users, persisted chat assertions, and video evidence.
 source_paths:
   md: docs/runbooks/agent-e2e-testing.md
-  html: docs/runbooks/agent-e2e-testing.html
 ---
 
 # Agent End-to-End Frontend Testing

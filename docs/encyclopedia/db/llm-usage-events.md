@@ -38,7 +38,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/encyclopedia/db/llm-usage-events.md
-  html: docs/encyclopedia/db/llm-usage-events.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -61,8 +60,6 @@ changelog:
 ---
 
 # `llm_usage_events` table
-
-> **Companion HTML:** [llm_usage_events.html](llm_usage_events.html)
 
 One row per LLM/provider call. Drives cost rollups, latency dashboards, and Langfuse cross-tracing.
 

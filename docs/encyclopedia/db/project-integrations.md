@@ -36,7 +36,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/encyclopedia/db/project-integrations.md
-  html: docs/encyclopedia/db/project-integrations.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -59,8 +58,6 @@ changelog:
 ---
 
 # `project_integrations` table
-
-> **Companion HTML:** [project_integrations.html](project_integrations.html)
 
 Each row binds a project to an external entity in one of the supported providers (Linear team, Slack channel, GitHub repo, etc.). `metadata` JSONB carries provider-specific fields.
 

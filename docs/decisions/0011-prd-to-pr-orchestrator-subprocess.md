@@ -45,7 +45,6 @@ related_docs:
 disclosure_group: decisions
 source_paths:
   md: docs/decisions/0011-prd-to-pr-orchestrator-subprocess.md
-  html: docs/decisions/0011-prd-to-pr-orchestrator-subprocess.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -72,8 +71,6 @@ summary: Architecture decision — PRD-to-PR orchestrator runs Claude Code subpr
 ---
 
 # 0011. PRD-to-PR Orchestrator — Subprocess Pipeline
-
-> **Companion HTML:** [0011-prd-to-pr-orchestrator-subprocess.html](0011-prd-to-pr-orchestrator-subprocess.html)
 
 - Status: accepted
 - Decision date: 2026-Q2 (commit `fc69f0b` — "feat(orchestrator): add autonomous PRD-to-PR pipeline with live streaming")

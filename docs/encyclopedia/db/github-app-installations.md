@@ -38,7 +38,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/encyclopedia/db/github-app-installations.md
-  html: docs/encyclopedia/db/github-app-installations.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -61,8 +60,6 @@ changelog:
 ---
 
 # `github_app_installations` table
-
-> **Companion HTML:** [github_app_installations.html](github_app_installations.html)
 
 One row per GitHub App installation observed. Created during the install callback OR by GitHub installation webhooks. `repository_selection = 'all' | 'selected'` and `permissions` (JSON text) describe what the app can do on that installation.
 

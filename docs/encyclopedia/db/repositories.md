@@ -37,7 +37,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/encyclopedia/db/repositories.md
-  html: docs/encyclopedia/db/repositories.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -60,8 +59,6 @@ changelog:
 ---
 
 # `repositories` table
-
-> **Companion HTML:** [repositories.html](repositories.html)
 
 Configured repos. Each row holds default branch, settings JSON, optional install binding. Webhook fanout uses this to choose which agent instance to forward to.
 

@@ -1,10 +1,74 @@
 ---
 doc_id: projects.029-deployment-plane.vision-control-room
-title: "029 — Control room vision (engineering cycles)"
+title: 029 — Control room vision (engineering cycles)
 section: projects
 type: design_note
+doc_kind: design_note
 status: draft
+sync_mode: manual
+owners:
+- team: platform
 created_at: '2026-08-06'
+last_updated: '2026-08-06'
+last_reviewed_at: '2026-08-06'
+review_due_at: '2026-11-04'
+review_cadence: 90d
+human_summary: 'Vision for Neura as the Neura engineering control room: one live view of health, work
+  in motion, and the story of the cycle across humans, agents, PRs, previews, and incidents.'
+machine_summary: 'Project 029 control-room vision: three always-visible truths (Health from Sentry/uptime/deploy
+  burn, Motion from PRs/issues/agent sandboxes/stacks, Story via a Feed); sales stays vertical 2. Superseded
+  for v1 UI by vision-pipelines.'
+source_of_truth: markdown_frontmatter
+generated_from: null
+audiences:
+- engineer
+- architect
+- agent
+systems:
+- frontend
+- projects
+- observability
+related_docs:
+  implements: []
+  depends_on: []
+  governed_by: []
+  verified_by: []
+  supersedes: []
+  superseded_by:
+  - projects.029-deployment-plane.vision-pipelines
+  related_to:
+  - projects.029-deployment-plane.spec
+disclosure_group: project
+source_paths:
+  md: docs/projects/029-deployment-plane/vision-control-room.md
+metadata_quality:
+  state: needs_human_review
+  inferred_from:
+  - existing frontmatter
+  - document body
+  - git history
+  review_required_fields:
+  - owners
+  - systems
+  - related_docs
+  - machine_summary
+  - last_reviewed_at
+changelog:
+- date: '2026-08-06'
+  author: abhirup
+  change_type: created
+  summary: Created document (date from git history).
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-10-03'
+  author: docs-metadata-backfill
+  change_type: metadata_backfill
+  summary: Completed frontmatter to the DocMetadata contract when the HTML twin registry was removed;
+    metadata is inferred and needs human review.
+  content_changed: false
+  reviewers: []
+  related_pr: '407'
 ---
 
 # Control room vision — live engineering cycles

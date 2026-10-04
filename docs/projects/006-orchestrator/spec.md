@@ -41,7 +41,6 @@ related_docs:
 disclosure_group: overview
 source_paths:
   md: docs/projects/006-orchestrator/spec.md
-  html: docs/projects/006-orchestrator/spec.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -67,7 +66,6 @@ summary: "Agent-swarm orchestration plan for the CLI Agent Orchestrator buildout
 
 # 006. Agent-Swarm Orchestrator (CLI Agent Pipeline)
 
-> **Companion HTML:** [spec.html](spec.html)
 > **Companion project:** [007-streaming/spec.md](../007-streaming/spec.md) — per-issue technical streaming plan.
 
 ## Problem

@@ -37,7 +37,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/encyclopedia/db/linear-oauth-config.md
-  html: docs/encyclopedia/db/linear-oauth-config.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -60,8 +59,6 @@ changelog:
 ---
 
 # `linear_oauth_config` table
-
-> **Companion HTML:** [linear_oauth_config.html](linear_oauth_config.html)
 
 Singleton row with the Linear OAuth client credentials. Configured via the Linear admin config endpoint; read on every authorize-URL build.
 

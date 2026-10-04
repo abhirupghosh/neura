@@ -37,7 +37,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/encyclopedia/db/source-acl-state.md
-  html: docs/encyclopedia/db/source-acl-state.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -60,8 +59,6 @@ changelog:
 ---
 
 # `source_acl_state` table
-
-> **Companion HTML:** [source_acl_state.html](source_acl_state.html)
 
 Per-source ACL replication state — last-synced cursor, error metadata.
 

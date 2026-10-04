@@ -38,7 +38,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/reference/skills.md
-  html: docs/reference/skills.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -61,8 +60,6 @@ changelog:
 ---
 
 # Skills
-
-> **Companion HTML:** [skills.html](skills.html)
 
 Skill discovery and execution. Skills are SKILL.md packages — versioned bundles
 (name, description, version, content) that codify workflows agents invoke. The

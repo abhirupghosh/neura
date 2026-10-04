@@ -38,7 +38,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/encyclopedia/db/skills.md
-  html: docs/encyclopedia/db/skills.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -61,8 +60,6 @@ changelog:
 ---
 
 # `skills` table
-
-> **Companion HTML:** [skills.html](skills.html)
 
 Skill registry. One row per discovered SKILL.md package; metadata is read at session start so agents can plan with awareness of available skills.
 

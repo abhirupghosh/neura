@@ -41,7 +41,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/reference/flows/project-construct.md
-  html: docs/reference/flows/project-construct.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -64,8 +63,6 @@ changelog:
 ---
 
 # Project Construct Flow
-
-> **Companion HTML:** [project_construct.html](project_construct.html)
 
 `ProjectConstructFlow` lives in [`src/neura/flows/project_construct.py`][src]. It implements `FlowDefinition.run` and is
 dispatched by `webhook_fanout` or the orchestrator when its `event_filter` matches a

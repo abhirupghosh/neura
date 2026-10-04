@@ -38,7 +38,6 @@ related_docs:
 disclosure_group: overview
 source_paths:
   md: docs/projects/010-design-system-nested-sections/spec.md
-  html: docs/projects/010-design-system-nested-sections/spec.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -64,7 +63,6 @@ summary: Design-system schema v2 — nested sections. DB foundations + set_child
 
 # 010. Design-System Schema v2 — Nested Sections
 
-> **Companion HTML:** [spec.html](spec.html)
 > **Parent initiative:** [003-design-system/spec.md](../003-design-system/spec.md) — the broader design-system project that v1 shipped.
 
 ## Problem

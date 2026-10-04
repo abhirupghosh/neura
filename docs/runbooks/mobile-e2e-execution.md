@@ -38,7 +38,6 @@ related_docs:
 disclosure_group: procedure
 source_paths:
   md: docs/runbooks/mobile-e2e-execution.md
-  html: docs/runbooks/mobile-e2e-execution.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -63,8 +62,6 @@ summary: Runbook for executing the Playwright mobile E2E suite locally and inter
 ---
 
 # Runbook — Mobile E2E Execution
-
-> **Companion HTML:** [mobile-e2e-execution.html](mobile-e2e-execution.html)
 
 ## Scope
 

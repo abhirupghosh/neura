@@ -89,7 +89,6 @@ order: 30
 summary: Historical changelog for the Phase 0a Postgres cutover stack, updated with current Postgres-only runtime corrections.
 source_paths:
   md: docs/projects/001-postgres-cutover/changelog.md
-  html: docs/projects/001-postgres-cutover/changelog.html
 ---
 
 # Postgres Cutover Changelog (Phase 0a)

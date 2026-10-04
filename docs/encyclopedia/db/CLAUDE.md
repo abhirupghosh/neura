@@ -35,7 +35,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/encyclopedia/db/CLAUDE.md
-  html: docs/encyclopedia/db/CLAUDE.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []

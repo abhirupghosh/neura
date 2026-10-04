@@ -38,7 +38,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/api/github-prs.md
-  html: docs/api/github-prs.html
 metadata_quality:
   state: needs_human_review
   inferred_from:
@@ -57,8 +56,6 @@ changelog:
 ---
 
 # GitHub PR Cache Router - cached PR lists and comments
-
-> **Companion HTML:** [github-prs.html](github-prs.html)
 
 Cached PR endpoints read from the local GitHub PR cache. They are optimized for
 dashboard list pages: callers can use cursor pagination and opt into compact

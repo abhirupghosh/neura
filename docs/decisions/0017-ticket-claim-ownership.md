@@ -7,64 +7,81 @@ doc_kind: adr_madr
 status: accepted
 sync_mode: manual
 owners:
-  - team: platform
+- team: platform
 created_at: '2026-05-26'
 last_updated: '2026-05-26'
 last_reviewed_at: '2026-05-26'
 review_due_at: '2026-08-26'
 review_cadence: 90d
-human_summary: Agent ticket claims for the /mcp/agent-orchestrator surface are owned by Postgres (table agent_orchestrator.ticket_claim with a unique partial index on the active row per ticket). Linear is a mirror — Neura writes a comment on every claim event but Linear's assignee field is not the source of truth. Chosen for atomicity (Postgres CAS), heartbeat-driven auto-release, and the ability to support dead-agent reaping without Linear API rate limits.
-machine_summary: ADR-0017. Claim state owned by Postgres schema agent_orchestrator, table ticket_claim. Single active claim enforced by `UNIQUE (linear_issue_id) WHERE released_at IS NULL`. Heartbeat extends `last_heartbeat_at`; reaper job releases claims whose heartbeat exceeds `claim_ttl_seconds`. Linear mirror via comment writeback only. Alternatives considered Linear-as-SoT (rejected, no CAS, rate-limit risk) and pure in-memory locks (rejected, lost on restart).
+human_summary: Agent ticket claims for the /mcp/agent-orchestrator surface are owned by Postgres (table
+  agent_orchestrator.ticket_claim with a unique partial index on the active row per ticket). Linear is
+  a mirror — Neura writes a comment on every claim event but Linear's assignee field is not the source
+  of truth. Chosen for atomicity (Postgres CAS), heartbeat-driven auto-release, and the ability to support
+  dead-agent reaping without Linear API rate limits.
+machine_summary: ADR-0017. Claim state owned by Postgres schema agent_orchestrator, table ticket_claim.
+  Single active claim enforced by `UNIQUE (linear_issue_id) WHERE released_at IS NULL`. Heartbeat extends
+  `last_heartbeat_at`; reaper job releases claims whose heartbeat exceeds `claim_ttl_seconds`. Linear
+  mirror via comment writeback only. Alternatives considered Linear-as-SoT (rejected, no CAS, rate-limit
+  risk) and pure in-memory locks (rejected, lost on restart).
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
-  - engineer
-  - agent
-  - reviewer
+- engineer
+- agent
+- reviewer
 systems:
-  - agent-orchestration
-  - mcp
-  - linear
+- agent-orchestration
+- mcp
+- linear
 related_docs:
   implements: []
   depends_on:
-    - decisions.0005-postgres-with-rls-for-multitenancy
+  - decisions.0005-postgres-with-rls-for-multitenancy
   governed_by: []
   verified_by: []
   supersedes: []
   superseded_by: []
   related_to:
-    - projects.013-mcp-ticket-orchestration
-    - decisions.0001-agent-workbench-mcp
+  - projects.013-mcp-ticket-orchestration
+  - decisions.0001-agent-workbench-mcp
 disclosure_group: overview
 source_paths:
   md: docs/decisions/0017-ticket-claim-ownership.md
-  html: docs/decisions/0017-ticket-claim-ownership.html
 metadata_quality:
   state: needs_human_review
   inferred_from:
-    - user-confirmed decision (2026-05-26 conversation)
-  review_required_fields: []
+  - user-confirmed decision (2026-05-26 conversation)
+  review_required_fields:
+  - owners
+  - systems
+  - related_docs
+  - machine_summary
 changelog:
-  - date: '2026-05-26'
-    author: plan-skill
-    change_type: created
-    summary: Proposed during /plan for project 013 (MCP Ticket Orchestration).
-    content_changed: true
-    reviewers: []
-    related_pr: null
-  - date: '2026-05-26'
-    author: agent
-    change_type: updated
-    summary: Status promoted to accepted after NEU-5 implementation.
-    content_changed: false
-    reviewers: []
-    related_pr: null
+- date: '2026-05-26'
+  author: plan-skill
+  change_type: created
+  summary: Proposed during /plan for project 013 (MCP Ticket Orchestration).
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-05-26'
+  author: agent
+  change_type: updated
+  summary: Status promoted to accepted after NEU-5 implementation.
+  content_changed: false
+  reviewers: []
+  related_pr: null
+- date: '2026-10-03'
+  author: docs-metadata-backfill
+  change_type: metadata_backfill
+  summary: Completed frontmatter to the DocMetadata contract when the HTML twin registry was removed;
+    metadata is inferred and needs human review.
+  content_changed: false
+  reviewers: []
+  related_pr: '407'
 ---
 
 # 0017. Ticket Claim Ownership Lives in Neura DB (Linear is a Mirror)
-
-> **Companion HTML:** [0017-ticket-claim-ownership.html](0017-ticket-claim-ownership.html)
 
 ## Context
 
