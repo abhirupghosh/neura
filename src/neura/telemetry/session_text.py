@@ -72,7 +72,7 @@ from neura.telemetry.rule_fingerprint import fingerprint
 #: Bump when extraction (what is kept, and as which speaker) changes — here or
 #: in the shared classifier rules this module reuses. ``tests`` pin
 #: :func:`extraction_fingerprint` to it, so an edit to either fails CI first.
-EXTRACTION_VERSION = "5"
+EXTRACTION_VERSION = "6"
 #: What a session's stored rows were produced by: extraction plus redaction
 #: rules. A session whose state carries another value is re-projected from
 #: scratch — on its next pass, or by the hourly job's bounded stale sweep

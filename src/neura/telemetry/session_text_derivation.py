@@ -76,6 +76,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 from collections import defaultdict, deque
 from collections.abc import Callable, Sequence
@@ -129,6 +130,9 @@ MAX_REATTRIBUTED_PER_RUN = 500
 #: Provisional family roots re-resolved per incremental run.
 MAX_ROOT_REFRESH_PER_RUN = 2000
 MAX_FAMILY_DEPTH = 16
+#: A Claude main-session transcript is named by a UUID, a subagent transcript
+#: by its hex ``agentId``.
+_UUID_RE = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.I)
 #: Wall-clock budget of one incremental run, under the cron's 1800 s arq
 #: timeout: once it is spent no new session or page starts (a session cut
 #: short resumes from its own watermark), and the run reports ``partial``
@@ -229,8 +233,15 @@ class TextSession:
     @property
     def context(self) -> SessionContext:
         # Claude subagent transcripts carry ``kind = human_root`` but always
-        # name their parent; for Codex a parent can also mean a user fork.
-        parent = self.parent_external_id if self.tool == "claude" else None
+        # name their parent; for Codex a parent can also mean a user fork. A
+        # UUID-named Claude session is a main session: a parent it names was
+        # read from free text (a quoted ``<source_thread_id>``) or comes from a
+        # fork, and its prompts are still a person's.
+        parent = (
+            self.parent_external_id
+            if self.tool == "claude" and not _UUID_RE.fullmatch(self.external_session_id)
+            else None
+        )
         return session_context(
             tool=self.tool, kind=self.kind, parent_external_id=parent, originator=self.originator
         )

@@ -642,7 +642,7 @@ class TestRuleVersion:
         ``looks_like_system_prompt``). An edit there for another feature still
         changes stored attribution, so it must re-project stored sessions.
         """
-        assert (EXTRACTION_VERSION, extraction_fingerprint()) == ("5", "35ef5313d2eb484a")
+        assert (EXTRACTION_VERSION, extraction_fingerprint()) == ("6", "24414ba8c2f8f5ba")
 
     def test_speakers_match_the_migration_check(self) -> None:
         root = Path(__file__).resolve().parents[1]

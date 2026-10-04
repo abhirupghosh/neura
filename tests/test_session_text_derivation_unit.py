@@ -12,15 +12,19 @@ import asyncpg
 
 import neura.telemetry.session_text_derivation as std
 from neura.telemetry.rule_fingerprint import fingerprint
-from neura.telemetry.session_text import EXTRACTION_VERSION
+from neura.telemetry.session_text import EXTRACTION_VERSION, project_event
+
+#: A Claude main session is named by a UUID; a subagent by its hex ``agentId``.
+CLAUDE_MAIN_ID = "6f1c2a3b-4d5e-4f60-8a71-92b3c4d5e6f7"
+CLAUDE_AGENT_ID = "a1b2c3d4e5f6a7b8d"
 
 
-def _session(tool: str, kind: str, parent: str | None) -> std.TextSession:
+def _session(tool: str, kind: str, parent: str | None, external_id: str = "s") -> std.TextSession:
     return std.TextSession(
         id="00000000-0000-0000-0000-000000000001",
         user_id="u",
         tool=tool,
-        external_session_id="s",
+        external_session_id=external_id,
         kind=kind,
         parent_external_id=parent,
     )
@@ -44,9 +48,28 @@ class TestTextSessionContext:
         assert s.context_key == "codex:0:0"
 
     def test_claude_subagent_with_human_root_kind_is_a_child(self) -> None:
-        s = _session("claude", "human_root", "parent-session")
+        s = _session("claude", "human_root", "parent-session", CLAUDE_AGENT_ID)
         assert s.context.is_child is True
         assert s.context_key == "claude:1:0"
+
+    def test_claude_main_session_naming_a_parent_keeps_human_attribution(self) -> None:
+        """A quoted ``<source_thread_id>`` sets a parent on a UUID-named main session.
+
+        Ingest reads that tag from free text, so it is not proof of a subagent:
+        the person typing in the main session is still the human speaker.
+        """
+        s = _session("claude", "human_root", "abc123", CLAUDE_MAIN_ID)
+        assert s.context.is_child is False
+        assert s.context_key == "claude:0:0"
+        line = {
+            "type": "user",
+            "userType": "external",
+            "message": {"content": "how does codex delegation work?"},
+        }
+        assert [u.speaker for u in project_event("user_message", line, s.context)] == ["human"]
+
+    def test_claude_spawned_kind_is_a_child_whatever_its_name(self) -> None:
+        assert _session("claude", "spawned_subagent", None, CLAUDE_MAIN_ID).context.is_child
 
     def test_codex_spawned_subagent_is_a_child(self) -> None:
         assert _session("codex", "spawned_subagent", "parent-thread").context.is_child
@@ -64,5 +87,7 @@ def test_derivation_rules_are_pinned_to_the_extraction_version() -> None:
     """
     assert (
         EXTRACTION_VERSION,
-        fingerprint(std._EVENTS_SQL, std._CODEX_COPY_TYPES, std._CHILD_KINDS, std.TextSession),
-    ) == ("5", "0951c8d7554bc16e")
+        fingerprint(
+            std._EVENTS_SQL, std._CODEX_COPY_TYPES, std._CHILD_KINDS, std.TextSession, std._UUID_RE
+        ),
+    ) == ("6", "fd33d1d1b00c8708")
