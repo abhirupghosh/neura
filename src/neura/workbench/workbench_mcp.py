@@ -35,8 +35,8 @@ Hosted artifacts (3): ``publish_artifact``, ``list_artifacts``,
 ``get_artifact`` — drop-in for Claude Code's hosted-HTML Artifact
 tool. Same store as ``/mcp/docs`` (share.neura.abhirupghosh.com).
 
-Transcripts (1): ``search_transcripts`` — substring search over the
-caller's own coding-session messages across every host.
+Transcripts (1): ``search_transcripts`` — full-text search over the team's
+coding-session text (redacted L1), by session family, with Neura URLs.
 
 Auth
 ----
@@ -63,7 +63,7 @@ import time
 import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 import structlog
 from fastapi import FastAPI, Request
@@ -186,7 +186,7 @@ _TRANSCODE_STALE_AFTER = timedelta(minutes=16)
 LimitInt = Annotated[int, Field(default=50, ge=1, le=_MAX_LIMIT)]
 ProgressLimitInt = Annotated[int, Field(default=_DEFAULT_PROGRESS_LIMIT, ge=1, le=_MAX_LIMIT)]
 SmallLimitInt = Annotated[int, Field(default=5, ge=1, le=50)]
-SearchDaysInt = Annotated[int, Field(default=90, ge=1, le=365)]
+SearchDaysInt = Annotated[int | None, Field(default=None, ge=1, le=3650)]
 OffsetInt = Annotated[int, Field(default=0, ge=0)]
 TTLInt = Annotated[int, Field(default=1800, ge=60, le=24 * 3600)]
 PresignInt = Annotated[
@@ -249,7 +249,17 @@ def _child_session(kind: str | None, parent_external_id: str | None) -> bool:
     return kind in {"spawned_subagent", "workflow_run", "workflow_agent"}
 
 
-def _transcript_url(session_id: str, *, kind: str | None, parent_external_id: str | None) -> str:
+def _transcript_url(
+    session_id: str,
+    *,
+    kind: str | None,
+    parent_external_id: str | None,
+    seq: int | None = None,
+    query: str | None = None,
+) -> str:
+    """Neura link to a transcript, optionally deep-linked to an event and term."""
+    from urllib.parse import urlencode
+
     from neura.config import get_settings
 
     base = (get_settings().APP_PUBLIC_BASE_URL or "https://neura.abhirupghosh.com").rstrip("/")
@@ -258,7 +268,54 @@ def _transcript_url(session_id: str, *, kind: str | None, parent_external_id: st
         if _child_session(kind, parent_external_id)
         else f"/transcripts/{session_id}"
     )
-    return f"{base}{path}"
+    params: dict[str, str] = {}
+    if seq is not None:
+        params["seq"] = str(seq)
+    if query:
+        params["q"] = query
+    return f"{base}{path}" + (f"?{urlencode(params)}" if params else "")
+
+
+def _parse_search_instant(value: str | None, *, field_name: str) -> datetime | None:
+    """ISO date or datetime → aware datetime (dates are midnight UTC)."""
+    if not value:
+        return None
+    raw = value.strip()
+    try:
+        parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise MCPToolError(
+            category="client",
+            code="invalid_input",
+            message=f"{field_name} must be an ISO date or datetime, got {value!r}.",
+        ) from exc
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+
+
+async def _resolve_transcript_owner(ctx: Any, user: str | None, *, caller_id: str) -> str | None:
+    """Map an MCP ``user`` argument (id, email, name or ``me``) to a user id."""
+    if not user or not user.strip():
+        return None
+    needle = user.strip()
+    if needle.lower() == "me":
+        return caller_id
+    repo = getattr(ctx, "user_repo", None) if ctx is not None else None
+    rows = await repo.list_active_profiles() if repo is not None else []
+    lowered = needle.lower()
+    for row in rows:
+        if needle == str(row.get("id")) or lowered == str(row.get("email") or "").lower():
+            return str(row["id"])
+    named = [row for row in rows if lowered == str(row.get("name") or "").strip().lower()]
+    if len(named) == 1:
+        return str(named[0]["id"])
+    raise MCPToolError(
+        category="client",
+        code="invalid_input",
+        message=(
+            f"No single active user matches user={needle!r}. Pass a user id, "
+            "an email, an exact name, or 'me'."
+        ),
+    )
 
 
 async def _resolve_artifact_project(
@@ -935,11 +992,13 @@ on Neura (share.neura.abhirupghosh.com / `/d/{token}`).
 
 ## Transcripts
 
-- `search_transcripts(query, days=90)` — find the caller's own past
-  coding sessions (Claude / Codex / Grok, every host). First-prompt
-  preview is all-time; later message bodies in the last ``days`` days
-  (default 90, max 365) are scanned when preview hits do not fill the
-  page. Body scan is timeout-bounded. Returns snippets + `url`.
+- `search_transcripts(query, scope="team", user?, repo?, branch?, tool?,
+  speaker?, since?, until?, has_pr?, days?)` — has anyone on the team
+  done X before? Full-text (web-search syntax) over every user's coding
+  sessions (Claude / Codex / Grok, all time): prompts, subagent briefs,
+  assistant text, compaction summaries — redacted, never tool output.
+  Returns session families with highlighted snippets, owner, repo and
+  Neura URLs (family + each matching message).
 
 Public setup URL:
 https://api.neura.abhirupghosh.com/mcp/agent-workbench/setup
@@ -2483,29 +2542,42 @@ def _build_mcp() -> MCPServer:
         name="search_transcripts",
         title="Search transcripts",
         description=(
-            "Search the calling user's coding-session transcripts across every "
-            "host (Claude Code, Codex, Grok). Case-insensitive substring in "
-            "user/assistant messages only — not tool calls. First-prompt "
-            "previews are all-time. Later message bodies in the last `days` "
-            "days (default 90, max 365) are scanned when preview hits do not "
-            "fill the page. Use days=90 or more for sessions older than two "
-            "weeks. Body scan is timeout-bounded; body_scan=timed_out means "
-            "retry with a smaller days window or a cursor. Returns one hit "
-            "per session with snippet, hostname, repo, and a Neura URL. "
-            "Requires a per-user bearer."
+            "Has anyone on the team done this before? Full-text search over the "
+            "team's coding sessions (Claude Code, Codex, Grok; every user, every "
+            "host, all time). Searches the redacted natural language only — human "
+            "prompts, subagent briefs, assistant text, compaction summaries, "
+            "reasoning — never tool output. Query syntax is web-search style: "
+            'words are ANDed and stemmed, "quoted phrases", `or`, `-exclude`. '
+            "Results are session families (a root session and its subagents) "
+            "ranked by best match, each with highlighted snippets, owner, repo, "
+            "and Neura URLs (the family and each matching message). "
+            "scope='team' (default) or 'mine'; filters: user (id, email, name or "
+            "'me'), repo, branch, tool, speaker, since/until (ISO dates), has_pr, "
+            "days (lookback shorthand). body_scan='timed_out' means the query was "
+            "too broad — add words or filters. Requires a per-user bearer."
         ),
         annotations=_read_ann(title="Search transcripts"),
     )
     @_tool("search_transcripts")
     async def search_transcripts(
         query: str,
-        limit: SmallLimitInt = 20,
+        limit: SmallLimitInt = 10,
         cursor: str | None = None,
-        days: SearchDaysInt = 90,
+        scope: Literal["team", "mine"] = "team",
+        user: str | None = None,
+        repo: str | None = None,
+        branch: str | None = None,
+        tool: str | None = None,
+        speaker: list[Literal["human", "parent_agent", "assistant", "compaction", "reasoning"]]
+        | None = None,
+        since: str | None = None,
+        until: str | None = None,
+        has_pr: bool = False,
+        days: SearchDaysInt = None,
     ) -> dict[str, Any]:
         from fastapi import HTTPException
 
-        from neura.server.api_telemetry import _decode_cursor, _row_to_message_search_hit
+        from neura.server.api_telemetry import _decode_offset_cursor, search_session_families
 
         ctx_auth = authorize_write_or_raise()
         user_id = str(ctx_auth["user_id"])
@@ -2523,74 +2595,105 @@ def _build_mcp() -> MCPServer:
                 message="query must be at most 200 characters.",
             )
         ctx = _app_ctx()
-        events_repo = getattr(ctx, "telemetry_event_repo", None) if ctx is not None else None
-        if events_repo is None:
+        if ctx is None or getattr(ctx, "telemetry_session_text_repo", None) is None:
             raise MCPToolError(
                 category="external",
                 code="telemetry_unavailable",
                 message="Telemetry is not configured on this deployment.",
                 retry_after_s=5,
             )
-        before_lea = None
-        before_id = None
+        offset = 0
         if cursor:
             try:
-                before_lea, before_id = _decode_cursor(cursor)
-            except HTTPException as exc:
+                offset = _decode_offset_cursor(cursor)
+            except ValueError as exc:
                 raise MCPToolError(
-                    category="client",
-                    code="invalid_input",
-                    message=f"Invalid cursor: {exc.detail}",
+                    category="client", code="invalid_input", message=str(exc)
                 ) from exc
-        cap = max(1, min(limit, 50))
-        from neura.db.repositories.telemetry_repo import (
-            MESSAGE_SEARCH_BODY_DAYS_MAX,
-            unpack_message_search,
-        )
-
-        window = max(1, min(int(days), MESSAGE_SEARCH_BODY_DAYS_MAX))
-        found = unpack_message_search(
-            await events_repo.search_messages_for_user(
-                user_id=user_id,
+        start = _parse_search_instant(since, field_name="since")
+        if start is None and days is not None:
+            start = datetime.now(UTC) - timedelta(days=int(days))
+        owner = await _resolve_transcript_owner(ctx, user, caller_id=user_id)
+        if scope == "mine" and owner not in (None, user_id):
+            raise MCPToolError(
+                category="client",
+                code="invalid_input",
+                message="scope='mine' cannot be combined with another user.",
+            )
+        try:
+            found = await search_session_families(
+                ctx,
+                caller_id=user_id,
                 query=needle,
-                before_last_event_at=before_lea,
-                before_id=before_id,
-                since=datetime.now(UTC) - timedelta(days=window),
-                limit=cap + 1,
+                scope=scope,
+                owner_id=owner,
+                repo_key=(repo or "").strip() or None,
+                branch=(branch or "").strip() or None,
+                tool=(tool or "").strip() or None,
+                speakers=list(speaker or []),
+                since=start,
+                until=_parse_search_instant(until, field_name="until"),
+                has_pr=has_pr,
+                offset=offset,
+                limit=max(1, min(limit, 50)),
             )
-        )
-        rows = found.rows
-        has_more = len(rows) > cap
-        page = rows[:cap]
-        next_cursor = None
-        if has_more and page:
-            from neura.server.api_telemetry import _encode_cursor
-
-            last = page[-1]
-            next_cursor = _encode_cursor(
-                last_event_at=last.get("last_event_at"),
-                row_id=str(last["id"]),
-            )
+        except HTTPException as exc:
+            raise MCPToolError(
+                category="client" if exc.status_code < 500 else "external",
+                code="invalid_input" if exc.status_code < 500 else "telemetry_unavailable",
+                message=str(exc.detail),
+            ) from exc
         hits = []
-        for row in page:
-            hit = _row_to_message_search_hit(row).model_dump(mode="json")
-            session = hit["session"]
+        for hit in found.hits:
+            session = hit.session
             hits.append(
                 {
-                    **hit,
-                    "hostname": row.get("hostname"),
-                    "url": _transcript_url(
-                        session["id"],
-                        kind=session.get("kind"),
-                        parent_external_id=session.get("parent_external_id"),
+                    "family_root_session_id": hit.family_root_session_id,
+                    "title": session.first_prompt_preview,
+                    "owner": session.owner_name,
+                    "owner_user_id": session.user_id,
+                    "tool": session.tool,
+                    "repo": session.repo_full_name
+                    or (
+                        f"{session.repo_owner}/{session.repo_name}"
+                        if session.repo_owner and session.repo_name
+                        else session.repo_name
                     ),
+                    "branch": session.branch,
+                    "last_event_at": (
+                        session.last_event_at.isoformat() if session.last_event_at else None
+                    ),
+                    "hostname": hit.hostname,
+                    "match_count": hit.match_count,
+                    "session_count": hit.session_count,
+                    "url": _transcript_url(
+                        session.id,
+                        kind=session.kind,
+                        parent_external_id=session.parent_external_id,
+                    ),
+                    "matches": [
+                        {
+                            "speaker": m.speaker,
+                            "occurred_at": m.occurred_at.isoformat() if m.occurred_at else None,
+                            "snippet": m.snippet,
+                            "url": _transcript_url(
+                                m.session_id,
+                                kind=m.kind,
+                                parent_external_id=m.parent_external_id,
+                                seq=m.seq,
+                                query=needle,
+                            ),
+                        }
+                        for m in hit.matches
+                    ],
                 }
             )
         return {
             "hits": hits,
-            "next_cursor": next_cursor,
+            "next_cursor": found.next_cursor,
+            "total": found.total,
             "query": needle,
-            "days": window,
+            "scope": scope,
             "body_scan": found.body_scan,
         }
 

@@ -15,10 +15,10 @@ Coverage:
   ids onto events, returns ``{accepted, deduped, sessions}``.
 * :class:`TestListSessions` — cursor round-trip, tool filter, has-more
   detection.
-* :class:`TestListSessionEvents` — 404 on unowned, after_seq pagination,
+* :class:`TestListSessionEvents` — 404 on missing, after_seq pagination,
   next_after_seq populated when there's more.
 * :class:`TestSearchSessionEvents` — in-session payload search: 404 on
-  unowned (repo never queried), short-query short-circuit, hit mapping,
+  missing (repo never queried), short-query short-circuit, hit mapping,
   keyset pagination, ``scan="timed_out"`` passthrough.
 """
 
@@ -44,9 +44,14 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from neura.config import get_settings
 from neura.db.repositories.telemetry_repo import (
     BatchResult,
-    MessageSearchResult,
-    SessionSearchResult,
     _payload_for_jsonb,
+)
+from neura.db.repositories.telemetry_session_text_repo import (
+    FamilyHit,
+    FamilyMatch,
+    FamilySearchFilters,
+    FamilySearchResult,
+    InSessionSearchResult,
 )
 from neura.server.api_auth import (
     api_auth_dependency,
@@ -104,6 +109,7 @@ def _client(
     events: object | None = None,
     agg: object | None = None,
     database_views: object | None = None,
+    session_text: object | None = None,
     user: _U | None | Any = _UNSET,
     user_repo: object | None = None,
     auth: bool = True,
@@ -135,6 +141,7 @@ def _client(
         telemetry_device_repo=devices,
         telemetry_session_repo=sessions,
         telemetry_event_repo=events,
+        telemetry_session_text_repo=session_text,
         telemetry_agg_repo=agg,
         database_view_repo=database_views,
         user_repo=user_repo,
@@ -1107,9 +1114,12 @@ class TestListSessions:
         # Exact on purpose: a new summary key has to be added here
         # deliberately. Widened (not loosened) for the row anatomy —
         # duration / turns / tool calls / errors / children / outcome — and
-        # again for the canonical-repo match the row's label needs.
+        # again for the canonical-repo match the row's label needs, and for
+        # the owner a team-scoped list has to name.
         assert set(body["sessions"][0]) == {
             "id",
+            "user_id",
+            "owner_name",
             "tool",
             "external_session_id",
             "started_at",
@@ -1335,107 +1345,307 @@ class TestListSessions:
 # ---------------------------------------------------------------------------
 
 
-class TestSearchSessionMessages:
-    def test_returns_hits_and_does_not_collide_with_session_id(self) -> None:
-        events = AsyncMock()
-        t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
-        events.search_messages_for_user.return_value = [
-            {
-                "id": "s1",
-                "tool": "claude",
-                "external_session_id": "ext-1",
-                "started_at": t0,
-                "last_event_at": t0,
-                "cwd": "/repo",
-                "repo_owner": "abhirupghosh",
-                "repo_name": "neura",
-                "branch": "main",
-                "kind": "human_root",
-                "nick": None,
-                "parent_external_id": None,
-                "first_prompt_preview": "please inspect this",
-                "event_id": "e1",
-                "seq": 3,
-                "event_type": "user_message",
-                "occurred_at": t0,
-                "snippet": "please inspect this",
-                "match_count": 2,
-                "hostname": "dev-mbp",
-            }
-        ]
-        client = _client(events=events)
+def _family_hit(
+    family_id: str,
+    *matches: tuple[str, int, str],
+    rank: float = 0.5,
+    match_count: int | None = None,
+) -> FamilyHit:
+    """A repo-level family hit; ``matches`` are ``(session_id, seq, speaker)``."""
+    t0 = datetime(2026, 9, 20, 10, 0, tzinfo=UTC)
+    return FamilyHit(
+        family_root_session_id=family_id,
+        best_rank=rank,
+        match_count=match_count if match_count is not None else len(matches),
+        session_count=len({m[0] for m in matches}),
+        last_match_at=t0,
+        matches=[
+            FamilyMatch(
+                session_id=sid,
+                seq=seq,
+                unit_index=0,
+                speaker=speaker,
+                occurred_at=t0,
+                rank=rank,
+                snippet="please inspect the alembic lock",
+                highlights=[(7, 7)],
+                event_id=f"evt-{sid}-{seq}",
+                event_type="user_message",
+            )
+            for sid, seq, speaker in matches
+        ],
+    )
 
-        r = client.get("/api/telemetry/sessions/search?q=inspect&limit=10")
+
+def _summary(id: str, *, user_id: str = "user-1", **extra: object) -> dict:  # noqa: A002
+    t0 = datetime(2026, 9, 20, 10, 0, tzinfo=UTC)
+    return {
+        "id": id,
+        "user_id": user_id,
+        "tool": "claude",
+        "external_session_id": f"ext-{id}",
+        "started_at": t0,
+        "last_event_at": t0,
+        "cwd": "/repo",
+        "repo_owner": "abhirupghosh",
+        "repo_name": "neura",
+        "branch": "main",
+        "kind": "human_root",
+        "nick": None,
+        "parent_external_id": None,
+        "first_prompt_preview": "fix the alembic lock",
+        "hostname": "dev-mbp",
+        **extra,
+    }
+
+
+def _profiles_repo(names: dict[str, str]) -> AsyncMock:
+    repo = AsyncMock()
+    repo.list_profiles.return_value = [
+        {"id": uid, "name": name, "email": f"{uid}@example.com"} for uid, name in names.items()
+    ]
+    return repo
+
+
+class TestSearchSessionMessages:
+    def test_rolls_up_to_families_with_owner_and_matches(self) -> None:
+        text = AsyncMock()
+        text.search_families.return_value = FamilySearchResult(
+            hits=[_family_hit("root", ("child", 4, "parent_agent"), ("root", 2, "human"))],
+            total=1,
+            scan="complete",
+        )
+        sessions = AsyncMock()
+        sessions.list_summaries_by_ids.return_value = [
+            _summary("root", user_id="user-2"),
+            _summary(
+                "child",
+                user_id="user-2",
+                kind="spawned_subagent",
+                parent_external_id="ext-root",
+            ),
+        ]
+        client = _client(
+            sessions=sessions,
+            session_text=text,
+            user_repo=_profiles_repo({"user-2": "Jordan"}),
+        )
+
+        r = client.get("/api/telemetry/sessions/search?q=alembic+lock&limit=10")
 
         assert r.status_code == 200
         body = r.json()
-        assert body["next_cursor"] is None
-        assert len(body["hits"]) == 1
-        hit = body["hits"][0]
-        assert hit["session"]["id"] == "s1"
-        assert hit["snippet"] == "please inspect this"
-        assert hit["hostname"] == "dev-mbp"
-        assert hit["match_count"] == 2
-        assert hit["event_type"] == "user_message"
-        assert r.headers["x-neura-projection-mode"] == "sessions:message_search"
-        assert events.search_messages_for_user.await_args.kwargs["query"] == "inspect"
-        assert events.search_messages_for_user.await_args.kwargs["limit"] == 11
-        age = datetime.now(UTC) - events.search_messages_for_user.await_args.kwargs["since"]
-        assert timedelta(days=89) < age < timedelta(days=91)
         assert body["body_scan"] == "complete"
+        assert body["total"] == 1
+        assert body["next_cursor"] is None
+        (hit,) = body["hits"]
+        # The family root labels the hit, owned by somebody else (team scope).
+        assert hit["session"]["id"] == "root"
+        assert hit["session"]["owner_name"] == "Jordan"
+        assert hit["session"]["user_id"] == "user-2"
+        assert hit["family_root_session_id"] == "root"
+        assert hit["hostname"] == "dev-mbp"
+        # The flat fields repeat the best match — which is in the subagent.
+        assert hit["seq"] == 4
+        assert hit["speaker"] == "parent_agent"
+        assert hit["event_type"] == "user_message"
+        assert hit["highlights"] == [{"offset": 7, "length": 7}]
+        assert [m["session_id"] for m in hit["matches"]] == ["child", "root"]
+        assert hit["matches"][0]["is_root"] is False
+        assert hit["matches"][0]["kind"] == "spawned_subagent"
+        assert hit["matches"][0]["parent_external_id"] == "ext-root"
+        assert hit["matches"][1]["is_root"] is True
+        assert hit["session_count"] == 2
+        assert r.headers["x-neura-projection-mode"] == "sessions:family_search"
 
-    def test_forwards_days_window(self) -> None:
-        events = AsyncMock()
-        events.search_messages_for_user.return_value = []
-        client = _client(events=events)
-        r = client.get("/api/telemetry/sessions/search?q=drogo&days=30")
+        kwargs = text.search_families.await_args.kwargs
+        assert kwargs["query"] == "alembic lock"
+        assert kwargs["limit"] == 11
+        assert kwargs["offset"] == 0
+        # Default scope is the team: no owner predicate, no time window.
+        assert kwargs["filters"] == FamilySearchFilters()
+
+    def test_scope_mine_filters_to_the_caller(self) -> None:
+        text = AsyncMock()
+        text.search_families.return_value = FamilySearchResult(hits=[], total=0, scan="complete")
+        client = _client(session_text=text, sessions=AsyncMock())
+
+        r = client.get("/api/telemetry/sessions/search?q=drogo&scope=mine")
+
         assert r.status_code == 200
-        age = datetime.now(UTC) - events.search_messages_for_user.await_args.kwargs["since"]
-        assert timedelta(days=29) < age < timedelta(days=31)
+        assert text.search_families.await_args.kwargs["filters"].user_id == "user-1"
 
-    def test_emits_next_cursor_when_over_fetch_returns_more(self) -> None:
-        events = AsyncMock()
-        t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
-        events.search_messages_for_user.return_value = [
-            {
-                "id": f"s{i}",
-                "tool": "claude",
-                "external_session_id": f"ext-{i}",
-                "started_at": t0,
-                "last_event_at": t0 - timedelta(minutes=i),
-                "cwd": None,
-                "repo_owner": None,
-                "repo_name": None,
-                "branch": None,
-                "kind": None,
-                "nick": None,
-                "parent_external_id": None,
-                "first_prompt_preview": None,
-                "event_id": f"e{i}",
-                "seq": 1,
-                "event_type": "assistant_message",
-                "occurred_at": t0,
-                "snippet": "hello world",
-                "match_count": 1,
-            }
-            for i in range(3)
-        ]
-        client = _client(events=events)
+    def test_scope_mine_rejects_another_user(self) -> None:
+        text = AsyncMock()
+        client = _client(session_text=text, sessions=AsyncMock())
+
+        r = client.get("/api/telemetry/sessions/search?q=drogo&scope=mine&user_id=user-2")
+
+        assert r.status_code == 400
+        text.search_families.assert_not_awaited()
+
+    def test_forwards_every_facet(self) -> None:
+        text = AsyncMock()
+        text.search_families.return_value = FamilySearchResult(hits=[], total=0, scan="complete")
+        client = _client(session_text=text, sessions=AsyncMock())
+
+        r = client.get(
+            "/api/telemetry/sessions/search?q=drogo&user_id=user-2&repo_key=neura"
+            "&branch=main&tool=codex&speaker=human&speaker=assistant"
+            "&from=2026-09-01T00:00:00Z&to=2026-10-01T00:00:00Z&has_pr=true"
+        )
+
+        assert r.status_code == 200
+        f = text.search_families.await_args.kwargs["filters"]
+        assert f.user_id == "user-2"
+        assert f.repo_name == "neura"
+        assert f.repo_name_is_null is False
+        assert f.branch == "main"
+        assert f.tool == "codex"
+        assert f.speakers == ("human", "assistant")
+        assert f.since == datetime(2026, 9, 1, tzinfo=UTC)
+        assert f.until == datetime(2026, 10, 1, tzinfo=UTC)
+        assert f.has_pr is True
+
+    def test_unattributed_repo_sentinel(self) -> None:
+        text = AsyncMock()
+        text.search_families.return_value = FamilySearchResult(hits=[], total=0, scan="complete")
+        client = _client(session_text=text, sessions=AsyncMock())
+
+        r = client.get("/api/telemetry/sessions/search?q=drogo&repo_key=__none__")
+
+        assert r.status_code == 200
+        f = text.search_families.await_args.kwargs["filters"]
+        assert f.repo_name is None
+        assert f.repo_name_is_null is True
+
+    def test_days_is_a_lower_bound_only_without_from(self) -> None:
+        text = AsyncMock()
+        text.search_families.return_value = FamilySearchResult(hits=[], total=0, scan="complete")
+        client = _client(session_text=text, sessions=AsyncMock())
+
+        r = client.get("/api/telemetry/sessions/search?q=drogo&days=30")
+
+        assert r.status_code == 200
+        since = text.search_families.await_args.kwargs["filters"].since
+        assert timedelta(days=29) < datetime.now(UTC) - since < timedelta(days=31)
+
+    def test_rejects_unknown_speaker(self) -> None:
+        client = _client(session_text=AsyncMock(), sessions=AsyncMock())
+
+        r = client.get("/api/telemetry/sessions/search?q=drogo&speaker=tool_result")
+
+        assert r.status_code == 422
+
+    def test_offset_cursor_round_trip(self) -> None:
+        text = AsyncMock()
+        text.search_families.return_value = FamilySearchResult(
+            hits=[_family_hit(f"f{i}", (f"f{i}", 1, "assistant")) for i in range(3)],
+            total=7,
+            scan="complete",
+        )
+        sessions = AsyncMock()
+        sessions.list_summaries_by_ids.return_value = [_summary(f"f{i}") for i in range(3)]
+        client = _client(session_text=text, sessions=sessions)
 
         r = client.get("/api/telemetry/sessions/search?q=hello&limit=2")
 
         assert r.status_code == 200
         body = r.json()
-        assert len(body["hits"]) == 2
+        assert [h["session"]["id"] for h in body["hits"]] == ["f0", "f1"]
         assert body["next_cursor"] is not None
+        assert body["total"] == 7
 
         r2 = client.get(
             f"/api/telemetry/sessions/search?q=hello&limit=2&cursor={body['next_cursor']}"
         )
         assert r2.status_code == 200
-        kwargs = events.search_messages_for_user.await_args.kwargs
-        assert kwargs["before_id"] == "s1"
-        assert kwargs["before_last_event_at"] is not None
+        assert text.search_families.await_args.kwargs["offset"] == 2
+
+    def test_invalid_cursor_is_400(self) -> None:
+        client = _client(session_text=AsyncMock(), sessions=AsyncMock())
+
+        r = client.get("/api/telemetry/sessions/search?q=hello&cursor=bm90LWpzb24")
+
+        assert r.status_code == 400
+
+    def test_missing_root_falls_back_to_best_match_session(self) -> None:
+        text = AsyncMock()
+        text.search_families.return_value = FamilySearchResult(
+            hits=[_family_hit("gone", ("child", 4, "assistant"))], total=1, scan="complete"
+        )
+        sessions = AsyncMock()
+        sessions.list_summaries_by_ids.return_value = [_summary("child")]
+        client = _client(session_text=text, sessions=sessions)
+
+        r = client.get("/api/telemetry/sessions/search?q=hello")
+
+        (hit,) = r.json()["hits"]
+        assert hit["session"]["id"] == "child"
+        assert hit["family_root_session_id"] == "gone"
+
+    def test_subject_is_redacted(self) -> None:
+        token = "ghp_" + "aB3dE5fG7hI9jK1lM3nO5pQ7rS9tU1vW3xY5"
+        text = AsyncMock()
+        text.search_families.return_value = FamilySearchResult(
+            hits=[_family_hit("root", ("root", 1, "human"))], total=1, scan="complete"
+        )
+        sessions = AsyncMock()
+        sessions.list_summaries_by_ids.return_value = [
+            _summary("root", first_prompt_preview=f"use {token} to push")
+        ]
+        client = _client(session_text=text, sessions=sessions)
+
+        r = client.get("/api/telemetry/sessions/search?q=push")
+
+        subject = r.json()["hits"][0]["session"]["first_prompt_preview"]
+        assert token not in subject
+        assert "[REDACTED:" in subject
+
+    def test_timed_out_scan_passes_through(self) -> None:
+        text = AsyncMock()
+        text.search_families.return_value = FamilySearchResult(hits=[], total=0, scan="timed_out")
+        sessions = AsyncMock()
+        client = _client(session_text=text, sessions=sessions)
+
+        r = client.get("/api/telemetry/sessions/search?q=the+fix")
+
+        assert r.status_code == 200
+        assert r.json()["body_scan"] == "timed_out"
+        sessions.list_summaries_by_ids.assert_not_awaited()
+
+    def test_inactive_caller_is_403(self) -> None:
+        text = AsyncMock()
+        client = _client(session_text=text, sessions=AsyncMock(), user=_U(is_active=False))
+
+        r = client.get("/api/telemetry/sessions/search?q=hello")
+
+        assert r.status_code == 403
+        text.search_families.assert_not_awaited()
+
+
+class TestListTeam:
+    def test_lists_active_members(self) -> None:
+        users = AsyncMock()
+        users.list_active_profiles.return_value = [
+            {"id": "user-1", "name": "Abhirup", "email": "a@example.com"},
+            {"id": "user-2", "name": "", "email": "jordan@example.com"},
+        ]
+        client = _client(user_repo=users)
+
+        r = client.get("/api/telemetry/team")
+
+        assert r.status_code == 200
+        assert r.json()["members"] == [
+            {"user_id": "user-1", "name": "Abhirup"},
+            {"user_id": "user-2", "name": "jordan"},
+        ]
+
+    def test_no_user_repo_is_an_empty_team(self) -> None:
+        r = _client().get("/api/telemetry/team")
+
+        assert r.status_code == 200
+        assert r.json()["members"] == []
 
 
 # ---------------------------------------------------------------------------
@@ -1447,14 +1657,14 @@ class TestGetSession:
     def test_returns_owned_session(self) -> None:
         sessions = AsyncMock()
         t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
-        sessions.get_for_user.return_value = _session_row(id="s1", last_event_at=t0)
+        sessions.get.return_value = _session_row(id="s1", last_event_at=t0)
         client = _client(sessions=sessions)
 
         r = client.get("/api/telemetry/sessions/s1")
 
         assert r.status_code == 200
         assert r.json()["id"] == "s1"
-        sessions.get_for_user.assert_awaited_once_with(session_id="s1", user_id="user-1")
+        sessions.get.assert_awaited_once_with("s1")
 
     def test_includes_on_host_resume_and_tailnet_sources(self) -> None:
         sessions = AsyncMock()
@@ -1463,7 +1673,7 @@ class TestGetSession:
             id="s1", last_event_at=t0, tool="grok", ext_id="01a00854-96cc-7481-91a3-4ba2e03ae6fa"
         )
         row["hostname"] = "devbox"
-        sessions.get_for_user.return_value = row
+        sessions.get.return_value = row
         client = _client(sessions=sessions)
 
         r = client.get("/api/telemetry/sessions/s1")
@@ -1483,12 +1693,12 @@ class TestGetSession:
         assert devbox["is_session_host"] is True
         assert devbox["command"].startswith("ssh devbox -t ")
 
-    def test_404_when_session_not_owned(self) -> None:
+    def test_404_when_session_missing(self) -> None:
         sessions = AsyncMock()
-        sessions.get_for_user.return_value = None
+        sessions.get.return_value = None
         client = _client(sessions=sessions)
 
-        r = client.get("/api/telemetry/sessions/other-uuid")
+        r = client.get("/api/telemetry/sessions/missing-uuid")
 
         assert r.status_code == 404
 
@@ -1499,12 +1709,12 @@ class TestGetSession:
 
 
 class TestGetSessionTree:
-    def test_404_when_session_not_owned(self) -> None:
+    def test_404_when_session_missing(self) -> None:
         sessions = AsyncMock()
-        sessions.get_for_user.return_value = None
+        sessions.get.return_value = None
         client = _client(sessions=sessions)
 
-        r = client.get("/api/telemetry/sessions/other-uuid/tree")
+        r = client.get("/api/telemetry/sessions/missing-uuid/tree")
 
         assert r.status_code == 404
         sessions.get_by_external.assert_not_awaited()
@@ -1528,7 +1738,7 @@ class TestGetSessionTree:
             "parent_external_id": "ext-child",
         }
         sessions = AsyncMock()
-        sessions.get_for_user.return_value = child
+        sessions.get.return_value = child
         sessions.get_by_external.return_value = root
         sessions.list_children.return_value = [grandchild]
         client = _client(sessions=sessions)
@@ -1560,12 +1770,12 @@ class TestGetSessionTree:
 
 
 class TestListSessionFiles:
-    def test_404_when_session_not_owned(self) -> None:
+    def test_404_when_session_missing(self) -> None:
         sessions = AsyncMock()
-        sessions.get_for_user.return_value = None
+        sessions.get.return_value = None
         client = _client(sessions=sessions)
 
-        r = client.get("/api/telemetry/sessions/other-uuid/files")
+        r = client.get("/api/telemetry/sessions/missing-uuid/files")
 
         assert r.status_code == 404
         sessions.list_file_hotspots.assert_not_awaited()
@@ -1573,7 +1783,7 @@ class TestListSessionFiles:
     def test_returns_ranked_hotspots(self) -> None:
         t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
         sessions = AsyncMock()
-        sessions.get_for_user.return_value = _session_row(id="s1", last_event_at=t0)
+        sessions.get.return_value = _session_row(id="s1", last_event_at=t0)
         sessions.list_file_hotspots.return_value = [
             {
                 "path_rel": "src/neura/main.py",
@@ -1604,7 +1814,7 @@ class TestListSessionFiles:
     def test_propagates_hotspot_query_failure(self) -> None:
         t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
         sessions = AsyncMock()
-        sessions.get_for_user.return_value = _session_row(id="s1", last_event_at=t0)
+        sessions.get.return_value = _session_row(id="s1", last_event_at=t0)
         sessions.list_file_hotspots.side_effect = RuntimeError("timescale timeout")
         client = _client(sessions=sessions)
 
@@ -1613,12 +1823,12 @@ class TestListSessionFiles:
 
 
 class TestListSessionMemory:
-    def test_404_when_session_not_owned(self) -> None:
+    def test_404_when_session_missing(self) -> None:
         sessions = AsyncMock()
-        sessions.get_for_user.return_value = None
+        sessions.get.return_value = None
         client = _client(sessions=sessions)
 
-        r = client.get("/api/telemetry/sessions/other-uuid/memory")
+        r = client.get("/api/telemetry/sessions/missing-uuid/memory")
 
         assert r.status_code == 404
         sessions.list_session_memory.assert_not_awaited()
@@ -1628,7 +1838,7 @@ class TestListSessionMemory:
         sessions = AsyncMock()
         row = _session_row(id="s1", last_event_at=t0, tool="claude")
         row["cwd"] = "/home/a/data/code/neura"
-        sessions.get_for_user.return_value = row
+        sessions.get.return_value = row
         sessions.list_session_memory.return_value = [
             {
                 "locator": "-home-a-data-code-neura/MEMORY.md",
@@ -1671,17 +1881,17 @@ class TestListMemoryFiles:
 
 
 class TestSessionSpace:
-    def test_404_when_session_not_owned(self) -> None:
+    def test_404_when_session_missing(self) -> None:
         sessions = AsyncMock()
-        sessions.get_for_user.return_value = None
+        sessions.get.return_value = None
         client = _client(sessions=sessions)
-        r = client.get("/api/telemetry/sessions/other-uuid/space")
+        r = client.get("/api/telemetry/sessions/missing-uuid/space")
         assert r.status_code == 404
 
     def test_builds_twin_trees(self) -> None:
         t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
         sessions = AsyncMock()
-        sessions.get_for_user.return_value = _session_row(id="s1", last_event_at=t0)
+        sessions.get.return_value = _session_row(id="s1", last_event_at=t0)
         sessions.list_space_touches.return_value = [
             {
                 "locator": "src/main.py",
@@ -1708,7 +1918,7 @@ class TestSessionSpace:
 
     def test_empty_touches_still_return_twin_payload(self) -> None:
         sessions = AsyncMock()
-        sessions.get_for_user.return_value = _session_row(
+        sessions.get.return_value = _session_row(
             id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC)
         )
         sessions.list_space_touches.return_value = []
@@ -1719,6 +1929,188 @@ class TestSessionSpace:
         assert body["files"] == 0
         assert body["memory_files"] == 0
         assert body["burst_gap_seconds"] == 90
+
+
+# ---------------------------------------------------------------------------
+# Team read access (D2): any active user reads any user's transcripts
+# ---------------------------------------------------------------------------
+
+_GHP = "ghp_" + "aB3dE5fG7hI9jK1lM3nO5pQ7rS9tU1vW3xY5"
+
+
+def _other_users_session(**extra: object) -> dict:
+    row = _session_row(id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC))
+    row["user_id"] = "user-2"
+    row.update(extra)
+    return row
+
+
+class TestTeamReadAccess:
+    @pytest.fixture(autouse=True)
+    def _clear_branch_cache(self):
+        reset_branch_cache()
+        yield
+        reset_branch_cache()
+
+    def test_list_defaults_to_the_callers_own_sessions(self) -> None:
+        sessions = AsyncMock()
+        sessions.list_for_user.return_value = []
+        r = _client(sessions=sessions).get("/api/telemetry/sessions")
+        assert r.status_code == 200
+        assert sessions.list_for_user.await_args.kwargs["user_id"] == "user-1"
+
+    def test_team_scope_lists_everyone_with_owner_names(self) -> None:
+        sessions = AsyncMock()
+        sessions.list_for_user.return_value = [_other_users_session()]
+        client = _client(sessions=sessions, user_repo=_profiles_repo({"user-2": "Jordan"}))
+
+        r = client.get("/api/telemetry/sessions?scope=team&view=summary")
+
+        assert r.status_code == 200
+        assert sessions.list_for_user.await_args.kwargs["user_id"] is None
+        row = r.json()["sessions"][0]
+        assert row["user_id"] == "user-2"
+        assert row["owner_name"] == "Jordan"
+
+    def test_team_scope_narrows_to_one_owner(self) -> None:
+        sessions = AsyncMock()
+        sessions.list_for_user.return_value = []
+        r = _client(sessions=sessions).get("/api/telemetry/sessions?scope=team&user_id=user-2")
+        assert r.status_code == 200
+        assert sessions.list_for_user.await_args.kwargs["user_id"] == "user-2"
+
+    def test_mine_scope_naming_someone_else_is_400(self) -> None:
+        sessions = AsyncMock()
+        r = _client(sessions=sessions).get("/api/telemetry/sessions?scope=mine&user_id=user-2")
+        assert r.status_code == 400
+        sessions.list_for_user.assert_not_awaited()
+
+    def test_owner_name_lookup_failure_never_fails_the_list(self) -> None:
+        sessions = AsyncMock()
+        sessions.list_for_user.return_value = [_other_users_session()]
+        users = AsyncMock()
+        users.list_profiles.side_effect = RuntimeError("main db down")
+        r = _client(sessions=sessions, user_repo=users).get("/api/telemetry/sessions?scope=team")
+        assert r.status_code == 200
+        assert r.json()["sessions"][0]["owner_name"] is None
+
+    def test_repos_team_scope(self) -> None:
+        sessions = AsyncMock()
+        sessions.list_repos_for_user.return_value = []
+        r = _client(sessions=sessions).get("/api/telemetry/repos?scope=team")
+        assert r.status_code == 200
+        sessions.list_repos_for_user.assert_awaited_once_with(user_id=None)
+
+    def test_opens_another_users_session_with_owner_name(self) -> None:
+        sessions = AsyncMock()
+        sessions.get.return_value = _other_users_session(first_prompt_preview=f"push {_GHP}")
+        client = _client(sessions=sessions, user_repo=_profiles_repo({"user-2": "Jordan"}))
+
+        r = client.get("/api/telemetry/sessions/s1")
+
+        assert r.status_code == 200
+        body = r.json()
+        assert body["user_id"] == "user-2"
+        assert body["owner_name"] == "Jordan"
+        assert _GHP not in body["first_prompt_preview"]
+
+    def test_inactive_caller_reads_nothing(self) -> None:
+        sessions = AsyncMock()
+        sessions.get.return_value = _other_users_session()
+        r = _client(sessions=sessions, user=_U(is_active=False)).get("/api/telemetry/sessions/s1")
+        assert r.status_code == 403
+        sessions.get.assert_not_awaited()
+
+    def test_unauthenticated_is_401(self) -> None:
+        sessions = AsyncMock()
+        r = _client(sessions=sessions, user=None).get("/api/telemetry/sessions/s1")
+        assert r.status_code == 401
+
+    def test_tree_walks_under_the_sessions_owner(self) -> None:
+        sessions = AsyncMock()
+        sessions.get.return_value = _other_users_session(parent_external_id="ext-root")
+        sessions.get_by_external.return_value = None
+        sessions.list_children.return_value = []
+
+        r = _client(sessions=sessions).get("/api/telemetry/sessions/s1/tree")
+
+        assert r.status_code == 200
+        assert sessions.get_by_external.await_args.kwargs["user_id"] == "user-2"
+        assert sessions.list_children.await_args.kwargs["user_id"] == "user-2"
+
+    def test_side_tables_are_read_under_the_sessions_owner(self) -> None:
+        sessions = AsyncMock()
+        sessions.get.return_value = _other_users_session()
+        sessions.list_file_hotspots.return_value = []
+        sessions.list_session_memory.return_value = []
+        sessions.list_space_touches.return_value = []
+        client = _client(sessions=sessions)
+
+        assert client.get("/api/telemetry/sessions/s1/files").status_code == 200
+        assert client.get("/api/telemetry/sessions/s1/memory").status_code == 200
+        assert client.get("/api/telemetry/sessions/s1/space").status_code == 200
+
+        assert sessions.list_file_hotspots.await_args.kwargs["user_id"] == "user-2"
+        assert sessions.list_session_memory.await_args.kwargs["user_id"] == "user-2"
+        assert sessions.list_space_touches.await_args.kwargs["user_id"] == "user-2"
+
+    def test_memory_content_is_redacted(self) -> None:
+        sessions = AsyncMock()
+        sessions.get.return_value = _other_users_session()
+        sessions.list_session_memory.return_value = [
+            {"locator": "CLAUDE.md", "content": f"GITHUB_TOKEN={_GHP}"}
+        ]
+        r = _client(sessions=sessions).get("/api/telemetry/sessions/s1/memory")
+        content = r.json()["files"][0]["content"]
+        assert _GHP not in content
+        assert "[REDACTED:" in content
+
+    @pytest.mark.parametrize("payload_mode", ["full", "summary"])
+    def test_event_payloads_are_redacted_for_every_viewer(self, payload_mode: str) -> None:
+        sessions = AsyncMock()
+        sessions.get.return_value = _session_row(
+            id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC)
+        )
+        events = AsyncMock()
+        t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
+        events.list_for_session.return_value = [
+            {
+                "id": "evt-0",
+                "session_id": "s1",
+                "seq": 0,
+                "type": "tool_result",
+                "payload": {
+                    "type": "user",
+                    "uuid": "9f4c3a52-2f4e-4bb8-a1b9-0c6f5a1b2c3d",
+                    "message": {
+                        "role": "user",
+                        "content": [
+                            {
+                                "type": "tool_result",
+                                "tool_use_id": "toolu_01ABCdefGHIjklMNOpqrSTU",
+                                "content": f"remote: https://x-access-token:{_GHP}@github.com/o/r",
+                            }
+                        ],
+                    },
+                },
+                "occurred_at": t0,
+                "ingested_at": t0,
+            }
+        ]
+        client = _client(sessions=sessions, events=events)
+
+        r = client.get(f"/api/telemetry/sessions/s1/events?payload_mode={payload_mode}")
+
+        assert r.status_code == 200
+        payload = r.json()["events"][0]["payload"]
+        serialized = json.dumps(payload)
+        assert _GHP not in serialized
+        if payload_mode == "full":
+            # Structure the reader threads on survives.
+            assert payload["uuid"] == "9f4c3a52-2f4e-4bb8-a1b9-0c6f5a1b2c3d"
+            block = payload["message"]["content"][0]
+            assert block["tool_use_id"] == "toolu_01ABCdefGHIjklMNOpqrSTU"
+            assert "[REDACTED:" in block["content"]
 
 
 # ---------------------------------------------------------------------------
@@ -1739,16 +2131,16 @@ class TestListSessionEvents:
         yield
         reset_branch_cache()
 
-    def test_404_when_session_not_owned(self) -> None:
+    def test_404_when_session_missing(self) -> None:
         sessions = AsyncMock()
-        sessions.get_for_user.return_value = None
+        sessions.get.return_value = None
         client = _client(sessions=sessions, events=AsyncMock())
-        r = client.get("/api/telemetry/sessions/other-uuid/events")
+        r = client.get("/api/telemetry/sessions/missing-uuid/events")
         assert r.status_code == 404
 
     def test_returns_events_with_no_more(self) -> None:
         sessions = AsyncMock()
-        sessions.get_for_user.return_value = _session_row(
+        sessions.get.return_value = _session_row(
             id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC)
         )
         events = AsyncMock()
@@ -1782,7 +2174,7 @@ class TestListSessionEvents:
 
     def test_next_after_seq_populated_when_over_fetch_returns_more(self) -> None:
         sessions = AsyncMock()
-        sessions.get_for_user.return_value = _session_row(
+        sessions.get.return_value = _session_row(
             id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC)
         )
         events = AsyncMock()
@@ -1809,7 +2201,7 @@ class TestListSessionEvents:
 
     def test_passes_event_type_filter_to_repo(self) -> None:
         sessions = AsyncMock()
-        sessions.get_for_user.return_value = _session_row(
+        sessions.get.return_value = _session_row(
             id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC)
         )
         events = AsyncMock()
@@ -1830,7 +2222,7 @@ class TestListSessionEvents:
 
     def test_passes_tool_class_filter_to_repo(self) -> None:
         sessions = AsyncMock()
-        sessions.get_for_user.return_value = _session_row(
+        sessions.get.return_value = _session_row(
             id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC)
         )
         events = AsyncMock()
@@ -1851,7 +2243,7 @@ class TestListSessionEvents:
 
     def test_passes_speaker_filter_to_repo(self) -> None:
         sessions = AsyncMock()
-        sessions.get_for_user.return_value = _session_row(
+        sessions.get.return_value = _session_row(
             id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC)
         )
         events = AsyncMock()
@@ -1872,7 +2264,7 @@ class TestListSessionEvents:
 
     def test_event_row_includes_speaker(self) -> None:
         sessions = AsyncMock()
-        sessions.get_for_user.return_value = _session_row(
+        sessions.get.return_value = _session_row(
             id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC)
         )
         events = AsyncMock()
@@ -1897,7 +2289,7 @@ class TestListSessionEvents:
 
     def test_rejects_unknown_tool_class(self) -> None:
         sessions = AsyncMock()
-        sessions.get_for_user.return_value = _session_row(
+        sessions.get.return_value = _session_row(
             id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC)
         )
         client = _client(sessions=sessions, events=AsyncMock())
@@ -1908,7 +2300,7 @@ class TestListSessionEvents:
 
     def test_summary_payload_omits_large_raw_fields(self) -> None:
         sessions = AsyncMock()
-        sessions.get_for_user.return_value = _session_row(
+        sessions.get.return_value = _session_row(
             id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC)
         )
         events = AsyncMock()
@@ -1961,7 +2353,7 @@ class TestListSessionEvents:
 
     def _blocks_client(self, payload: dict[str, object], event_type: str = "assistant_message"):
         sessions = AsyncMock()
-        sessions.get_for_user.return_value = _session_row(
+        sessions.get.return_value = _session_row(
             id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC)
         )
         events = AsyncMock()
@@ -2398,7 +2790,7 @@ class TestListSessionEvents:
 
     def _lineage_client(self, payload: dict[str, object]):
         sessions = AsyncMock()
-        sessions.get_for_user.return_value = _session_row(
+        sessions.get.return_value = _session_row(
             id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC)
         )
         events = AsyncMock()
@@ -2547,7 +2939,7 @@ class TestListSessionEvents:
 
     def test_summary_payload_keeps_grok_tool_calls_and_target_file(self) -> None:
         sessions = AsyncMock()
-        sessions.get_for_user.return_value = _session_row(
+        sessions.get.return_value = _session_row(
             id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC)
         )
         events = AsyncMock()
@@ -2745,7 +3137,7 @@ class TestListSessionEvents:
 
     def test_summary_payload_reduces_serialized_event_bytes(self) -> None:
         sessions = AsyncMock()
-        sessions.get_for_user.return_value = _session_row(
+        sessions.get.return_value = _session_row(
             id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC)
         )
         events = AsyncMock()
@@ -2823,7 +3215,7 @@ class TestListSessionEvents:
 
     def test_claude_session_stamps_branch_fork_and_inventory(self) -> None:
         sessions = AsyncMock()
-        sessions.get_for_user.return_value = _session_row(
+        sessions.get.return_value = _session_row(
             id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC), tool="claude"
         )
         events = self._events_with_lineage(list(range(12)))
@@ -2854,7 +3246,7 @@ class TestListSessionEvents:
         # Page renders seqs 4-11 only; the fork lives at 1-3 and must
         # still be listed so the reader can label what it has not loaded.
         sessions = AsyncMock()
-        sessions.get_for_user.return_value = _session_row(
+        sessions.get.return_value = _session_row(
             id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC), tool="claude"
         )
         events = self._events_with_lineage(list(range(4, 12)))
@@ -2867,7 +3259,7 @@ class TestListSessionEvents:
 
     def test_codex_session_skips_lineage_entirely(self) -> None:
         sessions = AsyncMock()
-        sessions.get_for_user.return_value = _session_row(
+        sessions.get.return_value = _session_row(
             id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC), tool="codex"
         )
         events = self._events_with_lineage([0, 1, 2])
@@ -2883,7 +3275,7 @@ class TestListSessionEvents:
 
     def test_lineage_failure_still_returns_the_event_page(self) -> None:
         sessions = AsyncMock()
-        sessions.get_for_user.return_value = _session_row(
+        sessions.get.return_value = _session_row(
             id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC), tool="claude"
         )
         events = self._events_with_lineage(list(range(12)))
@@ -2903,7 +3295,7 @@ class TestListSessionEvents:
         # still needs the classification (it stamps branch/fork_id), so
         # the fix is a cache, not skipping the work.
         sessions = AsyncMock()
-        sessions.get_for_user.return_value = _session_row(
+        sessions.get.return_value = _session_row(
             id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC), tool="claude"
         )
         events = self._events_with_lineage(list(range(12)))
@@ -2919,7 +3311,7 @@ class TestListSessionEvents:
         # A transient timeout must not pin "unavailable" for the whole
         # TTL — the next page gets a fresh attempt.
         sessions = AsyncMock()
-        sessions.get_for_user.return_value = _session_row(
+        sessions.get.return_value = _session_row(
             id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC), tool="claude"
         )
         events = self._events_with_lineage(list(range(12)))
@@ -2938,7 +3330,7 @@ class TestListSessionEvents:
 
     def test_branch_cache_is_not_shared_across_sessions(self) -> None:
         sessions = AsyncMock()
-        sessions.get_for_user.return_value = _session_row(
+        sessions.get.return_value = _session_row(
             id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC), tool="claude"
         )
         events = self._events_with_lineage(list(range(12)))
@@ -2971,7 +3363,7 @@ class TestListSessionEvents:
                     ),
                 )
             sessions = AsyncMock()
-            sessions.get_for_user.return_value = _session_row(
+            sessions.get.return_value = _session_row(
                 id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC), tool="claude"
             )
             events = self._events_with_lineage(list(range(12)))
@@ -2996,7 +3388,7 @@ class TestListSessionEvents:
                 BranchClassification(status="computed"),
             )
             sessions = AsyncMock()
-            sessions.get_for_user.return_value = _session_row(
+            sessions.get.return_value = _session_row(
                 id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC), tool="claude"
             )
             events = self._events_with_lineage(list(range(12)))
@@ -3010,7 +3402,7 @@ class TestListSessionEvents:
 
     def test_claude_session_without_uuids_is_unavailable(self) -> None:
         sessions = AsyncMock()
-        sessions.get_for_user.return_value = _session_row(
+        sessions.get.return_value = _session_row(
             id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC), tool="claude"
         )
         events = self._events_with_lineage([0, 1, 2])
@@ -3030,7 +3422,7 @@ class TestListSessionEvents:
         # /branches. That only works if both routes hash the same
         # classification, so pin them equal.
         sessions = AsyncMock()
-        sessions.get_for_user.return_value = _session_row(
+        sessions.get.return_value = _session_row(
             id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC), tool="claude"
         )
         events = self._events_with_lineage(list(range(12)))
@@ -3050,7 +3442,7 @@ class TestListSessionEvents:
         # classification caches). Without this stamp the reader has to
         # guess, and guessing "map wins" reinstates a superseded shape.
         sessions = AsyncMock()
-        sessions.get_for_user.return_value = _session_row(
+        sessions.get.return_value = _session_row(
             id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC), tool="claude"
         )
         events = self._events_with_lineage(list(range(12)))
@@ -3069,7 +3461,7 @@ class TestListSessionEvents:
         # EMPTY classification: that is exactly the combination that
         # outranks correct per-page stamps and then wipes them.
         sessions = AsyncMock()
-        sessions.get_for_user.return_value = _session_row(
+        sessions.get.return_value = _session_row(
             id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC), tool="claude"
         )
         events = self._events_with_lineage([0, 1, 2])
@@ -3113,13 +3505,13 @@ class TestSessionBranchMap:
         events.list_lineage_for_session.return_value = rows
         return events
 
-    def test_404_when_session_not_owned(self) -> None:
+    def test_404_when_session_missing(self) -> None:
         sessions = AsyncMock()
-        sessions.get_for_user.return_value = None
+        sessions.get.return_value = None
         events = self._events_with_lineage()
         client = _client(sessions=sessions, events=events)
 
-        r = client.get("/api/telemetry/sessions/other-uuid/branches")
+        r = client.get("/api/telemetry/sessions/missing-uuid/branches")
 
         assert r.status_code == 404
         # The cache is keyed by session_id alone, so the ownership check
@@ -3128,7 +3520,7 @@ class TestSessionBranchMap:
 
     def test_non_claude_tool_is_unavailable_with_an_empty_map(self) -> None:
         sessions = AsyncMock()
-        sessions.get_for_user.return_value = _session_row(
+        sessions.get.return_value = _session_row(
             id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC), tool="codex"
         )
         events = self._events_with_lineage()
@@ -3147,7 +3539,7 @@ class TestSessionBranchMap:
 
     def test_abandoned_map_mirrors_the_classification(self) -> None:
         sessions = AsyncMock()
-        sessions.get_for_user.return_value = _session_row(
+        sessions.get.return_value = _session_row(
             id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC), tool="claude"
         )
         events = self._events_with_lineage()
@@ -3181,7 +3573,7 @@ class TestSessionBranchMap:
 
     def test_lineage_failure_degrades_to_unavailable_not_500(self) -> None:
         sessions = AsyncMock()
-        sessions.get_for_user.return_value = _session_row(
+        sessions.get.return_value = _session_row(
             id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC), tool="claude"
         )
         events = self._events_with_lineage()
@@ -3202,7 +3594,7 @@ class TestSessionBranchMap:
 
         cap = mod._MAX_BRANCH_MAP_SEQS
         sessions = AsyncMock()
-        sessions.get_for_user.return_value = _session_row(
+        sessions.get.return_value = _session_row(
             id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC), tool="claude"
         )
         events = AsyncMock()
@@ -3249,26 +3641,26 @@ def _search_hit(seq: int, *, snippet: str = "…and then bash ran…", offset: i
 
 
 class TestSearchSessionEvents:
-    def test_404_when_session_not_owned(self) -> None:
+    def test_404_when_session_missing(self) -> None:
         sessions = AsyncMock()
-        sessions.get_for_user.return_value = None
-        events = AsyncMock()
-        client = _client(sessions=sessions, events=events)
+        sessions.get.return_value = None
+        text = AsyncMock()
+        client = _client(sessions=sessions, session_text=text)
 
-        r = client.get("/api/telemetry/sessions/other-uuid/search?q=bash")
+        r = client.get("/api/telemetry/sessions/missing-uuid/search?q=bash")
 
         assert r.status_code == 404
-        # Never another user's data, and never a query on their behalf.
-        events.search_in_session.assert_not_awaited()
+        # No query for a session that does not exist.
+        text.search_in_session.assert_not_awaited()
 
     def test_short_query_short_circuits(self) -> None:
         sessions = AsyncMock()
-        sessions.get_for_user.return_value = _session_row(
+        sessions.get.return_value = _session_row(
             id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC)
         )
-        events = AsyncMock()
-        events.search_in_session.return_value = SessionSearchResult(rows=[], scan="skipped")
-        client = _client(sessions=sessions, events=events)
+        text = AsyncMock()
+        text.search_in_session.return_value = InSessionSearchResult(rows=[], scan="skipped")
+        client = _client(sessions=sessions, session_text=text)
 
         r = client.get("/api/telemetry/sessions/s1/search?q=b")
 
@@ -3280,14 +3672,14 @@ class TestSearchSessionEvents:
 
     def test_returns_hits_with_no_more(self) -> None:
         sessions = AsyncMock()
-        sessions.get_for_user.return_value = _session_row(
+        sessions.get.return_value = _session_row(
             id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC)
         )
-        events = AsyncMock()
-        events.search_in_session.return_value = SessionSearchResult(
+        text = AsyncMock()
+        text.search_in_session.return_value = InSessionSearchResult(
             rows=[_search_hit(3), _search_hit(9)], scan="complete"
         )
-        client = _client(sessions=sessions, events=events)
+        client = _client(sessions=sessions, session_text=text)
 
         r = client.get("/api/telemetry/sessions/s1/search?q=bash&limit=10")
 
@@ -3300,7 +3692,7 @@ class TestSearchSessionEvents:
         assert body["hits"][0]["snippet_offset"] == 10
         assert body["next_after_seq"] is None
         assert body["scan"] == "complete"
-        events.search_in_session.assert_awaited_once_with(
+        text.search_in_session.assert_awaited_once_with(
             session_id="s1",
             query="bash",
             after_seq=-1,
@@ -3309,15 +3701,15 @@ class TestSearchSessionEvents:
 
     def test_next_after_seq_populated_when_over_fetch_returns_more(self) -> None:
         sessions = AsyncMock()
-        sessions.get_for_user.return_value = _session_row(
+        sessions.get.return_value = _session_row(
             id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC)
         )
-        events = AsyncMock()
+        text = AsyncMock()
         # limit=2 → repo returns 3.
-        events.search_in_session.return_value = SessionSearchResult(
+        text.search_in_session.return_value = InSessionSearchResult(
             rows=[_search_hit(i) for i in (4, 7, 11)], scan="complete"
         )
-        client = _client(sessions=sessions, events=events)
+        client = _client(sessions=sessions, session_text=text)
 
         r = client.get("/api/telemetry/sessions/s1/search?q=bash&limit=2&after_seq=1")
 
@@ -3325,16 +3717,16 @@ class TestSearchSessionEvents:
         body = r.json()
         assert [h["seq"] for h in body["hits"]] == [4, 7]
         assert body["next_after_seq"] == 7
-        assert events.search_in_session.await_args.kwargs["after_seq"] == 1
+        assert text.search_in_session.await_args.kwargs["after_seq"] == 1
 
     def test_timed_out_scan_surfaces_as_200(self) -> None:
         sessions = AsyncMock()
-        sessions.get_for_user.return_value = _session_row(
+        sessions.get.return_value = _session_row(
             id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC)
         )
-        events = AsyncMock()
-        events.search_in_session.return_value = SessionSearchResult(rows=[], scan="timed_out")
-        client = _client(sessions=sessions, events=events)
+        text = AsyncMock()
+        text.search_in_session.return_value = InSessionSearchResult(rows=[], scan="timed_out")
+        client = _client(sessions=sessions, session_text=text)
 
         r = client.get("/api/telemetry/sessions/s1/search?q=bash")
 
@@ -3345,14 +3737,14 @@ class TestSearchSessionEvents:
 
     def test_sets_route_metrics_headers(self) -> None:
         sessions = AsyncMock()
-        sessions.get_for_user.return_value = _session_row(
+        sessions.get.return_value = _session_row(
             id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC)
         )
-        events = AsyncMock()
-        events.search_in_session.return_value = SessionSearchResult(
+        text = AsyncMock()
+        text.search_in_session.return_value = InSessionSearchResult(
             rows=[_search_hit(3)], scan="complete"
         )
-        client = _client(sessions=sessions, events=events)
+        client = _client(sessions=sessions, session_text=text)
 
         r = client.get("/api/telemetry/sessions/s1/search?q=bash&limit=10")
 
@@ -3363,20 +3755,46 @@ class TestSearchSessionEvents:
         assert float(r.headers["x-neura-elapsed-ms"]) >= 0
 
     def test_literal_sessions_search_route_still_wins(self) -> None:
-        """``/sessions/search`` must stay the cross-session message search."""
+        """``/sessions/search`` must stay the cross-session family search."""
         sessions = AsyncMock()
-        events = AsyncMock()
-        events.search_messages_for_user.return_value = MessageSearchResult(
-            rows=[], body_scan="complete"
-        )
-        client = _client(sessions=sessions, events=events)
+        text = AsyncMock()
+        text.search_families.return_value = FamilySearchResult(hits=[], total=0, scan="complete")
+        client = _client(sessions=sessions, session_text=text)
 
         r = client.get("/api/telemetry/sessions/search?q=bash")
 
         assert r.status_code == 200
         assert "body_scan" in r.json()
-        events.search_in_session.assert_not_awaited()
-        sessions.get_for_user.assert_not_awaited()
+        text.search_in_session.assert_not_awaited()
+        sessions.get.assert_not_awaited()
+
+    def test_reads_another_users_session(self) -> None:
+        """Team-readable (D2): a session owned by someone else is searchable."""
+        sessions = AsyncMock()
+        row = _session_row(id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC))
+        row["user_id"] = "user-2"
+        sessions.get.return_value = row
+        text = AsyncMock()
+        text.search_in_session.return_value = InSessionSearchResult(
+            rows=[_search_hit(3) | {"speaker": "human"}], scan="complete"
+        )
+        client = _client(sessions=sessions, session_text=text)
+
+        r = client.get("/api/telemetry/sessions/s1/search?q=bash")
+
+        assert r.status_code == 200
+        assert r.json()["hits"][0]["speaker"] == "human"
+
+    def test_503_without_session_text_repo(self) -> None:
+        sessions = AsyncMock()
+        sessions.get.return_value = _session_row(
+            id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC)
+        )
+        client = _client(sessions=sessions)
+
+        r = client.get("/api/telemetry/sessions/s1/search?q=bash")
+
+        assert r.status_code == 503
 
 
 # ---------------------------------------------------------------------------
@@ -3766,27 +4184,15 @@ class TestSessionsEnrichment:
     ) -> None:
         """A hit renders the same repo label off the same summary row."""
         _set_registry(monkeypatch, [_app_repo("abhirupghosh/neura")])
-        events = AsyncMock()
-        t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
-        events.search_messages_for_user.return_value = [
-            {
-                "id": "s1",
-                "tool": "claude",
-                "external_session_id": "ext",
-                "started_at": t0,
-                "last_event_at": t0,
-                "cwd": "/home/dev/code/neura",
-                "repo_owner": None,
-                "repo_name": "neura",
-                "branch": "main",
-                "event_id": "e1",
-                "seq": 3,
-                "event_type": "user_message",
-                "occurred_at": t0,
-                "snippet": "roll up the subagents",
-            }
+        text = AsyncMock()
+        text.search_families.return_value = FamilySearchResult(
+            hits=[_family_hit("s1", ("s1", 3, "human"))], total=1, scan="complete"
+        )
+        sessions = AsyncMock()
+        sessions.list_summaries_by_ids.return_value = [
+            _summary("s1", repo_owner=None, cwd="/home/dev/code/neura")
         ]
-        client = _client(events=events)
+        client = _client(sessions=sessions, session_text=text)
 
         r = client.get("/api/telemetry/sessions/search?q=subagents")
 

@@ -146,11 +146,18 @@ class _FakeCtx:
         storage: Any,
         member_repo: Any,
         events: Any = None,
+        session_text: Any = None,
+        sessions: Any = None,
+        user_repo: Any = None,
     ) -> None:
         self.db_pool = db_pool
         self.s3_storage = storage
         self.project_member_repo = member_repo
         self.telemetry_event_repo = events
+        self.telemetry_session_text_repo = session_text
+        self.telemetry_session_repo = sessions
+        self.user_repo = user_repo
+        self.redis = None
 
 
 class _FakeApp:
@@ -180,12 +187,17 @@ def _user_auth(user_id: str = "user-1") -> dict[str, Any]:
     }
 
 
-def _ctx(*, db_rows=None, role="editor", events=None) -> _FakeCtx:
+def _ctx(
+    *, db_rows=None, role="editor", events=None, session_text=None, sessions=None, user_repo=None
+) -> _FakeCtx:
     return _FakeCtx(
         db_pool=_FakeDbPool(db_rows),
         storage=_FakeStorage(),
         member_repo=_FakeMemberRepo(role),
         events=events,
+        session_text=session_text,
+        sessions=sessions,
+        user_repo=user_repo,
     )
 
 
@@ -258,7 +270,7 @@ async def test_publish_artifact_rejects_both_content_forms(mcp: Any) -> None:
 
 async def test_search_transcripts_rejects_short_query(mcp: Any) -> None:
     fn = _tool(mcp, "search_transcripts")
-    with _install_scope(auth=_user_auth(), ctx=_ctx(events=AsyncMock())):
+    with _install_scope(auth=_user_auth(), ctx=_ctx(session_text=AsyncMock())):
         result = await fn(query="x")
     assert result["error"]["code"] == "invalid_input"
 
@@ -325,54 +337,200 @@ def test_bootstrap_ctx_survives_inner_app_overwrite() -> None:
             mcp_auth.current_scope_var.reset(token)
 
 
-async def test_search_transcripts_includes_hostname_and_url(mcp: Any) -> None:
-    events = AsyncMock()
-    events.search_messages_for_user.return_value = [
-        {
-            "id": "s1",
-            "tool": "claude",
-            "external_session_id": "ext-1",
-            "started_at": None,
-            "last_event_at": None,
-            "cwd": "/repo",
-            "repo_owner": "abhirupghosh",
-            "repo_name": "neura",
-            "branch": "main",
-            "kind": "human_root",
-            "nick": None,
-            "parent_external_id": None,
-            "first_prompt_preview": "please inspect this",
-            "event_id": "e1",
-            "seq": 3,
-            "event_type": "user_message",
-            "occurred_at": None,
-            "snippet": "please inspect this",
-            "match_count": 2,
-            "hostname": "dev-mbp",
-        }
+def _family_result(*, family: str = "root", child: str = "child") -> Any:
+    from neura.db.repositories.telemetry_session_text_repo import (
+        FamilyHit,
+        FamilyMatch,
+        FamilySearchResult,
+    )
+
+    t0 = datetime(2026, 9, 20, 10, 0, tzinfo=UTC)
+    return FamilySearchResult(
+        hits=[
+            FamilyHit(
+                family_root_session_id=family,
+                best_rank=0.4,
+                match_count=5,
+                session_count=2,
+                last_match_at=t0,
+                matches=[
+                    FamilyMatch(
+                        session_id=child,
+                        seq=12,
+                        unit_index=0,
+                        speaker="parent_agent",
+                        occurred_at=t0,
+                        rank=0.4,
+                        snippet="inspect the alembic lock",
+                        highlights=[(0, 7)],
+                        event_id="e12",
+                    ),
+                    FamilyMatch(
+                        session_id=family,
+                        seq=3,
+                        unit_index=0,
+                        speaker="human",
+                        occurred_at=t0,
+                        rank=0.2,
+                        snippet="please inspect this",
+                        highlights=[(7, 7)],
+                        event_id="e3",
+                    ),
+                ],
+            )
+        ],
+        total=1,
+        scan="complete",
+    )
+
+
+def _sessions_repo() -> AsyncMock:
+    sessions = AsyncMock()
+    base = {
+        "user_id": "user-2",
+        "tool": "claude",
+        "started_at": None,
+        "last_event_at": datetime(2026, 9, 20, 11, 0, tzinfo=UTC),
+        "cwd": "/repo",
+        "repo_owner": "abhirupghosh",
+        "repo_name": "neura",
+        "branch": "main",
+        "nick": None,
+        "first_prompt_preview": "fix the alembic lock",
+        "hostname": "dev-mbp",
+    }
+    sessions.list_summaries_by_ids.return_value = [
+        base | {"id": "root", "external_session_id": "ext-root", "kind": "human_root"},
+        base
+        | {
+            "id": "child",
+            "external_session_id": "ext-child",
+            "kind": "spawned_subagent",
+            "parent_external_id": "ext-root",
+        },
     ]
+    return sessions
+
+
+def _users() -> AsyncMock:
+    users = AsyncMock()
+    rows = [
+        {"id": "user-1", "name": "Abhirup", "email": "abhirup@x.ai"},
+        {"id": "user-2", "name": "Jordan", "email": "jordan@x.ai"},
+    ]
+    users.list_active_profiles.return_value = rows
+    users.list_profiles.return_value = rows
+    return users
+
+
+async def test_search_transcripts_returns_family_hits_with_urls(mcp: Any) -> None:
+    text = AsyncMock()
+    text.search_families.return_value = _family_result()
     fn = _tool(mcp, "search_transcripts")
-    with _install_scope(auth=_user_auth(), ctx=_ctx(events=events)):
+    ctx = _ctx(session_text=text, sessions=_sessions_repo(), user_repo=_users())
+    with _install_scope(auth=_user_auth(), ctx=ctx):
         result = await fn(query="inspect")
     assert "error" not in result, result
-    assert result["hits"][0]["hostname"] == "dev-mbp"
-    assert result["hits"][0]["url"].endswith("/transcripts/s1")
-    kwargs = events.search_messages_for_user.await_args.kwargs
-    assert kwargs["user_id"] == "user-1"
-    assert kwargs["query"] == "inspect"
-    age = datetime.now(UTC) - kwargs["since"]
-    assert timedelta(days=89) < age < timedelta(days=91)
-    assert result["days"] == 90
+    (hit,) = result["hits"]
+    assert hit["family_root_session_id"] == "root"
+    assert hit["title"] == "fix the alembic lock"
+    assert hit["owner"] == "Jordan"
+    assert hit["repo"] == "abhirupghosh/neura"
+    assert hit["hostname"] == "dev-mbp"
+    assert hit["match_count"] == 5
+    assert hit["url"] == "https://neura.abhirupghosh.com/transcripts/root"
+    # Each match deep-links its own session (a subagent under /agents/).
+    assert hit["matches"][0]["url"] == (
+        "https://neura.abhirupghosh.com/transcripts/agents/child?seq=12&q=inspect"
+    )
+    assert hit["matches"][1]["url"] == "https://neura.abhirupghosh.com/transcripts/root?seq=3&q=inspect"
+    assert result["scope"] == "team"
     assert result["body_scan"] == "complete"
+    kwargs = text.search_families.await_args.kwargs
+    # Team scope by default: nobody's sessions are filtered out.
+    assert kwargs["filters"].user_id is None
+    assert kwargs["filters"].since is None
+    assert kwargs["query"] == "inspect"
 
 
-async def test_search_transcripts_forwards_days_window(mcp: Any) -> None:
-    events = AsyncMock()
-    events.search_messages_for_user.return_value = []
+async def test_search_transcripts_resolves_user_and_filters(mcp: Any) -> None:
+    text = AsyncMock()
+    text.search_families.return_value = _family_result()
     fn = _tool(mcp, "search_transcripts")
-    with _install_scope(auth=_user_auth(), ctx=_ctx(events=events)):
-        result = await fn(query="drogo", days=30)
+    ctx = _ctx(session_text=text, sessions=_sessions_repo(), user_repo=_users())
+    with _install_scope(auth=_user_auth(), ctx=ctx):
+        result = await fn(
+            query="drogo",
+            user="jordan@x.ai",
+            repo="neura",
+            branch="main",
+            tool="codex",
+            speaker=["human"],
+            since="2026-09-01",
+            until="2026-10-01T00:00:00Z",
+            has_pr=True,
+        )
     assert "error" not in result, result
-    age = datetime.now(UTC) - events.search_messages_for_user.await_args.kwargs["since"]
-    assert timedelta(days=29) < age < timedelta(days=31)
-    assert result["days"] == 30
+    f = text.search_families.await_args.kwargs["filters"]
+    assert f.user_id == "user-2"
+    assert f.repo_name == "neura"
+    assert f.branch == "main"
+    assert f.tool == "codex"
+    assert f.speakers == ("human",)
+    assert f.since == datetime(2026, 9, 1, tzinfo=UTC)
+    assert f.until == datetime(2026, 10, 1, tzinfo=UTC)
+    assert f.has_pr is True
+
+
+async def test_search_transcripts_scope_mine_and_days(mcp: Any) -> None:
+    text = AsyncMock()
+    text.search_families.return_value = _family_result()
+    fn = _tool(mcp, "search_transcripts")
+    ctx = _ctx(session_text=text, sessions=_sessions_repo(), user_repo=_users())
+    with _install_scope(auth=_user_auth(), ctx=ctx):
+        result = await fn(query="drogo", scope="mine", days=30)
+    assert "error" not in result, result
+    f = text.search_families.await_args.kwargs["filters"]
+    assert f.user_id == "user-1"
+    assert timedelta(days=29) < datetime.now(UTC) - f.since < timedelta(days=31)
+
+
+async def test_search_transcripts_mine_with_another_user_is_invalid(mcp: Any) -> None:
+    text = AsyncMock()
+    fn = _tool(mcp, "search_transcripts")
+    ctx = _ctx(session_text=text, sessions=_sessions_repo(), user_repo=_users())
+    with _install_scope(auth=_user_auth(), ctx=ctx):
+        result = await fn(query="drogo", scope="mine", user="Jordan")
+    assert result["error"]["code"] == "invalid_input"
+    text.search_families.assert_not_awaited()
+
+
+async def test_search_transcripts_unknown_user_is_invalid(mcp: Any) -> None:
+    text = AsyncMock()
+    fn = _tool(mcp, "search_transcripts")
+    ctx = _ctx(session_text=text, sessions=_sessions_repo(), user_repo=_users())
+    with _install_scope(auth=_user_auth(), ctx=ctx):
+        result = await fn(query="drogo", user="nobody")
+    assert result["error"]["code"] == "invalid_input"
+
+
+async def test_search_transcripts_bad_date_is_invalid(mcp: Any) -> None:
+    fn = _tool(mcp, "search_transcripts")
+    ctx = _ctx(session_text=AsyncMock(), sessions=_sessions_repo(), user_repo=_users())
+    with _install_scope(auth=_user_auth(), ctx=ctx):
+        result = await fn(query="drogo", since="last tuesday")
+    assert result["error"]["code"] == "invalid_input"
+
+
+async def test_search_transcripts_unavailable_without_session_text(mcp: Any) -> None:
+    fn = _tool(mcp, "search_transcripts")
+    with _install_scope(auth=_user_auth(), ctx=_ctx(events=AsyncMock())):
+        result = await fn(query="drogo")
+    assert result["error"]["code"] == "telemetry_unavailable"
+
+
+def test_transcript_url_deep_links_seq_and_query() -> None:
+    url = _transcript_url(
+        "sess-1", kind="human_root", parent_external_id=None, seq=7, query="a b&c"
+    )
+    assert url == "https://neura.abhirupghosh.com/transcripts/sess-1?seq=7&q=a+b%26c"

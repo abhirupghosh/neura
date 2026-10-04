@@ -10,7 +10,8 @@ real insert path never stored in that shape. So this module drives the
 whole stack: ``POST /api/telemetry/events`` (the daemon's real upload
 route, through ``TelemetryEventRepository.insert_batch``) → live JSONB
 rows → ``GET /api/telemetry/sessions/{id}/events`` and
-``/sessions/{id}/search``.
+``/sessions/{id}/search`` (over the unprojected raw tail; the L1 half of
+in-session search is covered by ``tests/test_telemetry_session_text_search.py``).
 
 DSN opt-in is shared with ``tests/test_telemetry_repo.py``; without one
 every test here skips.
@@ -38,6 +39,7 @@ from neura.db.repositories.telemetry_repo import (
     TelemetryEventRepository,
     TelemetrySessionRepository,
 )
+from neura.db.repositories.telemetry_session_text_repo import TelemetrySessionTextRepository
 from neura.server.api_auth import (
     api_auth_dependency,
     rate_limit_dependency,
@@ -136,6 +138,7 @@ async def client(pg_pool: asyncpg.Pool) -> AsyncIterator[tuple[httpx.AsyncClient
         telemetry_device_repo=TelemetryDeviceRepository(adapter),  # type: ignore[arg-type]
         telemetry_session_repo=TelemetrySessionRepository(adapter),  # type: ignore[arg-type]
         telemetry_event_repo=TelemetryEventRepository(adapter),  # type: ignore[arg-type]
+        telemetry_session_text_repo=TelemetrySessionTextRepository(adapter),  # type: ignore[arg-type]
         telemetry_agg_repo=None,
         database_view_repo=None,
     )
@@ -435,21 +438,14 @@ class TestRewindClassificationOverRealRows:
 
 
 class TestSearchInSessionOverRealRows:
-    # ``%`` and ``_`` are ILIKE wildcards and ``\`` is the ESCAPE
-    # character, so all three have to survive the round trip as
-    # literals. The multi-byte run in front of the needle pushes the
-    # match past the 120-char snippet lead, which is where a
-    # byte-vs-character confusion between Postgres' ``position()`` and
-    # ``substring()`` would show up as a lost or misplaced match.
-    #
-    # The needle stops AT the backslash on purpose. ``payload::text``
-    # is the *serialized* JSON, so a backslash in the content is stored
-    # as the two-character escape ``\\``; matching is therefore over
-    # JSON-escaped text — exactly what the reader's client-side Cmd-F
-    # over ``JSON.stringify(payload)`` already does. A trailing
-    # backslash matches the first half of that pair;
-    # ``test_backslash_matches_the_json_escaped_form`` pins the other
-    # half of that contract.
+    # Freshly uploaded events are past the session's L1 projection watermark
+    # (nothing has projected them), so these exercise the raw tail of
+    # in-session search: literal substring over the user / assistant MESSAGE
+    # text, never the serialized payload. ``%`` and ``_`` are ILIKE wildcards
+    # and ``\`` is the ESCAPE character, so all three have to survive the
+    # round trip as literals. The multi-byte run in front of the needle
+    # pushes the match past the 120-char snippet lead, where a byte-vs-
+    # character confusion would show up as a lost or misplaced match.
     NEEDLE = "50%_off\\"
     CONTENT = "50%_off\\path"
     PREFIX = "é" * 200
@@ -478,10 +474,19 @@ class TestSearchInSessionOverRealRows:
             _line(
                 2,
                 external_session_id=sid,
-                type="tool_call",
+                type="assistant_message",
                 uuid_="c",
                 parent="b",
                 extra={"text": f"{self.PREFIX}{self.CONTENT}{self.SUFFIX}"},
+            ),
+            _line(
+                3,
+                external_session_id=sid,
+                type="tool_call",
+                uuid_="d",
+                parent="c",
+                # Tool traffic is not natural language: never a hit.
+                extra={"text": f"cat notes.txt # {self.CONTENT}"},
             ),
         ]
         return await _upload(http, events)
@@ -501,41 +506,36 @@ class TestSearchInSessionOverRealRows:
         ).json()
 
         assert body["scan"] == "complete"
-        # Only seq 2 — the wildcard decoys on seq 1 must not match.
+        # Only seq 2 — the wildcard decoys on seq 1 must not match, and the
+        # tool call on seq 3 is not searched at all.
         assert [h["seq"] for h in body["hits"]] == [2]
         hit = body["hits"][0]
-        assert hit["type"] == "tool_call"
+        assert hit["type"] == "assistant_message"
         assert body["next_after_seq"] is None
 
         snippet, offset = hit["snippet"], hit["snippet_offset"]
         assert offset >= 0
-        # The offset indexes into the snippet the client renders, in
-        # Python characters — the same unit Postgres counted in.
-        assert snippet[offset : offset + len(self.NEEDLE)] == self.NEEDLE
-        # Clipped on both sides: the lead was trimmed (match is ~200
-        # chars in) and the window filled up before the suffix ran out.
+        # UTF-16 units; every character here is in the BMP, so they agree
+        # with Python indices.
+        assert snippet[offset : offset + hit["match_length"]] == self.NEEDLE
+        # Clipped on both sides: the lead was trimmed (match is ~200 chars
+        # in) and the window filled up before the suffix ran out.
         assert snippet.startswith("…")
         assert snippet.endswith("…")
-        # The multi-byte lead survived as characters, not mojibake, and
-        # the window really did start inside it.
         assert "é" in snippet[:offset]
         assert "z" in snippet[offset + len(self.CONTENT) :]
-        # The rest of the content came back around the match too.
-        assert self.CONTENT.replace("\\", "\\\\") in snippet
+        assert self.CONTENT in snippet
 
-    async def test_backslash_matches_the_json_escaped_form(
+    async def test_backslash_matches_the_text_not_its_json_escape(
         self,
         client: tuple[httpx.AsyncClient, str],
     ) -> None:
-        """A lone ``\\`` in the needle will not match ``\\x`` in the content.
+        """A ``\\`` the user saw is one character to search, as typed.
 
-        The scan runs over ``payload::text`` — serialized JSON — so a
-        backslash the user saw rendered as one character is stored as
-        the two-character escape ``\\\\``. ``50%_off\\path`` therefore
-        finds nothing, while ``50%_off\\\\path`` finds the row. This is
-        the same behaviour the reader's client-side Cmd-F over
-        ``JSON.stringify(payload)`` has always had; the test exists so
-        a change to it is a deliberate one, not a surprise.
+        The old search scanned ``payload::text`` — serialized JSON — so a
+        backslash only matched in its two-character escaped form. Search now
+        reads the message text itself, so the literal finds the row and the
+        JSON-escaped spelling finds nothing.
         """
         http, _user_id = client
         session_id = await self._seed(http, "search-esc")
@@ -546,7 +546,7 @@ class TestSearchInSessionOverRealRows:
                 params={"q": self.CONTENT},
             )
         ).json()
-        assert literal["hits"] == []
+        assert [h["seq"] for h in literal["hits"]] == [2]
 
         escaped = (
             await http.get(
@@ -554,7 +554,23 @@ class TestSearchInSessionOverRealRows:
                 params={"q": self.CONTENT.replace("\\", "\\\\")},
             )
         ).json()
-        assert [h["seq"] for h in escaped["hits"]] == [2]
+        assert escaped["hits"] == []
+
+    async def test_json_keys_never_match(
+        self,
+        client: tuple[httpx.AsyncClient, str],
+    ) -> None:
+        http, _user_id = client
+        session_id = await self._seed(http, "search-keys")
+
+        body = (
+            await http.get(
+                f"/api/telemetry/sessions/{session_id}/search",
+                params={"q": "parentUuid"},
+            )
+        ).json()
+        assert body["scan"] == "complete"
+        assert body["hits"] == []
 
     async def test_wildcards_in_the_needle_stay_literal(
         self,
@@ -564,7 +580,7 @@ class TestSearchInSessionOverRealRows:
         session_id = await self._seed(http, "search-2")
 
         # Unescaped, ``%_%`` is the ILIKE pattern "any char, anywhere" —
-        # it would return every event in the session. Escaped, it is a
+        # it would return every message in the session. Escaped, it is a
         # three-character literal that appears in none of them.
         body = (
             await http.get(
@@ -575,8 +591,6 @@ class TestSearchInSessionOverRealRows:
         assert body["scan"] == "complete"
         assert body["hits"] == []
 
-        # And the escaping does not cost real matches: the same needle
-        # spelled with literal characters still finds its row.
         hit = (
             await http.get(
                 f"/api/telemetry/sessions/{session_id}/search",

@@ -224,6 +224,31 @@ class UserRepository(BaseRepository):
             f"SELECT * FROM {self.TABLE} WHERE is_active = TRUE ORDER BY created_at DESC"
         )
 
+    async def list_profiles(self, user_ids: list[str]) -> list[dict]:
+        """``id`` / ``name`` / ``email`` for the given ids, active or not.
+
+        Labels the owner of a team-readable transcript: a deactivated
+        colleague's sessions stay readable, so their name must still resolve.
+        Only display columns are selected — never hashes or tokens.
+        """
+        ids = sorted({uid for uid in user_ids if uid})
+        if not ids:
+            return []
+        return await self._execute(
+            f"SELECT id, name, email FROM {self.TABLE} WHERE id = ANY(%s)",
+            (ids,),
+        )
+
+    async def list_active_profiles(self) -> list[dict]:
+        """``id`` / ``name`` / ``email`` of every active user, by name.
+
+        The team a transcript reader can filter by. Display columns only,
+        unlike :meth:`list_active`.
+        """
+        return await self._execute(
+            f"SELECT id, name, email FROM {self.TABLE} WHERE is_active = TRUE ORDER BY name, email"
+        )
+
     async def search_active(self, query: str = "", limit: int = 20) -> list[dict]:
         """Search active users by name or email for membership autocomplete."""
         stripped = query.strip()

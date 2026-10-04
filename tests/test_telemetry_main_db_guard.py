@@ -54,6 +54,9 @@ ALLOWLISTED_MODULES: frozenset[str] = frozenset(
         "src/neura/db/repositories/telemetry_agg_repo.py",
         "src/neura/db/repositories/telemetry_parallelism_repo.py",
         "src/neura/db/repositories/telemetry_git_context_repo.py",
+        # L1 session-text search: bound to the telemetry pool in bootstrap;
+        # joins telemetry_events for the matched event's id and raw tail.
+        "src/neura/db/repositories/telemetry_session_text_repo.py",
         # ProductivityRepository is bound to the telemetry pool in bootstrap; its insights
         # full-text read (prompt_event_rows) selects page-bounded telemetry_events rows.
         # The main-DB ProductivityGithubRepository in the same file never names them.

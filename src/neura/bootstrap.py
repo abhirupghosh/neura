@@ -116,6 +116,8 @@ class AppContext:
     telemetry_device_repo: Any | None = None
     telemetry_session_repo: Any | None = None
     telemetry_event_repo: Any | None = None
+    # L1 session-text search (telemetry migration 024)
+    telemetry_session_text_repo: Any | None = None
     telemetry_agg_repo: Any | None = None
     telemetry_parallelism_repo: Any | None = None
     # Daemon-resolved git toplevels (git-context contract v1, migration 017)
@@ -252,6 +254,7 @@ def create_app_context(settings: Settings) -> AppContext:
     automation_run_repo = None
     telemetry_device_repo = None
     telemetry_event_repo = None
+    telemetry_session_text_repo = None
     telemetry_session_repo = None
     telemetry_agg_repo = None
     telemetry_parallelism_repo = None
@@ -397,6 +400,11 @@ def create_app_context(settings: Settings) -> AppContext:
                 telemetry_device_repo = TelemetryDeviceRepository(telemetry_db_pool)
                 telemetry_session_repo = TelemetrySessionRepository(telemetry_db_pool)
                 telemetry_event_repo = TelemetryEventRepository(telemetry_db_pool)
+                from neura.db.repositories.telemetry_session_text_repo import (
+                    TelemetrySessionTextRepository,
+                )
+
+                telemetry_session_text_repo = TelemetrySessionTextRepository(telemetry_db_pool)
                 telemetry_agg_repo = TelemetryAggregateRepository(telemetry_db_pool)
                 telemetry_parallelism_repo = TelemetryParallelismRepository(telemetry_db_pool)
                 telemetry_git_context_repo = TelemetryGitContextRepository(telemetry_db_pool)
@@ -566,6 +574,7 @@ def create_app_context(settings: Settings) -> AppContext:
         automation_run_repo=automation_run_repo,
         telemetry_device_repo=telemetry_device_repo,
         telemetry_event_repo=telemetry_event_repo,
+        telemetry_session_text_repo=telemetry_session_text_repo,
         telemetry_session_repo=telemetry_session_repo,
         telemetry_agg_repo=telemetry_agg_repo,
         telemetry_parallelism_repo=telemetry_parallelism_repo,

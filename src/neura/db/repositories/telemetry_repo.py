@@ -36,7 +36,7 @@ import contextlib
 import json
 import re
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any
 
 import structlog
@@ -263,18 +263,6 @@ _TOOL_NAME_SQL = (
 
 _MESSAGE_EVENT_TYPES = ("user_message", "assistant_message")
 
-# Preview ILIKE is all-time. Body scan used to be 14 days and still timed
-# out on JSONB extraction from ``telemetry_events``. Session-first join
-# plus a statement timeout lets us cover ~90 days without hanging MCP.
-MESSAGE_SEARCH_BODY_DAYS = 90
-MESSAGE_SEARCH_BODY_TIMEOUT_MS = 20_000
-MESSAGE_SEARCH_BODY_DAYS_MAX = 365
-
-# In-session search scans one session, and ``(session_id, seq)`` leads
-# the events index, so it gets a tighter budget than the cross-session
-# body scan above.
-SESSION_SEARCH_TIMEOUT_MS = 5_000
-
 # Rewind lineage (Project 031). The read is keyset-friendly on
 # ``(session_id, seq)`` but every row detoasts its JSONB payload to
 # project ``uuid`` / ``parentUuid``, so it is budgeted like a scan
@@ -285,7 +273,8 @@ LINEAGE_TIMEOUT_MS = 4_000
 LINEAGE_MAX_ROWS = 25_000
 
 # Pulls only the spoken/written message body — never tool names, paths, or
-# raw JSON keys — so cross-session search stays "messages only".
+# raw JSON keys. In-session search reads it for the events the L1 session
+# text has not projected yet (``telemetry_session_text_repo``).
 _MESSAGE_TEXT_LATERAL = """
 LEFT JOIN LATERAL (
   SELECT COALESCE(
@@ -337,14 +326,6 @@ def _is_query_canceled(exc: BaseException) -> bool:
 
 
 @dataclass
-class MessageSearchResult:
-    """Rows plus whether the event-body scan finished."""
-
-    rows: list[dict]
-    body_scan: str  # "complete" | "timed_out" | "skipped"
-
-
-@dataclass
 class SessionSearchResult:
     """In-session search hits plus whether the scan finished."""
 
@@ -352,36 +333,10 @@ class SessionSearchResult:
     scan: str  # "complete" | "timed_out" | "skipped"
 
 
-def unpack_message_search(found: MessageSearchResult | list[dict]) -> MessageSearchResult:
-    """Accept the dataclass or a bare list (tests still mock a list)."""
-    if isinstance(found, MessageSearchResult):
-        return found
-    return MessageSearchResult(rows=found, body_scan="complete")
-
-
 def _ilike_contains_pattern(query: str) -> str:
     """Turn a user query into an ESCAPE-'\\\\' ILIKE '%query%' pattern."""
     escaped = query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
     return f"%{escaped}%"
-
-
-def message_snippet(text: str, query: str, *, radius: int = 80) -> str:
-    """Collapse whitespace and clip a window around the first case-insensitive hit."""
-    collapsed = " ".join(text.split())
-    if not collapsed:
-        return ""
-    needle = " ".join(query.split())
-    idx = collapsed.lower().find(needle.lower())
-    if idx < 0:
-        return collapsed[: radius * 2] + ("…" if len(collapsed) > radius * 2 else "")
-    start = max(0, idx - radius)
-    end = min(len(collapsed), idx + len(needle) + radius)
-    snippet = collapsed[start:end]
-    if start > 0:
-        snippet = "…" + snippet
-    if end < len(collapsed):
-        snippet = snippet + "…"
-    return snippet
 
 
 # In-session snippet window, applied in SQL via ``substring`` so the
@@ -408,9 +363,8 @@ def _utf16_len(text: str) -> int:
 def _session_snippet(raw: str, query: str, *, match_pos: int) -> tuple[str, int, int]:
     """Collapse a SQL-clipped payload window and locate the needle in it.
 
-    Returns ``(snippet, offset, match_length)``. Unlike
-    :func:`message_snippet` this does not re-search the full text —
-    Postgres already clipped around the first match, so all we do is
+    Returns ``(snippet, offset, match_length)``. It does not re-search the
+    full text — Postgres already clipped around the first match, so all we do is
     normalise whitespace, mark the clip with ellipses, and report where
     the needle landed. ``offset`` is ``-1`` when the clip lost the match
     (it straddled the window edge).
@@ -643,7 +597,7 @@ def _is_undefined_table(exc: BaseException) -> bool:
 # per-session rollup and a subagent child count without ambiguity. Every
 # predicate the callers append must therefore be ``s.``-qualified.
 _SESSION_SUMMARY_COLUMNS = (
-    "s.id, s.tool, s.external_session_id, s.started_at, s.last_event_at, "
+    "s.id, s.user_id, s.tool, s.external_session_id, s.started_at, s.last_event_at, "
     "s.cwd, s.repo_owner, s.repo_name, s.branch, s.kind, s.nick, "
     "s.parent_external_id, s.first_prompt_preview, s.github_issue"
 )
@@ -1273,6 +1227,38 @@ class TelemetrySessionRepository(BaseRepository):
             rows = await self._execute(sql(with_facts=False), args)
         return [_decode_session_row(r) for r in rows]
 
+    async def list_summaries_by_ids(self, session_ids: list[str]) -> list[dict]:
+        """Summary rows (plus rollup, child count and hostname) for these ids.
+
+        Unordered and unscoped: the caller already decided these sessions
+        are readable (cross-session search hands over the family roots and
+        matched sessions of one result page). Degrades to the bare row when
+        ``telemetry_fact_sessions`` is absent, like :meth:`list_children`.
+        """
+        ids = sorted({sid for sid in session_ids if sid})
+        if not ids:
+            return []
+
+        def sql(*, with_facts: bool) -> str:
+            columns = f"{_SESSION_SUMMARY_COLUMNS}, d.hostname AS hostname"
+            joins = _CHILD_COUNT_LATERAL
+            if with_facts:
+                columns = f"{columns}, {_SESSION_FACT_COLUMNS}"
+                joins = _FACT_SESSIONS_JOIN + _CHILD_COUNT_LATERAL
+            return (
+                f"SELECT {columns}, c.child_count FROM {self.TABLE} s{joins} "
+                "LEFT JOIN telemetry_devices d ON d.id = s.device_id AND d.user_id = s.user_id "
+                "WHERE s.id = ANY(%s::text[]::uuid[])"
+            )
+
+        try:
+            rows = await self._execute(sql(with_facts=True), (ids,))
+        except Exception as exc:
+            if not _is_undefined_table(exc):
+                raise
+            rows = await self._execute(sql(with_facts=False), (ids,))
+        return [_decode_session_row(r) for r in rows]
+
     async def list_file_hotspots(
         self, *, session_id: str, user_id: str, limit: int = 24
     ) -> list[dict]:
@@ -1627,7 +1613,7 @@ class TelemetrySessionRepository(BaseRepository):
     async def list_for_user(
         self,
         *,
-        user_id: str,
+        user_id: str | None,
         tool: str | None = None,
         repo_name: str | None = None,
         repo_name_is_null: bool = False,
@@ -1672,11 +1658,19 @@ class TelemetrySessionRepository(BaseRepository):
         * ``has_errors=True`` — hook blocks, tool denials or a detected
           stuck loop.
         * ``has_issue_ref=True`` — only sessions with a GitHub issue ref.
+
+        ``user_id=None`` lists the whole team's sessions (transcripts are
+        team-readable, D2); a value narrows to that owner. The roll-up
+        probe stays per-owner either way — a parent is always its child's
+        own user's session.
         """
 
         def build(*, with_facts: bool) -> tuple[str, tuple[Any, ...]]:
-            clauses = ["s.user_id = %s", "s.external_session_id NOT LIKE %s"]
-            args: list[Any] = [user_id, "memory:%"]
+            clauses = ["s.external_session_id NOT LIKE %s"]
+            args: list[Any] = ["memory:%"]
+            if user_id is not None:
+                clauses.insert(0, "s.user_id = %s")
+                args.insert(0, user_id)
             if tool is not None:
                 clauses.append("s.tool = %s")
                 args.append(tool)
@@ -1770,7 +1764,7 @@ class TelemetrySessionRepository(BaseRepository):
     async def _list_for_user_scalar(
         self,
         *,
-        user_id: str,
+        user_id: str | None,
         tool: str | None,
         repo_name: str,
         before_last_event_at: datetime | None,
@@ -1795,12 +1789,11 @@ class TelemetrySessionRepository(BaseRepository):
         """
 
         def build(*, with_facts: bool) -> tuple[str, tuple[Any, ...]]:
-            clauses = [
-                "s.user_id = %s",
-                "s.repo_name = %s",
-                "s.external_session_id NOT LIKE %s",
-            ]
-            args: list[Any] = [user_id, repo_name, "memory:%"]
+            clauses = ["s.repo_name = %s", "s.external_session_id NOT LIKE %s"]
+            args: list[Any] = [repo_name, "memory:%"]
+            if user_id is not None:
+                clauses.insert(0, "s.user_id = %s")
+                args.insert(0, user_id)
             if tool is not None:
                 clauses.append("s.tool = %s")
                 args.append(tool)
@@ -1849,7 +1842,7 @@ class TelemetrySessionRepository(BaseRepository):
             rows = await self._execute(sql, args)
         return [_decode_session_row(r) for r in rows]
 
-    async def list_repos_for_user(self, *, user_id: str) -> list[dict]:
+    async def list_repos_for_user(self, *, user_id: str | None) -> list[dict]:
         """Return a per-repo rollup of the user's sessions (NEURA-656).
 
         One row per ``repo_name`` with the session count, most recent
@@ -1893,7 +1886,12 @@ class TelemetrySessionRepository(BaseRepository):
         everywhere, so the rail printed "Unattributed 0" over a list that
         then rendered fifteen rows. One predicate, two call sites: see
         ``repo_key_sql`` on :func:`_roll_up_children_clause`.
+
+        ``user_id=None`` rolls up the whole team's sessions (the team scope
+        of ``GET /sessions``); a value narrows to that owner.
         """
+        owner_sql = "s.user_id = %s AND " if user_id is not None else ""
+        owner_args: tuple[Any, ...] = (user_id,) if user_id is not None else ()
         # No facets — an unfiltered rollup asks only "was this parent
         # ingested, and is it not a memory row" — except the repo, which is
         # mirrored per row because each union half counts a different key.
@@ -1910,14 +1908,14 @@ class TelemetrySessionRepository(BaseRepository):
             "         s.last_event_at, s.tool, s.id, TRUE AS is_primary, "
             f"         {primary_root_expr} AS is_root "
             f"  FROM {self.TABLE} s "
-            "  WHERE s.user_id = %s AND s.external_session_id NOT LIKE %s "
+            f"  WHERE {owner_sql}s.external_session_id NOT LIKE %s "
             "  UNION "
             "  SELECT r.repo_name AS repo_key, s.last_event_at, s.tool, s.id, "
             "         FALSE AS is_primary, "
             f"         {extras_root_expr} AS is_root "
             "  FROM telemetry_session_repos r "
             f"  JOIN {self.TABLE} s ON s.id = r.session_id "
-            "  WHERE s.user_id = %s AND s.external_session_id NOT LIKE %s "
+            f"  WHERE {owner_sql}s.external_session_id NOT LIKE %s "
             "    AND r.role = 'extra'"
             ") x "
             "GROUP BY repo_key "
@@ -1927,10 +1925,10 @@ class TelemetrySessionRepository(BaseRepository):
         # contributes its own copy of the probe's args before its WHERE.
         extras_args = (
             *is_root_args,
-            user_id,
+            *owner_args,
             "memory:%",
             *is_root_args,
-            user_id,
+            *owner_args,
             "memory:%",
         )
         try:
@@ -1959,11 +1957,11 @@ class TelemetrySessionRepository(BaseRepository):
                 "         s.last_event_at, s.tool, "
                 f"         {is_root_expr} AS is_root "
                 f"  FROM {self.TABLE} s "
-                "  WHERE s.user_id = %s AND s.external_session_id NOT LIKE %s"
+                f"  WHERE {owner_sql}s.external_session_id NOT LIKE %s"
                 ") x "
                 "GROUP BY repo_key "
                 "ORDER BY MAX(last_event_at) DESC NULLS LAST",
-                (*is_root_args, user_id, "memory:%"),
+                (*is_root_args, *owner_args, "memory:%"),
             )
         return [dict(r) for r in rows]
 
@@ -3526,232 +3524,3 @@ class TelemetryEventRepository(BaseRepository):
             )
             await cur.execute(query, args)
             return await cur.fetchall()
-
-    async def search_messages_for_user(
-        self,
-        *,
-        user_id: str,
-        query: str,
-        before_last_event_at: datetime | None = None,
-        before_id: str | None = None,
-        since: datetime | None = None,
-        limit: int = 50,
-        body_scan_timeout_ms: int = MESSAGE_SEARCH_BODY_TIMEOUT_MS,
-    ) -> MessageSearchResult:
-        """Find sessions whose user/assistant messages contain ``query``.
-
-        One row per matching session (the first matching message by
-        ``seq``), newest session activity first. Tool calls and system
-        prompts are out of scope — only ``user_message`` /
-        ``assistant_message`` text bodies are searched.
-
-        Fast path: ``telemetry_sessions.first_prompt_preview ILIKE``
-        (all-time). Event-body scan runs when ``since`` is set AND the
-        preview path returned fewer than ``limit`` rows. The body scan
-        starts from ``telemetry_sessions`` (indexed by user + recency)
-        so it does not seq-scan the events hypertable. A statement
-        timeout aborts a slow scan and returns preview hits rather
-        than hanging the MCP tool.
-        """
-        needle = query.strip()
-        if len(needle) < 2:
-            return MessageSearchResult(rows=[], body_scan="skipped")
-
-        pattern = _ilike_contains_pattern(needle)
-        preview_clauses = [
-            "s.user_id = %s",
-            "s.external_session_id NOT LIKE %s",
-            "s.first_prompt_preview ILIKE %s ESCAPE '\\'",
-        ]
-        preview_args: list[Any] = [user_id, "memory:%", pattern]
-        if before_last_event_at is not None and before_id is not None:
-            preview_clauses.append("(s.last_event_at, s.id) < (%s, %s)")
-            preview_args.extend([before_last_event_at, before_id])
-        preview_args.append(limit)
-        preview_rows = await self._execute(
-            "SELECT s.id, s.tool, s.external_session_id, s.started_at, "
-            "s.last_event_at, s.cwd, s.repo_owner, s.repo_name, s.branch, "
-            "s.kind, s.nick, s.parent_external_id, s.first_prompt_preview, "
-            "d.hostname AS hostname, "
-            "NULL::uuid AS event_id, 0 AS seq, 'user_message' AS event_type, "
-            "s.started_at AS occurred_at, s.first_prompt_preview AS message_text, "
-            "1 AS match_count "
-            "FROM telemetry_sessions s "
-            "LEFT JOIN telemetry_devices d "
-            "  ON d.id = s.device_id AND d.user_id = s.user_id "
-            f"WHERE {' AND '.join(preview_clauses)} "
-            "ORDER BY s.last_event_at DESC NULLS LAST, s.id DESC "
-            "LIMIT %s",
-            tuple(preview_args),
-        )
-
-        event_rows: list[Any] = []
-        body_scan = "skipped"
-        if since is not None and len(preview_rows) < limit:
-            body_scan = "complete"
-            type_placeholders = ", ".join(["%s"] * len(_MESSAGE_EVENT_TYPES))
-            event_clauses = [
-                "s.user_id = %s",
-                "s.external_session_id NOT LIKE %s",
-                f"e.type IN ({type_placeholders})",
-                "msg.message_text ILIKE %s ESCAPE '\\'",
-                "s.last_event_at >= %s",
-                "e.occurred_at >= %s",
-            ]
-            event_args: list[Any] = [
-                user_id,
-                "memory:%",
-                *_MESSAGE_EVENT_TYPES,
-                pattern,
-                since,
-                since,
-            ]
-            if preview_rows:
-                id_placeholders = ", ".join(["%s"] * len(preview_rows))
-                event_clauses.append(f"s.id NOT IN ({id_placeholders})")
-                event_args.extend(str(r["id"]) for r in preview_rows)
-            if before_last_event_at is not None and before_id is not None:
-                event_clauses.append("(s.last_event_at, s.id) < (%s, %s)")
-                event_args.extend([before_last_event_at, before_id])
-            event_args.append(limit)
-            # Session-first: ``ix_telemetry_sessions_user_last_event`` then
-            # ``ix_telemetry_events_session_seq``. Do not scan events first.
-            event_sql = (
-                "SELECT * FROM ("
-                "SELECT DISTINCT ON (s.id) "
-                "s.id, s.tool, s.external_session_id, s.started_at, "
-                "s.last_event_at, s.cwd, s.repo_owner, s.repo_name, s.branch, "
-                "s.kind, s.nick, s.parent_external_id, s.first_prompt_preview, "
-                "d.hostname AS hostname, "
-                "e.id AS event_id, e.seq, e.type AS event_type, e.occurred_at, "
-                "msg.message_text, "
-                "COUNT(*) OVER (PARTITION BY s.id) AS match_count "
-                "FROM telemetry_sessions s "
-                "JOIN telemetry_events e ON e.session_id = s.id "
-                "LEFT JOIN telemetry_devices d "
-                "  ON d.id = s.device_id AND d.user_id = s.user_id "
-                f"{_MESSAGE_TEXT_LATERAL} "
-                f"WHERE {' AND '.join(event_clauses)} "
-                "ORDER BY s.id, e.seq ASC"
-                ") hits ORDER BY last_event_at DESC NULLS LAST, id DESC LIMIT %s"
-            )
-            try:
-                event_rows = await self._execute_timed(
-                    event_sql,
-                    tuple(event_args),
-                    timeout_ms=body_scan_timeout_ms,
-                )
-            except Exception as exc:
-                if not _is_query_canceled(exc):
-                    raise
-                logger.warning(
-                    "telemetry.search.body_scan_timeout",
-                    user_id=user_id,
-                    timeout_ms=body_scan_timeout_ms,
-                )
-                body_scan = "timed_out"
-                event_rows = []
-
-        merged: dict[str, dict] = {}
-        for raw in [*preview_rows, *event_rows]:
-            row = dict(raw)
-            sid = str(row["id"])
-            existing = merged.get(sid)
-            if existing is None or int(row.get("seq") or 0) > int(existing.get("seq") or 0):
-                merged[sid] = row
-        rows = sorted(
-            merged.values(),
-            key=lambda r: (
-                r.get("last_event_at") is not None,
-                r.get("last_event_at") or datetime.min.replace(tzinfo=UTC),
-                str(r["id"]),
-            ),
-            reverse=True,
-        )[:limit]
-        out: list[dict] = []
-        for raw in rows:
-            row = dict(raw)
-            text = row.pop("message_text", "") or ""
-            row["id"] = str(row["id"])
-            row["event_id"] = str(row["event_id"]) if row.get("event_id") else None
-            row["snippet"] = message_snippet(str(text), needle)
-            row["match_count"] = int(row.get("match_count") or 1)
-            out.append(row)
-        return MessageSearchResult(rows=out, body_scan=body_scan)
-
-    async def search_in_session(
-        self,
-        *,
-        session_id: str,
-        query: str,
-        after_seq: int = -1,
-        limit: int = 50,
-        timeout_ms: int = SESSION_SEARCH_TIMEOUT_MS,
-    ) -> SessionSearchResult:
-        """Find events in one session whose serialized payload contains ``query``.
-
-        Matches the *whole* serialized payload — JSON keys included —
-        which is deliberately identical to what the reader's client-side
-        Cmd-F does today over ``JSON.stringify(payload)``. The only
-        difference is that this runs over the untruncated payload
-        instead of the 500-char server-side summary the reader fetches,
-        so a match past that cutoff is findable at all.
-
-        Keyset-paginated on ``seq`` (``after_seq``), ``seq ASC``, so a
-        session with more matches than ``limit`` can be walked. The scan
-        is statement-timeout-bounded exactly like the cross-session body
-        scan; a cancel returns ``scan="timed_out"`` with no rows rather
-        than raising.
-
-        Scoping is the caller's job: this takes a ``session_id`` it
-        trusts, so the route must do its own 404-if-not-owned check
-        first.
-        """
-        needle = query.strip()
-        if len(needle) < 2:
-            return SessionSearchResult(rows=[], scan="skipped")
-
-        lowered = needle.lower()
-        pattern = _ilike_contains_pattern(needle)
-        sql = (
-            "SELECT id, seq, type, occurred_at, "
-            "position(lower(%s) in lower(payload::text)) AS match_pos, "
-            "substring(payload::text from "
-            f"greatest(1, position(lower(%s) in lower(payload::text)) - {_SESSION_SNIPPET_LEAD}) "
-            f"for {_SESSION_SNIPPET_WIDTH}) AS snippet "
-            f"FROM {self.TABLE} "
-            "WHERE session_id = %s AND seq > %s AND payload::text ILIKE %s ESCAPE '\\' "
-            "ORDER BY seq ASC LIMIT %s"
-        )
-        try:
-            raw_rows = await self._execute_timed(
-                sql,
-                (lowered, lowered, session_id, after_seq, pattern, limit),
-                timeout_ms=timeout_ms,
-            )
-        except Exception as exc:
-            if not _is_query_canceled(exc):
-                raise
-            logger.warning(
-                "telemetry.search.session_scan_timeout",
-                session_id=session_id,
-                timeout_ms=timeout_ms,
-            )
-            return SessionSearchResult(rows=[], scan="timed_out")
-
-        out: list[dict] = []
-        for raw in raw_rows:
-            row = dict(raw)
-            match_pos = int(row.pop("match_pos", 0) or 0)
-            snippet, offset, match_length = _session_snippet(
-                str(row.pop("snippet", "") or ""),
-                needle,
-                match_pos=match_pos,
-            )
-            row["id"] = str(row["id"])
-            row["seq"] = int(row["seq"])
-            row["snippet"] = snippet
-            row["snippet_offset"] = offset
-            row["match_length"] = match_length
-            out.append(row)
-        return SessionSearchResult(rows=out, scan="complete")

@@ -27,10 +27,11 @@ per-user token minted at ``/api/me/api-tokens``; the bearer *is* the identity):
   ``post-commit`` hook, stored in ``telemetry_commits`` (project 033,
   :mod:`neura.telemetry.commits`). The same items are also accepted as
   ``type='git_commit'`` events in a ``/events`` batch.
-* ``GET /api/telemetry/sessions`` — Paginated list of the authenticated
-  user's sessions, newest activity first.
-* ``GET /api/telemetry/sessions/search`` — Substring search over
-  user/assistant message text across the caller's sessions.
+* ``GET /api/telemetry/sessions`` — Paginated list of sessions, newest
+  activity first: the caller's (``scope=mine``, default) or the team's.
+* ``GET /api/telemetry/sessions/search`` — Full-text search over the L1
+  session text, rolled up to session families (``scope=team`` default).
+* ``GET /api/telemetry/team`` — Active users a reader can filter by.
 * ``GET /api/telemetry/sessions/{session_id}`` — One session row.
 * ``GET /api/telemetry/sessions/{session_id}/tree`` — Ancestor chain plus
   one-level children (subagents and workflow runs).
@@ -47,12 +48,16 @@ per-user token minted at ``/api/me/api-tokens``; the bearer *is* the identity):
 * ``GET /api/telemetry/sessions/{session_id}/events`` — Paginated event
   stream for one session in ``seq ASC`` order.
 * ``GET /api/telemetry/sessions/{session_id}/search`` — Server-side
-  substring search over one session's untruncated event payloads.
+  search over one session's natural-language text.
 
-Auth model: per-user token only. Shared-token (``API_AUTH_TOKEN``)
+Auth model: per-user identity only. Shared-token (``API_AUTH_TOKEN``)
 requests without a proxy-signed ``X-User-Id`` header are rejected with
-401 — telemetry is intrinsically per-user and there is no notion of
-"shared org telemetry" to fall back on.
+401. Ingest is per-user. Transcript READS are team-wide (D2, 2026-10-03):
+any active user can list, open and search any user's sessions —
+:func:`_team_reader` / :func:`_readable_session` are the gate — and every
+event payload, session subject and memory file is redacted on the way out
+for every viewer. Aggregates (``/agg/*``) keep their own self/user/org
+scope model.
 """
 
 from __future__ import annotations
@@ -89,7 +94,7 @@ from neura.server.api_auth import (
     rate_limit_dependency,
     read_rate_limit_dependency,
 )
-from neura.server.authz import is_admin, require_admin
+from neura.server.authz import is_admin, require_admin, user_value
 from neura.server.schemas.telemetry_agg import (
     AggBucketRow,
     AggResponse,
@@ -116,6 +121,8 @@ from neura.telemetry.commits import EVENT_TYPE as COMMIT_EVENT_TYPE
 from neura.telemetry.commits import CommitRecord, normalize_commit
 from neura.telemetry.derivation.event import codex_output_error_type
 from neura.telemetry.git_context import normalize_root_path, parse_remote
+from neura.telemetry.payload_redaction import redact_value
+from neura.telemetry.redaction import redact_text
 from neura.telemetry.repo_derivation import REPO_KEY_NONE_SENTINEL
 from neura.telemetry.repo_matcher import RegistryIndex, build_registry_index, match
 from neura.telemetry.resume import infer_session_resume
@@ -321,6 +328,18 @@ _SESSION_FACT_KEYS = (
     "stuck_loop_detected",
 )
 _SpeakerParam = Annotated[TelemetrySpeaker | None, Query()]
+# Whose transcripts a read covers (D2: the team's are readable by anyone).
+TranscriptScope = Literal["mine", "team"]
+_TranscriptScopeParam = Annotated[
+    TranscriptScope,
+    Query(description="mine = the caller's own sessions; team = every user's."),
+]
+# Speakers of an L1 session-text unit (telemetry migration 024).
+SessionTextSpeaker = Literal["human", "parent_agent", "assistant", "compaction", "reasoning"]
+_SearchFromParam = Annotated[
+    datetime | None, Query(alias="from", description="Only text at/after this instant.")
+]
+_SearchToParam = Annotated[datetime | None, Query(description="Only text before this instant.")]
 
 # Write surface (POST /events, POST /devices/register) — strict 100/60s
 # limiter. The daemon batches ≤500 events per call so this is more than
@@ -487,6 +506,9 @@ class SessionRow(BaseModel):
     github_issue: str | None = None
     first_speaker: str | None = None
     first_prompt_preview: str | None = None
+    # Display name of ``user_id`` (transcripts are team-readable, D2), from
+    # the main DB's ``users``. None when it cannot be resolved.
+    owner_name: str | None = None
     # Read-time canonical-repo enrichment (transcripts-repo-tying). Derived
     # from the cwd-based ``repo_name`` matched against the GitHub App's
     # accessible-repo registry. Additive + nullable: existing consumers
@@ -512,6 +534,10 @@ class SessionRow(BaseModel):
 
 class SessionSummaryRow(BaseModel):
     id: str
+    # Owner and their display name: a team-scoped list mixes users' sessions.
+    # Optional so a row source predating them still validates.
+    user_id: str | None = None
+    owner_name: str | None = None
     tool: str
     external_session_id: str
     started_at: datetime | None
@@ -550,21 +576,87 @@ class SessionListResponse(BaseModel):
     next_cursor: str | None
 
 
+class SearchHighlight(BaseModel):
+    """A highlighted span of a snippet, in UTF-16 code units."""
+
+    offset: int
+    length: int
+
+
+class SessionFamilyMatch(BaseModel):
+    """One matching L1 unit inside a family hit — enough to deep-link it.
+
+    ``session_id`` / ``kind`` / ``parent_external_id`` let the client build
+    the unit's own transcript link (a subagent opens under
+    ``/transcripts/agents/``); ``seq`` is the source event to jump to.
+    """
+
+    session_id: str
+    seq: int
+    event_id: str | None = None
+    speaker: str
+    occurred_at: datetime | None = None
+    snippet: str
+    highlights: list[SearchHighlight] = Field(default_factory=list)
+    is_root: bool = False
+    tool: str | None = None
+    kind: str | None = None
+    parent_external_id: str | None = None
+
+
 class SessionMessageSearchHit(BaseModel):
+    """One session FAMILY matching a cross-session search.
+
+    ``session`` is the family root (its subject is the family title until
+    digests add one); ``matches`` are its best-matching units, best first.
+    The flat ``event_id`` / ``seq`` / ``event_type`` / ``snippet`` fields
+    repeat the best match for clients that predate ``matches`` — note its
+    ``seq`` may belong to a subagent session, named by
+    ``matches[0].session_id``.
+    """
+
     session: SessionSummaryRow
+    family_root_session_id: str
     event_id: str | None = None
     seq: int
     event_type: str
+    speaker: str | None = None
     occurred_at: datetime | None = None
     snippet: str
+    highlights: list[SearchHighlight] = Field(default_factory=list)
+    # Matching units across the whole family, and how many of its sessions
+    # they came from.
     match_count: int = 1
+    session_count: int = 1
+    rank: float = 0.0
+    matches: list[SessionFamilyMatch] = Field(default_factory=list)
     hostname: str | None = None
 
 
 class SessionMessageSearchResponse(BaseModel):
     hits: list[SessionMessageSearchHit]
     next_cursor: str | None
+    # ``complete`` | ``timed_out`` (statement timeout: refine the query) |
+    # ``skipped`` (too short, or only stop words) | ``unavailable`` (L1
+    # session text not migrated here). Named for the scan it replaced.
     body_scan: str = "complete"
+    # Families matching across every page; 0 when this page is empty.
+    total: int = 0
+
+
+class TeamMember(BaseModel):
+    user_id: str
+    name: str
+
+
+class TeamResponse(BaseModel):
+    """Who a transcript reader can filter by: every active Neura user.
+
+    Neura has no organisation model, so the team is all active users
+    (D2: transcripts are team-readable).
+    """
+
+    members: list[TeamMember]
 
 
 class EventRow(BaseModel):
@@ -665,6 +757,8 @@ class SessionEventSearchHit(BaseModel):
     # the raw query's.
     snippet_offset: int
     match_length: int = 0
+    # L1 speaker of the matched unit; None for a not-yet-projected event.
+    speaker: str | None = None
 
 
 class SessionEventSearchResponse(BaseModel):
@@ -1003,10 +1097,13 @@ async def _build_repo_registry_index(request: Request) -> RegistryIndex:
     the same cross-process cache the ``/api/repos`` route uses; ``None``
     falls back to the enumerator's in-process LRU.
     """
-    ctx = _ctx(request)
-    redis = getattr(ctx, "redis", None)
+    return await _registry_index_for_ctx(_ctx(request))
+
+
+async def _registry_index_for_ctx(ctx: Any) -> RegistryIndex:
+    """:func:`_build_repo_registry_index` for callers holding the ctx (MCP)."""
     return await build_registry_index(
-        redis=redis,
+        redis=getattr(ctx, "redis", None),
         cache_key=repos_installation_list(),
     )
 
@@ -1036,6 +1133,13 @@ def _events_repo(request: Request) -> Any:
     repo = getattr(_ctx(request), "telemetry_event_repo", None)
     if repo is None:
         raise HTTPException(503, "Telemetry events repo not available")
+    return repo
+
+
+def _session_text_repo(request: Request) -> Any:
+    repo = getattr(_ctx(request), "telemetry_session_text_repo", None)
+    if repo is None:
+        raise HTTPException(503, "Telemetry session-text repo not available")
     return repo
 
 
@@ -1119,6 +1223,78 @@ def _require_admin(request: Request) -> None:
     runs :func:`_user_id` first, so the 401 branch is already covered.
     """
     require_admin(request)
+
+
+def _team_reader(request: Request) -> str:
+    """The caller's user_id, once they may read the team's transcripts.
+
+    Transcripts are team-readable (D2, 2026-10-03): every authenticated,
+    active Neura user can list, open and search any user's sessions. Neura
+    has no organisation model, so "the team" is every active user — this is
+    the one place that rule lives, so an org boundary lands here when one
+    exists. Writes and admin routes keep their own gates. A deactivated
+    account reads nothing (403).
+    """
+    user_id = _user_id(request)
+    if user_value(getattr(request.state, "user", None), "is_active", default=True) is False:
+        raise HTTPException(403, "Account is inactive")
+    return user_id
+
+
+def _owner_filter(caller_id: str, *, scope: str, user_id: str | None) -> str | None:
+    """Resolve a transcript read's ``scope`` + ``user_id`` to an owner filter.
+
+    ``mine`` is the caller's own sessions (naming anybody else is a 400 —
+    never a silent swap); ``team`` is everybody's, narrowed to ``user_id``
+    when one is given. ``None`` means no owner predicate.
+    """
+    if scope == "mine":
+        if user_id and user_id != caller_id:
+            raise HTTPException(400, "scope=mine cannot name another user_id")
+        return caller_id
+    return user_id or None
+
+
+async def _readable_session(request: Request, session_id: str) -> dict[str, Any]:
+    """Fetch a session any team member may read, or 404.
+
+    Replaces the owner-only ``get_for_user`` check on every transcript READ
+    route. Callers that read per-owner side tables (files, memory, space,
+    subagent children) must key them by the returned row's ``user_id`` —
+    the session's owner — not by the caller.
+    """
+    _team_reader(request)
+    row = await _sessions_repo(request).get(session_id)
+    if not row:
+        raise HTTPException(404, "Session not found")
+    return row
+
+
+def _display_name(row: dict[str, Any]) -> str:
+    name = str(row.get("name") or "").strip()
+    if name:
+        return name
+    email = str(row.get("email") or "")
+    return email.split("@", 1)[0] or str(row.get("id") or "")
+
+
+async def _owner_names(ctx: Any, user_ids: Any) -> dict[str, str]:
+    """``user_id → display name`` for transcript owners, best effort.
+
+    Reads the main DB (telemetry lives in its own database, so this cannot be
+    a join). Never fails a read: no user repo, or a lookup error, leaves the
+    names unresolved and the rows still render.
+    """
+    ids = sorted({str(uid) for uid in user_ids if uid})
+    repo = getattr(ctx, "user_repo", None)
+    if not ids or repo is None:
+        return {}
+    try:
+        rows = await repo.list_profiles(ids)
+        return {str(row["id"]): _display_name(row) for row in rows}
+    except Exception:
+        log.warning("telemetry.owner_names_failed", count=len(ids), exc_info=True)
+        return {}
 
 
 async def _is_org_admin(request: Request) -> bool:
@@ -1321,11 +1497,25 @@ def _session_rollup_fields(row: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _session_subject(row: dict[str, Any]) -> str | None:
+    """The session's display subject, redacted.
+
+    ``first_prompt_preview`` is cut from the raw first prompt, so it can hold
+    a pasted credential; every team member sees it in lists and search.
+    """
+    subject = display_session_subject(
+        first_prompt_preview=row.get("first_prompt_preview"),
+        nick=row.get("nick"),
+    )
+    return redact_text(subject) if subject else subject
+
+
 def _row_to_session(
     row: dict[str, Any],
     index: RegistryIndex | None = None,
     *,
     include_resume: bool = False,
+    owner_names: dict[str, str] | None = None,
 ) -> SessionRow:
     """Project a session row → :class:`SessionRow`, optionally enriched.
 
@@ -1388,10 +1578,8 @@ def _row_to_session(
         originator=row.get("originator"),
         github_issue=row.get("github_issue"),
         first_speaker=row.get("first_speaker"),
-        first_prompt_preview=display_session_subject(
-            first_prompt_preview=row.get("first_prompt_preview"),
-            nick=row.get("nick"),
-        ),
+        first_prompt_preview=_session_subject(row),
+        owner_name=(owner_names or {}).get(str(row["user_id"])),
         repo_full_name=repo_full_name,
         repo_owner_canonical=repo_owner_canonical,
         repo_matched=repo_matched,
@@ -1399,23 +1587,11 @@ def _row_to_session(
     )
 
 
-def _row_to_message_search_hit(
-    row: dict[str, Any], index: RegistryIndex | None = None
-) -> SessionMessageSearchHit:
-    return SessionMessageSearchHit(
-        session=_row_to_session_summary(row, index),
-        event_id=str(row["event_id"]) if row.get("event_id") else None,
-        seq=int(row["seq"]),
-        event_type=str(row.get("event_type") or "user_message"),
-        occurred_at=row.get("occurred_at"),
-        snippet=str(row.get("snippet") or ""),
-        match_count=int(row.get("match_count") or 1),
-        hostname=row.get("hostname"),
-    )
-
-
 def _row_to_session_summary(
-    row: dict[str, Any], index: RegistryIndex | None = None
+    row: dict[str, Any],
+    index: RegistryIndex | None = None,
+    *,
+    owner_names: dict[str, str] | None = None,
 ) -> SessionSummaryRow:
     """Project a session row → :class:`SessionSummaryRow`, optionally enriched.
 
@@ -1436,11 +1612,14 @@ def _row_to_session_summary(
         repo_full_name = m.repo_full_name
         repo_owner_canonical = m.repo_owner
         repo_matched = m.matched
+    owner_id = row.get("user_id")
     return SessionSummaryRow(
         repo_full_name=repo_full_name,
         repo_owner_canonical=repo_owner_canonical,
         repo_matched=repo_matched,
         id=str(row["id"]),
+        user_id=str(owner_id) if owner_id else None,
+        owner_name=(owner_names or {}).get(str(owner_id)) if owner_id else None,
         tool=row["tool"],
         external_session_id=row["external_session_id"],
         started_at=row.get("started_at"),
@@ -1452,10 +1631,7 @@ def _row_to_session_summary(
         kind=row.get("kind"),
         nick=row.get("nick"),
         parent_external_id=row.get("parent_external_id"),
-        first_prompt_preview=display_session_subject(
-            first_prompt_preview=row.get("first_prompt_preview"),
-            nick=row.get("nick"),
-        ),
+        first_prompt_preview=_session_subject(row),
         github_issue=row.get("github_issue"),
         **_session_rollup_fields(row),
     )
@@ -1471,6 +1647,10 @@ def _row_to_event(
     payload = row.get("payload") or {}
     if payload_mode == "summary":
         payload = _summarize_event_payload(row["type"], payload)
+    # Team-readable (D2): every viewer, the owner included, gets the payload
+    # with credentials redacted. Summarise first so the redactor walks the
+    # bounded projection, not a megabyte of raw tool output.
+    payload = redact_value(payload)
     speaker = row.get("speaker")
     if speaker not in {
         "human",
@@ -3288,11 +3468,16 @@ async def purge_telemetry_substrate(
 @telemetry_read_router.get(
     "/sessions",
     response_model=SessionListResponse,
-    summary="List the authenticated user's telemetry sessions, newest activity first.",
+    summary="List telemetry sessions (yours, or the team's), newest activity first.",
 )
 async def list_sessions(
     request: Request,
     response: Response,
+    scope: _TranscriptScopeParam = "mine",
+    user_id: str | None = Query(
+        default=None,
+        description="Only this owner's sessions. With scope=mine it must be the caller.",
+    ),
     tool: str | None = Query(default=None),
     repo_key: str | None = Query(
         default=None,
@@ -3322,7 +3507,7 @@ async def list_sessions(
     ),
 ) -> SessionListResponse:
     started_at = perf_counter()
-    user_id = _user_id(request)
+    owner = _owner_filter(_team_reader(request), scope=scope, user_id=user_id)
     sessions_repo = _sessions_repo(request)
 
     before_lea: datetime | None = None
@@ -3341,7 +3526,7 @@ async def list_sessions(
         repo_name_filter = repo_key
 
     rows = await sessions_repo.list_for_user(
-        user_id=user_id,
+        user_id=owner,
         tool=tool,
         repo_name=repo_name_filter,
         repo_name_is_null=repo_name_is_null,
@@ -3374,10 +3559,11 @@ async def list_sessions(
     # facet rail whose counts came from the enriched `/telemetry/repos`.
     # The index is cached (Redis, else in-process LRU) and never raises.
     index = await _build_repo_registry_index(request)
+    names = await _owner_names(_ctx(request), (r.get("user_id") for r in page))
     if view == "summary":
-        sessions = [_row_to_session_summary(r, index) for r in page]
+        sessions = [_row_to_session_summary(r, index, owner_names=names) for r in page]
     else:
-        sessions = [_row_to_session(r, index) for r in page]
+        sessions = [_row_to_session(r, index, owner_names=names) for r in page]
 
     body = SessionListResponse(
         sessions=sessions,
@@ -3394,16 +3580,155 @@ async def list_sessions(
     return body
 
 
+def _encode_offset_cursor(offset: int) -> str:
+    raw = json.dumps({"o": offset}, separators=(",", ":")).encode()
+    return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+
+def _decode_offset_cursor(cursor: str) -> int:
+    """Decode a cross-session search cursor (an offset into ranked families).
+
+    Search results are relevance-ordered, so the cursor is a position, not a
+    keyset. ``ValueError`` on anything else — including a cursor from the
+    pre-L1 search, whose keyset no longer means anything.
+    """
+    pad = "=" * (-len(cursor) % 4)
+    try:
+        payload = json.loads(base64.urlsafe_b64decode(cursor + pad))
+        offset = int(payload["o"])
+    except (ValueError, KeyError, TypeError, json.JSONDecodeError) as e:
+        raise ValueError(f"Invalid cursor: {e}") from None
+    if offset < 0:
+        raise ValueError("Invalid cursor: negative offset")
+    return offset
+
+
+def _speaker_event_type(speaker: str) -> str:
+    """The legacy ``event_type`` of a hit: who spoke, as a message type."""
+    return "user_message" if speaker in {"human", "parent_agent"} else "assistant_message"
+
+
+async def search_session_families(
+    ctx: Any,
+    *,
+    caller_id: str,
+    query: str,
+    scope: str = "team",
+    owner_id: str | None = None,
+    repo_key: str | None = None,
+    branch: str | None = None,
+    tool: str | None = None,
+    speakers: list[str] | None = None,
+    since: datetime | None = None,
+    until: datetime | None = None,
+    has_pr: bool = False,
+    offset: int = 0,
+    limit: int = 30,
+) -> SessionMessageSearchResponse:
+    """Cross-session search over L1 session text, one hit per session family.
+
+    Shared by ``GET /sessions/search`` and the workbench MCP's
+    ``search_transcripts``. ``scope`` / ``owner_id`` resolve through
+    :func:`_owner_filter` (raises 400 for ``mine`` + somebody else). Family
+    roots and matched sessions are fetched in one round trip to label each
+    hit with its root's subject, repo and owner.
+    """
+    from neura.db.repositories.telemetry_session_text_repo import FamilySearchFilters
+
+    text_repo = getattr(ctx, "telemetry_session_text_repo", None)
+    sessions_repo = getattr(ctx, "telemetry_session_repo", None)
+    if text_repo is None or sessions_repo is None:
+        raise HTTPException(503, "Telemetry session-text repo not available")
+    owner = _owner_filter(caller_id, scope=scope, user_id=owner_id)
+    filters = FamilySearchFilters(
+        user_id=owner,
+        repo_name=repo_key if repo_key and repo_key != REPO_KEY_NONE_SENTINEL else None,
+        repo_name_is_null=repo_key == REPO_KEY_NONE_SENTINEL,
+        branch=branch or None,
+        tool=tool or None,
+        speakers=tuple(dict.fromkeys(speakers or ())),
+        since=since,
+        until=until,
+        has_pr=has_pr,
+    )
+    found = await text_repo.search_families(
+        query=query, filters=filters, offset=offset, limit=limit + 1
+    )
+    page = found.hits[:limit]
+    next_cursor = _encode_offset_cursor(offset + limit) if len(found.hits) > limit else None
+
+    session_ids = {hit.family_root_session_id for hit in page}
+    session_ids.update(m.session_id for hit in page for m in hit.matches)
+    rows = await sessions_repo.list_summaries_by_ids(sorted(session_ids)) if page else []
+    by_id = {str(row["id"]): row for row in rows}
+    names = await _owner_names(ctx, (row.get("user_id") for row in rows))
+    index = await _registry_index_for_ctx(ctx) if page else None
+
+    hits: list[SessionMessageSearchHit] = []
+    for hit in page:
+        matches: list[SessionFamilyMatch] = []
+        for m in hit.matches:
+            session_row = by_id.get(m.session_id) or {}
+            matches.append(
+                SessionFamilyMatch(
+                    session_id=m.session_id,
+                    seq=m.seq,
+                    event_id=m.event_id,
+                    speaker=m.speaker,
+                    occurred_at=m.occurred_at,
+                    snippet=m.snippet,
+                    highlights=[SearchHighlight(offset=o, length=n) for o, n in m.highlights],
+                    is_root=m.session_id == hit.family_root_session_id,
+                    tool=session_row.get("tool"),
+                    kind=session_row.get("kind"),
+                    parent_external_id=session_row.get("parent_external_id"),
+                )
+            )
+        # The root labels the family. A root that is gone (purged) falls back
+        # to the best match's session rather than dropping a real hit.
+        root = by_id.get(hit.family_root_session_id)
+        if root is None and matches:
+            root = by_id.get(matches[0].session_id)
+        if root is None or not matches:
+            continue
+        best = matches[0]
+        hits.append(
+            SessionMessageSearchHit(
+                session=_row_to_session_summary(root, index, owner_names=names),
+                family_root_session_id=hit.family_root_session_id,
+                event_id=best.event_id,
+                seq=best.seq,
+                event_type=_speaker_event_type(best.speaker),
+                speaker=best.speaker,
+                occurred_at=best.occurred_at,
+                snippet=best.snippet,
+                highlights=best.highlights,
+                match_count=hit.match_count,
+                session_count=hit.session_count,
+                rank=hit.best_rank,
+                matches=matches,
+                hostname=root.get("hostname"),
+            )
+        )
+    return SessionMessageSearchResponse(
+        hits=hits, next_cursor=next_cursor, body_scan=found.scan, total=found.total
+    )
+
+
 @telemetry_read_router.get(
     "/sessions/search",
     response_model=SessionMessageSearchResponse,
-    summary="Search user/assistant message text across the caller's sessions.",
+    summary="Full-text search across the team's coding sessions, by session family.",
     description=(
-        "Matches first_prompt_preview first (all-time). Later user/assistant "
-        "message bodies from the last ``days`` days (default 90) are scanned "
-        "only when preview hits do not fill the page. Tool calls are out of "
-        "scope. Body scan is statement-timeout-bounded; ``body_scan`` is "
-        "``timed_out`` when that scan is aborted."
+        "Searches the redacted natural-language session text (human prompts, "
+        "subagent briefs, assistant text, compaction summaries, reasoning) with "
+        "``websearch_to_tsquery`` syntax — quoted phrases, ``or``, ``-term`` — "
+        "all time. Hits roll up to the session family (a root and its "
+        "subagents), ranked by best match, with highlighted snippets. "
+        "``scope=team`` (default) covers every user's sessions, ``mine`` the "
+        "caller's. ``days`` is a shorthand lower bound when ``from`` is absent. "
+        "Statement-timeout bounded: ``body_scan='timed_out'`` asks for a more "
+        "specific query."
     ),
 )
 async def search_session_messages(
@@ -3411,69 +3736,89 @@ async def search_session_messages(
     response: Response,
     q: str = Query(default="", max_length=200),
     cursor: str | None = Query(default=None),
-    limit: int = Query(default=30, ge=1, le=MAX_SESSIONS_LIMIT),
-    days: int = Query(default=90, ge=1, le=365),
+    limit: int = Query(default=30, ge=1, le=100),
+    scope: _TranscriptScopeParam = "team",
+    user_id: str | None = Query(default=None, description="Only this owner's sessions."),
+    repo_key: str | None = Query(
+        default=None, description=f"Repo name, or ``{REPO_KEY_NONE_SENTINEL}`` for unattributed."
+    ),
+    branch: str | None = Query(default=None, max_length=255),
+    tool: str | None = Query(default=None, max_length=32),
+    speaker: Annotated[list[SessionTextSpeaker] | None, Query()] = None,
+    from_: _SearchFromParam = None,
+    to: _SearchToParam = None,
+    days: int | None = Query(default=None, ge=1, le=3650),
+    has_pr: bool = Query(default=False, description="Only families with a linked PR."),
 ) -> SessionMessageSearchResponse:
     started_at = perf_counter()
-    user_id = _user_id(request)
-    events_repo = _events_repo(request)
-
-    before_lea: datetime | None = None
-    before_id: str | None = None
+    caller_id = _team_reader(request)
+    offset = 0
     if cursor:
-        before_lea, before_id = _decode_cursor(cursor)
-
-    from neura.db.repositories.telemetry_repo import (
-        MESSAGE_SEARCH_BODY_DAYS_MAX,
-        unpack_message_search,
-    )
-
-    found = unpack_message_search(
-        await events_repo.search_messages_for_user(
-            user_id=user_id,
-            query=q,
-            before_last_event_at=before_lea,
-            before_id=before_id,
-            since=datetime.now(UTC) - timedelta(days=min(days, MESSAGE_SEARCH_BODY_DAYS_MAX)),
-            limit=limit + 1,
-        )
-    )
-    rows = found.rows
-    has_more = len(rows) > limit
-    page = rows[:limit]
-    next_cursor: str | None = None
-    if has_more and page:
-        last = page[-1]
-        next_cursor = _encode_cursor(
-            last_event_at=last.get("last_event_at"),
-            row_id=str(last["id"]),
-        )
-    # A hit renders the same repo label as a list row, off the same summary
-    # projection, so it gets the same per-request enrichment.
-    search_index = await _build_repo_registry_index(request)
-    body = SessionMessageSearchResponse(
-        hits=[_row_to_message_search_hit(r, search_index) for r in page],
-        next_cursor=next_cursor,
-        body_scan=found.body_scan,
+        try:
+            offset = _decode_offset_cursor(cursor)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from None
+    since = from_
+    if since is None and days is not None:
+        since = datetime.now(UTC) - timedelta(days=days)
+    body = await search_session_families(
+        _ctx(request),
+        caller_id=caller_id,
+        query=q,
+        scope=scope,
+        owner_id=user_id,
+        repo_key=repo_key,
+        branch=branch,
+        tool=tool,
+        speakers=list(speaker or []),
+        since=since,
+        until=to,
+        has_pr=has_pr,
+        offset=offset,
+        limit=limit,
     )
     _set_route_metrics_headers(
         response,
         body,
         started_at=started_at,
-        row_count=len(page),
-        projection_mode="sessions:message_search",
-        cursor_present=next_cursor is not None,
+        row_count=len(body.hits),
+        projection_mode="sessions:family_search",
+        cursor_present=body.next_cursor is not None,
     )
     return body
 
 
 @telemetry_read_router.get(
+    "/team",
+    response_model=TeamResponse,
+    summary="Team members whose transcripts a reader can filter by.",
+)
+async def list_team(request: Request) -> TeamResponse:
+    _team_reader(request)
+    repo = getattr(_ctx(request), "user_repo", None)
+    if repo is None:
+        return TeamResponse(members=[])
+    try:
+        rows = await repo.list_active_profiles()
+    except Exception:
+        log.warning("telemetry.team_members_failed", exc_info=True)
+        return TeamResponse(members=[])
+    return TeamResponse(
+        members=[TeamMember(user_id=str(row["id"]), name=_display_name(row)) for row in rows]
+    )
+
+
+@telemetry_read_router.get(
     "/repos",
     response_model=RepoListResponse,
-    summary="List repos the authenticated user has telemetry sessions in (NEURA-656).",
+    summary="List repos with telemetry sessions — yours, or the team's (NEURA-656).",
 )
-async def list_repos(request: Request) -> RepoListResponse:
-    """Per-repo rollup of the authenticated user's sessions.
+async def list_repos(
+    request: Request,
+    scope: _TranscriptScopeParam = "mine",
+    user_id: str | None = Query(default=None, description="Only this owner's sessions."),
+) -> RepoListResponse:
+    """Per-repo rollup of the caller's sessions, or the team's (``scope=team``).
 
     Backs the ``/transcripts`` UI's "group by repo" view. Each row is a
     distinct ``repo_name`` value derived server-side from the daemon's
@@ -3485,9 +3830,9 @@ async def list_repos(request: Request) -> RepoListResponse:
     grouped under the ``__none__`` sentinel so the landing page can link
     users to the same ``/sessions?repo_key=__none__`` filtered view.
     """
-    user_id = _user_id(request)
+    owner = _owner_filter(_team_reader(request), scope=scope, user_id=user_id)
     sessions_repo = _sessions_repo(request)
-    rows = await sessions_repo.list_repos_for_user(user_id=user_id)
+    rows = await sessions_repo.list_repos_for_user(user_id=owner)
 
     # Build the canonical-repo registry index ONCE, then enrich each
     # rollup entry with the matched ``owner/repo`` (or the ambiguous /
@@ -3526,18 +3871,15 @@ async def list_repos(request: Request) -> RepoListResponse:
 @telemetry_read_router.get(
     "/sessions/{session_id}",
     response_model=SessionRow,
-    summary="Fetch one authenticated user's telemetry session by id.",
+    summary="Fetch one telemetry session by id (any team member's).",
 )
 async def get_session(
     request: Request,
     session_id: str,
 ) -> SessionRow:
-    user_id = _user_id(request)
-    sessions_repo = _sessions_repo(request)
-    session_row = await sessions_repo.get_for_user(session_id=session_id, user_id=user_id)
-    if not session_row:
-        raise HTTPException(404, "Session not found")
-    return _row_to_session(session_row, include_resume=True)
+    session_row = await _readable_session(request, session_id)
+    names = await _owner_names(_ctx(request), [session_row.get("user_id")])
+    return _row_to_session(session_row, include_resume=True, owner_names=names)
 
 
 @telemetry_read_router.get(
@@ -3549,11 +3891,10 @@ async def get_session_tree(
     request: Request,
     session_id: str,
 ) -> SessionTreeResponse:
-    user_id = _user_id(request)
+    session_row = await _readable_session(request, session_id)
     sessions_repo = _sessions_repo(request)
-    session_row = await sessions_repo.get_for_user(session_id=session_id, user_id=user_id)
-    if not session_row:
-        raise HTTPException(404, "Session not found")
+    # A family never crosses owners: walk it under the session's owner.
+    user_id = str(session_row["user_id"])
 
     ancestors: list[SessionTreeNode] = []
     seen: set[str] = {str(session_row["id"])}
@@ -3604,13 +3945,10 @@ async def list_session_files(
     session_id: str,
     limit: int = Query(default=24, ge=1, le=100),
 ) -> FileHotspotResponse:
-    user_id = _user_id(request)
+    session_row = await _readable_session(request, session_id)
     sessions_repo = _sessions_repo(request)
-    session_row = await sessions_repo.get_for_user(session_id=session_id, user_id=user_id)
-    if not session_row:
-        raise HTTPException(404, "Session not found")
     rows = await sessions_repo.list_file_hotspots(
-        session_id=session_id, user_id=user_id, limit=limit
+        session_id=session_id, user_id=str(session_row["user_id"]), limit=limit
     )
     return FileHotspotResponse(
         files=[
@@ -3639,7 +3977,9 @@ def _memory_row(row: dict[str, Any], *, include_provider: bool = False) -> Memor
         bytes=int(row["bytes"]) if row.get("bytes") is not None else None,
         lines=int(row["lines"]) if row.get("lines") is not None else None,
         sha256=row.get("sha256"),
-        content=row.get("content"),
+        # Memory files are whatever the harness loaded — a CLAUDE.md can hold
+        # a pasted credential like any other file.
+        content=redact_text(row["content"]) if row.get("content") else row.get("content"),
         occurred_at=row.get("occurred_at"),
         path_abs=row.get("path_abs"),
         provider=row.get("provider") if include_provider else None,
@@ -3656,14 +3996,11 @@ async def list_session_memory(
     session_id: str,
     limit: int = Query(default=80, ge=1, le=200),
 ) -> MemoryFileListResponse:
-    user_id = _user_id(request)
+    session_row = await _readable_session(request, session_id)
     sessions_repo = _sessions_repo(request)
-    session_row = await sessions_repo.get_for_user(session_id=session_id, user_id=user_id)
-    if not session_row:
-        raise HTTPException(404, "Session not found")
     rows = await sessions_repo.list_session_memory(
         session_id=session_id,
-        user_id=user_id,
+        user_id=str(session_row["user_id"]),
         provider=str(session_row.get("tool") or ""),
         cwd=session_row.get("cwd"),
         repo_name=session_row.get("repo_name"),
@@ -3698,12 +4035,11 @@ def _space_payload(rows: list[dict[str, Any]]) -> SpaceResponse:
     summary="Burst-weighted code + memory trees for one session.",
 )
 async def get_session_space(request: Request, session_id: str) -> SpaceResponse:
-    user_id = _user_id(request)
+    session_row = await _readable_session(request, session_id)
     sessions_repo = _sessions_repo(request)
-    session_row = await sessions_repo.get_for_user(session_id=session_id, user_id=user_id)
-    if not session_row:
-        raise HTTPException(404, "Session not found")
-    rows = await sessions_repo.list_space_touches(user_id=user_id, session_id=session_id)
+    rows = await sessions_repo.list_space_touches(
+        user_id=str(session_row["user_id"]), session_id=session_id
+    )
     return _space_payload(rows)
 
 
@@ -3739,14 +4075,11 @@ async def list_session_events(
     limit: int = Query(default=200, ge=1, le=MAX_EVENTS_LIMIT),
 ) -> EventListResponse:
     started_at = perf_counter()
-    user_id = _user_id(request)
-    sessions_repo = _sessions_repo(request)
     events_repo = _events_repo(request)
 
-    # 404-if-not-owned: don't leak existence of other users' sessions.
-    session_row = await sessions_repo.get_for_user(session_id=session_id, user_id=user_id)
-    if not session_row:
-        raise HTTPException(404, "Session not found")
+    # Team-readable (D2); payloads are redacted for every viewer in
+    # ``_row_to_event``.
+    session_row = await _readable_session(request, session_id)
 
     rows = await events_repo.list_for_session(
         session_id=session_id,
@@ -3829,9 +4162,9 @@ async def list_session_events(
         "listed is active. The reader calls this when the "
         "``branch_version`` on a fresh event page differs from the one "
         "its retained pages were stamped with, and re-stamps those "
-        "pages in place instead of reloading the session. Self-scoped: "
-        "404 for a session the caller does not own, and there is no "
-        "parameter for reading another user's session."
+        "pages in place instead of reloading the session. Team-readable "
+        "like every transcript read: 404 only for a session that does not "
+        "exist."
     ),
 )
 async def get_session_branches(
@@ -3840,16 +4173,12 @@ async def get_session_branches(
     session_id: str,
 ) -> SessionBranchMapResponse:
     started_at = perf_counter()
-    user_id = _user_id(request)
-    sessions_repo = _sessions_repo(request)
     events_repo = _events_repo(request)
 
-    # 404-if-not-owned, BEFORE the cache is consulted: ``_cached_branch_
-    # classification`` is keyed by session_id alone, so this check is
-    # the only thing standing between it and a cross-user read.
-    session_row = await sessions_repo.get_for_user(session_id=session_id, user_id=user_id)
-    if not session_row:
-        raise HTTPException(404, "Session not found")
+    # Readability check BEFORE the cache is consulted: ``_cached_branch_
+    # classification`` is keyed by session_id alone, so this check is the
+    # only thing standing between it and a read the caller may not make.
+    session_row = await _readable_session(request, session_id)
 
     branching = "unavailable"
     branch_version = ""
@@ -3903,15 +4232,17 @@ async def get_session_branches(
 @telemetry_read_router.get(
     "/sessions/{session_id}/search",
     response_model=SessionEventSearchResponse,
-    summary="Search one session's event payloads server-side (seq ASC).",
+    summary="Search one session's natural-language text server-side (seq ASC).",
     description=(
-        "Substring match over the whole serialized event payload — the "
-        "same thing the reader's Cmd-F does client-side, except it runs "
-        "over the untruncated payload instead of the events already "
-        "loaded in the browser. Keyset-paginated on ``seq`` via "
-        "``after_seq``. Queries shorter than 2 characters short-circuit "
-        'with ``scan="skipped"``; a statement-timeout abort surfaces as '
-        '``scan="timed_out"`` rather than a 5xx.'
+        "Matches the session's redacted L1 session text — human prompts, "
+        "briefs, assistant text, compaction summaries, reasoning — by full "
+        "text (``websearch_to_tsquery``) or literal substring, so JSON keys "
+        "and tool output no longer match. Events the projection has not "
+        "reached yet are matched in their raw message text, redacted. One "
+        "hit per event, keyset-paginated on ``seq`` via ``after_seq``; "
+        "``snippet_offset`` / ``match_length`` locate the highlight. Queries "
+        'shorter than 2 characters short-circuit with ``scan="skipped"``; a '
+        'statement-timeout abort surfaces as ``scan="timed_out"``.'
     ),
 )
 async def search_session_events(
@@ -3923,17 +4254,12 @@ async def search_session_events(
     limit: int = Query(default=50, ge=1, le=200),
 ) -> SessionEventSearchResponse:
     started_at = perf_counter()
-    user_id = _user_id(request)
-    sessions_repo = _sessions_repo(request)
-    events_repo = _events_repo(request)
+    text_repo = _session_text_repo(request)
 
-    # 404-if-not-owned, before any search work: reads here are strictly
-    # self-scoped — there is no user_id parameter and no admin branch.
-    session_row = await sessions_repo.get_for_user(session_id=session_id, user_id=user_id)
-    if not session_row:
-        raise HTTPException(404, "Session not found")
+    # Readability check before any search work.
+    await _readable_session(request, session_id)
 
-    found = await events_repo.search_in_session(
+    found = await text_repo.search_in_session(
         session_id=session_id,
         query=q,
         after_seq=after_seq,
@@ -3957,6 +4283,7 @@ async def search_session_events(
                 snippet=str(r.get("snippet") or ""),
                 snippet_offset=int(r.get("snippet_offset", -1)),
                 match_length=int(r.get("match_length", 0) or 0),
+                speaker=r.get("speaker"),
             )
             for r in page
         ],
