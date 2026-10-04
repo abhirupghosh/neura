@@ -64,7 +64,7 @@ MARKER = "[REDACTED:{kind}]"
 _MARKER_PREFIX = "[REDACTED:"
 
 #: Bump whenever a pattern, threshold or exemption below changes what is kept.
-REDACTION_VERSION = "4"
+REDACTION_VERSION = "5"
 
 #: Shortest token the entropy layer considers. Shorter random-looking ids
 #: (Anthropic ``toolu_…``, request ids) are common in transcripts and harmless.
@@ -126,11 +126,11 @@ _URL_TOKEN_USER_RE = re.compile(
     r"(?=[A-Za-z0-9\[])"
 )
 # ``host:8080/path@x`` — a port, not a password, in front of a path ``@``.
-_PORT_THEN_PATH_RE = re.compile(r"^\d{1,5}(?:[/?#]|$)")
+_PORT_THEN_PATH_RE = re.compile(r"^\d{1,5}[/?#]")
 _JWT_RE = re.compile(
     r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"
 )
-_BEARER_RE = re.compile(r"(?P<prefix>\b[Bb]earer\s+)(?P<token>[A-Za-z0-9\-._~+/]{16,}=*)")
+_BEARER_RE = re.compile(r"(?P<prefix>\b(?i:bearer)\s+)(?P<token>[A-Za-z0-9\-._~+/]{16,}=*)")
 # ``Authorization: Basic <base64(user:pass)>``.
 _BASIC_RE = re.compile(
     r"(?P<prefix>(?P<ctx>\b[Aa]uthorization\\?[\"']?\s*[:=]\s*\\?[\"']?)?\b[Bb]asic\s+)"
@@ -183,7 +183,7 @@ _PROVIDER_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ),
     ("gitlab_token", re.compile(r"\bglpat-[A-Za-z0-9_\-]{20,}")),
     ("anthropic_key", re.compile(r"\bsk-ant-[A-Za-z0-9_\-]{20,}")),
-    ("slack_token", re.compile(r"\bxox[abprse]-[A-Za-z0-9\-]{10,}")),
+    ("slack_token", re.compile(r"\bxox[abcdeprs]-[A-Za-z0-9%\-]{10,}")),
     ("slack_app_token", re.compile(r"\bxapp-\d-[A-Za-z0-9\-]{20,}")),
     (
         "slack_webhook",
@@ -680,7 +680,7 @@ def redact(text: str | None) -> Redaction:
     if "eyJ" in out:
         out = _apply(out, _JWT_RE, kinds, "jwt")
     lowered = out.lower()
-    if "earer" in out:
+    if "bearer" in lowered:
         out = _apply(out, _BEARER_RE, kinds, "bearer_token", _bearer)
     if "asic" in out:
         out = _apply(out, _BASIC_RE, kinds, "basic_auth", _basic)

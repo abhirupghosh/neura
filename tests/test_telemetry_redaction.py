@@ -59,6 +59,8 @@ class TestShapedSecrets:
             (SK_PROJ, "api_key"),
             (SK_PLAIN, "api_key"),
             (SLACK, "slack_token"),
+            ("xoxc-" + "1234567890-1234567890123-1234567890123-" + "a1b2c3d4" * 8, "slack_token"),
+            ("xoxd-" + "abcdEFGH1234%2Bxyz%2FQrSt", "slack_token"),
             (AKIA, "aws_access_key_id"),
             (ASIA, "aws_access_key_id"),
             (JWT, "jwt"),
@@ -110,6 +112,18 @@ class TestShapedSecrets:
         for secret in ("Ab3/xY9", "p@ss", "pw#frag", "a/b@c", "hunter22"):
             assert secret not in r.text
 
+    @pytest.mark.parametrize(
+        ("url", "host"),
+        [
+            ("mysql://root:12345@localhost/db", "localhost/db"),
+            ("redis://:1234@cache:6379", "cache:6379"),
+        ],
+    )
+    def test_url_numeric_password_is_not_a_port(self, url: str, host: str) -> None:
+        r = redact(f"connect to {url} now")
+        assert r.kinds == {"url_credentials": 1}, r.text
+        assert f"[REDACTED:url_credentials]@{host}" in r.text
+
     def test_url_without_credentials_and_a_later_at_is_kept(self) -> None:
         text = (
             "see https://localhost:3000/@alice, https://medium.com/@bob/post, "
@@ -128,6 +142,19 @@ class TestShapedSecrets:
         r = redact("curl -H 'Authorization: Bearer abcDEF123456ghiJKL789mno' https://api")
         assert "abcDEF123456ghiJKL789mno" not in r.text
         assert "Authorization: Bearer [REDACTED:bearer_token]" in r.text
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "Authorization: BEARER abcdefghijklmnop1234567890",
+            'curl -H "Authorization: BEARER abcdefghijklmnop1234567890"',
+            "authorization: bearer abcdefghijklmnop1234567890",
+        ],
+    )
+    def test_bearer_scheme_is_case_insensitive(self, text: str) -> None:
+        r = redact(text)
+        assert "abcdefghijklmnop1234567890" not in r.text
+        assert r.kinds == {"bearer_token": 1}, r.text
 
     def test_bearer_jwt_counts_once(self) -> None:
         r = redact(f"Authorization: Bearer {JWT}")
@@ -908,4 +935,4 @@ class TestVersion:
         of the session-text rule version, so the bump re-projects every
         stored session with the new rules.
         """
-        assert (REDACTION_VERSION, pattern_fingerprint()) == ("4", "ba38f4c5e4b0ba01")
+        assert (REDACTION_VERSION, pattern_fingerprint()) == ("5", "b18ec1196f46ba9f")
