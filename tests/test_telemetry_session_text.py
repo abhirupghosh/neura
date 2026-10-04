@@ -8,6 +8,7 @@ Payloads mirror the raw JSONL lines the code-telemetry daemon uploads (event
 from __future__ import annotations
 
 import importlib.util
+import time
 from pathlib import Path
 from typing import Any
 
@@ -104,6 +105,9 @@ def claude_queued(
     }
 
 
+HUMAN = {"kind": "human"}
+
+
 def codex_line(kind: str, inner: dict) -> dict:
     return {"timestamp": "2026-10-02T10:15:33.443Z", "type": kind, "payload": inner}
 
@@ -164,6 +168,54 @@ class TestClaude:
 
     def test_meta_line_dropped(self) -> None:
         assert extract_units("user_message", claude_user("x", isMeta=True), CLAUDE) == []
+
+    def test_queued_human_prompt_is_kept(self) -> None:
+        """Review round 3: a prompt typed mid-turn exists only as an attachment."""
+        payload = claude_queued("base your branch off of staging please", origin=HUMAN)
+        assert extract_units("attachment", payload, CLAUDE) == [
+            ("human", "base your branch off of staging please")
+        ]
+
+    def test_queued_prompt_blocks_are_joined(self) -> None:
+        payload = claude_queued(
+            [{"type": "text", "text": "first"}, {"type": "image"}, {"type": "text", "text": "two"}],
+            origin=HUMAN,
+        )
+        assert extract_units("attachment", payload, CLAUDE) == [("human", "first\n\ntwo")]
+
+    def test_queued_slash_command(self) -> None:
+        text = "<command-name>/review</command-name><command-args>the diff</command-args>"
+        payload = claude_queued(text, origin=HUMAN)
+        assert extract_units("attachment", payload, CLAUDE) == [("human", "/review the diff")]
+
+    def test_queued_prompt_is_redacted(self) -> None:
+        units = project_event("attachment", claude_queued(f"push with {GHP}", origin=HUMAN), CLAUDE)
+        assert [(u.speaker, u.text, u.redaction_hits) for u in units] == [
+            ("human", "push with [REDACTED:github_token]", 1)
+        ]
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            claude_queued("<task-notification>done</task-notification>", mode="task-notification"),
+            claude_queued(
+                "<task-notification>done</task-notification>",
+                mode="task-notification",
+                origin={"kind": "task-notification", "producer": "session-task"},
+            ),
+            claude_queued("hello from a peer", origin={"kind": "peer"}),
+            claude_queued("no origin recorded"),
+            claude_queued("<system-reminder>ctx</system-reminder>", origin=HUMAN),
+            claude_queued("   ", origin=HUMAN),
+            {"type": "attachment", "attachment": {"type": "hook_success", "stdout": "ok"}},
+        ],
+    )
+    def test_other_attachments_dropped(self, payload: dict) -> None:
+        assert extract_units("attachment", payload, CLAUDE) == []
+
+    def test_queued_prompt_in_a_child_session_dropped(self) -> None:
+        payload = claude_queued("keep going", origin=HUMAN)
+        assert extract_units("attachment", payload, CLAUDE_CHILD) == []
 
     def test_non_external_user_type_dropped(self) -> None:
         payload = claude_user("hook output")
@@ -561,6 +613,41 @@ class TestContext:
             == "/x y"
         )
 
+    def test_slash_command_text_unclosed_name_is_linear(self) -> None:
+        text = "<command-name>" + " " * 20000 + "x"
+        start = time.perf_counter()
+        assert slash_command_text(text) == text
+        assert time.perf_counter() - start < 0.5
+
+    @pytest.mark.parametrize(
+        "run",
+        [
+            # Review round 3: unclosed openers once scanned to the end per opener.
+            lambda n: slash_command_text("<command-name>/x</command-name>" + "<command-args>" * n),
+            lambda n: project_event(
+                "user_message",
+                {"type": "user", "content": [{"type": "text", "text": "<user_query>" * n}]},
+                GROK,
+            ),
+        ],
+        ids=["command_args", "user_query"],
+    )
+    def test_unclosed_openers_are_linear(self, run: Any) -> None:
+        """Doubling the openers at most about doubles the time (a ratio, not a wall clock)."""
+
+        def best_of_3(n: int) -> float:
+            runs = []
+            for _ in range(3):
+                started = time.perf_counter()
+                run(n)
+                runs.append(time.perf_counter() - started)
+            return min(runs)
+
+        half = best_of_3(3000)
+        full = best_of_3(6000)
+        assert full < 2.0
+        assert full < max(3 * half, 0.05), (half, full)
+
 
 class TestProjectEvent:
     def test_redacts_and_counts(self) -> None:
@@ -630,7 +717,7 @@ class TestRuleVersion:
         feature still changes stored attribution, so it must re-project
         stored sessions.
         """
-        assert (EXTRACTION_VERSION, extraction_fingerprint()) == ("3", "81e52948682996fd")
+        assert (EXTRACTION_VERSION, extraction_fingerprint()) == ("7", "a039bda16bc664bb")
 
     def test_speakers_match_the_migration_check(self) -> None:
         root = Path(__file__).resolve().parents[1]

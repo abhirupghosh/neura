@@ -69,7 +69,7 @@ MARKER = "[REDACTED:{kind}]"
 _MARKER_PREFIX = "[REDACTED:"
 
 #: Bump whenever a pattern, threshold or exemption below changes what is kept.
-REDACTION_VERSION = "4"
+REDACTION_VERSION = "9"
 
 #: Shortest token the entropy layer considers. Shorter random-looking ids
 #: (Anthropic ``toolu_…``, request ids) are common in transcripts and harmless.
@@ -110,35 +110,43 @@ _PEM_RE = re.compile(
     r"|(?:[ \t]*\r?\n?[ \t]*[A-Za-z0-9+/=]{16,})*)",
     re.S,
 )
-# ``scheme://user:password@host``. The password part must be present: a bare
-# ``https://token@github.com`` is caught by the provider patterns instead.
+# ``scheme://user:password@host``. A bare ``https://token@github.com`` is
+# :data:`_URL_TOKEN_USER_RE`'s.
 # Like :func:`neura.telemetry.git_context.strip_userinfo`, the userinfo runs to
 # the **last** ``@`` that is followed by a host: generated passwords carry
 # unencoded ``/ + @ # ?``, and stopping at the first one leaks the rest. The
 # host is matched whole (atomic) and must not run on into more name
 # characters, so any punctuation may follow it: ``…@db.example.com.``,
-# ``**…@host**``, ``{…@host:6379}``.
+# ``**…@host**``, ``{…@host:6379}``. A bracketed IPv6 literal is a host too
+# (``…@[2001:db8::1]:5432``), and so are a percent-encoded socket path
+# (``…@%2Fvar%2Frun%2Fpostgresql/db``) and libpq's empty host
+# (``…@/db?host=/cloudsql/…``). The password never crosses ``://``: a credentialed
+# URL joined to an earlier one (``https://h:3000/proxy/postgres://u:p@db``,
+# ``…/x,postgres://u:p@db``) must not hide inside that URL's rejected match.
 _URL_USERINFO_RE = re.compile(
     r"(?P<scheme>\b[a-zA-Z][a-zA-Z0-9+.\-]{1,20}://)(?P<user>[^\s:/'\"`<>]{0,256}):"
-    r"(?P<password>[^\s'\"`<>]{1,512})@"
-    r"(?=(?>[A-Za-z0-9._\-\[\]]{1,253})(?::\d{1,5})?(?![A-Za-z0-9\-\[\]@:]))"
+    r"(?P<password>(?:(?!://)[^\s'\"`<>]){1,512})@"
+    r"(?=(?:(?>\[[0-9A-Za-z:.%]{2,64}\]|[A-Za-z0-9._%\-]{1,253})(?::\d{1,5})?"
+    r"(?![A-Za-z0-9\-\[\]@:])|[/?#]))"
 )
 # ``host:8080/path@x`` — a port, not a password, in front of a path ``@``.
-_PORT_THEN_PATH_RE = re.compile(r"^\d{1,5}(?:[/?#]|$)")
+_PORT_THEN_PATH_RE = re.compile(r"^\d{1,5}[/?#]")
 # ``scheme://<token>@host`` with no password part: a classic 40-hex GitHub PAT
 # or OAuth token in a git remote, a URL-safe token, a Sentry DSN key. The user
 # part only counts when it looks generated (:func:`_url_token_user`), so
-# ``ssh://git@host`` and ``https://alice@host`` survive.
+# ``ssh://git@host`` and ``https://alice@host`` survive. The host is
+# :data:`_URL_USERINFO_RE`'s (IPv6 literals and socket paths included).
 _URL_TOKEN_USER_RE = re.compile(
     r"(?P<scheme>\b[a-zA-Z][a-zA-Z0-9+.\-]{1,20}://)(?P<user>[A-Za-z0-9._~%+\-]{16,256})@"
-    r"(?=(?>[A-Za-z0-9._\-\[\]]{1,253})(?::\d{1,5})?(?![A-Za-z0-9\-\[\]@:]))"
+    r"(?=(?:(?>\[[0-9A-Za-z:.%]{2,64}\]|[A-Za-z0-9._%\-]{1,253})(?::\d{1,5})?"
+    r"(?![A-Za-z0-9\-\[\]@:])|[/?#]))"
 )
 #: Shortest hex user part that counts as a token whatever else it looks like.
 MIN_HEX_USER_LENGTH = 32
 _JWT_RE = re.compile(
     r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"
 )
-_BEARER_RE = re.compile(r"(?P<prefix>\b[Bb]earer\s+)(?P<token>[A-Za-z0-9\-._~+/]{16,}=*)")
+_BEARER_RE = re.compile(r"(?P<prefix>\b(?i:bearer)\s+)(?P<token>[A-Za-z0-9\-._~+/]{16,}=*)")
 # ``Authorization: Basic <base64(user:pass)>``.
 _BASIC_RE = re.compile(
     r"(?P<prefix>(?P<ctx>\b[Aa]uthorization\\?[\"']?\s*[:=]\s*\\?[\"']?)?\b[Bb]asic\s+)"
@@ -196,7 +204,7 @@ _PROVIDER_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ),
     ("gitlab_token", re.compile(r"\bglpat-[A-Za-z0-9_\-]{20,}")),
     ("anthropic_key", re.compile(r"\bsk-ant-[A-Za-z0-9_\-]{20,}")),
-    ("slack_token", re.compile(r"\bxox[abprse]-[A-Za-z0-9\-]{10,}")),
+    ("slack_token", re.compile(r"\bxox[abcdeprs]-[A-Za-z0-9%\-]{10,}")),
     ("slack_app_token", re.compile(r"\bxapp-\d-[A-Za-z0-9\-]{20,}")),
     (
         "slack_webhook",
@@ -837,8 +845,13 @@ _CREDENTIAL_WORD_RE = re.compile(
     r"(?![a-z])",
     re.I,
 )
+# Whole words only: as bare substrings ``share``, ``avoid``, ``android`` and
+# ``street`` would exempt a pasted token.
 _HASH_WORD_RE = re.compile(
-    r"sha|digest|hash|checksum|commit|blob|tree|oid|fingerprint|integrity|etag|md5", re.I
+    r"(?<![a-z])(?:sha(?:1|224|256|384|512)?(?:sum)?|digests?|hash(?:es|ed)?|checksums?"
+    r"|commit(?:s|ted)?|blobs?|trees?|oids?|fingerprints?|integrity|etags?|md5(?:sum)?)"
+    r"(?![a-z])",
+    re.I,
 )
 _MARKER_RE = re.compile(r"\[REDACTED:[a-z_]+\]")
 
@@ -978,7 +991,7 @@ def redact(text: str | None, *, structural: bool = False) -> Redaction:
     if "eyJ" in out:
         out = _apply(out, _JWT_RE, kinds, "jwt")
     lowered = out.lower()
-    if "earer" in out:
+    if "bearer" in lowered:
         out = _apply(out, _BEARER_RE, kinds, "bearer_token", _bearer)
     if "asic" in out:
         out = _apply(out, _BASIC_RE, kinds, "basic_auth", _basic)

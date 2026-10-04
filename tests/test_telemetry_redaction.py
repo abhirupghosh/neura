@@ -59,6 +59,8 @@ class TestShapedSecrets:
             (SK_PROJ, "api_key"),
             (SK_PLAIN, "api_key"),
             (SLACK, "slack_token"),
+            ("xoxc-" + "1234567890-1234567890123-1234567890123-" + "a1b2c3d4" * 8, "slack_token"),
+            ("xoxd-" + "abcdEFGH1234%2Bxyz%2FQrSt", "slack_token"),
             (AKIA, "aws_access_key_id"),
             (ASIA, "aws_access_key_id"),
             (JWT, "jwt"),
@@ -110,6 +112,54 @@ class TestShapedSecrets:
         for secret in ("Ab3/xY9", "p@ss", "pw#frag", "a/b@c", "hunter22"):
             assert secret not in r.text
 
+    @pytest.mark.parametrize(
+        ("url", "host"),
+        [
+            ("mysql://root:12345@localhost/db", "localhost/db"),
+            ("redis://:1234@cache:6379", "cache:6379"),
+        ],
+    )
+    def test_url_numeric_password_is_not_a_port(self, url: str, host: str) -> None:
+        r = redact(f"connect to {url} now")
+        assert r.kinds == {"url_credentials": 1}, r.text
+        assert f"[REDACTED:url_credentials]@{host}" in r.text
+
+    @pytest.mark.parametrize(
+        ("url", "host"),
+        [
+            ("postgresql://app:S3cretPassw0rd@[2001:db8::1]:5432/db", "[2001:db8::1]:5432/db"),
+            ("redis://default:Abc123xyz@[::1]:6379", "[::1]:6379"),
+        ],
+    )
+    def test_url_password_before_an_ipv6_host(self, url: str, host: str) -> None:
+        r = redact(f"connect to {url} now")
+        assert r.kinds == {"url_credentials": 1}, r.text
+        assert f"[REDACTED:url_credentials]@{host}" in r.text
+
+    @pytest.mark.parametrize(
+        ("text", "secret"),
+        [
+            # Review round 3: libpq's empty host and a percent-encoded socket path.
+            ("postgresql://app:S3cr3tPw@/mydb?host=/cloudsql/proj:region:inst", "S3cr3tPw"),
+            ("postgresql://user:Secret99@%2Fvar%2Frun%2Fpostgresql/db", "Secret99"),
+            ('psql "postgresql://u:Pw12345678@/db?host=/tmp"', "Pw12345678"),
+        ],
+    )
+    def test_url_password_before_a_socket_host(self, text: str, secret: str) -> None:
+        r = redact(text)
+        assert r.kinds == {"url_credentials": 1}, r.text
+        assert "postgresql://[REDACTED:url_credentials]@" in r.text
+        assert secret not in r.text
+
+    @pytest.mark.parametrize(
+        "prefix",
+        ["https://localhost:3000/proxy/", "export DATABASE_URL=https://localhost:3000/x,"],
+    )
+    def test_url_password_joined_to_an_earlier_url(self, prefix: str) -> None:
+        r = redact(f"{prefix}postgres://admin:S3cretPass99@db.example.com/app")
+        assert r.kinds == {"url_credentials": 1}, r.text
+        assert r.text == f"{prefix}postgres://[REDACTED:url_credentials]@db.example.com/app"
+
     def test_url_without_credentials_and_a_later_at_is_kept(self) -> None:
         text = (
             "see https://localhost:3000/@alice, https://medium.com/@bob/post, "
@@ -128,6 +178,19 @@ class TestShapedSecrets:
         r = redact("curl -H 'Authorization: Bearer abcDEF123456ghiJKL789mno' https://api")
         assert "abcDEF123456ghiJKL789mno" not in r.text
         assert "Authorization: Bearer [REDACTED:bearer_token]" in r.text
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "Authorization: BEARER abcdefghijklmnop1234567890",
+            'curl -H "Authorization: BEARER abcdefghijklmnop1234567890"',
+            "authorization: bearer abcdefghijklmnop1234567890",
+        ],
+    )
+    def test_bearer_scheme_is_case_insensitive(self, text: str) -> None:
+        r = redact(text)
+        assert "abcdefghijklmnop1234567890" not in r.text
+        assert r.kinds == {"bearer_token": 1}, r.text
 
     def test_bearer_jwt_counts_once(self) -> None:
         r = redact(f"Authorization: Bearer {JWT}")
@@ -698,6 +761,10 @@ class TestContextualHex:
             f"here is the api key: {HEX64}",
             f"NEURA bearer -> {HEX64} (rotate later)",
             f"secret {HEX64}",
+            # Review: hash words matched as substrings (share, avoid, android).
+            f"Here is the neura token I'll share with you: {HEX64}",
+            f"neura token (avoid committing it): {HEX64}",
+            f"api key for the android app: {HEX64}",
         ],
     )
     def test_hex_token_after_a_credential_word(self, text: str) -> None:
@@ -715,10 +782,142 @@ class TestContextualHex:
             f"checksum of the key {HEX64}",
             # a 40-char SHA-1 next to a credential word is still a hash
             "token rotation landed in 32a80a12f3b1c0e9d8a7b6c5d4e3f2a1b0c9d8e7",
+            # a hash word on the line above labels a digest on its own line
+            f"sha256 checksum:\n{HEX64}\n",
+            f"Checksum (sha256):\n```\n{HEX64}\n```",
+            f"commit_sha={HEX64}",
+            f"sha256sum: {HEX64}",
+            # a digest quoted mid-line in longer prose
+            f"The build printed {HEX64} next to the artifact name, and the release notes "
+            "list the same value for the tarball we published last week.",
         ],
     )
     def test_hashes_survive(self, text: str) -> None:
         assert redact_text(text) == text
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            # Review round 3: a token pasted as a prompt has no credential word.
+            f"{HEX64}",
+            f"use this {HEX64}",
+            f"  {HEX64}  ",
+            f"token\n{HEX64}",
+            f"Here is what you asked for, keep it safe:\n\n{HEX64}\n\nThanks for the help "
+            "with the deploy script earlier today, it worked first time.",
+        ],
+    )
+    def test_pasted_hex_token(self, text: str) -> None:
+        r = redact(text)
+        assert HEX64 not in r.text
+        assert r.kinds == {"hex_token": 1}
+
+
+class TestReviewRound3:
+    """Shapes the round-3 review found kept, and the false positives it found."""
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "Email: test@x.ai, **Password:** Hunter2pass99",
+            "**Password**: Hunter2pass99",
+            "- **DB_PASSWORD:** Hunter2pass99",
+        ],
+    )
+    def test_markdown_labelled_secret(self, text: str) -> None:
+        r = redact(text)
+        assert "Hunter2pass99" not in r.text
+        assert r.kinds == {"secret_assignment": 1}
+
+    @pytest.mark.parametrize(
+        "text",
+        ["**Password:** required", "**Token:** none", "**Password:** see below"],
+    )
+    def test_markdown_label_placeholders_survive(self, text: str) -> None:
+        assert redact_text(text) == text
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            'os.environ["SLACK_SIGNING_SECRET"] = "14f7aa98cc2b0d9e1f"',
+            'config["password"] = "Hunter2pass99"',
+            "os.environ['DB_PASSWORD'] = 'Hunter2pass99'",
+            'secrets["api_key"] = "Ab12Cd34Ef56Gh78Ij90"',
+        ],
+    )
+    def test_subscript_assignment(self, text: str) -> None:
+        r = redact(text)
+        assert r.kinds == {"secret_assignment": 1}
+        assert "[REDACTED:secret_assignment]" in r.text
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            'config["password"] = get_password()',
+            'd["token"] = token_value',
+            'os.environ["GITHUB_TOKEN"] = os.environ["GH_TOKEN"]',
+        ],
+    )
+    def test_subscript_references_survive(self, text: str) -> None:
+        assert redact_text(text) == text
+
+    @pytest.mark.parametrize(
+        "user",
+        [
+            "9cc70dec" * 5,  # 40-hex GitHub OAuth token
+            "-RzF9FSGo0bYGU1wFSmy-w",  # URL-safe token
+            "0123456789abcdef0123456789abcdef",  # Sentry DSN key
+        ],
+    )
+    def test_url_token_only_userinfo(self, user: str) -> None:
+        r = redact(f"git remote set-url origin https://{user}@github.com/o/r.git")
+        assert user not in r.text
+        assert r.text == (
+            "git remote set-url origin https://[REDACTED:url_credentials]@github.com/o/r.git"
+        )
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "ssh://git@github.com/o/r.git",
+            "https://alice@example.com/x",
+            "https://deploy-bot-production@example.com/x",
+            "https://john.smith.2024@example.com/x",
+        ],
+    )
+    def test_url_user_names_survive(self, text: str) -> None:
+        assert redact_text(text) == text
+
+    @pytest.mark.parametrize(
+        ("text", "kind"),
+        [
+            ("daytona key dtn_" + "9f2c41d7ab3e58c6" * 4, "daytona_key"),
+            ("whsec_" + "AbCdEf0123456789AbCdEf0123456789", "stripe_webhook_secret"),
+            ("GOCSPX-" + "AbCdEf0123456789AbCdEf01234", "google_oauth_secret"),
+            (
+                "st." + "0" * 8 + "-1111-2222-3333-" + "4" * 12 + "." + "a1" * 16 + "." + "b2" * 16,
+                "infisical_token",
+            ),
+        ],
+    )
+    def test_stack_provider_tokens(self, text: str, kind: str) -> None:
+        assert _kinds(text) == {kind: 1}
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "git checkout -b feat/x && TOKEN_LIMIT=4096 uv run pytest tests/test_auth.py -k sess",
+            "run git checkout -b fix-auth then set auth_mode=interactive and continue",
+        ],
+    )
+    def test_branch_flag_is_not_a_cookie(self, text: str) -> None:
+        assert redact_text(text) == text
+
+    def test_unquoted_curl_cookie_ends_at_whitespace(self) -> None:
+        r = redact("curl -b session=abcdef123456 https://x -H auth_mode=interactive")
+        assert r.text == (
+            "curl -b session=[REDACTED:session_cookie] https://x -H auth_mode=interactive"
+        )
 
 
 class TestMarkdownCredentials:
@@ -1156,6 +1355,8 @@ class TestLinearTime:
             "| a |\n|" + "-" * 10000 + " " * 10000 + "x",
             "https://" + "a1" * 10000 + "@h",
             "**password:** " * 10000,
+            "curl " + "-b '" * 20000,
+            "use " + "a" * 64 + " " + ("b" * 64 + " ") * 2000,
         ],
         ids=lambda t: repr(t[:12]),
     )
@@ -1185,4 +1386,4 @@ class TestVersion:
         of the session-text rule version, so the bump re-projects every
         stored session with the new rules.
         """
-        assert (REDACTION_VERSION, pattern_fingerprint()) == ("4", "a6dea1a187d94bd4")
+        assert (REDACTION_VERSION, pattern_fingerprint()) == ("9", "c2176cf44b0dd91f")
