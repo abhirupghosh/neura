@@ -64,7 +64,7 @@ MARKER = "[REDACTED:{kind}]"
 _MARKER_PREFIX = "[REDACTED:"
 
 #: Bump whenever a pattern, threshold or exemption below changes what is kept.
-REDACTION_VERSION = "7"
+REDACTION_VERSION = "8"
 
 #: Shortest token the entropy layer considers. Shorter random-looking ids
 #: (Anthropic ``toolu_…``, request ids) are common in transcripts and harmless.
@@ -574,8 +574,13 @@ _CREDENTIAL_WORD_RE = re.compile(
     r"(?![a-z])",
     re.I,
 )
+# Whole words only: as bare substrings ``share``, ``avoid``, ``android`` and
+# ``street`` would exempt a pasted token.
 _HASH_WORD_RE = re.compile(
-    r"sha|digest|hash|checksum|commit|blob|tree|oid|fingerprint|integrity|etag|md5", re.I
+    r"(?<![a-z])(?:sha(?:1|224|256|384|512)?(?:sum)?|digests?|hash(?:es|ed)?|checksums?"
+    r"|commit(?:s|ted)?|blobs?|trees?|oids?|fingerprints?|integrity|etags?|md5(?:sum)?)"
+    r"(?![a-z])",
+    re.I,
 )
 _MARKER_RE = re.compile(r"\[REDACTED:[a-z_]+\]")
 

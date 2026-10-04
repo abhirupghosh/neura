@@ -761,6 +761,10 @@ class TestContextualHex:
             f"here is the api key: {HEX64}",
             f"NEURA bearer -> {HEX64} (rotate later)",
             f"secret {HEX64}",
+            # Review: hash words matched as substrings (share, avoid, android).
+            f"Here is the neura token I'll share with you: {HEX64}",
+            f"neura token (avoid committing it): {HEX64}",
+            f"api key for the android app: {HEX64}",
         ],
     )
     def test_hex_token_after_a_credential_word(self, text: str) -> None:
@@ -780,6 +784,8 @@ class TestContextualHex:
             # a hash word on the line above labels a digest on its own line
             f"sha256 checksum:\n{HEX64}\n",
             f"Checksum (sha256):\n```\n{HEX64}\n```",
+            f"commit_sha={HEX64}",
+            f"sha256sum: {HEX64}",
             # a digest quoted mid-line in longer prose
             f"The build printed {HEX64} next to the artifact name, and the release notes "
             "list the same value for the tarball we published last week.",
@@ -971,4 +977,4 @@ class TestVersion:
         of the session-text rule version, so the bump re-projects every
         stored session with the new rules.
         """
-        assert (REDACTION_VERSION, pattern_fingerprint()) == ("7", "927fd63b6c2a83d2")
+        assert (REDACTION_VERSION, pattern_fingerprint()) == ("8", "62a9ac1c5c3eb60a")
