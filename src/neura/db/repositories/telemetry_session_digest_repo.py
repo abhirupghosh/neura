@@ -113,11 +113,18 @@ class ExportPage:
     horizon: datetime
 
 
-def _export_sql(table: str, stamp: str, columns: str, *, keyset: bool) -> str:
-    after = f" AND ({stamp}, family_root_session_id) > (%s::timestamptz, %s::uuid)"
+def _export_sql(table: str, stamp: str, key: str, columns: str, *, keyset: bool) -> str:
+    """One table's page: ``stamp`` and ``key`` are table-qualified columns.
+
+    Qualified on purpose: the select list exposes ``family_root_session_id``
+    as ``::text``, and a bare name in ``ORDER BY`` binds to that output column
+    first — sorting text under the database collation, which no index on
+    ``(stamp, uuid)`` can supply and which only happens to match uuid order.
+    """
+    after = f" AND ({stamp}, {key}) > (%s::timestamptz, %s::uuid)"
     return (
         f"SELECT {columns} FROM {table} WHERE {stamp} <= %s"
-        f"{after if keyset else ''} ORDER BY {stamp}, family_root_session_id LIMIT %s"
+        f"{after if keyset else ''} ORDER BY {stamp}, {key} LIMIT %s"
     )
 
 
@@ -191,9 +198,11 @@ class TelemetrySessionDigestRepository(BaseRepository):
 
         Only changes stamped at least ``settle_seconds`` before the database
         clock are served (the ``horizon``). Stamps are taken mid-transaction,
-        so a write can commit after a later-stamped one; once every write that
-        could still be open is older than the horizon, nothing can appear
-        behind a cursor this page hands out. Both reads share one snapshot
+        so a write can commit after a later-stamped one; the window is a
+        margin over how long a write can stay open after its stamp (its
+        statement and idle timeouts, ``bound_write_transaction``), so a change
+        does not appear behind a cursor this page hands out unless its
+        ``COMMIT`` itself stalls past the window. Both reads share one snapshot
         (``REPEATABLE READ``) and one horizon, so the merge never skips a row
         one read saw and the other did not. Raises on a missing table/column
         (027 not applied) or the statement timeout; the route maps both.
@@ -210,16 +219,23 @@ class TelemetrySessionDigestRepository(BaseRepository):
             )
             horizon = (await cur.fetchall())[0]["horizon"]  # type: ignore[attr-defined]
             await cur.execute(  # type: ignore[attr-defined]
-                _export_sql(f"{self.TABLE} d", "changed_at", _EXPORT_COLUMNS, keyset=keyset),
+                _export_sql(
+                    f"{self.TABLE} d",
+                    "d.changed_at",
+                    "d.family_root_session_id",
+                    _EXPORT_COLUMNS,
+                    keyset=keyset,
+                ),
                 (horizon, *tail),
             )
             digests = await cur.fetchall()  # type: ignore[attr-defined]
             await cur.execute(  # type: ignore[attr-defined]
                 _export_sql(
-                    "telemetry_session_digest_tombstones",
-                    "deleted_at",
-                    "family_root_session_id::text AS family_root_session_id, "
-                    "deleted_at AS changed_at",
+                    "telemetry_session_digest_tombstones t",
+                    "t.deleted_at",
+                    "t.family_root_session_id",
+                    "t.family_root_session_id::text AS family_root_session_id, "
+                    "t.deleted_at AS changed_at",
                     keyset=keyset,
                 ),
                 (horizon, *tail),

@@ -29,20 +29,26 @@ What.
   same root removes its tombstone (``AFTER INSERT``), so a root is in at most
   one of the two tables and ``(time, root)`` orders the feed uniquely. No
   foreign key: a tombstone outlives the session it names, which is the point.
-  ``TRUNCATE`` fires no row trigger, so the substrate purge leaves no
-  tombstones — after a purge the knowledge base's copy has to be reset by hand
-  (``docs/telemetry-analytics.md`` §9).
+* ``TRUNCATE`` fires no row trigger, so a ``BEFORE TRUNCATE`` statement
+  trigger tombstones every digest first. Postgres fires it for a table
+  truncated through ``CASCADE`` too, so the substrate purge (``TRUNCATE
+  telemetry_sessions … CASCADE``) reaches the feed: the knowledge base drops
+  every pre-purge page, including content purged because it leaked. The
+  tombstone table is not in the purge's list and has no foreign key, so the
+  tombstones survive it.
 
-Both stamps use ``clock_timestamp()``, not the transaction start, so a stamp
-is never older than the statement that wrote it; the export only serves rows
-stamped a settle window before its own clock read, longer than any digest
-write transaction can stay open, so a slow commit never lands behind a
-cursor already handed out.
+Every stamp uses ``clock_timestamp()``, not the transaction start, so a stamp
+is never older than the statement that wrote it. The export only serves rows
+stamped a settle window before its own clock read: a margin over how long a
+digest write can stay open after its stamp (its statement and idle timeouts,
+``session_text_derivation.bound_write_transaction``), so a slow write does
+not land behind a cursor already handed out. A ``COMMIT`` itself stalled past
+the window is the remaining risk (``docs/telemetry-analytics.md`` §9.4).
 
 Every statement runs in Alembic's one migration transaction under a short
 ``lock_timeout`` (the digest table is small — one row per human session
-family — so the plain index build is quick). Downgrade drops the triggers,
-their functions, the tombstone table and the column.
+family — so the plain index build is quick). Downgrade drops the four
+triggers, their functions, the tombstone table and the column.
 """
 
 from __future__ import annotations
@@ -62,19 +68,27 @@ TOMBSTONES = "telemetry_session_digest_tombstones"
 #: Same budget as 025: the job writes this table and must not queue behind us.
 _DDL_LOCK_TIMEOUT = "5s"
 
-#: ``name -> (timing + event, function)`` on :data:`DIGESTS`.
-TRIGGERS: dict[str, tuple[str, str]] = {
+#: ``name -> (timing + event, level, function)`` on :data:`DIGESTS`.
+TRIGGERS: dict[str, tuple[str, str, str]] = {
     "trg_telemetry_session_digests_changed": (
         "BEFORE INSERT OR UPDATE",
+        "ROW",
         "telemetry_session_digest_stamp_changed",
     ),
     "trg_telemetry_session_digests_tombstone": (
         "AFTER DELETE",
+        "ROW",
         "telemetry_session_digest_tombstone",
     ),
     "trg_telemetry_session_digests_untombstone": (
         "AFTER INSERT",
+        "ROW",
         "telemetry_session_digest_untombstone",
+    ),
+    "trg_telemetry_session_digests_truncate": (
+        "BEFORE TRUNCATE",
+        "STATEMENT",
+        "telemetry_session_digest_tombstone_all",
     ),
 }
 
@@ -92,6 +106,12 @@ FUNCTIONS: dict[str, str] = {
     "telemetry_session_digest_untombstone": (
         f"BEGIN DELETE FROM {TOMBSTONES} "
         "WHERE family_root_session_id = NEW.family_root_session_id; RETURN NULL; END"
+    ),
+    "telemetry_session_digest_tombstone_all": (
+        f"BEGIN INSERT INTO {TOMBSTONES} (family_root_session_id, deleted_at) "
+        f"SELECT family_root_session_id, clock_timestamp() FROM {DIGESTS} "
+        "ON CONFLICT (family_root_session_id) DO UPDATE SET deleted_at = EXCLUDED.deleted_at; "
+        "RETURN NULL; END"
     ),
 }
 
@@ -150,11 +170,11 @@ def upgrade() -> None:
                 f"LANGUAGE plpgsql AS $fn$ {body} $fn$"
             )
         )
-    for name, (when, function) in TRIGGERS.items():
+    for name, (when, level, function) in TRIGGERS.items():
         op.execute(
             sa.text(
                 f"CREATE TRIGGER {name} {when} ON {DIGESTS} "
-                f"FOR EACH ROW EXECUTE FUNCTION {function}()"
+                f"FOR EACH {level} EXECUTE FUNCTION {function}()"
             )
         )
 

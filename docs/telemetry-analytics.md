@@ -1549,32 +1549,51 @@ curl -fsS -H "Authorization: Bearer $NEURA_TELEMETRY_EXPORT_TOKEN" \
   digest changes; replace the page, never append a second one.
 - **Tombstones.** `kind: "deleted"` means the family's digest was removed —
   its root turned out to be another session's child, and that family's
-  digest now covers it. Drop the page. Writing a digest for the root again
-  removes the tombstone, so a family is never both live and deleted.
+  digest now covers it, or the substrate purge wiped it (below). Drop the
+  page. Writing a digest for the root again removes the tombstone, so a
+  family is never both live and deleted.
 - **Content is redacted and digest-only.** A row still stored under an
   older redaction version is redacted again on the way out. Neither L1 text
   nor raw events are ever exported.
+- **Owner name and email are a snapshot, not change-tracked.** `owner.name`
+  and `owner.email` are looked up in the main DB when the page is served;
+  a rename does not move `changed_at`. It reaches the brain only when the
+  family's digest next changes, and re-reading the same item later can
+  return newer owner details under the same `changed_at`.
 - **Settle window.** Only changes stamped at least 300 s
   (`SETTLE_SECONDS`) before the database clock are served (`horizon`), and
-  both tables are read in one snapshot. A digest write still committing can
-  therefore never land behind a cursor already handed out. Expect a fresh
-  digest in the feed about five minutes after it is written.
+  both tables are read in one snapshot. 300 s is a margin, not a guarantee:
+  every digest and tombstone write is bounded after its stamp (30 s per
+  statement, 60 s idle between statements or before `COMMIT`, past which
+  Postgres rolls it back — 180 s at worst), but a `COMMIT` itself stalled
+  past the window (synchronous replication, a slow fsync) could still land
+  behind a cursor already handed out. To cover that, the collector may
+  re-read from one settle window before its stored cursor's `changed_at`;
+  repeats are harmless (next bullet). Expect a fresh digest in the feed
+  about five minutes after it is written.
 - **Resuming.** Persist `next_cursor` after a page is processed (or an item's
   own `cursor` after each item). An empty page returns the `since` it was
   given. `has_more: true` means ask again now. Re-reading from an older
   cursor, or from the beginning, is always safe — every item is an upsert or
-  a delete by key.
+  a delete by key. A re-read restores content, but it cannot retract a page
+  for a delete the feed never recorded: digests deleted while 027 was
+  downgraded (§9.6) leave no tombstone, so recovering from that needs the
+  brain's pages cleared too.
 
 **Errors.** 400 malformed cursor · 401 missing or wrong bearer · 422 `limit`
-out of range · 429 rate limit · 503 export not configured, telemetry DB or
-migration 027 missing, a read timeout, or the owner lookup in the main DB
-failed (retry later; nothing was skipped).
+out of range · 429 rate limit · 503 export not configured, telemetry DB
+missing or unreachable, migration 027 missing, a read timeout, or the owner
+lookup in the main DB failed or is not wired (retry later; nothing was
+skipped).
 
-**Known gap.** The substrate purge (`POST /api/telemetry/admin/purge`)
-`TRUNCATE`s the digest table, which fires no row trigger: it leaves no
-tombstones, and a re-ingested history gets new session ids. After a purge,
-clear the brain's `01-sources/code-sessions/` and the collector's cursor by
-hand, then let the collector start from the beginning.
+**Substrate purge.** The purge (`POST /api/telemetry/admin/purge`)
+`TRUNCATE`s the digest table through `CASCADE`. `TRUNCATE` fires no row
+trigger, so a `BEFORE TRUNCATE` statement trigger (027) tombstones every
+digest first; the tombstone table is not truncated and has no foreign key,
+so those tombstones survive. The collector therefore sees a `deleted` item
+for every pre-purge family and drops its page, including content purged
+because it leaked something. The re-ingested history gets new session ids
+and comes back as new families; no manual reset of the brain is needed.
 
 ### 9.5 Turning it on
 
@@ -1602,10 +1621,14 @@ the schema. To remove 027 itself, downgrade **from the current image first**
 infisical run -- uv run alembic -c alembic_telemetry.ini downgrade 026_session_digest_indexes
 ```
 
-This drops `changed_at`, the tombstone table and the three triggers; digests
-stay. Tombstones recorded meanwhile are lost, so when 027 comes back reset
-the collector's cursor and let it re-read from the beginning (idempotent, see
-§9.4).
+This drops `changed_at`, the tombstone table and the four triggers; digests
+stay. While 027 is down the hourly job keeps deleting orphaned digests (and a
+purge keeps truncating them) with nothing recording it, and the tombstones
+already recorded are lost. A re-read alone cannot retract those pages, so
+when 027 comes back reset both sides: clear the brain's
+`01-sources/code-sessions/` pages **and** the collector's cursor, then let the
+collector re-read from the beginning, which rebuilds exactly the families
+that still have a digest.
 
 ## Related
 

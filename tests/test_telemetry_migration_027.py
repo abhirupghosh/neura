@@ -63,11 +63,43 @@ def test_upgrade_order(migration) -> None:
     assert add < backfill < first_trigger
     assert "SET changed_at = generated_at" in calls[backfill][1]
     triggers = [s for _, s in calls if s.startswith("CREATE TRIGGER")]
-    assert len(triggers) == 3
-    assert all("ON telemetry_session_digests FOR EACH ROW" in s for s in triggers)
-    assert any("BEFORE INSERT OR UPDATE" in s for s in triggers)
-    assert any("AFTER DELETE" in s for s in triggers)
-    assert any(" AFTER INSERT " in s for s in triggers)
+    assert len(triggers) == 4
+    row = [s for s in triggers if "ON telemetry_session_digests FOR EACH ROW" in s]
+    assert len(row) == 3
+    assert any("BEFORE INSERT OR UPDATE" in s for s in row)
+    assert any("AFTER DELETE" in s for s in row)
+    assert any(" AFTER INSERT " in s for s in row)
+    # Every function a trigger names is created before the trigger.
+    created = [i for i, (_, s) in enumerate(calls) if s.startswith("CREATE OR REPLACE FUNCTION")]
+    assert len(created) == len(module.FUNCTIONS) and max(created) < first_trigger
+
+
+def test_each_trigger_is_bound_to_its_function(migration) -> None:
+    module, op = migration
+    module.upgrade()
+    statements = [s for _, s in _sql(op)]
+    for name, (when, level, function) in module.TRIGGERS.items():
+        assert function in module.FUNCTIONS
+        assert (
+            f"CREATE TRIGGER {name} {when} ON telemetry_session_digests "
+            f"FOR EACH {level} EXECUTE FUNCTION {function}()"
+        ) in statements
+    for function, body in module.FUNCTIONS.items():
+        assert any(
+            s.startswith(f"CREATE OR REPLACE FUNCTION {function}() RETURNS trigger") and body in s
+            for s in statements
+        )
+
+
+def test_truncate_tombstones_every_digest_first(migration) -> None:
+    """``TRUNCATE`` fires no row trigger: a statement trigger must tombstone the lot."""
+    module, _ = migration
+    when, level, function = module.TRIGGERS["trg_telemetry_session_digests_truncate"]
+    assert (when, level) == ("BEFORE TRUNCATE", "STATEMENT")
+    body = module.FUNCTIONS[function]
+    assert "INSERT INTO telemetry_session_digest_tombstones" in body
+    assert "SELECT family_root_session_id, clock_timestamp() FROM telemetry_session_digests" in body
+    assert "ON CONFLICT (family_root_session_id) DO UPDATE" in body
 
 
 def test_the_feed_keysets_are_indexed(migration) -> None:
@@ -97,7 +129,7 @@ def test_tombstones_carry_no_foreign_key(migration) -> None:
 def test_stamps_use_the_statement_clock(migration) -> None:
     module, _ = migration
     bodies = "".join(module.FUNCTIONS.values())
-    assert bodies.count("clock_timestamp()") == 2
+    assert bodies.count("clock_timestamp()") == 3
     assert "now()" not in bodies
 
 

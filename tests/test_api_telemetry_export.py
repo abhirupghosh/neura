@@ -8,17 +8,23 @@ settle horizon — is covered by ``tests/test_telemetry_digest_export_integratio
 
 from __future__ import annotations
 
+import base64
 import hashlib
+import json
+import re
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
+import asyncpg
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+import neura.telemetry.session_text_derivation as std
 from neura.config import Settings, get_settings
+from neura.db.connection import PoolNotConnectedError
 from neura.db.repositories.telemetry_session_digest_repo import ExportPage
 from neura.server import api_telemetry_export as export
 from neura.server.api_telemetry_export import (
@@ -98,6 +104,10 @@ def _tombstone(root: str = ROOT_B, *, changed_at: datetime = T0) -> dict:
     return {"kind": "deleted", "family_root_session_id": root, "changed_at": changed_at}
 
 
+#: ``_client(users=_NO_USER_REPO)``: bootstrap left ``ctx.user_repo`` unset.
+_NO_USER_REPO = object()
+
+
 def _client(
     *, items: list[dict] | None = None, has_more: bool = False, users: object | None = None
 ) -> tuple[TestClient, AsyncMock]:
@@ -110,7 +120,10 @@ def _client(
         ]
     app = FastAPI()
     app.include_router(telemetry_export_router)
-    app.state.ctx = SimpleNamespace(telemetry_session_digest_repo=digests, user_repo=users)
+    ctx = SimpleNamespace(telemetry_session_digest_repo=digests)
+    if users is not _NO_USER_REPO:
+        ctx.user_repo = users
+    app.state.ctx = ctx
     return TestClient(app), digests
 
 
@@ -195,6 +208,12 @@ def test_token_matches_compares_digests() -> None:
 # ---------------------------------------------------------------- cursor
 
 
+def _raw_cursor(data: object) -> str:
+    """A well-encoded cursor around any JSON value."""
+    raw = json.dumps(data, separators=(",", ":")).encode()
+    return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+
 class TestCursor:
     def test_round_trips_exactly(self) -> None:
         at = datetime(2026, 9, 20, 10, 0, 0, 123456, tzinfo=UTC)
@@ -210,6 +229,14 @@ class TestCursor:
             "e30",  # {}
             encode_cursor(T0, "not-a-uuid"),
             encode_cursor(datetime(2026, 9, 20, 10, 0), ROOT_A),  # naive
+            _raw_cursor({"t": T0.isoformat(), "id": 123}),
+            _raw_cursor({"t": T0.isoformat(), "id": [ROOT_A]}),
+            _raw_cursor({"t": T0.isoformat(), "id": {"id": ROOT_A}}),
+            _raw_cursor({"t": 1726826400, "id": ROOT_A}),
+            _raw_cursor({"t": T0.isoformat()}),
+            _raw_cursor([T0.isoformat(), ROOT_A]),
+            _raw_cursor("just a string"),
+            _raw_cursor(None),
         ],
     )
     def test_rejects_anything_else_with_400(self, bad: str) -> None:
@@ -321,6 +348,17 @@ class TestExportDigests:
         assert client.get("/api/telemetry/export/digests", headers=AUTH).status_code == 200
         users.list_profiles.assert_not_awaited()
 
+    def test_digests_without_a_user_repo_fail_the_page(self) -> None:
+        """No owner lookup at all is the same as a failed one: never serve owner-less digests."""
+        client, _ = _client(items=[_digest_row()], users=_NO_USER_REPO)
+        r = client.get("/api/telemetry/export/digests", headers=AUTH)
+        assert r.status_code == 503 and "Owner lookup" in r.json()["detail"]
+
+    def test_tombstones_without_a_user_repo_still_serve(self) -> None:
+        client, _ = _client(items=[_tombstone()], users=_NO_USER_REPO)
+        r = client.get("/api/telemetry/export/digests", headers=AUTH)
+        assert r.status_code == 200 and r.json()["items"][0]["kind"] == "deleted"
+
     def test_repo_name_alone_when_the_owner_is_unknown(self) -> None:
         client, _ = _client(items=[_digest_row(repo_owner=None)])
         body = client.get("/api/telemetry/export/digests", headers=AUTH).json()
@@ -349,6 +387,25 @@ class TestExportDigests:
         r = client.get("/api/telemetry/export/digests", headers=AUTH)
         assert r.status_code == 503 and detail in r.json()["detail"]
 
+    @pytest.mark.parametrize(
+        "error",
+        [
+            PoolNotConnectedError(),
+            asyncpg.ConnectionDoesNotExistError("connection was closed"),
+            asyncpg.CannotConnectNowError("the database system is starting up"),
+            ConnectionRefusedError(111, "Connection refused"),
+            OSError("Name or service not known"),
+            TimeoutError(),
+        ],
+        ids=lambda e: type(e).__name__,
+    )
+    def test_an_unreachable_telemetry_db_is_503(self, error: Exception) -> None:
+        """§9.4 tells the collector an unavailable telemetry DB means retry later."""
+        client, digests = _client()
+        digests.export_page.side_effect = error
+        r = client.get("/api/telemetry/export/digests", headers=AUTH)
+        assert r.status_code == 503 and "unavailable" in r.json()["detail"]
+
     def test_other_errors_propagate(self) -> None:
         client, digests = _client()
         digests.export_page.side_effect = RuntimeError("boom")
@@ -356,10 +413,77 @@ class TestExportDigests:
             client.get("/api/telemetry/export/digests", headers=AUTH)
 
 
+def _dependency_calls(dependant: Any) -> list[Any]:
+    """Every callable in a route's dependency tree."""
+    out: list[Any] = []
+    for sub in dependant.dependencies:
+        out.append(sub.call)
+        out.extend(_dependency_calls(sub))
+    return out
+
+
 def test_the_app_mounts_the_export_without_the_api_token_dependency() -> None:
-    """The router must not inherit ``api_auth_dependency``: a person's token must not pass."""
+    """The real app serves the route behind the export bearer and never ``api_auth_dependency``.
+
+    Checked on ``create_app()``'s own route, not the router: a dropped
+    ``include_router`` (the collector gets 404) or one mounted with
+    ``dependencies=[Depends(api_auth_dependency)]`` (the service bearer gets
+    401) both fail here.
+    """
+    from fastapi.routing import APIRoute
+
+    from neura.main import create_app
     from neura.server.api_auth import api_auth_dependency
 
-    deps = [d.dependency for d in telemetry_export_router.dependencies]
-    assert api_auth_dependency not in deps
-    assert export.export_auth_dependency in deps
+    routes = [
+        r
+        for r in create_app().routes
+        if isinstance(r, APIRoute) and r.path == "/api/telemetry/export/digests"
+    ]
+    assert len(routes) == 1, "the export route is not mounted exactly once"
+    calls = _dependency_calls(routes[0].dependant)
+    assert export.export_auth_dependency in calls
+    assert api_auth_dependency not in calls
+
+
+# ---------------------------------------------------------------- settle window
+
+
+def _seconds(value: str) -> float:
+    """A Postgres duration as written in the write bounds (``"30s"``, ``"500ms"``, ``"1min"``)."""
+    units = {"ms": 0.001, "s": 1, "min": 60}
+    number, unit = re.fullmatch(r"(\d+)(ms|s|min)", value).groups()  # type: ignore[union-attr]
+    return int(number) * units[unit]
+
+
+def test_the_settle_window_covers_a_bounded_digest_write() -> None:
+    """``SETTLE_SECONDS`` must outlast every digest/tombstone write left open after its stamp.
+
+    From the stamp, a write runs the stamping statement and at most one more
+    (``store_digest``: the upsert, then the failure-row delete), each under
+    the statement timeout, with an idle gap before each following statement
+    and before ``COMMIT``, each under the idle timeout. The window keeps a
+    1.5x margin over that worst case.
+    """
+    statements_after_stamp = 2
+    worst = statements_after_stamp * (
+        _seconds(std.WRITE_STATEMENT_TIMEOUT) + _seconds(std.WRITE_IDLE_TIMEOUT)
+    )
+    assert worst > 0
+    assert 1.5 * worst <= SETTLE_SECONDS
+
+
+async def test_write_transactions_bound_idle_time_not_just_statements() -> None:
+    """``statement_timeout`` does not cover the gaps or ``COMMIT``; the idle timeout must be set."""
+    executed: list[str] = []
+
+    class _Conn:
+        async def execute(self, query: str) -> None:
+            executed.append(query)
+
+    await std.bound_write_transaction(_Conn())
+    assert executed == [
+        f"SET LOCAL lock_timeout = '{std.WRITE_LOCK_TIMEOUT}'",
+        f"SET LOCAL statement_timeout = '{std.WRITE_STATEMENT_TIMEOUT}'",
+        f"SET LOCAL idle_in_transaction_session_timeout = '{std.WRITE_IDLE_TIMEOUT}'",
+    ]

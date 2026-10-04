@@ -70,6 +70,28 @@ the dependency lets a single poisoned item stop every run. The rule:
 
 <!-- New entries go below this line. Keep newest at the top. -->
 
+### BUG-022: The digest export's settle window assumed every write committed in time, the purge left no tombstones, and the feed's merge was untested in CI
+- **Date**: 2026-10-04
+- **Commit**: `fix(review): S4 round-1` (`feat/transcripts-digest-export`)
+- **File(s)**: `src/neura/telemetry/session_text_derivation.py`, `src/neura/db/connection.py`, `src/neura/db/repositories/{base,telemetry_session_digest_repo}.py`, `src/neura/db/migrations_telemetry/versions/027_digest_export_feed.py`, `src/neura/server/api_telemetry_export.py`, `docs/telemetry-analytics.md`, `tests/test_{api_telemetry_export,telemetry_session_digest_repo,telemetry_migration_027,telemetry_digest_export_integration}.py`
+- **Root cause**: The 300 s settle window was described as a guarantee that no digest or tombstone write could commit behind a handed-out cursor, but `bound_write_transaction` set only `lock_timeout` and `statement_timeout`, which do not cover idle time between statements or before `COMMIT`; a stalled writer could hold its stamped transaction open indefinitely. The substrate purge's `TRUNCATE … CASCADE` fires no row trigger, so purged (possibly leaked) digests stayed in the knowledge base forever. Both export reads selected `family_root_session_id::text AS family_root_session_id` and ordered by the bare name, which binds to the text output column, so Postgres sorted by collation and could not use the new `(stamp, root)` indexes. `export_page`'s merge, `limit + 1` reads and `has_more` had no test CI runs. A digest page served with null owners when `user_repo` was unwired, contradicting the module's own fail-the-page rule. A cursor whose `id` was a JSON number raised `AttributeError` (500). Pool-not-connected and connection errors escaped as 500 though the contract promised 503. The mount test inspected the router, not the app.
+- **Fix**: `SET LOCAL idle_in_transaction_session_timeout = WRITE_IDLE_TIMEOUT` (60 s) in every bounded write, with a unit test pinning `SETTLE_SECONDS >= 1.5 x (2 statements x (statement + idle timeout))`, and the window reworded as a margin everywhere (the unbounded `COMMIT` named as the residual, with a re-read-one-window-back recommendation for the collector). 027 gains a `BEFORE TRUNCATE` statement trigger that tombstones every digest (verified against Timescale through the real `purge_substrate`). The export SQL orders and keysets on table-qualified uuid columns (EXPLAIN now shows an index-only scan with no sort). A fake-connection unit test walks the merge at limits 1-4 across interleaved digests, tombstones and a same-instant tie, and an integration test walks a real interleaved feed. `user_repo` missing with digests on the page is 503; cursor shape is validated before parsing; `PoolNotConnectedError` (a `RuntimeError` subclass) plus connection/OS errors map to 503. The mount test walks `create_app()`'s route dependency tree. Docs: owner details are a served-time snapshot; §9.6 rollback requires clearing the brain's pages, not just the cursor.
+- **Lesson**: `statement_timeout` bounds statements, not transactions: any invariant that needs "this write is visible within N seconds of its stamp" must also bound idle-in-transaction time, and still call the `COMMIT` an unbounded remainder. A row-trigger change feed must also handle `TRUNCATE` with a statement trigger. When a query aliases a cast column to its own name, qualify the column in `ORDER BY`. A merge of two paged reads needs a no-DB test that walks page boundaries.
+- **Triggered by**: ce-code-review S4 round 1 (reliability, adversarial, maintainability, correctness, kieran-python, testing, api-contract, data-migrations, ce-agent-native-reviewer, ce-learnings-researcher, security, project-standards).
+- **Tags**: telemetry, export, postgres, timeouts, triggers, truncate, keyset-pagination, api-contract, testing
+- **Issue**: none
+
+### BUG-021: The digest export's backend copy named the external knowledge provider
+- **Date**: 2026-10-04
+- **Commit**: 5b7753b0 (`feat/transcripts-digest-export`)
+- **File(s)**: `src/neura/server/api_telemetry_export.py`, `src/neura/db/migrations_telemetry/versions/027_digest_export_feed.py`, `src/neura/db/repositories/telemetry_session_digest_repo.py`, `src/neura/config.py`, `src/neura/main.py`
+- **Root cause**: The export module, the migration 027 docstring, a config comment and a `main.py` comment named the external knowledge provider and its ingest host, which `tests/test_neura_interface_copy_guard.py` forbids anywhere under `src/neura`.
+- **Fix**: Reworded to "knowledge base" / "knowledge-base collector"; the provider's name stays in `docs/` only.
+- **Lesson**: Provider and host names belong in `docs/`, never in `src/neura` copy, docstrings or comments included; run the copy-guard test before committing new backend modules.
+- **Triggered by**: self-discovered (`tests/test_neura_interface_copy_guard.py` failure).
+- **Tags**: telemetry, copy-guard, export
+- **Issue**: none
+
 ### BUG-020: A 429 shared the outage-deferral counter and stopped backing off past its cap; usage, midnight, digest coverage and dry-run gaps in the digest job
 - **Date**: 2026-10-04
 - **Commit**: d42457fb (round 4) and `fix(review): S3 round-5` (`feat/transcripts-session-digests`)

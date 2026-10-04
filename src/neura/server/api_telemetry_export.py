@@ -30,10 +30,14 @@ family_root_session_id)``. Items are digests (``kind='digest'``) and
 tombstones (``kind='deleted'``: the family's digest was dropped — its root
 became another session's child — and the knowledge base should drop its
 page). Only changes stamped :data:`SETTLE_SECONDS` before the database clock are served,
-so a digest write still committing can never land behind a cursor already
-handed out (``TelemetrySessionDigestRepository.export_page``).
-``next_cursor`` is where to resume (the request's own ``since`` on an empty
-page); ``has_more`` says to ask again now.
+a margin over how long a digest write can stay open after its stamp, so a
+write still committing does not land behind a cursor already handed out
+(``TelemetrySessionDigestRepository.export_page``). It is a margin, not a
+guarantee: a ``COMMIT`` itself stalled past the window (synchronous
+replication, a slow fsync) is unbounded, which is why the collector may
+re-read from one settle window before its cursor. ``next_cursor`` is where
+to resume (the request's own ``since`` on an empty page); ``has_more`` says
+to ask again now.
 """
 
 from __future__ import annotations
@@ -54,6 +58,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
 
 from neura.config import get_settings
+from neura.db.connection import PoolNotConnectedError
 from neura.db.repositories.telemetry_repo import _is_undefined_table
 from neura.server.api_auth import RateLimiter
 from neura.server.api_telemetry import (
@@ -62,13 +67,18 @@ from neura.server.api_telemetry import (
     DigestDecision,
     DigestGotcha,
 )
+from neura.telemetry.session_text_derivation import is_connection_error
 
 log = structlog.get_logger(__name__)
 
-#: How old a change must be before the feed serves it. A digest write commits
-#: within seconds of its stamp: at most one more statement follows it, under
-#: the 30 s ``session_text_derivation.WRITE_STATEMENT_TIMEOUT``, with no client
-#: work in between. Five minutes leaves a wide margin over that.
+#: How old a change must be before the feed serves it. Every digest and
+#: tombstone write runs under ``session_text_derivation.bound_write_transaction``:
+#: from its stamp, the stamping statement and at most one more each run under
+#: ``WRITE_STATEMENT_TIMEOUT`` (30 s), and each gap before the next statement or
+#: the ``COMMIT`` under ``WRITE_IDLE_TIMEOUT`` (60 s), past which Postgres rolls
+#: the write back — 180 s at worst. Five minutes is a margin over that, pinned
+#: by ``tests/test_api_telemetry_export.py``; the ``COMMIT`` itself is the
+#: unbounded remainder.
 SETTLE_SECONDS = 300
 DEFAULT_LIMIT = 50
 MAX_LIMIT = 200
@@ -146,9 +156,20 @@ def decode_cursor(cursor: str) -> tuple[datetime, str]:
     try:
         padded = cursor + "=" * (-len(cursor) % 4)
         data = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")))
+    except (binascii.Error, UnicodeError, ValueError) as exc:
+        raise HTTPException(400, "Invalid cursor") from exc
+    # Shape first: a JSON number or list where a string belongs must be a 400
+    # too, not whatever ``fromisoformat`` / ``uuid.UUID`` raise for it.
+    if (
+        not isinstance(data, dict)
+        or not isinstance(data.get("t"), str)
+        or not isinstance(data.get("id"), str)
+    ):
+        raise HTTPException(400, "Invalid cursor")
+    try:
         changed_at = datetime.fromisoformat(data["t"])
         root = str(uuid.UUID(data["id"]))
-    except (binascii.Error, UnicodeError, ValueError, KeyError, TypeError) as exc:
+    except ValueError as exc:
         raise HTTPException(400, "Invalid cursor") from exc
     if changed_at.tzinfo is None:
         raise HTTPException(400, "Invalid cursor")
@@ -227,13 +248,18 @@ def family_url(root: str) -> str:
 async def _owner_profiles(ctx: Any, user_ids: set[str]) -> dict[str, dict[str, Any]]:
     """``user_id -> {name, email}`` from the main DB.
 
-    Unlike the transcript list, a failed lookup fails the page (503): the
-    collector writes what it is given once, so a page without owners would
-    stay that way in the knowledge base until the family is re-digested.
+    Unlike the transcript list, a page with digests and no way to look up
+    their owners fails (503) — the lookup erroring or the user repository not
+    wired at all: the collector writes what it is given once, so a page
+    without owners would stay that way in the knowledge base until the family
+    is re-digested. A page of tombstones only needs no lookup.
     """
-    repo = getattr(ctx, "user_repo", None)
-    if not user_ids or repo is None:
+    if not user_ids:
         return {}
+    repo = getattr(ctx, "user_repo", None)
+    if repo is None:
+        log.warning("telemetry_export.owner_lookup_unavailable", count=len(user_ids))
+        raise HTTPException(503, "Owner lookup unavailable; retry")
     try:
         rows = await repo.list_profiles(sorted(user_ids))
     except Exception as exc:
@@ -262,6 +288,17 @@ def _is_schema_behind(exc: BaseException) -> bool:
     return _is_undefined_table(exc) or getattr(exc, "sqlstate", None) == _UNDEFINED_COLUMN_SQLSTATE
 
 
+def _is_db_unavailable(exc: BaseException) -> bool:
+    """The telemetry DB is not reachable: no pool, or the connection itself failed.
+
+    ``OSError`` / ``TimeoutError`` cover a pool that cannot open a connection
+    (refused, unresolvable host, connect timeout).
+    """
+    if isinstance(exc, PoolNotConnectedError | OSError | TimeoutError):
+        return True
+    return is_connection_error(exc)
+
+
 @telemetry_export_router.get(
     "/digests",
     response_model=DigestExportResponse,
@@ -284,6 +321,9 @@ async def export_digests(
             raise HTTPException(503, "Digest export needs telemetry migration 027") from exc
         if getattr(exc, "sqlstate", None) == _QUERY_CANCELED_SQLSTATE:
             raise HTTPException(503, "Digest export timed out; retry") from exc
+        if _is_db_unavailable(exc):
+            log.warning("telemetry_export.db_unavailable", error=type(exc).__name__)
+            raise HTTPException(503, "Telemetry database unavailable; retry") from exc
         raise
     profiles = await _owner_profiles(
         ctx, {str(r["user_id"]) for r in page.items if r["kind"] == "digest"}

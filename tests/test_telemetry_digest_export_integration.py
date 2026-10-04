@@ -6,7 +6,8 @@ model mocked (the helpers of ``tests/test_telemetry_session_digest_integration``
 then read back through
 :meth:`~neura.db.repositories.telemetry_session_digest_repo.TelemetrySessionDigestRepository.export_page`:
 the triggers' change stamps and tombstones, the keyset, the settle horizon,
-and the re-scrub / orphan paths reaching the feed.
+the re-scrub / orphan / purge paths reaching the feed, and the write bounds
+the settle window is sized over.
 """
 
 from __future__ import annotations
@@ -21,8 +22,10 @@ import pytest
 import pytest_asyncio
 
 import neura.telemetry.session_digest_derivation as sdd
+from neura.db.repositories.telemetry_repo import TelemetryEventRepository
 from neura.db.repositories.telemetry_session_digest_repo import TelemetrySessionDigestRepository
 from neura.telemetry.redaction import REDACTION_VERSION
+from neura.telemetry.session_text_derivation import bound_write_transaction
 from neura.telemetry.session_text_derivation import run_backfill as project_all
 from tests.test_telemetry_repo import _DatabasePoolAdapter
 from tests.test_telemetry_session_digest_integration import (
@@ -219,3 +222,91 @@ async def test_a_digest_written_again_clears_its_tombstone(
         )
         == 0
     )
+
+
+async def test_a_keyset_walk_over_digests_and_tombstones_matches_the_whole_page(
+    conn: asyncpg.Connection, repo: TelemetrySessionDigestRepository
+) -> None:
+    """One item per page across both tables: every page boundary is a merge boundary."""
+    seed = _Seeder(conn)
+    a, _ = await human_family(seed)
+    b, _ = await human_family(seed, prompt="Second family")
+    c, _ = await human_family(seed, prompt="Third family")
+    await project_all(conn)
+    assert (await run(conn, FakeClient()))["digested"] == 3
+    # Digest A, then tombstone B, then a rewrite of C: digests and tombstones interleave.
+    await conn.execute(
+        "DELETE FROM telemetry_session_digests WHERE family_root_session_id = $1::uuid", b
+    )
+    await conn.execute(
+        "UPDATE telemetry_session_digests SET title = 'Rewritten' "
+        "WHERE family_root_session_id = $1::uuid",
+        c,
+    )
+
+    whole = await _page(repo)
+    assert [(i["kind"], i["family_root_session_id"]) for i in whole.items] == [
+        ("digest", a),
+        ("deleted", b),
+        ("digest", c),
+    ]
+    assert whole.has_more is False
+
+    walked: list[dict[str, Any]] = []
+    flags: list[bool] = []
+    after = None
+    while True:
+        page = await _page(repo, limit=1, after=after)
+        if not page.items:
+            break
+        walked += page.items
+        flags.append(page.has_more)
+        after = _key(page.items[-1])
+    assert walked == whole.items
+    assert flags == [True, True, False]
+
+    # Two per page: the second page starts mid-merge and still lines up.
+    first = await _page(repo, limit=2)
+    second = await _page(repo, limit=2, after=_key(first.items[-1]))
+    assert (first.has_more, second.has_more) == (True, False)
+    assert first.items + second.items == whole.items
+
+
+async def test_the_substrate_purge_tombstones_every_digest(
+    conn: asyncpg.Connection, repo: TelemetrySessionDigestRepository
+) -> None:
+    """``TRUNCATE … CASCADE`` fires no row trigger; the statement trigger covers it."""
+    first, second = await _two_digested_families(conn)
+    cursor = _key((await _page(repo)).items[-1])
+
+    pool = await asyncpg.create_pool(dsn=_dsn(), min_size=1, max_size=1)
+    try:
+        await TelemetryEventRepository(_DatabasePoolAdapter(pool)).purge_substrate()  # type: ignore[arg-type]
+    finally:
+        await pool.close()
+
+    assert await conn.fetchval("SELECT count(*) FROM telemetry_session_digests") == 0
+    # Both families come back as deletions after the cursor the collector held.
+    changes = await _page(repo, after=cursor)
+    assert {i["family_root_session_id"] for i in changes.items} == {first, second}
+    assert all(i["kind"] == "deleted" for i in changes.items)
+    assert changes.items == sorted(changes.items, key=_key)
+
+
+async def test_digest_writes_are_bounded_while_idle_in_the_transaction(
+    conn: asyncpg.Connection,
+) -> None:
+    """The settle window is sized over these bounds; ``statement_timeout`` alone is not one."""
+    async with conn.transaction():
+        await bound_write_transaction(conn)
+        shown = {
+            name: await conn.fetchval(f"SHOW {name}")
+            for name in ("lock_timeout", "statement_timeout", "idle_in_transaction_session_timeout")
+        }
+    assert shown == {
+        "lock_timeout": "2s",
+        "statement_timeout": "30s",
+        "idle_in_transaction_session_timeout": "1min",
+    }
+    # SET LOCAL: the connection's own settings come back after the transaction.
+    assert await conn.fetchval("SHOW idle_in_transaction_session_timeout") == "0"
