@@ -417,8 +417,9 @@ async function typeMessageSearch(value: string): Promise<void> {
     setter?.call(input, value);
     input?.dispatchEvent(new Event("input", { bubbles: true }));
   });
+  // Past the page's search debounce (SEARCH_DEBOUNCE_MS = 450 in page.tsx).
   await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    await new Promise((resolve) => setTimeout(resolve, 500));
   });
 }
 
