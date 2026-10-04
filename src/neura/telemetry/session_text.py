@@ -285,10 +285,11 @@ def _queued_prompt(payload: Mapping[str, Any]) -> list[tuple[Speaker, str]]:
     if origin is not None and _as_dict(origin).get("kind") != "human":
         return []
     text = _join(_block_texts(prompt, frozenset({"text"})))
-    if not text or text.lower().startswith(_PEER_PREFIX) or is_harness_text(text):
+    if not text or text.lower().startswith(_PEER_PREFIX):
         return []
+    # A queued slash command is unwrapped first: its envelope is harness text.
     command = slash_command_text(text)
-    return [("human", command)] if command else []
+    return [("human", command)] if command and not is_harness_text(command) else []
 
 
 def _claude_units(

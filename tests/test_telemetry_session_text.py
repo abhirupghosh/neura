@@ -717,7 +717,7 @@ class TestRuleVersion:
         feature still changes stored attribution, so it must re-project
         stored sessions.
         """
-        assert (EXTRACTION_VERSION, extraction_fingerprint()) == ("7", "a039bda16bc664bb")
+        assert (EXTRACTION_VERSION, extraction_fingerprint()) == ("7", "3958d8474255792f")
 
     def test_speakers_match_the_migration_check(self) -> None:
         root = Path(__file__).resolve().parents[1]
