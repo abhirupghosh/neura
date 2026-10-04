@@ -68,7 +68,7 @@ function digest(overrides: Partial<TelemetrySessionDigest> = {}): TelemetrySessi
       commits: [],
       files_touched: [],
     },
-    model: "moonshotai/kimi-k3",
+    model: "openai/gpt-6-luna",
     prompt_version: "1",
     generated_at: "2026-09-20T12:00:00Z",
     source_watermark: "2026-09-20T11:00:00Z",

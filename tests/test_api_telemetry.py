@@ -5652,7 +5652,7 @@ def _digest_row(root: str = "root", **extra: object) -> dict:
             "commits": [{"sha": "abc1234", "repo": None, "branch": None}],
             "files_touched": ["a.py"],
         },
-        "model": "moonshotai/kimi-k3",
+        "model": "openai/gpt-6-luna",
         "prompt_version": "1",
         "redaction_version": "4",
         "source_watermark": t0,
