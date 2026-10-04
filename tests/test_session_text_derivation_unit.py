@@ -65,4 +65,4 @@ def test_derivation_rules_are_pinned_to_the_extraction_version() -> None:
     assert (
         EXTRACTION_VERSION,
         fingerprint(std._EVENTS_SQL, std._CODEX_COPY_TYPES, std._CHILD_KINDS, std.TextSession),
-    ) == ("3", "0951c8d7554bc16e")
+    ) == ("4", "0951c8d7554bc16e")

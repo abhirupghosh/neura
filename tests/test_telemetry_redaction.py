@@ -124,6 +124,27 @@ class TestShapedSecrets:
         assert r.kinds == {"url_credentials": 1}, r.text
         assert f"[REDACTED:url_credentials]@{host}" in r.text
 
+    @pytest.mark.parametrize(
+        ("url", "host"),
+        [
+            ("postgresql://app:S3cretPassw0rd@[2001:db8::1]:5432/db", "[2001:db8::1]:5432/db"),
+            ("redis://default:Abc123xyz@[::1]:6379", "[::1]:6379"),
+        ],
+    )
+    def test_url_password_before_an_ipv6_host(self, url: str, host: str) -> None:
+        r = redact(f"connect to {url} now")
+        assert r.kinds == {"url_credentials": 1}, r.text
+        assert f"[REDACTED:url_credentials]@{host}" in r.text
+
+    @pytest.mark.parametrize(
+        "prefix",
+        ["https://localhost:3000/proxy/", "export DATABASE_URL=https://localhost:3000/x,"],
+    )
+    def test_url_password_joined_to_an_earlier_url(self, prefix: str) -> None:
+        r = redact(f"{prefix}postgres://admin:S3cretPass99@db.example.com/app")
+        assert r.kinds == {"url_credentials": 1}, r.text
+        assert r.text == f"{prefix}postgres://[REDACTED:url_credentials]@db.example.com/app"
+
     def test_url_without_credentials_and_a_later_at_is_kept(self) -> None:
         text = (
             "see https://localhost:3000/@alice, https://medium.com/@bob/post, "
@@ -935,4 +956,4 @@ class TestVersion:
         of the session-text rule version, so the bump re-projects every
         stored session with the new rules.
         """
-        assert (REDACTION_VERSION, pattern_fingerprint()) == ("5", "b18ec1196f46ba9f")
+        assert (REDACTION_VERSION, pattern_fingerprint()) == ("6", "e1c43f585f8f70e2")

@@ -8,6 +8,7 @@ Payloads mirror the raw JSONL lines the code-telemetry daemon uploads (event
 from __future__ import annotations
 
 import importlib.util
+import time
 from pathlib import Path
 from typing import Any
 
@@ -540,6 +541,12 @@ class TestContext:
             == "/x y"
         )
 
+    def test_slash_command_text_unclosed_name_is_linear(self) -> None:
+        text = "<command-name>" + " " * 20000 + "x"
+        start = time.perf_counter()
+        assert slash_command_text(text) == text
+        assert time.perf_counter() - start < 0.5
+
 
 class TestProjectEvent:
     def test_redacts_and_counts(self) -> None:
@@ -606,7 +613,7 @@ class TestRuleVersion:
         ``looks_like_system_prompt``). An edit there for another feature still
         changes stored attribution, so it must re-project stored sessions.
         """
-        assert (EXTRACTION_VERSION, extraction_fingerprint()) == ("3", "8f2025445031b9ec")
+        assert (EXTRACTION_VERSION, extraction_fingerprint()) == ("4", "8fff7a74519a33ef")
 
     def test_speakers_match_the_migration_check(self) -> None:
         root = Path(__file__).resolve().parents[1]
