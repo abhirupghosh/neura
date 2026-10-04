@@ -37,7 +37,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/projects/CLAUDE.md
-  html: docs/projects/CLAUDE.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -133,7 +132,7 @@ draft → exploring → in-progress → shipped → archived
 
 ## Filing rules
 
-- Each directory must contain `spec.md` (required); `spec.html` is required for pair parity.
+- Each directory must contain `spec.md` (required). Do not add a `spec.html` twin; markdown is the only authored surface.
 - Optional artifacts: `phase-N-<slug>.md`, `changelog.md`, design notes.
 - Specs are scaffolded via `/plan` (or by hand from `000-template/`); body updates happen in-place.
 - When a project ships, set `status: shipped`, bump `last_updated`, and tick the last Exit-criteria box.

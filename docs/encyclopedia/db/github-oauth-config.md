@@ -38,7 +38,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/encyclopedia/db/github-oauth-config.md
-  html: docs/encyclopedia/db/github-oauth-config.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -61,8 +60,6 @@ changelog:
 ---
 
 # `github_oauth_config` table
-
-> **Companion HTML:** [github_oauth_config.html](github_oauth_config.html)
 
 Pre-GitHub-App OAuth client config. **Dropped** in migration `020_drop_github_oauth_tables.py`. Retained as a doc to explain references in historic code paths. Use [`github_app_config`](github-app-config.md) instead.
 

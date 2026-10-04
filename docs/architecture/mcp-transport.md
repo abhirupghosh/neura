@@ -45,7 +45,6 @@ recommended_next_docs:
 disclosure_group: reference
 source_paths:
   md: docs/architecture/mcp-transport.md
-  html: docs/architecture/mcp-transport.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -70,8 +69,6 @@ summary: "Architecture of Streamable HTTP MCP — FastMCP mounted in FastAPI, au
 ---
 
 # MCP Transport
-
-> **Companion HTML:** [mcp-transport.html](mcp-transport.html)
 
 Neura is both an MCP **client** (consuming Linear, Greptile, Sentry,
 GitHub MCP servers for chat tool-calls) and an MCP **host** (serving

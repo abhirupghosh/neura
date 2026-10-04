@@ -1,6 +1,6 @@
 ---
 doc_id: projects.028-hookdeck-gateway-and-dev-console.spec
-title: "028. Hookdeck Event Gateway + Developer Console"
+title: 028. Hookdeck Event Gateway + Developer Console
 section: projects
 type: spec
 doc_kind: feature_spec
@@ -10,11 +10,18 @@ owners:
 - team: platform
 created_at: '2026-08-04'
 last_updated: '2026-08-04'
-last_reviewed_at: null
+last_reviewed_at: '2026-08-04'
 review_due_at: '2026-08-11'
 review_cadence: 7d
-human_summary: Route inbound push webhooks through Hookdeck as a single event gateway with fan-out to Railway PR preview environments; strip the dashboard down to a live, developer-first console; keep Hermes on the project-027 MCP seam (it is not the live-data backend).
-machine_summary: Spec for Hookdeck-as-event-gateway (6 push webhook routes; prod + per-PR preview fan-out; Hookdeck-signature trust path; preview side-effect suppression via credential withholding + OUTBOUND_DRY_RUN), an SSE-first developer console (Redis Streams event bus, EventSource + Last-Event-ID, TanStack Virtual feed), and a research-backed Hermes role decision. Phase 1 = GitHub webhooks via Hookdeck into PR previews. Phase 2 = registry-driven provisioning (scripts/hookdeck_gateway.py PROVIDERS) + Notion source with org-brain page ingestion; Linear frozen out per D5 (GitHub Issues replaces it).
+human_summary: Route inbound push webhooks through Hookdeck as a single event gateway with fan-out to
+  Railway PR preview environments; strip the dashboard down to a live, developer-first console; keep Hermes
+  on the project-027 MCP seam (it is not the live-data backend).
+machine_summary: Spec for Hookdeck-as-event-gateway (6 push webhook routes; prod + per-PR preview fan-out;
+  Hookdeck-signature trust path; preview side-effect suppression via credential withholding + OUTBOUND_DRY_RUN),
+  an SSE-first developer console (Redis Streams event bus, EventSource + Last-Event-ID, TanStack Virtual
+  feed), and a research-backed Hermes role decision. Phase 1 = GitHub webhooks via Hookdeck into PR previews.
+  Phase 2 = registry-driven provisioning (scripts/hookdeck_gateway.py PROVIDERS) + Notion source with
+  org-brain page ingestion; Linear frozen out per D5 (GitHub Issues replaces it).
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -39,15 +46,30 @@ related_docs:
   related_to:
   - reference.webhooks
 disclosure_group: project
+source_paths:
+  md: docs/projects/028-hookdeck-gateway-and-dev-console/spec.md
 metadata_quality:
-  state: agent_generated
-  inferred_from: []
-  review_required_fields: []
+  state: needs_human_review
+  inferred_from:
+  - existing frontmatter
+  - document body
+  - git history
+  review_required_fields:
+  - owners
+  - systems
+  - related_docs
+  - machine_summary
+  - last_reviewed_at
 changelog:
 - date: '2026-08-04'
   author: claude-code
   change_type: updated
-  summary: Phase 2 re-scoped (user-confirmed D5–D7) — Linear frozen out in favor of GitHub Issues, Notion added as a gateway source with org-brain ingestion reaction, provisioning made registry-driven (scripts/hookdeck_gateway.py). Notion pull-only research correction superseded (native webhooks are GA).
+  summary: Phase 2 re-scoped (user-confirmed D5–D7) — Linear frozen out in favor of GitHub Issues, Notion
+    added as a gateway source with org-brain ingestion reaction, provisioning made registry-driven (scripts/hookdeck_gateway.py).
+    Notion pull-only research correction superseded (native webhooks are GA).
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-08-04'
   author: claude-code
   change_type: created
@@ -58,10 +80,19 @@ changelog:
 - date: '2026-08-04'
   author: claude-code
   change_type: updated
-  summary: Filled all design sections from four research tracks (Hookdeck docs deep-dive, preview-env/Tailscale ecosystem, live-console UX, local repo + Hermes VM audit).
+  summary: Filled all design sections from four research tracks (Hookdeck docs deep-dive, preview-env/Tailscale
+    ecosystem, live-console UX, local repo + Hermes VM audit).
   content_changed: true
   reviewers: []
   related_pr: null
+- date: '2026-10-03'
+  author: docs-metadata-backfill
+  change_type: metadata_backfill
+  summary: Completed frontmatter to the DocMetadata contract when the HTML twin registry was removed;
+    metadata is inferred and needs human review.
+  content_changed: false
+  reviewers: []
+  related_pr: '407'
 ---
 
 # 028. Hookdeck Event Gateway + Developer Console

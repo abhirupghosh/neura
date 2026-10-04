@@ -40,7 +40,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/encyclopedia/db/conversation-message-feedback.md
-  html: docs/encyclopedia/db/conversation-message-feedback.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -63,8 +62,6 @@ changelog:
 ---
 
 # `conversation_message_feedback` table
-
-> **Companion HTML:** [conversation_message_feedback.html](conversation_message_feedback.html)
 
 Per-message feedback. Captures up/down rating + optional comment; one row per (message_id, user_id). Synced to Langfuse as a score for offline eval.
 

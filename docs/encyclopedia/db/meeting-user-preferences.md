@@ -37,7 +37,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/encyclopedia/db/meeting-user-preferences.md
-  html: docs/encyclopedia/db/meeting-user-preferences.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -60,8 +59,6 @@ changelog:
 ---
 
 # `meeting_user_preferences` table
-
-> **Companion HTML:** [meeting_user_preferences.html](meeting_user_preferences.html)
 
 User-level preferences for the meeting briefs feature. Holds delivery channel choice (Slack DM, email), opt-in flags, content depth.
 

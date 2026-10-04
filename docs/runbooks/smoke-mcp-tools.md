@@ -39,7 +39,6 @@ related_docs:
 disclosure_group: procedure
 source_paths:
   md: docs/runbooks/smoke-mcp-tools.md
-  html: docs/runbooks/smoke-mcp-tools.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -71,8 +70,6 @@ summary: Runbook for post-deploy smoke testing of Neura's three hosted MCP serve
 ---
 
 # Runbook — Smoke MCP Tools
-
-> **Companion HTML:** [smoke-mcp-tools.html](smoke-mcp-tools.html)
 
 ## Scope
 

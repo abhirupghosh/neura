@@ -41,7 +41,6 @@ related_docs:
 disclosure_group: reviews
 source_paths:
   md: docs/pr/67-migrations-and-repos.md
-  html: docs/pr/67-migrations-and-repos.html
 metadata_quality:
   state: human_reviewed
   inferred_from:
@@ -117,5 +116,3 @@ collapsing migration history.
 Use this page when answering "where did the Postgres repository support land?" or
 "which migration helpers should a new migration use?" For runtime tenant/RLS behavior,
 jump to PR #68 and `docs/designs/neura-tenant-context-propagation.md`.
-
-HTML source: [67-migrations-and-repos.html](67-migrations-and-repos.html).

@@ -1,8 +1,79 @@
 ---
+doc_id: decisions.0021-agent-workbench-mcp-consolidation
+title: 0021 — Consolidated /mcp/agent-workbench MCP server
+section: decisions
+type: adr
+doc_kind: adr_madr
 status: accepted
-date: 2026-05-28
+sync_mode: manual
+owners:
+- team: platform
+created_at: '2026-05-28'
+last_updated: '2026-05-28'
+last_reviewed_at: '2026-05-28'
+review_due_at: '2027-05-28'
+review_cadence: 365d
+human_summary: Replaces the three overlapping agent-state MCP servers (agent-orchestrator, pr-evidence,
+  agent-memory) with one /mcp/agent-workbench server whose tools cover claims, progress, linking, learnings,
+  and evidence on unified Postgres tables.
+machine_summary: ADR-0021 (NEURA-619). Single MCP server POST /mcp/agent-workbench with 13 tools (claim_ticket,
+  heartbeat, release_ticket, record_progress, get_context, link, record_learning, evidence tools, ask-user
+  long-poll companion) backed by unified agent_workbench learning/link tables; legacy /mcp/agent-orchestrator,
+  /mcp/pr-evidence and /mcp/agent-memory are retired.
+source_of_truth: markdown_frontmatter
+generated_from: null
+audiences:
+- engineer
+- agent
+- reviewer
+systems:
+- mcp
+- agent-workbench
+- agent-orchestration
+related_docs:
+  implements: []
+  depends_on: []
+  governed_by: []
+  verified_by: []
+  supersedes: []
+  superseded_by: []
+  related_to:
+  - decisions.0001-agent-workbench-mcp
+  - decisions.0017-ticket-claim-ownership
+disclosure_group: overview
+source_paths:
+  md: docs/decisions/0021-agent-workbench-mcp-consolidation.md
+metadata_quality:
+  state: needs_human_review
+  inferred_from:
+  - existing frontmatter
+  - document body
+  - git history
+  review_required_fields:
+  - owners
+  - systems
+  - related_docs
+  - machine_summary
+  - last_reviewed_at
+changelog:
+- date: '2026-05-28'
+  author: abhirup
+  change_type: created
+  summary: Created document (date from git history).
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-10-03'
+  author: docs-metadata-backfill
+  change_type: metadata_backfill
+  summary: Completed frontmatter to the DocMetadata contract when the HTML twin registry was removed;
+    metadata is inferred and needs human review.
+  content_changed: false
+  reviewers: []
+  related_pr: '407'
+date: '2026-05-28'
 deciders: Abhirup Ghosh
-consulted: -
+consulted: []
 informed: Neura engineering
 linear: NEURA-619
 ---

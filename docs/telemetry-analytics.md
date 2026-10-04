@@ -20,8 +20,66 @@ human_summary: How the telemetry analytics substrate is laid out, how to extend 
 machine_summary: Operational guide to the substrate's five primitives, derivation
   pipeline, continuous aggregates, MCP analytics endpoints, and dashboard composer.
   Pairs with ADR-0023 (architecture) and NEURA-645 epic (ledger).
+source_of_truth: markdown_frontmatter
+generated_from: null
+audiences:
+- engineer
+- operator
+- agent
+systems:
+- telemetry
+- analytics
+- database
+related_docs:
+  implements: []
+  depends_on: []
+  governed_by: []
+  verified_by: []
+  supersedes: []
+  superseded_by: []
+  related_to:
+  - decisions.0023-telemetry-analytics-substrate
+  - docs.telemetry-ingest
+disclosure_group: reference
+source_paths:
+  md: docs/telemetry-analytics.md
+metadata_quality:
+  state: needs_human_review
+  inferred_from:
+  - existing frontmatter
+  - document body
+  - git history
+  review_required_fields:
+  - owners
+  - systems
+  - related_docs
+  - machine_summary
+changelog:
+- date: '2026-05-31'
+  author: abhirup
+  change_type: created
+  summary: Created document (date from git history).
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-10-03'
+  author: docs-metadata-backfill
+  change_type: metadata_backfill
+  summary: Completed frontmatter to the DocMetadata contract when the HTML twin registry was removed;
+    metadata is inferred and needs human review.
+  content_changed: false
+  reviewers: []
+  related_pr: '407'
+- date: '2026-10-04'
+  author: abhirup
+  change_type: updated
+  summary: Added session text, session digests and the company-brain digest export.
+  content_changed: true
+  reviewers: []
+  related_pr: null
 linear: NEURA-645, NEURA-653
-related_adrs: ['0023-telemetry-analytics-substrate']
+related_adrs:
+- 0023-telemetry-analytics-substrate
 ---
 
 # Telemetry analytics substrate — runbook

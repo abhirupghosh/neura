@@ -38,7 +38,6 @@ related_docs:
 disclosure_group: procedure
 source_paths:
   md: docs/runbooks/secret-rotation.md
-  html: docs/runbooks/secret-rotation.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -63,8 +62,6 @@ summary: Runbook for rotating Infisical-managed secrets and propagating to Railw
 ---
 
 # Runbook — Secret Rotation
-
-> **Companion HTML:** [secret-rotation.html](secret-rotation.html)
 
 ## Scope
 

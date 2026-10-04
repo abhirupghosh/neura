@@ -1,6 +1,6 @@
 ---
 doc_id: projects.027-multi-tenancy-and-hermes.rollout-readiness
-title: "027. Unified Neura Intelligence Rollout Readiness"
+title: 027. Unified Neura Intelligence Rollout Readiness
 section: projects
 type: rollout-readiness
 doc_kind: project_note
@@ -10,12 +10,15 @@ owners:
 - team: platform
 created_at: '2026-06-19'
 last_updated: '2026-06-19'
-last_reviewed_at: null
+last_reviewed_at: '2026-06-19'
 review_due_at: '2026-06-22'
 review_cadence: 7d
-human_summary: Reviewer-facing readiness map for PR #289 unified Neura intelligence rollout.
-machine_summary: Maps the unified Neura intelligence goal to implemented web, Slack, API, memory, source-refresh, schedule, data-residency, deployment, and evidence gates, with explicit remaining blockers.
+human_summary: 'Reviewer-facing readiness map for PR #289: what the unified Neura intelligence work implements,
+  what is flag-gated, what proof production activation needs, and what is deferred.'
+machine_summary: Maps the unified Neura intelligence goal to implemented web, Slack, API, memory, source-refresh,
+  schedule, data-residency, deployment, and evidence gates, with explicit remaining blockers.
 source_of_truth: markdown_frontmatter
+generated_from: null
 audiences:
 - engineer
 - architect
@@ -43,6 +46,36 @@ related_docs:
   superseded_by: []
   related_to: []
 disclosure_group: project
+source_paths:
+  md: docs/projects/027-multi-tenancy-and-hermes/rollout-readiness.md
+metadata_quality:
+  state: needs_human_review
+  inferred_from:
+  - existing frontmatter
+  - document body
+  - git history
+  review_required_fields:
+  - owners
+  - systems
+  - related_docs
+  - machine_summary
+  - last_reviewed_at
+changelog:
+- date: '2026-06-19'
+  author: abhirup
+  change_type: created
+  summary: Created document (date from git history).
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-10-03'
+  author: docs-metadata-backfill
+  change_type: metadata_backfill
+  summary: Completed frontmatter to the DocMetadata contract when the HTML twin registry was removed;
+    metadata is inferred and needs human review.
+  content_changed: false
+  reviewers: []
+  related_pr: '407'
 ---
 
 # 027. Unified Neura Intelligence Rollout Readiness

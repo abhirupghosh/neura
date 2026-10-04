@@ -37,7 +37,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/encyclopedia/db/enrich-queue.md
-  html: docs/encyclopedia/db/enrich-queue.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -60,8 +59,6 @@ changelog:
 ---
 
 # `enrich_queue` table
-
-> **Companion HTML:** [enrich_queue.html](enrich_queue.html)
 
 Async enrichment queue rows — items pending enrichment by the enrichment workers.
 

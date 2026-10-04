@@ -36,7 +36,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/reference/mcp/consumed-sentry.md
-  html: docs/reference/mcp/consumed-sentry.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -59,8 +58,6 @@ changelog:
 ---
 
 # Consumed MCP — Sentry MCP
-
-> **Companion HTML:** [consumed-sentry.html](consumed-sentry.html)
 
 External MCP server neura consumes. Configured in [`mcp_servers/sentry.yaml`][cfg].
 

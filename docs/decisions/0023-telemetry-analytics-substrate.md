@@ -1,7 +1,77 @@
 ---
-title: "ADR-0023: Telemetry analytics substrate"
+doc_id: decisions.0023-telemetry-analytics-substrate
+title: 'ADR-0023: Telemetry analytics substrate'
+section: decisions
+type: adr
+doc_kind: adr_madr
 status: accepted
-date: 2026-05-30
+sync_mode: manual
+owners:
+- team: platform
+created_at: '2026-05-30'
+last_updated: '2026-05-30'
+last_reviewed_at: '2026-05-30'
+review_due_at: '2027-05-30'
+review_cadence: 365d
+human_summary: 'Locked decisions for the telemetry analytics substrate: an append-only raw event log as
+  source of truth, derived per-session facts and continuous aggregates on a separate TimescaleDB, and
+  GenAI-OTEL-compatible fact emission.'
+machine_summary: 'ADR-0023 (NEURA-645 epic). Five primitives in authority order: telemetry_events (append-only
+  raw log), telemetry_sessions, derived telemetry_fact_* tables, continuous aggregates, and MCP/dashboard
+  analytics endpoints; telemetry lives on its own TimescaleDB (TELEMETRY_DATABASE_URL, alembic_telemetry.ini)
+  separate from the OLTP database.'
+source_of_truth: markdown_frontmatter
+generated_from: null
+audiences:
+- engineer
+- agent
+- reviewer
+systems:
+- telemetry
+- database
+- analytics
+related_docs:
+  implements: []
+  depends_on: []
+  governed_by: []
+  verified_by: []
+  supersedes: []
+  superseded_by: []
+  related_to:
+  - docs.telemetry-analytics
+  - docs.telemetry-ingest
+disclosure_group: overview
+source_paths:
+  md: docs/decisions/0023-telemetry-analytics-substrate.md
+metadata_quality:
+  state: needs_human_review
+  inferred_from:
+  - existing frontmatter
+  - document body
+  - git history
+  review_required_fields:
+  - owners
+  - systems
+  - related_docs
+  - machine_summary
+  - last_reviewed_at
+changelog:
+- date: '2026-05-30'
+  author: abhirup
+  change_type: created
+  summary: Created document (date from git history).
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-10-03'
+  author: docs-metadata-backfill
+  change_type: metadata_backfill
+  summary: Completed frontmatter to the DocMetadata contract when the HTML twin registry was removed;
+    metadata is inferred and needs human review.
+  content_changed: false
+  reviewers: []
+  related_pr: '407'
+date: '2026-05-30'
 deciders: Abhirup Ghosh
 consulted: Neura engineering
 informed: Neura organization

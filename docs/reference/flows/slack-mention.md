@@ -40,7 +40,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/reference/flows/slack-mention.md
-  html: docs/reference/flows/slack-mention.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -63,8 +62,6 @@ changelog:
 ---
 
 # Slack Mention Flow
-
-> **Companion HTML:** [slack_mention.html](slack_mention.html)
 
 `SlackMentionFlow` lives in [`src/neura/flows/slack_mention.py`][src]. It implements `FlowDefinition.run` and is
 dispatched by `webhook_fanout` or the orchestrator when its `event_filter` matches a

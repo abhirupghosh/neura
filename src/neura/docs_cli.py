@@ -21,9 +21,27 @@ import httpx
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-MANIFEST_NAME = ".docs-pairs.yaml"
-PAIR_CHECK_FAILED = 3
+DOCS_CHECK_FAILED = 3
+DOCS_ROOT = Path("docs")
 AGENT_DIR = Path("docs/_agent")
+# Markdown under docs/ that is not an authored doc, so `neura docs` never
+# discovers it. Every entry says why. Add to this list only for files this repo
+# does not author, never to dodge the frontmatter gate.
+EXCLUDED_DOC_DIRS = (
+    # The generated agent index itself.
+    AGENT_DIR,
+    # Verdict records written by the review-adversarial skill in its own fixed
+    # format (docs/reviews/<date>-<branch>-adversarial.md): point-in-time PR
+    # artifacts owned by that tool, not reference docs.
+    Path("docs/reviews"),
+    # Verbatim copies vendored from neura-frontend and neura-website for
+    # the design unification (docs/design-system-unification/INVENTORY.md).
+    # Their source repos own them; the README and INVENTORY beside them are
+    # authored here and stay in scope.
+    Path("docs/design-system-unification/assets"),
+    Path("docs/design-system-unification/from-frontend"),
+    Path("docs/design-system-unification/from-website"),
+)
 AGENT_CHUNKS_DIR = AGENT_DIR / "chunks"
 AGENT_INDEX = AGENT_DIR / "index.v1.json"
 AGENT_GRAPH = AGENT_DIR / "graph.v1.json"
@@ -34,11 +52,8 @@ AGENT_EMBEDDINGS = AGENT_DIR / "embeddings.v1.jsonl"
 AGENT_VERSION = 1
 QUESTIONS_VERSION = 2
 DOCS_INDEX_MD = Path("docs/index.md")
-DOCS_INDEX_HTML = Path("docs/index.html")
 FAQ_BEGIN_MARKER = "<!-- BEGIN FAQ -->"
 FAQ_END_MARKER = "<!-- END FAQ -->"
-FAQ_BEGIN_MARKER_HTML = "<!-- BEGIN FAQ -->"
-FAQ_END_MARKER_HTML = "<!-- END FAQ -->"
 EMBEDDING_PROVIDER = "ollama"
 EMBEDDING_MODEL = "all-minilm"
 OLLAMA_BASE_URL = "http://127.0.0.1:11434"
@@ -81,61 +96,6 @@ class _Format(StrEnum):
     JSON = "json"
 
 
-class Section(BaseModel):
-    model_config = ConfigDict(frozen=True)
-
-    id: str
-    title: str
-    order: float = 999
-    md_root: Path
-    html_root: Path
-    summary: str
-
-    @field_validator("id", "title", "summary")
-    @classmethod
-    def _require_non_empty(cls, value: str) -> str:
-        if not value.strip():
-            raise ValueError("must be a non-empty string")
-        return value.strip()
-
-    @field_validator("md_root", "html_root")
-    @classmethod
-    def _require_repo_relative_path(cls, value: Path) -> Path:
-        return _validate_manifest_path(value)
-
-
-class Pair(BaseModel):
-    model_config = ConfigDict(frozen=True)
-
-    md_path: Path
-    html_path: Path
-    section: str
-    sync_mode: Literal["manual", "generated"] = "manual"
-    title: str | None = None
-    order: float | None = None
-    summary: str | None = None
-
-    @field_validator("md_path", "html_path")
-    @classmethod
-    def _require_repo_relative_path(cls, value: Path) -> Path:
-        return _validate_manifest_path(value)
-
-    @model_validator(mode="after")
-    def _generated_pairs_are_schema_only(self) -> Pair:
-        if self.sync_mode != "generated":
-            return self
-        if not (
-            self.md_path.parent == Path("docs/schema")
-            and self.md_path.suffix == ".md"
-            and self.html_path.parent == Path("docs/schema")
-            and self.html_path.suffix == ".html"
-        ):
-            raise ValueError(
-                "sync_mode=generated is only supported for generated docs/schema pairs"
-            )
-        return self
-
-
 class Owner(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -153,12 +113,11 @@ class SourcePaths(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     md: Path
-    html: Path
 
-    @field_validator("md", "html")
+    @field_validator("md")
     @classmethod
     def _require_repo_relative_path(cls, value: Path) -> Path:
-        return _validate_manifest_path(value)
+        return _require_repo_relative(value)
 
 
 class MetadataQuality(BaseModel):
@@ -224,11 +183,7 @@ class DocMetadata(BaseModel):
     review_cadence: str
     human_summary: str
     machine_summary: str
-    source_of_truth: Literal[
-        "markdown_frontmatter",
-        "manifest_generated_metadata",
-        "immutable_markdown_html_registry",
-    ]
+    source_of_truth: Literal["markdown_frontmatter", "generated_metadata"]
     generated_from: str | None = None
     audiences: list[str] = Field(min_length=1)
     systems: list[str] = Field(min_length=1)
@@ -277,37 +232,13 @@ class DocMetadata(BaseModel):
     @model_validator(mode="after")
     def _generated_metadata_names_source(self) -> DocMetadata:
         if self.sync_mode == "generated":
-            if self.source_of_truth != "manifest_generated_metadata":
-                raise ValueError(
-                    "generated docs must use manifest_generated_metadata source_of_truth"
-                )
+            if self.source_of_truth != "generated_metadata":
+                raise ValueError("generated docs must use generated_metadata source_of_truth")
             if not self.generated_from:
                 raise ValueError("generated docs must name generated_from")
-        if self.sync_mode == "manual" and self.source_of_truth not in {
-            "markdown_frontmatter",
-            "immutable_markdown_html_registry",
-        }:
-            raise ValueError(
-                "manual docs must use markdown_frontmatter or "
-                "immutable_markdown_html_registry source_of_truth"
-            )
+        if self.sync_mode == "manual" and self.source_of_truth != "markdown_frontmatter":
+            raise ValueError("manual docs must use markdown_frontmatter source_of_truth")
         return self
-
-
-class ManifestConfig(BaseModel):
-    model_config = ConfigDict(frozen=True)
-
-    version: Literal[1]
-    sections: list[Section] = Field(min_length=1)
-    pairs: list[Pair] = Field(min_length=1)
-
-
-class Manifest(BaseModel):
-    model_config = ConfigDict(frozen=True)
-
-    version: Literal[1]
-    sections: dict[str, Section]
-    pairs: list[Pair]
 
 
 class CheckFailure(BaseModel):
@@ -315,7 +246,6 @@ class CheckFailure(BaseModel):
 
     code: str
     path: str
-    paired_path: str | None
     message: str
     hint: str
 
@@ -324,41 +254,32 @@ class CheckResult(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     ok: bool
-    checked_pairs: int
+    checked_docs: int
     checked_metadata: int
     failures: list[CheckFailure]
-    changed_paths: list[str]
 
 
-def _load_manifest(repo_root: Path) -> Manifest:
-    manifest_path = repo_root / MANIFEST_NAME
-    if not manifest_path.exists():
-        raise ValueError(f"{MANIFEST_NAME} not found")
+def _discover_docs(repo_root: Path) -> list[Path]:
+    """Every authored markdown file under ``docs/``, discovered from the filesystem.
 
-    raw = yaml.safe_load(manifest_path.read_text()) or {}
-    if not isinstance(raw, dict):
-        raise ValueError(f"{MANIFEST_NAME} must contain a YAML mapping")
-
-    config = ManifestConfig.model_validate(raw)
-    sections: dict[str, Section] = {}
-    for section in config.sections:
-        if section.id in sections:
-            raise ValueError(f"duplicate section id: {section.id}")
-        sections[section.id] = section
-
-    seen_paths: set[Path] = set()
-    for index, pair in enumerate(config.pairs):
-        if pair.section not in sections:
-            raise ValueError(f"pairs[{index}] references unknown section: {pair.section}")
-        for path in (pair.md_path, pair.html_path):
-            if path in seen_paths:
-                raise ValueError(f"duplicate docs pair path: {path.as_posix()}")
-            seen_paths.add(path)
-
-    return Manifest(version=1, sections=sections, pairs=config.pairs)
+    The file tree is the enumeration: there is no registry to fall out of sync
+    with it. Directories in ``EXCLUDED_DOC_DIRS`` are skipped; each entry there
+    states why it is not an authored doc. Returns sorted repo-relative paths so
+    every downstream artifact is deterministic.
+    """
+    docs_dir = repo_root / DOCS_ROOT
+    if not docs_dir.is_dir():
+        return []
+    discovered: list[Path] = []
+    for path in docs_dir.rglob("*.md"):
+        relative = path.relative_to(repo_root)
+        if any(relative.is_relative_to(excluded) for excluded in EXCLUDED_DOC_DIRS):
+            continue
+        discovered.append(relative)
+    return sorted(discovered, key=_as_posix)
 
 
-def _validate_manifest_path(path: Path) -> Path:
+def _require_repo_relative(path: Path) -> Path:
     if path.is_absolute() or ".." in path.parts:
         raise ValueError("must be a relative path inside the repo")
     return path
@@ -385,333 +306,100 @@ def _parse_markdown_metadata(raw: str) -> dict[str, Any]:
     return parsed
 
 
-def _parse_html_metadata(raw: str) -> dict[str, Any]:
-    match = re.match(r"\A\s*<!---\s*\n([\s\S]*?)\n---\s*>\s*", raw)
-    if not match:
-        return {}
-    parsed = yaml.safe_load(match.group(1)) or {}
-    if not isinstance(parsed, dict):
-        raise ValueError("HTML metadata comment must be a YAML mapping")
-    return parsed
-
-
-def _load_metadata_file(repo_root: Path, path: Path) -> dict[str, Any]:
-    raw = (repo_root / path).read_text()
-    if path.suffix == ".md":
-        return _parse_markdown_metadata(raw)
-    if path.suffix == ".html":
-        return _parse_html_metadata(raw)
-    raise ValueError(f"unsupported metadata file type: {path}")
-
-
-def _generated_metadata(pair: Pair) -> DocMetadata:
-    title = pair.title or pair.md_path.stem
-    summary = pair.summary or f"Generated schema reference for {title}."
-    doc_id = "architecture.schema." + pair.md_path.stem.lower()
-    systems = ["architecture", "database", "docs-governance"]
-    path_text = pair.md_path.as_posix().lower()
-    if "billing" in path_text:
-        systems.append("billing")
-    if "integration" in path_text:
-        systems.append("integrations")
-    if "auth" in path_text or "fga" in path_text:
-        systems.append("authz")
-    return DocMetadata.model_validate(
-        {
-            "doc_id": doc_id,
-            "title": title,
-            "section": pair.section,
-            "type": "reference",
-            "doc_kind": "schema_reference",
-            "status": "generated",
-            "sync_mode": "generated",
-            "owners": [{"team": "docs-platform"}],
-            "created_at": "2026-05-20",
-            "last_updated": "2026-05-20",
-            "last_reviewed_at": "2026-05-20",
-            "review_due_at": "2026-06-20",
-            "review_cadence": "30d",
-            "human_summary": summary,
-            "machine_summary": summary,
-            "source_of_truth": "manifest_generated_metadata",
-            "generated_from": "generated schema source",
-            "audiences": ["engineer", "agent"],
-            "systems": sorted(systems),
-            "related_docs": {
-                "implements": [],
-                "depends_on": [],
-                "governed_by": [],
-                "verified_by": [],
-                "supersedes": [],
-                "superseded_by": [],
-                "related_to": [],
-            },
-            "disclosure_group": "reference",
-            "source_paths": {
-                "md": _as_posix(pair.md_path),
-                "html": _as_posix(pair.html_path),
-            },
-            "metadata_quality": {
-                "state": "needs_human_review",
-                "inferred_from": [
-                    MANIFEST_NAME,
-                    "existing frontmatter",
-                    "generated schema output",
-                ],
-                "review_required_fields": [
-                    "owners",
-                    "systems",
-                    "related_docs",
-                    "machine_summary",
-                ],
-            },
-            "changelog": [
-                {
-                    "date": "2026-05-20",
-                    "author": "docs-metadata-backfill",
-                    "change_type": "generated_refresh",
-                    "summary": (
-                        "Generated metadata from the schema docs manifest for the "
-                        "current database schema reference."
-                    ),
-                    "content_changed": False,
-                    "reviewers": [],
-                    "related_pr": None,
-                }
-            ],
-        }
-    )
-
-
 def _metadata_dict(metadata: DocMetadata) -> dict[str, Any]:
     return metadata.model_dump(mode="json", exclude_none=True)
 
 
-def _metadata_without_source_paths(metadata: DocMetadata) -> dict[str, Any]:
-    data = _metadata_dict(metadata)
-    data.pop("source_paths", None)
-    return data
+def _load_doc_metadata(repo_root: Path, md_path: Path) -> DocMetadata | None:
+    """Parse and validate one doc's frontmatter.
+
+    Returns ``None`` when the file carries no frontmatter at all; raises when
+    frontmatter is present but malformed or fails the ``DocMetadata`` contract.
+    """
+    raw_metadata = _parse_markdown_metadata((repo_root / md_path).read_text())
+    if not raw_metadata:
+        return None
+    return DocMetadata.model_validate(raw_metadata)
 
 
-def _add_validation_failure(
-    failures: list[CheckFailure],
-    *,
-    code: str,
-    path: str,
-    paired_path: str | None,
-    message: str,
-    hint: str,
-) -> None:
-    failures.append(
-        CheckFailure(
-            code=code,
-            path=path,
-            paired_path=paired_path,
-            message=message,
-            hint=hint,
-        )
-    )
+def _scan_docs(repo_root: Path) -> tuple[list[tuple[Path, DocMetadata]], list[CheckFailure]]:
+    """Validate every discovered doc.
 
-
-def _validate_metadata_pair(
-    repo_root: Path,
-    pair: Pair,
-    failures: list[CheckFailure],
-    doc_ids: dict[str, str],
-) -> bool:
-    md = _as_posix(pair.md_path)
-    html = _as_posix(pair.html_path)
-    if not (repo_root / pair.md_path).exists() or not (repo_root / pair.html_path).exists():
-        return False
-
-    try:
-        html_metadata = DocMetadata.model_validate(_load_metadata_file(repo_root, pair.html_path))
-    except Exception as exc:
-        _add_validation_failure(
-            failures,
-            code="invalid_html_metadata",
-            path=html,
-            paired_path=md,
-            message=f"Invalid HTML metadata for docs pair: {html}",
-            hint=str(exc),
-        )
-        return False
-
-    try:
-        if pair.sync_mode == "generated":
-            md_metadata = _generated_metadata(pair)
-        elif pair.md_path == Path("CONSTITUTION.md"):
-            md_metadata = html_metadata
-        else:
-            md_metadata = DocMetadata.model_validate(_load_metadata_file(repo_root, pair.md_path))
-    except Exception as exc:
-        _add_validation_failure(
-            failures,
-            code="invalid_md_metadata",
-            path=md,
-            paired_path=html,
-            message=f"Invalid markdown metadata for docs pair: {md}",
-            hint=str(exc),
-        )
-        return False
-
-    if md_metadata.doc_id in doc_ids:
-        _add_validation_failure(
-            failures,
-            code="duplicate_doc_id",
-            path=md,
-            paired_path=doc_ids[md_metadata.doc_id],
-            message=f"Duplicate doc_id: {md_metadata.doc_id}",
-            hint="Choose a stable unique doc_id for exactly one page pair.",
-        )
-        return False
-    doc_ids[md_metadata.doc_id] = md
-
-    expected_source_paths = {
-        "md": md,
-        "html": html,
-    }
-    if _metadata_dict(md_metadata)["source_paths"] != expected_source_paths:
-        _add_validation_failure(
-            failures,
-            code="md_source_path_mismatch",
-            path=md,
-            paired_path=html,
-            message=f"Markdown metadata source_paths do not match manifest pair: {md}",
-            hint=f"Set source_paths.md={md} and source_paths.html={html}.",
-        )
-        return False
-
-    if _metadata_dict(html_metadata)["source_paths"] != expected_source_paths:
-        _add_validation_failure(
-            failures,
-            code="html_source_path_mismatch",
-            path=html,
-            paired_path=md,
-            message=f"HTML metadata source_paths do not match manifest pair: {html}",
-            hint=f"Set source_paths.md={md} and source_paths.html={html}.",
-        )
-        return False
-
-    if _metadata_without_source_paths(md_metadata) != _metadata_without_source_paths(html_metadata):
-        _add_validation_failure(
-            failures,
-            code="metadata_parity",
-            path=html,
-            paired_path=md,
-            message=f"HTML and Markdown logical metadata differ for docs pair: {md}",
-            hint="Mirror the canonical logical metadata on both sides of the pair.",
-        )
-        return False
-
-    return True
-
-
-def _changed_paths(repo_root: Path, since: str) -> list[str]:
-    commands = (
-        ["git", "diff", "--name-only", f"{since}...HEAD"],
-        ["git", "diff", "--name-only", since],
-    )
-    last_error = ""
-    for command in commands:
-        completed = subprocess.run(
-            command,
-            cwd=repo_root,
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-        if completed.returncode == 0:
-            changed = {line.strip() for line in completed.stdout.splitlines() if line.strip()}
-            for worktree_command in (
-                ["git", "diff", "--name-only"],
-                ["git", "diff", "--name-only", "--cached"],
-                ["git", "ls-files", "--others", "--exclude-standard"],
-            ):
-                worktree_completed = subprocess.run(
-                    worktree_command,
-                    cwd=repo_root,
-                    check=False,
-                    capture_output=True,
-                    text=True,
-                )
-                if worktree_completed.returncode != 0:
-                    continue
-                changed.update(
-                    line.strip() for line in worktree_completed.stdout.splitlines() if line.strip()
-                )
-            return sorted(changed)
-        last_error = completed.stderr.strip() or completed.stdout.strip()
-    raise RuntimeError(last_error or f"git diff failed for --since={since}")
-
-
-def _check_pairs(repo_root: Path, since: str | None = None) -> CheckResult:
-    manifest = _load_manifest(repo_root)
+    Returns ``(indexed, failures)``. Every discovered doc must carry
+    frontmatter that satisfies the ``DocMetadata`` contract, name itself in
+    ``source_paths.md``, and use a unique ``doc_id``. Anything else is a
+    failure, so ``neura docs check`` (and CI) fails on a broken doc.
+    """
+    indexed: list[tuple[Path, DocMetadata]] = []
     failures: list[CheckFailure] = []
     doc_ids: dict[str, str] = {}
-    checked_metadata = 0
 
-    path_to_pair: dict[str, Pair] = {}
-    for pair in manifest.pairs:
-        md = _as_posix(pair.md_path)
-        html = _as_posix(pair.html_path)
-        path_to_pair[md] = pair
-        path_to_pair[html] = pair
-
-        if not (repo_root / pair.md_path).exists():
+    for md_path in _discover_docs(repo_root):
+        md = _as_posix(md_path)
+        try:
+            metadata = _load_doc_metadata(repo_root, md_path)
+        except Exception as exc:
             failures.append(
                 CheckFailure(
-                    code="missing_md",
+                    code="invalid_md_metadata",
                     path=md,
-                    paired_path=html,
-                    message=f"Missing markdown file for docs pair: {md}",
-                    hint=f"Create {md} or remove its pair entry from {MANIFEST_NAME}.",
+                    message=f"Markdown frontmatter does not satisfy the docs contract: {md}",
+                    hint=str(exc),
                 )
             )
-        if not (repo_root / pair.html_path).exists():
+            continue
+        if metadata is None:
             failures.append(
                 CheckFailure(
-                    code="missing_html",
-                    path=html,
-                    paired_path=md,
-                    message=f"Missing HTML file for docs pair: {html}",
-                    hint=f"Create {html} or remove its pair entry from {MANIFEST_NAME}.",
+                    code="missing_frontmatter",
+                    path=md,
+                    message=f"Markdown doc has no frontmatter: {md}",
+                    hint=(
+                        "Add the DocMetadata frontmatter block (`uv run neura docs new` "
+                        "scaffolds one). If the file is not an authored doc, add its "
+                        "directory to EXCLUDED_DOC_DIRS with the reason."
+                    ),
                 )
             )
+            continue
 
-        if _validate_metadata_pair(repo_root, pair, failures, doc_ids):
-            checked_metadata += 1
-
-    changed = _changed_paths(repo_root, since) if since else []
-    changed_set = set(changed)
-    for changed_path in changed:
-        pair = path_to_pair.get(changed_path)
-        if pair is None:
-            continue
-        md = _as_posix(pair.md_path)
-        html = _as_posix(pair.html_path)
-        paired = html if changed_path == md else md
-        if pair.sync_mode == "generated":
-            continue
-        if pair.md_path == Path("CONSTITUTION.md") and changed_path == html:
-            continue
-        if paired not in changed_set:
+        if _as_posix(metadata.source_paths.md) != md:
             failures.append(
                 CheckFailure(
-                    code="one_sided_edit",
-                    path=changed_path,
-                    paired_path=paired,
-                    message=f"Docs pair edited on one side only: {changed_path}",
-                    hint=f"Update {paired} in the same diff.",
+                    code="md_source_path_mismatch",
+                    path=md,
+                    message=f"Markdown metadata source_paths.md does not name this file: {md}",
+                    hint=f"Set source_paths.md={md}.",
                 )
             )
+            continue
 
+        if metadata.doc_id in doc_ids:
+            failures.append(
+                CheckFailure(
+                    code="duplicate_doc_id",
+                    path=md,
+                    message=(
+                        f"Duplicate doc_id {metadata.doc_id} (also used by "
+                        f"{doc_ids[metadata.doc_id]})"
+                    ),
+                    hint="Choose a stable unique doc_id for exactly one doc.",
+                )
+            )
+            continue
+        doc_ids[metadata.doc_id] = md
+        indexed.append((md_path, metadata))
+
+    return indexed, failures
+
+
+def _check_docs(repo_root: Path) -> CheckResult:
+    indexed, failures = _scan_docs(repo_root)
     return CheckResult(
         ok=not failures,
-        checked_pairs=len(manifest.pairs),
-        checked_metadata=checked_metadata,
+        checked_docs=len(indexed) + len(failures),
+        checked_metadata=len(indexed),
         failures=failures,
-        changed_paths=changed,
     )
 
 
@@ -728,14 +416,12 @@ def _run_bun_script(repo_root: Path, script: str) -> None:
 def _render_check(result: CheckResult, output: _Format) -> None:
     payload = {
         "status": "ok" if result.ok else "failed",
-        "checked_pairs": result.checked_pairs,
+        "checked_docs": result.checked_docs,
         "checked_metadata": result.checked_metadata,
-        "changed_paths": result.changed_paths,
         "failures": [
             {
                 "code": failure.code,
                 "path": failure.path,
-                "paired_path": failure.paired_path,
                 "message": failure.message,
                 "hint": failure.hint,
             }
@@ -747,16 +433,13 @@ def _render_check(result: CheckResult, output: _Format) -> None:
         return
 
     if result.ok:
-        print(
-            "docs pairs clean "
-            f"({result.checked_pairs} pairs, {result.checked_metadata} metadata records checked)"
-        )
+        print(f"docs clean ({result.checked_docs} docs, {result.checked_metadata} indexed)")
         return
 
-    print("Docs Pair Check Failures")
-    print("Code\tPath\tPaired Path\tHint")
+    print("Docs Check Failures")
+    print("Code\tPath\tHint")
     for failure in result.failures:
-        print(f"{failure.code}\t{failure.path}\t{failure.paired_path or '-'}\t{failure.hint}")
+        print(f"{failure.code}\t{failure.path}\t{failure.hint}")
         if os.environ.get("GITHUB_ACTIONS") == "true":
             print(f"::error file={failure.path}::{failure.message} {failure.hint}")
 
@@ -764,7 +447,7 @@ def _render_check(result: CheckResult, output: _Format) -> None:
 def _slug_path(section: str, slug: str, suffix: str) -> Path:
     clean_section = _clean_path_segment(section, "section")
     clean_slug = _clean_path_segment(slug, "slug")
-    return Path("docs") / clean_section / f"{clean_slug}{suffix}"
+    return DOCS_ROOT / clean_section / f"{clean_slug}{suffix}"
 
 
 def _clean_path_segment(value: str, label: str) -> str:
@@ -780,51 +463,9 @@ def _title_from_slug(slug: str) -> str:
     return Path(slug).name.replace("-", " ").replace("_", " ").title()
 
 
-def _read_manifest_yaml(repo_root: Path) -> dict[str, Any]:
-    manifest_path = repo_root / MANIFEST_NAME
-    raw = yaml.safe_load(manifest_path.read_text()) or {}
-    if not isinstance(raw, dict):
-        raise ValueError(f"{MANIFEST_NAME} must contain a YAML mapping")
-    return raw
-
-
-def _write_manifest_yaml(repo_root: Path, data: dict[str, Any]) -> None:
-    manifest_path = repo_root / MANIFEST_NAME
-    manifest_path.write_text(
-        yaml.safe_dump(data, sort_keys=False, allow_unicode=False),
-    )
-
-
-def _ensure_new_pair(repo_root: Path, pair: Pair) -> None:
-    data = _read_manifest_yaml(repo_root)
-    pairs = data.setdefault("pairs", [])
-    if not isinstance(pairs, list):
-        raise ValueError(f"{MANIFEST_NAME}.pairs must be a list")
-
-    md = _as_posix(pair.md_path)
-    html = _as_posix(pair.html_path)
-    for item in pairs:
-        if not isinstance(item, dict):
-            raise ValueError(f"{MANIFEST_NAME}.pairs entries must be mappings")
-        if item.get("md_path") == md or item.get("html_path") == html:
-            return
-
-    pairs.append(
-        {
-            "md_path": md,
-            "html_path": html,
-            "section": pair.section,
-            "title": pair.title,
-            "summary": pair.summary,
-        }
-    )
-    _write_manifest_yaml(repo_root, data)
-
-
 def _new_doc_metadata(
     *,
     md_path: Path,
-    html_path: Path,
     section: str,
     title: str,
     summary: str,
@@ -860,13 +501,10 @@ def _new_doc_metadata(
             "related_to": [],
         },
         "disclosure_group": "reference",
-        "source_paths": {
-            "md": _as_posix(md_path),
-            "html": _as_posix(html_path),
-        },
+        "source_paths": {"md": _as_posix(md_path)},
         "metadata_quality": {
             "state": "needs_human_review",
-            "inferred_from": [MANIFEST_NAME, "neura docs new"],
+            "inferred_from": ["neura docs new"],
             "review_required_fields": [
                 "owners",
                 "systems",
@@ -879,14 +517,12 @@ def _new_doc_metadata(
                 "date": today.isoformat(),
                 "author": "neura-docs-cli",
                 "change_type": "created",
-                "summary": "Created paired Markdown and HTML documentation scaffold.",
+                "summary": "Created Markdown documentation scaffold.",
                 "content_changed": True,
                 "reviewers": [],
                 "related_pr": None,
             }
         ],
-        "order": 999,
-        "summary": summary,
     }
 
 
@@ -958,31 +594,18 @@ def _split_embedding_text(value: str, *, max_chars: int = EMBEDDING_MAX_CHARS) -
     return parts or [value[:max_chars]]
 
 
-def _load_doc_metadata(repo_root: Path, pair: Pair) -> DocMetadata:
-    if pair.sync_mode == "generated":
-        return _generated_metadata(pair)
-    if pair.md_path == Path("CONSTITUTION.md"):
-        return DocMetadata.model_validate(_load_metadata_file(repo_root, pair.html_path))
-    return DocMetadata.model_validate(_load_metadata_file(repo_root, pair.md_path))
-
-
 def _doc_records(repo_root: Path) -> list[dict[str, Any]]:
-    manifest = _load_manifest(repo_root)
+    indexed, _failures = _scan_docs(repo_root)
     records: list[dict[str, Any]] = []
-    for pair in manifest.pairs:
-        metadata = _load_doc_metadata(repo_root, pair)
-        md_path = repo_root / pair.md_path
-        raw = md_path.read_text()
-        content_hash = _sha256_text(raw)
-        metadata_dict = _metadata_dict(metadata)
+    for md_path, metadata in indexed:
+        raw = (repo_root / md_path).read_text()
         records.append(
             {
                 "metadata": metadata,
-                "metadata_dict": metadata_dict,
-                "md_path": pair.md_path,
-                "html_path": pair.html_path,
+                "metadata_dict": _metadata_dict(metadata),
+                "md_path": md_path,
                 "raw_markdown": raw,
-                "content_hash": content_hash,
+                "content_hash": _sha256_text(raw),
                 "text_excerpt": _markdown_excerpt(raw),
             }
         )
@@ -1034,7 +657,7 @@ def _extract_link_targets(repo_root: Path, record: dict[str, Any]) -> list[str]:
     candidates = re.findall(r"\[[^\]]+\]\(([^)]+)\)", raw)
     candidates.extend(
         re.findall(
-            r"`((?:docs|src|frontend|README|SETUP|CLAUDE|AGENTS)[^`]*?\.(?:md|html))`",
+            r"`((?:docs|src|frontend|README|SETUP|CLAUDE|AGENTS)[^`]*?\.md)`",
             raw,
         )
     )
@@ -1047,7 +670,7 @@ def _extract_link_targets(repo_root: Path, record: dict[str, Any]) -> list[str]:
         if target_path.is_absolute():
             continue
         if not (
-            target_path.suffix in {".md", ".html"}
+            target_path.suffix == ".md"
             or target_path.name in {"README.md", "SETUP.md", "CLAUDE.md"}
         ):
             continue
@@ -1466,34 +1089,6 @@ def _render_faq_markdown_rows(hand_authored_questions: list[dict[str, Any]]) -> 
     return "\n".join(lines) + "\n"
 
 
-def _render_faq_html_rows(hand_authored_questions: list[dict[str, Any]]) -> str:
-    """Render the FAQ block body for docs/index.html from hand-authored entries."""
-
-    if not hand_authored_questions:
-        return (
-            "<!-- Rewritten by `neura docs index build` from "
-            "`docs/_agent/questions.hand.yaml`. -->\n"
-            "<p><em>No hand-authored FAQ entries are configured yet.</em></p>\n"
-        )
-
-    def _escape(text: str) -> str:
-        return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-
-    rows: list[str] = [
-        "<!-- Rewritten by `neura docs index build` from "
-        "`docs/_agent/questions.hand.yaml`. Edit the YAML, not this table. -->",
-        '<table class="faq">',
-        "  <thead><tr><th>Question</th><th>Read in order</th></tr></thead>",
-        "  <tbody>",
-    ]
-    for entry in hand_authored_questions:
-        chain = " &rarr; ".join(f"<code>{_escape(doc_id)}</code>" for doc_id in entry["doc_ids"])
-        rows.append(f"    <tr><td>{_escape(entry['question'])}</td><td>{chain}</td></tr>")
-    rows.append("  </tbody>")
-    rows.append("</table>")
-    return "\n".join(rows) + "\n"
-
-
 def _rewrite_faq_block(text: str, *, begin: str, end: str, body: str) -> str | None:
     """Replace the contents between ``begin`` and ``end`` markers.
 
@@ -1693,9 +1288,6 @@ def _agent_artifacts(
     rewritten_md = _faq_rewritten_index_md(repo_root, hand_entries)
     if rewritten_md is not None:
         artifacts[DOCS_INDEX_MD] = rewritten_md
-    rewritten_html = _faq_rewritten_index_html(repo_root, hand_entries)
-    if rewritten_html is not None:
-        artifacts[DOCS_INDEX_HTML] = rewritten_html
 
     for record in records:
         doc_id = record["metadata"].doc_id
@@ -1721,23 +1313,6 @@ def _faq_rewritten_index_md(
     current = path.read_text()
     body = _render_faq_markdown_rows(hand_authored_questions)
     rewritten = _rewrite_faq_block(current, begin=FAQ_BEGIN_MARKER, end=FAQ_END_MARKER, body=body)
-    if rewritten is None or rewritten == current:
-        return None
-    return rewritten
-
-
-def _faq_rewritten_index_html(
-    repo_root: Path,
-    hand_authored_questions: list[dict[str, Any]],
-) -> str | None:
-    path = repo_root / DOCS_INDEX_HTML
-    if not path.exists():
-        return None
-    current = path.read_text()
-    body = _render_faq_html_rows(hand_authored_questions)
-    rewritten = _rewrite_faq_block(
-        current, begin=FAQ_BEGIN_MARKER_HTML, end=FAQ_END_MARKER_HTML, body=body
-    )
     if rewritten is None or rewritten == current:
         return None
     return rewritten
@@ -2063,7 +1638,7 @@ def _docs_index_troubleshooting_plan(repo_root: Path, task: str) -> dict[str, An
                 "title": document["title"],
                 "source_path": document["source_paths"]["md"],
                 "score": None,
-                "reason": "Documentation instructions and pair/index maintenance workflow.",
+                "reason": "Documentation instructions and index maintenance workflow.",
                 "commands": [
                     _command_template("explain", document["doc_id"], "--format json"),
                     _command_template("read", document["doc_id"], "--format json"),
@@ -2081,10 +1656,7 @@ def _docs_index_troubleshooting_plan(repo_root: Path, task: str) -> dict[str, An
         "reading_plan": reading_plan,
         "workflow": [
             "Run the read-only index check first.",
-            (
-                "Run stale and pair checks to separate index freshness from docs "
-                "metadata or pair-coupling failures."
-            ),
+            ("Run stale and docs checks to separate index freshness from docs metadata failures."),
             (
                 "Only rebuild the index after confirming the failure is stale "
                 "generated agent metadata."
@@ -2102,7 +1674,7 @@ def _docs_index_troubleshooting_plan(repo_root: Path, task: str) -> dict[str, An
                 "mutates_files": False,
             },
             {
-                "purpose": "validate markdown/html pairs and metadata parity",
+                "purpose": "validate markdown frontmatter metadata",
                 "command": _command_template("check", "--format json"),
                 "mutates_files": False,
             },
@@ -2294,9 +1866,9 @@ def _ensure_facet_coverage(
     return selected
 
 
-def cmd_check(*, since: str | None, output: _Format, repo_root: Path) -> int:
+def cmd_check(*, output: _Format, repo_root: Path) -> int:
     try:
-        result = _check_pairs(repo_root, since=since)
+        result = _check_docs(repo_root)
     except Exception as exc:
         if output == _Format.JSON:
             print(
@@ -2305,7 +1877,7 @@ def cmd_check(*, since: str | None, output: _Format, repo_root: Path) -> int:
                         "status": "error",
                         "error_code": "docs_check_error",
                         "message": str(exc),
-                        "hint": f"Fix {MANIFEST_NAME} or rerun with a valid --since ref.",
+                        "hint": "Fix the docs tree and rerun.",
                     },
                     indent=2,
                 )
@@ -2315,31 +1887,22 @@ def cmd_check(*, since: str | None, output: _Format, repo_root: Path) -> int:
         return 1
 
     _render_check(result, output)
-    return 0 if result.ok else PAIR_CHECK_FAILED
+    return 0 if result.ok else DOCS_CHECK_FAILED
 
 
 def cmd_new(*, section: str, slug: str, repo_root: Path) -> int:
-    manifest = _load_manifest(repo_root)
-    if section not in manifest.sections:
-        raise DocsCliError(f"unknown section: {section}")
-
     md_path = _slug_path(section, slug, ".md")
-    html_path = _slug_path(section, slug, ".html")
     title = _title_from_slug(slug)
     summary = f"{title}."
 
     absolute_md = repo_root / md_path
-    absolute_html = repo_root / html_path
-    for path in (absolute_md, absolute_html):
-        if path.exists():
-            print(f"{_relative(path, repo_root).as_posix()} already exists.")
-            return 1
+    if absolute_md.exists():
+        print(f"{_relative(absolute_md, repo_root).as_posix()} already exists.")
+        return 1
 
     absolute_md.parent.mkdir(parents=True, exist_ok=True)
-    absolute_html.parent.mkdir(parents=True, exist_ok=True)
     metadata = _new_doc_metadata(
         md_path=md_path,
-        html_path=html_path,
         section=section,
         title=title,
         summary=summary,
@@ -2358,38 +1921,9 @@ def cmd_new(*, section: str, slug: str, repo_root: Path) -> int:
         "| Date | Author | Kind | Summary | Content changed | Reviewers |\n"
         "|---|---|---|---|---|---|\n"
         f"| {metadata['changelog'][0]['date']} | neura-docs-cli | created | "
-        "Created paired Markdown and HTML documentation scaffold. | true |  |\n",
+        "Created Markdown documentation scaffold. | true |  |\n",
     )
-    absolute_html.write_text(
-        "<!---\n"
-        f"{metadata_block}"
-        "--->\n"
-        f"<article>\n  <h1>{title}</h1>\n"
-        '  <section aria-labelledby="page-changelog">\n'
-        '    <h2 id="page-changelog">Changelog</h2>\n'
-        "    <table>\n"
-        "      <thead><tr><th>Date</th><th>Author</th><th>Kind</th><th>Summary</th>"
-        "<th>Content changed</th><th>Reviewers</th></tr></thead>\n"
-        "      <tbody><tr>"
-        f"<td>{metadata['changelog'][0]['date']}</td>"
-        "<td>neura-docs-cli</td><td>created</td>"
-        "<td>Created paired Markdown and HTML documentation scaffold.</td>"
-        "<td>true</td><td></td></tr></tbody>\n"
-        "    </table>\n"
-        "  </section>\n"
-        "</article>\n",
-    )
-    _ensure_new_pair(
-        repo_root,
-        Pair(
-            md_path=md_path,
-            html_path=html_path,
-            section=section,
-            title=title,
-            summary=summary,
-        ),
-    )
-    print(f"created {md_path.as_posix()} and {html_path.as_posix()}")
+    print(f"created {md_path.as_posix()}")
     return 0
 
 
@@ -2403,9 +1937,9 @@ def cmd_index_build(
     hand_authored_questions_path: Path | None,
 ) -> int:
     try:
-        pair_result = _check_pairs(repo_root)
-        if not pair_result.ok:
-            raise RuntimeError("docs pair check failed; run `neura docs check --format json`")
+        check_result = _check_docs(repo_root)
+        if not check_result.ok:
+            raise RuntimeError("docs check failed; run `neura docs check --format json`")
 
         # Compute the canonical doc_id set first so we can validate hand-authored entries.
         _seed_artifacts, _seed_chunks, _seed_failures = _agent_artifacts(
@@ -2494,7 +2028,7 @@ def cmd_index_check(*, output: _Format, model: str, repo_root: Path) -> int:
         "failures": failures,
     }
     _render_json_or_table(payload, output)
-    return 0 if not failures else PAIR_CHECK_FAILED
+    return 0 if not failures else DOCS_CHECK_FAILED
 
 
 def cmd_explain(*, path_or_doc_id: str, output: _Format, repo_root: Path) -> int:
@@ -2771,13 +2305,14 @@ def register_docs_parser(subparsers: argparse._SubParsersAction[argparse.Argumen
             default=_Format.TABLE.value,
         )
 
-    check_parser = docs_subparsers.add_parser("check", help="Validate configured docs pairs")
-    check_parser.add_argument("--since", default=None, help="Git ref for same-diff pair validation")
+    check_parser = docs_subparsers.add_parser(
+        "check", help="Validate markdown doc frontmatter under docs/"
+    )
     add_format(check_parser)
     add_common(check_parser)
     check_parser.set_defaults(docs_handler=_run_check_args)
 
-    new_parser = docs_subparsers.add_parser("new", help="Scaffold a markdown/HTML docs pair")
+    new_parser = docs_subparsers.add_parser("new", help="Scaffold a markdown doc")
     new_parser.add_argument("section")
     new_parser.add_argument("slug")
     add_common(new_parser)
@@ -2885,7 +2420,7 @@ def _format_arg(args: argparse.Namespace) -> _Format:
 
 
 def _run_check_args(args: argparse.Namespace) -> int:
-    return cmd_check(since=args.since, output=_format_arg(args), repo_root=args.repo_root)
+    return cmd_check(output=_format_arg(args), repo_root=args.repo_root)
 
 
 def _run_new_args(args: argparse.Namespace) -> int:

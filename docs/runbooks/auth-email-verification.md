@@ -35,7 +35,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/runbooks/auth-email-verification.md
-  html: docs/runbooks/auth-email-verification.html
 metadata_quality:
   state: needs_human_review
   inferred_from:

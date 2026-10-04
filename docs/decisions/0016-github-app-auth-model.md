@@ -47,7 +47,6 @@ related_docs:
 disclosure_group: decisions
 source_paths:
   md: docs/decisions/0016-github-app-auth-model.md
-  html: docs/decisions/0016-github-app-auth-model.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -75,8 +74,6 @@ summary: Architecture decision — Neura authenticates to GitHub as a GitHub App
 ---
 
 # 0016. GitHub App Auth Model (vs PAT)
-
-> **Companion HTML:** [0016-github-app-auth-model.html](0016-github-app-auth-model.html)
 
 - Status: accepted
 - Decision date: 2026-Q2 (commit `b927228` — "feat(github-app): migrate from OAuth App to GitHub App (NEURA-485)", PR #53)

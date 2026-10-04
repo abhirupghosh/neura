@@ -37,7 +37,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/encyclopedia/db/tool-definitions.md
-  html: docs/encyclopedia/db/tool-definitions.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -60,8 +59,6 @@ changelog:
 ---
 
 # `tool_definitions` table
-
-> **Companion HTML:** [tool_definitions.html](tool_definitions.html)
 
 Tool catalog. Each row is a callable surface exposed to agents (file ops, shell, MCP tools, etc.) with its JSON schema + budget metadata.
 

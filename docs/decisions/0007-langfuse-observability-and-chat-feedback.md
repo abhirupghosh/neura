@@ -44,7 +44,6 @@ related_docs:
 disclosure_group: decisions
 source_paths:
   md: docs/decisions/0007-langfuse-observability-and-chat-feedback.md
-  html: docs/decisions/0007-langfuse-observability-and-chat-feedback.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -72,8 +71,6 @@ summary: Architecture decision — Langfuse is Neura's LLM observability platfor
 ---
 
 # 0007. Langfuse Observability + Chat Feedback
-
-> **Companion HTML:** [0007-langfuse-observability-and-chat-feedback.html](0007-langfuse-observability-and-chat-feedback.html)
 
 - Status: accepted
 - Decision date: 2026-Q2 (commit `c0300fe` — "feat(observability): add Langfuse tracing and chat feedback")

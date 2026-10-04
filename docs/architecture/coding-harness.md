@@ -33,7 +33,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/architecture/coding-harness.md
-  html: docs/architecture/coding-harness.html
 metadata_quality:
   state: needs_human_review
   inferred_from:

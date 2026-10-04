@@ -35,7 +35,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/encyclopedia/flows.md
-  html: docs/encyclopedia/flows.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -58,8 +57,6 @@ changelog:
 ---
 
 # Flows — Glossary
-
-> **Companion HTML:** [flows.html](flows.html)
 
 Glossary for the event-driven flow subsystem. Code lives in
 [`src/neura/flows/`][flows] (definitions) and

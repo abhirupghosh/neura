@@ -46,7 +46,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/reference/webhooks.md
-  html: docs/reference/webhooks.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -77,8 +76,6 @@ changelog:
 ---
 
 # Webhooks
-
-> **Companion HTML:** [webhooks.html](webhooks.html)
 
 Webhook intake adapters and HMAC verification. Verified deliveries fan out to
 flows (`pr_comment_reviewer`, `merge_cleanup`, …) and to downstream agent

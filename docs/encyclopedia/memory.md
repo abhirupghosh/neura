@@ -34,7 +34,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/encyclopedia/memory.md
-  html: docs/encyclopedia/memory.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -57,8 +56,6 @@ changelog:
 ---
 
 # Memory — Glossary
-
-> **Companion HTML:** [memory.html](memory.html)
 
 Glossary for the agent memory subsystem (NEURA-301). Code lives in
 [`src/neura/memory/`][mem]. Architecture:

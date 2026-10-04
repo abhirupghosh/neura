@@ -41,7 +41,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/api/slack-oauth.md
-  html: docs/api/slack-oauth.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -64,8 +63,6 @@ changelog:
 ---
 
 # Slack OAuth Router — /api/slack
-
-> **Companion HTML:** [slack-oauth.html](slack-oauth.html)
 
 Per-user Slack OAuth. Two routers — an authenticated one for status, authorize start,
 disconnect, and admin config; a public one for the OAuth callback Slack POSTs back to.

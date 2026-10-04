@@ -40,7 +40,6 @@ related_docs:
 disclosure_group: reviews
 source_paths:
   md: docs/pr/66-driver-config.md
-  html: docs/pr/66-driver-config.html
 metadata_quality:
   state: human_reviewed
   inferred_from:
@@ -111,5 +110,3 @@ half-working Postgres mode that silently accepts writes.
 Do not use PR #66 alone as evidence that Postgres is operational. The required next
 step is PR #67, which implements Postgres query execution, rewrites migrations, and
 audits repository SQL.
-
-HTML source: [66-driver-config.html](66-driver-config.html).

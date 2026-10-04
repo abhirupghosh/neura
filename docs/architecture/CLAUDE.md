@@ -33,7 +33,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/architecture/CLAUDE.md
-  html: docs/architecture/CLAUDE.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []

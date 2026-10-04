@@ -1,3 +1,74 @@
+---
+doc_id: projects.015-background-coding-harness.p0-spike-findings
+title: P0 Spike Findings — Codex CLI + ChatGPT auth, headless in Modal
+section: projects
+type: spike
+doc_kind: project_note
+status: complete
+sync_mode: manual
+owners:
+- team: platform
+created_at: '2026-05-28'
+last_updated: '2026-08-31'
+last_reviewed_at: '2026-08-31'
+review_due_at: '2026-11-29'
+review_cadence: 90d
+human_summary: 'Result of the NEURA-637 spike: Codex CLI authenticated with a ChatGPT subscription runs
+  headless inside a Modal sandbox; the only blocker to a full clone-edit-push run was the account''s usage
+  quota.'
+machine_summary: 'NEURA-637 P0 spike for epic NEURA-636 (project 015). Verdict: Codex CLI with ChatGPT OAuth
+  (~/.codex/auth.json) installs and runs headless in Modal via codex exec --json; completion blocked only
+  by account usage limits. Spike code scripts/spikes/p0_codex_modal.py (throwaway).'
+source_of_truth: markdown_frontmatter
+generated_from: null
+audiences:
+- engineer
+- agent
+systems:
+- coding-harness
+- sandbox
+related_docs:
+  implements: []
+  depends_on: []
+  governed_by: []
+  verified_by: []
+  supersedes: []
+  superseded_by: []
+  related_to:
+  - projects.015-background-coding-harness
+  - decisions.0022-modal-sandbox-coding-harness
+disclosure_group: project
+source_paths:
+  md: docs/projects/015-background-coding-harness/p0-spike-findings.md
+metadata_quality:
+  state: needs_human_review
+  inferred_from:
+  - document body
+  - git history
+  review_required_fields:
+  - owners
+  - systems
+  - related_docs
+  - machine_summary
+  - last_reviewed_at
+changelog:
+- date: '2026-05-28'
+  author: abhirup
+  change_type: created
+  summary: Created document (date from git history).
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-10-03'
+  author: docs-metadata-backfill
+  change_type: metadata_backfill
+  summary: Completed frontmatter to the DocMetadata contract when the HTML twin registry was removed;
+    metadata is inferred and needs human review.
+  content_changed: false
+  reviewers: []
+  related_pr: '407'
+---
+
 # P0 Spike Findings — Codex CLI + ChatGPT auth, headless in Modal
 
 > **Ticket:** NEURA-637 · **Epic:** NEURA-636 · **Spec:** [015 spec](spec.md) · **ADR:** [0022](../../decisions/0022-modal-sandbox-coding-harness.md)

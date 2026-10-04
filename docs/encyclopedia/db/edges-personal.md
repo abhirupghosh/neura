@@ -37,7 +37,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/encyclopedia/db/edges-personal.md
-  html: docs/encyclopedia/db/edges-personal.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -60,8 +59,6 @@ changelog:
 ---
 
 # `edges_personal` table
-
-> **Companion HTML:** [edges_personal.html](edges_personal.html)
 
 Per-user private edges between entities_personal rows.
 

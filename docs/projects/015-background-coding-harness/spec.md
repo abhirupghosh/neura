@@ -48,7 +48,6 @@ related_docs:
 disclosure_group: overview
 source_paths:
   md: docs/projects/015-background-coding-harness/spec.md
-  html: docs/projects/015-background-coding-harness/spec.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -67,7 +66,6 @@ summary: Background coding harness — Modal sandboxes running Codex CLI (ChatGP
 
 # 015 — Background Coding Harness
 
-> **Companion HTML:** [spec.html](spec.html)
 > **Governing ADR:** [0022 — Modal data plane + orchestrator-as-control-plane](../../decisions/0022-modal-sandbox-coding-harness.md)
 > **Historical epic:** NEURA-636 — phase tickets NEURA-637 (P0), NEURA-638 (P1), NEURA-639 (P2), NEURA-640 (P3), NEURA-641 (P4), NEURA-642 (P5)
 > **Source of patterns:** [ColeMurray/background-agents](https://github.com/ColeMurray/background-agents) (Open-Inspect)

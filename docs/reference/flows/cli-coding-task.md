@@ -42,7 +42,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/reference/flows/cli-coding-task.md
-  html: docs/reference/flows/cli-coding-task.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -65,8 +64,6 @@ changelog:
 ---
 
 # CLI Coding Task Flow
-
-> **Companion HTML:** [cli_coding_task.html](cli_coding_task.html)
 
 `CLICodingTaskFlow` lives in [`src/neura/flows/cli_coding_task.py`][src]. It implements `FlowDefinition.run` and is
 dispatched by `webhook_fanout` or the orchestrator when its `event_filter` matches a

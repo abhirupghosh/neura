@@ -37,7 +37,6 @@ related_docs:
 disclosure_group: procedure
 source_paths:
   md: docs/runbooks/greptile-review-loop.md
-  html: docs/runbooks/greptile-review-loop.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -62,8 +61,6 @@ summary: Runbook for the /check-pr-loop workflow — polling Greptile reviews, f
 ---
 
 # Runbook — Greptile Review Loop
-
-> **Companion HTML:** [greptile-review-loop.html](greptile-review-loop.html)
 
 ## Scope
 

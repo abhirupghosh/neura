@@ -2,7 +2,7 @@
   "embedding_failures": [],
   "review_inputs": [
     {
-      "content_hash": "5b7ef02f19017ba93f654743d4020a9827ff23a6d24ad40e3aed09c83a8726ef",
+      "content_hash": "7b7dad31746e91df7365b528eb022c45754d253f7a482f590b774ae6054fac1c",
       "doc_id": "api.admin-orchestration",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -17,7 +17,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "998e330ad2b8da0011ec796c452906be67baf091c090ee02852e69c65763ead3",
+      "content_hash": "a4284e190f75c51f7e715ddee09cec1ee4e3605c84da2ae3862b4192f8d755a1",
       "doc_id": "api.admin-purge",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -32,7 +32,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "bc10fe778f9614d970d414c5b20edaed88b56b48988a3fc87772610775c3da69",
+      "content_hash": "79bf7003e4635fb9e8aca030c5cdd41694145d5ecfe22378510cfbea20bfcd7a",
       "doc_id": "api.agent-orchestrator",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -51,7 +51,7 @@
       "review_due_at": "2026-07-02"
     },
     {
-      "content_hash": "355ed219597a47f36f9f6de3682ce2fad3a4cb086ac79b9944026ee66617efe3",
+      "content_hash": "2d57bdf65e702786fffff8541224ffb0feb93a615ce06c37c80ccfa4716551c9",
       "doc_id": "api.artifacts",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -66,7 +66,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "0932f5243566e6091e5f91ba3079c282ae40dcc26ff4a03e9b4d666d3d0bdf8c",
+      "content_hash": "ba22aea27c2f4da5a005b3d3eb4944fc80c6f2af3ee5175732e9f4734c19eb6a",
       "doc_id": "api.auth",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -81,7 +81,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "9e10b06784c7fd0a70f9019b99d938d9c9cdbf1f60bccc1ac6f59ec268bf5b5f",
+      "content_hash": "c7b16420a358b28bd288506c65f66a7cee44109b3f2d8d0f661d69eaf3f01c5d",
       "doc_id": "api.browser-tests",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -96,7 +96,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "67e337da3b799959f3fa91affc6ca3fa9edacc21f1eba77f018403b9b6e51b62",
+      "content_hash": "944b40f74aeb7226355e9e7e4f98a8e39744843013d964303edd6b2b9e859178",
       "doc_id": "api.chats",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -111,7 +111,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "9ed7696ab9347bc1944ed80f3e625098c9736b3a34f8ced5bec44987bb029f95",
+      "content_hash": "363d35a97163711767fe93539f0529bd3219015d5a26ccfdc1b0bae44c519bb5",
       "doc_id": "api.cli-sessions",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -126,7 +126,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "532fa8afffbe366d320e6c89e82247cbcb580a664f3ce749108186c949f56405",
+      "content_hash": "1ab1dda628231a9cba3c338f3e66f3df9962ca580941e7dd9a06b31447dcab9c",
       "doc_id": "api.codex-oauth",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -141,7 +141,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "782047baeb5197c53ffe740a20efd7086e9ba7c0d1a8c249fb83bb1cb3ac0d54",
+      "content_hash": "ae5218fd56cf63fd8588a09316d5b76d7f404611f8dbfbddcc6a8095ddef6f57",
       "doc_id": "api.design-system",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -156,7 +156,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "780137572f89a22f4a3371aeb92fc488e13b431677471d78ae537df5b42f0ef2",
+      "content_hash": "1851389526dea4d3c73462476ad9658dc0b657f22ec4cf9e46e00d23a2044f8d",
       "doc_id": "api.devin",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -171,7 +171,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "f94b72f193b0eeb5a179c11d89e4eb8d8b99784c177918c4ebf8d86f2f80801a",
+      "content_hash": "4845e7e422a647a1c890431550deb197075029762cf03faddacfd979d9c5ce9a",
       "doc_id": "api.entities",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -186,7 +186,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "8b787028f8ef3c78ea8193b329dc37568ef0d8f7910d2982402e058455a377f8",
+      "content_hash": "62ce65c7412d6d39464b525ec39c104a4685192ae3448c27298c4a45f30b9a95",
       "doc_id": "api.github-app",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -201,7 +201,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "00bcf63f950b26b82afc100fe2ba44965a5f6591ef25ba0e5de672c5754e32e5",
+      "content_hash": "6e60046fb99445e8b368dd1f78e44a20a69d5c298c6f4e2963eb11bdf53aa4fb",
       "doc_id": "api.github-prs",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -221,7 +221,7 @@
       "review_due_at": "2026-07-02"
     },
     {
-      "content_hash": "82c298e5bbfb8ef4525fb1c146291c7aab3f7a737a08b6ce821cd34faa64ebb8",
+      "content_hash": "ab7ed6bd755c57a88e27bdb7234b5a8e125cb6d582a43e5dfd99df7d555b1c98",
       "doc_id": "api.linear",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -236,7 +236,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "147feeee1a42009917ba0a2151650fe5f7df8564db6aa7e6233ee3d78ba5da03",
+      "content_hash": "a08a4c1a26ec61548f31e878b9a1f702d6161c0abe3919b048e95ca2e19d17ef",
       "doc_id": "api.me",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -251,7 +251,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "744c0878a230dc71dfb0a5bbc62bd9fa849f44ebfe98527febd6bada3c952e23",
+      "content_hash": "e3387bd36e20a00d0257a9ca146466a12c76a5a9b179b78746a3b762c811c2ee",
       "doc_id": "api.project-members",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -266,7 +266,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "9f947d9d6aafeb78dbe990bc292d87d0d6cfab755ff437fb28020e09ed6671ef",
+      "content_hash": "2c656165cccae4ddbc24db386e29149dd3233c002cf00b84165ad939d7d35eb4",
       "doc_id": "api.projects",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -281,7 +281,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "181741dcfeea0338c2ba088c5c67dad64290701a45b20c963f524d33a6065ee7",
+      "content_hash": "0ce30c67f706b4d78fc50ea69c5c641f78f3154ddda1490c7dd0b61b32bb7aef",
       "doc_id": "api.router",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -296,7 +296,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "9ce60bb12e17ba9cfc7f54246d3a8ecdb3aa4d3f663d73099e84bb7bd20b9c69",
+      "content_hash": "3fe5243d5c060c38343db16dd52147bbece96fc143138d20cee29342431d60fa",
       "doc_id": "api.slack-oauth",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -311,7 +311,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "f4118c1dfb487baca88fb70d66104f477cb76dd3d8716adfd4d2acd9c13ce5dc",
+      "content_hash": "e60c78928c2b25299bafd219f6b07344ee32a3b21a5479033b9ca637d0c750f2",
       "doc_id": "api.template",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -335,7 +335,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "7fc90f8e65cf1fbac42a00e55dd724b1513602d80701bc08e0296749c981184d",
+      "content_hash": "a4fcca79ff0a359eccffef8783c0160fb885a3687b0cdfa62a8252f21f8233ba",
       "doc_id": "api.webhook-github",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -350,7 +350,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "c4285d3119bbdbf05d3a2986db6aeb2ea51c47862e83799ae7c0623568e67ace",
+      "content_hash": "99a362e4c9970580c91c11720f1d757e271ac9a95fe759be3b188f58c97a76a7",
       "doc_id": "api.webhook-linear",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -365,7 +365,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "e835623c618d55705255c3da9e1e4a0419fecadd052e8a2d2a8f588bfdb14052",
+      "content_hash": "431ee72fbde19f2eb39d5431e94088b8bf91e1a2c1d0a44c9052cfa435087fd2",
       "doc_id": "api.webhook-website-inquiry",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -380,7 +380,7 @@
       "review_due_at": "2026-11-07"
     },
     {
-      "content_hash": "8561f344f4b0f684cac7ef5419eece429d52addb3a8be05bf91a204562cdcba8",
+      "content_hash": "93c2a2a8d5cf1f2ff06fdf7fa29ec4879b29653d2f319df4cc8b939ebbdaff62",
       "doc_id": "api.website-inquiries",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -395,7 +395,7 @@
       "review_due_at": "2026-11-08"
     },
     {
-      "content_hash": "501692bc543a591c9cf553f0c41ba3f9f013b4b1d2b247817e9b6ecfb608364a",
+      "content_hash": "31ff6d4e4f22223c511768f753e851e80be2f11bb2656432c8d03c90806f709b",
       "doc_id": "architecture.agent-backends",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -410,7 +410,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "a965ee183ae0ccd7b9b663793009d2b8b8f9d8ff3a582d9bcb673eaf417898ea",
+      "content_hash": "cf4b433a380a0591b8e4208d3f2d65bc0c03aee22a221bff074f00f365e32e05",
       "doc_id": "architecture.agent-orchestration",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -425,7 +425,7 @@
       "review_due_at": "2026-08-26"
     },
     {
-      "content_hash": "721867b29501ba655ac2dba328b9008b1d99c88688baeae4e8fe461388fae640",
+      "content_hash": "1de4912f7c7e139419ae56eb1cd8e46416e7611ce1e7bf6e6eb5bcef5d1b02e4",
       "doc_id": "architecture.connector-readiness",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -440,7 +440,7 @@
       "review_due_at": "2026-06-20"
     },
     {
-      "content_hash": "60ad548de4f2433ad372af0fc705da310c13eb355ac0f7f52cb687aab4683b6d",
+      "content_hash": "d8007c3923e0a2f87143792804c1fed88230071bb15013758fb4801daea7ec0b",
       "doc_id": "architecture.deployment",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -455,7 +455,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "0f0f7e9f1f102b3b5cc272b31dd85f23fd8f0a121c7b8154af28f965718bf6a6",
+      "content_hash": "8ec36b7081e70bde99869bf1a9bae71fd2137f6a6d9f9133638ce54f97ad3b18",
       "doc_id": "architecture.flow-runner",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -470,7 +470,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "98595568dfad5871189fa42c28ab423bde071881a762584092c8d079946d7206",
+      "content_hash": "38140cb076b4b796ce091cf39ee64dd21cca05923b7b05af88f1f9325c623c99",
       "doc_id": "architecture.mcp-transport",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -485,7 +485,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "edb008678ef623e0427364d3520f7ecfe226bf3ea3d1bc9300f80c5f9776a245",
+      "content_hash": "ab46bab5ba232c6c59c87043f1f3f2cba2ec51d9ea2ac6cffe1270bd743829c2",
       "doc_id": "architecture.memory-architecture",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -500,7 +500,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "477f311f07366372cb6aa98550785e9acf675e2300a73776347196ddeb02c44c",
+      "content_hash": "30ee440d775e11fbf4af8e400c98f86db1b1fe3407bc55b8d346f78cc2f69290",
       "doc_id": "architecture.observability",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -515,7 +515,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "89f00460627e9f4b63ed4c0c7dc92292bea45a49cddf4ec37c62df4042bd07ce",
+      "content_hash": "660a8c2f342720949da33027774f51dcd1f46f3ca50019e5f4b4c16c7d92d039",
       "doc_id": "architecture.org-brain",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -530,7 +530,7 @@
       "review_due_at": "2026-06-20"
     },
     {
-      "content_hash": "ab62558851efd8f2807cc482e658323e3b77a9057d51c624e3b796331711b5d2",
+      "content_hash": "fdf4df54a0fadeaf4e3f5d4914a95a2cf7cdb92300a05d1694e818bb125a49d4",
       "doc_id": "architecture.overview",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -545,7 +545,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "1e9d92597dab4aec216380aeed205496c8d125e1e604113b2f0f988952c4f294",
+      "content_hash": "f06e82a5b2ca2e4b3c30bf726737775cdd740f1a72da315757ebb396b54392bd",
       "doc_id": "architecture.postgres-cutover",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -560,7 +560,7 @@
       "review_due_at": "2026-06-20"
     },
     {
-      "content_hash": "cdd59ce21101f244d6f81753311ba0c42a88a7faa9cdacd63de7260854aac6c3",
+      "content_hash": "6c8b40b7321d0380a8d45f4f89e9b2da057d7f935906007fe6e39b3f23ff1d34",
       "doc_id": "architecture.request-lifecycle",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -575,7 +575,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "443f57016bf41e18083da09ed413f811e41f6c7064b66c84b592f2134c611842",
+      "content_hash": "68abe9da1d389e941d0c4be2866fce644903e952ce74c6aed168bb88af9abfc7",
       "doc_id": "architecture.router",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -590,7 +590,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "625d9d0d99b9e08fb355bf209793cc5ffb0f8c25dcda205299d781c4f3ec56ee",
+      "content_hash": "44704171aaf4dc9fa47e4f1d4178c80c9ed3c33a9faa0647f131b8f08687625a",
       "doc_id": "architecture.security",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -605,7 +605,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "6cec1b827e4358cbcd2555f1169842a0b03448b869d215f1e3a4a651582449d5",
+      "content_hash": "f383f36305927f09e9e0c8a5757c1221a389530b4ef9d2a0f35e86cfbebf350b",
       "doc_id": "architecture.tasks-linear-sync-stacked-prs",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -625,7 +625,7 @@
       "review_due_at": "2026-08-23"
     },
     {
-      "content_hash": "64ad8daee05200c2c02011406ba0dc16038c958a2d7038c0626cd5336a3b27f5",
+      "content_hash": "0115f7b7c1ab39558e3bbd27c190b20f6372c777ef961649d174af2167530afd",
       "doc_id": "architecture.template",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -649,7 +649,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "9c110ba1be33cb17c1ee2ef2ea48c77fe3fee079cd75f10b1fb96a1fe39e8b51",
+      "content_hash": "dfe82fdc53c93563cd1f5e0adaa32feb5e1ab556a4b48c88b4bb1366e130b220",
       "doc_id": "architecture.tenant-context-propagation",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -664,7 +664,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "25f6fc757f6458142f07500827bfca77f214513169309b71524fe0a2ae8a0049",
+      "content_hash": "34c5bde63c28b6e8c02a3a5059597d4a60f36987f8c7f210f5944d7fc389cac4",
       "doc_id": "architecture.tool-budget",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -679,7 +679,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "65c4ad6db6953648a1c9b9335dc999f06d818a0366345210d3b526b82ccd0360",
+      "content_hash": "745380aa513a32e4d5de1c56f6b91d12a3a6e0374643d1f8f5a17c065fa307af",
       "doc_id": "architecture.webhook-fanout",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -694,7 +694,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "1e1084d2068181f5520fa2d9ceaf093f133a1df58e59cb5c7dffc80358be5dff",
+      "content_hash": "bd1305ec9d427f7fc546b0b36a574681631a884d91515e772d717cfb600673cc",
       "doc_id": "decisions.0000-template",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -718,7 +718,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "e8fc1d421028361c3a6e7183bb4474da2f69d02fb080e8785c01754a3b7dcdae",
+      "content_hash": "5bbeb0c85442c4b475db176469aa21ecfd14fb587f9e043527d7d12c9253d492",
       "doc_id": "decisions.0001-agent-workbench-mcp",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -733,7 +733,7 @@
       "review_due_at": "2026-06-20"
     },
     {
-      "content_hash": "712f20776f4167554149aa2aded0b52fbdb4fbc9c8ce1c816aaa1fe0ad70c6cb",
+      "content_hash": "d34f5141113a29cc31194928209043b4c8c6ae0ba0b070d39d3f00b68d423a64",
       "doc_id": "decisions.0002-agent-backend-choice",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -748,7 +748,7 @@
       "review_due_at": "2026-08-23"
     },
     {
-      "content_hash": "eed5eb0af2344a83d4678389b71c9278c40d194b2063f2588175377ba3fdff7b",
+      "content_hash": "0235aa05482bf185945f265968dda2990d72386fb63e0660807894151699774d",
       "doc_id": "decisions.0003-mcp-transport-streamable-http",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -763,7 +763,7 @@
       "review_due_at": "2026-08-23"
     },
     {
-      "content_hash": "5802deb27d79c944d464716c47666da9b617d9fec41d2ef39133a45700b66fb3",
+      "content_hash": "faf1d31bc6ce167c3a72119a5bd43021bf42f98a7e843d07befd99051f32d945",
       "doc_id": "decisions.0004-better-auth-and-per-user-tokens",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -778,7 +778,7 @@
       "review_due_at": "2026-08-23"
     },
     {
-      "content_hash": "8602578fb85d9ea290a8891174cd85c66dd1d1f1e615c1659d46133238d4f178",
+      "content_hash": "a29f1d06626f6ff8e40d5a0ded598598d351af1e417e988233132e1d69d6cbb6",
       "doc_id": "decisions.0005-postgres-with-rls-for-multitenancy",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -793,7 +793,7 @@
       "review_due_at": "2026-08-23"
     },
     {
-      "content_hash": "a5bdb09f0ebd94adc839fd1ab0d2f6baa811f68a2715659dbfac3515c558c7cf",
+      "content_hash": "5f6ad8bc64f7a01503fffcbc4af853a48de3bd8a7cbcbd18d2186ab85dadbcfb",
       "doc_id": "decisions.0006-paired-md-html-docs",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -808,7 +808,7 @@
       "review_due_at": "2026-08-23"
     },
     {
-      "content_hash": "9ef783e8f6a7bf3b5719722b6b9fcf9745df7bdddfc9744f3d70e46fb1a7bcd2",
+      "content_hash": "3c2eb2a4201728ad87434d084644a59ffa87d3faba6739e93b93d3ddd59c213f",
       "doc_id": "decisions.0007-langfuse-observability-and-chat-feedback",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -823,7 +823,7 @@
       "review_due_at": "2026-08-23"
     },
     {
-      "content_hash": "03841f7cdb7569fad04691a92af765188a5ae73524df355038c9da35df2bcaa8",
+      "content_hash": "741fd8378766415b20612b45bb87c6e56fdb7fc8a4b8d6262515225100c84390",
       "doc_id": "decisions.0008-cloudflare-r2-for-agent-evidence",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -838,7 +838,7 @@
       "review_due_at": "2026-08-23"
     },
     {
-      "content_hash": "26d11f41c786302a00f1ef52540c4182247f010dabacb0f1e55afcb5b76ac9c3",
+      "content_hash": "1eb52896f17d061bbfa259e2e7e44774dd1ae4324a2965b6ba4954e93bcf7001",
       "doc_id": "decisions.0009-fastmcp-mounted-inside-fastapi",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -853,7 +853,7 @@
       "review_due_at": "2026-08-23"
     },
     {
-      "content_hash": "65730dc985744eff70417b349bc02aa9f3c23c85bd37153b2adb20c565ec5a59",
+      "content_hash": "fb5b205229672d89d764fad4c3616029b4cf48d13168d7b4c238424650fa8a91",
       "doc_id": "decisions.0010-design-system-nested-sections",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -868,7 +868,7 @@
       "review_due_at": "2026-08-23"
     },
     {
-      "content_hash": "c447c8c66429157d1d42a5e2724bef5c2493de65563e1749bac1e3f8452524c6",
+      "content_hash": "aeedb11014046f3094d1aead447ca6c16f05d548c3c0a2f3f070ac30f748b44e",
       "doc_id": "decisions.0011-prd-to-pr-orchestrator-subprocess",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -883,7 +883,7 @@
       "review_due_at": "2026-08-23"
     },
     {
-      "content_hash": "84757805b9ac7260a27e9e116283fd105cf536c20dcad419ca1b5f6a6dce4cd1",
+      "content_hash": "e8e447db5a22bdcb9c93a9ebf8bbef43888ba17e7acc943f3ec2b04d05269256",
       "doc_id": "decisions.0012-three-layer-docs-schema-rule",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -898,7 +898,7 @@
       "review_due_at": "2026-08-23"
     },
     {
-      "content_hash": "00dbc863aa27f781bbca0cd874690ab7945430721bdac4e9f6d55feb0a9a8cd2",
+      "content_hash": "eac1295f78b24104930b904a12bdc92bbde0b50501590be6b2e45a6e4952782c",
       "doc_id": "decisions.0013-postgres-cutover-from-mysql",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -913,7 +913,7 @@
       "review_due_at": "2026-08-23"
     },
     {
-      "content_hash": "cf8495d4a88872ab3871bd22f0431fc8e7d38e25a14fe383a82c539e5ba7fbf5",
+      "content_hash": "b7bf4063f89ce2e2c2f0f76f0d0ca50221ce901779ad5f399b3314312301c41d",
       "doc_id": "decisions.0014-infisical-secrets-management",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -928,7 +928,7 @@
       "review_due_at": "2026-08-23"
     },
     {
-      "content_hash": "e6aca50501add524d453329c86ab6c3a18ea4064a743c9b283ceb8f2e3cac84d",
+      "content_hash": "ed8410eb4183bf62e2dc02ed744baf7cd2fb7f117ebebc9c8492c12b62c82078",
       "doc_id": "decisions.0015-slack-socket-mode-opt-in",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -943,7 +943,7 @@
       "review_due_at": "2026-08-23"
     },
     {
-      "content_hash": "4123a33169397c78bab8f4f863c821d32bbb3c2321a3ea8469269e23ad87eb71",
+      "content_hash": "e9d8e31f278f4dadfaec2ee1dcb6dd00da0d8d5862910e7ce8ee8ea4708e1d81",
       "doc_id": "decisions.0016-github-app-auth-model",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -958,7 +958,51 @@
       "review_due_at": "2026-08-23"
     },
     {
-      "content_hash": "8bf7775463cc55b7ae6740c852e13540f375d8c85f4a9b48c295e2eb7e820e66",
+      "content_hash": "5834b1fe6202163fc195aa48e0ffc83cf396e7c4d5aeaa5818efd98375dbc522",
+      "doc_id": "decisions.0017-ticket-claim-ownership",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-05-26",
+      "metadata_quality": {
+        "inferred_from": [
+          "user-confirmed decision (2026-05-26 conversation)"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-08-26"
+    },
+    {
+      "content_hash": "f755975ff696df01f1e22f8c0dcef84a91de4c0f3a63819267aabd46cc16cd64",
+      "doc_id": "decisions.0018-long-running-mcp-tools",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-05-26",
+      "metadata_quality": {
+        "inferred_from": [
+          "user-confirmed decision (2026-05-26 conversation)"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-08-26"
+    },
+    {
+      "content_hash": "267ffa0bee51eed8514c0ecb72ff1c7ce8bb299518be2fb6084f6cd0f33c5df7",
       "doc_id": "decisions.0019-automation-run-is-a-chat",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -973,7 +1017,7 @@
       "review_due_at": "2026-08-25"
     },
     {
-      "content_hash": "488ab4fb2e34cf7ee87cad5106902bf1a493388b2ace803f350ee6f9c5556a40",
+      "content_hash": "8ab1e2571aa48b22ec3759efdfa8c9878ad8d5f6d5f3f1efe4226c849c2bf469",
       "doc_id": "decisions.0020-hybrid-automation-recipe-storage",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -988,7 +1032,154 @@
       "review_due_at": "2026-08-25"
     },
     {
-      "content_hash": "75ac1c09c019fd0667c9c469826b20fb7fc7e6dec530a2475103d8212397f2d8",
+      "content_hash": "8ad5a4ff0c34bdbfa94a12cc8adb5d196a8fb961b4c541eaae91e827ff93427e",
+      "doc_id": "decisions.0021-agent-workbench-mcp-consolidation",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-05-28",
+      "metadata_quality": {
+        "inferred_from": [
+          "existing frontmatter",
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary",
+          "last_reviewed_at"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2027-05-28"
+    },
+    {
+      "content_hash": "b3c9d4a69cad649562cb96c524ce19bf04b02c339f2751db24140c54853f42be",
+      "doc_id": "decisions.0022-modal-sandbox-coding-harness",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-05-28",
+      "metadata_quality": {
+        "inferred_from": [
+          "existing frontmatter",
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary",
+          "last_reviewed_at"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2027-05-28"
+    },
+    {
+      "content_hash": "e4fec5e9951c445fbcc176cb5d773d75a27cc76f6f28802f91da7336fa94af23",
+      "doc_id": "decisions.0023-telemetry-analytics-substrate",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-05-30",
+      "metadata_quality": {
+        "inferred_from": [
+          "existing frontmatter",
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary",
+          "last_reviewed_at"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2027-05-30"
+    },
+    {
+      "content_hash": "128ce56a48c9dbf60465e45b85d80ddbafd7449aac5858c9369e05605162832f",
+      "doc_id": "decisions.0025-hosted-documents",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-06-14",
+      "metadata_quality": {
+        "inferred_from": [
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary",
+          "last_reviewed_at"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2027-06-14"
+    },
+    {
+      "content_hash": "9248a9fc1c1c8cf421a3ee31cf74ac324a54b7e52a1d44681a152141f4b781dd",
+      "doc_id": "decisions.0026-multi-binding-project-integrations",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-06-14",
+      "metadata_quality": {
+        "inferred_from": [
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary",
+          "last_reviewed_at"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2027-06-14"
+    },
+    {
+      "content_hash": "d03589f20c6b7f41f1cd387cfe8ac79045dcbedb92c09eff1f03e8ee53512da6",
+      "doc_id": "decisions.0027-unify-postgres-databases",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-08-31",
+      "metadata_quality": {
+        "inferred_from": [
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary",
+          "last_reviewed_at"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2027-08-31"
+    },
+    {
+      "content_hash": "e3b6d6703e47fecb9bd7ac6675bb90bbe53a583fdeb1be3f36979111f0ad4baf",
       "doc_id": "decisions.0028-website-inquiry-ingest",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -1003,7 +1194,7 @@
       "review_due_at": "2026-11-07"
     },
     {
-      "content_hash": "03adf742c09c33309df3efe5fd414e9868f8383e1564a411a15c244d756ab814",
+      "content_hash": "bc0446e5b452f34d92524f249cad4b48929f3d65da5568fe5768bfa9aa7e5a82",
       "doc_id": "decisions.router",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -1018,7 +1209,55 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "97961f7dff94ff17843de699cb081cfb54dae83c704ac0c887cfffd87fb78b3d",
+      "content_hash": "3ee9d28776316ecce5d3f3d8cbb007171281ab45e57f3edd830bcdda5ee9a84d",
+      "doc_id": "design-system-unification.inventory",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-08-06",
+      "metadata_quality": {
+        "inferred_from": [
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary",
+          "last_reviewed_at"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-11-04"
+    },
+    {
+      "content_hash": "a77d09334d077b2a736e67acd1e38f5615ea4d8ae1fc58a04b8c1b75ff05c97c",
+      "doc_id": "design-system-unification.readme",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-08-06",
+      "metadata_quality": {
+        "inferred_from": [
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary",
+          "last_reviewed_at"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-11-04"
+    },
+    {
+      "content_hash": "39deb607197b27822a7e6d1b154f68320b6efc49d8da0436413086a5215dc4c3",
       "doc_id": "docs.architecture.coding-harness",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -1041,7 +1280,7 @@
       "review_due_at": "2026-06-28"
     },
     {
-      "content_hash": "4b34d6e1f6cf16e6db5e54b7503e1f64380bf3e3da66901c04c85ea267ae9862",
+      "content_hash": "652726b47eb6198a1f53e9c7f7887f2c72b7fe05fc5a8e3fc4d06d6d89c9083f",
       "doc_id": "docs.claude",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -1065,7 +1304,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "1780f1078a12b347991cc9d46f7a57d8a24030c8ca5b92e68101033b109bde67",
+      "content_hash": "a7903c07282df216913823c11667472dee2b756dd93096c366f2b132cba3111e",
       "doc_id": "docs.index",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -1089,7 +1328,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "67730bf284837cecfd1c600dc825d8a675edbfd61ce219b7ab5c6ad5ff7dc488",
+      "content_hash": "ca517c1dd2b01e405921df8b16e876907102021df5b436b9be99defa0202d63f",
       "doc_id": "docs.runbooks.auth-email-verification",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -1112,7 +1351,7 @@
       "review_due_at": "2026-12-20"
     },
     {
-      "content_hash": "e669c02ee83354f735b97aff20b614aa9d507b54a0c2f60194e5e13add3b9451",
+      "content_hash": "4944d023095930104317b118a211d8ce8cd1f59c7ca19f285328265f2b8d6796",
       "doc_id": "docs.runbooks.github-review-comment-backfill",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -1135,7 +1374,56 @@
       "review_due_at": "2026-12-20"
     },
     {
-      "content_hash": "5c2157dcf5f9544d84ff441f45f349e13c42081b07a7030235981a441cbb1964",
+      "content_hash": "274e1a9d8bb500f15b8e306e23b1ca36f2fc43e80a323f998ad562717aab0637",
+      "doc_id": "docs.telemetry-analytics",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-05-31",
+      "metadata_quality": {
+        "inferred_from": [
+          "existing frontmatter",
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-08-30"
+    },
+    {
+      "content_hash": "7bba63a656a2b8a7cec5a30df7b99fff496ad1769dbfe2ca49bff449e18763ae",
+      "doc_id": "docs.telemetry-ingest",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-09-24",
+      "metadata_quality": {
+        "inferred_from": [
+          "existing frontmatter",
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary",
+          "last_reviewed_at"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-12-23"
+    },
+    {
+      "content_hash": "e4e20ae94c96c3ca55aaad3cbc6790f190136d8f8f72a21c645d883d4a717e19",
       "doc_id": "encyclopedia.agent-orchestration",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -1150,7 +1438,7 @@
       "review_due_at": "2026-08-26"
     },
     {
-      "content_hash": "3e9ba14e02aa132a46f3ecec104b15098eba777ee2275a57cffad017978d48db",
+      "content_hash": "cf80a9b2f898955d45ea98ecf91e3b9481d50effdfe019bf9b097877008df011",
       "doc_id": "encyclopedia.agents",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -1165,7 +1453,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "8870bd7aee53288859aa5a697ba4b4406ba3deb12740443779af4c0ff6657439",
+      "content_hash": "13e87a0d83cda497b12ce1d51a44abb4c805acbd648a51b688a6b956ef7475c4",
       "doc_id": "encyclopedia.auth",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -1180,7 +1468,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "bb53b6a0ef526c9a97b70ef8433c63d5e518b93e9289bcbfe97bc4729f882bed",
+      "content_hash": "f7ba58114fd8889c87688d3c028847168ef1595ed683a02f65b40817088f1800",
       "doc_id": "encyclopedia.db.agent-actions",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -1195,7 +1483,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "70bb9ee7c98479bf3fb855f78a8e69bfbd81c8e6b18e8aaad2386b498811052b",
+      "content_hash": "28db05237923114abd4b6be6c674b2ed326467eea0ea43114f2fab03df3cb260",
       "doc_id": "encyclopedia.db.agent-sessions",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -1210,7 +1498,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "0a15f55e0193012b457216c6aa8ab220f527fb64cfeb471a7382e327e21fba7a",
+      "content_hash": "bc50dc6b2ce9948fe64ce8099396a95c9ff0e5d9ce81b69b29f8e0094190be91",
       "doc_id": "encyclopedia.db.ambiguous-reference",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -1225,7 +1513,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "fbd38a50f9574c60efe5a6d7ace7f8170ef897648250921ba42a3da20764bea2",
+      "content_hash": "18894df8b853aa0667bc2d0239d63d9d211c7aa0c493ec4447a888d12b48544b",
       "doc_id": "encyclopedia.db.artifacts",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -1240,7 +1528,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "55f65f17f364770ef79420dd6c8b357cd42440a11ff6bea87267a8ab0cfa5bbd",
+      "content_hash": "66126621baaba672fe60a0a14e2f3b5603ff134280f5be69824a82f473d294d6",
       "doc_id": "encyclopedia.db.browser-test-credentials",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -1255,7 +1543,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "883f51a4f925a068e652b7ffa4102bfcf2e163b890d8062e8e30e73782e23c59",
+      "content_hash": "7d5bc8be8c31e3aa3fcedf5defbdaa6ab65629c7072c68be00e75681cc72c929",
       "doc_id": "encyclopedia.db.browser-test-runs",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -1270,7 +1558,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "52a63f864106f4b4d9b0f8f98ed3afa67564533797b4337818089f767689badc",
+      "content_hash": "e180cabd0f91f7944389daf276a265d416fbc4ed20893169fb264ec068c7ec84",
       "doc_id": "encyclopedia.db.browser-tests",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -1285,7 +1573,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "4ac8c49e898c6f990fcaeafec8343a01fc1ad8f19a22e8f26bbb8da099c6e10c",
+      "content_hash": "badbaae42fb89c5a8b7d72363fe09635c8f7b0b8059e0b789a0daacf603df365",
       "doc_id": "encyclopedia.db.conversation-message-feedback",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -1300,7 +1588,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "a11619820037883ed94e0e7971972be4421d9224594ec1d47d02e43086a3c849",
+      "content_hash": "6cffb551a660bfac0c27cfc750a822598bd16ede398825f8e7f2313bb1cc0118",
       "doc_id": "encyclopedia.db.conversation-messages",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -1315,7 +1603,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "7a6e1cc8b0c76b5b0d89e09e0473da8bcbb886fb0398ebdedb85b2075814ffac",
+      "content_hash": "1f5aa67ddb476ce7c0e62c217bb623354b9ccc9461ab52140e90f6b4dca61dbe",
       "doc_id": "encyclopedia.db.conversations",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -1330,7 +1618,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "3701dfc05f9cf7f77408753ff61eb483169a39cfb1f943214073affcc81cf997",
+      "content_hash": "3556a739076d50e9b070811f2e7fd60cdb8f6d259e315cd04d8c1faeff6fb5a1",
       "doc_id": "encyclopedia.db.edges",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -1345,7 +1633,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "a37ed5daf05e2859e90926b49832bd5ac3d3710bc732f169092747be188ff58c",
+      "content_hash": "aade23dc45ea439414c6bfb61ffa8ce18c4bfbac599790606ce989ea9539192f",
       "doc_id": "encyclopedia.db.edges-personal",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -1360,7 +1648,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "daafbfc7f506e0ae20819d85851309f1e0caede285b698cf7e3bdb97f7ae38ee",
+      "content_hash": "1eba2e0529edcfe95d2f884a4f9519318fe0f921e5fcfc96be913706921a2646",
       "doc_id": "encyclopedia.db.enrich-queue",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -1375,7 +1663,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "60962f0f7ade94846e73ffb85f0801d044c05ad93fd2172986394a140dda6dea",
+      "content_hash": "32c60ae36345d8fc97f80a0ad9dcceaf07ddd99c3343f5539adf76431bdeb1d1",
       "doc_id": "encyclopedia.db.entities",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -1390,7 +1678,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "6c14a69d9acea315e9abadb7214ba65cb259da84e7a6d52daef9b9ab37c26cdc",
+      "content_hash": "ead281caf572f920350fd434a7dc3ce91c8da34388237703fb14cc59da3df2cb",
       "doc_id": "encyclopedia.db.entities-personal",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -1405,7 +1693,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "2dd4f753e94ab7ce1a1b9097599449eebbe1bd382bf7d2b3f2a72f2ced885df5",
+      "content_hash": "aa4425e7caf8cc37b0ccb8accef81b6ad7136364e18f38601db32812d85a0124",
       "doc_id": "encyclopedia.db.entity-audit-log",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -1420,7 +1708,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "b7c76b4d8c0c168328ee5d28f3ea894dc3ab5cf3bffbc399039c0381121448f1",
+      "content_hash": "d289c55061057840e9fc9ae00f9827ed58ab5cd4bb2be9ab4cf35a4a252ddd7c",
       "doc_id": "encyclopedia.db.fact-schema",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -1435,7 +1723,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "3f0557c4052eb0bbedc3493c6b4a3f21acbbe0c0b9627fcf97e510cf573c5f0b",
+      "content_hash": "6b47ae88c431221dd91b49f1b5e25ff55d3f1d254426bf2bca2bd69232a27eb6",
       "doc_id": "encyclopedia.db.github-app-config",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -1450,7 +1738,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "0a4ff593cf8ff50b40be3685fb865981906fecb7993ea98e8441b5ccdaa226a5",
+      "content_hash": "0a667ea3e2427731d69f994b70f8af145f4cf4acd82d9bc2d05d6b5eb700eccf",
       "doc_id": "encyclopedia.db.github-app-installations",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -1465,7 +1753,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "ce2f030a7817e2144db50b56c11cdca6c7ade36dc78e7ae738e8b807c45c2844",
+      "content_hash": "43b585d4d3da23fce85e28aabcb675f493830c02c5aa64f61cc9098ae990af08",
       "doc_id": "encyclopedia.db.github-oauth-config",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -1480,7 +1768,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "9a07933a9f0c5ca9e45079d03c1e228c047a360db2625e2863a4dcd93c410dd4",
+      "content_hash": "664a43e5019ed86812ece2d30e7040936251f3effc869dd2c8273bd389e5dcdb",
       "doc_id": "encyclopedia.db.index",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -1495,7 +1783,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "e4422e4ead896a23ae6d7a352526eb8564600a0363f699677d1efa7571b56b73",
+      "content_hash": "cb863db8e08ec18cca2cc845085ae3b33380cf8e72c9f47064778ac82d328490",
       "doc_id": "encyclopedia.db.ingest-events",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -1510,7 +1798,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "9ddefa25dfbcd85b7e513efb9afa641a9d9fc1db6e557525fd644a1618f0a400",
+      "content_hash": "2bef83a747fbcb064ca2f614751571ca0320eccf2a2214a8bb2e89ac9f1cd7fa",
       "doc_id": "encyclopedia.db.linear-issues",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -1525,7 +1813,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "a5ef2a82941a3a71106757f1b74a9bb77133e054f66f22400090a272bd02cebf",
+      "content_hash": "3dc86649b50baf15d679d0d153f786f61e46637e25b6b40b522d10004815021b",
       "doc_id": "encyclopedia.db.linear-oauth-config",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -1540,7 +1828,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "c419bcdc951aa500505174be8f4427407b68bb4cbbc0acf57e0364afb9b1776b",
+      "content_hash": "4497ccb1c1323a8b01008015b90c8fb5c4e61d51dd0b48f9d48435f84ff7d618",
       "doc_id": "encyclopedia.db.linear-teams",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -1555,7 +1843,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "dda03ceeb77ddecfa14f4a8480739c5438c165c81f46c40b4dfb0cac46115004",
+      "content_hash": "967153699ccd7dbe768f1f6fde285cf1080cf9b043390e7f741a9ca3d3b51ea2",
       "doc_id": "encyclopedia.db.linear-workflow-states",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -1570,7 +1858,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "dd058dab3f883394b4d7c5dba836cdb3650f6c5844530cff3f82b08071d2812d",
+      "content_hash": "72af46a28369b8515bea24cb12b51e8b28996976b3c7ca621dc61a48bc4235ae",
       "doc_id": "encyclopedia.db.llm-usage-events",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -1585,7 +1873,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "4c034e467c73be21c3ca8894e52ec8b4e77a7895f9da599d260a648d803dc286",
+      "content_hash": "60983bc1f65b1322ccc540c3d1f3cbcdc3f6dcacedcb0d9996c07b2ceca64af0",
       "doc_id": "encyclopedia.db.meeting-brief-deliveries",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -1600,7 +1888,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "46b032223989540c4094fb080c758a73c5dcbfcb278d15a175ac2583f533a863",
+      "content_hash": "3324edc7316e0ddd41612cba146049596a8bf1fc2df08d23ec6629a67c53d979",
       "doc_id": "encyclopedia.db.meeting-user-preferences",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -1615,7 +1903,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "dd4d923bc701de00c44753fb0ee8f2e19f72f9ef2b79e8f45221bf8cfca583f5",
+      "content_hash": "7173789e04fd4f78d000c0a541669ec34b5aeeca05518e0c07574ef3276249f7",
       "doc_id": "encyclopedia.db.memories",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -1630,7 +1918,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "fccc5a3e6915860bdebb8a9a7b51ef59dceb6d805d5048c6eeaed2f339578abb",
+      "content_hash": "6c7f43b57b554d01fdb7b30d23158985b3dd2daa3f510aae97a3da450140d4be",
       "doc_id": "encyclopedia.db.person-identifier",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -1645,7 +1933,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "a0112acdaf0ae14303bd94a66d4043d98a430f9a4d780c8a6ef4eff6fc0307be",
+      "content_hash": "95dbfe769a01ed8d223e63ea853009ca21f5d65f86439f5bf9c32df397881979",
       "doc_id": "encyclopedia.db.project-integrations",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -1660,7 +1948,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "efeebcc41985e7f84f499003dbab1e6beb2eec4cec3e7db8328c881bb3547ed4",
+      "content_hash": "923717cad47ce397433e6178b251b0e9c33851f555b217bbddc78c8c8c40c0e2",
       "doc_id": "encyclopedia.db.project-members",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -1675,7 +1963,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "d1fc1839a3fc8231b82250d4a2dd4b892b577f25479bd1cc27126d087ec8236b",
+      "content_hash": "8a07444089b9432f45e6a6dcc49128206c1cadca7acd5b76a0733bfc0c7e57af",
       "doc_id": "encyclopedia.db.projection-dependency",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -1690,7 +1978,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "013be2b38e703ad9680bb84767ed328b76ac5ee45bdf3f6141ef868f44e9fac9",
+      "content_hash": "cb25cba0d57142cfa1e9ea0dfb8a67a1ee248324eca8f27e3b0c771efe207bd8",
       "doc_id": "encyclopedia.db.projects",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -1705,7 +1993,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "f8652ee052a3908216ed562bf9ae0c520805f83123f34ebab1296d11d86d6fc1",
+      "content_hash": "1e5733893addf50bde5bff543e539e45d9dee2d1b0444460919d3a0704970029",
       "doc_id": "encyclopedia.db.redactions",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -1720,7 +2008,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "c4ba8eaf9748c27d32b44791f0e0c9a0bfb10fa4e79baead7d2ce3dce3b9b82a",
+      "content_hash": "dd9474e66ce656572f6e49bc1070cd96ba649f98320c2805645b4e55dd46482e",
       "doc_id": "encyclopedia.db.repositories",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -1735,7 +2023,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "e3236fbd6027f974ef8fbe7e651b64879890526b75ed5ee6e02b5d5aff93ca52",
+      "content_hash": "b01529c18f4a0e522f796a67e41108d18f040491ccd22175a349f669cbe60593",
       "doc_id": "encyclopedia.db.retrieval-audit-log",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -1750,7 +2038,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "c2a30a0a1890f48dfa5490e36b20ee3a1a8dc2adbcb0ce55335541f3bffa12dd",
+      "content_hash": "38402d419093afb885a24ee7ab9d40de826d2d63aa4faba942b71ac3afdc781b",
       "doc_id": "encyclopedia.db.router",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -1765,7 +2053,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "8ac0317f34ee3e39e30e0a470e1ec462fedc6d3d3ebf4ad62126abb30141edb1",
+      "content_hash": "579752c74eeae138d8586068c58e3f5be2dac72bec13f469f6197797ef90d8b2",
       "doc_id": "encyclopedia.db.skills",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -1780,7 +2068,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "f3a7e117ea46f1bc674b894a8b5c2372c2aaf61beeaa896121514b64ac3fdab7",
+      "content_hash": "1884ff778e7e0a92eb1c0072b93c7b2c2e8037f3b23bed4b7a6dbfa1da540701",
       "doc_id": "encyclopedia.db.slack-oauth-config",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -1795,7 +2083,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "6eed6665999f284be4b203f158ceea62e9d9f2a102f29cbdc31ecb92975e4b7b",
+      "content_hash": "5f361f6b47e034376c4300970bbfafa32f08b6e4e3b481881b25362b2a5aadbd",
       "doc_id": "encyclopedia.db.source-acl-state",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -1810,7 +2098,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "ae0973e9326178da9afa60a150211b740559373974575294ba39effc4b20fb3a",
+      "content_hash": "18f47f6c9513eb1701542821e6695f2491a4c5483781df9444ae8da6c46bd730",
       "doc_id": "encyclopedia.db.tasks",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -1825,7 +2113,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "fe6356a3eccf2b12399d9e5ae9603bd78072f230462b3c2ac64afc200b85b75a",
+      "content_hash": "4932db9043f18fdbf83b314ca0ab38d8566a25e8406c3d316095f8aded005b36",
       "doc_id": "encyclopedia.db.tool-definitions",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -1840,7 +2128,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "1a7ae587e75df89a1b1a85cdd5d57bf0b9eb8eef55d0f0a635b393742656944b",
+      "content_hash": "030046254f92cf019dca3b1e2e9866b1cde9cce75af9f92b88b416db99b5ce5e",
       "doc_id": "encyclopedia.db.typed-facts",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -1855,7 +2143,31 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "e65eefc2f5070cd2da7dad4cfb2f91f19af980638740d1e1ec3c5783ab448124",
+      "content_hash": "c1b5082fd1eade14b24c797ea285c95ac1ea3dded651e4338a719d3476042c60",
+      "doc_id": "encyclopedia.db.user-api-tokens",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-08-14",
+      "metadata_quality": {
+        "inferred_from": [
+          "existing frontmatter",
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-11-14"
+    },
+    {
+      "content_hash": "8d6dc6b0300593402f0fd6ab8b0ff40134dd3ade7c9b8fe07e1ece72ca3a3713",
       "doc_id": "encyclopedia.db.user-chatgpt-tokens",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -1870,7 +2182,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "9a0974e0e75853c995ac2cb36318c33371afaf4b3ea67dccf464db408242c7ec",
+      "content_hash": "6fae598c690e39489d59429387a16d04e7a6f1ef7c2f11f77fa29cff3e6fae94",
       "doc_id": "encyclopedia.db.user-devin-tokens",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -1885,7 +2197,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "54b135a00906fa7181283ea113902f69ec5e608dcf9fc9abd69304b8413dbee2",
+      "content_hash": "00b8ce2e75a717ff3d71d3f68be83c4efc1f1fa1b3813bf8cb2fd9e50e24fcb1",
       "doc_id": "encyclopedia.db.user-github-installations",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -1900,7 +2212,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "95dd21c02fea37c59c92a5aad76773e4d32985fafdb5641fc494e7a33df4bd14",
+      "content_hash": "dc0fb2fd40ce4f903339d2de6593a8e8b2089b8f3ca8e7c2c063c2f3bd6deae7",
       "doc_id": "encyclopedia.db.user-github-tokens",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -1915,7 +2227,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "64af51455c10798a1f9d8ced0a0176da11a018f161bdccfb072c0a664f82a978",
+      "content_hash": "321efe559846c4dd2b2baedabca634a5ecab887061e92995a4764471abd0ddd1",
       "doc_id": "encyclopedia.db.user-linear-tokens",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -1930,7 +2242,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "50627ac773d9a7bf0c9f83df6d1b6570ddc61af591dfaa7eb3d57fe513b7a923",
+      "content_hash": "7ac34135f34c00b12c17f26a4666dd8d8498138e42fd3c7823e3ac1b7ce1d4a3",
       "doc_id": "encyclopedia.db.user-slack-tokens",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -1945,7 +2257,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "4c70338121f4eab86b7f0f21916b4b3439d334ab8dd5dd6f42de274564b88a9e",
+      "content_hash": "cceda1a91ef375dbcff5c8d0b39f3ac418608b2b92e6dc660f13177e36657fd7",
       "doc_id": "encyclopedia.db.users",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -1960,7 +2272,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "60f2eaadd77ae0135aa879df7aa23b459eccad1ad08ca7e5a22fb3892374f0b4",
+      "content_hash": "5df86c25dafd7648337f534f7ca55115eba229c2b0a8c46e30def6d3140ff54c",
       "doc_id": "encyclopedia.flows",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -1975,7 +2287,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "a38119c8ea45fbe6993c9caf98fc5ae39b92c90156cd4a0585e244ca5e14efb8",
+      "content_hash": "5b3adc0287829918b35857348c9bcaf8a8cdac6fc5e6dcafe85c256f3d3a37d8",
       "doc_id": "encyclopedia.mcp",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -1990,7 +2302,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "d5d619be3c52e6de5b4f4045da5f2569a782aace8ae1f03a4d9f21f5867a93be",
+      "content_hash": "5bceaf74792be1bdb0306237b05a7ebc758ddb0ba0fbaeccc8e4fea49f90999e",
       "doc_id": "encyclopedia.memory",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2005,7 +2317,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "2c3e586949b0e921b035022d151cf53d5819a052b10aa53ea61962f65e8d38d7",
+      "content_hash": "10e545335a0132b1b98d6311c68d31703f356256362a3b37245435b4579aa87c",
       "doc_id": "encyclopedia.observability",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2020,7 +2332,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "8ebbadb65fa328a4507d9621f30325a872841e5443bfc8f563b83a01594cbbdc",
+      "content_hash": "14c7796b3ada3b42a69f6f8e8b480719bd23e83e04d4bea5e15bb8ba81b291ce",
       "doc_id": "encyclopedia.org-brain",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2035,7 +2347,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "038231f9b07b58a5718f42688bb2ac6272f32724cd296442b25503b556b3529e",
+      "content_hash": "fd3622cb919ab64e459e6262ff14f9e5a5a4e3cd4d01c87714154b69668a32db",
       "doc_id": "encyclopedia.router",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2050,7 +2362,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "7cf656616ed1f1bfd16c7ed8194c6afa882083aade0a8c63b1dd2adb0d2c76f0",
+      "content_hash": "f65fb22cab9d2de90cd426c2e491fc9f4862a7e8054418a99ac5a8acbd7931a7",
       "doc_id": "encyclopedia.template",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2074,7 +2386,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "49b10f8ecd055559230f599bef67fba9939d4bfd0b056e4c23c9f77623749627",
+      "content_hash": "1bec3ca55bcec80532a239b5b6ecf8dc082874dc8068c50869d16606bb0cfcef",
       "doc_id": "encyclopedia.tools-and-skills",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2089,7 +2401,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "c79ff3a0a85516972f56992b7a4d49a36633e8c63b6ddcda2cd6971c28cceeb0",
+      "content_hash": "e9349ac5834c66b1869189381798f1d1919c4cf653d15364dfcf36f3084b6cac",
       "doc_id": "encyclopedia.webhooks",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2104,7 +2416,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "680acca8999e1fccd2afbb0d56e460e0d52254ebcea70a51056e7d1b09b920e4",
+      "content_hash": "982842ac4c81aa3c4b26724289db47acd3479e628f56fb20051521b06a32f62d",
       "doc_id": "integrations.neura-mcp-claude-md-snippet",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2128,7 +2440,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "096742a65b64876aa73b0228c42436d72def231df86f3ccd70ffdbf99ae4ffcd",
+      "content_hash": "c418fc42b1d37ccc41235bab5e05a08b82813425f4815c266e8cc3b6eecd1c50",
       "doc_id": "projects.000-template",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2152,7 +2464,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "439d496572df991f9f793b4152d1310c0bc3a0c8754f5954b66be1c077fb9200",
+      "content_hash": "d251fc9bcef4474e3b2633a65687a881b4200c051e2a40ad72c3e3d674ccc747",
       "doc_id": "projects.001-postgres-cutover",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2167,7 +2479,7 @@
       "review_due_at": "2026-08-23"
     },
     {
-      "content_hash": "12b20c25a89934aa5e8b4a647ef9f010cc3ab01c9d0c97cce4e79b4d4352df11",
+      "content_hash": "1bdf67e2e8efe56b78f60427eea3f8a22f38437471fdf36911ad918fb50c4039",
       "doc_id": "projects.001-postgres-cutover.changelog",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2190,7 +2502,7 @@
       "review_due_at": "2026-06-20"
     },
     {
-      "content_hash": "24b9a600c7a0c3661288fc0d3b1c1d2ce9e48e3e63015b6d9cc89c07fb03e17b",
+      "content_hash": "324c5970243eee2a7ce728e11c515b82cf9d5f6d9ccc170cbef6afb985e842ff",
       "doc_id": "projects.002-agent-workbench",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2205,7 +2517,7 @@
       "review_due_at": "2026-08-23"
     },
     {
-      "content_hash": "a1fb15dc0a4305189625254942588acd6c979670ae8850cea067a78105092f1f",
+      "content_hash": "ca7e74ead02bcf95a45fffd2406c5d5d32284a67dcabb2b3c170bde286dbc454",
       "doc_id": "projects.003-design-system",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2220,7 +2532,7 @@
       "review_due_at": "2026-08-23"
     },
     {
-      "content_hash": "d5505caa93a534e64700791fe087b34b1a26dd2b843100b40cf3fe662673d97f",
+      "content_hash": "0cbee1e59794fa22a70b1119dfc47cf682d157ffa7edbf849e41cb08fa05836b",
       "doc_id": "projects.004-mobile-first",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2235,7 +2547,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "d834705b613dd6f0a249c6b8a0514e3b9db0cd3d020868565c43de8e45a1079c",
+      "content_hash": "f09a1bd2ec191f160fa5aac046389c095fa310a533a5464c5b6fabb76b5c526b",
       "doc_id": "projects.005-observability",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2250,7 +2562,7 @@
       "review_due_at": "2026-08-23"
     },
     {
-      "content_hash": "5b902d7cddd3ccd9169c898b9b5f8ef72d825272b3322b8ba5c3b785fe5293d4",
+      "content_hash": "423b93c0cec4ba38d0d64fbc6c48bfc60ec3fb79eb7b040ea7dd328afed577c1",
       "doc_id": "projects.006-orchestrator",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2265,7 +2577,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "4a4c74a3fda187ce2e8d80067b2311391d3cab130094e0c797126554f435637f",
+      "content_hash": "2e6f1636ccf324117128436f5ca8f6403fc8e3bcd1d5e91763081026c35be017",
       "doc_id": "projects.007-streaming",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2280,7 +2592,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "fd937faa1a323e39bb3b32c37c02814bf3127d732d0dead4b65371e33ff6a055",
+      "content_hash": "9169caeab9dcfcc7e72848a51f8a3788b61a7401b1273d66ad840049b0341cbe",
       "doc_id": "projects.008-compliance-audit",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2295,7 +2607,7 @@
       "review_due_at": "2026-08-23"
     },
     {
-      "content_hash": "627968e465e5dc48dadbce33ac59437be214c42a30f5699916d97d3623b57b18",
+      "content_hash": "3941a2ebbe58b1802ad1165c525d48ccc37729860cad65b351c100fd5004ae72",
       "doc_id": "projects.009-langfuse-integration",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2310,7 +2622,7 @@
       "review_due_at": "2026-08-23"
     },
     {
-      "content_hash": "17bba3f93bfbbd78a9e00bd458429f6f6adcf7ba2dc38dedb0b2f1533b3b2707",
+      "content_hash": "aff536d540f6b6b6f9d7e9b0261327cc4fc9e706454ad2c1ce95244b890d1c64",
       "doc_id": "projects.010-design-system-nested-sections",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2325,7 +2637,7 @@
       "review_due_at": "2026-08-23"
     },
     {
-      "content_hash": "8c25ecb823d74f4b621017a72ca3f8cfc729803cda0483f2fa1789eb390ae45a",
+      "content_hash": "03d6cd3e0f543f715b1bb777e7efd8d11db446e3bc6918fc0a5e52777f90490b",
       "doc_id": "projects.011-prd-orchestration",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2340,7 +2652,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "f37db43018f23eac480ad3aa7edf5a67be0ac5b1f226af33a11e4fe9c3ae2aea",
+      "content_hash": "e15d12e584e6e35508db0432b66269b92fc2261dece0193e6017d21cdbfe3f65",
       "doc_id": "projects.012-documentation-overhaul",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2355,7 +2667,29 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "f491baac1aeffd5bac57663fc6bded7506adb84545747cd0157527b7a2d01da7",
+      "content_hash": "91e4a334a6673e97535b6152268379ac2f8ce94edbe8afab06338d58de545f62",
+      "doc_id": "projects.013-mcp-ticket-orchestration",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-05-26",
+      "metadata_quality": {
+        "inferred_from": [
+          "user-confirmed architecture forks (2026-05-26 conversation)"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-08-26"
+    },
+    {
+      "content_hash": "5fc05e2c184813225ee6d55e2904dbbbc0188c1c6732215352307c54f9e863b7",
       "doc_id": "projects.014-automations",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2370,7 +2704,46 @@
       "review_due_at": "2026-06-26"
     },
     {
-      "content_hash": "e53c4852859c9b103a295d93f2e8333529f8fab6220c6dfc36b31eb3296f331e",
+      "content_hash": "e505c3c6d71672bdd414ad292eb1f020b85e614e572c48accd8ee8f034396b72",
+      "doc_id": "projects.015-background-coding-harness",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-05-28",
+      "metadata_quality": {
+        "inferred_from": [],
+        "review_required_fields": [],
+        "state": "human_reviewed"
+      },
+      "review_due_at": "2026-06-27"
+    },
+    {
+      "content_hash": "5634ac9f6a39763515144d1ccd59538e50cb5e6b85542a9fd6d0233bb0e4b1a9",
+      "doc_id": "projects.015-background-coding-harness.p0-spike-findings",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-08-31",
+      "metadata_quality": {
+        "inferred_from": [
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary",
+          "last_reviewed_at"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-11-29"
+    },
+    {
+      "content_hash": "3ae52aaf7ea1c6ec950cd7e4bf88c6767f3ab31dfbabc562fad7af498d68dfa5",
       "doc_id": "projects.016-neura-todo-layer",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2393,7 +2766,7 @@
       "review_due_at": "2026-06-28"
     },
     {
-      "content_hash": "827c576679885e1e188564d61ac1e6929ee4154bfe6e3ee51ca2424e43b7c4d9",
+      "content_hash": "b96aafb1101420e5e22d2caea29462d26d7819afb1d2350df6e57afb826bbaa4",
       "doc_id": "projects.017-react-score-and-page-efficiency",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2415,7 +2788,7 @@
       "review_due_at": "2026-07-02"
     },
     {
-      "content_hash": "050fb991e988fdf802c6458593e579cd3a3ce3c918d74b634d87eb66403d4bd6",
+      "content_hash": "b16d4856dc98fd7590abd937177771ffc9aa498acf5c735544995b3fa37995fe",
       "doc_id": "projects.017-react-score-and-page-efficiency.orchestration-plan",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2436,7 +2809,300 @@
       "review_due_at": "2026-07-02"
     },
     {
-      "content_hash": "5f43256b9807c14a56af6cec665872436a563c44b07de94040cc96f389c172a0",
+      "content_hash": "30ff55b7fe766707826241b33ae1e0ee8e3f4a85030fde3e31b4e5b761c4474f",
+      "doc_id": "projects.019-neura-database-views",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-06-04",
+      "metadata_quality": {
+        "inferred_from": [
+          "user direction on 2026-06-04",
+          "static inspection of telemetry, code-session, CLI-session, browser-run, project-member, and code-telemetry sources on 2026-06-04",
+          "product research into Notion database views and Linear custom views on 2026-06-04"
+        ],
+        "review_required_fields": [
+          "final product approval for the database primitive",
+          "project resolution design for telemetry and browser runs",
+          "API naming and storage schema decision",
+          "human-facing HTML companion artifact"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-07-04"
+    },
+    {
+      "content_hash": "7277aef6c2c1324dba6ae4e1d2d1fada4626526d6a67f7c0075cbde0e6cd0ee3",
+      "doc_id": "projects.027-multi-tenancy-and-hermes.decision-readiness",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-06-19",
+      "metadata_quality": {
+        "inferred_from": [
+          "existing frontmatter",
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary",
+          "last_reviewed_at"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-22"
+    },
+    {
+      "content_hash": "920f9d50206db33a8637ccff81f4eae7ec2b9f753d755c6d84dcd439c0a678e5",
+      "doc_id": "projects.027-multi-tenancy-and-hermes.discovery",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-06-16",
+      "metadata_quality": {
+        "inferred_from": [
+          "existing frontmatter",
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary",
+          "last_reviewed_at"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-22"
+    },
+    {
+      "content_hash": "6e086c3db34b7dcd4c166a14862a27995596b7f2fd46d813b2658b5b88af7150",
+      "doc_id": "projects.027-multi-tenancy-and-hermes.execution-log",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-06-19",
+      "metadata_quality": {
+        "inferred_from": [
+          "existing frontmatter",
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary",
+          "last_reviewed_at"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-22"
+    },
+    {
+      "content_hash": "5d0a74d15e3060cc32ab9651d7906c088ec0324c61a984295fdcb26a4c7a8d2c",
+      "doc_id": "projects.027-multi-tenancy-and-hermes.meeting-content-model",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-06-19",
+      "metadata_quality": {
+        "inferred_from": [
+          "existing frontmatter",
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary",
+          "last_reviewed_at"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-22"
+    },
+    {
+      "content_hash": "89fb20eb5bf6d9a28f3701b493141349040d432cff8371234228134e1116de95",
+      "doc_id": "projects.027-multi-tenancy-and-hermes.rollout-readiness",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-06-19",
+      "metadata_quality": {
+        "inferred_from": [
+          "existing frontmatter",
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary",
+          "last_reviewed_at"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-22"
+    },
+    {
+      "content_hash": "84fcf3a77dab2ccec696a4a58be193b64b2d7bcbe8d944539e21b01d0ead80e7",
+      "doc_id": "projects.028-hookdeck-gateway-and-dev-console.activation-log",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-08-04",
+      "metadata_quality": {
+        "inferred_from": [
+          "existing frontmatter",
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-11-04"
+    },
+    {
+      "content_hash": "e120461f8236a76a51a4af5e092ec78f99bc1a81a297274dbc8b7b3c392db79c",
+      "doc_id": "projects.028-hookdeck-gateway-and-dev-console.spec",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-08-04",
+      "metadata_quality": {
+        "inferred_from": [
+          "existing frontmatter",
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary",
+          "last_reviewed_at"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-08-11"
+    },
+    {
+      "content_hash": "08f5132789175883266434b96f7ca39fcc018fea884e784866c134257938eea4",
+      "doc_id": "projects.029-deployment-plane.ia-stocktake",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-08-06",
+      "metadata_quality": {
+        "inferred_from": [
+          "existing frontmatter",
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary",
+          "last_reviewed_at"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-11-04"
+    },
+    {
+      "content_hash": "f98b2ed192ff01cda91afbfc31f30afdc6ef4b7ec5ac646c9e95fdf059f949d3",
+      "doc_id": "projects.029-deployment-plane.spec",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-08-05",
+      "metadata_quality": {
+        "inferred_from": [
+          "approved deployment-plane cleanup plan (session 019fd395)"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-08-19"
+    },
+    {
+      "content_hash": "a5630fafb1fa97c873d44c5d05cb079b57543815cb14d8b1e5cef0f2285b8357",
+      "doc_id": "projects.029-deployment-plane.vision-control-room",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-08-06",
+      "metadata_quality": {
+        "inferred_from": [
+          "existing frontmatter",
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary",
+          "last_reviewed_at"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-11-04"
+    },
+    {
+      "content_hash": "b22c28fe28d27eb30d11f543f0e103b5883942e20c2bfd15b83cdd1a22c36540",
+      "doc_id": "projects.029-deployment-plane.vision-pipelines",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-08-06",
+      "metadata_quality": {
+        "inferred_from": [
+          "existing frontmatter",
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary",
+          "last_reviewed_at"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-11-04"
+    },
+    {
+      "content_hash": "4cd2030da2a3b9b34f830a87bbe1df0af66ca19c56b22340dd530f997532ae4d",
       "doc_id": "projects.030-website-inquiries",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2451,7 +3117,79 @@
       "review_due_at": "2026-09-08"
     },
     {
-      "content_hash": "6cfb4538c05754e943f41882c5578d0a0f2d57bd30c6aed1d92425f959ed9508",
+      "content_hash": "074a02a4545c24193fc747c6d3efe67e54aa0cb666486ed25f9e8e19358c4440",
+      "doc_id": "projects.032-productivity-dashboard",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-09-24",
+      "metadata_quality": {
+        "inferred_from": [
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary",
+          "last_reviewed_at"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-12-23"
+    },
+    {
+      "content_hash": "8fbf1bc564b4b41a1434313f89393b0a181dcca54f26ae61cb9bdd3d56e36f17",
+      "doc_id": "projects.033-prompt-quality-and-rework",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-09-25",
+      "metadata_quality": {
+        "inferred_from": [
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary",
+          "last_reviewed_at"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-12-24"
+    },
+    {
+      "content_hash": "9ceeddd50e5f4fc5e63591c2a440dfb2bd0f7a09b3c6b6dfd8470773500e1dd8",
+      "doc_id": "projects.033-prompt-quality-and-rework.insights-ui",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-09-25",
+      "metadata_quality": {
+        "inferred_from": [
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary",
+          "last_reviewed_at"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-12-24"
+    },
+    {
+      "content_hash": "0a268853ff3b950e81b4b1bfc26179892490b7058442d8d4859907e5a4f38cb6",
       "doc_id": "projects.router",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2466,7 +3204,7 @@
       "review_due_at": "2026-08-23"
     },
     {
-      "content_hash": "19133e016bf8e966beba6e713bec325192f2f0d20855668f9d6e211fd3f61602",
+      "content_hash": "dd7783a5f7960dcf82852fa638391c9e94209f55c25ee3a1552b61033df1115b",
       "doc_id": "reference.agents.claude-cli",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2481,7 +3219,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "c371aea140dd726eab99d42d2b8f4be88eef16320c811fb886d8c4d4e8a458c4",
+      "content_hash": "99a3167491fb6b5f92fe14acc23018529f19b58ad5ae4b9345f255315094e14e",
       "doc_id": "reference.agents.claude-sdk",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2496,7 +3234,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "78a771982e170aa09978704665b6ea1f7bc7651763d81c28ac3c763de462094f",
+      "content_hash": "1c36f969a092f4499aad19c55fc6abc4a980272b647f216bd3e93776c6cc3c7e",
       "doc_id": "reference.agents.codex",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2511,7 +3249,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "c8651d55ffe171a60610b855b0d09ee09765a3da61a6f154240a9d5386b69a41",
+      "content_hash": "aab6c2fd5fb6047ef1d035d25d5d32df9ae8f9addd112c9cfa2bfd57c37aec92",
       "doc_id": "reference.agents.openrouter-proxy",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2526,7 +3264,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "26289002a2f0813a9105ef6a0afb03577fadf43afd2aeeb0b0c481743153ab01",
+      "content_hash": "d344f71f2f15d07dbecc2a1e30102b5a2cbbe395b5fd8f9e20a8638878a4b9d5",
       "doc_id": "reference.agents.registry",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2541,7 +3279,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "add6b5a0ab7a114eeb00f615272e4a3280487241e74dc405a231c33b5ea5c477",
+      "content_hash": "dc4efa225558a690aff3f7ba3cfd31c2bfc608d88c804047d039b5c520f6be37",
       "doc_id": "reference.agents.router",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2556,7 +3294,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "d16423cd3ea8d7b61adea4d0b2b1ebb77afb85bc99b29c8e258ae9854106cad9",
+      "content_hash": "e6ba2b447994c8391b8d50909395f6d44b8befccd49acc2422a240071bf70baf",
       "doc_id": "reference.agents.session-manager",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2571,7 +3309,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "75dff1821b1dc1ce03d48b5c98236713a094d7dc63c832721e688131b581a7e7",
+      "content_hash": "3230e889a6605a240594eb7d19537070ff5199a3d9a1b07804ffdc9f0217bff4",
       "doc_id": "reference.config",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2586,7 +3324,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "7a206f6ba610caa1a58eb7c5bce937bf4b07bbf7a4af4559bfe8e65866a829c4",
+      "content_hash": "624559211463b591e81500d9f64ea508759f07e96ff581d93d1dc60dcebd611b",
       "doc_id": "reference.db.agent-orchestrator",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2601,7 +3339,7 @@
       "review_due_at": "2026-08-26"
     },
     {
-      "content_hash": "5fed7114e8ff7d2688112c7ace06be614247d2c1f711ddb9329f1c1bf8c9c272",
+      "content_hash": "5c931bf9a0cbf49bdc59bb00fdde75fb606c57af1ca6d468bc1567ec5797e75d",
       "doc_id": "reference.db.router",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2616,7 +3354,7 @@
       "review_due_at": "2026-08-26"
     },
     {
-      "content_hash": "8389a8d4c1da5185288408e761b43312a146178fc2fb38de95e42eb0e81bed68",
+      "content_hash": "73715f30a3d73b3363865c724ccd98dcf36a4f8c0c5550981ce1151f5ec2e790",
       "doc_id": "reference.flows.cli-coding-task",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2631,7 +3369,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "f742aa809b28a40437b1efa4ef9e6c8eadea383e590a04b29681d618128f7277",
+      "content_hash": "a88c0629fc7c5c6106f8d67019bcdd8572e4568eff1dc03a47854d65082b3a43",
       "doc_id": "reference.flows.coding-task",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2646,7 +3384,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "7244c3845f1bca6a78b8dad0d1cae0dc0ad2b1199e257e3d45beccb40f13e1e0",
+      "content_hash": "8735d106d31a4ecd77ab3acdbfc655e8d1d5eff6a3c966ea6129c953057f90da",
       "doc_id": "reference.flows.merge-cleanup",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2661,7 +3399,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "9ad15c86bd8155380738d4029a9b424355f75271b434e619497795e08d1a27c4",
+      "content_hash": "3d988d435f4600f73b7ebcd0801d03de373c000b74e8cff3c7e36e46948330c1",
       "doc_id": "reference.flows.pr-comment-reviewer",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2676,7 +3414,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "83f4a5679c267af0d6a567452500bdd7e5182f90c4a2b272072f2ab1340e1ede",
+      "content_hash": "1619c7360381d488f3e8510b6a1d7494c994e5695091704244db6a5712205469",
       "doc_id": "reference.flows.project-construct",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2691,7 +3429,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "cbd204c8af35e696c481e7e6aaf3f3d443379781764449319555a2ecb82192bd",
+      "content_hash": "45d1a06c49e6faa9c0b774199609450eeb5f68440ef76389b8fec52e1fa5a849",
       "doc_id": "reference.flows.review-response",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2706,7 +3444,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "7742618fa89e0f4fdfc30272c7cc95f199c3a2b14ade60714493c1b8fbc04791",
+      "content_hash": "ccfe00f61915e9df40ef426ef5c917952c6bda95f09c9053de2ead5314d5f094",
       "doc_id": "reference.flows.router",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2721,7 +3459,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "391d4d7a0ced2de16d1675cc48c3c578df31a81b674a98278f04b6c363d8a06c",
+      "content_hash": "9d68aeb962fcc871d8a4de79c0be74d9e0e86d96330f1e8ae069fd05e0356ac8",
       "doc_id": "reference.flows.slack-mention",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2736,7 +3474,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "d81101f2c137616d058fd0429506d836b4f865b34cda5e6d908eac957b3f578e",
+      "content_hash": "4b11bf1d7b67fdc72d5e7cdff4ee49114c6466bab293678ac8092cba4200ac92",
       "doc_id": "reference.flows.slack-thread-reply",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2751,7 +3489,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "b970d39f3dccded6b144f7ad542acae390af935ad022fedd8baf22788afc26ff",
+      "content_hash": "83b7fbb7e71f455174950ef4e45b31d5dd12527df62184d1fbcfcaf4e7dd1758",
       "doc_id": "reference.mcp.consumed-agent-memory",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2766,7 +3504,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "e711fb628cd405afaf920d79ded81db65cdf8d59ef8967d174f43c19fd712df0",
+      "content_hash": "0f9e63245dbdec24f68d3386434cac4513dd5faf8fa685ca15ce82ee19d5b78a",
       "doc_id": "reference.mcp.consumed-codex",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2781,7 +3519,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "bfe7e04e024df57e7f1316abd4d365c2a0dcd54002a2d2b36df374df981a6ac5",
+      "content_hash": "0e29b63f68be7f16ea7baca1b5f457ed78a1683d532162e450ec4eb8eaadcd9d",
       "doc_id": "reference.mcp.consumed-design-system",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2796,7 +3534,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "338cd1623a1344d8bf6156e9ed8351ed5349edc5496f678f364ea5296d3a6538",
+      "content_hash": "a2ded2ae99b33a566a7bea4df26d8d709fbc5318a7f3911c6015898a93618b63",
       "doc_id": "reference.mcp.consumed-github",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2811,7 +3549,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "fb8b7251d9ae2d968b79b22d99f82b638deaf88e3cb472dd4bcc174b73b77d25",
+      "content_hash": "5ca48da3f84e551e5c9b1f7fceeef958bd2336e5c85786713ece21c3c349151b",
       "doc_id": "reference.mcp.consumed-greptile",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2826,7 +3564,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "b487d81b711396637765004af139f9f1acac87fce2d98d84cee763a5f7b7ed3c",
+      "content_hash": "502c4d418e27ad6b446b00fbb84d0ce853c6ada576d32a66ccf5a688d709dfab",
       "doc_id": "reference.mcp.consumed-notion",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2841,7 +3579,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "d4cd30f685e5bd5f9af46f1df9ddba7b6d30293de229b0372152b6d52adfaa9e",
+      "content_hash": "e48c1ff1e15931e345f70292b3b9974a728f2005ca71ffab52600a15aff4350d",
       "doc_id": "reference.mcp.consumed-pr-evidence",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2856,7 +3594,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "c018251b554fd566a21e410aa718ec2808afdb4dab01545f857a82fd69407c82",
+      "content_hash": "f3e6136ea8c2671da126c9ef269c1705c1557c6fd315fb5cc0f76171ca1ca895",
       "doc_id": "reference.mcp.consumed-sentry",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2871,7 +3609,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "caf5fd7558ff2bb6460148dc684d6dc9aaa543d501dbfcc9fd61fe1633adc98a",
+      "content_hash": "ef597b29cc2673cffb741673257152582f2b35f24cd20ff8a5860fe402c671ff",
       "doc_id": "reference.mcp.consumed-slack",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2886,7 +3624,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "91a6d49ddb208f8a4b490ff8e4300b58ac19f6d770328d3952d6536e5ce8b502",
+      "content_hash": "5a3a9f76e64e66737a28f34f96e0f308a1ba450d11b9d9b70afffb542874fceb",
       "doc_id": "reference.mcp.hosted-agent-memory",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2901,7 +3639,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "3948833b2ab75a8f7e12fe970b8bbd81fac252cd92231b50ef4b6c0baa75bcbe",
+      "content_hash": "62b66f416e0d46c1860e732667433de56338e403b6d6dc8f408ffad63727f901",
       "doc_id": "reference.mcp.hosted-design-system",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2916,7 +3654,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "f4a5ecda6c75180983bd02749ff507e92014fce37b8a51e9ce0ee771728116aa",
+      "content_hash": "89dd19a94dcda35b864e780589d1bef04d2b00b195a976609ac83faccaa73a6c",
       "doc_id": "reference.mcp.hosted-pr-evidence",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2931,7 +3669,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "eed56dfac749e9c6c7f9f5a3ba0eecd4e7a7602331b235cc373ac4ac9b5e52fc",
+      "content_hash": "149a040997141048a0f36c6b8da3408f40735714ecfb25d3b96f012bf18ed6a8",
       "doc_id": "reference.mcp.router",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2946,7 +3684,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "0e449483deee310753004ee6f57c1211d790cf9c73543c233240af21ba07efef",
+      "content_hash": "dc4a6c93fe1298fba27bb7e055e0c3f34b0b578bac70daad1f46d76c61c609dc",
       "doc_id": "reference.memory",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2961,7 +3699,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "ef4c95b00697c8cafd9cf7e578ddcc803e74bd6add65fde115c77e7e0c93b715",
+      "content_hash": "63816c99d1cceabbef84978e019ca63751c4da2f9b5857b95aa2939a1e8194d9",
       "doc_id": "reference.router",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2976,7 +3714,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "4c52cbf021bb2b1b93bb39fc9c8b717c345cb8d40c873d1e0a9f67a1960be49d",
+      "content_hash": "28abb4d79f97033af0fc8ce411bdfc4386779399cec8bc0834f93e5887d99a43",
       "doc_id": "reference.scripts",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2991,7 +3729,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "99e61ce5fcb118aa4b5833d51a88d45d2e2576efd879e9ec4dcc979f0da86b98",
+      "content_hash": "8c3bda43705613d28d231021babd9a6e684da832fbbf5e0ab58051e596325696",
       "doc_id": "reference.skills",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -3006,7 +3744,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "1bed97ada0c5cddd82abf44dbaf02fdba1b16a92a62f1defe56431737602ea2a",
+      "content_hash": "7c76612be6a968640f46a042232cfec1e3a16cc468cd259ae3976fde80039b63",
       "doc_id": "reference.tools",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -3021,7 +3759,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "1471b3b194049f9805b64da1b97da25acda3bfae0a7ca9a2ba81f269c22293c1",
+      "content_hash": "13762eb6a4905fd322ec5fef283b3236342d54954c64b7386635ad8fc6ee5048",
       "doc_id": "reference.webhooks",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -3036,7 +3774,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "c86c84e5546e005cad95022616077ed683f64c9c32f78c88826316f71983f702",
+      "content_hash": "0f561674d3435bc3541f362d93c1f5ca462f84cf14d06d895d1904de24db9456",
       "doc_id": "reviews.pr.66-driver-config",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -3059,7 +3797,7 @@
       "review_due_at": "2026-06-20"
     },
     {
-      "content_hash": "b108291f1229f4660b5c5d66f13cc8e203fa7e22bb1625786aeb9eb2e04f3dd6",
+      "content_hash": "1fbf45d59e4236593d2ec698e08bef4076f2919bc4a07b6a0ebd9c42d47a6f97",
       "doc_id": "reviews.pr.67-migrations-and-repos",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -3082,7 +3820,7 @@
       "review_due_at": "2026-06-20"
     },
     {
-      "content_hash": "a1698883df56c8fbe4ef55f3716afceb6d36de53fa1f88b315e0da261f9c6e68",
+      "content_hash": "9e960541a01a078f04ae68fe64fa7a7667f7924887b2679abd2e9a25e2af1061",
       "doc_id": "reviews.pr.68-rls-ci-perf-auth",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -3105,7 +3843,7 @@
       "review_due_at": "2026-06-20"
     },
     {
-      "content_hash": "8596e77347297c25dc94e9c64dae811e63dfe94c558019811d17026e42d84135",
+      "content_hash": "b4d108ffcd8ed131c04344f2a14a0a824e9a56188a5c7a8407d008b0ed8cf958",
       "doc_id": "reviews.pr.69-railway-ssl",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -3128,7 +3866,7 @@
       "review_due_at": "2026-06-20"
     },
     {
-      "content_hash": "70d304941e40f26bf315b80909ad03d984c6c0af185e3413c611c329932ec959",
+      "content_hash": "bff743558e4bd53907929bef809c56fd2212033d74d28351ec9e7020d7e0ee1b",
       "doc_id": "reviews.pr.index",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -3151,7 +3889,7 @@
       "review_due_at": "2026-06-20"
     },
     {
-      "content_hash": "1f25b5c20223aa0b26b5c4e49c646e12bd7a747ec9397f308f765601c457db57",
+      "content_hash": "8ca78ee9a1eb06ba7de32df03817f050ef2d6c7ee2a26fc1786c558c435d1b0e",
       "doc_id": "runbooks.agent-e2e-testing",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -3166,7 +3904,7 @@
       "review_due_at": "2026-06-20"
     },
     {
-      "content_hash": "d214406c6947e2307de6766653f222079d4b14d52c6040e2780033205842d004",
+      "content_hash": "5ee674f2d0327d81b5708af607f60531bbcf03476f11c749c18909a1813a4fb1",
       "doc_id": "runbooks.agent-workbench-r2-setup",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -3181,7 +3919,32 @@
       "review_due_at": "2026-06-20"
     },
     {
-      "content_hash": "270df8285299eaf3e1f0e0629684107c6060f06583c348159c5d01425f0d3e63",
+      "content_hash": "c1ff75c98638dc2af8d1e1b952c39433cc4b31fee99b5d50c3a363d7481fdd7e",
+      "doc_id": "runbooks.db-unification-cutover",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-08-01",
+      "metadata_quality": {
+        "inferred_from": [
+          "existing frontmatter",
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary",
+          "last_reviewed_at"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-10-30"
+    },
+    {
+      "content_hash": "33d215562108c51083ffce0c5dfb142bfe39359fe1500c39b18d6c448d0df679",
       "doc_id": "runbooks.docs-ci-gate",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -3196,7 +3959,7 @@
       "review_due_at": "2026-08-21"
     },
     {
-      "content_hash": "dffbe3a4f068b55dd151c3d0dd7aa2f96dff73e590da23e7272603f5049e9e96",
+      "content_hash": "2ee80fc417959ba19d893e3666fd9afda6cdae4ed693f2871fed08c691f1db17",
       "doc_id": "runbooks.docs-cli-agent-index",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -3211,7 +3974,7 @@
       "review_due_at": "2026-06-20"
     },
     {
-      "content_hash": "26398227ad586244168c1f83645b1ecdf3521736341af5568caf6a9f6524cf15",
+      "content_hash": "2d6b048c948a9e6649080610ed8401b0ee4d23e40c43bffc53920bdcd9f25223",
       "doc_id": "runbooks.greptile-review-loop",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -3226,7 +3989,32 @@
       "review_due_at": "2026-08-21"
     },
     {
-      "content_hash": "382a7846b9faf9a61696f32c97f5027d9bd18cd87e40ed77f01373e84ab36279",
+      "content_hash": "9946000245eeebba6af99262b1659cf407f4e5b87e494e04b85bbd558ae3072d",
+      "doc_id": "runbooks.hookdeck-preview-webhooks",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-08-04",
+      "metadata_quality": {
+        "inferred_from": [
+          "existing frontmatter",
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary",
+          "last_reviewed_at"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-11-04"
+    },
+    {
+      "content_hash": "a1615ad553e1716fbb5273a95cbf17e38c39337f9e7a269892c6266413d00a28",
       "doc_id": "runbooks.infisical-railway-sync",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -3241,7 +4029,7 @@
       "review_due_at": "2026-06-20"
     },
     {
-      "content_hash": "5436b03539ec9c017d1a6442a7d5983b0ac4c7bf2fabee3af634f5ca9d69d06b",
+      "content_hash": "81eeef19f954f08a66681b493bc99ff17f71f68d3d90dd052c5a5bf3ee3efc73",
       "doc_id": "runbooks.langfuse-debugging",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -3256,7 +4044,7 @@
       "review_due_at": "2026-08-21"
     },
     {
-      "content_hash": "d5957c493c792b2f832ee26f4832b6ade765b3a818970d9d55557451efa22ad7",
+      "content_hash": "fea350ca207def49d2484f389403f92949c77b1cee634549543a92bfcf1fada4",
       "doc_id": "runbooks.migration-rollback",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -3271,7 +4059,7 @@
       "review_due_at": "2026-08-21"
     },
     {
-      "content_hash": "f2fab5c4ae600fb5973861fde5687786d055119bd238eff4adfe6292f7d03250",
+      "content_hash": "3c3c686c294dfca82a91590e385253bf1f382698683c244432cc7072d0ce99ac",
       "doc_id": "runbooks.mobile-e2e-execution",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -3286,7 +4074,32 @@
       "review_due_at": "2026-08-21"
     },
     {
-      "content_hash": "a52268a60c79b1f137b21b31298c1775ba9f5b7820eeac2b81db65d4546c3170",
+      "content_hash": "73f7c7c146aa31d8e3d8ff9d6941fcb0d60f84b6de6a349d3c5717d47ac56911",
+      "doc_id": "runbooks.notion-webhooks",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-08-04",
+      "metadata_quality": {
+        "inferred_from": [
+          "existing frontmatter",
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary",
+          "last_reviewed_at"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-11-04"
+    },
+    {
+      "content_hash": "c4b9e7f17127223ce6160d823b54a16fa8bca3c0cefdc3c3e6c84a23715e96ed",
       "doc_id": "runbooks.production-deploy",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -3301,7 +4114,7 @@
       "review_due_at": "2026-08-21"
     },
     {
-      "content_hash": "1645efd3855ac9ce4274f325a8f74824644247a58e9e0c87bdbd190a2fb23584",
+      "content_hash": "622cb7ca5e6e9f87cdae87eea9b71f9db442fa50ce2cf550c9d09f24c34b61f6",
       "doc_id": "runbooks.production-rollback",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -3316,7 +4129,7 @@
       "review_due_at": "2026-08-21"
     },
     {
-      "content_hash": "1b5908a090cfff948850b5fef2847ab2906450d12038b104438783be43137d9f",
+      "content_hash": "8f8cb98bca440adbcebf3391ab7659842b6232c2f43cb927518d6018423a3e08",
       "doc_id": "runbooks.railway-postgres-cutover",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -3331,7 +4144,7 @@
       "review_due_at": "2026-06-20"
     },
     {
-      "content_hash": "049039f9483385232ff705ac50ef8e80ef216116699540cc55a50227815f124e",
+      "content_hash": "45e90ab6da727f70bffad05b0257e4325f7878246d10e0896bb1c4c1c9a302ad",
       "doc_id": "runbooks.railway-preview-envs",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -3346,7 +4159,7 @@
       "review_due_at": "2026-08-27"
     },
     {
-      "content_hash": "b1c88a86f5a31cd84e28182aee2ff5d6c5c7a55b90da74e2b70e1ffa28e9be08",
+      "content_hash": "9728342900cb9c8b93d2aca7f30b75b041a48279df7178babb1c365582ae8d9d",
       "doc_id": "runbooks.railway-preview-postgres-seeding",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -3361,7 +4174,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "ea3dfde8950476f18ab6907e2cf9fa44005f61bc1cd9abcb22f039713ae389a6",
+      "content_hash": "6acfd4c6665f5ca5a80f5b912cbdaa7f587b5d5d7af0a7f3e519612b802bde2a",
       "doc_id": "runbooks.railway-private-networking",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -3383,7 +4196,7 @@
       "review_due_at": "2026-07-02"
     },
     {
-      "content_hash": "0d184badb6ceb67c2d9fb79c02695290385f2c32eb40637a1455e31a3fcfe539",
+      "content_hash": "c8e089ce7aebf111cf6b85fd367897d6fe60d4f38ad5e525c46ee08971f96701",
       "doc_id": "runbooks.rls-verification",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -3398,7 +4211,7 @@
       "review_due_at": "2026-08-21"
     },
     {
-      "content_hash": "536d36ff0d290818e18a9a9c3fe777c8e113e6db9c96b8d5e719f688d7ece094",
+      "content_hash": "cfbafc9007766195129112b0b869a559068001de2e3e4f746e5e8fb6641cdffe",
       "doc_id": "runbooks.router",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -3413,7 +4226,7 @@
       "review_due_at": "2026-08-21"
     },
     {
-      "content_hash": "536ebe0aefb76ffbff9bd03b0ea5ab35ba7d5cb1ea5e0db5a4cc0eb209426649",
+      "content_hash": "7851e1427a157177814e8f05307f28aeeb22a45fbbff6cfd2f97eb61cf7d42a7",
       "doc_id": "runbooks.secret-rotation",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -3428,7 +4241,7 @@
       "review_due_at": "2026-08-21"
     },
     {
-      "content_hash": "428d8da7745b771044f02ee8738ddeba1147def5e233c3207c5f2c7672de3fd7",
+      "content_hash": "ca6102e13051b26c651a99654e2ac6b0469a32c14656f2f862c9138bdb8d6713",
       "doc_id": "runbooks.seed-preview-postgres",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -3443,7 +4256,31 @@
       "review_due_at": "2026-08-21"
     },
     {
-      "content_hash": "5ea3185aba920b28828d38d1ecb873753501bcbbf0933db47bffa04477600a27",
+      "content_hash": "f2b81616ba509172e540d7a4d26e9e7b847023911782ba5c33964d0b92617303",
+      "doc_id": "runbooks.share-service",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-06-19",
+      "metadata_quality": {
+        "inferred_from": [
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary",
+          "last_reviewed_at"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-09-17"
+    },
+    {
+      "content_hash": "55b2379fe54af3c7f6b4b96a2c2b6721e362443836c7f91cc4058beb2597a9f8",
       "doc_id": "runbooks.smoke-mcp-tools",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -3458,7 +4295,7 @@
       "review_due_at": "2026-08-21"
     },
     {
-      "content_hash": "08aebf083e3095bed34681ffd1616184f849057fab4696488a8c8ace1c6b1179",
+      "content_hash": "1932f3d75740330aceb204ad541801ea5b65fb82399656d6af93142fdf4fa473",
       "doc_id": "runbooks.template",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -3482,7 +4319,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "2cf84acb506f452e6127d29ffb25ba38c0ab5fb32adf54defe9f9c8e169a8124",
+      "content_hash": "1a696f7375be988eb8cfac0310646e7876e667d6d24b78a52e7e5dd494c78fae",
       "doc_id": "runbooks.unified-intelligence-activation",
       "embedding_coverage": {
         "expected_chunks": 1,

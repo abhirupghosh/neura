@@ -45,7 +45,6 @@ related_docs:
 disclosure_group: decisions
 source_paths:
   md: docs/decisions/0013-postgres-cutover-from-mysql.md
-  html: docs/decisions/0013-postgres-cutover-from-mysql.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -73,8 +72,6 @@ summary: Architecture decision — Neura runs on Postgres (cutover from MySQL in
 ---
 
 # 0013. Postgres Cutover (from MySQL)
-
-> **Companion HTML:** [0013-postgres-cutover-from-mysql.html](0013-postgres-cutover-from-mysql.html)
 
 - Status: accepted
 - Decision date: 2026-Q1 (cutover PRs #66–#69; hardening #72)

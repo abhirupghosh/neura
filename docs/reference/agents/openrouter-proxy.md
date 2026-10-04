@@ -38,7 +38,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/reference/agents/openrouter-proxy.md
-  html: docs/reference/agents/openrouter-proxy.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -61,8 +60,6 @@ changelog:
 ---
 
 # OpenRouter Proxy
-
-> **Companion HTML:** [openrouter-proxy.html](openrouter-proxy.html)
 
 `OpenRouterProxy` in [`src/neura/agents/openrouter_proxy.py`][src] forwards
 OpenAI-style chat-completions to OpenRouter. Used by the chat backend when the

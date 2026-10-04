@@ -41,7 +41,6 @@ related_docs:
 disclosure_group: overview
 source_paths:
   md: docs/projects/016-neura-todo-layer/spec.md
-  html: docs/projects/016-neura-todo-layer/spec.html
 metadata_quality:
   state: needs_human_review
   inferred_from:
@@ -66,7 +65,6 @@ summary: Per-user to-do layer — event-sourced commitment schema, Slack @mentio
 
 # 016 — Neura To-Do Layer
 
-> **Companion HTML:** [spec.html](spec.html)
 > **Depends on:** [014 — Automations Primitive](../014-automations/spec.md) (brief delivery, scheduling, per-user fan-out, identity links)
 > **Governing ADRs:** none yet — Open Question proposes ADR-0023 (event-sourced commitment model). Reuses [0019 — Run = Chat](../../decisions/0019-automation-run-is-a-chat.md) for the brief.
 > **Source design:** `/office-hours` design doc (`~/.gstack/projects/abhirupghosh-neura/abhirup-feat-todo-lists-design-20260529-082210.md`, 9/10 reviewed, 2026-05-29)

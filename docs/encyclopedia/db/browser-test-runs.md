@@ -37,7 +37,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/encyclopedia/db/browser-test-runs.md
-  html: docs/encyclopedia/db/browser-test-runs.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -60,8 +59,6 @@ changelog:
 ---
 
 # `browser_test_runs` table
-
-> **Companion HTML:** [browser_test_runs.html](browser_test_runs.html)
 
 One row per run. Status tracks lifecycle (pending → running → finished/cancelled/failed). `artifacts` JSON holds video + screenshot paths inside the per-run directory.
 

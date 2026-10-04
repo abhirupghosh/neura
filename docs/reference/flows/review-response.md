@@ -41,7 +41,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/reference/flows/review-response.md
-  html: docs/reference/flows/review-response.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -64,8 +63,6 @@ changelog:
 ---
 
 # Review Response Flow
-
-> **Companion HTML:** [review_response.html](review_response.html)
 
 `ReviewResponseFlow` lives in [`src/neura/flows/review_response.py`][src]. It implements `FlowDefinition.run` and is
 dispatched by `webhook_fanout` or the orchestrator when its `event_filter` matches a
