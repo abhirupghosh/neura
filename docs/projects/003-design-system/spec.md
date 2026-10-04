@@ -39,7 +39,6 @@ related_docs:
 disclosure_group: overview
 source_paths:
   md: docs/projects/003-design-system/spec.md
-  html: docs/projects/003-design-system/spec.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -64,8 +63,6 @@ summary: "Design-system initiative — T-D1 frontend gate, canonical Postgres sc
 ---
 
 # 003. Design System (Frontend Gate + Canonical Postgres + MCP)
-
-> **Companion HTML:** [spec.html](spec.html)
 
 ## Problem
 

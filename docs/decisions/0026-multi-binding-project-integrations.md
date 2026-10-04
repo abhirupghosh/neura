@@ -1,3 +1,74 @@
+---
+doc_id: decisions.0026-multi-binding-project-integrations
+title: 0026 — Multi-binding project integrations with full fan-out and no primary
+section: decisions
+type: adr
+doc_kind: adr_madr
+status: accepted
+sync_mode: manual
+owners:
+- team: platform
+created_at: '2026-06-14'
+last_updated: '2026-06-14'
+last_reviewed_at: '2026-06-14'
+review_due_at: '2027-06-14'
+review_cadence: 365d
+human_summary: A Neura project can bind any number of GitHub repos, Linear projects, Notion workspaces,
+  and Slack channels; every binding gets full fan-out and none is primary.
+machine_summary: ADR-0026. Migration 058 drops UNIQUE (project_id, integration_type) on project_integrations
+  for a non-unique index and adds an optional label column; project_integrations rows become the single
+  source of truth, the legacy single-value columns on projects stay nullable for back-compat, and ProjectIntegrationRepository
+  gains list_by_type.
+source_of_truth: markdown_frontmatter
+generated_from: null
+audiences:
+- engineer
+- agent
+- reviewer
+systems:
+- projects
+- integrations
+- database
+related_docs:
+  implements: []
+  depends_on: []
+  governed_by: []
+  verified_by: []
+  supersedes: []
+  superseded_by: []
+  related_to: []
+disclosure_group: overview
+source_paths:
+  md: docs/decisions/0026-multi-binding-project-integrations.md
+metadata_quality:
+  state: needs_human_review
+  inferred_from:
+  - document body
+  - git history
+  review_required_fields:
+  - owners
+  - systems
+  - related_docs
+  - machine_summary
+  - last_reviewed_at
+changelog:
+- date: '2026-06-14'
+  author: abhirup
+  change_type: created
+  summary: Created document (date from git history).
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-10-03'
+  author: docs-metadata-backfill
+  change_type: metadata_backfill
+  summary: Completed frontmatter to the DocMetadata contract when the HTML twin registry was removed;
+    metadata is inferred and needs human review.
+  content_changed: false
+  reviewers: []
+  related_pr: '407'
+---
+
 # 0026 — Multi-binding project integrations with full fan-out and no primary
 
 - Status: accepted

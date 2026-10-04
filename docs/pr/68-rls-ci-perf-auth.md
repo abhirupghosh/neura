@@ -41,7 +41,6 @@ related_docs:
 disclosure_group: reviews
 source_paths:
   md: docs/pr/68-rls-ci-perf-auth.md
-  html: docs/pr/68-rls-ci-perf-auth.html
 metadata_quality:
   state: human_reviewed
   inferred_from:
@@ -113,5 +112,3 @@ migrations.
 Use this page for "how does Neura pass tenant context into Postgres?" and "where is
 the cutover perf gate defined?" For production SSL and Railway cutover steps, use
 PR #69 and `docs/railway-postgres-cutover.md`.
-
-HTML source: [68-rls-ci-perf-auth.html](68-rls-ci-perf-auth.html).

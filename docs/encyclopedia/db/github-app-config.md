@@ -40,7 +40,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/encyclopedia/db/github-app-config.md
-  html: docs/encyclopedia/db/github-app-config.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -63,8 +62,6 @@ changelog:
 ---
 
 # `github_app_config` table
-
-> **Companion HTML:** [github_app_config.html](github_app_config.html)
 
 Singleton row holding the registered GitHub App's credentials. Created by the admin via the manifest flow (`POST /api/github-app/admin/manifest`). `private_key` is used to sign JWTs that exchange for install tokens; `webhook_secret` verifies GitHub deliveries.
 

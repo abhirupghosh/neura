@@ -35,7 +35,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/runbooks/CLAUDE.md
-  html: docs/runbooks/CLAUDE.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -131,7 +130,7 @@ Neura's operational runbooks. Each follows the 4-section template (Scope / Alert
 
 | Doc | Read when… |
 |---|---|
-| [docs-ci-gate.md](docs-ci-gate.md) | The `docs` job in CI is red, or you need to recover from frontmatter drift or a missing pair (`uv run neura docs check` / `docs new`). |
+| [docs-ci-gate.md](docs-ci-gate.md) | The `docs` job in CI is red, or you need to recover from frontmatter drift (`uv run neura docs check` / `docs new`). |
 
 ## Filing rules
 

@@ -34,7 +34,6 @@ related_docs:
 disclosure_group: overview
 source_paths:
   md: docs/runbooks/_template.md
-  html: docs/runbooks/_template.html
 metadata_quality:
   state: needs_human_review
   inferred_from:
@@ -58,8 +57,6 @@ changelog:
 
 # Runbook — {{Title}}
 
-> **Companion HTML:** [_template.html](_template.html)
->
 > Copy this to `docs/runbooks/<slug>.md` (or `docs/runbooks/<area>/<slug>.md`)
 > and replace every placeholder. Steps must be numbered and individually
 > verifiable. Every step states the expected observation.

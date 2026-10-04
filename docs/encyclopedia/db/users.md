@@ -40,7 +40,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/encyclopedia/db/users.md
-  html: docs/encyclopedia/db/users.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -73,8 +72,6 @@ changelog:
 ---
 
 # `users` table
-
-> **Companion HTML:** [users.html](users.html)
 
 Authoritative user records. One row per human or agent identity. Holds Better Auth password material, the rotating per-user API token (stored as a SHA-256 fingerprint when minted via `/api/me/api-token`), and the role enum that gates admin endpoints. `agent_slot` distinguishes ambient agent identities from human users.
 

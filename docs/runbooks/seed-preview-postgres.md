@@ -39,7 +39,6 @@ related_docs:
 disclosure_group: procedure
 source_paths:
   md: docs/runbooks/seed-preview-postgres.md
-  html: docs/runbooks/seed-preview-postgres.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -64,8 +63,6 @@ summary: Runbook for seeding a Railway preview environment's Postgres with users
 ---
 
 # Runbook — Seed Preview Postgres
-
-> **Companion HTML:** [seed-preview-postgres.html](seed-preview-postgres.html)
 
 ## Scope
 

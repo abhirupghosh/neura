@@ -38,7 +38,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/encyclopedia/db/projects.md
-  html: docs/encyclopedia/db/projects.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -61,8 +60,6 @@ changelog:
 ---
 
 # `projects` table
-
-> **Companion HTML:** [projects.html](projects.html)
 
 Project rows tie together a Linear team binding, Slack channel binding, and one or more GitHub repos through `project_integrations`. Each project has an owner_user_id (set on create).
 

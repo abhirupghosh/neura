@@ -38,7 +38,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/reference/mcp/consumed-design-system.md
-  html: docs/reference/mcp/consumed-design-system.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -61,8 +60,6 @@ changelog:
 ---
 
 # Consumed MCP — Design-System MCP (loopback consumer)
-
-> **Companion HTML:** [consumed-design-system.html](consumed-design-system.html)
 
 External MCP server neura consumes. Configured in [`mcp_servers/design-system.yaml`][cfg].
 

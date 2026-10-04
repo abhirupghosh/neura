@@ -45,7 +45,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/reference/flows/coding-task.md
-  html: docs/reference/flows/coding-task.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -68,8 +67,6 @@ changelog:
 ---
 
 # Coding Task Flow
-
-> **Companion HTML:** [coding_task.html](coding_task.html)
 
 `CodingTaskFlow` lives in [`src/neura/flows/coding_task.py`][src]. It implements `FlowDefinition.run` and is
 dispatched by `webhook_fanout` or the orchestrator when its `event_filter` matches a

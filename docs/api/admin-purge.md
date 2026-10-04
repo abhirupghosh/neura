@@ -41,7 +41,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/api/admin-purge.md
-  html: docs/api/admin-purge.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -64,8 +63,6 @@ changelog:
 ---
 
 # Admin Purge Router — /admin/purge
-
-> **Companion HTML:** [admin-purge.html](admin-purge.html)
 
 GDPR/compliance-driven user-data purge. Two endpoints — `/preview` summarizes
 the impact (which rows across which tables get deleted), and `/execute` runs

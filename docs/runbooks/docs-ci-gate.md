@@ -13,8 +13,8 @@ last_updated: '2026-10-03'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-08-21'
 review_cadence: 90d
-human_summary: Runbook for the `docs` job in `.github/workflows/ci.yml`. Diagnoses and recovers from `neura docs check` failures (frontmatter drift, missing pair) so docs invariants from project 012 stay enforced.
-machine_summary: "Docs CI gate runbook covering the `docs` job — runs `neura docs check` on every push/PR. Failure modes: frontmatter drift (missing/invalid DocMetadata field), missing pair in `.docs-pairs.yaml`. Recovery via `uv run neura docs new` for missing pairs."
+human_summary: Runbook for the `docs` job in `.github/workflows/ci.yml`. Diagnoses and recovers from `neura docs check` failures (frontmatter drift, duplicate doc_id) so docs invariants from project 012 stay enforced.
+machine_summary: "Docs CI gate runbook covering the `docs` job — runs `neura docs check` on every push/PR. Failure modes: missing/invalid DocMetadata frontmatter, source_paths.md mismatch or duplicate doc_id. Recovery via `uv run neura docs new` for new docs."
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -39,7 +39,6 @@ related_docs:
 disclosure_group: procedure
 source_paths:
   md: docs/runbooks/docs-ci-gate.md
-  html: docs/runbooks/docs-ci-gate.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -60,22 +59,22 @@ changelog:
   reviewers: []
   related_pr: null
 order: 95
-summary: Runbook for the `docs` CI job that enforces paired-docs parity and frontmatter completeness.
+summary: Runbook for the `docs` CI job that enforces frontmatter metadata.
 ---
 
 # Runbook — Docs CI Gate
-
-> **Companion HTML:** [docs-ci-gate.html](docs-ci-gate.html)
 
 ## Scope
 
 Covers the `docs` job in `.github/workflows/ci.yml`. The job runs one
 validator on every push and pull request:
 
-* `uv run neura docs check --format json` — `.docs-pairs.yaml` parity
-  (every MD page has an HTML companion), frontmatter completeness
-  against the `DocMetadata` Pydantic contract, and cross-reference
-  `doc_id` resolution.
+* `uv run neura docs check --format json` — discovers every Markdown
+  file under `docs/` (minus `EXCLUDED_DOC_DIRS` in `src/neura/docs_cli.py`:
+  generated, tool-owned, or vendored markdown), and fails on missing or
+  invalid frontmatter against the `DocMetadata` Pydantic contract, a
+  duplicate `doc_id`, or a `source_paths.md` that does not name the file.
+  There are no HTML twins and no pair registry (org docs standard §2).
 
 The job used to run a second step, `neura docs index check`, against a
 generated agent index in `docs/_agent/`. That index, its CLI commands
@@ -85,7 +84,7 @@ it, and keeping it fresh produced regen-only commits that re-ran CI.
 This is the contract enforced by project 012 (documentation overhaul).
 Without the gate, frontmatter decays silently as docs change.
 
-**In scope:** any change under `docs/` or `.docs-pairs.yaml`.
+**In scope:** any change under `docs/`.
 
 **Out of scope:** skill or agent prompt files outside `docs/`.
 
@@ -94,7 +93,7 @@ Without the gate, frontmatter decays silently as docs change.
 Reach for this runbook when:
 
 * GitHub Actions reports the `Docs` job has failed on a PR or push.
-  The failing step is **Validate docs pairs and frontmatter** —
+  The failing step is **Validate docs frontmatter** —
   `neura docs check` exit code is non-zero. The JSON output reports
   `status: "failed"` with a `failures` array.
 * A reviewer comments that they expected the gate to fire on a docs
@@ -107,11 +106,11 @@ Reproduce locally before pushing fixes:
 uv run neura docs check --format json
 ```
 
-It must exit 0. The output enumerates every failing pair.
+It must exit 0. The output enumerates every failing doc.
 
 ## Severity
 
-* **SEV-3** — single PR fails the gate; author fixes their pair before
+* **SEV-3** — single PR fails the gate; author fixes their doc before
   merging. The gate is doing its job.
   No production impact.
 * **SEV-2** — the gate is broken (e.g. `neura docs check` raises an
@@ -123,14 +122,15 @@ It must exit 0. The output enumerates every failing pair.
 
 ## Cause: frontmatter drift
 
-**Diagnosis.** The first step (`docs check`) fails with one or more
+**Diagnosis.** `docs check` fails with one or more
 entries in `failures`. Common shapes:
 
 * `field required: review_due_at` — required frontmatter key missing.
 * `doc_id 'runbooks.foo' not found` — a `related_docs` edge points at
   a doc_id that doesn't exist (typo, or the target was renamed).
-* `metadata mismatch: title` — the Markdown frontmatter and the HTML
-  metadata comment disagree on a field value.
+* `duplicate_doc_id` — two docs claim the same `doc_id`.
+* `md_source_path_mismatch` — `source_paths.md` does not name the file
+  (usually after a move or rename).
 
 **Recovery.**
 
@@ -143,36 +143,27 @@ entries in `failures`. Common shapes:
    `doc_id`, `title`, `section`, `type`, `doc_kind`, `status`,
    `audiences`, `systems`, `disclosure_group`, `source_paths`,
    `metadata_quality`, and `changelog` at minimum.
-3. **If both surfaces drifted**, update the Markdown and the HTML
-   metadata comment in the same commit. The validator compares them
-   field-by-field.
-4. **Rerun the validator** until `status: "ok"`.
+3. **Rerun the validator** until `status: "ok"`.
 
-## Cause: missing pair
+## Cause: missing frontmatter
 
-**Diagnosis.** `docs check` reports `pair not found for
-docs/<section>/<slug>.md` or `html companion missing`. The PR added a
-Markdown file without an HTML companion (or vice versa), or it added
-a file without registering it in `.docs-pairs.yaml`.
+**Diagnosis.** `docs check` fails with `missing_frontmatter` (or
+`invalid_md_metadata`) naming a Markdown file under `docs/`. Every
+discovered `.md` must carry the `DocMetadata` block.
 
 **Recovery.**
 
-1. **If you intended to create a paired doc**, regenerate via the CLI
-   rather than authoring HTML by hand:
+1. **For a new doc**, scaffold it with the CLI so the frontmatter is
+   complete:
    ```bash
-   uv run neura docs new \
-     --section <section> \
-     --slug <slug> \
-     --title "<title>"
+   uv run neura docs new <section> <slug>
    ```
-   This writes both surfaces, the `.docs-pairs.yaml` entry, and
-   matching frontmatter scaffolds.
-2. **If the Markdown was authored ad-hoc**, hand-author the HTML
-   companion with the same metadata comment and register it in
-   `.docs-pairs.yaml`. The HTML metadata comment is delimited by
-   `<!---` / `--->` and must contain the same fields as the
-   Markdown frontmatter.
-3. **Rerun `uv run neura docs check`** until `status: "ok"`.
+2. **For an existing doc**, add or fix its frontmatter; the failure's
+   `hint` names the failing fields.
+3. **If the file is not an authored doc** (generated output, a tool's own
+   record format, or a vendored copy owned by another repo), add its
+   directory to `EXCLUDED_DOC_DIRS` in `src/neura/docs_cli.py` with a
+   comment saying why. Never use the list to dodge the gate.
 
 ## Escalation
 

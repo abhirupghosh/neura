@@ -1,6 +1,6 @@
 ---
 doc_id: projects.027-multi-tenancy-and-hermes.execution-log
-title: "027. Unified Neura Intelligence Execution Log"
+title: 027. Unified Neura Intelligence Execution Log
 section: projects
 type: execution-log
 doc_kind: project_log
@@ -10,12 +10,15 @@ owners:
 - team: platform
 created_at: '2026-06-15'
 last_updated: '2026-06-19'
-last_reviewed_at: null
+last_reviewed_at: '2026-06-19'
 review_due_at: '2026-06-22'
 review_cadence: 7d
-human_summary: Running execution log for the unified Neura intelligence, memory, automation, and Slack control-plane work.
-machine_summary: Tracks the implementation goal, subagent work, review gates, tests, source-ingestion parity decisions, and PR-readiness status for internal-only Neura intelligence integration.
+human_summary: Running execution log for the unified Neura intelligence, memory, automation, and Slack
+  control-plane work.
+machine_summary: Tracks the implementation goal, subagent work, review gates, tests, source-ingestion
+  parity decisions, and PR-readiness status for internal-only Neura intelligence integration.
 source_of_truth: markdown_frontmatter
+generated_from: null
 audiences:
 - engineer
 - architect
@@ -42,6 +45,36 @@ related_docs:
   - projects.027-multi-tenancy-and-hermes.meeting-content-model
   - projects.027-multi-tenancy-and-hermes.rollout-readiness
 disclosure_group: project
+source_paths:
+  md: docs/projects/027-multi-tenancy-and-hermes/execution-log.md
+metadata_quality:
+  state: needs_human_review
+  inferred_from:
+  - existing frontmatter
+  - document body
+  - git history
+  review_required_fields:
+  - owners
+  - systems
+  - related_docs
+  - machine_summary
+  - last_reviewed_at
+changelog:
+- date: '2026-06-15'
+  author: abhirup
+  change_type: created
+  summary: Created document (date from git history).
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-10-03'
+  author: docs-metadata-backfill
+  change_type: metadata_backfill
+  summary: Completed frontmatter to the DocMetadata contract when the HTML twin registry was removed;
+    metadata is inferred and needs human review.
+  content_changed: false
+  reviewers: []
+  related_pr: '407'
 ---
 
 # 027. Unified Neura Intelligence Execution Log

@@ -37,7 +37,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/reference/mcp/consumed-agent-memory.md
-  html: docs/reference/mcp/consumed-agent-memory.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -60,8 +59,6 @@ changelog:
 ---
 
 # Consumed MCP — Agent-Memory MCP (loopback consumer)
-
-> **Companion HTML:** [consumed-agent-memory.html](consumed-agent-memory.html)
 
 External MCP server neura consumes. Configured in [`mcp_servers/agent-memory.yaml`][cfg].
 

@@ -37,7 +37,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/encyclopedia/db/ambiguous-reference.md
-  html: docs/encyclopedia/db/ambiguous-reference.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -60,8 +59,6 @@ changelog:
 ---
 
 # `ambiguous_reference` table
-
-> **Companion HTML:** [ambiguous_reference.html](ambiguous_reference.html)
 
 Holds references the org-brain couldn't resolve unambiguously yet (queued for human or further automation).
 

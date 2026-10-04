@@ -40,7 +40,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/reference/agents/claude-cli.md
-  html: docs/reference/agents/claude-cli.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -63,8 +62,6 @@ changelog:
 ---
 
 # Claude CLI Backend
-
-> **Companion HTML:** [claude-cli.html](claude-cli.html)
 
 `ClaudeCLIAgent` in [`src/neura/agents/claude_cli.py`][src] drives the `claude` CLI
 as a subprocess. State lives in the child process; neura streams stdout/stderr.

@@ -42,7 +42,6 @@ related_docs:
 disclosure_group: decisions
 source_paths:
   md: docs/decisions/0028-website-inquiry-ingest.md
-  html: docs/decisions/0028-website-inquiry-ingest.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -60,8 +59,6 @@ summary: Architecture decision — marketing-site leads are HMAC-posted to neura
 ---
 
 # 0028. Website Inquiry Ingest — Neura Is the Store of Record
-
-> **Companion HTML:** [0028-website-inquiry-ingest.html](0028-website-inquiry-ingest.html)
 
 - Status: accepted
 - Decision date: 2026-08-09

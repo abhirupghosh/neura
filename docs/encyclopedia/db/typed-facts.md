@@ -37,7 +37,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/encyclopedia/db/typed-facts.md
-  html: docs/encyclopedia/db/typed-facts.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -60,8 +59,6 @@ changelog:
 ---
 
 # `typed_facts` table
-
-> **Companion HTML:** [typed_facts.html](typed_facts.html)
 
 Facts attached to entities — typed (JSON-schema-validated) and tenant-scoped.
 

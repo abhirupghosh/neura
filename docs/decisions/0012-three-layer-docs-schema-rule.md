@@ -46,7 +46,6 @@ related_docs:
 disclosure_group: decisions
 source_paths:
   md: docs/decisions/0012-three-layer-docs-schema-rule.md
-  html: docs/decisions/0012-three-layer-docs-schema-rule.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -73,8 +72,6 @@ summary: Architecture decision — schema changes ship three docs layers (column
 ---
 
 # 0012. Three-Layer Docs Schema Rule
-
-> **Companion HTML:** [0012-three-layer-docs-schema-rule.html](0012-three-layer-docs-schema-rule.html)
 
 - Status: accepted
 - Decision date: 2026-05-23 (this overhaul; codified in md-doc-author skill §4)

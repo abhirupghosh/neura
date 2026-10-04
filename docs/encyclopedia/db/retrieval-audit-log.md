@@ -37,7 +37,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/encyclopedia/db/retrieval-audit-log.md
-  html: docs/encyclopedia/db/retrieval-audit-log.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -60,8 +59,6 @@ changelog:
 ---
 
 # `retrieval_audit_log` table
-
-> **Companion HTML:** [retrieval_audit_log.html](retrieval_audit_log.html)
 
 Append-only log of retrieval queries against the brain (which agent / which query / which results returned).
 

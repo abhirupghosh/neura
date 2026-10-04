@@ -37,7 +37,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/encyclopedia/db/projection-dependency.md
-  html: docs/encyclopedia/db/projection-dependency.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -60,8 +59,6 @@ changelog:
 ---
 
 # `projection_dependency` table
-
-> **Companion HTML:** [projection_dependency.html](projection_dependency.html)
 
 Dependency graph between projections — drives invalidation when source rows change.
 

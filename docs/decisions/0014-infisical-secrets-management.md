@@ -46,7 +46,6 @@ related_docs:
 disclosure_group: decisions
 source_paths:
   md: docs/decisions/0014-infisical-secrets-management.md
-  html: docs/decisions/0014-infisical-secrets-management.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -73,8 +72,6 @@ summary: Architecture decision — Infisical is Neura's single source of truth f
 ---
 
 # 0014. Infisical Secrets Management
-
-> **Companion HTML:** [0014-infisical-secrets-management.html](0014-infisical-secrets-management.html)
 
 - Status: accepted
 - Decision date: 2026-Q1 (commit `aac1f47` — "chore(secrets): adopt Infisical as single source of truth")

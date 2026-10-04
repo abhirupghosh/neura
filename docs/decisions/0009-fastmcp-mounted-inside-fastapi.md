@@ -47,7 +47,6 @@ related_docs:
 disclosure_group: decisions
 source_paths:
   md: docs/decisions/0009-fastmcp-mounted-inside-fastapi.md
-  html: docs/decisions/0009-fastmcp-mounted-inside-fastapi.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -74,8 +73,6 @@ summary: Architecture decision — FastMCP servers run inside the same FastAPI p
 ---
 
 # 0009. FastMCP Mounts Inside FastAPI
-
-> **Companion HTML:** [0009-fastmcp-mounted-inside-fastapi.html](0009-fastmcp-mounted-inside-fastapi.html)
 
 - Status: accepted
 - Decision date: 2026-Q2 (design-system MCP landing; reaffirmed by agent-workbench MCPs)

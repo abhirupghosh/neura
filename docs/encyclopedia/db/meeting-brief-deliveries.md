@@ -38,7 +38,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/encyclopedia/db/meeting-brief-deliveries.md
-  html: docs/encyclopedia/db/meeting-brief-deliveries.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -61,8 +60,6 @@ changelog:
 ---
 
 # `meeting_brief_deliveries` table
-
-> **Companion HTML:** [meeting_brief_deliveries.html](meeting_brief_deliveries.html)
 
 Delivery log for meeting briefs. `idempotency_key` (e.g. (meeting_id, user_id)) prevents re-sends on retry.
 

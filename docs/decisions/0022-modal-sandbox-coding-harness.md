@@ -1,8 +1,79 @@
 ---
+doc_id: decisions.0022-modal-sandbox-coding-harness
+title: '0022 — Background coding harness: Modal data plane + orchestrator-as-control-plane'
+section: decisions
+type: adr
+doc_kind: adr_madr
 status: accepted
-date: 2026-05-28
+sync_mode: manual
+owners:
+- team: platform
+created_at: '2026-05-28'
+last_updated: '2026-05-28'
+last_reviewed_at: '2026-05-28'
+review_due_at: '2027-05-28'
+review_cadence: 365d
+human_summary: 'Background coding agent design: an arq job runs Codex CLI (ChatGPT-subscription auth)
+  inside a Modal sandbox, which claims its ticket through the existing agent-orchestrator MCP as a client,
+  opens a PR, and hands review to a human.'
+machine_summary: 'ADR-0022 (NEURA-636). Coding harness under src/neura/sandbox/: trigger (Linear, Slack,
+  cron via Project 014 automations) -> arq job -> Modal sandbox running codex exec --json; orchestrator
+  MCP stays unchanged and is used as a client; gated by CODING_HARNESS_ENABLED; Cloudflare/D1 from Open-Inspect
+  deliberately not adopted.'
+source_of_truth: markdown_frontmatter
+generated_from: null
+audiences:
+- engineer
+- agent
+- reviewer
+systems:
+- coding-harness
+- sandbox
+- agent-orchestration
+related_docs:
+  implements: []
+  depends_on: []
+  governed_by: []
+  verified_by: []
+  supersedes: []
+  superseded_by: []
+  related_to:
+  - decisions.0021-agent-workbench-mcp-consolidation
+  - projects.015-background-coding-harness
+disclosure_group: overview
+source_paths:
+  md: docs/decisions/0022-modal-sandbox-coding-harness.md
+metadata_quality:
+  state: needs_human_review
+  inferred_from:
+  - existing frontmatter
+  - document body
+  - git history
+  review_required_fields:
+  - owners
+  - systems
+  - related_docs
+  - machine_summary
+  - last_reviewed_at
+changelog:
+- date: '2026-05-28'
+  author: abhirup
+  change_type: created
+  summary: Created document (date from git history).
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-10-03'
+  author: docs-metadata-backfill
+  change_type: metadata_backfill
+  summary: Completed frontmatter to the DocMetadata contract when the HTML twin registry was removed;
+    metadata is inferred and needs human review.
+  content_changed: false
+  reviewers: []
+  related_pr: '407'
+date: '2026-05-28'
 deciders: Abhirup Ghosh
-consulted: -
+consulted: []
 informed: Neura engineering
 linear: NEURA-636
 ---

@@ -39,7 +39,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/api/agent-orchestrator.md
-  html: docs/api/agent-orchestrator.html
 metadata_quality:
   state: needs_human_review
   inferred_from:
@@ -64,8 +63,6 @@ changelog:
 ---
 
 # Agent Orchestrator Router - board overlays
-
-> **Companion HTML:** [agent-orchestrator.html](agent-orchestrator.html)
 
 The agent-orchestrator board endpoints combine cached Linear issues with
 agent activity overlays such as claims, latest progress, open questions,

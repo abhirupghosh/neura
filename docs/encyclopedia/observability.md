@@ -36,7 +36,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/encyclopedia/observability.md
-  html: docs/encyclopedia/observability.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -59,8 +58,6 @@ changelog:
 ---
 
 # Observability — Glossary
-
-> **Companion HTML:** [observability.html](observability.html)
 
 Glossary for tracing and feedback. Code lives in
 [`src/neura/observability/`][obs]. Governed by [ADR-0007][adr7].

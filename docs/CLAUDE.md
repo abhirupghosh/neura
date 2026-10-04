@@ -33,7 +33,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/CLAUDE.md
-  html: docs/CLAUDE.html
 metadata_quality:
   state: needs_human_review
   inferred_from:
@@ -64,8 +63,6 @@ changelog:
 
 # Neura — Docs Agent Router
 
-> **Companion HTML:** [CLAUDE.html](CLAUDE.html)
->
 > Read this file before creating, updating, or moving any doc artifact.
 
 ## Directory layout
@@ -81,7 +78,6 @@ docs/
   projects/         # Per-initiative specs under NNN-<slug>/
   integrations/     # Drop-in snippets for consumed MCP servers
   pr/               # PR retrospectives
-  _assets/          # Shared CSS / images for HTML pairs
 ```
 
 ## When to read deeper
@@ -107,15 +103,21 @@ docs/
 
 ## Required metadata
 
-Every `.md` in `.docs-pairs.yaml` carries the frontmatter contract defined in
-`~/.claude/skills/md-doc-author/SKILL.md` §3 and validated by
-`src/neura/docs_cli.py::DocMetadata`. Logical metadata is byte-equal on the
-paired `.html` (modulo `source_paths`).
+Markdown is the only authored docs surface: do not hand-author an `.html`
+twin, and there is no pair registry. Every `.md` under `docs/` is discovered
+from the file tree and must carry the frontmatter contract defined in
+`~/.claude/skills/md-doc-author/SKILL.md` §3, validated by
+`src/neura/docs_cli.py::DocMetadata`; `neura docs check` fails on a doc with
+missing or invalid frontmatter. The only exceptions are the directories in
+`EXCLUDED_DOC_DIRS` in that file (the generated `_agent/`, the
+review-adversarial skill's `reviews/` records, and the vendored copies under
+`design-system-unification/{assets,from-frontend,from-website}/`), each with its
+reason.
 
 ## Workflow gates
 
 ```bash
-uv run neura docs check --format json    # validate pair parity + metadata
+uv run neura docs check --format json    # validate frontmatter metadata
 ```
 
 `neura docs check` must pass before any PR touching this tree lands.

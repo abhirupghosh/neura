@@ -38,7 +38,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/reference/mcp/consumed-notion.md
-  html: docs/reference/mcp/consumed-notion.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -61,8 +60,6 @@ changelog:
 ---
 
 # Consumed MCP — Notion MCP
-
-> **Companion HTML:** [consumed-notion.html](consumed-notion.html)
 
 External MCP server neura consumes. Configured in [`mcp_servers/notion.yaml`][cfg].
 

@@ -91,7 +91,7 @@ jobs:
           git config --global url."https://x-access-token:${HARNESS_REPO_TOKEN}@github.com/".insteadOf "https://github.com/"
           uv sync --extra dev
 
-      - name: Validate docs pairs and frontmatter
+      - name: Validate docs frontmatter
         run: uv run neura docs check --format json
 
   test:

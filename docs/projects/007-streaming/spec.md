@@ -40,7 +40,6 @@ related_docs:
 disclosure_group: overview
 source_paths:
   md: docs/projects/007-streaming/spec.md
-  html: docs/projects/007-streaming/spec.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -66,7 +65,6 @@ summary: Per-issue technical spec for the CLI Agent Orchestrator (NEURA-348 to N
 
 # 007. Streaming (Claude Code & Codex CLI Agent Orchestrator)
 
-> **Companion HTML:** [spec.html](spec.html)
 > **Companion project:** [006-orchestrator/spec.md](../006-orchestrator/spec.md) — swarm coordination layer (team composition, wave gates, file-ownership matrix).
 
 ## Problem
