@@ -2503,13 +2503,46 @@ describe("TranscriptDetailPage", () => {
     await click(
       container.querySelector("[data-testid='transcripts-session-search-retry']"),
     );
-    expect(retry).toHaveBeenCalled();
+    // Already on page 1: the bound mutate is the one fetch. Revalidating the
+    // same key by name as well scanned the session twice per Retry.
+    expect(retry).toHaveBeenCalledTimes(1);
+    expect(retry).toHaveBeenCalledWith(undefined, { revalidate: true });
+    expect(globalMutate).not.toHaveBeenCalled();
+  });
+
+  it("retries a later timed-out page against the page-1 key, by name", async () => {
+    mockEvents([messageEvent(1)]);
+    const mutate = vi.fn();
+    useTelemetrySessionEventSearchMock.mockImplementation(
+      (_id, _q, opts) =>
+        ({
+          data:
+            opts?.afterSeq === 40
+              ? { hits: [], next_after_seq: null, scan: "timed_out" }
+              : { hits: [searchHit(2, "needle here", 0)], next_after_seq: 40, scan: "partial" },
+          error: undefined,
+          isLoading: false,
+          isValidating: false,
+          mutate,
+        }) as ReturnType<typeof useTelemetrySessionEventSearch>,
+    );
+
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+    await typeEventSearch(container, "needle");
+    await click(
+      container.querySelector("[data-testid='transcripts-session-search-load-more']"),
+    );
+    globalMutate.mockClear();
+    await click(
+      container.querySelector("[data-testid='transcripts-session-search-retry']"),
+    );
 
     // Retry resets the accumulator to page 1, so it must revalidate the
-    // PAGE-1 key by name — the bound `mutate` points at whatever page the
-    // hook is on, and `dedupingInterval: 8000` would otherwise serve a cached
-    // page 1 straight back, clearing the timeout notice with nothing
-    // re-scanned and the truncated tail silently gone.
+    // PAGE-1 key by name — the bound `mutate` points at page 2, and
+    // `dedupingInterval: 8000` would otherwise serve a cached page 1 straight
+    // back, clearing the timeout notice with nothing re-scanned.
     expect(globalMutate).toHaveBeenCalledTimes(1);
     const [key, data, opts] = globalMutate.mock.calls[0] as [string, unknown, unknown];
     expect(key).toContain("/api/proxy/telemetry/sessions/session-1/search?");
@@ -2517,6 +2550,80 @@ describe("TranscriptDetailPage", () => {
     expect(key).toContain("q=needle");
     expect(data).toBeUndefined();
     expect(opts).toEqual({ revalidate: true });
+    expect(mutate).not.toHaveBeenCalled();
+  });
+
+  it("never claims the full session while the next page is loading", async () => {
+    mockEvents([messageEvent(1)]);
+    useTelemetrySessionEventSearchMock.mockImplementation(
+      (_id, _q, opts) =>
+        ({
+          // Page 2's key has no data while it loads.
+          data:
+            opts?.afterSeq === 40
+              ? undefined
+              : { hits: [searchHit(2, "needle here", 0)], next_after_seq: 40, scan: "complete" },
+          error: undefined,
+          isLoading: opts?.afterSeq === 40,
+          isValidating: false,
+          mutate: vi.fn(),
+        }) as ReturnType<typeof useTelemetrySessionEventSearch>,
+    );
+
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+    await typeEventSearch(container, "needle");
+    await click(
+      container.querySelector("[data-testid='transcripts-session-search-load-more']"),
+    );
+
+    expect(panel()?.textContent).toContain("1 match in the full session so far");
+    const loading = container.querySelector(
+      "[data-testid='transcripts-session-search-loading-more']",
+    );
+    expect(loading?.hasAttribute("disabled")).toBe(true);
+    expect(
+      container.querySelector("[data-testid='transcripts-session-search-load-more']"),
+    ).toBeNull();
+  });
+
+  it("never claims the full session over events a cursor left unscanned", async () => {
+    // The tail scan stops at its batch or time bound with `scan: "partial"`
+    // and a cursor. Read as complete, a zero-hit page said "0 matches in the
+    // full session" right above a Load more button.
+    mockEvents([messageEvent(1)]);
+    mockSessionSearch({ hits: [], next_after_seq: 2000, scan: "partial" });
+
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+    await typeEventSearch(container, "needle");
+
+    expect(panel()?.textContent).toContain("0 matches in the full session so far");
+    expect(
+      container.querySelector("[data-testid='transcripts-session-search-load-more']"),
+    ).toBeTruthy();
+    // Not a timeout: no "narrow your search" notice.
+    expect(
+      container.querySelector("[data-testid='transcripts-session-search-timeout']"),
+    ).toBeNull();
+  });
+
+  it("says so far for any page that hands back a cursor", async () => {
+    mockEvents([messageEvent(1)]);
+    mockSessionSearch({
+      hits: [searchHit(2, "needle here", 0)],
+      next_after_seq: 2,
+      scan: "complete",
+    });
+
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+    await typeEventSearch(container, "needle");
+
+    expect(panel()?.textContent).toContain("1 match in the full session so far");
   });
 
   it("debounces the session-wide search instead of scanning per keystroke", async () => {

@@ -12,6 +12,8 @@ import re
 from typing import Any, Literal
 from urllib.parse import urlparse
 
+from neura.telemetry.redacted_cut import drop_partial_token, redact_head
+
 SessionKind = Literal["human_root", "spawned_subagent", "workflow_run", "workflow_agent"]
 Speaker = Literal[
     "human",
@@ -521,10 +523,44 @@ def classify_speaker(payload: dict[str, Any], *, kind: SessionKind | None = None
     return "system"
 
 
-def preview(text: str | None, n: int = 180) -> str:
+#: Longest stored ``first_prompt_preview`` (the session subject).
+SUBJECT_PREVIEW_CHARS = 180
+#: Raw characters past the cut the redactor reads before :func:`preview` cuts.
+PREVIEW_REDACT_LOOKAHEAD_CHARS = 4096
+
+
+def preview(text: str | None, n: int = SUBJECT_PREVIEW_CHARS) -> str:
+    """``text`` on one line, at most ``n`` characters, secrets redacted.
+
+    Redacted BEFORE the cut: the subject is shown to the whole team, and a
+    token clipped at the cut is too short for its pattern, so redacting the
+    stored preview later would leak its prefix. The redactor reads a bounded
+    head of the raw text (stepped back to whitespace so that edge does not
+    split a token either); the whitespace is collapsed after redaction,
+    because line structure is what some rules key on.
+    """
     if not text:
         return ""
-    return " ".join(text.split())[:n]
+    return " ".join(redact_head(text, n, PREVIEW_REDACT_LOOKAHEAD_CHARS).split())[:n]
+
+
+def trim_cut_subject(stored: str | None) -> str | None:
+    """Drop the word a stored, already-cut subject may end inside.
+
+    Rows ingested before :func:`preview` redacted first were cut raw at
+    :data:`SUBJECT_PREVIEW_CHARS`; a secret straddling that cut is too short
+    for its pattern, so its prefix would survive read-time redaction. A
+    preview at the cut length loses its last (possibly partial) word.
+    """
+    if not stored or len(stored) < SUBJECT_PREVIEW_CHARS:
+        return stored
+    cut = stored.rstrip().rfind(" ")
+    if cut > 0:
+        return stored[:cut].rstrip() + "…"
+    # No word to drop back to — a URL, JWT or base64 blob cut mid-run: drop
+    # the token run itself, or the whole subject when that is all it was.
+    kept = drop_partial_token(stored).rstrip()
+    return kept + "…" if kept else None
 
 
 def looks_like_system_prompt(text: str | None) -> bool:

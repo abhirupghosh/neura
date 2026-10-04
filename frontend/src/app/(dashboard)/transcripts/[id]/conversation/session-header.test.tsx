@@ -248,3 +248,26 @@ describe("SessionHeader view toggle", () => {
     expect(graph?.getAttribute("href")).toBe("/transcripts/agents/session-1/graph");
   });
 });
+
+describe("SessionHeader owner", () => {
+  it("names whose session this is, from the session row", async () => {
+    await act(async () => {
+      root.render(
+        <SessionHeader
+          session={session("session-1", { owner_name: "Jordan" })}
+          sessionId="session-1"
+          tree={tree(1)}
+          view="conversation"
+        />,
+      );
+    });
+    expect(
+      container.querySelector("[data-testid='conversation-header-owner']")?.textContent,
+    ).toBe("Jordan");
+  });
+
+  it("renders nothing when the owner is unresolved", async () => {
+    await mount(0);
+    expect(container.querySelector("[data-testid='conversation-header-owner']")).toBeNull();
+  });
+});

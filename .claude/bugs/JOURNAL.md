@@ -27,45 +27,104 @@ This file is a local cache. The source of truth is the GitHub Issue on `abhirupg
 
 <!-- New entries go below this line. Keep newest at the top. -->
 
-### BUG-010: L1 session-text runs could outlive their arq timeout
+### BUG-016: Collapsed legacy subjects, PascalCase pairs and a strip-then-measure cut leaked; search coverage was corpus-wide and blind to unprojected text
 - **Date**: 2026-10-04
-- **Commit**: 0440fd44, and the `fix(review)` commit after 0e24aa80
-- **File(s)**: `src/neura/telemetry/session_text_derivation.py`
-- **Root cause**: Round 1: one session was projected in a single long transaction. Round 3: the wall-clock budget was checked only between 50-session batches, and `_project_one` read every page without looking at the clock. A rule bump (stale sweep from seq -1) or first enablement could run one batch past the 1800 s arq timeout, and a cancelled run skips `put_state`, root refresh and the completion log.
-- **Fix**: Page-bounded transactions (round 1). A `deadline` now goes into `project_session_batch` / `_project_one`, which check it before each session and before each page after the first. A session that is cut short keeps its `projection incomplete` state row and resumes from its own watermark.
-- **Lesson**: A time budget has to be checked at the smallest unit of work that can take a long time, not at the outermost loop. If code yields to a cancellable scheduler, it must leave resumable state after every unit.
-- **Triggered by**: ce-code-review rounds 1 and 3 (reliability, kieran-python)
-- **Tags**: telemetry, arq, budget, transactions, resumability
-- **Issue**: none recorded (S1 session-search slice)
+- **Commit**: c92cc443 (`feat/transcripts-team-search`)
+- **File(s)**: `src/neura/server/api_telemetry.py`, `src/neura/telemetry/payload_redaction.py`, `src/neura/telemetry/redacted_cut.py`, `src/neura/db/repositories/telemetry_session_text_repo.py`, `src/neura/workbench/workbench_mcp.py`, `frontend/src/app/(dashboard)/transcripts/_components/{family-search-results,session-search-panel}.tsx`
+- **Root cause**: Context was again lost before redaction. Legacy subjects were whitespace-collapsed at ingest, so a 64-hex token pasted on its own line reached the store mid-line, where the contextual hex rule keeps it. Pair detection matched only lower-case `name`/`value`, so AWS `Name`/`Value`, `ParameterKey`/`ParameterValue` and `secretKey`/`secretValue` went through, and an SSM name like `/prod/db/password` was not read as `password`. The tail scan stripped a block before testing it against the cap, so a cut block with one leading newline looked uncut and kept a clipped token prefix. Embedded-JSON decode let `RecursionError` escape. Coverage was a single corpus-wide count of stale-rule sessions: it missed never-projected, failed, mid-rebuild sessions and text past each watermark, and a `scope=mine` search reported other users' backlog. Ranking scored every match before LIMIT, with no bound on concurrent searches over a shared 10-connection pool.
+- **Fix**: Subjects lose every standalone 64-hex run at read time. Pairs match case-insensitively, with a shared prefix, a path name's last segment, and a secret-named `<prefix>Value`. Structured `Authorization` values lose short credentials. The tail cut is decided before stripping. JSON recursion falls back to text, and the ingest preview degrades to a marker. `SearchCoverage` counts stale and pending sessions in the search's own scope (cached per filter set), and `indexed_through` reports the watermark. Ranked candidates are capped (`capped`), and both searches share a semaphore under one request deadline. On the UI side, a failed later page keeps its results and gets an inline Retry, Retry on page 1 fetches once, and the in-session count says "so far" while a page is loading.
+- **Lesson**: Stored text may already have lost the structure a rule depends on, so read-time redaction of legacy rows must assume the weakest shape. Match structural signals (key case, prefixes, path names) the way real tools emit them, not the way our fixtures spell them. A coverage claim must be scoped to the same filters as the results it qualifies, and it must count every way text can be missing, not only the one we just introduced.
+- **Triggered by**: ce-code-review S2 round 5 (security, ce-learnings-researcher, correctness, reliability, data-migrations, adversarial, performance, api-contract, julik-frontend-races, kieran-python, maintainability, testing, project-standards).
+- **Tags**: telemetry, redaction, security, search, transcripts, d2, scan-status, performance, frontend
+- **Issue**: none
 
-### BUG-009: Prompts the L1 projection dropped (workflow briefs, mid-turn queued prompts)
+### BUG-015: Box-drawn tables, flattened JSON and glued tail blocks still leaked; search said "complete" over unscanned text
 - **Date**: 2026-10-04
-- **Commit**: 0440fd44, and the `fix(review)` commit after 0e24aa80
+- **Commit**: a2bc686a (`feat/transcripts-team-search`)
+- **File(s)**: `src/neura/telemetry/redaction.py`, `src/neura/telemetry/payload_redaction.py`, `src/neura/telemetry/redacted_cut.py`, `src/neura/db/repositories/telemetry_session_text_repo.py`, `src/neura/server/api_telemetry.py`, `src/neura/telemetry/chat_network.py`, `src/neura/workbench/workbench_mcp.py`, `frontend/src/app/(dashboard)/transcripts/_components/{session-search-panel,family-search-results}.tsx`
+- **Root cause**: Three more places where context was lost before redaction. The table rule split cells only on ASCII `|`, so `railway variables` / `infisical secrets` box tables (short secrets, under the entropy floor) went through whole. Summary mode and the ingest preview `json.dumps`-ed a tool input before redacting it, and Codex `arguments` arrive as a JSON string, so `{"name": "DB_PASSWORD", "value": …}` lost the pairing key-aware redaction needs. The tail scan joined text blocks with a space before redacting, so a 64-hex token alone in its block landed mid-line, where the context-dependent hex rule keeps it; Codex `payload.content` arrays came back as raw JSON text. Separately, both searches said `complete` when they had not read everything: in-session at its batch / time bound with a resume cursor, cross-session while sessions waited for re-projection under a new rule version. The tsquery probe ran in the same round trip as the ranking, so `-wip` ranked the whole corpus until the timeout. Summary pages redacted an 8 KiB lookahead per clipped field, the same text several times.
+- **Fix**: Box verticals are cell separators and border rows are delimiters (rows under a rule are only headers at a table's start; wrapped values are redacted to their end). Embedded JSON strings are decoded and walked with their key, and `redact_json_preview` gives summaries and the ingest preview a bounded key-aware form. The tail lateral returns capped text blocks; each is redacted alone and joined with `"\n\n"`, with the deadline checked between rows. `scan="partial"` (plus `stale_sessions`) is a distinct, typed value the API, MCP and UI treat as incomplete. The probe runs first and rejects queries with no indexable term. Redaction is memoised per event, the lookahead is 2.5 KiB, and a token straddling the window is read to its end.
+- **Lesson**: "Redact before you flatten" also covers serialising (json.dumps, string_agg): judge every value with its key and its block boundary before turning it into one string. A search status is a claim about coverage. Any path that stops early or skips rows (cursor, batch cap, stale rows) must say so, and only a full read may say `complete`.
+- **Triggered by**: ce-code-review S2 round 4 (security, adversarial, correctness, reliability, performance, api-contract, testing, kieran-python, agent-native).
+- **Tags**: telemetry, redaction, security, search, transcripts, d2, scan-status, performance
+- **Issue**: none
+
+### BUG-014: /transcripts search window pinned by a re-click, stale pages across facet changes, a failed /team shown as one person
+- **Date**: 2026-10-04
+- **Commit**: 3e276079 (`feat/transcripts-team-search`)
+- **File(s)**: `frontend/src/app/(dashboard)/transcripts/page.tsx`, `frontend/src/app/(dashboard)/transcripts/_components/{family-search-results,session-facets}.tsx`, `frontend/src/app/(dashboard)/transcripts/_components/speaker-labels.ts`
+- **Root cause**: UI state was compared by value where it needed explicit intent. Re-clicking the active 30d pill minted a fresh timestamp, which read as a new pick and pinned search to 30 days. The family results page accumulator was not keyed to the request, so changing a facet could append page 2 of the old query to page 1 of the new one. A failed `/team` lookup fell back to a one-person list labelled "Everyone". The Filters badge counted list-only toggles that do nothing in search mode.
+- **Fix**: The search window is an explicit "default" or "picked" choice, reset by Clear filters, and picks compare windows rather than timestamps. The page accumulator is keyed on the first page's request. A `/team` failure shows a retryable notice in the Person facet. Filters (N) and `isNarrowed` count a window only when one is set and skip inert toggles. One `SPEAKER_LABELS` record feeds both the cards and the facet.
+- **Lesson**: Store user intent as intent ("picked") rather than inferring it from a derived value such as a timestamp. Key any client-side page accumulator to the exact request it belongs to. A failed lookup must look like a failure, never like a smaller real answer.
+- **Triggered by**: ce-code-review S2 round 3.
+- **Tags**: frontend, transcripts, search, state, pagination, error-states
+- **Issue**: none
+
+### BUG-013: Transcript redaction still lost to a diff prefix, structured headers, a raw-text cursor and raw-cut previews
+- **Date**: 2026-10-04
+- **Commit**: 1c9f93ea (`feat/transcripts-team-search`)
+- **File(s)**: `src/neura/server/api_telemetry.py`, `src/neura/db/repositories/telemetry_session_text_repo.py`, `src/neura/telemetry/payload_redaction.py`, `src/neura/telemetry/redacted_cut.py`, `src/neura/workbench/workbench_mcp.py`
+- **Root cause**: Same class as BUG-012, with context destroyed before redaction in new places. The summary diff preview glued `-` onto each removed line before redacting, and the assignment rule's name lookbehind rejects a name right after `-`, so an old `.env` value came back in clear. The in-session tail still filtered on raw text with `ILIKE`, so its resume cursor (and its redaction work) moved only when the raw text matched, which made the cursor an oracle for a guessed secret prefix. The payload walker judged a value only by its own key, so `{"Authorization": "Token …"}`, `{"name": "DB_PASSWORD", "value": …}` and maps under `api_keys` reached teammates whole. An oversized event's preview was cut raw at ingest. Up to 10 tail batches each got a fresh 5 s statement timeout.
+- **Fix**: Each edit side is redacted before it is split and prefixed. The tail is paged by `seq` in fixed batches with no text predicate and matched only on redacted text, under one monotonic deadline that returns a resume cursor. The walker treats header-named keys (and HAR / env `name`/`value` pairs) as header lines or named assignments, and dict children inherit a secret-named parent. The ingest preview is redacted before its cut, and at read time a cut preview loses its trailing token. A single `redact_head` helper now owns redact-then-cut.
+- **Lesson**: Any prefix, sibling key or parent key that carries the "this is a secret" signal has to reach the redactor along with the value. A search cursor is part of the response, so it must not depend on raw text either: progress has to be a function of position, never of a match.
+- **Triggered by**: ce-code-review of S2, round 2 (correctness, security, adversarial, reliability, kieran-python).
+- **Tags**: telemetry, redaction, security, search, transcripts, d2, oracle
+- **Issue**: none
+
+### BUG-012: Team-readable transcript reads leaked secrets through search hits, summaries, dict keys and stale L1 rows
+- **Date**: 2026-10-04
+- **Commit**: c4bdaf5b (`feat/transcripts-team-search`)
+- **File(s)**: `src/neura/db/repositories/telemetry_session_text_repo.py`, `src/neura/server/api_telemetry.py`, `src/neura/telemetry/payload_redaction.py`, `src/neura/telemetry/redaction.py`, `src/neura/telemetry/chat_network.py`, `src/neura/workbench/workbench_mcp.py`
+- **Root cause**: Every leak was redaction applied after something that destroys context. In-session tail search matched raw text by `ILIKE` and still returned a row when the needle sat inside redacted text, so any teammate could confirm a guessed token prefix one character at a time. Summary payloads and session subjects were cut (500 / 180 chars) before the redactor saw them, so a token straddling the cut was too short for its pattern. The payload walker redacted each string without its dict key (`{"password": x}`) and skipped `STRUCTURAL_KEYS` values entirely. L1 reads never checked `rule_version`, so rows written under r3 were served team-wide until re-projection. Redactor v4 lost `-b` / `--cookie` on backslash-continued curl lines. Read-time redaction ran on the event loop.
+- **Fix**: Tail rows count only when the needle survives redaction, batches continue past dropped rows and a resume cursor keeps paging honest; summaries and previews redact a bounded lookahead before the cut, and stored cut subjects lose their last word; `redact_named_value` judges a value by its key, structural values keep shaped-secret rules; L1 reads join the state's `rule_version` and a stale watermark reads as unprojected; curl continuations are one logical line and `--cookie` counts anywhere; event / memory redaction runs in a thread and full-payload pages are clamped.
+- **Lesson**: Redact first, then cut, window, match or summarise — never the other way round. A search over raw text is an oracle unless a hit is defined on the redacted text. Structured data needs its key as redaction context.
+- **Triggered by**: ce-code-review of S2 (security, adversarial, correctness, performance, reliability).
+- **Tags**: telemetry, redaction, security, search, transcripts, d2
+- **Issue**: none
+
+### BUG-011: Prompts typed while Claude was busy never reached L1, and the L1 keep/drop SQL was not fingerprinted
+- **Date**: 2026-10-03
+- **Commit**: c4bdaf5b (`feat/transcripts-team-search`); fixed independently on `feat/transcripts-session-text` in e873428a (merged here: the agent-driven gate on queued prompts is the parent's; EXTRACTION_VERSION 7)
 - **File(s)**: `src/neura/telemetry/session_text.py`, `src/neura/telemetry/session_text_derivation.py`
-- **Root cause**: The human-prompt rule (reused from productivity) drops harness envelopes, and that silently swallowed `[Workflow harness …]` briefs. Separately, Claude Code stores a prompt typed while a turn is running only as an `attachment` line (`queued_command`, `commandMode=prompt`, `origin.kind=human`). That line has no `user` copy, and `attachment` was not in `TEXT_EVENT_TYPES`. Also, the SQL prefilter (`_EVENTS_SQL`) and the copy/child rules sit outside the module that `extraction_fingerprint` hashes, so editing them would not have failed the version pin.
-- **Fix**: Workflow briefs are kept as `parent_agent`. `attachment` is selected only when it is a `queued_command` and is stored as `human` after the harness and slash checks. A second pinned test fingerprints `_EVENTS_SQL`, `_CODEX_COPY_TYPES`, `_CHILD_KINDS` and `TextSession`. `EXTRACTION_VERSION` moved to 3.
-- **Lesson**: When a projection keeps "human prompts", check real transcripts for every line type that carries a person's words, not just `user` lines. Any rule that decides what is stored has to be inside the versioned fingerprint, including the SQL prefilter.
-- **Triggered by**: ce-code-review rounds 1 and 3 (correctness, testing, maintainability)
-- **Tags**: telemetry, l1, claude-code, transcripts, rule-version
-- **Issue**: none recorded (S1 session-search slice)
+- **Root cause**: Claude Code stores a prompt typed during a running turn only as an `attachment` line (`attachment.type = queued_command`, `origin.kind = human`); no `user` line exists. `TEXT_EVENT_TYPES` left out `attachment`, so the follow-up instructions of long orchestration sessions were missing from search. Separately, the SQL prefilter (`_EVENTS_SQL`) and the copy / child-kind rules lived in the derivation module, which `extraction_fingerprint()` does not hash, so editing them changed what new sessions stored without a version bump.
+- **Fix**: `attachment` joins `TEXT_EVENT_TYPES`; the prefilter keeps only `queued_command` attachments and `_queued_prompt` emits a `human` unit for `commandMode = prompt` with a human (or, in older versions, absent) origin, dropping `peer` `<agent-message>` and task notifications. The prefilter (`TEXT_EVENT_FILTER_SQL`), `CODEX_COPY_TYPES` and `CHILD_KINDS` moved into `session_text.py`, under the fingerprint. `EXTRACTION_VERSION` 3.
+- **Lesson**: Before deciding which transcript line types carry human text, grep real transcripts for every line type the daemon uploads, not just `user`/`assistant`. A rule-version pin only guards what it hashes: keep every keep/drop rule, SQL included, in the fingerprinted module.
+- **Triggered by**: ce-code-review round 3 (correctness: "queued_command attachments never reach L1"; testing/maintainability: "RULE_VERSION fingerprint does not cover the SQL prefilter").
+- **Tags**: telemetry, session-text, claude-code, extraction, rule-version
+- **Issue**: none
 
-### BUG-008: L1 redaction let common credential shapes through
-- **Date**: 2026-10-04
-- **Commit**: 0440fd44, 0e24aa80, and the `fix(review)` commit after them
+### BUG-010: L1 projection transactions and the hourly budget were unbounded
+- **Date**: 2026-10-03
+- **Commit**: 0440fd44, then c4bdaf5b (`feat/transcripts-team-search`); fixed independently on `feat/transcripts-session-text` in e873428a (merged here, this branch's `deferred` count kept)
+- **File(s)**: `src/neura/telemetry/session_text_derivation.py`
+- **Root cause**: The first projection wrote a whole session in one transaction, holding the FK `FOR KEY SHARE` lock ingest's `FOR UPDATE` waits on (fixed in 0440fd44 with one bounded transaction per page). Round 3 found two leftovers: the wall-clock budget was checked only between 50-session batches, so one batch (a stale-rule sweep, or first enablement over full histories) could run past arq's 1800 s timeout and lose `put_state` / `refresh_family_roots`; and every page recounted `count(*)` / `sum(redaction_hits)` over all the session's rows inside that bounded transaction, quadratic across pages.
+- **Fix**: `run_incremental` passes a deadline into `project_session_batch` / `_project_one`, checked before each session and each page; a stopped pass keeps `INCOMPLETE_ERROR` (resumable) and is reported as `partial` (fresh work) or `tail_deferred` (tail). `FINALIZE_RESERVE_SECONDS` pins the arq slack. Counts are recomputed only on the final page (and zeroed on reset). Unit rows are a `UnitRow` NamedTuple whose fields generate the column list and placeholders.
+- **Lesson**: A budget checked at batch boundaries is not a budget; check it at the smallest unit of work that can be resumed. Never aggregate over a growing set inside a per-page transaction.
+- **Triggered by**: ce-code-review rounds 1 and 3 (reliability, kieran-python).
+- **Tags**: telemetry, session-text, postgres, locking, arq, budget
+- **Issue**: none
+
+### BUG-009: Workflow-harness briefs were dropped from L1
+- **Date**: 2026-10-03
+- **Commit**: 0440fd44
+- **File(s)**: `src/neura/telemetry/session_text.py`
+- **Root cause**: A workflow harness relays a script's brief as a user line starting `[Workflow harness`, in root and child transcripts. In a root session the human-prompt rule classed it as non-human and dropped it, so the task a workflow agent was given was not searchable.
+- **Fix**: `is_workflow_brief` keeps it as `parent_agent` in any session, for Claude and Codex.
+- **Lesson**: Text that is neither the human nor the assistant still has a speaker; decide attribution per envelope, not by "human or drop".
+- **Triggered by**: ce-code-review round 1.
+- **Tags**: telemetry, session-text, workflows, extraction
+- **Issue**: none
+
+### BUG-008: L1 redaction let credentials through in several common shapes
+- **Date**: 2026-10-03
+- **Commit**: 0440fd44, 0e24aa80, then c4bdaf5b on `feat/transcripts-team-search` (REDACTION_VERSION 4); fixed independently on `feat/transcripts-session-text` in e873428a, whose later rounds (a768e681 xoxc/xoxd and upper-case BEARER, bbd73ba1 / e3e34a94 IPv6, joined-URL and socket-path hosts, e44a60b5 whole-word hash words) were merged in at REDACTION_VERSION 9
 - **File(s)**: `src/neura/telemetry/redaction.py`
-- **Root cause**: Each rule was written for one canonical form, and real transcripts use many forms:
-  - URL userinfo containing `@ / #` in the password, or only a token with no `:`
-  - unquoted or letters-only assignment values, placeholder exemptions that matched real values, and `config["password"] = …` subscript assignments
-  - markdown-labelled values (`**Password:** x`, where the `**` was read as a placeholder)
-  - a bare 64-hex token pasted with no credential word
-  - Daytona, Stripe-webhook, Google OAuth and Infisical token shapes
-
-  Two regexes for "is this a call or subscript" (`.*\)` followed by a closing-punctuation class) were quadratic: `f[` followed by 30,000 `]` took 4.8 s inside the shared worker. The cookie rule's bare `-b` also fired on `git checkout -b`.
-- **Fix**: Added rules or widened the existing ones for each shape. Replaced the regexes with a linear `_is_call_or_subscript`. `-b` now counts only after `curl` on the same line. The timing test now checks how time scales with input size instead of a 0.2 s wall-clock limit. `REDACTION_VERSION` moved to 4.
-- **Lesson**: Test redaction with the forms agents actually print (markdown, subscripts, git remotes), not just `NAME=value`. Prove every new regex is linear with a test that doubles the input size, and make the redactor's false-positive guards (branch flags, digests, usernames) as explicit as its positive cases.
-- **Triggered by**: ce-code-review rounds 1-3 (security, performance, adversarial, ce-learnings-researcher)
-- **Tags**: telemetry, redaction, secrets, regex, redos, false-positives
-- **Issue**: none recorded (S1 session-search slice)
+- **Root cause**: Each rule was written for the canonical shape only. Round 1: URL userinfo stopped at the first `@`, letters-only / unquoted env values and placeholder prefixes (`my-…`, `$…`) were exempt. Round 2: hosts followed by punctuation, `*_KEY` / `PWD` / hyphenated names. Round 3: markdown labels (`**Password:** x`, where the unquoted value `**` matched the `\*+` placeholder), markdown table cells and seed-user tables, subscript assignments (`os.environ["X_SECRET"] = …`), plural names (`DB_CREDENTIALS`, `API_KEYS`), a bare 64-hex token pasted as a prompt, token-only URL userinfo (`https://<40hex>@github.com`), Daytona / Stripe webhook / Google OAuth / Infisical token shapes. Over-redaction: curl's `-b` cookie rule fired on `git checkout -b`. Performance: `_CALL_RE` / `_SUBSCRIPT_RE` (`(?:.*\))?[)\]…]*$`) were quadratic on runs of closers, and the timing test used an absolute 0.2 s bound that failed under coverage.
+- **Fix**: Optional emphasis around the name and after the separator; a closing `]` after the name's quote; plural and spaced (`API key`) names as weak names with a count / pagination guard (`max_tokens`, `nextPageTokens`); a line-based table pass (row and header-column forms) requiring credential-shaped values; standalone hex redacted when alone on its line or in a short unit unless a hash word is near or it is a `sha256sum` listing; a token-only userinfo rule; new provider patterns; `-b` only on a line that runs `curl` (bisect over precomputed positions), unquoted values stop at whitespace; a linear `_is_call_or_subscript` helper; timing tests assert a doubling ratio.
+- **Lesson**: Probe each redaction rule with how the text is actually written by agents (markdown bold, tables, code subscripts, plural env names, a bare paste), not just the canonical `NAME=value`. A placeholder exemption is a bypass if its pattern can match decoration. Assert linear time as a scaling ratio, never as a wall-clock bound.
+- **Triggered by**: ce-code-review rounds 1-3 (security, adversarial, performance, testing, learnings-researcher citing the 2026-07-30 transcript audit).
+- **Tags**: telemetry, redaction, security, regex, performance, session-text
+- **Issue**: none
 
 ### BUG-007: Resumed/forked Claude copies with a rewritten sessionId still double-counted
 - **Date**: 2026-09-25

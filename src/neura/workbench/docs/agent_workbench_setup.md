@@ -145,7 +145,7 @@ curl -sS -f -X POST "${NEURA_API_ORIGIN:-https://api.neura.abhirupghosh.com}/api
 
 ### Transcripts
 
-- `search_transcripts(query, limit=20, cursor?, days=90)` — search the caller's coding-session messages across every host. First-prompt preview is all-time; later message bodies in the last `days` days (default 90, max 365) are scanned when preview hits do not fill the page. Body scan is timeout-bounded (`body_scan=timed_out` if aborted). Returns snippets, hostname, and a Neura URL.
+- `search_transcripts(query, limit=10, cursor?, scope="team", user?, repo?, branch?, tool?, speaker?, since?, until?, has_pr?, days?)` — has anyone on the team done this before? Full-text search (web-search syntax: words ANDed and stemmed, `"quoted phrases"`, `or`, `-exclude`) over every user's coding sessions, all time. Searches the redacted natural language only — prompts, subagent briefs, assistant text, compaction summaries, reasoning — never tool output. Returns session families (a root session plus its subagents) ranked by best match, each with owner, repo, highlighted snippets and Neura URLs for the family and every matching message (`?seq=&q=` deep links). `scope="mine"` narrows to your own sessions; `user` takes an id, email, exact name or `me`. `body_scan=timed_out` means the query matched too much — add words or filters.
 
 ## Protocol notes (MCP 2026-07-28, dual-era)
 

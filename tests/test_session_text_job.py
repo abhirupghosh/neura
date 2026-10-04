@@ -7,7 +7,10 @@ from types import SimpleNamespace
 
 import neura.queue.jobs.session_text as job
 from neura.queue.worker import WorkerSettings
-from neura.telemetry.session_text_derivation import INCREMENTAL_BUDGET_SECONDS
+from neura.telemetry.session_text_derivation import (
+    FINALIZE_RESERVE_SECONDS,
+    INCREMENTAL_BUDGET_SECONDS,
+)
 
 
 class _Pool:
@@ -73,8 +76,9 @@ def test_cron_registered_at_minute_57():
     assert len(crons) == 1
     assert crons[0].minute == {57}
     assert crons[0].max_tries == 1
-    # The run stops starting batches before arq cancels it.
-    assert crons[0].timeout_s > INCREMENTAL_BUDGET_SECONDS
+    # The run stops starting sessions and pages before arq cancels it, with
+    # time left to refresh roots and stamp its state.
+    assert crons[0].timeout_s - INCREMENTAL_BUDGET_SECONDS >= FINALIZE_RESERVE_SECONDS
     assert job.process_session_text in WorkerSettings.functions
 
 

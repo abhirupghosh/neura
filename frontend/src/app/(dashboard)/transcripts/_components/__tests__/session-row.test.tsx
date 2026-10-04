@@ -712,3 +712,22 @@ describe("formatDuration", () => {
     expect(formatDuration(Number.NaN)).toBeNull();
   });
 });
+
+describe("SessionRow — owner (team scope)", () => {
+  it("leads line 2 with the owner's name when asked", async () => {
+    await mount(<SessionRow session={makeRow({ owner_name: "Jordan" })} showOwner />);
+    const owner = meta().querySelector("[data-testid='session-row-owner']");
+    expect(owner?.textContent).toBe("Jordan");
+    expect(meta().firstElementChild).toBe(owner);
+  });
+
+  it("omits the owner on a self-scoped list", async () => {
+    await mount(<SessionRow session={makeRow({ owner_name: "Jordan" })} />);
+    expect(meta().querySelector("[data-testid='session-row-owner']")).toBeNull();
+  });
+
+  it("omits an unresolved owner rather than printing a blank", async () => {
+    await mount(<SessionRow session={makeRow({ owner_name: null })} showOwner />);
+    expect(meta().querySelector("[data-testid='session-row-owner']")).toBeNull();
+  });
+});

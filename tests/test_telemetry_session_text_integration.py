@@ -1323,6 +1323,107 @@ async def test_dead_connection_ends_the_run_with_its_real_error(
     assert stats["errors"] == 3 and sorted(failures) == sids
 
 
+async def test_deadline_stops_a_session_between_pages(
+    conn: asyncpg.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review round 3: the budget is checked before every page, not only per batch."""
+    monkeypatch.setattr(std, "EVENT_PAGE_SIZE", 2)
+    seed = _Seeder(conn)
+    sid, later = sorted([await seed.session(), await seed.session()])
+    expected = await _seed_mixed(seed, sid)
+    await seed.event(later, "user_message", m(0), c_user("never started"))
+    spent = False
+    real_past, real_write = std._past, std.write_page
+
+    async def spend_after_first_page(conn_: Any, s: Any, root: Any, page: Any) -> None:
+        nonlocal spent
+        await real_write(conn_, s, root, page)
+        spent = True
+
+    monkeypatch.setattr(std, "_past", lambda deadline: spent or real_past(deadline))
+    monkeypatch.setattr(std, "write_page", spend_after_first_page)
+    stats = await run_incremental(conn, batch_size=2)
+    assert stats["status"] == "partial", "stopped inside the fresh work"
+    assert await watermark(conn) is None
+    st = await state(conn, sid)
+    assert st["last_error"] == INCOMPLETE_ERROR and st["projected_seq"] == 4
+    assert st["units"] == 0, "counts are refreshed on the final page only"
+    assert [r["text"] for r in await rows(conn, sid)] == ["p1", "a1"]
+    assert await state(conn, later) is None, "no session starts past the deadline"
+    assert sid in await list_retry_sessions(conn)
+
+    spent = False
+    monkeypatch.setattr(std, "write_page", real_write)
+    stats = await run_incremental(conn, batch_size=2)
+    assert stats["status"] == "completed"
+    assert [r["text"] for r in await rows(conn, sid)] == expected
+    st = await state(conn, sid)
+    assert st["last_error"] is None and st["projected_seq"] == 7 and st["units"] == 5
+    assert [r["text"] for r in await rows(conn, later)] == ["never started"]
+
+
+async def test_deadline_in_the_tail_counts_the_stopped_session_as_deferred(
+    conn: asyncpg.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(std, "EVENT_PAGE_SIZE", 2)
+    seed = _Seeder(conn)
+    old = sorted([await seed.session(user="user-l1-2") for _ in range(2)])
+    for sid in old:
+        await _seed_mixed(seed, sid)
+    await run_backfill(conn)
+    await make_old(conn, *old)
+    monkeypatch.setattr(std, "RULE_VERSION", "test-next")
+    spent = False
+    real_past, real_write = std._past, std.write_page
+
+    async def spend_after_first_page(conn_: Any, s: Any, root: Any, page: Any) -> None:
+        nonlocal spent
+        await real_write(conn_, s, root, page)
+        spent = True
+
+    monkeypatch.setattr(std, "_past", lambda deadline: spent or real_past(deadline))
+    monkeypatch.setattr(std, "write_page", spend_after_first_page)
+    before = await watermark(conn)
+    stats = await run_incremental(conn, lookback_hours=0, batch_size=2)
+    assert stats["status"] == "completed", "the window's work is done; only the tail waits"
+    assert stats["tail_deferred"] == 2
+    assert await watermark(conn) > before
+    assert (await state(conn, old[0]))["last_error"] == INCOMPLETE_ERROR
+
+
+async def test_queued_prompt_attachment_is_a_human_unit(conn: asyncpg.Connection) -> None:
+    """Review round 3: a prompt typed while Claude was busy reaches L1."""
+    seed = _Seeder(conn)
+    sid = await seed.session()
+
+    def queued(prompt: str, kind: str, mode: str = "prompt") -> dict:
+        return {
+            "type": "attachment",
+            "isSidechain": False,
+            "uuid": str(uuid.uuid4()),
+            "attachment": {
+                "type": "queued_command",
+                "prompt": prompt,
+                "commandMode": mode,
+                "origin": {"kind": kind},
+            },
+        }
+
+    await seed.event(sid, "user_message", m(0), c_user("start the migration"))
+    await seed.event(sid, "attachment", m(1), queued(f"use subagents, token {GHP}", "human"))
+    await seed.event(sid, "attachment", m(2), queued('<agent-message from="x">done', "peer"))
+    await seed.event(
+        sid, "attachment", m(3), {"type": "attachment", "attachment": {"type": "hook_success"}}
+    )
+    await project_session_batch(conn, [sid])
+    got = await rows(conn, sid)
+    assert [(r["speaker"], r["text"]) for r in got] == [
+        ("human", "start the migration"),
+        ("human", "use subagents, token [REDACTED:github_token]"),
+    ]
+    assert got[1]["redaction_hits"] == 1
+
+
 def _past_after(calls: int) -> Any:
     """A ``_past`` stand-in whose deadline passes on its ``calls + 1``-th check."""
     seen = 0
@@ -1343,10 +1444,10 @@ async def test_deadline_stops_a_session_between_pages_and_it_resumes(
     seed = _Seeder(conn)
     sid = await seed.session()
     expected = await _seed_mixed(seed, sid)
-    # Check 1: before the session starts; check 2: after its first page.
-    monkeypatch.setattr(std, "_past", _past_after(1))
+    # Checks: the batch's session loop, the session's start, then after its first page.
+    monkeypatch.setattr(std, "_past", _past_after(2))
     stats = await project_session_batch(conn, [sid], deadline=1.0)
-    assert stats.stopped and stats.errors == 0 and stats.sessions == 1
+    assert stats.deferred == 1 and stats.errors == 0 and stats.sessions == 1
     st = await state(conn, sid)
     assert st["last_error"] == INCOMPLETE_ERROR and st["projected_seq"] == 4
     assert [r["text"] for r in await rows(conn, sid)] == ["p1", "a1"]
@@ -1354,7 +1455,7 @@ async def test_deadline_stops_a_session_between_pages_and_it_resumes(
 
     monkeypatch.setattr(std, "_past", lambda deadline: False)
     stats = await project_session_batch(conn, [sid])
-    assert not stats.stopped and stats.errors == 0
+    assert stats.deferred == 0 and stats.errors == 0
     assert [r["text"] for r in await rows(conn, sid)] == expected
     assert (await state(conn, sid))["last_error"] is None
 
@@ -1368,7 +1469,7 @@ async def test_no_session_starts_past_the_deadline(
         await seed.event(sid, "user_message", m(0), c_user("hello"))
     monkeypatch.setattr(std, "_past", _past_after(0))
     stats = await project_session_batch(conn, sids, deadline=1.0)
-    assert stats.stopped and stats.sessions == 0
+    assert stats.deferred == 2 and stats.sessions == 0
     assert [await state(conn, sid) for sid in sids] == [None, None]
 
 
@@ -1379,8 +1480,9 @@ async def test_run_cut_short_inside_a_session_is_partial(
     seed = _Seeder(conn)
     sid = await seed.session()
     expected = await _seed_mixed(seed, sid)
-    # Checks: the chunk, the session, then after its first page.
-    monkeypatch.setattr(std, "_past", _past_after(2))
+    # Checks: the chunk, the batch's session loop, the session's start, then
+    # after its first page.
+    monkeypatch.setattr(std, "_past", _past_after(3))
     stats = await run_incremental(conn)
     assert stats["status"] == "partial" and stats["sessions"] == 1
     assert await watermark(conn) is None

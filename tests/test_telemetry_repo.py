@@ -1124,6 +1124,7 @@ class TestSessionListAndPaginate:
         )
         expected = {
             "id",
+            "user_id",
             "tool",
             "external_session_id",
             "started_at",
@@ -1231,6 +1232,96 @@ class TestSessionRepoRollups:
         assert rows[0]["tools"] == ["claude"]
         assert rows[1]["session_count"] == 1
         assert rows[1]["tools"] == ["codex"]
+
+
+@requires_db
+class TestTeamScopeAgainstPostgres:
+    """``user_id=None`` reads every owner's sessions (D2 team scope)."""
+
+    async def _two_owners(
+        self, pool: asyncpg.Pool, sessions: TelemetrySessionRepository
+    ) -> tuple[str, str, dict, dict]:
+        alice = await _seed_user(pool)
+        bob = await _seed_user(pool)
+        t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
+        a = await sessions.upsert(
+            user_id=alice, tool="claude", external_session_id="a-root", last_event_at=t0
+        )
+        b = await sessions.upsert(
+            user_id=bob,
+            tool="claude",
+            external_session_id="b-root",
+            last_event_at=t0 - timedelta(minutes=1),
+        )
+        # Bob's subagent: rolled up under Bob's root, never under Alice's.
+        await sessions.upsert(
+            user_id=bob,
+            tool="claude",
+            external_session_id="b-child",
+            last_event_at=t0 - timedelta(minutes=2),
+            identity={"parent_external_id": "b-root", "kind": "spawned_subagent"},
+        )
+        return alice, bob, a, b
+
+    async def test_list_for_user_none_lists_everyone(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        _devices, sessions, _events = repos
+        alice, bob, _a, _b = await self._two_owners(pool, sessions)
+
+        team = await sessions.list_for_user(user_id=None, view="summary", roll_up_children=True)
+        assert [r["external_session_id"] for r in team] == ["a-root", "b-root"]
+        assert {r["user_id"] for r in team} == {alice, bob}
+
+        flat = await sessions.list_for_user(user_id=None)
+        assert len(flat) == 3
+        only_bob = await sessions.list_for_user(user_id=bob)
+        assert {r["external_session_id"] for r in only_bob} == {"b-root", "b-child"}
+
+    async def test_list_repos_for_user_none_rolls_up_everyone(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        _devices, sessions, _events = repos
+        await self._two_owners(pool, sessions)
+
+        rows = await sessions.list_repos_for_user(user_id=None)
+
+        assert [row["repo_key"] for row in rows] == ["__none__"]
+        assert rows[0]["session_count"] == 3
+        assert rows[0]["root_session_count"] == 2
+
+    async def test_list_summaries_by_ids(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        _devices, sessions, _events = repos
+        alice, bob, a, b = await self._two_owners(pool, sessions)
+
+        rows = await sessions.list_summaries_by_ids([str(a["id"]), str(b["id"])])
+
+        by_id = {str(r["id"]): r for r in rows}
+        assert by_id[str(a["id"])]["user_id"] == alice
+        assert by_id[str(b["id"])]["user_id"] == bob
+        assert by_id[str(b["id"])]["child_count"] == 1
+        assert "hostname" in by_id[str(a["id"])]
+        assert await sessions.list_summaries_by_ids([]) == []
 
 
 # ---------------------------------------------------------------------------
@@ -2166,7 +2257,7 @@ class TestEventListPagination:
 
 
 # ---------------------------------------------------------------------------
-# In-session payload search — SQL shape + timeout contract (no DB)
+# Timed-read stub (no DB) — shared by the lineage SQL-shape tests below
 # ---------------------------------------------------------------------------
 
 
@@ -2299,180 +2390,6 @@ class TestFactSessionsStubMatchesTheMigratedTable:
             pass
 
         assert pool.executed == [_FACT_SESSIONS_STUB_SQL, _FACT_SESSIONS_DROP_SQL]
-
-
-class TestSearchInSessionSqlShape:
-    async def test_short_query_does_no_db_work(self) -> None:
-        repo = _StubSearchRepo()
-
-        found = await repo.search_in_session(session_id="s1", query=" a ")
-
-        assert found.rows == []
-        assert found.scan == "skipped"
-        assert repo.calls == []
-
-    async def test_sql_shape_and_argument_order(self) -> None:
-        repo = _StubSearchRepo(
-            rows=[
-                {
-                    "id": "evt-1",
-                    "seq": 7,
-                    "type": "tool_call",
-                    "occurred_at": datetime(2026, 5, 29, tzinfo=UTC),
-                    "match_pos": 3,
-                    "snippet": '{"cmd":  "bash -lc ls"}',
-                }
-            ]
-        )
-
-        found = await repo.search_in_session(
-            session_id="s1", query="Bash", after_seq=4, limit=25, timeout_ms=1234
-        )
-
-        assert found.scan == "complete"
-        sql, args, timeout_ms = repo.calls[0]
-        assert "FROM telemetry_events" in sql
-        assert "WHERE session_id = %s AND seq > %s" in sql
-        assert "payload::text ILIKE %s ESCAPE '\\'" in sql
-        assert "ORDER BY seq ASC LIMIT %s" in sql
-        assert sql.count("%s") == 6
-        # Lowered needle twice (position + substring offset), then the
-        # keyset + pattern + limit.
-        assert args == ("bash", "bash", "s1", 4, "%Bash%", 25)
-        assert timeout_ms == 1234
-
-    async def test_snippet_is_collapsed_and_offset_indexes_into_it(self) -> None:
-        repo = _StubSearchRepo(
-            rows=[
-                {
-                    "id": "evt-1",
-                    "seq": 7,
-                    "type": "tool_call",
-                    "occurred_at": None,
-                    "match_pos": 10,
-                    "snippet": '{"cmd":\n\n  "bash -lc ls"}',
-                }
-            ]
-        )
-
-        found = await repo.search_in_session(session_id="s1", query="bash")
-
-        row = found.rows[0]
-        assert row["snippet"] == '{"cmd": "bash -lc ls"}'
-        assert row["snippet_offset"] == row["snippet"].index("bash")
-        assert row["seq"] == 7
-        assert "match_pos" not in row
-
-    async def test_clipped_window_is_marked_with_ellipses(self) -> None:
-        # match_pos past the 120-char lead ⇒ left edge moved; a
-        # full-width window ⇒ more text after it.
-        raw = "x" * 200 + "bash" + "y" * 116
-        repo = _StubSearchRepo(
-            rows=[
-                {
-                    "id": "evt-1",
-                    "seq": 1,
-                    "type": "tool_call",
-                    "occurred_at": None,
-                    "match_pos": 500,
-                    "snippet": raw,
-                }
-            ]
-        )
-
-        found = await repo.search_in_session(session_id="s1", query="bash")
-
-        snippet = found.rows[0]["snippet"]
-        assert snippet.startswith("…")
-        assert snippet.endswith("…")
-        assert found.rows[0]["snippet_offset"] == snippet.index("bash")
-
-    async def test_offset_is_in_utf16_code_units_not_code_points(self) -> None:
-        # The sole consumer is JavaScript ``String.slice``, which indexes
-        # UTF-16. Each astral character before the match costs one extra
-        # code unit, so a Python code-point offset lands the highlight
-        # short — here five units short, mid-word.
-        repo = _StubSearchRepo(
-            rows=[
-                {
-                    "id": "evt-1",
-                    "seq": 3,
-                    "type": "assistant_message",
-                    "occurred_at": None,
-                    "match_pos": 1,
-                    "snippet": "🎉🎉🎉🎉🎉 result: foobar tail",
-                }
-            ]
-        )
-
-        found = await repo.search_in_session(session_id="s1", query="foobar")
-
-        row = found.rows[0]
-        snippet = row["snippet"]
-        # What JS would do with the reported offset/length.
-        units = snippet.encode("utf-16-le")
-        start = row["snippet_offset"] * 2
-        end = start + row["match_length"] * 2
-        assert units[start:end].decode("utf-16-le") == "foobar"
-        # ...and it is NOT the code-point index, which is what broke.
-        assert row["snippet_offset"] != snippet.index("foobar")
-
-    async def test_match_length_measures_the_collapsed_needle(self) -> None:
-        # The snippet is whitespace-collapsed before the search, so a
-        # query with a run of whitespace matches a SHORTER run than the
-        # raw query. Reporting the raw length over-runs the highlight.
-        repo = _StubSearchRepo(
-            rows=[
-                {
-                    "id": "evt-1",
-                    "seq": 4,
-                    "type": "assistant_message",
-                    "occurred_at": None,
-                    "match_pos": 1,
-                    "snippet": "foo bar baz",
-                }
-            ]
-        )
-
-        found = await repo.search_in_session(session_id="s1", query="foo  bar")
-
-        row = found.rows[0]
-        assert row["match_length"] == len("foo bar")
-        start = row["snippet_offset"]
-        assert row["snippet"][start : start + row["match_length"]] == "foo bar"
-
-    async def test_lost_match_reports_negative_offset_with_a_length(self) -> None:
-        repo = _StubSearchRepo(
-            rows=[
-                {
-                    "id": "evt-1",
-                    "seq": 5,
-                    "type": "assistant_message",
-                    "occurred_at": None,
-                    "match_pos": 1,
-                    "snippet": "nothing relevant here",
-                }
-            ]
-        )
-
-        found = await repo.search_in_session(session_id="s1", query="bash")
-
-        assert found.rows[0]["snippet_offset"] == -1
-        assert found.rows[0]["match_length"] == 4
-
-    async def test_canceled_scan_returns_timed_out_instead_of_raising(self) -> None:
-        repo = _StubSearchRepo(raises=_QueryCanceledError("canceling statement"))
-
-        found = await repo.search_in_session(session_id="s1", query="bash")
-
-        assert found.rows == []
-        assert found.scan == "timed_out"
-
-    async def test_non_cancel_error_still_propagates(self) -> None:
-        repo = _StubSearchRepo(raises=RuntimeError("boom"))
-
-        with pytest.raises(RuntimeError, match="boom"):
-            await repo.search_in_session(session_id="s1", query="bash")
 
 
 # ---------------------------------------------------------------------------
