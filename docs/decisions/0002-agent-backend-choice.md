@@ -4,12 +4,12 @@ title: 0002. Agent Backend Choice (Claude SDK / Claude CLI / Codex / OpenRouter 
 section: decisions
 type: adr
 doc_kind: adr_madr
-status: accepted
+status: superseded
 sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-23'
-last_updated: '2026-05-23'
+last_updated: '2026-10-04'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-08-23'
 review_cadence: 90d
@@ -40,7 +40,8 @@ related_docs:
   governed_by: []
   verified_by: []
   supersedes: []
-  superseded_by: []
+  superseded_by:
+  - decisions.0029-vercel-ai-gateway-gpt6
   related_to:
   - decisions.0003-mcp-transport-streamable-http
   - decisions.0011-prd-to-pr-orchestrator-subprocess
@@ -52,6 +53,13 @@ metadata_quality:
   inferred_from: []
   review_required_fields: []
 changelog:
+- date: '2026-10-04'
+  author: vercel-gateway-gpt6
+  change_type: updated
+  summary: Marked superseded by ADR-0029 (Vercel AI Gateway, GPT-6 catalog); body kept as history.
+  content_changed: false
+  reviewers: []
+  related_pr: null
 - date: '2026-05-23'
   author: docs-overhaul-scaffolder
   change_type: created
@@ -75,7 +83,10 @@ summary: Architecture decision — Neura runs four agent backends (Claude SDK, C
 
 # 0002. Agent Backend Choice (Claude SDK / Claude CLI / Codex / OpenRouter proxy)
 
-- Status: accepted
+- Status: superseded — by [ADR-0029](0029-vercel-ai-gateway-gpt6.md): every Neura LLM call
+  now goes through the Vercel AI Gateway with a two-model GPT-6 catalog, and the OpenRouter proxy,
+  Claude SDK, Claude CLI and Codex backends described below no longer exist. The record below is
+  kept as history.
 - Decision date: 2025-12 (initial backend landing); ratified retroactively 2026-05-23
 - Deciders: @abhirup
 - Historical ticket: none (predates ticket tracking)

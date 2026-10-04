@@ -40,7 +40,7 @@ mcp_servers/                # YAML configs for MCP servers (Greptile, Sentry, Gi
 ### Required
 ```bash
 GITHUB_WEBHOOK_SECRET       # HMAC signing secret for GitHub webhooks
-OPENROUTER_API_KEY          # LLM provider API key
+AI_GATEWAY_API_KEY          # Vercel AI Gateway key (every LLM call)
 SLACK_BOT_TOKEN             # Slack integration
 SLACK_SIGNING_SECRET        # Slack request verification
 ```

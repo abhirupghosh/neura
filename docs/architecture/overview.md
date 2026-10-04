@@ -9,12 +9,12 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-23'
-last_updated: '2026-05-23'
+last_updated: '2026-10-04'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-06-23'
 review_cadence: 90d
 human_summary: "Top-level system overview — FastAPI app, agent backends, flows, MCP transport, db, observability."
-machine_summary: "FastAPI process exposing webhook routes, REST APIs, hosted MCP mounts, and Slack Bolt; routes dispatch into event-driven flows that run agent backends (Claude SDK, Claude CLI, Codex, OpenRouter) against Postgres + Redis + Langfuse."
+machine_summary: "FastAPI process exposing webhook routes, REST APIs, hosted MCP mounts, and Slack Bolt; routes dispatch into event-driven flows that run LLM chat completions through the Vercel AI Gateway (GPT-6.1 Sol / GPT-6 Luna) against Postgres + Redis + Langfuse."
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -31,7 +31,7 @@ related_docs:
   implements: []
   depends_on: []
   governed_by:
-  - decisions.0002-agent-backend-choice
+  - decisions.0029-vercel-ai-gateway-gpt6
   - decisions.0003-mcp-transport-streamable-http
   - decisions.0005-postgres-with-rls-for-multitenancy
   - decisions.0009-fastmcp-mounted-inside-fastapi
@@ -55,6 +55,13 @@ metadata_quality:
   inferred_from: []
   review_required_fields: []
 changelog:
+- date: '2026-10-04'
+  author: vercel-gateway-gpt6
+  change_type: updated
+  summary: Replaced the four-backend/OpenRouter description with the Vercel AI Gateway + GPT-6 catalog (ADR-0029).
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-05-23'
   author: docs-overhaul-architecture-author
   change_type: updated
@@ -77,8 +84,8 @@ summary: "Top-level system overview — FastAPI app, agent backends, flows, MCP 
 
 Neura is a multi-source agent platform packaged as a single FastAPI process.
 It receives signals from GitHub, Linear, Slack, Outlook, Teams, Figma, and
-Railway; dispatches them through a flow runner that selects and executes one
-of four agent backends (Claude SDK, Claude CLI, Codex, OpenRouter); persists
+Railway; dispatches them through a flow runner whose LLM calls go through the
+Vercel AI Gateway with a two-model GPT-6 catalog ([ADR-0029][adr29]); persists
 state in Postgres (with RLS-scoped tenancy per [ADR-0005][adr5]); and
 exposes three hosted MCP servers (design-system, pr-evidence, agent-memory)
 back to remote agents.
@@ -104,7 +111,7 @@ background tasks started in the lifespan.
 | Middleware stack | [`server/middleware.py`][mw] | `IPAllowlistMiddleware` → `RateLimitMiddleware` → `HMACMiddleware` → `TenantContextMiddleware` (outermost first). |
 | Webhook router | [`server/app.py`][webhook_router] | `POST /webhook/{github,linear,teams,outlook/calendar,outlook/mailbox}` — HMAC-verified entrypoints that normalize and fan out. |
 | REST routers | [`server/api*.py`][api] | Chats, artifacts, projects, browser tests, auth, integrations, admin. |
-| Agent backends | [`agents/`][agents] | Claude SDK, Claude CLI, Codex, OpenRouter — chosen per task per [ADR-0002][adr2]. |
+| Chat agent + LLM gateway | [`agents/`][agents], [`llm/`][llm] | `ChatAgent` streams Vercel AI Gateway completions on GPT-6.1 Sol / GPT-6 Luna per [ADR-0029][adr29]. |
 | Flow runner | [`flows/`][flows] | `FlowDefinition.matches(event) → execute(event, context)`. Event router picks one flow per normalized event. |
 | MCP transport | [`mcp/transport.py`][mcp_transport] | Streamable HTTP client transport for consumed MCP servers (Linear, Greptile, Sentry, GitHub). |
 | Hosted MCP mounts | [`design_system/mcp_server.py`][ds_mcp], [`agent_workbench/evidence_mcp.py`][ev_mcp], [`agent_workbench/memory_mcp.py`][mem_mcp] | Three FastMCP apps mounted into the FastAPI process per [ADR-0009][adr9]. |
@@ -129,11 +136,11 @@ background tasks started in the lifespan.
    │  Teams     │ ───────────────► │  /webhook/teams           │  │      │
    │  Outlook   │ ───────────────► │  /webhook/outlook/{cal,mb}│──┘      │
    └────────────┘                  └───────────────────────────┘         ▼
-                                                                  AgentBackend
-   ┌────────────┐   Bearer auth    ┌───────────────────────────┐  (Claude SDK /
-   │  Frontend  │ ───────────────► │  /api/chats /api/projects │   Claude CLI /
-   │  (NextAuth)│                  │  /api/artifacts /api/me   │   Codex /
-   └────────────┘                  └───────────────────────────┘   OpenRouter)
+                                                                  ChatAgent
+   ┌────────────┐   Bearer auth    ┌───────────────────────────┐  (Vercel AI
+   │  Frontend  │ ───────────────► │  /api/chats /api/projects │   Gateway:
+   │  (NextAuth)│                  │  /api/artifacts /api/me   │   GPT-6.1 Sol /
+   └────────────┘                  └───────────────────────────┘   GPT-6 Luna)
                                                   │                      │
    ┌────────────┐   Bearer auth    ┌───────────────────────────┐         ▼
    │  Remote    │ ───── MCP ─────► │  /mcp/design-system       │   ┌─────────────┐
@@ -171,8 +178,8 @@ Startup runs through `_lifespan` in [`main.py`][main]:
    stashed on `app.state.mcp_session_starters` by each `register_*_mcp`
    helper.
 7. Shutdown runs in reverse: stop pollers, disconnect DB pool, stop chat
-   MCP servers, close DS + agent-workbench pools, shut down the OpenRouter
-   proxy and GitHub client.
+   MCP servers, close DS + agent-workbench pools, shut down the GitHub
+   client.
 
 ## Failure modes
 
@@ -207,14 +214,15 @@ Startup runs through `_lifespan` in [`main.py`][main]:
 | `SLACK_BOT_TOKEN` / `SLACK_SIGNING_SECRET` | env | `""` | Gate Slack mount. |
 | `SLACK_APP_TOKEN` | env | `""` | Enables Slack Socket Mode (vs HTTP-only). |
 | `API_AUTH_TOKEN` | env | `""` | Shared bearer accepted by every hosted MCP server for reads. |
-| `OPENROUTER_API_KEY` | env | `""` | OpenRouter chat + agent proxy. |
+| `AI_GATEWAY_API_KEY` | env | `""` | Vercel AI Gateway — every LLM call per [ADR-0029][adr29]. |
 | `LANGFUSE_*` | env | optional | Tracing per [ADR-0007][adr7]. |
 | `NEURA_SKIP_DB_LIFESPAN` | env | `0` | Skip DB pool connect for Railway preview envs. |
 | `WORK_DIR` | env | platform tmp | Per-flow scratch directory. |
 
 ## Governing decisions
 
-- [ADR-0002 — Agent backend choice][adr2]
+- [ADR-0002 — Agent backend choice][adr2] (superseded by ADR-0029)
+- [ADR-0029 — Vercel AI Gateway and the GPT-6 model catalog][adr29]
 - [ADR-0003 — MCP transport (Streamable HTTP via FastMCP)][adr3]
 - [ADR-0004 — Better Auth + per-user tokens][adr4]
 - [ADR-0005 — Postgres + RLS for multi-tenancy][adr5]
@@ -246,6 +254,8 @@ Startup runs through `_lifespan` in [`main.py`][main]:
 [db_pool]: ../../src/neura/db/connection.py
 [slack_mount]: ../../src/neura/server/slack.py
 [adr2]: ../decisions/0002-agent-backend-choice.md
+[adr29]: ../decisions/0029-vercel-ai-gateway-gpt6.md
+[llm]: ../../src/neura/llm/
 [adr3]: ../decisions/0003-mcp-transport.md
 [adr4]: ../decisions/0004-better-auth.md
 [adr5]: ../decisions/0005-postgres-rls.md

@@ -9,7 +9,7 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-23'
-last_updated: '2026-05-23'
+last_updated: '2026-10-04'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-06-23'
 review_cadence: 90d
@@ -38,6 +38,13 @@ metadata_quality:
   inferred_from: []
   review_required_fields: []
 changelog:
+- date: '2026-10-04'
+  author: vercel-gateway-gpt6
+  change_type: updated
+  summary: Indexed ADR-0029; ADR-0002 marked superseded.
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-05-23'
   author: docs-overhaul-scaffolder
   change_type: created
@@ -66,7 +73,7 @@ All 18 ADRs follow MADR format with numbered §Decision sub-sections, source-pat
 | ADR | Title | Read when… | Status |
 |---|---|---|---|
 | [0001](0001-agent-workbench-mcp.md) | Agent Workbench MCP | Two separate FastMCP endpoints expose PR evidence + agent memory backed by Postgres + R2 | accepted |
-| [0002](0002-agent-backend-choice.md) | Agent Backend Choice | Four backends — Claude SDK (default), Claude CLI (streaming), Codex (OAuth-scoped), OpenRouter proxy (tool-result translation) | accepted |
+| [0002](0002-agent-backend-choice.md) | Agent Backend Choice | Historical: four backends incl. an OpenRouter proxy. Superseded by ADR-0029 | superseded |
 | [0003](0003-mcp-transport-streamable-http.md) | MCP Transport — Streamable HTTP via FastMCP | Why all hosted MCP servers use stateless Streamable HTTP, not SSE | accepted |
 | [0004](0004-better-auth-and-per-user-tokens.md) | Better Auth + Per-User Tokens | Browser sessions on auth-server; programmatic + MCP traffic on per-user API tokens | accepted |
 | [0005](0005-postgres-with-rls-for-multitenancy.md) | Postgres + RLS for Multi-Tenancy | Tenant isolation enforced at the DB via RLS keyed on `app.current_tenant_id` GUC | accepted |
@@ -83,6 +90,7 @@ All 18 ADRs follow MADR format with numbered §Decision sub-sections, source-pat
 | [0016](0016-github-app-auth-model.md) | GitHub App Auth Model (vs PAT) | JWT-mint-then-exchange for per-installation tokens; PAT auth deprecated | accepted |
 | [0017](0017-ticket-claim-ownership.md) | Ticket Claim Ownership Lives in Neura DB | Postgres single-active partial index owns claim state; Linear comment mirror; heartbeat + reaper | accepted |
 | [0018](0018-long-running-mcp-tools.md) | Long-Running MCP Tools via Streamable HTTP Chunked Keep-Alives | Periodic MCP progress notifications keep `ask_user_question` open across Cloudflare/Railway idle timeouts | accepted |
+| [0029](0029-vercel-ai-gateway-gpt6.md) | Vercel AI Gateway + GPT-6 Model Catalog | Every LLM call goes through the Vercel AI Gateway; only GPT-6.1 Sol (interactive) and GPT-6 Luna (background) | accepted |
 
 ## Filing rules
 

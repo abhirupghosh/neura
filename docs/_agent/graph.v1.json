@@ -615,7 +615,7 @@
     {
       "from": "architecture.agent-backends",
       "target_state": "known",
-      "to": "decisions.0002-agent-backend-choice",
+      "to": "decisions.0029-vercel-ai-gateway-gpt6",
       "type": "governed_by"
     },
     {
@@ -640,6 +640,12 @@
       "from": "architecture.agent-backends",
       "target_state": "known",
       "to": "encyclopedia.agents",
+      "type": "related_to"
+    },
+    {
+      "from": "architecture.agent-backends",
+      "target_state": "known",
+      "to": "reference.agents.llm-gateway",
       "type": "related_to"
     },
     {
@@ -975,12 +981,6 @@
     {
       "from": "architecture.overview",
       "target_state": "known",
-      "to": "decisions.0002-agent-backend-choice",
-      "type": "governed_by"
-    },
-    {
-      "from": "architecture.overview",
-      "target_state": "known",
       "to": "decisions.0003-mcp-transport-streamable-http",
       "type": "governed_by"
     },
@@ -994,6 +994,12 @@
       "from": "architecture.overview",
       "target_state": "known",
       "to": "decisions.0009-fastmcp-mounted-inside-fastapi",
+      "type": "governed_by"
+    },
+    {
+      "from": "architecture.overview",
+      "target_state": "known",
+      "to": "decisions.0029-vercel-ai-gateway-gpt6",
       "type": "governed_by"
     },
     {
@@ -1265,6 +1271,12 @@
       "target_state": "known",
       "to": "decisions.0011-prd-to-pr-orchestrator-subprocess",
       "type": "related_to"
+    },
+    {
+      "from": "decisions.0002-agent-backend-choice",
+      "target_state": "known",
+      "to": "decisions.0029-vercel-ai-gateway-gpt6",
+      "type": "superseded_by"
     },
     {
       "from": "decisions.0003-mcp-transport-streamable-http",
@@ -1591,6 +1603,42 @@
       "type": "related_to"
     },
     {
+      "from": "decisions.0029-vercel-ai-gateway-gpt6",
+      "target_state": "known",
+      "to": "decisions.0014-infisical-secrets-management",
+      "type": "depends_on"
+    },
+    {
+      "from": "decisions.0029-vercel-ai-gateway-gpt6",
+      "target_state": "known",
+      "to": "architecture.agent-backends",
+      "type": "related_to"
+    },
+    {
+      "from": "decisions.0029-vercel-ai-gateway-gpt6",
+      "target_state": "known",
+      "to": "decisions.0020-hybrid-automation-recipe-storage",
+      "type": "related_to"
+    },
+    {
+      "from": "decisions.0029-vercel-ai-gateway-gpt6",
+      "target_state": "known",
+      "to": "reference.agents.llm-gateway",
+      "type": "related_to"
+    },
+    {
+      "from": "decisions.0029-vercel-ai-gateway-gpt6",
+      "target_state": "known",
+      "to": "reference.config",
+      "type": "related_to"
+    },
+    {
+      "from": "decisions.0029-vercel-ai-gateway-gpt6",
+      "target_state": "known",
+      "to": "decisions.0002-agent-backend-choice",
+      "type": "supersedes"
+    },
+    {
       "from": "decisions.router",
       "target_state": "known",
       "to": "architecture.router",
@@ -1731,7 +1779,7 @@
     {
       "from": "encyclopedia.agents",
       "target_state": "known",
-      "to": "decisions.0002-agent-backend-choice",
+      "to": "decisions.0029-vercel-ai-gateway-gpt6",
       "type": "governed_by"
     },
     {
@@ -1749,7 +1797,19 @@
     {
       "from": "encyclopedia.agents",
       "target_state": "known",
+      "to": "decisions.0029-vercel-ai-gateway-gpt6",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.agents",
+      "target_state": "known",
       "to": "encyclopedia.tools-and-skills",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.agents",
+      "target_state": "known",
+      "to": "reference.agents.llm-gateway",
       "type": "related_to"
     },
     {
@@ -3147,6 +3207,12 @@
     {
       "from": "projects.014-automations",
       "target_state": "known",
+      "to": "decisions.0029-vercel-ai-gateway-gpt6",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.014-automations",
+      "target_state": "known",
       "to": "docs.claude",
       "type": "related_to"
     },
@@ -3991,19 +4057,19 @@
       "type": "related_to"
     },
     {
-      "from": "reference.agents.openrouter-proxy",
+      "from": "reference.agents.llm-gateway",
       "target_state": "known",
-      "to": "decisions.0002-agent-backend-choice",
+      "to": "decisions.0029-vercel-ai-gateway-gpt6",
       "type": "governed_by"
     },
     {
-      "from": "reference.agents.openrouter-proxy",
+      "from": "reference.agents.llm-gateway",
       "target_state": "known",
-      "to": "api.chats",
+      "to": "architecture.agent-backends",
       "type": "related_to"
     },
     {
-      "from": "reference.agents.openrouter-proxy",
+      "from": "reference.agents.llm-gateway",
       "target_state": "known",
       "to": "reference.config",
       "type": "related_to"
@@ -4096,6 +4162,12 @@
       "from": "reference.config",
       "target_state": "known",
       "to": "api.webhook-linear",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.config",
+      "target_state": "known",
+      "to": "decisions.0029-vercel-ai-gateway-gpt6",
       "type": "related_to"
     },
     {
@@ -5583,6 +5655,14 @@
       "title": "0028. Website Inquiry Ingest \u2014 Neura Is the Store of Record"
     },
     {
+      "doc_id": "decisions.0029-vercel-ai-gateway-gpt6",
+      "section": "decisions",
+      "source_paths": {
+        "md": "docs/decisions/0029-vercel-ai-gateway-gpt6.md"
+      },
+      "title": "0029. Vercel AI Gateway and the GPT-6 Model Catalog for Every Neura LLM Call"
+    },
+    {
       "doc_id": "decisions.router",
       "section": "decisions",
       "source_paths": {
@@ -6519,12 +6599,12 @@
       "title": "Codex Agent Backend"
     },
     {
-      "doc_id": "reference.agents.openrouter-proxy",
+      "doc_id": "reference.agents.llm-gateway",
       "section": "reference",
       "source_paths": {
-        "md": "docs/reference/agents/openrouter-proxy.md"
+        "md": "docs/reference/agents/llm-gateway.md"
       },
-      "title": "OpenRouter Proxy"
+      "title": "LLM Gateway Client and Model Catalog"
     },
     {
       "doc_id": "reference.agents.registry",

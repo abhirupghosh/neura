@@ -9,11 +9,11 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-10'
-last_updated: '2026-05-23'
+last_updated: '2026-10-04'
 last_reviewed_at: '2026-05-20'
 review_due_at: '2026-06-20'
 review_cadence: 90d
-human_summary: Readiness report for Neura source connectors, covering live access status, code paths, blockers, and residual work for Slack, Linear, GitHub, Outlook, Figma, Railway, Notion, Microsoft Graph, OpenRouter, OpenAI, and Better Auth.
+human_summary: Readiness report for Neura source connectors, covering live access status, code paths, blockers, and residual work for Slack, Linear, GitHub, Outlook, Figma, Railway, Notion, Microsoft Graph, the Vercel AI Gateway, OpenAI, and Better Auth.
 machine_summary: Neura connector readiness report mapping Phase 1 org-brain connectors to implementation files, live probes, blocker status, OAuth scopes, ingest adapters, and test coverage.
 source_of_truth: markdown_frontmatter
 generated_from: null
@@ -48,6 +48,13 @@ metadata_quality:
   inferred_from: []
   review_required_fields: []
 changelog:
+- date: '2026-10-04'
+  author: vercel-gateway-gpt6
+  change_type: updated
+  summary: OpenRouter row replaced by the Vercel AI Gateway (ADR-0029).
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-05-23'
   author: docs-overhaul-architecture-author
   change_type: updated
@@ -124,7 +131,7 @@ Still blocked or manually gated:
 - Slack production token must include `mpim:read`; code defaults include it, but deployed token readiness is an external admin action.
 - Railway token-based ingest is blocked until `RAILWAY_API_TOKEN` can read production project metadata non-interactively.
 - Figma team-level ingest needs a configured `FIGMA_TEAM_ID`, project ID, or sandbox file key for a durable probe.
-- OpenRouter embeddings are not confirmed; use direct OpenAI embeddings or pause customer corpus embedding until policy and endpoint support are proven.
+- LLM chat runs on the Vercel AI Gateway (ADR-0029); gateway embeddings are not adopted, so use direct OpenAI embeddings or pause customer corpus embedding until policy and endpoint support are proven.
 
 ## Connector Matrix
 
@@ -139,7 +146,7 @@ Still blocked or manually gated:
 | Figma | `src/neura/server/adapters/figma.py`, `src/neura/figma/polling.py` | PAT can be validated; team/file target is not durable. | Configure known team/project/file and add a read-only probe. |
 | Railway | `src/neura/server/adapters/railway.py`, `src/neura/railway/client.py`, `src/neura/railway/polling.py` | Adapter exists; token-based API readiness blocked. | Replace or re-scope `RAILWAY_API_TOKEN`, then add project metadata probe. |
 | Notion | `src/neura/notion/scoped.py`, `src/neura/notion/guard.py`, `src/neura/notion/scaffold.py` | Basic workspace install and scoped helper tests exist. | Keep workspace install marker fresh and avoid broad workspace reads. |
-| OpenRouter | `src/neura/agents/openrouter_chat.py`, `src/neura/agents/openrouter_proxy.py` | Chat/model path ready; embeddings not ready. | Pin provider policy (`data_collection: deny`, ZDR where supported) and embedding fallback. |
+| Vercel AI Gateway | `src/neura/llm/gateway.py`, `src/neura/llm/models.py`, `src/neura/agents/gateway_chat.py` | Chat/model path ready on GPT-6.1 Sol / GPT-6 Luna; embeddings not adopted. | Decide whether to enable `AI_GATEWAY_ZERO_DATA_RETENTION` for customer content. |
 | OpenAI | `src/neura/retrieval/providers.py`, config `OPENAI_API_KEY` | Embedding fallback ready when key can see `text-embedding-3-*`. | Store embedding model/version per chunk and reindex on change. |
 | Better Auth | frontend auth proxy + `frontend/e2e/project-and-personal-chat.spec.ts` | E2E user harness is documented and tested. | Live E2E runs should create disposable `codex-e2e-*` users only. |
 
@@ -184,7 +191,7 @@ The adapter records deployment provenance and restricted visibility scope, but t
 
 ### Model Providers
 
-OpenRouter is acceptable for chat experiments, but customer corpus embedding should not depend on unproven provider routing. Until OpenRouter embedding support is proven with provider-policy controls, use direct OpenAI embeddings or keep enrichment paused.
+Chat runs on the Vercel AI Gateway (ADR-0029), which supports per-request zero data retention (`AI_GATEWAY_ZERO_DATA_RETENTION`). Customer corpus embedding does not go through the gateway; use direct OpenAI embeddings or keep enrichment paused.
 
 ## Verification References
 

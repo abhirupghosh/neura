@@ -9,7 +9,7 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-23'
-last_updated: '2026-05-23'
+last_updated: '2026-10-04'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-06-23'
 review_cadence: 90d
@@ -38,6 +38,13 @@ metadata_quality:
   inferred_from: []
   review_required_fields: []
 changelog:
+- date: '2026-10-04'
+  author: vercel-gateway-gpt6
+  change_type: updated
+  summary: agent-backends row now describes the Vercel AI Gateway LLM path.
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-05-23'
   author: docs-overhaul-architecture-author
   change_type: updated
@@ -64,7 +71,7 @@ changelog:
 |---|---|---|
 | [overview.md](overview.md) | Need the top-level system map — FastAPI, agents, flows, MCP, DB, observability. | current |
 | [request-lifecycle.md](request-lifecycle.md) | Trace an HTTP request from edge to response. | current |
-| [agent-backends.md](agent-backends.md) | Understand the Claude SDK / CLI / Codex / OpenRouter dispatch. | current |
+| [agent-backends.md](agent-backends.md) | Understand the LLM path: ChatAgent over the Vercel AI Gateway, GPT-6 Sol/Luna catalog. | current |
 | [agent-orchestration.md](agent-orchestration.md) | Understand the agent-orchestrator MCP + kanban substrate (project 013). | current |
 | [coding-harness.md](coding-harness.md) | Understand the background coding harness — Modal sandboxes, Codex CLI (ChatGPT auth), dispatch flow + arq job, orchestrator MCP client (project 015 / NEURA-636). | draft |
 | [flow-runner.md](flow-runner.md) | Trace event-driven flow dispatch and execution. | current |

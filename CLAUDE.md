@@ -30,7 +30,8 @@ infisical run -- uv run alembic -c alembic_telemetry.ini upgrade head   # Teleme
 
 ```
 src/neura/              # Main package (src-layout)
-  agents/               # OpenRouter chat agent (chat_agent, openrouter_chat) + tool schemas
+  agents/               # Chat agent (chat_agent, gateway_chat) + tool schemas
+  llm/                  # Vercel AI Gateway client (gateway.py) + GPT-6 model catalog (models.py)
   server/               # FastAPI app, webhook adapters (GitHub, Linear, Slack), middleware
   flows/                # Event-driven workflows (Slack mentions, merge cleanup)
   slack/                # Slack client, Block Kit renderer, markdown converter
@@ -140,6 +141,24 @@ CI runs the `mobile-e2e` job in `.github/workflows/ci.yml` on every PR. Promote 
 - Webhook security: HMAC verification for GitHub (`x-hub-signature-256`) and Linear (`linear-signature`)
 - Slack output uses `md_to_slack()` converter (`neura/slack/markdown.py`) for Block Kit mrkdwn
 
+## LLM provider: Vercel AI Gateway, GPT-6 models
+
+Every Neura LLM call goes through the **Vercel AI Gateway** OpenAI-compatible API
+(`https://ai-gateway.vercel.sh/v1`, `AI_GATEWAY_API_KEY`) via `neura.llm.gateway.gateway_client()`.
+OpenRouter is gone (no `OPENROUTER_API_KEY`, no provider pins, no `:nitro` ids). ADR:
+[`docs/decisions/0029-vercel-ai-gateway-gpt6.md`](docs/decisions/0029-vercel-ai-gateway-gpt6.md).
+
+- **Catalog** (`src/neura/llm/models.py`, mirrored by `frontend/src/components/chat/IntelligencePicker.tsx`):
+  `openai/gpt-6.1-sol` (Sol — web `/chat` + Slack default) and `openai/gpt-6-luna` (Luna — titles,
+  to-do capture, sales extraction, automation briefs). Nothing else is accepted.
+- **Writes reject, reads fall back:** the chat API and automations API 422 any model outside the catalog;
+  stored user prefs / automation `model_config` naming a retired model resolve to the default at read time.
+- **Reasoning:** the picker's `low`/`medium`/`high` is sent as the standard `reasoning_effort` field.
+- **Usage/cost:** `LLMUsage.from_response()` records the gateway-reported `usage.cost` (USD) into
+  `llm_usage_events.cost_credits` with `metadata.cost_source = "gateway"`; if absent it estimates from the
+  catalog list price (`"estimated"`).
+- **ZDR:** `AI_GATEWAY_ZERO_DATA_RETENTION=true` adds `providerOptions.gateway.zeroDataRetention` (off by default).
+
 ## Seed Users (Railway / Production Database)
 
 The users table is seeded via Alembic migration `005_seed_users`. Three default accounts are created:
@@ -175,7 +194,7 @@ If login fails after a fresh deploy, verify:
 
 Required for production:
 - `GITHUB_WEBHOOK_SECRET` — HMAC signing secret for GitHub webhooks
-- `OPENROUTER_API_KEY` — LLM provider API key
+- `AI_GATEWAY_API_KEY` — Vercel AI Gateway key; every LLM call (see "LLM provider" above)
 - `SLACK_BOT_TOKEN`, `SLACK_SIGNING_SECRET` — Slack integration
 
 Optional:

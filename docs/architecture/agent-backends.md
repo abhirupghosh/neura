@@ -9,12 +9,12 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-23'
-last_updated: '2026-05-23'
+last_updated: '2026-10-04'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-06-23'
 review_cadence: 90d
-human_summary: "Architecture of the agent-backend abstraction — Claude SDK, Claude CLI, Codex, OpenRouter; selection, dispatch, lifecycle."
-machine_summary: "Four agent backends behind AgentBackend ABC: ClaudeAgentSDKBackend (in-process), ClaudeCLIBackend (subprocess), CodexBackend (subprocess), OpenRouterChat (HTTP). Selection driven by AgentRegistry YAML + flow context. SDK backend launches OpenRouter proxy for non-Anthropic models."
+human_summary: "Architecture of Neura's LLM path — ChatAgent streaming over the Vercel AI Gateway with a two-model GPT-6 catalog (Sol interactive, Luna background); request shaping, usage/cost, errors, and the retired multi-backend design."
+machine_summary: "ChatAgent (agents/chat_agent.py) -> gateway_chat.stream_completion -> neura.llm.gateway.gateway_client() (AsyncOpenAI at https://ai-gateway.vercel.sh/v1, AI_GATEWAY_API_KEY). Catalog neura.llm.models: openai/gpt-6.1-sol (chat + Slack default), openai/gpt-6-luna (titles, to-do capture, sales extraction, automations). Tool loop with max tool calls, usage recorded per turn in llm_usage_events with gateway-reported cost. Claude SDK/CLI/Codex backends and the OpenRouter proxy were removed; agents/providers keeps only a cursor stub."
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -28,7 +28,7 @@ related_docs:
   depends_on:
   - architecture.overview
   governed_by:
-  - decisions.0002-agent-backend-choice
+  - decisions.0029-vercel-ai-gateway-gpt6
   verified_by: []
   supersedes: []
   superseded_by: []
@@ -48,6 +48,13 @@ metadata_quality:
   inferred_from: []
   review_required_fields: []
 changelog:
+- date: '2026-10-04'
+  author: vercel-gateway-gpt6
+  change_type: updated
+  summary: Rewrote for the Vercel AI Gateway + GPT-6 catalog (ADR-0029); the Claude SDK/CLI, Codex and OpenRouter proxy backends this page described no longer exist.
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-05-23'
   author: docs-overhaul-architecture-author
   change_type: updated
@@ -63,136 +70,127 @@ changelog:
   reviewers: []
   related_pr: null
 order: 3
-summary: "Architecture of the agent-backend abstraction — Claude SDK, Claude CLI, Codex, OpenRouter."
+summary: "Architecture of the LLM path — ChatAgent over the Vercel AI Gateway with GPT-6.1 Sol and GPT-6 Luna."
 ---
 
 # Agent Backends — Architecture
 
-Per [ADR-0002][adr2], Neura supports four agent runtimes: the in-process
-Claude Agent SDK, the Claude CLI subprocess, the Codex CLI subprocess,
-and OpenRouter chat completions. All four sit behind a single
-`AgentBackend` ABC and one shared `AgentRegistry` populated from YAML
-definitions. Flows pick a backend per task; chat picks one per
-conversation.
+Neura has one LLM path. `ChatAgent` streams chat completions from the
+**Vercel AI Gateway** ([ADR-0029][adr29]) using a two-model GPT-6 catalog.
+The four-backend design of [ADR-0002][adr2] (Claude Agent SDK, Claude CLI,
+Codex, OpenRouter proxy) is gone: those modules were deleted, and
+`agents/providers/` keeps only a `cursor` stub for coding-task providers.
+Background coding runs in the Modal sandbox harness ([ADR-0022][adr22]), not
+here.
 
 ## Components
 
 | Component | Source | Purpose |
 |---|---|---|
-| `AgentBackend` ABC | [`agents/base.py`][base] | Abstract `run(prompt, *, work_dir, env, ...) -> AgentResult`. |
-| `AgentResult` | [`agents/base.py`][base] | `output: str`, `exit_code: int`, `duration_seconds`, `backend`, `error`. |
-| `AgentDefinition` schema | [`agents/schema.py`][schema] | YAML-backed: `name`, `backend`, `system_prompt`, `tools`, `model`, `mcp_servers`. |
-| `AgentRegistry` | [`agents/registry.py`][registry] | Singleton; `load_from_directory("agents/")` + `get(name)`. |
-| `ClaudeAgentSDKBackend` | [`agents/claude_agent_sdk_backend.py`][sdk] | In-process Anthropic SDK call; spins an OpenRouter proxy when the agent's `model` is not an Anthropic model. |
-| `ClaudeCLIBackend` | [`agents/claude_cli.py`][cli] | `claude --dangerously-skip-permissions -p <prompt>` subprocess (non-root user required). |
-| `CodexBackend` | [`agents/providers/codex_provider.py`][codex] | `codex exec` subprocess + the `codex_app_server` long-running variant. |
-| `OpenRouterChat` | [`agents/openrouter_chat.py`][or_chat] | HTTPX client; used directly by `ChatAgent` and indirectly by the SDK proxy. |
-| `OpenRouterProxy` | [`agents/openrouter_proxy.py`][or_proxy] | Local HTTP server exposing Anthropic-shaped completions backed by OpenRouter; launched once per process. |
-| `ChatAgent` | [`agents/chat_agent.py`][chat_agent] | User-facing chat orchestrator; assembles system prompt, loads tools, streams tokens. |
-| `PromptAssembler` | [`agents/prompt_assembler.py`][prompt] | Composes system prompt from agent definition + memory + project context. |
-| `SessionManager` | [`agents/session_manager.py`][session] | Tracks in-flight backend subprocesses for cancel/kill. |
-| `output_parser` | [`agents/output_parser.py`][parser] | Parses Claude CLI / Codex stream-json output into intermediate events. |
+| `ChatAgent` | [`agents/chat_agent.py`][chat_agent] | Persists a chat turn, assembles messages + MCP tools, runs the tool loop, records usage, traces to Langfuse. |
+| `stream_completion` | [`agents/gateway_chat.py`][gateway_chat] | One streamed gateway completion as typed events (`message.created`, `message.delta`, `tool.start`, `done`, `error`). |
+| `summarize_title_with_usage` | [`agents/gateway_chat.py`][gateway_chat] | Non-streaming 4-6 word title on Luna. |
+| `gateway_client`, `request_options`, `error_detail` | [`llm/gateway.py`][gateway] | The single `AsyncOpenAI` client and the only place gateway request extensions are built. |
+| Model catalog | [`llm/models.py`][models] | `openai/gpt-6.1-sol`, `openai/gpt-6-luna`; read-time fallback for retired ids; list prices. |
+| `LLMUsage` | [`llm_usage.py`][usage] | Normalizes usage + gateway-reported cost from a response or final stream chunk. |
+| `SlackChatHarness` | [`slack/chat_harness.py`][harness] | Runs the same `ChatAgent` for Slack mentions and thread replies. |
+| `extract_todos` | [`agents/todo_extraction.py`][todo] | One JSON-mode completion on Luna for Slack to-do capture. |
+| `GatewayFieldExtractor` | [`sales/field_enrich.py`][sales] | One JSON-mode completion on Luna per sales field. |
+
+## Model selection
+
+| Caller | Model | Override |
+|---|---|---|
+| Web `/chat` | `openai/gpt-6.1-sol` | Request body `model` / `reasoning_effort` (catalog only, else 422); saved per user in `users.model_reasoning_prefs`. |
+| Slack mention / thread reply | `openai/gpt-6.1-sol` | The user's saved web preference, if it names a catalog model. |
+| Chat titles | `openai/gpt-6-luna` | `chat_title_model` setting. |
+| To-do capture | `openai/gpt-6-luna` | `TODO_CAPTURE_MODEL` setting. |
+| Sales extraction | `openai/gpt-6-luna` | `SALES_EXTRACT_MODEL` setting. |
+| Automations | `openai/gpt-6-luna` | Per-automation `model_config.model_id` (catalog only). |
+
+Any stored or configured id outside the catalog resolves to the default for
+that caller when read; nothing is migrated.
 
 ## Data flow
 
 ```
-                       AgentRegistry (singleton)
-                              │ load_from_directory("agents/")
-                              ▼
-                       {name → AgentDefinition}
-                              │
-   Flow / ChatAgent ─── get(name) ───┐
-                                     ▼
-                          ┌──────────────────────┐
-                          │ AgentDefinition.backend │
-                          └──────────┬──────────────┘
-                                     │
-        ┌─────────────────┬──────────┼──────────┬─────────────────┐
-        ▼                 ▼          ▼          ▼                 ▼
-ClaudeAgentSDK     ClaudeCLI    Codex    OpenRouterChat   (cursor, browser_test)
-   (in-process)     (subproc)  (subproc)  (HTTP)
-        │
-        │ if model is non-Anthropic
-        ▼
-OpenRouterProxy (localhost) ── HTTPX ──► api.openrouter.ai
+POST /api/chats/{id}/messages            Slack @mention / thread reply
+        │ model + effort (validated)              │ saved prefs or Sol
+        └──────────────┬──────────────────────────┘
+                       ▼
+                   ChatAgent ── MCP tools (MCPToolsetSelector)
+                       │  tool loop (chat_max_tool_calls)
+                       ▼
+          gateway_chat.stream_completion
+                       │ reasoning_effort, stream_options.include_usage
+                       ▼
+     gateway_client() ── HTTPS ──► ai-gateway.vercel.sh/v1/chat/completions
+                       │                 └─ routes to OpenAI / Bedrock / Azure
+                       ▼
+     DoneEvent(usage) ──► llm_usage_events (cost_credits = usage.cost, USD)
+                       └► Langfuse generation (neura.gateway.chat_completion)
 ```
 
-## Lifecycle
+## Lifecycle of a chat turn
 
-1. **Registry load** — At app startup `bootstrap.create_app_context` calls
-   `AgentRegistry().load_from_directory(settings.AGENT_DIR)` (defaults to
-   `agents/`). YAML files in that directory become `AgentDefinition`s.
-2. **Selection** — A flow calls `AgentRegistry().get("coding-task")`; the
-   chat path resolves the agent slot from the conversation's `agent_slot`
-   column.
-3. **Backend dispatch** — `definition.backend` switches to the concrete
-   implementation. The SDK backend additionally peeks at
-   `definition.model`: Anthropic models go direct; everything else routes
-   through the OpenRouter proxy, started lazily once per process and shut
-   down via `ClaudeAgentSDKBackend.shutdown_proxy()` on app exit.
-4. **Tool prep** — `tools.budget.ContextBudgetManager` enforces a
-   per-session token ceiling (default 8192) on the loaded tool
-   definitions, evicting LRU when overflowing. See
-   [`tool-budget.md`](tool-budget.md).
-5. **Run** — `backend.run(prompt, work_dir, env)` returns an `AgentResult`.
-   Subprocess backends stream stdout into `output_parser.parse_stream` so
-   tool calls surface as events.
-6. **Trace** — Each call writes a Langfuse generation per
-   [`observability.md`](observability.md); the trace ID is propagated via
-   `Langfuse.set_session_id` for chat correlation.
+1. **Resolve** — `api_chats._resolve_model_reasoning` takes the body's model
+   and effort, else the user's saved choice, else Sol / `medium`.
+2. **Persist** — the user message and an empty `streaming` assistant message
+   are written.
+3. **Stream** — each loop turn calls `stream_completion` with the MCP tools
+   still under budget. Tool calls are executed between turns and fed back as
+   `tool` messages.
+4. **Account** — every `done` event records an `llm_usage_events` row
+   (`provider = vercel-ai-gateway`, `metadata.cost_source`).
+5. **Title** — the first turn of a conversation adds a Luna title summary.
+6. **Finalize** — the assistant message is completed with content blocks,
+   tool calls and Langfuse ids.
 
 ## Failure modes
 
-- **Claude CLI run as root → refuses.** The CLI rejects
-  `--dangerously-skip-permissions` when `uid == 0`. The container
-  Dockerfile creates a `neura` user; the entrypoint drops privileges via
-  `gosu` before exec.
-- **OpenRouter proxy port collision.** The SDK backend picks a free port
-  at startup; if launched twice (e.g. two workers on the same host), the
-  second instance fails to bind. Mitigation: process-wide singleton via
-  the class-level `_proxy` attribute.
-- **Subprocess never returns.** Long Codex/CLI runs without TTY can hang;
-  `SessionManager` tracks PIDs so callers can `terminate()` on cancel.
-- **Non-Anthropic model in CLI backend.** The Claude CLI accepts only
-  Anthropic models. Sending `gpt-4o` through `ClaudeCLIBackend` fails with
-  a CLI-side error; mitigation is to set the agent's `backend:` to
-  `claude_agent_sdk` for non-Anthropic models so the proxy routes them.
-- **MCP server in agent definition not configured.** If an
-  `AgentDefinition.mcp_servers` entry is missing from `mcp_servers/*.yaml`,
-  the SDK backend raises at dispatch time. Validated at registry load.
+- **Unknown model in a request.** 422 from the chat or automations API before
+  any gateway call.
+- **Gateway rejects the request.** Mapped to `ErrorEvent` (`model_not_found`,
+  `invalid_credentials`, `rate_limit_exceeded`, `insufficient_credits`,
+  `model_unavailable` for `no_providers_available`, ...) and persisted on the
+  assistant message; the frontend `ErrorBanner` renders it.
+- **Tool budget exhausted.** One final completion without tools so the user
+  still gets an answer.
+- **Truncated or filtered output.** `finish_reason` `length` /
+  `content_filter` become `context_length_exceeded` / `content_filter`.
+- **Missing key.** The client sends a placeholder key; the gateway answers 401
+  (`invalid_credentials`). Title and to-do calls swallow the error.
 
 ## Configuration
 
 | Setting | Source | Default | Purpose |
 |---|---|---|---|
-| `ANTHROPIC_API_KEY` | env | `""` | SDK backend + direct Anthropic calls. |
-| `OPENROUTER_API_KEY` | env | `""` | OpenRouter chat + proxy. |
-| `AGENT_DIR` | env | `agents/` | Directory walked by `AgentRegistry.load_from_directory`. |
-| `WORK_DIR` | env | platform tmp | Per-run scratch passed to `backend.run`. |
-| `agent.backend` | YAML | required | One of `claude_agent_sdk`, `claude_cli`, `codex`, `openrouter`. |
-| `agent.model` | YAML | required | Backend-specific model id. |
-| `agent.mcp_servers` | YAML | `[]` | Names of YAML configs in `mcp_servers/` to attach. |
+| `AI_GATEWAY_API_KEY` | Infisical `prod` | `""` | Every LLM call (and jev). |
+| `AI_GATEWAY_ZERO_DATA_RETENTION` | env | `false` | Adds `providerOptions.gateway.zeroDataRetention`. |
+| `chat_max_tool_calls` | env | `25` | Per-turn tool-call budget. |
+| `chat_title_model` | env | `openai/gpt-6-luna` | Title model. |
+| `TODO_CAPTURE_MODEL` | env | `openai/gpt-6-luna` | To-do extraction model. |
+| `SALES_EXTRACT_MODEL` | env | `openai/gpt-6-luna` | Sales extraction model. |
 
 ## Governing decisions
 
-- [ADR-0002 — Agent backend choice][adr2]
+- [ADR-0029 — Vercel AI Gateway and the GPT-6 model catalog][adr29]
+- [ADR-0002 — Agent backend choice][adr2] (superseded)
 
 ## References
 
+- Gateway reference: [`../reference/agents/llm-gateway.md`](../reference/agents/llm-gateway.md)
 - Tool budget: [`tool-budget.md`](tool-budget.md)
-- Flow runner (caller): [`flow-runner.md`](flow-runner.md)
 - Encyclopedia: [`../encyclopedia/agents.md`](../encyclopedia/agents.md)
 
-[base]: ../../src/neura/agents/base.py
-[schema]: ../../src/neura/agents/schema.py
-[registry]: ../../src/neura/agents/registry.py
-[sdk]: ../../src/neura/agents/claude_agent_sdk_backend.py
-[cli]: ../../src/neura/agents/claude_cli.py
-[codex]: ../../src/neura/agents/providers/codex_provider.py
-[or_chat]: ../../src/neura/agents/openrouter_chat.py
-[or_proxy]: ../../src/neura/agents/openrouter_proxy.py
 [chat_agent]: ../../src/neura/agents/chat_agent.py
-[prompt]: ../../src/neura/agents/prompt_assembler.py
-[session]: ../../src/neura/agents/session_manager.py
-[parser]: ../../src/neura/agents/output_parser.py
+[gateway_chat]: ../../src/neura/agents/gateway_chat.py
+[gateway]: ../../src/neura/llm/gateway.py
+[models]: ../../src/neura/llm/models.py
+[usage]: ../../src/neura/llm_usage.py
+[harness]: ../../src/neura/slack/chat_harness.py
+[todo]: ../../src/neura/agents/todo_extraction.py
+[sales]: ../../src/neura/sales/field_enrich.py
+[adr29]: ../decisions/0029-vercel-ai-gateway-gpt6.md
 [adr2]: ../decisions/0002-agent-backend-choice.md
+[adr22]: ../decisions/0022-modal-sandbox-coding-harness.md

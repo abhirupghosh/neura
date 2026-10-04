@@ -1530,9 +1530,9 @@
       "chunk_count": 1,
       "chunk_file": "chunks/architecture.agent-backends.jsonl",
       "chunk_hashes": [
-        "9628531cf600d776bf50e32bdc5abf0511c0bc839bd264c6deb626499ab86e12"
+        "c4eded22b39fd5859b5da1435aa681e54e842c067c1f84f6e26eccc1dcab153c"
       ],
-      "content_hash": "31ff6d4e4f22223c511768f753e851e80be2f11bb2656432c8d03c90806f709b",
+      "content_hash": "5f7ef3e58a98aa12115aa0dfb0845f317e05fc3052c49faf9409d93b2f0f28d7",
       "disclosure_group": "reference",
       "doc_id": "architecture.agent-backends",
       "doc_kind": "architecture_detail",
@@ -1540,10 +1540,10 @@
         "expected_chunks": 1,
         "stored_chunks": 1
       },
-      "excerpt": "Agent Backends \u2014 Architecture Per [ADR 0002][adr2], Neura supports four agent runtimes: the in process Claude Agent SDK, the Claude CLI subprocess, the Codex CLI subprocess, and OpenRouter chat completions. All four sit behind a single AgentBackend ABC and one shared AgentRegistry populated from YAML definitions. Flows pick a backend per task; chat picks one per conversation. Components Component Source Purpose Agent",
+      "excerpt": "Agent Backends \u2014 Architecture Neura has one LLM path. ChatAgent streams chat completions from the Vercel AI Gateway ([ADR 0029][adr29]) using a two model GPT 6 catalog. The four backend design of [ADR 0002][adr2] (Claude Agent SDK, Claude CLI, Codex, OpenRouter proxy) is gone: those modules were deleted, and agents/providers/ keeps only a cursor stub for coding task providers. Background coding runs in the Modal sand",
       "last_reviewed_at": "2026-05-23",
-      "last_updated": "2026-05-23",
-      "machine_summary": "Four agent backends behind AgentBackend ABC: ClaudeAgentSDKBackend (in-process), ClaudeCLIBackend (subprocess), CodexBackend (subprocess), OpenRouterChat (HTTP). Selection driven by AgentRegistry YAML + flow context. SDK backend launches OpenRouter proxy for non-Anthropic models.",
+      "last_updated": "2026-10-04",
+      "machine_summary": "ChatAgent (agents/chat_agent.py) -> gateway_chat.stream_completion -> neura.llm.gateway.gateway_client() (AsyncOpenAI at https://ai-gateway.vercel.sh/v1, AI_GATEWAY_API_KEY). Catalog neura.llm.models: openai/gpt-6.1-sol (chat + Slack default), openai/gpt-6-luna (titles, to-do capture, sales extraction, automations). Tool loop with max tool calls, usage recorded per turn in llm_usage_events with gateway-reported cost. Claude SDK/CLI/Codex backends and the OpenRouter proxy were removed; agents/providers keeps only a cursor stub.",
       "metadata_quality": {
         "inferred_from": [],
         "review_required_fields": [],
@@ -1559,7 +1559,7 @@
           "architecture.overview"
         ],
         "governed_by": [
-          "decisions.0002-agent-backend-choice"
+          "decisions.0029-vercel-ai-gateway-gpt6"
         ],
         "implements": [],
         "related_to": [
@@ -1667,7 +1667,7 @@
       "chunk_hashes": [
         "b745212f3760706c5cd16f57a7214af886132ae11e85e98cdcab6e0e24fec29f"
       ],
-      "content_hash": "1de4912f7c7e139419ae56eb1cd8e46416e7611ce1e7bf6e6eb5bcef5d1b02e4",
+      "content_hash": "ef5216722395b76af5f55d6ccebca98eda470f3d6299f326cd028bf2cc3157b7",
       "disclosure_group": "reference",
       "doc_id": "architecture.connector-readiness",
       "doc_kind": "architecture_detail",
@@ -1677,7 +1677,7 @@
       },
       "excerpt": "Neura Connector Readiness Components Component Source Purpose Slack OAuth [slack/oauth.py][slack oauth] Scope defined install + token storage. Slack webhook adapter [server/adapters/slack.py][slack adapter] Normalizes Slack events into NormalizedEvent. Linear OAuth [linear/oauth.py][linear oauth] Workspace OAuth + token manager. Linear webhook adapter [server/adapters/linear.py][linear adapter] Linear webhook normali",
       "last_reviewed_at": "2026-05-20",
-      "last_updated": "2026-05-23",
+      "last_updated": "2026-10-04",
       "machine_summary": "Neura connector readiness report mapping Phase 1 org-brain connectors to implementation files, live probes, blocker status, OAuth scopes, ingest adapters, and test coverage.",
       "metadata_quality": {
         "inferred_from": [],
@@ -2114,9 +2114,9 @@
       "chunk_count": 1,
       "chunk_file": "chunks/architecture.overview.jsonl",
       "chunk_hashes": [
-        "35d9e1f01acb9d2b7233269d7bad8536e67a5c0d60059368b883efea44cf5581"
+        "90062765d931e20802d1292372ef776bcb2edbdb396a46f2d781ebad5ace27d5"
       ],
-      "content_hash": "fdf4df54a0fadeaf4e3f5d4914a95a2cf7cdb92300a05d1694e818bb125a49d4",
+      "content_hash": "1fd8a03da3d4556e4467740d730de14fee2b6fa4465882298f29ee35cbe6a9ee",
       "disclosure_group": "reference",
       "doc_id": "architecture.overview",
       "doc_kind": "architecture_overview",
@@ -2124,10 +2124,10 @@
         "expected_chunks": 1,
         "stored_chunks": 1
       },
-      "excerpt": "Neura \u2014 Architecture Overview Neura is a multi source agent platform packaged as a single FastAPI process. It receives signals from GitHub, Linear, Slack, Outlook, Teams, Figma, and Railway; dispatches them through a flow runner that selects and executes one of four agent backends (Claude SDK, Claude CLI, Codex, OpenRouter); persists state in Postgres (with RLS scoped tenancy per [ADR 0005][adr5]); and exposes three ",
+      "excerpt": "Neura \u2014 Architecture Overview Neura is a multi source agent platform packaged as a single FastAPI process. It receives signals from GitHub, Linear, Slack, Outlook, Teams, Figma, and Railway; dispatches them through a flow runner whose LLM calls go through the Vercel AI Gateway with a two model GPT 6 catalog ([ADR 0029][adr29]); persists state in Postgres (with RLS scoped tenancy per [ADR 0005][adr5]); and exposes thr",
       "last_reviewed_at": "2026-05-23",
-      "last_updated": "2026-05-23",
-      "machine_summary": "FastAPI process exposing webhook routes, REST APIs, hosted MCP mounts, and Slack Bolt; routes dispatch into event-driven flows that run agent backends (Claude SDK, Claude CLI, Codex, OpenRouter) against Postgres + Redis + Langfuse.",
+      "last_updated": "2026-10-04",
+      "machine_summary": "FastAPI process exposing webhook routes, REST APIs, hosted MCP mounts, and Slack Bolt; routes dispatch into event-driven flows that run LLM chat completions through the Vercel AI Gateway (GPT-6.1 Sol / GPT-6 Luna) against Postgres + Redis + Langfuse.",
       "metadata_quality": {
         "inferred_from": [],
         "review_required_fields": [],
@@ -2141,7 +2141,7 @@
       "related_docs": {
         "depends_on": [],
         "governed_by": [
-          "decisions.0002-agent-backend-choice",
+          "decisions.0029-vercel-ai-gateway-gpt6",
           "decisions.0003-mcp-transport-streamable-http",
           "decisions.0005-postgres-with-rls-for-multitenancy",
           "decisions.0009-fastmcp-mounted-inside-fastapi"
@@ -2251,7 +2251,7 @@
       "chunk_hashes": [
         "4cd32f7b10fee9cb3d13329ff3679e4c0e9341a8c94f4d2b94c48abb230e33f9"
       ],
-      "content_hash": "6c8b40b7321d0380a8d45f4f89e9b2da057d7f935906007fe6e39b3f23ff1d34",
+      "content_hash": "794f71b5c22714eb7bd3e4530ad945eff234240f7b002cdafa222696d2e49b14",
       "disclosure_group": "reference",
       "doc_id": "architecture.request-lifecycle",
       "doc_kind": "architecture_detail",
@@ -2261,7 +2261,7 @@
       },
       "excerpt": "Request Lifecycle A chat POST that ends in an SSE stream traverses four middleware layers, one router, a dependency resolved AppContext, a tenant scoped Postgres transaction (per [ADR 0005][adr5]), a ChatAgent orchestration, an LLM/agent backend call, optional MCP tool calls, and a streamed response. The same middleware stack guards webhooks and hosted MCP mounts \u2014 only the auth gate differs at the edge. Components C",
       "last_reviewed_at": "2026-05-23",
-      "last_updated": "2026-05-23",
+      "last_updated": "2026-10-04",
       "machine_summary": "HTTP request flow through IPAllowlist \u2192 RateLimit \u2192 HMAC \u2192 TenantContext middleware; router dispatch; AppContext access via request.state.ctx; chat path traces through api_chats.py to ChatAgent and back.",
       "metadata_quality": {
         "inferred_from": [],
@@ -2314,7 +2314,7 @@
       "chunk_hashes": [
         "b0966440ddb789985525610aa45fdc3229e932442ef35c0c39e3430aec8752b9"
       ],
-      "content_hash": "68abe9da1d389e941d0c4be2866fce644903e952ce74c6aed168bb88af9abfc7",
+      "content_hash": "3c81bcfbd5a1a01d822db1d5c22b5738012b02cc5147278499671ce326890dc1",
       "disclosure_group": "reference",
       "doc_id": "architecture.router",
       "doc_kind": "encyclopedia_index",
@@ -2322,9 +2322,9 @@
         "expected_chunks": 1,
         "stored_chunks": 1
       },
-      "excerpt": "Architecture \u2014 System Design Read when: an agent or engineer needs to navigate or file work under docs/architecture/. Files in this directory Doc Read when\u2026 Status Need the top level system map \u2014 FastAPI, agents, flows, MCP, DB, observability. current Trace an HTTP request from edge to response. current Understand the Claude SDK / CLI / Codex / OpenRouter dispatch. current Understand the agent orchestrator MCP + kanb",
+      "excerpt": "Architecture \u2014 System Design Read when: an agent or engineer needs to navigate or file work under docs/architecture/. Files in this directory Doc Read when\u2026 Status Need the top level system map \u2014 FastAPI, agents, flows, MCP, DB, observability. current Trace an HTTP request from edge to response. current Understand the LLM path: ChatAgent over the Vercel AI Gateway, GPT 6 Sol/Luna catalog. current Understand the agent",
       "last_reviewed_at": "2026-05-23",
-      "last_updated": "2026-05-23",
+      "last_updated": "2026-10-04",
       "machine_summary": "Agent router for docs/architecture/. Indexes system-design docs.",
       "metadata_quality": {
         "inferred_from": [],
@@ -2869,7 +2869,7 @@
       "chunk_hashes": [
         "e88d33c2267993598384b802407d4be167526e746feebcda60347e4b66e64037"
       ],
-      "content_hash": "d34f5141113a29cc31194928209043b4c8c6ae0ba0b070d39d3f00b68d423a64",
+      "content_hash": "2dfe1f4b7af9da728fc33857cc146c6db8ce16780ad9e991ea764bab04844de1",
       "disclosure_group": "decisions",
       "doc_id": "decisions.0002-agent-backend-choice",
       "doc_kind": "adr_madr",
@@ -2877,9 +2877,9 @@
         "expected_chunks": 1,
         "stored_chunks": 1
       },
-      "excerpt": "0002. Agent Backend Choice (Claude SDK / Claude CLI / Codex / OpenRouter proxy) Status: accepted Decision date: 2025 12 (initial backend landing); ratified retroactively 2026 05 23 Deciders: @abhirup Historical ticket: none (predates ticket tracking) Context Neura's agent platform must execute coding tasks across heterogeneous task classes \u2014 PR review (streaming, tool heavy), interactive Slack mentions (low latency, ",
+      "excerpt": "0002. Agent Backend Choice (Claude SDK / Claude CLI / Codex / OpenRouter proxy) Status: superseded \u2014 by : every Neura LLM call now goes through the Vercel AI Gateway with a two model GPT 6 catalog, and the OpenRouter proxy, Claude SDK, Claude CLI and Codex backends described below no longer exist. The record below is kept as history. Decision date: 2025 12 (initial backend landing); ratified retroactively 2026 05 23 ",
       "last_reviewed_at": "2026-05-23",
-      "last_updated": "2026-05-23",
+      "last_updated": "2026-10-04",
       "machine_summary": "Four-backend strategy for agent execution. ClaudeSDKProvider is the default for coding tasks via the providers registry; ClaudeCLIAgent (anthropic-claude-code subprocess) handles streaming sub-agents inside flows; CodexProvider handles tasks needing OAuth-bearer providers; OpenRouterProxy is mounted in main.py to translate Anthropic-shaped tool results to OpenAI-shaped strings so Claude-via-OpenRouter accepts Anthropic MCP tool calls.",
       "metadata_quality": {
         "inferred_from": [],
@@ -2899,7 +2899,9 @@
           "decisions.0003-mcp-transport-streamable-http",
           "decisions.0011-prd-to-pr-orchestrator-subprocess"
         ],
-        "superseded_by": [],
+        "superseded_by": [
+          "decisions.0029-vercel-ai-gateway-gpt6"
+        ],
         "supersedes": [],
         "verified_by": []
       },
@@ -2908,7 +2910,7 @@
       "source_paths": {
         "md": "docs/decisions/0002-agent-backend-choice.md"
       },
-      "status": "accepted",
+      "status": "superseded",
       "systems": [
         "agents",
         "mcp",
@@ -4472,6 +4474,71 @@
     {
       "audiences": [
         "engineer",
+        "agent",
+        "reviewer"
+      ],
+      "chunk_count": 1,
+      "chunk_file": "chunks/decisions.0029-vercel-ai-gateway-gpt6.jsonl",
+      "chunk_hashes": [
+        "86ff1b2409d0813015a115b753bfd124e4388a6753cf7126c47116bb58f13bc7"
+      ],
+      "content_hash": "beb4606ec583743c732a9733458b4d0b362ff1f1cbe862e24af0a6259b7c243a",
+      "disclosure_group": "decisions",
+      "doc_id": "decisions.0029-vercel-ai-gateway-gpt6",
+      "doc_kind": "adr_madr",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "excerpt": "0029. Vercel AI Gateway and the GPT 6 Model Catalog for Every Neura LLM Call Status: accepted Decision date: 2026 10 04 Deciders: @abhirup Supersedes: (its OpenRouter proxy and multi backend choice; the Claude SDK / Claude CLI / Codex backends it describes were already removed). Also replaces the DeepSeek default named in for automation model config. Shipped surface: src/neura/llm/gateway.py, src/neura/llm/models.py,",
+      "last_reviewed_at": "2026-10-04",
+      "last_updated": "2026-10-04",
+      "machine_summary": "Client: neura.llm.gateway.gateway_client() = AsyncOpenAI(base_url=https://ai-gateway.vercel.sh/v1, api_key=settings.AI_GATEWAY_API_KEY). Catalog: neura.llm.models.CHAT_MODELS = {openai/gpt-6.1-sol, openai/gpt-6-luna}; DEFAULT_CHAT_MODEL = SLACK_DEFAULT_CHAT_MODEL = openai/gpt-6.1-sol; BACKGROUND_MODEL = openai/gpt-6-luna (chat_title_model, TODO_CAPTURE_MODEL, SALES_EXTRACT_MODEL, automations ModelConfig.model_id). Request shape: standard reasoning_effort (low|medium|high), stream_options.include_usage for streams, providerOptions.gateway.zeroDataRetention when AI_GATEWAY_ZERO_DATA_RETENTION. Write path: ConversationMessageRequest.model and ModelConfigPayload.model_id/fallback_model validated against the catalog (422). Read path: model_and_effort_from_prefs() and effective_model_config() resolve retired ids to the default. Usage: LLMUsage.from_response() reads usage.cost (USD) into cost_credits with cost_source=gateway, else estimates from catalog list price (cost_source=estimated); provider label vercel-ai-gateway. Errors: gateway error.type (model_not_found, authentication_error, rate_limit_exceeded, no_providers_available) mapped to chat ErrorEvent types.",
+      "metadata_quality": {
+        "inferred_from": [],
+        "review_required_fields": [],
+        "state": "human_reviewed"
+      },
+      "owners": [
+        {
+          "team": "platform"
+        }
+      ],
+      "related_docs": {
+        "depends_on": [
+          "decisions.0014-infisical-secrets-management"
+        ],
+        "governed_by": [],
+        "implements": [],
+        "related_to": [
+          "decisions.0020-hybrid-automation-recipe-storage",
+          "architecture.agent-backends",
+          "reference.agents.llm-gateway",
+          "reference.config"
+        ],
+        "superseded_by": [],
+        "supersedes": [
+          "decisions.0002-agent-backend-choice"
+        ],
+        "verified_by": []
+      },
+      "review_due_at": "2027-01-02",
+      "section": "decisions",
+      "source_paths": {
+        "md": "docs/decisions/0029-vercel-ai-gateway-gpt6.md"
+      },
+      "status": "accepted",
+      "systems": [
+        "agents",
+        "api",
+        "llm"
+      ],
+      "title": "0029. Vercel AI Gateway and the GPT-6 Model Catalog for Every Neura LLM Call",
+      "type": "adr"
+    },
+    {
+      "audiences": [
+        "engineer",
         "agent"
       ],
       "chunk_count": 1,
@@ -4479,7 +4546,7 @@
       "chunk_hashes": [
         "5dd6221ef8f0508aab540e4c98c63ae995ca49ab33f5207b1789c57ae51d1a45"
       ],
-      "content_hash": "bc0446e5b452f34d92524f249cad4b48929f3d65da5568fe5768bfa9aa7e5a82",
+      "content_hash": "a97e106e22b4bfa2d26586a7005aa9f1d0015b55bd0a1521337619c4fc09769a",
       "disclosure_group": "reference",
       "doc_id": "decisions.router",
       "doc_kind": "encyclopedia_index",
@@ -4489,7 +4556,7 @@
       },
       "excerpt": "Decisions \u2014 ADRs (MADR format) Read when: an agent or engineer needs to navigate or file work under docs/decisions/. Files in this directory All 18 ADRs follow MADR format with numbered \u00a7Decision sub sections, source path reference links, and typed related docs cross refs. ADR Title Read when\u2026 Status Agent Workbench MCP Two separate FastMCP endpoints expose PR evidence + agent memory backed by Postgres + R2 accepted ",
       "last_reviewed_at": "2026-05-23",
-      "last_updated": "2026-05-23",
+      "last_updated": "2026-10-04",
       "machine_summary": "Agent router for docs/decisions/. Indexes ADRs in MADR format.",
       "metadata_quality": {
         "inferred_from": [],
@@ -5172,9 +5239,9 @@
       "chunk_count": 1,
       "chunk_file": "chunks/encyclopedia.agents.jsonl",
       "chunk_hashes": [
-        "bad5ec2e0e172ab0ff31e2b6bc9327dd0e47e7f2802357c7ee2e7e1fc7414c12"
+        "2d026cd8db74b6858bc6e27c0e763d71356794cee534ca5e2a59169797e95d1e"
       ],
-      "content_hash": "cf80a9b2f898955d45ea98ecf91e3b9481d50effdfe019bf9b097877008df011",
+      "content_hash": "4c50bef37f66a92443dac67645dd79a78441d067a38f38118a95cf6643075e19",
       "disclosure_group": "reference",
       "doc_id": "encyclopedia.agents",
       "doc_kind": "encyclopedia_concept",
@@ -5182,9 +5249,9 @@
         "expected_chunks": 1,
         "stored_chunks": 1
       },
-      "excerpt": "Agents \u2014 Glossary Domain glossary for the agent subsystem. Code lives in [src/neura/agents/][agents]. Governed by [ADR 0002][adr2]. For the architecture, see . Agent backend A concrete AgentBackend ABC implementation that knows how to run a prompt. Four backends ship: ClaudeAgentSDKBackend (in process Anthropic SDK), ClaudeCLIBackend (claude p subprocess), CodexBackend (codex exec subprocess), and OpenRouterChat (HTT",
+      "excerpt": "Agents \u2014 Glossary Domain glossary for the agent subsystem. Code lives in [src/neura/agents/][agents] and [src/neura/llm/][llm]. Governed by [ADR 0029][adr29] (which superseded [ADR 0002][adr2]). For the architecture, see . Agent backend Historical term. Neura once ran four backends (Claude Agent SDK, Claude CLI, Codex, OpenRouter) per [ADR 0002][adr2]; all were removed. Today every LLM call is a chat completion throu",
       "last_reviewed_at": "2026-05-23",
-      "last_updated": "2026-05-23",
+      "last_updated": "2026-10-04",
       "machine_summary": "Defines agent backend, AgentDefinition, AgentRegistry, slot, agent_id, identity, system prompt assembler, chat agent, coding agent for the Neura agent subsystem.",
       "metadata_quality": {
         "inferred_from": [],
@@ -5199,7 +5266,7 @@
       "related_docs": {
         "depends_on": [],
         "governed_by": [
-          "decisions.0002-agent-backend-choice"
+          "decisions.0029-vercel-ai-gateway-gpt6"
         ],
         "implements": [],
         "related_to": [
@@ -9826,7 +9893,7 @@
       "chunk_hashes": [
         "551df15edd5c7b22473d1b62b4865eb90f591dc9633b6219664bafecaf6eaf04"
       ],
-      "content_hash": "5fc05e2c184813225ee6d55e2904dbbbc0188c1c6732215352307c54f9e863b7",
+      "content_hash": "923e004ac2f3232e67e0122cda2d55d87c616a9f273786b184b12c4bf779b6ee",
       "disclosure_group": "overview",
       "doc_id": "projects.014-automations",
       "doc_kind": "project_spec",
@@ -9836,7 +9903,7 @@
       },
       "excerpt": "014 \u2014 Automations Primitive Governing ADRs: , Historical epic: SAI 611 \u2014 child phase tickets SAI 612, SAI 613, SAI 614, SAI 615 Problem The team needs repeatable, scheduled, agent driven workflows that produce useful daily artifacts and surface them in Neura. Today every such workflow is hand rolled \u2014 there is no shared primitive for \"run an agent on a cron, with a configurable model, against a configurable set of to",
       "last_reviewed_at": "2026-05-27",
-      "last_updated": "2026-05-27",
+      "last_updated": "2026-10-04",
       "machine_summary": "Automations data model: automations(id, kind, scope, owner_user_id, schedule_cron, schedule_tz, next_run_at, inputs jsonb, model_config jsonb, tool_grants jsonb, fan_out jsonb, kind_version int, paused bool); automation_runs(id, automation_id, parent_run_id, scheduled_for, started_at, finished_at, status, chat_id FK, langfuse_trace_id, inputs_resolved jsonb, fan_out_context jsonb, cost_usd, error jsonb, UNIQUE(automation_id, scheduled_for, fan_out_key)). Execution: Railway cron -> POST /automations/tick (HMAC) -> select automations WHERE next_run_at <= now() AND NOT paused -> advance next_run_at via croniter in schedule_tz -> XADD to Redis stream 'automations:queue'. Worker: new Railway service running neura.automations.worker:main, XREADGROUP loop, instantiates AutomationKind subclass, executes ctx.run() which streams messages to the linked Chat, validates final assistant message as Brief (Pydantic discriminated union per kind), persists structured_brief content_type. Brief blocks declared per kind via AutomationKind.block_types ClassVar; frontend BriefBlockRegistry keyed by (kind, version, type) renders with unknown-block fallback. Langfuse trace per chat with tags automation_id, automation_kind, kind_version, automation_run_id, scope, owner_user_id, fan_out_person_id, phase. Canary kind: GitHubShipBrief in src/neura/automations/kinds/github_ship_brief.py, inputs ShipBriefInputs(repos: list[str], lookback_hours: int=24), default tool grants {mcp_servers: ['github'], dollar_cap: 1.0}, GitHub App installation auth via existing src/neura/github/ client.",
       "metadata_quality": {
         "inferred_from": [],
@@ -10032,7 +10099,7 @@
       "chunk_hashes": [
         "6c677a89fe889353a8869ec13e21a965c26ae538620e81e61b57a4d08299b509"
       ],
-      "content_hash": "3ae52aaf7ea1c6ec950cd7e4bf88c6767f3ab31dfbabc562fad7af498d68dfa5",
+      "content_hash": "3a3b54bdc8fa445ed0b96af951cf7f000215e98d64bbaa26f2a47e6828ea9651",
       "disclosure_group": "overview",
       "doc_id": "projects.016-neura-todo-layer",
       "doc_kind": "project_spec",
@@ -10042,8 +10109,8 @@
       },
       "excerpt": "016 \u2014 Neura To Do Layer Depends on: (brief delivery, scheduling, per user fan out, identity links) Governing ADRs: none yet \u2014 Open Question proposes ADR 0023 (event sourced commitment model). Reuses for the brief. Source design: /office hours design doc ( /.gstack/projects/Neura Inc platform neura/abhirup feat todo lists design 20260529 082210.md, 9/10 reviewed, 2026 05 29) Linear epic: TBD Problem Commitments get",
       "last_reviewed_at": "2026-05-29",
-      "last_updated": "2026-05-29",
-      "machine_summary": "To-do data model: todos(id, owner_user_id FK users, title, notes, status(suggested|active|snoozed|done|dismissed CHECK), due_at, due_is_inferred, defer_until, priority_score, confidence, parent_todo_id, project_id, created_at, updated_at, completed_at, completed_by); todo_events(id, todo_id, seq, kind, actor(user|neura|system), actor_user_id, payload jsonb, occurred_at) append-only source-of-truth; todo_sources(id, todo_id, source_type(slack|notion|linear|manual|gmail|calendar), source_ref, raw_excerpt owner-scoped, captured_via, captured_at) many-per-todo for multi-source merge; todo_priority_factors(id, todo_id, factor_type, value, weight, observed_at) recomputable urgency x importance, deadline computed at read time; todo_links(id, todo_id, relation, target_type, target_ref) commitment graph; todo_tags/todo_tag_links/todo_projects deferred. v1 migration 051 ships 4 tables. Capture: Slack @mention event flow (neura/flows) -> conversations.replies -> OpenRouter chat agent structured extraction -> todos(status=suggested) + todo_events(inferred) + todo_sources(slack), confirm-everything loop via Block Kit /slack/interactivity. Identity: user_identity_links (migration 042, provider=slack) resolves Slack user -> Neura user. Brief: TodoDailyBrief AutomationKind (project 014) scope=user (or org+fan_out via user_identity_links), block_types todo_open_list/todo_overdue/todo_captured_today; delivered in-app chat (run=chat, NL reply-to-act with to-do MCP tool grants) + Slack DM with Done/Snooze/Open buttons. Models follow house style (Literal+CHECK not ENUM, stringified UUID, JSONB->dict, Decimal). Hybrid table+log, NOT full CQRS.",
+      "last_updated": "2026-10-04",
+      "machine_summary": "To-do data model: todos(id, owner_user_id FK users, title, notes, status(suggested|active|snoozed|done|dismissed CHECK), due_at, due_is_inferred, defer_until, priority_score, confidence, parent_todo_id, project_id, created_at, updated_at, completed_at, completed_by); todo_events(id, todo_id, seq, kind, actor(user|neura|system), actor_user_id, payload jsonb, occurred_at) append-only source-of-truth; todo_sources(id, todo_id, source_type(slack|notion|linear|manual|gmail|calendar), source_ref, raw_excerpt owner-scoped, captured_via, captured_at) many-per-todo for multi-source merge; todo_priority_factors(id, todo_id, factor_type, value, weight, observed_at) recomputable urgency x importance, deadline computed at read time; todo_links(id, todo_id, relation, target_type, target_ref) commitment graph; todo_tags/todo_tag_links/todo_projects deferred. v1 migration 051 ships 4 tables. Capture: Slack @mention event flow (neura/flows) -> conversations.replies -> gateway chat model (GPT-6 Luna) structured extraction -> todos(status=suggested) + todo_events(inferred) + todo_sources(slack), confirm-everything loop via Block Kit /slack/interactivity. Identity: user_identity_links (migration 042, provider=slack) resolves Slack user -> Neura user. Brief: TodoDailyBrief AutomationKind (project 014) scope=user (or org+fan_out via user_identity_links), block_types todo_open_list/todo_overdue/todo_captured_today; delivered in-app chat (run=chat, NL reply-to-act with to-do MCP tool grants) + Slack DM with Done/Snooze/Open buttons. Models follow house style (Literal+CHECK not ENUM, stringified UUID, JSONB->dict, Decimal). Hybrid table+log, NOT full CQRS.",
       "metadata_quality": {
         "inferred_from": [
           "office-hours design doc 2026-05-29 (abhirup, feat/todo-lists)",
@@ -11636,22 +11703,22 @@
         "agent"
       ],
       "chunk_count": 1,
-      "chunk_file": "chunks/reference.agents.openrouter-proxy.jsonl",
+      "chunk_file": "chunks/reference.agents.llm-gateway.jsonl",
       "chunk_hashes": [
-        "1a86d2409329cf2e1749a0b3b449d7b27ce91d8a8464c839d92364da4f6afc50"
+        "6ca9ac004d53a36b1b1eb8a1ea824182c913b767e8ac0113c01d9d0ba6fb645a"
       ],
-      "content_hash": "aab6c2fd5fb6047ef1d035d25d5d32df9ae8f9addd112c9cfa2bfd57c37aec92",
+      "content_hash": "206c313c63248f15d0e0dcd1bd334cea4f957ce0c9764439cabea23ad0801d67",
       "disclosure_group": "reference",
-      "doc_id": "reference.agents.openrouter-proxy",
+      "doc_id": "reference.agents.llm-gateway",
       "doc_kind": "api_reference",
       "embedding_coverage": {
         "expected_chunks": 1,
         "stored_chunks": 1
       },
-      "excerpt": "OpenRouter Proxy OpenRouterProxy in [src/neura/agents/openrouter proxy.py][src] forwards OpenAI style chat completions to OpenRouter. Used by the chat backend when the user picks a model not native to the Claude SDK or Codex backends. Class Behavior sanitize messages flattens nested content blocks (vision parts, tool results) into the simpler OpenRouter wire format. flatten content block reduces a list of dict conten",
-      "last_reviewed_at": "2026-05-23",
-      "last_updated": "2026-05-23",
-      "machine_summary": "OpenRouterProxy in src/neura/agents/openrouter_proxy.py; sanitizes incoming messages (_sanitize_messages, _flatten_content_block); forwards to OpenRouter with OPENROUTER_API_KEY.",
+      "excerpt": "LLM Gateway Client and Model Catalog Every Neura LLM call goes through the Vercel AI Gateway's OpenAI compatible Chat Completions API ([ADR 0029][adr]). Two modules own that path: [llm/gateway.py][gateway] (client, request options, error normalization) and [llm/models.py][models] (the model catalog). OpenRouter, its proxy, provider pins and :nitro model ids are gone. Model catalog Constant Id Used for SOL, DEFAULT CH",
+      "last_reviewed_at": "2026-10-04",
+      "last_updated": "2026-10-04",
+      "machine_summary": "gateway_client(api_key=None) -> AsyncOpenAI(base_url=https://ai-gateway.vercel.sh/v1, api_key=AI_GATEWAY_API_KEY); request_options(reasoning_effort, stream, zero_data_retention) -> reasoning_effort, stream_options.include_usage, extra_body.providerOptions.gateway.zeroDataRetention; error_detail(exc) -> GatewayErrorDetail(status, type, code, message). CHAT_MODELS = {openai/gpt-6.1-sol, openai/gpt-6-luna}; resolve_model, resolve_reasoning_effort, model_and_effort_from_prefs, stored_reasoning_by_model, estimate_cost_usd. Callers - agents/gateway_chat.py (stream_completion, summarize_title_with_usage), agents/todo_extraction.py, sales/field_enrich.py GatewayFieldExtractor. LLMUsage.from_response reads usage.cost.",
       "metadata_quality": {
         "inferred_from": [],
         "review_required_fields": [],
@@ -11665,25 +11732,28 @@
       "related_docs": {
         "depends_on": [],
         "governed_by": [
-          "decisions.0002-agent-backend-choice"
+          "decisions.0029-vercel-ai-gateway-gpt6"
         ],
         "implements": [],
-        "related_to": [],
+        "related_to": [
+          "architecture.agent-backends",
+          "reference.config"
+        ],
         "superseded_by": [],
         "supersedes": [],
         "verified_by": []
       },
-      "review_due_at": "2026-06-23",
+      "review_due_at": "2027-01-02",
       "section": "reference",
       "source_paths": {
-        "md": "docs/reference/agents/openrouter-proxy.md"
+        "md": "docs/reference/agents/llm-gateway.md"
       },
       "status": "current",
       "systems": [
         "agents",
-        "openrouter"
+        "llm"
       ],
-      "title": "OpenRouter Proxy",
+      "title": "LLM Gateway Client and Model Catalog",
       "type": "module"
     },
     {
@@ -11696,7 +11766,7 @@
       "chunk_hashes": [
         "dd61e62d482401435bdef267eaaeb74be7b8eac583221eb7d606a437cec70db8"
       ],
-      "content_hash": "d344f71f2f15d07dbecc2a1e30102b5a2cbbe395b5fd8f9e20a8638878a4b9d5",
+      "content_hash": "c89b48492dbe77dd01bde1d6049c68fd1174a82135a5a2f9bc874db9c38b2769",
       "disclosure_group": "reference",
       "doc_id": "reference.agents.registry",
       "doc_kind": "api_reference",
@@ -11704,9 +11774,9 @@
         "expected_chunks": 1,
         "stored_chunks": 1
       },
-      "excerpt": "Agent Registry AgentRegistry in [src/neura/agents/registry.py][src] dispatches backend names to their implementing class. Flows and the session manager call into the registry; backends register themselves at module import time. Class Registered backends Name Class Source claude sdk ClaudeAgentSDKBackend claude cli ClaudeCLIAgent codex cli CodexAppServerAgent The OpenRouter proxy is not a backend in the registry sense",
+      "excerpt": "Agent Registry AgentRegistry in [src/neura/agents/registry.py][src] dispatches backend names to their implementing class. Flows and the session manager call into the registry; backends register themselves at module import time. Class Registered backends Name Class Source claude sdk ClaudeAgentSDKBackend claude cli ClaudeCLIAgent codex cli CodexAppServerAgent Chat completions are not a backend in the registry sense \u2014 ",
       "last_reviewed_at": "2026-05-23",
-      "last_updated": "2026-05-23",
+      "last_updated": "2026-10-04",
       "machine_summary": "AgentRegistry in src/neura/agents/registry.py; resolves backend name -> AgentBackend implementation; registered at startup by agent module __init__.",
       "metadata_quality": {
         "inferred_from": [],
@@ -11754,7 +11824,7 @@
       "chunk_hashes": [
         "30110b7c82f2a4f212bf5b8833553d4277afc8539b99a447972c4cdb4b0e4b9b"
       ],
-      "content_hash": "dc4efa225558a690aff3f7ba3cfd31c2bfc608d88c804047d039b5c520f6be37",
+      "content_hash": "5bb189e024d299c2fa35b2d90a77f7621c8fe4f1eac4d92af3de5aeb75bc05e9",
       "disclosure_group": "reference",
       "doc_id": "reference.agents.router",
       "doc_kind": "encyclopedia_index",
@@ -11764,7 +11834,7 @@
       },
       "excerpt": "Reference \u2014 Agent Backends Read when: an agent or engineer needs to navigate or file work under docs/reference/. Files in this directory Doc Read when\u2026 Status Reference for the Claude CLI agent backend \u2014 subprocess invocation with stream j draft Reference for the Claude SDK agent backend \u2014 async streaming, tool calls, MCP in draft Reference for the Codex agent backend \u2014 OpenAI Codex CLI via subprocess. draft Referenc",
       "last_reviewed_at": "2026-05-23",
-      "last_updated": "2026-05-23",
+      "last_updated": "2026-10-04",
       "machine_summary": "Agent router for docs/reference/agents/. Indexes per-backend reference docs.",
       "metadata_quality": {
         "inferred_from": [],
@@ -11868,7 +11938,7 @@
       "chunk_hashes": [
         "1e188ff478b7780b6facfca0f7884c47e56260063a36b9b2f536e07465ec868d"
       ],
-      "content_hash": "3230e889a6605a240594eb7d19537070ff5199a3d9a1b07804ffdc9f0217bff4",
+      "content_hash": "8d75aabed503021d22f0cbb53e2b396e667f50117c469740748a7828135cc155",
       "disclosure_group": "reference",
       "doc_id": "reference.config",
       "doc_kind": "api_reference",
@@ -11876,9 +11946,9 @@
         "expected_chunks": 1,
         "stored_chunks": 1
       },
-      "excerpt": "Config Every environment variable neura reads. Settings is a Pydantic BaseSettings class in [src/neura/config.py][src]; in dev it reads from .env; in prod Infisical injects the same values via infisical run . How to read a value How to set a value Set on prod only \u2014 dev and staging import from prod. Required (production) Setting Type Purpose GITHUB WEBHOOK SECRET str (required) HMAC for /webhook/github. OPENROUTER AP",
+      "excerpt": "Config Every environment variable neura reads. Settings is a Pydantic BaseSettings class in [src/neura/config.py][src]; in dev it reads from .env; in prod Infisical injects the same values via infisical run . How to read a value How to set a value Set on prod only \u2014 dev and staging import from prod. Required (production) Setting Type Purpose GITHUB WEBHOOK SECRET str (required) HMAC for /webhook/github. AI GATEWAY AP",
       "last_reviewed_at": "2026-05-23",
-      "last_updated": "2026-05-23",
+      "last_updated": "2026-10-04",
       "machine_summary": "Settings class in src/neura/config.py; pydantic-settings reads from .env (dev) or environment (Infisical-injected in prod); fields documented inline with comments.",
       "metadata_quality": {
         "inferred_from": [],
@@ -14474,7 +14544,7 @@
       "chunk_hashes": [
         "37e368fc5f6cf7bb233f455ed7d99539791b582083ae0ddcbf118af76a4b1919"
       ],
-      "content_hash": "81eeef19f954f08a66681b493bc99ff17f71f68d3d90dd052c5a5bf3ee3efc73",
+      "content_hash": "ae62f6e62e1b272516587348300997cd0498ab459102828670d71ef6d9ada097",
       "disclosure_group": "procedure",
       "doc_id": "runbooks.langfuse-debugging",
       "doc_kind": "runbook",
@@ -14484,7 +14554,7 @@
       },
       "excerpt": "Runbook \u2014 Langfuse Debugging Scope Covers using Langfuse to debug Neura agent runs \u2014 finding the right trace, drilling into observations, interpreting chat feedback scores, and confirming the secret redaction pipeline did its job. The client boundary is at [src/neura/observability/langfuse.py][langfuse source]; all Neura agent code paths funnel through start langfuse observation, update langfuse observation, and end ",
       "last_reviewed_at": "2026-05-23",
-      "last_updated": "2026-05-23",
+      "last_updated": "2026-10-04",
       "machine_summary": "Langfuse debugging runbook covering trace search by trace_id/session_id, observation tree interpretation, user-thumbs score (LANGFUSE_USER_THUMBS_SCORE_NAME), token/cost details from LLMUsage, mask_langfuse_payload secret redaction verification, and LANGFUSE_ENABLED + sample rate troubleshooting.",
       "metadata_quality": {
         "inferred_from": [],
@@ -15207,7 +15277,7 @@
       "chunk_hashes": [
         "fcc708518ed45002c8eaab08913d32d5bb95b7130acfab84f03d7897755a698f"
       ],
-      "content_hash": "7851e1427a157177814e8f05307f28aeeb22a45fbbff6cfd2f97eb61cf7d42a7",
+      "content_hash": "95cfd3fd8c9c892032ab2f1e253eb6a17b0dfcf768d0ab5527b0c11f894040bd",
       "disclosure_group": "procedure",
       "doc_id": "runbooks.secret-rotation",
       "doc_kind": "runbook",
@@ -15217,7 +15287,7 @@
       },
       "excerpt": "Runbook \u2014 Secret Rotation Scope Covers rotating a secret stored in Infisical prod and consumed by one or more Railway services. The canonical pattern is: 1. Generate the new value at the upstream provider. 2. Store it in Infisical alongside the old value during an overlap window (when applicable). 3. Sync Infisical \u2192 Railway via [infisical railway sync][infisical sync]. 4. Wait for in flight sessions to drain. 5. Del",
       "last_reviewed_at": "2026-05-23",
-      "last_updated": "2026-05-23",
+      "last_updated": "2026-10-04",
       "machine_summary": "Secret rotation runbook covering scheduled (yearly) and emergency (compromise) flavors, Infisical-as-source-of-truth pattern, dual-write overlap windows for tokens with active sessions, Railway propagation via infisical-railway-sync, and per-token recovery branches.",
       "metadata_quality": {
         "inferred_from": [],
@@ -15590,7 +15660,7 @@
     "path": "docs/_agent/embeddings.v1.jsonl",
     "provider": "ollama",
     "status": "ready",
-    "stored_rows": 255
+    "stored_rows": 256
   },
   "schema": "neura.docs.agent-index.v1",
   "version": 1
