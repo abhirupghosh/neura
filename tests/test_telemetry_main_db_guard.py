@@ -90,6 +90,7 @@ ALLOWLISTED_MODULES: frozenset[str] = frozenset(
         "src/neura/db/migrations_telemetry/versions/023_commit_attribution.py",
         "src/neura/db/migrations_telemetry/versions/024_session_text.py",
         "src/neura/db/migrations_telemetry/versions/025_session_digests.py",
+        "src/neura/db/migrations_telemetry/versions/027_digest_export_feed.py",
         # --- Main-tree migrations that created/widened the duplicate copies.
         #     Historical; retirement plan in docs/telemetry-analytics.md §8.
         "src/neura/db/migrations/versions/053_telemetry_ingestion.py",

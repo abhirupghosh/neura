@@ -36,6 +36,7 @@ from neura.db.repositories.base import BaseRepository
 from neura.db.repositories.telemetry_repo import _is_undefined_table
 from neura.telemetry.redaction import REDACTION_VERSION
 from neura.telemetry.session_digest import decode_digest_json, scrub_stored_digest
+from neura.telemetry.session_digest_derivation import redact_identifier
 from neura.telemetry.session_digest_rules import (
     EXCLUDED_CLASSES,
     MAX_ATTEMPTS,
@@ -97,13 +98,18 @@ _MISSING_REASON_SQL = (
 _EXPORT_COLUMNS = f"{_DIGEST_COLUMNS}, d.changed_at"
 #: Ceiling on one export page's reads; both are index range scans.
 EXPORT_TIMEOUT_MS = 10_000
+#: Digest columns stored as the root session captured them (not redacted on
+#: write); the export redacts them structurally, as ``artifacts`` already are.
+_RAW_IDENTIFIER_COLUMNS = ("repo_owner", "repo_name", "branch")
 
 
 @dataclass(frozen=True)
 class ExportPage:
     """One page of the digest export feed, oldest change first.
 
-    ``items`` are digest rows (``kind='digest'``, redacted, JSON decoded) and
+    ``items`` are digest rows (``kind='digest'``, JSON decoded and redacted:
+    the content by :func:`scrub_row`, the raw ``repo_owner`` / ``repo_name`` /
+    ``branch`` structurally, by the digest job's identifier rule) and
     tombstones (``kind='deleted'``: only ``family_root_session_id`` and
     ``changed_at``), merged on ``(changed_at, family_root_session_id)``.
     ``horizon`` is the newest change the page could include.
@@ -157,14 +163,22 @@ class UnservableDigestError(Exception):
 
 
 def _scrub_export_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """``rows`` with every digest decoded and, if stale, redacted again (CPU-bound regex)."""
+    """``rows`` with every digest decoded and redacted (CPU-bound regex).
+
+    Content is redacted again when stored under an older redactor; the raw
+    identifier columns are redacted structurally on every row.
+    """
     out: list[dict[str, Any]] = []
     for row in rows:
         if row["kind"] != "digest":
             out.append(row)
             continue
         try:
-            out.append(scrub_row(row))
+            clean = scrub_row(row)
+            for key in _RAW_IDENTIFIER_COLUMNS:
+                if key in clean:
+                    clean[key] = redact_identifier(clean[key])
+            out.append(clean)
         except (ValueError, TypeError) as exc:
             raise UnservableDigestError(
                 str(row["family_root_session_id"]), row["changed_at"], type(exc).__name__

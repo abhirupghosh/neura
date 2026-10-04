@@ -295,6 +295,8 @@ class _ExportConn:
         self.tables = {"digests": digests, "tombstones": tombstones}
         self.executed: list[str] = []
         self.reads: list[tuple[str, str, tuple[Any, ...]]] = []
+        #: The horizon statement and its bound args, as executed.
+        self.horizon_reads: list[tuple[str, tuple[Any, ...]]] = []
 
     def transaction(self) -> _Tx:
         return _Tx()
@@ -305,6 +307,8 @@ class _ExportConn:
 
     async def fetch(self, query: str, *args: Any) -> list[dict[str, Any]]:
         if "clock_timestamp()" in query:
+            # Canned: the caller's settle window is checked from the bound args.
+            self.horizon_reads.append((query, args))
             return [{"horizon": self.horizon}]
         if "FROM telemetry_session_digests d " in query:
             table, stamp = "digests", "changed_at"
@@ -406,6 +410,19 @@ async def test_export_page_cuts_the_merge_and_reads_one_more_from_each_table() -
     assert any("statement_timeout" in q for q in conn.executed)
 
 
+@pytest.mark.parametrize("settle_seconds", [300, 120])
+async def test_export_page_horizon_is_settle_seconds_behind_the_db_clock(
+    settle_seconds: int,
+) -> None:
+    """The settle window is the horizon: bound as given, subtracted from the clock."""
+    conn = _export_fixture()
+    await _export_repo(conn).export_page(after=None, limit=3, settle_seconds=settle_seconds)
+    assert len(conn.horizon_reads) == 1
+    query, args = conn.horizon_reads[0]
+    assert "clock_timestamp() - make_interval(secs => $1)" in query
+    assert args == (float(settle_seconds),)
+
+
 async def test_export_page_has_more_exactly_when_a_further_item_is_ready() -> None:
     # Seven items behind the horizon: a page of seven is the last.
     full = await _export_repo(_export_fixture()).export_page(
@@ -461,6 +478,31 @@ async def test_export_page_redacts_a_row_stored_under_an_older_redactor() -> Non
     item = page.items[0]
     assert isinstance(item["decisions"], list) and item["decisions"][0]["what"] == "rotate"
     assert item["kind"] == "digest" and item["family_root_session_id"] == _root(1)
+
+
+async def test_export_page_redacts_the_raw_identifier_columns() -> None:
+    """``repo_owner`` / ``repo_name`` / ``branch`` are stored as captured; items are redacted."""
+    from neura.telemetry.session_digest_derivation import redact_identifier
+
+    row = {
+        **_digest(1, 1),
+        "repo_owner": f"o-{GHP}",
+        "repo_name": f"leak-{GHP}",
+        "branch": f"fix/{GHP}",
+    }
+    plain = {**_digest(3, 3), "repo_owner": "abhirupghosh", "repo_name": "neura", "branch": None}
+    conn = _ExportConn(_at(30), [row, plain], [])
+    page = await _export_repo(conn).export_page(after=None, limit=50, settle_seconds=300)
+    leaked, kept = page.items
+    assert GHP not in json.dumps(page.items, default=str)
+    for key in ("repo_owner", "repo_name", "branch"):
+        assert leaked[key] == redact_identifier(row[key]) and "[REDACTED" in leaked[key]
+    assert leaked["branch"].startswith("fix/")
+    assert (kept["repo_owner"], kept["repo_name"], kept["branch"]) == (
+        "abhirupghosh",
+        "neura",
+        None,
+    )
 
 
 async def test_export_page_scrubs_only_the_page_it_returns_off_the_event_loop(
@@ -524,13 +566,13 @@ def test_unservable_digest_error_round_trips_through_pickle() -> None:
 
 async def test_a_rewind_cursor_re_reads_the_last_settle_window() -> None:
     """Starting from ``rewind_cursor`` re-serves the cursor's own item and its window."""
-    from neura.server.api_telemetry_export import decode_cursor, encode_cursor, rewind_cursor
+    from neura.server.api_telemetry_export import decode_cursor, rewind_cursor
 
     repo = _export_repo(_export_fixture())
     first = await repo.export_page(after=None, limit=50, settle_seconds=300)
     last = first.items[-1]  # digest 7, minute 7
     rewound = decode_cursor(
-        rewind_cursor(encode_cursor(last["changed_at"], last["family_root_session_id"]))
+        rewind_cursor((last["changed_at"], last["family_root_session_id"]))  # type: ignore[arg-type]
     )
     again = await repo.export_page(after=rewound, limit=50, settle_seconds=300)
     # Everything stamped at or after minute 7 - 5 = 2, ending with the last item again.

@@ -21,6 +21,7 @@ import asyncpg
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from structlog.testing import capture_logs
 
 import neura.telemetry.session_text_derivation as std
 from neura.config import Settings, get_settings
@@ -32,6 +33,7 @@ from neura.db.repositories.telemetry_session_digest_repo import (
 from neura.server import api_telemetry_export as export
 from neura.server.api_telemetry_export import (
     SETTLE_SECONDS,
+    TOKEN_PREFIX,
     configured_token_hashes,
     decode_cursor,
     encode_cursor,
@@ -55,6 +57,7 @@ def _settings(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(get_settings(), "TELEMETRY_EXPORT_TOKEN_HASH", TOKEN_HASH)
     monkeypatch.setattr(get_settings(), "APP_PUBLIC_BASE_URL", "https://neura.example")
     export._rate_limiter.reset()
+    configured_token_hashes.cache_clear()
 
 
 def _digest_row(root: str = ROOT_A, *, changed_at: datetime = T0, **extra: Any) -> dict:
@@ -200,8 +203,38 @@ class TestAuth:
 
 
 def test_configured_token_hashes_keeps_only_hex_digests() -> None:
-    assert configured_token_hashes(f" {TOKEN_HASH.upper()},,nope,{'a' * 63}") == [TOKEN_HASH]
-    assert configured_token_hashes("") == []
+    assert configured_token_hashes(f" {TOKEN_HASH.upper()},,nope,{'a' * 63}") == (TOKEN_HASH,)
+    assert configured_token_hashes("") == ()
+
+
+def test_a_malformed_hash_setting_warns_once_not_per_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Auth runs before the rate limiter: per-request parsing let probes flood the logs."""
+    monkeypatch.setattr(get_settings(), "TELEMETRY_EXPORT_TOKEN_HASH", f"{TOKEN_HASH},nope")
+    client, _ = _client()
+    with capture_logs() as logs:
+        for _ in range(5):
+            client.get("/api/telemetry/export/digests")
+        assert client.get("/api/telemetry/export/digests", headers=AUTH).status_code == 200
+    warnings = [e for e in logs if e["event"] == "telemetry_export.malformed_token_hash"]
+    assert len(warnings) == 1
+
+
+def test_a_minted_token_can_never_pass_for_its_hash() -> None:
+    """The §9.4 recipe's prefix is not hex, so a pasted token is named, never compared."""
+    pasted = TOKEN_PREFIX + "a" * 60  # 64 characters, like a digest
+    with capture_logs() as logs:
+        assert configured_token_hashes(pasted) == ()
+    assert [e["event"] for e in logs] == ["telemetry_export.plaintext_token_in_hash_setting"]
+
+
+def test_the_documented_token_recipe_mints_a_prefixed_token() -> None:
+    from pathlib import Path
+
+    doc = (Path(__file__).parents[1] / "docs" / "telemetry-analytics.md").read_text()
+    assert f'token="{TOKEN_PREFIX}$(openssl rand' in doc
+    assert "token=$(openssl rand -hex 32)" not in doc
 
 
 def test_token_matches_compares_digests() -> None:
@@ -242,6 +275,10 @@ class TestCursor:
             _raw_cursor([T0.isoformat(), ROOT_A]),
             _raw_cursor("just a string"),
             _raw_cursor(None),
+            # Valid ISO instants that overflow when rewound or converted to UTC.
+            _raw_cursor({"t": "0001-01-01T00:00:00+00:00", "id": ROOT_A}),
+            _raw_cursor({"t": "0001-01-01T00:00:00+05:00", "id": ROOT_A}),
+            _raw_cursor({"t": "9999-12-31T23:59:59-05:00", "id": ROOT_A}),
         ],
     )
     def test_rejects_anything_else_with_400(self, bad: str) -> None:
@@ -310,7 +347,7 @@ class TestExportDigests:
         assert r.json() == {
             "items": [],
             "next_cursor": since,
-            "rewind_cursor": rewind_cursor(since),
+            "rewind_cursor": rewind_cursor((T0, ROOT_A)),
             "has_more": False,
             "horizon": r.json()["horizon"],
         }
@@ -320,6 +357,29 @@ class TestExportDigests:
         body = client.get("/api/telemetry/export/digests", headers=AUTH).json()
         assert body["items"] == [] and body["next_cursor"] is None
         assert body["rewind_cursor"] is None
+
+    def test_an_empty_since_is_no_cursor_on_an_empty_page(self) -> None:
+        """``since=$CURSOR`` with nothing stored yet: the documented first run."""
+        client, digests = _client()
+        r = client.get("/api/telemetry/export/digests?since=", headers=AUTH)
+        assert r.status_code == 200
+        digests.export_page.assert_awaited_once_with(
+            after=None, limit=50, settle_seconds=SETTLE_SECONDS
+        )
+        body = r.json()
+        assert body["items"] == []
+        assert body["next_cursor"] is None and body["rewind_cursor"] is None
+
+    def test_an_empty_since_is_no_cursor_on_a_page_with_items(self) -> None:
+        client, digests = _client(items=[_tombstone()])
+        r = client.get("/api/telemetry/export/digests?since=", headers=AUTH)
+        assert r.status_code == 200
+        digests.export_page.assert_awaited_once_with(
+            after=None, limit=50, settle_seconds=SETTLE_SECONDS
+        )
+        body = r.json()
+        assert decode_cursor(body["next_cursor"]) == (T0, ROOT_B)
+        assert decode_cursor(body["rewind_cursor"])[0] == T0 - timedelta(seconds=SETTLE_SECONDS)
 
     def test_rewind_cursor_is_next_cursor_one_settle_window_back(self) -> None:
         """The collector cannot build this itself: the cursor is opaque."""
@@ -340,25 +400,17 @@ class TestExportDigests:
         ).json()
         assert decode_cursor(body["rewind_cursor"])[0] == T0 - timedelta(seconds=SETTLE_SECONDS)
 
-    def test_identifiers_are_redacted_like_the_artifacts(self) -> None:
-        """Top-level branch / repo columns are stored raw; the export must not ship them so."""
-        ghp = "ghp_" + "aB3dE5fG7hI9jK1lM3nO5pQ7rS9tU1vW3xY5"
-        client, _ = _client(
-            items=[
-                _digest_row(
-                    branch=f"fix/{ghp}",
-                    repo_owner=f"o-{ghp}",
-                    repo_name=f"leak-{ghp}",
-                )
-            ]
-        )
-        r = client.get("/api/telemetry/export/digests", headers=AUTH)
-        assert r.status_code == 200
-        assert ghp not in json.dumps(r.json())
-        d = r.json()["items"][0]["digest"]
-        assert d["branch"].startswith("fix/") and "[REDACTED" in d["branch"]
-        assert "[REDACTED" in d["repo_name"] and "[REDACTED" in d["repo_owner"]
-        assert d["repo"] == f"{d['repo_owner']}/{d['repo_name']}"
+    def test_an_empty_page_from_a_rewind_cursor_hands_it_back(self) -> None:
+        """Each quiet run must not move the stored resume point back another window."""
+        client, _ = _client()
+        rewound = rewind_cursor((T0, ROOT_A))
+        assert rewound is not None
+        for _ in range(3):
+            body = client.get(
+                "/api/telemetry/export/digests", params={"since": rewound}, headers=AUTH
+            ).json()
+            assert body["next_cursor"] == rewound and body["rewind_cursor"] == rewound
+            rewound = body["rewind_cursor"]
 
     def test_plain_identifiers_pass_through(self) -> None:
         client, _ = _client(items=[_digest_row(branch=None)])
@@ -468,6 +520,7 @@ class TestExportDigests:
             ConnectionRefusedError(111, "Connection refused"),
             OSError("Name or service not known"),
             TimeoutError(),
+            asyncpg.TooManyConnectionsError("sorry, too many clients already"),
         ],
         ids=lambda e: type(e).__name__,
     )
@@ -559,3 +612,76 @@ async def test_write_transactions_bound_idle_time_not_just_statements() -> None:
         f"SET LOCAL statement_timeout = '{std.WRITE_STATEMENT_TIMEOUT}'",
         f"SET LOCAL idle_in_transaction_session_timeout = '{std.WRITE_IDLE_TIMEOUT}'",
     ]
+
+
+# ---------------------------------------------------------------- repo -> route
+
+
+def _export_column_names() -> list[str]:
+    """The names ``export_page``'s digest read selects, from the repository's own constant."""
+    from neura.db.repositories.telemetry_session_digest_repo import _EXPORT_COLUMNS
+
+    names = []
+    for column in _EXPORT_COLUMNS.split(", "):
+        names.append(column.split(" AS ")[-1] if " AS " in column else column.split(".")[-1])
+    return names
+
+
+def test_the_route_serves_rows_shaped_like_the_real_export_read() -> None:
+    """The real repository over a fake connection, mounted in the route.
+
+    The stub digest row carries exactly the columns ``_EXPORT_COLUMNS``
+    selects, so a column the projection needs that the read drops (or
+    renames) fails here instead of as a bare 500 in production.
+    """
+    from neura.db.repositories.telemetry_session_digest_repo import (
+        TelemetrySessionDigestRepository,
+    )
+    from neura.telemetry.redaction import REDACTION_VERSION
+    from tests.test_telemetry_session_digest_repo import _ExportConn, _ExportPool
+
+    ghp = "ghp_" + "aB3dE5fG7hI9jK1lM3nO5pQ7rS9tU1vW3xY5"
+    full = _digest_row(
+        redaction_version=REDACTION_VERSION,
+        branch=f"fix/{ghp}",
+        repo_owner=f"o-{ghp}",
+        repo_name=f"leak-{ghp}",
+    )
+    # Stored shapes: JSON columns arrive as text, as asyncpg returns ``jsonb``.
+    for key in ("decisions", "dead_ends", "gotchas", "follow_ups", "artifacts"):
+        full[key] = json.dumps(full[key])
+    names = _export_column_names()
+    assert "changed_at" in names and "user_id" in names
+    digest = {name: full[name] for name in names}
+    later = T0 + timedelta(minutes=1)
+    conn = _ExportConn(HORIZON, [digest], [{"family_root_session_id": ROOT_B, "deleted_at": later}])
+    repo = TelemetrySessionDigestRepository(SimpleNamespace(pool=_ExportPool(conn)))  # type: ignore[arg-type]
+    users = AsyncMock()
+    users.list_profiles.return_value = [
+        {"id": "user-2", "name": "Ada Lovelace", "email": "ada@abhirupghosh.com"}
+    ]
+    app = FastAPI()
+    app.include_router(telemetry_export_router)
+    app.state.ctx = SimpleNamespace(telemetry_session_digest_repo=repo, user_repo=users)
+
+    r = TestClient(app).get("/api/telemetry/export/digests", headers=AUTH)
+
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert ghp not in json.dumps(body)
+    first, second = body["items"]
+    assert first["kind"] == "digest" and first["family_root_session_id"] == ROOT_A
+    d = first["digest"]
+    assert d["owner"] == {"user_id": "user-2", "name": "Ada Lovelace", "email": "ada@abhirupghosh.com"}
+    assert d["title"] == "Repair the alembic head" and d["tool"] == "claude"
+    assert d["model"] == "moonshotai/kimi-k3" and d["prompt_version"] == "1"
+    assert d["generated_at"].startswith("2026-09-20T10:00:00")
+    assert d["decisions"][0]["alternatives_rejected"] == ["merge"]
+    assert d["artifacts"]["prs"][0]["number"] == 412
+    # The raw identifier columns come out redacted, and ``repo`` from those copies.
+    assert d["branch"].startswith("fix/") and "[REDACTED" in d["branch"]
+    assert "[REDACTED" in d["repo_owner"] and "[REDACTED" in d["repo_name"]
+    assert d["repo"] == f"{d['repo_owner']}/{d['repo_name']}"
+    assert second["kind"] == "deleted" and second["family_root_session_id"] == ROOT_B
+    assert second["digest"] is None
+    assert decode_cursor(body["next_cursor"]) == (later, ROOT_B)

@@ -1465,10 +1465,11 @@ shared `API_AUTH_TOKEN`, both of which get 401 here. The API holds only the
 token's SHA-256 hex digest in `TELEMETRY_EXPORT_TOKEN_HASH`; the request's
 bearer is hashed and compared in constant time. While the setting is empty
 the route answers 503, so it ships dormant. Mint a token and store its hash
-without printing either:
+without printing either. The `nte_` prefix (not hex) keeps a token from ever
+looking like the 64-hex hash it is stored as:
 
 ```bash
-token=$(openssl rand -hex 32)
+token="nte_$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')"
 infisical secrets set --env=prod \
   TELEMETRY_EXPORT_TOKEN_HASH="$(printf '%s' "$token" | sha256sum | cut -d' ' -f1)"
 # Put $token in the collector's secret store as NEURA_TELEMETRY_EXPORT_TOKEN, then:
@@ -1482,11 +1483,16 @@ to the old one (`TELEMETRY_EXPORT_TOKEN_HASH="$old,$new"`, not the `set`
 above, which would replace the old hash mid-rotation), switch the collector,
 then remove the old hash. Redeploy `neura-api` after each change; the old
 token stays valid until that redeploy. An entry that is not 64 hex characters
-(the plaintext token pasted by mistake) is ignored with a
-`telemetry_export.malformed_token_hash` warning and never compared.
+is ignored and never compared, with one warning per process:
+`telemetry_export.plaintext_token_in_hash_setting` when it starts with `nte_`
+(the token itself pasted where its hash belongs — rotate it, since it now sits
+in a setting nobody treats as secret), `telemetry_export.malformed_token_hash`
+otherwise. A token minted without the prefix (an older `openssl rand -hex 32`
+one) is 64 hex characters, so pasted by mistake it is taken for a hash and the
+collector gets 401 with no warning; mint replacements with the recipe above.
 
-**Request.** `since` is the opaque cursor from the previous page (omit it to
-start from the beginning); `limit` is 1–200 (default 50). One collector is
+**Request.** `since` is the opaque cursor from the previous page (omit it, or
+send it empty, to start from the beginning); `limit` is 1–200 (default 50). One collector is
 expected; the route allows 120 requests a minute.
 
 ```bash
@@ -1586,11 +1592,13 @@ curl -fsS -H "Authorization: Bearer $NEURA_TELEMETRY_EXPORT_TOKEN" \
   fresh digest in the feed about five minutes after it is written.
 - **Resuming.** Cursors are opaque; never build or edit one. Within a run,
   follow `next_cursor` while `has_more` is true (an empty page returns the
-  `since` it was given). At the end of a run persist the last page's
-  `rewind_cursor` alongside its `next_cursor`, and start the next run from
-  `rewind_cursor`: it is `next_cursor` moved back one settle window, so each
-  run re-reads the last five minutes of changes and picks up a write whose
-  `COMMIT` landed behind the cursor. The repeats are idempotent (an upsert
+  `since` it was given; `null` on a first run). At the end of a run persist
+  the last page's `rewind_cursor` alongside its `next_cursor`, and start the
+  next run from `rewind_cursor`: it is `next_cursor` moved back one settle
+  window, so each run re-reads the last five minutes of changes and picks up
+  a write whose `COMMIT` landed behind the cursor. An empty page asked from a
+  rewind cursor returns that same rewind cursor, so quiet runs do not walk
+  the resume point back. The repeats are idempotent (an upsert
   or a delete by key). Re-reading from an older
   cursor, or from the beginning, is always safe — every item is an upsert or
   a delete by key. A re-read restores content, but it cannot retract a page
@@ -1600,7 +1608,7 @@ curl -fsS -H "Authorization: Bearer $NEURA_TELEMETRY_EXPORT_TOKEN" \
 
 **Errors.** 400 malformed cursor · 401 missing or wrong bearer · 422 `limit`
 out of range · 429 rate limit · 503 export not configured, telemetry DB
-missing or unreachable, migration 027 missing, a read timeout, or the owner
+missing, unreachable or out of connections/resources, migration 027 missing, a read timeout, or the owner
 lookup in the main DB failed or is not wired (retry later; nothing was
 skipped).
 

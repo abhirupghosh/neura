@@ -17,12 +17,13 @@ setting empty the route answers 503 — it never fails open. That is why this
 router carries no ``api_auth_dependency``: those credentials are exactly the
 ones this route must refuse.
 
-**What is served.** Only digest content, redacted: rows stored under an older
+**What is served.** Only digest content, redacted by
+``TelemetrySessionDigestRepository.export_page``: rows stored under an older
 redaction version are redacted again on the way out (the repository's
 ``scrub_row``), and the knowledge base gets the re-scrubbed text again as a
 change when the hourly job rewrites the row. The root session's repo owner,
-repo name and branch are stored as captured, so they are redacted
-structurally here, the same way the digest's ``artifacts`` already are. Never
+repo name and branch are stored as captured, so the repository redacts them
+structurally too, by the rule the digest job applies to ``artifacts``. Never
 L1 text, never raw events. Each digest carries its owner (id, name, email
 from the main DB), the root session's tool / repo / branch, the PRs and
 commits it produced, and its Neura URL. ``visibility`` is not read (team sees
@@ -45,7 +46,8 @@ replication, a slow fsync) is unbounded, so every page also carries
 collector persists it alongside ``next_cursor`` and starts each run from it;
 the repeats are idempotent upserts. ``next_cursor`` is where to resume within
 a run (the request's own ``since`` on an empty page); ``has_more`` says to
-ask again now.
+ask again now. An empty page asked from a rewind cursor hands that same
+rewind cursor back, so a quiet feed does not walk the resume point backwards.
 """
 
 from __future__ import annotations
@@ -57,9 +59,12 @@ import hmac
 import json
 import re
 import uuid
-from datetime import datetime, timedelta
+from collections.abc import Sequence
+from datetime import UTC, datetime, timedelta
+from functools import lru_cache
 from typing import Any, Literal
 
+import asyncpg
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -76,7 +81,6 @@ from neura.server.api_telemetry import (
     DigestDecision,
     DigestGotcha,
 )
-from neura.telemetry.redaction import redact
 from neura.telemetry.session_digest import OUTCOMES
 from neura.telemetry.session_text_derivation import is_connection_error
 
@@ -106,17 +110,24 @@ _rate_limiter = RateLimiter(max_requests=120, window_seconds=60)
 
 _bearer = HTTPBearer(auto_error=False)
 _HEX_DIGEST_RE = re.compile(r"^[0-9a-f]{64}$")
+#: Every export token minted by the §9.4 recipe starts with this, so a token
+#: pasted where its hash belongs can never pass for a digest.
+TOKEN_PREFIX = "nte_"
 #: Postgres "column does not exist": the code is ahead of migration 027.
 _UNDEFINED_COLUMN_SQLSTATE = "42703"
 _QUERY_CANCELED_SQLSTATE = "57014"
 
 
-def configured_token_hashes(raw: str) -> list[str]:
+@lru_cache(maxsize=4)
+def configured_token_hashes(raw: str) -> tuple[str, ...]:
     """The valid SHA-256 hex digests in ``TELEMETRY_EXPORT_TOKEN_HASH``.
 
     A malformed entry (most likely the token itself pasted where its hash
     belongs) is dropped with a warning rather than compared: a plaintext
-    token in this setting must never authenticate.
+    token in this setting must never authenticate. Cached on the raw value:
+    the auth dependency runs before the rate limiter, so parsing per request
+    would let unauthenticated probes write one warning each; this way each
+    distinct setting is parsed, and warned about, once.
     """
     hashes: list[str] = []
     for entry in raw.split(","):
@@ -125,12 +136,14 @@ def configured_token_hashes(raw: str) -> list[str]:
             continue
         if _HEX_DIGEST_RE.fullmatch(value):
             hashes.append(value)
+        elif value.startswith(TOKEN_PREFIX):
+            log.warning("telemetry_export.plaintext_token_in_hash_setting", length=len(value))
         else:
             log.warning("telemetry_export.malformed_token_hash", length=len(value))
-    return hashes
+    return tuple(hashes)
 
 
-def token_matches(token: str, hashes: list[str]) -> bool:
+def token_matches(token: str, hashes: Sequence[str]) -> bool:
     """Constant-time: is ``sha256(token)`` one of ``hashes``? Every entry is compared."""
     digest = hashlib.sha256(token.encode("utf-8")).hexdigest().encode("ascii")
     matched = False
@@ -170,15 +183,23 @@ def encode_cursor(changed_at: datetime, root: str) -> str:
     return base64.urlsafe_b64encode(raw.encode()).decode().rstrip("=")
 
 
-def rewind_cursor(cursor: str | None) -> str | None:
-    """``cursor`` moved back one settle window: where a collector run should start.
+def rewind_cursor(position: tuple[datetime, str] | None) -> str | None:
+    """The cursor one settle window before ``position``: where a collector run should start.
 
-    Built on the nil uuid, so the page it starts includes every change stamped
-    at or after ``changed_at - SETTLE_SECONDS``, the cursor's own item too.
+    ``position`` is a decoded ``(changed_at, family_root_session_id)`` — the
+    page's last item, or on an empty page the request's own decoded ``since``
+    — so a cursor the server built is never pushed back through the
+    client-facing validator. Built on the nil uuid, so the page it starts
+    includes every change stamped at or after ``changed_at - SETTLE_SECONDS``,
+    the position's own item too. A position already on the nil uuid is a
+    rewind cursor (no family has that root) and comes back unchanged: an empty
+    page asked from one must not move the resume point back another window.
     """
-    if cursor is None:
+    if position is None:
         return None
-    changed_at, _ = decode_cursor(cursor)
+    changed_at, root = position
+    if root == _NIL_ROOT:
+        return encode_cursor(changed_at, root)
     return encode_cursor(changed_at - timedelta(seconds=SETTLE_SECONDS), _NIL_ROOT)
 
 
@@ -204,6 +225,14 @@ def decode_cursor(cursor: str) -> tuple[datetime, str]:
         raise HTTPException(400, "Invalid cursor") from exc
     if changed_at.tzinfo is None:
         raise HTTPException(400, "Invalid cursor")
+    # Near the ends of ``datetime``'s range the instant cannot be bound as a
+    # ``timestamptz`` (converted to UTC) or rewound one settle window; both
+    # raise ``OverflowError``, which is the client's bad cursor, not a 500.
+    try:
+        changed_at.astimezone(UTC)
+        changed_at - timedelta(seconds=SETTLE_SECONDS)
+    except OverflowError as exc:
+        raise HTTPException(400, "Invalid cursor") from exc
     return changed_at, root
 
 
@@ -306,26 +335,14 @@ async def _owner_profiles(ctx: Any, user_ids: set[str]) -> dict[str, dict[str, A
     return {str(r["id"]): r for r in rows}
 
 
-def _structural(value: str | None) -> str | None:
-    """An identifier with shaped secrets redacted; ``None`` / empty kept.
-
-    The same rule the digest job applies to the identifiers it puts in
-    ``artifacts`` (``session_digest_derivation._structural``).
-    """
-    return redact(value, structural=True).text if value else value
-
-
 def _digest_body(row: dict[str, Any], profile: dict[str, Any] | None) -> DigestExportBody:
-    # Stored as the session captured them; ``artifacts`` already carries the
-    # redacted copies, so the top-level columns must not undo that.
-    owner, name = _structural(row.get("repo_owner")), _structural(row.get("repo_name"))
+    # ``repo_owner`` / ``repo_name`` / ``branch`` arrive redacted from
+    # ``export_page``; the derived ``repo`` is built from those copies.
+    owner, name = row.get("repo_owner"), row.get("repo_name")
     user_id = str(row["user_id"])
     return DigestExportBody.model_validate(
         {
             **row,
-            "repo_owner": owner,
-            "repo_name": name,
-            "branch": _structural(row.get("branch")),
             "owner": {
                 "user_id": user_id,
                 "name": (str(profile.get("name") or "").strip() or None) if profile else None,
@@ -352,12 +369,18 @@ def _is_schema_behind(exc: BaseException) -> bool:
 
 
 def _is_db_unavailable(exc: BaseException) -> bool:
-    """The telemetry DB is not reachable: no pool, or the connection itself failed.
+    """The telemetry DB cannot serve us right now: no pool, no connection, or no room.
 
     ``OSError`` / ``TimeoutError`` cover a pool that cannot open a connection
-    (refused, unresolvable host, connect timeout).
+    (refused, unresolvable host, connect timeout). SQLSTATE class 53
+    (``InsufficientResourcesError``: too many connections, out of memory or
+    disk) is the server refusing for lack of room, transient the same way —
+    and not a connection error, so ``is_connection_error`` does not see it.
     """
-    if isinstance(exc, PoolNotConnectedError | OSError | TimeoutError):
+    if isinstance(
+        exc,
+        PoolNotConnectedError | OSError | TimeoutError | asyncpg.InsufficientResourcesError,
+    ):
         return True
     return is_connection_error(exc)
 
@@ -372,7 +395,10 @@ async def export_digests(
     since: str | None = Query(default=None, description="Cursor from a previous page."),
     limit: int = Query(default=DEFAULT_LIMIT, ge=1, le=MAX_LIMIT),
 ) -> DigestExportResponse:
-    after = decode_cursor(since) if since else None
+    # ``since=`` (empty, as a first run that interpolates an unset cursor
+    # sends it) means no cursor, everywhere below — not a malformed one.
+    since = since or None
+    after = decode_cursor(since) if since is not None else None
     ctx = getattr(request.app.state, "ctx", None)
     repo = getattr(ctx, "telemetry_session_digest_repo", None)
     if repo is None:
@@ -419,11 +445,16 @@ async def export_digests(
         deleted=sum(1 for i in items if i.kind == "deleted"),
         has_more=page.has_more,
     )
-    next_cursor = items[-1].cursor if items else since
+    if items:
+        last = items[-1]
+        next_cursor: str | None = last.cursor
+        position = (last.changed_at, last.family_root_session_id)
+    else:
+        next_cursor, position = since, after
     return DigestExportResponse(
         items=items,
         next_cursor=next_cursor,
-        rewind_cursor=rewind_cursor(next_cursor),
+        rewind_cursor=rewind_cursor(position),
         has_more=page.has_more,
         horizon=page.horizon,
     )
