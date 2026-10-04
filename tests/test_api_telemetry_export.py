@@ -1,0 +1,365 @@
+"""``GET /api/telemetry/export/digests`` — the company-brain feed (telemetry migration 027).
+
+The route's auth (a dedicated service bearer checked against
+``TELEMETRY_EXPORT_TOKEN_HASH``), its cursor and its projection, over a stub
+digest repository. The repository's SQL — change stamps, tombstones, the
+settle horizon — is covered by ``tests/test_telemetry_digest_export_integration.py``.
+"""
+
+from __future__ import annotations
+
+import hashlib
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from neura.config import Settings, get_settings
+from neura.db.repositories.telemetry_session_digest_repo import ExportPage
+from neura.server import api_telemetry_export as export
+from neura.server.api_telemetry_export import (
+    SETTLE_SECONDS,
+    configured_token_hashes,
+    decode_cursor,
+    encode_cursor,
+    telemetry_export_router,
+    token_matches,
+)
+
+TOKEN = "svc-export-" + "x" * 40
+TOKEN_HASH = hashlib.sha256(TOKEN.encode()).hexdigest()
+ROOT_A = "0b4f3a52-3c35-4f3e-9d63-6b8f0c1d2e3a"
+ROOT_B = "8d0e6a1b-7a5c-4f1d-b2e3-9c4d5e6f7a8b"
+T0 = datetime(2026, 9, 20, 10, 0, tzinfo=UTC)
+HORIZON = T0 + timedelta(hours=1)
+AUTH = {"Authorization": f"Bearer {TOKEN}"}
+
+
+@pytest.fixture(autouse=True)
+def _settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(get_settings(), "TELEMETRY_EXPORT_TOKEN_HASH", TOKEN_HASH)
+    monkeypatch.setattr(get_settings(), "APP_PUBLIC_BASE_URL", "https://neura.example")
+    export._rate_limiter.reset()
+
+
+def _digest_row(root: str = ROOT_A, *, changed_at: datetime = T0, **extra: Any) -> dict:
+    row: dict[str, Any] = {
+        "kind": "digest",
+        "family_root_session_id": root,
+        "changed_at": changed_at,
+        "user_id": "user-2",
+        "tool": "claude",
+        "repo_owner": "abhirupghosh",
+        "repo_name": "neura",
+        "branch": "main",
+        "title": "Repair the alembic head",
+        "goal": "Unblock migrations",
+        "outcome": "shipped",
+        "summary_md": "# Repair the alembic head\n",
+        "decisions": [{"what": "rebase", "why": "two heads", "alternatives_rejected": ["merge"]}],
+        "dead_ends": [{"tried": "stamp", "why_failed": "hid it"}],
+        "gotchas": [{"symptom": "two heads", "cause": "parallel work", "fix": "rebase"}],
+        "follow_ups": ["add a CI check"],
+        "artifacts": {
+            "repos": ["abhirupghosh/neura"],
+            "branches": ["main"],
+            "prs": [
+                {
+                    "repo": "abhirupghosh/neura",
+                    "number": 412,
+                    "url": "https://github.com/abhirupghosh/neura/pull/412",
+                    "confidence": "high",
+                }
+            ],
+            "commits": [{"sha": "abc1234", "repo": None, "branch": None}],
+            "files_touched": ["a.py"],
+        },
+        "model": "moonshotai/kimi-k3",
+        "prompt_version": "1",
+        "redaction_version": "4",
+        "input_tokens": 1000,
+        "output_tokens": 200,
+        "source_watermark": T0,
+        "source_units": 5,
+        "source_sessions": 2,
+        "family_started_at": T0,
+        "family_last_activity_at": T0,
+        "generated_at": T0,
+    }
+    row.update(extra)
+    return row
+
+
+def _tombstone(root: str = ROOT_B, *, changed_at: datetime = T0) -> dict:
+    return {"kind": "deleted", "family_root_session_id": root, "changed_at": changed_at}
+
+
+def _client(
+    *, items: list[dict] | None = None, has_more: bool = False, users: object | None = None
+) -> tuple[TestClient, AsyncMock]:
+    digests = AsyncMock()
+    digests.export_page.return_value = ExportPage(items or [], has_more, HORIZON)
+    if users is None:
+        users = AsyncMock()
+        users.list_profiles.return_value = [
+            {"id": "user-2", "name": "Ada Lovelace", "email": "ada@abhirupghosh.com"}
+        ]
+    app = FastAPI()
+    app.include_router(telemetry_export_router)
+    app.state.ctx = SimpleNamespace(telemetry_session_digest_repo=digests, user_repo=users)
+    return TestClient(app), digests
+
+
+# ---------------------------------------------------------------- auth
+
+
+class TestAuth:
+    def test_the_setting_defaults_off(self) -> None:
+        assert Settings(_env_file=None, GITHUB_WEBHOOK_SECRET="x").TELEMETRY_EXPORT_TOKEN_HASH == ""
+
+    def test_unconfigured_is_503_even_with_a_token(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(get_settings(), "TELEMETRY_EXPORT_TOKEN_HASH", "")
+        client, digests = _client()
+        r = client.get("/api/telemetry/export/digests", headers=AUTH)
+        assert r.status_code == 503
+        digests.export_page.assert_not_awaited()
+
+    def test_missing_or_wrong_bearer_is_401(self) -> None:
+        client, digests = _client()
+        assert client.get("/api/telemetry/export/digests").status_code == 401
+        wrong = {"Authorization": "Bearer not-the-token"}
+        assert client.get("/api/telemetry/export/digests", headers=wrong).status_code == 401
+        basic = {"Authorization": f"Basic {TOKEN}"}
+        assert client.get("/api/telemetry/export/digests", headers=basic).status_code == 401
+        digests.export_page.assert_not_awaited()
+
+    def test_the_shared_api_token_is_not_the_export_token(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(get_settings(), "API_AUTH_TOKEN", "shared-dashboard-token")
+        client, _ = _client()
+        shared = {"Authorization": "Bearer shared-dashboard-token"}
+        assert client.get("/api/telemetry/export/digests", headers=shared).status_code == 401
+
+    def test_the_hash_itself_does_not_authenticate(self) -> None:
+        client, _ = _client()
+        r = client.get(
+            "/api/telemetry/export/digests", headers={"Authorization": f"Bearer {TOKEN_HASH}"}
+        )
+        assert r.status_code == 401
+
+    def test_a_plaintext_token_in_the_hash_setting_never_matches(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(get_settings(), "TELEMETRY_EXPORT_TOKEN_HASH", TOKEN)
+        client, _ = _client()
+        r = client.get("/api/telemetry/export/digests", headers=AUTH)
+        # Only malformed entries: treated as unconfigured, never compared.
+        assert r.status_code == 503
+
+    def test_rotation_accepts_either_listed_token(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        nxt = "svc-export-next-" + "y" * 40
+        both = f"{TOKEN_HASH.upper()} , {hashlib.sha256(nxt.encode()).hexdigest()}"
+        monkeypatch.setattr(get_settings(), "TELEMETRY_EXPORT_TOKEN_HASH", both)
+        client, _ = _client()
+        for token in (TOKEN, nxt):
+            r = client.get(
+                "/api/telemetry/export/digests", headers={"Authorization": f"Bearer {token}"}
+            )
+            assert r.status_code == 200, token
+
+    def test_rate_limited_past_the_cap(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(export._rate_limiter, "max_requests", 2)
+        client, _ = _client()
+        codes = [client.get("/api/telemetry/export/digests", headers=AUTH).status_code]
+        codes += [client.get("/api/telemetry/export/digests", headers=AUTH).status_code]
+        codes += [client.get("/api/telemetry/export/digests", headers=AUTH).status_code]
+        assert codes == [200, 200, 429]
+
+
+def test_configured_token_hashes_keeps_only_hex_digests() -> None:
+    assert configured_token_hashes(f" {TOKEN_HASH.upper()},,nope,{'a' * 63}") == [TOKEN_HASH]
+    assert configured_token_hashes("") == []
+
+
+def test_token_matches_compares_digests() -> None:
+    assert token_matches(TOKEN, ["0" * 64, TOKEN_HASH])
+    assert not token_matches(TOKEN, ["0" * 64])
+    assert not token_matches(TOKEN, [])
+
+
+# ---------------------------------------------------------------- cursor
+
+
+class TestCursor:
+    def test_round_trips_exactly(self) -> None:
+        at = datetime(2026, 9, 20, 10, 0, 0, 123456, tzinfo=UTC)
+        assert decode_cursor(encode_cursor(at, ROOT_A)) == (at, ROOT_A)
+
+    def test_normalises_the_root_spelling(self) -> None:
+        assert decode_cursor(encode_cursor(T0, ROOT_A.upper()))[1] == ROOT_A
+
+    @pytest.mark.parametrize(
+        "bad",
+        [
+            "!!!",
+            "e30",  # {}
+            encode_cursor(T0, "not-a-uuid"),
+            encode_cursor(datetime(2026, 9, 20, 10, 0), ROOT_A),  # naive
+        ],
+    )
+    def test_rejects_anything_else_with_400(self, bad: str) -> None:
+        client, digests = _client()
+        r = client.get("/api/telemetry/export/digests", params={"since": bad}, headers=AUTH)
+        assert r.status_code == 400
+        digests.export_page.assert_not_awaited()
+
+
+# ---------------------------------------------------------------- page
+
+
+class TestExportDigests:
+    def test_projects_digests_and_tombstones_in_order(self) -> None:
+        later = T0 + timedelta(minutes=5)
+        client, digests = _client(
+            items=[_digest_row(), _tombstone(changed_at=later)], has_more=True
+        )
+        r = client.get("/api/telemetry/export/digests", params={"limit": 2}, headers=AUTH)
+        assert r.status_code == 200
+        body = r.json()
+        digests.export_page.assert_awaited_once_with(
+            after=None, limit=2, settle_seconds=SETTLE_SECONDS
+        )
+        first, second = body["items"]
+        assert first["kind"] == "digest"
+        assert first["family_root_session_id"] == ROOT_A
+        assert first["url"] == f"https://neura.example/transcripts/{ROOT_A}"
+        assert decode_cursor(first["cursor"]) == (T0, ROOT_A)
+        d = first["digest"]
+        assert d["title"] == "Repair the alembic head" and d["outcome"] == "shipped"
+        assert d["owner"] == {
+            "user_id": "user-2",
+            "name": "Ada Lovelace",
+            "email": "ada@abhirupghosh.com",
+        }
+        assert d["repo"] == "abhirupghosh/neura" and d["branch"] == "main"
+        assert d["tool"] == "claude" and d["source_sessions"] == 2
+        assert d["artifacts"]["prs"][0]["number"] == 412
+        assert d["decisions"][0]["alternatives_rejected"] == ["merge"]
+        # Bookkeeping columns stay home.
+        for key in ("redaction_version", "input_tokens", "source_units", "kind"):
+            assert key not in d
+        assert second == {
+            "kind": "deleted",
+            "family_root_session_id": ROOT_B,
+            "changed_at": later.isoformat().replace("+00:00", "Z"),
+            "cursor": second["cursor"],
+            "url": f"https://neura.example/transcripts/{ROOT_B}",
+            "digest": None,
+        }
+        assert decode_cursor(second["cursor"]) == (later, ROOT_B)
+        assert body["next_cursor"] == second["cursor"]
+        assert body["has_more"] is True
+        assert body["horizon"].startswith("2026-09-20T11:00:00")
+
+    def test_since_is_decoded_into_the_keyset(self) -> None:
+        client, digests = _client()
+        since = encode_cursor(T0, ROOT_A)
+        r = client.get("/api/telemetry/export/digests", params={"since": since}, headers=AUTH)
+        assert r.status_code == 200
+        digests.export_page.assert_awaited_once_with(
+            after=(T0, ROOT_A), limit=50, settle_seconds=SETTLE_SECONDS
+        )
+        # An empty page resumes from where it was asked.
+        assert r.json() == {
+            "items": [],
+            "next_cursor": since,
+            "has_more": False,
+            "horizon": r.json()["horizon"],
+        }
+
+    def test_an_empty_first_page_has_no_cursor(self) -> None:
+        client, _ = _client()
+        body = client.get("/api/telemetry/export/digests", headers=AUTH).json()
+        assert body["items"] == [] and body["next_cursor"] is None
+
+    @pytest.mark.parametrize("limit", [0, 201])
+    def test_limit_is_bounded(self, limit: int) -> None:
+        client, _ = _client()
+        r = client.get("/api/telemetry/export/digests", params={"limit": limit}, headers=AUTH)
+        assert r.status_code == 422
+
+    def test_owners_are_looked_up_once_for_the_page(self) -> None:
+        users = AsyncMock()
+        users.list_profiles.return_value = [{"id": "user-2", "name": " ", "email": "a@b.c"}]
+        client, _ = _client(
+            items=[_digest_row(), _digest_row(ROOT_B, user_id="gone"), _tombstone(ROOT_A)],
+            users=users,
+        )
+        body = client.get("/api/telemetry/export/digests", headers=AUTH).json()
+        users.list_profiles.assert_awaited_once_with(["gone", "user-2"])
+        owners = [i["digest"]["owner"] for i in body["items"] if i["digest"]]
+        # A blank name is no name; an unknown id keeps its id.
+        assert owners == [
+            {"user_id": "user-2", "name": None, "email": "a@b.c"},
+            {"user_id": "gone", "name": None, "email": None},
+        ]
+
+    def test_a_failed_owner_lookup_fails_the_page(self) -> None:
+        users = AsyncMock()
+        users.list_profiles.side_effect = RuntimeError("main db down")
+        client, _ = _client(items=[_digest_row()], users=users)
+        assert client.get("/api/telemetry/export/digests", headers=AUTH).status_code == 503
+
+    def test_a_tombstone_only_page_needs_no_owner_lookup(self) -> None:
+        users = AsyncMock()
+        client, _ = _client(items=[_tombstone()], users=users)
+        assert client.get("/api/telemetry/export/digests", headers=AUTH).status_code == 200
+        users.list_profiles.assert_not_awaited()
+
+    def test_repo_name_alone_when_the_owner_is_unknown(self) -> None:
+        client, _ = _client(items=[_digest_row(repo_owner=None)])
+        body = client.get("/api/telemetry/export/digests", headers=AUTH).json()
+        assert body["items"][0]["digest"]["repo"] == "neura"
+
+    def test_no_digest_repo_is_503(self) -> None:
+        app = FastAPI()
+        app.include_router(telemetry_export_router)
+        app.state.ctx = SimpleNamespace()
+        r = TestClient(app).get("/api/telemetry/export/digests", headers=AUTH)
+        assert r.status_code == 503
+
+    @pytest.mark.parametrize(
+        ("sqlstate", "detail"),
+        [
+            ("42P01", "migration 027"),  # the tombstone table is missing
+            ("42703", "migration 027"),  # changed_at is missing
+            ("57014", "timed out"),
+        ],
+    )
+    def test_schema_behind_or_timeout_is_503(self, sqlstate: str, detail: str) -> None:
+        client, digests = _client()
+        err = RuntimeError("db")
+        err.sqlstate = sqlstate  # type: ignore[attr-defined]
+        digests.export_page.side_effect = err
+        r = client.get("/api/telemetry/export/digests", headers=AUTH)
+        assert r.status_code == 503 and detail in r.json()["detail"]
+
+    def test_other_errors_propagate(self) -> None:
+        client, digests = _client()
+        digests.export_page.side_effect = RuntimeError("boom")
+        with pytest.raises(RuntimeError):
+            client.get("/api/telemetry/export/digests", headers=AUTH)
+
+
+def test_the_app_mounts_the_export_without_the_api_token_dependency() -> None:
+    """The router must not inherit ``api_auth_dependency``: a person's token must not pass."""
+    from neura.server.api_auth import api_auth_dependency
+
+    deps = [d.dependency for d in telemetry_export_router.dependencies]
+    assert api_auth_dependency not in deps
+    assert export.export_auth_dependency in deps

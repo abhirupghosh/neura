@@ -52,6 +52,7 @@ from neura.server.api_repos import repos_router
 from neura.server.api_sales import build_sales_router
 from neura.server.api_slack import slack_router
 from neura.server.api_telemetry import telemetry_read_router, telemetry_router
+from neura.server.api_telemetry_export import telemetry_export_router
 from neura.server.api_todos import register_todos_api
 from neura.server.api_website_inquiries import (
     website_inquiries_router,
@@ -273,6 +274,11 @@ def create_app() -> FastAPI:
     application.include_router(telemetry_router)
     application.include_router(prompt_coach_router)
     application.include_router(telemetry_read_router)
+    # Session-digest export for the company-brain collector (telemetry 027).
+    # Its own service bearer (TELEMETRY_EXPORT_TOKEN_HASH), deliberately not
+    # api_auth_dependency: neither the shared token nor a person's API token
+    # may read it. 503 until the hash is set.
+    application.include_router(telemetry_export_router)
     # Productivity dashboard (project 032): bearer-auth reads over the
     # derived productivity facts, relaxed read limiter like the telemetry reads.
     application.include_router(productivity_router)
