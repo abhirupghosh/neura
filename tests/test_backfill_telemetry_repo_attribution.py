@@ -255,3 +255,33 @@ async def test_username_equal_to_repo_is_preserved() -> None:
     d = await _decide(row)
     assert d.rule == "protected"
     assert backfill._is_noop(row, d)
+
+
+# ---------------------------------------------------------------- jev (migration 028)
+
+
+@pytest.mark.asyncio
+async def test_jev_is_replaced_by_a_cwd_candidate() -> None:
+    row = _row(
+        cwd="/home/sam/neura-worktrees/x",
+        repo_owner="abhirupghosh",
+        repo_name="neura-frontend",
+        repo_source="jev",
+    )
+    d = await _decide(row)
+    assert (d.rule, d.repo, d.source) == ("cwd", "platform", "cwd_heuristic")
+
+
+@pytest.mark.asyncio
+async def test_jev_is_replaced_by_touched_paths() -> None:
+    conn = _PathConn([("/home/dev/code/neura-frontend/app/page.tsx", None, None, 3)])
+    row = _row(cwd="/home/dev/code", repo_name="guessed", repo_source="jev")
+    d = await backfill._decide(conn, row, deep=False, max_events=10)
+    assert (d.rule, d.repo, d.source) == ("file_paths", "neura-frontend", "file_paths")
+
+
+@pytest.mark.asyncio
+async def test_jev_is_kept_when_nothing_is_derived() -> None:
+    row = _row(cwd="/home/dev/code", repo_name="neura", repo_source="jev")
+    d = await _decide(row, _FakeConn([]))
+    assert d.rule == "protected" and backfill._is_noop(row, d)

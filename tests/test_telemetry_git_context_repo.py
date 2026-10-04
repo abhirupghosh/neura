@@ -756,10 +756,10 @@ class TestReattribution:
     async def test_mcp_is_replaced_per_contract_rank(
         self, pool: asyncpg.Pool, repos: _Repos
     ) -> None:
-        """``mcp`` ranks 2 < ``git_context`` 3, so the contract's gate replaces it.
+        """``mcp`` ranks below ``git_context``, so the contract's gate replaces it.
 
-        Pinned deliberately: the contract says "stored rank < 3", and
-        ``REPO_SOURCE_RANKS['mcp'] == 2``. If ``mcp`` should be protected,
+        Pinned deliberately: the contract says "stored rank < git_context's",
+        and ``mcp`` sits a rung lower. If ``mcp`` should be protected,
         that is a contract change (raise its rank), not a special case here.
         """
         user = _user()

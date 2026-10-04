@@ -61,6 +61,7 @@ from neura.telemetry.repo_derivation import (
     REPO_SOURCE_CWD,
     REPO_SOURCE_FILE_PATHS,
     REPO_SOURCE_GIT_CONTEXT,
+    REPO_SOURCE_JEV,
     derive_repo_from_cwd,
     repo_source_rank,
     repo_source_rank_sql,
@@ -453,6 +454,7 @@ def _tool_class_clause(tool_class: str) -> tuple[str, list[Any]]:
 # ---------------------------------------------------------------------------
 
 _UNDEFINED_TABLE_SQLSTATE = "42P01"
+_UNDEFINED_COLUMN_SQLSTATE = "42703"
 # Scan this many raw events when fact tables are empty. Touches are
 # capped separately at the caller ``limit`` (default 8000). Keep this
 # small: a 12k JSONB scan stalled the API and the frontend proxy
@@ -1060,6 +1062,40 @@ class TelemetrySessionRepository(BaseRepository):
             (session_id,),
         )
         return _decode_session_row(rows[0]) if rows else None
+
+    async def list_session_repos(self, session_id: str) -> list[dict]:
+        """Every ``telemetry_session_repos`` row of a session except its own repo.
+
+        The "also touched" list of the session header: ``extra`` rows (a path
+        prefix the session worked under) and ``secondary`` rows (the jev
+        repository attribution, telemetry migration 028, with its
+        ``confidence``). The session's own ``repo_name`` is left out — it is
+        the header's repository already. Deterministic rows sort before
+        ``jev`` ones, then by confidence. A database without migration 011 /
+        028 yields ``[]``.
+        """
+        sql = (
+            "SELECT r.repo_owner, r.repo_name, r.role, r.source, {confidence} AS confidence "
+            "FROM telemetry_session_repos r JOIN telemetry_sessions s ON s.id = r.session_id "
+            "WHERE r.session_id = %s AND r.role <> 'primary' "
+            "  AND r.repo_name IS DISTINCT FROM s.repo_name "
+            "ORDER BY (r.source = %s), {confidence} DESC NULLS LAST, r.repo_name "
+            "LIMIT 20"
+        )
+        try:
+            rows = await self._execute(
+                sql.format(confidence="r.confidence"), (session_id, REPO_SOURCE_JEV)
+            )
+        except Exception as exc:
+            if _is_undefined_table(exc):
+                return []
+            if getattr(exc, "sqlstate", None) != _UNDEFINED_COLUMN_SQLSTATE:
+                raise
+            # Migration 011 without 028: no confidence column, no jev rows.
+            rows = await self._execute(
+                sql.format(confidence="NULL::real"), (session_id, REPO_SOURCE_JEV)
+            )
+        return [dict(r) for r in rows]
 
     async def get_for_user(self, *, session_id: str, user_id: str) -> dict | None:
         """Authorization-scoped fetch — only returns the row if it belongs to *user_id*."""
@@ -1804,7 +1840,13 @@ class TelemetrySessionRepository(BaseRepository):
             "  FROM telemetry_session_repos r "
             f"  JOIN {self.TABLE} s ON s.id = r.session_id "
             f"  WHERE {owner_sql}s.external_session_id NOT LIKE %s "
-            "    AND r.role = 'extra'"
+            # Every non-primary row — ``extra`` (a path prefix) and
+            # ``secondary`` (jev) alike — so a multi-repo session counts
+            # under each repo it worked in. Not the session's own repo
+            # again: that is the first half's row, and UNION keeps both
+            # when ``is_primary`` differs.
+            "    AND r.role <> 'primary' "
+            "    AND r.repo_name IS DISTINCT FROM s.repo_name"
             ") x "
             "GROUP BY repo_key "
             "ORDER BY MAX(last_event_at) DESC NULLS LAST"
@@ -2353,9 +2395,14 @@ class TelemetryEventRepository(BaseRepository):
                 verified_identities = {
                     (r.repo_owner, r.repo_name) for r in git_context_roots if r.repo_name
                 }
-                replaceable_slot = session_repo is None or (
-                    session_source == REPO_SOURCE_FILE_PATHS
-                    and (session_owner, session_repo) not in verified_identities
+                # A ``jev`` reading is replaceable by any evidence at all.
+                replaceable_slot = (
+                    session_repo is None
+                    or session_source == REPO_SOURCE_JEV
+                    or (
+                        session_source == REPO_SOURCE_FILE_PATHS
+                        and (session_owner, session_repo) not in verified_identities
+                    )
                 )
                 if (
                     replaceable_slot
@@ -2404,7 +2451,7 @@ class TelemetryEventRepository(BaseRepository):
                                     cur, session_id=session_id, repo_name=touched_match.repo_name
                                 )
 
-                if session_repo is None:
+                if session_repo is None or session_source == REPO_SOURCE_JEV:
                     fp_owner, fp_name = self._repo_from_touched_paths(
                         accepted_events,
                         provider=session_provider,
@@ -2422,10 +2469,18 @@ class TelemetryEventRepository(BaseRepository):
                             # Re-checked under the row lock rather than
                             # trusted from the local variable: a concurrent
                             # batch may have landed a real cwd in between.
-                            f"WHERE id = %s AND repo_name IS NULL "
+                            # Empty, or a ``jev`` reading — the only stored
+                            # value ranked below ``file_paths``.
+                            f"WHERE id = %s AND (repo_name IS NULL OR repo_source = %s) "
                             f"  AND {repo_source_rank(REPO_SOURCE_FILE_PATHS)} "
                             f"      > {_REPO_SOURCE_RANK_SQL}",
-                            (fp_owner, fp_name, REPO_SOURCE_FILE_PATHS, session_id),
+                            (
+                                fp_owner,
+                                fp_name,
+                                REPO_SOURCE_FILE_PATHS,
+                                session_id,
+                                REPO_SOURCE_JEV,
+                            ),
                         )
                         if cur.rowcount:
                             session_repo = fp_name
@@ -2807,12 +2862,21 @@ class TelemetryEventRepository(BaseRepository):
                     "ON CONFLICT (session_id, repo_name) DO UPDATE SET "
                     "  role = CASE "
                     "    WHEN telemetry_session_repos.role = 'primary' THEN 'primary' "
+                    "    WHEN telemetry_session_repos.source = %s THEN 'extra' "
                     "    ELSE telemetry_session_repos.role END, "
                     "  repo_owner = CASE "
                     "    WHEN telemetry_session_repos.repo_owner <> '' "
                     "    THEN telemetry_session_repos.repo_owner "
-                    "    ELSE EXCLUDED.repo_owner END",
-                    (session_id, key[0], repo),
+                    "    ELSE EXCLUDED.repo_owner END, "
+                    # A ``jev`` secondary is the model's reading of a repo
+                    # this path now proves: the observation takes the row.
+                    # (A ``jev`` primary stays the session's own row; the
+                    # rank arbitration on ``telemetry_sessions`` replaces it.)
+                    "  source = CASE "
+                    "    WHEN telemetry_session_repos.source = %s "
+                    "     AND telemetry_session_repos.role <> 'primary' THEN EXCLUDED.source "
+                    "    ELSE telemetry_session_repos.source END",
+                    (session_id, key[0], repo, REPO_SOURCE_JEV, REPO_SOURCE_JEV),
                 )
             except Exception:
                 await cur.execute("ROLLBACK TO SAVEPOINT telemetry_session_repo_extra")

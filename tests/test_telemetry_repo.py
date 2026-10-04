@@ -1762,6 +1762,138 @@ class TestEventBatchInsert:
         )
         assert [r["repo_name"] for r in primary] == ["project-b"]
 
+    async def test_jev_attribution_yields_to_a_cwd(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        """``jev`` is the lowest rung: the first deterministic answer replaces it."""
+        _devices, sessions, events_repo = repos
+        user_id = await _seed_user(pool)
+        session = await sessions.upsert(user_id=user_id, tool="claude", external_session_id="s-j")
+        sid = str(session["id"])
+        async with pool.acquire() as conn:
+            await conn.execute(
+                "UPDATE telemetry_sessions SET repo_owner = 'abhirupghosh', "
+                "repo_name = 'guessed', repo_source = 'jev' WHERE id = $1::uuid",
+                sid,
+            )
+            await conn.execute(
+                "INSERT INTO telemetry_session_repos "
+                "(session_id, repo_owner, repo_name, role, source, confidence) "
+                "VALUES ($1::uuid, 'abhirupghosh', 'guessed', 'primary', 'jev', 0.7)",
+                sid,
+            )
+        await events_repo.insert_batch(
+            [_ev(sid, "k-j-0", payload={"cwd": "/home/abhirup/code/real-repo"})]
+        )
+        async with pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "SELECT repo_owner, repo_name, repo_source FROM telemetry_sessions "
+                "WHERE id = $1::uuid",
+                sid,
+            )
+            fan = await conn.fetch(
+                "SELECT repo_name, role, source FROM telemetry_session_repos "
+                "WHERE session_id = $1::uuid",
+                sid,
+            )
+        assert tuple(row) == (None, "real-repo", "cwd_heuristic")
+        assert [tuple(r) for r in fan] == [("real-repo", "primary", "cwd_heuristic")]
+
+    async def test_jev_attribution_yields_to_touched_paths(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        """Even the ``file_paths`` fallback outranks a ``jev`` reading."""
+        _devices, sessions, events_repo = repos
+        user_id = await _seed_user(pool)
+        session = await sessions.upsert(user_id=user_id, tool="claude", external_session_id="s-jf")
+        sid = str(session["id"])
+        async with pool.acquire() as conn:
+            await conn.execute(
+                "UPDATE telemetry_sessions SET repo_name = 'guessed', repo_source = 'jev' "
+                "WHERE id = $1::uuid",
+                sid,
+            )
+        touch = {
+            "cwd": "/home/dev/code",
+            "type": "assistant",
+            "message": {
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "name": "Read",
+                        "input": {"file_path": "/home/dev/code/neura-frontend/app/page.tsx"},
+                    }
+                ]
+            },
+        }
+        await events_repo.insert_batch([_ev(sid, "k-jf-1", type="tool_call", payload=touch)])
+        async with pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "SELECT repo_name, repo_source FROM telemetry_sessions WHERE id = $1::uuid", sid
+            )
+        assert tuple(row) == ("neura-frontend", "file_paths")
+
+    async def test_path_prefix_extra_takes_over_a_jev_secondary(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        """A repo jev said the session touched, now proven by a path: the row is the path's."""
+        _devices, sessions, events_repo = repos
+        user_id = await _seed_user(pool)
+        session = await sessions.upsert(user_id=user_id, tool="claude", external_session_id="s-jx")
+        sid = str(session["id"])
+        async with pool.acquire() as conn:
+            await conn.execute(
+                "INSERT INTO telemetry_session_repos "
+                "(session_id, repo_owner, repo_name, role, source, confidence) "
+                "VALUES ($1::uuid, '', 'neura-frontend', 'secondary', 'jev', 0.8)",
+                sid,
+            )
+        touch = {
+            "cwd": "/home/dev/code/platform",
+            "type": "assistant",
+            "message": {
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "name": "Read",
+                        "input": {"file_path": "/home/dev/code/neura-frontend/app/page.tsx"},
+                    }
+                ]
+            },
+        }
+        await events_repo.insert_batch([_ev(sid, "k-jx-1", type="tool_call", payload=touch)])
+        async with pool.acquire() as conn:
+            fan = {
+                r["repo_name"]: (r["role"], r["source"])
+                for r in await conn.fetch(
+                    "SELECT repo_name, role, source FROM telemetry_session_repos "
+                    "WHERE session_id = $1::uuid",
+                    sid,
+                )
+            }
+        assert fan == {
+            "platform": ("primary", "cwd_heuristic"),
+            "neura-frontend": ("extra", "path_prefix"),
+        }
+
     async def test_list_for_session_filters_by_tool_class(
         self,
         pool: asyncpg.Pool,
