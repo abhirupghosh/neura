@@ -1707,20 +1707,14 @@ def _digest_label(
 async def _digest_titles(ctx: Any, session_ids: Any) -> dict[str, dict[str, str]]:
     """``root id -> {title, outcome}`` for the listed sessions, best effort.
 
-    No digest repo wired (telemetry unconfigured, or an older context) means
-    no labels, never a failed read.
+    No digest repo wired (telemetry unconfigured) means no labels;
+    ``titles_for`` never raises.
     """
     repo = getattr(ctx, "telemetry_session_digest_repo", None)
     ids = [str(i) for i in session_ids if i]
     if repo is None or not ids:
         return {}
-    try:
-        return await repo.titles_for(ids)
-    except Exception:
-        # titles_for owns the best-effort policy and never raises; this is a
-        # last guard for any other repo wired here, logged under its own name.
-        log.warning("telemetry.digest_titles_lookup_failed", count=len(ids), exc_info=True)
-        return {}
+    return await repo.titles_for(ids)
 
 
 def _row_to_session(

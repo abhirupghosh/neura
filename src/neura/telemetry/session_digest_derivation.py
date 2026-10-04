@@ -98,9 +98,9 @@ import asyncio
 import json
 import time
 from collections import defaultdict
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncIterator, Callable, Coroutine, Sequence
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -880,20 +880,24 @@ async def record_failure(conn: Any, root_id: str, reason: str) -> None:
         )
 
 
-async def _record_failure_safely(conn: Any, root_id: str, reason: str) -> None:
-    """:func:`record_failure`, logged rather than raised unless the connection died.
+async def _best_effort[T](write: Coroutine[Any, Any, T], root_id: str, fallback: T) -> T:
+    """``write``'s result, or ``fallback`` (logged) when it fails, unless the connection died.
 
-    Its write can hit the same lock timeout as the digest it records; the
-    family then stays eligible and is retried next run.
+    A failure or deferral write can hit the same lock timeout as the digest it
+    is about; the family then stays eligible and is retried next run.
     """
     try:
-        await record_failure(conn, root_id, reason)
+        return await write
     except Exception as exc:
         if is_connection_error(exc):
             raise
         logger.warning(
-            "session_digest.record_failure_failed", root=root_id, error=type(exc).__name__
+            "session_digest.state_write_failed",
+            write=write.__qualname__,
+            root=root_id,
+            error=type(exc).__name__,
         )
+        return fallback
 
 
 async def defer_family(conn: Any, root_id: str, reason: str) -> bool:
@@ -958,36 +962,6 @@ async def defer_rate_limited(conn: Any, root_id: str, reason: str) -> None:
             DEFER_BASE_MINUTES,
             MAX_RETRY_MINUTES,
         )
-
-
-async def _defer_rate_limited_safely(conn: Any, root_id: str, reason: str) -> None:
-    """:func:`defer_rate_limited`, logged rather than raised unless the connection died.
-
-    A failed write leaves the family eligible; the run stops on the 429 anyway.
-    """
-    try:
-        await defer_rate_limited(conn, root_id, reason)
-    except Exception as exc:
-        if is_connection_error(exc):
-            raise
-        logger.warning(
-            "session_digest.defer_rate_limited_failed", root=root_id, error=type(exc).__name__
-        )
-
-
-async def _defer_safely(conn: Any, root_id: str, reason: str) -> bool:
-    """:func:`defer_family`, logged rather than raised unless the connection died.
-
-    ``True`` when the family was deferred (or the write failed and it simply
-    stays eligible); ``False`` when it is past :data:`MAX_DEFERRALS`.
-    """
-    try:
-        return await defer_family(conn, root_id, reason)
-    except Exception as exc:
-        if is_connection_error(exc):
-            raise
-        logger.warning("session_digest.defer_failed", root=root_id, error=type(exc).__name__)
-        return True
 
 
 # ---------------------------------------------------------------- upkeep
@@ -1126,22 +1100,7 @@ class RunResult:
         return "budget_exhausted" if self.budget_exhausted else None
 
     def as_dict(self) -> dict[str, Any]:
-        return {
-            "digested": self.digested,
-            "planned": self.planned,
-            "failed": self.failed,
-            "skipped": self.skipped,
-            "deferred": self.deferred,
-            "input_tokens": self.input_tokens,
-            "output_tokens": self.output_tokens,
-            "estimated_tokens": self.estimated_tokens,
-            "redaction_hits": self.redaction_hits,
-            "budget_exhausted": self.budget_exhausted,
-            "gateway_error": self.gateway_error,
-            "read_timeout": self.read_timeout,
-            "family_read_timeouts": self.family_read_timeouts,
-            "run_tokens": self.run_tokens,
-        }
+        return {k: v for k, v in asdict(self).items() if k != "answered"}
 
 
 async def _attempt(
@@ -1151,12 +1110,6 @@ async def _attempt(
         return item, await _generate(client, item)
     except Exception as exc:
         return item, exc
-
-
-def _charge(item: Prepared, tokens: int, maybe_billed_attempts: int) -> int:
-    """What one call costs the ledger: the gateway's usage, plus the estimate for
-    every attempt that may have been billed without reporting any."""
-    return tokens + item.estimate * maybe_billed_attempts
 
 
 @dataclass
@@ -1209,26 +1162,28 @@ async def _settle(
     call has settled.
     """
     root_id = item.family.root_id
-    if isinstance(outcome, Exception):
-        billed_in = billed_out = attempts = 0
-        if isinstance(outcome, GatewayChatError):
-            billed_in, billed_out = outcome.input_tokens, outcome.output_tokens
-            attempts = outcome.maybe_billed_attempts
-            if outcome.cause == CAUSE_UNUSABLE:
-                result.answered += 1
-        result.input_tokens += billed_in
-        result.output_tokens += billed_out
-        charged = _charge(item, billed_in + billed_out, attempts)
-        result.run_tokens += charged - item.estimate
-        await add_spend(conn, charged - item.estimate, reserved_on=day)
-        return _Failure(item, failure_reason(outcome), outcome)
-    result.answered += 1
-    usage = outcome.result
-    result.input_tokens += usage.input_tokens
-    result.output_tokens += usage.output_tokens
-    charged = _charge(item, usage.input_tokens + usage.output_tokens, usage.maybe_billed_attempts)
+    # What the gateway billed: a digest, or an error that carries usage.
+    usage: ChatResult | GatewayChatError | None = None
+    if isinstance(outcome, Generated):
+        usage = outcome.result
+        result.answered += 1
+    elif isinstance(outcome, GatewayChatError):
+        usage = outcome
+        if outcome.cause == CAUSE_UNUSABLE:
+            result.answered += 1
+    charged = 0
+    if usage is not None:
+        result.input_tokens += usage.input_tokens
+        result.output_tokens += usage.output_tokens
+        # Plus the estimate for every attempt that may have been billed
+        # without reporting any usage.
+        charged = (
+            usage.input_tokens + usage.output_tokens + item.estimate * usage.maybe_billed_attempts
+        )
     result.run_tokens += charged - item.estimate
     await add_spend(conn, charged - item.estimate, reserved_on=day)
+    if not isinstance(outcome, Generated):
+        return _Failure(item, failure_reason(outcome), outcome)
     try:
         result.redaction_hits += await store_digest(conn, outcome)
     except Exception as exc:
@@ -1287,18 +1242,19 @@ async def _resolve_failures(
             # and on its own counter, so it neither stops backing off past
             # MAX_DEFERRALS nor uses up the outage deferrals — and the run
             # stops, since every further call would meet the same limit.
-            await _defer_rate_limited_safely(conn, root_id, f.reason)
+            await _best_effort(defer_rate_limited(conn, root_id, f.reason), root_id, None)
             result.deferred += 1
             stop_reason = stop_reason or f.reason
             logger.warning("session_digest.rate_limited", root=root_id, reason=f.reason)
             continue
         if _outage_signature(f.error) in outage:
             stop_reason = stop_reason or f.reason
-            if await _defer_safely(conn, root_id, f.reason):
+            # A failed write leaves the family eligible: counted as deferred.
+            if await _best_effort(defer_family(conn, root_id, f.reason), root_id, True):
                 result.deferred += 1
                 logger.warning("session_digest.deferred", root=root_id, reason=f.reason)
                 continue
-        await _record_failure_safely(conn, root_id, f.reason)
+        await _best_effort(record_failure(conn, root_id, f.reason), root_id, None)
         result.failed += 1
         logger.warning("session_digest.generate_failed", root=root_id, reason=f.reason)
     if stop_reason is not None:
@@ -1341,7 +1297,8 @@ async def _process_batch(
                 continue
             # This family's read is too slow to finish: back it off rather
             # than pay the timeout for it at the front of every run.
-            await _record_failure_safely(conn, cand.root_id, "family read timed out")
+            reason = "family read timed out"
+            await _best_effort(record_failure(conn, cand.root_id, reason), cand.root_id, None)
             result.failed += 1
             continue
         if family is None or not family.units:
@@ -1472,6 +1429,21 @@ _INDEX_MISSING = {
 }
 
 
+async def _run_stats(
+    conn: Any, result: RunResult, budget_tokens: int, started: float
+) -> dict[str, Any]:
+    """The run's counters plus today's ledger, as both drivers report them."""
+    day, spent = await spent_today(conn)
+    return {
+        **result.as_dict(),
+        "spent_today": spent,
+        "day": day,
+        "budget_tokens": budget_tokens,
+        "prompt_version": PROMPT_VERSION,
+        "elapsed_seconds": round(time.monotonic() - started, 1),
+    }
+
+
 async def run_incremental(
     conn: Any,
     client: GatewayChatClient,
@@ -1503,17 +1475,11 @@ async def run_incremental(
             dry_run=False,
             regenerate=False,
         )
-        day, spent = await spent_today(conn)
         stats = {
             "status": result.status or ("partial" if stopped else "completed"),
-            **result.as_dict(),
+            **await _run_stats(conn, result, budget_tokens, started),
             "rescrubbed": rescrubbed,
             "orphaned_deleted": orphaned,
-            "spent_today": spent,
-            "day": day,
-            "budget_tokens": budget_tokens,
-            "prompt_version": PROMPT_VERSION,
-            "elapsed_seconds": round(time.monotonic() - started, 1),
         }
         await put_state(conn, STATE_LAST_RUN, await db_now(conn), stats)
         logger.info("session_digest.incremental.done", **stats)
@@ -1570,19 +1536,13 @@ async def run_backfill(
             retry_failed=retry_failed,
             progress=progress,
         )
-        day, spent = await spent_today(conn)
         stats = {
             "status": result.status or "completed",
             "mode": "dry_run" if dry_run else ("regenerate" if regenerate else "backfill"),
-            **result.as_dict(),
+            **await _run_stats(conn, result, budget_tokens, started),
             "limited": stopped and not result.stopped,
             "rescrubbed": rescrubbed,
             "orphaned_deleted": orphaned,
-            "spent_today": spent,
-            "day": day,
-            "budget_tokens": budget_tokens,
-            "prompt_version": PROMPT_VERSION,
-            "elapsed_seconds": round(time.monotonic() - started, 1),
         }
         logger.info("session_digest.backfill.done", **stats)
         return stats

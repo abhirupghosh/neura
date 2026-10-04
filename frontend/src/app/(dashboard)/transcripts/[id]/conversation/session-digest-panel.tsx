@@ -225,8 +225,7 @@ function PrLink({
   url: string;
   showRepo?: boolean;
 }) {
-  // Callers pass filtered PRs; kept as a last guard on the link itself.
-  if (!GITHUB_URL.test(url)) return null;
+  // Callers pass only GITHUB_URL links (filtered once in DigestCard).
   return (
     <a
       href={url}
