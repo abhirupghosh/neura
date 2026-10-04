@@ -147,6 +147,12 @@ export interface TelemetrySession {
   /** Display name of `user_id`; null when the backend could not resolve it. */
   owner_name?: string | null;
   /**
+   * Title / outcome of the family digest when this session is a digested
+   * family root (telemetry migration 025). Shown in place of the prompt.
+   */
+  digest_title?: string | null;
+  digest_outcome?: TelemetryDigestOutcome | (string & {}) | null;
+  /**
    * Per-session rollup LEFT JOINed from `telemetry_fact_sessions`, plus the
    * subagent `child_count`. All optional: a session with no fact row — or a
    * half-migrated database — leaves them undefined and `outcome` stays null.
@@ -168,6 +174,51 @@ export interface TelemetrySession {
  * no pill rather than a guess.
  */
 export type TelemetrySessionOutcome = "active" | "interrupted" | "stuck" | "ended";
+
+/**
+ * How a session family ended, as its digest judges it (telemetry migration
+ * 025). Unlike {@link TelemetrySessionOutcome} this is a reading of the
+ * conversation by a model, not a fact from the event stream.
+ */
+export type TelemetryDigestOutcome =
+  | "shipped"
+  | "partial"
+  | "abandoned"
+  | "exploratory"
+  | "unknown";
+
+/**
+ * `GET /api/telemetry/sessions/{id}/digest` — the LLM-written page for the
+ * session's family, redacted. Any member resolves to the family root
+ * (`is_root` says whether `session_id` is it). 404 means no digest yet.
+ */
+export interface TelemetrySessionDigest {
+  session_id: string;
+  family_root_session_id: string;
+  is_root: boolean;
+  title: string;
+  goal: string;
+  outcome: TelemetryDigestOutcome | (string & {});
+  summary_md: string;
+  decisions: { what: string; why: string; alternatives_rejected: string[] }[];
+  dead_ends: { tried: string; why_failed: string }[];
+  gotchas: { symptom: string; cause: string; fix: string }[];
+  follow_ups: string[];
+  artifacts: {
+    repos: string[];
+    branches: string[];
+    prs: { repo: string; number: number; url: string; confidence: string }[];
+    commits: { sha: string; repo: string | null; branch: string | null }[];
+    files_touched: string[];
+  };
+  model: string;
+  prompt_version: string;
+  generated_at: string;
+  source_watermark: string | null;
+  source_sessions: number;
+  family_started_at: string | null;
+  family_last_activity_at: string | null;
+}
 
 export interface TelemetrySessionTreeNode {
   session: TelemetrySession;
@@ -212,6 +263,9 @@ export interface TelemetrySessionListRow {
   /** Owner — a team-scoped list mixes users' sessions. */
   user_id?: string | null;
   owner_name?: string | null;
+  /** Same digest label as {@link TelemetrySession} — see the note there. */
+  digest_title?: string | null;
+  digest_outcome?: TelemetryDigestOutcome | (string & {}) | null;
   tool: TelemetryTool;
   external_session_id: string;
   started_at: string | null;
@@ -386,11 +440,25 @@ export interface TelemetryFamilyMatch {
 }
 
 /**
+ * A family's digest as a search hit shows it. `snippet` / `highlights` are set
+ * when the digest itself matched the query (`matched`).
+ */
+export interface TelemetryFamilyDigest {
+  title: string;
+  outcome: TelemetryDigestOutcome | (string & {});
+  matched?: boolean;
+  snippet?: string | null;
+  highlights?: TelemetrySearchHighlight[];
+}
+
+/**
  * One session FAMILY (a root session and its subagent / workflow runs)
- * matching a cross-session search. `session` is the family root — its subject
- * is the family title — and `matches` are the best-matching messages, best
- * first. The flat `seq` / `snippet` fields repeat `matches[0]`, which may sit
- * in a subagent's transcript rather than the root's.
+ * matching a cross-session search. `session` is the family root — its digest
+ * title (else its subject) is the family title — and `matches` are the
+ * best-matching messages, best first. The flat `seq` / `snippet` fields repeat
+ * `matches[0]`, which may sit in a subagent's transcript rather than the
+ * root's. A family that matched only in its digest has no `matches`; its flat
+ * fields carry the digest snippet with `event_type: "digest"` and `seq: -1`.
  */
 export interface TelemetryMessageSearchHit {
   session: TelemetrySessionListRow;
@@ -411,6 +479,7 @@ export interface TelemetryMessageSearchHit {
   session_count?: number;
   rank?: number;
   matches?: TelemetryFamilyMatch[];
+  digest?: TelemetryFamilyDigest | null;
   hostname?: string | null;
 }
 
@@ -420,8 +489,9 @@ export interface SessionMessageSearchResponse {
   /**
    * `complete`: every session in scope was searched through its latest
    * activity, as of `indexed_through`. `partial`: some sessions in scope have
-   * text the search could not see (`stale_sessions`, `pending_sessions`), or
-   * `capped` — results may be incomplete. `timed_out`: the query matched too
+   * text the search could not see (`stale_sessions`, `pending_sessions`),
+   * some session digests await re-redaction (`stale_digests`), or `capped` —
+   * results may be incomplete. `timed_out`: the query matched too
    * much text to rank in time, or the server was busy — ask for a more
    * specific one, or retry. `skipped`: too short, only stop words, or only
    * exclusions (`-wip`). `unavailable`: the session-text index is not
@@ -442,6 +512,11 @@ export interface SessionMessageSearchResponse {
   indexed_through?: string | null;
   /** The query matched more messages than one search ranks. */
   capped?: boolean;
+  /**
+   * Session digests in scope stored under older redaction rules: not searched
+   * until the hourly job re-redacts them.
+   */
+  stale_digests?: number;
 }
 
 /** A teammate a transcript reader can filter by. */
@@ -997,6 +1072,31 @@ export function useTelemetrySession(sessionId: string | null | undefined) {
   return useSWR<TelemetrySession, TelemetryApiError>(path, fetcher, {
     revalidateOnFocus: false,
     dedupingInterval: 8000,
+  });
+}
+
+/**
+ * Whether a failed digest fetch is worth another try: only when the request
+ * never got an HTTP answer (a network blip). Every HTTP error is final for
+ * this optional panel — 404 is "no digest yet" (the common case), 403 and
+ * 503 ("not available") will not change, and 5xx follows the no-retry
+ * policy in `fetcher-with-retry.ts` (which already retries 429s).
+ */
+export function shouldRetryDigestError(err: unknown): boolean {
+  return !(err instanceof TelemetryApiError);
+}
+
+/**
+ * The session family's digest. Callers render nothing on error; see
+ * {@link shouldRetryDigestError} for what is retried (at most twice).
+ */
+export function useTelemetrySessionDigest(sessionId: string | null | undefined) {
+  const path = sessionId ? `/api/proxy/telemetry/sessions/${sessionId}/digest` : null;
+  return useSWR<TelemetrySessionDigest, TelemetryApiError>(path, fetcher, {
+    revalidateOnFocus: false,
+    dedupingInterval: 60_000,
+    shouldRetryOnError: shouldRetryDigestError,
+    errorRetryCount: 2,
   });
 }
 

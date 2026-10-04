@@ -9,7 +9,7 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-23'
-last_updated: '2026-05-23'
+last_updated: '2026-10-04'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-08-21'
 review_cadence: 90d
@@ -44,6 +44,13 @@ metadata_quality:
   inferred_from: []
   review_required_fields: []
 changelog:
+- date: '2026-10-04'
+  author: claude-opus-5.5
+  change_type: updated
+  summary: agent-workbench row lists 24 tools including transcripts and session digests (get_session_digest); HTML companion mirrors the current server table.
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-05-23'
   author: docs-overhaul-scaffolder
   change_type: created
@@ -71,7 +78,7 @@ or migration:
 
 | Server | Endpoint | Backing store | Purpose |
 |---|---|---|---|
-| agent-workbench | `POST /mcp/agent-workbench` | Postgres + R2 | 23 tools — claim, evidence, learnings, ask-user, knowledge, artifacts, transcripts |
+| agent-workbench | `POST /mcp/agent-workbench` | Postgres + R2 | 24 tools — claim, evidence, learnings, ask-user, knowledge, artifacts, transcripts, session digests |
 | todo | `POST /mcp/todo` | main app Postgres | 5 owner-scoped to-do tools |
 | docs | `POST /mcp/docs` | main app Postgres + object storage | 5 hosted-document tools |
 
@@ -297,6 +304,7 @@ per-user tokens are accepted.
 | Date | Author | Change |
 |---|---|---|
 | 2026-05-23 | docs-overhaul-runbook-author | Authored content during Phase 2 of docs overhaul. |
+| 2026-10-04 | claude-opus-5.5 | agent-workbench row lists 24 tools, including transcripts and session digests (`get_session_digest`). |
 
 [smoke-script]: ../../scripts/smoke-mcp-tools.py
 [deploy]: production-deploy.md

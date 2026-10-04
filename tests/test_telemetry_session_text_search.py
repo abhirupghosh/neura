@@ -36,7 +36,7 @@ from neura.db.repositories.telemetry_session_text_repo import (
     window_snippet,
 )
 from neura.telemetry.payload_redaction import redact_payload
-from neura.telemetry.redaction import redact_text
+from neura.telemetry.redaction import REDACTION_VERSION, redact_text
 from neura.telemetry.session_text import RULE_VERSION
 
 GHP = "ghp_" + "aB3dE5fG7hI9jK1lM3nO5pQ7rS9tU1vW3xY5"
@@ -572,6 +572,7 @@ class _ProbeRepo(TelemetrySessionTextRepository):
         pending: int = 0,
         indexed_through: datetime | None = None,
         ranking: list[dict] | None = None,
+        stale_digests: int = 0,
     ) -> None:
         self.nodes = nodes
         self.indexable = indexable
@@ -579,6 +580,7 @@ class _ProbeRepo(TelemetrySessionTextRepository):
         self.pending = pending
         self.indexed_through = indexed_through
         self.ranking = ranking or []
+        self.stale_digests = stale_digests
         self.statements: list[tuple[str, tuple]] = []
 
     async def _timed(self, statements, *, timeout_ms):  # type: ignore[override]
@@ -599,6 +601,8 @@ class _ProbeRepo(TelemetrySessionTextRepository):
                 )
             elif "ts_rank_cd" in query:
                 out.append(self.ranking)
+            elif "d.redaction_version <> %s" in query:
+                out.append([{"stale": self.stale_digests}])
             else:
                 out.append([])
         return out
@@ -703,6 +707,140 @@ class TestFamilySearchProbe:
         repo = _ProbeRepo(nodes=2, indexable=True, ranking=[_ranked_row(candidates=cap)])
         found = await repo.search_families(query="alembic lock")
         assert (found.scan, found.capped) == ("complete", False)
+
+
+class TestFamilySearchDigests:
+    """Digests (telemetry migration 025) in the cross-session ranking."""
+
+    async def test_digest_side_past_its_cap_is_partial(self) -> None:
+        cap = text_repo_module.MAX_RANKED_CANDIDATES
+        row = _ranked_row(digest_candidates=cap + 1)
+        repo = _ProbeRepo(nodes=2, indexable=True, ranking=[row])
+        found = await repo.search_families(query="alembic lock")
+        assert (found.scan, found.capped) == ("partial", True)
+        ranking_sql, ranking_args = repo.statements[-1]
+        # Both sides fetch one row past the cap and count it.
+        assert ranking_args.count(cap + 1) == 2
+        assert "(SELECT count(*) FROM digest_hits)::int AS digest_candidates" in ranking_sql
+        repo = _ProbeRepo(nodes=2, indexable=True, ranking=[_ranked_row(digest_candidates=cap)])
+        assert (await repo.search_families(query="alembic lock")).capped is False
+
+    async def test_digest_only_family_has_no_unit_matches(self) -> None:
+        row = _ranked_row(
+            session_id=None,
+            seq=None,
+            headline=None,
+            match_count=0,
+            session_count=0,
+            digest_title="Rebuild the flywheel cache",
+            digest_outcome="partial",
+            digest_redaction_version=REDACTION_VERSION,
+            digest_headline=f"# Rebuild the {HL_START}flywheel{HL_STOP} cache **Outcome:** x",
+        )
+        repo = _ProbeRepo(nodes=1, indexable=True, ranking=[row])
+        found = await repo.search_families(query="flywheel")
+        (hit,) = found.hits
+        assert hit.matches == []
+        assert hit.digest is not None and hit.digest.matched
+        # Markdown marks are stripped before the spans are computed.
+        assert hit.digest.snippet == "Rebuild the flywheel cache Outcome: x"
+        assert hit.digest.highlights == [(12, 8)]
+
+    async def test_unmatched_digest_titles_the_hit_and_stale_titles_are_redacted(self) -> None:
+        row = _ranked_row(
+            digest_title=f"Rotate {GHP}",
+            digest_outcome="shipped",
+            digest_redaction_version="0",
+            digest_headline=None,
+        )
+        repo = _ProbeRepo(nodes=2, indexable=True, ranking=[row])
+        (hit,) = (await repo.search_families(query="alembic lock")).hits
+        assert hit.digest is not None and not hit.digest.matched
+        assert GHP not in hit.digest.title and hit.matches
+
+    async def test_ranking_reads_current_digests_and_a_speaker_facet_excludes_them(
+        self,
+    ) -> None:
+        repo = _ProbeRepo(nodes=2, indexable=True)
+        await repo.search_families(query="alembic lock")
+        sql, args = repo.statements[-1]
+        assert "telemetry_session_digests" in sql and "d.redaction_version = %s" in sql
+        assert REDACTION_VERSION in args
+        assert sql.count("%s") == len(args)
+        repo = _ProbeRepo(nodes=2, indexable=True)
+        await repo.search_families(
+            query="alembic lock",
+            filters=FamilySearchFilters(
+                speakers=("human",),
+                user_id="u",
+                repo_name="r",
+                branch="b",
+                tool="claude",
+                since=T0,
+                until=T0 + timedelta(days=1),
+                has_pr=True,
+            ),
+        )
+        sql, args = repo.statements[-1]
+        assert "FALSE" in sql
+        assert sql.count("%s") == len(args)
+
+    async def test_the_digest_headline_runs_once_per_family_over_the_page(self) -> None:
+        repo = _ProbeRepo(nodes=2, indexable=True)
+        await repo.search_families(query="alembic lock")
+        sql, args = repo.statements[-1]
+        # In a materialized per-family CTE, not the final per-match SELECT,
+        # and over the stored page alone (it opens with the title and goal).
+        cte = sql[sql.index("digest_page AS MATERIALIZED") :]
+        cte = cte[: cte.index("\n)")]
+        assert "ts_headline('english', d.summary_md, p.tsq, %s)" in cte
+        assert "concat_ws" not in sql
+        final = sql[sql.rindex("SELECT pg.family_id::text") :]
+        assert "ts_headline('english', t.text" in final and "d.summary_md" not in final
+        # Each headline's %s binds the headline options, in order.
+        marks = [i for i in range(len(sql)) if sql.startswith("%s", i)]
+        assert len(marks) == len(args)
+        for needle in ("d.summary_md, p.tsq, %s", "t.text, p.tsq, %s"):
+            at = sql.index(needle) + len(needle) - 2
+            assert args[marks.index(at)] == text_repo_module.HEADLINE_OPTIONS
+
+    async def test_stale_digests_in_scope_make_the_scan_partial(self) -> None:
+        """A digest the ranking skips (older redactor) may be a family's only
+        match: until the re-scrub reaches it, a miss is not proof of absence."""
+        repo = _ProbeRepo(nodes=2, indexable=True, stale_digests=3)
+        found = await repo.search_families(
+            query="alembic lock", filters=FamilySearchFilters(user_id="u", tool="claude")
+        )
+        assert (found.scan, found.stale_digests, found.stale_sessions) == ("partial", 3, 0)
+        (stale_sql, stale_args) = next(
+            (q, a) for q, a in repo.statements if "d.redaction_version <> %s" in q
+        )
+        # Counted over the same facets as the digest ranking, and never over
+        # the query: whether a not-yet-re-redacted digest matches a term is
+        # what must not be answered.
+        assert "d.user_id = %s" in stale_sql and "d.tool = %s" in stale_sql
+        assert "tsq" not in stale_sql and "alembic lock" not in stale_args
+        assert stale_args[0] == REDACTION_VERSION
+        assert stale_sql.count("%s") == len(stale_args)
+        # The ranking stays the last statement; no stale digests: complete.
+        assert "ts_rank_cd" in repo.statements[-1][0]
+        repo = _ProbeRepo(nodes=2, indexable=True)
+        assert (await repo.search_families(query="alembic lock")).scan == "complete"
+
+    async def test_without_the_digest_table_units_still_rank(self) -> None:
+        class _NoDigests(_ProbeRepo):
+            async def _timed(self, statements, *, timeout_ms):  # type: ignore[override]
+                for query, _ in statements:
+                    if "telemetry_session_digests" in query:
+                        self.statements.append(statements[0])
+                        raise UndefinedTableError("relation does not exist")
+                return await super()._timed(statements, timeout_ms=timeout_ms)
+
+        repo = _NoDigests(nodes=2, indexable=True, ranking=[_ranked_row()])
+        found = await repo.search_families(query="alembic lock")
+        assert found.scan == "complete"
+        assert [h.family_root_session_id for h in found.hits] == ["f1"]
+        assert "telemetry_session_digests" not in repo.statements[-1][0]
 
 
 class TestSearchSlots:

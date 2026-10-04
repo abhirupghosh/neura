@@ -47,6 +47,7 @@ from neura.db.repositories.telemetry_repo import (
     _payload_for_jsonb,
 )
 from neura.db.repositories.telemetry_session_text_repo import (
+    FamilyDigest,
     FamilyHit,
     FamilyMatch,
     FamilySearchFilters,
@@ -111,6 +112,7 @@ def _client(
     agg: object | None = None,
     database_views: object | None = None,
     session_text: object | None = None,
+    digests: object | None = None,
     user: _U | None | Any = _UNSET,
     user_repo: object | None = None,
     auth: bool = True,
@@ -143,6 +145,7 @@ def _client(
         telemetry_session_repo=sessions,
         telemetry_event_repo=events,
         telemetry_session_text_repo=session_text,
+        telemetry_session_digest_repo=digests,
         telemetry_agg_repo=agg,
         database_view_repo=database_views,
         user_repo=user_repo,
@@ -1115,12 +1118,15 @@ class TestListSessions:
         # Exact on purpose: a new summary key has to be added here
         # deliberately. Widened (not loosened) for the row anatomy —
         # duration / turns / tool calls / errors / children / outcome — and
-        # again for the canonical-repo match the row's label needs, and for
-        # the owner a team-scoped list has to name.
+        # again for the canonical-repo match the row's label needs, for
+        # the owner a team-scoped list has to name, and for the family
+        # digest's title / outcome the row shows in place of the prompt.
         assert set(body["sessions"][0]) == {
             "id",
             "user_id",
             "owner_name",
+            "digest_title",
+            "digest_outcome",
             "tool",
             "external_session_id",
             "started_at",
@@ -1696,7 +1702,9 @@ class TestSearchSessionMessages:
             hits=[],
             total=0,
             scan="partial",
-            coverage=SearchCoverage(stale_sessions=7, pending_sessions=2, indexed_through=through),
+            coverage=SearchCoverage(
+                stale_sessions=7, pending_sessions=2, indexed_through=through, stale_digests=4
+            ),
             capped=True,
         )
         client = _client(session_text=text, sessions=AsyncMock())
@@ -1708,7 +1716,7 @@ class TestSearchSessionMessages:
         assert (body["body_scan"], body["stale_sessions"]) == ("partial", 7)
         assert body["pending_sessions"] == 2
         assert datetime.fromisoformat(body["indexed_through"]) == through
-        assert body["capped"] is True
+        assert body["capped"] is True and body["stale_digests"] == 4
 
     def test_inactive_caller_is_403(self) -> None:
         text = AsyncMock()
@@ -5606,3 +5614,276 @@ def test_summary_cut_of_a_value_redacted_whole_is_not_flagged_truncated() -> Non
     # Prose past the window is still cut, and says so.
     text, truncated = _truncate_summary_text_flagged("word " * 2000)
     assert truncated and text.endswith("...")
+
+
+# ---------------------------------------------------------------------------
+# Session-family digests (telemetry migration 025)
+# ---------------------------------------------------------------------------
+
+
+def _digest_row(root: str = "root", **extra: object) -> dict:
+    t0 = datetime(2026, 9, 20, 10, 0, tzinfo=UTC)
+    row = {
+        "family_root_session_id": root,
+        "user_id": "user-2",
+        "tool": "claude",
+        "repo_owner": "abhirupghosh",
+        "repo_name": "neura",
+        "branch": "main",
+        "title": "Repair the alembic head",
+        "goal": "Unblock migrations",
+        "outcome": "shipped",
+        "summary_md": "# Repair the alembic head\n",
+        "decisions": [{"what": "rebase", "why": "two heads", "alternatives_rejected": ["merge"]}],
+        "dead_ends": [{"tried": "stamp", "why_failed": "hid it"}],
+        "gotchas": [{"symptom": "two heads", "cause": "parallel work", "fix": "rebase"}],
+        "follow_ups": ["add a CI check"],
+        "artifacts": {
+            "repos": ["abhirupghosh/neura"],
+            "branches": ["main"],
+            "prs": [
+                {
+                    "repo": "abhirupghosh/neura",
+                    "number": 412,
+                    "url": "https://github.com/abhirupghosh/neura/pull/412",
+                    "confidence": "high",
+                }
+            ],
+            "commits": [{"sha": "abc1234", "repo": None, "branch": None}],
+            "files_touched": ["a.py"],
+        },
+        "model": "openai/gpt-6-luna",
+        "prompt_version": "1",
+        "redaction_version": "4",
+        "source_watermark": t0,
+        "source_sessions": 2,
+        "family_started_at": t0,
+        "family_last_activity_at": t0,
+        "generated_at": t0,
+    }
+    row.update(extra)
+    return row
+
+
+class TestSessionDigest:
+    def test_a_subagent_resolves_to_its_family_digest(self) -> None:
+        sessions = AsyncMock()
+        sessions.get.return_value = _other_users_session(id="child")
+        digests = AsyncMock()
+        digests.get_for_session.return_value = _digest_row()
+        client = _client(sessions=sessions, digests=digests)
+
+        r = client.get("/api/telemetry/sessions/child/digest")
+
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["session_id"] == "child"
+        assert body["family_root_session_id"] == "root"
+        assert body["is_root"] is False
+        assert body["title"] == "Repair the alembic head"
+        assert body["outcome"] == "shipped"
+        assert body["decisions"][0]["alternatives_rejected"] == ["merge"]
+        assert body["gotchas"][0]["fix"] == "rebase"
+        assert body["artifacts"]["prs"][0]["url"].endswith("/pull/412")
+        assert body["source_sessions"] == 2
+        digests.get_for_session.assert_awaited_once_with("child")
+
+    def test_the_root_is_the_root_whatever_the_path_spelling(self) -> None:
+        root = "11111111-2222-4333-8444-555555555555"
+        sessions = AsyncMock()
+        sessions.get.return_value = _other_users_session(id=root)
+        digests = AsyncMock()
+        digests.get_for_session.return_value = _digest_row(family_root_session_id=root)
+        client = _client(sessions=sessions, digests=digests)
+
+        r = client.get(f"/api/telemetry/sessions/{root.upper()}/digest")
+
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["session_id"] == root and body["is_root"] is True
+        digests.get_for_session.assert_awaited_once_with(root)
+
+    def test_no_digest_yet_is_404(self) -> None:
+        sessions = AsyncMock()
+        sessions.get.return_value = _other_users_session()
+        digests = AsyncMock()
+        digests.get_for_session.return_value = None
+        r = _client(sessions=sessions, digests=digests).get("/api/telemetry/sessions/s1/digest")
+        assert r.status_code == 404
+
+    def test_unknown_session_is_404_before_any_digest_read(self) -> None:
+        sessions = AsyncMock()
+        sessions.get.return_value = None
+        digests = AsyncMock()
+        r = _client(sessions=sessions, digests=digests).get("/api/telemetry/sessions/nope/digest")
+        assert r.status_code == 404
+        digests.get_for_session.assert_not_awaited()
+
+    def test_no_digest_repo_is_503(self) -> None:
+        sessions = AsyncMock()
+        sessions.get.return_value = _other_users_session()
+        r = _client(sessions=sessions).get("/api/telemetry/sessions/s1/digest")
+        assert r.status_code == 503
+
+    def test_inactive_account_reads_nothing(self) -> None:
+        sessions = AsyncMock()
+        digests = AsyncMock()
+        client = _client(sessions=sessions, digests=digests, user=_U(is_active=False))
+        assert client.get("/api/telemetry/sessions/s1/digest").status_code == 403
+        digests.get_for_session.assert_not_awaited()
+
+    def test_list_rows_carry_the_digest_title(self) -> None:
+        sessions = AsyncMock()
+        t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
+        sessions.list_for_user.return_value = [
+            _session_row(id="root", last_event_at=t0),
+            _session_row(id="other", last_event_at=t0),
+        ]
+        digests = AsyncMock()
+        digests.titles_for.return_value = {
+            "root": {"title": "Repair the alembic head", "outcome": "shipped"}
+        }
+        client = _client(sessions=sessions, digests=digests)
+
+        for view in ("summary", "full"):
+            r = client.get(f"/api/telemetry/sessions?view={view}&scope=team")
+            assert r.status_code == 200
+            rows = {row["id"]: row for row in r.json()["sessions"]}
+            assert rows["root"]["digest_title"] == "Repair the alembic head"
+            assert rows["root"]["digest_outcome"] == "shipped"
+            assert rows["other"]["digest_title"] is None
+        assert sorted(digests.titles_for.await_args.args[0]) == ["other", "root"]
+
+    def test_tree_rows_carry_the_digest_title_in_one_lookup(self) -> None:
+        t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
+        root = _session_row(id="root", ext_id="ext-root", last_event_at=t0) | {
+            "parent_external_id": None
+        }
+        child = _session_row(id="child", ext_id="ext-child", last_event_at=t0) | {
+            "parent_external_id": "ext-root"
+        }
+        grandchild = _session_row(id="gc", ext_id="ext-gc", last_event_at=t0) | {
+            "kind": "workflow_run",
+            "parent_external_id": "ext-child",
+        }
+        sessions = AsyncMock()
+        sessions.get.return_value = child
+        sessions.get_by_external.return_value = root
+        sessions.list_children.return_value = [grandchild]
+        digests = AsyncMock()
+        digests.titles_for.return_value = {
+            "root": {"title": "Repair the alembic head", "outcome": "shipped"}
+        }
+        r = _client(sessions=sessions, digests=digests).get("/api/telemetry/sessions/child/tree")
+        assert r.status_code == 200
+        body = r.json()
+        # Same label list_sessions / get_session give the root row.
+        assert body["ancestors"][0]["session"]["digest_title"] == "Repair the alembic head"
+        assert body["ancestors"][0]["session"]["digest_outcome"] == "shipped"
+        assert body["session"]["digest_title"] is None
+        assert body["children"][0]["session"]["digest_title"] is None
+        digests.titles_for.assert_awaited_once()
+        assert sorted(digests.titles_for.await_args.args[0]) == ["child", "gc", "root"]
+
+    def test_get_session_carries_the_digest_title(self) -> None:
+        sessions = AsyncMock()
+        sessions.get.return_value = _session_row(id="s1", last_event_at=None)
+        digests = AsyncMock()
+        digests.titles_for.return_value = {"s1": {"title": "T", "outcome": "partial"}}
+        r = _client(sessions=sessions, digests=digests).get("/api/telemetry/sessions/s1")
+        assert r.status_code == 200
+        assert (r.json()["digest_title"], r.json()["digest_outcome"]) == ("T", "partial")
+
+
+class TestSearchWithDigests:
+    def _sessions(self) -> AsyncMock:
+        sessions = AsyncMock()
+        sessions.list_summaries_by_ids.return_value = [
+            _summary("root", user_id="user-2"),
+            _summary("solo", user_id="user-2", first_prompt_preview="speed up the job"),
+        ]
+        return sessions
+
+    def test_digest_titles_label_families_and_digest_only_hits_are_kept(self) -> None:
+        text = AsyncMock()
+        with_units = _family_hit("root", ("root", 2, "human"), rank=0.9)
+        with_units.digest = FamilyDigest(
+            title="Repair the alembic head",
+            outcome="shipped",
+            matched=True,
+            snippet="Repair the alembic head",
+            highlights=[(11, 7)],
+        )
+        digest_only = FamilyHit(
+            family_root_session_id="solo",
+            best_rank=0.3,
+            match_count=0,
+            session_count=0,
+            last_match_at=datetime(2026, 9, 21, tzinfo=UTC),
+            digest=FamilyDigest(
+                title="Rebuild the flywheel cache",
+                outcome="partial",
+                matched=True,
+                snippet="Rebuild the flywheel cache",
+                highlights=[(12, 8)],
+            ),
+        )
+        text.search_families.return_value = FamilySearchResult(
+            hits=[with_units, digest_only], total=2, scan="complete"
+        )
+        client = _client(sessions=self._sessions(), session_text=text)
+
+        r = client.get("/api/telemetry/sessions/search?q=alembic")
+
+        assert r.status_code == 200, r.text
+        first, second = r.json()["hits"]
+        assert first["session"]["digest_title"] == "Repair the alembic head"
+        assert first["session"]["first_prompt_preview"] == "fix the alembic lock"
+        assert first["digest"]["matched"] is True
+        assert first["digest"]["highlights"] == [{"offset": 11, "length": 7}]
+        assert first["seq"] == 2 and first["matches"]
+        # Matched only in its digest: kept, with no event to jump to.
+        assert second["family_root_session_id"] == "solo"
+        assert second["matches"] == []
+        assert second["seq"] == -1 and second["event_type"] == "digest"
+        assert second["snippet"] == "Rebuild the flywheel cache"
+        assert second["speaker"] is None
+        assert second["session"]["digest_title"] == "Rebuild the flywheel cache"
+        assert second["match_count"] == 0
+
+    def test_unmatched_digest_still_titles_the_family(self) -> None:
+        text = AsyncMock()
+        hit = _family_hit("root", ("root", 2, "human"))
+        hit.digest = FamilyDigest(title="Repair the alembic head", outcome="shipped")
+        text.search_families.return_value = FamilySearchResult(hits=[hit], total=1, scan="complete")
+        r = _client(sessions=self._sessions(), session_text=text).get(
+            "/api/telemetry/sessions/search?q=alembic"
+        )
+        (body,) = r.json()["hits"]
+        assert body["session"]["digest_title"] == "Repair the alembic head"
+        assert body["digest"] == {
+            "title": "Repair the alembic head",
+            "outcome": "shipped",
+            "matched": False,
+            "snippet": None,
+            "highlights": [],
+        }
+        assert body["snippet"] == "please inspect the alembic lock"
+
+    def test_a_family_with_neither_units_nor_a_matched_digest_is_dropped(self) -> None:
+        text = AsyncMock()
+        empty = FamilyHit(
+            family_root_session_id="root",
+            best_rank=0.1,
+            match_count=0,
+            session_count=0,
+            last_match_at=None,
+            digest=FamilyDigest(title="T", outcome="unknown"),
+        )
+        text.search_families.return_value = FamilySearchResult(
+            hits=[empty], total=1, scan="complete"
+        )
+        r = _client(sessions=self._sessions(), session_text=text).get(
+            "/api/telemetry/sessions/search?q=alembic"
+        )
+        assert r.json()["hits"] == []

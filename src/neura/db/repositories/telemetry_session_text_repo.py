@@ -48,7 +48,7 @@ import time
 import weakref
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -57,7 +57,8 @@ import structlog
 from neura.db.repositories.base import BaseRepository
 from neura.db.repositories.telemetry_repo import _is_query_canceled, _is_undefined_table
 from neura.telemetry.redacted_cut import drop_partial_token
-from neura.telemetry.redaction import redact_text
+from neura.telemetry.redaction import REDACTION_VERSION, redact_text
+from neura.telemetry.session_digest import scrub_stored_digest
 from neura.telemetry.session_text import RULE_VERSION, is_harness_text
 from neura.telemetry.session_text_derivation import STATE_COMPUTED_THROUGH
 from neura.telemetry.transcript_types import FamilySearchScan, SessionSearchScan
@@ -266,8 +267,28 @@ class FamilyMatch:
 
 
 @dataclass
+class FamilyDigest:
+    """The family's digest (telemetry migration 025), as a search hit shows it.
+
+    ``title`` labels the family whenever it has a digest; ``snippet`` /
+    ``highlights`` are set only when the digest itself matched the query
+    (``matched``).
+    """
+
+    title: str
+    outcome: str
+    matched: bool = False
+    snippet: str = ""
+    #: ``(offset, length)`` spans in UTF-16 code units within ``snippet``.
+    highlights: list[tuple[int, int]] = field(default_factory=list)
+
+
+@dataclass
 class FamilyHit:
-    """One session family, with its best-matching units (best first)."""
+    """One session family, with its best-matching units (best first).
+
+    ``matches`` is empty when only the family's digest matched.
+    """
 
     family_root_session_id: str
     best_rank: float
@@ -275,6 +296,7 @@ class FamilyHit:
     session_count: int
     last_match_at: datetime | None
     matches: list[FamilyMatch] = field(default_factory=list)
+    digest: FamilyDigest | None = None
 
 
 @dataclass(frozen=True)
@@ -298,10 +320,15 @@ class SearchCoverage:
     stale_sessions: int = 0
     pending_sessions: int = 0
     indexed_through: datetime | None = None
+    #: Digests in scope stored under an older redaction version: left out of
+    #: the ranking until the hourly re-scrub reaches them, so a family that
+    #: matches only in its digest may be missing. Counted with the ranking
+    #: (never cached), and only while the digest table exists.
+    stale_digests: int = 0
 
     @property
     def gaps(self) -> bool:
-        return self.stale_sessions > 0 or self.pending_sessions > 0
+        return self.stale_sessions > 0 or self.pending_sessions > 0 or self.stale_digests > 0
 
 
 @dataclass
@@ -332,6 +359,10 @@ class FamilySearchResult:
     @property
     def indexed_through(self) -> datetime | None:
         return self.coverage.indexed_through
+
+    @property
+    def stale_digests(self) -> int:
+        return self.coverage.stale_digests
 
 
 @dataclass
@@ -456,13 +487,17 @@ class TelemetrySessionTextRepository(BaseRepository):
         matches_per_family: int = MATCHES_PER_FAMILY,
         timeout_ms: int = SEARCH_TIMEOUT_MS,
     ) -> FamilySearchResult:
-        """Rank session families by their best-matching units.
+        """Rank session families by their best-matching units and their digest.
 
-        Families order by best unit rank (``ts_rank_cd`` with length
+        A family's score is its best unit rank (``ts_rank_cd`` with length
         normalisation, so a 20k-character unit does not outrank a precise
-        sentence by bulk), then by latest match, then id — a total order, so
-        ``offset`` pages are stable while the corpus is. Pass ``limit + 1`` to
-        learn whether another page exists.
+        sentence by bulk) plus its digest's rank (title, goal and page,
+        weighted in that order): a family whose digest also matches outranks
+        one that only mentions the words, and a family matching *only* in its
+        digest — the concept, in words its transcript never used — is a hit
+        too (with no unit matches). Families then order by latest match and
+        id — a total order, so ``offset`` pages are stable while the corpus
+        is. Pass ``limit + 1`` to learn whether another page exists.
 
         ``timeout_ms`` bounds the whole request — the wait for a search slot
         (:data:`SEARCH_CONCURRENCY`), the probe and the ranking share it.
@@ -471,110 +506,7 @@ class TelemetrySessionTextRepository(BaseRepository):
         if len(needle) < MIN_QUERY_CHARS:
             return FamilySearchResult(hits=[], total=0, scan="skipped")
         f = filters or FamilySearchFilters()
-
-        args: list[Any] = [needle, RULE_VERSION]
-        where = ["t.tsv @@ p.tsq"]
-
-        def add(clause: str, value: Any) -> None:
-            where.append(clause)
-            args.append(value)
-
-        if f.user_id is not None:
-            add("t.user_id = %s", f.user_id)
-        if f.repo_name_is_null:
-            where.append("t.repo_name IS NULL")
-        elif f.repo_name:
-            # The same repo the session list and the repo facet counts match:
-            # the session's primary repo or one it also worked in.
-            where.append(
-                "(lower(t.repo_name) = lower(%s) OR t.session_id IN ("
-                "SELECT r.session_id FROM telemetry_session_repos r "
-                "WHERE lower(r.repo_name) = lower(%s)))"
-            )
-            args.extend([f.repo_name, f.repo_name])
-        if f.branch:
-            add("t.branch = %s", f.branch)
-        if f.tool:
-            add("t.tool = %s", f.tool)
-        if f.speakers:
-            add("t.speaker = ANY(%s::text[])", list(f.speakers))
-        if f.since is not None:
-            add("t.occurred_at >= %s", f.since)
-        if f.until is not None:
-            add("t.occurred_at < %s", f.until)
-        args.append(MAX_RANKED_CANDIDATES + 1)
-        # Family-level facet, applied after the rollup so it is evaluated
-        # once per family rather than once per matching unit.
-        pr_filter = (
-            "WHERE family_id IN (SELECT st.family_root_session_id "
-            "FROM telemetry_session_prs pr JOIN telemetry_session_text_state st "
-            "ON st.session_id = pr.session_id) "
-            if f.has_pr
-            else ""
-        )
-        args.extend([max(0, offset), max(1, limit), max(1, matches_per_family), HEADLINE_OPTIONS])
-
-        sql = f"""
-WITH p AS (SELECT websearch_to_tsquery('english', %s) AS tsq),
-hits AS MATERIALIZED (
-  SELECT t.family_root_session_id AS family_id, t.session_id, t.seq, t.unit_index,
-         t.occurred_at, ts_rank_cd(t.tsv, p.tsq, 1)::float8 AS rank
-  FROM (
-    -- The GIN matches, at most MAX_RANKED_CANDIDATES + 1 of them, unordered:
-    -- ts_rank_cd runs per unit, so it must not run over the whole corpus
-    -- for a term in most of it. The extra row says the cap was hit.
-    SELECT t.family_root_session_id, t.session_id, t.seq, t.unit_index,
-           t.occurred_at, t.tsv
-    FROM {self.TABLE} t CROSS JOIN p
-    -- Rows written under older redaction / extraction rules wait for their
-    -- re-projection instead of being served: they may hold what newer rules
-    -- redact.
-    JOIN telemetry_session_text_state st
-      ON st.session_id = t.session_id AND st.rule_version = %s
-    WHERE {" AND ".join(where)}
-    LIMIT %s
-  ) t CROSS JOIN p
-),
-families AS (
-  SELECT family_id, max(rank) AS best_rank, count(*)::int AS match_count,
-         count(DISTINCT session_id)::int AS session_count,
-         max(occurred_at) AS last_match_at
-  FROM hits {pr_filter}
-  GROUP BY family_id
-),
-page AS (
-  SELECT f.*, count(*) OVER ()::int AS total,
-         (SELECT count(*) FROM hits)::int AS candidates
-  FROM families f
-  ORDER BY f.best_rank DESC, f.last_match_at DESC, f.family_id DESC
-  OFFSET %s LIMIT %s
-),
-top AS (
-  SELECT * FROM (
-    SELECT h.*, row_number() OVER (
-      PARTITION BY h.family_id
-      ORDER BY h.rank DESC, h.occurred_at DESC, h.session_id, h.seq, h.unit_index
-    ) AS rn
-    FROM hits h WHERE h.family_id IN (SELECT family_id FROM page)
-  ) ranked WHERE rn <= %s
-)
-SELECT pg.family_id::text AS family_id, pg.best_rank, pg.match_count, pg.session_count,
-       pg.last_match_at, pg.total, pg.candidates, tp.session_id::text AS session_id, tp.seq,
-       tp.unit_index, tp.rank, t.speaker, t.occurred_at,
-       ts_headline('english', t.text, p.tsq, %s) AS headline,
-       ev.id::text AS event_id, ev.type AS event_type
-FROM page pg
-JOIN top tp ON tp.family_id = pg.family_id
-JOIN {self.TABLE} t
-  ON t.session_id = tp.session_id AND t.seq = tp.seq AND t.unit_index = tp.unit_index
-CROSS JOIN p
-LEFT JOIN LATERAL (
-  SELECT e.id, e.type FROM telemetry_events e
-  WHERE e.session_id = tp.session_id AND e.seq = tp.seq
-  ORDER BY e.id LIMIT 1
-) ev ON TRUE
-ORDER BY pg.best_rank DESC, pg.last_match_at DESC, pg.family_id DESC, tp.rn
-"""
+        page_args = (max(0, offset), max(1, limit), max(1, matches_per_family))
         deadline = time.monotonic() + timeout_ms / 1000
         try:
             async with _search_slot(deadline) as acquired:
@@ -596,9 +528,25 @@ ORDER BY pg.best_rank DESC, pg.last_match_at DESC, pg.family_id DESC, tp.rn
                     # no index can answer it. Say so rather than "no results"
                     # or a corpus-wide rank that ends in the statement timeout.
                     return FamilySearchResult(hits=[], total=0, scan="skipped")
-                (rows,) = await self._timed(
-                    [(sql, tuple(args))], timeout_ms=_remaining_ms(deadline)
-                )
+                sql, args = _family_search_sql(self.TABLE, needle, f, page_args)
+                try:
+                    # The stale-digest count first, so the ranking stays last.
+                    stale_rows, rows = await self._timed(
+                        [_stale_digests_statement(f), (sql, args)],
+                        timeout_ms=_remaining_ms(deadline),
+                    )
+                except Exception as exc:
+                    if not _is_undefined_table(exc):
+                        raise
+                    # Digests (telemetry migration 025) not applied here yet:
+                    # rank the units alone rather than failing the search.
+                    logger.warning("telemetry.session_text.search_without_digests")
+                    sql, args = _family_search_sql(self.TABLE, needle, f, page_args, digests=False)
+                    (rows,) = await self._timed([(sql, args)], timeout_ms=_remaining_ms(deadline))
+                else:
+                    stale_digests = int((stale_rows[0] if stale_rows else {}).get("stale") or 0)
+                    if stale_digests:
+                        coverage = replace(coverage, stale_digests=stale_digests)
         except Exception as exc:
             if _is_undefined_table(exc):
                 return FamilySearchResult(hits=[], total=0, scan="unavailable")
@@ -617,7 +565,12 @@ ORDER BY pg.best_rank DESC, pg.last_match_at DESC, pg.family_id DESC, tp.rn
         for row in rows:
             family_id = str(row["family_id"])
             total = int(row.get("total") or 0)
-            capped = int(row.get("candidates") or 0) > MAX_RANKED_CANDIDATES
+            # Either side past its cap (each fetches one extra row to say so).
+            capped = (
+                capped
+                or int(row.get("candidates") or 0) > MAX_RANKED_CANDIDATES
+                or int(row.get("digest_candidates") or 0) > MAX_RANKED_CANDIDATES
+            )
             hit = hits.get(family_id)
             if hit is None:
                 hit = FamilyHit(
@@ -626,8 +579,12 @@ ORDER BY pg.best_rank DESC, pg.last_match_at DESC, pg.family_id DESC, tp.rn
                     match_count=int(row.get("match_count") or 0),
                     session_count=int(row.get("session_count") or 0),
                     last_match_at=row.get("last_match_at"),
+                    digest=_family_digest(row),
                 )
                 hits[family_id] = hit
+            if row.get("session_id") is None:
+                # A family matching only in its digest has no unit rows.
+                continue
             snippet, highlights = parse_headline(str(row.get("headline") or ""))
             hit.matches.append(
                 FamilyMatch(
@@ -643,9 +600,9 @@ ORDER BY pg.best_rank DESC, pg.last_match_at DESC, pg.family_id DESC, tp.rn
                     event_type=row.get("event_type"),
                 )
             )
-        # Sessions under older rules are not ranked at all (they may hold
-        # what the current rules redact), and text past a session's
-        # projection is not in L1 yet: until both are caught up — and when
+        # Sessions and digests under older rules are not ranked at all (they
+        # may hold what the current rules redact), and text past a session's
+        # projection is not in L1 yet: until all are caught up — and when
         # only a capped subset of the matches was ranked — a miss is not
         # proof of absence.
         return FamilySearchResult(
@@ -1015,6 +972,272 @@ class _TailScan:
     cursor: int
     started: bool = False
     resume: bool = False
+
+
+def _family_digest(row: dict[str, Any]) -> FamilyDigest | None:
+    """The digest columns of a ranking row, redacted again if stored under older rules."""
+    title = row.get("digest_title")
+    if not title:
+        return None
+    outcome = str(row.get("digest_outcome") or "unknown")
+    if row.get("digest_redaction_version") != REDACTION_VERSION:
+        # The one re-scrub definition, so a list and a search hit label the
+        # same family alike.
+        title = scrub_stored_digest({"title": title})[0]["title"]
+    headline = row.get("digest_headline")
+    if not headline:
+        return FamilyDigest(title=title, outcome=outcome)
+    snippet, highlights = parse_headline(_MARKDOWN_MARKS_RE.sub("", str(headline)))
+    return FamilyDigest(
+        title=title, outcome=outcome, matched=True, snippet=snippet, highlights=highlights
+    )
+
+
+#: Markdown the stored digest page carries (headings, bold) — noise in a snippet.
+_MARKDOWN_MARKS_RE = re.compile(r"(?m)^#+\s+|\*\*")
+
+
+def _digest_scope(f: FamilySearchFilters) -> tuple[list[str], list[Any]]:
+    """The facet clauses on ``telemetry_session_digests d`` and their arguments.
+
+    A digest is the family's, so it is filtered on the root's owner / tool /
+    repo / branch and the family's activity span; it has no speaker, so a
+    speaker facet leaves digests out (``FALSE``).
+    """
+    clauses: list[str] = []
+    args: list[Any] = []
+
+    def add(clause: str, *values: Any) -> None:
+        clauses.append(clause)
+        args.extend(values)
+
+    if f.speakers:
+        clauses.append("FALSE")
+    if f.user_id is not None:
+        add("d.user_id = %s", f.user_id)
+    if f.repo_name_is_null:
+        clauses.append("d.repo_name IS NULL")
+    elif f.repo_name:
+        add(
+            "(lower(d.repo_name) = lower(%s) OR d.family_root_session_id IN ("
+            "SELECT st.family_root_session_id FROM telemetry_session_repos r "
+            "JOIN telemetry_session_text_state st ON st.session_id = r.session_id "
+            "WHERE lower(r.repo_name) = lower(%s)))",
+            f.repo_name,
+            f.repo_name,
+        )
+    if f.branch:
+        add("d.branch = %s", f.branch)
+    if f.tool:
+        add("d.tool = %s", f.tool)
+    if f.since is not None:
+        add("d.family_last_activity_at >= %s", f.since)
+    if f.until is not None:
+        add("d.family_started_at < %s", f.until)
+    return clauses, args
+
+
+def _stale_digests_statement(f: FamilySearchFilters) -> tuple[str, tuple[Any, ...]]:
+    """How many digests in ``f``'s scope the ranking skips for an older redactor.
+
+    Counted over the scope, not the query: whether a stale (not yet
+    re-redacted) digest matches a term is exactly what must not be answered.
+    One row per family, so a scan of the digest table is cheap.
+    """
+    scope, scope_args = _digest_scope(f)
+    sql = (
+        "SELECT count(*)::int AS stale FROM telemetry_session_digests d "
+        "WHERE d.redaction_version <> %s" + "".join(f" AND {c}" for c in scope)
+    )
+    return sql, (REDACTION_VERSION, *scope_args)
+
+
+def _family_search_sql(
+    table: str,
+    needle: str,
+    f: FamilySearchFilters,
+    page_args: tuple[int, int, int],
+    *,
+    digests: bool = True,
+) -> tuple[str, tuple[Any, ...]]:
+    """The ranking statement and its arguments (``%s`` in order of appearance).
+
+    ``digests=False`` leaves the digest table out entirely (a database where
+    telemetry migration 025 is not applied yet).
+    """
+    offset, limit, matches_per_family = page_args
+    args: list[Any] = [needle, RULE_VERSION]
+    where = ["t.tsv @@ p.tsq"]
+
+    def add(clause: str, value: Any) -> None:
+        where.append(clause)
+        args.append(value)
+
+    if f.user_id is not None:
+        add("t.user_id = %s", f.user_id)
+    if f.repo_name_is_null:
+        where.append("t.repo_name IS NULL")
+    elif f.repo_name:
+        # The same repo the session list and the repo facet counts match:
+        # the session's primary repo or one it also worked in.
+        where.append(
+            "(lower(t.repo_name) = lower(%s) OR t.session_id IN ("
+            "SELECT r.session_id FROM telemetry_session_repos r "
+            "WHERE lower(r.repo_name) = lower(%s)))"
+        )
+        args.extend([f.repo_name, f.repo_name])
+    if f.branch:
+        add("t.branch = %s", f.branch)
+    if f.tool:
+        add("t.tool = %s", f.tool)
+    if f.speakers:
+        add("t.speaker = ANY(%s::text[])", list(f.speakers))
+    if f.since is not None:
+        add("t.occurred_at >= %s", f.since)
+    if f.until is not None:
+        add("t.occurred_at < %s", f.until)
+    args.append(MAX_RANKED_CANDIDATES + 1)
+
+    digest_cte = ""
+    digest_union = ""
+    digest_page_cte = ""
+    digest_columns = (
+        "NULL::text AS digest_title, NULL::text AS digest_outcome, "
+        "NULL::text AS digest_redaction_version, NULL::text AS digest_headline"
+    )
+    digest_join = ""
+    digest_count = "0"
+    if digests:
+        # The digest side of the same facets. A digest is the family's, so it
+        # is filtered on the root's owner / tool / repo / branch and the
+        # family's activity span; it has no speaker, so a speaker facet
+        # leaves digests out. Digests stored under an older redactor wait for
+        # the hourly re-scrub, like stale L1 rows — and, like them, are
+        # counted as a coverage gap (:func:`_stale_digests_statement`).
+        scope, scope_args = _digest_scope(f)
+        dwhere = ["d.tsv @@ p.tsq", "d.redaction_version = %s", *scope]
+        args.append(REDACTION_VERSION)
+        args.extend(scope_args)
+        # One past the cap, like the units: the extra row says it was hit.
+        args.append(MAX_RANKED_CANDIDATES + 1)
+        digest_cte = f"""
+digest_hits AS MATERIALIZED (
+  SELECT d.family_root_session_id AS family_id, ts_rank_cd(d.tsv, p.tsq, 1)::float8 AS rank,
+         d.family_last_activity_at AS occurred_at
+  FROM telemetry_session_digests d CROSS JOIN p
+  WHERE {" AND ".join(dwhere)}
+  LIMIT %s
+),"""
+        digest_union = """
+    UNION ALL
+    SELECT family_id, NULL::float8, rank, NULL::uuid, occurred_at FROM digest_hits"""
+        # Once per family on the page (materialized: the final SELECT joins
+        # up to matches_per_family rows per family), over the stored page
+        # alone — it already opens with the title, outcome and goal.
+        digest_page_cte = """,
+digest_page AS MATERIALIZED (
+  SELECT pg.family_id, d.title AS digest_title, d.outcome AS digest_outcome,
+         d.redaction_version AS digest_redaction_version,
+         CASE WHEN pg.digest_rank IS NOT NULL
+              THEN ts_headline('english', d.summary_md, p.tsq, %s) END AS digest_headline
+  FROM page pg CROSS JOIN p
+  JOIN telemetry_session_digests d ON d.family_root_session_id = pg.family_id
+)"""
+        digest_columns = (
+            "dp.digest_title, dp.digest_outcome, dp.digest_redaction_version, dp.digest_headline"
+        )
+        digest_join = "LEFT JOIN digest_page dp ON dp.family_id = pg.family_id"
+        digest_count = "(SELECT count(*) FROM digest_hits)"
+
+    # Family-level facet, applied after the rollup so it is evaluated once
+    # per family rather than once per matching unit.
+    pr_filter = (
+        "WHERE family_id IN (SELECT st.family_root_session_id "
+        "FROM telemetry_session_prs pr JOIN telemetry_session_text_state st "
+        "ON st.session_id = pr.session_id) "
+        if f.has_pr
+        else ""
+    )
+    # In order of appearance: page, top, digest_page (its headline), then the
+    # final SELECT's unit headline.
+    args.extend([offset, limit, matches_per_family])
+    if digests:
+        args.append(HEADLINE_OPTIONS)
+    args.append(HEADLINE_OPTIONS)
+
+    sql = f"""
+WITH p AS (SELECT websearch_to_tsquery('english', %s) AS tsq),
+hits AS MATERIALIZED (
+  SELECT t.family_root_session_id AS family_id, t.session_id, t.seq, t.unit_index,
+         t.occurred_at, ts_rank_cd(t.tsv, p.tsq, 1)::float8 AS rank
+  FROM (
+    -- The GIN matches, at most MAX_RANKED_CANDIDATES + 1 of them, unordered:
+    -- ts_rank_cd runs per unit, so it must not run over the whole corpus
+    -- for a term in most of it. The extra row says the cap was hit.
+    SELECT t.family_root_session_id, t.session_id, t.seq, t.unit_index,
+           t.occurred_at, t.tsv
+    FROM {table} t CROSS JOIN p
+    -- Rows written under older redaction / extraction rules wait for their
+    -- re-projection instead of being served: they may hold what newer rules
+    -- redact.
+    JOIN telemetry_session_text_state st
+      ON st.session_id = t.session_id AND st.rule_version = %s
+    WHERE {" AND ".join(where)}
+    LIMIT %s
+  ) t CROSS JOIN p
+),{digest_cte}
+families AS (
+  SELECT family_id,
+         coalesce(max(unit_rank), 0) + coalesce(max(digest_rank), 0) AS best_rank,
+         max(digest_rank) AS digest_rank,
+         count(session_id)::int AS match_count,
+         count(DISTINCT session_id)::int AS session_count,
+         max(occurred_at) AS last_match_at
+  FROM (
+    SELECT family_id, rank AS unit_rank, NULL::float8 AS digest_rank, session_id, occurred_at
+    FROM hits{digest_union}
+  ) u {pr_filter}
+  GROUP BY family_id
+),
+page AS (
+  SELECT f.*, count(*) OVER ()::int AS total,
+         (SELECT count(*) FROM hits)::int AS candidates,
+         {digest_count}::int AS digest_candidates
+  FROM families f
+  ORDER BY f.best_rank DESC, f.last_match_at DESC NULLS LAST, f.family_id DESC
+  OFFSET %s LIMIT %s
+),
+top AS (
+  SELECT * FROM (
+    SELECT h.*, row_number() OVER (
+      PARTITION BY h.family_id
+      ORDER BY h.rank DESC, h.occurred_at DESC, h.session_id, h.seq, h.unit_index
+    ) AS rn
+    FROM hits h WHERE h.family_id IN (SELECT family_id FROM page)
+  ) ranked WHERE rn <= %s
+){digest_page_cte}
+SELECT pg.family_id::text AS family_id, pg.best_rank, pg.match_count, pg.session_count,
+       pg.last_match_at, pg.total, pg.candidates, pg.digest_candidates,
+       tp.session_id::text AS session_id, tp.seq,
+       tp.unit_index, tp.rank, t.speaker, t.occurred_at,
+       CASE WHEN t.session_id IS NOT NULL THEN ts_headline('english', t.text, p.tsq, %s) END
+         AS headline,
+       ev.id::text AS event_id, ev.type AS event_type,
+       {digest_columns}
+FROM page pg
+CROSS JOIN p
+LEFT JOIN top tp ON tp.family_id = pg.family_id
+LEFT JOIN {table} t
+  ON t.session_id = tp.session_id AND t.seq = tp.seq AND t.unit_index = tp.unit_index
+LEFT JOIN LATERAL (
+  SELECT e.id, e.type FROM telemetry_events e
+  WHERE e.session_id = tp.session_id AND e.seq = tp.seq
+  ORDER BY e.id LIMIT 1
+) ev ON TRUE
+{digest_join}
+ORDER BY pg.best_rank DESC, pg.last_match_at DESC NULLS LAST, pg.family_id DESC, tp.rn
+"""
+    return sql, tuple(args)
 
 
 def _remaining_ms(deadline: float) -> int:

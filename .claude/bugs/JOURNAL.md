@@ -23,9 +23,96 @@ This file is a local cache. The source of truth is the GitHub Issue on `abhirupg
 
 ---
 
+## Recurring Patterns
+
+Rules codified because three or more logged bugs share the root cause. Check
+new work against them before review does.
+
+### Redact before you transform (BUG-012, 013, 015, 016, 017, 018)
+
+Every leak in the transcript and digest work came from text losing the context
+a redaction rule needs *before* redaction ran: a cut (preview clipping, a
+validator's middle-clip, a fixed-length ingest preview), a join (collapsed
+whitespace, glued blocks), or a serialisation (flattened JSON, box-drawn
+tables). The rule:
+
+- Redact the original text, on its original line structure, before anything
+  can cut, join, collapse, serialise or clip it — validators and SQL `left()`
+  included.
+- Text that was already cut raw (stored previews) loses its trailing partial
+  token before it is redacted (`redacted_cut.drop_partial_token`), wherever it
+  is read.
+- Legacy rows may already have lost structure: read-time redaction assumes the
+  weakest shape.
+
+### Decide whether a failure is the item's or its dependency's (BUG-017, 018, 019, 020)
+
+A queue that blames every failure on the item it was processing turns one
+dependency outage into a backlog of give-ups; one that blames every failure on
+the dependency lets a single poisoned item stop every run. The rule:
+
+- A failure that names the dependency (auth, account, model refused) stops
+  the run and charges nobody.
+- An ambiguous failure (retries exhausted, a timeout, a uniform rejection) is
+  decided from evidence across the batch, after the whole batch settles: the
+  dependency's only when nothing else got through and several failed the same
+  way; otherwise the item's.
+- Even the dependency's failures must move the items back (without counting
+  an attempt), so the same items cannot hold the front of the queue. An
+  outage deferral is capped (past the cap it counts as an attempt); a
+  capacity refusal (429) is never an attempt and never capped, so it keeps
+  its own counter and always moves the item back, doubling to a ceiling.
+  Two kinds of deferral never share one counter: the uncapped kind would use
+  up the capped kind's allowance, and past the cap would stop moving at all.
+- Spend is reserved when committed and settled per call, whatever the outcome.
+
 ## Entries
 
 <!-- New entries go below this line. Keep newest at the top. -->
+
+### BUG-020: A 429 shared the outage-deferral counter and stopped backing off past its cap; usage, midnight, digest coverage and dry-run gaps in the digest job
+- **Date**: 2026-10-04
+- **Commit**: d42457fb (round 4) and `fix(review): S3 round-5` (`feat/transcripts-session-digests`)
+- **File(s)**: `src/neura/telemetry/{gateway_chat,session_digest_derivation,session_digest_rules}.py`, `src/neura/db/migrations_telemetry/versions/025_session_digests.py`, `src/neura/db/repositories/{telemetry_session_digest_repo,telemetry_session_text_repo}.py`, `src/neura/server/api_telemetry.py`, `src/neura/workbench/workbench_mcp.py`, `frontend/src/lib/api/telemetry.ts`, `frontend/src/app/(dashboard)/transcripts/_components/family-search-results.tsx`, `docs/runbooks/production-rollback.{md,html}`
+- **Root cause**: Round 4: an answer with no usage block (or other field names, or zero prompt tokens) settled its reservation to 0, so unreported spend left the ledger. An exhausted 429 counted as an outage or as the family's failure, even though a 429 is the shared key's capacity. The token cap was checked only against today's ledger, so a backfill that crossed UTC midnight got a second allowance. Digests stored under an older redaction version were left out of search, but coverage still said `complete`. A dry run's family read timeout wrote a failure. Round 5: round 4's 429 fix reused `defer_family`, which bumps the shared `deferrals` counter and writes nothing once that counter reaches `MAX_DEFERRALS`. After about six 429 hours a family stopped moving back: it was eligible, sorted first and hit the 429 every hour, which stopped every run (BUG-019's stuck queue again). It also used up the outage deferrals, so a later outage charged it a real attempt. `_drive` checked the deadline before a batch's family reads, which can take minutes, so calls could start too late and be cancelled by arq mid-flight. The frontend dropped `stale_digests` and gave no reason for "Results may be incomplete". `missing_reason` said `pending` for families the job had given up on (`MAX_ATTEMPTS` with no activity since, or a member past the L1 retry cap), and the repository imported the job driver to read its exclusion rules.
+- **Fix**: Round 4: unreported usage counts the answering attempt as maybe-billed. An exhausted 429 is a capacity deferral that stops the run. The cap bounds `max(today, run_tokens)`. `stale_digests` makes the scan `partial`. A dry run only counts a read timeout. Round 5: a `rate_limits` column (025, unshipped) and `defer_rate_limited` always write and double from `DEFER_BASE_MINUTES` to `MAX_RETRY_MINUTES` on their own counter, with no cap. `deferrals` and `MAX_DEFERRALS` now mean gateway outages only. `_process_batch` checks the deadline again after the reads and before reserving. The UI names re-redacting digests in the notice and in the empty state. `missing_reason` returns `failed` for both give-up cases, and the MCP tool says not to retry and points to `--retry-failed`. `EXCLUDED_CLASSES`, `STATE_LAST_RUN`, `MAX_ATTEMPTS` and the exclusion and human-prompt SQL predicates live in `session_digest_rules`, used by both the job and the repository. The rollback runbook got its changelog, `last_updated` and HTML twin.
+- **Lesson**: A capped counter and an uncapped rule cannot share state. Once a fix exempts one failure kind from a cap, give it its own counter and write path, and test the path past the cap. A wall-clock budget check belongs right before the expensive, uncancellable step, not before the reads that come first. When the backend adds a coverage field, the client that renders coverage has to read it in the same change. An "it isn't ready yet" answer must check every way the job can give up for good.
+- **Triggered by**: ce-code-review S3 rounds 4 and 5 (correctness, ce-learnings-researcher, kieran-python, kieran-typescript, testing, adversarial, maintainability, project-standards).
+- **Tags**: telemetry, digests, reliability, llm, spend, rate-limit, mcp, frontend, docs
+- **Issue**: none
+
+### BUG-019: Retry exhaustion stopped every run as an outage, uniform 4xx and timeouts walked the backlog into give-up, and the candidate read was unbounded
+- **Date**: 2026-10-04
+- **Commit**: see `fix(review): S3 round-3` (`feat/transcripts-session-digests`)
+- **File(s)**: `src/neura/telemetry/{gateway_chat,session_digest,session_digest_derivation,session_text_derivation,jev}.py`, `src/neura/db/migrations_telemetry/versions/{025_session_digests,026_session_digest_indexes}.py`, `src/neura/db/repositories/{telemetry_session_digest_repo,telemetry_session_text_repo}.py`, `src/neura/queue/jobs/session_digests.py`, `scripts/backfill_session_digests.py`, `src/neura/server/api_telemetry.py`, `src/neura/workbench/workbench_mcp.py`, `frontend/src/app/(dashboard)/transcripts/[id]/conversation/session-digest-panel.tsx`, `frontend/src/lib/api/telemetry.ts`
+- **Root cause**: BUG-018's outage fix classified failures per call. Exhausted retries were always `gateway_unavailable`, so one family whose prompt kept drawing a 5xx was never recorded, never backed off, and stopped every hourly run from the front of the queue. A uniform 400 (unsupported parameter, no ZDR provider), a 402 and gateway-wide read timeouts were each recorded against every family, moving the backlog past `MAX_ATTEMPTS`. The candidate, catch-up and family reads had no statement timeout and depended on an index 026 may skip. The schemaless retry started a fresh round of attempts and httpx's scalar timeout did not bound an attempt's wall clock. Redaction upkeep only ran on the paid path. Head + tail unit loading joined the halves with no gap marker. Resumed families could outrank never-digested ones for the daily budget. `get_session_digest` advised an action no tool offers and guessed `disabled` from the API process's flag.
+- **Fix**: Failures are held until the batch settles and classified there (`_resolve_failures`): 401/402/403/404 and auth/model types stop the run with nothing written; exhausted / lost / rejected are an outage only when no call in the batch was answered and two or more failed the same way (a 4xx only while nothing in the run was answered), and outage families are deferred (`deferrals`, doubling, capped by `MAX_DEFERRALS`) without an attempt; otherwise each is its family's failure. `GatewayChatError` carries `cause` and keyword-only billing fields. Reads run under `READ_STATEMENT_TIMEOUT` (status `read_timeout`) and the job checks the state-family index (status `index_missing`). Every attempt is wall-clock capped, connect/pool are bounded separately, and the schemaless retry gets the attempts left. `run_upkeep` runs while generation is off. The prompt marks the unloaded gap. Never-digested families sort first. The MCP tool reports `unknown_session` / `not_digestible` / `disabled` / `pending`, decided from data.
+- **Lesson**: Whether a failure is the item's or the dependency's is a property of the batch, not of one call — decide after everything has settled, and make even the dependency's failures move the item back. A read on a job's hot path needs its own statement timeout and a precondition check for the index it cannot do without. Free maintenance must not hide behind the paid feature's kill switch.
+- **Triggered by**: ce-code-review S3 round 3 (correctness, reliability, adversarial, kieran-python, performance, data-migrations, ce-agent-native-reviewer, api-contract, testing, maintainability, kieran-typescript, project-standards, ce-learnings-researcher).
+- **Tags**: telemetry, digests, reliability, llm, spend, migrations, mcp, frontend
+- **Issue**: none
+
+### BUG-018: Migration 025 committed its tables ahead of its stamp, digests were clipped before redaction, and a gateway outage was blamed on every family
+- **Date**: 2026-10-04
+- **Commit**: see `fix(review): S3 round-2` (`feat/transcripts-session-digests`)
+- **File(s)**: `src/neura/db/migrations_telemetry/versions/{025_session_digests,026_session_digest_indexes}.py`, `src/neura/telemetry/{session_digest,session_digest_derivation,gateway_chat}.py`, `src/neura/db/repositories/{telemetry_session_digest_repo,telemetry_session_text_repo}.py`, `src/neura/server/api_telemetry.py`, `src/neura/workbench/workbench_mcp.py`, `frontend/src/lib/api/telemetry.ts`, `frontend/src/app/(dashboard)/transcripts/_components/family-search-results.tsx`
+- **Root cause**: BUG-017's fix moved the 024-table index builds into an `autocommit_block` at the end of 025. That block commits the migration transaction, so 025's tables committed while `alembic_version` still read 024. A 30-minute build cannot fit the container's `timeout 90`, so a killed or timed-out boot left the tables behind, and every later boot died on `DuplicateTable`. The digest validators collapsed whitespace and cut the middle out of long strings before redaction ran, so a token straddling the cut was stored as a fragment too short for its pattern (BUG-012/013/016 again). Every `_generate` exception was recorded against the family, so a revoked key or a bad model would exclude every family after about 31 hours of outage. The ledger charged 0 for retried 5xx and timed-out calls, and only after the whole batch returned. The prompt fingerprint covered the pure module, not the SQL that selects and pre-clips its input. Root and commit branches reached the prompt unredacted. The MCP tool hand-built a second digest shape that had already drifted from REST.
+- **Fix**: The CONCURRENTLY builds moved to revision 026, which uses 014's bounded, non-fatal pattern (25 s statement / 5 s lock timeout, a valid index is skipped, INVALID leftovers are swept, a failed build is logged and skipped) and has a runbook (§7.4). `parse_digest` redacts the decoded JSON before validating it; hits from both passes are summed. `GatewayChatError.gateway_unavailable` (401/403/404, auth or model error types, exhausted retries) stops the run with status `gateway_unavailable` and records no attempt. New activity re-qualifies a family that gave up. The batch estimate is reserved before any call and each call settles it as it completes. Read/write timeouts are not retried. Attempts that may have been billed are charged at the estimate. `input_fingerprint()` covers the loaders and is pinned to `PROMPT_VERSION`. There is one shared `scrub_stored_digest`, and the re-scrub isolates each row. The MCP tool uses the REST projection and says when digests are disabled. Unit tests now cover the money paths without a database.
+- **Lesson**: `autocommit_block()` commits everything before it, so never put it after DDL in the same revision: give CONCURRENTLY builds their own revision, bounded and non-fatal. Redact before any transform that can cut or join text, validators included. When a queue item fails, decide whether the failure belongs to the item or to its dependency before you charge the item. A spend cap must count spend when it is committed (reserve), not when it is confirmed.
+- **Triggered by**: ce-code-review S3 round 2 (correctness, data-migrations, kieran-python, reliability, adversarial, maintainability, testing, api-contract, ce-learnings-researcher, ce-agent-native-reviewer, kieran-typescript, julik-frontend-races).
+- **Tags**: telemetry, digests, migrations, alembic, redaction, llm, spend, reliability, mcp, frontend
+- **Issue**: none
+
+### BUG-017: Digest job scanned every headless family's units hourly, trusted epoch timestamps and raw-cut previews, and aborted on one failed write
+- **Date**: 2026-10-04
+- **Commit**: see `fix(review): S3 round-1` (`feat/transcripts-session-digests`)
+- **File(s)**: `src/neura/telemetry/session_digest_derivation.py`, `src/neura/db/migrations_telemetry/versions/025_session_digests.py`, `src/neura/telemetry/gateway_chat.py`, `src/neura/telemetry/session_digest.py`, `src/neura/db/repositories/telemetry_session_digest_repo.py`, `scripts/backfill_session_digests.py`, `frontend/src/app/(dashboard)/transcripts/_components/digest-outcome.tsx`
+- **Root cause**: The candidate query re-evaluates every family without a digest each hour, and its "holds a human prompt" probe scanned all of a family's L1 units — for the headless majority, nearly the whole table every run. Idleness read `telemetry_sessions.last_event_at`, which is the epoch placeholder for timestamp-less lines, so a live family looked idle. Agent-question previews are raw text cut at 160 chars at ingest and were redacted after the cut (BUG-012's lesson, missed again). A lock timeout on the digest write raised out of the batch and lost the run. A provider that rejects `response_format` failed every family. Families past the attempt cap had no way back. Re-scrub and read-time redaction skipped `artifacts`. The new 024-table indexes were built inside the DDL transaction, blocking projection writes. The outcome badge used `in`, which accepts prototype keys.
+- **Fix**: A partial index on `telemetry_session_text (family_root_session_id) WHERE speaker = 'human'`; both 024-table indexes built `CONCURRENTLY` in an `autocommit_block`. Last activity is the later of `last_event_at` and the family's newest L1 unit. Previews at the cut length lose their trailing token run before redaction; paths and branches are structurally redacted before the prompt. Write failures (other than a dead connection) back the family off and the run continues. A 400/422 is retried once without the schema. `--retry-failed` on the backfill. Artifacts are structurally re-redacted. The run budget leaves room for a schema-rejected round. Own-key lookup for outcomes.
+- **Lesson**: A per-run query over "everything not yet done" is a full scan once most of the corpus can never be done — give the never-eligible a one-lookup exit. Any field cut raw before storage needs the cut-token rule, wherever it is read. In a batch that spends money, one item's failure must cost that item, not the batch.
+- **Triggered by**: ce-code-review S3 round 1 (performance, correctness, security, reliability, data-migrations, kieran-typescript lenses; run sequentially).
+- **Tags**: telemetry, digests, performance, redaction, reliability, migrations, llm
+- **Issue**: none
 
 ### BUG-016: Collapsed legacy subjects, PascalCase pairs and a strip-then-measure cut leaked; search coverage was corpus-wide and blind to unprojected text
 - **Date**: 2026-10-04

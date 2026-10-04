@@ -452,6 +452,103 @@ describe("cross-session search — family hits", () => {
     );
   });
 
+  it("titles a family by its digest and shows the digest's matching snippet", async () => {
+    const withDigest = makeHit({
+      session: {
+        ...makeHit().session,
+        digest_title: "Repair the alembic lock",
+        digest_outcome: "shipped",
+      },
+      digest: {
+        title: "Repair the alembic lock",
+        outcome: "shipped",
+        matched: true,
+        snippet: "Repair the alembic lock",
+        highlights: [{ offset: 11, length: 7 }],
+      },
+    });
+    await searchWith({ hits: [withDigest], next_cursor: null, body_scan: "complete", total: 1 });
+
+    const hit = container.querySelector("[data-testid='transcripts-message-search-hit']");
+    const title = hit?.querySelector("[data-testid='search-hit-title']");
+    expect(title?.textContent).toBe("Repair the alembic lock");
+    expect(title?.getAttribute("title")).toBe("Prompt: Fix the alembic lock");
+    expect(hit?.querySelector("[data-testid='digest-outcome']")?.textContent).toBe("Shipped");
+    const digest = hit?.querySelector("[data-testid='search-hit-digest']");
+    expect(digest?.getAttribute("href")).toBe("/transcripts/s1?q=inspect");
+    expect(digest?.querySelector("[data-testid='search-highlight']")?.textContent).toBe(
+      "alembic",
+    );
+    // The messages still list under it.
+    expect(hit?.querySelectorAll("[data-testid='search-hit-match']")).toHaveLength(2);
+  });
+
+  it("a family matching only in its digest lists no messages to jump to", async () => {
+    const digestOnly = makeHit({
+      session: { ...makeHit().session, digest_title: "Rebuild the flywheel cache" },
+      event_id: null,
+      seq: -1,
+      event_type: "digest",
+      speaker: null,
+      snippet: "Rebuild the flywheel cache",
+      match_count: 0,
+      session_count: 0,
+      matches: [],
+      digest: {
+        title: "Rebuild the flywheel cache",
+        outcome: "partial",
+        matched: true,
+        snippet: "Rebuild the flywheel cache",
+        highlights: [{ offset: 12, length: 8 }],
+      },
+    });
+    await searchWith({ hits: [digestOnly], next_cursor: null, body_scan: "complete", total: 1 });
+
+    const hit = container.querySelector("[data-testid='transcripts-message-search-hit']");
+    expect(hit?.querySelector("[data-testid='search-hit-digest']")).not.toBeNull();
+    expect(hit?.querySelectorAll("[data-testid='search-hit-match']")).toHaveLength(0);
+    // Never a `?seq=-1` link.
+    expect(hit?.innerHTML).not.toContain("seq=-1");
+    // No match to lead with: the title and the digest row carry the digest's
+    // highlighted words, never the query's operators.
+    expect(hit?.querySelector("[data-testid='search-hit-title']")?.getAttribute("href")).toBe(
+      "/transcripts/s1?q=flywheel",
+    );
+    expect(hit?.querySelector("[data-testid='search-hit-digest']")?.getAttribute("href")).toBe(
+      "/transcripts/s1?q=flywheel",
+    );
+  });
+
+  it("a digest-only hit with no snippet still links to no message", async () => {
+    // The backend sends `snippet: hit.digest.snippet or None`: a digest that
+    // matched without a headline must not turn into a synthetic match.
+    const digestOnly = makeHit({
+      session: { ...makeHit().session, digest_title: "Rebuild the flywheel cache" },
+      event_id: null,
+      seq: -1,
+      event_type: "digest",
+      speaker: null,
+      snippet: "Rebuild the flywheel cache",
+      match_count: 0,
+      session_count: 0,
+      matches: [],
+      digest: { title: "Rebuild the flywheel cache", outcome: "partial", matched: true, snippet: null },
+    });
+    await searchWith({ hits: [digestOnly], next_cursor: null, body_scan: "complete", total: 1 });
+
+    const hit = container.querySelector("[data-testid='transcripts-message-search-hit']");
+    expect(hit?.querySelector("[data-testid='search-hit-title']")?.textContent).toBe(
+      "Rebuild the flywheel cache",
+    );
+    expect(hit?.querySelector("[data-testid='search-hit-digest']")).toBeNull();
+    expect(hit?.querySelectorAll("[data-testid='search-hit-match']")).toHaveLength(0);
+    expect(hit?.innerHTML).not.toContain("seq=-1");
+    // No words to carry at all: the title falls back to the query.
+    expect(hit?.querySelector("[data-testid='search-hit-title']")?.getAttribute("href")).toBe(
+      "/transcripts/s1?q=inspect",
+    );
+  });
+
   it("searches the team by default and sends the rail's facets", async () => {
     await searchWith({ hits: [], next_cursor: null, body_scan: "complete" });
 
@@ -539,6 +636,48 @@ describe("cross-session search — index catching up", () => {
     expect(notice?.textContent).not.toContain("re-indexed");
     expect(notice?.textContent).toContain("Indexed through");
     expect(notice?.textContent).toContain("indexed hourly");
+  });
+
+  it("names session digests awaiting re-redaction", async () => {
+    await searchWith({
+      hits: [makeHit()],
+      next_cursor: null,
+      body_scan: "partial",
+      stale_sessions: 0,
+      pending_sessions: 0,
+      stale_digests: 2,
+      capped: false,
+      total: 1,
+    });
+
+    const notice = container.querySelector(
+      "[data-testid='transcripts-message-search-indexing']",
+    );
+    expect(notice?.textContent).toContain(
+      "2 session digests are being re-redacted under newer rules",
+    );
+    expect(notice?.textContent).not.toContain("re-indexed");
+    expect(notice?.textContent).not.toContain("not indexed yet");
+  });
+
+  it("an empty digest-only gap blames the digests, not unindexed sessions", async () => {
+    await searchWith({
+      hits: [],
+      next_cursor: null,
+      body_scan: "partial",
+      stale_sessions: 0,
+      pending_sessions: 0,
+      stale_digests: 1,
+    });
+
+    const notice = container.querySelector(
+      "[data-testid='transcripts-message-search-indexing']",
+    );
+    expect(notice?.textContent).toContain("1 session digest is being re-redacted");
+    const empty = container.querySelector("[data-testid='transcripts-message-search-empty']");
+    expect(empty?.textContent).toContain("session digests are being re-redacted");
+    expect(empty?.textContent).not.toContain("not indexed yet");
+    expect(empty?.textContent).not.toContain("No messages match");
   });
 
   it("says a capped query matched more than one search ranks", async () => {

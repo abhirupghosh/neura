@@ -9,7 +9,7 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-31'
-last_updated: '2026-09-21'
+last_updated: '2026-10-04'
 last_reviewed_at: '2026-05-31'
 review_due_at: '2026-08-30'
 review_cadence: 90d
@@ -1121,6 +1121,101 @@ re-adding the global constraint will raise if any cross-user duplicate
 has been ingested meanwhile (which is the data the change exists to
 admit), so the previous release cannot be restored without a hand
 de-duplication first. That is the whole reason step 3 is separate.
+
+### 7.4 Migration 026 — the session-digest job's L1 indexes (operator steps)
+
+Telemetry migration `026_session_digest_indexes` builds two indexes the
+hourly digest job reads on the large, live L1 tables:
+`ix_telemetry_session_text_state_family` and the partial
+`ix_telemetry_session_text_family_human`. They are a separate revision from
+025 (the digest tables) so that 025's DDL and its `alembic_version` stamp
+commit together; a `CONCURRENTLY` build has to commit the migration
+transaction first.
+
+Like 014, each build runs under `statement_timeout = 25s` and
+`lock_timeout = 5s`, an already-valid index is left alone, an INVALID
+leftover is dropped, and a build that does not fit is **logged and skipped**
+(`telemetry migration 026: could not build …`) so the deploy proceeds.
+
+The state-family index is **required by the digest job**, not an
+optimisation: without it the job's candidate query rescans the whole state
+table once per touched family. Each run checks for it and, while it is
+missing or INVALID, does only its no-model upkeep and ends with status
+`index_missing` (recorded in `telemetry_productivity_state` under
+`session_digest.last_run`; the backfill script exits 1). Every read the job
+makes is also bounded at 60 s (status `read_timeout`). The partial
+human-unit index only makes the job slower when missing. On a large L1
+corpus, build both by hand before the deploy so the migration finds them
+valid:
+
+```bash
+infisical run -- sh -c 'psql "$TELEMETRY_DATABASE_URL" -c \
+  "CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_telemetry_session_text_state_family
+     ON telemetry_session_text_state (family_root_session_id);"'
+infisical run -- sh -c 'psql "$TELEMETRY_DATABASE_URL" -c \
+  "CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_telemetry_session_text_family_human
+     ON telemetry_session_text (family_root_session_id) WHERE speaker = '"'"'human'"'"';"'
+```
+
+Check validity first. `CREATE INDEX ... IF NOT EXISTS` treats an **INVALID**
+leftover of an interrupted build as existing and only prints a NOTICE, so
+the statements above are a silent no-op until that leftover is dropped:
+
+```bash
+infisical run -- sh -c 'psql "$TELEMETRY_DATABASE_URL" -c \
+  "SELECT c.relname, i.indisvalid
+   FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+   WHERE c.relname IN ('"'"'ix_telemetry_session_text_state_family'"'"',
+                       '"'"'ix_telemetry_session_text_family_human'"'"');"'
+```
+
+For each index that shows `indisvalid = f`, drop it, then rerun its
+`CREATE` above:
+
+```bash
+# ix_telemetry_session_text_state_family is INVALID (the job reports index_missing):
+infisical run -- sh -c 'psql "$TELEMETRY_DATABASE_URL" -c \
+  "DROP INDEX CONCURRENTLY IF EXISTS ix_telemetry_session_text_state_family;"'
+# ix_telemetry_session_text_family_human is INVALID:
+infisical run -- sh -c 'psql "$TELEMETRY_DATABASE_URL" -c \
+  "DROP INDEX CONCURRENTLY IF EXISTS ix_telemetry_session_text_family_human;"'
+```
+
+If the container log carries the `could not build` warning after a deploy,
+or the job's last run says `index_missing`, run the check, the drops and the
+builds above; the digest job resumes on its next hourly run once the
+state-family index is valid.
+
+**Rollback.** Pick the smallest step that does the job:
+
+1. **Stop the digest spend, keep the schema** — unset
+   `TELEMETRY_DIGESTS_ENABLED` on `neura-worker`. The hourly job then only
+   re-scrubs and drops orphaned digests (no model calls); search, the digest
+   API and `get_session_digest` keep serving what is stored. No migration
+   runs.
+2. **Roll the code back past this release** — the previous image's boot
+   command runs `alembic -c alembic_telemetry.ini upgrade head`; with the
+   database stamped at `026_session_digest_indexes`, a revision that image
+   does not know, Alembic fails and the container **refuses to start
+   uvicorn: all of `neura-api` goes down**. So downgrade **from the current
+   image first**, then redeploy the previous one:
+
+   ```bash
+   # From the CURRENT release (its tree knows 025 and 026):
+   infisical run -- uv run alembic -c alembic_telemetry.ini downgrade 024_session_text
+   infisical run -- sh -c 'psql "$TELEMETRY_DATABASE_URL" -c \
+     "SELECT version_num FROM alembic_version;"'   # expect 024_session_text
+   ```
+
+   Use the revision recorded before the deploy if it was not
+   `024_session_text`. The downgrade drops both digest tables
+   (`telemetry_session_digests`, `telemetry_session_digest_state`), the
+   `session_digest.*` keys in `telemetry_productivity_state` and both 026
+   indexes: **every paid digest is lost** and a later re-deploy digests the
+   backlog again (budget accordingly). Only then redeploy the previous image.
+3. **Never `alembic stamp` past 025 by hand.** Stamping back to 024 leaves the
+   tables in place, and 025's `create_table` then fails with
+   `DuplicateTable` on the next forward deploy — which also refuses to boot.
 
 ### Structlog signals
 

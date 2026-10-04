@@ -33,8 +33,9 @@ import {
 import { formatRelative } from "@/lib/format-relative";
 import { cn } from "@/lib/utils";
 
+import { DigestOutcomeBadge } from "./digest-outcome";
 import { sessionHref, toolBadgeClass } from "./session-chrome";
-import { sessionRepoLabel, stripHarnessPrefix } from "./session-title";
+import { sessionDisplayTitle, sessionRepoLabel } from "./session-title";
 import { speakerLabel } from "./speaker-labels";
 
 /** Facets a search carries; the panel owns paging. */
@@ -167,6 +168,7 @@ function FamilySearchResultsBody({
   const coverage: SearchCoverage = {
     staleSessions: Math.max(0, ...responses.map((p) => p.stale_sessions ?? 0)),
     pendingSessions: Math.max(0, ...responses.map((p) => p.pending_sessions ?? 0)),
+    staleDigests: Math.max(0, ...responses.map((p) => p.stale_digests ?? 0)),
     capped: responses.some((p) => p.capped === true),
     indexedThrough: responses.find((p) => p.indexed_through)?.indexed_through ?? null,
   };
@@ -224,7 +226,11 @@ function FamilySearchResultsBody({
             : incomplete
               ? coverage.capped
                 ? `No matches for “${query}” among the messages ranked — add a word to narrow it.`
-                : `No matches for “${query}” yet — some sessions are not indexed yet.`
+                : coverage.staleSessions === 0 &&
+                    coverage.pendingSessions === 0 &&
+                    coverage.staleDigests > 0
+                  ? `No matches for “${query}” yet — some session digests are being re-redacted under newer rules.`
+                  : `No matches for “${query}” yet — some sessions are not indexed yet.`
               : narrowed
                 ? `No messages match “${query}” with these filters.`
                 : `No messages match “${query}”.`;
@@ -336,6 +342,7 @@ function TimedOutNotice({ onRetry }: { onRetry: () => void }) {
 interface SearchCoverage {
   staleSessions: number;
   pendingSessions: number;
+  staleDigests: number;
   capped: boolean;
   indexedThrough: string | null;
 }
@@ -347,7 +354,8 @@ function plural(n: number, one: string, many: string): string {
 /**
  * The search could not see everything in its scope: sessions re-indexing
  * under newer redaction rules, sessions with activity the hourly indexing has
- * not reached (or never indexed), or more matches than one search ranks.
+ * not reached (or never indexed), session digests awaiting re-redaction, or
+ * more matches than one search ranks.
  * Hits shown are real; a miss is not proof of absence.
  */
 function IndexingNotice({ coverage }: { coverage: SearchCoverage }) {
@@ -363,6 +371,11 @@ function IndexingNotice({ coverage }: { coverage: SearchCoverage }) {
   if (coverage.pendingSessions > 0) {
     reasons.push(
       `${plural(coverage.pendingSessions, "session has", "sessions have")} activity not indexed yet`,
+    );
+  }
+  if (coverage.staleDigests > 0) {
+    reasons.push(
+      `${plural(coverage.staleDigests, "session digest is", "session digests are")} being re-redacted under newer rules`,
     );
   }
   const indexedAt = coverage.indexedThrough ? new Date(coverage.indexedThrough) : null;
@@ -405,6 +418,18 @@ export function dedupeFamilies(
   return out;
 }
 
+/**
+ * A hit that matched by its family's digest alone: no matching message, so
+ * no event to link to. The backend marks it with `event_type: "digest"` (and
+ * `seq: -1`) and `digest.matched`; the digest's snippet may still be null.
+ */
+export function isDigestOnlyHit(hit: TelemetryMessageSearchHit): boolean {
+  return (
+    (hit.matches?.length ?? 0) === 0 &&
+    (hit.event_type === "digest" || hit.digest?.matched === true)
+  );
+}
+
 /** A match's identity: one event can yield several matching units. */
 export function matchKey(match: TelemetryFamilyMatch): string {
   return `${match.session_id}:${match.seq}:${match.unit_index ?? 0}`;
@@ -412,12 +437,20 @@ export function matchKey(match: TelemetryFamilyMatch): string {
 
 function FamilyHitCard({ hit, query }: { hit: TelemetryMessageSearchHit; query: string }) {
   const { session } = hit;
-  const { title } = stripHarnessPrefix(session.first_prompt_preview);
+  const { title, fromDigest, prompt } = sessionDisplayTitle(session);
   const lastEventAt = session.last_event_at ? new Date(session.last_event_at) : null;
+  // The digest matched the query: show its snippet when it has one. A family
+  // can match by its digest alone (no matching message, flagged by the
+  // backend's digest marker — not by the snippet, which may be absent), and
+  // then there is no event to jump to.
+  const digestMatch = hit.digest?.matched && hit.digest.snippet ? hit.digest : null;
+  const digestOnly = isDigestOnlyHit(hit);
   const matches: TelemetryFamilyMatch[] =
     hit.matches && hit.matches.length > 0
       ? hit.matches
-      : [
+      : digestOnly
+        ? []
+        : [
           {
             session_id: session.id,
             seq: hit.seq,
@@ -435,8 +468,15 @@ function FamilyHitCard({ hit, query }: { hit: TelemetryMessageSearchHit; query: 
   // "count - 1 subagents" was off by one whenever only subagents matched.
   const matchedSessions = Math.max(1, hit.session_count ?? 1);
   const extraMatches = Math.max(0, hit.match_count - matches.length);
-  // The title opens the root: carry its best match's words.
-  const lead = matches.find((m) => m.is_root) ?? matches[0];
+  // The title and the digest row open the root: carry its best match's
+  // words. A digest-only hit has no match, so it carries the digest's words.
+  const lead: Pick<TelemetryFamilyMatch, "snippet" | "highlights"> | undefined =
+    matches.find((m) => m.is_root) ??
+    matches[0] ??
+    (digestMatch
+      ? { snippet: digestMatch.snippet ?? "", highlights: digestMatch.highlights }
+      : undefined);
+  const sessionQuery = lead ? linkQuery(lead, query) : query;
 
   return (
     <article
@@ -467,15 +507,36 @@ function FamilyHitCard({ hit, query }: { hit: TelemetryMessageSearchHit; query: 
           {sessionRepoLabel(session)}
         </span>
       </div>
-      <Link
-        href={`${sessionHref(session)}?q=${encodeURIComponent(linkQuery(lead, query))}`}
-        className="block truncate text-sm font-medium text-foreground hover:underline"
-        data-testid="search-hit-title"
-      >
-        {title || (
-          <span className="font-normal italic text-muted-foreground">(no prompt captured)</span>
+      <div className="flex min-w-0 items-center gap-2">
+        <Link
+          href={`${sessionHref(session)}?q=${encodeURIComponent(sessionQuery)}`}
+          className="block min-w-0 truncate text-sm font-medium text-foreground hover:underline"
+          title={fromDigest && prompt ? `Prompt: ${prompt}` : undefined}
+          data-testid="search-hit-title"
+        >
+          {title || (
+            <span className="font-normal italic text-muted-foreground">(no prompt captured)</span>
+          )}
+        </Link>
+        {fromDigest && session.digest_outcome && (
+          <DigestOutcomeBadge outcome={session.digest_outcome} />
         )}
-      </Link>
+      </div>
+      {digestMatch && (
+        <Link
+          href={`${sessionHref(session)}?q=${encodeURIComponent(sessionQuery)}`}
+          className="mt-2 flex min-w-0 items-start gap-2 rounded-md px-1.5 py-1 text-sm hover:bg-accent/50"
+          data-testid="search-hit-digest"
+        >
+          <Badge variant="secondary" className="mt-0.5 shrink-0 text-[10px]">
+            Digest
+          </Badge>
+          <span className="line-clamp-2 min-w-0 flex-1 break-words text-muted-foreground">
+            {renderHighlights(digestMatch.snippet ?? "", digestMatch.highlights, query)}
+          </span>
+        </Link>
+      )}
+      {matches.length > 0 && (
       <ul className="mt-2 space-y-1">
         {matches.map((match) => (
           <li key={matchKey(match)}>
@@ -499,6 +560,7 @@ function FamilyHitCard({ hit, query }: { hit: TelemetryMessageSearchHit; query: 
           </li>
         ))}
       </ul>
+      )}
       {extraMatches > 0 && (
         <p className="mt-1 pl-1.5 text-[11px] text-muted-foreground">
           {extraMatches} more matching message{extraMatches === 1 ? "" : "s"} in this session

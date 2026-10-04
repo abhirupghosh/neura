@@ -101,6 +101,7 @@ def test_workbench_registers_four_knowledge_tools() -> None:
         "list_artifacts",
         "get_artifact",
         "search_transcripts",
+        "get_session_digest",
     }
 
 
@@ -118,6 +119,7 @@ def test_tools_use_spec_annotations_not_capability_bags() -> None:
         "list_artifacts",
         "get_artifact",
         "search_transcripts",
+        "get_session_digest",
     }
     for tool in mcp._tool_manager.list_tools():
         ann = tool.annotations

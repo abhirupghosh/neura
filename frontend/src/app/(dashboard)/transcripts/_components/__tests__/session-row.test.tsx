@@ -731,3 +731,21 @@ describe("SessionRow — owner (team scope)", () => {
     expect(meta().querySelector("[data-testid='session-row-owner']")).toBeNull();
   });
 });
+
+describe("SessionRow — digest title", () => {
+  it("shows the family digest's title, with the prompt in the tooltip", async () => {
+    await mount(
+      <SessionRow session={makeRow({ digest_title: "Repair the alembic head" })} />,
+    );
+    const link = container.querySelector<HTMLElement>("[data-testid='transcripts-session-link']");
+    expect(link?.textContent).toBe("Repair the alembic head");
+    expect(link?.getAttribute("title")).toContain("Prompt: Fix the failing telemetry test");
+  });
+
+  it("keeps the prompt as the title when there is no digest", async () => {
+    await mount(<SessionRow session={makeRow()} />);
+    const link = container.querySelector<HTMLElement>("[data-testid='transcripts-session-link']");
+    expect(link?.textContent).toBe("Fix the failing telemetry test");
+    expect(link?.getAttribute("title")).not.toContain("Prompt:");
+  });
+});

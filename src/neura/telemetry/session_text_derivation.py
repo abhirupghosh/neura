@@ -170,7 +170,7 @@ def _real(at: datetime | None) -> bool:
     return at is not None and at > REAL_START
 
 
-def _is_connection_error(exc: BaseException) -> bool:
+def is_connection_error(exc: BaseException) -> bool:
     """The connection itself is gone: every later statement on it fails too.
 
     Re-raised instead of recorded per session, so a failover ends the run with
@@ -582,8 +582,12 @@ ON CONFLICT (session_id) DO UPDATE SET
 """
 
 
-async def _bound_transaction(conn: Any) -> None:
-    """Statement-level bounds for the transaction just opened."""
+async def bound_write_transaction(conn: Any) -> None:
+    """Statement-level bounds (lock and statement timeouts) for the transaction just opened.
+
+    Shared with :mod:`neura.telemetry.session_digest_derivation`, whose writes
+    take the same bounds.
+    """
     await conn.execute(f"SET LOCAL lock_timeout = '{WRITE_LOCK_TIMEOUT}'")
     await conn.execute(f"SET LOCAL statement_timeout = '{WRITE_STATEMENT_TIMEOUT}'")
 
@@ -629,7 +633,7 @@ async def reset_projection(conn: Any, s: TextSession, root: FamilyRoot) -> None:
     starting over (or keeping rows from the old rules).
     """
     async with conn.transaction():
-        await _bound_transaction(conn)
+        await bound_write_transaction(conn)
         await conn.execute("DELETE FROM telemetry_session_text WHERE session_id = $1::uuid", s.id)
         await _upsert_state(conn, s, root, -1, final=False, recount=True)
 
@@ -643,7 +647,7 @@ async def purge_stale_rows(conn: Any, session_id: str) -> bool:
     the retry (or the next backfill) projects it from scratch.
     """
     async with conn.transaction():
-        await _bound_transaction(conn)
+        await bound_write_transaction(conn)
         stale = await conn.fetchval(
             "UPDATE telemetry_session_text_state SET projected_seq = -1, units = 0, "
             "redaction_hits = 0, rule_version = $2 "
@@ -685,7 +689,7 @@ class PageWrite:
 async def write_page(conn: Any, s: TextSession, root: FamilyRoot, page: PageWrite) -> None:
     """Apply one page atomically: drops, units, session columns, state."""
     async with conn.transaction():
-        await _bound_transaction(conn)
+        await bound_write_transaction(conn)
         if page.drop_seqs:
             await conn.execute(
                 "DELETE FROM telemetry_session_text WHERE session_id = $1::uuid "
@@ -936,7 +940,7 @@ async def project_session_batch(
         copied = await load_copied_seqs(conn, sessions)
         stored = await load_stored_seqs(conn, copied)
     except Exception as exc:
-        if _is_connection_error(exc):
+        if is_connection_error(exc):
             raise
         # One failing batch read must not sink the run: queue the batch.
         logger.warning("session_text.batch_read_failed", sessions=len(session_ids), exc_info=True)
@@ -962,7 +966,7 @@ async def project_session_batch(
                 deadline=deadline,
             )
         except Exception as exc:
-            if _is_connection_error(exc):
+            if is_connection_error(exc):
                 raise
             result.errors += 1
             result.failed.add(s.id)
