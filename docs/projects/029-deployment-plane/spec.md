@@ -1,6 +1,6 @@
 ---
 doc_id: projects.029-deployment-plane.spec
-title: "029 — Deployment Plane"
+title: 029 — Deployment Plane
 section: projects
 type: spec
 doc_kind: feature_spec
@@ -10,11 +10,18 @@ owners:
 - team: platform
 created_at: '2026-08-05'
 last_updated: '2026-08-05'
-last_reviewed_at: null
+last_reviewed_at: '2026-08-05'
 review_due_at: '2026-08-19'
 review_cadence: 14d
-human_summary: Reposition Neura as a deployment plane — multi-repo projects with GitHub Issues/PRs, MCP artifacts, agent chat, and Hookdeck/preview deploy status — while aggressively deleting legacy product surfaces (boards, design-system UI, intelligence, coding harness, automations).
-machine_summary: Product-scope and cleanup series for Neura as deployment plane. First-class surfaces are GitHub Issues+PRs+comments, MCP workbench artifacts, multi-repo projects, agent chat, plus Hookdeck/Railway preview status (Vercel/Planetscale/Xata later). Keep sales, todos, transcripts, hosted docs+share. Delete design-system product, intelligence/org-brain, boards chrome, coding harness, browser tests, automations/briefs. PR0 strips global nav and project tabs only; later PRs delete packages. design_system Postgres schema is not dropped early; MCP unregister gated on dss write path.
+human_summary: Reposition Neura as a deployment plane — multi-repo projects with GitHub Issues/PRs, MCP
+  artifacts, agent chat, and Hookdeck/preview deploy status — while aggressively deleting legacy product
+  surfaces (boards, design-system UI, intelligence, coding harness, automations).
+machine_summary: Product-scope and cleanup series for Neura as deployment plane. First-class surfaces
+  are GitHub Issues+PRs+comments, MCP workbench artifacts, multi-repo projects, agent chat, plus Hookdeck/Railway
+  preview status (Vercel/Planetscale/Xata later). Keep sales, todos, transcripts, hosted docs+share. Delete
+  design-system product, intelligence/org-brain, boards chrome, coding harness, browser tests, automations/briefs.
+  PR0 strips global nav and project tabs only; later PRs delete packages. design_system Postgres schema
+  is not dropped early; MCP unregister gated on dss write path.
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -40,8 +47,10 @@ related_docs:
   - decisions.0026-multi-repo-projects
   - runbooks.railway-preview-envs
 disclosure_group: project
+source_paths:
+  md: docs/projects/029-deployment-plane/spec.md
 metadata_quality:
-  state: agent_generated
+  state: needs_human_review
   inferred_from:
   - approved deployment-plane cleanup plan (session 019fd395)
   review_required_fields:
@@ -51,10 +60,19 @@ changelog:
 - date: '2026-08-05'
   author: grok-build
   change_type: created
-  summary: Scaffolded product-scope spec and cleanup PR series for deployment-plane repositioning; PR0 nav strip.
+  summary: Scaffolded product-scope spec and cleanup PR series for deployment-plane repositioning; PR0
+    nav strip.
   content_changed: true
   reviewers: []
   related_pr: null
+- date: '2026-10-03'
+  author: docs-metadata-backfill
+  change_type: metadata_backfill
+  summary: Completed frontmatter to the DocMetadata contract when the HTML twin registry was removed;
+    metadata is inferred and needs human review.
+  content_changed: false
+  reviewers: []
+  related_pr: '407'
 ---
 
 # 029 — Deployment Plane

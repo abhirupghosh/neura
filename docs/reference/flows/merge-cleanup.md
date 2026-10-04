@@ -39,7 +39,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/reference/flows/merge-cleanup.md
-  html: docs/reference/flows/merge-cleanup.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -62,8 +61,6 @@ changelog:
 ---
 
 # Merge Cleanup Flow
-
-> **Companion HTML:** [merge_cleanup.html](merge_cleanup.html)
 
 `MergeCleanupFlow` lives in [`src/neura/flows/merge_cleanup.py`][src]. It implements `FlowDefinition.run` and is
 dispatched by `webhook_fanout` or the orchestrator when its `event_filter` matches a

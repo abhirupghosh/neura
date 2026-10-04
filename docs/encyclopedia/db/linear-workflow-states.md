@@ -37,7 +37,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/encyclopedia/db/linear-workflow-states.md
-  html: docs/encyclopedia/db/linear-workflow-states.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -60,8 +59,6 @@ changelog:
 ---
 
 # `linear_workflow_states` table
-
-> **Companion HTML:** [linear_workflow_states.html](linear_workflow_states.html)
 
 Local cache of Linear workflow states per team. Rows are upserted on read-through and via Linear webhooks; staleness is acceptable — clients re-read on demand.
 

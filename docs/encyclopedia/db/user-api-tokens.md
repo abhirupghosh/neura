@@ -14,8 +14,8 @@ last_reviewed_at: '2026-08-14'
 review_due_at: '2026-11-14'
 review_cadence: 90d
 human_summary: Hashed personal API tokens. One user may hold up to 10 active rows.
-machine_summary: Migration 071 creates user_api_tokens. SHA-256 of the raw bearer
-  is the unique lookup key. Auth joins this table from UserRepository.get_by_api_token.
+machine_summary: Migration 071 creates user_api_tokens. SHA-256 of the raw bearer is the unique lookup
+  key. Auth joins this table from UserRepository.get_by_api_token.
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -38,6 +38,33 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/encyclopedia/db/user-api-tokens.md
+metadata_quality:
+  state: needs_human_review
+  inferred_from:
+  - existing frontmatter
+  - document body
+  - git history
+  review_required_fields:
+  - owners
+  - systems
+  - related_docs
+  - machine_summary
+changelog:
+- date: '2026-08-14'
+  author: abhirup
+  change_type: created
+  summary: Created document (date from git history).
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-10-03'
+  author: docs-metadata-backfill
+  change_type: metadata_backfill
+  summary: Completed frontmatter to the DocMetadata contract when the HTML twin registry was removed;
+    metadata is inferred and needs human review.
+  content_changed: false
+  reviewers: []
+  related_pr: '407'
 ---
 
 # `user_api_tokens` table

@@ -35,7 +35,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/runbooks/CLAUDE.md
-  html: docs/runbooks/CLAUDE.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -131,8 +130,8 @@ Neura's operational runbooks. Each follows the 4-section template (Scope / Alert
 
 | Doc | Read when… |
 |---|---|
-| [docs-cli-agent-index.md](docs-cli-agent-index.md) | You're validating, building, or querying the paired-docs index via `uv run neura docs ...`. |
-| [docs-ci-gate.md](docs-ci-gate.md) | The `docs` job in CI is red, or you need to recover from a stale `docs/_agent/` index or a missing pair. |
+| [docs-cli-agent-index.md](docs-cli-agent-index.md) | You're validating, building, or querying the docs agent index via `uv run neura docs ...`. |
+| [docs-ci-gate.md](docs-ci-gate.md) | The `docs` job in CI is red, or you need to recover from a stale `docs/_agent/` index. |
 
 ## Filing rules
 

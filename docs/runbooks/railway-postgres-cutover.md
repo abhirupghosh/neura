@@ -75,7 +75,6 @@ order: 40
 summary: Current Railway runbook for operating Neura on Postgres and pgvector, including service env vars, migrations, smoke tests, recovery, and cleanup gates.
 source_paths:
   md: docs/runbooks/railway-postgres-cutover.md
-  html: docs/runbooks/railway-postgres-cutover.html
 ---
 
 # Railway Postgres Cutover Runbook

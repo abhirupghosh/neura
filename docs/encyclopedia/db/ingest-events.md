@@ -38,7 +38,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/encyclopedia/db/ingest-events.md
-  html: docs/encyclopedia/db/ingest-events.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -61,8 +60,6 @@ changelog:
 ---
 
 # `ingest_events` table
-
-> **Companion HTML:** [ingest_events.html](ingest_events.html)
 
 Append-only ingestion event log — what arrived (Slack message, GitHub PR, Linear issue, meeting transcript) before being projected into entities/facts.
 

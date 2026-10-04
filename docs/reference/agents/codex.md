@@ -41,7 +41,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/reference/agents/codex.md
-  html: docs/reference/agents/codex.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -64,8 +63,6 @@ changelog:
 ---
 
 # Codex Backend
-
-> **Companion HTML:** [codex.html](codex.html)
 
 `CodexAppServerAgent` in [`src/neura/agents/codex_app_server.py`][src] drives the
 OpenAI `codex app-server` subprocess.

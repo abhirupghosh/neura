@@ -37,7 +37,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/encyclopedia/db/agent-actions.md
-  html: docs/encyclopedia/db/agent-actions.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -60,8 +59,6 @@ changelog:
 ---
 
 # `agent_actions` table
-
-> **Companion HTML:** [agent_actions.html](agent_actions.html)
 
 Append-only audit trail of agent actions: tool calls, file edits, sub-agent dispatches. Powers replay + post-run analysis.
 

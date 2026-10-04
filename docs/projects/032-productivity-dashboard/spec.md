@@ -1,3 +1,76 @@
+---
+doc_id: projects.032-productivity-dashboard
+title: 032 — Productivity dashboard
+section: projects
+type: spec
+doc_kind: project_spec
+status: current
+sync_mode: manual
+owners:
+- team: platform
+created_at: '2026-09-24'
+last_updated: '2026-09-24'
+last_reviewed_at: '2026-09-24'
+review_due_at: '2026-12-23'
+review_cadence: 90d
+human_summary: Live /productivity pages that show each user their own AI-assisted engineering effort and
+  output over time, with admins able to view any user or the whole org; replaces the offline team-productivity-report
+  workbook.
+machine_summary: 'Project 032 spec: /api/productivity endpoints scoped to the caller (admin-only cross-user
+  and org rollup, reusing the fail-closed telemetry capabilities check), prompt classification from src/neura/telemetry/prompt_classifier.py,
+  data model, /productivity UI with customisable charts, and the frozen API contract v1.'
+source_of_truth: markdown_frontmatter
+generated_from: null
+audiences:
+- engineer
+- agent
+- reviewer
+systems:
+- telemetry
+- productivity
+- frontend
+related_docs:
+  implements: []
+  depends_on:
+  - decisions.0023-telemetry-analytics-substrate
+  governed_by: []
+  verified_by: []
+  supersedes: []
+  superseded_by: []
+  related_to:
+  - projects.033-prompt-quality-and-rework
+disclosure_group: project
+source_paths:
+  md: docs/projects/032-productivity-dashboard/spec.md
+metadata_quality:
+  state: needs_human_review
+  inferred_from:
+  - document body
+  - git history
+  review_required_fields:
+  - owners
+  - systems
+  - related_docs
+  - machine_summary
+  - last_reviewed_at
+changelog:
+- date: '2026-09-24'
+  author: abhirup
+  change_type: created
+  summary: Created document (date from git history).
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-10-03'
+  author: docs-metadata-backfill
+  change_type: metadata_backfill
+  summary: Completed frontmatter to the DocMetadata contract when the HTML twin registry was removed;
+    metadata is inferred and needs human review.
+  content_changed: false
+  reviewers: []
+  related_pr: '407'
+---
+
 # 032 — Productivity dashboard
 
 ## Goal

@@ -37,7 +37,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/encyclopedia/tools-and-skills.md
-  html: docs/encyclopedia/tools-and-skills.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -60,8 +59,6 @@ changelog:
 ---
 
 # Tools & Skills — Glossary
-
-> **Companion HTML:** [tools-and-skills.html](tools-and-skills.html)
 
 Glossary for the tool + skill subsystem. Code lives in
 [`src/neura/tools/`][tools] and [`src/neura/skills/`][skills].

@@ -52,7 +52,6 @@ recommended_next_docs:
 disclosure_group: reference
 source_paths:
   md: docs/architecture/agent-orchestration.md
-  html: docs/architecture/agent-orchestration.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -70,8 +69,6 @@ summary: "End-to-end architecture of agent orchestration — schema, MCP, Linear
 ---
 
 # Agent Orchestration — Architecture
-
-> **Companion HTML:** [agent-orchestration.html](agent-orchestration.html)
 
 Project [013 — MCP Ticket Orchestration](../projects/013-mcp-ticket-orchestration/spec.md) turns Linear tickets into the coordination substrate for scattered Claude Code + Codex agents. This document is the system map: every component, where it lives in the codebase, and how the pieces talk to each other.
 

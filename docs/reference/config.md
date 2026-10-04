@@ -40,7 +40,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/reference/config.md
-  html: docs/reference/config.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -63,8 +62,6 @@ changelog:
 ---
 
 # Config
-
-> **Companion HTML:** [config.html](config.html)
 
 Every environment variable neura reads. `Settings` is a Pydantic BaseSettings
 class in [`src/neura/config.py`][src]; in dev it reads from `.env`; in prod

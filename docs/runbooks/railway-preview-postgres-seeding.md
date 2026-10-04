@@ -36,7 +36,6 @@ related_docs:
 disclosure_group: procedure
 source_paths:
   md: docs/runbooks/railway-preview-postgres-seeding.md
-  html: docs/runbooks/railway-preview-postgres-seeding.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []

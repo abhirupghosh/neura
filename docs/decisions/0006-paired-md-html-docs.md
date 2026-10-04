@@ -4,7 +4,7 @@ title: 0006. Paired MD/HTML Docs + .docs-pairs.yaml Manifest
 section: decisions
 type: adr
 doc_kind: adr_madr
-status: accepted
+status: superseded
 sync_mode: manual
 owners:
 - team: platform
@@ -43,7 +43,6 @@ related_docs:
 disclosure_group: decisions
 source_paths:
   md: docs/decisions/0006-paired-md-html-docs.md
-  html: docs/decisions/0006-paired-md-html-docs.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -72,9 +71,11 @@ summary: Architecture decision — every doc is a paired MD+HTML artifact tracke
 
 # 0006. Paired MD/HTML Docs + `.docs-pairs.yaml` Manifest
 
-> **Companion HTML:** [0006-paired-md-html-docs.html](0006-paired-md-html-docs.html)
-
-- Status: accepted
+- Status: superseded — by the org docs standard (`abhirupghosh/agent-skills`
+  `standards/docs-standards.md` §2 and §7.1): markdown is the only authored
+  surface, HTML is generated output only, and pair registries are banned. The
+  HTML twins and `.docs-pairs.yaml` were deleted; `neura docs` now discovers
+  markdown under `docs/` from the file tree. The record below is kept as history.
 - Decision date: 2026-Q1 (docs platform inception, adopted from pepper exemplar)
 - Deciders: @abhirup
 - Historical ticket: tracked under project 012 (this overhaul) and pepper's `docs-enhancements` exemplar

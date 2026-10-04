@@ -40,7 +40,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/reference/flows/pr-comment-reviewer.md
-  html: docs/reference/flows/pr-comment-reviewer.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -63,8 +62,6 @@ changelog:
 ---
 
 # PR Comment Reviewer Flow
-
-> **Companion HTML:** [pr_comment_reviewer.html](pr_comment_reviewer.html)
 
 `PRCommentReviewerFlow` lives in [`src/neura/flows/pr_comment_reviewer.py`][src]. It implements `FlowDefinition.run` and is
 dispatched by `webhook_fanout` or the orchestrator when its `event_filter` matches a

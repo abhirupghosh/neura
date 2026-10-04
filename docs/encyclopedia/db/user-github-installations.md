@@ -38,7 +38,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/encyclopedia/db/user-github-installations.md
-  html: docs/encyclopedia/db/user-github-installations.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -61,8 +60,6 @@ changelog:
 ---
 
 # `user_github_installations` table
-
-> **Companion HTML:** [user_github_installations.html](user_github_installations.html)
 
 Binds users to the GitHub App installations they can act through. `is_primary` marks the default installation used when the user has more than one.
 

@@ -1,6 +1,6 @@
 ---
 doc_id: projects.027-multi-tenancy-and-hermes.decision-readiness
-title: "027. Unified Neura Intelligence Decision Readiness"
+title: 027. Unified Neura Intelligence Decision Readiness
 section: projects
 type: decision-readiness
 doc_kind: project_note
@@ -10,12 +10,15 @@ owners:
 - team: platform
 created_at: '2026-06-16'
 last_updated: '2026-06-19'
-last_reviewed_at: null
+last_reviewed_at: '2026-06-19'
 review_due_at: '2026-06-22'
 review_cadence: 7d
-human_summary: Decision packet recording resolved human approvals in the unified Neura intelligence PR.
-machine_summary: Summarizes the Neura-native Slack, web, and API evidence for approved schedule adoption and memory data residency, without exposing backing provider names in product surfaces.
+human_summary: 'Decision packet recording the resolved human approvals (schedule adoption, memory data
+  residency) for the unified Neura intelligence work in PR #289.'
+machine_summary: Summarizes the Neura-native Slack, web, and API evidence for approved schedule adoption
+  and memory data residency, without exposing backing provider names in product surfaces.
 source_of_truth: markdown_frontmatter
+generated_from: null
 audiences:
 - engineer
 - architect
@@ -41,6 +44,36 @@ related_docs:
   - projects.027-multi-tenancy-and-hermes.meeting-content-model
   - projects.027-multi-tenancy-and-hermes.rollout-readiness
 disclosure_group: project
+source_paths:
+  md: docs/projects/027-multi-tenancy-and-hermes/decision-readiness.md
+metadata_quality:
+  state: needs_human_review
+  inferred_from:
+  - existing frontmatter
+  - document body
+  - git history
+  review_required_fields:
+  - owners
+  - systems
+  - related_docs
+  - machine_summary
+  - last_reviewed_at
+changelog:
+- date: '2026-06-16'
+  author: abhirup
+  change_type: created
+  summary: Created document (date from git history).
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-10-03'
+  author: docs-metadata-backfill
+  change_type: metadata_backfill
+  summary: Completed frontmatter to the DocMetadata contract when the HTML twin registry was removed;
+    metadata is inferred and needs human review.
+  content_changed: false
+  reviewers: []
+  related_pr: '407'
 ---
 
 # 027. Unified Neura Intelligence Decision Readiness

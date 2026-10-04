@@ -87,12 +87,9 @@ locked_by: docs/designs/neura-org-brain.md#/plan-eng-review-decisions-rev-6-lock
 last_reviewed: '2026-05-20'
 source_paths:
   md: docs/architecture/postgres-cutover.md
-  html: docs/architecture/postgres-cutover.html
 ---
 
 # Postgres Cutover Design: Current State and Historical Plan
-
-> **Companion HTML:** [postgres-cutover.html](postgres-cutover.html)
 
 ## Components
 

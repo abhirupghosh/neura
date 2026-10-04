@@ -41,7 +41,6 @@ recommended_next_docs:
 disclosure_group: reference
 source_paths:
   md: docs/architecture/observability.md
-  html: docs/architecture/observability.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -66,8 +65,6 @@ summary: "Architecture of tracing (Langfuse), structured logs, chat feedback, Se
 ---
 
 # Observability Architecture
-
-> **Companion HTML:** [observability.html](observability.html)
 
 Neura traces every agent call and chat turn through Langfuse (commit
 c0300fe established this per [ADR-0007][adr7]) and logs everything else

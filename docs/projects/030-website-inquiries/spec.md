@@ -43,7 +43,6 @@ related_docs:
 disclosure_group: overview
 source_paths:
   md: docs/projects/030-website-inquiries/spec.md
-  html: docs/projects/030-website-inquiries/spec.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -82,7 +81,6 @@ summary: Marketing-site lead ingest — HMAC webhook into a plain website_inquir
 
 # 030 — Website Inquiries
 
-> **Companion HTML:** [spec.html](spec.html)
 > **Governing ADR:** [0028 — Website inquiry ingest](../../decisions/0028-website-inquiry-ingest.md)
 > **API reference:** [POST /webhook/website-inquiry](../../api/webhook-website-inquiry.md)
 

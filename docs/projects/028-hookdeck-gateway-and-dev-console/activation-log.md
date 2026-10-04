@@ -1,6 +1,6 @@
 ---
 doc_id: projects.028-hookdeck-gateway-and-dev-console.activation-log
-title: "028. Activation Log — Hookdeck Gateway"
+title: 028. Activation Log — Hookdeck Gateway
 section: projects
 type: log
 doc_kind: project_log
@@ -13,8 +13,11 @@ last_updated: '2026-08-04'
 last_reviewed_at: '2026-08-04'
 review_due_at: '2026-11-04'
 review_cadence: 90d
-human_summary: Chronological record of the project-028 phase-1 activation — what was provisioned, verified, and cut over, with the evidence for each step.
-machine_summary: Activation log for the Hookdeck gateway (project 028 phase 1). Records PR merges (305/306/307), Hookdeck source/connection setup, secret provisioning, prod trust-path verification, GitHub App webhook URL cutover, and the preview fan-out E2E validation.
+human_summary: Chronological record of the project-028 phase-1 activation — what was provisioned, verified,
+  and cut over, with the evidence for each step.
+machine_summary: Activation log for the Hookdeck gateway (project 028 phase 1). Records PR merges (305/306/307),
+  Hookdeck source/connection setup, secret provisioning, prod trust-path verification, GitHub App webhook
+  URL cutover, and the preview fan-out E2E validation.
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -34,10 +37,19 @@ related_docs:
   related_to:
   - runbooks.hookdeck-preview-webhooks
 disclosure_group: project
+source_paths:
+  md: docs/projects/028-hookdeck-gateway-and-dev-console/activation-log.md
 metadata_quality:
-  state: agent_generated
-  inferred_from: []
-  review_required_fields: []
+  state: needs_human_review
+  inferred_from:
+  - existing frontmatter
+  - document body
+  - git history
+  review_required_fields:
+  - owners
+  - systems
+  - related_docs
+  - machine_summary
 changelog:
 - date: '2026-08-04'
   author: claude-code
@@ -46,6 +58,14 @@ changelog:
   content_changed: true
   reviewers: []
   related_pr: null
+- date: '2026-10-03'
+  author: docs-metadata-backfill
+  change_type: metadata_backfill
+  summary: Completed frontmatter to the DocMetadata contract when the HTML twin registry was removed;
+    metadata is inferred and needs human review.
+  content_changed: false
+  reviewers: []
+  related_pr: '407'
 ---
 
 # 028 Activation Log — Hookdeck Gateway (Phase 1)

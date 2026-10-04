@@ -42,7 +42,6 @@ related_docs:
 disclosure_group: overview
 source_paths:
   md: docs/projects/001-postgres-cutover/spec.md
-  html: docs/projects/001-postgres-cutover/spec.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -68,7 +67,6 @@ summary: Postgres cutover (from MySQL) — shipped across PRs #66-#69. Applicati
 
 # 001. Postgres Cutover (from MySQL)
 
-> **Companion HTML:** [spec.html](spec.html)
 > **Companion artifact:** [changelog.md](changelog.md) — historical Phase 0a PR-by-PR notes with current-state correction table.
 
 ## Problem

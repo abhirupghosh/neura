@@ -37,7 +37,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/encyclopedia/db/entities.md
-  html: docs/encyclopedia/db/entities.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -60,8 +59,6 @@ changelog:
 ---
 
 # `entities` table
-
-> **Companion HTML:** [entities.html](entities.html)
 
 Canonical org-brain entity rows — person, org, repo, identity, etc. Tenant-scoped.
 

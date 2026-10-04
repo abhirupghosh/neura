@@ -36,7 +36,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/encyclopedia/agents.md
-  html: docs/encyclopedia/agents.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -59,8 +58,6 @@ changelog:
 ---
 
 # Agents — Glossary
-
-> **Companion HTML:** [agents.html](agents.html)
 
 Domain glossary for the agent subsystem. Code lives in
 [`src/neura/agents/`][agents]. Governed by [ADR-0002][adr2]. For the

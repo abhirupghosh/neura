@@ -37,7 +37,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/encyclopedia/db/entity-audit-log.md
-  html: docs/encyclopedia/db/entity-audit-log.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -60,8 +59,6 @@ changelog:
 ---
 
 # `entity_audit_log` table
-
-> **Companion HTML:** [entity_audit_log.html](entity_audit_log.html)
 
 Append-only audit trail for entity writes (who/what/when).
 

@@ -41,7 +41,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/api/auth.md
-  html: docs/api/auth.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -64,8 +63,6 @@ changelog:
 ---
 
 # Auth Router — Better Auth surface
-
-> **Companion HTML:** [auth.html](auth.html)
 
 Better Auth surface plus the bcrypt `/api/auth/login` endpoint. Issues session
 cookies; downstream routers accept session OR bearer.

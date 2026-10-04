@@ -37,7 +37,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/encyclopedia/mcp.md
-  html: docs/encyclopedia/mcp.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -60,8 +59,6 @@ changelog:
 ---
 
 # MCP — Glossary
-
-> **Companion HTML:** [mcp.html](mcp.html)
 
 Glossary for the Model Context Protocol layer. Code lives in
 [`src/neura/mcp/`][mcp] (client side) and the FastMCP mount helpers in

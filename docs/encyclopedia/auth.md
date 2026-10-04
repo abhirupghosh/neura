@@ -39,7 +39,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/encyclopedia/auth.md
-  html: docs/encyclopedia/auth.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -62,8 +61,6 @@ changelog:
 ---
 
 # Auth — Glossary
-
-> **Companion HTML:** [auth.html](auth.html)
 
 Glossary for auth and tenancy. Code lives in [`src/neura/auth/`][auth]
 and [`src/neura/server/auth_routes.py`][auth_routes]. Governed by

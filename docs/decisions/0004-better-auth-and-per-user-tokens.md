@@ -48,7 +48,6 @@ related_docs:
 disclosure_group: decisions
 source_paths:
   md: docs/decisions/0004-better-auth-and-per-user-tokens.md
-  html: docs/decisions/0004-better-auth-and-per-user-tokens.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -76,8 +75,6 @@ summary: Architecture decision — Better Auth handles browser sessions, per-use
 ---
 
 # 0004. Better Auth + Per-User Tokens
-
-> **Companion HTML:** [0004-better-auth-and-per-user-tokens.html](0004-better-auth-and-per-user-tokens.html)
 
 - Status: accepted
 - Decision date: 2025-12 (per-user API tokens, commit `cd3c0dc`); Better Auth landed Q1 2026

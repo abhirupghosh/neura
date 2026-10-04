@@ -38,7 +38,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/encyclopedia/db/conversations.md
-  html: docs/encyclopedia/db/conversations.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -61,8 +60,6 @@ changelog:
 ---
 
 # `conversations` table
-
-> **Companion HTML:** [conversations.html](conversations.html)
 
 One row per chat session. A conversation lives inside a project; the title + last_message_at are denormalized for cheap list views.
 

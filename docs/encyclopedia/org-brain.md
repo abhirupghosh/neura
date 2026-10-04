@@ -38,7 +38,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/encyclopedia/org-brain.md
-  html: docs/encyclopedia/org-brain.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -61,8 +60,6 @@ changelog:
 ---
 
 # Org Brain — Glossary
-
-> **Companion HTML:** [org-brain.html](org-brain.html)
 
 Glossary for the org-brain subsystem. Architecture and full product
 plan: [`org-brain.md`](../architecture/org-brain.md). Code spans
