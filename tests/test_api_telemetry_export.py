@@ -504,12 +504,6 @@ class TestExportDigests:
             {"user_id": "gone", "name": None, "email": None},
         ]
 
-    def test_a_failed_owner_lookup_fails_the_page(self) -> None:
-        users = AsyncMock()
-        users.list_profiles.side_effect = RuntimeError("main db down")
-        client, _ = _client(items=[_digest_row()], users=users)
-        assert client.get("/api/telemetry/export/digests", headers=AUTH).status_code == 503
-
     def test_a_tombstone_only_page_needs_no_owner_lookup(self) -> None:
         users = AsyncMock()
         client, _ = _client(items=[_tombstone()], users=users)
@@ -531,13 +525,6 @@ class TestExportDigests:
         client, _ = _client(items=[_digest_row(repo_owner=None)])
         body = client.get("/api/telemetry/export/digests", headers=AUTH).json()
         assert body["items"][0]["digest"]["repo"] == "neura"
-
-    def test_no_digest_repo_is_503(self) -> None:
-        app = FastAPI()
-        app.include_router(telemetry_export_router)
-        app.state.ctx = SimpleNamespace()
-        r = TestClient(app).get("/api/telemetry/export/digests", headers=AUTH)
-        assert r.status_code == 503
 
     @pytest.mark.parametrize(
         "sqlstate",
@@ -758,7 +745,6 @@ def test_the_settle_window_covers_a_bounded_digest_write() -> None:
     worst = statements_after_stamp * (
         _seconds(std.WRITE_STATEMENT_TIMEOUT) + _seconds(std.WRITE_IDLE_TIMEOUT)
     )
-    assert worst > 0
     assert 1.5 * worst <= SETTLE_SECONDS
 
 

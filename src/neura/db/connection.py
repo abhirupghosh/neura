@@ -33,15 +33,13 @@ _DOLLAR_N_RE = re.compile(r"\$\d+")
 
 
 class PoolNotConnectedError(RuntimeError):
-    """The pool was never connected (or has been closed): no statement can run.
+    """The pool was never connected (or has been closed): the database is unavailable.
 
-    A ``RuntimeError`` so existing handlers keep catching it; its own type lets
-    a caller tell "the database is unavailable" apart from a bug.
+    A ``RuntimeError`` so existing handlers keep catching it. The message stays
+    an optional parameter so pickle / ``copy`` (arq pickles job errors) can rebuild it.
     """
 
     def __init__(self, message: str = "Database pool not connected") -> None:
-        # The message is a parameter so ``cls(*self.args)`` — how pickle and
-        # ``copy`` rebuild an exception (arq pickles a failed job's) — works.
         super().__init__(message)
 
 

@@ -1,57 +1,26 @@
 """The session-digest export feed for the knowledge base (telemetry migration 027).
 
 ``GET /api/telemetry/export/digests?since=<cursor>&limit=<n>`` hands the
-knowledge-base collector (an external ingest job, ``docs/telemetry-analytics.md``
-§9.4) every session-family digest, and every deletion of one, in the order
-they changed. The collector stores the last cursor and asks again from there;
-a re-digested family comes back with its new content under the same
-``family_root_session_id``, so the knowledge base updates its page rather
-than adding one.
+knowledge-base collector every session-family digest, and every deletion of
+one (a tombstone, ``kind='deleted'``), in change order. A re-digested family
+comes back under the same ``family_root_session_id``. The contract, cursor
+protocol and error codes are in ``docs/telemetry-analytics.md`` §9.4.
 
-**Auth.** A dedicated service bearer, never a person's API token and never
-the dashboard proxy's shared ``API_AUTH_TOKEN``: the request must carry
-``Authorization: Bearer <token>`` whose SHA-256 hex digest is in
-``TELEMETRY_EXPORT_TOKEN_HASH`` (comma-separated, so the next token can be
-added before the old one is removed). Compared in constant time. With the
-setting empty the route answers 503 — it never fails open. That is why this
-router carries no ``api_auth_dependency``: those credentials are exactly the
-ones this route must refuse.
+**Auth.** A dedicated service bearer whose SHA-256 hex digest is in
+``TELEMETRY_EXPORT_TOKEN_HASH`` (comma-separated for rotation), compared in
+constant time; 503 while unset. The router deliberately carries no
+``api_auth_dependency``: neither the shared token nor a person's API token
+may read it.
 
-**What is served.** Only digest content, redacted by
-``TelemetrySessionDigestRepository.export_page``: rows stored under an older
-redaction version are redacted again on the way out (the repository's
-``scrub_row``), and the knowledge base gets the re-scrubbed text again as a
-change when the hourly job rewrites the row. The root session's repo owner,
-repo name and branch are stored as captured, so the repository redacts them
-structurally too, by the rule the digest job applies to ``artifacts``. Never
-L1 text, never raw events. Each digest carries its owner (id, name, email
-from the main DB), the root session's tool / repo / branch, the PRs and
-commits it produced, and its Neura URL. ``visibility`` is not read (team sees
-everything, D1/D2). A digest that will not decode, re-scrub or validate is
-never skipped and never served as stored: the page fails 503 naming its root
-(``telemetry_export.row_unservable``) until an operator re-digests or deletes
-that family.
+**What is served.** Only redacted digest content (``export_page`` re-scrubs
+rows stored under an older redactor and structurally redacts the raw repo /
+branch identifiers), plus owner, root session metadata and the Neura URL.
+Never L1 text or raw events. A digest that will not decode, re-scrub or
+validate fails the page with a 503 naming its root, never skipped.
 
-**Cursor.** Opaque; it encodes the last item's ``(changed_at,
-family_root_session_id)``. Items are digests (``kind='digest'``) and
-tombstones (``kind='deleted'``: the family's digest was dropped — its root
-became another session's child — and the knowledge base should drop its
-page). Only changes stamped :data:`SETTLE_SECONDS` before the database clock are served,
-a margin over how long a digest write can stay open after its stamp, so a
-write still committing does not land behind a cursor already handed out
-(``TelemetrySessionDigestRepository.export_page``). It is a margin, not a
-guarantee: a ``COMMIT`` itself stalled past the window (synchronous
-replication, a slow fsync) is unbounded, so every page also carries
-``rewind_cursor``: ``next_cursor`` moved back one settle window. The
-collector persists it alongside ``next_cursor`` and starts each run from it,
-which widens the margin by one more window past the last item; a ``COMMIT``
-stalled longer is still missed, and a periodic re-read from an older cursor
-is the backstop. For one serial collector run at a time the repeats are
-idempotent upserts; overlapping runs can re-apply a stale digest after its
-tombstone, so runs must be single-flight. ``next_cursor`` is where to resume within
-a run (the request's own ``since`` on an empty page); ``has_more`` says to
-ask again now. An empty page asked from a rewind cursor hands that same
-rewind cursor back, so a quiet feed does not walk the resume point backwards.
+**Cursor.** Opaque ``(changed_at, family_root_session_id)``. Only changes
+older than :data:`SETTLE_SECONDS` are served; ``rewind_cursor`` re-reads one
+more settle window and is where each collector run should start.
 """
 
 from __future__ import annotations
@@ -72,7 +41,7 @@ import asyncpg
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field
 
 from neura.config import get_settings
 from neura.db.connection import PoolNotConnectedError
@@ -151,14 +120,9 @@ def export_error(status: int, detail: str, code: str) -> HTTPException:
 
 @lru_cache(maxsize=4)
 def configured_token_hashes(raw: str) -> tuple[str, ...]:
-    """The valid SHA-256 hex digests in ``TELEMETRY_EXPORT_TOKEN_HASH``.
+    """The valid SHA-256 hex digests in ``TELEMETRY_EXPORT_TOKEN_HASH``; others warn and drop.
 
-    A malformed entry (most likely the token itself pasted where its hash
-    belongs) is dropped with a warning rather than compared: a plaintext
-    token in this setting must never authenticate. Cached on the raw value:
-    the auth dependency runs before the rate limiter, so parsing per request
-    would let unauthenticated probes write one warning each; this way each
-    distinct setting is parsed, and warned about, once.
+    Cached so a malformed setting warns once, not once per (unauthenticated) request.
     """
     hashes: list[str] = []
     for entry in raw.split(","):
@@ -217,16 +181,11 @@ def encode_cursor(changed_at: datetime, root: str) -> str:
 
 
 def rewind_cursor(position: tuple[datetime, str] | None) -> str | None:
-    """The cursor one settle window before ``position``: where a collector run should start.
+    """The cursor one settle window before a decoded ``position``.
 
-    ``position`` is a decoded ``(changed_at, family_root_session_id)`` — the
-    page's last item, or on an empty page the request's own decoded ``since``
-    — so a cursor the server built is never pushed back through the
-    client-facing validator. Built on the nil uuid, so the page it starts
-    includes every change stamped at or after ``changed_at - SETTLE_SECONDS``,
-    the position's own item too. A position already on the nil uuid is a
-    rewind cursor (no family has that root) and comes back unchanged: an empty
-    page asked from one must not move the resume point back another window.
+    Built on the nil uuid, so it re-serves everything stamped at or after the
+    rewound instant. A position already on the nil uuid is a rewind cursor and
+    comes back unchanged, so quiet runs do not walk the resume point backwards.
     """
     if position is None:
         return None
@@ -241,20 +200,12 @@ def _invalid_cursor() -> HTTPException:
 
 
 def decode_cursor(cursor: str) -> tuple[datetime, str]:
-    """``(changed_at, family_root_session_id)``; 400 on anything else.
-
-    Accepts exactly the cursors the server can use: every cursor it decodes
-    can be bound, and its :func:`rewind_cursor` decodes again.
-    """
+    """``(changed_at, family_root_session_id)``; 400 on anything the server could not use."""
     try:
         padded = cursor + "=" * (-len(cursor) % 4)
         data = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")))
-    # RecursionError: JSON nested past the interpreter's limit is still just
-    # a bad cursor.
     except (binascii.Error, UnicodeError, ValueError, RecursionError) as exc:
         raise _invalid_cursor() from exc
-    # Shape first: a JSON number or list where a string belongs must be a 400
-    # too, not whatever ``fromisoformat`` / ``uuid.UUID`` raise for it.
     if (
         not isinstance(data, dict)
         or not isinstance(data.get("t"), str)
@@ -268,13 +219,8 @@ def decode_cursor(cursor: str) -> tuple[datetime, str]:
         raise _invalid_cursor() from exc
     if changed_at.tzinfo is None:
         raise _invalid_cursor()
-    # Near the ends of ``datetime``'s range the instant cannot be bound as a
-    # ``timestamptz`` (converted to UTC), rewound one settle window, or bound
-    # once rewound; each raises ``OverflowError``, which is the client's bad
-    # cursor, not a 500. The rewound instant is checked in UTC as well, or a
-    # positive offset near year 1 rewinds to a cursor this check would then
-    # reject. A rewind cursor (nil root) is never rewound again, so it only
-    # needs to bind.
+    # Near ``datetime``'s range limits, binding (UTC) or rewinding overflows:
+    # the client's bad cursor, not a 500. A nil-root cursor is never rewound.
     try:
         changed_at.astimezone(UTC)
         if root != _NIL_ROOT:
@@ -344,12 +290,8 @@ class DigestExportResponse(BaseModel):
     items: list[DigestExportItem]
     #: Where to resume: the last item's cursor, or the request's ``since``.
     next_cursor: str | None
-    #: ``next_cursor`` moved back one settle window (``None`` with it). Persist
-    #: it alongside ``next_cursor`` and start each collector run from it: it
-    #: re-reads a change whose ``COMMIT`` landed behind the cursor by up to one
-    #: more settle window (longer stalls need a periodic re-read from an older
-    #: cursor). Repeats are idempotent upserts for one serial reader; runs
-    #: must be single-flight.
+    #: ``next_cursor`` moved back one settle window; start each collector run
+    #: from it (§9.4). Runs must be single-flight.
     rewind_cursor: str | None
     #: More changes are ready now; ask again with ``next_cursor``.
     has_more: bool
@@ -357,26 +299,16 @@ class DigestExportResponse(BaseModel):
     horizon: datetime
 
 
-def family_url(root: str) -> str:
-    """The family root's transcript page: the same link the workbench MCP tools hand out."""
-    return transcript_page_url(root)
-
-
 async def _owner_profiles(ctx: Any, user_ids: set[str]) -> dict[str, dict[str, Any]]:
-    """``user_id -> {name, email}`` from the main DB.
+    """``user_id -> {name, email}`` from the main DB; 503 when it cannot be looked up.
 
-    Unlike the transcript list, a page with digests and no way to look up
-    their owners fails (503) — the lookup erroring or the user repository not
-    wired at all: the collector writes what it is given once, so a page
-    without owners would stay that way in the knowledge base until the family
-    is re-digested. A page of tombstones only needs no lookup.
+    Never serve owner-less digests: the collector would keep them that way.
     """
     if not user_ids:
         return {}
     repo = getattr(ctx, "user_repo", None)
     if repo is None:
         log.warning("telemetry_export.owner_lookup_unavailable", count=len(user_ids))
-        # Bootstrap never wired the main DB: retrying will not help.
         raise export_error(503, "Owner lookup is not configured", "not_configured")
     try:
         rows = await repo.list_profiles(sorted(user_ids))
@@ -422,11 +354,8 @@ def _is_schema_behind(exc: BaseException) -> bool:
 def _is_db_unavailable(exc: BaseException) -> bool:
     """The telemetry DB cannot serve us right now: no pool, no connection, or no room.
 
-    ``OSError`` / ``TimeoutError`` cover a pool that cannot open a connection
-    (refused, unresolvable host, connect timeout). SQLSTATE class 53
-    (``InsufficientResourcesError``: too many connections, out of memory or
-    disk) is the server refusing for lack of room, transient the same way —
-    and not a connection error, so ``is_connection_error`` does not see it.
+    SQLSTATE class 53 (``InsufficientResourcesError``) is not a connection
+    error, so ``is_connection_error`` does not see it.
     """
     if isinstance(
         exc,
@@ -446,8 +375,7 @@ async def export_digests(
     since: str | None = Query(default=None, description="Cursor from a previous page."),
     limit: int = Query(default=DEFAULT_LIMIT, ge=1, le=MAX_LIMIT),
 ) -> DigestExportResponse:
-    # ``since=`` (empty, as a first run that interpolates an unset cursor
-    # sends it) means no cursor, everywhere below — not a malformed one.
+    # ``since=`` (a first run interpolating an unset cursor) means no cursor.
     since = since or None
     after = decode_cursor(since) if since is not None else None
     ctx = getattr(request.app.state, "ctx", None)
@@ -479,8 +407,7 @@ async def export_digests(
         if row["kind"] == "digest":
             try:
                 digest = _digest_body(row, profiles.get(str(row["user_id"])))
-            # ValidationError is a ValueError; named for the reader.
-            except (ValidationError, ValueError, TypeError) as exc:
+            except (ValueError, TypeError) as exc:  # includes pydantic's ValidationError
                 raise _unservable(root, row["changed_at"], type(exc).__name__) from exc
         items.append(
             DigestExportItem(
@@ -488,7 +415,7 @@ async def export_digests(
                 family_root_session_id=root,
                 changed_at=row["changed_at"],
                 cursor=encode_cursor(row["changed_at"], root),
-                url=family_url(root),
+                url=transcript_page_url(root),
                 digest=digest,
             )
         )

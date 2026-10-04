@@ -1,15 +1,13 @@
 """Reads over ``telemetry_session_digests`` (L2 session digests, telemetry migration 025).
 
 A digest is one page per human session family, keyed by the family root;
-:mod:`neura.telemetry.session_digest_derivation` writes it. Three reads live
+:mod:`neura.telemetry.session_digest_derivation` writes it. Four reads live
 here: the digest of the family a session belongs to (any member resolves to
 its root through the L1 state row), the titles of digests whose root is in a
-list of sessions (session lists label root rows with them), and why a family
-has no digest (:meth:`TelemetrySessionDigestRepository.missing_reason`, by the
-job's own rules in :mod:`neura.telemetry.session_digest_rules`). A fourth,
-:meth:`TelemetrySessionDigestRepository.export_page`, pages the knowledge-base
-export feed — digests and the tombstones of deleted ones, in change order
-(telemetry migration 027; :mod:`neura.server.api_telemetry_export`).
+list of sessions (session lists label root rows with them), why a family has
+no digest (:meth:`TelemetrySessionDigestRepository.missing_reason`, by the
+job's own rules in :mod:`neura.telemetry.session_digest_rules`), and the
+knowledge-base export feed (:meth:`TelemetrySessionDigestRepository.export_page`).
 Cross-session search reads digests inside its own ranking statement
 (:mod:`neura.db.repositories.telemetry_session_text_repo`).
 
@@ -107,11 +105,8 @@ _RAW_IDENTIFIER_COLUMNS = ("repo_owner", "repo_name", "branch")
 class ExportPage:
     """One page of the digest export feed, oldest change first.
 
-    ``items`` are digest rows (``kind='digest'``, JSON decoded and redacted:
-    the content by :func:`scrub_row`, the raw ``repo_owner`` / ``repo_name`` /
-    ``branch`` structurally, by the digest job's identifier rule) and
-    tombstones (``kind='deleted'``: only ``family_root_session_id`` and
-    ``changed_at``), merged on ``(changed_at, family_root_session_id)``.
+    ``items`` are redacted digest rows (``kind='digest'``) and tombstones
+    (``kind='deleted'``: only ``family_root_session_id`` and ``changed_at``).
     ``horizon`` is the newest change the page could include.
     """
 
@@ -121,12 +116,9 @@ class ExportPage:
 
 
 def _export_sql(table: str, stamp: str, key: str, columns: str, *, keyset: bool) -> str:
-    """One table's page: ``stamp`` and ``key`` are table-qualified columns.
-
-    Qualified on purpose: the select list exposes ``family_root_session_id``
-    as ``::text``, and a bare name in ``ORDER BY`` binds to that output column
-    first — sorting text under the database collation, which no index on
-    ``(stamp, uuid)`` can supply and which only happens to match uuid order.
+    """One table's page. ``stamp`` / ``key`` must be table-qualified: a bare
+    ``family_root_session_id`` in ``ORDER BY`` binds to the ``::text`` output
+    column and sorts by collation, which the ``(stamp, uuid)`` index cannot serve.
     """
     after = f" AND ({stamp}, {key}) > (%s::timestamptz, %s::uuid)"
     return (
@@ -145,11 +137,8 @@ def scrub_row(row: dict[str, Any]) -> dict[str, Any]:
 class UnservableDigestError(Exception):
     """A stored digest the export feed cannot serve: it will not decode or re-scrub.
 
-    Raised rather than skipped: skipping would move the collector's cursor
-    past the family for good, and serving it as stored could ship text the
-    current redactor would remove. The route answers 503 naming the root, so
-    an operator can re-digest or delete that family. The arguments are kept
-    in ``args`` so the error survives ``pickle`` / ``copy``.
+    Raised rather than skipped (the collector's cursor would pass the family
+    for good) or served as stored (it could ship unredacted text).
     """
 
     def __init__(self, root: str, changed_at: datetime, error: str) -> None:
@@ -163,11 +152,7 @@ class UnservableDigestError(Exception):
 
 
 def _scrub_export_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """``rows`` with every digest decoded and redacted (CPU-bound regex).
-
-    Content is redacted again when stored under an older redactor; the raw
-    identifier columns are redacted structurally on every row.
-    """
+    """``rows`` with every digest decoded and redacted (CPU-bound regex)."""
     out: list[dict[str, Any]] = []
     for row in rows:
         if row["kind"] != "digest":
@@ -179,8 +164,6 @@ def _scrub_export_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 if key in clean:
                     clean[key] = redact_identifier(clean[key])
             out.append(clean)
-        # RecursionError: stored JSON nested past the interpreter's limit is
-        # this row's fault, so it names the root like any other bad row.
         except (ValueError, TypeError, RecursionError) as exc:
             raise UnservableDigestError(
                 str(row["family_root_session_id"]), row["changed_at"], type(exc).__name__
@@ -249,27 +232,13 @@ class TelemetrySessionDigestRepository(BaseRepository):
     ) -> ExportPage:
         """Digests and tombstones changed after ``after``, oldest first (migration 027).
 
-        Only changes stamped at least ``settle_seconds`` before the database
-        clock are served (the ``horizon``). Stamps are taken mid-transaction,
-        so a write can commit after a later-stamped one; the window is a
-        margin over how long a write can stay open after its stamp (its
-        statement and idle timeouts, ``bound_write_transaction``), so a change
-        does not appear behind a cursor this page hands out unless its
-        ``COMMIT`` itself stalls past the window. The one write outside those
-        timeouts is the substrate purge, whose ``TRUNCATE`` holds ``ACCESS
-        EXCLUSIVE`` on the digest table from before its tombstones are stamped
-        until it commits, so no later-stamped change can commit ahead of them
-        (and this read waits for it). Both reads share one snapshot
-        (``REPEATABLE READ``) and one horizon, so the merge never skips a row
-        one read saw and the other did not.
-
-        The merge sorts raw rows; only the digests on the returned page are
-        decoded and re-scrubbed, in a worker thread — a stale row's re-scrub
-        is CPU-bound regex, and after a redaction bump most of a page can be
-        stale. Raises on a missing table/column (027 not applied) or the
-        statement timeout, which the route maps, and
+        Only changes stamped ``settle_seconds`` before the database clock are
+        served (why: ``api_telemetry_export.SETTLE_SECONDS``). Both reads share
+        one ``REPEATABLE READ`` snapshot and one horizon, so the merge never
+        skips a row one read saw and the other did not. Only the returned
+        page's digests are scrubbed, off the event loop. Raises
         :class:`UnservableDigestError` for a digest that will not decode or
-        re-scrub.
+        re-scrub; database errors propagate for the route to map.
         """
         keyset = after is not None
         tail: tuple[Any, ...] = (*after, limit + 1) if after is not None else (limit + 1,)

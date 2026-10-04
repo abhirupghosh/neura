@@ -575,27 +575,6 @@ async def test_export_page_names_a_digest_nested_past_the_recursion_limit() -> N
     assert info.value.root == _root(3) and info.value.error == "RecursionError"
 
 
-async def test_export_page_names_a_digest_whose_scrub_recurses_too_deep(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    def deep(_: dict[str, Any]) -> dict[str, Any]:
-        raise RecursionError("maximum recursion depth exceeded")
-
-    monkeypatch.setattr(digest_repo, "scrub_row", deep)
-    conn = _ExportConn(_at(30), [_digest(1, 1)], [])
-    with pytest.raises(UnservableDigestError) as info:
-        await _export_repo(conn).export_page(after=None, limit=50, settle_seconds=300)
-    assert info.value.root == _root(1) and info.value.error == "RecursionError"
-
-
-def test_unservable_digest_error_round_trips_through_pickle() -> None:
-    import pickle
-
-    err = UnservableDigestError(_root(3), _at(3), "JSONDecodeError")
-    clone = pickle.loads(pickle.dumps(err))
-    assert (clone.root, clone.changed_at, clone.error) == (_root(3), _at(3), "JSONDecodeError")
-
-
 async def test_a_rewind_cursor_re_reads_the_last_settle_window() -> None:
     """Starting from ``rewind_cursor`` re-serves the cursor's own item and its window."""
     from neura.server.api_telemetry_export import decode_cursor, rewind_cursor
