@@ -7,11 +7,16 @@ readable reasoning — with a stored ``tsvector`` behind a GIN index
 here:
 
 * :meth:`TelemetrySessionTextRepository.search_families` — cross-session
-  search. ``websearch_to_tsquery`` + ``ts_rank_cd`` over every matching unit,
-  rolled up to the session *family* (the subagent / spawn tree under one
-  root), best-matching units per family with ``ts_headline`` snippets. No
-  lookback cap and no ``ILIKE`` body scan: the GIN index answers, and a
-  statement timeout bounds the pathological query (a term in every unit).
+  search. ``websearch_to_tsquery`` + ``ts_rank_cd`` over the matching units
+  (at most :data:`MAX_RANKED_CANDIDATES` of them), rolled up to the session
+  *family* (the subagent / spawn tree under one root), best-matching units
+  per family with ``ts_headline`` snippets. No lookback cap and no ``ILIKE``
+  body scan: the GIN index answers, a request deadline bounds the
+  pathological query (a term in every unit), and at most
+  :data:`SEARCH_CONCURRENCY` searches hold telemetry-pool connections at
+  once. Each result says how much of the corpus it covered
+  (:class:`SearchCoverage`): sessions still under older rules, sessions with
+  text the projection has not reached, and when the projection last ran.
 * :meth:`TelemetrySessionTextRepository.search_in_session` — the reader's
   in-session search. Matches the session's units by full text *or* literal
   substring (a path fragment or error code is not a word), so JSON keys in
@@ -40,8 +45,11 @@ from __future__ import annotations
 import asyncio
 import re
 import time
+import weakref
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 import structlog
@@ -51,6 +59,7 @@ from neura.db.repositories.telemetry_repo import _is_query_canceled, _is_undefin
 from neura.telemetry.redacted_cut import drop_partial_token
 from neura.telemetry.redaction import redact_text
 from neura.telemetry.session_text import RULE_VERSION
+from neura.telemetry.session_text_derivation import STATE_COMPUTED_THROUGH
 from neura.telemetry.transcript_types import FamilySearchScan, SessionSearchScan
 
 logger = structlog.get_logger(__name__)
@@ -173,11 +182,29 @@ MAX_TAIL_BATCHES = 10
 #: Least time worth starting another tail batch with; below it the scan stops
 #: and hands back its cursor instead of starting a statement doomed to cancel.
 MIN_BATCH_BUDGET_MS = 100
-#: How long a count of sessions still projected under older rules is reused.
-#: The count only moves as the hourly stale sweep re-projects them.
-STALE_COUNT_TTL_S = 60.0
-#: ``(monotonic expiry, rule version, stale session count)``, process-wide.
-_stale_count_cache: tuple[float, str, int] | None = None
+#: How long a coverage count (:class:`SearchCoverage`) is reused per filter
+#: set. The counts move only as ingest and the hourly projection run.
+COVERAGE_TTL_S = 60.0
+#: Coverage counts cached at once (one per distinct filter set).
+MAX_COVERAGE_ENTRIES = 256
+#: ``{(rule version, filter key): (monotonic expiry, coverage)}``, process-wide.
+_coverage_cache: dict[tuple[Any, ...], tuple[float, SearchCoverage]] = {}
+#: Searches (cross-session or in-session) that may hold a telemetry-pool
+#: connection at once, per process. The pool (``telemetry_pool``, max 10) is
+#: shared with ``/events`` ingest and the projection job: type-ahead and an
+#: agent's fan-out must not be able to take all of it. A search that cannot
+#: get a slot within its budget answers ``timed_out``.
+SEARCH_CONCURRENCY = 3
+#: Most matching units one cross-session search ranks. Ranking is per unit
+#: (``ts_rank_cd`` on every match, before the family rollup and the page), so
+#: a term in a large share of the corpus would otherwise rank all of it on
+#: every page. Past the cap the ranking covers an arbitrary subset and the
+#: result says so (``capped``, ``scan="partial"``).
+MAX_RANKED_CANDIDATES = 50_000
+#: One slot semaphore per event loop (tests run several loops in a process).
+_search_slots: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = (
+    weakref.WeakKeyDictionary()
+)
 
 
 def _ilike_contains_pattern(query: str) -> str:
@@ -250,19 +277,61 @@ class FamilyHit:
     matches: list[FamilyMatch] = field(default_factory=list)
 
 
+@dataclass(frozen=True)
+class SearchCoverage:
+    """What a cross-session search could not see, in the search's own scope.
+
+    * ``stale_sessions`` — projected under older redaction / extraction rules;
+      left out of the ranking until the stale sweep re-projects them.
+    * ``pending_sessions`` — text the ranking cannot see yet: activity past
+      the session's projection watermark (the projection runs hourly), a
+      session never projected (backlog, the job disabled, before the first
+      backfill), or a projection that failed, was purged or is mid-rebuild.
+    * ``indexed_through`` — when the hourly projection last completed: text
+      ingested before it is searchable unless its session is counted above.
+
+    Counted over the sessions the search's owner / repo / branch / tool /
+    window filters select (a speaker or ``has_pr`` facet is not applied, so
+    the counts can only over-state what is missing).
+    """
+
+    stale_sessions: int = 0
+    pending_sessions: int = 0
+    indexed_through: datetime | None = None
+
+    @property
+    def gaps(self) -> bool:
+        return self.stale_sessions > 0 or self.pending_sessions > 0
+
+
 @dataclass
 class FamilySearchResult:
     """A page of families. ``total`` counts every matching family.
 
-    ``scan`` is a :data:`~neura.telemetry.transcript_types.FamilySearchScan`;
-    ``stale_sessions`` counts the sessions still projected under older rules
-    (left out of the ranking until re-projected — ``scan="partial"``).
+    ``scan`` is a :data:`~neura.telemetry.transcript_types.FamilySearchScan`:
+    ``partial`` when :class:`SearchCoverage` reports sessions the ranking
+    could not see, or when the query matched more than
+    :data:`MAX_RANKED_CANDIDATES` units and only that many were ranked
+    (``capped``).
     """
 
     hits: list[FamilyHit]
     total: int
     scan: FamilySearchScan
-    stale_sessions: int = 0
+    coverage: SearchCoverage = field(default_factory=SearchCoverage)
+    capped: bool = False
+
+    @property
+    def stale_sessions(self) -> int:
+        return self.coverage.stale_sessions
+
+    @property
+    def pending_sessions(self) -> int:
+        return self.coverage.pending_sessions
+
+    @property
+    def indexed_through(self) -> datetime | None:
+        return self.coverage.indexed_through
 
 
 @dataclass
@@ -374,6 +443,9 @@ class TelemetrySessionTextRepository(BaseRepository):
         sentence by bulk), then by latest match, then id — a total order, so
         ``offset`` pages are stable while the corpus is. Pass ``limit + 1`` to
         learn whether another page exists.
+
+        ``timeout_ms`` bounds the whole request — the wait for a search slot
+        (:data:`SEARCH_CONCURRENCY`), the probe and the ranking share it.
         """
         needle = query.strip()
         if len(needle) < MIN_QUERY_CHARS:
@@ -410,6 +482,7 @@ class TelemetrySessionTextRepository(BaseRepository):
             add("t.occurred_at >= %s", f.since)
         if f.until is not None:
             add("t.occurred_at < %s", f.until)
+        args.append(MAX_RANKED_CANDIDATES + 1)
         # Family-level facet, applied after the rollup so it is evaluated
         # once per family rather than once per matching unit.
         pr_filter = (
@@ -426,13 +499,21 @@ WITH p AS (SELECT websearch_to_tsquery('english', %s) AS tsq),
 hits AS MATERIALIZED (
   SELECT t.family_root_session_id AS family_id, t.session_id, t.seq, t.unit_index,
          t.occurred_at, ts_rank_cd(t.tsv, p.tsq, 1)::float8 AS rank
-  FROM {self.TABLE} t CROSS JOIN p
-  -- Rows written under older redaction / extraction rules wait for their
-  -- re-projection instead of being served: they may hold what newer rules
-  -- redact.
-  JOIN telemetry_session_text_state st
-    ON st.session_id = t.session_id AND st.rule_version = %s
-  WHERE {" AND ".join(where)}
+  FROM (
+    -- The GIN matches, at most MAX_RANKED_CANDIDATES + 1 of them, unordered:
+    -- ts_rank_cd runs per unit, so it must not run over the whole corpus
+    -- for a term in most of it. The extra row says the cap was hit.
+    SELECT t.family_root_session_id, t.session_id, t.seq, t.unit_index,
+           t.occurred_at, t.tsv
+    FROM {self.TABLE} t CROSS JOIN p
+    -- Rows written under older redaction / extraction rules wait for their
+    -- re-projection instead of being served: they may hold what newer rules
+    -- redact.
+    JOIN telemetry_session_text_state st
+      ON st.session_id = t.session_id AND st.rule_version = %s
+    WHERE {" AND ".join(where)}
+    LIMIT %s
+  ) t CROSS JOIN p
 ),
 families AS (
   SELECT family_id, max(rank) AS best_rank, count(*)::int AS match_count,
@@ -442,7 +523,8 @@ families AS (
   GROUP BY family_id
 ),
 page AS (
-  SELECT f.*, count(*) OVER ()::int AS total
+  SELECT f.*, count(*) OVER ()::int AS total,
+         (SELECT count(*) FROM hits)::int AS candidates
   FROM families f
   ORDER BY f.best_rank DESC, f.last_match_at DESC, f.family_id DESC
   OFFSET %s LIMIT %s
@@ -457,7 +539,7 @@ top AS (
   ) ranked WHERE rn <= %s
 )
 SELECT pg.family_id::text AS family_id, pg.best_rank, pg.match_count, pg.session_count,
-       pg.last_match_at, pg.total, tp.session_id::text AS session_id, tp.seq,
+       pg.last_match_at, pg.total, pg.candidates, tp.session_id::text AS session_id, tp.seq,
        tp.unit_index, tp.rank, t.speaker, t.occurred_at,
        ts_headline('english', t.text, p.tsq, %s) AS headline,
        ev.id::text AS event_id, ev.type AS event_type
@@ -473,17 +555,30 @@ LEFT JOIN LATERAL (
 ) ev ON TRUE
 ORDER BY pg.best_rank DESC, pg.last_match_at DESC, pg.family_id DESC, tp.rn
 """
+        deadline = time.monotonic() + timeout_ms / 1000
         try:
-            # The probe runs alone first: a query it rejects never reaches the
-            # ranking statement, which would otherwise rank the whole corpus.
-            nodes, indexable, stale = await self._probe(needle, timeout_ms=timeout_ms)
-            if nodes == 0 or not indexable:
-                # Nothing but stop words / punctuation matches nothing; a
-                # negation alone (``-wip``) matches nearly everything and no
-                # index can answer it. Say so rather than "no results" or a
-                # corpus-wide rank that ends in the statement timeout.
-                return FamilySearchResult(hits=[], total=0, scan="skipped")
-            (rows,) = await self._timed([(sql, tuple(args))], timeout_ms=timeout_ms)
+            async with _search_slot(deadline) as acquired:
+                if not acquired:
+                    logger.warning(
+                        "telemetry.session_text.search_busy",
+                        concurrency=SEARCH_CONCURRENCY,
+                        timeout_ms=timeout_ms,
+                    )
+                    return FamilySearchResult(hits=[], total=0, scan="timed_out")
+                # The probe runs alone first: a query it rejects never reaches
+                # the ranking statement, which would otherwise rank the corpus.
+                nodes, indexable, coverage = await self._probe(
+                    needle, f, timeout_ms=_remaining_ms(deadline)
+                )
+                if nodes == 0 or not indexable:
+                    # Nothing but stop words / punctuation matches nothing; a
+                    # negation alone (``-wip``) matches nearly everything and
+                    # no index can answer it. Say so rather than "no results"
+                    # or a corpus-wide rank that ends in the statement timeout.
+                    return FamilySearchResult(hits=[], total=0, scan="skipped")
+                (rows,) = await self._timed(
+                    [(sql, tuple(args))], timeout_ms=_remaining_ms(deadline)
+                )
         except Exception as exc:
             if _is_undefined_table(exc):
                 return FamilySearchResult(hits=[], total=0, scan="unavailable")
@@ -498,9 +593,11 @@ ORDER BY pg.best_rank DESC, pg.last_match_at DESC, pg.family_id DESC, tp.rn
 
         hits: dict[str, FamilyHit] = {}
         total = 0
+        capped = False
         for row in rows:
             family_id = str(row["family_id"])
             total = int(row.get("total") or 0)
+            capped = int(row.get("candidates") or 0) > MAX_RANKED_CANDIDATES
             hit = hits.get(family_id)
             if hit is None:
                 hit = FamilyHit(
@@ -526,53 +623,56 @@ ORDER BY pg.best_rank DESC, pg.last_match_at DESC, pg.family_id DESC, tp.rn
                     event_type=row.get("event_type"),
                 )
             )
-        # Sessions still projected under older rules are not ranked at all
-        # (they may hold what the current rules redact): until the stale
-        # sweep reaches them a miss is not proof of absence.
+        # Sessions under older rules are not ranked at all (they may hold
+        # what the current rules redact), and text past a session's
+        # projection is not in L1 yet: until both are caught up — and when
+        # only a capped subset of the matches was ranked — a miss is not
+        # proof of absence.
         return FamilySearchResult(
             hits=list(hits.values()),
             total=total,
-            scan="partial" if stale else "complete",
-            stale_sessions=stale,
+            scan="partial" if coverage.gaps or capped else "complete",
+            coverage=coverage,
+            capped=capped,
         )
 
-    async def _probe(self, needle: str, *, timeout_ms: int) -> tuple[int, bool, int]:
-        """``(tsquery nodes, index-answerable, stale sessions)`` for a query.
+    async def _probe(
+        self, needle: str, filters: FamilySearchFilters, *, timeout_ms: int
+    ) -> tuple[int, bool, SearchCoverage]:
+        """``(tsquery nodes, index-answerable, coverage)`` for a query.
 
         ``querytree`` is ``T`` when nothing in the query can use the GIN
-        index — a lone negation. The stale count (sessions whose L1 rows
-        predate :data:`RULE_VERSION`) is cached for
-        :data:`STALE_COUNT_TTL_S`; it moves only as the stale sweep runs.
+        index — a lone negation. The coverage (:class:`SearchCoverage`) is
+        cached per filter set for :data:`COVERAGE_TTL_S`.
         """
-        global _stale_count_cache
         probe = (
             "SELECT numnode(q)::int AS nodes, querytree(q) <> 'T' AS indexable "
             "FROM websearch_to_tsquery('english', %s) AS q"
         )
         statements: list[tuple[str, tuple[Any, ...]]] = [(probe, (needle,))]
         now = time.monotonic()
-        cached = _stale_count_cache
-        stale: int | None = None
-        if cached is not None and cached[0] > now and cached[1] == RULE_VERSION:
-            stale = cached[2]
+        cache_key, coverage_sql, coverage_args = _coverage_statement(filters)
+        cached = _coverage_cache.get(cache_key)
+        coverage: SearchCoverage | None = None
+        if cached is not None and cached[0] > now:
+            coverage = cached[1]
         else:
-            statements.append(
-                (
-                    "SELECT count(*)::int AS stale FROM telemetry_session_text_state "
-                    "WHERE rule_version <> %s",
-                    (RULE_VERSION,),
-                )
-            )
+            statements.append((coverage_sql, coverage_args))
         results = await self._timed(statements, timeout_ms=timeout_ms)
         probe_rows = results[0]
-        if stale is None:
-            stale_rows = results[1] if len(results) > 1 else []
-            stale = int(stale_rows[0].get("stale") or 0) if stale_rows else 0
-            _stale_count_cache = (now + STALE_COUNT_TTL_S, RULE_VERSION, stale)
+        if coverage is None:
+            coverage_rows = results[1] if len(results) > 1 else []
+            row = coverage_rows[0] if coverage_rows else {}
+            coverage = SearchCoverage(
+                stale_sessions=int(row.get("stale") or 0),
+                pending_sessions=int(row.get("pending") or 0),
+                indexed_through=row.get("indexed_through"),
+            )
+            _remember_coverage(cache_key, now + COVERAGE_TTL_S, coverage)
         if not probe_rows:
-            return 0, False, stale
-        row = probe_rows[0]
-        return int(row.get("nodes") or 0), bool(row.get("indexable")), stale
+            return 0, False, coverage
+        first = probe_rows[0]
+        return int(first.get("nodes") or 0), bool(first.get("indexable")), coverage
 
     async def projected_seq(self, session_id: str) -> int:
         """The session's projection watermark; ``-1`` when it has none.
@@ -628,11 +728,38 @@ ORDER BY pg.best_rank DESC, pg.last_match_at DESC, pg.family_id DESC, tp.rn
         needle = query.strip()
         if len(needle) < MIN_QUERY_CHARS:
             return InSessionSearchResult(rows=[], scan="skipped")
-        pattern = _ilike_contains_pattern(needle)
         # One budget for the whole request: every statement gets what is left
         # of it, so up to MAX_TAIL_BATCHES round trips cannot each take a
-        # fresh ``timeout_ms``.
+        # fresh ``timeout_ms``. The wait for a search slot spends it too.
         deadline = time.monotonic() + timeout_ms / 1000
+        async with _search_slot(deadline) as acquired:
+            if not acquired:
+                logger.warning(
+                    "telemetry.session_text.session_search_busy",
+                    session_id=session_id,
+                    concurrency=SEARCH_CONCURRENCY,
+                )
+                return InSessionSearchResult(rows=[], scan="timed_out")
+            return await self._search_in_session(
+                session_id=session_id,
+                needle=needle,
+                after_seq=after_seq,
+                limit=limit,
+                timeout_ms=timeout_ms,
+                deadline=deadline,
+            )
+
+    async def _search_in_session(
+        self,
+        *,
+        session_id: str,
+        needle: str,
+        after_seq: int,
+        limit: int,
+        timeout_ms: int,
+        deadline: float,
+    ) -> InSessionSearchResult:
+        pattern = _ilike_contains_pattern(needle)
         watermark = await self.projected_seq(session_id)
         rows: list[dict[str, Any]] = []
         tail = _TailScan(cursor=max(after_seq, watermark))
@@ -877,6 +1004,132 @@ def _remaining_ms(deadline: float) -> int:
     return max(1, int((deadline - time.monotonic()) * 1000))
 
 
+def _slots() -> asyncio.Semaphore:
+    loop = asyncio.get_running_loop()
+    slots = _search_slots.get(loop)
+    if slots is None:
+        slots = _search_slots[loop] = asyncio.Semaphore(SEARCH_CONCURRENCY)
+    return slots
+
+
+@asynccontextmanager
+async def _search_slot(deadline: float) -> AsyncIterator[bool]:
+    """Hold one of :data:`SEARCH_CONCURRENCY` search slots; yields whether one
+    was acquired before ``deadline`` (a :func:`time.monotonic` value)."""
+    slots = _slots()
+    try:
+        await asyncio.wait_for(slots.acquire(), timeout=max(0.0, deadline - time.monotonic()))
+    except TimeoutError:
+        yield False
+        return
+    try:
+        yield True
+    finally:
+        slots.release()
+
+
+def _minute_floor(at: datetime) -> datetime:
+    return at.replace(second=0, microsecond=0)
+
+
+def _coverage_statement(
+    f: FamilySearchFilters,
+) -> tuple[tuple[Any, ...], str, tuple[Any, ...]]:
+    """``(cache key, sql, args)`` of the coverage count for ``f``'s scope.
+
+    Counts over ``telemetry_sessions`` — not the L1 rows, which a session
+    the projection never reached does not have — with the filters the
+    session row carries: owner, repo (primary or extra, as the ranking
+    matches it), branch, tool, and the window as "active at some point in
+    it". The window is widened to whole minutes so the cache is reused
+    across a client's ``now - N days`` (over-counting is the honest side).
+
+    A session with text the ranking cannot see is *pending* when it has no
+    state row; when its projection failed, was purged or is mid-rebuild
+    (``last_error``); or when events past its watermark exist. That last
+    probe (one backward index read on ``(session_id, seq)``) runs only for
+    sessions active since their last projection, or with events ingested
+    since the projection's own watermark (a late upload of old events).
+    """
+    where: list[str] = []
+    args: list[Any] = [STATE_COMPUTED_THROUGH, RULE_VERSION, RULE_VERSION]
+    since = _minute_floor(f.since) if f.since is not None else None
+    until = (
+        _minute_floor(f.until) + timedelta(minutes=1)
+        if f.until is not None and f.until != _minute_floor(f.until)
+        else f.until
+    )
+    if f.user_id is not None:
+        where.append("s.user_id = %s")
+        args.append(f.user_id)
+    if f.repo_name_is_null:
+        where.append("s.repo_name IS NULL")
+    elif f.repo_name:
+        where.append(
+            "(lower(s.repo_name) = lower(%s) OR s.id IN ("
+            "SELECT r.session_id FROM telemetry_session_repos r "
+            "WHERE lower(r.repo_name) = lower(%s)))"
+        )
+        args.extend([f.repo_name, f.repo_name])
+    if f.branch:
+        where.append("s.branch = %s")
+        args.append(f.branch)
+    if f.tool:
+        where.append("s.tool = %s")
+        args.append(f.tool)
+    if since is not None:
+        where.append("COALESCE(s.last_event_at, s.created_at) >= %s")
+        args.append(since)
+    if until is not None:
+        where.append("COALESCE(s.started_at, s.created_at) < %s")
+        args.append(until)
+    sql = f"""
+WITH w AS (
+  SELECT value_at FROM telemetry_productivity_state WHERE key = %s
+),
+recent AS (
+  SELECT DISTINCT e.session_id FROM telemetry_events e JOIN w ON e.ingested_at >= w.value_at
+)
+SELECT
+  count(*) FILTER (WHERE st.session_id IS NOT NULL AND st.rule_version <> %s)::int AS stale,
+  count(*) FILTER (
+    WHERE st.session_id IS NULL
+       OR (st.rule_version = %s AND (
+             st.last_error IS NOT NULL
+             OR ((s.last_event_at > st.projected_at
+                  OR s.id IN (SELECT session_id FROM recent))
+                 AND EXISTS (
+                   SELECT 1 FROM telemetry_events e
+                   WHERE e.session_id = s.id AND e.seq > st.projected_seq))))
+  )::int AS pending,
+  (SELECT value_at FROM w) AS indexed_through
+FROM telemetry_sessions s
+LEFT JOIN telemetry_session_text_state st ON st.session_id = s.id
+{"WHERE " + " AND ".join(where) if where else ""}
+"""
+    key = (
+        RULE_VERSION,
+        f.user_id,
+        f.repo_name.lower() if f.repo_name else None,
+        f.repo_name_is_null,
+        f.branch,
+        f.tool,
+        since,
+        until,
+    )
+    return key, sql, tuple(args)
+
+
+def _remember_coverage(key: tuple[Any, ...], expiry: float, coverage: SearchCoverage) -> None:
+    if len(_coverage_cache) >= MAX_COVERAGE_ENTRIES:
+        now = time.monotonic()
+        for stale_key in [k for k, (exp, _) in _coverage_cache.items() if exp <= now]:
+            del _coverage_cache[stale_key]
+        if len(_coverage_cache) >= MAX_COVERAGE_ENTRIES:
+            _coverage_cache.clear()
+    _coverage_cache[key] = (expiry, coverage)
+
+
 def message_text(blocks: Any) -> str:
     """One tail message's redacted text: each block cut to its share of
     :data:`TAIL_TEXT_CAP` and redacted on its own, joined as L1 joins units
@@ -895,16 +1148,21 @@ def message_text(blocks: Any) -> str:
     for block in blocks:
         if budget <= 0:
             break
-        if not isinstance(block, str):
+        if not isinstance(block, str) or not block.strip():
             continue
-        text = block.strip()
-        if not text:
-            continue
-        if len(text) > budget:
-            text = drop_partial_token(text[:budget])
+        # Cut before stripping: SQL hands a block over at most one character
+        # past the cap, so a cut block stripped first (one leading newline)
+        # fits the budget exactly and would keep a clipped token's prefix.
+        cut = len(block) > budget
+        text = block[:budget]
+        if cut:
+            text = drop_partial_token(text)
             budget = 0
         else:
             budget -= len(text)
+        text = text.strip()
+        if not text:
+            continue
         redacted = redact_text(text).strip()
         if redacted:
             parts.append(redacted)

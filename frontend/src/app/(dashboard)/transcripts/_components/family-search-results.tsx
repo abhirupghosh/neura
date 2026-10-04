@@ -139,14 +139,20 @@ function FamilySearchResultsBody({
   const total = pages[0]?.total ?? data?.total ?? 0;
   const scan = data?.body_scan ?? "complete";
   const timedOut = scan === "timed_out" || pages.some((p) => p.body_scan === "timed_out");
-  // Sessions still being re-indexed under newer redaction rules were not
-  // searched: a miss is not proof nobody did it.
-  const staleSessions = Math.max(
-    data?.stale_sessions ?? 0,
-    ...pages.map((p) => p.stale_sessions ?? 0),
-  );
+  const responses = data ? [...pages, data] : pages;
+  // What the search could not see: a miss is not proof nobody did it.
+  const coverage: SearchCoverage = {
+    staleSessions: Math.max(0, ...responses.map((p) => p.stale_sessions ?? 0)),
+    pendingSessions: Math.max(0, ...responses.map((p) => p.pending_sessions ?? 0)),
+    capped: responses.some((p) => p.capped === true),
+    indexedThrough: responses.find((p) => p.indexed_through)?.indexed_through ?? null,
+  };
   const incomplete =
     !timedOut && (scan === "partial" || pages.some((p) => p.body_scan === "partial"));
+  // A later page in flight (`data` is undefined while its key loads) or failed:
+  // the pages already shown stay up either way.
+  const loadingMore = pages.length > 0 && data === undefined && !error;
+  const loadMoreFailed = pages.length > 0 && Boolean(error);
 
   function handleLoadMore() {
     if (!data || !data.next_cursor) return;
@@ -155,18 +161,32 @@ function FamilySearchResultsBody({
   }
 
   /**
-   * Retry goes back to page 1 and revalidates that key by name: `mutate` is
-   * bound to the current cursor, and SWR's deduping window would otherwise
-   * hand the same cached timeout straight back.
+   * Retry goes back to page 1, and fetches it exactly once.
+   *
+   * On page 1 already, only the bound `mutate` fires: also revalidating the
+   * same key by name would start a second, equally expensive search. Further
+   * in, `mutate` is bound to the page-N key being left, so page 1 is
+   * invalidated by name instead. Nothing renders that key at that moment, so
+   * `revalidate: true` fetches nothing — it drops SWR's in-flight marker,
+   * and the re-key to page 1 then fetches once rather than being deduped
+   * onto the cached timeout.
    */
   function handleRetry() {
+    if (cursor === undefined) {
+      void mutate(undefined, { revalidate: true });
+      return;
+    }
     const firstPageKey = messageSearchKey(query, { ...filters, limit: PAGE_SIZE });
     if (firstPageKey) {
       void globalMutate(firstPageKey, undefined, { revalidate: true });
     }
     setPages([]);
     setCursor(undefined);
-    if (cursor === undefined) void mutate(undefined, { revalidate: true });
+  }
+
+  /** Re-fetch the page that failed, keeping the pages already shown. */
+  function handleRetryPage() {
+    void mutate(undefined, { revalidate: true });
   }
 
   let empty: ReactNode = null;
@@ -179,7 +199,9 @@ function FamilySearchResultsBody({
           : timedOut
             ? "No results before the search timed out."
             : incomplete
-              ? `No matches for “${query}” yet — some sessions are still being indexed.`
+              ? coverage.capped
+                ? `No matches for “${query}” among the messages ranked — add a word to narrow it.`
+                : `No matches for “${query}” yet — some sessions are not indexed yet.`
               : narrowed
                 ? `No messages match “${query}” with these filters.`
                 : `No messages match “${query}”.`;
@@ -187,14 +209,14 @@ function FamilySearchResultsBody({
 
   return (
     <ScrollArea className="flex-1">
-      {error ? (
-        <ErrorState message={error.message} />
+      {error && !loadMoreFailed ? (
+        <ErrorState message={error.message} onRetry={handleRetry} />
       ) : isLoading && hits.length === 0 ? (
         <ListSkeleton />
       ) : (
         <div className="space-y-2">
           {timedOut && <TimedOutNotice onRetry={handleRetry} />}
-          {incomplete && <IndexingNotice staleSessions={staleSessions} />}
+          {incomplete && <IndexingNotice coverage={coverage} />}
           {hits.length === 0 ? (
             <div
               className="py-12 text-center text-sm text-muted-foreground"
@@ -219,13 +241,37 @@ function FamilySearchResultsBody({
                   query={query}
                 />
               ))}
-              {nextCursor && (
+              {loadMoreFailed ? (
+                <div
+                  role="alert"
+                  className="flex flex-wrap items-center justify-center gap-2 pt-3 text-xs text-destructive"
+                  data-testid="transcripts-message-search-page-error"
+                >
+                  <span className="line-clamp-1 max-w-sm break-words" title={error?.message}>
+                    Couldn’t load more results{error?.message ? `: ${error.message}` : "."}
+                  </span>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={handleRetryPage}
+                    data-testid="transcripts-message-search-page-retry"
+                  >
+                    Retry
+                  </Button>
+                </div>
+              ) : loadingMore ? (
+                <div className="flex justify-center pt-3">
+                  <Button variant="outline" disabled>
+                    Loading…
+                  </Button>
+                </div>
+              ) : nextCursor ? (
                 <div className="flex justify-center pt-3">
                   <Button variant="outline" onClick={handleLoadMore}>
                     Load more
                   </Button>
                 </div>
-              )}
+              ) : null}
             </>
           )}
         </div>
@@ -263,12 +309,40 @@ function TimedOutNotice({ onRetry }: { onRetry: () => void }) {
   );
 }
 
+/** What a partial search could not see (see `SessionMessageSearchResponse`). */
+interface SearchCoverage {
+  staleSessions: number;
+  pendingSessions: number;
+  capped: boolean;
+  indexedThrough: string | null;
+}
+
+function plural(n: number, one: string, many: string): string {
+  return `${n} ${n === 1 ? one : many}`;
+}
+
 /**
- * Some sessions are still projected under older redaction rules: the backend
- * leaves them out until the hourly sweep re-indexes them, so the results may
- * be incomplete for a while after a rule change. Nothing to retry now.
+ * The search could not see everything in its scope: sessions re-indexing
+ * under newer redaction rules, sessions with activity the hourly indexing has
+ * not reached (or never indexed), or more matches than one search ranks.
+ * Hits shown are real; a miss is not proof of absence.
  */
-function IndexingNotice({ staleSessions }: { staleSessions: number }) {
+function IndexingNotice({ coverage }: { coverage: SearchCoverage }) {
+  const reasons: string[] = [];
+  if (coverage.capped) {
+    reasons.push("this query matches more messages than one search ranks — add a word to narrow it");
+  }
+  if (coverage.staleSessions > 0) {
+    reasons.push(
+      `${plural(coverage.staleSessions, "session is", "sessions are")} being re-indexed under newer redaction rules`,
+    );
+  }
+  if (coverage.pendingSessions > 0) {
+    reasons.push(
+      `${plural(coverage.pendingSessions, "session has", "sessions have")} activity not indexed yet`,
+    );
+  }
+  const indexedAt = coverage.indexedThrough ? new Date(coverage.indexedThrough) : null;
   return (
     <div
       role="status"
@@ -276,10 +350,14 @@ function IndexingNotice({ staleSessions }: { staleSessions: number }) {
       data-partial="true"
       className="rounded-lg border border-surface-warning-border bg-surface-warning px-3 py-2 text-xs text-surface-warning-foreground"
     >
-      Results may be incomplete while the index catches up
-      {staleSessions > 0
-        ? ` — ${staleSessions} session${staleSessions === 1 ? " is" : "s are"} still being re-indexed.`
-        : "."}
+      Results may be incomplete
+      {reasons.length > 0 ? ` — ${reasons.join("; ")}.` : "."}
+      {indexedAt && !Number.isNaN(indexedAt.getTime()) ? (
+        <span title={indexedAt.toLocaleString()}>
+          {" "}
+          Indexed through {formatRelative(indexedAt)}; new activity is indexed hourly.
+        </span>
+      ) : null}
     </div>
   );
 }
@@ -424,9 +502,13 @@ function ListSkeleton() {
   );
 }
 
-function ErrorState({ message }: { message: string }) {
+function ErrorState({ message, onRetry }: { message: string; onRetry: () => void }) {
   return (
-    <div className="flex flex-col items-center justify-center gap-2 py-16 text-center">
+    <div
+      role="alert"
+      className="flex flex-col items-center justify-center gap-2 py-16 text-center"
+      data-testid="transcripts-message-search-error"
+    >
       <Activity className="size-8 text-destructive" />
       <p className="text-sm font-medium">Search failed</p>
       {/* One line, wrapped at word boundaries; `title` keeps the rest reachable. */}
@@ -436,6 +518,14 @@ function ErrorState({ message }: { message: string }) {
       >
         {message}
       </p>
+      <Button
+        variant="outline"
+        size="sm"
+        onClick={onRetry}
+        data-testid="transcripts-message-search-error-retry"
+      >
+        Retry
+      </Button>
     </div>
   );
 }

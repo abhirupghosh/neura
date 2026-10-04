@@ -10,9 +10,12 @@ events and L1 rows directly and run the real SQL.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
+import time
 import uuid
+import weakref
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -47,9 +50,9 @@ PROSE = (
 
 
 @pytest.fixture(autouse=True)
-def _fresh_stale_count(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The stale-session count is cached process-wide; every test starts cold."""
-    monkeypatch.setattr(text_repo_module, "_stale_count_cache", None)
+def _fresh_coverage(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Coverage counts are cached process-wide; every test starts cold."""
+    monkeypatch.setattr(text_repo_module, "_coverage_cache", {})
 
 
 def _js_slice(text: str, offset: int, length: int) -> str:
@@ -462,6 +465,29 @@ class TestInSessionSplit:
         # Blocks past the cap are not read at all.
         assert message_text(["x" * TAIL_TEXT_CAP, "needle"]).count("needle") == 0
 
+    def test_message_text_judges_the_cut_before_stripping(self) -> None:
+        """SQL hands a block over one character past the cap. With a leading
+        newline it strips to exactly the cap, so a strip-then-measure check
+        took it for a block that fit and kept a clipped token's prefix."""
+        from neura.db.repositories.telemetry_session_text_repo import (
+            TAIL_TEXT_CAP,
+            message_text,
+        )
+
+        filler = "w " * ((TAIL_TEXT_CAP - 12) // 2)
+        block = "\n" + filler + " " + GHP
+        sql_block = block[: TAIL_TEXT_CAP + 1]  # what the LATERAL hands over
+        # The precondition: stripped, the cut block fits the cap exactly, and
+        # it ends in a clipped prefix of the token.
+        assert len(sql_block.strip()) == TAIL_TEXT_CAP
+        clipped = sql_block.rsplit(" ", 1)[-1]
+        assert len(clipped) >= 8 and GHP.startswith(clipped) and clipped != GHP
+        out = message_text([sql_block])
+        assert clipped not in out
+        assert "ghp_" not in out
+        # A teammate's guessed prefix matches nothing.
+        assert window_snippet(out, clipped) is None
+
 
 class TestRuleVersionGuards:
     """The stale-rule guards, without a database."""
@@ -503,12 +529,24 @@ class TestRuleVersionGuards:
 
 
 class _ProbeRepo(TelemetrySessionTextRepository):
-    """Answers the probe (and the stale count) and records every statement."""
+    """Answers the probe (and the coverage count) and records every statement."""
 
-    def __init__(self, *, nodes: int, indexable: bool, stale: int = 0) -> None:
+    def __init__(
+        self,
+        *,
+        nodes: int,
+        indexable: bool,
+        stale: int = 0,
+        pending: int = 0,
+        indexed_through: datetime | None = None,
+        ranking: list[dict] | None = None,
+    ) -> None:
         self.nodes = nodes
         self.indexable = indexable
         self.stale = stale
+        self.pending = pending
+        self.indexed_through = indexed_through
+        self.ranking = ranking or []
         self.statements: list[tuple[str, tuple]] = []
 
     async def _timed(self, statements, *, timeout_ms):  # type: ignore[override]
@@ -517,11 +555,43 @@ class _ProbeRepo(TelemetrySessionTextRepository):
             self.statements.append((query, args))
             if "numnode" in query:
                 out.append([{"nodes": self.nodes, "indexable": self.indexable}])
-            elif "AS stale" in query:
-                out.append([{"stale": self.stale}])
+            elif "AS pending" in query:
+                out.append(
+                    [
+                        {
+                            "stale": self.stale,
+                            "pending": self.pending,
+                            "indexed_through": self.indexed_through,
+                        }
+                    ]
+                )
+            elif "ts_rank_cd" in query:
+                out.append(self.ranking)
             else:
                 out.append([])
         return out
+
+
+def _ranked_row(**overrides: Any) -> dict:
+    row = {
+        "family_id": "f1",
+        "best_rank": 0.5,
+        "match_count": 1,
+        "session_count": 1,
+        "last_match_at": T0,
+        "total": 1,
+        "candidates": 1,
+        "session_id": "f1",
+        "seq": 3,
+        "unit_index": 0,
+        "rank": 0.5,
+        "speaker": "human",
+        "occurred_at": T0,
+        "headline": "alembic lock",
+        "event_id": "e1",
+        "event_type": "user_message",
+    }
+    return {**row, **overrides}
 
 
 class TestFamilySearchProbe:
@@ -547,11 +617,108 @@ class TestFamilySearchProbe:
         found = await repo.search_families(query="alembic lock")
         assert (found.scan, found.stale_sessions) == ("partial", 42)
 
-    async def test_stale_count_is_cached(self) -> None:
+    async def test_coverage_is_cached_per_filter_set(self) -> None:
         repo = _ProbeRepo(nodes=2, indexable=True, stale=3)
         await repo.search_families(query="alembic lock")
         await repo.search_families(query="alembic lock")
-        assert sum("AS stale" in q for q, _ in repo.statements) == 1
+        assert sum("AS pending" in q for q, _ in repo.statements) == 1
+        # Another scope is another count: one user's search never reports the
+        # corpus-wide figure (or another scope's cached one).
+        await repo.search_families(
+            query="alembic lock", filters=FamilySearchFilters(user_id="user-a")
+        )
+        coverage = [(q, a) for q, a in repo.statements if "AS pending" in q]
+        assert len(coverage) == 2
+        assert "s.user_id = %s" in coverage[1][0] and "user-a" in coverage[1][1]
+
+    async def test_coverage_window_is_minute_rounded_for_the_cache(self) -> None:
+        """``days=N`` mints a fresh ``since`` per call; the cache still hits."""
+        repo = _ProbeRepo(nodes=2, indexable=True)
+        for second in (5, 40):
+            await repo.search_families(
+                query="alembic lock",
+                filters=FamilySearchFilters(since=T0.replace(second=second)),
+            )
+        coverage = [(q, a) for q, a in repo.statements if "AS pending" in q]
+        assert len(coverage) == 1
+        assert T0 in coverage[0][1]
+
+    async def test_unindexed_sessions_make_the_scan_partial(self) -> None:
+        """Activity past the projection, never-projected and failed sessions
+        are not searched: a miss there is not proof of absence."""
+        through = T0 + timedelta(hours=2)
+        repo = _ProbeRepo(nodes=2, indexable=True, pending=4, indexed_through=through)
+        found = await repo.search_families(query="alembic lock")
+        assert (found.scan, found.pending_sessions, found.stale_sessions) == ("partial", 4, 0)
+        assert found.indexed_through == through
+
+    async def test_complete_reports_the_index_watermark(self) -> None:
+        through = T0 + timedelta(hours=2)
+        repo = _ProbeRepo(nodes=2, indexable=True, indexed_through=through)
+        found = await repo.search_families(query="alembic lock")
+        assert (found.scan, found.indexed_through) == ("complete", through)
+
+    async def test_ranking_is_capped_and_says_so(self) -> None:
+        cap = text_repo_module.MAX_RANKED_CANDIDATES
+        repo = _ProbeRepo(nodes=2, indexable=True, ranking=[_ranked_row(candidates=cap + 1)])
+        found = await repo.search_families(query="alembic lock")
+        assert (found.scan, found.capped) == ("partial", True)
+        assert [h.family_root_session_id for h in found.hits] == ["f1"]
+        ranking_sql, ranking_args = repo.statements[-1]
+        assert "LIMIT %s" in ranking_sql
+        assert cap + 1 in ranking_args
+        # Under the cap: complete.
+        repo = _ProbeRepo(nodes=2, indexable=True, ranking=[_ranked_row(candidates=cap)])
+        found = await repo.search_families(query="alembic lock")
+        assert (found.scan, found.capped) == ("complete", False)
+
+
+class TestSearchSlots:
+    """At most SEARCH_CONCURRENCY searches hold telemetry-pool connections."""
+
+    async def test_busy_family_search_answers_timed_out(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(text_repo_module, "SEARCH_CONCURRENCY", 1)
+        monkeypatch.setattr(text_repo_module, "_search_slots", weakref.WeakKeyDictionary())
+        release = asyncio.Event()
+        entered = asyncio.Event()
+
+        class _Held(_ProbeRepo):
+            async def _timed(self, statements, *, timeout_ms):  # type: ignore[override]
+                entered.set()
+                await release.wait()
+                return await super()._timed(statements, timeout_ms=timeout_ms)
+
+        held = _Held(nodes=2, indexable=True)
+        first = asyncio.create_task(held.search_families(query="alembic lock"))
+        await entered.wait()
+        other = _ProbeRepo(nodes=2, indexable=True)
+        found = await other.search_families(query="alembic lock", timeout_ms=50)
+        assert found.scan == "timed_out"
+        # The busy search never reached the database.
+        assert other.statements == []
+        release.set()
+        assert (await first).scan == "complete"
+        # The slot is released: the next search runs.
+        assert (await other.search_families(query="alembic lock")).scan == "complete"
+
+    async def test_busy_in_session_search_answers_timed_out(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(text_repo_module, "SEARCH_CONCURRENCY", 1)
+        monkeypatch.setattr(text_repo_module, "_search_slots", weakref.WeakKeyDictionary())
+        async with text_repo_module._search_slot(time.monotonic() + 60):
+            pass  # a free slot is acquired and released
+        slots = text_repo_module._slots()
+        await slots.acquire()
+        try:
+            repo = _StubRepo(watermark=-1, tail=[_tail_row(1, "deploy failed")])
+            found = await repo.search_in_session(session_id="s1", query="deploy", timeout_ms=50)
+            assert (found.scan, found.rows, found.resume_after_seq) == ("timed_out", [], None)
+            assert repo.calls == []
+        finally:
+            slots.release()
 
 
 class UndefinedTableError(Exception):
@@ -943,6 +1110,142 @@ class TestFamilySearchAgainstPostgres:
         found = await repo.search_families(query="vitest", matches_per_family=3)
         assert found.hits[0].match_count == 6
         assert len(found.hits[0].matches) == 3
+
+
+@needs_db
+class TestFamilySearchCoverageAgainstPostgres:
+    """``complete`` must mean every session in scope was searched through its
+    latest activity: anything the ranking cannot see is counted, in the
+    search's own scope."""
+
+    async def _search(self, db: Any, **filters: Any) -> Any:
+        return await TelemetrySessionTextRepository(db).search_families(
+            query="infisical token", filters=FamilySearchFilters(**filters)
+        )
+
+    async def test_fully_projected_corpus_is_complete(self, db: Any) -> None:
+        seed = _Seed(db)
+        sid = await seed.session()
+        await seed.unit(sid, 1, "rotate the infisical token", family=sid)
+        found = await self._search(db)
+        assert (found.scan, found.stale_sessions, found.pending_sessions) == ("complete", 0, 0)
+
+    async def test_never_projected_session_is_pending(self, db: Any) -> None:
+        """Backlog, the job disabled, or before the first backfill: no state row."""
+        seed = _Seed(db)
+        sid = await seed.session()
+        await seed.unit(sid, 1, "rotate the infisical token", family=sid)
+        unprojected = await seed.session()
+        await seed.event(unprojected, 1, "user_message", {"text": "rotate the infisical token"})
+        found = await self._search(db)
+        assert [h.family_root_session_id for h in found.hits] == [sid]
+        assert (found.scan, found.pending_sessions) == ("partial", 1)
+
+    async def test_failed_purged_and_mid_rebuild_sessions_are_pending(self, db: Any) -> None:
+        seed = _Seed(db)
+        purged = await seed.session()
+        rebuilding = await seed.session()
+        # ``purge_stale_rows`` + ``record_failure``: current rules, no rows.
+        await seed.watermark(purged, purged, -1)
+        await seed.watermark(rebuilding, rebuilding, 3)
+        await db.execute(
+            "UPDATE telemetry_session_text_state SET last_error = %s WHERE session_id = %s::uuid",
+            ("RuntimeError: boom", purged),
+        )
+        await db.execute(
+            "UPDATE telemetry_session_text_state SET last_error = %s WHERE session_id = %s::uuid",
+            ("projection incomplete", rebuilding),
+        )
+        found = await self._search(db)
+        assert (found.scan, found.pending_sessions, found.stale_sessions) == ("partial", 2, 0)
+
+    async def test_activity_past_the_watermark_is_pending(self, db: Any) -> None:
+        """A live session's newest text waits up to an hour for the projection."""
+        seed = _Seed(db)
+        live = await seed.session()
+        await seed.unit(live, 1, "rotate the infisical token", family=live)
+        await seed.event(live, 2, "user_message", {"text": "and the infisical token again"})
+        await db.execute(
+            "UPDATE telemetry_sessions SET last_event_at = now() + interval '1 minute' "
+            "WHERE id = %s::uuid",
+            (live,),
+        )
+        found = await self._search(db)
+        assert (found.scan, found.pending_sessions) == ("partial", 1)
+        # Projected through the new event: nothing pending, even though the
+        # session's clock still reads ahead of the projection (skew).
+        await seed.watermark(live, live, 2)
+        text_repo_module._coverage_cache.clear()
+        found = await self._search(db)
+        assert (found.scan, found.pending_sessions) == ("complete", 0)
+
+    async def test_late_upload_after_the_index_watermark_is_pending(self, db: Any) -> None:
+        """Old events uploaded late leave ``last_event_at`` behind; the
+        projection's own ingest watermark still finds them."""
+        seed = _Seed(db)
+        sid = await seed.session()
+        await seed.unit(sid, 1, "rotate the infisical token", family=sid)
+        await seed.event(sid, 2, "assistant_message", {"text": "late"})
+        through = datetime.now(UTC) - timedelta(minutes=5)
+        await db.execute(
+            "INSERT INTO telemetry_productivity_state (key, value_at, details) "
+            "VALUES (%s, %s, '{}'::jsonb) ON CONFLICT (key) DO UPDATE SET value_at = "
+            "EXCLUDED.value_at",
+            (text_repo_module.STATE_COMPUTED_THROUGH, through),
+        )
+        try:
+            found = await self._search(db)
+            assert (found.scan, found.pending_sessions) == ("partial", 1)
+            assert found.indexed_through == through
+        finally:
+            await db.execute(
+                "DELETE FROM telemetry_productivity_state WHERE key = %s",
+                (text_repo_module.STATE_COMPUTED_THROUGH,),
+            )
+
+    async def test_ranking_past_the_candidate_cap_is_partial(
+        self, db: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        seed = _Seed(db)
+        for _ in range(3):
+            sid = await seed.session()
+            await seed.unit(sid, 1, "rotate the infisical token", family=sid)
+        monkeypatch.setattr(text_repo_module, "MAX_RANKED_CANDIDATES", 2)
+        found = await self._search(db)
+        assert (found.scan, found.capped) == ("partial", True)
+        assert 1 <= len(found.hits) <= 3
+        monkeypatch.setattr(text_repo_module, "MAX_RANKED_CANDIDATES", 3)
+        found = await self._search(db)
+        assert (found.scan, found.capped, len(found.hits)) == ("complete", False, 3)
+
+    async def test_counts_only_the_searched_scope(self, db: Any) -> None:
+        """Another user's stale or unprojected sessions say nothing about
+        ``scope=mine``; nor does another repo's or tool's."""
+        seed = _Seed(db)
+        mine = await seed.session(user="user-a")
+        await seed.unit(mine, 1, "rotate the infisical token", family=mine)
+        theirs_stale = await seed.session(user="user-b", repo="company-brain", tool="codex")
+        await seed.watermark(theirs_stale, theirs_stale, 1, rule_version="e1+r3")
+        await seed.session(user="user-b", repo="company-brain", tool="codex")  # unprojected
+        everyone = await self._search(db)
+        assert (everyone.scan, everyone.stale_sessions, everyone.pending_sessions) == (
+            "partial",
+            1,
+            1,
+        )
+        for filters in (
+            {"user_id": "user-a"},
+            {"repo_name": "neura"},
+            {"tool": "claude"},
+        ):
+            found = await self._search(db, **filters)
+            assert (found.scan, found.stale_sessions, found.pending_sessions) == (
+                "complete",
+                0,
+                0,
+            ), filters
+        theirs = await self._search(db, user_id="user-b")
+        assert (theirs.scan, theirs.stale_sessions, theirs.pending_sessions) == ("partial", 1, 1)
 
 
 @needs_db

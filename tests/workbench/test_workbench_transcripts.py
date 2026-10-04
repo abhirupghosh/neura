@@ -427,6 +427,9 @@ def _users() -> AsyncMock:
         {"id": "user-9", "name": "", "email": "former@x.ai", "is_active": False},
         {"id": "user-7", "name": "Sam", "email": "sam.a@x.ai", "is_active": True},
         {"id": "user-8", "name": "Sam", "email": "sam.b@x.ai", "is_active": True},
+        # Same name, one deactivated: the active one is meant.
+        {"id": "user-5", "name": "Robin", "email": "robin.old@x.ai", "is_active": False},
+        {"id": "user-6", "name": "Robin", "email": "robin@x.ai", "is_active": True},
     ]
     return users
 
@@ -468,15 +471,22 @@ async def test_search_transcripts_returns_family_hits_with_urls(mcp: Any) -> Non
 async def test_search_transcripts_reports_a_partial_scan(mcp: Any) -> None:
     """Sessions awaiting re-projection: the agent must not read a miss as absence."""
     text = AsyncMock()
+    from neura.db.repositories.telemetry_session_text_repo import SearchCoverage
+
+    through = datetime(2026, 10, 4, 9, 57, tzinfo=UTC)
     found = _family_result()
     found.scan = "partial"
-    found.stale_sessions = 12
+    found.coverage = SearchCoverage(stale_sessions=12, pending_sessions=3, indexed_through=through)
+    found.capped = True
     text.search_families.return_value = found
     fn = _tool(mcp, "search_transcripts")
     ctx = _ctx(session_text=text, sessions=_sessions_repo(), user_repo=_users())
     with _install_scope(auth=_user_auth(), ctx=ctx):
         result = await fn(query="inspect")
     assert (result["body_scan"], result["stale_sessions"]) == ("partial", 12)
+    assert result["pending_sessions"] == 3
+    assert result["indexed_through"] == through.isoformat()
+    assert result["capped"] is True
     kwargs = text.search_families.await_args.kwargs
     # Team scope by default: nobody's sessions are filtered out.
     assert kwargs["filters"].user_id is None
@@ -669,6 +679,12 @@ async def test_search_transcripts_ambiguous_name_is_invalid(mcp: Any) -> None:
     error = await _owner_for(mcp, "Sam")
     assert error["code"] == "invalid_input"
     assert "2 do" in error["message"]
+
+
+async def test_search_transcripts_name_tie_prefers_the_single_active_user(mcp: Any) -> None:
+    assert await _owner_for(mcp, "Robin") == "user-6"
+    # Each stays addressable by id or email.
+    assert await _owner_for(mcp, "robin.old@x.ai") == "user-5"
 
 
 async def test_search_transcripts_user_lookup_failure_is_external(mcp: Any) -> None:

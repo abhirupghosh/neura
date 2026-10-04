@@ -11,12 +11,11 @@ do with what the projection stores.
 
 from __future__ import annotations
 
-from typing import Literal, get_args
+from typing import Literal
 
 #: Whose transcripts a read covers (D2, 2026-10-03: transcripts are
 #: team-readable). ``team`` is every user's sessions, ``mine`` the caller's.
 TranscriptScope = Literal["mine", "team"]
-TRANSCRIPT_SCOPES: tuple[TranscriptScope, ...] = get_args(TranscriptScope)
 
 #: The coding tool a session came from. DB-side source of truth is the
 #: ``ck_telemetry_sessions_tool`` CHECK in
@@ -24,17 +23,19 @@ TRANSCRIPT_SCOPES: tuple[TranscriptScope, ...] = get_args(TranscriptScope)
 #: Keep the two in sync: an unlisted value used to reach asyncpg and raise
 #: CheckViolation → HTTP 500, which a retrying daemon replays forever.
 TelemetryTool = Literal["claude", "codex", "grok", "cursor", "devin"]
-TELEMETRY_TOOLS: tuple[TelemetryTool, ...] = get_args(TelemetryTool)
 
-#: How far a cross-session (family) search got. ``complete``: every
-#: current-rule session was ranked. ``partial``: some sessions are still
-#: projected under older redaction / extraction rules and are left out until
-#: the re-projection reaches them, so a miss is not proof of absence.
-#: ``timed_out``: the statement timeout cut it off (refine the query).
+#: How far a cross-session (family) search got. ``complete``: every session
+#: in the search's scope was searched through its latest activity (as of the
+#: projection's ``indexed_through``). ``partial``: some sessions in scope have
+#: text the search could not see — projected under older redaction /
+#: extraction rules, activity past their (hourly) projection, never projected,
+#: or a failed / in-progress projection — or the query matched more units
+#: than one search ranks; a miss is not proof of absence.
+#: ``timed_out``: the request deadline (or the wait for a search slot) cut it
+#: off — refine the query, or retry.
 #: ``skipped``: too short, or nothing but stop words / negations.
 #: ``unavailable``: the L1 session text is not migrated on this database.
 FamilySearchScan = Literal["complete", "partial", "timed_out", "skipped", "unavailable"]
-FAMILY_SEARCH_SCANS: tuple[FamilySearchScan, ...] = get_args(FamilySearchScan)
 
 #: How far an in-session search got. ``complete``: everything up to the page
 #: (or the session's end) was scanned. ``partial``: the scan stopped at its
@@ -43,4 +44,3 @@ FAMILY_SEARCH_SCANS: tuple[FamilySearchScan, ...] = get_args(FamilySearchScan)
 #: statement timeout (or a spent budget) cut it off. ``skipped``: query too
 #: short.
 SessionSearchScan = Literal["complete", "partial", "timed_out", "skipped"]
-SESSION_SEARCH_SCANS: tuple[SessionSearchScan, ...] = get_args(SessionSearchScan)

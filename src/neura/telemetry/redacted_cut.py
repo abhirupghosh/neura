@@ -90,14 +90,27 @@ def redact_head(text: str, keep: int, lookahead: int) -> str:
     to what it shows; cutting a ``[REDACTED:…]`` marker leaks nothing.
     ``text`` that fits in ``keep + lookahead`` is redacted whole.
     """
+    return redact_head_covered(text, keep, lookahead)[0]
+
+
+def redact_head_covered(text: str, keep: int, lookahead: int) -> tuple[str, bool]:
+    """:func:`redact_head`, and whether the raw head reached the end of ``text``.
+
+    ``covered`` is what a caller deciding "was anything cut?" needs: a raw
+    length against the window says nothing when the head read on to a long
+    token's end (``see this token <4 KiB JWT>`` is redacted whole, and its
+    redacted head is the entire value). Trailing whitespace past the head
+    does not count as cut.
+    """
     head = _raw_head(text, keep, lookahead)
+    covered = len(head) == len(text) or not text[len(head) :].strip()
     memo = _memo.get()
     if memo is None:
-        return redact_text(head)
+        return redact_text(head), covered
     cached = memo.get(head)
     if cached is None:
         cached = memo[head] = redact_text(head)
-    return cached
+    return cached, covered
 
 
 def drop_partial_token(text: str) -> str:

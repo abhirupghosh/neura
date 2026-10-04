@@ -2631,17 +2631,25 @@ def _build_mcp() -> MCPServer:
             "cursor or devin), speaker, since (inclusive) / until (exclusive; "
             "ISO date or datetime — a bare until date includes that whole day, "
             "UTC), has_pr, days (lookback shorthand). body_scan says whether "
-            "empty hits mean anything: 'complete' is a real answer; "
-            "'partial' means stale_sessions sessions are still being re-indexed "
-            "under newer redaction rules and were left out — results may be "
-            "incomplete, so retry later before concluding nobody did it; "
-            "'timed_out' means the query was too broad — add words or filters; "
-            "'skipped' means the query had no searchable words (only stop "
-            "words, punctuation or exclusions like '-wip' with nothing to "
-            "include) — rephrase with content words; 'unavailable' means "
-            "transcript search is not set up on this deployment. Only "
-            "'complete' with no hits means nobody has done it. Requires a "
-            "per-user bearer."
+            "empty hits mean anything: 'complete' means every session in the "
+            "search's scope was searched through its latest activity, as of "
+            "indexed_through (when the hourly indexing last ran); 'partial' "
+            "means some sessions in scope have text the search could not see "
+            "— stale_sessions are being re-indexed under newer redaction "
+            "rules, pending_sessions have activity the hourly indexing has not "
+            "reached (or were never indexed, or their indexing failed) — or "
+            "capped is true: the query matched more messages than one search "
+            "ranks, so add words. Hits in a partial result are real; a miss is "
+            "not proof of absence — narrow the scope (user, repo, since) to "
+            "the sessions you care about, or retry after indexed_through "
+            "moves past the activity you are looking for. 'timed_out' means "
+            "the query was too broad or the server was busy — add words or "
+            "filters, or retry; 'skipped' means the query had no searchable "
+            "words (only stop words, punctuation or exclusions like '-wip' "
+            "with nothing to include) — rephrase with content words; "
+            "'unavailable' means transcript search is not set up on this "
+            "deployment. Only 'complete' with no hits means nobody has done "
+            "it (up to indexed_through). Requires a per-user bearer."
         ),
         annotations=_read_ann(title="Search transcripts"),
     )
@@ -2783,6 +2791,11 @@ def _build_mcp() -> MCPServer:
             "scope": scope,
             "body_scan": found.body_scan,
             "stale_sessions": found.stale_sessions,
+            "pending_sessions": found.pending_sessions,
+            "indexed_through": (
+                found.indexed_through.isoformat() if found.indexed_through else None
+            ),
+            "capped": found.capped,
         }
 
     return mcp

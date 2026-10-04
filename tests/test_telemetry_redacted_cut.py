@@ -103,3 +103,17 @@ def test_drop_partial_token() -> None:
     assert drop_partial_token('{"text": "hello ') == '{"text": "hello '
     assert drop_partial_token("abc") == ""
     assert drop_partial_token("") == ""
+
+
+def test_redact_head_covered_says_whether_the_head_reached_the_end() -> None:
+    from neura.telemetry.redacted_cut import redact_head_covered
+
+    jwt = "eyJhbGciOiJIUzI1NiJ9." + "eyJzdWIiOiIxMjM0In0" * 200 + ".c2lnbmF0dXJl"
+    # The head reads on to the end of a long token straddling the window.
+    head, covered = redact_head_covered("see this token " + jwt, 20, 10)
+    assert (head, covered) == ("see this token [REDACTED:jwt]", True)
+    # Words past the window are left out.
+    head, covered = redact_head_covered("word " * 100, 20, 10)
+    assert not covered and len(head) < 100
+    # Trailing whitespace past the head is not "left out".
+    assert redact_head_covered("short text" + " " * 50, 10, 5)[1] is True

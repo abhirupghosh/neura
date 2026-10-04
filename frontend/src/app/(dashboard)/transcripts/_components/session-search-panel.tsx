@@ -86,10 +86,14 @@ export function SessionSearchPanel({
   // notice stays up across "Load more".
   const timedOut =
     data?.scan === "timed_out" || pages.some((page) => page.scan === "timed_out");
-  // Coverage, separately: events left behind a cursor have not been scanned,
-  // so the count cannot claim the full session — even on a zero-hit page.
+  // The next page in flight: its key has no data yet, so `data` says nothing
+  // about how far the scan got.
+  const loadingMore = pages.length > 0 && data === undefined && !error;
+  // Coverage, separately: events left behind a cursor (or a page still
+  // loading) have not been scanned, so the count cannot claim the full
+  // session — even on a zero-hit page.
   const partial =
-    timedOut || data?.scan === "partial" || nextAfterSeq !== null;
+    timedOut || loadingMore || data?.scan === "partial" || nextAfterSeq !== null;
 
   function handleLoadMore() {
     if (!data || data.next_after_seq == null) return;
@@ -98,30 +102,32 @@ export function SessionSearchPanel({
   }
 
   /**
-   * Retry has to be KEY-AWARE.
+   * Retry has to be KEY-AWARE, and fetch page 1 exactly once.
    *
-   * It resets the accumulator back to page 1, which re-keys this hook — so the
-   * `mutate` captured above is still bound to the page-N key we are walking
-   * away from. Calling it would revalidate a key nothing renders while page 1
-   * is served from cache, and `dedupingInterval: 8000` means a page 1 fetched
-   * inside that window is not refetched either. The timeout notice would clear
-   * with nothing re-scanned, and the truncated tail would vanish silently.
+   * On page 1 already, no re-key is coming, so this hook's own `mutate` is
+   * the one that fires — and the only one: revalidating the same key by name
+   * as well would start a second scan of the session.
    *
-   * So: drop the page-1 cache entry by key, then reset. `revalidate: true`
-   * bypasses deduping, so the refetch actually reaches the server.
+   * Further in, the reset re-keys this hook, so the `mutate` captured above is
+   * still bound to the page-N key we are walking away from: calling it would
+   * revalidate a key nothing renders while page 1 is served from cache, and
+   * `dedupingInterval: 8000` means a page 1 fetched inside that window is not
+   * refetched either. The timeout notice would clear with nothing re-scanned.
+   * So: drop the page-1 cache entry by key, then reset. Nothing renders that
+   * key yet, so `revalidate: true` fetches nothing itself — it clears SWR's
+   * in-flight marker, and the re-key fetches once.
    */
   function handleRetry() {
+    if (afterSeq === undefined) {
+      void mutate(undefined, { revalidate: true });
+      return;
+    }
     const firstPageKey = sessionEventSearchKey(sessionId, query, { limit: 50 });
     if (firstPageKey) {
       void globalMutate(firstPageKey, undefined, { revalidate: true });
     }
     setPages([]);
     setAfterSeq(undefined);
-    if (afterSeq === undefined) {
-      // Already on page 1: no re-key is coming, so this hook's own mutate is
-      // the one that has to fire.
-      void mutate(undefined, { revalidate: true });
-    }
   }
 
   if (query.length < 2) return null;
@@ -192,7 +198,19 @@ export function SessionSearchPanel({
               onJump={onJump}
             />
           ))}
-          {nextAfterSeq !== null ? (
+          {loadingMore ? (
+            <div className="flex justify-center pt-1">
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-7 px-3 text-xs"
+                disabled
+                data-testid="transcripts-session-search-loading-more"
+              >
+                Loading…
+              </Button>
+            </div>
+          ) : nextAfterSeq !== null ? (
             <div className="flex justify-center pt-1">
               <Button
                 variant="outline"

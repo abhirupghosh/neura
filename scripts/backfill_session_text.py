@@ -16,13 +16,22 @@ run stopped at its budget).
 Every write is one short transaction per page of a session's events; events
 are read in keyset pages, never in one long cursor.
 
+**First deploy.** Apply telemetry migration 024, run a plain backfill, then
+enable ``TELEMETRY_ROLLUPS_ENABLED`` so the hourly job keeps the projection
+current. Until the backfill has reached a session, cross-session search
+counts it in ``pending_sessions`` and answers ``body_scan="partial"``.
+
 **Deploy step after a ``RULE_VERSION`` bump.** Rows written under older
 rules are never served (they may hold what the new rules redact), and the
 hourly stale sweep re-projects only ``MAX_STALE_PER_RUN`` sessions per run —
 days for the whole corpus. Until it finishes, cross-session search answers
-``body_scan="partial"`` with a ``stale_sessions`` count. Run ``--rebuild``
+``body_scan="partial"`` with a ``stale_sessions`` count. Run a plain
+backfill (``infisical run -- uv run python scripts/backfill_session_text.py``)
 right after deploying a release that changes ``EXTRACTION_VERSION`` or
-``REDACTION_VERSION`` to close that window.
+``REDACTION_VERSION`` to close that window: it is resumable and rebuilds
+only the sessions projected under another rule version. ``--rebuild`` is
+for forcing a re-projection *without* a version bump — it also wipes the
+sessions already current, each dropping out of search until rebuilt.
 
 Usage:
 

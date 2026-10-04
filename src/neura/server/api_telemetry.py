@@ -66,6 +66,7 @@ import asyncio
 import base64
 import hashlib
 import json
+import re
 from collections import OrderedDict
 from dataclasses import asdict
 from datetime import UTC, date, datetime, timedelta
@@ -123,7 +124,12 @@ from neura.telemetry.commits import CommitRecord, normalize_commit
 from neura.telemetry.derivation.event import codex_output_error_type
 from neura.telemetry.git_context import normalize_root_path, parse_remote
 from neura.telemetry.payload_redaction import redact_json_preview, redact_value
-from neura.telemetry.redacted_cut import drop_partial_token, redact_head, redaction_memo
+from neura.telemetry.redacted_cut import (
+    drop_partial_token,
+    redact_head,
+    redact_head_covered,
+    redaction_memo,
+)
 from neura.telemetry.redaction import redact_text
 from neura.telemetry.repo_derivation import REPO_KEY_NONE_SENTINEL
 from neura.telemetry.repo_matcher import RegistryIndex, build_registry_index, match
@@ -347,9 +353,6 @@ _TranscriptScopeParam = Annotated[
     TranscriptScope,
     Query(description="mine = the caller's own sessions; team = every user's."),
 ]
-# Speakers of an L1 session-text unit (telemetry migration 024): the
-# projection's own type, so a speaker it starts writing is filterable here.
-SessionTextSpeaker = Speaker
 _SearchFromParam = Annotated[
     datetime | None, Query(alias="from", description="Only text at/after this instant.")
 ]
@@ -653,17 +656,27 @@ class SessionMessageSearchHit(BaseModel):
 class SessionMessageSearchResponse(BaseModel):
     hits: list[SessionMessageSearchHit]
     next_cursor: str | None
-    # How far the search got (:data:`FamilySearchScan`): ``complete`` |
-    # ``partial`` (``stale_sessions`` sessions await re-projection under the
-    # current rules and were left out) | ``timed_out`` (statement timeout:
-    # refine the query) | ``skipped`` (too short, only stop words, or only
-    # exclusions) | ``unavailable`` (L1 session text not migrated here).
-    # Named for the scan it replaced.
+    # How far the search got (:data:`FamilySearchScan`): ``complete`` (every
+    # session in scope searched through its latest activity, as of
+    # ``indexed_through``) | ``partial`` (``stale_sessions`` +
+    # ``pending_sessions`` sessions in scope have text the search could not
+    # see, or ``capped``) | ``timed_out`` (out of time or search slots:
+    # refine the query, or retry) | ``skipped`` (too short, only stop words,
+    # or only exclusions) | ``unavailable`` (L1 session text not migrated
+    # here). Named for the scan it replaced.
     body_scan: FamilySearchScan = "complete"
     # Families matching across every page; 0 when this page is empty.
     total: int = 0
-    # Sessions still projected under older rules, not searched yet.
+    # Sessions in scope still projected under older rules, not searched yet.
     stale_sessions: int = 0
+    # Sessions in scope with text not indexed yet: activity since their last
+    # (hourly) projection, never projected, or a failed / in-progress one.
+    pending_sessions: int = 0
+    # When the hourly projection last completed (None: it never has).
+    indexed_through: datetime | None = None
+    # The query matched more units than one search ranks; only that many
+    # were ranked, so add words to narrow it.
+    capped: bool = False
 
 
 class TeamMember(BaseModel):
@@ -1523,6 +1536,11 @@ def _session_rollup_fields(row: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+#: A standalone 64-hex run (a Neura API token's shape) in a stored subject.
+_SUBJECT_HEX64_RE = re.compile(r"(?<![0-9A-Za-z_\-])[0-9a-fA-F]{64}(?![0-9A-Za-z_\-])")
+_SUBJECT_HEX_MARKER = "[REDACTED:hex_token]"
+
+
 def _session_subject(row: dict[str, Any]) -> str | None:
     """The session's display subject, redacted.
 
@@ -1531,12 +1549,22 @@ def _session_subject(row: dict[str, Any]) -> str | None:
     stored before ingest redacted ahead of the cut may end inside a token,
     so a preview at the cut length loses its last word first
     (:func:`trim_cut_subject`).
+
+    A stored subject has lost its line structure: ingest collapsed its
+    whitespace (before redacting, for rows stored before that was fixed), so
+    the contextual hex rule — which keys on a token sitting alone on its
+    line or in a short paste — cannot tell a 64-hex token that was pasted on
+    a line of its own from a digest quoted in prose. Every standalone 64-hex
+    run left in a subject is therefore redacted: a subject is one short line,
+    and showing a commit digest as redacted costs nothing.
     """
     subject = display_session_subject(
         first_prompt_preview=trim_cut_subject(row.get("first_prompt_preview")),
         nick=row.get("nick"),
     )
-    return redact_text(subject) if subject else subject
+    if not subject:
+        return subject
+    return _SUBJECT_HEX64_RE.sub(_SUBJECT_HEX_MARKER, redact_text(subject))
 
 
 def _row_to_session(
@@ -1763,9 +1791,11 @@ def _truncate_summary_text_flagged(
     """
     if len(value) <= max_chars:
         return value, False
-    redacted = redact_head(value, max_chars, SUMMARY_REDACT_LOOKAHEAD_CHARS)
-    whole = len(value) <= max_chars + SUMMARY_REDACT_LOOKAHEAD_CHARS
-    if len(redacted) <= max_chars and whole:
+    # ``covered``: the redacted head is the whole value — the head reads on
+    # to the end of a long token straddling the window, so a raw length
+    # against the window cannot say whether anything was left out.
+    redacted, covered = redact_head_covered(value, max_chars, SUMMARY_REDACT_LOOKAHEAD_CHARS)
+    if len(redacted) <= max_chars and covered:
         return redacted, False
     return redacted[: max_chars - 3] + "...", True
 
@@ -2808,15 +2838,29 @@ def _bound_event_payload(ev: EventUpload, *, limit: int) -> tuple[EventUpload, i
     # Key-aware, like a read: a ``{"name": "DB_PASSWORD", "value": …}`` pair
     # or a JSON-string ``arguments`` is judged by its key, not as flat text.
     marker["_neura_truncated_preview"] = (
-        redact_json_preview(ev.payload, _TRUNCATION_PREVIEW_CHARS, SUMMARY_REDACT_LOOKAHEAD_CHARS)
-        if encoded is not None
-        else ""
+        _truncation_preview(ev.payload) if encoded is not None else ""
     )
     return (
         ev.model_copy(update={"payload": marker}),
         marker["_neura_original_bytes"],
         _payload_for_jsonb(marker),
     )
+
+
+def _truncation_preview(payload: Any) -> str:
+    """An oversized payload's stored preview, or ``""`` when the redactor fails.
+
+    Same rule as an encoder-refused payload: an event the redactor cannot
+    walk keeps its marker and loses its preview (and logs), rather than 500ing
+    the batch — the daemon would re-send it from the same offset forever.
+    """
+    try:
+        return redact_json_preview(
+            payload, _TRUNCATION_PREVIEW_CHARS, SUMMARY_REDACT_LOOKAHEAD_CHARS
+        )
+    except Exception:
+        log.warning("telemetry.truncation_preview_failed", exc_info=True)
+        return ""
 
 
 def _clean_external_session_id(value: Any) -> str | None:
@@ -3862,6 +3906,9 @@ async def search_session_families(
         body_scan=found.scan,
         total=found.total,
         stale_sessions=found.stale_sessions,
+        pending_sessions=found.pending_sessions,
+        indexed_through=found.indexed_through,
+        capped=found.capped,
     )
 
 
@@ -3877,10 +3924,15 @@ async def search_session_families(
         "subagents), ranked by best match, with highlighted snippets. "
         "``scope=team`` (default) covers every user's sessions, ``mine`` the "
         "caller's. ``days`` is a shorthand lower bound when ``from`` is absent. "
-        "Statement-timeout bounded: ``body_scan='timed_out'`` asks for a more "
-        "specific query. ``body_scan='partial'`` means ``stale_sessions`` "
-        "sessions are still being re-indexed under newer redaction rules and "
-        "were not searched."
+        "Deadline bounded: ``body_scan='timed_out'`` asks for a more specific "
+        "query (or a retry, when the server was busy). ``body_scan='partial'`` "
+        "means some sessions in the search's scope have text it could not see "
+        "— ``stale_sessions`` are being re-indexed under newer redaction rules, "
+        "``pending_sessions`` have activity the hourly indexing has not reached "
+        "(``indexed_through`` says when it last ran), or never indexed / failed "
+        "— or ``capped``: the query matched more messages than one search "
+        "ranks. ``complete`` means every session in scope was searched through "
+        "its latest activity."
     ),
 )
 async def search_session_messages(
@@ -3896,7 +3948,7 @@ async def search_session_messages(
     ),
     branch: str | None = Query(default=None, max_length=255),
     tool: Annotated[TelemetryTool | None, Query()] = None,
-    speaker: Annotated[list[SessionTextSpeaker] | None, Query()] = None,
+    speaker: Annotated[list[Speaker] | None, Query()] = None,
     from_: _SearchFromParam = None,
     to: _SearchToParam = None,
     days: int | None = Query(default=None, ge=1, le=3650),
@@ -3946,17 +3998,18 @@ async def search_session_messages(
     summary="Team members whose transcripts a reader can filter by.",
 )
 async def list_team(request: Request) -> TeamResponse:
+    """Every active Neura user (D2: transcripts are team-readable).
+
+    Any failure — no user repo wired, or the lookup raising — is a 503, never
+    an empty 200: the reader would cache that as an empty Person facet.
+    """
     _team_reader(request)
     repo = getattr(_ctx(request), "user_repo", None)
     if repo is None:
-        # Not "a team with no members" either: a 200 would be cached by the
-        # reader as an empty Person facet.
         raise HTTPException(503, "Team members are unavailable")
     try:
         rows = await repo.list_active_profiles()
     except Exception:
-        # A failed lookup is not a team with no members: a 200 here would be
-        # cached by the reader as an empty Person facet.
         log.warning("telemetry.team_members_failed", exc_info=True)
         raise HTTPException(503, "Team members are unavailable") from None
     return TeamResponse(

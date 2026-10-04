@@ -265,3 +265,89 @@ def test_json_preview_redacts_embedded_json_arguments() -> None:
     args = json.dumps({"name": "DB_PASSWORD", "value": "Summer2024Prod"})
     out = redact_json_preview({"arguments": args}, 4096, 8192)
     assert "Summer2024Prod" not in out
+
+
+#: Pair shapes the lower-case ``name`` / ``value`` match missed, each with the
+#: secret value it carries.
+_PASCAL_PAIRS = [
+    # ``aws ssm get-parameter`` output, as a tool_result JSON string.
+    (
+        {
+            "type": "tool_result",
+            "content": json.dumps(
+                {"Parameter": {"Name": "/prod/db/password", "Value": "hunter2hunter2"}}
+            ),
+        },
+        "hunter2hunter2",
+    ),
+    # A HAR entry's headers.
+    ({"headers": [{"Name": "Authorization", "Value": "Token abcdef123456"}]}, "abcdef123456"),
+    # CloudFormation parameters.
+    (
+        {"Parameters": [{"ParameterKey": "DbPassword", "ParameterValue": "hunter2hunter2"}]},
+        "hunter2hunter2",
+    ),
+    # A secret list whose name is not itself a secret word.
+    ({"items": [{"secretKey": "github", "secretValue": "hunter2hunter2"}]}, "hunter2hunter2"),
+]
+
+
+def test_pascal_case_and_prefixed_pairs_judge_value_by_their_name() -> None:
+    from neura.telemetry.payload_redaction import redact_json_preview
+
+    for payload, secret in _PASCAL_PAIRS:
+        assert secret not in json.dumps(redact_value(payload)), payload
+        assert secret not in redact_json_preview(payload, 500, 2560), payload
+
+
+def test_ssm_parameter_name_is_judged_by_its_last_segment() -> None:
+    ssm = {"Parameter": {"Name": "/prod/db/password", "Value": "hunter2hunter2", "Version": 3}}
+    redacted = redact_value(ssm)
+    assert redacted["Parameter"]["Value"] == "[REDACTED:secret_assignment]"
+    # The name and the rest of the record are kept.
+    assert redacted["Parameter"]["Name"] == "/prod/db/password"
+    assert redacted["Parameter"]["Version"] == 3
+    # A path whose last segment is not a secret word keeps its value.
+    plain = {"Parameter": {"Name": "/prod/app/region", "Value": "eu-central-1"}}
+    assert redact_value(plain) == plain
+
+
+def test_pascal_pairs_keep_ordinary_values() -> None:
+    payload = {
+        "headers": [{"Name": "Accept", "Value": "application/json"}],
+        "Parameters": [{"ParameterKey": "InstanceType", "ParameterValue": "t3.micro"}],
+        "tags": [{"Key": "team", "Value": "platform"}],
+    }
+    assert redact_value(payload) == payload
+
+
+def test_deeply_nested_embedded_json_is_judged_as_text() -> None:
+    """``'[' * 20000`` exhausts the JSON decoder's recursion: never an exception
+    out of a read (every page holding the event) or an ingest (the batch)."""
+    from neura.telemetry.payload_redaction import redact_json_preview
+
+    deep = "[" * 20_000
+    assert redact_value({"content": deep}) == {"content": deep}
+    out = redact_json_preview({"content": deep}, 500, 2560)
+    assert out.startswith('{"content":"[[[') and out.endswith("…")
+
+
+def test_json_preview_does_not_flag_a_value_redacted_whole() -> None:
+    """A short prefix plus one long JWT is redacted whole: nothing was cut."""
+    from neura.telemetry.payload_redaction import redact_json_preview
+
+    jwt = "eyJhbGciOiJIUzI1NiJ9." + "eyJzdWIiOiIxMjM0In0" * 200 + ".c2lnbmF0dXJl"
+    out = redact_json_preview({"text": "see this token " + jwt}, 500, 2560)
+    assert json.loads(out) == {"text": "see this token [REDACTED:jwt]"}
+
+
+def test_a_structured_authorization_value_loses_a_short_credential() -> None:
+    """The text rule wants 16+ characters (it has to tell a header from prose);
+    under a structured ``Authorization`` key the value is a credential by
+    where it sits."""
+    redacted = redact_value({"headers": {"Authorization": "Token abcdef123456"}})
+    assert redacted == {"headers": {"Authorization": "Token [REDACTED:auth_header]"}}
+    # No digit: the same prose guard as the text rule.
+    assert redact_value({"headers": {"Authorization": "Negotiate"}}) == {
+        "headers": {"Authorization": "Negotiate"}
+    }

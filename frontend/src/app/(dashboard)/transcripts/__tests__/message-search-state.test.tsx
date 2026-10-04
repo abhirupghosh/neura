@@ -45,6 +45,18 @@ let mockMessageSearchResolver:
   | ((opts: UseTelemetryMessageSearchOptions) => SessionMessageSearchResponse)
   | null = null;
 
+/**
+ * Like `mockMessageSearchResolver`, but answers the whole hook state per page,
+ * so a later page can be in flight (`data` undefined) or fail.
+ */
+let mockMessageSearchStateResolver:
+  | ((opts: UseTelemetryMessageSearchOptions) => {
+      data?: SessionMessageSearchResponse;
+      error?: TelemetryApiError;
+      isLoading: boolean;
+    })
+  | null = null;
+
 let mockReposResult: {
   data?: TelemetryReposResponse;
   error?: TelemetryApiError;
@@ -82,6 +94,9 @@ vi.mock("@/lib/api/telemetry", async (importOriginal) => {
       opts: UseTelemetryMessageSearchOptions = {},
     ) => {
       messageSearchCalls.push(opts);
+      if (mockMessageSearchStateResolver) {
+        return { ...mockMessageSearchStateResolver(opts), mutate: searchMutate };
+      }
       if (mockMessageSearchResolver) {
         return {
           data: mockMessageSearchResolver(opts),
@@ -250,6 +265,7 @@ beforeEach(() => {
   reposCalls = [];
   sessionsCalls = [];
   mockMessageSearchResolver = null;
+  mockMessageSearchStateResolver = null;
   teamMutate.mockReset();
   mockTeamResult = {
     data: {
@@ -286,7 +302,7 @@ afterEach(async () => {
   container.remove();
 });
 
-/** Drive the debounced (250ms) search field so the hit list mounts. */
+/** Drive the debounced (450ms) search field so the hit list mounts. */
 async function typeMessageSearch(value: string): Promise<void> {
   const input = container.querySelector(
     "[data-testid='transcripts-message-search']",
@@ -301,7 +317,7 @@ async function typeMessageSearch(value: string): Promise<void> {
     input?.dispatchEvent(new Event("input", { bubbles: true }));
   });
   await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    await new Promise((resolve) => setTimeout(resolve, 500));
   });
 }
 
@@ -444,7 +460,9 @@ describe("cross-session search — index catching up", () => {
       "[data-testid='transcripts-message-search-indexing']",
     );
     expect(notice?.textContent).toContain("may be incomplete");
-    expect(notice?.textContent).toContain("12 sessions are still being re-indexed");
+    expect(notice?.textContent).toContain(
+      "12 sessions are being re-indexed under newer redaction rules",
+    );
     // Not a timeout: no "narrow your query" notice, nothing to retry.
     expect(partialNotice()).toBeNull();
     expect(countText()).toContain("(partial)");
@@ -454,7 +472,40 @@ describe("cross-session search — index catching up", () => {
     await searchWith({ hits: [], next_cursor: null, body_scan: "partial", stale_sessions: 3 });
 
     const empty = container.querySelector("[data-testid='transcripts-message-search-empty']");
-    expect(empty?.textContent).toContain("still being indexed");
+    expect(empty?.textContent).toContain("not indexed yet");
+    expect(empty?.textContent).not.toContain("No messages match");
+  });
+
+  it("names unindexed activity and when the index last ran", async () => {
+    const indexedThrough = new Date(Date.now() - 20 * 60_000).toISOString();
+    await searchWith({
+      hits: [makeHit()],
+      next_cursor: null,
+      body_scan: "partial",
+      stale_sessions: 0,
+      pending_sessions: 1,
+      indexed_through: indexedThrough,
+      total: 1,
+    });
+
+    const notice = container.querySelector(
+      "[data-testid='transcripts-message-search-indexing']",
+    );
+    expect(notice?.textContent).toContain("1 session has activity not indexed yet");
+    expect(notice?.textContent).not.toContain("re-indexed");
+    expect(notice?.textContent).toContain("Indexed through");
+    expect(notice?.textContent).toContain("indexed hourly");
+  });
+
+  it("says a capped query matched more than one search ranks", async () => {
+    await searchWith({ hits: [], next_cursor: null, body_scan: "partial", capped: true });
+
+    const notice = container.querySelector(
+      "[data-testid='transcripts-message-search-indexing']",
+    );
+    expect(notice?.textContent).toContain("more messages than one search ranks");
+    const empty = container.querySelector("[data-testid='transcripts-message-search-empty']");
+    expect(empty?.textContent).toContain("add a word to narrow it");
     expect(empty?.textContent).not.toContain("No messages match");
   });
 });
@@ -513,7 +564,7 @@ describe("cross-session search — timed-out query", () => {
     expect(empty?.textContent).not.toContain("No messages match");
   });
 
-  it("retries against the first page, bypassing the deduping window", async () => {
+  it("retries a timed-out first page with one request, not two", async () => {
     await searchWith({
       hits: [makeHit()],
       next_cursor: "cursor-page-2",
@@ -522,13 +573,38 @@ describe("cross-session search — timed-out query", () => {
 
     await click(container.querySelector("[data-testid='transcripts-message-search-retry']"));
 
+    // The hook is bound to page 1 already: its own mutate is the only fetch.
+    // Revalidating the same key by name as well ran the search twice.
+    expect(searchMutate).toHaveBeenCalledTimes(1);
+    expect(searchMutate).toHaveBeenCalledWith(undefined, { revalidate: true });
+    expect(globalMutate).not.toHaveBeenCalled();
+  });
+
+  it("retries from a later page against the first page, by key", async () => {
+    mockMessageSearchResolver = (opts: UseTelemetryMessageSearchOptions) =>
+      opts.cursor === "cursor-page-2"
+        ? { hits: [], next_cursor: null, body_scan: "timed_out" }
+        : { hits: [makeHit()], next_cursor: "cursor-page-2", body_scan: "complete", total: 2 };
+    await mount(<TranscriptsPage />);
+    await typeMessageSearch("inspect");
+    const loadMore = Array.from(container.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("Load more"),
+    );
+    await click(loadMore ?? null);
+
+    await click(container.querySelector("[data-testid='transcripts-message-search-retry']"));
+
+    // The bound mutate belongs to page 2, which is being left: page 1 is
+    // invalidated by name (nothing renders it yet, so this fetches nothing
+    // itself) and the re-key to page 1 fetches it once.
     expect(globalMutate).toHaveBeenCalledTimes(1);
     const [key, data, opts] = globalMutate.mock.calls[0] as [string, unknown, unknown];
     // Page 1 of the unfiltered team search: the bare key.
     expect(key).toBe("/api/proxy/telemetry/sessions/search?q=inspect&limit=30");
     expect(data).toBeUndefined();
     expect(opts).toEqual({ revalidate: true });
-    expect(searchMutate).toHaveBeenCalledTimes(1);
+    expect(searchMutate).not.toHaveBeenCalled();
+    expect(messageSearchCalls.at(-1)?.cursor).toBeUndefined();
   });
 });
 
@@ -738,6 +814,85 @@ describe("cross-session search — in-flight and failed states", () => {
     expect(errorMessage?.className).not.toContain("break-all");
     // Clamping only costs information if the remainder goes nowhere.
     expect(errorMessage?.getAttribute("title")).toBe(message);
+  });
+
+  it("offers a Retry when the first page fails", async () => {
+    mockMessageSearchResult = {
+      data: undefined,
+      error: { status: 503, message: "telemetry unavailable" } as TelemetryApiError,
+      isLoading: false,
+      mutate: searchMutate,
+    };
+    await mount(<TranscriptsPage />);
+    await typeMessageSearch("inspect");
+
+    await click(
+      container.querySelector("[data-testid='transcripts-message-search-error-retry']"),
+    );
+    expect(searchMutate).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the loaded families when a later page fails, with an inline Retry", async () => {
+    const s2 = makeHit({ family_root_session_id: "s2", session: { ...makeHit().session, id: "s2" } });
+    mockMessageSearchStateResolver = (opts: UseTelemetryMessageSearchOptions) =>
+      opts.cursor === "cursor-page-2"
+        ? {
+            data: undefined,
+            error: { status: 502, message: "upstream reset" } as TelemetryApiError,
+            isLoading: false,
+          }
+        : {
+            data: { hits: [makeHit(), s2], next_cursor: "cursor-page-2", body_scan: "complete", total: 3 },
+            isLoading: false,
+          };
+    await mount(<TranscriptsPage />);
+    await typeMessageSearch("inspect");
+    const loadMore = Array.from(container.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("Load more"),
+    );
+    await click(loadMore ?? null);
+
+    // The page-1 families stay; no full-panel "Search failed".
+    expect(
+      container.querySelectorAll("[data-testid='transcripts-message-search-hit']"),
+    ).toHaveLength(2);
+    expect(container.textContent).not.toContain("Search failed");
+    const pageError = container.querySelector(
+      "[data-testid='transcripts-message-search-page-error']",
+    );
+    expect(pageError?.textContent).toContain("upstream reset");
+
+    await click(
+      container.querySelector("[data-testid='transcripts-message-search-page-retry']"),
+    );
+    // Re-fetches the failed page (the hook is bound to it), keeping page 1.
+    expect(searchMutate).toHaveBeenCalledWith(undefined, { revalidate: true });
+    expect(globalMutate).not.toHaveBeenCalled();
+    expect(messageSearchCalls.at(-1)?.cursor).toBe("cursor-page-2");
+  });
+
+  it("shows a disabled Loading button while the next page is in flight", async () => {
+    mockMessageSearchStateResolver = (opts: UseTelemetryMessageSearchOptions) =>
+      opts.cursor === "cursor-page-2"
+        ? { data: undefined, isLoading: true }
+        : {
+            data: { hits: [makeHit()], next_cursor: "cursor-page-2", body_scan: "complete", total: 2 },
+            isLoading: false,
+          };
+    await mount(<TranscriptsPage />);
+    await typeMessageSearch("inspect");
+    const loadMore = Array.from(container.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("Load more"),
+    );
+    await click(loadMore ?? null);
+
+    expect(
+      container.querySelectorAll("[data-testid='transcripts-message-search-hit']"),
+    ).toHaveLength(1);
+    const loading = Array.from(container.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("Loading"),
+    );
+    expect(loading?.hasAttribute("disabled")).toBe(true);
   });
 
   it("shows card-shaped placeholders while the search is in flight", async () => {

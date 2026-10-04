@@ -46,6 +46,9 @@ import {
 import { SessionsList } from "./_components/sessions-list";
 import { TranscriptsTabs } from "./_components/transcripts-tabs";
 
+/** Pause in typing before a search request goes out. */
+const SEARCH_DEBOUNCE_MS = 450;
+
 export default function TranscriptsPage() {
   const [scope, setScope] = useState<TranscriptScope>("team");
   const [query, setQuery] = useState("");
@@ -67,7 +70,12 @@ export default function TranscriptsPage() {
   } = useTelemetryTeam();
 
   useEffect(() => {
-    const handle = window.setTimeout(() => setDebouncedQuery(query.trim()), 250);
+    // Long enough that type-ahead does not fire a corpus-wide ranking per
+    // keystroke; the server holds only a few searches at once.
+    const handle = window.setTimeout(
+      () => setDebouncedQuery(query.trim()),
+      SEARCH_DEBOUNCE_MS,
+    );
     return () => window.clearTimeout(handle);
   }, [query]);
 

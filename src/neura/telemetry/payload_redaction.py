@@ -20,7 +20,13 @@ Every string *value* in the payload goes through
   is secret-named (its own name wins) or structural.
 * A name/value pair — ``{"name": "DB_PASSWORD", "value": "…"}``, the shape
   of a container env list or a HAR header — judges ``value`` by the name in
-  its sibling ``name`` / ``key``.
+  its sibling ``name`` / ``key``. Pair keys match in any case and with a
+  shared prefix (AWS ``{"Name": …, "Value": …}``, CloudFormation
+  ``ParameterKey`` / ``ParameterValue``, ``secretKey`` / ``secretValue``); a
+  path-like name is judged by its last segment (an SSM parameter
+  ``/prod/db/password`` names a ``password``); and a ``<prefix>Value`` whose
+  prefix is itself secret-named (``secretValue``) is judged as that secret
+  whatever its sibling name says.
 * Under a credential-carrying HTTP header name (:data:`HEADER_KEYS`:
   ``Authorization``, ``Cookie``, ``Set-Cookie``…, any case, as a dict key or
   a pair's ``name``) a value is judged as that header line, so the
@@ -46,16 +52,17 @@ when the walk redacted something: flattened to text, ``{"name":
 :func:`redact_json_preview` is the bounded form for a reader that shows only
 the head of a value as JSON text (a summary's ``input_summary``, an
 oversized event's stored preview): the same key-aware rules, but each string
-is redacted only over its head (:func:`neura.telemetry.redacted_cut.redact_head`)
+is redacted only over its head (:func:`neura.telemetry.redacted_cut.redact_head_covered`)
 and the walk stops once the preview is covered.
 """
 
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
-from neura.telemetry.redacted_cut import redact_head
+from neura.telemetry.redacted_cut import redact_head_covered
 from neura.telemetry.redaction import (
     MIN_SECRET_LENGTH,
     Redaction,
@@ -112,9 +119,17 @@ STRUCTURAL_KEYS = frozenset(
 #: only recognise with the ``Name:`` prefix in front of it. ``X-API-Key`` and
 #: friends are secret-named already (:func:`is_secret_name`).
 HEADER_KEYS = frozenset({"authorization", "proxy-authorization", "cookie", "set-cookie"})
+_AUTHORIZATION_HEADERS = frozenset({"authorization", "proxy-authorization"})
 
-#: Sibling keys that name the ``value`` of a name/value pair.
+#: Sibling keys that name the ``value`` of a name/value pair, compared
+#: lower-cased with ``_`` / ``-`` dropped, after the prefix the value key
+#: carries (``ParameterValue`` pairs with ``ParameterKey`` / ``ParameterName``,
+#: then the bare ``name`` / ``key``).
 PAIR_NAME_KEYS = ("name", "key")
+_PAIR_VALUE_SUFFIX = "value"
+#: What separates the segments of a path-like secret name (an SSM parameter
+#: ``/prod/db/password``, an ARN, ``app.db.password``).
+_NAME_SEGMENT_RE = re.compile(r"[/\\:.]")
 
 #: Nesting guard. Real payloads are a handful of levels deep; past this the
 #: value is replaced rather than walked, so a pathological payload cannot
@@ -171,8 +186,8 @@ class _Walker:
                 else redact_named_value(secret_key, value)
             )
         elif self.limit is not None and len(value) > self.limit:
-            head = redact_head(value, self.limit, self.lookahead)
-            if len(head) > self.limit or len(value) > self.limit + self.lookahead:
+            head, covered = redact_head_covered(value, self.limit, self.lookahead)
+            if len(head) > self.limit or not covered:
                 head = head[: self.limit] + _ELIDED
                 self.truncated = True
             result = Redaction(head, int(head != value[: len(head)]), {})
@@ -190,7 +205,9 @@ class _Walker:
             return None
         try:
             decoded = json.loads(value)
-        except ValueError:
+        except (ValueError, RecursionError):
+            # ``'[' * 20000`` exhausts the decoder's recursion limit: judged
+            # as text instead, never an exception out of a read or an ingest.
             return None
         if not isinstance(decoded, dict | list):
             return None
@@ -210,12 +227,13 @@ class _Walker:
         return out
 
     def child_context(
-        self, k: Any, parent_secret: str | None, pair_name: str | None
+        self, k: Any, parent_secret: str | None, pairs: dict[str, str]
     ) -> tuple[Any, str | None]:
         """``(key, secret_key)`` a dict child at key ``k`` is judged with."""
         if not isinstance(k, str):
             return k, None
-        if k == "value" and pair_name is not None:
+        pair_name = pairs.get(k)
+        if pair_name is not None:
             # ``{"name": "Authorization", "value": …}``: judged as that header.
             if pair_name.lower() in HEADER_KEYS:
                 return pair_name, None
@@ -236,14 +254,14 @@ class _Walker:
             self.hits += 1
             return _TOO_DEEP
         if isinstance(value, dict):
-            pair_name = _pair_name(value)
+            pairs = _pair_names(value)
             out: dict[Any, Any] = {}
             for k, item in value.items():
                 if self.exhausted:
                     self.truncated = True
                     break
                 self.spend(len(str(k)) + 4)
-                child_key, child_secret = self.child_context(k, secret_key, pair_name)
+                child_key, child_secret = self.child_context(k, secret_key, pairs)
                 out[k] = self.walk(item, depth + 1, child_key, child_secret)
             return out
         if isinstance(value, list):
@@ -284,24 +302,83 @@ def redact_json_preview(value: Any, keep: int, lookahead: int) -> str:
     return out
 
 
-def _pair_name(value: dict[Any, Any]) -> str | None:
-    """The secret or header name a ``{"name": …, "value": "…"}`` pair carries."""
-    if not isinstance(value.get("value"), str):
-        return None
-    for name_key in PAIR_NAME_KEYS:
-        name = value.get(name_key)
-        if isinstance(name, str) and (name.lower() in HEADER_KEYS or is_secret_name(name)):
-            return name
+def _normal_key(key: str) -> str:
+    return key.lower().replace("_", "").replace("-", "")
+
+
+def _judged_name(name: str) -> str | None:
+    """The header or secret name ``name`` gives its pair's value, if any.
+
+    A path-like name is judged by its last segment as well: an SSM parameter
+    ``/prod/db/password`` holds a ``password``.
+    """
+    if name.lower() in HEADER_KEYS or is_secret_name(name):
+        return name
+    segments = [part for part in _NAME_SEGMENT_RE.split(name) if part]
+    if len(segments) > 1 and is_secret_name(segments[-1]):
+        return segments[-1]
     return None
 
 
+def _pair_names(value: dict[Any, Any]) -> dict[str, str]:
+    """Each value key of a name/value pair in ``value`` → the secret or header
+    name it is judged by.
+
+    ``{"name": "DB_PASSWORD", "value": …}`` in any case (``Name`` /
+    ``Value``), or with a shared prefix (``ParameterKey`` /
+    ``ParameterValue``, ``secretKey`` / ``secretValue``). A
+    ``<prefix>Value`` whose prefix is secret-named (``secretValue``) is a
+    secret even when its sibling name is not (``{"secretKey": "github",
+    "secretValue": …}``).
+    """
+    names: dict[str, str] = {}
+    values: list[tuple[str, str]] = []
+    for key, item in value.items():
+        if not isinstance(key, str) or not isinstance(item, str):
+            continue
+        normal = _normal_key(key)
+        if normal.endswith(_PAIR_VALUE_SUFFIX):
+            values.append((key, normal[: -len(_PAIR_VALUE_SUFFIX)]))
+        else:
+            names[normal] = item
+    pairs: dict[str, str] = {}
+    for key, prefix in values:
+        candidates = [prefix + suffix for suffix in PAIR_NAME_KEYS]
+        if prefix:
+            candidates += list(PAIR_NAME_KEYS)
+        for candidate in candidates:
+            name = names.get(candidate)
+            judged = _judged_name(name) if name else None
+            if judged is not None:
+                pairs[key] = judged
+                break
+        else:
+            if prefix and is_secret_name(prefix):
+                pairs[key] = prefix
+    return pairs
+
+
 def _header_value(name: str, value: str) -> Redaction:
-    """Redact ``value`` as the line ``<name>: <value>`` and strip the prefix."""
+    """Redact ``value`` as the line ``<name>: <value>`` and strip the prefix.
+
+    A structured ``Authorization`` value is a credential by where it sits, so
+    one the text rules keep (they want 16+ characters, having to tell a
+    header from prose) still loses its credential when it has a digit in it
+    — the same prose guard the text rule applies: ``Token abcdef123456`` →
+    ``Token [REDACTED:auth_header]``.
+    """
     prefix = f"{name}: "
     result = redact(prefix + value)
     if not result.text.startswith(prefix):  # pragma: no cover - the prefix holds no secret
         return Redaction(_HEADER_MARKER, max(1, result.hits), result.kinds)
-    return Redaction(result.text[len(prefix) :], result.hits, result.kinds)
+    text = result.text[len(prefix) :]
+    if result.hits or name.lower() not in _AUTHORIZATION_HEADERS:
+        return Redaction(text, result.hits, result.kinds)
+    scheme, _, credential = value.strip().rpartition(" ")
+    if not any(c.isdigit() for c in credential):
+        return Redaction(text, result.hits, result.kinds)
+    out = f"{scheme} {_HEADER_MARKER}" if scheme else _HEADER_MARKER
+    return Redaction(out, 1, {"auth_header": 1})
 
 
 def redact_value(value: Any) -> Any:

@@ -418,10 +418,12 @@ export interface SessionMessageSearchResponse {
   hits: TelemetryMessageSearchHit[];
   next_cursor: string | null;
   /**
-   * `partial`: `stale_sessions` sessions are still being re-indexed under
-   * newer redaction rules and were not searched — results may be incomplete.
-   * `timed_out`: the query matched too much text to rank in time — ask for a
-   * more specific one. `skipped`: too short, only stop words, or only
+   * `complete`: every session in scope was searched through its latest
+   * activity, as of `indexed_through`. `partial`: some sessions in scope have
+   * text the search could not see (`stale_sessions`, `pending_sessions`), or
+   * `capped` — results may be incomplete. `timed_out`: the query matched too
+   * much text to rank in time, or the server was busy — ask for a more
+   * specific one, or retry. `skipped`: too short, only stop words, or only
    * exclusions (`-wip`). `unavailable`: the session-text index is not
    * deployed on this backend. Mirrors `FamilySearchScan` in
    * `neura.telemetry.transcript_types`.
@@ -429,8 +431,17 @@ export interface SessionMessageSearchResponse {
   body_scan?: "complete" | "partial" | "timed_out" | "skipped" | "unavailable";
   /** Families matching across every page (0 when this page is empty). */
   total?: number;
-  /** Sessions awaiting re-indexing, left out of this search. */
+  /** Sessions in scope awaiting re-indexing under newer rules, left out. */
   stale_sessions?: number;
+  /**
+   * Sessions in scope with text not indexed yet: activity since their last
+   * hourly projection, never indexed, or a failed / in-progress indexing.
+   */
+  pending_sessions?: number;
+  /** When the hourly indexing last completed (ISO), or null if never. */
+  indexed_through?: string | null;
+  /** The query matched more messages than one search ranks. */
+  capped?: boolean;
 }
 
 /** A teammate a transcript reader can filter by. */

@@ -33,7 +33,7 @@ from pathlib import Path
 from time import monotonic
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import pytest
 import structlog.testing
@@ -52,6 +52,7 @@ from neura.db.repositories.telemetry_session_text_repo import (
     FamilySearchFilters,
     FamilySearchResult,
     InSessionSearchResult,
+    SearchCoverage,
 )
 from neura.server.api_auth import (
     api_auth_dependency,
@@ -1688,17 +1689,26 @@ class TestSearchSessionMessages:
         assert r.json()["body_scan"] == "timed_out"
         sessions.list_summaries_by_ids.assert_not_awaited()
 
-    def test_partial_scan_and_stale_count_pass_through(self) -> None:
+    def test_partial_scan_and_coverage_pass_through(self) -> None:
+        through = datetime(2026, 10, 4, 9, 57, tzinfo=UTC)
         text = AsyncMock()
         text.search_families.return_value = FamilySearchResult(
-            hits=[], total=0, scan="partial", stale_sessions=7
+            hits=[],
+            total=0,
+            scan="partial",
+            coverage=SearchCoverage(stale_sessions=7, pending_sessions=2, indexed_through=through),
+            capped=True,
         )
         client = _client(session_text=text, sessions=AsyncMock())
 
         r = client.get("/api/telemetry/sessions/search?q=the+fix")
 
         assert r.status_code == 200
-        assert (r.json()["body_scan"], r.json()["stale_sessions"]) == ("partial", 7)
+        body = r.json()
+        assert (body["body_scan"], body["stale_sessions"]) == ("partial", 7)
+        assert body["pending_sessions"] == 2
+        assert datetime.fromisoformat(body["indexed_through"]) == through
+        assert body["capped"] is True
 
     def test_inactive_caller_is_403(self) -> None:
         text = AsyncMock()
@@ -2097,6 +2107,20 @@ class TestTeamReadAccess:
         assert r.status_code == 200
         sessions.list_repos_for_user.assert_awaited_once_with(user_id=None)
 
+    def test_repos_team_scope_counts_one_teammate(self) -> None:
+        """The Person facet narrows the Repo facet's counts to that teammate."""
+        sessions = AsyncMock()
+        sessions.list_repos_for_user.return_value = []
+        r = _client(sessions=sessions).get("/api/telemetry/repos?scope=team&user_id=user-2")
+        assert r.status_code == 200
+        sessions.list_repos_for_user.assert_awaited_once_with(user_id="user-2")
+
+    def test_repos_mine_scope_refuses_another_user(self) -> None:
+        sessions = AsyncMock()
+        r = _client(sessions=sessions).get("/api/telemetry/repos?scope=mine&user_id=user-2")
+        assert r.status_code == 400
+        sessions.list_repos_for_user.assert_not_awaited()
+
     def test_opens_another_users_session_with_owner_name(self) -> None:
         sessions = AsyncMock()
         sessions.get.return_value = _other_users_session(first_prompt_preview=f"push {_GHP}")
@@ -2362,6 +2386,29 @@ class TestTeamReadAccess:
         subject = r.json()["first_prompt_preview"]
         assert hex64[:20] not in subject
         assert subject.endswith("…")
+
+    def test_legacy_collapsed_subject_loses_a_hex_token_that_was_alone_on_its_line(
+        self,
+    ) -> None:
+        """Ingest collapsed whitespace before redacting, so a 64-hex token pasted
+        on a line of its own reached the store mid-line in a long subject,
+        where the contextual hex rule keeps it. Every teammate sees subjects."""
+        from neura.telemetry.chat_network import SUBJECT_PREVIEW_CHARS
+
+        hex64 = "9853b6c2" + "a1b2c3d4" * 7
+        raw = (
+            "Here are the notes for the deploy worker, read them all carefully "
+            f"before starting the rollout please:\n{hex64}\nthanks a lot"
+        )
+        stored = " ".join(raw.split())[:SUBJECT_PREVIEW_CHARS]  # the legacy ingest
+        assert hex64 in stored and len(stored.split()) > 12
+        sessions = AsyncMock()
+        sessions.get.return_value = _other_users_session() | {"first_prompt_preview": stored}
+        r = _client(sessions=sessions).get("/api/telemetry/sessions/s1")
+        subject = r.json()["first_prompt_preview"]
+        assert hex64 not in subject
+        assert "[REDACTED:hex_token]" in subject
+        assert subject.startswith("Here are the notes")
 
 
 # ---------------------------------------------------------------------------
@@ -5477,6 +5524,31 @@ class TestIngestPayloadBounds:
         assert token[:6] not in preview
         assert "[REDACTED:" in preview
 
+    def test_payload_the_redactor_cannot_walk_keeps_its_marker(self) -> None:
+        """A redactor failure must not 500 the batch: the daemon would re-send
+        it from the same JSONL offset forever."""
+        ev = EventUpload(
+            external_session_id="sess-A",
+            tool="claude",
+            type="user_message",
+            occurred_at=datetime(2026, 5, 29, 10, 0, tzinfo=UTC),
+            idempotency_key="k" * 32,
+            payload={"uuid": "u-d", "content": "[" * 20_000},
+        )
+        bounded, original_bytes, _ = _bound_event_payload(ev, limit=1024)
+        assert original_bytes > 1024
+        assert bounded.payload["_neura_truncated"] is True
+        assert bounded.payload["uuid"] == "u-d"
+        # Deep JSON text is judged as text, so the preview survives.
+        assert bounded.payload["_neura_truncated_preview"].startswith('{"uuid"')
+        with patch(
+            "neura.server.api_telemetry.redact_json_preview", side_effect=RuntimeError("boom")
+        ):
+            bounded, _, payload_json = _bound_event_payload(ev, limit=1024)
+        assert bounded.payload["_neura_truncated"] is True
+        assert bounded.payload["_neura_truncated_preview"] == ""
+        assert json.loads(payload_json) == bounded.payload
+
     def test_truncation_preview_is_redacted_by_key(self) -> None:
         """An oversized event's stored preview judges values by their key."""
         args = json.dumps({"name": "DB_PASSWORD", "value": "Summer2024Prod"})
@@ -5520,3 +5592,17 @@ class TestIngestPayloadBounds:
 
         stored = events.insert_batch.await_args.args[0][0]
         assert stored.payload_json == _payload_for_jsonb(stored.payload)
+
+
+def test_summary_cut_of_a_value_redacted_whole_is_not_flagged_truncated() -> None:
+    """A short prefix plus one long JWT: the redacted head covers the whole
+    value, so the reader must not be offered a full view that adds nothing."""
+    from neura.server.api_telemetry import _truncate_summary_text_flagged
+
+    jwt = "eyJhbGciOiJIUzI1NiJ9." + "eyJzdWIiOiIxMjM0In0" * 200 + ".c2lnbmF0dXJl"
+    value = "see this token " + jwt
+    assert len(value) > MAX_SUMMARY_TEXT_CHARS
+    assert _truncate_summary_text_flagged(value) == ("see this token [REDACTED:jwt]", False)
+    # Prose past the window is still cut, and says so.
+    text, truncated = _truncate_summary_text_flagged("word " * 2000)
+    assert truncated and text.endswith("...")
