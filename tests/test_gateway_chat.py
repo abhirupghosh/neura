@@ -1,0 +1,154 @@
+"""Gateway chat client for session digests (``neura.telemetry.gateway_chat``)."""
+
+from __future__ import annotations
+
+import json
+from types import SimpleNamespace
+
+import httpx
+import pytest
+import respx
+
+from neura.telemetry import gateway_chat
+from neura.telemetry.gateway_chat import (
+    CHAT_URL,
+    GatewayChatClient,
+    GatewayChatError,
+    digest_client_from_settings,
+)
+from neura.telemetry.jev import safe_error
+
+SECRET_PROMPT = "transcript text that must never be echoed"
+
+
+@pytest.fixture(autouse=True)
+def _no_sleep(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _skip(_seconds: float) -> None:
+        return None
+
+    monkeypatch.setattr(gateway_chat.asyncio, "sleep", _skip)
+
+
+def ok(content: object = '{"title": "x"}', **extra: object) -> httpx.Response:
+    body = {
+        "model": "moonshotai/kimi-k3",
+        "choices": [
+            {"message": {"role": "assistant", "content": content}, "finish_reason": "stop"}
+        ],
+        "usage": {"prompt_tokens": 1200, "completion_tokens": 300},
+        **extra,
+    }
+    return httpx.Response(200, json=body, headers={"x-request-id": "req_1"})
+
+
+async def call(client: GatewayChatClient) -> object:
+    return await client.complete_json(
+        system="sys",
+        user=SECRET_PROMPT,
+        schema={"type": "object"},
+        schema_name="d",
+        max_output_tokens=500,
+    )
+
+
+@respx.mock
+async def test_request_asks_for_zero_retention_and_json() -> None:
+    route = respx.post(CHAT_URL).mock(return_value=ok())
+    client = GatewayChatClient("key", model="moonshotai/kimi-k3")
+    result = await call(client)
+    body = json.loads(route.calls[0].request.content)
+    assert body["providerOptions"] == {"gateway": {"zeroDataRetention": True}}
+    assert body["response_format"]["type"] == "json_schema"
+    assert body["response_format"]["json_schema"]["strict"] is False
+    assert body["max_tokens"] == 500 and body["stream"] is False
+    assert [m["role"] for m in body["messages"]] == ["system", "user"]
+    assert route.calls[0].request.headers["authorization"] == "Bearer key"
+    assert result.content == '{"title": "x"}'
+    assert (result.input_tokens, result.output_tokens) == (1200, 300)
+    assert result.model == "moonshotai/kimi-k3"
+
+
+@respx.mock
+async def test_content_parts_are_joined() -> None:
+    respx.post(CHAT_URL).mock(return_value=ok([{"type": "text", "text": "{"}, {"text": "}"}]))
+    result = await call(GatewayChatClient("key", model="m"))
+    assert result.content == "{}"
+
+
+@respx.mock
+async def test_transient_errors_are_retried() -> None:
+    route = respx.post(CHAT_URL).mock(
+        side_effect=[httpx.Response(503), httpx.ConnectError("boom"), ok()]
+    )
+    result = await call(GatewayChatClient("key", model="m", max_attempts=3))
+    assert route.call_count == 3 and result.input_tokens == 1200
+
+
+@respx.mock
+async def test_retries_run_out_with_a_safe_message() -> None:
+    respx.post(CHAT_URL).mock(return_value=httpx.Response(429, json={"error": SECRET_PROMPT}))
+    with pytest.raises(GatewayChatError) as exc:
+        await call(GatewayChatClient("key", model="m", max_attempts=2))
+    assert SECRET_PROMPT not in safe_error(exc.value)
+    assert exc.value.transient is True
+
+
+@respx.mock
+async def test_rejected_request_never_echoes_the_body() -> None:
+    respx.post(CHAT_URL).mock(
+        return_value=httpx.Response(
+            400,
+            json={"error": {"type": "invalid_request_error", "message": SECRET_PROMPT}},
+            headers={"x-request-id": "req_9"},
+        )
+    )
+    with pytest.raises(GatewayChatError) as exc:
+        await call(GatewayChatClient("key", model="m"))
+    assert safe_error(exc.value) == (
+        "chat request rejected status=400 type=invalid_request_error request_id=req_9"
+    )
+
+
+@respx.mock
+async def test_cut_off_answer_reports_its_usage() -> None:
+    body = ok().json()
+    body["choices"][0]["finish_reason"] = "length"
+    respx.post(CHAT_URL).mock(return_value=httpx.Response(200, json=body))
+    with pytest.raises(GatewayChatError) as exc:
+        await call(GatewayChatClient("key", model="m"))
+    assert "cut off" in str(exc.value)
+    assert (exc.value.input_tokens, exc.value.output_tokens) == (1200, 300)
+
+
+@respx.mock
+async def test_empty_or_malformed_answers_raise() -> None:
+    respx.post(CHAT_URL).mock(side_effect=[ok(None), httpx.Response(200, text="nope")])
+    client = GatewayChatClient("key", model="m")
+    with pytest.raises(GatewayChatError, match="no text"):
+        await call(client)
+    with pytest.raises(GatewayChatError, match="not JSON"):
+        await call(client)
+
+
+def test_client_needs_a_key_and_a_model() -> None:
+    with pytest.raises(ValueError):
+        GatewayChatClient("", model="m")
+    with pytest.raises(ValueError):
+        GatewayChatClient("k", model="")
+
+
+async def test_settings_gate_the_digest_client() -> None:
+    def settings(**kw: object) -> SimpleNamespace:
+        base = {
+            "TELEMETRY_DIGESTS_ENABLED": True,
+            "AI_GATEWAY_API_KEY": "k",
+            "TELEMETRY_DIGEST_MODEL": "m",
+        }
+        return SimpleNamespace(**{**base, **kw})
+
+    assert digest_client_from_settings(settings(TELEMETRY_DIGESTS_ENABLED=False)) is None
+    assert digest_client_from_settings(settings(AI_GATEWAY_API_KEY="")) is None
+    assert digest_client_from_settings(settings(TELEMETRY_DIGEST_MODEL="")) is None
+    client = digest_client_from_settings(settings())
+    assert client is not None and client.model == "m"
+    await client.aclose()

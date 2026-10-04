@@ -184,6 +184,14 @@ class Settings(BaseSettings):
     COACH_MODE: Literal["log_only", "nudge"] = "log_only"
     COACH_BUDGET_MS: int = 800  # whole request, jev + log write
     COACH_JEV_TIMEOUT_MS: int = 600
+    # Session-family digests (telemetry migration 025): one LLM-written page per human session
+    # family, via the same gateway key with zero data retention. Spends money, so OFF by default;
+    # the hourly job also needs TELEMETRY_ROLLUPS_ENABLED. The daily cap counts input + output
+    # tokens across the job and the backfill (UTC day); work over it waits for the next day.
+    TELEMETRY_DIGESTS_ENABLED: bool = False
+    TELEMETRY_DIGEST_MODEL: str = "moonshotai/kimi-k3"
+    TELEMETRY_DIGEST_IDLE_MINUTES: int = Field(default=120, ge=1)
+    TELEMETRY_DIGEST_DAILY_TOKEN_BUDGET: int = Field(default=4_000_000, ge=0)
 
     # OpenRouter
     OPENROUTER_API_KEY: str = ""

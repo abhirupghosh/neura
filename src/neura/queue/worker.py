@@ -25,6 +25,7 @@ from neura.queue.jobs.productivity_rollup import (
     process_productivity_rollup,
 )
 from neura.queue.jobs.prompt_quality import process_prompt_quality
+from neura.queue.jobs.session_digests import process_session_digests
 from neura.queue.jobs.session_pr_linkage import process_session_pr_linkage
 from neura.queue.jobs.session_text import process_session_text
 from neura.queue.jobs.telemetry_rollups import (
@@ -315,6 +316,7 @@ class WorkerSettings:
         process_session_pr_linkage,
         process_prompt_quality,
         process_session_text,
+        process_session_digests,
         process_comment_objective,
         process_website_inquiry_snapshots,
         process_evidence_transcode,
@@ -377,6 +379,17 @@ class WorkerSettings:
         cron(
             process_session_text,
             minute={57},
+            run_at_startup=False,
+            keep_result=300,
+            timeout=1800,
+            max_tries=1,
+        ),
+        # Session-family digests (telemetry migration 025): hourly at :07,
+        # after the :57 L1 projection; also no-ops unless
+        # TELEMETRY_DIGESTS_ENABLED (it spends model tokens).
+        cron(
+            process_session_digests,
+            minute={7},
             run_at_startup=False,
             keep_result=300,
             timeout=1800,
