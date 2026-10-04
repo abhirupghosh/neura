@@ -27,6 +27,17 @@ This file is a local cache. The source of truth is the GitHub Issue on `abhirupg
 
 <!-- New entries go below this line. Keep newest at the top. -->
 
+### BUG-016: Collapsed legacy subjects, PascalCase pairs and a strip-then-measure cut leaked; search coverage was corpus-wide and blind to unprojected text
+- **Date**: 2026-10-04
+- **Commit**: c92cc443 (`feat/transcripts-team-search`)
+- **File(s)**: `src/neura/server/api_telemetry.py`, `src/neura/telemetry/payload_redaction.py`, `src/neura/telemetry/redacted_cut.py`, `src/neura/db/repositories/telemetry_session_text_repo.py`, `src/neura/workbench/workbench_mcp.py`, `frontend/src/app/(dashboard)/transcripts/_components/{family-search-results,session-search-panel}.tsx`
+- **Root cause**: Context was again lost before redaction. Legacy subjects were whitespace-collapsed at ingest, so a 64-hex token pasted on its own line reached the store mid-line, where the contextual hex rule keeps it. Pair detection matched only lower-case `name`/`value`, so AWS `Name`/`Value`, `ParameterKey`/`ParameterValue` and `secretKey`/`secretValue` went through, and an SSM name like `/prod/db/password` was not read as `password`. The tail scan stripped a block before testing it against the cap, so a cut block with one leading newline looked uncut and kept a clipped token prefix. Embedded-JSON decode let `RecursionError` escape. Coverage was a single corpus-wide count of stale-rule sessions: it missed never-projected, failed, mid-rebuild sessions and text past each watermark, and a `scope=mine` search reported other users' backlog. Ranking scored every match before LIMIT, with no bound on concurrent searches over a shared 10-connection pool.
+- **Fix**: Subjects lose every standalone 64-hex run at read time. Pairs match case-insensitively, with a shared prefix, a path name's last segment, and a secret-named `<prefix>Value`. Structured `Authorization` values lose short credentials. The tail cut is decided before stripping. JSON recursion falls back to text, and the ingest preview degrades to a marker. `SearchCoverage` counts stale and pending sessions in the search's own scope (cached per filter set), and `indexed_through` reports the watermark. Ranked candidates are capped (`capped`), and both searches share a semaphore under one request deadline. On the UI side, a failed later page keeps its results and gets an inline Retry, Retry on page 1 fetches once, and the in-session count says "so far" while a page is loading.
+- **Lesson**: Stored text may already have lost the structure a rule depends on, so read-time redaction of legacy rows must assume the weakest shape. Match structural signals (key case, prefixes, path names) the way real tools emit them, not the way our fixtures spell them. A coverage claim must be scoped to the same filters as the results it qualifies, and it must count every way text can be missing, not only the one we just introduced.
+- **Triggered by**: ce-code-review S2 round 5 (security, ce-learnings-researcher, correctness, reliability, data-migrations, adversarial, performance, api-contract, julik-frontend-races, kieran-python, maintainability, testing, project-standards).
+- **Tags**: telemetry, redaction, security, search, transcripts, d2, scan-status, performance, frontend
+- **Issue**: none
+
 ### BUG-015: Box-drawn tables, flattened JSON and glued tail blocks still leaked; search said "complete" over unscanned text
 - **Date**: 2026-10-04
 - **Commit**: a2bc686a (`feat/transcripts-team-search`)
