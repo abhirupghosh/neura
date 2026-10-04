@@ -9,7 +9,7 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-27'
-last_updated: '2026-05-27'
+last_updated: '2026-10-04'
 last_reviewed_at: '2026-05-27'
 review_due_at: '2026-06-26'
 review_cadence: 30d
@@ -51,6 +51,13 @@ metadata_quality:
   inferred_from: []
   review_required_fields: []
 changelog:
+- date: '2026-10-04'
+  author: vercel-gateway-gpt6
+  change_type: updated
+  summary: Default automation model is now GPT-6 Luna on the Vercel AI Gateway (ADR-0029).
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-05-27'
   author: plan-skill
   change_type: created
@@ -111,15 +118,15 @@ The end-state is implementation-ready for three follow-on automations (Notion da
 | Brief block schema | Extensible per kind; frontend `BriefBlockRegistry` keyed by `(kind, version, type)` with unknown-block fallback | This spec, §Brief blocks |
 | Trace storage | Both: messages in DB (replayability), Langfuse for structured observability | [ADR-0007](../../decisions/0007-langfuse-observability-and-chat-feedback.md) (reused) |
 | Scope model | `scope: 'org' \| 'user'` on each automation; fan-out is a separate property | This spec, §Data model |
-| Default model | **DeepSeek** (`deepseek` provider entry from the existing chat model picker). Per-kind `default_model_config` and per-instance `model_config` may override. | This spec, §Default model |
+| Default model | **GPT-6 Luna** (`openai/gpt-6-luna` via the Vercel AI Gateway; was DeepSeek until [ADR-0029](../../decisions/0029-vercel-ai-gateway-gpt6.md)). Per-kind `default_model_config` and per-instance `model_config` may override with a catalog model. | This spec, §Default model |
 
 ## Default model
 
-The org-wide default `model_config` for every new automation is the **DeepSeek** entry already available in Neura's chat model picker. Rationale: cost-per-token is dramatically lower than Claude Opus/Sonnet for daily briefs that don't need top-tier reasoning, and the existing chat picker has the provider wired already — no new agent backend is needed.
+The org-wide default `model_config` for every new automation is **GPT-6 Luna** (`openai/gpt-6-luna`), the background model in the gateway catalog ([ADR-0029](../../decisions/0029-vercel-ai-gateway-gpt6.md); the original default was DeepSeek V4 Pro on OpenRouter). Rationale: daily briefs don't need top-tier reasoning, and Luna is the cheapest catalog model. Stored configs that still name DeepSeek fall back to Luna when read; the API rejects non-catalog models on create and patch.
 
 - `AutomationKind.default_model_config` may override per-kind (e.g., a kind that genuinely benefits from Opus reasoning can default itself to it).
 - Per-instance `model_config` on an `automations` row always wins.
-- The follow-up chat does *not* inherit the run's model — the user picks it per turn from the same picker, with DeepSeek selected by default.
+- The follow-up chat does *not* inherit the run's model — the user picks it per turn from the same picker, with GPT-6.1 Sol selected by default.
 - Token-cost accounting in `automation_runs.cost_usd` uses the provider's published rates for the model actually invoked.
 
 ## Scope

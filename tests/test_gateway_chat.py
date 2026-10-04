@@ -1,4 +1,4 @@
-"""Tests for the OpenRouter chat client."""
+"""Tests for the Vercel AI Gateway chat client (neura.agents.gateway_chat)."""
 
 from __future__ import annotations
 
@@ -11,8 +11,8 @@ import httpx
 import pytest
 import respx
 
-from neura.agents import openrouter_chat
-from neura.agents.openrouter_chat import (
+from neura.agents import gateway_chat
+from neura.agents.gateway_chat import (
     DoneEvent,
     ErrorEvent,
     MessageDeltaEvent,
@@ -22,14 +22,16 @@ from neura.agents.openrouter_chat import (
     summarize_title_with_usage,
 )
 from neura.config import get_settings
+from neura.llm.models import LUNA, SOL
 
-OPENROUTER_CHAT_URL = "https://openrouter.ai/api/v1/chat/completions"
+GATEWAY_CHAT_URL = "https://ai-gateway.vercel.sh/v1/chat/completions"
 
 
 @pytest.fixture(autouse=True)
 def _settings_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "test-secret")
-    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-test")
+    monkeypatch.setenv("AI_GATEWAY_API_KEY", "vck-test")
+    monkeypatch.delenv("CHAT_TITLE_MODEL", raising=False)
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()
@@ -37,7 +39,7 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 async def _collect_events(**kwargs: Any) -> list[Any]:
     defaults = {
-        "model": "openai/gpt-5.5",
+        "model": SOL,
         "messages": [{"role": "user", "content": "hello"}],
     }
     defaults.update(kwargs)
@@ -54,7 +56,7 @@ def _sse(*payloads: dict[str, Any] | str) -> bytes:
 
 def _chunk(
     *,
-    model: str = "openai/gpt-5.5",
+    model: str = SOL,
     delta: dict[str, Any] | None = None,
     finish_reason: str | None = None,
 ) -> dict[str, Any]:
@@ -75,7 +77,7 @@ def _chunk(
 
 def _usage_chunk(
     *,
-    model: str = "openai/gpt-5.5",
+    model: str = SOL,
     prompt_tokens: int = 10,
     completion_tokens: int = 5,
     total_tokens: int = 15,
@@ -91,9 +93,14 @@ def _usage_chunk(
             "completion_tokens": completion_tokens,
             "total_tokens": total_tokens,
             "completion_tokens_details": {"reasoning_tokens": 2},
-            "prompt_tokens_details": {"cached_tokens": 3, "cache_write_tokens": 4},
+            "prompt_tokens_details": {"cached_tokens": 3},
+            "cache_creation_input_tokens": 4,
             "cost": 0.0012,
+            "is_byok": False,
+            "market_cost": 0.0012,
+            "gateway_cost": 0.0012,
         },
+        "generationId": "gen_usage",
     }
 
 
@@ -106,17 +113,22 @@ def _stream_response(*payloads: dict[str, Any] | str) -> httpx.Response:
 
 
 def _error_response(
-    status_code: int, code: str | None = None, message: str = "failed"
+    status_code: int,
+    code: str | None = None,
+    message: str = "failed",
+    error_type: str | None = None,
 ) -> httpx.Response:
     error: dict[str, Any] = {"message": message}
     if code:
         error["code"] = code
+    if error_type:
+        error["type"] = error_type
     return httpx.Response(status_code, json={"error": error})
 
 
 @respx.mock
 async def test_stream_completion_happy_path() -> None:
-    respx.post(OPENROUTER_CHAT_URL).mock(
+    respx.post(GATEWAY_CHAT_URL).mock(
         return_value=_stream_response(
             _chunk(delta={"role": "assistant"}),
             _chunk(delta={"content": "Hello"}),
@@ -125,7 +137,7 @@ async def test_stream_completion_happy_path() -> None:
         )
     )
 
-    events = await _collect_events(model="openai/gpt-5.5")
+    events = await _collect_events(model=SOL)
 
     assert [event.type for event in events] == [
         "message.created",
@@ -138,12 +150,12 @@ async def test_stream_completion_happy_path() -> None:
         " there",
     ]
     assert isinstance(events[-1], DoneEvent)
-    assert events[-1].model == "openai/gpt-5.5"
+    assert events[-1].model == SOL
 
 
 @respx.mock
 async def test_stream_completion_captures_final_usage_chunk() -> None:
-    respx.post(OPENROUTER_CHAT_URL).mock(
+    respx.post(GATEWAY_CHAT_URL).mock(
         return_value=_stream_response(
             _chunk(delta={"role": "assistant"}),
             _chunk(delta={"content": "Hello"}),
@@ -152,7 +164,7 @@ async def test_stream_completion_captures_final_usage_chunk() -> None:
         )
     )
 
-    events = await _collect_events(model="openai/gpt-5.5")
+    events = await _collect_events(model=SOL)
 
     done = events[-1]
     assert isinstance(done, DoneEvent)
@@ -163,11 +175,13 @@ async def test_stream_completion_captures_final_usage_chunk() -> None:
     assert done.usage.cached_tokens == 3
     assert done.usage.cache_write_tokens == 4
     assert done.usage.cost_credits == 0.0012
+    assert done.usage.cost_source == "gateway"
+    assert done.usage.provider == "vercel-ai-gateway"
 
 
 @respx.mock
 async def test_stream_completion_with_tool_calls() -> None:
-    respx.post(OPENROUTER_CHAT_URL).mock(
+    respx.post(GATEWAY_CHAT_URL).mock(
         return_value=_stream_response(
             _chunk(delta={"role": "assistant"}),
             _chunk(
@@ -238,7 +252,7 @@ async def test_stream_completion_error_taxonomy(
     message: str,
     error_type: str,
 ) -> None:
-    respx.post(OPENROUTER_CHAT_URL).mock(
+    respx.post(GATEWAY_CHAT_URL).mock(
         return_value=_error_response(status_code, code=code, message=message)
     )
 
@@ -252,7 +266,7 @@ async def test_stream_completion_error_taxonomy(
 
 @respx.mock
 async def test_stream_completion_request_timeout_exception() -> None:
-    respx.post(OPENROUTER_CHAT_URL).mock(side_effect=httpx.ReadTimeout("timed out"))
+    respx.post(GATEWAY_CHAT_URL).mock(side_effect=httpx.ReadTimeout("timed out"))
 
     events = await _collect_events()
 
@@ -272,7 +286,7 @@ async def test_stream_completion_tool_budget_exceeded() -> None:
         }
         for index in range(7)
     ]
-    respx.post(OPENROUTER_CHAT_URL).mock(
+    respx.post(GATEWAY_CHAT_URL).mock(
         return_value=_stream_response(
             _chunk(delta={"role": "assistant"}),
             _chunk(delta={"tool_calls": tool_calls}, finish_reason="tool_calls"),
@@ -292,7 +306,7 @@ async def test_stream_completion_uses_settings_tool_budget(
 ) -> None:
     monkeypatch.setenv("CHAT_MAX_TOOL_CALLS", "1")
     get_settings.cache_clear()
-    respx.post(OPENROUTER_CHAT_URL).mock(
+    respx.post(GATEWAY_CHAT_URL).mock(
         return_value=_stream_response(
             _chunk(delta={"role": "assistant"}),
             _chunk(
@@ -326,8 +340,8 @@ async def test_stream_completion_uses_settings_tool_budget(
 
 @respx.mock
 async def test_stream_completion_omits_tools_when_none() -> None:
-    route = respx.post(OPENROUTER_CHAT_URL).mock(
-        return_value=_stream_response(_chunk(model="openai/gpt-5.5", finish_reason="stop"))
+    route = respx.post(GATEWAY_CHAT_URL).mock(
+        return_value=_stream_response(_chunk(model=SOL, finish_reason="stop"))
     )
 
     await _collect_events()
@@ -348,7 +362,7 @@ async def test_stream_completion_non_stop_finish_reasons_emit_errors(
     finish_reason: str,
     error_type: str,
 ) -> None:
-    respx.post(OPENROUTER_CHAT_URL).mock(
+    respx.post(GATEWAY_CHAT_URL).mock(
         return_value=_stream_response(
             _chunk(delta={"role": "assistant"}),
             _chunk(delta={"content": "partial"}, finish_reason=finish_reason),
@@ -377,45 +391,160 @@ async def test_stream_completion_cancellation(monkeypatch: pytest.MonkeyPatch) -
     class FakeClient:
         chat = type("Chat", (), {"completions": FakeCompletions()})()
 
-    monkeypatch.setattr(openrouter_chat, "_client", lambda: FakeClient())
+    monkeypatch.setattr(gateway_chat, "gateway_client", lambda: FakeClient())
 
     with pytest.raises(asyncio.CancelledError):
         await _collect_events()
 
 
+@pytest.mark.parametrize("effort", ["low", "medium", "high"])
+@respx.mock
+async def test_reasoning_effort_is_sent_as_standard_field(effort: str) -> None:
+    route = respx.post(GATEWAY_CHAT_URL).mock(
+        return_value=_stream_response(_chunk(model=SOL, finish_reason="stop"))
+    )
+
+    await _collect_events(model=SOL, reasoning_effort=effort)
+
+    body = json.loads(route.calls.last.request.content)
+    assert body["reasoning_effort"] == effort
+    assert "reasoning" not in body
+    assert "thinking" not in body
+
+
+@respx.mock
+async def test_unsupported_reasoning_effort_is_clamped_to_medium() -> None:
+    route = respx.post(GATEWAY_CHAT_URL).mock(
+        return_value=_stream_response(_chunk(model=LUNA, finish_reason="stop"))
+    )
+
+    await _collect_events(model=LUNA, reasoning_effort="extreme")
+
+    body = json.loads(route.calls.last.request.content)
+    assert body["reasoning_effort"] == "medium"
+
+
+@respx.mock
+async def test_stream_request_shape_has_no_openrouter_extensions() -> None:
+    route = respx.post(GATEWAY_CHAT_URL).mock(
+        return_value=_stream_response(_chunk(model=LUNA, finish_reason="stop"))
+    )
+
+    await _collect_events(model=LUNA, reasoning_effort="low")
+
+    request = route.calls.last.request
+    body = json.loads(request.content)
+    assert request.headers["authorization"] == "Bearer vck-test"
+    assert body["model"] == LUNA
+    assert body["stream"] is True
+    assert body["stream_options"] == {"include_usage": True}
+    assert "provider" not in body
+    assert body["providerOptions"] == {"gateway": {"zeroDataRetention": True}}
+    assert "models" not in body
+
+
+@respx.mock
+async def test_every_request_asks_for_zero_data_retention() -> None:
+    route = respx.post(GATEWAY_CHAT_URL).mock(
+        return_value=_stream_response(_chunk(model=LUNA, finish_reason="stop"))
+    )
+
+    await _collect_events(model=LUNA)
+
+    body = json.loads(route.calls.last.request.content)
+    assert body["providerOptions"] == {"gateway": {"zeroDataRetention": True}}
+
+
+@respx.mock
+async def test_stream_usage_without_gateway_cost_is_estimated_from_catalog_price() -> None:
+    usage_chunk = _usage_chunk(model=LUNA, prompt_tokens=1000, completion_tokens=200)
+    del usage_chunk["usage"]["cost"]
+    del usage_chunk["usage"]["market_cost"]
+    del usage_chunk["usage"]["gateway_cost"]
+    respx.post(GATEWAY_CHAT_URL).mock(
+        return_value=_stream_response(
+            _chunk(model=LUNA, delta={"content": "hi"}),
+            _chunk(model=LUNA, finish_reason="stop"),
+            usage_chunk,
+        )
+    )
+
+    events = await _collect_events(model=LUNA)
+
+    done = events[-1]
+    assert isinstance(done, DoneEvent)
+    assert done.usage is not None
+    assert done.usage.cost_source == "estimated"
+    # Luna list price: 993 uncached input + 3 cached + 4 cache-write + 200 output tokens.
+    expected = 993 * 0.0000001 + 3 * 0.00000001 + 4 * 0.000000125 + 200 * 0.0000005
+    assert done.usage.cost_credits == pytest.approx(expected)
+
+
 @pytest.mark.parametrize(
-    ("effort", "budget"),
-    [("low", 2048), ("medium", 8192), ("high", 32768)],
+    ("status_code", "error_type_field", "error_type"),
+    [
+        (404, "model_not_found", "model_not_found"),
+        (401, "authentication_error", "invalid_credentials"),
+        (429, "rate_limit_exceeded", "rate_limit_exceeded"),
+        (400, "invalid_request_error", "bad_request"),
+        (500, "internal_server_error", "internal_server_error"),
+    ],
 )
 @respx.mock
-async def test_reasoning_effort_anthropic_maps_to_thinking_budget(
-    effort: str,
-    budget: int,
+async def test_gateway_typed_errors_map_to_chat_error_types(
+    status_code: int,
+    error_type_field: str,
+    error_type: str,
 ) -> None:
-    route = respx.post(OPENROUTER_CHAT_URL).mock(
-        return_value=_stream_response(_chunk(model="anthropic/claude-sonnet", finish_reason="stop"))
+    respx.post(GATEWAY_CHAT_URL).mock(
+        return_value=_error_response(status_code, message="nope", error_type=error_type_field)
     )
 
-    await _collect_events(model="anthropic/claude-sonnet", reasoning_effort=effort)
+    events = await _collect_events()
 
-    body = json.loads(route.calls.last.request.content)
-    assert body["thinking"]["type"] == "enabled"
-    assert body["thinking"]["budget_tokens"] == budget
+    assert len(events) == 1
+    assert isinstance(events[0], ErrorEvent)
+    assert events[0].error_type == error_type
+    assert events[0].message == "nope"
+    assert events[0].http_status == status_code
 
 
 @respx.mock
-async def test_reasoning_effort_openai_maps_to_reasoning_effort_high() -> None:
-    route = respx.post(OPENROUTER_CHAT_URL).mock(
-        return_value=_stream_response(_chunk(model="openai/gpt-5.5", finish_reason="stop"))
+async def test_gateway_flat_no_providers_error_maps_to_model_unavailable() -> None:
+    # Routing failures (e.g. ZDR with no eligible provider) use a flat body whose
+    # ``error`` is a string; the SDK drops ``type``, so the raw body is consulted.
+    respx.post(GATEWAY_CHAT_URL).mock(
+        return_value=httpx.Response(
+            400,
+            json={
+                "error": "No ZDR (Zero Data Retention) providers available for model: x",
+                "type": "no_providers_available",
+                "statusCode": 400,
+            },
+        )
     )
 
-    await _collect_events(model="openai/gpt-5.5", reasoning_effort="high")
+    events = await _collect_events()
 
-    body = json.loads(route.calls.last.request.content)
-    assert body["reasoning"]["effort"] == "high"
+    assert len(events) == 1
+    assert isinstance(events[0], ErrorEvent)
+    assert events[0].error_type == "model_unavailable"
+    assert events[0].message.startswith("No ZDR")
+    assert events[0].http_status == 400
 
 
-def _title_response(content: str, model: str = "openai/gpt-5.4-nano") -> httpx.Response:
+@respx.mock
+async def test_connection_error_maps_to_bad_gateway() -> None:
+    respx.post(GATEWAY_CHAT_URL).mock(side_effect=httpx.ConnectError("refused"))
+
+    events = await _collect_events()
+
+    assert len(events) == 1
+    assert isinstance(events[0], ErrorEvent)
+    assert events[0].error_type == "bad_gateway"
+
+
+def _title_response(content: str, model: str = LUNA) -> httpx.Response:
     return httpx.Response(
         200,
         json={
@@ -441,7 +570,7 @@ def _title_response(content: str, model: str = "openai/gpt-5.4-nano") -> httpx.R
 
 @respx.mock
 async def test_summarize_title_happy_path() -> None:
-    respx.post(OPENROUTER_CHAT_URL).mock(return_value=_title_response("Chat Persistence Plan"))
+    respx.post(GATEWAY_CHAT_URL).mock(return_value=_title_response("Chat Persistence Plan"))
 
     title = await summarize_title("Can you help with chat persistence?")
 
@@ -450,7 +579,7 @@ async def test_summarize_title_happy_path() -> None:
 
 @respx.mock
 async def test_summarize_title_with_usage() -> None:
-    respx.post(OPENROUTER_CHAT_URL).mock(return_value=_title_response("Usage Title"))
+    respx.post(GATEWAY_CHAT_URL).mock(return_value=_title_response("Usage Title"))
 
     title, usage = await summarize_title_with_usage("Can you help with accounting?")
 
@@ -458,11 +587,14 @@ async def test_summarize_title_with_usage() -> None:
     assert usage is not None
     assert usage.prompt_tokens == 7
     assert usage.total_tokens == 11
+    # No gateway-reported cost in this body, so it is priced from the catalog.
+    assert usage.cost_source == "estimated"
+    assert usage.cost_credits == pytest.approx(7 * 0.0000001 + 4 * 0.0000005)
 
 
 @respx.mock
 async def test_summarize_title_truncates_long_input() -> None:
-    route = respx.post(OPENROUTER_CHAT_URL).mock(return_value=_title_response("Long Input Summary"))
+    route = respx.post(GATEWAY_CHAT_URL).mock(return_value=_title_response("Long Input Summary"))
 
     await summarize_title("x" * 5000)
 
@@ -472,7 +604,7 @@ async def test_summarize_title_truncates_long_input() -> None:
 
 @respx.mock
 async def test_summarize_title_falls_back_on_error() -> None:
-    respx.post(OPENROUTER_CHAT_URL).mock(return_value=_error_response(500, message="server error"))
+    respx.post(GATEWAY_CHAT_URL).mock(return_value=_error_response(500, message="server error"))
 
     title = await summarize_title("a" * 80)
 
@@ -480,54 +612,40 @@ async def test_summarize_title_falls_back_on_error() -> None:
 
 
 @respx.mock
+async def test_summarize_title_defaults_to_luna_with_low_effort() -> None:
+    route = respx.post(GATEWAY_CHAT_URL).mock(return_value=_title_response("Default Model"))
+
+    await summarize_title("hello")
+
+    body = json.loads(route.calls.last.request.content)
+    assert body["model"] == LUNA
+    assert body["reasoning_effort"] == "low"
+    assert body["stream"] is False
+
+
+@respx.mock
 async def test_summarize_title_uses_settings_default_model(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("CHAT_TITLE_MODEL", "openai/custom-title")
+    monkeypatch.setenv("CHAT_TITLE_MODEL", SOL)
     get_settings.cache_clear()
-    route = respx.post(OPENROUTER_CHAT_URL).mock(
-        return_value=_title_response("Configured Model", model="openai/custom-title")
+    route = respx.post(GATEWAY_CHAT_URL).mock(
+        return_value=_title_response("Configured Model", model=SOL)
     )
 
     await summarize_title("hello")
 
     body = json.loads(route.calls.last.request.content)
-    assert body["model"] == "openai/custom-title"
-
-
-def test_extra_body_encodes_anthropic_thinking_without_pin() -> None:
-    body = openrouter_chat._extra_body("anthropic/claude-sonnet-4.6", "high")
-    assert body["thinking"] == {"type": "enabled", "budget_tokens": 32768}
-    assert "provider" not in body
-    assert "reasoning" not in body
-
-
-def test_extra_body_pins_glm_to_google_vertex_with_reasoning() -> None:
-    body = openrouter_chat._extra_body("z-ai/glm-4.7:nitro", "low")
-    assert body["reasoning"] == {"effort": "low"}
-    assert body["provider"] == {"order": ["google-vertex"], "allow_fallbacks": True}
-
-
-def test_extra_body_pins_gpt_oss_to_groq_with_reasoning() -> None:
-    body = openrouter_chat._extra_body("openai/gpt-oss-120b:nitro", "medium")
-    assert body["reasoning"] == {"effort": "medium"}
-    assert body["provider"] == {"order": ["groq"], "allow_fallbacks": True}
-
-
-def test_extra_body_leaves_unpinned_models_without_provider() -> None:
-    body = openrouter_chat._extra_body("openai/gpt-5.5", "medium")
-    assert body == {"reasoning": {"effort": "medium"}}
+    assert body["model"] == SOL
 
 
 @respx.mock
-async def test_stream_completion_sends_provider_pin_in_request() -> None:
-    route = respx.post(OPENROUTER_CHAT_URL).mock(
-        return_value=_stream_response(
-            _chunk(model="z-ai/glm-4.7:nitro", delta={"content": "hi"}),
-            _chunk(model="z-ai/glm-4.7:nitro", finish_reason="stop"),
-        )
-    )
+async def test_summarize_title_retired_settings_model_falls_back_to_luna(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("CHAT_TITLE_MODEL", "openai/gpt-5.4-nano")
+    get_settings.cache_clear()
+    route = respx.post(GATEWAY_CHAT_URL).mock(return_value=_title_response("Fallback"))
 
-    await _collect_events(model="z-ai/glm-4.7:nitro", reasoning_effort="low")
+    await summarize_title("hello")
 
     body = json.loads(route.calls.last.request.content)
-    assert body["provider"] == {"order": ["google-vertex"], "allow_fallbacks": True}
-    assert body["reasoning"] == {"effort": "low"}
+    assert body["model"] == LUNA

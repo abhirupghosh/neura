@@ -395,7 +395,7 @@
       "review_due_at": "2026-11-08"
     },
     {
-      "content_hash": "31ff6d4e4f22223c511768f753e851e80be2f11bb2656432c8d03c90806f709b",
+      "content_hash": "9636ba32b5266cb7b8323509ec40b767203c86767b66913a920186d970398d1d",
       "doc_id": "architecture.agent-backends",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -425,7 +425,7 @@
       "review_due_at": "2026-08-26"
     },
     {
-      "content_hash": "1de4912f7c7e139419ae56eb1cd8e46416e7611ce1e7bf6e6eb5bcef5d1b02e4",
+      "content_hash": "8b0a742b45910e4996636cf5b8352fa6c6be27b380abaf1d7bdd8cc76191271d",
       "doc_id": "architecture.connector-readiness",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -530,7 +530,7 @@
       "review_due_at": "2026-06-20"
     },
     {
-      "content_hash": "fdf4df54a0fadeaf4e3f5d4914a95a2cf7cdb92300a05d1694e818bb125a49d4",
+      "content_hash": "1fd8a03da3d4556e4467740d730de14fee2b6fa4465882298f29ee35cbe6a9ee",
       "doc_id": "architecture.overview",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -560,7 +560,7 @@
       "review_due_at": "2026-06-20"
     },
     {
-      "content_hash": "6c8b40b7321d0380a8d45f4f89e9b2da057d7f935906007fe6e39b3f23ff1d34",
+      "content_hash": "794f71b5c22714eb7bd3e4530ad945eff234240f7b002cdafa222696d2e49b14",
       "doc_id": "architecture.request-lifecycle",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -575,7 +575,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "68abe9da1d389e941d0c4be2866fce644903e952ce74c6aed168bb88af9abfc7",
+      "content_hash": "3c81bcfbd5a1a01d822db1d5c22b5738012b02cc5147278499671ce326890dc1",
       "doc_id": "architecture.router",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -733,7 +733,7 @@
       "review_due_at": "2026-06-20"
     },
     {
-      "content_hash": "d34f5141113a29cc31194928209043b4c8c6ae0ba0b070d39d3f00b68d423a64",
+      "content_hash": "2dfe1f4b7af9da728fc33857cc146c6db8ce16780ad9e991ea764bab04844de1",
       "doc_id": "decisions.0002-agent-backend-choice",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -1194,7 +1194,22 @@
       "review_due_at": "2026-11-07"
     },
     {
-      "content_hash": "bc0446e5b452f34d92524f249cad4b48929f3d65da5568fe5768bfa9aa7e5a82",
+      "content_hash": "96059d22903186dd191e08b3005ea76ca9565712452a80bd80790406862a6e77",
+      "doc_id": "decisions.0029-vercel-ai-gateway-gpt6",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-10-04",
+      "metadata_quality": {
+        "inferred_from": [],
+        "review_required_fields": [],
+        "state": "human_reviewed"
+      },
+      "review_due_at": "2027-01-02"
+    },
+    {
+      "content_hash": "a97e106e22b4bfa2d26586a7005aa9f1d0015b55bd0a1521337619c4fc09769a",
       "doc_id": "decisions.router",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -1438,7 +1453,7 @@
       "review_due_at": "2026-08-26"
     },
     {
-      "content_hash": "cf80a9b2f898955d45ea98ecf91e3b9481d50effdfe019bf9b097877008df011",
+      "content_hash": "4c50bef37f66a92443dac67645dd79a78441d067a38f38118a95cf6643075e19",
       "doc_id": "encyclopedia.agents",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2689,7 +2704,7 @@
       "review_due_at": "2026-08-26"
     },
     {
-      "content_hash": "5fc05e2c184813225ee6d55e2904dbbbc0188c1c6732215352307c54f9e863b7",
+      "content_hash": "923e004ac2f3232e67e0122cda2d55d87c616a9f273786b184b12c4bf779b6ee",
       "doc_id": "projects.014-automations",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2743,7 +2758,7 @@
       "review_due_at": "2026-11-29"
     },
     {
-      "content_hash": "3ae52aaf7ea1c6ec950cd7e4bf88c6767f3ab31dfbabc562fad7af498d68dfa5",
+      "content_hash": "3a3b54bdc8fa445ed0b96af951cf7f000215e98d64bbaa26f2a47e6828ea9651",
       "doc_id": "projects.016-neura-todo-layer",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -3249,22 +3264,22 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "aab6c2fd5fb6047ef1d035d25d5d32df9ae8f9addd112c9cfa2bfd57c37aec92",
-      "doc_id": "reference.agents.openrouter-proxy",
+      "content_hash": "2e0dabfd00ee3776097f00ec243ea7bd352ffa73e1f086ec5ea4d0a2c6d036c7",
+      "doc_id": "reference.agents.llm-gateway",
       "embedding_coverage": {
         "expected_chunks": 1,
         "stored_chunks": 1
       },
-      "last_reviewed_at": "2026-05-23",
+      "last_reviewed_at": "2026-10-04",
       "metadata_quality": {
         "inferred_from": [],
         "review_required_fields": [],
         "state": "human_reviewed"
       },
-      "review_due_at": "2026-06-23"
+      "review_due_at": "2027-01-02"
     },
     {
-      "content_hash": "d344f71f2f15d07dbecc2a1e30102b5a2cbbe395b5fd8f9e20a8638878a4b9d5",
+      "content_hash": "c89b48492dbe77dd01bde1d6049c68fd1174a82135a5a2f9bc874db9c38b2769",
       "doc_id": "reference.agents.registry",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -3279,7 +3294,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "dc4efa225558a690aff3f7ba3cfd31c2bfc608d88c804047d039b5c520f6be37",
+      "content_hash": "5bb189e024d299c2fa35b2d90a77f7621c8fe4f1eac4d92af3de5aeb75bc05e9",
       "doc_id": "reference.agents.router",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -3309,7 +3324,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "3230e889a6605a240594eb7d19537070ff5199a3d9a1b07804ffdc9f0217bff4",
+      "content_hash": "0d315c1ba7ded6871c55f268edc87ac5060ea6087b5f519e9d479848e3368498",
       "doc_id": "reference.config",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -4029,7 +4044,7 @@
       "review_due_at": "2026-06-20"
     },
     {
-      "content_hash": "81eeef19f954f08a66681b493bc99ff17f71f68d3d90dd052c5a5bf3ee3efc73",
+      "content_hash": "ae62f6e62e1b272516587348300997cd0498ab459102828670d71ef6d9ada097",
       "doc_id": "runbooks.langfuse-debugging",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -4226,7 +4241,7 @@
       "review_due_at": "2026-08-21"
     },
     {
-      "content_hash": "7851e1427a157177814e8f05307f28aeeb22a45fbbff6cfd2f97eb61cf7d42a7",
+      "content_hash": "95cfd3fd8c9c892032ab2f1e253eb6a17b0dfcf768d0ab5527b0c11f894040bd",
       "doc_id": "runbooks.secret-rotation",
       "embedding_coverage": {
         "expected_chunks": 1,

@@ -11,6 +11,7 @@ from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from neura.db._dialects import detect_dialect_from_scheme as _detect_dialect_from_scheme
+from neura.llm.models import BACKGROUND_MODEL
 
 # asyncpg accepts exactly these string aliases for the ``ssl`` kwarg.
 _VALID_SSL_MODES: frozenset[str] = frozenset(
@@ -171,7 +172,8 @@ class Settings(BaseSettings):
             return "require"
         return None
 
-    # Vercel AI Gateway evaluation models (project 033: typesafe-ai/jev)
+    # Vercel AI Gateway: every Neura LLM call (chat, Slack, titles, to-do capture, sales
+    # extraction via neura.llm.gateway) and the project 033 evaluation models (typesafe-ai/jev).
     AI_GATEWAY_API_KEY: str = ""
     JEV_MODEL: str = "typesafe-ai/jev"
     JEV_ENABLED: bool = False
@@ -197,22 +199,21 @@ class Settings(BaseSettings):
     # (comma-separated to accept the next one during a rotation). Empty = the export is off (503).
     TELEMETRY_EXPORT_TOKEN_HASH: str = ""
 
-    # OpenRouter
-    OPENROUTER_API_KEY: str = ""
-    DEFAULT_AGENT_MODEL: str = "minimax/minimax-m2.5"
+    # Chat (models are gateway ids from neura.llm.models)
     chat_max_tool_calls: int = Field(default=25)
-    chat_title_model: str = Field(default="openai/gpt-5.4-nano")
+    chat_title_model: str = Field(default=BACKGROUND_MODEL)
 
     # GTM sales vertical (per-field enrichment Neuron).
     # SALES_ENRICH_ENABLED is the master switch for live mode: with it off (or
-    # any key absent) the discovery backend + Kimi extractor fall back to stub
+    # any key absent) the discovery backend + field extractor fall back to stub
     # mode, so the vertical imports and runs without provisioned credentials.
+    # Extraction runs on SALES_EXTRACT_MODEL through the Vercel AI Gateway.
     # The research backend is a Neura-provided websets-style web-research
     # capability; the hiring-signals source is optional and user-toggled.
     SALES_ENRICH_ENABLED: bool = False
     NEURA_RESEARCH_API_KEY: str = ""  # research backend (websets capability)
     NEURA_RESEARCH_BASE_URL: str = "https://api.research.abhirupghosh.com"
-    SALES_KIMI_MODEL: str = "moonshotai/kimi-k2-0905"  # OpenRouter model id for extraction
+    SALES_EXTRACT_MODEL: str = BACKGROUND_MODEL  # gateway model id for field extraction
     SALES_HIRING_SIGNALS_ENABLED: bool = False  # optional hiring-intent signal source
     HIRING_SIGNALS_API_KEY: str = ""
     HIRING_SIGNALS_BASE_URL: str = ""
@@ -224,7 +225,7 @@ class Settings(BaseSettings):
     # so an ordinary @Neura question never spawns suggested to-dos.
     TODO_CAPTURE_ENABLED: bool = False
     TODO_CAPTURE_TRIGGER: str = "capture"
-    TODO_CAPTURE_MODEL: str = "openai/gpt-oss-120b:nitro"
+    TODO_CAPTURE_MODEL: str = BACKGROUND_MODEL
 
     # Slack OAuth (identity popup — openid/email/profile, token discarded)
     SLACK_TOKEN_ENCRYPTION_KEY: str = ""  # Fernet key for encrypting Slack OAuth tokens

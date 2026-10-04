@@ -37,18 +37,20 @@ from typing import Any
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from neura.automations import (
     KIND_REGISTRY,
     compute_next_run_at,
     default_model_config,
     default_tool_grants,
+    effective_model_config,
     initial_next_run_at,
     resolve,
     resolve_fan_out,
 )
 from neura.config import get_settings
+from neura.llm.models import BACKGROUND_MODEL, CHAT_MODELS, ReasoningEffort, is_supported_model
 from neura.notion import NotionClient
 from neura.server.api_auth import api_auth_dependency, rate_limit_dependency
 from neura.server.authz import is_admin
@@ -76,14 +78,24 @@ class ModelConfigPayload(BaseModel):
     """Pydantic mirror of ``ModelConfig`` for API request bodies.
 
     Kept as a separate class so the API model can evolve independently
-    of the runtime one (e.g. future ``allowed_models`` validation).
+    of the runtime one. ``model_id`` and ``fallback_model`` must be ids from
+    the gateway model catalog (``neura.llm.models.CHAT_MODELS``); anything
+    else is rejected with a 422.
     """
 
-    provider: str = "deepseek"
-    model_id: str = "deepseek/deepseek-v4-pro"
-    reasoning_effort: str | None = "medium"
+    provider: str = "openai"
+    model_id: str = BACKGROUND_MODEL
+    reasoning_effort: ReasoningEffort | None = "medium"
     max_output_tokens: int = 4096
     fallback_model: str | None = None
+
+    @field_validator("model_id", "fallback_model")
+    @classmethod
+    def _model_in_catalog(cls, value: str | None) -> str | None:
+        if value is not None and not is_supported_model(value):
+            supported = ", ".join(CHAT_MODELS)
+            raise ValueError(f"Unsupported model {value!r}; supported models: {supported}")
+        return value
 
 
 class ToolGrantsPayload(BaseModel):
@@ -331,7 +343,7 @@ def _row_to_response(row: dict[str, Any]) -> AutomationResponse:
             "next_run_at": row["next_run_at"],
             "paused": row["paused"],
             "inputs": row.get("inputs") or {},
-            "model_config": row.get("model_config") or {},
+            "model_config": effective_model_config(row.get("model_config")),
             "tool_grants": row.get("tool_grants") or {},
             "fan_out": row.get("fan_out"),
             "created_at": row.get("created_at"),

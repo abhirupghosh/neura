@@ -30,7 +30,7 @@ import { ChatSidebar } from "./ChatSidebar";
 import { Composer } from "./Composer";
 import { ErrorBanner } from "./ErrorBanner";
 import { MessageList } from "./MessageList";
-import type { ReasoningEffort } from "./IntelligencePicker";
+import { isSupportedModel, type ReasoningEffort } from "./IntelligencePicker";
 import { extractMessageGrounding } from "./grounding";
 import { applyContentBlockEvent, finalizeContentBlocks } from "./content-blocks";
 
@@ -246,7 +246,8 @@ export function ChatWorkspace({
 
       const response = await sendConversationMessage(conversation.id, {
         message: text,
-        model: model || undefined,
+        // Only catalog ids are sent; anything else lets the backend pick its default.
+        model: isSupportedModel(model) ? model : undefined,
         reasoning_effort:
           defaults || userReasoningEffort ? reasoningEffort : undefined,
         attachments,

@@ -9,7 +9,7 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-23'
-last_updated: '2026-05-23'
+last_updated: '2026-10-04'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-06-23'
 review_cadence: 90d
@@ -26,7 +26,7 @@ related_docs:
   implements: []
   depends_on: []
   governed_by:
-  - decisions.0002-agent-backend-choice
+  - decisions.0029-vercel-ai-gateway-gpt6
   verified_by: []
   supersedes: []
   superseded_by: []
@@ -41,6 +41,13 @@ metadata_quality:
   inferred_from: []
   review_required_fields: []
 changelog:
+- date: '2026-10-04'
+  author: vercel-gateway-gpt6
+  change_type: updated
+  summary: Added LLM gateway, model catalog and reasoning-effort terms; removed the OpenRouter proxy (ADR-0029).
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-05-23'
   author: docs-overhaul-architecture-author
   change_type: updated
@@ -60,17 +67,39 @@ changelog:
 # Agents — Glossary
 
 Domain glossary for the agent subsystem. Code lives in
-[`src/neura/agents/`][agents]. Governed by [ADR-0002][adr2]. For the
+[`src/neura/agents/`][agents] and [`src/neura/llm/`][llm]. Governed by
+[ADR-0029][adr29] (which superseded [ADR-0002][adr2]). For the
 architecture, see [`architecture/agent-backends.md`](../architecture/agent-backends.md).
 
 ## Agent backend
 
-A concrete `AgentBackend` ABC implementation that knows how to `run` a
-prompt. Four backends ship: `ClaudeAgentSDKBackend` (in-process Anthropic
-SDK), `ClaudeCLIBackend` (`claude -p` subprocess), `CodexBackend`
-(`codex exec` subprocess), and `OpenRouterChat` (HTTPX to OpenRouter).
-Code: [`base.py`][base], [`claude_agent_sdk_backend.py`][sdk],
-[`claude_cli.py`][cli], [`providers/codex_provider.py`][codex].
+Historical term. Neura once ran four backends (Claude Agent SDK, Claude
+CLI, Codex, OpenRouter) per [ADR-0002][adr2]; all were removed. Today every
+LLM call is a chat completion through the [LLM gateway](#llm-gateway), and
+background coding runs in the Modal sandbox harness.
+
+## LLM gateway
+
+The Vercel AI Gateway's OpenAI-compatible API at
+`https://ai-gateway.vercel.sh/v1`, reached through
+`gateway_client()` in [`llm/gateway.py`][gateway] with
+`AI_GATEWAY_API_KEY`. Chat, Slack answers, titles, to-do capture and sales
+extraction all use it. See
+[`reference/agents/llm-gateway.md`](../reference/agents/llm-gateway.md).
+
+## Model catalog
+
+The only models Neura sends, in [`llm/models.py`][models]: **GPT-6.1 Sol**
+(`openai/gpt-6.1-sol`, interactive chat and Slack default) and **GPT-6
+Luna** (`openai/gpt-6-luna`, background work). The chat and automations
+APIs reject other ids; stored choices naming a retired model fall back to
+the default when read.
+
+## Reasoning effort
+
+The picker's `low` / `medium` / `high` setting, saved per user and per
+model in `users.model_reasoning_prefs` and sent as the standard
+`reasoning_effort` field.
 
 ## Agent definition
 
@@ -103,8 +132,9 @@ user owns the bearer, the agent identifies its work.
 ## Chat agent
 
 The user-facing orchestrator in [`chat_agent.py`][chat_agent]. Composes
-system prompt + memory + tools, calls the selected backend, streams
-tokens via SSE, persists the response.
+system prompt + memory + tools, streams gateway completions through
+[`gateway_chat.py`][gateway_chat] via SSE, runs the tool loop, records
+usage and cost, persists the response.
 
 ## Coding agent
 
@@ -126,39 +156,31 @@ tool-use guidance. Handles template variables (`{{user_name}}`,
 subprocess backends so callers can cancel an in-progress flow via
 `terminate()`. Not used for in-process backends.
 
-## OpenRouter proxy
-
-A localhost HTTP server [`openrouter_proxy.py`][or_proxy] that exposes
-an Anthropic-shaped completions endpoint backed by OpenRouter. Lets the
-Claude Agent SDK route non-Anthropic models through OpenRouter while
-still using its native tool-use loop. Started once per process; shut
-down via `ClaudeAgentSDKBackend.shutdown_proxy()`.
-
 ## Failure modes
 
 - **Claude CLI run as root.** Refuses `--dangerously-skip-permissions`;
   container drops privileges via gosu.
 - **Definition references unknown MCP server.** Registry load raises
   immediately — preferable to a runtime tool-call failure.
-- **Two SDK backends fight for the proxy port.** Process-wide singleton
-  prevents this within one container; multi-worker deployments require
-  per-process proxies.
+- **Retired model id in a request.** The chat API answers 422; a stored
+  retired id silently falls back to the catalog default.
 
 ## References
 
 - Architecture: [`../architecture/agent-backends.md`](../architecture/agent-backends.md)
 - Tools + skills: [`tools-and-skills.md`](tools-and-skills.md)
-- ADR-0002: [`../decisions/0002-agent-backend-choice.md`](../decisions/0002-agent-backend-choice.md)
+- ADR-0029: [`../decisions/0029-vercel-ai-gateway-gpt6.md`](../decisions/0029-vercel-ai-gateway-gpt6.md)
+- ADR-0002 (superseded): [`../decisions/0002-agent-backend-choice.md`](../decisions/0002-agent-backend-choice.md)
 
 [agents]: ../../src/neura/agents/
-[base]: ../../src/neura/agents/base.py
-[sdk]: ../../src/neura/agents/claude_agent_sdk_backend.py
-[cli]: ../../src/neura/agents/claude_cli.py
-[codex]: ../../src/neura/agents/providers/codex_provider.py
 [schema]: ../../src/neura/agents/schema.py
 [registry]: ../../src/neura/agents/registry.py
 [chat_agent]: ../../src/neura/agents/chat_agent.py
 [prompt]: ../../src/neura/agents/prompt_assembler.py
 [session]: ../../src/neura/agents/session_manager.py
-[or_proxy]: ../../src/neura/agents/openrouter_proxy.py
+[gateway_chat]: ../../src/neura/agents/gateway_chat.py
+[llm]: ../../src/neura/llm/
+[gateway]: ../../src/neura/llm/gateway.py
+[models]: ../../src/neura/llm/models.py
+[adr29]: ../decisions/0029-vercel-ai-gateway-gpt6.md
 [adr2]: ../decisions/0002-agent-backend-choice.md

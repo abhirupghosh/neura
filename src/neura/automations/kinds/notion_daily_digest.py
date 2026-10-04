@@ -134,8 +134,6 @@ class NotionDailyDigest(AutomationKind):
         WorkspaceTallyBlock,
     ]
     default_model_config: ClassVar[ModelConfig] = ModelConfig(
-        provider="deepseek",
-        model_id="deepseek/deepseek-v4-pro",
         reasoning_effort="medium",
         max_output_tokens=2048,
         fallback_model=None,

@@ -1,4 +1,4 @@
-"""Tests for the Slack Mention flow (OpenRouter ChatAgent delegation)."""
+"""Tests for the Slack Mention flow (gateway ChatAgent delegation)."""
 
 from __future__ import annotations
 

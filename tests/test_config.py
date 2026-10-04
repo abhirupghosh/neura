@@ -221,21 +221,31 @@ class TestSettings:
         settings = Settings(_env_file=None)
         assert settings.langfuse_configured is False
 
-    def test_openrouter_settings_defaults(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """OpenRouter settings have sensible defaults."""
+    def test_gateway_model_settings_defaults(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Background LLM work defaults to GPT-6 Luna on the Vercel AI Gateway."""
         monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "test-secret")
-        monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
-        monkeypatch.delenv("DEFAULT_AGENT_MODEL", raising=False)
+        for key in (
+            "AI_GATEWAY_API_KEY",
+            "CHAT_TITLE_MODEL",
+            "TODO_CAPTURE_MODEL",
+            "SALES_EXTRACT_MODEL",
+        ):
+            monkeypatch.delenv(key, raising=False)
         settings = Settings(_env_file=None)
-        assert settings.OPENROUTER_API_KEY == ""
-        assert settings.DEFAULT_AGENT_MODEL == "minimax/minimax-m2.5"
+        assert settings.AI_GATEWAY_API_KEY == ""
+        assert settings.chat_title_model == "openai/gpt-6-luna"
+        assert settings.TODO_CAPTURE_MODEL == "openai/gpt-6-luna"
+        assert settings.SALES_EXTRACT_MODEL == "openai/gpt-6-luna"
 
-    def test_openrouter_model_env_override(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """OpenRouter default model can be overridden."""
+    def test_openrouter_settings_are_gone(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """OpenRouter keys are no longer settings; a stale env value is ignored."""
         monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "test-secret")
-        monkeypatch.setenv("DEFAULT_AGENT_MODEL", "x-ai/grok-4.1-fast")
-        settings = Settings()
-        assert settings.DEFAULT_AGENT_MODEL == "x-ai/grok-4.1-fast"
+        monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-stale")
+        monkeypatch.setenv("DEFAULT_AGENT_MODEL", "minimax/minimax-m2.5")
+        settings = Settings(_env_file=None)
+        assert not hasattr(settings, "OPENROUTER_API_KEY")
+        assert not hasattr(settings, "DEFAULT_AGENT_MODEL")
+        assert not hasattr(settings, "SALES_KIMI_MODEL")
 
     def test_mysql_database_url_rejected(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """DATABASE_URL no longer accepts MySQL schemes."""

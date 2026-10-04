@@ -1,4 +1,4 @@
-"""Tests for the Slack Thread Reply flow (OpenRouter ChatAgent delegation)."""
+"""Tests for the Slack Thread Reply flow (gateway ChatAgent delegation)."""
 
 from __future__ import annotations
 

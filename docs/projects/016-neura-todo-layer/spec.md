@@ -9,12 +9,12 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-29'
-last_updated: '2026-05-29'
+last_updated: '2026-10-04'
 last_reviewed_at: '2026-05-29'
 review_due_at: '2026-06-28'
 review_cadence: 30d
 human_summary: Per-user to-do layer in Neura that captures commitments from Slack @mention threads (and manual entry), models each as an event-sourced commitment (todos projection + append-only todo_events log + todo_sources + todo_priority_factors + todo_links), confirms over Slack, and surfaces a daily brief. The brief rides the existing Automations primitive (project 014) as a TodoDailyBrief kind, delivered both in-app (run-is-a-chat, reply-to-act) and as a Slack DM with action buttons. Evolves toward an organizational PA. v1 wedge is the founder as user zero.
-machine_summary: "To-do data model: todos(id, owner_user_id FK users, title, notes, status(suggested|active|snoozed|done|dismissed CHECK), due_at, due_is_inferred, defer_until, priority_score, confidence, parent_todo_id, project_id, created_at, updated_at, completed_at, completed_by); todo_events(id, todo_id, seq, kind, actor(user|neura|system), actor_user_id, payload jsonb, occurred_at) append-only source-of-truth; todo_sources(id, todo_id, source_type(slack|notion|linear|manual|gmail|calendar), source_ref, raw_excerpt owner-scoped, captured_via, captured_at) many-per-todo for multi-source merge; todo_priority_factors(id, todo_id, factor_type, value, weight, observed_at) recomputable urgency x importance, deadline computed at read time; todo_links(id, todo_id, relation, target_type, target_ref) commitment graph; todo_tags/todo_tag_links/todo_projects deferred. v1 migration 051 ships 4 tables. Capture: Slack @mention event flow (neura/flows) -> conversations.replies -> OpenRouter chat agent structured extraction -> todos(status=suggested) + todo_events(inferred) + todo_sources(slack), confirm-everything loop via Block Kit /slack/interactivity. Identity: user_identity_links (migration 042, provider=slack) resolves Slack user -> Neura user. Brief: TodoDailyBrief AutomationKind (project 014) scope=user (or org+fan_out via user_identity_links), block_types todo_open_list/todo_overdue/todo_captured_today; delivered in-app chat (run=chat, NL reply-to-act with to-do MCP tool grants) + Slack DM with Done/Snooze/Open buttons. Models follow house style (Literal+CHECK not ENUM, stringified UUID, JSONB->dict, Decimal). Hybrid table+log, NOT full CQRS."
+machine_summary: "To-do data model: todos(id, owner_user_id FK users, title, notes, status(suggested|active|snoozed|done|dismissed CHECK), due_at, due_is_inferred, defer_until, priority_score, confidence, parent_todo_id, project_id, created_at, updated_at, completed_at, completed_by); todo_events(id, todo_id, seq, kind, actor(user|neura|system), actor_user_id, payload jsonb, occurred_at) append-only source-of-truth; todo_sources(id, todo_id, source_type(slack|notion|linear|manual|gmail|calendar), source_ref, raw_excerpt owner-scoped, captured_via, captured_at) many-per-todo for multi-source merge; todo_priority_factors(id, todo_id, factor_type, value, weight, observed_at) recomputable urgency x importance, deadline computed at read time; todo_links(id, todo_id, relation, target_type, target_ref) commitment graph; todo_tags/todo_tag_links/todo_projects deferred. v1 migration 051 ships 4 tables. Capture: Slack @mention event flow (neura/flows) -> conversations.replies -> gateway chat model (GPT-6 Luna) structured extraction -> todos(status=suggested) + todo_events(inferred) + todo_sources(slack), confirm-everything loop via Block Kit /slack/interactivity. Identity: user_identity_links (migration 042, provider=slack) resolves Slack user -> Neura user. Brief: TodoDailyBrief AutomationKind (project 014) scope=user (or org+fan_out via user_identity_links), block_types todo_open_list/todo_overdue/todo_captured_today; delivered in-app chat (run=chat, NL reply-to-act with to-do MCP tool grants) + Slack DM with Done/Snooze/Open buttons. Models follow house style (Literal+CHECK not ENUM, stringified UUID, JSONB->dict, Decimal). Hybrid table+log, NOT full CQRS."
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -52,6 +52,13 @@ metadata_quality:
   - related_docs
   - governed_by
 changelog:
+- date: '2026-10-04'
+  author: vercel-gateway-gpt6
+  change_type: updated
+  summary: To-do extraction now runs on GPT-6 Luna via the Vercel AI Gateway (ADR-0029).
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-05-29'
   author: office-hours + rebase-impact
   change_type: created
@@ -112,7 +119,7 @@ v1 success is behavioral, not feature-completeness: **user zero (the founder) ca
 | Layer | What lands | Source paths |
 |---|---|---|
 | Data | `todos`, `todo_events`, `todo_sources`, `todo_priority_factors` (deadline factor) tables; Alembic `051_todo_layer.py`. `todo_links`, `todo_tags`, `todo_tag_links`, `todo_projects` deferred to later additive migrations. | `src/neura/db/models/todo.py`, `src/neura/db/repositories/todo_repo.py`, `src/neura/db/migrations/versions/051_todo_layer.py` |
-| Backend — capture | Slack @mention event handler extends the existing mention flow → `conversations.replies` thread fetch → OpenRouter chat agent structured extraction → `todos(status=suggested)` + `todo_events(inferred)` + `todo_sources(slack)`. Slack identity resolved via `user_identity_links`. | `src/neura/flows/`, `src/neura/agents/`, `src/neura/slack/` |
+| Backend — capture | Slack @mention event handler extends the existing mention flow → `conversations.replies` thread fetch → gateway chat model (GPT-6 Luna) structured extraction → `todos(status=suggested)` + `todo_events(inferred)` + `todo_sources(slack)`. Slack identity resolved via `user_identity_links`. | `src/neura/flows/`, `src/neura/agents/`, `src/neura/slack/` |
 | Backend — confirm | `POST /slack/interactivity` Block Kit callback (Add / Edit due / Dismiss) with Slack signature verification; appends `todo_events(confirmed\|edited\|dismissed)` in one transaction with the projection update. | `src/neura/server/routes/`, `src/neura/slack/` |
 | Backend — MCP | To-do write tools (create / complete / snooze / set-due / list) on a hosted MCP surface, owner-scoped; these double as the brief-reply agent's tool grants. | `src/neura/` (MCP host, per project 002 conventions) |
 | Backend — brief | `TodoDailyBrief` AutomationKind: `block_types` = `todo_open_list`, `todo_overdue`, `todo_captured_today`; `scope='user'` (or `org` + fan-out via `user_identity_links`); default schedule daily, user-set local time (Slack-profile tz). | `src/neura/automations/kinds/todo_daily_brief.py` |
@@ -171,7 +178,7 @@ Why it is the aha and not just more tables:
 
 1. Slack mention event → existing `neura/flows/` mention handler (the same event surface the coding harness's Slack trigger uses).
 2. Fetch the thread via `conversations.replies`.
-3. Pass thread text to the OpenRouter chat agent with a structured-output extraction prompt → `[{title, owner_hint, due_hint, confidence, source_excerpt}]`.
+3. Pass thread text to GPT-6 Luna via the Vercel AI Gateway with a structured-output extraction prompt → `[{title, owner_hint, due_hint, confidence, source_excerpt}]`.
 4. Each item → `todos(status=suggested)` + `todo_events(inferred)` + `todo_sources(slack)`.
 5. Resolve the Slack user to a Neura `users` row via `user_identity_links` (`provider='slack'`). Unresolved owners are dropped, not guessed.
 6. **Confirm-everything:** Block Kit DM with Add / Edit due / Dismiss. A `suggested` row with no response in 7 days auto-`dismissed` (`todo_events(dismissed, actor=system)`).

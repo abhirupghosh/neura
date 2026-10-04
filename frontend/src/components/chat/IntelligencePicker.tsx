@@ -25,7 +25,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { useIsMobile } from "@/hooks/use-is-mobile";
 import { cn } from "@/lib/utils";
 
-type ModelFamily = "anthropic" | "openai" | "deepseek" | "zai";
+type ModelFamily = "sol" | "luna";
 
 type ModelEntry = {
   id: string;
@@ -35,55 +35,22 @@ type ModelEntry = {
   family: ModelFamily;
 };
 
-const MODELS: ModelEntry[] = [
+// Must match the backend catalog in src/neura/llm/models.py (CHAT_MODELS):
+// the chat API rejects any other model id with a 422.
+export const MODELS: readonly ModelEntry[] = [
   {
-    id: "anthropic/claude-sonnet-4.6",
-    label: "Sonnet",
-    fullLabel: "Claude Sonnet 4.6",
-    description: "Balanced reasoning and speed. The everyday default.",
-    family: "anthropic",
+    id: "openai/gpt-6.1-sol",
+    label: "Sol",
+    fullLabel: "GPT-6.1 Sol",
+    description: "Deep reasoning for complex work. The default for chat and Slack.",
+    family: "sol",
   },
   {
-    id: "openai/gpt-oss-120b:nitro",
-    label: "GPT-OSS 120B",
-    fullLabel: "GPT-OSS 120B",
-    description: "Open-weight OpenAI model on Groq. Fast, graded reasoning.",
-    family: "openai",
-  },
-  {
-    id: "z-ai/glm-4.7:nitro",
-    label: "GLM 4.7",
-    fullLabel: "Z.ai GLM 4.7",
-    description: "Strong open model on Vertex. Reasons thoroughly by default.",
-    family: "zai",
-  },
-  {
-    id: "openai/gpt-5.5",
-    label: "GPT-5.5",
-    fullLabel: "GPT-5.5",
-    description: "Frontier OpenAI model. Best for hard problems.",
-    family: "openai",
-  },
-  {
-    id: "openai/gpt-5.4",
-    label: "GPT-5.4",
-    fullLabel: "GPT-5.4",
-    description: "Reliable previous generation. Faster than 5.5.",
-    family: "openai",
-  },
-  {
-    id: "openai/gpt-5.4-mini",
-    label: "GPT-5.4 Mini",
-    fullLabel: "GPT-5.4 Mini",
-    description: "Light and quick. Good for short replies and chat.",
-    family: "openai",
-  },
-  {
-    id: "deepseek/deepseek-v4-pro",
-    label: "DeepSeek V4 Pro",
-    fullLabel: "DeepSeek V4 Pro",
-    description: "DeepSeek's frontier model. Default for Slack.",
-    family: "deepseek",
+    id: "openai/gpt-6-luna",
+    label: "Luna",
+    fullLabel: "GPT-6 Luna",
+    description: "Fast and efficient. Good for quick questions and short replies.",
+    family: "luna",
   },
 ];
 
@@ -118,11 +85,13 @@ const EFFORTS: readonly EffortEntry[] = [
 export type ReasoningEffort = "low" | "medium" | "high";
 
 const FAMILY_DOT: Record<ModelFamily, string> = {
-  anthropic: "bg-primary",
-  openai: "bg-brand-accent",
-  deepseek: "bg-surface-info-foreground",
-  zai: "bg-chart-3",
+  sol: "bg-primary",
+  luna: "bg-brand-accent",
 };
+
+export function isSupportedModel(id: string | null | undefined): id is string {
+  return Boolean(id) && MODELS.some((entry) => entry.id === id);
+}
 
 function findModel(id: string): ModelEntry {
   return MODELS.find((entry) => entry.id === id) || MODELS[0];

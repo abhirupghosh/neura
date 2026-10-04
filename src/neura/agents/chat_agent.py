@@ -8,7 +8,7 @@ from typing import Any
 
 import structlog
 
-from neura.agents.openrouter_chat import (
+from neura.agents.gateway_chat import (
     ChatEvent,
     DoneEvent,
     ErrorEvent,
@@ -25,6 +25,8 @@ from neura.brainstorm import (
     parse_slash_command,
 )
 from neura.config import get_settings
+from neura.llm.gateway import PROVIDER_NAME
+from neura.llm.models import BACKGROUND_MODEL, resolve_model
 from neura.llm_usage import LLMUsage
 from neura.mcp.toolset_selector import MCPToolsetSelector
 from neura.observability.langfuse import (
@@ -229,6 +231,7 @@ class ChatAgent:
                 source=source,
                 model=model or usage.model,
                 usage=usage,
+                metadata={"cost_source": usage.cost_source} if usage.cost_source else None,
             )
         except Exception:
             log.warning(
@@ -470,7 +473,7 @@ class ChatAgent:
 
                 generation_observation = start_langfuse_observation(
                     chat_trace,
-                    name="neura.openrouter.chat_completion",
+                    name="neura.gateway.chat_completion",
                     as_type="generation",
                     input={
                         "messages": messages,
@@ -484,7 +487,7 @@ class ChatAgent:
                         "max_tool_calls": max_total_tool_calls,
                     },
                     metadata={
-                        "provider": "openrouter",
+                        "provider": PROVIDER_NAME,
                         "conversation_id": conversation_id,
                         "assistant_message_id": assistant_id,
                         "turn_index": turn_index,
@@ -679,13 +682,13 @@ class ChatAgent:
                 )
                 fallback_observation = start_langfuse_observation(
                     chat_trace,
-                    name="neura.openrouter.budget_fallback",
+                    name="neura.gateway.budget_fallback",
                     as_type="generation",
                     input={"messages": messages, "reasoning_effort": reasoning_effort},
                     model=model,
                     model_parameters={"reasoning_effort": reasoning_effort, "max_tool_calls": 0},
                     metadata={
-                        "provider": "openrouter",
+                        "provider": PROVIDER_NAME,
                         "conversation_id": conversation_id,
                         "assistant_message_id": assistant_id,
                     },
@@ -760,12 +763,12 @@ class ChatAgent:
             if first_user_message:
                 title_observation = start_langfuse_observation(
                     chat_trace,
-                    name="neura.openrouter.title_summary",
+                    name="neura.gateway.title_summary",
                     as_type="generation",
                     input={"message": user_message[:2000]},
-                    model=settings.chat_title_model,
+                    model=resolve_model(settings.chat_title_model, BACKGROUND_MODEL),
                     metadata={
-                        "provider": "openrouter",
+                        "provider": PROVIDER_NAME,
                         "conversation_id": conversation_id,
                         "assistant_message_id": assistant_id,
                     },

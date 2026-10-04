@@ -795,3 +795,109 @@ class TestKindIntrospection:
         assert "default_model_config" in body
         assert "default_tool_grants" in body
         auto_repo.get.assert_not_called()
+
+
+class TestModelCatalog:
+    """``model_config`` must name gateway catalog models; retired ones fall back on read."""
+
+    _CREATE = {
+        "kind": "github_ship_brief",
+        "kind_version": 1,
+        "scope": "org",
+        "name": "Test",
+        "inputs": {"repos": ["a/b"]},
+    }
+
+    def _admin_client(self, auto_repo: AsyncMock) -> TestClient:
+        return _client(
+            automation_repo=auto_repo,
+            run_repo=AsyncMock(),
+            queue_manager=AsyncMock(),
+            user=_U(role="admin"),
+        )
+
+    def test_create_defaults_to_luna(self) -> None:
+        auto_repo = AsyncMock()
+        auto_repo.create = AsyncMock(return_value=_automation_row(name="Test"))
+
+        resp = self._admin_client(auto_repo).post("/api/automations", json=self._CREATE)
+
+        assert resp.status_code == 201, resp.text
+        stored = auto_repo.create.await_args.kwargs["model_config"]
+        assert stored["model_id"] == "openai/gpt-6-luna"
+        assert stored["provider"] == "openai"
+
+    def test_create_accepts_catalog_override(self) -> None:
+        auto_repo = AsyncMock()
+        auto_repo.create = AsyncMock(return_value=_automation_row(name="Test"))
+
+        resp = self._admin_client(auto_repo).post(
+            "/api/automations",
+            json={**self._CREATE, "model_config": {"model_id": "openai/gpt-6.1-sol"}},
+        )
+
+        assert resp.status_code == 201, resp.text
+        assert auto_repo.create.await_args.kwargs["model_config"]["model_id"] == (
+            "openai/gpt-6.1-sol"
+        )
+
+    @pytest.mark.parametrize(
+        "model_config",
+        [
+            {"model_id": "deepseek/deepseek-v4-pro"},
+            {"model_id": "openai/gpt-6-luna", "fallback_model": "z-ai/glm-4.7:nitro"},
+            {"model_id": "openai/gpt-6-luna", "reasoning_effort": "max"},
+        ],
+    )
+    def test_create_rejects_model_outside_catalog(self, model_config: dict) -> None:
+        auto_repo = AsyncMock()
+        auto_repo.create = AsyncMock()
+
+        resp = self._admin_client(auto_repo).post(
+            "/api/automations", json={**self._CREATE, "model_config": model_config}
+        )
+
+        assert resp.status_code == 422
+        auto_repo.create.assert_not_called()
+
+    def test_patch_rejects_retired_model(self) -> None:
+        auto_repo = AsyncMock()
+        auto_repo.get = AsyncMock(return_value=_automation_row())
+        auto_repo.update = AsyncMock()
+
+        resp = self._admin_client(auto_repo).patch(
+            "/api/automations/auto-1",
+            json={"model_config": {"model_id": "anthropic/claude-sonnet-4.6"}},
+        )
+
+        assert resp.status_code == 422
+        auto_repo.update.assert_not_called()
+
+    def test_read_normalizes_retired_stored_model(self) -> None:
+        auto_repo = AsyncMock()
+        auto_repo.get = AsyncMock(
+            return_value=_automation_row(
+                model_config={
+                    "provider": "deepseek",
+                    "model_id": "deepseek/deepseek-v4-pro",
+                    "reasoning_effort": "low",
+                    "max_output_tokens": 512,
+                }
+            )
+        )
+
+        resp = self._admin_client(auto_repo).get("/api/automations/auto-1")
+
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["model_config"] == {
+            "provider": "openai",
+            "model_id": "openai/gpt-6-luna",
+            "reasoning_effort": "low",
+            "max_output_tokens": 512,
+        }
+
+    def test_kind_defaults_are_luna(self) -> None:
+        resp = self._admin_client(AsyncMock()).get("/api/automations/_defaults/github_ship_brief/1")
+
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["default_model_config"]["model_id"] == "openai/gpt-6-luna"

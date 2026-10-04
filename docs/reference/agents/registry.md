@@ -9,7 +9,7 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-23'
-last_updated: '2026-05-23'
+last_updated: '2026-10-04'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-06-23'
 review_cadence: 90d
@@ -44,6 +44,13 @@ metadata_quality:
   inferred_from: []
   review_required_fields: []
 changelog:
+- date: '2026-10-04'
+  author: vercel-gateway-gpt6
+  change_type: updated
+  summary: Pointer to the OpenRouter proxy replaced by the LLM gateway reference.
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-05-23'
   author: docs-overhaul-reference-author
   change_type: updated
@@ -82,8 +89,8 @@ class AgentRegistry:
 | `claude_cli` | `ClaudeCLIAgent` | [claude_cli.py](../../../src/neura/agents/claude_cli.py) |
 | `codex_cli` | `CodexAppServerAgent` | [codex_app_server.py](../../../src/neura/agents/codex_app_server.py) |
 
-The OpenRouter proxy is not a backend in the registry sense — it's mounted under
-the chat router. See [openrouter-proxy.md](openrouter-proxy.md).
+Chat completions are not a backend in the registry sense — `ChatAgent` calls the
+Vercel AI Gateway directly. See [llm-gateway.md](llm-gateway.md).
 
 ## Failure modes
 
