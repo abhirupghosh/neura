@@ -69,7 +69,7 @@ MARKER = "[REDACTED:{kind}]"
 _MARKER_PREFIX = "[REDACTED:"
 
 #: Bump whenever a pattern, threshold or exemption below changes what is kept.
-REDACTION_VERSION = "12"
+REDACTION_VERSION = "13"
 
 #: Shortest token the entropy layer considers. Shorter random-looking ids
 #: (Anthropic ``toolu_…``, request ids) are common in transcripts and harmless.
@@ -110,6 +110,20 @@ _PEM_RE = re.compile(
     r"|(?:[ \t]*\r?\n?[ \t]*[A-Za-z0-9+/=]{16,})*)",
     re.S,
 )
+# Where a secret may start: a word boundary, right after a literal ``\n`` /
+# ``\r`` / ``\t``, ``\uXXXX``, ``\xHH`` or octal ``\NNN`` escape, or right
+# after a percent escape (``%3D``, ``%20``). JSON-escaped tool output (``cat``
+# of a .jsonl file, printed JSON, ``\u0022`` for a quote), JS / C string
+# literals (``\x3d``, ``\042``) and URL-encoded query strings or form bodies
+# put a token straight after one, where ``\b`` sees two word characters and
+# never matches.
+_AFTER_ESCAPE = (
+    r"(?<=\\[nrt])|(?<=\\u[0-9A-Fa-f]{4})|(?<=\\x[0-9A-Fa-f]{2})|(?<=\\[0-7]{3})"
+    r"|(?<=%[0-9A-Fa-f]{2})"
+)
+_START = r"(?:\b|" + _AFTER_ESCAPE + ")"
+# ``://``, or ``:\/\/`` in JSON that escapes ``/`` (PHP, composer).
+_SCHEME_SEP = r":(?:\\?/){2}"
 # ``scheme://user:password@host``. A bare ``https://token@github.com`` is
 # :data:`_URL_TOKEN_USER_RE`'s.
 # Like :func:`neura.telemetry.git_context.strip_userinfo`, the userinfo runs to
@@ -120,24 +134,27 @@ _PEM_RE = re.compile(
 # ``**…@host**``, ``{…@host:6379}``. A bracketed IPv6 literal is a host too
 # (``…@[2001:db8::1]:5432``), and so are a percent-encoded socket path
 # (``…@%2Fvar%2Frun%2Fpostgresql/db``) and libpq's empty host
-# (``…@/db?host=/cloudsql/…``). The password never crosses ``://``: a credentialed
+# (``…@/db?host=/cloudsql/…``). The password never crosses ``://`` (or ``:\/\/``): a credentialed
 # URL joined to an earlier one (``https://h:3000/proxy/postgres://u:p@db``,
 # ``…/x,postgres://u:p@db``) must not hide inside that URL's rejected match.
 _URL_USERINFO_RE = re.compile(
-    r"(?P<scheme>\b[a-zA-Z][a-zA-Z0-9+.\-]{1,20}://)(?P<user>[^\s:/'\"`<>]{0,256}):"
-    r"(?P<password>(?:(?!://)[^\s'\"`<>]){1,512})@"
+    r"(?P<scheme>" + _START + r"[a-zA-Z][a-zA-Z0-9+.\-]{1,20}" + _SCHEME_SEP + ")"
+    r"(?P<user>[^\s:/'\"`<>]{0,256}):"
+    r"(?P<password>(?:(?!" + _SCHEME_SEP + r")[^\s'\"`<>]){1,512})@"
     r"(?=(?:(?>\[[0-9A-Za-z:.%]{2,64}\]|[A-Za-z0-9._%\-]{1,253})(?::\d{1,5})?"
     r"(?![A-Za-z0-9\-\[\]@:])|[/?#]))"
 )
-# ``host:8080/path@x`` — a port, not a password, in front of a path ``@``.
-_PORT_THEN_PATH_RE = re.compile(r"^\d{1,5}[/?#]")
+# ``host:8080/path@x`` (or JSON's ``8080\/path``) — a port, not a password,
+# in front of a path ``@``.
+_PORT_THEN_PATH_RE = re.compile(r"^\d{1,5}(?:\\?/|[?#])")
 # ``scheme://<token>@host`` with no password part: a classic 40-hex GitHub PAT
 # or OAuth token in a git remote, a URL-safe token, a Sentry DSN key. The user
 # part only counts when it looks generated (:func:`_url_token_user`), so
 # ``ssh://git@host`` and ``https://alice@host`` survive. The host is
 # :data:`_URL_USERINFO_RE`'s (IPv6 literals and socket paths included).
 _URL_TOKEN_USER_RE = re.compile(
-    r"(?P<scheme>\b[a-zA-Z][a-zA-Z0-9+.\-]{1,20}://)(?P<user>[A-Za-z0-9._~%+\-]{16,256})@"
+    r"(?P<scheme>" + _START + r"[a-zA-Z][a-zA-Z0-9+.\-]{1,20}" + _SCHEME_SEP + ")"
+    r"(?P<user>[A-Za-z0-9._~%+\-]{16,256})@"
     r"(?=(?:(?>\[[0-9A-Za-z:.%]{2,64}\]|[A-Za-z0-9._%\-]{1,253})(?::\d{1,5})?"
     r"(?![A-Za-z0-9\-\[\]@:])|[/?#]))"
 )
@@ -146,7 +163,9 @@ MIN_HEX_USER_LENGTH = 32
 _JWT_RE = re.compile(
     r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"
 )
-_BEARER_RE = re.compile(r"(?P<prefix>\b(?i:bearer)\s+)(?P<token>[A-Za-z0-9\-._~+/]{16,}=*)")
+_BEARER_RE = re.compile(
+    r"(?P<prefix>" + _START + r"(?i:bearer)\s+)(?P<token>[A-Za-z0-9\-._~+/]{16,}=*)"
+)
 # ``Authorization: Basic <base64(user:pass)>``.
 _BASIC_RE = re.compile(
     r"(?P<prefix>(?P<ctx>\b[Aa]uthorization\\?[\"']?\s*[:=]\s*\\?[\"']?)?\b[Bb]asic\s+)"
@@ -197,13 +216,6 @@ _CLI_TOKEN_RE = re.compile(
     r"(?P<q>[\"']?)(?P<val>[^\s'\"]+)(?P=q)",
     re.I,
 )
-# Where a provider token may start: a word boundary, right after a literal
-# ``\n`` / ``\r`` / ``\t`` or ``\uXXXX`` escape, or right after a percent
-# escape (``%3D``, ``%20``). JSON-escaped tool output (``cat`` of a .jsonl
-# file, printed JSON, ``\u0022`` for a quote) and URL-encoded query strings or
-# form bodies put a token straight after one, where ``\b`` sees two word
-# characters and never matches.
-_START = r"(?:\b|(?<=\\[nrt])|(?<=\\u[0-9A-Fa-f]{4})|(?<=%[0-9A-Fa-f]{2}))"
 _PROVIDER_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "github_token",
@@ -250,7 +262,8 @@ _PROVIDER_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 # and ``sk-xxxx…`` placeholders survive. Only at the start of a token run, so
 # ``sk-sk-sk-…`` is scanned once.
 _SK_RE = re.compile(
-    r"(?:(?<![A-Za-z0-9_\-])|(?<=\\[nrt])|(?<=\\u[0-9A-Fa-f]{4})|(?<=%[0-9A-Fa-f]{2}))sk-(?=[A-Za-z0-9_\-]{0,255}\d)(?=[A-Za-z0-9_\-]{0,255}[A-Za-z])"
+    r"(?:(?<![A-Za-z0-9_\-])|" + _AFTER_ESCAPE + r")"
+    r"sk-(?=[A-Za-z0-9_\-]{0,255}\d)(?=[A-Za-z0-9_\-]{0,255}[A-Za-z])"
     r"[A-Za-z0-9_\-]{20,}"
 )
 
@@ -995,7 +1008,8 @@ def redact(text: str | None, *, structural: bool = False) -> Redaction:
     out = text
     if "PRIVATE KEY" in out:
         out = _apply(out, _PEM_RE, kinds, "private_key")
-    if "://" in out:
+    has_url = "://" in out or ":\\/\\/" in out
+    if has_url:
         out = _apply(out, _URL_USERINFO_RE, kinds, "url_credentials", _url_userinfo)
     if "eyJ" in out:
         out = _apply(out, _JWT_RE, kinds, "jwt")
@@ -1017,7 +1031,7 @@ def redact(text: str | None, *, structural: bool = False) -> Redaction:
         out = _apply(out, pattern, kinds, kind)
     if "sk-" in out:
         out = _apply(out, _SK_RE, kinds, "api_key")
-    if "://" in out:
+    if has_url:
         out = _apply(out, _URL_TOKEN_USER_RE, kinds, "url_credentials", _url_token_user)
     out = _apply(out, _ASSIGN_RE, kinds, "secret_assignment", _assignment)
     if _has_separator(out):

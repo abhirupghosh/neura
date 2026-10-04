@@ -868,6 +868,96 @@ class TestAfterUnicodeEscape:
         assert redact_text(text) == text
 
 
+_ESCAPES = ["\\n", "\\u0022", "%3D", "%20", "\\x22", "\\x3d", "\\042", "\\075"]
+_URL_PASSWORD = "Xk9pLm2Q" + "wErT9zz"
+_BEARER_TOKEN = "abcdefghijklmnop" + "1234qrst"
+# (secret, kind, the text the secret part must not survive in).
+_ESCAPE_MATRIX_SHAPES = [
+    (GHP, "github_token", GHP),
+    ("gho_" + "16C7e42F292c6912E7710c838347Ae178B4a", "github_token", "gho_16C7"),
+    ("xoxp-" + "1234567890-1234567890-abcdefabcdef", "slack_token", "abcdefabcdef"),
+    (AKIA, "aws_access_key_id", AKIA),
+    (ASIA, "aws_access_key_id", ASIA),
+    (SK_PLAIN, "api_key", SK_PLAIN),
+    (SK_PROJ, "api_key", SK_PROJ),
+    (SK_ANT, "anthropic_key", SK_ANT),
+    (f"postgres://app:{_URL_PASSWORD}@db/x", "url_credentials", _URL_PASSWORD),
+    (f"https://deploy:{_URL_PASSWORD}@git.example.com/r.git", "url_credentials", _URL_PASSWORD),
+    (f"Bearer {_BEARER_TOKEN}", "bearer_token", _BEARER_TOKEN),
+]
+
+
+class TestEscapeMatrix:
+    """Every escape form in front of every core secret shape.
+
+    Each escape ends in a word character (``n``, a hex or octal digit), so a
+    rule anchored on a bare ``\\b`` never fires right after one. The anchors
+    learned the forms one review round at a time (``\\n``, ``%XX``,
+    ``\\uXXXX``); ``\\xHH`` / ``\\NNN`` and the URL / Bearer rules leaked until
+    this matrix pinned them all.
+    """
+
+    @pytest.mark.parametrize(("secret", "kind", "leak"), _ESCAPE_MATRIX_SHAPES)
+    @pytest.mark.parametrize("escape", _ESCAPES)
+    def test_secret_after_escape_is_redacted(
+        self, secret: str, kind: str, leak: str, escape: str
+    ) -> None:
+        r = redact(f"x{escape}{secret} done")
+        assert leak not in r.text
+        assert r.kinds == {kind: 1}, r.text
+
+    @pytest.mark.parametrize(("secret", "kind", "leak"), _ESCAPE_MATRIX_SHAPES)
+    @pytest.mark.parametrize("escape", _ESCAPES)
+    def test_payload_value_after_escape_is_redacted(
+        self, secret: str, kind: str, leak: str, escape: str
+    ) -> None:
+        out = redact_value({"output": f"x{escape}{secret} done"})
+        assert leak not in out["output"]
+        assert f"[REDACTED:{kind}]" in out["output"]
+
+    @pytest.mark.parametrize("escape", _ESCAPES)
+    def test_words_after_escape_survive(self, escape: str) -> None:
+        text = f"a{escape}skip-this{escape}sk-learn{escape}AKIA docs{escape}Bearer of news"
+        assert redact_text(text) == text
+
+    def test_word_running_into_a_shape_survives(self) -> None:
+        text = "D" + AKIA + " xBearer " + _BEARER_TOKEN
+        assert redact_text(text) == text
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            (
+                f'{{"url":"https:\\/\\/deploy:{_URL_PASSWORD}@repo.example.com"}}',
+                '{"url":"https:\\/\\/[REDACTED:url_credentials]@repo.example.com"}',
+            ),
+            (
+                "https:\\/\\/" + "0123456789abcdef" * 2 + "01234567@github.com\\/a",
+                "https:\\/\\/[REDACTED:url_credentials]@github.com\\/a",
+            ),
+            (
+                f"https:\\/\\/h:3000\\/proxy\\/postgres:\\/\\/u:{_URL_PASSWORD}@db",
+                "https:\\/\\/h:3000\\/proxy\\/postgres:\\/\\/[REDACTED:url_credentials]@db",
+            ),
+        ],
+    )
+    def test_json_escaped_url_credentials_are_redacted(self, text: str, expected: str) -> None:
+        assert redact_text(text) == expected
+        assert redact_value({"content": f"Loading config {text}"}) == {
+            "content": f"Loading config {expected}"
+        }
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "https:\\/\\/host:8080\\/a\\/b@x",
+            '"https:\\/\\/alice@github.com\\/x"',
+        ],
+    )
+    def test_json_escaped_urls_without_credentials_survive(self, text: str) -> None:
+        assert redact_text(text) == text
+
+
 class TestContextualHex:
     @pytest.mark.parametrize(
         "text",
@@ -1501,4 +1591,4 @@ class TestVersion:
         of the session-text rule version, so the bump re-projects every
         stored session with the new rules.
         """
-        assert (REDACTION_VERSION, pattern_fingerprint()) == ("12", "0178601f272c68dc")
+        assert (REDACTION_VERSION, pattern_fingerprint()) == ("13", "6db30ab4ef0cf252")
