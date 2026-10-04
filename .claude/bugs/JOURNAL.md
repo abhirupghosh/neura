@@ -71,9 +71,43 @@ the dependency lets a single poisoned item stop every run. The rule:
   up the capped kind's allowance, and past the cap would stop moving at all.
 - Spend is reserved when committed and settled per call, whatever the outcome.
 
+### Classify every failure at an HTTP edge (BUG-022, 023, 024, 025)
+
+Four review rounds in a row on the digest export found the same defect class:
+an exception nobody classified reached the client as a bare 500, a client
+mistake surfaced as a server error, or a value the server built went back
+through a validator that blames the client. The rule, for every route an
+unattended client consumes:
+
+- Validate shape before parsing, and do the same arithmetic (rewinds, time
+  zone conversions) the code will later do with the value, so a bad input is
+  a 400 up front, never a 500 halfway through. Include `RecursionError` from
+  any parser of client or stored JSON.
+- Treat a present-but-empty parameter as absent at the edge.
+- Map pool exhaustion, connection loss, `OSError`, timeouts (via the shared
+  `_is_query_canceled`, which walks the cause chain) and SQLSTATE class 53 to
+  a retryable 503 with a machine-readable signal (a stable header plus
+  `Retry-After`), never only a `detail` string a client would have to match.
+- An item the feed cannot serve is a loud, non-transient 503 naming it,
+  carrying a code that says "page an operator", never a skip.
+- Never send a server-built value back through a client-facing validator:
+  pass the decoded value, and make every value the server hands out one it
+  accepts back.
+
 ## Entries
 
 <!-- New entries go below this line. Keep newest at the top. -->
+
+### BUG-025: The digest export's errors were distinguishable only by `detail` wording, a crafted cursor could rewind to one the server rejects, and its horizon SQL was untested in CI
+- **Date**: 2026-10-04
+- **Commit**: `fix(review): S4 round-4` (`feat/transcripts-digest-export`)
+- **File(s)**: `src/neura/server/{api_telemetry_export,links}.py`, `src/neura/workbench/workbench_mcp.py`, `src/neura/db/repositories/telemetry_session_digest_repo.py`, `src/neura/db/migrations_telemetry/versions/027_digest_export_feed.py`, `docs/telemetry-analytics.md`, `tests/test_{api_telemetry_export,telemetry_session_digest_repo}.py`, `tests/fixtures/telemetry/digest_export_schema.json`
+- **Root cause**: Every 503 (unconfigured, DB down, timeout, schema behind, owner lookup, one unservable row) was the same status with no header, so the unattended collector could tell a permanent stop from a transient one only by string-matching `detail`, and nothing sent `Retry-After`. `decode_cursor` checked the cursor's UTC conversion and its rewind subtraction separately but not the rewound instant's UTC conversion, so a positive offset near year 1 was accepted and rewound to a cursor it then rejected. A cursor nested past the recursion limit raised `RecursionError` (500), and so did deeply nested stored JSON in the export scrub (a bare 500 not naming the root). The route detected statement timeouts by top-level SQLSTATE instead of the shared cause-chain helper. The fake export connection applied `<= horizon` from the bound args without reading the SQL, so the horizon predicate could be flipped or dropped with CI green. The transcript URL rule was copied between the export and the workbench MCP. The external response schema reused the dashboard's digest models with no snapshot. The docs said `rewind_cursor` "covers" an unbounded `COMMIT` stall and called re-reads "always safe" without requiring a single-flight collector.
+- **Fix**: `X-Neura-Export-Error` on every error the route raises (`invalid_cursor`, `unauthorized`, `rate_limited`, `not_configured`, `unavailable`, `row_unservable`) with `Retry-After: 60` on the retryable two, built by one `export_error` helper over an `ERROR_CODES` table, documented as a table in §9.4 and pinned per case. `decode_cursor` probes `(t - SETTLE_SECONDS).astimezone(UTC)` for non-nil roots (a nil-root rewind cursor is never rewound again, so it only needs to bind) and catches `RecursionError`; `_scrub_export_rows` maps `RecursionError` to `UnservableDigestError`. `_is_query_canceled` replaces the raw SQLSTATE check. The fake connection asserts each read's horizon predicate and `_export_sql` is pinned for both keyset modes (mutation-checked). `neura.server.links.transcript_page_url` is the one URL rule. A checked-in OpenAPI snapshot of the export schemas, resolved through `$ref`. A test that failed auth never spends the shared rate-limit bucket. Docs reworded: the rewind widens the margin by one window; a periodic re-read is the backstop; runs must be single-flight.
+- **Lesson**: An unattended client needs a machine-readable error class and a retry hint on every non-2xx, not prose. A validator must accept exactly what the server will later hand out from it; prove it with an accept-then-rewind-then-accept test. A fake must refuse SQL whose semantics it does not implement. Do not say a mitigation "covers" an unbounded case.
+- **Triggered by**: ce-code-review S4 round 4 (testing, api-contract, ce-agent-native-reviewer, maintainability, correctness, kieran-python, security, adversarial, ce-learnings-researcher).
+- **Tags**: telemetry, export, api-contract, errors, retry-after, cursor, recursion, testing, docs
+- **Issue**: none
 
 ### BUG-024: The digest export 400'd an empty `since=`, 500'd on out-of-range cursors and a full connection table, and walked its rewind cursor backwards on quiet runs
 - **Date**: 2026-10-04

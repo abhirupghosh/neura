@@ -46,8 +46,10 @@ not land behind a cursor already handed out. The exception is the substrate
 purge, whose bare ``TRUNCATE`` stamps tombstones outside those timeouts — but
 it holds ``ACCESS EXCLUSIVE`` on the digest table from before its tombstones
 are stamped until it commits, so no later-stamped change can commit ahead of
-them. A ``COMMIT`` itself stalled past the window is the remaining risk, which
-the feed's ``rewind_cursor`` covers (``docs/telemetry-analytics.md`` §9.4).
+them. A ``COMMIT`` itself stalled past the window is the remaining risk: the
+feed's ``rewind_cursor`` widens the margin by one more settle window, a
+``COMMIT`` stalled longer is still missed, and a periodic re-read from an
+older cursor is the backstop (``docs/telemetry-analytics.md`` §9.4).
 
 Every statement runs in Alembic's one migration transaction under a short
 ``lock_timeout`` (the digest table is small — one row per human session

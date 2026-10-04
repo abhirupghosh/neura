@@ -179,7 +179,9 @@ def _scrub_export_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 if key in clean:
                     clean[key] = redact_identifier(clean[key])
             out.append(clean)
-        except (ValueError, TypeError) as exc:
+        # RecursionError: stored JSON nested past the interpreter's limit is
+        # this row's fault, so it names the root like any other bad row.
+        except (ValueError, TypeError, RecursionError) as exc:
             raise UnservableDigestError(
                 str(row["family_root_session_id"]), row["changed_at"], type(exc).__name__
             ) from exc

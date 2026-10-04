@@ -1586,34 +1586,54 @@ curl -fsS -H "Authorization: Bearer $NEURA_TELEMETRY_EXPORT_TOKEN" \
   Postgres rolls it back — 180 s at worst), except the substrate purge,
   whose `TRUNCATE` holds `ACCESS EXCLUSIVE` on the digest table from before
   its tombstones are stamped until it commits, so no later-stamped change
-  can commit ahead of them. A `COMMIT` itself stalled past the window
-  (synchronous replication, a slow fsync) could still land behind a cursor
-  already handed out; `rewind_cursor` covers that (next bullet). Expect a
+  can commit ahead of them. Nothing on the server bounds the `COMMIT`
+  itself (`statement_timeout` is disarmed before it runs), so a `COMMIT`
+  stalled past the window (synchronous replication, a slow fsync) can still
+  land behind a cursor already handed out. `rewind_cursor` (next bullet)
+  widens the margin by one more settle window past the last item; a
+  `COMMIT` stalled longer than that is still missed, and only a periodic
+  re-read from an older cursor or from the beginning picks it up. Expect a
   fresh digest in the feed about five minutes after it is written.
 - **Resuming.** Cursors are opaque; never build or edit one. Within a run,
   follow `next_cursor` while `has_more` is true (an empty page returns the
   `since` it was given; `null` on a first run). At the end of a run persist
   the last page's `rewind_cursor` alongside its `next_cursor`, and start the
   next run from `rewind_cursor`: it is `next_cursor` moved back one settle
-  window, so each run re-reads the last five minutes of changes and picks up
-  a write whose `COMMIT` landed behind the cursor. An empty page asked from a
-  rewind cursor returns that same rewind cursor, so quiet runs do not walk
-  the resume point back. The repeats are idempotent (an upsert
-  or a delete by key). Re-reading from an older
-  cursor, or from the beginning, is always safe — every item is an upsert or
-  a delete by key. A re-read restores content, but it cannot retract a page
-  for a delete the feed never recorded: digests deleted while 027 was
+  window, so each run re-reads the five minutes before its last item and
+  picks up a write whose `COMMIT` landed behind the cursor by less than
+  that. It is one more bounded window, not a guarantee: as a backstop,
+  re-read periodically (say daily) from an older cursor or from the
+  beginning. An empty page asked from a rewind cursor returns that same
+  rewind cursor, so quiet runs do not walk the resume point back.
+- **One collector run at a time.** Runs must be single-flight (for
+  example `flock` on the cursor file). For one reader applying pages in
+  order, the repeats are idempotent (an upsert or a delete by key), and
+  re-reading from an older cursor, or from the beginning, is safe: each
+  family appears once, in its current state, at its latest change. Two
+  overlapping runs break that: one can apply a stale digest after the other
+  applied that family's newer tombstone, bringing back a purged page the
+  feed never retracts. A re-read restores content, but it cannot retract a
+  page for a delete the feed never recorded: digests deleted while 027 was
   downgraded (§9.6) leave no tombstone, so recovering from that needs the
   brain's pages cleared too.
 
-**Errors.** 400 malformed cursor · 401 missing or wrong bearer · 422 `limit`
-out of range · 429 rate limit · 503 export not configured, telemetry DB
-missing, unreachable or out of connections/resources, migration 027 missing, a read timeout, or the owner
-lookup in the main DB failed or is not wired (retry later; nothing was
-skipped).
+**Errors.** Branch on the `X-Neura-Export-Error` header, never on the
+`detail` wording. Every error the route raises carries it; the retryable
+ones also carry `Retry-After` (seconds). Nothing is ever skipped on an
+error, so retrying from the same cursor loses nothing.
 
-A 503 whose detail reads `Digest <root> cannot be served; see logs` is not
-transient: that family's stored digest will not decode, re-scrub or
+| Status | `X-Neura-Export-Error` | `Retry-After` | Meaning | Collector |
+|--------|------------------------|---------------|---------|-----------|
+| 400 | `invalid_cursor` | — | `since` is not a cursor this feed issued | Fix the stored cursor |
+| 401 | `unauthorized` | — | Missing or wrong service bearer | Page an operator |
+| 422 | (none) | — | `limit` out of range (request validation) | Fix the request |
+| 429 | `rate_limited` | 60 | Past the request cap | Retry after the delay |
+| 503 | `not_configured` | — | Export token hash unset, telemetry DB not wired, or the main-DB owner lookup not wired | Page an operator |
+| 503 | `unavailable` | 60 | Telemetry DB unreachable or out of connections/resources, a read timeout, migration 027 not applied yet, or the owner lookup failed | Retry after the delay |
+| 503 | `row_unservable` | — | One stored digest blocks the feed (below) | Page an operator |
+
+A `row_unservable` 503 (detail `Digest <root> cannot be served; see logs`)
+is not transient: that family's stored digest will not decode, re-scrub or
 validate, and the feed stops at it rather than skip it (the cursor would
 pass it for good) or serve it unredacted. The API logs
 `telemetry_export.row_unservable` with the root, its `changed_at` and the

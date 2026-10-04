@@ -312,9 +312,12 @@ class _ExportConn:
             return [{"horizon": self.horizon}]
         if "FROM telemetry_session_digests d " in query:
             table, stamp = "digests", "changed_at"
+            # Only answer SQL whose horizon predicate matches what is applied below.
+            assert "WHERE d.changed_at <= $1" in query, query
         else:
             assert "FROM telemetry_session_digest_tombstones t " in query
             table, stamp = "tombstones", "deleted_at"
+            assert "WHERE t.deleted_at <= $1" in query, query
         self.reads.append((table, query, args))
         horizon, *keyset, limit = args
         rows = [r for r in self.tables[table] if r[stamp] <= horizon]
@@ -459,13 +462,20 @@ async def test_export_page_keyset_walk_matches_the_whole_feed(limit: int) -> Non
     )
 
 
-def test_export_reads_order_by_the_uuid_column_not_its_text_alias() -> None:
-    """A bare ``family_root_session_id`` in ORDER BY binds to the ``::text`` output column."""
+@pytest.mark.parametrize("keyset", [True, False])
+def test_export_reads_order_by_the_uuid_column_not_its_text_alias(keyset: bool) -> None:
+    """A bare ``family_root_session_id`` in ORDER BY binds to the ``::text`` output column.
+
+    The settle horizon is pinned here too: the fake connection applies
+    ``<= horizon`` from the bound args, so only the SQL text proves it.
+    """
     from neura.db.repositories.telemetry_session_digest_repo import _export_sql
 
-    sql = _export_sql("t_table t", "t.stamp", "t.family_root_session_id", "x", keyset=True)
+    sql = _export_sql("t_table t", "t.stamp", "t.family_root_session_id", "x", keyset=keyset)
+    assert sql.startswith("SELECT x FROM t_table t WHERE t.stamp <= %s")
     assert sql.endswith("ORDER BY t.stamp, t.family_root_session_id LIMIT %s")
-    assert "(t.stamp, t.family_root_session_id) > (%s::timestamptz, %s::uuid)" in sql
+    keyset_predicate = "(t.stamp, t.family_root_session_id) > (%s::timestamptz, %s::uuid)"
+    assert (keyset_predicate in sql) is keyset
 
 
 async def test_export_page_redacts_a_row_stored_under_an_older_redactor() -> None:
@@ -554,6 +564,28 @@ async def test_export_page_names_a_digest_that_will_not_decode() -> None:
         await _export_repo(conn).export_page(after=None, limit=50, settle_seconds=300)
     assert info.value.root == _root(3) and info.value.changed_at == _at(3)
     assert info.value.error == "JSONDecodeError" and _root(3) in str(info.value)
+
+
+async def test_export_page_names_a_digest_nested_past_the_recursion_limit() -> None:
+    """Stored JSON too deep to decode is that row's fault: unservable, not a bare 500."""
+    deep = {**_digest(3, 3), "decisions": "[" * 20_000 + "]" * 20_000}
+    conn = _ExportConn(_at(30), [_digest(1, 1), deep], [])
+    with pytest.raises(UnservableDigestError) as info:
+        await _export_repo(conn).export_page(after=None, limit=50, settle_seconds=300)
+    assert info.value.root == _root(3) and info.value.error == "RecursionError"
+
+
+async def test_export_page_names_a_digest_whose_scrub_recurses_too_deep(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def deep(_: dict[str, Any]) -> dict[str, Any]:
+        raise RecursionError("maximum recursion depth exceeded")
+
+    monkeypatch.setattr(digest_repo, "scrub_row", deep)
+    conn = _ExportConn(_at(30), [_digest(1, 1)], [])
+    with pytest.raises(UnservableDigestError) as info:
+        await _export_repo(conn).export_page(after=None, limit=50, settle_seconds=300)
+    assert info.value.root == _root(1) and info.value.error == "RecursionError"
 
 
 def test_unservable_digest_error_round_trips_through_pickle() -> None:

@@ -11,8 +11,10 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import os
 import re
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -32,6 +34,8 @@ from neura.db.repositories.telemetry_session_digest_repo import (
 )
 from neura.server import api_telemetry_export as export
 from neura.server.api_telemetry_export import (
+    ERROR_HEADER,
+    RETRY_AFTER_SECONDS,
     SETTLE_SECONDS,
     TOKEN_PREFIX,
     configured_token_hashes,
@@ -201,6 +205,19 @@ class TestAuth:
         codes += [client.get("/api/telemetry/export/digests", headers=AUTH).status_code]
         assert codes == [200, 200, 429]
 
+    def test_failed_auth_does_not_spend_the_shared_bucket(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """One global key: a stranger must never be able to hold the collector at 429."""
+        monkeypatch.setattr(export._rate_limiter, "max_requests", 2)
+        client, _ = _client()
+        wrong = {"Authorization": "Bearer not-the-token"}
+        codes = [client.get("/api/telemetry/export/digests").status_code]
+        codes += [client.get("/api/telemetry/export/digests", headers=wrong).status_code]
+        codes += [client.get("/api/telemetry/export/digests", headers=wrong).status_code]
+        assert codes == [401, 401, 401]
+        assert client.get("/api/telemetry/export/digests", headers=AUTH).status_code == 200
+
 
 def test_configured_token_hashes_keeps_only_hex_digests() -> None:
     assert configured_token_hashes(f" {TOKEN_HASH.upper()},,nope,{'a' * 63}") == (TOKEN_HASH,)
@@ -230,7 +247,6 @@ def test_a_minted_token_can_never_pass_for_its_hash() -> None:
 
 
 def test_the_documented_token_recipe_mints_a_prefixed_token() -> None:
-    from pathlib import Path
 
     doc = (Path(__file__).parents[1] / "docs" / "telemetry-analytics.md").read_text()
     assert f'token="{TOKEN_PREFIX}$(openssl rand' in doc
@@ -279,13 +295,41 @@ class TestCursor:
             _raw_cursor({"t": "0001-01-01T00:00:00+00:00", "id": ROOT_A}),
             _raw_cursor({"t": "0001-01-01T00:00:00+05:00", "id": ROOT_A}),
             _raw_cursor({"t": "9999-12-31T23:59:59-05:00", "id": ROOT_A}),
+            # Converts to UTC and rewinds, but the rewound instant does not convert.
+            _raw_cursor({"t": "0001-01-01T10:02:00+10:00", "id": ROOT_A}),
+            # Nested past the recursion limit: still just a bad cursor.
+            pytest.param(
+                base64.urlsafe_b64encode(b"[" * 20_000).decode().rstrip("="),
+                id="nested-past-recursion-limit",
+            ),
         ],
     )
     def test_rejects_anything_else_with_400(self, bad: str) -> None:
         client, digests = _client()
         r = client.get("/api/telemetry/export/digests", params={"since": bad}, headers=AUTH)
         assert r.status_code == 400
+        assert r.headers[ERROR_HEADER] == "invalid_cursor"
         digests.export_page.assert_not_awaited()
+
+    @pytest.mark.parametrize(
+        "instant",
+        [
+            "0001-01-01T10:07:00+10:00",
+            "0001-01-01T10:05:00+10:00",
+            "0001-01-01T00:05:00+00:00",
+            "0001-01-01T00:05:00-05:00",
+            "9999-12-31T23:59:59+00:00",
+            "9999-12-31T23:59:59+05:00",
+            T0.isoformat(),
+        ],
+    )
+    def test_every_accepted_cursor_rewinds_to_one_it_accepts(self, instant: str) -> None:
+        """The server never hands out a cursor it would reject (positive offsets near year 1)."""
+        position = decode_cursor(_raw_cursor({"t": instant, "id": ROOT_A}))
+        rewound = rewind_cursor(position)
+        assert rewound is not None
+        again = decode_cursor(rewound)
+        assert decode_cursor(rewind_cursor(again)) == again  # type: ignore[arg-type]
 
 
 # ---------------------------------------------------------------- page
@@ -496,20 +540,44 @@ class TestExportDigests:
         assert r.status_code == 503
 
     @pytest.mark.parametrize(
-        ("sqlstate", "detail"),
+        "sqlstate",
         [
-            ("42P01", "migration 027"),  # the tombstone table is missing
-            ("42703", "migration 027"),  # changed_at is missing
-            ("57014", "timed out"),
+            "42P01",  # the tombstone table is missing
+            "42703",  # changed_at is missing
         ],
     )
-    def test_schema_behind_or_timeout_is_503(self, sqlstate: str, detail: str) -> None:
+    def test_schema_behind_is_503(self, sqlstate: str) -> None:
         client, digests = _client()
         err = RuntimeError("db")
         err.sqlstate = sqlstate  # type: ignore[attr-defined]
         digests.export_page.side_effect = err
         r = client.get("/api/telemetry/export/digests", headers=AUTH)
-        assert r.status_code == 503 and detail in r.json()["detail"]
+        assert r.status_code == 503 and "migration 027" in r.json()["detail"]
+
+    @staticmethod
+    def _wrapped_timeout() -> Exception:
+        try:
+            try:
+                raise asyncpg.QueryCanceledError("canceling statement due to statement timeout")
+            except asyncpg.QueryCanceledError as inner:
+                raise RuntimeError("export read failed") from inner
+        except RuntimeError as outer:
+            return outer
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            asyncpg.QueryCanceledError("canceling statement due to statement timeout"),
+            _wrapped_timeout(),
+        ],
+        ids=["bare", "wrapped"],
+    )
+    def test_a_statement_timeout_is_503(self, error: Exception) -> None:
+        """The shared ``_is_query_canceled`` rule, so a wrapped timeout is still a timeout."""
+        client, digests = _client()
+        digests.export_page.side_effect = error
+        r = client.get("/api/telemetry/export/digests", headers=AUTH)
+        assert r.status_code == 503 and "timed out" in r.json()["detail"]
 
     @pytest.mark.parametrize(
         "error",
@@ -536,6 +604,102 @@ class TestExportDigests:
         digests.export_page.side_effect = RuntimeError("boom")
         with pytest.raises(RuntimeError):
             client.get("/api/telemetry/export/digests", headers=AUTH)
+
+
+# ---------------------------------------------------------------- error contract
+
+
+def _schema_behind() -> Exception:
+    err = RuntimeError("db")
+    err.sqlstate = "42703"  # type: ignore[attr-defined]
+    return err
+
+
+def _error_response(case: str, monkeypatch: pytest.MonkeyPatch) -> Any:
+    """Drive the route into one error case and return the response."""
+    url = "/api/telemetry/export/digests"
+    if case == "unconfigured":
+        monkeypatch.setattr(get_settings(), "TELEMETRY_EXPORT_TOKEN_HASH", "")
+        return _client()[0].get(url, headers=AUTH)
+    if case == "no_bearer":
+        return _client()[0].get(url)
+    if case == "bad_cursor":
+        return _client()[0].get(url, params={"since": "!!!"}, headers=AUTH)
+    if case == "rate_limited":
+        monkeypatch.setattr(export._rate_limiter, "max_requests", 1)
+        client = _client()[0]
+        client.get(url, headers=AUTH)
+        return client.get(url, headers=AUTH)
+    if case == "no_digest_repo":
+        app = FastAPI()
+        app.include_router(telemetry_export_router)
+        app.state.ctx = SimpleNamespace()
+        return TestClient(app).get(url, headers=AUTH)
+    if case == "no_user_repo":
+        return _client(items=[_digest_row()], users=_NO_USER_REPO)[0].get(url, headers=AUTH)
+    if case == "owner_lookup_failed":
+        users = AsyncMock()
+        users.list_profiles.side_effect = RuntimeError("main db down")
+        return _client(items=[_digest_row()], users=users)[0].get(url, headers=AUTH)
+    if case == "unservable":
+        client, digests = _client()
+        digests.export_page.side_effect = UnservableDigestError(ROOT_A, T0, "JSONDecodeError")
+        return client.get(url, headers=AUTH)
+    if case == "invalid_row":
+        items = [_digest_row(ROOT_B, artifacts={"prs": "not-a-list"})]
+        return _client(items=items)[0].get(url, headers=AUTH)
+    errors: dict[str, Exception] = {
+        "db_unreachable": PoolNotConnectedError(),
+        "db_full": asyncpg.TooManyConnectionsError("sorry, too many clients already"),
+        "timeout": asyncpg.QueryCanceledError("canceling statement due to statement timeout"),
+        "schema_behind": _schema_behind(),
+    }
+    client, digests = _client()
+    digests.export_page.side_effect = errors[case]
+    return client.get(url, headers=AUTH)
+
+
+@pytest.mark.parametrize(
+    ("case", "status", "code"),
+    [
+        ("bad_cursor", 400, "invalid_cursor"),
+        ("no_bearer", 401, "unauthorized"),
+        ("rate_limited", 429, "rate_limited"),
+        ("unconfigured", 503, "not_configured"),
+        ("no_digest_repo", 503, "not_configured"),
+        ("no_user_repo", 503, "not_configured"),
+        ("db_unreachable", 503, "unavailable"),
+        ("db_full", 503, "unavailable"),
+        ("timeout", 503, "unavailable"),
+        ("schema_behind", 503, "unavailable"),
+        ("owner_lookup_failed", 503, "unavailable"),
+        ("unservable", 503, "row_unservable"),
+        ("invalid_row", 503, "row_unservable"),
+    ],
+)
+def test_every_error_carries_a_stable_machine_readable_code(
+    case: str, status: int, code: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """§9.4: the collector branches on ``X-Neura-Export-Error``, never the detail wording.
+
+    Only the retryable codes carry ``Retry-After``; a permanent one must page
+    an operator rather than be retried forever.
+    """
+    r = _error_response(case, monkeypatch)
+    assert r.status_code == status, r.text
+    assert r.headers[ERROR_HEADER] == code
+    assert export.ERROR_CODES[code] is (code in {"rate_limited", "unavailable"})
+    if export.ERROR_CODES[code]:
+        assert r.headers["Retry-After"] == str(RETRY_AFTER_SECONDS)
+    else:
+        assert "Retry-After" not in r.headers
+
+
+def test_the_docs_list_every_error_code() -> None:
+    doc = (Path(__file__).parents[1] / "docs" / "telemetry-analytics.md").read_text()
+    assert f"`{ERROR_HEADER}`" in doc
+    for code in export.ERROR_CODES:
+        assert f"`{code}`" in doc, code
 
 
 def _dependency_calls(dependant: Any) -> list[Any]:
@@ -685,3 +849,59 @@ def test_the_route_serves_rows_shaped_like_the_real_export_read() -> None:
     assert second["kind"] == "deleted" and second["family_root_session_id"] == ROOT_B
     assert second["digest"] is None
     assert decode_cursor(body["next_cursor"]) == (later, ROOT_B)
+
+
+# ---------------------------------------------------------------- external schema
+
+#: The feed's response schema as the collector sees it, checked in. The body
+#: embeds the dashboard's digest models (``DigestDecision`` and friends), so a
+#: change made for the dashboard would otherwise change the external feed
+#: silently. To change the contract on purpose, regenerate it with
+#: ``NEURA_UPDATE_EXPORT_SCHEMA=1 uv run pytest tests/test_api_telemetry_export.py -k
+#: external_schema`` and review the diff (and §9.4) in the same change.
+_SCHEMA_SNAPSHOT = Path(__file__).parent / "fixtures" / "telemetry" / "digest_export_schema.json"
+
+
+def _referenced_schemas(schemas: dict[str, Any], roots: list[str]) -> dict[str, Any]:
+    """``roots`` and every component schema they reach through ``$ref``."""
+    out: dict[str, Any] = {}
+    pending = list(roots)
+
+    def refs(node: Any) -> list[str]:
+        if isinstance(node, dict):
+            found = []
+            ref = node.get("$ref")
+            if isinstance(ref, str) and ref.startswith("#/components/schemas/"):
+                found.append(ref.rsplit("/", 1)[-1])
+            for value in node.values():
+                found.extend(refs(value))
+            return found
+        if isinstance(node, list):
+            return [r for item in node for r in refs(item)]
+        return []
+
+    while pending:
+        name = pending.pop()
+        if name in out:
+            continue
+        out[name] = schemas[name]
+        pending.extend(refs(schemas[name]))
+    return dict(sorted(out.items()))
+
+
+def test_the_external_schema_matches_the_checked_in_snapshot() -> None:
+    from neura.main import create_app
+
+    schemas = create_app().openapi()["components"]["schemas"]
+    current = _referenced_schemas(
+        schemas,
+        ["DigestExportResponse", "DigestExportItem", "DigestExportBody", "DigestExportOwner"],
+    )
+    rendered = json.dumps(current, indent=2, sort_keys=True) + "\n"
+    if os.environ.get("NEURA_UPDATE_EXPORT_SCHEMA") == "1":
+        _SCHEMA_SNAPSHOT.write_text(rendered)
+    assert _SCHEMA_SNAPSHOT.exists(), "run with NEURA_UPDATE_EXPORT_SCHEMA=1 to create it"
+    assert json.loads(_SCHEMA_SNAPSHOT.read_text()) == current, (
+        "the digest export schema changed; if intended, regenerate the snapshot "
+        "(NEURA_UPDATE_EXPORT_SCHEMA=1) and update docs/telemetry-analytics.md §9.4"
+    )

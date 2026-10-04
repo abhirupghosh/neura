@@ -43,8 +43,12 @@ write still committing does not land behind a cursor already handed out
 guarantee: a ``COMMIT`` itself stalled past the window (synchronous
 replication, a slow fsync) is unbounded, so every page also carries
 ``rewind_cursor``: ``next_cursor`` moved back one settle window. The
-collector persists it alongside ``next_cursor`` and starts each run from it;
-the repeats are idempotent upserts. ``next_cursor`` is where to resume within
+collector persists it alongside ``next_cursor`` and starts each run from it,
+which widens the margin by one more window past the last item; a ``COMMIT``
+stalled longer is still missed, and a periodic re-read from an older cursor
+is the backstop. For one serial collector run at a time the repeats are
+idempotent upserts; overlapping runs can re-apply a stale digest after its
+tombstone, so runs must be single-flight. ``next_cursor`` is where to resume within
 a run (the request's own ``since`` on an empty page); ``has_more`` says to
 ask again now. An empty page asked from a rewind cursor hands that same
 rewind cursor back, so a quiet feed does not walk the resume point backwards.
@@ -72,7 +76,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from neura.config import get_settings
 from neura.db.connection import PoolNotConnectedError
-from neura.db.repositories.telemetry_repo import _is_undefined_table
+from neura.db.repositories.telemetry_repo import _is_query_canceled, _is_undefined_table
 from neura.db.repositories.telemetry_session_digest_repo import UnservableDigestError
 from neura.server.api_auth import RateLimiter
 from neura.server.api_telemetry import (
@@ -81,6 +85,7 @@ from neura.server.api_telemetry import (
     DigestDecision,
     DigestGotcha,
 )
+from neura.server.links import transcript_page_url
 from neura.telemetry.session_digest import OUTCOMES
 from neura.telemetry.session_text_derivation import is_connection_error
 
@@ -93,8 +98,10 @@ log = structlog.get_logger(__name__)
 #: each gap before the next statement or the ``COMMIT`` under
 #: ``WRITE_IDLE_TIMEOUT`` (60 s), past which Postgres rolls the write back —
 #: 180 s at worst. Five minutes is a margin over that, pinned by
-#: ``tests/test_api_telemetry_export.py``; the ``COMMIT`` itself is the
-#: unbounded remainder, which ``rewind_cursor`` covers. The purge's bare
+#: ``tests/test_api_telemetry_export.py``. The ``COMMIT`` itself is the
+#: unbounded remainder: ``rewind_cursor`` re-reads one more settle window
+#: before the last item, so a ``COMMIT`` stalled longer than that is still
+#: missed until a periodic re-read from an older cursor. The purge's bare
 #: ``TRUNCATE … CASCADE`` stamps its tombstones from a ``BEFORE TRUNCATE``
 #: trigger, but it holds ``ACCESS EXCLUSIVE`` on the digest table from before
 #: they are stamped until it commits, so no later-stamped change can commit
@@ -115,7 +122,31 @@ _HEX_DIGEST_RE = re.compile(r"^[0-9a-f]{64}$")
 TOKEN_PREFIX = "nte_"
 #: Postgres "column does not exist": the code is ahead of migration 027.
 _UNDEFINED_COLUMN_SQLSTATE = "42703"
-_QUERY_CANCELED_SQLSTATE = "57014"
+
+#: Every error response the route raises carries this header, so the
+#: collector branches on a stable value instead of the ``detail`` wording
+#: (``docs/telemetry-analytics.md`` §9.4, *Errors*).
+ERROR_HEADER = "X-Neura-Export-Error"
+#: Seconds the collector should wait before retrying a transient error.
+RETRY_AFTER_SECONDS = 60
+#: ``ERROR_HEADER`` value -> may the collector retry it? Transient ones also
+#: carry ``Retry-After``; the rest need an operator or a client fix.
+ERROR_CODES: dict[str, bool] = {
+    "invalid_cursor": False,  # 400: the ``since`` cursor is not one this feed issued
+    "unauthorized": False,  # 401: missing or wrong service bearer
+    "rate_limited": True,  # 429
+    "not_configured": False,  # 503: this deployment cannot serve the export at all
+    "unavailable": True,  # 503: database down, full, timed out, or schema mid-migration
+    "row_unservable": False,  # 503: one stored digest blocks the feed; ``detail`` names it
+}
+
+
+def export_error(status: int, detail: str, code: str) -> HTTPException:
+    """An ``HTTPException`` carrying :data:`ERROR_HEADER` (and ``Retry-After`` when transient)."""
+    headers = {ERROR_HEADER: code}
+    if ERROR_CODES[code]:
+        headers["Retry-After"] = str(RETRY_AFTER_SECONDS)
+    return HTTPException(status, detail, headers=headers)
 
 
 @lru_cache(maxsize=4)
@@ -158,12 +189,14 @@ async def export_auth_dependency(
     """503 while the export is unconfigured, 401 without the service bearer, 429 past the cap."""
     hashes = configured_token_hashes(get_settings().TELEMETRY_EXPORT_TOKEN_HASH)
     if not hashes:
-        raise HTTPException(503, "Digest export is not configured")
+        raise export_error(503, "Digest export is not configured", "not_configured")
     if credentials is None or not token_matches(credentials.credentials, hashes):
         log.warning("telemetry_export.auth_failed", has_token=credentials is not None)
-        raise HTTPException(401, "Invalid or missing export token")
+        raise export_error(401, "Invalid or missing export token", "unauthorized")
+    # After the bearer check on purpose: the bucket is one global key, so a
+    # stranger's requests must never spend the collector's allowance.
     if not _rate_limiter.is_allowed("telemetry-export"):
-        raise HTTPException(429, "Rate limit exceeded")
+        raise export_error(429, "Rate limit exceeded", "rate_limited")
 
 
 telemetry_export_router = APIRouter(
@@ -203,13 +236,23 @@ def rewind_cursor(position: tuple[datetime, str] | None) -> str | None:
     return encode_cursor(changed_at - timedelta(seconds=SETTLE_SECONDS), _NIL_ROOT)
 
 
+def _invalid_cursor() -> HTTPException:
+    return export_error(400, "Invalid cursor", "invalid_cursor")
+
+
 def decode_cursor(cursor: str) -> tuple[datetime, str]:
-    """``(changed_at, family_root_session_id)``; 400 on anything else."""
+    """``(changed_at, family_root_session_id)``; 400 on anything else.
+
+    Accepts exactly the cursors the server can use: every cursor it decodes
+    can be bound, and its :func:`rewind_cursor` decodes again.
+    """
     try:
         padded = cursor + "=" * (-len(cursor) % 4)
         data = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")))
-    except (binascii.Error, UnicodeError, ValueError) as exc:
-        raise HTTPException(400, "Invalid cursor") from exc
+    # RecursionError: JSON nested past the interpreter's limit is still just
+    # a bad cursor.
+    except (binascii.Error, UnicodeError, ValueError, RecursionError) as exc:
+        raise _invalid_cursor() from exc
     # Shape first: a JSON number or list where a string belongs must be a 400
     # too, not whatever ``fromisoformat`` / ``uuid.UUID`` raise for it.
     if (
@@ -217,22 +260,27 @@ def decode_cursor(cursor: str) -> tuple[datetime, str]:
         or not isinstance(data.get("t"), str)
         or not isinstance(data.get("id"), str)
     ):
-        raise HTTPException(400, "Invalid cursor")
+        raise _invalid_cursor()
     try:
         changed_at = datetime.fromisoformat(data["t"])
         root = str(uuid.UUID(data["id"]))
     except ValueError as exc:
-        raise HTTPException(400, "Invalid cursor") from exc
+        raise _invalid_cursor() from exc
     if changed_at.tzinfo is None:
-        raise HTTPException(400, "Invalid cursor")
+        raise _invalid_cursor()
     # Near the ends of ``datetime``'s range the instant cannot be bound as a
-    # ``timestamptz`` (converted to UTC) or rewound one settle window; both
-    # raise ``OverflowError``, which is the client's bad cursor, not a 500.
+    # ``timestamptz`` (converted to UTC), rewound one settle window, or bound
+    # once rewound; each raises ``OverflowError``, which is the client's bad
+    # cursor, not a 500. The rewound instant is checked in UTC as well, or a
+    # positive offset near year 1 rewinds to a cursor this check would then
+    # reject. A rewind cursor (nil root) is never rewound again, so it only
+    # needs to bind.
     try:
         changed_at.astimezone(UTC)
-        changed_at - timedelta(seconds=SETTLE_SECONDS)
+        if root != _NIL_ROOT:
+            (changed_at - timedelta(seconds=SETTLE_SECONDS)).astimezone(UTC)
     except OverflowError as exc:
-        raise HTTPException(400, "Invalid cursor") from exc
+        raise _invalid_cursor() from exc
     return changed_at, root
 
 
@@ -298,8 +346,10 @@ class DigestExportResponse(BaseModel):
     next_cursor: str | None
     #: ``next_cursor`` moved back one settle window (``None`` with it). Persist
     #: it alongside ``next_cursor`` and start each collector run from it: it
-    #: re-reads a change whose ``COMMIT`` landed behind the cursor; repeats are
-    #: idempotent upserts.
+    #: re-reads a change whose ``COMMIT`` landed behind the cursor by up to one
+    #: more settle window (longer stalls need a periodic re-read from an older
+    #: cursor). Repeats are idempotent upserts for one serial reader; runs
+    #: must be single-flight.
     rewind_cursor: str | None
     #: More changes are ready now; ask again with ``next_cursor``.
     has_more: bool
@@ -308,8 +358,8 @@ class DigestExportResponse(BaseModel):
 
 
 def family_url(root: str) -> str:
-    base = (get_settings().APP_PUBLIC_BASE_URL or "https://neura.abhirupghosh.com").rstrip("/")
-    return f"{base}/transcripts/{root}"
+    """The family root's transcript page: the same link the workbench MCP tools hand out."""
+    return transcript_page_url(root)
 
 
 async def _owner_profiles(ctx: Any, user_ids: set[str]) -> dict[str, dict[str, Any]]:
@@ -326,12 +376,13 @@ async def _owner_profiles(ctx: Any, user_ids: set[str]) -> dict[str, dict[str, A
     repo = getattr(ctx, "user_repo", None)
     if repo is None:
         log.warning("telemetry_export.owner_lookup_unavailable", count=len(user_ids))
-        raise HTTPException(503, "Owner lookup unavailable; retry")
+        # Bootstrap never wired the main DB: retrying will not help.
+        raise export_error(503, "Owner lookup is not configured", "not_configured")
     try:
         rows = await repo.list_profiles(sorted(user_ids))
     except Exception as exc:
         log.warning("telemetry_export.owner_lookup_failed", count=len(user_ids), exc_info=True)
-        raise HTTPException(503, "Owner lookup failed; retry") from exc
+        raise export_error(503, "Owner lookup failed; retry", "unavailable") from exc
     return {str(r["id"]): r for r in rows}
 
 
@@ -361,7 +412,7 @@ def _unservable(root: str, changed_at: Any, error: str) -> HTTPException:
         changed_at=str(changed_at),
         error=error,
     )
-    return HTTPException(503, f"Digest {root} cannot be served; see logs")
+    return export_error(503, f"Digest {root} cannot be served; see logs", "row_unservable")
 
 
 def _is_schema_behind(exc: BaseException) -> bool:
@@ -402,19 +453,21 @@ async def export_digests(
     ctx = getattr(request.app.state, "ctx", None)
     repo = getattr(ctx, "telemetry_session_digest_repo", None)
     if repo is None:
-        raise HTTPException(503, "Session digests are not available")
+        raise export_error(503, "Session digests are not configured", "not_configured")
     try:
         page = await repo.export_page(after=after, limit=limit, settle_seconds=SETTLE_SECONDS)
     except UnservableDigestError as exc:
         raise _unservable(exc.root, exc.changed_at, exc.error) from exc
     except Exception as exc:
         if _is_schema_behind(exc):
-            raise HTTPException(503, "Digest export needs telemetry migration 027") from exc
-        if getattr(exc, "sqlstate", None) == _QUERY_CANCELED_SQLSTATE:
-            raise HTTPException(503, "Digest export timed out; retry") from exc
+            raise export_error(
+                503, "Digest export needs telemetry migration 027", "unavailable"
+            ) from exc
+        if _is_query_canceled(exc):
+            raise export_error(503, "Digest export timed out; retry", "unavailable") from exc
         if _is_db_unavailable(exc):
             log.warning("telemetry_export.db_unavailable", error=type(exc).__name__)
-            raise HTTPException(503, "Telemetry database unavailable; retry") from exc
+            raise export_error(503, "Telemetry database unavailable; retry", "unavailable") from exc
         raise
     profiles = await _owner_profiles(
         ctx, {str(r["user_id"]) for r in page.items if r["kind"] == "digest"}
