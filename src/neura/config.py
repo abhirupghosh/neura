@@ -189,7 +189,7 @@ class Settings(BaseSettings):
     # the hourly job also needs TELEMETRY_ROLLUPS_ENABLED. The daily cap counts input + output
     # tokens across the job and the backfill (UTC day); work over it waits for the next day.
     TELEMETRY_DIGESTS_ENABLED: bool = False
-    TELEMETRY_DIGEST_MODEL: str = "moonshotai/kimi-k3"
+    TELEMETRY_DIGEST_MODEL: str = "openai/gpt-6-luna"
     TELEMETRY_DIGEST_IDLE_MINUTES: int = Field(default=120, ge=1)
     TELEMETRY_DIGEST_DAILY_TOKEN_BUDGET: int = Field(default=4_000_000, ge=0)
     # GET /api/telemetry/export/digests (the knowledge-base collector's feed) authenticates a

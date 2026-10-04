@@ -784,7 +784,7 @@ def _digest_row() -> dict[str, Any]:
                 }
             ]
         },
-        "model": "moonshotai/kimi-k3",
+        "model": "openai/gpt-6-luna",
         "prompt_version": "1",
         "source_sessions": 2,
         "source_watermark": t0,
@@ -817,7 +817,7 @@ async def test_get_session_digest_resolves_a_transcript_url(mcp: Any) -> None:
     assert result["generated_at"] == "2026-09-20T10:00:00Z"  # as the REST endpoint emits it
     # The REST endpoint's shape: nothing the panel shows is missing here.
     assert result["is_root"] is False and result["source_sessions"] == 2
-    assert result["model"] == "moonshotai/kimi-k3" and result["prompt_version"] == "1"
+    assert result["model"] == "openai/gpt-6-luna" and result["prompt_version"] == "1"
 
 
 async def test_get_session_digest_matches_the_rest_projection(mcp: Any) -> None:

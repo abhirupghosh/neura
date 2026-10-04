@@ -41,7 +41,7 @@ def _no_sleep(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def ok(content: object = '{"title": "x"}', **extra: object) -> httpx.Response:
     body = {
-        "model": "moonshotai/kimi-k3",
+        "model": "openai/gpt-6-luna",
         "choices": [
             {"message": {"role": "assistant", "content": content}, "finish_reason": "stop"}
         ],
@@ -64,7 +64,7 @@ async def call(client: GatewayChatClient) -> object:
 @respx.mock
 async def test_request_asks_for_zero_retention_and_json() -> None:
     route = respx.post(CHAT_URL).mock(return_value=ok())
-    client = GatewayChatClient("key", model="moonshotai/kimi-k3")
+    client = GatewayChatClient("key", model="openai/gpt-6-luna")
     result = await call(client)
     body = json.loads(route.calls[0].request.content)
     assert body["providerOptions"] == {"gateway": {"zeroDataRetention": True}}
@@ -75,7 +75,7 @@ async def test_request_asks_for_zero_retention_and_json() -> None:
     assert route.calls[0].request.headers["authorization"] == "Bearer key"
     assert result.content == '{"title": "x"}'
     assert (result.input_tokens, result.output_tokens) == (1200, 300)
-    assert result.model == "moonshotai/kimi-k3"
+    assert result.model == "openai/gpt-6-luna"
 
 
 @respx.mock

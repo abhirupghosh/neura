@@ -140,7 +140,7 @@ def test_cron_registered_at_minute_7_with_room_for_a_batch() -> None:
     # A batch that starts just before the budget runs out finishes (every
     # call at its full retry span plus the schemaless attempt, each capped by
     # the client) before arq cancels the job. The bound is the one the client
-    # enforces (tests/test_gateway_chat.py pins each part of it).
+    # enforces (tests/test_telemetry_gateway_chat.py pins each part of it).
     assert worst_call_seconds() == WORST_CALL_SECONDS
     assert crons[0].timeout_s - INCREMENTAL_BUDGET_SECONDS >= WORST_CALL_SECONDS + 30
     hourly = [
