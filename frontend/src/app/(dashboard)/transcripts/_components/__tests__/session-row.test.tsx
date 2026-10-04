@@ -712,3 +712,40 @@ describe("formatDuration", () => {
     expect(formatDuration(Number.NaN)).toBeNull();
   });
 });
+
+describe("SessionRow — owner (team scope)", () => {
+  it("leads line 2 with the owner's name when asked", async () => {
+    await mount(<SessionRow session={makeRow({ owner_name: "Jordan" })} showOwner />);
+    const owner = meta().querySelector("[data-testid='session-row-owner']");
+    expect(owner?.textContent).toBe("Jordan");
+    expect(meta().firstElementChild).toBe(owner);
+  });
+
+  it("omits the owner on a self-scoped list", async () => {
+    await mount(<SessionRow session={makeRow({ owner_name: "Jordan" })} />);
+    expect(meta().querySelector("[data-testid='session-row-owner']")).toBeNull();
+  });
+
+  it("omits an unresolved owner rather than printing a blank", async () => {
+    await mount(<SessionRow session={makeRow({ owner_name: null })} showOwner />);
+    expect(meta().querySelector("[data-testid='session-row-owner']")).toBeNull();
+  });
+});
+
+describe("SessionRow — digest title", () => {
+  it("shows the family digest's title, with the prompt in the tooltip", async () => {
+    await mount(
+      <SessionRow session={makeRow({ digest_title: "Repair the alembic head" })} />,
+    );
+    const link = container.querySelector<HTMLElement>("[data-testid='transcripts-session-link']");
+    expect(link?.textContent).toBe("Repair the alembic head");
+    expect(link?.getAttribute("title")).toContain("Prompt: Fix the failing telemetry test");
+  });
+
+  it("keeps the prompt as the title when there is no digest", async () => {
+    await mount(<SessionRow session={makeRow()} />);
+    const link = container.querySelector<HTMLElement>("[data-testid='transcripts-session-link']");
+    expect(link?.textContent).toBe("Fix the failing telemetry test");
+    expect(link?.getAttribute("title")).not.toContain("Prompt:");
+  });
+});

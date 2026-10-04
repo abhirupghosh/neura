@@ -9,16 +9,17 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-31'
-last_updated: '2026-09-21'
+last_updated: '2026-10-04'
 last_reviewed_at: '2026-05-31'
 review_due_at: '2026-08-30'
 review_cadence: 90d
-human_summary: How the telemetry analytics substrate is laid out, how to extend it (new metrics, new presets),
-  the OTEL gen_ai.* mapping, the seven operational scars worth keeping, the cutover playbook, and where
-  the health endpoint lives.
-machine_summary: Operational guide to the substrate's five primitives, derivation pipeline, continuous
-  aggregates, MCP analytics endpoints, and dashboard composer. Pairs with ADR-0023 (architecture) and
-  NEURA-645 epic (ledger).
+human_summary: How the telemetry analytics substrate is laid out, how to extend it
+  (new metrics, new presets), the OTEL gen_ai.* mapping, the seven operational scars
+  worth keeping, the cutover playbook, where the health endpoint lives, and how session
+  text, session digests and the company-brain digest export are run.
+machine_summary: Operational guide to the substrate's five primitives, derivation
+  pipeline, continuous aggregates, MCP analytics endpoints, and dashboard composer.
+  Pairs with ADR-0023 (architecture) and NEURA-645 epic (ledger).
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -69,6 +70,13 @@ changelog:
   content_changed: false
   reviewers: []
   related_pr: '407'
+- date: '2026-10-04'
+  author: abhirup
+  change_type: updated
+  summary: Added session text, session digests and the company-brain digest export.
+  content_changed: true
+  reviewers: []
+  related_pr: null
 linear: NEURA-645, NEURA-653
 related_adrs:
 - 0023-telemetry-analytics-substrate
@@ -1122,6 +1130,101 @@ has been ingested meanwhile (which is the data the change exists to
 admit), so the previous release cannot be restored without a hand
 de-duplication first. That is the whole reason step 3 is separate.
 
+### 7.4 Migration 026 — the session-digest job's L1 indexes (operator steps)
+
+Telemetry migration `026_session_digest_indexes` builds two indexes the
+hourly digest job reads on the large, live L1 tables:
+`ix_telemetry_session_text_state_family` and the partial
+`ix_telemetry_session_text_family_human`. They are a separate revision from
+025 (the digest tables) so that 025's DDL and its `alembic_version` stamp
+commit together; a `CONCURRENTLY` build has to commit the migration
+transaction first.
+
+Like 014, each build runs under `statement_timeout = 25s` and
+`lock_timeout = 5s`, an already-valid index is left alone, an INVALID
+leftover is dropped, and a build that does not fit is **logged and skipped**
+(`telemetry migration 026: could not build …`) so the deploy proceeds.
+
+The state-family index is **required by the digest job**, not an
+optimisation: without it the job's candidate query rescans the whole state
+table once per touched family. Each run checks for it and, while it is
+missing or INVALID, does only its no-model upkeep and ends with status
+`index_missing` (recorded in `telemetry_productivity_state` under
+`session_digest.last_run`; the backfill script exits 1). Every read the job
+makes is also bounded at 60 s (status `read_timeout`). The partial
+human-unit index only makes the job slower when missing. On a large L1
+corpus, build both by hand before the deploy so the migration finds them
+valid:
+
+```bash
+infisical run -- sh -c 'psql "$TELEMETRY_DATABASE_URL" -c \
+  "CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_telemetry_session_text_state_family
+     ON telemetry_session_text_state (family_root_session_id);"'
+infisical run -- sh -c 'psql "$TELEMETRY_DATABASE_URL" -c \
+  "CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_telemetry_session_text_family_human
+     ON telemetry_session_text (family_root_session_id) WHERE speaker = '"'"'human'"'"';"'
+```
+
+Check validity first. `CREATE INDEX ... IF NOT EXISTS` treats an **INVALID**
+leftover of an interrupted build as existing and only prints a NOTICE, so
+the statements above are a silent no-op until that leftover is dropped:
+
+```bash
+infisical run -- sh -c 'psql "$TELEMETRY_DATABASE_URL" -c \
+  "SELECT c.relname, i.indisvalid
+   FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+   WHERE c.relname IN ('"'"'ix_telemetry_session_text_state_family'"'"',
+                       '"'"'ix_telemetry_session_text_family_human'"'"');"'
+```
+
+For each index that shows `indisvalid = f`, drop it, then rerun its
+`CREATE` above:
+
+```bash
+# ix_telemetry_session_text_state_family is INVALID (the job reports index_missing):
+infisical run -- sh -c 'psql "$TELEMETRY_DATABASE_URL" -c \
+  "DROP INDEX CONCURRENTLY IF EXISTS ix_telemetry_session_text_state_family;"'
+# ix_telemetry_session_text_family_human is INVALID:
+infisical run -- sh -c 'psql "$TELEMETRY_DATABASE_URL" -c \
+  "DROP INDEX CONCURRENTLY IF EXISTS ix_telemetry_session_text_family_human;"'
+```
+
+If the container log carries the `could not build` warning after a deploy,
+or the job's last run says `index_missing`, run the check, the drops and the
+builds above; the digest job resumes on its next hourly run once the
+state-family index is valid.
+
+**Rollback.** Pick the smallest step that does the job:
+
+1. **Stop the digest spend, keep the schema** — unset
+   `TELEMETRY_DIGESTS_ENABLED` on `neura-worker`. The hourly job then only
+   re-scrubs and drops orphaned digests (no model calls); search, the digest
+   API and `get_session_digest` keep serving what is stored. No migration
+   runs.
+2. **Roll the code back past this release** — the previous image's boot
+   command runs `alembic -c alembic_telemetry.ini upgrade head`; with the
+   database stamped at `026_session_digest_indexes`, a revision that image
+   does not know, Alembic fails and the container **refuses to start
+   uvicorn: all of `neura-api` goes down**. So downgrade **from the current
+   image first**, then redeploy the previous one:
+
+   ```bash
+   # From the CURRENT release (its tree knows 025 and 026):
+   infisical run -- uv run alembic -c alembic_telemetry.ini downgrade 024_session_text
+   infisical run -- sh -c 'psql "$TELEMETRY_DATABASE_URL" -c \
+     "SELECT version_num FROM alembic_version;"'   # expect 024_session_text
+   ```
+
+   Use the revision recorded before the deploy if it was not
+   `024_session_text`. The downgrade drops both digest tables
+   (`telemetry_session_digests`, `telemetry_session_digest_state`), the
+   `session_digest.*` keys in `telemetry_productivity_state` and both 026
+   indexes: **every paid digest is lost** and a later re-deploy digests the
+   backlog again (budget accordingly). Only then redeploy the previous image.
+3. **Never `alembic stamp` past 025 by hand.** Stamping back to 024 leaves the
+   tables in place, and 025's `create_table` then fails with
+   `DuplicateTable` on the next forward deploy — which also refuses to boot.
+
 ### Structlog signals
 
 The derivation path emits these warning-level signals when something
@@ -1297,6 +1400,350 @@ This workstream **deliberately dropped nothing and added no
 migration.** Production emptiness is unverified from here, and §8.2
 shows the tables are still being read. What shipped is the guard test
 and this plan.
+
+## 9. Session knowledge: session text, digests and the brain export
+
+Three derived layers sit on top of the raw event log and turn coding sessions
+(Claude Code, Codex, Grok) into something a teammate, an agent or the company
+brain can read. Each is recomputable from the layer under it; none is a
+source of truth.
+
+```
+telemetry_events (L0, raw)
+  └─ hourly :57 projection ──► telemetry_session_text      (L1, migration 024)
+       └─ hourly :07 digests ──► telemetry_session_digests  (L2, migrations 025-027)
+            ├─ search, GET …/digest, get_session_digest, /transcripts UI
+            └─ GET /api/telemetry/export/digests ──► company-brain collector
+```
+
+### 9.1 Decisions this follows (locked 2026-10-03)
+
+| # | Decision | What it means here |
+|---|---|---|
+| D1 | Summaries are team-visible automatically | Every digest shows in the team view and goes to the company brain. No opt-out. |
+| D2 | The team sees everything — summaries, redacted session text **and raw transcripts** | Transcript reads (`/sessions*`, the conversation view, search, the workbench MCP) are open to every active user; writes and admin routes are unchanged. No private toggle, opt-out or share links until the team is 10+. The `visibility` column on 024 / 025 (default `'team'`) is reserved for those controls and is **not read anywhere** — do not mistake it for enforcement. |
+| D5 | Coding sessions only | Neura's own `/chat` is out of scope. |
+| — | The brain gets summaries only, never transcripts | Signal, not privacy: about 97% of raw bytes are tool output and duplicate streams. The export serves digests and nothing else. |
+| — | Redaction is mandatory on everything derived | L1 text, digests and the export are redacted (`neura.telemetry.redaction`, `[REDACTED:<kind>]`), and raw tool output rendered to any viewer goes through the same redactor. Scrubbing stored L0 rows and rotating leaked credentials is a separate task — nothing here rewrites `telemetry_events`. |
+
+D3 (customer data in digests is allowed; the brain is internal) and D4
+(headless `codex exec` / `grok_agent` runs are not digested unless spawned
+inside a human family) stand as recommended.
+
+### 9.2 L1 session text (migration 024)
+
+`telemetry_session_text` holds one row per natural-language unit — a human
+prompt, a parent agent's brief to a subagent, assistant text, a Claude
+compaction summary, readable reasoning (`speaker`) — redacted, with a stored
+`tsvector` behind a GIN index. Tool output, harness metadata, injected
+context and the duplicate streams (Claude `toolUseResult`, Codex
+`item_completed` and `replacement_history`) are dropped; encrypted reasoning
+is skipped. `telemetry_session_text_state` is the per-session watermark,
+family root and retry queue. Rows carry the rule version that produced them
+(`EXTRACTION_VERSION` + `REDACTION_VERSION`); rows under an older version are
+never served and are re-projected.
+
+- **Job:** `process_session_text`, hourly at :57, behind
+  `TELEMETRY_ROLLUPS_ENABLED`.
+- **Backfill (resumable):**
+
+  ```bash
+  infisical run -- uv run python scripts/backfill_session_text.py                 # everything not yet current
+  infisical run -- uv run python scripts/backfill_session_text.py --since 2026-09-01
+  infisical run -- uv run python scripts/backfill_session_text.py --incremental   # what the cron does
+  infisical run -- uv run python scripts/backfill_session_text.py --rebuild       # force a re-projection
+  ```
+
+  Run a plain backfill right after deploying a release that bumps
+  `EXTRACTION_VERSION` or `REDACTION_VERSION`; until it finishes, search
+  answers `body_scan="partial"` with a `stale_sessions` count.
+- **Readers:** `GET /api/telemetry/sessions/search` (family-level full-text
+  search, `scope=team` by default, filters for user, repo, branch, tool,
+  speaker, date and has-PR), `GET /api/telemetry/sessions/{id}/search`, and
+  the workbench MCP's `search_transcripts`.
+
+### 9.3 Digests (migrations 025, 026)
+
+`telemetry_session_digests` holds one LLM-written page per human session
+family (a root and every subagent under it), keyed by the family root: title,
+goal, outcome, decisions, dead ends, gotchas, follow-ups, artifacts (repos,
+branches, PRs, commits, files — from the fact tables, never from the model)
+and the rendered `summary_md`. The model's answer is validated and redacted
+again before it is stored. A family is digested once it has been idle for
+`TELEMETRY_DIGEST_IDLE_MINUTES` and holds text the stored digest did not
+cover, so a family that resumes is digested again. Calls go through the
+Vercel AI Gateway with zero data retention.
+
+| Setting | Default | Service | Effect |
+|---|---|---|---|
+| `TELEMETRY_ROLLUPS_ENABLED` | off | `neura-worker` | Gate for both hourly jobs (L1 projection and digests). |
+| `TELEMETRY_DIGESTS_ENABLED` | **off** | `neura-worker` | Digest generation. **Spends money.** While off, the hourly tick still re-redacts stored digests and drops orphaned ones (no model calls). |
+| `AI_GATEWAY_API_KEY` | — | `neura-worker` | Gateway key; without it generation reports `gateway_unconfigured`. |
+| `TELEMETRY_DIGEST_MODEL` | `moonshotai/kimi-k3` | `neura-worker` | Model id on the gateway. |
+| `TELEMETRY_DIGEST_IDLE_MINUTES` | 120 | `neura-worker` | How long a family must be quiet. |
+| `TELEMETRY_DIGEST_DAILY_TOKEN_BUDGET` | 4,000,000 | `neura-worker` | Input + output tokens per UTC day, shared by the job and the backfill. |
+| `TELEMETRY_EXPORT_TOKEN_HASH` | empty (export off) | `neura-api` | SHA-256 hex of the collector's bearer (§9.4). |
+| `APP_PUBLIC_BASE_URL` | `https://neura.abhirupghosh.com` | `neura-api` | Base of the Neura URLs in the export and the MCP. |
+
+- **Job:** `process_session_digests`, hourly at :07 (ten minutes after the
+  projection it reads). At most 40 families per run, 4 calls at a time,
+  under the daily cap; failures back off exponentially and the job gives up
+  on a family after 6 attempts until it has new activity.
+- **Backfill** (refused unless `TELEMETRY_DIGESTS_ENABLED` is set, except
+  `--dry-run`):
+
+  ```bash
+  infisical run -- uv run python scripts/backfill_session_digests.py --dry-run   # families + token estimate, no calls
+  infisical run -- uv run python scripts/backfill_session_digests.py --limit 20
+  infisical run -- uv run python scripts/backfill_session_digests.py --max-tokens 50000000
+  infisical run -- uv run python scripts/backfill_session_digests.py --retry-failed
+  infisical run -- uv run python scripts/backfill_session_digests.py --regenerate  # older prompt versions too
+  ```
+
+  Exit 3 means the token budget stopped the run (re-run to continue); exit 1
+  a family failed, the lock is held, the gateway refused or stayed down, a
+  read timed out, or the 026 index is missing.
+- **Readers:** `GET /api/telemetry/sessions/{id}/digest` (any member resolves
+  to the family root), cross-session search (a digest's title replaces the
+  preview, and its `tsv` takes part in ranking), the workbench MCP's
+  `get_session_digest`, the digest panel on the session page and digest
+  titles in session lists.
+- **Operating 026 and rolling back 025 / 026:** §7.4.
+
+### 9.4 The digest export feed (migration 027)
+
+`GET /api/telemetry/export/digests` is how the company brain pulls digests.
+The collector (`company-brain/tools/code_sessions_ingest.py`, run by Hermes)
+keeps a cursor, asks for what changed since, and writes one source record per
+family under `01-sources/code-sessions/`. Code:
+`src/neura/server/api_telemetry_export.py`.
+
+**Auth.** A dedicated service bearer — not a person's API token and not the
+shared `API_AUTH_TOKEN`, both of which get 401 here. The API holds only the
+token's SHA-256 hex digest in `TELEMETRY_EXPORT_TOKEN_HASH`; the request's
+bearer is hashed and compared in constant time. While the setting is empty
+the route answers 503, so it ships dormant. Mint a token and store its hash
+without printing either. The `nte_` prefix (not hex) keeps a token from ever
+looking like the 64-hex hash it is stored as:
+
+```bash
+token="nte_$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')"
+infisical secrets set --env=prod \
+  TELEMETRY_EXPORT_TOKEN_HASH="$(printf '%s' "$token" | sha256sum | cut -d' ' -f1)"
+# Put $token in the collector's secret store as NEURA_TELEMETRY_EXPORT_TOKEN, then:
+unset token
+```
+
+Then redeploy `neura-api`; the setting is read once at process start, so
+setting, changing or unsetting it does nothing until that redeploy.
+**Rotation:** the setting takes a comma-separated list — add the new hash next
+to the old one (`TELEMETRY_EXPORT_TOKEN_HASH="$old,$new"`, not the `set`
+above, which would replace the old hash mid-rotation), switch the collector,
+then remove the old hash. Redeploy `neura-api` after each change; the old
+token stays valid until that redeploy. An entry that is not 64 hex characters
+is ignored and never compared, with one warning per process:
+`telemetry_export.plaintext_token_in_hash_setting` when it starts with `nte_`
+(the token itself pasted where its hash belongs — rotate it, since it now sits
+in a setting nobody treats as secret), `telemetry_export.malformed_token_hash`
+otherwise. A token minted without the prefix (an older `openssl rand -hex 32`
+one) is 64 hex characters, so pasted by mistake it is taken for a hash and the
+collector gets 401 with no warning; mint replacements with the recipe above.
+
+**Request.** `since` is the opaque cursor from the previous page (omit it, or
+send it empty, to start from the beginning); `limit` is 1–200 (default 50). One collector is
+expected; the route allows 120 requests a minute.
+
+```bash
+curl -fsS -H "Authorization: Bearer $NEURA_TELEMETRY_EXPORT_TOKEN" \
+  "https://api.neura.abhirupghosh.com/api/telemetry/export/digests?limit=50&since=$CURSOR"
+```
+
+**Response.**
+
+```jsonc
+{
+  "items": [
+    {
+      "kind": "digest",
+      "family_root_session_id": "0b4f3a52-3c35-4f3e-9d63-6b8f0c1d2e3a",
+      "changed_at": "2026-10-04T09:12:31.204118Z",
+      "cursor": "…",
+      "url": "https://neura.abhirupghosh.com/transcripts/0b4f3a52-3c35-4f3e-9d63-6b8f0c1d2e3a",
+      "digest": {
+        "title": "…", "goal": "…",
+        "outcome": "shipped",  // shipped | partial | abandoned | exploratory | unknown
+        "summary_md": "# …",
+        "decisions": [{"what": "…", "why": "…", "alternatives_rejected": ["…"]}],
+        "dead_ends": [{"tried": "…", "why_failed": "…"}],
+        "gotchas": [{"symptom": "…", "cause": "…", "fix": "…"}],
+        "follow_ups": ["…"],
+        "artifacts": {
+          "repos": ["abhirupghosh/neura"], "branches": ["…"],
+          "prs": [{"repo": "abhirupghosh/neura", "number": 412,
+                   "url": "https://github.com/abhirupghosh/neura/pull/412",
+                   "confidence": "high"}],
+          "commits": [{"sha": "abc1234", "repo": "…", "branch": "…"}],
+          "files_touched": ["…"]
+        },
+        "owner": {"user_id": "…", "name": "…", "email": "…@abhirupghosh.com"},
+        "tool": "claude", "repo": "abhirupghosh/neura",
+        "repo_owner": "abhirupghosh", "repo_name": "neura", "branch": "…",
+        "model": "…", "prompt_version": "1", "generated_at": "…",
+        "source_watermark": "…", "source_sessions": 3,
+        "family_started_at": "…", "family_last_activity_at": "…"
+      }
+    },
+    {
+      "kind": "deleted",
+      "family_root_session_id": "8d0e6a1b-7a5c-4f1d-b2e3-9c4d5e6f7a8b",
+      "changed_at": "2026-10-04T09:40:02.517730Z",
+      "cursor": "…",
+      "url": "https://neura.abhirupghosh.com/transcripts/8d0e6a1b-7a5c-4f1d-b2e3-9c4d5e6f7a8b",
+      "digest": null
+    }
+  ],
+  "next_cursor": "…",
+  "rewind_cursor": "…",
+  "has_more": false,
+  "horizon": "2026-10-04T09:45:00.000000Z"
+}
+```
+
+**Semantics the collector relies on.**
+
+- **Change order, not generation order.** Items are ordered by
+  `(changed_at, family_root_session_id)`. `changed_at` is stamped by a
+  trigger on *every* write to a digest row: a re-digest, and also the hourly
+  re-scrub after a redaction rule change — so text a newer rule removes
+  reaches the brain too. `generated_at` is when the model wrote the page.
+- **Upsert by `family_root_session_id`.** A family appears again whenever its
+  digest changes; replace the page, never append a second one.
+- **Tombstones.** `kind: "deleted"` means the family's digest was removed —
+  its root turned out to be another session's child, and that family's
+  digest now covers it, or the substrate purge wiped it (below). Drop the
+  page. Writing a digest for the root again removes the tombstone, so a
+  family is never both live and deleted.
+- **Content is redacted and digest-only.** A row still stored under an
+  older redaction version is redacted again on the way out, and the
+  top-level `repo_owner`, `repo_name`, `branch` and `repo` are redacted
+  structurally, as `artifacts` are. Neither L1 text nor raw events are ever
+  exported.
+- **`outcome` is a closed vocabulary:** `shipped`, `partial`, `abandoned`,
+  `exploratory` or `unknown`. It is typed as a string so an unexpected stored
+  value cannot fail the page; treat anything else as `unknown`.
+- **Owner name and email are a snapshot, not change-tracked.** `owner.name`
+  and `owner.email` are looked up in the main DB when the page is served;
+  a rename does not move `changed_at`. It reaches the brain only when the
+  family's digest next changes, and re-reading the same item later can
+  return newer owner details under the same `changed_at`.
+- **Settle window.** Only changes stamped at least 300 s
+  (`SETTLE_SECONDS`) before the database clock are served (`horizon`), and
+  both tables are read in one snapshot. 300 s is a margin, not a guarantee:
+  every digest and tombstone write is bounded after its stamp (30 s per
+  statement, 60 s idle between statements or before `COMMIT`, past which
+  Postgres rolls it back — 180 s at worst), except the substrate purge,
+  whose `TRUNCATE` holds `ACCESS EXCLUSIVE` on the digest table from before
+  its tombstones are stamped until it commits, so no later-stamped change
+  can commit ahead of them. Nothing on the server bounds the `COMMIT`
+  itself (`statement_timeout` is disarmed before it runs), so a `COMMIT`
+  stalled past the window (synchronous replication, a slow fsync) can still
+  land behind a cursor already handed out. `rewind_cursor` (next bullet)
+  widens the margin by one more settle window past the last item; a
+  `COMMIT` stalled longer than that is still missed, and only a periodic
+  re-read from an older cursor or from the beginning picks it up. Expect a
+  fresh digest in the feed about five minutes after it is written.
+- **Resuming.** Cursors are opaque; never build or edit one. Within a run,
+  follow `next_cursor` while `has_more` is true (an empty page returns the
+  `since` it was given; `null` on a first run). At the end of a run persist
+  the last page's `rewind_cursor` alongside its `next_cursor`, and start the
+  next run from `rewind_cursor`: it is `next_cursor` moved back one settle
+  window, so each run re-reads the five minutes before its last item and
+  picks up a write whose `COMMIT` landed behind the cursor by less than
+  that. It is one more bounded window, not a guarantee: as a backstop,
+  re-read periodically (say daily) from an older cursor or from the
+  beginning. An empty page asked from a rewind cursor returns that same
+  rewind cursor, so quiet runs do not walk the resume point back.
+- **One collector run at a time.** Runs must be single-flight (for
+  example `flock` on the cursor file). For one reader applying pages in
+  order, the repeats are idempotent (an upsert or a delete by key), and
+  re-reading from an older cursor, or from the beginning, is safe: each
+  family appears once, in its current state, at its latest change. Two
+  overlapping runs break that: one can apply a stale digest after the other
+  applied that family's newer tombstone, bringing back a purged page the
+  feed never retracts. A re-read restores content, but it cannot retract a
+  page for a delete the feed never recorded: digests deleted while 027 was
+  downgraded (§9.6) leave no tombstone, so recovering from that needs the
+  brain's pages cleared too.
+
+**Errors.** Branch on the `X-Neura-Export-Error` header, never on the
+`detail` wording. Every error the route raises carries it; the retryable
+ones also carry `Retry-After` (seconds). Nothing is ever skipped on an
+error, so retrying from the same cursor loses nothing.
+
+| Status | `X-Neura-Export-Error` | `Retry-After` | Meaning | Collector |
+|--------|------------------------|---------------|---------|-----------|
+| 400 | `invalid_cursor` | — | `since` is not a cursor this feed issued | Fix the stored cursor |
+| 401 | `unauthorized` | — | Missing or wrong service bearer | Page an operator |
+| 422 | (none) | — | `limit` out of range (request validation) | Fix the request |
+| 429 | `rate_limited` | 60 | Past the request cap | Retry after the delay |
+| 503 | `not_configured` | — | Export token hash unset, telemetry DB not wired, or the main-DB owner lookup not wired | Page an operator |
+| 503 | `unavailable` | 60 | Telemetry DB unreachable or out of connections/resources, a read timeout, migration 027 not applied yet, or the owner lookup failed | Retry after the delay |
+| 503 | `row_unservable` | — | One stored digest blocks the feed (below) | Page an operator |
+
+A `row_unservable` 503 (detail `Digest <root> cannot be served; see logs`)
+is not transient: that family's stored digest will not decode, re-scrub or
+validate, and the feed stops at it rather than skip it (the cursor would
+pass it for good) or serve it unredacted. The API logs
+`telemetry_export.row_unservable` with the root, its `changed_at` and the
+error type. It needs an operator: delete that family's row from
+`telemetry_session_digests`. The delete leaves a tombstone, so the feed moves
+on and the brain drops the page, and the family is eligible for the digest
+job again.
+
+**Substrate purge.** The purge (`POST /api/telemetry/admin/purge`)
+`TRUNCATE`s the digest table through `CASCADE`. `TRUNCATE` fires no row
+trigger, so a `BEFORE TRUNCATE` statement trigger (027) tombstones every
+digest first; the tombstone table is not truncated and has no foreign key,
+so those tombstones survive. The collector therefore sees a `deleted` item
+for every pre-purge family and drops its page, including content purged
+because it leaked something. The re-ingested history gets new session ids
+and comes back as new families; no manual reset of the brain is needed.
+
+### 9.5 Turning it on
+
+1. Deploy; `alembic -c alembic_telemetry.ini upgrade head` (run by the boot
+   command) applies 024–027. For a large L1 corpus pre-build the 026
+   indexes first (§7.4).
+2. Run the L1 backfill (§9.2), then set `TELEMETRY_ROLLUPS_ENABLED` on
+   `neura-worker` if it is not already on.
+3. `backfill_session_digests.py --dry-run` to see the bill; set
+   `AI_GATEWAY_API_KEY`, then `TELEMETRY_DIGESTS_ENABLED` on `neura-worker`
+   (and optionally a bounded `--limit` backfill).
+4. Mint the export token and set `TELEMETRY_EXPORT_TOKEN_HASH` on
+   `neura-api` (§9.4); check with the curl above.
+5. Install the collector's cron on the Hermes host — a separate,
+   human-approved step in the `company-brain` repo.
+
+### 9.6 Rolling back 027
+
+Unset `TELEMETRY_EXPORT_TOKEN_HASH` and redeploy `neura-api` to stop the feed
+(503) without touching the schema; until that redeploy the old token still
+works. To remove 027 itself, downgrade **from the current image first**
+(the previous image does not know the revision and its boot would fail, as in
+§7.4), then redeploy the previous one:
+
+```bash
+infisical run -- uv run alembic -c alembic_telemetry.ini downgrade 026_session_digest_indexes
+```
+
+This drops `changed_at`, the tombstone table and the four triggers; digests
+stay. While 027 is down the hourly job keeps deleting orphaned digests (and a
+purge keeps truncating them) with nothing recording it, and the tombstones
+already recorded are lost. A re-read alone cannot retract those pages, so
+when 027 comes back reset both sides: clear the brain's
+`01-sources/code-sessions/` pages **and** the collector's cursor, then let the
+collector re-read from the beginning, which rebuilds exactly the families
+that still have a digest.
 
 ## Related
 

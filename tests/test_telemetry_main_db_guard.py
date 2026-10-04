@@ -54,6 +54,13 @@ ALLOWLISTED_MODULES: frozenset[str] = frozenset(
         "src/neura/db/repositories/telemetry_agg_repo.py",
         "src/neura/db/repositories/telemetry_parallelism_repo.py",
         "src/neura/db/repositories/telemetry_git_context_repo.py",
+        # L1 session-text search: bound to the telemetry pool in bootstrap;
+        # joins telemetry_events for the matched event's id and raw tail.
+        "src/neura/db/repositories/telemetry_session_text_repo.py",
+        # L2 session digests: bound to the telemetry pool in bootstrap;
+        # missing_reason reads telemetry_sessions.last_event_at for the
+        # family's last activity, as the digest job's candidate query does.
+        "src/neura/db/repositories/telemetry_session_digest_repo.py",
         # ProductivityRepository is bound to the telemetry pool in bootstrap; its insights
         # full-text read (prompt_event_rows) selects page-bounded telemetry_events rows.
         # The main-DB ProductivityGithubRepository in the same file never names them.
@@ -81,6 +88,9 @@ ALLOWLISTED_MODULES: frozenset[str] = frozenset(
         "src/neura/db/migrations_telemetry/versions/020_prompt_quality_facts.py",
         "src/neura/db/migrations_telemetry/versions/021_prompt_quality_jev.py",
         "src/neura/db/migrations_telemetry/versions/023_commit_attribution.py",
+        "src/neura/db/migrations_telemetry/versions/024_session_text.py",
+        "src/neura/db/migrations_telemetry/versions/025_session_digests.py",
+        "src/neura/db/migrations_telemetry/versions/027_digest_export_feed.py",
         # --- Main-tree migrations that created/widened the duplicate copies.
         #     Historical; retirement plan in docs/telemetry-analytics.md §8.
         "src/neura/db/migrations/versions/053_telemetry_ingestion.py",
@@ -106,6 +116,13 @@ ALLOWLISTED_MODULES: frozenset[str] = frozenset(
         "src/neura/telemetry/session_failure_modes.py",
         # jev_scoring runs on the same telemetry-pool connection as prompt_quality_derivation.
         "src/neura/telemetry/jev_scoring.py",
+        # session_text_derivation runs on the telemetry pool (queue job / backfill
+        # script); session_text names the table it reads in its docstring only.
+        "src/neura/telemetry/session_text_derivation.py",
+        "src/neura/telemetry/session_text.py",
+        # session_digest_derivation runs on the telemetry pool (queue job /
+        # backfill script), like the L1 projection it reads.
+        "src/neura/telemetry/session_digest_derivation.py",
         # originating_sessions' AsyncpgTelemetryReader is built on a
         # telemetry-pool connection (queue/jobs/comment_objective.py, backfill
         # script); main-DB comments are read through a separate MainStore.

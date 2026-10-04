@@ -2,7 +2,7 @@
 
 Replaces the trio of ``/mcp/agent-orchestrator`` (11 tools),
 ``/mcp/pr-evidence`` (7 tools), and ``/mcp/agent-memory`` (6 tools) with
-a single 23-tool surface backed by two unified Postgres tables
+a single 24-tool surface backed by two unified Postgres tables
 (``agent_workbench.learning`` and ``agent_workbench.link``).
 
 The three legacy servers are deleted. Fan-out lives in

@@ -5044,7 +5044,7 @@
       "chunk_hashes": [
         "7abeebd42b02fef185bdbfb410d72bccca8391552c7b30a4553055e965cb452a"
       ],
-      "content_hash": "274e1a9d8bb500f15b8e306e23b1ca36f2fc43e80a323f998ad562717aab0637",
+      "content_hash": "20a78ab90c7407f8cbfa6fc8562245781de955168a29b841e0069ed5d16ab755",
       "disclosure_group": "reference",
       "doc_id": "docs.telemetry-analytics",
       "doc_kind": "runbook",
@@ -5054,7 +5054,7 @@
       },
       "excerpt": "Telemetry analytics substrate \u2014 runbook This is the on call and contributor runbook for the telemetry analytics substrate. ADR 0023 records the architecture decisions; this doc records how to operate and extend what those decisions produced. If you are debugging \"the dashboard is empty\" or \"the derivation pipeline stalled\", start with and GET /api/telemetry/health. If you are adding a new metric or a new dashboard pr",
       "last_reviewed_at": "2026-05-31",
-      "last_updated": "2026-09-21",
+      "last_updated": "2026-10-04",
       "machine_summary": "Operational guide to the substrate's five primitives, derivation pipeline, continuous aggregates, MCP analytics endpoints, and dashboard composer. Pairs with ADR-0023 (architecture) and NEURA-645 epic (ledger).",
       "metadata_quality": {
         "inferred_from": [
@@ -14855,7 +14855,7 @@
       "chunk_hashes": [
         "291b924a0e68258db0a4318b43f6257dee9313c0dcf9bda3d56ebcc4e1b2a9ee"
       ],
-      "content_hash": "622cb7ca5e6e9f87cdae87eea9b71f9db442fa50ce2cf550c9d09f24c34b61f6",
+      "content_hash": "cd922d39cea9bac78ef15b37861a580e28804441dafba53c6120127923cae767",
       "disclosure_group": "procedure",
       "doc_id": "runbooks.production-rollback",
       "doc_kind": "runbook",
@@ -14865,7 +14865,7 @@
       },
       "excerpt": "Runbook \u2014 Production Rollback Scope Covers reverting a production Railway deploy that has degraded Neura's public surface \u2014 api, auth, frontend, or worker. Three rollback flavors exist (Railway redeploy previous, git revert, point in time DB restore) and they are not interchangeable : schema changing deploys can only be reversed by routing through [migration rollback][migration rollback] first. This runbook explains ",
       "last_reviewed_at": "2026-05-23",
-      "last_updated": "2026-05-23",
+      "last_updated": "2026-10-04",
       "machine_summary": "Production rollback runbook covering Railway redeploy-previous-deployment flow, git revert + redeploy hotfix flow, database point-in-time restore flow, when Postgres state forbids rollback, smoke verification, and escalation.",
       "metadata_quality": {
         "inferred_from": [],
@@ -15463,7 +15463,7 @@
       "chunk_hashes": [
         "a95e02b58768292b2f617ea7209599e90ec45e300009ae461f415b891142d927"
       ],
-      "content_hash": "55b2379fe54af3c7f6b4b96a2c2b6721e362443836c7f91cc4058beb2597a9f8",
+      "content_hash": "7a93d36703fa68a26b429c71eb08696232236035fee4c11b7e42b7013f4c7588",
       "disclosure_group": "procedure",
       "doc_id": "runbooks.smoke-mcp-tools",
       "doc_kind": "runbook",
@@ -15471,9 +15471,9 @@
         "expected_chunks": 1,
         "stored_chunks": 1
       },
-      "excerpt": "Runbook \u2014 Smoke MCP Tools Scope Covers smoke testing Neura's three hosted MCP servers after a deploy or migration: Server Endpoint Backing store Purpose agent workbench POST /mcp/agent workbench Postgres + R2 23 tools \u2014 claim, evidence, learnings, ask user, knowledge, artifacts, transcripts todo POST /mcp/todo main app Postgres 5 owner scoped to do tools docs POST /mcp/docs main app Postgres + object storage 5 hosted",
+      "excerpt": "Runbook \u2014 Smoke MCP Tools Scope Covers smoke testing Neura's three hosted MCP servers after a deploy or migration: Server Endpoint Backing store Purpose agent workbench POST /mcp/agent workbench Postgres + R2 24 tools \u2014 claim, evidence, learnings, ask user, knowledge, artifacts, transcripts, session digests todo POST /mcp/todo main app Postgres 5 owner scoped to do tools docs POST /mcp/docs main app Postgres + object",
       "last_reviewed_at": "2026-05-23",
-      "last_updated": "2026-05-23",
+      "last_updated": "2026-10-04",
       "machine_summary": "Smoke MCP tools runbook covering /mcp/agent-workbench /ready /mcp/todo /ready /mcp/docs /ready bearer-auth health probes, scripts/smoke-mcp-tools.py, R2 + Postgres dependency interpretation, and dual-shared-token + per-user-token distinction.",
       "metadata_quality": {
         "inferred_from": [],

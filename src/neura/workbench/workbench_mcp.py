@@ -3,7 +3,7 @@
 Single Streamable-HTTP MCP server mounted at ``/mcp/agent-workbench``
 behind :class:`BearerAuthASGIMiddleware`. Replaces the three legacy
 servers (``/mcp/agent-orchestrator``, ``/mcp/pr-evidence``,
-``/mcp/agent-memory``) with one 23-tool surface backed by the unified
+``/mcp/agent-memory``) with one 24-tool surface backed by the unified
 ``agent_workbench.learning`` + ``agent_workbench.link`` tables added by
 migration ``044_workbench_consolidation``.
 
@@ -35,8 +35,10 @@ Hosted artifacts (3): ``publish_artifact``, ``list_artifacts``,
 ``get_artifact`` — drop-in for Claude Code's hosted-HTML Artifact
 tool. Same store as ``/mcp/docs`` (share.neura.abhirupghosh.com).
 
-Transcripts (1): ``search_transcripts`` — substring search over the
-caller's own coding-session messages across every host.
+Transcripts (2): ``search_transcripts`` — full-text search over the team's
+coding-session text (redacted L1) and family digests, by session family, with
+Neura URLs; ``get_session_digest`` — the digest (L2) of a session's family:
+goal, outcome, decisions, dead ends, gotchas, artifacts.
 
 Auth
 ----
@@ -58,10 +60,11 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import re
 import sys
 import time
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -123,6 +126,7 @@ from neura.agent_workbench.storage import (
     is_private_r2_api_url,
 )
 from neura.config import get_settings
+from neura.server.links import transcript_page_url
 from neura.server.mcp_auth import (
     MCP_MAX_REQUEST_BODY_SIZE,
     BearerAuthASGIMiddleware,
@@ -133,6 +137,8 @@ from neura.server.mcp_auth import (
     now_iso,
     unauthorized_response,
 )
+from neura.telemetry.session_text import Speaker as TranscriptSpeaker
+from neura.telemetry.transcript_types import TelemetryTool, TranscriptScope
 from neura.workbench.company_knowledge import (
     CompanyAgentClient,
     KnowledgeStoreClient,
@@ -186,7 +192,7 @@ _TRANSCODE_STALE_AFTER = timedelta(minutes=16)
 LimitInt = Annotated[int, Field(default=50, ge=1, le=_MAX_LIMIT)]
 ProgressLimitInt = Annotated[int, Field(default=_DEFAULT_PROGRESS_LIMIT, ge=1, le=_MAX_LIMIT)]
 SmallLimitInt = Annotated[int, Field(default=5, ge=1, le=50)]
-SearchDaysInt = Annotated[int, Field(default=90, ge=1, le=365)]
+SearchDaysInt = Annotated[int | None, Field(default=None, ge=1, le=3650)]
 OffsetInt = Annotated[int, Field(default=0, ge=0)]
 TTLInt = Annotated[int, Field(default=1800, ge=60, le=24 * 3600)]
 PresignInt = Annotated[
@@ -249,16 +255,174 @@ def _child_session(kind: str | None, parent_external_id: str | None) -> bool:
     return kind in {"spawned_subagent", "workflow_run", "workflow_agent"}
 
 
-def _transcript_url(session_id: str, *, kind: str | None, parent_external_id: str | None) -> str:
-    from neura.config import get_settings
+def _transcript_url(
+    session_id: str,
+    *,
+    kind: str | None,
+    parent_external_id: str | None,
+    seq: int | None = None,
+    query: str | None = None,
+) -> str:
+    """Neura link to a transcript, optionally deep-linked to an event and term."""
+    from urllib.parse import urlencode
 
-    base = (get_settings().APP_PUBLIC_BASE_URL or "https://neura.abhirupghosh.com").rstrip("/")
-    path = (
-        f"/transcripts/agents/{session_id}"
-        if _child_session(kind, parent_external_id)
-        else f"/transcripts/{session_id}"
+    page = transcript_page_url(session_id, agent=_child_session(kind, parent_external_id))
+    params: dict[str, str] = {}
+    if seq is not None:
+        params["seq"] = str(seq)
+    if query:
+        params["q"] = query
+    return page + (f"?{urlencode(params)}" if params else "")
+
+
+def _link_q(match: Any, query: str) -> str:
+    """A transcript deep link's ``q``: the match's highlighted words.
+
+    The transcript's find reads ``q`` as plain words and does not read the
+    search's ``or`` / ``-exclude``; see
+    :func:`~neura.db.repositories.telemetry_session_text_repo.link_query`.
+    """
+    from neura.db.repositories.telemetry_session_text_repo import link_query
+
+    return link_query(match.snippet or "", [(h.offset, h.length) for h in match.highlights], query)
+
+
+def _parse_search_instant(
+    value: str | None, *, field_name: str, end_of_day: bool = False
+) -> datetime | None:
+    """ISO date or datetime → aware datetime (dates are midnight UTC).
+
+    ``end_of_day`` is for an exclusive upper bound given as a bare date:
+    ``until=2026-10-03`` means through the end of that day, so it resolves to
+    the next midnight rather than dropping the day it names.
+    """
+    if not value:
+        return None
+    raw = value.strip()
+    try:
+        day = date.fromisoformat(raw)
+    except ValueError:
+        day = None
+    if day is not None:
+        start = datetime(day.year, day.month, day.day, tzinfo=UTC)
+        return start + timedelta(days=1) if end_of_day else start
+    try:
+        parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise MCPToolError(
+            category="client",
+            code="invalid_input",
+            message=f"{field_name} must be an ISO date or datetime, got {value!r}.",
+        ) from exc
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+
+
+def _transcript_repo_key(repo: str | None) -> str | None:
+    """The ``repo`` filter as the bare repo name search matches on.
+
+    Hits label a repo ``owner/name``; sessions are attributed by name alone,
+    so an ``owner/`` prefix (or a GitHub URL's path) is dropped rather than
+    matching nothing.
+    """
+    key = (repo or "").strip().rstrip("/")
+    if key.endswith(".git"):
+        key = key[: -len(".git")]
+    if "/" in key:
+        key = key.rsplit("/", 1)[1]
+    return key or None
+
+
+_UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$")
+#: A session id anywhere in a string (a bare id or a ``/transcripts/<id>`` URL).
+_UUID_SEARCH_RE = re.compile(r"[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}")
+
+#: get_session_digest not_found messages by ``error.reason``. Each names only
+#: actions an agent can take with these tools.
+_SEARCH_INSTEAD = (
+    " To find its messages, call search_transcripts with words from what the "
+    "session was about and its repo, branch or user filters."
+)
+_DIGEST_MISSING_MESSAGES: dict[str, str] = {
+    "not_digestible": (
+        "This session's family will never get a digest: it is a headless or "
+        "subagent run, or holds no human prompt. Do not retry." + _SEARCH_INSTEAD
+    ),
+    "disabled": (
+        "Session digests are disabled on this deployment, so no family has one. "
+        "Do not retry." + _SEARCH_INSTEAD
+    ),
+    "failed": (
+        "This session's family has no digest and the digest job has stopped "
+        "trying: writing it failed repeatedly, or one of its sessions could not "
+        "be indexed. Do not retry; an operator can run the digest backfill with "
+        "--retry-failed." + _SEARCH_INSTEAD
+    ),
+    "pending": (
+        "This session's family has no digest yet: digests are written once a "
+        "person's session has been idle for a while. Retry later." + _SEARCH_INSTEAD
+    ),
+}
+
+
+async def _resolve_transcript_owner(ctx: Any, user: str | None, *, caller_id: str) -> str | None:
+    """Map an MCP ``user`` argument (id, email, name or ``me``) to a user id.
+
+    Accepts every value search itself hands back: ``owner_user_id`` passes
+    straight through as an id (as the REST ``user_id`` filter does — a
+    deactivated colleague's sessions stay searchable), and ``owner`` matches
+    a full name or, for users without one, the email local-part it falls
+    back to. Names match deactivated users too; an exact match among active
+    users wins a tie.
+    """
+    if not user or not user.strip():
+        return None
+    needle = user.strip()
+    if needle.lower() == "me":
+        return caller_id
+    if _UUID_RE.match(needle):
+        return needle
+    repo = getattr(ctx, "user_repo", None)
+    if repo is None:
+        raise MCPToolError(
+            category="external",
+            code="users_unavailable",
+            message="The user directory is not configured; pass a user id or 'me'.",
+        )
+    try:
+        rows = await repo.list_all_profiles()
+    except Exception as exc:
+        logger.warning("workbench.transcripts.user_lookup_failed", exc_info=True)
+        raise MCPToolError(
+            category="external",
+            code="users_unavailable",
+            message="Could not look up users; retry, or pass a user id or 'me'.",
+            retry_after_s=5,
+        ) from exc
+    lowered = needle.lower()
+    for row in rows:
+        if needle == str(row.get("id")) or lowered == str(row.get("email") or "").lower():
+            return str(row["id"])
+
+    def label_matches(row: dict[str, Any]) -> bool:
+        name = str(row.get("name") or "").strip().lower()
+        local = str(row.get("email") or "").split("@", 1)[0].lower()
+        return lowered == name or (bool(local) and lowered == local)
+
+    named = [row for row in rows if label_matches(row)]
+    if len(named) > 1:
+        # Prefer the one active match, when there is exactly one.
+        named = [row for row in named if row.get("is_active", True)] or named
+    if len(named) == 1:
+        return str(named[0]["id"])
+    raise MCPToolError(
+        category="client",
+        code="invalid_input",
+        message=(
+            f"No single user matches user={needle!r}"
+            + (f" ({len(named)} do)" if named else "")
+            + ". Pass a user id (a hit's owner_user_id), an email, an exact name, or 'me'."
+        ),
     )
-    return f"{base}{path}"
 
 
 async def _resolve_artifact_project(
@@ -935,11 +1099,22 @@ on Neura (share.neura.abhirupghosh.com / `/d/{token}`).
 
 ## Transcripts
 
-- `search_transcripts(query, days=90)` — find the caller's own past
-  coding sessions (Claude / Codex / Grok, every host). First-prompt
-  preview is all-time; later message bodies in the last ``days`` days
-  (default 90, max 365) are scanned when preview hits do not fill the
-  page. Body scan is timeout-bounded. Returns snippets + `url`.
+- `search_transcripts(query, scope="team", user?, repo?, branch?, tool?,
+  speaker?, since?, until?, has_pr?, days?)` — has anyone on the team
+  done X before? Full-text (web-search syntax) over every user's coding
+  sessions (Claude / Codex / Grok, all time): prompts, subagent briefs,
+  assistant text, compaction summaries — redacted, never tool output —
+  plus each family's digest. Returns session families with their title
+  (the digest's when there is one), highlighted snippets, owner, repo and
+  Neura URLs (family + each matching message).
+- `get_session_digest(session_id)` — the page a teammate would read
+  instead of the transcript: title, goal, outcome, decisions (and why),
+  dead ends, gotchas, follow-ups, PRs / commits / files. Any member of a
+  family (a subagent too) resolves to the family root. Use it on a
+  search hit before re-doing work someone already did. `not_found`
+  carries `error.reason`: `unknown_session`, `not_digestible` (never
+  gets one), `disabled`, `failed` (the job gave up — do not retry) or
+  `pending` (retry later).
 
 Public setup URL:
 https://api.neura.abhirupghosh.com/mcp/agent-workbench/setup
@@ -2476,36 +2651,81 @@ def _build_mcp() -> MCPServer:
         return docs_mcp._doc_dump(ctx, row)
 
     # ------------------------------------------------------------------
-    # Transcript search — caller's own sessions, every host
+    # Transcript search — team-scoped (default) or mine, by session family
     # ------------------------------------------------------------------
 
     @mcp.tool(
         name="search_transcripts",
         title="Search transcripts",
         description=(
-            "Search the calling user's coding-session transcripts across every "
-            "host (Claude Code, Codex, Grok). Case-insensitive substring in "
-            "user/assistant messages only — not tool calls. First-prompt "
-            "previews are all-time. Later message bodies in the last `days` "
-            "days (default 90, max 365) are scanned when preview hits do not "
-            "fill the page. Use days=90 or more for sessions older than two "
-            "weeks. Body scan is timeout-bounded; body_scan=timed_out means "
-            "retry with a smaller days window or a cursor. Returns one hit "
-            "per session with snippet, hostname, repo, and a Neura URL. "
-            "Requires a per-user bearer."
+            "Has anyone on the team done this before? Full-text search over the "
+            "team's coding sessions (Claude Code, Codex, Grok; every user, every "
+            "host, all time). Searches the redacted natural language only — human "
+            "prompts, subagent briefs, assistant text, compaction summaries, "
+            "reasoning — never tool output — and each family's digest (an "
+            "LLM-written summary: title, goal, decisions). Query syntax is web-search style: "
+            'words are ANDed and stemmed, "quoted phrases", `or`, `-exclude`. '
+            "Results are session families (a root session and its subagents) "
+            "ranked by best match, each with a title (the digest's when there is "
+            "one, else the first prompt) and outcome (null when the family has "
+            "no digest — get_session_digest would answer not_found, so do not "
+            "call it for those), a digest block when the digest itself matched "
+            "(snippet + highlights; a family can match by its digest alone, with "
+            "no matches — call get_session_digest for the page), owner, repo, the "
+            "family's Neura URL "
+            "and its best matches: snippet plus highlights ([offset, length] "
+            "spans in UTF-16 code units — matching is stemmed, so the spans say "
+            "which words matched), session_id, seq, is_root (the match is in the "
+            "root, not a subagent) and a deep-link URL. session_count counts the "
+            "family's sessions that matched. "
+            "scope='team' (default) or 'mine'; filters: user (a hit's "
+            "owner_user_id or owner, an email, or 'me'), repo (a hit's repo_key, "
+            "or its 'owner/name' repo), branch, tool (claude, codex, grok, "
+            "cursor or devin), speaker, since (inclusive) / until (exclusive; "
+            "ISO date or datetime — a bare until date includes that whole day, "
+            "UTC), has_pr, days (lookback shorthand). body_scan says whether "
+            "empty hits mean anything: 'complete' means every session in the "
+            "search's scope was searched through its latest activity, as of "
+            "indexed_through (when the hourly indexing last ran); 'partial' "
+            "means some sessions in scope have text the search could not see "
+            "— stale_sessions are being re-indexed under newer redaction "
+            "rules, pending_sessions have activity the hourly indexing has not "
+            "reached (or were never indexed, or their indexing failed), "
+            "stale_digests session digests are being re-redacted under newer "
+            "rules — or capped is true: the query matched more messages than one search "
+            "ranks, so add words. Hits in a partial result are real; a miss is "
+            "not proof of absence — narrow the scope (user, repo, since) to "
+            "the sessions you care about, or retry after indexed_through "
+            "moves past the activity you are looking for. 'timed_out' means "
+            "the query was too broad or the server was busy — add words or "
+            "filters, or retry; 'skipped' means the query had no searchable "
+            "words (only stop words, punctuation or exclusions like '-wip' "
+            "with nothing to include) — rephrase with content words; "
+            "'unavailable' means transcript search is not set up on this "
+            "deployment. Only 'complete' with no hits means nobody has done "
+            "it (up to indexed_through). Requires a per-user bearer."
         ),
         annotations=_read_ann(title="Search transcripts"),
     )
     @_tool("search_transcripts")
     async def search_transcripts(
         query: str,
-        limit: SmallLimitInt = 20,
+        limit: SmallLimitInt = 10,
         cursor: str | None = None,
-        days: SearchDaysInt = 90,
+        scope: TranscriptScope = "team",
+        user: str | None = None,
+        repo: str | None = None,
+        branch: str | None = None,
+        tool: TelemetryTool | None = None,
+        speaker: list[TranscriptSpeaker] | None = None,
+        since: str | None = None,
+        until: str | None = None,
+        has_pr: bool = False,
+        days: SearchDaysInt = None,
     ) -> dict[str, Any]:
         from fastapi import HTTPException
 
-        from neura.server.api_telemetry import _decode_cursor, _row_to_message_search_hit
+        from neura.server.api_telemetry import _decode_offset_cursor, search_session_families
 
         ctx_auth = authorize_write_or_raise()
         user_id = str(ctx_auth["user_id"])
@@ -2523,75 +2743,227 @@ def _build_mcp() -> MCPServer:
                 message="query must be at most 200 characters.",
             )
         ctx = _app_ctx()
-        events_repo = getattr(ctx, "telemetry_event_repo", None) if ctx is not None else None
-        if events_repo is None:
+        if ctx is None or getattr(ctx, "telemetry_session_text_repo", None) is None:
             raise MCPToolError(
                 category="external",
                 code="telemetry_unavailable",
                 message="Telemetry is not configured on this deployment.",
                 retry_after_s=5,
             )
-        before_lea = None
-        before_id = None
+        offset = 0
         if cursor:
             try:
-                before_lea, before_id = _decode_cursor(cursor)
-            except HTTPException as exc:
+                offset = _decode_offset_cursor(cursor)
+            except ValueError as exc:
                 raise MCPToolError(
-                    category="client",
-                    code="invalid_input",
-                    message=f"Invalid cursor: {exc.detail}",
+                    category="client", code="invalid_input", message=str(exc)
                 ) from exc
-        cap = max(1, min(limit, 50))
-        from neura.db.repositories.telemetry_repo import (
-            MESSAGE_SEARCH_BODY_DAYS_MAX,
-            unpack_message_search,
-        )
-
-        window = max(1, min(int(days), MESSAGE_SEARCH_BODY_DAYS_MAX))
-        found = unpack_message_search(
-            await events_repo.search_messages_for_user(
-                user_id=user_id,
+        start = _parse_search_instant(since, field_name="since")
+        if start is None and days is not None:
+            start = datetime.now(UTC) - timedelta(days=int(days))
+        owner = await _resolve_transcript_owner(ctx, user, caller_id=user_id)
+        try:
+            found = await search_session_families(
+                ctx,
+                caller_id=user_id,
                 query=needle,
-                before_last_event_at=before_lea,
-                before_id=before_id,
-                since=datetime.now(UTC) - timedelta(days=window),
-                limit=cap + 1,
+                scope=scope,
+                owner_id=owner,
+                repo_key=_transcript_repo_key(repo),
+                branch=(branch or "").strip() or None,
+                tool=tool,
+                speakers=list(speaker or []),
+                since=start,
+                until=_parse_search_instant(until, field_name="until", end_of_day=True),
+                has_pr=has_pr,
+                offset=offset,
+                limit=max(1, min(limit, 50)),
             )
-        )
-        rows = found.rows
-        has_more = len(rows) > cap
-        page = rows[:cap]
-        next_cursor = None
-        if has_more and page:
-            from neura.server.api_telemetry import _encode_cursor
-
-            last = page[-1]
-            next_cursor = _encode_cursor(
-                last_event_at=last.get("last_event_at"),
-                row_id=str(last["id"]),
-            )
+        except HTTPException as exc:
+            raise MCPToolError(
+                category="client" if exc.status_code < 500 else "external",
+                code="invalid_input" if exc.status_code < 500 else "telemetry_unavailable",
+                message=str(exc.detail),
+            ) from exc
         hits = []
-        for row in page:
-            hit = _row_to_message_search_hit(row).model_dump(mode="json")
-            session = hit["session"]
+        for hit in found.hits:
+            session = hit.session
+            # The family link opens the root: carry its best match's words. A
+            # family matching only in its digest has no match, so it carries
+            # the digest's highlighted words.
+            lead = (
+                next((m for m in hit.matches if m.is_root), None)
+                or next(iter(hit.matches), None)
+                or (hit.digest if hit.digest is not None and hit.digest.snippet else None)
+            )
             hits.append(
                 {
-                    **hit,
-                    "hostname": row.get("hostname"),
-                    "url": _transcript_url(
-                        session["id"],
-                        kind=session.get("kind"),
-                        parent_external_id=session.get("parent_external_id"),
+                    "family_root_session_id": hit.family_root_session_id,
+                    "title": session.digest_title or session.first_prompt_preview,
+                    "outcome": session.digest_outcome,
+                    "digest": (
+                        {
+                            "matched": hit.digest.matched,
+                            "snippet": hit.digest.snippet,
+                            "highlights": [[h.offset, h.length] for h in hit.digest.highlights],
+                        }
+                        if hit.digest is not None
+                        else None
                     ),
+                    "owner": session.owner_name,
+                    "owner_user_id": session.user_id,
+                    "tool": session.tool,
+                    "repo": session.repo_full_name
+                    or (
+                        f"{session.repo_owner}/{session.repo_name}"
+                        if session.repo_owner and session.repo_name
+                        else session.repo_name
+                    ),
+                    # The bare repo name the ``repo`` filter matches on.
+                    "repo_key": session.repo_name,
+                    "branch": session.branch,
+                    "last_event_at": (
+                        session.last_event_at.isoformat() if session.last_event_at else None
+                    ),
+                    "hostname": hit.hostname,
+                    "match_count": hit.match_count,
+                    "session_count": hit.session_count,
+                    "url": _transcript_url(
+                        session.id,
+                        kind=session.kind,
+                        parent_external_id=session.parent_external_id,
+                        query=_link_q(lead, needle) if lead is not None else needle,
+                    ),
+                    "matches": [
+                        {
+                            "session_id": m.session_id,
+                            "seq": m.seq,
+                            "is_root": m.is_root,
+                            "speaker": m.speaker,
+                            "occurred_at": m.occurred_at.isoformat() if m.occurred_at else None,
+                            "snippet": m.snippet,
+                            "highlights": [[h.offset, h.length] for h in m.highlights],
+                            "url": _transcript_url(
+                                m.session_id,
+                                kind=m.kind,
+                                parent_external_id=m.parent_external_id,
+                                seq=m.seq,
+                                query=_link_q(m, needle),
+                            ),
+                        }
+                        for m in hit.matches
+                    ],
                 }
             )
         return {
             "hits": hits,
-            "next_cursor": next_cursor,
+            "next_cursor": found.next_cursor,
+            "total": found.total,
             "query": needle,
-            "days": window,
+            "scope": scope,
             "body_scan": found.body_scan,
+            "stale_sessions": found.stale_sessions,
+            "pending_sessions": found.pending_sessions,
+            "indexed_through": (
+                found.indexed_through.isoformat() if found.indexed_through else None
+            ),
+            "capped": found.capped,
+            "stale_digests": found.stale_digests,
+        }
+
+    # ------------------------------------------------------------------
+    # Session digest — the family page (telemetry migration 025)
+    # ------------------------------------------------------------------
+
+    @mcp.tool(
+        name="get_session_digest",
+        title="Get session digest",
+        description=(
+            "The digest of a coding session's family (a root session and the "
+            "subagents it spawned): the page a teammate reads instead of the "
+            "transcript. Returns title, goal, outcome (shipped | partial | "
+            "abandoned | exploratory | unknown), summary_md, decisions [{what, "
+            "why, alternatives_rejected}], dead_ends [{tried, why_failed}], "
+            "gotchas [{symptom, cause, fix}], follow_ups, artifacts (repos, "
+            "branches, PRs with URLs, commits, files touched), owner, and the "
+            "family's Neura URL; is_root says whether session_id is the family "
+            "root, source_sessions how many sessions the digest covered. "
+            "session_id is any member's id (a search hit's "
+            "family_root_session_id or a match's session_id) or its Neura "
+            "transcript URL; a subagent resolves to its family. Redacted. "
+            "not_found errors carry error.reason: 'unknown_session' (no session "
+            "has that id — check it), 'not_digestible' (the family will never "
+            "get a digest: a headless or subagent run, or no human prompt — do "
+            "not retry), 'disabled' (this deployment writes no digests — do not "
+            "retry), 'failed' (the digest job has stopped trying: writing it "
+            "failed repeatedly or one of its sessions could not be indexed — do "
+            "not retry; an operator can run the digest backfill with "
+            "--retry-failed) or 'pending' (the family has none yet: digests are "
+            "written once a person's session has been idle for a while — retry "
+            "later). "
+            "Without a digest, search_transcripts with the session's repo, "
+            "branch or user filters and words from what it was about finds its "
+            "messages. source_watermark is the latest activity the digest "
+            "covers. Requires a per-user bearer."
+        ),
+        annotations=_read_ann(title="Get session digest"),
+    )
+    @_tool("get_session_digest")
+    async def get_session_digest(session_id: str) -> dict[str, Any]:
+        from neura.server.api_telemetry import session_digest_response, transcript_owner_names
+
+        authorize_write_or_raise()
+        found = _UUID_SEARCH_RE.search(session_id or "")
+        if found is None:
+            raise MCPToolError(
+                category="client",
+                code="invalid_input",
+                message="session_id must be a session id or its Neura transcript URL.",
+            )
+        sid = found.group(0).lower()
+        ctx = _app_ctx()
+        digests = getattr(ctx, "telemetry_session_digest_repo", None) if ctx else None
+        sessions = getattr(ctx, "telemetry_session_repo", None) if ctx else None
+        if digests is None or sessions is None:
+            raise MCPToolError(
+                category="external",
+                code="telemetry_unavailable",
+                message="Session digests are not configured on this deployment.",
+                retry_after_s=5,
+            )
+        session_row = await sessions.get(sid)
+        if not session_row:
+            raise MCPToolError(
+                category="client",
+                code="not_found",
+                message=f"No session with id={sid}. Check the id (a search hit's session_id).",
+                details={"reason": "unknown_session"},
+            )
+        sid = str(session_row.get("id") or sid)
+        row = await digests.get_for_session(sid)
+        if row is None:
+            reason = await digests.missing_reason(
+                sid, generation_enabled=bool(get_settings().TELEMETRY_DIGESTS_ENABLED)
+            )
+            raise MCPToolError(
+                category="client",
+                code="not_found",
+                message=_DIGEST_MISSING_MESSAGES.get(reason, _DIGEST_MISSING_MESSAGES["pending"]),
+                details={"reason": reason},
+            )
+        # The REST endpoint's projection, so the two surfaces cannot drift.
+        payload = session_digest_response(sid, row).model_dump(mode="json")
+        root = payload["family_root_session_id"]
+        names = await transcript_owner_names(ctx, [row.get("user_id")])
+        repo_owner, repo_name = row.get("repo_owner"), row.get("repo_name")
+        return {
+            **payload,
+            "owner": names.get(str(row.get("user_id"))),
+            "owner_user_id": row.get("user_id"),
+            "tool": row.get("tool"),
+            "repo": f"{repo_owner}/{repo_name}" if repo_owner and repo_name else repo_name,
+            "branch": row.get("branch"),
+            "url": _transcript_url(root, kind=None, parent_external_id=None),
         }
 
     return mcp

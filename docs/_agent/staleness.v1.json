@@ -1389,7 +1389,7 @@
       "review_due_at": "2026-12-20"
     },
     {
-      "content_hash": "274e1a9d8bb500f15b8e306e23b1ca36f2fc43e80a323f998ad562717aab0637",
+      "content_hash": "20a78ab90c7407f8cbfa6fc8562245781de955168a29b841e0069ed5d16ab755",
       "doc_id": "docs.telemetry-analytics",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -4129,7 +4129,7 @@
       "review_due_at": "2026-08-21"
     },
     {
-      "content_hash": "622cb7ca5e6e9f87cdae87eea9b71f9db442fa50ce2cf550c9d09f24c34b61f6",
+      "content_hash": "cd922d39cea9bac78ef15b37861a580e28804441dafba53c6120127923cae767",
       "doc_id": "runbooks.production-rollback",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -4295,7 +4295,7 @@
       "review_due_at": "2026-09-17"
     },
     {
-      "content_hash": "55b2379fe54af3c7f6b4b96a2c2b6721e362443836c7f91cc4058beb2597a9f8",
+      "content_hash": "7a93d36703fa68a26b429c71eb08696232236035fee4c11b7e42b7013f4c7588",
       "doc_id": "runbooks.smoke-mcp-tools",
       "embedding_coverage": {
         "expected_chunks": 1,

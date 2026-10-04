@@ -8,7 +8,7 @@
 
 import { describe, expect, it } from "vitest";
 
-import { sessionRepoLabel, stripHarnessPrefix } from "../session-title";
+import { sessionDisplayTitle, sessionRepoLabel, stripHarnessPrefix } from "../session-title";
 
 describe("stripHarnessPrefix", () => {
   it("strips a single harness frame", () => {
@@ -187,5 +187,32 @@ describe("sessionRepoLabel", () => {
     expect(sessionRepoLabel(base)).toBe("No repo context");
     // Filesystem root has no basename to show.
     expect(sessionRepoLabel({ ...base, cwd: "/" })).toBe("No repo context");
+  });
+});
+
+describe("sessionDisplayTitle", () => {
+  it("prefers the family digest's title and keeps the prompt for the tooltip", () => {
+    expect(
+      sessionDisplayTitle({
+        digest_title: "Repair the alembic head",
+        first_prompt_preview: "[Workflow harness — user request] fix it",
+      }),
+    ).toEqual({
+      title: "Repair the alembic head",
+      harness: false,
+      fromDigest: true,
+      prompt: "fix it",
+    });
+  });
+
+  it("falls back to the stripped prompt without a digest (or a blank one)", () => {
+    for (const digest_title of [null, undefined, "   "]) {
+      expect(
+        sessionDisplayTitle({
+          digest_title,
+          first_prompt_preview: "[Workflow harness — user request] fix it",
+        }),
+      ).toEqual({ title: "fix it", harness: true, fromDigest: false, prompt: "fix it" });
+    }
   });
 });

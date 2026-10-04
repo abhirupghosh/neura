@@ -496,23 +496,40 @@ describe("branching contract", () => {
 });
 
 describe("messageSearchKey", () => {
-  it("omits days entirely when the reader has not narrowed the window", () => {
+  it("keeps an unfiltered team search on the bare key", () => {
     // Load-bearing: `handleRetry` rebuilds the page-1 key from scratch, so an
-    // unnarrowed search has to produce the byte-identical string the hook did.
+    // unfiltered search has to produce the byte-identical string the hook did,
+    // and the backend's own defaults (team scope, all time) stay implicit.
     expect(messageSearchKey("deploy", { limit: 30 })).toBe(
-      messageSearchKey("deploy", { limit: 30, days: undefined }),
+      "/api/proxy/telemetry/sessions/search?q=deploy&limit=30",
     );
-    expect(messageSearchKey("deploy", { limit: 30 })).not.toContain("days=");
+    expect(messageSearchKey("deploy", { limit: 30, scope: "team" })).toBe(
+      "/api/proxy/telemetry/sessions/search?q=deploy&limit=30",
+    );
   });
 
-  it("clamps days into the range the backend accepts", () => {
-    // `days: int = Query(default=90, ge=1, le=365)` — out of range is a 422,
-    // not a wider scan, so the key must never carry one.
-    expect(messageSearchKey("deploy", { days: 0 })).toContain("days=1");
-    expect(messageSearchKey("deploy", { days: -30 })).toContain("days=1");
-    expect(messageSearchKey("deploy", { days: 4000 })).toContain("days=365");
-    expect(messageSearchKey("deploy", { days: 7.6 })).toContain("days=8");
-    expect(messageSearchKey("deploy", { days: Number.NaN })).not.toContain("days=");
+  it("serialises every facet after the paging params", () => {
+    expect(
+      messageSearchKey("deploy", {
+        limit: 30,
+        scope: "mine",
+        userId: "user-2",
+        repoKey: "neura",
+        branch: "main",
+        tool: "codex",
+        speakers: ["human", "parent_agent"],
+        since: "2026-09-01T00:00:00.000Z",
+        hasPr: true,
+      }),
+    ).toBe(
+      "/api/proxy/telemetry/sessions/search?q=deploy&limit=30&scope=mine&user_id=user-2" +
+        "&repo_key=neura&branch=main&tool=codex&speaker=human" +
+        "&speaker=parent_agent&from=2026-09-01T00%3A00%3A00.000Z&has_pr=true",
+    );
+  });
+
+  it("does not fetch a query shorter than two characters", () => {
+    expect(messageSearchKey(" a ", { limit: 30 })).toBeNull();
   });
 });
 

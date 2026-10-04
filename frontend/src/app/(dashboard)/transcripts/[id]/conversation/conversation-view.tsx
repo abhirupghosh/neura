@@ -56,6 +56,7 @@ import {
   type ConversationSubagentBlock,
 } from "./model";
 import { PromptCard } from "./prompt-card";
+import { SessionDigestPanel } from "./session-digest-panel";
 import { SessionHeader } from "./session-header";
 import { SubagentCard, ToolCard, type SubagentChildSummary } from "./tool-card";
 import { isSessionLive } from "../page";
@@ -571,6 +572,8 @@ export function ConversationView({
         data-testid="transcripts-conversation"
       >
       {header}
+
+      {sessionId ? <SessionDigestPanel sessionId={sessionId} /> : null}
 
       {sessionError && sessionError.status !== 404 ? (
         <div

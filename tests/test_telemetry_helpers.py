@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -18,18 +17,14 @@ import pytest
 from neura.db.repositories.telemetry_repo import (
     _TOOL_CLASS_NAMES,
     _TOOL_NAME_SQL,
-    MESSAGE_SEARCH_BODY_TIMEOUT_MS,
-    TelemetryEventRepository,
     TelemetrySessionRepository,
-    _ilike_contains_pattern,
     _is_query_canceled,
     _is_undefined_table,
     _payload_for_jsonb,
     _sanitize_for_jsonb,
     _tool_class_clause,
-    message_snippet,
-    unpack_message_search,
 )
+from neura.db.repositories.telemetry_session_text_repo import _ilike_contains_pattern
 
 
 def _decoded(rendered: str) -> dict:
@@ -554,16 +549,6 @@ class TestMessageSearchHelpers:
         assert _ilike_contains_pattern("a%b_c") == r"%a\%b\_c%"
         assert _ilike_contains_pattern(r"path\file") == r"%path\\file%"
 
-    def test_snippet_windows_around_the_first_hit(self) -> None:
-        text = "please inspect this payload and then inspect again"
-        snippet = message_snippet(text, "INSPECT", radius=8)
-        assert "inspect" in snippet.lower()
-        assert snippet.startswith("please") or snippet.startswith("…")
-
-    def test_snippet_collapses_whitespace(self) -> None:
-        snippet = message_snippet("hello\n\n  world", "world")
-        assert "hello world" in snippet or snippet.endswith("world")
-
     def test_query_canceled_detects_timeout_errors(self) -> None:
         class QueryCanceledError(Exception):
             pass
@@ -578,105 +563,3 @@ class TestMessageSearchHelpers:
                 raise RuntimeError("wrap") from inner
             except RuntimeError as wrapped:
                 assert _is_query_canceled(wrapped)
-
-    def test_unpack_accepts_list_or_dataclass(self) -> None:
-        rows = [{"id": "s1"}]
-        assert unpack_message_search(rows).body_scan == "complete"
-        packed = unpack_message_search(rows)
-        assert unpack_message_search(packed) is packed
-
-
-class TestSearchMessagesForUser:
-    def _repo(self) -> TelemetryEventRepository:
-        return TelemetryEventRepository.__new__(TelemetryEventRepository)
-
-    async def test_skips_body_scan_without_since(self) -> None:
-        repo = self._repo()
-        executed: list[str] = []
-
-        async def _execute(query: str, args: tuple = ()) -> list[dict]:
-            executed.append(query)
-            return [
-                {
-                    "id": "s1",
-                    "seq": 0,
-                    "message_text": "hello drogo",
-                    "event_id": None,
-                    "last_event_at": None,
-                    "match_count": 1,
-                }
-            ]
-
-        async def _timed(*_a: object, **_k: object) -> list[dict]:
-            raise AssertionError("body scan must not run without since")
-
-        repo._execute = _execute  # type: ignore[method-assign]
-        repo._execute_timed = _timed  # type: ignore[method-assign]
-        out = await repo.search_messages_for_user(user_id="u", query="drogo", limit=10)
-        assert out.body_scan == "skipped"
-        assert out.rows[0]["snippet"].lower().find("drogo") >= 0
-        assert all("JOIN telemetry_events" not in q for q in executed)
-
-    async def test_body_scan_starts_from_sessions(self) -> None:
-        repo = self._repo()
-        timed: list[str] = []
-
-        async def _execute(query: str, args: tuple = ()) -> list[dict]:
-            return []
-
-        async def _timed(query: str, args: tuple = (), *, timeout_ms: int) -> list[dict]:
-            timed.append(query)
-            assert timeout_ms == MESSAGE_SEARCH_BODY_TIMEOUT_MS
-            return [
-                {
-                    "id": "s2",
-                    "seq": 4,
-                    "message_text": "the drogo clone",
-                    "event_id": "e2",
-                    "last_event_at": datetime.now(UTC),
-                    "match_count": 1,
-                }
-            ]
-
-        repo._execute = _execute  # type: ignore[method-assign]
-        repo._execute_timed = _timed  # type: ignore[method-assign]
-        since = datetime.now(UTC) - timedelta(days=90)
-        out = await repo.search_messages_for_user(user_id="u", query="drogo", since=since, limit=10)
-        assert out.body_scan == "complete"
-        assert out.rows[0]["id"] == "s2"
-        sql = timed[0]
-        sessions_at = sql.index("FROM telemetry_sessions s")
-        events_at = sql.index("JOIN telemetry_events e ON e.session_id = s.id")
-        assert sessions_at < events_at
-
-    async def test_timeout_keeps_preview_hits(self) -> None:
-        repo = self._repo()
-
-        class QueryCanceledError(Exception):
-            pass
-
-        async def _execute(query: str, args: tuple = ()) -> list[dict]:
-            return [
-                {
-                    "id": "s-preview",
-                    "seq": 0,
-                    "message_text": "first drogo",
-                    "event_id": None,
-                    "last_event_at": datetime.now(UTC),
-                    "match_count": 1,
-                }
-            ]
-
-        async def _timed(*_a: object, **_k: object) -> list[dict]:
-            raise QueryCanceledError("canceling statement due to statement timeout")
-
-        repo._execute = _execute  # type: ignore[method-assign]
-        repo._execute_timed = _timed  # type: ignore[method-assign]
-        out = await repo.search_messages_for_user(
-            user_id="u",
-            query="drogo",
-            since=datetime.now(UTC) - timedelta(days=90),
-            limit=10,
-        )
-        assert out.body_scan == "timed_out"
-        assert [r["id"] for r in out.rows] == ["s-preview"]

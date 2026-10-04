@@ -4845,6 +4845,12 @@
     {
       "from": "runbooks.production-rollback",
       "target_state": "known",
+      "to": "docs.telemetry-analytics",
+      "type": "related_to"
+    },
+    {
+      "from": "runbooks.production-rollback",
+      "target_state": "known",
       "to": "runbooks.migration-rollback",
       "type": "related_to"
     },
