@@ -47,7 +47,7 @@ async function mockChatApi(
       status: 200,
       contentType: "application/json",
       body: JSON.stringify({
-        default_model: "openai/gpt-5.5",
+        default_model: "openai/gpt-6.1-sol",
         default_reasoning_effort: "medium",
       }),
     });
@@ -63,7 +63,7 @@ async function mockChatApi(
           "",
           'data: {"type":"message.delta","message_id":"99","delta":"Sapna G profile"}',
           "",
-          'data: {"type":"done","message_id":"99","model":"openai/gpt-5.5"}',
+          'data: {"type":"done","message_id":"99","model":"openai/gpt-6.1-sol"}',
           "",
           "",
         ].join("\n"),
@@ -362,7 +362,7 @@ function assistantMessage({
     role: "assistant",
     content,
     status: "complete",
-    model: "openai/gpt-5.5",
+    model: "openai/gpt-6.1-sol",
     tool_calls: [
       {
         type: "tool.result",
