@@ -479,12 +479,22 @@ async def _read_evidence(conn: Any, root_id: str) -> ra.FamilyEvidence | None:
                     root_path, _ref(hit.repo_name, hit.repo_owner), hit.branch, False, count
                 )
             )
-    digest = await conn.fetchrow(
-        "SELECT title, goal FROM telemetry_session_digests "
-        "WHERE family_root_session_id = $1::uuid AND redaction_version = $2",
-        root_id,
-        REDACTION_VERSION,
-    )
+    # The digest prompt is handed every member's repository and fan-out row
+    # as fact, jev's included, so once the family holds a jev answer its
+    # digest may restate that answer: it is not independent evidence then.
+    digest = None
+    if not any(m["repo_source"] == REPO_SOURCE_JEV for m in members) and not await conn.fetchval(
+        "SELECT EXISTS (SELECT 1 FROM telemetry_session_repos "
+        "WHERE session_id = ANY($1::uuid[]) AND source = $2)",
+        ids,
+        REPO_SOURCE_JEV,
+    ):
+        digest = await conn.fetchrow(
+            "SELECT title, goal FROM telemetry_session_digests "
+            "WHERE family_root_session_id = $1::uuid AND redaction_version = $2",
+            root_id,
+            REDACTION_VERSION,
+        )
     return ra.FamilyEvidence(
         root_id=root_id,
         user_id=root["user_id"],
@@ -588,6 +598,26 @@ UPDATE telemetry_sessions SET repo_owner = NULL, repo_name = NULL, repo_source =
 WHERE id = ANY($1::uuid[]) AND repo_source = '{REPO_SOURCE_JEV}'
 """
 
+
+def _canonical_sql(column: str, aliases_at: int = 5) -> str:
+    """SQL twin of :func:`repo_catalog.canonical_name`, lower-cased.
+
+    Parameters ``$<aliases_at>`` / ``$<aliases_at + 1>`` carry the ALIASES
+    sources / destinations (:func:`_alias_args`). Ingest stores a former name
+    (``pepper``) as written while the catalog folds it, so fan-out
+    de-duplication must compare canonical keys.
+    """
+    src, dst = f"${aliases_at}", f"${aliases_at + 1}"
+    return (
+        f"coalesce((SELECT a.dst FROM unnest({src}::text[], {dst}::text[]) AS a(src, dst) "
+        f"WHERE a.src = lower({column})), lower({column}))"
+    )
+
+
+def _alias_args() -> tuple[list[str], list[str]]:
+    return [src.lower() for src in ALIASES], [dst.lower() for dst in ALIASES.values()]
+
+
 _PRIMARY_ROWS_SQL = f"""
 INSERT INTO telemetry_session_repos
   (session_id, repo_owner, repo_name, role, source, confidence, first_seen)
@@ -596,21 +626,10 @@ SELECT s.id, coalesce(s.repo_owner, ''), s.repo_name, 'primary', '{REPO_SOURCE_J
 FROM telemetry_sessions s
 WHERE s.id = ANY($1::uuid[]) AND s.repo_source = '{REPO_SOURCE_JEV}'
   AND NOT EXISTS (SELECT 1 FROM telemetry_session_repos r
-                  WHERE r.session_id = s.id AND lower(r.repo_name) = lower(s.repo_name))
+                  WHERE r.session_id = s.id
+                    AND {_canonical_sql("r.repo_name", 3)} = {_canonical_sql("s.repo_name", 3)})
 ON CONFLICT (session_id, repo_name) DO NOTHING
 """
-
-
-def _canonical_sql(column: str) -> str:
-    """SQL twin of :func:`repo_catalog.canonical_name`, lower-cased: ``$5``/``$6`` carry ALIASES.
-
-    Ingest stores a former name (``pepper``) as written while the catalog
-    folds it, so fan-out de-duplication must compare canonical keys.
-    """
-    return (
-        f"coalesce((SELECT a.dst FROM unnest($5::text[], $6::text[]) AS a(src, dst) "
-        f"WHERE a.src = lower({column})), lower({column}))"
-    )
 
 
 _SECONDARY_ROWS_SQL = f"""
@@ -711,7 +730,9 @@ async def apply_decision(
             # Every slot now holds the primary (the UPDATE skips those already did).
             applied.filled = len(slots)
             applied.rows += _rowcount(
-                await conn.execute(_PRIMARY_ROWS_SQL, slots, decision.primary_probability)
+                await conn.execute(
+                    _PRIMARY_ROWS_SQL, slots, decision.primary_probability, *_alias_args()
+                )
             )
         elif slots:
             applied.filled += _rowcount(await conn.execute(_CLEAR_SQL, slots))
@@ -740,8 +761,7 @@ async def _secondaries(
         [repo.owner for repo, _ in repos],
         [repo.name for repo, _ in repos],
         [float(p) for _, p in repos],
-        [src.lower() for src in ALIASES],
-        [dst.lower() for dst in ALIASES.values()],
+        *_alias_args(),
     )
     return _rowcount(status)
 

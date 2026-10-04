@@ -338,6 +338,12 @@ async def test_a_former_repo_name_is_not_listed_twice(conn: asyncpg.Connection) 
     root, (child,) = await family(seed)
     await attribute(conn, root, "pepper", "cwd_heuristic")
     await attribute(conn, child, None)
+    # Ingest lists a touched repository on a session with none of its own too.
+    await conn.execute(
+        "INSERT INTO telemetry_session_repos (session_id, repo_owner, repo_name, role, source) "
+        "VALUES ($1::uuid, '', 'pepper', 'extra', 'path_prefix')",
+        child,
+    )
     await project_all(conn)
 
     await run(conn, FakeJev(answer(BACKEND, 0.9, neura_frontend=0.8)))
@@ -347,7 +353,60 @@ async def test_a_former_repo_name_is_not_listed_twice(conn: asyncpg.Connection) 
         "pepper": ("primary", "cwd_heuristic", None),
         "neura-frontend": ("secondary", "jev", 0.8),
     }
+    # The filled slot gets no jev ``platform`` primary row beside its ``pepper`` one.
     assert tuple(await session(conn, child)) == ("abhirupghosh", "platform", "jev")
+    assert await fanout(conn, child) == {
+        "pepper": ("extra", "path_prefix", None),
+        "neura-frontend": ("secondary", "jev", 0.8),
+    }
+
+
+async def test_reinference_ignores_a_digest_written_under_jevs_answer(
+    conn: asyncpg.Connection,
+) -> None:
+    """Review finding: the digest restated jev's earlier answer as transcript evidence.
+
+    The digest prompt is handed the family's repositories, jev's included, so
+    a digest of a family holding a jev answer must not feed the re-inference.
+    """
+    seed = _Seeder(conn)
+    await history(seed, conn)
+    root, (child,) = await family(seed, "Tidy up the request logging")
+    await attribute(conn, root, None)
+    await attribute(conn, child, None)
+    await project_all(conn)
+    await conn.execute(
+        "INSERT INTO telemetry_session_digests (family_root_session_id, user_id, tool, "
+        "title, goal, model, prompt_version, redaction_version) "
+        "VALUES ($1::uuid, $2, 'claude', 'Logging cleanup', 'Quieter logs', 'm', 'p', $3)",
+        root,
+        USER,
+        rad.REDACTION_VERSION,
+    )
+    first = FakeJev(answer(NEURA))
+    await run(conn, first)
+    # Before any jev answer the digest is independent evidence.
+    ((state, _),) = first.calls
+    assert "- Title: Logging cleanup" in state
+    assert tuple(await session(conn, root)) == ("abhirupghosh", "neura", "jev")
+    # The digest job regenerates the digest under jev's answer; new text arrives.
+    await conn.execute(
+        "UPDATE telemetry_session_digests SET title = 'Logging cleanup in neura', "
+        "goal = 'Quieter neura logs' WHERE family_root_session_id = $1::uuid",
+        root,
+    )
+    await seed.event(root, "user_message", m(9), c_user("Also drop the debug lines"))
+    await project_all(conn)
+
+    second = FakeJev(answer(None))
+    await run(conn, second)
+
+    ((state, qs),) = second.calls
+    assert "Summary of the family" not in state
+    assert "neura" not in state
+    candidates = json.loads((await inference(conn, root))["candidates"])
+    neura = next(c for c in candidates if c["label"] == NEURA)
+    assert not any("text" in e for e in neura["evidence"]), neura
 
 
 async def test_root_with_a_jev_repo_is_reinferred_but_a_deterministic_one_wins(

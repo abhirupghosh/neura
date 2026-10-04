@@ -13,8 +13,10 @@ evidence block ordered by strength — launch directories, matched git
 checkouts (remote + branch), pull requests / commits / branches with their
 repositories, deterministic attributions other family members already have,
 the most-touched file paths (home directories shortened to ``~``, shaped
-secrets redacted) — then the family digest's title and goal when one exists,
-then the transcript: the same unit selection the digest uses
+secrets redacted) — then the family digest's title and goal when one exists
+and the family holds no ``jev`` answer yet (the digest prompt is handed the
+family's repositories, so it would restate that answer), then the
+transcript: the same unit selection the digest uses
 (:func:`neura.telemetry.session_digest.select_units`: human prompts,
 subagent briefs, compaction summaries and each session's final assistant
 message first, ends before middles) under :data:`TEXT_BUDGET_CHARS`. A
