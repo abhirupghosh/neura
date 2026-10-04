@@ -504,6 +504,18 @@ class SessionResumeRow(BaseModel):
     sources: list[ResumeSourceRow] = Field(default_factory=list)
 
 
+class SessionRepoRef(BaseModel):
+    """Another repository a session worked in (``telemetry_session_repos``, non-primary)."""
+
+    repo_owner: str | None = None
+    repo_name: str
+    # ``extra`` (a path prefix the session worked under) or ``secondary`` (jev).
+    role: str
+    source: str | None = None
+    # jev's probability for a ``source='jev'`` row; None for deterministic rows.
+    confidence: float | None = None
+
+
 class SessionRow(BaseModel):
     id: str
     user_id: str
@@ -545,6 +557,13 @@ class SessionRow(BaseModel):
     repo_full_name: str | None = None
     repo_owner_canonical: str | None = None
     repo_matched: bool = False
+    # How ``repo_name`` was attributed (``git_remote``, ``git_context``,
+    # ``cwd_heuristic``, ``mcp``, ``file_paths`` or ``jev`` — read from the
+    # transcript by the evaluation model, telemetry migration 028).
+    repo_source: str | None = None
+    # Other repositories the session worked in ("also touched"), filled on the
+    # single-session read only; list endpoints leave it empty.
+    also_touched: list[SessionRepoRef] = Field(default_factory=list)
     resume: SessionResumeRow | None = None
     # Session-shape rollup LEFT JOINed from ``telemetry_fact_sessions``,
     # plus the subagent child count. All optional: a session with no fact
@@ -1792,6 +1811,7 @@ def _row_to_session(
         repo_full_name=repo_full_name,
         repo_owner_canonical=repo_owner_canonical,
         repo_matched=repo_matched,
+        repo_source=row.get("repo_source"),
         **_session_rollup_fields(row),
     )
 
@@ -4282,7 +4302,34 @@ async def get_session(
     session_row = await _readable_session(request, session_id)
     names = await transcript_owner_names(_ctx(request), [session_row.get("user_id")])
     digests = await _digest_titles(_ctx(request), [session_row.get("id")])
-    return _row_to_session(session_row, include_resume=True, owner_names=names, digests=digests)
+    row = _row_to_session(session_row, include_resume=True, owner_names=names, digests=digests)
+    row.also_touched = await _also_touched(request, str(session_row["id"]))
+    return row
+
+
+async def _also_touched(request: Request, session_id: str) -> list[SessionRepoRef]:
+    """The session's other repositories; ``[]`` (logged) when the read fails.
+
+    Enrichment for the header, so a failure here never fails the session read.
+    """
+    reader = getattr(_sessions_repo(request), "list_session_repos", None)
+    if reader is None:
+        return []
+    try:
+        rows = await reader(session_id)
+    except Exception:
+        log.warning("telemetry.session_repos_failed", session_id=session_id, exc_info=True)
+        return []
+    return [
+        SessionRepoRef(
+            repo_owner=row.get("repo_owner") or None,
+            repo_name=row["repo_name"],
+            role=row["role"],
+            source=row.get("source"),
+            confidence=(float(row["confidence"]) if row.get("confidence") is not None else None),
+        )
+        for row in rows
+    ]
 
 
 @telemetry_read_router.get(

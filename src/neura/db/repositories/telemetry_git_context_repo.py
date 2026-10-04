@@ -74,6 +74,7 @@ from neura.telemetry.git_context import (
 from neura.telemetry.repo_derivation import (
     REPO_SOURCE_FILE_PATHS,
     REPO_SOURCE_GIT_CONTEXT,
+    REPO_SOURCE_JEV,
     repo_source_rank,
 )
 
@@ -257,7 +258,8 @@ _CWD_CANDIDATES_SQL = (
 # them the cwd decides (named root → the cwd query above finds them;
 # nameless root → the contract says their touches are not consulted). A
 # ``file_paths`` value that already names one of the host's roots is
-# git-verified and excluded too (see the module docstring).
+# git-verified and excluded too (see the module docstring); a ``jev``
+# value is an inference, never verified, so it stays a candidate.
 _TOUCH_CANDIDATES_SQL = (
     "SELECT s.id::text AS session_id, s.cwd, s.repo_owner, s.repo_name, s.repo_source, "
     "       s.last_event_at "
@@ -265,7 +267,8 @@ _TOUCH_CANDIDATES_SQL = (
     "JOIN telemetry_devices d ON d.id = s.device_id "
     "WHERE s.user_id = %s AND d.user_id = %s AND d.hostname = %s "
     f"  AND {_STORED_RANK_SQL} < {_TOUCHED_MAX_STORED_RANK} "
-    "  AND NOT (s.repo_name IS NOT NULL AND EXISTS ("
+    "  AND NOT (s.repo_name IS NOT NULL "
+    f"           AND s.repo_source IS DISTINCT FROM '{REPO_SOURCE_JEV}' AND EXISTS ("
     "    SELECT 1 FROM unnest(%s::text[], %s::text[]) AS v(repo_owner, repo_name) "
     "    WHERE v.repo_name = s.repo_name AND v.repo_owner IS NOT DISTINCT FROM s.repo_owner)) "
     "  AND NOT EXISTS (SELECT 1 FROM unnest(%s::text[]) AS h(root) "

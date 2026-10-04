@@ -1816,6 +1816,62 @@ class TestGetSession:
 
         assert r.status_code == 404
 
+    def test_carries_repo_source_and_the_repos_it_also_touched(self) -> None:
+        sessions = AsyncMock()
+        row = _session_row(id="s1", last_event_at=datetime(2026, 5, 29, 10, 0, tzinfo=UTC))
+        row["repo_source"] = "jev"
+        sessions.get.return_value = row
+        sessions.list_session_repos.return_value = [
+            {
+                "repo_owner": "",
+                "repo_name": "neura-frontend",
+                "role": "extra",
+                "source": "path_prefix",
+                "confidence": None,
+            },
+            {
+                "repo_owner": "abhirupghosh",
+                "repo_name": "UI",
+                "role": "secondary",
+                "source": "jev",
+                "confidence": 0.81,
+            },
+        ]
+        client = _client(sessions=sessions)
+
+        body = client.get("/api/telemetry/sessions/s1").json()
+
+        assert body["repo_source"] == "jev"
+        assert body["also_touched"] == [
+            {
+                "repo_owner": None,
+                "repo_name": "neura-frontend",
+                "role": "extra",
+                "source": "path_prefix",
+                "confidence": None,
+            },
+            {
+                "repo_owner": "abhirupghosh",
+                "repo_name": "UI",
+                "role": "secondary",
+                "source": "jev",
+                "confidence": 0.81,
+            },
+        ]
+        sessions.list_session_repos.assert_awaited_once_with("s1")
+
+    def test_also_touched_failure_never_fails_the_read(self) -> None:
+        sessions = AsyncMock()
+        sessions.get.return_value = _session_row(
+            id="s1", last_event_at=datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
+        )
+        sessions.list_session_repos.side_effect = RuntimeError("db down")
+        client = _client(sessions=sessions)
+
+        r = client.get("/api/telemetry/sessions/s1")
+
+        assert r.status_code == 200 and r.json()["also_touched"] == []
+
 
 # ---------------------------------------------------------------------------
 # GET /sessions/{id}/tree

@@ -107,6 +107,16 @@ export interface TelemetrySessionResume {
   sources: TelemetryResumeSource[];
 }
 
+/** One non-primary repository of a session (`telemetry_session_repos`). */
+export interface TelemetrySessionRepoRef {
+  repo_owner: string | null;
+  repo_name: string;
+  role: "extra" | "secondary" | (string & {});
+  source: string | null;
+  /** jev's probability for a `source: "jev"` row; null for deterministic rows. */
+  confidence: number | null;
+}
+
 export interface TelemetrySession {
   id: string;
   user_id: string;
@@ -135,6 +145,17 @@ export interface TelemetrySession {
   repo_full_name: string | null;
   repo_owner_canonical: string | null;
   repo_matched: boolean;
+  /**
+   * How `repo_name` was attributed: `git_remote`, `git_context`,
+   * `cwd_heuristic`, `mcp`, `file_paths`, or `jev` — read from the transcript
+   * by the evaluation model (telemetry migration 028), the weakest source.
+   */
+  repo_source?: string | null;
+  /**
+   * Other repositories the session worked in ("also touched"): path-prefix
+   * `extra` rows and jev `secondary` rows. Only `GET /sessions/{id}` fills it.
+   */
+  also_touched?: TelemetrySessionRepoRef[];
   kind?: TelemetrySessionKind | string | null;
   family_id?: string | null;
   parent_external_id?: string | null;

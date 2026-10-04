@@ -51,18 +51,22 @@ stored. What is stored ranks as follows:
   ``file_paths``) — those are pure functions of ``cwd`` and the touched
   paths, so re-running the fixed functions over the same inputs is a
   correction, not an overwrite of better evidence.
-* **protected** — ``mcp`` (rank 2), legacy rows with a name but no
-  source (pre-009; ranked as ``cwd_heuristic`` exactly as ingest does),
-  and ``git_remote`` (rank 3). No rule here out-ranks them, so they are
-  never touched unless known-bogus.
+* **protected** — ``mcp`` (ranked with ``cwd_heuristic``), legacy rows
+  with a name but no source (pre-009; ranked as ``cwd_heuristic`` exactly
+  as ingest does), and ``git_remote`` / ``git_context`` (the top rung). No
+  rule here out-ranks them, so they are never touched unless known-bogus.
+* **replaceable** — ``jev`` (telemetry migration 028, the lowest rung):
+  any repo this script derives replaces it; with nothing derived it is
+  kept, like any other stored value worth more than a NULL.
 
 Rules, first one that yields a repo wins:
 
-* ``cwd`` — ``derive_repo_from_cwd(cwd)`` under the widened rules. Rank 2,
-  writes ``repo_source='cwd_heuristic'``.
+* ``cwd`` — ``derive_repo_from_cwd(cwd)`` under the widened rules. Ranked
+  ``cwd_heuristic``, writes ``repo_source='cwd_heuristic'``.
 * ``file_paths`` — the modal repo across the session's file touches,
   read from ``telemetry_fact_knowledge_touch`` (or, with ``--deep``,
-  re-extracted from ``telemetry_events.payload``). Rank 1.
+  re-extracted from ``telemetry_events.payload``). Ranked ``file_paths``,
+  below every observed source and above ``jev``.
 * ``protected`` — a stored attribution that out-ranks every candidate.
   Left alone.
 * ``unrecoverable`` — nothing yielded a repo and nothing is protected.

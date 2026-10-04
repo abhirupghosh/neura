@@ -756,10 +756,10 @@ class TestReattribution:
     async def test_mcp_is_replaced_per_contract_rank(
         self, pool: asyncpg.Pool, repos: _Repos
     ) -> None:
-        """``mcp`` ranks 2 < ``git_context`` 3, so the contract's gate replaces it.
+        """``mcp`` ranks below ``git_context``, so the contract's gate replaces it.
 
-        Pinned deliberately: the contract says "stored rank < 3", and
-        ``REPO_SOURCE_RANKS['mcp'] == 2``. If ``mcp`` should be protected,
+        Pinned deliberately: the contract says "stored rank < git_context's",
+        and ``mcp`` sits a rung lower. If ``mcp`` should be protected,
         that is a contract change (raise its rank), not a special case here.
         """
         user = _user()
@@ -1070,6 +1070,150 @@ class TestIngestReplacesUnverifiedFilePaths:
             "file_paths",
         )
         assert await _primary(pool, sid) == ["neura-frontend"]
+
+    async def test_touched_root_confirming_a_jev_reading_becomes_evidence(
+        self, pool: asyncpg.Pool, repos: _Repos
+    ) -> None:
+        """Review finding: a git-verified touch naming jev's own repo left it ``jev``.
+
+        The distinct-guard matched 0 rows, so the session stayed a jev slot
+        and the regex fallback then read the worktree directory (``fe-wt``)
+        as the repository, over the one git verified.
+        """
+        user = _user()
+        root = "/home/dev/code/fe-wt"
+        await repos.contexts.upsert_many(
+            user_id=user, hostname=HOST, entries=[_entry(root, kind="touched_path")]
+        )
+        sid = await _session(repos, user, "s-jev-confirmed")
+        await pool.execute(
+            "UPDATE telemetry_sessions SET cwd = '/home/dev/code' WHERE id = $1::uuid", sid
+        )
+        await _force(pool, sid, "abhirupghosh", "neura-frontend", "jev")
+        await pool.execute(
+            "INSERT INTO telemetry_session_repos "
+            "(session_id, repo_owner, repo_name, role, source, confidence) "
+            "VALUES ($1::uuid, 'abhirupghosh', 'neura-frontend', 'primary', 'jev', 0.7)",
+            sid,
+        )
+        # An earlier batch: its facts carry no repository while jev holds the slot.
+        await repos.events.insert_batch([_ev(sid, "k0", {"cwd": "/home/dev/code"})])
+        assert await _facts(pool, sid) == {None}
+        await repos.events.insert_batch(
+            [
+                _ev(
+                    sid,
+                    "k1",
+                    {"cwd": "/home/dev/code", **_read_payload(f"{root}/app/page.tsx")},
+                    type="tool_call",
+                )
+            ]
+        )
+        assert await _attribution(pool, sid) == (
+            "abhirupghosh",
+            "neura-frontend",
+            "file_paths",
+        )
+        fan = await pool.fetch(
+            "SELECT repo_name, source FROM telemetry_session_repos "
+            "WHERE session_id = $1::uuid AND role = 'primary'",
+            sid,
+        )
+        assert [tuple(r) for r in fan] == [("neura-frontend", "file_paths")]
+        assert await _facts(pool, sid) == {"neura-frontend"}
+
+    async def test_cwd_root_confirming_a_jev_reading_resyncs_and_restamps(
+        self, pool: asyncpg.Pool, repos: _Repos
+    ) -> None:
+        """Review finding: a git_context cwd naming jev's own repo changed nothing else.
+
+        X -> X skipped both the primary re-sync (left ``source='jev'``, so the
+        next re-inference deleted it) and the re-stamp of facts ingested while
+        jev held the slot.
+        """
+        user = _user()
+        sid = await _session(repos, user, "s-jev-cwd-confirmed")
+        await _force(pool, sid, "abhirupghosh", "neura-frontend", "jev")
+        await pool.execute(
+            "INSERT INTO telemetry_session_repos "
+            "(session_id, repo_owner, repo_name, role, source, confidence) "
+            "VALUES ($1::uuid, 'abhirupghosh', 'neura-frontend', 'primary', 'jev', 0.7)",
+            sid,
+        )
+        await repos.events.insert_batch([_ev(sid, "k0", {"text": "x"})])
+        assert await _facts(pool, sid) == {None}
+        await repos.contexts.upsert_many(user_id=user, hostname=HOST, entries=[_entry()])
+
+        await repos.events.insert_batch([_ev(sid, "k1", {"cwd": f"{ROOT}/src"})])
+
+        assert await _attribution(pool, sid) == (
+            "abhirupghosh",
+            "neura-frontend",
+            "git_context",
+        )
+        fan = await pool.fetch(
+            "SELECT repo_name, source FROM telemetry_session_repos "
+            "WHERE session_id = $1::uuid AND role = 'primary'",
+            sid,
+        )
+        assert [tuple(r) for r in fan] == [("neura-frontend", "git_context")]
+        assert await _facts(pool, sid) == {"neura-frontend"}
+
+    @pytest.mark.parametrize(
+        ("root_name", "remote"),
+        [
+            ("neura-frontend", FRONTEND_REMOTE),
+            ("neura", "https://github.com/abhirupghosh/neura.git"),
+        ],
+    )
+    async def test_sweep_replaces_jev_with_a_later_touched_root(
+        self, pool: asyncpg.Pool, repos: _Repos, root_name: str, remote: str
+    ) -> None:
+        """Review finding: the touch sweep skipped a jev session naming any host root.
+
+        The candidate query's "already names a host root" exclusion ignored
+        ``repo_source``, so a jev label matching *some* uploaded root kept
+        the session out of the sweep and git-verified touches never
+        replaced it (an idle session gets no further ingest batch).
+        """
+        user = _user()
+        cwd = "/home/u/projects"
+        root = f"{cwd}/foo"
+        # The host already knows the jev-named repo (at a root the session
+        # never touched), so the jev label matches one of its roots.
+        await repos.contexts.upsert_many(user_id=user, hostname=HOST, entries=[_entry()])
+        sid = await _session(repos, user, f"s-jev-sweep-{root_name}")
+        await _force(pool, sid, "abhirupghosh", "neura-frontend", "jev")
+        await pool.execute(
+            "INSERT INTO telemetry_session_repos "
+            "(session_id, repo_owner, repo_name, role, source, confidence) "
+            "VALUES ($1::uuid, 'abhirupghosh', 'neura-frontend', 'primary', 'jev', 0.7)",
+            sid,
+        )
+        await repos.events.insert_batch(
+            [_ev(sid, "k0", {"cwd": cwd, **_read_payload(f"{root}/app.py")}, type="tool_call")]
+        )
+        # Nothing verified the repo yet: jev still holds the slot, facts are unstamped.
+        assert await _attribution(pool, sid) == ("abhirupghosh", "neura-frontend", "jev")
+        assert await _facts(pool, sid) == {None}
+
+        stored = await repos.contexts.upsert_many(
+            user_id=user,
+            hostname=HOST,
+            entries=[_entry(root, remote=remote, name=root_name, kind="touched_path")],
+        )
+        result = await repos.contexts.reattribute(
+            user_id=user, hostname=HOST, root_paths=stored.reattribute_roots
+        )
+        assert result.written == 1
+        assert await _attribution(pool, sid) == ("abhirupghosh", root_name, "file_paths")
+        fan = await pool.fetch(
+            "SELECT repo_name, source FROM telemetry_session_repos "
+            "WHERE session_id = $1::uuid AND role = 'primary'",
+            sid,
+        )
+        assert [tuple(r) for r in fan] == [(root_name, "file_paths")]
+        assert await _facts(pool, sid) == {root_name}
 
     async def test_verified_file_paths_is_not_flipped_by_a_later_batch(
         self, pool: asyncpg.Pool, repos: _Repos

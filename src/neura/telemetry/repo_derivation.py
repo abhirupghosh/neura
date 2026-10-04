@@ -178,18 +178,34 @@ REPO_SOURCE_FILE_PATHS = "file_paths"
 # payload remote: both are git's own answer, not a path heuristic.
 REPO_SOURCE_GIT_CONTEXT = "git_context"
 
+# The jev evaluation model read the session's transcript and evidence and
+# named the repo (``neura.telemetry.repo_attribution``, migration 028). A
+# model's reading, not an observation: it fills a slot nothing else could, and
+# every deterministic source replaces it.
+REPO_SOURCE_JEV = "jev"
+
 # How much a given provenance is trusted when two batches disagree about
 # ``telemetry_sessions.repo_owner/repo_name``. A strictly higher rank
 # overwrites; equal ranks are first-write-wins (``COALESCE``). ``file_paths``
-# sits below everything because it is inferred from what the session *touched*,
-# not from where it was launched — it is the last resort, not a correction.
+# sits below every observed source because it is inferred from what the
+# session *touched*, not from where it was launched — it is the last resort,
+# not a correction. ``jev`` sits below even that: it is inferred from what the
+# session *said*, so any deterministic evidence that arrives later wins.
+# Callers compare ranks, never literals (``rank(file_paths) + 1`` and the like),
+# so the ladder can grow a rung without touching them.
 REPO_SOURCE_RANKS: dict[str, int] = {
-    REPO_SOURCE_GIT_REMOTE: 3,
-    REPO_SOURCE_GIT_CONTEXT: 3,
-    REPO_SOURCE_MCP: 2,
-    REPO_SOURCE_CWD: 2,
-    REPO_SOURCE_FILE_PATHS: 1,
+    REPO_SOURCE_GIT_REMOTE: 4,
+    REPO_SOURCE_GIT_CONTEXT: 4,
+    REPO_SOURCE_MCP: 3,
+    REPO_SOURCE_CWD: 3,
+    REPO_SOURCE_FILE_PATHS: 2,
+    REPO_SOURCE_JEV: 1,
 }
+
+#: Sources that are observations rather than inferences: a
+#: ``telemetry_session_repos`` row from one of these is never replaced,
+#: downgraded or removed by the jev attribution.
+DETERMINISTIC_REPO_SOURCES = frozenset(set(REPO_SOURCE_RANKS) - {REPO_SOURCE_JEV} | {"path_prefix"})
 
 
 def repo_source_rank(source: str | None) -> int:
