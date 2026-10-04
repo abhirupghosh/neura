@@ -46,7 +46,6 @@ related_docs:
 disclosure_group: decisions
 source_paths:
   md: docs/decisions/0003-mcp-transport-streamable-http.md
-  html: docs/decisions/0003-mcp-transport-streamable-http.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -73,8 +72,6 @@ summary: Architecture decision — Neura's hosted MCP servers use FastMCP Stream
 ---
 
 # 0003. MCP Transport — Streamable HTTP via FastMCP
-
-> **Companion HTML:** [0003-mcp-transport-streamable-http.html](0003-mcp-transport-streamable-http.html)
 
 - Status: accepted
 - Decision date: 2026-04 (design-system MCP landing); reaffirmed 2026-05 (agent-workbench MCPs, NEURA-540)

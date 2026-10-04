@@ -38,7 +38,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/reference/db/agent_orchestrator.md
-  html: docs/reference/db/agent_orchestrator.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -54,8 +53,6 @@ changelog:
 ---
 
 # `agent_orchestrator` Schema Reference
-
-> **Companion HTML:** [agent_orchestrator.html](agent_orchestrator.html)
 
 The Postgres schema that owns ticket-claim, progress-feed, ask-user-question, and ticket-scoped-learning state for project [013 — MCP Ticket Orchestration](../../projects/013-mcp-ticket-orchestration/spec.md). Created by Alembic migration [`037_agent_orchestrator`][mig].
 

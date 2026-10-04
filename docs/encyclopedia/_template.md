@@ -33,7 +33,6 @@ related_docs:
 disclosure_group: overview
 source_paths:
   md: docs/encyclopedia/_template.md
-  html: docs/encyclopedia/_template.html
 metadata_quality:
   state: needs_human_review
   inferred_from:
@@ -57,8 +56,6 @@ changelog:
 
 # {{Area}} — Glossary
 
-> **Companion HTML:** [_template.html](_template.html)
->
 > Encyclopedia files are reference, not narrative. One H2 per concept.
 > Definition-list style. Every entry links to implementing source paths.
 

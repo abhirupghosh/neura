@@ -38,7 +38,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/encyclopedia/db/agent-sessions.md
-  html: docs/encyclopedia/db/agent-sessions.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -61,8 +60,6 @@ changelog:
 ---
 
 # `agent_sessions` table
-
-> **Companion HTML:** [agent_sessions.html](agent_sessions.html)
 
 Per-run session metadata. Tracks tool/backend, branch/worktree, start/end timestamps, cost, exit code. Drives `/api/v1/cli-sessions` and session resume.
 

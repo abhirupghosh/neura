@@ -39,7 +39,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/api/codex-oauth.md
-  html: docs/api/codex-oauth.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -62,8 +61,6 @@ changelog:
 ---
 
 # Codex OAuth Router — /api/codex
-
-> **Companion HTML:** [codex-oauth.html](codex-oauth.html)
 
 Per-user OpenAI / Codex token management. Persists bearer + refresh tokens to
 `user_chatgpt_tokens` and decodes JWT claims to compute expiry.

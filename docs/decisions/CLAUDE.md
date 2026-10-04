@@ -33,7 +33,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/decisions/CLAUDE.md
-  html: docs/decisions/CLAUDE.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -71,7 +70,7 @@ All 18 ADRs follow MADR format with numbered §Decision sub-sections, source-pat
 | [0003](0003-mcp-transport-streamable-http.md) | MCP Transport — Streamable HTTP via FastMCP | Why all hosted MCP servers use stateless Streamable HTTP, not SSE | accepted |
 | [0004](0004-better-auth-and-per-user-tokens.md) | Better Auth + Per-User Tokens | Browser sessions on auth-server; programmatic + MCP traffic on per-user API tokens | accepted |
 | [0005](0005-postgres-with-rls-for-multitenancy.md) | Postgres + RLS for Multi-Tenancy | Tenant isolation enforced at the DB via RLS keyed on `app.current_tenant_id` GUC | accepted |
-| [0006](0006-paired-md-html-docs.md) | Paired MD/HTML Docs + `.docs-pairs.yaml` | Every doc is two files; `neura docs check` is the validation gate | accepted |
+| [0006](0006-paired-md-html-docs.md) | Paired MD/HTML Docs + `.docs-pairs.yaml` | Historical: every doc was two files. Superseded by the org docs standard (markdown only, no pair registry) | superseded |
 | [0007](0007-langfuse-observability-and-chat-feedback.md) | Langfuse Observability + Chat Feedback | Trace IDs persist on chat messages; Slack thumbs reactions score the trace | accepted |
 | [0008](0008-cloudflare-r2-for-agent-evidence.md) | Cloudflare R2 Evidence Storage | R2 for binaries; Postgres for metadata; base64-through-MCP upload with 25 MB cap | accepted |
 | [0009](0009-fastmcp-mounted-inside-fastapi.md) | FastMCP Mounts Inside FastAPI | Hosted MCP servers run as ASGI sub-apps in the main FastAPI process | accepted |

@@ -37,7 +37,6 @@ related_docs:
 disclosure_group: procedure
 source_paths:
   md: docs/runbooks/langfuse-debugging.md
-  html: docs/runbooks/langfuse-debugging.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -62,8 +61,6 @@ summary: Runbook for debugging Neura agent runs via Langfuse traces.
 ---
 
 # Runbook — Langfuse Debugging
-
-> **Companion HTML:** [langfuse-debugging.html](langfuse-debugging.html)
 
 ## Scope
 

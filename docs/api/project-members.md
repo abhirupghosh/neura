@@ -42,7 +42,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/api/project-members.md
-  html: docs/api/project-members.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -65,8 +64,6 @@ changelog:
 ---
 
 # Project Members Router — /api/projects/{project_id}/members
-
-> **Companion HTML:** [project-members.html](project-members.html)
 
 Member CRUD on a project. Each row maps a user to a project with a role; callers
 must be at least a member of the project to read, and at least an owner to write.

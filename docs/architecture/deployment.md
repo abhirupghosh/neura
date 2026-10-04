@@ -48,7 +48,6 @@ recommended_next_docs:
 disclosure_group: reference
 source_paths:
   md: docs/architecture/deployment.md
-  html: docs/architecture/deployment.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -130,8 +129,6 @@ summary: "Architecture of the Railway deployment — services, env vars, preview
 ---
 
 # Deployment Architecture
-
-> **Companion HTML:** [deployment.html](deployment.html)
 
 Neura runs on Railway across three core web/queue services (`neura-api`,
 `neura-worker`, `neura-frontend`) plus a managed Postgres service and a Redis

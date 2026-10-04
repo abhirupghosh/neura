@@ -37,7 +37,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/encyclopedia/db/memories.md
-  html: docs/encyclopedia/db/memories.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -60,8 +59,6 @@ changelog:
 ---
 
 # `memories` table
-
-> **Companion HTML:** [memories.html](memories.html)
 
 Scoped key/value memory. Scopes include `user`, `project`, `repo`. Read on session start to seed context; written via the memory writeback subsystem.
 

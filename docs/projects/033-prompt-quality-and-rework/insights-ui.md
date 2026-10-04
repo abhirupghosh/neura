@@ -1,3 +1,74 @@
+---
+doc_id: projects.033-prompt-quality-and-rework.insights-ui
+title: 033 — Insights in /productivity (UI + API)
+section: projects
+type: design_note
+doc_kind: design_note
+status: current
+sync_mode: manual
+owners:
+- team: platform
+created_at: '2026-09-25'
+last_updated: '2026-09-25'
+last_reviewed_at: '2026-09-25'
+review_due_at: '2026-12-24'
+review_cadence: 90d
+human_summary: 'How project 033 insights surface inside /productivity without new pages: one reusable
+  InsightPanel pattern with a shared Lens and Compare control, helping people prompt better and spot review
+  comments a skill or rule could prevent.'
+machine_summary: 'Project 033 insights UI and API: InsightPanel (question, headline, chart, drawer of
+  examples), Lens segmented control swapping datasets, Compare control (none, team median, my top vs bottom
+  third), drawer drill-down, and the API shapes the panels read.'
+source_of_truth: markdown_frontmatter
+generated_from: null
+audiences:
+- engineer
+- agent
+systems:
+- productivity
+- frontend
+- telemetry
+related_docs:
+  implements:
+  - projects.033-prompt-quality-and-rework
+  depends_on: []
+  governed_by: []
+  verified_by: []
+  supersedes: []
+  superseded_by: []
+  related_to: []
+disclosure_group: project
+source_paths:
+  md: docs/projects/033-prompt-quality-and-rework/insights-ui.md
+metadata_quality:
+  state: needs_human_review
+  inferred_from:
+  - document body
+  - git history
+  review_required_fields:
+  - owners
+  - systems
+  - related_docs
+  - machine_summary
+  - last_reviewed_at
+changelog:
+- date: '2026-09-25'
+  author: abhirup
+  change_type: created
+  summary: Created document (date from git history).
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-10-03'
+  author: docs-metadata-backfill
+  change_type: metadata_backfill
+  summary: Completed frontmatter to the DocMetadata contract when the HTML twin registry was removed;
+    metadata is inferred and needs human review.
+  content_changed: false
+  reviewers: []
+  related_pr: '407'
+---
+
 # 033 — Insights in /productivity (UI + API)
 
 Goal: help each person learn (1) how to prompt better and (2) which recurring review comments could be

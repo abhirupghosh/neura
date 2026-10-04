@@ -39,7 +39,6 @@ related_docs:
 disclosure_group: procedure
 source_paths:
   md: docs/runbooks/rls-verification.md
-  html: docs/runbooks/rls-verification.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -64,8 +63,6 @@ summary: Runbook for verifying row-level security policies are active across all
 ---
 
 # Runbook — RLS Verification
-
-> **Companion HTML:** [rls-verification.html](rls-verification.html)
 
 ## Scope
 

@@ -1,3 +1,75 @@
+---
+doc_id: runbooks.share-service
+title: Runbook — neura-share public document share service
+section: runbooks
+type: runbook
+doc_kind: runbook
+status: current
+sync_mode: manual
+owners:
+- team: platform
+created_at: '2026-06-14'
+last_updated: '2026-06-19'
+last_reviewed_at: '2026-06-19'
+review_due_at: '2026-09-17'
+review_cadence: 90d
+human_summary: How to create, configure, smoke-test, diagnose, and roll back neura-share, the origin-isolated
+  service that serves public hosted documents at share.neura.abhirupghosh.com.
+machine_summary: 'neura-share runbook: standalone ASGI app neura.share.app:app on Railway reading the
+  main Neura DB and S3 bucket with no auth and none of the main app routes; one-time Railway service creation,
+  main API service config, post-deploy smoke test, docs-only Railway failure diagnosis, rollback. Implements
+  ADR-0025.'
+source_of_truth: markdown_frontmatter
+generated_from: null
+audiences:
+- engineer
+- operator
+- agent
+systems:
+- share-service
+- documents
+- railway
+related_docs:
+  implements:
+  - decisions.0025-hosted-documents
+  depends_on: []
+  governed_by: []
+  verified_by: []
+  supersedes: []
+  superseded_by: []
+  related_to: []
+disclosure_group: procedure
+source_paths:
+  md: docs/runbooks/share-service.md
+metadata_quality:
+  state: needs_human_review
+  inferred_from:
+  - document body
+  - git history
+  review_required_fields:
+  - owners
+  - systems
+  - related_docs
+  - machine_summary
+  - last_reviewed_at
+changelog:
+- date: '2026-06-14'
+  author: abhirup
+  change_type: created
+  summary: Created document (date from git history).
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-10-03'
+  author: docs-metadata-backfill
+  change_type: metadata_backfill
+  summary: Completed frontmatter to the DocMetadata contract when the HTML twin registry was removed;
+    metadata is inferred and needs human review.
+  content_changed: false
+  reviewers: []
+  related_pr: '407'
+---
+
 # Runbook — `neura-share` public document share service
 
 The origin-isolated service that serves **public** hosted documents at

@@ -34,7 +34,6 @@ related_docs:
 disclosure_group: overview
 source_paths:
   md: docs/decisions/0000-template.md
-  html: docs/decisions/0000-template.html
 metadata_quality:
   state: needs_human_review
   inferred_from:
@@ -58,8 +57,6 @@ changelog:
 
 # {{ADR-Number}}. {{Title}}
 
-> **Companion HTML:** [0000-template.html](0000-template.html)
->
 > Copy this file to `docs/decisions/NNNN-<slug>.md` (where NNNN is the next
 > sequential four-digit number) and replace every placeholder. ADR bodies are
 > immutable once `status: accepted` — fix typos only, supersede via a new ADR.

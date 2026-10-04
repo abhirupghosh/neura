@@ -38,7 +38,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/encyclopedia/db/browser-tests.md
-  html: docs/encyclopedia/db/browser-tests.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -61,8 +60,6 @@ changelog:
 ---
 
 # `browser_tests` table
-
-> **Companion HTML:** [browser_tests.html](browser_tests.html)
 
 Definitions for automated browser tests. Steps are a JSON list of actions (navigate, click, type, assert). `credential_id` optionally selects stored credentials to inject at run time.
 

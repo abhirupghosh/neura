@@ -39,7 +39,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/api/webhook-website-inquiry.md
-  html: docs/api/webhook-website-inquiry.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -55,8 +54,6 @@ changelog:
 ---
 
 # Website Inquiry Webhook — POST /webhook/website-inquiry
-
-> **Companion HTML:** [webhook-website-inquiry.html](webhook-website-inquiry.html)
 
 HMAC-signed sink for the abhirupghosh.com marketing forms. Neura is the **store of
 record** for a lead: the website treats a 2xx from this route — and only a 2xx —

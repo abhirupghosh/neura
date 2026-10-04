@@ -39,7 +39,6 @@ related_docs:
 disclosure_group: procedure
 source_paths:
   md: docs/runbooks/production-rollback.md
-  html: docs/runbooks/production-rollback.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -64,8 +63,6 @@ summary: Runbook for rolling back a failed Neura production deploy via Railway r
 ---
 
 # Runbook — Production Rollback
-
-> **Companion HTML:** [production-rollback.html](production-rollback.html)
 
 ## Scope
 

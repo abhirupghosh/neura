@@ -46,7 +46,6 @@ related_docs:
 disclosure_group: overview
 source_paths:
   md: docs/projects/014-automations/spec.md
-  html: docs/projects/014-automations/spec.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -65,7 +64,6 @@ summary: Automations primitive — hybrid AutomationKind code+config, Railway-cr
 
 # 014 — Automations Primitive
 
-> **Companion HTML:** [spec.html](spec.html)
 > **Governing ADRs:** [0019 — Run = Chat](../../decisions/0019-automation-run-is-a-chat.md), [0020 — Hybrid recipe storage](../../decisions/0020-hybrid-automation-recipe-storage.md)
 > **Historical epic:** NEURA-611 — child phase tickets NEURA-612, NEURA-613, NEURA-614, NEURA-615
 

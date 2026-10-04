@@ -39,7 +39,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/api/devin.md
-  html: docs/api/devin.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -62,8 +61,6 @@ changelog:
 ---
 
 # Devin Router — /api/devin
-
-> **Companion HTML:** [devin.html](devin.html)
 
 Per-user Devin workspace integration. Connect/disconnect a workspace and proxy
 sessions, messages, attachments, knowledge notes, playbooks, secrets, and

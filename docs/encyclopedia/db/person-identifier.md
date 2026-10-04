@@ -37,7 +37,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/encyclopedia/db/person-identifier.md
-  html: docs/encyclopedia/db/person-identifier.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -60,8 +59,6 @@ changelog:
 ---
 
 # `person_identifier` table
-
-> **Companion HTML:** [person_identifier.html](person_identifier.html)
 
 Identifier rows that resolve to a canonical person entity (email, github_login, slack_user_id, etc.).
 

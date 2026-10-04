@@ -41,7 +41,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/reference/memory.md
-  html: docs/reference/memory.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -64,8 +63,6 @@ changelog:
 ---
 
 # Memory
-
-> **Companion HTML:** [memory.html](memory.html)
 
 Scoped persistent memory for agents. Reads are cheap; writes happen at session
 boundaries (writeback). Backed by the `memories` table.

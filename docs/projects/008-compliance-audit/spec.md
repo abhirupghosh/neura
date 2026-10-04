@@ -39,7 +39,6 @@ related_docs:
 disclosure_group: overview
 source_paths:
   md: docs/projects/008-compliance-audit/spec.md
-  html: docs/projects/008-compliance-audit/spec.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -64,8 +63,6 @@ summary: Compliance audit of neura / platform / neura-web — 18 requirements, g
 ---
 
 # 008. Compliance Audit (Repo + Workflow Gaps)
-
-> **Companion HTML:** [spec.html](spec.html)
 
 ## Problem
 

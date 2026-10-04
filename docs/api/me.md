@@ -43,7 +43,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/api/me.md
-  html: docs/api/me.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -66,8 +65,6 @@ changelog:
 ---
 
 # Me Router — /api/me
-
-> **Companion HTML:** [me.html](me.html)
 
 Per-user account surface. Today this is the API-token collection: list, mint,
 and per-token revoke. Any of the user's live tokens can authenticate hosted MCP

@@ -40,7 +40,6 @@ related_docs:
 disclosure_group: decisions
 source_paths:
   md: docs/decisions/0019-automation-run-is-a-chat.md
-  html: docs/decisions/0019-automation-run-is-a-chat.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -58,8 +57,6 @@ summary: Architecture decision — every AutomationRun is backed by a Chat row; 
 ---
 
 # 0019. Automation Run = Chat
-
-> **Companion HTML:** [0019-automation-run-is-a-chat.html](0019-automation-run-is-a-chat.html)
 
 - Status: proposed
 - Decision date: 2026-05-27

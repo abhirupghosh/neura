@@ -35,7 +35,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/encyclopedia/db/index.md
-  html: docs/encyclopedia/db/index.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -58,8 +57,6 @@ changelog:
 ---
 
 # Database — Index
-
-> **Companion HTML:** [index.html](index.html)
 
 Master index of database tables in `neura`. One row per table, grouped by
 domain. Each row links to the per-table reference doc which carries column lists,

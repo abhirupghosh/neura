@@ -38,7 +38,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/encyclopedia/db/artifacts.md
-  html: docs/encyclopedia/db/artifacts.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -61,8 +60,6 @@ changelog:
 ---
 
 # `artifacts` table
-
-> **Companion HTML:** [artifacts.html](artifacts.html)
 
 Durable outputs from agents. Tied to a conversation; soft delete via the API.
 

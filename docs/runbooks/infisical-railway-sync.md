@@ -80,7 +80,6 @@ order: 50
 summary: Operational runbook for keeping Infisical production secrets synchronized into Railway services through a native integration or the repository fallback script.
 source_paths:
   md: docs/runbooks/infisical-railway-sync.md
-  html: docs/runbooks/infisical-railway-sync.html
 ---
 
 # Infisical to Railway Secret Sync

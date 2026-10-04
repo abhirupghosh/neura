@@ -1,3 +1,76 @@
+---
+doc_id: decisions.0027-unify-postgres-databases
+title: 0027 — Unify the design-system and agent-workbench Postgres into the main app database
+section: decisions
+type: adr
+doc_kind: adr_madr
+status: accepted
+sync_mode: manual
+owners:
+- team: platform
+created_at: '2026-07-31'
+last_updated: '2026-08-31'
+last_reviewed_at: '2026-08-31'
+review_due_at: '2027-08-31'
+review_cadence: 365d
+human_summary: 'One OLTP database: the agent_workbench schema and the design-system tables move into the
+  main app DB, Alembic owns every migration for it, and the telemetry TimescaleDB stays separate.'
+machine_summary: ADR-0027 (NEURA-703). agent_workbench schema and design-system tables (new design_system
+  schema resolved via search_path) move into the DATABASE_URL database; raw-SQL migrations/*.sql and the
+  workbench runner are frozen and Alembic owns all main-DB DDL; no fallback DSN resolution; telemetry
+  TimescaleDB unchanged per ADR-0023.
+source_of_truth: markdown_frontmatter
+generated_from: null
+audiences:
+- engineer
+- agent
+- reviewer
+systems:
+- database
+- design-system
+- agent-workbench
+related_docs:
+  implements: []
+  depends_on: []
+  governed_by: []
+  verified_by:
+  - runbooks.db-unification-cutover
+  supersedes: []
+  superseded_by: []
+  related_to:
+  - decisions.0023-telemetry-analytics-substrate
+disclosure_group: overview
+source_paths:
+  md: docs/decisions/0027-unify-postgres-databases.md
+metadata_quality:
+  state: needs_human_review
+  inferred_from:
+  - document body
+  - git history
+  review_required_fields:
+  - owners
+  - systems
+  - related_docs
+  - machine_summary
+  - last_reviewed_at
+changelog:
+- date: '2026-07-31'
+  author: abhirup
+  change_type: created
+  summary: Created document (date from git history).
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-10-03'
+  author: docs-metadata-backfill
+  change_type: metadata_backfill
+  summary: Completed frontmatter to the DocMetadata contract when the HTML twin registry was removed;
+    metadata is inferred and needs human review.
+  content_changed: false
+  reviewers: []
+  related_pr: '407'
+---
+
 # 0027 — Unify the design-system and agent-workbench Postgres into the main app database
 
 - Status: accepted

@@ -39,7 +39,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/reference/flows/slack-thread-reply.md
-  html: docs/reference/flows/slack-thread-reply.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -62,8 +61,6 @@ changelog:
 ---
 
 # Slack Thread Reply Flow
-
-> **Companion HTML:** [slack_thread_reply.html](slack_thread_reply.html)
 
 `SlackThreadReplyFlow` lives in [`src/neura/flows/slack_thread_reply.py`][src]. It implements `FlowDefinition.run` and is
 dispatched by `webhook_fanout` or the orchestrator when its `event_filter` matches a

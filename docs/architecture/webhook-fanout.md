@@ -43,7 +43,6 @@ recommended_next_docs:
 disclosure_group: reference
 source_paths:
   md: docs/architecture/webhook-fanout.md
-  html: docs/architecture/webhook-fanout.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -68,8 +67,6 @@ summary: "Architecture of the webhook fan-out layer — HMAC, dispatch, idempote
 ---
 
 # Webhook Fan-out
-
-> **Companion HTML:** [webhook-fanout.html](webhook-fanout.html)
 
 Five sources push signals into Neura over HTTP: GitHub (Issues, PRs,
 PR-reviews, comments, deployments), Linear (Issues, Comments,

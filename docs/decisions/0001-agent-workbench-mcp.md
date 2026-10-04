@@ -42,7 +42,6 @@ related_docs:
 disclosure_group: decisions
 source_paths:
   md: docs/decisions/0001-agent-workbench-mcp.md
-  html: docs/decisions/0001-agent-workbench-mcp.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []

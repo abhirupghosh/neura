@@ -33,7 +33,6 @@ related_docs:
 disclosure_group: overview
 source_paths:
   md: docs/projects/000-template/spec.md
-  html: docs/projects/000-template/spec.html
 metadata_quality:
   state: needs_human_review
   inferred_from:
@@ -57,8 +56,6 @@ changelog:
 
 # 000 — Project Spec Template
 
-> **Companion HTML:** [spec.html](spec.html)
->
 > Copy this directory to `docs/projects/NNN-<slug>/` (where NNN is the next
 > sequential three-digit number) and replace every placeholder. Numbers do not
 > get renumbered once assigned.

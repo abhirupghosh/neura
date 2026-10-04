@@ -39,7 +39,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/reference/mcp/consumed-slack.md
-  html: docs/reference/mcp/consumed-slack.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -62,8 +61,6 @@ changelog:
 ---
 
 # Consumed MCP — Slack MCP
-
-> **Companion HTML:** [consumed-slack.html](consumed-slack.html)
 
 External MCP server neura consumes. Configured in [`mcp_servers/slack.yaml`][cfg].
 

@@ -47,7 +47,6 @@ related_docs:
 disclosure_group: decisions
 source_paths:
   md: docs/decisions/0008-cloudflare-r2-for-agent-evidence.md
-  html: docs/decisions/0008-cloudflare-r2-for-agent-evidence.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -75,8 +74,6 @@ summary: Architecture decision — Cloudflare R2 stores agent-workbench evidence
 ---
 
 # 0008. Cloudflare R2 Evidence Storage (agent_workbench)
-
-> **Companion HTML:** [0008-cloudflare-r2-for-agent-evidence.html](0008-cloudflare-r2-for-agent-evidence.html)
 
 - Status: accepted
 - Decision date: 2026-05-18 (alongside [ADR-0001](0001-agent-workbench-mcp.md))

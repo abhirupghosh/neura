@@ -41,7 +41,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/api/entities.md
-  html: docs/api/entities.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -64,8 +63,6 @@ changelog:
 ---
 
 # Entities Router — /entities
-
-> **Companion HTML:** [entities.html](entities.html)
 
 Read-only access to org-brain canonical entities. Returns rows from the `entities`
 table scoped to the caller's tenant. Writes flow exclusively through the org-brain

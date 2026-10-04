@@ -42,7 +42,6 @@ related_docs:
 disclosure_group: overview
 source_paths:
   md: docs/projects/017-react-score-and-page-efficiency/spec.md
-  html: docs/projects/017-react-score-and-page-efficiency/spec.html
 metadata_quality:
   state: needs_human_review
   inferred_from:
@@ -1016,8 +1015,6 @@ changelog:
 
 # 017 - React Score And Page Efficiency
 
-> **Companion HTML:** [spec.html](spec.html)
->
 > Status: implementing. The active thread goal authorizes execution against this plan.
 
 ## Problem

@@ -166,14 +166,11 @@ order: 108
 summary: Operator runbook for enabling the unified Neura intelligence, memory, source-refresh, Slack control, and schedule-adoption surfaces behind feature flags.
 source_paths:
   md: docs/runbooks/unified-intelligence-activation.md
-  html: docs/runbooks/unified-intelligence-activation.html
 ---
 
 # Unified Intelligence Activation
 
 > **Read when:** you are enabling or rolling back Neura's unified intelligence, memory, source-refresh, Slack control, or schedule-adoption surfaces in production.
-
-> **Companion HTML:** [unified-intelligence-activation.html](unified-intelligence-activation.html)
 
 ## Scope
 
