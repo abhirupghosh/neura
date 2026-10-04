@@ -16,7 +16,8 @@ review_cadence: 90d
 human_summary: How the telemetry analytics substrate is laid out, how to extend it
   (new metrics, new presets), the OTEL gen_ai.* mapping, the seven operational scars
   worth keeping, the cutover playbook, where the health endpoint lives, and how session
-  text, session digests and the company-brain digest export are run.
+  text, session digests, the company-brain digest export and the jev repository
+  attribution are run.
 machine_summary: Operational guide to the substrate's five primitives, derivation
   pipeline, continuous aggregates, MCP analytics endpoints, and dashboard composer.
   Pairs with ADR-0023 (architecture) and NEURA-645 epic (ledger).
@@ -74,6 +75,14 @@ changelog:
   author: abhirup
   change_type: updated
   summary: Added session text, session digests and the company-brain digest export.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-10-04'
+  author: abhirup
+  change_type: updated
+  summary: Added the jev repository attribution (migration 028) — the attribution source
+    ladder, flags, backfill and evaluation commands, rollback.
   content_changed: true
   reviewers: []
   related_pr: null
@@ -1411,9 +1420,10 @@ source of truth.
 ```
 telemetry_events (L0, raw)
   └─ hourly :57 projection ──► telemetry_session_text      (L1, migration 024)
-       └─ hourly :07 digests ──► telemetry_session_digests  (L2, migrations 025-027)
-            ├─ search, GET …/digest, get_session_digest, /transcripts UI
-            └─ GET /api/telemetry/export/digests ──► company-brain collector
+       ├─ hourly :07 digests ──► telemetry_session_digests  (L2, migrations 025-027)
+       │    ├─ search, GET …/digest, get_session_digest, /transcripts UI
+       │    └─ GET /api/telemetry/export/digests ──► company-brain collector
+       └─ hourly :12 jev ──► repo attribution (§9.7, migration 028)
 ```
 
 ### 9.1 Decisions this follows (locked 2026-10-03)
@@ -1744,6 +1754,119 @@ when 027 comes back reset both sides: clear the brain's
 `01-sources/code-sessions/` pages **and** the collector's cursor, then let the
 collector re-read from the beginning, which rebuilds exactly the families
 that still have a digest.
+
+### 9.7 Repository attribution with jev (migration 028)
+
+Deterministic attribution names a session's repository from where it ran and
+what it touched. It cannot name one for a session started in a multi-repo
+root (`~/code`, `~`, `~/data/code`, `/tmp`) or one whose events carry no cwd —
+on 2026-10-04 that was 767 of 1,061 human root Claude sessions, and the
+deterministic backfill (`scripts/backfill_telemetry_repo_attribution.py`)
+recovered none of them. The transcript still says what was worked on, so the
+jev evaluation model (`typesafe-ai/jev`, $0.042 / 1M input tokens, always zero
+data retention) is asked once per human session family. Code:
+`src/neura/telemetry/repo_attribution.py` (state, candidates, questions,
+decision), `repo_attribution_derivation.py` (job, writes, evaluation),
+`repo_catalog.py` (the candidate descriptions).
+
+**The attribution ladder** (`REPO_SOURCE_RANKS`): a strictly higher rank
+replaces a stored value, so jev only ever fills an empty slot and anything
+deterministic that arrives later replaces it.
+
+| Rank | `repo_source` | Evidence |
+|---|---|---|
+| 4 | `git_remote`, `git_context` | Git's own answer: the payload remote, or the daemon-resolved toplevel (017). |
+| 3 | `cwd_heuristic`, `mcp` | The launch directory's shape; an MCP-supplied repo. |
+| 2 | `file_paths` | The repo most of the session's touched files sit under. |
+| 1 | `jev` | Read from the transcript and the evidence below (028). |
+
+**What jev reads.** One state per family (about 7k tokens): an evidence block
+(launch directories, matched git checkouts with remote and branch, PRs /
+commits / branches with their repositories, deterministic attributions other
+members already have, the most-touched file paths with home directories
+shortened to `~`), the family digest's title and goal when there is one, and
+the redacted L1 transcript — human prompts, subagent briefs, compaction
+summaries and final assistant messages first. It is asked one versioned
+question set (`repo_attribution.v1`): `primary_repo`, a `choice` over at most
+15 candidates plus `none`, and `touched::<owner/name>`, a `boolean` per
+candidate. Candidates are every repository with an evidence hit (including a
+name mentioned in the text) and then the owner's most-used repositories, each
+with a one-line description; former names fold into the current one (`pepper`
+→ `platform`).
+
+**Decision rule** (constants in `repo_attribution.py`, re-tunable against the
+stored probabilities without new calls): primary = the top choice when its
+probability is ≥ `PRIMARY_MIN_P` = 0.6 and it is not `none`; secondaries =
+candidates whose `touched` probability is ≥ `SECONDARY_MIN_P` = 0.75, the
+primary excluded.
+
+**Writes — never over evidence.** Family sessions with no repository (or a
+`jev` one) get the primary with `repo_source='jev'` and a
+`telemetry_session_repos` row `role='primary'`, `source='jev'`,
+`confidence=p`. Those sessions and the root get one `role='secondary'` row per
+secondary (and the root, when its own deterministic repo differs, jev's
+primary as a secondary). A repository that already has a row from any other
+source is skipped; deterministic rows are never removed or changed. Earlier
+`jev` rows are replaced when a family is asked again. The digest's repo
+columns follow a root whose repo jev filled. The answer, every probability,
+the candidates and the coverage watermark are kept in
+`telemetry_session_repo_inference` (one row per family root and question-set
+version). Ingest treats a `jev` value as replaceable by every deterministic
+source, including the `file_paths` fallback, and a path-prefix `extra` takes
+over a `jev` secondary row.
+
+**Readers.** The repo facet (`GET /repos`), the session list's `?repo_key=`,
+the repo hub and team search count a session under every repository in
+`telemetry_session_repos` (any role, any source). `GET /sessions/{id}` returns
+`repo_source` and `also_touched` (non-primary repos with role, source and
+confidence); the session header shows "also touched …" and marks a `jev` repo
+"inferred". Not covered: `telemetry_fact_events.repo_name` (the `/agg/*`
+analytics) stays as ingest stamped it.
+
+| Setting | Default | Service | Effect |
+|---|---|---|---|
+| `TELEMETRY_REPO_INFERENCE_ENABLED` | **off** | `neura-worker` | The hourly job and the backfill. **Spends money.** While off the tick still runs the free upkeep. |
+| `TELEMETRY_REPO_INFERENCE_DAILY_TOKEN_BUDGET` | 2,000,000 | `neura-worker` | jev input tokens per UTC day, shared by the job and the backfill (≈ $0.08). |
+| `TELEMETRY_REPO_INFERENCE_MAX_FAMILIES` | 200 | `neura-worker` | Families per hourly run. |
+| `TELEMETRY_REPO_INFERENCE_IDLE_MINUTES` | 120 | `neura-worker` | How long a family must be quiet. |
+| `AI_GATEWAY_API_KEY`, `JEV_MODEL` | —, `typesafe-ai/jev` | `neura-worker` | Gateway key and model. |
+
+- **Job:** `process_repo_inference`, hourly at :12, behind
+  `TELEMETRY_ROLLUPS_ENABLED` and `TELEMETRY_REPO_INFERENCE_ENABLED`.
+  Eligibility is the digest job's (§9.3): a final, human-driven, idle family,
+  fully projected. A family is asked once per question-set version and again
+  only when L1 text arrives past its watermark. A rejected request backs off
+  exponentially (6 attempts until new activity); a refused key or a
+  gateway-wide outage stops the run without blaming anyone.
+- **Measure first, then backfill** (one script; the backfill is refused unless
+  the flag is set, except `--dry-run` and `--evaluate`):
+
+  ```bash
+  # Accuracy on N git-attributed families, jev with the evidence vs blind
+  # (transcript only). Writes nothing. 2 calls per family.
+  infisical run -- uv run python scripts/backfill_session_repo_attribution.py --evaluate 100 --verbose
+  infisical run -- uv run python scripts/backfill_session_repo_attribution.py --dry-run
+  infisical run -- uv run python scripts/backfill_session_repo_attribution.py --only-unattributed --limit 200
+  infisical run -- uv run python scripts/backfill_session_repo_attribution.py --max-tokens 30000000
+  infisical run -- uv run python scripts/backfill_session_repo_attribution.py --retry-failed
+  ```
+
+  `--evaluate` prints primary top-1 / top-2 accuracy, how often the threshold
+  decided and how precisely, and multi-repo precision / recall against the
+  deterministic labels, for both states. Exit 3 means the budget stopped the
+  run; exit 1 a failure, the lock, a gateway refusal or a read timeout.
+- **Rolling back 028:** unset `TELEMETRY_REPO_INFERENCE_ENABLED` to stop
+  spending. To remove 028 (from the current image first, as in §7.4):
+
+  ```bash
+  infisical run -- uv run alembic -c alembic_telemetry.ini downgrade 027_digest_export_feed
+  ```
+
+  The downgrade first removes everything the job wrote — `jev` session repos
+  go back to NULL, `jev` and `secondary` fan-out rows are deleted — then
+  narrows the CHECKs and drops the table and the `confidence` column.
+  Deterministic attribution is untouched; a re-upgrade plus a backfill
+  recreates the rest.
 
 ## Related
 
