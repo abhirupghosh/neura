@@ -12601,7 +12601,7 @@
       "chunk_hashes": [
         "7b3c23cfc102b3eb4ecdc25e1eebf68a5dabcc0599b4764b5696adf75b020f6b"
       ],
-      "content_hash": "ac14fde1102c436e155105bb4262eb72964623f13070b94d4b3689e9a6861139",
+      "content_hash": "1645efd3855ac9ce4274f325a8f74824644247a58e9e0c87bdbd190a2fb23584",
       "disclosure_group": "procedure",
       "doc_id": "runbooks.production-rollback",
       "doc_kind": "runbook",
@@ -12611,7 +12611,7 @@
       },
       "excerpt": "Runbook \u2014 Production Rollback Companion HTML: Scope Covers reverting a production Railway deploy that has degraded Neura's public surface \u2014 api, auth, frontend, or worker. Three rollback flavors exist (Railway redeploy previous, git revert, point in time DB restore) and they are not interchangeable : schema changing deploys can only be reversed by routing through [migration rollback][migration rollback] first. This r",
       "last_reviewed_at": "2026-05-23",
-      "last_updated": "2026-05-23",
+      "last_updated": "2026-10-04",
       "machine_summary": "Production rollback runbook covering Railway redeploy-previous-deployment flow, git revert + redeploy hotfix flow, database point-in-time restore flow, when Postgres state forbids rollback, smoke verification, and escalation.",
       "metadata_quality": {
         "inferred_from": [],
@@ -13151,7 +13151,7 @@
       "chunk_hashes": [
         "92b4850db807c2c18dfe4c01b0eb56d03c0c2f7ae2fa93a0fdd7bffcab255ef8"
       ],
-      "content_hash": "7a9e9df05faa4d7f8c56d5018a61c467d593d1c91776615f4f18562413d7d03c",
+      "content_hash": "5ea3185aba920b28828d38d1ecb873753501bcbbf0933db47bffa04477600a27",
       "disclosure_group": "procedure",
       "doc_id": "runbooks.smoke-mcp-tools",
       "doc_kind": "runbook",

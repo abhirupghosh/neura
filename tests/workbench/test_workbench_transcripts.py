@@ -852,6 +852,7 @@ def _digests_enabled(monkeypatch: pytest.MonkeyPatch, enabled: bool) -> None:
     [
         ("not_digestible", "will never get a digest"),
         ("disabled", "disabled on this deployment"),
+        ("failed", "has stopped trying"),
         ("pending", "Retry later"),
     ],
 )
@@ -877,10 +878,18 @@ async def test_get_session_digest_names_why_there_is_none(
     digests.missing_reason.assert_awaited_once_with(_ROOT, generation_enabled=False)
 
 
+def test_a_failed_digest_tells_the_agent_not_to_retry() -> None:
+    from neura.workbench.workbench_mcp import _DIGEST_MISSING_MESSAGES
+
+    message = _DIGEST_MISSING_MESSAGES["failed"]
+    assert "Do not retry" in message and "--retry-failed" in message
+    assert "Retry later" not in message
+
+
 def test_get_session_digest_description_lists_every_reason(mcp: Any) -> None:
     (tool,) = [t for t in mcp._tool_manager.list_tools() if t.name == "get_session_digest"]
     description = tool.description
-    for reason in ("unknown_session", "not_digestible", "disabled", "pending"):
+    for reason in ("unknown_session", "not_digestible", "disabled", "failed", "pending"):
         assert reason in description
     assert "open the transcript" not in description
 

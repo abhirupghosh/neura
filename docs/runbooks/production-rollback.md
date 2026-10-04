@@ -9,7 +9,7 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-23'
-last_updated: '2026-05-23'
+last_updated: '2026-10-04'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-08-21'
 review_cadence: 90d
@@ -45,6 +45,13 @@ metadata_quality:
   inferred_from: []
   review_required_fields: []
 changelog:
+- date: '2026-10-04'
+  author: claude-opus-5.5
+  change_type: updated
+  summary: Any added migration revision, additive or not, blocks a plain redeploy of the old image (its boot runs alembic upgrade head against a revision it does not know); downgrade from the current image first, then redeploy.
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-05-23'
   author: docs-overhaul-scaffolder
   change_type: created
@@ -267,6 +274,7 @@ layer immediately.
 | Date | Author | Change |
 |---|---|---|
 | 2026-05-23 | docs-overhaul-runbook-author | Authored content during Phase 2 of docs overhaul. |
+| 2026-10-04 | claude-opus-5.5 | Any added migration revision blocks a plain old-image redeploy; downgrade from the current image first. |
 
 [deploy]: production-deploy.md
 [migration-rollback]: migration-rollback.md

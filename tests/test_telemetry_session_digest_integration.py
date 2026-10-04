@@ -1044,3 +1044,129 @@ async def test_missing_reason_tells_never_from_not_yet(
     # one process's flag (the worker writes digests, not the API).
     await sdd.put_state(conn, sdd.STATE_LAST_RUN, m(0), {"status": "completed"})
     assert await digest_repo.missing_reason(human, generation_enabled=False) == "pending"
+
+
+def _rate_limited() -> GatewayChatError:
+    return GatewayChatError(
+        "chat failed after 3 attempts: chat transient status=429",
+        status=429,
+        transient=True,
+        cause=CAUSE_EXHAUSTED,
+        maybe_billed_attempts=0,
+        attempts=3,
+    )
+
+
+async def test_a_rate_limit_past_the_outage_cap_still_moves_the_family_back(
+    conn: asyncpg.Connection,
+) -> None:
+    seed = _Seeder(conn)
+    root, _ = await human_family(seed)
+    await project_all(conn)
+    # Out of outage deferrals, and due now.
+    await conn.execute(
+        "INSERT INTO telemetry_session_digest_state (family_root_session_id, attempts, "
+        "deferrals, last_attempt_at, next_attempt_at) "
+        "VALUES ($1::uuid, 0, $2, now() - interval '1 hour', now() - interval '1 s')",
+        root,
+        sdd.MAX_DEFERRALS,
+    )
+
+    stats = await run(conn, FakeClient(_rate_limited()))
+
+    assert stats["status"] == "gateway_unavailable" and stats["deferred"] == 1
+    assert stats["failed"] == 0
+    st = await conn.fetchrow(
+        "SELECT attempts, deferrals, rate_limits, next_attempt_at > now() AS later "
+        "FROM telemetry_session_digest_state WHERE family_root_session_id = $1::uuid",
+        root,
+    )
+    assert (st["attempts"], st["deferrals"], st["rate_limits"]) == (0, sdd.MAX_DEFERRALS, 1)
+    assert st["later"]
+    # Not due: the next run leaves it alone instead of hitting the 429 again.
+    client = FakeClient(_rate_limited())
+    assert (await run(conn, client))["deferred"] == 0 and client.calls == []
+
+
+async def test_repeated_rate_limits_double_the_wait_and_spare_the_outage_deferrals(
+    conn: asyncpg.Connection,
+) -> None:
+    seed = _Seeder(conn)
+    root, _ = await human_family(seed)
+    await project_all(conn)
+    for _ in range(sdd.MAX_DEFERRALS + 2):
+        await conn.execute(
+            "UPDATE telemetry_session_digest_state SET next_attempt_at = now() - interval '1 s'"
+        )
+        await sdd.defer_rate_limited(conn, root, "rate limited")
+    st = await conn.fetchrow(
+        "SELECT attempts, deferrals, rate_limits, "
+        "extract(epoch FROM next_attempt_at - now()) AS wait "
+        "FROM telemetry_session_digest_state WHERE family_root_session_id = $1::uuid",
+        root,
+    )
+    assert (st["attempts"], st["deferrals"]) == (0, 0)
+    assert st["rate_limits"] == sdd.MAX_DEFERRALS + 2
+    # 30 min doubling eight times reaches the one-day ceiling.
+    assert st["wait"] > (sdd.MAX_RETRY_MINUTES - 1) * 60
+
+    # A later gateway-wide outage still has every outage deferral left: the
+    # family is deferred, not charged an attempt.
+    assert await sdd.defer_family(conn, root, "outage") is True
+    st = await conn.fetchrow(
+        "SELECT attempts, deferrals FROM telemetry_session_digest_state "
+        "WHERE family_root_session_id = $1::uuid",
+        root,
+    )
+    assert (st["attempts"], st["deferrals"]) == (0, 1)
+
+
+async def test_missing_reason_says_failed_once_the_job_gave_up(
+    conn: asyncpg.Connection, repos: tuple[Any, Any]
+) -> None:
+    _, digest_repo = repos
+    seed = _Seeder(conn)
+    human, child = await human_family(seed)
+    await project_all(conn)
+    await sdd.put_state(conn, sdd.STATE_LAST_RUN, m(0), {"status": "completed"})
+
+    # Out of attempts, no activity since the last one: the hourly job is done.
+    await conn.execute(
+        "INSERT INTO telemetry_session_digest_state (family_root_session_id, attempts, "
+        "last_error, last_attempt_at, next_attempt_at) VALUES ($1::uuid, $2, 'x', now(), now())",
+        human,
+        sdd.MAX_ATTEMPTS,
+    )
+    assert await digest_repo.missing_reason(human, generation_enabled=True) == "failed"
+    assert await digest_repo.missing_reason(child, generation_enabled=True) == "failed"
+    # Below the cap it is still backing off: pending.
+    await conn.execute(
+        "UPDATE telemetry_session_digest_state SET attempts = $1", sdd.MAX_ATTEMPTS - 1
+    )
+    assert await digest_repo.missing_reason(human, generation_enabled=True) == "pending"
+    # At the cap, but with activity since the last attempt: eligible again.
+    await conn.execute(
+        "UPDATE telemetry_session_digest_state SET attempts = $1, last_attempt_at = $2",
+        sdd.MAX_ATTEMPTS,
+        m(-60),
+    )
+    assert await digest_repo.missing_reason(human, generation_enabled=True) == "pending"
+    await conn.execute("DELETE FROM telemetry_session_digest_state")
+
+    # A member whose projection failed past the L1 cap blocks the family.
+    from neura.telemetry.session_text_derivation import MAX_ATTEMPTS as L1_MAX_ATTEMPTS
+
+    await conn.execute(
+        "UPDATE telemetry_session_text_state SET last_error = 'boom', attempts = $2 "
+        "WHERE session_id = $1::uuid",
+        child,
+        L1_MAX_ATTEMPTS,
+    )
+    assert await digest_repo.missing_reason(human, generation_enabled=True) == "failed"
+    # Still inside the L1 retry window: pending.
+    await conn.execute(
+        "UPDATE telemetry_session_text_state SET attempts = $2 WHERE session_id = $1::uuid",
+        child,
+        L1_MAX_ATTEMPTS - 1,
+    )
+    assert await digest_repo.missing_reason(human, generation_enabled=True) == "pending"

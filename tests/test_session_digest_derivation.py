@@ -96,6 +96,7 @@ def wired(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         "store_error": None,
         "deferred": [],
         "defer_ok": True,
+        "rate_limited": [],
     }
 
     async def load_family(_conn: Any, root: str) -> sdd.FamilyInput | None:
@@ -121,8 +122,12 @@ def wired(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
             seen["deferred"].append((root, reason))
         return seen["defer_ok"]
 
+    async def defer_rate_limited(_conn: Any, root: str, reason: str) -> None:
+        seen["rate_limited"].append((root, reason))
+
     monkeypatch.setattr(sdd, "load_family", load_family)
     monkeypatch.setattr(sdd, "_defer_safely", defer)
+    monkeypatch.setattr(sdd, "_defer_rate_limited_safely", defer_rate_limited)
     monkeypatch.setattr(sdd, "spent_today", spent_today)
     monkeypatch.setattr(sdd, "add_spend", add_spend)
     monkeypatch.setattr(sdd, "store_digest", store_digest)
@@ -963,7 +968,8 @@ async def test_a_lone_rate_limited_family_is_deferred_not_failed(wired: dict[str
     more, result = await batch(Client(rate_limited()), ["a"])
     assert more is False and result.status == "gateway_unavailable"
     assert result.failed == 0 and result.deferred == 1 and wired["failures"] == []
-    assert [root for root, _ in wired["deferred"]] == ["a"]
+    # Its own write path: the outage deferral (and its cap) is never touched.
+    assert [root for root, _ in wired["rate_limited"]] == ["a"] and wired["deferred"] == []
 
 
 async def test_a_rate_limit_beside_a_success_defers_and_stops_the_run(
@@ -974,7 +980,7 @@ async def test_a_rate_limit_beside_a_success_defers_and_stops_the_run(
     more, result = await batch(client, ["a", "b"])
     assert more is False and result.gateway_error is not None
     assert result.digested == 1 and result.failed == 0 and result.deferred == 1
-    assert wired["failures"] == [] and [r for r, _ in wired["deferred"]] == ["a"]
+    assert wired["failures"] == [] and [r for r, _ in wired["rate_limited"]] == ["a"]
 
 
 async def test_a_rate_limit_past_max_deferrals_is_still_not_a_failure(
@@ -983,6 +989,8 @@ async def test_a_rate_limit_past_max_deferrals_is_still_not_a_failure(
     wired["defer_ok"] = False
     more, result = await batch(Client(rate_limited()), ["a"])
     assert more is False and result.failed == 0 and wired["failures"] == []
+    # Still moved back: a family past the outage cap keeps backing off on 429s.
+    assert [r for r, _ in wired["rate_limited"]] == ["a"]
 
 
 async def test_a_rate_limit_does_not_make_other_exhaustions_an_outage(
@@ -1073,3 +1081,125 @@ async def test_record_failure_safely_swallows_a_lock_timeout_and_reraises_a_dead
         await sdd._record_failure_safely(
             _FailingWriteConn(asyncpg.ConnectionDoesNotExistError("gone")), "a", "reason"
         )
+
+
+# ---------------------------------------------------------------- rate-limit deferrals
+
+
+async def test_defer_rate_limited_always_writes_and_never_touches_the_outage_count() -> None:
+    conn = FetchConn()
+    await sdd.defer_rate_limited(conn, "a", "chat failed after 3 attempts status=429")
+    (write,) = [e for e in conn.executed if "telemetry_session_digest_state" in e[0]]
+    sql = write[0]
+    # No cap read first (defer_family's SELECT ... FOR UPDATE): it always writes.
+    assert sql.startswith("INSERT")
+    # Its own counter doubles the wait; deferrals (the outage cap) and
+    # attempts (MAX_ATTEMPTS) are never incremented.
+    assert "rate_limits = ds.rate_limits + 1" in sql
+    assert "deferrals" not in sql and "attempts = ds.attempts" not in sql
+    assert "greatest(ds.next_attempt_at" in sql and "power(2, least(ds.rate_limits" in sql
+    assert write[1:] == (
+        "a",
+        "chat failed after 3 attempts status=429",
+        sdd.DEFER_BASE_MINUTES,
+        sdd.MAX_RETRY_MINUTES,
+    )
+
+
+async def test_defer_rate_limited_safely_swallows_a_lock_timeout_and_reraises_a_dead_conn() -> None:
+    await sdd._defer_rate_limited_safely(
+        _FailingWriteConn(asyncpg.LockNotAvailableError("lock timeout")), "a", "reason"
+    )
+    with pytest.raises(asyncpg.ConnectionDoesNotExistError):
+        await sdd._defer_rate_limited_safely(
+            _FailingWriteConn(asyncpg.ConnectionDoesNotExistError("gone")), "a", "reason"
+        )
+
+
+# ---------------------------------------------------------------- deadline after reads
+
+
+async def test_a_deadline_passed_during_the_family_reads_reserves_nothing(
+    wired: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = {"now": 0.0}
+    monkeypatch.setattr(sdd, "time", SimpleNamespace(monotonic=lambda: clock["now"]))
+
+    async def slow_load(_conn: Any, root: str) -> sdd.FamilyInput:
+        clock["now"] += 50.0  # each family read takes 50 s
+        return family(root)
+
+    monkeypatch.setattr(sdd, "load_family", slow_load)
+    client = Client(ok())
+    result = sdd.RunResult()
+    more = await sdd._process_batch(
+        "conn",
+        client,
+        cands("a", "b", "c", "d"),
+        result,
+        budget_tokens=10_000_000,
+        dry_run=False,
+        deadline=120.0,
+    )
+    # The deadline passed while reading: stopped, no reservation, no call.
+    assert more is False and client.calls == 0
+    assert wired["spend"] == [] and result.run_tokens == 0 and result.estimated_tokens == 0
+    assert wired["failures"] == [] and result.digested == 0
+
+
+async def test_a_deadline_still_ahead_after_the_reads_lets_the_batch_run(
+    wired: dict[str, Any],
+) -> None:
+    import time
+
+    client = Client(ok())
+    result = sdd.RunResult()
+    more = await sdd._process_batch(
+        "conn",
+        client,
+        cands("a"),
+        result,
+        budget_tokens=10_000_000,
+        dry_run=False,
+        deadline=time.monotonic() + 3600,
+    )
+    assert more is True and client.calls == 1 and result.digested == 1
+
+
+async def test_drive_hands_its_deadline_to_each_batch(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[Any] = []
+
+    async def list_candidates(_conn: Any, **_kw: Any) -> list[sdd.Candidate]:
+        return cands("a") if not seen else []
+
+    async def caught_up(_conn: Any, page: list[sdd.Candidate]) -> list[sdd.Candidate]:
+        return page
+
+    async def process(_conn: Any, _client: Any, _b: Any, _result: Any, **kw: Any) -> bool:
+        seen.append(kw.get("deadline"))
+        return True
+
+    monkeypatch.setattr(sdd, "list_candidates", list_candidates)
+    monkeypatch.setattr(sdd, "filter_caught_up", caught_up)
+    monkeypatch.setattr(sdd, "_process_batch", process)
+    import time
+
+    deadline = time.monotonic() + 3600
+    await sdd._drive("conn", None, **_drive_kw(deadline=deadline))
+    assert seen == [deadline]
+
+
+# ---------------------------------------------------------------- shared rules
+
+
+def test_the_job_and_the_reader_share_one_exclusion_rule() -> None:
+    from neura.db.repositories import telemetry_session_digest_repo as repo_module
+    from neura.telemetry import session_digest_rules as rules
+
+    assert sdd.EXCLUDED_CLASSES is rules.EXCLUDED_CLASSES
+    assert sdd.STATE_LAST_RUN is rules.STATE_LAST_RUN
+    assert sdd.MAX_ATTEMPTS is rules.MAX_ATTEMPTS
+    assert rules.excluded_root_sql("c.root", "$4") in sdd._CANDIDATES_SQL
+    assert rules.has_human_sql("c.root") in sdd._CANDIDATES_SQL
+    assert rules.excluded_root_sql("r.root", "%s") in repo_module._MISSING_REASON_SQL
+    assert rules.has_human_sql("r.root") in repo_module._MISSING_REASON_SQL

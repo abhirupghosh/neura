@@ -45,7 +45,7 @@ tables). The rule:
 - Legacy rows may already have lost structure: read-time redaction assumes the
   weakest shape.
 
-### Decide whether a failure is the item's or its dependency's (BUG-017, 018, 019)
+### Decide whether a failure is the item's or its dependency's (BUG-017, 018, 019, 020)
 
 A queue that blames every failure on the item it was processing turns one
 dependency outage into a backlog of give-ups; one that blames every failure on
@@ -58,12 +58,28 @@ the dependency lets a single poisoned item stop every run. The rule:
   dependency's only when nothing else got through and several failed the same
   way; otherwise the item's.
 - Even the dependency's failures must move the items back (without counting
-  an attempt), capped, so the same items cannot hold the front of the queue.
+  an attempt), so the same items cannot hold the front of the queue. An
+  outage deferral is capped (past the cap it counts as an attempt); a
+  capacity refusal (429) is never an attempt and never capped, so it keeps
+  its own counter and always moves the item back, doubling to a ceiling.
+  Two kinds of deferral never share one counter: the uncapped kind would use
+  up the capped kind's allowance, and past the cap would stop moving at all.
 - Spend is reserved when committed and settled per call, whatever the outcome.
 
 ## Entries
 
 <!-- New entries go below this line. Keep newest at the top. -->
+
+### BUG-020: A 429 shared the outage-deferral counter and stopped backing off past its cap; usage, midnight, digest coverage and dry-run gaps in the digest job
+- **Date**: 2026-10-04
+- **Commit**: d42457fb (round 4) and `fix(review): S3 round-5` (`feat/transcripts-session-digests`)
+- **File(s)**: `src/neura/telemetry/{gateway_chat,session_digest_derivation,session_digest_rules}.py`, `src/neura/db/migrations_telemetry/versions/025_session_digests.py`, `src/neura/db/repositories/{telemetry_session_digest_repo,telemetry_session_text_repo}.py`, `src/neura/server/api_telemetry.py`, `src/neura/workbench/workbench_mcp.py`, `frontend/src/lib/api/telemetry.ts`, `frontend/src/app/(dashboard)/transcripts/_components/family-search-results.tsx`, `docs/runbooks/production-rollback.{md,html}`
+- **Root cause**: Round 4: an answer with no usage block (or other field names, or zero prompt tokens) settled its reservation to 0, so unreported spend left the ledger. An exhausted 429 counted as an outage or as the family's failure, even though a 429 is the shared key's capacity. The token cap was checked only against today's ledger, so a backfill that crossed UTC midnight got a second allowance. Digests stored under an older redaction version were left out of search, but coverage still said `complete`. A dry run's family read timeout wrote a failure. Round 5: round 4's 429 fix reused `defer_family`, which bumps the shared `deferrals` counter and writes nothing once that counter reaches `MAX_DEFERRALS`. After about six 429 hours a family stopped moving back: it was eligible, sorted first and hit the 429 every hour, which stopped every run (BUG-019's stuck queue again). It also used up the outage deferrals, so a later outage charged it a real attempt. `_drive` checked the deadline before a batch's family reads, which can take minutes, so calls could start too late and be cancelled by arq mid-flight. The frontend dropped `stale_digests` and gave no reason for "Results may be incomplete". `missing_reason` said `pending` for families the job had given up on (`MAX_ATTEMPTS` with no activity since, or a member past the L1 retry cap), and the repository imported the job driver to read its exclusion rules.
+- **Fix**: Round 4: unreported usage counts the answering attempt as maybe-billed. An exhausted 429 is a capacity deferral that stops the run. The cap bounds `max(today, run_tokens)`. `stale_digests` makes the scan `partial`. A dry run only counts a read timeout. Round 5: a `rate_limits` column (025, unshipped) and `defer_rate_limited` always write and double from `DEFER_BASE_MINUTES` to `MAX_RETRY_MINUTES` on their own counter, with no cap. `deferrals` and `MAX_DEFERRALS` now mean gateway outages only. `_process_batch` checks the deadline again after the reads and before reserving. The UI names re-redacting digests in the notice and in the empty state. `missing_reason` returns `failed` for both give-up cases, and the MCP tool says not to retry and points to `--retry-failed`. `EXCLUDED_CLASSES`, `STATE_LAST_RUN`, `MAX_ATTEMPTS` and the exclusion and human-prompt SQL predicates live in `session_digest_rules`, used by both the job and the repository. The rollback runbook got its changelog, `last_updated` and HTML twin.
+- **Lesson**: A capped counter and an uncapped rule cannot share state. Once a fix exempts one failure kind from a cap, give it its own counter and write path, and test the path past the cap. A wall-clock budget check belongs right before the expensive, uncancellable step, not before the reads that come first. When the backend adds a coverage field, the client that renders coverage has to read it in the same change. An "it isn't ready yet" answer must check every way the job can give up for good.
+- **Triggered by**: ce-code-review S3 rounds 4 and 5 (correctness, ce-learnings-researcher, kieran-python, kieran-typescript, testing, adversarial, maintainability, project-standards).
+- **Tags**: telemetry, digests, reliability, llm, spend, rate-limit, mcp, frontend, docs
+- **Issue**: none
 
 ### BUG-019: Retry exhaustion stopped every run as an outage, uniform 4xx and timeouts walked the backlog into give-up, and the candidate read was unbounded
 - **Date**: 2026-10-04

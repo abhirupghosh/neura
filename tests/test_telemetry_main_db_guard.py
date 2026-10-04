@@ -57,6 +57,10 @@ ALLOWLISTED_MODULES: frozenset[str] = frozenset(
         # L1 session-text search: bound to the telemetry pool in bootstrap;
         # joins telemetry_events for the matched event's id and raw tail.
         "src/neura/db/repositories/telemetry_session_text_repo.py",
+        # L2 session digests: bound to the telemetry pool in bootstrap;
+        # missing_reason reads telemetry_sessions.last_event_at for the
+        # family's last activity, as the digest job's candidate query does.
+        "src/neura/db/repositories/telemetry_session_digest_repo.py",
         # ProductivityRepository is bound to the telemetry pool in bootstrap; its insights
         # full-text read (prompt_event_rows) selects page-bounded telemetry_events rows.
         # The main-DB ProductivityGithubRepository in the same file never names them.

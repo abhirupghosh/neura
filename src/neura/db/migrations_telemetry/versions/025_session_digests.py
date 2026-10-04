@@ -37,7 +37,9 @@ Tables:
   ``attempts``, ``last_error`` (never model output or prompt text) and
   ``next_attempt_at`` (exponential backoff), so a broken family cannot spend
   the daily token budget hour after hour. ``deferrals`` counts tries that a
-  gateway-wide failure pushed back without counting an attempt.
+  gateway-wide failure pushed back without counting an attempt (capped: past
+  the cap a deferral counts as an attempt); ``rate_limits`` counts tries a
+  429 pushed back (never an attempt, never capped — it only doubles the wait).
 
 Every statement here runs in Alembic's one migration transaction, so the
 tables, their indexes, the foreign keys and the ``alembic_version`` stamp
@@ -235,6 +237,13 @@ def upgrade() -> None:
             nullable=False,
             server_default=zero,
             comment="Tries a gateway-wide failure deferred (no attempt counted).",
+        ),
+        sa.Column(
+            "rate_limits",
+            sa.Integer(),
+            nullable=False,
+            server_default=zero,
+            comment="Tries a 429 deferred (no attempt counted, no cap; doubles the wait).",
         ),
         sa.Column(
             "last_error",

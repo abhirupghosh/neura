@@ -9,7 +9,7 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-23'
-last_updated: '2026-05-23'
+last_updated: '2026-10-04'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-08-21'
 review_cadence: 90d
@@ -45,6 +45,13 @@ metadata_quality:
   inferred_from: []
   review_required_fields: []
 changelog:
+- date: '2026-10-04'
+  author: claude-opus-5.5
+  change_type: updated
+  summary: Any added migration revision, additive or not, blocks a plain redeploy of the old image (its boot runs alembic upgrade head against a revision it does not know); downgrade from the current image first, then redeploy.
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-05-23'
   author: docs-overhaul-scaffolder
   change_type: created
@@ -76,7 +83,7 @@ summary: Runbook for rolling back a failed Neura production deploy via Railway r
 <h2>Rollback flavors</h2>
 <ol>
 <li><strong>Bad code, no schema change</strong> — Railway "Redeploy previous deployment". Reversible.</li>
-<li><strong>Bad code, includes schema change</strong> — route through <a href="migration-rollback.md">migration-rollback</a> first, then redeploy.</li>
+<li><strong>Bad code, includes schema change</strong> — any added migration revision, additive or not, blocks a plain redeploy of the old image (its boot runs <code>alembic upgrade head</code> and refuses a revision it does not know). Downgrade from the current image through <a href="migration-rollback.md">migration-rollback</a> first, then redeploy.</li>
 <li><strong>Data corruption / RLS bypass</strong> — SEV-1; point-in-time restore + DATABASE_URL swap. Security incident.</li>
 </ol>
 </body>

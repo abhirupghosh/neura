@@ -145,6 +145,7 @@ function FamilySearchResultsBody({
   const coverage: SearchCoverage = {
     staleSessions: Math.max(0, ...responses.map((p) => p.stale_sessions ?? 0)),
     pendingSessions: Math.max(0, ...responses.map((p) => p.pending_sessions ?? 0)),
+    staleDigests: Math.max(0, ...responses.map((p) => p.stale_digests ?? 0)),
     capped: responses.some((p) => p.capped === true),
     indexedThrough: responses.find((p) => p.indexed_through)?.indexed_through ?? null,
   };
@@ -202,7 +203,11 @@ function FamilySearchResultsBody({
             : incomplete
               ? coverage.capped
                 ? `No matches for “${query}” among the messages ranked — add a word to narrow it.`
-                : `No matches for “${query}” yet — some sessions are not indexed yet.`
+                : coverage.staleSessions === 0 &&
+                    coverage.pendingSessions === 0 &&
+                    coverage.staleDigests > 0
+                  ? `No matches for “${query}” yet — some session digests are being re-redacted under newer rules.`
+                  : `No matches for “${query}” yet — some sessions are not indexed yet.`
               : narrowed
                 ? `No messages match “${query}” with these filters.`
                 : `No messages match “${query}”.`;
@@ -314,6 +319,7 @@ function TimedOutNotice({ onRetry }: { onRetry: () => void }) {
 interface SearchCoverage {
   staleSessions: number;
   pendingSessions: number;
+  staleDigests: number;
   capped: boolean;
   indexedThrough: string | null;
 }
@@ -325,7 +331,8 @@ function plural(n: number, one: string, many: string): string {
 /**
  * The search could not see everything in its scope: sessions re-indexing
  * under newer redaction rules, sessions with activity the hourly indexing has
- * not reached (or never indexed), or more matches than one search ranks.
+ * not reached (or never indexed), session digests awaiting re-redaction, or
+ * more matches than one search ranks.
  * Hits shown are real; a miss is not proof of absence.
  */
 function IndexingNotice({ coverage }: { coverage: SearchCoverage }) {
@@ -341,6 +348,11 @@ function IndexingNotice({ coverage }: { coverage: SearchCoverage }) {
   if (coverage.pendingSessions > 0) {
     reasons.push(
       `${plural(coverage.pendingSessions, "session has", "sessions have")} activity not indexed yet`,
+    );
+  }
+  if (coverage.staleDigests > 0) {
+    reasons.push(
+      `${plural(coverage.staleDigests, "session digest is", "session digests are")} being re-redacted under newer rules`,
     );
   }
   const indexedAt = coverage.indexedThrough ? new Date(coverage.indexedThrough) : null;

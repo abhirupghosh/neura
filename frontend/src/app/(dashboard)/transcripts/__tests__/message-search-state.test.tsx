@@ -582,6 +582,48 @@ describe("cross-session search — index catching up", () => {
     expect(notice?.textContent).toContain("indexed hourly");
   });
 
+  it("names session digests awaiting re-redaction", async () => {
+    await searchWith({
+      hits: [makeHit()],
+      next_cursor: null,
+      body_scan: "partial",
+      stale_sessions: 0,
+      pending_sessions: 0,
+      stale_digests: 2,
+      capped: false,
+      total: 1,
+    });
+
+    const notice = container.querySelector(
+      "[data-testid='transcripts-message-search-indexing']",
+    );
+    expect(notice?.textContent).toContain(
+      "2 session digests are being re-redacted under newer rules",
+    );
+    expect(notice?.textContent).not.toContain("re-indexed");
+    expect(notice?.textContent).not.toContain("not indexed yet");
+  });
+
+  it("an empty digest-only gap blames the digests, not unindexed sessions", async () => {
+    await searchWith({
+      hits: [],
+      next_cursor: null,
+      body_scan: "partial",
+      stale_sessions: 0,
+      pending_sessions: 0,
+      stale_digests: 1,
+    });
+
+    const notice = container.querySelector(
+      "[data-testid='transcripts-message-search-indexing']",
+    );
+    expect(notice?.textContent).toContain("1 session digest is being re-redacted");
+    const empty = container.querySelector("[data-testid='transcripts-message-search-empty']");
+    expect(empty?.textContent).toContain("session digests are being re-redacted");
+    expect(empty?.textContent).not.toContain("not indexed yet");
+    expect(empty?.textContent).not.toContain("No messages match");
+  });
+
   it("says a capped query matched more than one search ranks", async () => {
     await searchWith({ hits: [], next_cursor: null, body_scan: "partial", capped: true });
 

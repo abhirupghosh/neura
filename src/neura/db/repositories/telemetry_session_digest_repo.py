@@ -5,7 +5,8 @@ A digest is one page per human session family, keyed by the family root;
 here: the digest of the family a session belongs to (any member resolves to
 its root through the L1 state row), the titles of digests whose root is in a
 list of sessions (session lists label root rows with them), and why a family
-has no digest (:meth:`TelemetrySessionDigestRepository.missing_reason`).
+has no digest (:meth:`TelemetrySessionDigestRepository.missing_reason`, by the
+job's own rules in :mod:`neura.telemetry.session_digest_rules`).
 Cross-session search reads digests inside its own ranking statement
 (:mod:`neura.db.repositories.telemetry_session_text_repo`).
 
@@ -29,6 +30,14 @@ from neura.db.repositories.base import BaseRepository
 from neura.db.repositories.telemetry_repo import _is_undefined_table
 from neura.telemetry.redaction import REDACTION_VERSION
 from neura.telemetry.session_digest import decode_digest_json, scrub_stored_digest
+from neura.telemetry.session_digest_rules import (
+    EXCLUDED_CLASSES,
+    MAX_ATTEMPTS,
+    STATE_LAST_RUN,
+    excluded_root_sql,
+    has_human_sql,
+)
+from neura.telemetry.session_text_derivation import MAX_ATTEMPTS as L1_MAX_ATTEMPTS
 
 logger = structlog.get_logger(__name__)
 
@@ -39,6 +48,42 @@ _DIGEST_COLUMNS = (
     "d.prompt_version, d.redaction_version, d.input_tokens, d.output_tokens, "
     "d.source_watermark, d.source_units, d.source_sessions, d.family_started_at, "
     "d.family_last_activity_at, d.generated_at"
+)
+
+
+#: The flags :meth:`TelemetrySessionDigestRepository.missing_reason` decides
+#: from, for one session's family. The exclusion and human-prompt predicates
+#: are the job's own (:mod:`neura.telemetry.session_digest_rules`).
+#:
+#: ``gave_up``: the job has failed the family :data:`MAX_ATTEMPTS` times and
+#: stopped trying — and, as in its candidate query, the family has had no
+#: activity since the last attempt (activity would make it eligible again).
+#: ``member_blocked``: a member's L1 projection failed past its own retry cap
+#: (``session_text_derivation.MAX_ATTEMPTS``); the job never digests a family
+#: with a failed member, and the L1 retry queue has given up on it.
+#:
+#: Parameters: session id twice, excluded classes twice, digest attempt cap,
+#: L1 attempt cap, the job's last-run state key.
+_MISSING_REASON_SQL = (
+    "WITH r AS (SELECT coalesce((SELECT st.family_root_session_id "
+    "FROM telemetry_session_text_state st WHERE st.session_id = %s::uuid), "
+    "%s::uuid) AS root) "
+    "SELECT EXISTS (SELECT 1 FROM telemetry_session_text_state st "
+    "WHERE st.session_id = r.root) AS projected, "
+    f"{excluded_root_sql('r.root', '%s')} AS excluded, "
+    f"{has_human_sql('r.root')} AS has_human, "
+    "EXISTS (SELECT 1 FROM telemetry_session_digest_state ds "
+    "WHERE ds.family_root_session_id = r.root AND ds.attempts >= %s "
+    "AND NOT coalesce((SELECT greatest(max(s.last_event_at), "
+    "(SELECT max(t.occurred_at) FROM telemetry_session_text t "
+    "WHERE t.family_root_session_id = r.root)) "
+    "FROM telemetry_session_text_state fs JOIN telemetry_sessions s ON s.id = fs.session_id "
+    "WHERE fs.family_root_session_id = r.root) > ds.last_attempt_at, false)) AS gave_up, "
+    "EXISTS (SELECT 1 FROM telemetry_session_text_state fs "
+    "WHERE fs.family_root_session_id = r.root AND fs.last_error IS NOT NULL "
+    "AND fs.attempts >= %s) AS member_blocked, "
+    "(EXISTS (SELECT 1 FROM telemetry_session_digests) OR EXISTS (SELECT 1 FROM "
+    "telemetry_productivity_state WHERE key = %s)) AS job_ran FROM r"
 )
 
 
@@ -101,42 +146,37 @@ class TelemetrySessionDigestRepository(BaseRepository):
         return out
 
     async def missing_reason(self, session_id: str, *, generation_enabled: bool) -> str:
-        """Why ``session_id``'s family has no digest: one of the three reasons below.
+        """Why ``session_id``'s family has no digest: one of the four reasons below.
 
         * ``not_digestible`` — the family will never get one under the job's
           rules: its root is classed headless or a subagent
-          (:data:`~neura.telemetry.session_digest_derivation.EXCLUDED_CLASSES`),
+          (:data:`~neura.telemetry.session_digest_rules.EXCLUDED_CLASSES`),
           or its projected text holds no human prompt.
         * ``disabled`` — nothing on this database writes digests: no digest
           exists and the job has never recorded a run, and this process has
           generation switched off. Decided from data first because the API
           and the worker that writes digests are separate processes.
+        * ``failed`` — the job has stopped trying: its digest failed
+          :data:`~neura.telemetry.session_digest_rules.MAX_ATTEMPTS` times
+          with no activity since, or a member's projection failed past the
+          L1 retry cap (a family with a failed member is never digested).
+          Retrying will not help; new activity in the family, or an operator
+          re-running the backfills (``backfill_session_digests.py
+          --retry-failed``, ``backfill_session_text.py``), might.
         * ``pending`` — otherwise: the family is waiting to go idle, for the
           projection, or for its turn (or its last try failed and it is
           backing off).
         """
-        from neura.telemetry.session_digest_derivation import EXCLUDED_CLASSES, STATE_LAST_RUN
-
         try:
             rows = await self._execute(
-                "WITH r AS (SELECT coalesce((SELECT st.family_root_session_id "
-                "FROM telemetry_session_text_state st WHERE st.session_id = %s::uuid), "
-                "%s::uuid) AS root) "
-                "SELECT EXISTS (SELECT 1 FROM telemetry_session_text_state st "
-                "WHERE st.session_id = r.root) AS projected, "
-                "(EXISTS (SELECT 1 FROM telemetry_prompt_quality_sessions q "
-                "WHERE q.session_id = r.root AND q.session_class = ANY(%s::text[])) "
-                "OR EXISTS (SELECT 1 FROM telemetry_fact_productivity_sessions q "
-                "WHERE q.session_id = r.root AND q.session_class = ANY(%s::text[]))) AS excluded, "
-                "EXISTS (SELECT 1 FROM telemetry_session_text t "
-                "WHERE t.family_root_session_id = r.root AND t.speaker = 'human') AS has_human, "
-                f"(EXISTS (SELECT 1 FROM {self.TABLE}) OR EXISTS (SELECT 1 FROM "
-                "telemetry_productivity_state WHERE key = %s)) AS job_ran FROM r",
+                _MISSING_REASON_SQL,
                 (
                     session_id,
                     session_id,
                     list(EXCLUDED_CLASSES),
                     list(EXCLUDED_CLASSES),
+                    MAX_ATTEMPTS,
+                    L1_MAX_ATTEMPTS,
                     STATE_LAST_RUN,
                 ),
             )
@@ -149,4 +189,6 @@ class TelemetrySessionDigestRepository(BaseRepository):
             return "not_digestible"
         if not generation_enabled and not row.get("job_ran"):
             return "disabled"
+        if row.get("gave_up") or row.get("member_blocked"):
+            return "failed"
         return "pending"

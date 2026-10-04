@@ -52,8 +52,10 @@ decided per batch, once every call in it has settled
   or model error type): the gateway's, whatever else happened — and so are
   the ambiguous failures below in the same batch;
 * retries ran out on a 429 (rate limited — the key is shared): a capacity
-  deferral whatever else happened, never counted against the family, even
-  past :data:`MAX_DEFERRALS`, and the run stops;
+  deferral whatever else happened, and the run stops. It is never counted
+  against the family and has its own count (``rate_limits``), so it always
+  moves the family back — doubling from :data:`DEFER_BASE_MINUTES` to a day,
+  with no cap on how often — and never uses up the outage deferrals below;
 * retries ran out, or a request was sent and never answered (a timeout), or
   the gateway rejected the request (another 4xx): the gateway's only when no
   call in the batch got an answer and at least two failed the same way — for
@@ -117,7 +119,6 @@ from neura.telemetry.gateway_chat import (
     worst_call_seconds,
 )
 from neura.telemetry.jev import safe_error
-from neura.telemetry.productivity import HEADLESS_CLASSES, SUBAGENT_CLASSES
 from neura.telemetry.productivity_derivation import db_now, get_state, put_state
 from neura.telemetry.redacted_cut import drop_partial_token
 from neura.telemetry.redaction import REDACTION_VERSION, redact
@@ -140,6 +141,13 @@ from neura.telemetry.session_digest import (
     render_markdown,
     scrub_stored_digest,
 )
+from neura.telemetry.session_digest_rules import (
+    EXCLUDED_CLASSES,
+    MAX_ATTEMPTS,
+    STATE_LAST_RUN,
+    excluded_root_sql,
+    has_human_sql,
+)
 from neura.telemetry.session_text import RULE_VERSION
 from neura.telemetry.session_text_derivation import (
     REAL_START,
@@ -152,9 +160,10 @@ logger = structlog.get_logger(__name__)
 LOCK_KEY = "neura.session_digest"
 #: ``{"day": "YYYY-MM-DD", "tokens": n, "calls": n}`` — today's spend (UTC).
 STATE_DAILY_SPEND = "session_digest.daily_spend"
-STATE_LAST_RUN = "session_digest.last_run"
-#: Root session classes never digested (headless runs and subagent transcripts).
-EXCLUDED_CLASSES: tuple[str, ...] = tuple(sorted(HEADLESS_CLASSES | SUBAGENT_CLASSES))
+# STATE_LAST_RUN, EXCLUDED_CLASSES and MAX_ATTEMPTS live in
+# neura.telemetry.session_digest_rules (re-exported here): the digest
+# repository explains a missing digest by the same rules without importing
+# this module.
 #: Model calls in flight at once.
 CONCURRENCY = 4
 #: Families one incremental run digests.
@@ -173,16 +182,16 @@ RATE_LIMITED_STATUS = 429
 READ_STATEMENT_TIMEOUT = "60s"
 #: The index the candidate query cannot do without (migration 026).
 STATE_FAMILY_INDEX = "ix_telemetry_session_text_state_family"
-#: Failed attempts after which the hourly job stops trying a family
-#: (``scripts/backfill_session_digests.py --retry-failed`` still does).
-MAX_ATTEMPTS = 6
 #: Backoff after the n-th failure: ``RETRY_BASE_MINUTES * 2**(n-1)``, capped.
 RETRY_BASE_MINUTES = 60
 MAX_RETRY_MINUTES = 24 * 60
 #: A family deferred by a gateway-wide failure waits
 #: ``DEFER_BASE_MINUTES * 2**(n-1)`` (capped like failures) before its next
 #: try, without an attempt counted; its ``MAX_DEFERRALS + 1``-th deferral is
-#: recorded as a failure instead.
+#: recorded as a failure instead. A family rate limited for the n-th time
+#: waits the same ``DEFER_BASE_MINUTES * 2**(n-1)``, counted separately
+#: (``rate_limits``) and never capped: a 429 is never an attempt, and never
+#: uses up the outage deferrals either.
 DEFER_BASE_MINUTES = 30
 MAX_DEFERRALS = 6
 #: Stale-redaction digests re-scrubbed per run.
@@ -356,12 +365,8 @@ WHERE NOT f.unsettled
   AND (ds.family_root_session_id IS NULL OR $11
        OR (ds.attempts < $3 AND ds.next_attempt_at <= clock_timestamp())
        OR f.last_activity_at > ds.last_attempt_at)
-  AND NOT EXISTS (SELECT 1 FROM telemetry_prompt_quality_sessions q
-                  WHERE q.session_id = c.root AND q.session_class = ANY($4::text[]))
-  AND NOT EXISTS (SELECT 1 FROM telemetry_fact_productivity_sessions q
-                  WHERE q.session_id = c.root AND q.session_class = ANY($4::text[]))
-  AND EXISTS (SELECT 1 FROM telemetry_session_text t
-              WHERE t.family_root_session_id = c.root AND t.speaker = 'human')
+  AND NOT {excluded}
+  AND {has_human}
   AND (d.family_root_session_id IS NULL
        OR ($9 AND d.prompt_version <> $10)
        OR EXISTS (SELECT 1 FROM telemetry_session_text t
@@ -374,7 +379,7 @@ WHERE NOT f.unsettled
           < ($12::boolean, $6::timestamptz, $7::uuid))
 ORDER BY (d.family_root_session_id IS NULL) DESC, f.last_activity_at DESC, c.root DESC
 LIMIT $5
-"""
+""".format(excluded=excluded_root_sql("c.root", "$4"), has_human=has_human_sql("c.root"))
 
 
 async def list_candidates(
@@ -925,6 +930,51 @@ async def defer_family(conn: Any, root_id: str, reason: str) -> bool:
     return True
 
 
+async def defer_rate_limited(conn: Any, root_id: str, reason: str) -> None:
+    """Move a rate-limited family's next try back, counting neither an attempt nor a deferral.
+
+    Always writes, however often the family has been rate limited: its own
+    ``rate_limits`` count doubles the wait (``DEFER_BASE_MINUTES`` up to
+    :data:`MAX_RETRY_MINUTES`), so a family whose request keeps meeting a 429
+    (a per-request token-rate refusal on a large prompt) drops back to one try
+    a day rather than holding the front of the queue and stopping every run.
+    ``deferrals`` is left alone, so the outage cap (:data:`MAX_DEFERRALS`)
+    still means outages only. A success deletes the row.
+    """
+    async with conn.transaction():
+        await bound_write_transaction(conn)
+        await conn.execute(
+            "INSERT INTO telemetry_session_digest_state AS ds "
+            "(family_root_session_id, attempts, rate_limits, last_error, last_attempt_at, "
+            "next_attempt_at) VALUES ($1::uuid, 0, 1, $2, clock_timestamp(), "
+            "clock_timestamp() + make_interval(mins => $3)) "
+            "ON CONFLICT (family_root_session_id) DO UPDATE SET "
+            "rate_limits = ds.rate_limits + 1, "
+            "last_error = EXCLUDED.last_error, last_attempt_at = EXCLUDED.last_attempt_at, "
+            "next_attempt_at = greatest(ds.next_attempt_at, clock_timestamp() + "
+            "make_interval(mins => least($4, $3 * power(2, least(ds.rate_limits, 30)))::int))",
+            root_id,
+            reason[:500],
+            DEFER_BASE_MINUTES,
+            MAX_RETRY_MINUTES,
+        )
+
+
+async def _defer_rate_limited_safely(conn: Any, root_id: str, reason: str) -> None:
+    """:func:`defer_rate_limited`, logged rather than raised unless the connection died.
+
+    A failed write leaves the family eligible; the run stops on the 429 anyway.
+    """
+    try:
+        await defer_rate_limited(conn, root_id, reason)
+    except Exception as exc:
+        if is_connection_error(exc):
+            raise
+        logger.warning(
+            "session_digest.defer_rate_limited_failed", root=root_id, error=type(exc).__name__
+        )
+
+
 async def _defer_safely(conn: Any, root_id: str, reason: str) -> bool:
     """:func:`defer_family`, logged rather than raised unless the connection died.
 
@@ -1233,10 +1283,11 @@ async def _resolve_failures(
             continue
         if _is_rate_limited(f.error):
             # Rate limited (the key is shared with other callers): a capacity
-            # deferral whatever the rest of the batch did, never an attempt —
-            # not even past MAX_DEFERRALS — and the run stops, since every
-            # further call would meet the same limit.
-            await _defer_safely(conn, root_id, f.reason)
+            # deferral whatever the rest of the batch did — never an attempt,
+            # and on its own counter, so it neither stops backing off past
+            # MAX_DEFERRALS nor uses up the outage deferrals — and the run
+            # stops, since every further call would meet the same limit.
+            await _defer_rate_limited_safely(conn, root_id, f.reason)
             result.deferred += 1
             stop_reason = stop_reason or f.reason
             logger.warning("session_digest.rate_limited", root=root_id, reason=f.reason)
@@ -1262,8 +1313,15 @@ async def _process_batch(
     *,
     budget_tokens: int,
     dry_run: bool,
+    deadline: float | None = None,
 ) -> bool:
-    """Digest one batch; ``False`` once the token budget or the gateway stops the run.
+    """Digest one batch; ``False`` once the deadline, the token budget or the gateway stops it.
+
+    The family reads come first and can take a while (each statement up to
+    :data:`READ_STATEMENT_TIMEOUT`), so ``deadline`` is checked again after
+    them: a batch whose reads ran past it reserves nothing and calls nobody,
+    leaving its families eligible for the next run, rather than starting calls
+    that the job's timeout would cancel mid-flight.
 
     The batch's estimate is reserved in the ledger before any call goes out;
     each call settles its own reservation as it completes (the calls run
@@ -1296,6 +1354,9 @@ async def _process_batch(
         result.estimated_tokens += sum(p.estimate for p in prepared)
         result.planned += len(prepared)
         return True
+    if deadline is not None and time.monotonic() >= deadline:
+        logger.info("session_digest.deadline_after_reads", families=len(prepared))
+        return False
     day, spent = await spent_today(conn)
     # The cap bounds today's ledger and this run alike: the ledger starts
     # again at 0 when the UTC day turns, the run's own spend does not.
@@ -1387,7 +1448,13 @@ async def _drive(
             batch = ready[i : i + CONCURRENCY][: max_digests - started]
             started += len(batch)
             if not await _process_batch(
-                conn, client, batch, result, budget_tokens=budget_tokens, dry_run=dry_run
+                conn,
+                client,
+                batch,
+                result,
+                budget_tokens=budget_tokens,
+                dry_run=dry_run,
+                deadline=deadline,
             ):
                 return result, True
             if progress is not None:

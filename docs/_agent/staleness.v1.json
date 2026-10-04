@@ -3301,7 +3301,7 @@
       "review_due_at": "2026-08-21"
     },
     {
-      "content_hash": "ac14fde1102c436e155105bb4262eb72964623f13070b94d4b3689e9a6861139",
+      "content_hash": "1645efd3855ac9ce4274f325a8f74824644247a58e9e0c87bdbd190a2fb23584",
       "doc_id": "runbooks.production-rollback",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -3443,7 +3443,7 @@
       "review_due_at": "2026-08-21"
     },
     {
-      "content_hash": "7a9e9df05faa4d7f8c56d5018a61c467d593d1c91776615f4f18562413d7d03c",
+      "content_hash": "5ea3185aba920b28828d38d1ecb873753501bcbbf0933db47bffa04477600a27",
       "doc_id": "runbooks.smoke-mcp-tools",
       "embedding_coverage": {
         "expected_chunks": 1,

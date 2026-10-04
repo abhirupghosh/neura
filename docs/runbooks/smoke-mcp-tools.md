@@ -307,6 +307,7 @@ per-user tokens are accepted.
 | Date | Author | Change |
 |---|---|---|
 | 2026-05-23 | docs-overhaul-runbook-author | Authored content during Phase 2 of docs overhaul. |
+| 2026-10-04 | claude-opus-5.5 | agent-workbench row lists 24 tools, including transcripts and session digests (`get_session_digest`). |
 
 [smoke-script]: ../../scripts/smoke-mcp-tools.py
 [deploy]: production-deploy.md

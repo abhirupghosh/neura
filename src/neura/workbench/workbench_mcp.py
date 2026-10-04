@@ -345,6 +345,12 @@ _DIGEST_MISSING_MESSAGES: dict[str, str] = {
         "Session digests are disabled on this deployment, so no family has one. "
         "Do not retry." + _SEARCH_INSTEAD
     ),
+    "failed": (
+        "This session's family has no digest and the digest job has stopped "
+        "trying: writing it failed repeatedly, or one of its sessions could not "
+        "be indexed. Do not retry; an operator can run the digest backfill with "
+        "--retry-failed." + _SEARCH_INSTEAD
+    ),
     "pending": (
         "This session's family has no digest yet: digests are written once a "
         "person's session has been idle for a while. Retry later." + _SEARCH_INSTEAD
@@ -1101,7 +1107,8 @@ on Neura (share.neura.abhirupghosh.com / `/d/{token}`).
   family (a subagent too) resolves to the family root. Use it on a
   search hit before re-doing work someone already did. `not_found`
   carries `error.reason`: `unknown_session`, `not_digestible` (never
-  gets one), `disabled` or `pending` (retry later).
+  gets one), `disabled`, `failed` (the job gave up — do not retry) or
+  `pending` (retry later).
 
 Public setup URL:
 https://api.neura.abhirupghosh.com/mcp/agent-workbench/setup
@@ -2874,8 +2881,12 @@ def _build_mcp() -> MCPServer:
             "has that id — check it), 'not_digestible' (the family will never "
             "get a digest: a headless or subagent run, or no human prompt — do "
             "not retry), 'disabled' (this deployment writes no digests — do not "
-            "retry) or 'pending' (the family has none yet: digests are written "
-            "once a person's session has been idle for a while — retry later). "
+            "retry), 'failed' (the digest job has stopped trying: writing it "
+            "failed repeatedly or one of its sessions could not be indexed — do "
+            "not retry; an operator can run the digest backfill with "
+            "--retry-failed) or 'pending' (the family has none yet: digests are "
+            "written once a person's session has been idle for a while — retry "
+            "later). "
             "Without a digest, search_transcripts with the session's repo, "
             "branch or user filters and words from what it was about finds its "
             "messages. source_watermark is the latest activity the digest "

@@ -489,8 +489,9 @@ export interface SessionMessageSearchResponse {
   /**
    * `complete`: every session in scope was searched through its latest
    * activity, as of `indexed_through`. `partial`: some sessions in scope have
-   * text the search could not see (`stale_sessions`, `pending_sessions`), or
-   * `capped` — results may be incomplete. `timed_out`: the query matched too
+   * text the search could not see (`stale_sessions`, `pending_sessions`),
+   * some session digests await re-redaction (`stale_digests`), or `capped` —
+   * results may be incomplete. `timed_out`: the query matched too
    * much text to rank in time, or the server was busy — ask for a more
    * specific one, or retry. `skipped`: too short, only stop words, or only
    * exclusions (`-wip`). `unavailable`: the session-text index is not
@@ -511,6 +512,11 @@ export interface SessionMessageSearchResponse {
   indexed_through?: string | null;
   /** The query matched more messages than one search ranks. */
   capped?: boolean;
+  /**
+   * Session digests in scope stored under older redaction rules: not searched
+   * until the hourly job re-redacts them.
+   */
+  stale_digests?: number;
 }
 
 /** A teammate a transcript reader can filter by. */
