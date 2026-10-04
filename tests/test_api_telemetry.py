@@ -1702,7 +1702,9 @@ class TestSearchSessionMessages:
             hits=[],
             total=0,
             scan="partial",
-            coverage=SearchCoverage(stale_sessions=7, pending_sessions=2, indexed_through=through),
+            coverage=SearchCoverage(
+                stale_sessions=7, pending_sessions=2, indexed_through=through, stale_digests=4
+            ),
             capped=True,
         )
         client = _client(session_text=text, sessions=AsyncMock())
@@ -1714,7 +1716,7 @@ class TestSearchSessionMessages:
         assert (body["body_scan"], body["stale_sessions"]) == ("partial", 7)
         assert body["pending_sessions"] == 2
         assert datetime.fromisoformat(body["indexed_through"]) == through
-        assert body["capped"] is True
+        assert body["capped"] is True and body["stale_digests"] == 4
 
     def test_inactive_caller_is_403(self) -> None:
         text = AsyncMock()

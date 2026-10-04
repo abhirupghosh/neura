@@ -174,16 +174,29 @@ head that includes the new migration, it ran), this flavor applies.
 **Recovery.**
 
 1. **Decide whether the schema is compatible with the old image.**
+   * **Any change that added a migration revision — additive or not —
+     blocks a plain redeploy of the old image.** The `neura-api` boot
+     command runs `alembic ... upgrade head` for the main tree and the
+     telemetry tree (`Dockerfile` `CMD`); when `alembic_version` holds a
+     revision the old image's tree does not contain, Alembic fails and
+     the container refuses to start uvicorn, so the whole API stays
+     down. Downgrade to the old image's head **from the current image**
+     first (step 2), even when the schema change itself is harmless to
+     the old code.
    * Additive change (new column with default, new table, new index)
-     → old image typically ignores the new field; Railway redeploy of
-     the old image is safe. Continue with the "Cause: bad code, no
-     schema change" recovery above.
+     → once the downgrade has put `alembic_version` back at the old
+     image's head, redeploying the old image is safe; continue with the
+     "Cause: bad code, no schema change" recovery above. Check the
+     feature's runbook first for a kill switch that needs no migration
+     at all (e.g. `docs/telemetry-analytics.md` §7.4 for session
+     digests).
    * Destructive change (dropped column, renamed column, narrowed
      type) → old image will SQL-error. Do **not** redeploy the old
-     image.
-2. **For destructive changes, route to**
-   [`migration-rollback`][migration-rollback]. Run the Alembic
-   `downgrade -1` step **before** redeploying the previous image.
+     image before the downgrade in step 2.
+2. **Route to** [`migration-rollback`][migration-rollback]. Run the
+   Alembic downgrade (`downgrade -1`, or to the revision recorded
+   before the deploy) from the current image **before** redeploying
+   the previous image.
    Once `alembic_version` reflects the pre-migration revision, return
    here and run the rollback steps above.
 3. **Do not edit the database by hand to "match" the old schema.**

@@ -48,7 +48,7 @@ import time
 import weakref
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -320,10 +320,15 @@ class SearchCoverage:
     stale_sessions: int = 0
     pending_sessions: int = 0
     indexed_through: datetime | None = None
+    #: Digests in scope stored under an older redaction version: left out of
+    #: the ranking until the hourly re-scrub reaches them, so a family that
+    #: matches only in its digest may be missing. Counted with the ranking
+    #: (never cached), and only while the digest table exists.
+    stale_digests: int = 0
 
     @property
     def gaps(self) -> bool:
-        return self.stale_sessions > 0 or self.pending_sessions > 0
+        return self.stale_sessions > 0 or self.pending_sessions > 0 or self.stale_digests > 0
 
 
 @dataclass
@@ -354,6 +359,10 @@ class FamilySearchResult:
     @property
     def indexed_through(self) -> datetime | None:
         return self.coverage.indexed_through
+
+    @property
+    def stale_digests(self) -> int:
+        return self.coverage.stale_digests
 
 
 @dataclass
@@ -501,7 +510,11 @@ class TelemetrySessionTextRepository(BaseRepository):
                     return FamilySearchResult(hits=[], total=0, scan="skipped")
                 sql, args = _family_search_sql(self.TABLE, needle, f, page_args)
                 try:
-                    (rows,) = await self._timed([(sql, args)], timeout_ms=_remaining_ms(deadline))
+                    # The stale-digest count first, so the ranking stays last.
+                    stale_rows, rows = await self._timed(
+                        [_stale_digests_statement(f), (sql, args)],
+                        timeout_ms=_remaining_ms(deadline),
+                    )
                 except Exception as exc:
                     if not _is_undefined_table(exc):
                         raise
@@ -510,6 +523,10 @@ class TelemetrySessionTextRepository(BaseRepository):
                     logger.warning("telemetry.session_text.search_without_digests")
                     sql, args = _family_search_sql(self.TABLE, needle, f, page_args, digests=False)
                     (rows,) = await self._timed([(sql, args)], timeout_ms=_remaining_ms(deadline))
+                else:
+                    stale_digests = int((stale_rows[0] if stale_rows else {}).get("stale") or 0)
+                    if stale_digests:
+                        coverage = replace(coverage, stale_digests=stale_digests)
         except Exception as exc:
             if _is_undefined_table(exc):
                 return FamilySearchResult(hits=[], total=0, scan="unavailable")
@@ -563,9 +580,9 @@ class TelemetrySessionTextRepository(BaseRepository):
                     event_type=row.get("event_type"),
                 )
             )
-        # Sessions under older rules are not ranked at all (they may hold
-        # what the current rules redact), and text past a session's
-        # projection is not in L1 yet: until both are caught up — and when
+        # Sessions and digests under older rules are not ranked at all (they
+        # may hold what the current rules redact), and text past a session's
+        # projection is not in L1 yet: until all are caught up — and when
         # only a capped subset of the matches was ranked — a miss is not
         # proof of absence.
         return FamilySearchResult(
@@ -958,6 +975,61 @@ def _family_digest(row: dict[str, Any]) -> FamilyDigest | None:
 _MARKDOWN_MARKS_RE = re.compile(r"(?m)^#+\s+|\*\*")
 
 
+def _digest_scope(f: FamilySearchFilters) -> tuple[list[str], list[Any]]:
+    """The facet clauses on ``telemetry_session_digests d`` and their arguments.
+
+    A digest is the family's, so it is filtered on the root's owner / tool /
+    repo / branch and the family's activity span; it has no speaker, so a
+    speaker facet leaves digests out (``FALSE``).
+    """
+    clauses: list[str] = []
+    args: list[Any] = []
+
+    def add(clause: str, *values: Any) -> None:
+        clauses.append(clause)
+        args.extend(values)
+
+    if f.speakers:
+        clauses.append("FALSE")
+    if f.user_id is not None:
+        add("d.user_id = %s", f.user_id)
+    if f.repo_name_is_null:
+        clauses.append("d.repo_name IS NULL")
+    elif f.repo_name:
+        add(
+            "(lower(d.repo_name) = lower(%s) OR d.family_root_session_id IN ("
+            "SELECT st.family_root_session_id FROM telemetry_session_repos r "
+            "JOIN telemetry_session_text_state st ON st.session_id = r.session_id "
+            "WHERE lower(r.repo_name) = lower(%s)))",
+            f.repo_name,
+            f.repo_name,
+        )
+    if f.branch:
+        add("d.branch = %s", f.branch)
+    if f.tool:
+        add("d.tool = %s", f.tool)
+    if f.since is not None:
+        add("d.family_last_activity_at >= %s", f.since)
+    if f.until is not None:
+        add("d.family_started_at < %s", f.until)
+    return clauses, args
+
+
+def _stale_digests_statement(f: FamilySearchFilters) -> tuple[str, tuple[Any, ...]]:
+    """How many digests in ``f``'s scope the ranking skips for an older redactor.
+
+    Counted over the scope, not the query: whether a stale (not yet
+    re-redacted) digest matches a term is exactly what must not be answered.
+    One row per family, so a scan of the digest table is cheap.
+    """
+    scope, scope_args = _digest_scope(f)
+    sql = (
+        "SELECT count(*)::int AS stale FROM telemetry_session_digests d "
+        "WHERE d.redaction_version <> %s" + "".join(f" AND {c}" for c in scope)
+    )
+    return sql, (REDACTION_VERSION, *scope_args)
+
+
 def _family_search_sql(
     table: str,
     needle: str,
@@ -1018,37 +1090,12 @@ def _family_search_sql(
         # is filtered on the root's owner / tool / repo / branch and the
         # family's activity span; it has no speaker, so a speaker facet
         # leaves digests out. Digests stored under an older redactor wait for
-        # the hourly re-scrub, like stale L1 rows.
-        dwhere = ["d.tsv @@ p.tsq", "d.redaction_version = %s"]
+        # the hourly re-scrub, like stale L1 rows — and, like them, are
+        # counted as a coverage gap (:func:`_stale_digests_statement`).
+        scope, scope_args = _digest_scope(f)
+        dwhere = ["d.tsv @@ p.tsq", "d.redaction_version = %s", *scope]
         args.append(REDACTION_VERSION)
-
-        def dadd(clause: str, *values: Any) -> None:
-            dwhere.append(clause)
-            args.extend(values)
-
-        if f.speakers:
-            dwhere.append("FALSE")
-        if f.user_id is not None:
-            dadd("d.user_id = %s", f.user_id)
-        if f.repo_name_is_null:
-            dwhere.append("d.repo_name IS NULL")
-        elif f.repo_name:
-            dadd(
-                "(lower(d.repo_name) = lower(%s) OR d.family_root_session_id IN ("
-                "SELECT st.family_root_session_id FROM telemetry_session_repos r "
-                "JOIN telemetry_session_text_state st ON st.session_id = r.session_id "
-                "WHERE lower(r.repo_name) = lower(%s)))",
-                f.repo_name,
-                f.repo_name,
-            )
-        if f.branch:
-            dadd("d.branch = %s", f.branch)
-        if f.tool:
-            dadd("d.tool = %s", f.tool)
-        if f.since is not None:
-            dadd("d.family_last_activity_at >= %s", f.since)
-        if f.until is not None:
-            dadd("d.family_started_at < %s", f.until)
+        args.extend(scope_args)
         # One past the cap, like the units: the extra row says it was hit.
         args.append(MAX_RANKED_CANDIDATES + 1)
         digest_cte = f"""

@@ -540,6 +540,7 @@ class _ProbeRepo(TelemetrySessionTextRepository):
         pending: int = 0,
         indexed_through: datetime | None = None,
         ranking: list[dict] | None = None,
+        stale_digests: int = 0,
     ) -> None:
         self.nodes = nodes
         self.indexable = indexable
@@ -547,6 +548,7 @@ class _ProbeRepo(TelemetrySessionTextRepository):
         self.pending = pending
         self.indexed_through = indexed_through
         self.ranking = ranking or []
+        self.stale_digests = stale_digests
         self.statements: list[tuple[str, tuple]] = []
 
     async def _timed(self, statements, *, timeout_ms):  # type: ignore[override]
@@ -567,6 +569,8 @@ class _ProbeRepo(TelemetrySessionTextRepository):
                 )
             elif "ts_rank_cd" in query:
                 out.append(self.ranking)
+            elif "d.redaction_version <> %s" in query:
+                out.append([{"stale": self.stale_digests}])
             else:
                 out.append([])
         return out
@@ -767,6 +771,29 @@ class TestFamilySearchDigests:
         for needle in ("d.summary_md, p.tsq, %s", "t.text, p.tsq, %s"):
             at = sql.index(needle) + len(needle) - 2
             assert args[marks.index(at)] == text_repo_module.HEADLINE_OPTIONS
+
+    async def test_stale_digests_in_scope_make_the_scan_partial(self) -> None:
+        """A digest the ranking skips (older redactor) may be a family's only
+        match: until the re-scrub reaches it, a miss is not proof of absence."""
+        repo = _ProbeRepo(nodes=2, indexable=True, stale_digests=3)
+        found = await repo.search_families(
+            query="alembic lock", filters=FamilySearchFilters(user_id="u", tool="claude")
+        )
+        assert (found.scan, found.stale_digests, found.stale_sessions) == ("partial", 3, 0)
+        (stale_sql, stale_args) = next(
+            (q, a) for q, a in repo.statements if "d.redaction_version <> %s" in q
+        )
+        # Counted over the same facets as the digest ranking, and never over
+        # the query: whether a not-yet-re-redacted digest matches a term is
+        # what must not be answered.
+        assert "d.user_id = %s" in stale_sql and "d.tool = %s" in stale_sql
+        assert "tsq" not in stale_sql and "alembic lock" not in stale_args
+        assert stale_args[0] == REDACTION_VERSION
+        assert stale_sql.count("%s") == len(stale_args)
+        # The ranking stays the last statement; no stale digests: complete.
+        assert "ts_rank_cd" in repo.statements[-1][0]
+        repo = _ProbeRepo(nodes=2, indexable=True)
+        assert (await repo.search_families(query="alembic lock")).scan == "complete"
 
     async def test_without_the_digest_table_units_still_rank(self) -> None:
         class _NoDigests(_ProbeRepo):

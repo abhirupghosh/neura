@@ -12,7 +12,9 @@ families a real run would digest and an (over-)estimate of the tokens it
 would spend, without calling the model or writing anything — run it first.
 The daily cap ``TELEMETRY_DIGEST_DAILY_TOKEN_BUDGET`` applies, shared with the
 hourly job; ``--max-tokens`` raises it for this run only (the spend is still
-recorded against today). A run the cap stops exits 3; re-running continues,
+recorded against today). The cap bounds both today's ledger and the whole
+run: a run that crosses UTC midnight does not get a second allowance for the
+new day. A run the cap stops exits 3; re-running continues,
 because digested families are no longer eligible. ``--limit`` bounds how many
 families this run digests. ``--regenerate`` also re-digests families whose
 digest came from an older prompt version.
@@ -100,7 +102,10 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         "--max-tokens",
         type=_positive,
         default=None,
-        help="Today's token cap for this run (default TELEMETRY_DIGEST_DAILY_TOKEN_BUDGET).",
+        help=(
+            "Token cap for this run and for today's ledger, whichever is reached first "
+            "(default TELEMETRY_DIGEST_DAILY_TOKEN_BUDGET)."
+        ),
     )
     p.add_argument(
         "--regenerate",

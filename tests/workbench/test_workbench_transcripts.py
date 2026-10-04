@@ -486,7 +486,9 @@ async def test_search_transcripts_reports_a_partial_scan(mcp: Any) -> None:
     through = datetime(2026, 10, 4, 9, 57, tzinfo=UTC)
     found = _family_result()
     found.scan = "partial"
-    found.coverage = SearchCoverage(stale_sessions=12, pending_sessions=3, indexed_through=through)
+    found.coverage = SearchCoverage(
+        stale_sessions=12, pending_sessions=3, indexed_through=through, stale_digests=2
+    )
     found.capped = True
     text.search_families.return_value = found
     fn = _tool(mcp, "search_transcripts")
@@ -496,7 +498,7 @@ async def test_search_transcripts_reports_a_partial_scan(mcp: Any) -> None:
     assert (result["body_scan"], result["stale_sessions"]) == ("partial", 12)
     assert result["pending_sessions"] == 3
     assert result["indexed_through"] == through.isoformat()
-    assert result["capped"] is True
+    assert result["capped"] is True and result["stale_digests"] == 2
     kwargs = text.search_families.await_args.kwargs
     # Team scope by default: nobody's sessions are filtered out.
     assert kwargs["filters"].user_id is None

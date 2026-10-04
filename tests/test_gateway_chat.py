@@ -342,3 +342,42 @@ async def test_settings_gate_the_digest_client() -> None:
     client = digest_client_from_settings(settings())
     assert client is not None and client.model == "m"
     await client.aclose()
+
+
+@respx.mock
+@pytest.mark.parametrize(
+    "usage",
+    [None, {}, {"prompt_tokens": None}, {"prompt_tokens": "lots"}, {"prompt_tokens": 0}],
+)
+async def test_an_answer_without_usage_counts_as_maybe_billed(usage: object) -> None:
+    """Answered means billed: an answer that reports no usage is not free."""
+    body = ok().json()
+    if usage is None:
+        del body["usage"]
+    else:
+        body["usage"] = usage
+    respx.post(CHAT_URL).mock(return_value=httpx.Response(200, json=body))
+    result = await call(GatewayChatClient("key", model="m"))
+    assert (result.input_tokens, result.maybe_billed_attempts) == (0, 1)
+
+
+@respx.mock
+async def test_an_unusable_answer_without_usage_counts_as_maybe_billed() -> None:
+    body = ok().json()
+    del body["usage"]
+    body["choices"][0]["finish_reason"] = "length"
+    respx.post(CHAT_URL).mock(side_effect=[httpx.Response(503), httpx.Response(200, json=body)])
+    with pytest.raises(GatewayChatError) as exc:
+        await call(GatewayChatClient("key", model="m"))
+    # The 5xx before it, and the answer itself.
+    assert exc.value.maybe_billed_attempts == 2
+
+
+@respx.mock
+async def test_input_and_output_token_names_are_read_too() -> None:
+    body = ok().json()
+    body["usage"] = {"input_tokens": 900, "output_tokens": 120}
+    respx.post(CHAT_URL).mock(return_value=httpx.Response(200, json=body))
+    result = await call(GatewayChatClient("key", model="m"))
+    assert (result.input_tokens, result.output_tokens) == (900, 120)
+    assert result.maybe_billed_attempts == 0

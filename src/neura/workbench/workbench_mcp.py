@@ -3,7 +3,7 @@
 Single Streamable-HTTP MCP server mounted at ``/mcp/agent-workbench``
 behind :class:`BearerAuthASGIMiddleware`. Replaces the three legacy
 servers (``/mcp/agent-orchestrator``, ``/mcp/pr-evidence``,
-``/mcp/agent-memory``) with one 23-tool surface backed by the unified
+``/mcp/agent-memory``) with one 24-tool surface backed by the unified
 ``agent_workbench.learning`` + ``agent_workbench.link`` tables added by
 migration ``044_workbench_consolidation``.
 
@@ -2677,8 +2677,9 @@ def _build_mcp() -> MCPServer:
             "means some sessions in scope have text the search could not see "
             "— stale_sessions are being re-indexed under newer redaction "
             "rules, pending_sessions have activity the hourly indexing has not "
-            "reached (or were never indexed, or their indexing failed) — or "
-            "capped is true: the query matched more messages than one search "
+            "reached (or were never indexed, or their indexing failed), "
+            "stale_digests session digests are being re-redacted under newer "
+            "rules — or capped is true: the query matched more messages than one search "
             "ranks, so add words. Hits in a partial result are real; a miss is "
             "not proof of absence — narrow the scope (user, repo, since) to "
             "the sessions you care about, or retry after indexed_through "
@@ -2846,6 +2847,7 @@ def _build_mcp() -> MCPServer:
                 found.indexed_through.isoformat() if found.indexed_through else None
             ),
             "capped": found.capped,
+            "stale_digests": found.stale_digests,
         }
 
     # ------------------------------------------------------------------

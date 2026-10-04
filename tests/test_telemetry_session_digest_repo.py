@@ -9,9 +9,15 @@ from __future__ import annotations
 
 import json
 
-from neura.db.repositories.telemetry_session_digest_repo import scrub_row
+import pytest
+
+from neura.db.repositories.telemetry_session_digest_repo import (
+    TelemetrySessionDigestRepository,
+    scrub_row,
+)
 from neura.telemetry.redaction import REDACTION_VERSION
 from neura.telemetry.session_digest import scrub_stored_digest
+from neura.telemetry.session_digest_derivation import EXCLUDED_CLASSES, STATE_LAST_RUN
 
 GHP = "ghp_" + "aB3dE5fG7hI9jK1lM3nO5pQ7rS9tU1vW3xY5"
 
@@ -68,3 +74,71 @@ def test_read_path_and_rescrub_share_one_definition() -> None:
     scrubbed, hits = scrub_stored_digest(row)
     assert scrub_row(row) == scrubbed
     assert hits == 9  # eight text fields plus one structural artifact path
+
+
+# ---------------------------------------------------------------- missing_reason
+
+
+class UndefinedTableError(Exception):
+    """Stands in for asyncpg's ``UndefinedTableError`` (matched by name)."""
+
+
+class _ReasonRepo(TelemetrySessionDigestRepository):
+    """``missing_reason`` over a canned flag row (or a raised error), no database."""
+
+    def __init__(self, row: dict[str, object] | None = None, error: Exception | None = None):
+        self.row = row
+        self.error = error
+        self.calls: list[tuple[str, tuple]] = []
+
+    async def _execute(self, query, args=()):  # type: ignore[override]
+        self.calls.append((query, args))
+        if self.error is not None:
+            raise self.error
+        return [] if self.row is None else [self.row]
+
+
+def flags(**kw: bool) -> dict[str, object]:
+    base = {"projected": True, "excluded": False, "has_human": True, "job_ran": True}
+    return {**base, **kw}
+
+
+@pytest.mark.parametrize(
+    ("row", "generation_enabled", "reason"),
+    [
+        # Headless / subagent root: never, whatever the switch says.
+        (flags(excluded=True), True, "not_digestible"),
+        (flags(excluded=True, job_ran=False), False, "not_digestible"),
+        # Projected, but no human prompt anywhere in the family.
+        (flags(has_human=False), True, "not_digestible"),
+        # Not projected yet: no human unit is not evidence of anything.
+        (flags(projected=False, has_human=False), True, "pending"),
+        # Generation off here and nothing has ever written a digest.
+        (flags(job_ran=False), False, "disabled"),
+        # Generation off in this process, but the worker has run: pending.
+        (flags(job_ran=True), False, "pending"),
+        # Generation on: pending even before the first run.
+        (flags(job_ran=False), True, "pending"),
+        # No row at all (should not happen): the safe default for the switch.
+        (None, True, "pending"),
+        (None, False, "disabled"),
+    ],
+)
+async def test_missing_reason_maps_the_flags(
+    row: dict[str, object] | None, generation_enabled: bool, reason: str
+) -> None:
+    repo = _ReasonRepo(row)
+    assert await repo.missing_reason("s1", generation_enabled=generation_enabled) == reason
+    ((_, args),) = repo.calls
+    assert args[0] == args[1] == "s1"
+    assert args[2] == args[3] == list(EXCLUDED_CLASSES)
+    assert args[4] == STATE_LAST_RUN
+
+
+@pytest.mark.parametrize("error", [RuntimeError("boom"), UndefinedTableError("no relation")])
+@pytest.mark.parametrize(("generation_enabled", "reason"), [(True, "pending"), (False, "disabled")])
+async def test_missing_reason_falls_back_on_any_error(
+    error: Exception, generation_enabled: bool, reason: str
+) -> None:
+    repo = _ReasonRepo(error=error)
+    assert await repo.missing_reason("s1", generation_enabled=generation_enabled) == reason

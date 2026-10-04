@@ -28,6 +28,8 @@ never past the daily token cap (``TELEMETRY_DIGEST_DAILY_TOKEN_BUDGET``, UTC
 day, input + output tokens): before a batch starts its cost is estimated
 high (:func:`~neura.telemetry.session_digest.estimate_tokens` plus the output
 limit) and the batch is shrunk, or the run stopped, to stay under it. The
+cap bounds the run's own spend too (:attr:`RunResult.run_tokens`), so a long
+backfill that crosses UTC midnight does not get a fresh allowance. The
 estimate is *reserved* in the ledger (:data:`STATE_DAILY_SPEND` in
 ``telemetry_productivity_state``) before any call goes out, and each call
 settles its reservation as it completes: what the gateway billed, plus the
@@ -49,6 +51,9 @@ decided per batch, once every call in it has settled
 * the key, the account or the model refused (401 / 402 / 403 / 404, an auth
   or model error type): the gateway's, whatever else happened — and so are
   the ambiguous failures below in the same batch;
+* retries ran out on a 429 (rate limited — the key is shared): a capacity
+  deferral whatever else happened, never counted against the family, even
+  past :data:`MAX_DEFERRALS`, and the run stops;
 * retries ran out, or a request was sent and never answered (a timeout), or
   the gateway rejected the request (another 4xx): the gateway's only when no
   call in the batch got an answer and at least two failed the same way — for
@@ -64,7 +69,8 @@ decided per batch, once every call in it has settled
 **Reads are bounded.** The candidate, catch-up and family reads run under
 :data:`READ_STATEMENT_TIMEOUT`. A candidate or catch-up read that hits it
 ends the run with status ``read_timeout`` instead of holding the lock until
-arq kills the job; one family's read that hits it is that family's failure.
+arq kills the job; one family's read that hits it is that family's failure
+(a dry run only counts it, in ``family_read_timeouts``).
 The candidate query needs ``ix_telemetry_session_text_state_family``
 (migration 026) — without it every touched family rescans the state table —
 so a run that finds it missing or INVALID ends with status ``index_missing``
@@ -161,6 +167,8 @@ CANDIDATE_PAGE = 200
 #: remaining slack.
 INCREMENTAL_BUDGET_SECONDS = 1000.0
 WORST_CALL_SECONDS = worst_call_seconds()
+#: The status of a rate-limited call (:func:`_is_rate_limited`).
+RATE_LIMITED_STATUS = 429
 #: Ceiling on each read statement of a run (candidates, catch-up, one family).
 READ_STATEMENT_TIMEOUT = "60s"
 #: The index the candidate query cannot do without (migration 026).
@@ -1045,6 +1053,13 @@ class RunResult:
     read_timeout: bool = False
     #: Calls the gateway answered (usable or not) — evidence it is up.
     answered: int = 0
+    #: Families whose own read hit its statement timeout (a real run also
+    #: counts each in ``failed``; a dry run writes nothing for them).
+    family_read_timeouts: int = 0
+    #: Tokens this run has put on the ledger: reservations, net of what their
+    #: calls settled to. Bounds the run by ``budget_tokens`` as well as the
+    #: day, so a run that crosses UTC midnight gets no second allowance.
+    run_tokens: int = 0
 
     @property
     def stopped(self) -> bool:
@@ -1074,6 +1089,8 @@ class RunResult:
             "budget_exhausted": self.budget_exhausted,
             "gateway_error": self.gateway_error,
             "read_timeout": self.read_timeout,
+            "family_read_timeouts": self.family_read_timeouts,
+            "run_tokens": self.run_tokens,
         }
 
 
@@ -1109,7 +1126,7 @@ def _outage_signature(exc: BaseException) -> tuple[Any, ...] | None:
     error type. An unusable answer, a store failure or any other exception
     is always the family's.
     """
-    if not isinstance(exc, GatewayChatError) or exc.gateway_unavailable:
+    if not isinstance(exc, GatewayChatError) or exc.gateway_unavailable or _is_rate_limited(exc):
         return None
     if exc.cause in (CAUSE_EXHAUSTED, CAUSE_LOST):
         return ("unanswered",)
@@ -1120,6 +1137,16 @@ def _outage_signature(exc: BaseException) -> tuple[Any, ...] | None:
 
 def _is_unavailable(exc: BaseException) -> bool:
     return isinstance(exc, GatewayChatError) and exc.gateway_unavailable
+
+
+def _is_rate_limited(exc: BaseException) -> bool:
+    """Retries ran out on a 429: the account's capacity, never the request's fault."""
+    return (
+        isinstance(exc, GatewayChatError)
+        and not exc.gateway_unavailable
+        and exc.cause == CAUSE_EXHAUSTED
+        and exc.status == RATE_LIMITED_STATUS
+    )
 
 
 async def _settle(
@@ -1142,6 +1169,7 @@ async def _settle(
         result.input_tokens += billed_in
         result.output_tokens += billed_out
         charged = _charge(item, billed_in + billed_out, attempts)
+        result.run_tokens += charged - item.estimate
         await add_spend(conn, charged - item.estimate, reserved_on=day)
         return _Failure(item, failure_reason(outcome), outcome)
     result.answered += 1
@@ -1149,6 +1177,7 @@ async def _settle(
     result.input_tokens += usage.input_tokens
     result.output_tokens += usage.output_tokens
     charged = _charge(item, usage.input_tokens + usage.output_tokens, usage.maybe_billed_attempts)
+    result.run_tokens += charged - item.estimate
     await add_spend(conn, charged - item.estimate, reserved_on=day)
     try:
         result.redaction_hits += await store_digest(conn, outcome)
@@ -1202,6 +1231,16 @@ async def _resolve_failures(
             stop_reason = stop_reason or f.reason
             logger.warning("session_digest.gateway_unavailable", root=root_id, reason=f.reason)
             continue
+        if _is_rate_limited(f.error):
+            # Rate limited (the key is shared with other callers): a capacity
+            # deferral whatever the rest of the batch did, never an attempt —
+            # not even past MAX_DEFERRALS — and the run stops, since every
+            # further call would meet the same limit.
+            await _defer_safely(conn, root_id, f.reason)
+            result.deferred += 1
+            stop_reason = stop_reason or f.reason
+            logger.warning("session_digest.rate_limited", root=root_id, reason=f.reason)
+            continue
         if _outage_signature(f.error) in outage:
             stop_reason = stop_reason or f.reason
             if await _defer_safely(conn, root_id, f.reason):
@@ -1237,11 +1276,15 @@ async def _process_batch(
         try:
             family = await load_family(conn, cand.root_id)
         except asyncpg.QueryCanceledError:
+            result.family_read_timeouts += 1
+            logger.warning("session_digest.load_timed_out", root=cand.root_id, dry_run=dry_run)
+            if dry_run:
+                # A dry run writes nothing: the family is reported, not backed off.
+                continue
             # This family's read is too slow to finish: back it off rather
             # than pay the timeout for it at the front of every run.
             await _record_failure_safely(conn, cand.root_id, "family read timed out")
             result.failed += 1
-            logger.warning("session_digest.load_timed_out", root=cand.root_id)
             continue
         if family is None or not family.units:
             result.skipped += 1
@@ -1254,12 +1297,16 @@ async def _process_batch(
         result.planned += len(prepared)
         return True
     day, spent = await spent_today(conn)
+    # The cap bounds today's ledger and this run alike: the ledger starts
+    # again at 0 when the UTC day turns, the run's own spend does not.
+    run_spent = result.run_tokens
     affordable: list[Prepared] = []
     for item in prepared:
-        if spent + item.estimate > budget_tokens:
+        if max(spent, run_spent) + item.estimate > budget_tokens:
             result.budget_exhausted = True
             break
         spent += item.estimate
+        run_spent += item.estimate
         affordable.append(item)
     if not affordable:
         return False
@@ -1267,6 +1314,7 @@ async def _process_batch(
     reserved = sum(p.estimate for p in affordable)
     result.estimated_tokens += reserved
     await add_spend(conn, reserved, calls=0)
+    result.run_tokens += reserved
     answered_before = result.answered
     failures: list[_Failure] = []
     tasks = [asyncio.ensure_future(_attempt(client, item)) for item in affordable]
@@ -1310,6 +1358,10 @@ async def _drive(
     started = 0
     page_size = CANDIDATE_PAGE
     while True:
+        # Checked before every page too: pages with nothing ready (every
+        # family still projecting) must not keep paging past the deadline.
+        if deadline is not None and time.monotonic() >= deadline:
+            return result, True
         try:
             page = await list_candidates(
                 conn,
@@ -1424,8 +1476,10 @@ async def run_backfill(
     ``retry_failed`` includes families in failure backoff or past
     :data:`MAX_ATTEMPTS` (each failure still backs them off again). The daily
     token budget applies (pass a larger ``budget_tokens`` deliberately for a
-    one-off backfill); a run it stops reports ``budget_exhausted`` and the
-    next run continues — digested families are no longer eligible.
+    one-off backfill), to today's ledger and to this run's own spend alike, so
+    a run past UTC midnight gets no fresh allowance; a run it stops reports
+    ``budget_exhausted`` and the next run continues — digested families are
+    no longer eligible.
     """
     if not dry_run and client is None:
         raise ValueError("a client is required unless dry_run")

@@ -12601,7 +12601,7 @@
       "chunk_hashes": [
         "7b3c23cfc102b3eb4ecdc25e1eebf68a5dabcc0599b4764b5696adf75b020f6b"
       ],
-      "content_hash": "9562a2668221e391de120d0eb6ce4721025adab31677220edf21551f453ce54b",
+      "content_hash": "ac14fde1102c436e155105bb4262eb72964623f13070b94d4b3689e9a6861139",
       "disclosure_group": "procedure",
       "doc_id": "runbooks.production-rollback",
       "doc_kind": "runbook",

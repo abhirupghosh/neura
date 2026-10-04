@@ -649,7 +649,9 @@ async def test_search_ranks_families_with_their_digest(
         GHP,
     )
     text_repo_module._coverage_cache.clear()
-    assert (await text_repo.search_families(query="flywheel")).hits == []
+    missed = await text_repo.search_families(query="flywheel")
+    # Not a clean miss: the skipped digests are a coverage gap until re-scrubbed.
+    assert missed.hits == [] and missed.scan == "partial" and missed.stale_digests > 0
     # The alembic families still match through their units, and none is
     # matched by a stale digest — it may still label its hit, re-redacted.
     stale = await text_repo.search_families(query="alembic head")

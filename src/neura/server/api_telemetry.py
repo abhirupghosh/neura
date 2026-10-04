@@ -691,8 +691,9 @@ class SessionMessageSearchResponse(BaseModel):
     # session in scope searched through its latest activity, as of
     # ``indexed_through``) | ``partial`` (``stale_sessions`` +
     # ``pending_sessions`` sessions in scope have text the search could not
-    # see, or ``capped``) | ``timed_out`` (out of time or search slots:
-    # refine the query, or retry) | ``skipped`` (too short, only stop words,
+    # see, ``stale_digests`` digests await re-redaction, or ``capped``) |
+    # ``timed_out`` (out of time or search slots: refine the query, or
+    # retry) | ``skipped`` (too short, only stop words,
     # or only exclusions) | ``unavailable`` (L1 session text not migrated
     # here). Named for the scan it replaced.
     body_scan: FamilySearchScan = "complete"
@@ -708,6 +709,9 @@ class SessionMessageSearchResponse(BaseModel):
     # The query matched more units than one search ranks; only that many
     # were ranked, so add words to narrow it.
     capped: bool = False
+    # Session digests in scope stored under older redaction rules: not
+    # searched until the hourly job re-redacts them.
+    stale_digests: int = 0
 
 
 class TeamMember(BaseModel):
@@ -4097,6 +4101,7 @@ async def search_session_families(
         pending_sessions=found.pending_sessions,
         indexed_through=found.indexed_through,
         capped=found.capped,
+        stale_digests=found.stale_digests,
     )
 
 
@@ -4118,7 +4123,8 @@ async def search_session_families(
         "— ``stale_sessions`` are being re-indexed under newer redaction rules, "
         "``pending_sessions`` have activity the hourly indexing has not reached "
         "(``indexed_through`` says when it last ran), or never indexed / failed "
-        "— or ``capped``: the query matched more messages than one search "
+        "— ``stale_digests`` session digests are being re-redacted under newer "
+        "rules, or ``capped``: the query matched more messages than one search "
         "ranks. ``complete`` means every session in scope was searched through "
         "its latest activity."
     ),

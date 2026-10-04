@@ -129,11 +129,6 @@ def response_request_id(resp: httpx.Response) -> str | None:
     return None
 
 
-#: Former private names, kept for callers that still use them.
-_error_type = response_error_type
-_request_id = response_request_id
-
-
 def safe_error(exc: BaseException) -> str:
     """A loggable / persistable description of ``exc`` that cannot carry prompt text.
 

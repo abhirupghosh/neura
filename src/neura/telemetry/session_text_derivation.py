@@ -586,11 +586,6 @@ async def bound_write_transaction(conn: Any) -> None:
     await conn.execute(f"SET LOCAL statement_timeout = '{WRITE_STATEMENT_TIMEOUT}'")
 
 
-#: Former private names, kept for callers that still use them.
-_bound_transaction = bound_write_transaction
-_is_connection_error = is_connection_error
-
-
 async def _upsert_state(
     conn: Any,
     s: TextSession,

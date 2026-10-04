@@ -20,7 +20,10 @@ all, for the same reason — the caller's own backoff tries the request again
 later. Each such attempt is counted in ``maybe_billed_attempts`` on the
 result or the error, so a caller can charge its estimate for it. Token usage
 is reported on every result and, when the gateway answered but the answer is
-unusable (cut off at the token limit, not text), on the error too.
+unusable (cut off at the token limit, not text), on the error too. An answer
+that reports no usage (no ``usage`` block, other field names, or zero prompt
+tokens — a real completion always has some) was still billed: the answering
+attempt is counted in ``maybe_billed_attempts`` too, so it is never free.
 
 **Time.** Every attempt is capped at ``timeout`` seconds of wall clock (connect
 and pool waits are bounded separately and much shorter), and a call makes at
@@ -146,16 +149,40 @@ class ChatResult:
     input_tokens: int
     output_tokens: int
     model: str | None = None
-    #: Earlier attempts of this call that may have been billed without usage (5xx).
+    #: Attempts of this call that may have been billed without reporting usage:
+    #: earlier 5xx answers, plus the answering attempt when it reported none.
     maybe_billed_attempts: int = 0
 
 
-def _usage(data: dict[str, Any]) -> tuple[int, int]:
-    usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
-    try:
-        return int(usage.get("prompt_tokens") or 0), int(usage.get("completion_tokens") or 0)
-    except (TypeError, ValueError):
-        return 0, 0
+def _token_count(usage: dict[str, Any], *names: str) -> int:
+    """The first of ``names`` in ``usage`` that holds a non-negative integer; 0 otherwise."""
+    for name in names:
+        value = usage.get(name)
+        if isinstance(value, bool):
+            continue
+        try:
+            n = int(value)
+        except (TypeError, ValueError):
+            continue
+        if n >= 0:
+            return n
+    return 0
+
+
+def _usage(data: dict[str, Any]) -> tuple[int, int, bool]:
+    """``(input tokens, output tokens, reported)`` of an answer.
+
+    OpenAI-style ``prompt_tokens`` / ``completion_tokens`` first, then the
+    ``input_tokens`` / ``output_tokens`` some routes use. ``reported`` is
+    ``False`` when no prompt tokens were reported: every real completion has
+    some, so the answer's usage is unknown, not zero.
+    """
+    usage = data.get("usage")
+    if not isinstance(usage, dict):
+        return 0, 0, False
+    input_tokens = _token_count(usage, "prompt_tokens", "input_tokens")
+    output_tokens = _token_count(usage, "completion_tokens", "output_tokens")
+    return input_tokens, output_tokens, input_tokens > 0
 
 
 def _content(message: Any) -> str | None:
@@ -337,7 +364,11 @@ class GatewayChatClient:
                 cause=CAUSE_UNUSABLE,
                 maybe_billed_attempts=maybe_billed + 1,
             )
-        input_tokens, output_tokens = _usage(data)
+        input_tokens, output_tokens, reported = _usage(data)
+        if not reported:
+            # Answered, so billed, but at an unknown cost: the caller charges
+            # its estimate for this attempt rather than nothing.
+            maybe_billed += 1
         choices = data.get("choices")
         choice = choices[0] if isinstance(choices, list) and choices else {}
         choice = choice if isinstance(choice, dict) else {}

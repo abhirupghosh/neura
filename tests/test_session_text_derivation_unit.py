@@ -16,13 +16,13 @@ from neura.telemetry.session_text_derivation import TextSession, UnitRow
 
 
 def test_connection_errors_are_told_apart() -> None:
-    assert std._is_connection_error(asyncpg.ConnectionDoesNotExistError("x"))
-    assert std._is_connection_error(asyncpg.InterfaceError("connection is closed"))
-    assert std._is_connection_error(ConnectionResetError())
-    assert std._is_connection_error(asyncpg.AdminShutdownError("x"))
-    assert not std._is_connection_error(asyncpg.QueryCanceledError("statement timeout"))
-    assert not std._is_connection_error(asyncpg.DataError("invalid input"))
-    assert not std._is_connection_error(RuntimeError("x"))
+    assert std.is_connection_error(asyncpg.ConnectionDoesNotExistError("x"))
+    assert std.is_connection_error(asyncpg.InterfaceError("connection is closed"))
+    assert std.is_connection_error(ConnectionResetError())
+    assert std.is_connection_error(asyncpg.AdminShutdownError("x"))
+    assert not std.is_connection_error(asyncpg.QueryCanceledError("statement timeout"))
+    assert not std.is_connection_error(asyncpg.DataError("invalid input"))
+    assert not std.is_connection_error(RuntimeError("x"))
 
 
 def _session(tool: str, kind: str, parent: str | None) -> TextSession:
