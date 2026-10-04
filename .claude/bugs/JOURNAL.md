@@ -27,6 +27,17 @@ This file is a local cache. The source of truth is the GitHub Issue on `abhirupg
 
 <!-- New entries go below this line. Keep newest at the top. -->
 
+### BUG-017: Digest job scanned every headless family's units hourly, trusted epoch timestamps and raw-cut previews, and aborted on one failed write
+- **Date**: 2026-10-04
+- **Commit**: see `fix(review): S3 round-1` (`feat/transcripts-session-digests`)
+- **File(s)**: `src/neura/telemetry/session_digest_derivation.py`, `src/neura/db/migrations_telemetry/versions/025_session_digests.py`, `src/neura/telemetry/gateway_chat.py`, `src/neura/telemetry/session_digest.py`, `src/neura/db/repositories/telemetry_session_digest_repo.py`, `scripts/backfill_session_digests.py`, `frontend/src/app/(dashboard)/transcripts/_components/digest-outcome.tsx`
+- **Root cause**: The candidate query re-evaluates every family without a digest each hour, and its "holds a human prompt" probe scanned all of a family's L1 units — for the headless majority, nearly the whole table every run. Idleness read `telemetry_sessions.last_event_at`, which is the epoch placeholder for timestamp-less lines, so a live family looked idle. Agent-question previews are raw text cut at 160 chars at ingest and were redacted after the cut (BUG-012's lesson, missed again). A lock timeout on the digest write raised out of the batch and lost the run. A provider that rejects `response_format` failed every family. Families past the attempt cap had no way back. Re-scrub and read-time redaction skipped `artifacts`. The new 024-table indexes were built inside the DDL transaction, blocking projection writes. The outcome badge used `in`, which accepts prototype keys.
+- **Fix**: A partial index on `telemetry_session_text (family_root_session_id) WHERE speaker = 'human'`; both 024-table indexes built `CONCURRENTLY` in an `autocommit_block`. Last activity is the later of `last_event_at` and the family's newest L1 unit. Previews at the cut length lose their trailing token run before redaction; paths and branches are structurally redacted before the prompt. Write failures (other than a dead connection) back the family off and the run continues. A 400/422 is retried once without the schema. `--retry-failed` on the backfill. Artifacts are structurally re-redacted. The run budget leaves room for a schema-rejected round. Own-key lookup for outcomes.
+- **Lesson**: A per-run query over "everything not yet done" is a full scan once most of the corpus can never be done — give the never-eligible a one-lookup exit. Any field cut raw before storage needs the cut-token rule, wherever it is read. In a batch that spends money, one item's failure must cost that item, not the batch.
+- **Triggered by**: ce-code-review S3 round 1 (performance, correctness, security, reliability, data-migrations, kieran-typescript lenses; run sequentially).
+- **Tags**: telemetry, digests, performance, redaction, reliability, migrations, llm
+- **Issue**: none
+
 ### BUG-016: Collapsed legacy subjects, PascalCase pairs and a strip-then-measure cut leaked; search coverage was corpus-wide and blind to unprojected text
 - **Date**: 2026-10-04
 - **Commit**: c92cc443 (`feat/transcripts-team-search`)

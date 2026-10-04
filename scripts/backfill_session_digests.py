@@ -17,8 +17,9 @@ because digested families are no longer eligible. ``--limit`` bounds how many
 families this run digests. ``--regenerate`` also re-digests families whose
 digest came from an older prompt version.
 
-Failed families back off (and, after repeated failures, wait for an operator):
-see ``telemetry_session_digest_state``. Exit code 1 when any family failed.
+Failed families back off exponentially, and the hourly job gives up on one
+after repeated failures (see ``telemetry_session_digest_state``);
+``--retry-failed`` tries them again now. Exit code 1 when any family failed.
 
 Usage:
 
@@ -99,6 +100,11 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         help="Also re-digest families whose digest came from an older prompt version.",
     )
     p.add_argument(
+        "--retry-failed",
+        action="store_true",
+        help="Also try families in failure backoff or past the hourly job's attempt cap.",
+    )
+    p.add_argument(
         "--idle-minutes",
         type=_positive,
         default=None,
@@ -160,6 +166,7 @@ async def _amain(argv: Sequence[str] | None = None) -> int:
             limit=args.limit,
             dry_run=args.dry_run,
             regenerate=args.regenerate,
+            retry_failed=args.retry_failed,
             progress=progress,
         )
     finally:

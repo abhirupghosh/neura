@@ -94,6 +94,24 @@ async def test_retries_run_out_with_a_safe_message() -> None:
 
 
 @respx.mock
+async def test_a_rejected_schema_is_retried_once_without_it() -> None:
+    route = respx.post(CHAT_URL).mock(side_effect=[httpx.Response(400), ok()])
+    result = await call(GatewayChatClient("key", model="m"))
+    first, second = (json.loads(c.request.content) for c in route.calls)
+    assert "response_format" in first and "response_format" not in second
+    assert second["providerOptions"] == {"gateway": {"zeroDataRetention": True}}
+    assert result.input_tokens == 1200
+
+
+@respx.mock
+async def test_auth_failures_are_not_retried_without_the_schema() -> None:
+    route = respx.post(CHAT_URL).mock(return_value=httpx.Response(401))
+    with pytest.raises(GatewayChatError):
+        await call(GatewayChatClient("key", model="m"))
+    assert route.call_count == 1
+
+
+@respx.mock
 async def test_rejected_request_never_echoes_the_body() -> None:
     respx.post(CHAT_URL).mock(
         return_value=httpx.Response(

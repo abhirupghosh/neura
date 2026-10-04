@@ -28,10 +28,14 @@ from neura.telemetry.jev import JevError, _error_type, _request_id
 
 CHAT_URL = "https://ai-gateway.vercel.sh/v1/chat/completions"
 #: Per-request timeout and attempts. One call can therefore take up to
-#: ``DEFAULT_TIMEOUT * DEFAULT_ATTEMPTS`` plus :func:`backoff` between tries —
-#: the digest job's wall-clock budget leaves that much under its arq timeout.
+#: ``DEFAULT_TIMEOUT * DEFAULT_ATTEMPTS`` plus :func:`backoff` between tries
+#: (a schema-rejected request adds one more fast-failing round) — the digest
+#: job's wall-clock budget leaves that much under its arq timeout.
 DEFAULT_TIMEOUT = 180.0
 DEFAULT_ATTEMPTS = 3
+#: A request the provider refused as malformed (``response_format`` it does
+#: not support, typically): retried once without the schema.
+SCHEMA_REJECTED_STATUSES = frozenset({400, 422})
 #: Status codes worth another attempt.
 TRANSIENT_STATUSES = frozenset({429, 500, 502, 503, 504})
 
@@ -123,14 +127,14 @@ class GatewayChatClient:
         """One completion asked to answer JSON matching ``schema``.
 
         ``strict`` is off: not every gateway provider enforces a schema, so
-        the caller validates the answer itself.
+        the caller validates the answer itself. A provider that rejects
+        ``response_format`` outright (a 400 / 422, which is not billed) is
+        asked once more without it — the prompt carries the same instruction.
         """
-        body = {
+        messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
+        body: dict[str, Any] = {
             "model": self.model,
-            "messages": [
-                {"role": "system", "content": system},
-                {"role": "user", "content": user},
-            ],
+            "messages": messages,
             "temperature": temperature,
             "max_tokens": max_output_tokens,
             "stream": False,
@@ -140,24 +144,33 @@ class GatewayChatClient:
             },
             "providerOptions": {"gateway": {"zeroDataRetention": True}},
         }
+        async with self._sem:
+            try:
+                return await self._post(body)
+            except GatewayChatError as exc:
+                if exc.transient or exc.status not in SCHEMA_REJECTED_STATUSES:
+                    raise
+            plain = {k: v for k, v in body.items() if k != "response_format"}
+            return await self._post(plain)
+
+    async def _post(self, body: dict[str, Any]) -> ChatResult:
         headers = {"Authorization": f"Bearer {self._key}", "Content-Type": "application/json"}
         last: JevError | None = None
-        async with self._sem:
-            for attempt in range(self._attempts):
-                try:
-                    resp = await self._client.post(CHAT_URL, json=body, headers=headers)
-                except httpx.HTTPError as exc:
-                    # Class name only: library messages can carry the URL / body.
-                    last = GatewayChatError(f"chat transport {type(exc).__name__}", transient=True)
+        for attempt in range(self._attempts):
+            try:
+                resp = await self._client.post(CHAT_URL, json=body, headers=headers)
+            except httpx.HTTPError as exc:
+                # Class name only: library messages can carry the URL / body.
+                last = GatewayChatError(f"chat transport {type(exc).__name__}", transient=True)
+            else:
+                if resp.status_code in TRANSIENT_STATUSES:
+                    last = self._error(resp, transient=True)
+                elif resp.status_code >= 400:
+                    raise self._error(resp, transient=False)
                 else:
-                    if resp.status_code in TRANSIENT_STATUSES:
-                        last = self._error(resp, transient=True)
-                    elif resp.status_code >= 400:
-                        raise self._error(resp, transient=False)
-                    else:
-                        return self._parse(resp)
-                if attempt + 1 < self._attempts:
-                    await asyncio.sleep(backoff(attempt))
+                    return self._parse(resp)
+            if attempt + 1 < self._attempts:
+                await asyncio.sleep(backoff(attempt))
         raise GatewayChatError(
             f"chat failed after {self._attempts} attempts: {last}",
             status=getattr(last, "status", None),

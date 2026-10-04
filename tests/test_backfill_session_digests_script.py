@@ -88,8 +88,18 @@ async def test_needs_a_gateway_key(
 
 
 async def test_flags_reach_run_backfill(script: ModuleType, wired: dict[str, Any]) -> None:
-    argv = ["--limit", "20", "--max-tokens", "5000", "--regenerate", "--idle-minutes", "30"]
+    argv = [
+        "--limit",
+        "20",
+        "--max-tokens",
+        "5000",
+        "--regenerate",
+        "--idle-minutes",
+        "30",
+        "--retry-failed",
+    ]
     assert await script._amain(argv) == 0
+    assert wired["retry_failed"] is True
     assert wired["limit"] == 20 and wired["budget_tokens"] == 5000
     assert wired["regenerate"] is True and wired["idle_minutes"] == 30
     assert wired["dry_run"] is False and callable(wired["progress"])
@@ -99,7 +109,7 @@ async def test_flags_reach_run_backfill(script: ModuleType, wired: dict[str, Any
 
 async def test_defaults_come_from_settings(script: ModuleType, wired: dict[str, Any]) -> None:
     assert await script._amain([]) == 0
-    assert wired["limit"] is None
+    assert wired["limit"] is None and wired["retry_failed"] is False
     assert (wired["budget_tokens"], wired["idle_minutes"]) == (1000, 120)
 
 

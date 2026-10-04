@@ -31,8 +31,9 @@ limit) and the batch is shrunk, or the run stopped, to stay under it; what
 the gateway actually billed is added to the ledger
 (:data:`STATE_DAILY_SPEND` in ``telemetry_productivity_state``) after every
 call, failed answers included. A family whose digest fails backs off
-exponentially (:data:`RETRY_BASE_MINUTES`, at most :data:`MAX_ATTEMPTS`
-tries) so it cannot burn the budget hour after hour.
+exponentially (:data:`RETRY_BASE_MINUTES`; the hourly job gives up after
+:data:`MAX_ATTEMPTS` tries, the backfill's ``--retry-failed`` tries again) so
+it cannot burn the budget hour after hour.
 
 **Upkeep, every run, no model calls.** Digests stored under an older
 redaction version are re-redacted in place (:func:`rescrub_stale`) and left
@@ -63,6 +64,7 @@ from neura.telemetry.gateway_chat import ChatResult, GatewayChatClient, GatewayC
 from neura.telemetry.jev import safe_error
 from neura.telemetry.productivity import HEADLESS_CLASSES, SUBAGENT_CLASSES
 from neura.telemetry.productivity_derivation import db_now, get_state, put_state
+from neura.telemetry.redacted_cut import drop_partial_token
 from neura.telemetry.redaction import REDACTION_VERSION, redact
 from neura.telemetry.session_digest import (
     DIGEST_JSON_SCHEMA,
@@ -83,7 +85,11 @@ from neura.telemetry.session_digest import (
     render_markdown,
 )
 from neura.telemetry.session_text import RULE_VERSION
-from neura.telemetry.session_text_derivation import REAL_START, _bound_transaction
+from neura.telemetry.session_text_derivation import (
+    REAL_START,
+    _bound_transaction,
+    _is_connection_error,
+)
 
 logger = structlog.get_logger(__name__)
 
@@ -102,8 +108,9 @@ CANDIDATE_PAGE = 200
 #: Wall-clock budget of one incremental run, under the cron's 1800 s timeout:
 #: no batch starts after it, and one batch's calls (at most the client's
 #: timeout times its attempts) finish inside the remaining slack.
-INCREMENTAL_BUDGET_SECONDS = 1200.0
-#: Failed attempts after which a family waits for a backfill.
+INCREMENTAL_BUDGET_SECONDS = 1000.0
+#: Failed attempts after which the hourly job stops trying a family
+#: (``scripts/backfill_session_digests.py --retry-failed`` still does).
 MAX_ATTEMPTS = 6
 #: Backoff after the n-th failure: ``RETRY_BASE_MINUTES * 2**(n-1)``, capped.
 RETRY_BASE_MINUTES = 60
@@ -123,6 +130,9 @@ MAX_PRS = 50
 MAX_COMMITS = 50
 MAX_QUESTIONS = 8
 MAX_FILES = 30
+#: Length ``telemetry_fact_agent_questions`` previews are cut to at ingest
+#: (:mod:`neura.telemetry.productivity`), raw — before any redaction.
+QUESTION_PREVIEW_CHARS = 160
 #: Knowledge-touch actions that changed a file.
 WRITE_ACTIONS = ("edit", "write", "patch", "create", "delete", "rename")
 
@@ -187,7 +197,15 @@ class Candidate:
 #: docstring for every condition. ``$1`` L1 rule version, ``$2`` idle cut-off,
 #: ``$3`` max attempts, ``$4`` excluded classes, ``$5`` page size, ``$6`` / ``$7``
 #: keyset (last activity, root) or NULLs, ``$8`` read margin, ``$9`` regenerate
-#: digests from another prompt version, ``$10`` current prompt version.
+#: digests from another prompt version, ``$10`` current prompt version, ``$11``
+#: ignore failure backoff and the attempt cap.
+#:
+#: The family's last activity is its members' newest ``last_event_at`` or its
+#: newest L1 unit, whichever is later: ``last_event_at`` is the daemon's
+#: epoch-0 placeholder for lines with no timestamp (every Grok history line),
+#: which would make a live family look idle; L1 stamps those from their
+#: neighbours. The human-unit probe uses a partial index (migration 025), so a
+#: headless family — most of them — costs one index lookup per run.
 _CANDIDATES_SQL = """
 WITH touched AS (
   SELECT st.family_root_session_id AS root
@@ -206,7 +224,12 @@ JOIN telemetry_session_text_state rs
 LEFT JOIN telemetry_session_digests d ON d.family_root_session_id = c.root
 LEFT JOIN telemetry_session_digest_state ds ON ds.family_root_session_id = c.root
 CROSS JOIN LATERAL (
-  SELECT max(s.last_event_at) AS last_activity_at, count(*)::int AS sessions,
+  SELECT greatest(
+           max(s.last_event_at),
+           (SELECT max(t.occurred_at) FROM telemetry_session_text t
+            WHERE t.family_root_session_id = c.root)
+         ) AS last_activity_at,
+         count(*)::int AS sessions,
          bool_or(st.last_error IS NOT NULL OR st.rule_version <> $1) AS unsettled
   FROM telemetry_session_text_state st
   JOIN telemetry_sessions s ON s.id = st.session_id
@@ -214,7 +237,7 @@ CROSS JOIN LATERAL (
 ) f
 WHERE NOT f.unsettled
   AND f.last_activity_at < $2
-  AND (ds.family_root_session_id IS NULL
+  AND (ds.family_root_session_id IS NULL OR $11
        OR (ds.attempts < $3 AND ds.next_attempt_at <= clock_timestamp()))
   AND NOT EXISTS (SELECT 1 FROM telemetry_prompt_quality_sessions q
                   WHERE q.session_id = c.root AND q.session_class = ANY($4::text[]))
@@ -243,6 +266,7 @@ async def list_candidates(
     limit: int = CANDIDATE_PAGE,
     after: tuple[datetime, str] | None = None,
     regenerate: bool = False,
+    retry_failed: bool = False,
 ) -> list[Candidate]:
     """Eligible families, most recently active first (keyset ``after``)."""
     cutoff = await db_now(conn) - timedelta(minutes=idle_minutes)
@@ -258,6 +282,7 @@ async def list_candidates(
         READ_MARGIN,
         regenerate,
         PROMPT_VERSION,
+        retry_failed,
     )
     return [
         Candidate(r["root"], r["last_activity_at"], int(r["sessions"]), bool(r["has_digest"]))
@@ -370,6 +395,7 @@ async def _load_facts(
         if label and label not in repos and not any(x.endswith(f"/{label}") for x in repos):
             repos.append(label)
     for b in [root["branch"], *(s["branch"] for s in sessions)]:
+        b = redact(b, structural=True).text if b else b
         if b and b not in branches:
             branches.append(b)
 
@@ -446,13 +472,26 @@ async def _load_facts(
             else None
         ),
         failure_modes=[(r["mode"], int(r["n"])) for r in modes],
-        # Previews are raw prompt text cut at ingest: redact before they reach the model.
         questions=[
-            QuestionFact(redact(r["question_preview"]).text, redact(r["answer_preview"]).text)
+            QuestionFact(_preview_text(r["question_preview"]), _preview_text(r["answer_preview"]))
             for r in questions
         ],
-        files_touched=[r["locator"] for r in files],
+        # Paths go to the model and into the stored artifacts: shaped secrets out.
+        files_touched=[redact(r["locator"], structural=True).text for r in files],
     )
+
+
+def _preview_text(raw: str | None) -> str:
+    """A question / answer preview, safe to put in a prompt.
+
+    Previews are raw text cut at :data:`QUESTION_PREVIEW_CHARS`: a secret
+    straddling the cut is too short for its pattern, so a preview at the cut
+    length loses its trailing token run before it is redacted.
+    """
+    text = raw or ""
+    if len(text) >= QUESTION_PREVIEW_CHARS:
+        text = drop_partial_token(text).rstrip()
+    return redact(text).text
 
 
 async def load_family(conn: Any, root_id: str) -> FamilyInput | None:
@@ -640,6 +679,22 @@ async def record_failure(conn: Any, root_id: str, reason: str) -> None:
         )
 
 
+async def _record_failure_safely(conn: Any, root_id: str, reason: str) -> None:
+    """:func:`record_failure`, logged rather than raised unless the connection died.
+
+    Its write can hit the same lock timeout as the digest it records; the
+    family then stays eligible and is retried next run.
+    """
+    try:
+        await record_failure(conn, root_id, reason)
+    except Exception as exc:
+        if _is_connection_error(exc):
+            raise
+        logger.warning(
+            "session_digest.record_failure_failed", root=root_id, error=type(exc).__name__
+        )
+
+
 # ---------------------------------------------------------------- upkeep
 
 
@@ -660,13 +715,19 @@ async def rescrub_stale(conn: Any, limit: int = MAX_RESCRUB_PER_RUN) -> int:
         scrubbed, hits = redact_tree(
             {"title": row["title"], "goal": row["goal"], "summary_md": row["summary_md"], **fields}
         )
+        artifacts = (
+            json.loads(row["artifacts"]) if isinstance(row["artifacts"], str) else row["artifacts"]
+        )
+        artifacts, artifact_hits = redact_tree(artifacts or {}, structural=True)
+        hits += artifact_hits
         async with conn.transaction():
             await _bound_transaction(conn)
             await conn.execute(
                 "UPDATE telemetry_session_digests SET title = $2, goal = $3, summary_md = $4, "
                 "decisions = $5::jsonb, dead_ends = $6::jsonb, gotchas = $7::jsonb, "
                 "follow_ups = $8::jsonb, redaction_version = $9, "
-                "redaction_hits = redaction_hits + $10 WHERE family_root_session_id = $1::uuid",
+                "redaction_hits = redaction_hits + $10, artifacts = $11::jsonb "
+                "WHERE family_root_session_id = $1::uuid",
                 row["root"],
                 scrubbed["title"],
                 scrubbed["goal"],
@@ -677,6 +738,7 @@ async def rescrub_stale(conn: Any, limit: int = MAX_RESCRUB_PER_RUN) -> int:
                 _json(scrubbed["follow_ups"]),
                 REDACTION_VERSION,
                 hits,
+                _json(artifacts),
             )
     return len(rows)
 
@@ -778,7 +840,7 @@ async def _process_batch(
                 result.output_tokens += outcome.output_tokens
             await add_spend(conn, billed)
             reason = failure_reason(outcome)
-            await record_failure(conn, root_id, reason)
+            await _record_failure_safely(conn, root_id, reason)
             result.failed += 1
             result.failures[root_id] = reason
             logger.warning("session_digest.generate_failed", root=root_id, reason=reason)
@@ -789,11 +851,21 @@ async def _process_batch(
         await add_spend(conn, usage.input_tokens + usage.output_tokens)
         try:
             result.redaction_hits += await store_digest(conn, outcome)
-        except DigestParseError as exc:
-            await record_failure(conn, root_id, failure_reason(exc))
+        except Exception as exc:
+            # A dead connection ends the run; anything else (an unusable
+            # answer, a lock timeout on the write, the root deleted meanwhile)
+            # belongs to this family and backs it off.
+            if _is_connection_error(exc):
+                raise
+            reason = (
+                failure_reason(exc)
+                if isinstance(exc, DigestParseError)
+                else f"store failed: {type(exc).__name__}"
+            )
+            await _record_failure_safely(conn, root_id, reason)
             result.failed += 1
-            result.failures[root_id] = failure_reason(exc)
-            logger.warning("session_digest.answer_invalid", root=root_id, reason=str(exc))
+            result.failures[root_id] = reason
+            logger.warning("session_digest.store_failed", root=root_id, reason=reason)
             continue
         result.digested += 1
     return not result.budget_exhausted
@@ -809,6 +881,7 @@ async def _drive(
     deadline: float | None,
     dry_run: bool,
     regenerate: bool,
+    retry_failed: bool = False,
     progress: Callable[[RunResult], None] | None = None,
 ) -> tuple[RunResult, bool]:
     """Page through candidates and digest them; ``(result, stopped early)``.
@@ -821,7 +894,11 @@ async def _drive(
     started = 0
     while True:
         page = await list_candidates(
-            conn, idle_minutes=idle_minutes, after=after, regenerate=regenerate
+            conn,
+            idle_minutes=idle_minutes,
+            after=after,
+            regenerate=regenerate,
+            retry_failed=retry_failed,
         )
         if not page:
             return result, False
@@ -902,6 +979,7 @@ async def run_backfill(
     limit: int | None = None,
     dry_run: bool = False,
     regenerate: bool = False,
+    retry_failed: bool = False,
     progress: Callable[[RunResult], None] | None = None,
 ) -> dict[str, Any]:
     """Digest every eligible family (or ``limit`` of them), newest activity first.
@@ -909,7 +987,9 @@ async def run_backfill(
     ``dry_run`` builds every prompt and reports the estimated token cost
     without calling the model or writing anything (``client`` may be
     ``None``). ``regenerate`` also re-digests families whose digest came from
-    another :data:`~neura.telemetry.session_digest.PROMPT_VERSION`. The daily
+    another :data:`~neura.telemetry.session_digest.PROMPT_VERSION`;
+    ``retry_failed`` includes families in failure backoff or past
+    :data:`MAX_ATTEMPTS` (each failure still backs them off again). The daily
     token budget applies (pass a larger ``budget_tokens`` deliberately for a
     one-off backfill); a run it stops reports ``budget_exhausted`` and the
     next run continues — digested families are no longer eligible.
@@ -931,6 +1011,7 @@ async def run_backfill(
             deadline=None,
             dry_run=dry_run,
             regenerate=regenerate,
+            retry_failed=retry_failed,
             progress=progress,
         )
         day, spent = await spent_today(conn)

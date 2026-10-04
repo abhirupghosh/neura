@@ -82,9 +82,21 @@ def test_digest_table_shape(migration):
     indexes = {c.args[0]: c for c in op.method_calls if c[0] == "create_index"}
     assert indexes["ix_telemetry_session_digests_tsv"].kwargs["postgresql_using"] == "gin"
     assert "ix_telemetry_session_digests_generated" in indexes
-    assert indexes["ix_telemetry_session_text_state_family"].args[1] == (
-        "telemetry_session_text_state"
-    )
+    statements = [str(c.args[0]) for c in op.method_calls if c[0] == "execute" and c.args]
+    concurrent = [s for s in statements if s.startswith("CREATE INDEX CONCURRENTLY")]
+    assert concurrent == [
+        "CREATE INDEX CONCURRENTLY ix_telemetry_session_text_state_family "
+        "ON telemetry_session_text_state (family_root_session_id)",
+        "CREATE INDEX CONCURRENTLY ix_telemetry_session_text_family_human "
+        "ON telemetry_session_text (family_root_session_id) WHERE speaker = 'human'",
+    ]
+    # Each build is preceded by dropping a half-built (INVALID) leftover.
+    for name in (
+        "ix_telemetry_session_text_state_family",
+        "ix_telemetry_session_text_family_human",
+    ):
+        drop = statements.index(f"DROP INDEX CONCURRENTLY IF EXISTS {name}")
+        assert drop < statements.index(next(s for s in concurrent if name in s))
 
 
 def test_downgrade_drops_tables_and_state_keys(migration):
@@ -92,5 +104,6 @@ def test_downgrade_drops_tables_and_state_keys(migration):
     module.downgrade()
     statements = [str(c.args[0]) for c in op.method_calls if c[0] == "execute"]
     assert any("session_digest.%" in s for s in statements)
+    assert "DROP INDEX IF EXISTS ix_telemetry_session_text_family_human" in statements
     dropped = [c.args[0] for c in op.method_calls if c[0] == "drop_table"]
     assert dropped == ["telemetry_session_digest_state", "telemetry_session_digests"]

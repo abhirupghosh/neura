@@ -34,7 +34,7 @@ logger = structlog.get_logger(__name__)
 
 _JSON_FIELDS = ("decisions", "dead_ends", "gotchas", "artifacts", "follow_ups")
 #: Fields re-redacted when a row predates the current redactor. ``artifacts``
-#: is structural (PR numbers, SHAs, paths) and was redacted as such.
+#: is structural (PR numbers, SHAs, paths) and is re-redacted as such.
 _TEXT_FIELDS = ("title", "goal", "summary_md", "decisions", "dead_ends", "gotchas", "follow_ups")
 
 _DIGEST_COLUMNS = (
@@ -61,6 +61,8 @@ def scrub_row(row: dict[str, Any]) -> dict[str, Any]:
         present = {k: out[k] for k in _TEXT_FIELDS if k in out}
         scrubbed, _ = redact_tree(present)
         out.update(scrubbed)
+        if "artifacts" in out:
+            out["artifacts"], _ = redact_tree(out["artifacts"], structural=True)
     return out
 
 

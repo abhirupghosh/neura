@@ -110,8 +110,9 @@ def test_cron_registered_at_minute_7_with_room_for_a_batch() -> None:
     assert len(crons) == 1
     assert crons[0].minute == {7} and crons[0].max_tries == 1
     # A batch that starts just before the budget runs out finishes (every
-    # call at its full retry span) before arq cancels the job.
-    worst_call = DEFAULT_TIMEOUT * DEFAULT_ATTEMPTS + sum(
+    # call at its full retry span, after one schema-rejected round) before
+    # arq cancels the job.
+    worst_call = DEFAULT_TIMEOUT * (DEFAULT_ATTEMPTS + 1) + sum(
         backoff(i) for i in range(DEFAULT_ATTEMPTS - 1)
     )
     assert crons[0].timeout_s - INCREMENTAL_BUDGET_SECONDS >= worst_call + 30

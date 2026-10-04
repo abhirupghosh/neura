@@ -28,7 +28,8 @@ const DIGEST_OUTCOME_CLASS: Record<TelemetryDigestOutcome, string> = {
 };
 
 function known(outcome: string): outcome is TelemetryDigestOutcome {
-  return outcome in DIGEST_OUTCOME_LABEL;
+  // Own keys only: `in` would accept "toString" and friends off the prototype.
+  return Object.prototype.hasOwnProperty.call(DIGEST_OUTCOME_LABEL, outcome);
 }
 
 export function DigestOutcomeBadge({ outcome }: { outcome: string }) {

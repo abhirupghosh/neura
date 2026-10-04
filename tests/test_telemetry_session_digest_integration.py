@@ -14,7 +14,7 @@ import json
 import os
 import uuid
 from collections.abc import AsyncIterator
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import asyncpg
@@ -585,3 +585,113 @@ async def test_digest_repo_resolves_members_and_titles(
     stale = await digest_repo.get_for_session(root)
     assert stale is not None and GHP not in stale["title"]
     assert GHP not in (await digest_repo.titles_for([root]))[root]["title"]
+
+
+async def test_a_failed_write_backs_the_family_off_and_the_run_goes_on(
+    conn: asyncpg.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seed = _Seeder(conn)
+    first, _ = await human_family(seed, prompt="First family")
+    second, _ = await human_family(seed, prompt="Second family")
+    await project_all(conn)
+    real_store = sdd.store_digest
+    calls: list[str] = []
+
+    async def flaky_store(c: Any, generated: Any) -> int:
+        calls.append(generated.family.root_id)
+        if len(calls) == 1:
+            raise asyncpg.LockNotAvailableError("lock timeout")
+        return await real_store(c, generated)
+
+    monkeypatch.setattr(sdd, "store_digest", flaky_store)
+
+    stats = await run(conn, FakeClient())
+
+    assert (stats["digested"], stats["failed"]) == (1, 1)
+    failed_root = calls[0]
+    reason = await conn.fetchval(
+        "SELECT last_error FROM telemetry_session_digest_state "
+        "WHERE family_root_session_id = $1::uuid",
+        failed_root,
+    )
+    assert reason == "store failed: LockNotAvailableError"
+    assert {first, second} == set(calls)
+
+
+async def test_backfill_retry_failed_reaches_families_the_job_gave_up_on(
+    conn: asyncpg.Connection,
+) -> None:
+    seed = _Seeder(conn)
+    root, _ = await human_family(seed)
+    await project_all(conn)
+    await conn.execute(
+        "INSERT INTO telemetry_session_digest_state (family_root_session_id, attempts, "
+        "last_error, next_attempt_at) VALUES ($1::uuid, $2, 'x', now() + interval '1 day')",
+        root,
+        sdd.MAX_ATTEMPTS,
+    )
+    client = FakeClient()
+    assert (await run(conn, client))["digested"] == 0
+    stats = await sdd.run_backfill(
+        conn, client, idle_minutes=120, budget_tokens=BUDGET, retry_failed=True
+    )
+    assert stats["digested"] == 1
+    assert await conn.fetchval("SELECT count(*) FROM telemetry_session_digest_state") == 0
+
+
+async def test_epoch_stamped_sessions_are_judged_by_their_text(conn: asyncpg.Connection) -> None:
+    """``last_event_at`` at the epoch placeholder must not make a live family look idle."""
+    seed = _Seeder(conn)
+    root, _ = await human_family(seed)
+    await conn.execute(
+        "UPDATE telemetry_sessions SET last_event_at = '1970-01-01T00:00:00Z' WHERE id = $1::uuid",
+        root,
+    )
+    await seed.event(root, "user_message", datetime.now(UTC), c_user("still going"))
+    await project_all(conn)
+    client = FakeClient()
+    assert (await run(conn, client))["digested"] == 0
+    assert client.calls == []
+
+
+async def test_cut_question_previews_lose_their_partial_token(conn: asyncpg.Connection) -> None:
+    seed = _Seeder(conn)
+    root, _ = await human_family(seed)
+    await project_all(conn)
+    cut = ("Use this key " + GHP)[: sdd.QUESTION_PREVIEW_CHARS]
+    cut = cut + "x" * (sdd.QUESTION_PREVIEW_CHARS - len(cut))
+    await conn.execute(
+        "INSERT INTO telemetry_fact_agent_questions (session_id, source_event_id, user_id, "
+        "occurred_at, tool, tool_name, is_plan_approval, in_subagent, session_class, "
+        "repo_label, questions, options, answered, rejected, answer_chars, "
+        "picked_first_option, custom_answer, question_preview, answer_preview) VALUES "
+        "($1::uuid, gen_random_uuid(), $2, $3, 'claude', 'AskUserQuestion', false, false, "
+        "'interactive', 'r', 1, 2, true, false, 3, true, false, $4, 'yes')",
+        root,
+        USER,
+        m(2),
+        "Rotate " + GHP[:20],
+    )
+    await conn.execute("UPDATE telemetry_fact_agent_questions SET question_preview = $1", cut)
+    client = FakeClient()
+    await run(conn, client)
+    (call,) = client.calls
+    assert GHP[:8] not in call["user"]
+    assert "The agent asked: Use this key" in call["user"]
+
+
+async def test_rescrub_redacts_artifacts_structurally(conn: asyncpg.Connection) -> None:
+    seed = _Seeder(conn)
+    root, _ = await human_family(seed)
+    await project_all(conn)
+    await run(conn, FakeClient())
+    await conn.execute(
+        "UPDATE telemetry_session_digests SET redaction_version = '0', "
+        "artifacts = jsonb_set(artifacts, '{files_touched}', $1::jsonb)",
+        json.dumps([f"/tmp/{GHP}/a.py", "src/neura/x.py"]),
+    )
+    await run(conn, FakeClient())
+    files = json.loads(await conn.fetchval("SELECT artifacts FROM telemetry_session_digests"))[
+        "files_touched"
+    ]
+    assert GHP not in files[0] and files[1] == "src/neura/x.py"

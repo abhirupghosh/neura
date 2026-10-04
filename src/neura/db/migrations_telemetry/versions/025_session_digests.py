@@ -38,9 +38,14 @@ Tables:
   ``next_attempt_at`` (exponential backoff), so a broken family cannot spend
   the daily token budget hour after hour.
 
-Plus ``ix_telemetry_session_text_state_family``: the job reads a family
-through its members' 024 state rows. Both tables cascade from
-``telemetry_sessions``. The daily token ledger lives in
+Plus two indexes on the 024 tables the job reads every hour:
+``ix_telemetry_session_text_state_family`` (a family through its members'
+state rows) and ``ix_telemetry_session_text_family_human``, a partial index
+answering "does this family hold a human prompt?" in one lookup — without
+it, every headless family (most of them) would scan all its units each run.
+Both are built ``CONCURRENTLY`` after the DDL transaction commits, so the
+projection's writes to those (live, large) tables are never blocked behind an
+index build. Both new tables cascade from ``telemetry_sessions``. The daily token ledger lives in
 ``telemetry_productivity_state`` (``session_digest.*`` keys); downgrade drops
 those keys with the tables.
 """
@@ -62,6 +67,24 @@ OUTCOMES = ("shipped", "partial", "abandoned", "exploratory", "unknown")
 #: ``telemetry_sessions`` takes SHARE ROW EXCLUSIVE on a table live ingest
 #: writes continuously — fail fast rather than queue ingest behind it.
 _DDL_LOCK_TIMEOUT = "5s"
+#: An index build on the large L1 table may take a while; it holds only
+#: SHARE UPDATE EXCLUSIVE, which blocks no reads or writes.
+_INDEX_STATEMENT_TIMEOUT = "30min"
+#: ``(name, table, columns, predicate)`` built concurrently on the 024 tables.
+_CONCURRENT_INDEXES = (
+    (
+        "ix_telemetry_session_text_state_family",
+        "telemetry_session_text_state",
+        "family_root_session_id",
+        None,
+    ),
+    (
+        "ix_telemetry_session_text_family_human",
+        "telemetry_session_text",
+        "family_root_session_id",
+        "speaker = 'human'",
+    ),
+)
 #: ``telemetry_productivity_state`` keys the digest job owns
 #: (``session_digest_derivation.STATE_*``).
 _STATE_KEY_PATTERN = "session_digest.%"
@@ -240,13 +263,25 @@ def upgrade() -> None:
         ["next_attempt_at"],
     )
     _session_fk("telemetry_session_digest_state")
+    _create_concurrent_indexes()
 
-    # The digest job reads a family through its members' state rows.
-    op.create_index(
-        "ix_telemetry_session_text_state_family",
-        "telemetry_session_text_state",
-        ["family_root_session_id"],
-    )
+
+def _create_concurrent_indexes() -> None:
+    """Build the 024-table indexes outside the DDL transaction.
+
+    ``autocommit_block`` commits the transaction above first. A build that
+    failed half-way leaves an INVALID index behind, so each one is dropped
+    (if present) and rebuilt: a re-run of a failed upgrade converges.
+    """
+    with op.get_context().autocommit_block():
+        op.execute(sa.text(f"SET lock_timeout = '{_DDL_LOCK_TIMEOUT}'"))
+        op.execute(sa.text(f"SET statement_timeout = '{_INDEX_STATEMENT_TIMEOUT}'"))
+        for name, table, column, predicate in _CONCURRENT_INDEXES:
+            where = f" WHERE {predicate}" if predicate else ""
+            op.execute(sa.text(f"DROP INDEX CONCURRENTLY IF EXISTS {name}"))
+            op.execute(sa.text(f"CREATE INDEX CONCURRENTLY {name} ON {table} ({column}){where}"))
+        op.execute(sa.text("RESET statement_timeout"))
+        op.execute(sa.text("RESET lock_timeout"))
 
 
 def downgrade() -> None:
@@ -256,6 +291,7 @@ def downgrade() -> None:
     op.execute(
         sa.text(f"DELETE FROM telemetry_productivity_state WHERE key LIKE '{_STATE_KEY_PATTERN}'")
     )
-    op.drop_index("ix_telemetry_session_text_state_family", "telemetry_session_text_state")
+    for name, _table, _column, _predicate in _CONCURRENT_INDEXES:
+        op.execute(sa.text(f"DROP INDEX IF EXISTS {name}"))
     op.drop_table("telemetry_session_digest_state")
     op.drop_table("telemetry_session_digests")

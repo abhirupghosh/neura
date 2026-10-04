@@ -178,3 +178,13 @@ describe("SessionDigestPanel", () => {
     expect(q("session-digest-title")).not.toBeNull();
   });
 });
+
+describe("DigestOutcomeBadge", () => {
+  it("labels an outcome it does not know as unknown, prototype keys included", async () => {
+    for (const outcome of ["merged", "toString", "constructor"]) {
+      mockDigest(digest({ outcome }));
+      await mount();
+      expect(q("digest-outcome")?.textContent).toBe("Outcome unknown");
+    }
+  });
+});

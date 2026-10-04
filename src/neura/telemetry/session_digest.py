@@ -591,16 +591,20 @@ def parse_digest(content: str) -> DigestOutput:
 # ---------------------------------------------------------------- redaction
 
 
-def redact_tree(value: Any) -> tuple[Any, int]:
-    """Every string in a JSON-shaped value redacted; ``(value, hits)``."""
+def redact_tree(value: Any, *, structural: bool = False) -> tuple[Any, int]:
+    """Every string in a JSON-shaped value redacted; ``(value, hits)``.
+
+    ``structural`` is for identifier-like values (paths, branch names, SHAs):
+    only shaped secrets are redacted (:func:`~neura.telemetry.redaction.redact`).
+    """
     if isinstance(value, str):
-        red = redact(value)
+        red = redact(value, structural=structural)
         return red.text, red.hits
     if isinstance(value, list):
         out_list: list[Any] = []
         hits = 0
         for item in value:
-            item, n = redact_tree(item)
+            item, n = redact_tree(item, structural=structural)
             out_list.append(item)
             hits += n
         return out_list, hits
@@ -608,7 +612,7 @@ def redact_tree(value: Any) -> tuple[Any, int]:
         out_dict: dict[str, Any] = {}
         hits = 0
         for key, item in value.items():
-            item, n = redact_tree(item)
+            item, n = redact_tree(item, structural=structural)
             out_dict[key] = item
             hits += n
         return out_dict, hits
