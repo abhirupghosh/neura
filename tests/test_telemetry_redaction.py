@@ -824,6 +824,50 @@ class TestAfterPercentEscape:
         assert redact_text(text) == text
 
 
+class TestAfterUnicodeEscape:
+    """JSON escapes a quote, ``=`` or ``:`` as ``\\u0022`` / ``\\u003d`` / ``\\u003a``.
+
+    The escape ends in a hex digit, so ``\\b`` sees two word characters before
+    the token and never matches; these leaked before the start anchor learned
+    ``\\uXXXX``.
+    """
+
+    @pytest.mark.parametrize(
+        ("secret", "kind"),
+        [
+            (GHP, "github_token"),
+            ("gho_" + "16C7e42F292c6912E7710c838347Ae178B4a", "github_token"),
+            ("xoxp-" + "1234567890-1234567890-abcdefabcdef", "slack_token"),
+            ("AKIA" + "Q3EGRL5XKV7HNP2M", "aws_access_key_id"),
+            ("sk-" + "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1x", "api_key"),
+        ],
+    )
+    @pytest.mark.parametrize("escape", ["\\u0022", "\\u0027", "\\u003d", "\\u003A"])
+    def test_token_after_unicode_escape_is_redacted(
+        self, secret: str, kind: str, escape: str
+    ) -> None:
+        r = redact(f"x{escape}{secret} done")
+        assert secret not in r.text
+        assert r.kinds == {kind: 1}, r.text
+        assert r.text == f"x{escape}[REDACTED:{kind}] done"
+
+    @pytest.mark.parametrize(
+        "secret",
+        [
+            "AKIA" + "Q3EGRL5XKV7HNP2M",
+            "xoxp-" + "1234567890-1234567890-abcdefabcdef",
+            "gho_" + "16C7e42F292c6912E7710c838347Ae178B4a",
+        ],
+    )
+    def test_payload_value_after_unicode_escape_is_redacted(self, secret: str) -> None:
+        out = redact_value({"output": "{\\u0022token\\u0022:\\u0022" + secret + "\\u0022}"})
+        assert secret not in out["output"]
+
+    def test_words_after_unicode_escape_survive(self) -> None:
+        text = "a\\u0022skip-this\\u0027sk-learn\\u003dAKIA docs"
+        assert redact_text(text) == text
+
+
 class TestContextualHex:
     @pytest.mark.parametrize(
         "text",
@@ -1457,4 +1501,4 @@ class TestVersion:
         of the session-text rule version, so the bump re-projects every
         stored session with the new rules.
         """
-        assert (REDACTION_VERSION, pattern_fingerprint()) == ("11", "3a04340e4708ea87")
+        assert (REDACTION_VERSION, pattern_fingerprint()) == ("12", "0178601f272c68dc")
