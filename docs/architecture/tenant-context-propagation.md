@@ -81,12 +81,9 @@ order: 40
 summary: "Code-grounded architecture note for propagating tenant and owner context through Postgres RLS-protected request, queue, ingest, cron, admin, migration, and test paths."
 source_paths:
   md: docs/architecture/tenant-context-propagation.md
-  html: docs/architecture/tenant-context-propagation.html
 ---
 
 # Neura Tenant Context Propagation
-
-> **Companion HTML:** [tenant-context-propagation.html](tenant-context-propagation.html)
 
 ## Components
 

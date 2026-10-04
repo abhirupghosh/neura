@@ -38,7 +38,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/reference/mcp/consumed-pr-evidence.md
-  html: docs/reference/mcp/consumed-pr-evidence.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -61,8 +60,6 @@ changelog:
 ---
 
 # Consumed MCP — PR Evidence MCP (loopback consumer)
-
-> **Companion HTML:** [consumed-pr-evidence.html](consumed-pr-evidence.html)
 
 External MCP server neura consumes. Configured in [`mcp_servers/pr-evidence.yaml`][cfg].
 

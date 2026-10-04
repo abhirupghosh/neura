@@ -1,6 +1,6 @@
 ---
 doc_id: projects.027-multi-tenancy-and-hermes.meeting-content-model
-title: "027. Meeting Content Model Decision Packet"
+title: 027. Meeting Content Model Decision Packet
 section: projects
 type: decision-packet
 doc_kind: project_note
@@ -10,12 +10,15 @@ owners:
 - team: platform
 created_at: '2026-06-19'
 last_updated: '2026-06-19'
-last_reviewed_at: null
+last_reviewed_at: '2026-06-19'
 review_due_at: '2026-06-22'
 review_cadence: 7d
-human_summary: Decision packet for whether and how Neura may persist full meeting transcripts, notes, decisions, and action-item bodies.
-machine_summary: Defines the pending approval boundary for meeting transcripts, meeting notes, decisions, and action-item bodies after PR 289's metadata-only meeting source-refresh path.
+human_summary: Decision packet for whether and how Neura may persist full meeting transcripts, notes,
+  decisions, and action-item bodies.
+machine_summary: Defines the pending approval boundary for meeting transcripts, meeting notes, decisions,
+  and action-item bodies after PR 289's metadata-only meeting source-refresh path.
 source_of_truth: markdown_frontmatter
+generated_from: null
 audiences:
 - engineer
 - architect
@@ -44,6 +47,36 @@ related_docs:
   - projects.027-multi-tenancy-and-hermes.rollout-readiness
   - projects.027-multi-tenancy-and-hermes.execution-log
 disclosure_group: project
+source_paths:
+  md: docs/projects/027-multi-tenancy-and-hermes/meeting-content-model.md
+metadata_quality:
+  state: needs_human_review
+  inferred_from:
+  - existing frontmatter
+  - document body
+  - git history
+  review_required_fields:
+  - owners
+  - systems
+  - related_docs
+  - machine_summary
+  - last_reviewed_at
+changelog:
+- date: '2026-06-19'
+  author: abhirup
+  change_type: created
+  summary: Created document (date from git history).
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-10-03'
+  author: docs-metadata-backfill
+  change_type: metadata_backfill
+  summary: Completed frontmatter to the DocMetadata contract when the HTML twin registry was removed;
+    metadata is inferred and needs human review.
+  content_changed: false
+  reviewers: []
+  related_pr: '407'
 ---
 
 # 027. Meeting Content Model Decision Packet

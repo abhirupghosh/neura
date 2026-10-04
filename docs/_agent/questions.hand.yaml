@@ -74,7 +74,7 @@
 - question: How do I use the docs CLI?
   doc_ids:
     - runbooks.docs-cli-agent-index
-    - decisions.0006-paired-md-html-docs
+    - runbooks.docs-ci-gate
     - decisions.0012-three-layer-docs-schema-rule
 
 - question: How does the design-system MCP work?

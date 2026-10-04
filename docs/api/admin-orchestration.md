@@ -43,7 +43,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/api/admin-orchestration.md
-  html: docs/api/admin-orchestration.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -66,8 +65,6 @@ changelog:
 ---
 
 # Admin Orchestration Router
-
-> **Companion HTML:** [admin-orchestration.html](admin-orchestration.html)
 
 Catch-all admin/operator router. Mixes admin-only writes (cron triggers, person
 merge, Notion revoke, seed test data) with authenticated reads against a proxy

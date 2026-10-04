@@ -50,7 +50,6 @@ recommended_next_docs:
 disclosure_group: reference
 source_paths:
   md: docs/architecture/overview.md
-  html: docs/architecture/overview.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -75,8 +74,6 @@ summary: "Top-level system overview — FastAPI app, agent backends, flows, MCP 
 ---
 
 # Neura — Architecture Overview
-
-> **Companion HTML:** [overview.html](overview.html)
 
 Neura is a multi-source agent platform packaged as a single FastAPI process.
 It receives signals from GitHub, Linear, Slack, Outlook, Teams, Figma, and

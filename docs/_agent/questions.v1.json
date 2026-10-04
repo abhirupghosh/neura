@@ -17,7 +17,12 @@
     {
       "doc_ids": [
         "architecture.agent-orchestration",
+        "decisions.0017-ticket-claim-ownership",
+        "decisions.0018-long-running-mcp-tools",
+        "decisions.0021-agent-workbench-mcp-consolidation",
+        "decisions.0022-modal-sandbox-coding-harness",
         "encyclopedia.agent-orchestration",
+        "projects.013-mcp-ticket-orchestration",
         "reference.db.agent-orchestrator"
       ],
       "id": "6c0102d6c9c04408",
@@ -36,12 +41,15 @@
         "decisions.0003-mcp-transport-streamable-http",
         "decisions.0008-cloudflare-r2-for-agent-evidence",
         "decisions.0009-fastmcp-mounted-inside-fastapi",
+        "decisions.0021-agent-workbench-mcp-consolidation",
+        "decisions.0027-unify-postgres-databases",
         "projects.002-agent-workbench",
         "reference.mcp.consumed-agent-memory",
         "reference.mcp.consumed-pr-evidence",
         "reference.mcp.hosted-agent-memory",
         "reference.mcp.hosted-pr-evidence",
         "runbooks.agent-workbench-r2-setup",
+        "runbooks.db-unification-cutover",
         "runbooks.smoke-mcp-tools"
       ],
       "id": "b8daa5aaeb3d42ac",
@@ -69,6 +77,8 @@
         "projects.007-streaming",
         "projects.011-prd-orchestration",
         "projects.014-automations",
+        "projects.015-background-coding-harness",
+        "projects.019-neura-database-views",
         "reference.agents.claude-cli",
         "reference.agents.claude-sdk",
         "reference.agents.codex",
@@ -95,6 +105,14 @@
       ],
       "id": "3247ba4f720f8e82",
       "question": "What should I read before changing alembic?"
+    },
+    {
+      "doc_ids": [
+        "decisions.0023-telemetry-analytics-substrate",
+        "docs.telemetry-analytics"
+      ],
+      "id": "2053e6736f319481",
+      "question": "What should I read before changing analytics?"
     },
     {
       "doc_ids": [
@@ -169,6 +187,7 @@
         "encyclopedia.db.browser-test-credentials",
         "encyclopedia.db.github-app-config",
         "encyclopedia.db.project-members",
+        "encyclopedia.db.user-api-tokens",
         "encyclopedia.db.user-chatgpt-tokens",
         "encyclopedia.db.user-devin-tokens",
         "encyclopedia.db.user-github-tokens",
@@ -186,6 +205,16 @@
     },
     {
       "doc_ids": [
+        "projects.019-neura-database-views"
+      ],
+      "id": "263637949775ff04",
+      "question": "What should I read before changing authorization?"
+    },
+    {
+      "doc_ids": [
+        "projects.027-multi-tenancy-and-hermes.decision-readiness",
+        "projects.027-multi-tenancy-and-hermes.execution-log",
+        "projects.027-multi-tenancy-and-hermes.rollout-readiness",
         "runbooks.unified-intelligence-activation"
       ],
       "id": "7d17bc1388619027",
@@ -196,6 +225,7 @@
         "decisions.0019-automation-run-is-a-chat",
         "decisions.0020-hybrid-automation-recipe-storage",
         "projects.014-automations",
+        "projects.015-background-coding-harness",
         "projects.016-neura-todo-layer"
       ],
       "id": "4156db8371632cef",
@@ -216,6 +246,7 @@
         "encyclopedia.db.browser-test-credentials",
         "encyclopedia.db.browser-test-runs",
         "encyclopedia.db.browser-tests",
+        "projects.019-neura-database-views",
         "runbooks.agent-e2e-testing",
         "runbooks.mobile-e2e-execution"
       ],
@@ -289,6 +320,14 @@
     },
     {
       "doc_ids": [
+        "decisions.0022-modal-sandbox-coding-harness",
+        "projects.015-background-coding-harness.p0-spike-findings"
+      ],
+      "id": "4aaed19c90d85407",
+      "question": "What should I read before changing coding-harness?"
+    },
+    {
+      "doc_ids": [
         "api.admin-purge",
         "projects.008-compliance-audit"
       ],
@@ -316,8 +355,12 @@
         "architecture.postgres-cutover",
         "architecture.tenant-context-propagation",
         "decisions.0013-postgres-cutover-from-mysql",
+        "decisions.0023-telemetry-analytics-substrate",
+        "decisions.0026-multi-binding-project-integrations",
+        "decisions.0027-unify-postgres-databases",
         "decisions.0028-website-inquiry-ingest",
         "docs.runbooks.github-review-comment-backfill",
+        "docs.telemetry-analytics",
         "encyclopedia.agent-orchestration",
         "encyclopedia.db.agent-actions",
         "encyclopedia.db.agent-sessions",
@@ -363,6 +406,7 @@
         "encyclopedia.db.tasks",
         "encyclopedia.db.tool-definitions",
         "encyclopedia.db.typed-facts",
+        "encyclopedia.db.user-api-tokens",
         "encyclopedia.db.user-chatgpt-tokens",
         "encyclopedia.db.user-devin-tokens",
         "encyclopedia.db.user-github-installations",
@@ -373,12 +417,14 @@
         "projects.001-postgres-cutover",
         "projects.001-postgres-cutover.changelog",
         "projects.010-design-system-nested-sections",
+        "projects.019-neura-database-views",
         "projects.030-website-inquiries",
         "reference.db.agent-orchestrator",
         "reference.db.router",
         "reviews.pr.66-driver-config",
         "reviews.pr.67-migrations-and-repos",
         "reviews.pr.68-rls-ci-perf-auth",
+        "runbooks.db-unification-cutover",
         "runbooks.migration-rollback",
         "runbooks.production-deploy",
         "runbooks.production-rollback",
@@ -414,10 +460,14 @@
         "decisions.0003-mcp-transport-streamable-http",
         "decisions.0009-fastmcp-mounted-inside-fastapi",
         "decisions.0010-design-system-nested-sections",
+        "decisions.0027-unify-postgres-databases",
+        "design-system-unification.inventory",
+        "design-system-unification.readme",
         "projects.003-design-system",
         "projects.010-design-system-nested-sections",
         "reference.mcp.consumed-design-system",
         "reference.mcp.hosted-design-system",
+        "runbooks.db-unification-cutover",
         "runbooks.smoke-mcp-tools"
       ],
       "id": "18543370c4d4d6df",
@@ -482,6 +532,14 @@
     },
     {
       "doc_ids": [
+        "decisions.0025-hosted-documents",
+        "runbooks.share-service"
+      ],
+      "id": "fe74515587ace216",
+      "question": "What should I read before changing documents?"
+    },
+    {
+      "doc_ids": [
         "projects.004-mobile-first",
         "runbooks.mobile-e2e-execution"
       ],
@@ -537,18 +595,36 @@
     {
       "doc_ids": [
         "decisions.0004-better-auth-and-per-user-tokens",
+        "design-system-unification.inventory",
+        "design-system-unification.readme",
         "projects.003-design-system",
         "projects.004-mobile-first",
         "projects.014-automations",
+        "projects.015-background-coding-harness",
         "projects.016-neura-todo-layer",
         "projects.017-react-score-and-page-efficiency",
         "projects.017-react-score-and-page-efficiency.orchestration-plan",
+        "projects.019-neura-database-views",
+        "projects.028-hookdeck-gateway-and-dev-console.spec",
+        "projects.029-deployment-plane.ia-stocktake",
+        "projects.029-deployment-plane.spec",
+        "projects.029-deployment-plane.vision-control-room",
+        "projects.029-deployment-plane.vision-pipelines",
+        "projects.032-productivity-dashboard",
+        "projects.033-prompt-quality-and-rework.insights-ui",
         "runbooks.agent-e2e-testing",
         "runbooks.mobile-e2e-execution",
         "runbooks.railway-private-networking"
       ],
       "id": "9a6bed72316c23b5",
       "question": "What should I read before changing frontend?"
+    },
+    {
+      "doc_ids": [
+        "projects.027-multi-tenancy-and-hermes.discovery"
+      ],
+      "id": "3071172a124fee06",
+      "question": "What should I read before changing gbrain?"
     },
     {
       "doc_ids": [
@@ -562,6 +638,8 @@
         "api.github-prs",
         "decisions.0016-github-app-auth-model",
         "docs.runbooks.github-review-comment-backfill",
+        "projects.029-deployment-plane.spec",
+        "projects.033-prompt-quality-and-rework",
         "runbooks.greptile-review-loop"
       ],
       "id": "fcad65d5ab49c7af",
@@ -595,6 +673,21 @@
     },
     {
       "doc_ids": [
+        "projects.027-multi-tenancy-and-hermes.discovery",
+        "projects.028-hookdeck-gateway-and-dev-console.spec"
+      ],
+      "id": "1a2f86f20697841e",
+      "question": "What should I read before changing hermes?"
+    },
+    {
+      "doc_ids": [
+        "projects.029-deployment-plane.spec"
+      ],
+      "id": "bbd583c84f2c25e4",
+      "question": "What should I read before changing hookdeck?"
+    },
+    {
+      "doc_ids": [
         "architecture.deployment",
         "runbooks.agent-workbench-r2-setup",
         "runbooks.infisical-railway-sync",
@@ -614,9 +707,17 @@
     },
     {
       "doc_ids": [
+        "docs.telemetry-ingest"
+      ],
+      "id": "b430ae58cc276434",
+      "question": "What should I read before changing ingest?"
+    },
+    {
+      "doc_ids": [
         "api.webhook-website-inquiry",
         "api.website-inquiries",
         "architecture.connector-readiness",
+        "decisions.0026-multi-binding-project-integrations",
         "decisions.0028-website-inquiry-ingest",
         "integrations.neura-mcp-claude-md-snippet",
         "projects.030-website-inquiries"
@@ -626,7 +727,8 @@
     },
     {
       "doc_ids": [
-        "architecture.agent-orchestration"
+        "architecture.agent-orchestration",
+        "projects.013-mcp-ticket-orchestration"
       ],
       "id": "8d7cd0512c58fcbd",
       "question": "What should I read before changing kanban?"
@@ -650,7 +752,9 @@
     {
       "doc_ids": [
         "api.agent-orchestrator",
-        "architecture.agent-orchestration"
+        "architecture.agent-orchestration",
+        "decisions.0017-ticket-claim-ownership",
+        "projects.013-mcp-ticket-orchestration"
       ],
       "id": "fcd95cb6b08874ad",
       "question": "What should I read before changing linear?"
@@ -688,12 +792,18 @@
         "decisions.0008-cloudflare-r2-for-agent-evidence",
         "decisions.0009-fastmcp-mounted-inside-fastapi",
         "decisions.0010-design-system-nested-sections",
+        "decisions.0017-ticket-claim-ownership",
+        "decisions.0018-long-running-mcp-tools",
+        "decisions.0021-agent-workbench-mcp-consolidation",
         "encyclopedia.agent-orchestration",
         "encyclopedia.mcp",
         "integrations.neura-mcp-claude-md-snippet",
         "projects.002-agent-workbench",
         "projects.003-design-system",
+        "projects.013-mcp-ticket-orchestration",
         "projects.016-neura-todo-layer",
+        "projects.027-multi-tenancy-and-hermes.discovery",
+        "projects.029-deployment-plane.spec",
         "reference.mcp.consumed-agent-memory",
         "reference.mcp.consumed-codex",
         "reference.mcp.consumed-design-system",
@@ -715,7 +825,8 @@
     {
       "doc_ids": [
         "encyclopedia.db.meeting-brief-deliveries",
-        "encyclopedia.db.meeting-user-preferences"
+        "encyclopedia.db.meeting-user-preferences",
+        "projects.027-multi-tenancy-and-hermes.meeting-content-model"
       ],
       "id": "e08a932acf5fee8c",
       "question": "What should I read before changing meetings?"
@@ -725,6 +836,10 @@
         "architecture.memory-architecture",
         "encyclopedia.db.memories",
         "encyclopedia.memory",
+        "projects.027-multi-tenancy-and-hermes.decision-readiness",
+        "projects.027-multi-tenancy-and-hermes.execution-log",
+        "projects.027-multi-tenancy-and-hermes.meeting-content-model",
+        "projects.027-multi-tenancy-and-hermes.rollout-readiness",
         "reference.memory",
         "runbooks.unified-intelligence-activation"
       ],
@@ -756,6 +871,10 @@
     },
     {
       "doc_ids": [
+        "projects.027-multi-tenancy-and-hermes.decision-readiness",
+        "projects.027-multi-tenancy-and-hermes.execution-log",
+        "projects.027-multi-tenancy-and-hermes.meeting-content-model",
+        "projects.027-multi-tenancy-and-hermes.rollout-readiness",
         "runbooks.unified-intelligence-activation"
       ],
       "id": "507d065af21e7809",
@@ -783,6 +902,7 @@
         "projects.005-observability",
         "projects.009-langfuse-integration",
         "projects.014-automations",
+        "projects.029-deployment-plane.vision-control-room",
         "reference.mcp.consumed-sentry",
         "runbooks.langfuse-debugging"
       ],
@@ -801,8 +921,13 @@
       "doc_ids": [
         "docs.runbooks.auth-email-verification",
         "docs.runbooks.github-review-comment-backfill",
+        "projects.015-background-coding-harness",
+        "projects.028-hookdeck-gateway-and-dev-console.activation-log",
+        "projects.028-hookdeck-gateway-and-dev-console.spec",
         "reference.scripts",
+        "runbooks.hookdeck-preview-webhooks",
         "runbooks.migration-rollback",
+        "runbooks.notion-webhooks",
         "runbooks.production-deploy",
         "runbooks.production-rollback",
         "runbooks.railway-preview-envs",
@@ -818,7 +943,8 @@
         "encyclopedia.db.tasks",
         "projects.006-orchestrator",
         "projects.011-prd-orchestration",
-        "projects.014-automations"
+        "projects.014-automations",
+        "projects.015-background-coding-harness"
       ],
       "id": "4d1af362b4657c8e",
       "question": "What should I read before changing orchestrator?"
@@ -844,7 +970,8 @@
         "encyclopedia.db.retrieval-audit-log",
         "encyclopedia.db.source-acl-state",
         "encyclopedia.db.typed-facts",
-        "encyclopedia.org-brain"
+        "encyclopedia.org-brain",
+        "projects.027-multi-tenancy-and-hermes.discovery"
       ],
       "id": "a6ab6233c13bcdc0",
       "question": "What should I read before changing org-brain?"
@@ -896,11 +1023,26 @@
     },
     {
       "doc_ids": [
+        "projects.032-productivity-dashboard",
+        "projects.033-prompt-quality-and-rework",
+        "projects.033-prompt-quality-and-rework.insights-ui"
+      ],
+      "id": "b3b169be809f3ba5",
+      "question": "What should I read before changing productivity?"
+    },
+    {
+      "doc_ids": [
         "api.project-members",
         "api.projects",
+        "decisions.0026-multi-binding-project-integrations",
         "encyclopedia.db.project-integrations",
         "encyclopedia.db.project-members",
         "encyclopedia.db.projects",
+        "projects.019-neura-database-views",
+        "projects.029-deployment-plane.ia-stocktake",
+        "projects.029-deployment-plane.spec",
+        "projects.029-deployment-plane.vision-control-room",
+        "projects.029-deployment-plane.vision-pipelines",
         "projects.router",
         "reference.flows.project-construct"
       ],
@@ -925,7 +1067,9 @@
         "projects.001-postgres-cutover.changelog",
         "projects.017-react-score-and-page-efficiency",
         "projects.017-react-score-and-page-efficiency.orchestration-plan",
+        "projects.028-hookdeck-gateway-and-dev-console.spec",
         "reviews.pr.69-railway-ssl",
+        "runbooks.hookdeck-preview-webhooks",
         "runbooks.infisical-railway-sync",
         "runbooks.production-deploy",
         "runbooks.production-rollback",
@@ -934,7 +1078,8 @@
         "runbooks.railway-preview-postgres-seeding",
         "runbooks.railway-private-networking",
         "runbooks.secret-rotation",
-        "runbooks.seed-preview-postgres"
+        "runbooks.seed-preview-postgres",
+        "runbooks.share-service"
       ],
       "id": "0ce317fcfd7313a3",
       "question": "What should I read before changing railway?"
@@ -976,6 +1121,15 @@
     },
     {
       "doc_ids": [
+        "decisions.0022-modal-sandbox-coding-harness",
+        "projects.015-background-coding-harness",
+        "projects.015-background-coding-harness.p0-spike-findings"
+      ],
+      "id": "3a2426e33858a836",
+      "question": "What should I read before changing sandbox?"
+    },
+    {
+      "doc_ids": [
         "decisions.0014-infisical-secrets-management"
       ],
       "id": "d8670b8c039ae4f4",
@@ -992,6 +1146,7 @@
     {
       "doc_ids": [
         "architecture.security",
+        "decisions.0025-hosted-documents",
         "encyclopedia.auth",
         "runbooks.rls-verification"
       ],
@@ -1010,6 +1165,14 @@
     },
     {
       "doc_ids": [
+        "decisions.0025-hosted-documents",
+        "runbooks.share-service"
+      ],
+      "id": "9441a78c42590ac6",
+      "question": "What should I read before changing share-service?"
+    },
+    {
+      "doc_ids": [
         "encyclopedia.db.skills",
         "encyclopedia.tools-and-skills",
         "reference.skills"
@@ -1023,6 +1186,7 @@
         "decisions.0007-langfuse-observability-and-chat-feedback",
         "decisions.0015-slack-socket-mode-opt-in",
         "projects.007-streaming",
+        "projects.013-mcp-ticket-orchestration",
         "projects.016-neura-todo-layer"
       ],
       "id": "3adecb80e18e6256",
@@ -1030,6 +1194,9 @@
     },
     {
       "doc_ids": [
+        "projects.027-multi-tenancy-and-hermes.decision-readiness",
+        "projects.027-multi-tenancy-and-hermes.execution-log",
+        "projects.027-multi-tenancy-and-hermes.rollout-readiness",
         "runbooks.unified-intelligence-activation"
       ],
       "id": "828b225776173e6e",
@@ -1048,6 +1215,10 @@
     },
     {
       "doc_ids": [
+        "projects.027-multi-tenancy-and-hermes.decision-readiness",
+        "projects.027-multi-tenancy-and-hermes.execution-log",
+        "projects.027-multi-tenancy-and-hermes.meeting-content-model",
+        "projects.027-multi-tenancy-and-hermes.rollout-readiness",
         "runbooks.unified-intelligence-activation"
       ],
       "id": "671bb03898850e5c",
@@ -1069,8 +1240,15 @@
     },
     {
       "doc_ids": [
+        "decisions.0023-telemetry-analytics-substrate",
+        "docs.telemetry-analytics",
+        "docs.telemetry-ingest",
         "projects.017-react-score-and-page-efficiency",
-        "projects.017-react-score-and-page-efficiency.orchestration-plan"
+        "projects.017-react-score-and-page-efficiency.orchestration-plan",
+        "projects.019-neura-database-views",
+        "projects.032-productivity-dashboard",
+        "projects.033-prompt-quality-and-rework",
+        "projects.033-prompt-quality-and-rework.insights-ui"
       ],
       "id": "ad19f0156b74312c",
       "question": "What should I read before changing telemetry?"
@@ -1089,6 +1267,7 @@
         "architecture.tenant-context-propagation",
         "projects.001-postgres-cutover",
         "projects.001-postgres-cutover.changelog",
+        "projects.027-multi-tenancy-and-hermes.discovery",
         "reviews.pr.68-rls-ci-perf-auth"
       ],
       "id": "9526c14adb9f33a4",
@@ -1096,7 +1275,8 @@
     },
     {
       "doc_ids": [
-        "projects.016-neura-todo-layer"
+        "projects.016-neura-todo-layer",
+        "projects.027-multi-tenancy-and-hermes.meeting-content-model"
       ],
       "id": "9701b377929c2ed3",
       "question": "What should I read before changing todos?"
@@ -1126,8 +1306,12 @@
         "api.webhook-website-inquiry",
         "decisions.0028-website-inquiry-ingest",
         "encyclopedia.webhooks",
+        "projects.028-hookdeck-gateway-and-dev-console.activation-log",
+        "projects.028-hookdeck-gateway-and-dev-console.spec",
         "projects.030-website-inquiries",
-        "reference.webhooks"
+        "reference.webhooks",
+        "runbooks.hookdeck-preview-webhooks",
+        "runbooks.notion-webhooks"
       ],
       "id": "5e4d7058c932a8d5",
       "question": "What should I read before changing webhooks?"
@@ -1561,6 +1745,20 @@
     },
     {
       "doc_ids": [
+        "decisions.0017-ticket-claim-ownership"
+      ],
+      "id": "e30673f007eea1f7",
+      "question": "Explain 0017. Ticket Claim Ownership Lives in Neura DB (Linear is a Mirror)."
+    },
+    {
+      "doc_ids": [
+        "decisions.0018-long-running-mcp-tools"
+      ],
+      "id": "17859281708d0b71",
+      "question": "Explain 0018. Long-Running MCP Tools via Streamable HTTP Chunked Keep-Alives."
+    },
+    {
+      "doc_ids": [
         "decisions.0019-automation-run-is-a-chat"
       ],
       "id": "b0c1ca600d16de66",
@@ -1575,6 +1773,48 @@
     },
     {
       "doc_ids": [
+        "decisions.0021-agent-workbench-mcp-consolidation"
+      ],
+      "id": "71e0cb954ef35a44",
+      "question": "Explain 0021 \u2014 Consolidated /mcp/agent-workbench MCP server."
+    },
+    {
+      "doc_ids": [
+        "decisions.0022-modal-sandbox-coding-harness"
+      ],
+      "id": "5bbf584e68a0358a",
+      "question": "Explain 0022 \u2014 Background coding harness: Modal data plane + orchestrator-as-control-plane."
+    },
+    {
+      "doc_ids": [
+        "decisions.0023-telemetry-analytics-substrate"
+      ],
+      "id": "deb1570c5118bcce",
+      "question": "Explain ADR-0023: Telemetry analytics substrate."
+    },
+    {
+      "doc_ids": [
+        "decisions.0025-hosted-documents"
+      ],
+      "id": "aa65b4ae3be8626c",
+      "question": "Explain 0025 \u2014 Hosted documents with an origin-isolated public share service."
+    },
+    {
+      "doc_ids": [
+        "decisions.0026-multi-binding-project-integrations"
+      ],
+      "id": "316443b570069e90",
+      "question": "Explain 0026 \u2014 Multi-binding project integrations with full fan-out and no primary."
+    },
+    {
+      "doc_ids": [
+        "decisions.0027-unify-postgres-databases"
+      ],
+      "id": "abb1e630cefab4b0",
+      "question": "Explain 0027 \u2014 Unify the design-system and agent-workbench Postgres into the main app database."
+    },
+    {
+      "doc_ids": [
         "decisions.0028-website-inquiry-ingest"
       ],
       "id": "07eabfc279361778",
@@ -1586,6 +1826,20 @@
       ],
       "id": "cc54c14499db8451",
       "question": "Explain Decisions \u2014 ADRs."
+    },
+    {
+      "doc_ids": [
+        "design-system-unification.inventory"
+      ],
+      "id": "d3334d279805d2f8",
+      "question": "Explain Design unification inventory."
+    },
+    {
+      "doc_ids": [
+        "design-system-unification.readme"
+      ],
+      "id": "b70f8ff07cc5123d",
+      "question": "Explain Design system unification (staging)."
     },
     {
       "doc_ids": [
@@ -1621,6 +1875,20 @@
       ],
       "id": "e72447de5b71ca2d",
       "question": "Explain Runbook \u2014 GitHub Review-Comment Backfill."
+    },
+    {
+      "doc_ids": [
+        "docs.telemetry-analytics"
+      ],
+      "id": "218e66928b258118",
+      "question": "Explain Telemetry analytics substrate \u2014 runbook."
+    },
+    {
+      "doc_ids": [
+        "docs.telemetry-ingest"
+      ],
+      "id": "bc65e4d17ec463eb",
+      "question": "Explain Telemetry ingest contract."
     },
     {
       "doc_ids": [
@@ -1960,6 +2228,13 @@
     },
     {
       "doc_ids": [
+        "encyclopedia.db.user-api-tokens"
+      ],
+      "id": "4886f717e68b7313",
+      "question": "Explain `user_api_tokens` Table."
+    },
+    {
+      "doc_ids": [
         "encyclopedia.db.user-chatgpt-tokens"
       ],
       "id": "3efab524cee268ad",
@@ -2177,10 +2452,31 @@
     },
     {
       "doc_ids": [
+        "projects.013-mcp-ticket-orchestration"
+      ],
+      "id": "30ee494ca58d986b",
+      "question": "Explain 013. MCP Ticket Orchestration (Claim, Progress, Ask-User, Kanban)."
+    },
+    {
+      "doc_ids": [
         "projects.014-automations"
       ],
       "id": "6270b16f82861486",
       "question": "Explain 014 \u2014 Automations Primitive."
+    },
+    {
+      "doc_ids": [
+        "projects.015-background-coding-harness"
+      ],
+      "id": "69cfd7d9060464d4",
+      "question": "Explain 015 \u2014 Background Coding Harness."
+    },
+    {
+      "doc_ids": [
+        "projects.015-background-coding-harness.p0-spike-findings"
+      ],
+      "id": "66e0b639bfe2838f",
+      "question": "Explain P0 Spike Findings \u2014 Codex CLI + ChatGPT auth, headless in Modal."
     },
     {
       "doc_ids": [
@@ -2205,10 +2501,115 @@
     },
     {
       "doc_ids": [
+        "projects.019-neura-database-views"
+      ],
+      "id": "43fe53cdcf1d1960",
+      "question": "Explain 019 - Neura Database Views."
+    },
+    {
+      "doc_ids": [
+        "projects.027-multi-tenancy-and-hermes.decision-readiness"
+      ],
+      "id": "067d48b518ba8e81",
+      "question": "Explain 027. Unified Neura Intelligence Decision Readiness."
+    },
+    {
+      "doc_ids": [
+        "projects.027-multi-tenancy-and-hermes.discovery"
+      ],
+      "id": "031b0cd7c4dc80cd",
+      "question": "Explain 027. Multi-Tenancy and Hermes Personalization Discovery."
+    },
+    {
+      "doc_ids": [
+        "projects.027-multi-tenancy-and-hermes.execution-log"
+      ],
+      "id": "59c57858044a211c",
+      "question": "Explain 027. Unified Neura Intelligence Execution Log."
+    },
+    {
+      "doc_ids": [
+        "projects.027-multi-tenancy-and-hermes.meeting-content-model"
+      ],
+      "id": "4eb126c03f40119a",
+      "question": "Explain 027. Meeting Content Model Decision Packet."
+    },
+    {
+      "doc_ids": [
+        "projects.027-multi-tenancy-and-hermes.rollout-readiness"
+      ],
+      "id": "47b4fe7ce09f3d51",
+      "question": "Explain 027. Unified Neura Intelligence Rollout Readiness."
+    },
+    {
+      "doc_ids": [
+        "projects.028-hookdeck-gateway-and-dev-console.activation-log"
+      ],
+      "id": "6ba687fda33f0a74",
+      "question": "Explain 028. Activation Log \u2014 Hookdeck Gateway."
+    },
+    {
+      "doc_ids": [
+        "projects.028-hookdeck-gateway-and-dev-console.spec"
+      ],
+      "id": "b0e300ab4501e7d7",
+      "question": "Explain 028. Hookdeck Event Gateway + Developer Console."
+    },
+    {
+      "doc_ids": [
+        "projects.029-deployment-plane.ia-stocktake"
+      ],
+      "id": "f5ed12a2d3769948",
+      "question": "Explain 029 \u2014 Post-cleanup stock-take + engineering ops IA."
+    },
+    {
+      "doc_ids": [
+        "projects.029-deployment-plane.spec"
+      ],
+      "id": "fa6900e120bd549e",
+      "question": "Explain 029 \u2014 Deployment Plane."
+    },
+    {
+      "doc_ids": [
+        "projects.029-deployment-plane.vision-control-room"
+      ],
+      "id": "e23e8c8995c67974",
+      "question": "Explain 029 \u2014 Control room vision (engineering cycles)."
+    },
+    {
+      "doc_ids": [
+        "projects.029-deployment-plane.vision-pipelines"
+      ],
+      "id": "828a0144b12bc5e1",
+      "question": "Explain 029 \u2014 Project pipelines (basic IA)."
+    },
+    {
+      "doc_ids": [
         "projects.030-website-inquiries"
       ],
       "id": "7f9cbe30a49e334d",
       "question": "Explain 030 \u2014 Website Inquiries."
+    },
+    {
+      "doc_ids": [
+        "projects.032-productivity-dashboard"
+      ],
+      "id": "daa57b82bed22a48",
+      "question": "Explain 032 \u2014 Productivity dashboard."
+    },
+    {
+      "doc_ids": [
+        "projects.033-prompt-quality-and-rework"
+      ],
+      "id": "c3e0eceb2eca5d95",
+      "question": "Explain 033 \u2014 Prompt quality, session failure modes and rework (deterministic)."
+    },
+    {
+      "doc_ids": [
+        "projects.033-prompt-quality-and-rework.insights-ui"
+      ],
+      "id": "36dbb5dd98a89a01",
+      "question": "Explain 033 \u2014 Insights in /productivity (UI + API)."
     },
     {
       "doc_ids": [
@@ -2534,6 +2935,13 @@
     },
     {
       "doc_ids": [
+        "runbooks.db-unification-cutover"
+      ],
+      "id": "172d44195d41c279",
+      "question": "Explain Runbook \u2014 DB unification cutover (NEURA-703)."
+    },
+    {
+      "doc_ids": [
         "runbooks.docs-ci-gate"
       ],
       "id": "f7acbdfa75da3cce",
@@ -2552,6 +2960,13 @@
       ],
       "id": "b23f83bafd0a3bc6",
       "question": "Explain Runbook \u2014 Greptile Review Loop."
+    },
+    {
+      "doc_ids": [
+        "runbooks.hookdeck-preview-webhooks"
+      ],
+      "id": "a26f580ee7e3be4c",
+      "question": "Explain Runbook \u2014 Hookdeck Webhooks into PR Preview Environments."
     },
     {
       "doc_ids": [
@@ -2580,6 +2995,13 @@
       ],
       "id": "8e5f849e402d24fa",
       "question": "Explain Runbook \u2014 Mobile E2E Execution."
+    },
+    {
+      "doc_ids": [
+        "runbooks.notion-webhooks"
+      ],
+      "id": "acf88b144b7d19df",
+      "question": "Explain Runbook \u2014 Notion Webhooks through the Hookdeck Gateway."
     },
     {
       "doc_ids": [
@@ -2650,6 +3072,13 @@
       ],
       "id": "7e88651e2c9c19ce",
       "question": "Explain Runbook \u2014 Seed Preview Postgres."
+    },
+    {
+      "doc_ids": [
+        "runbooks.share-service"
+      ],
+      "id": "e1b69f83660321d2",
+      "question": "Explain Runbook \u2014 neura-share public document share service."
     },
     {
       "doc_ids": [
@@ -2768,7 +3197,7 @@
     {
       "doc_ids": [
         "runbooks.docs-cli-agent-index",
-        "decisions.0006-paired-md-html-docs",
+        "runbooks.docs-ci-gate",
         "decisions.0012-three-layer-docs-schema-rule"
       ],
       "id": "bc1005cb6dde8c25",

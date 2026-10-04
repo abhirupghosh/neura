@@ -40,7 +40,6 @@ related_docs:
 disclosure_group: overview
 source_paths:
   md: docs/projects/011-prd-orchestration/spec.md
-  html: docs/projects/011-prd-orchestration/spec.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -66,7 +65,6 @@ summary: PRD-to-PR autonomous orchestrator — worktree subprocess pipeline + st
 
 # 011. PRD-to-PR Orchestrator (Autonomous Pipeline)
 
-> **Companion HTML:** [spec.html](spec.html)
 > **Generalizes:** [006-orchestrator/spec.md](../006-orchestrator/spec.md) — the 19-issue CLI Agent Orchestrator swarm. This project extracts the reusable parts (worktree, branch, subprocess, stream tracking) into a PRD-driven pipeline.
 
 ## Problem

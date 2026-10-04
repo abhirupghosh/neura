@@ -39,7 +39,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/reference/agents/claude-sdk.md
-  html: docs/reference/agents/claude-sdk.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -62,8 +61,6 @@ changelog:
 ---
 
 # Claude SDK Backend
-
-> **Companion HTML:** [claude-sdk.html](claude-sdk.html)
 
 `ClaudeAgentSDKBackend` in [`src/neura/agents/claude_agent_sdk_backend.py`][src]
 implements the `AgentBackend` interface using the `claude` Python SDK. Runs

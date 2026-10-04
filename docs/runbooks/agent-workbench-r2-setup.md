@@ -74,7 +74,6 @@ order: 60
 summary: One-time operations runbook for provisioning Cloudflare R2 and Infisical secrets used by Agent Workbench MCP evidence uploads.
 source_paths:
   md: docs/runbooks/agent-workbench-r2-setup.md
-  html: docs/runbooks/agent-workbench-r2-setup.html
 ---
 
 # Agent Workbench - R2 + Infisical Setup

@@ -43,7 +43,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/api/webhook-github.md
-  html: docs/api/webhook-github.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -66,8 +65,6 @@ changelog:
 ---
 
 # GitHub Webhook — POST /webhook/github
-
-> **Companion HTML:** [webhook-github.html](webhook-github.html)
 
 GitHub delivery sink. HMAC verified against `GITHUB_WEBHOOK_SECRET`; on success the
 payload is fanned out to flows + downstream agent instances via `webhook_fanout`.

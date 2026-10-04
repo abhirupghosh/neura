@@ -44,7 +44,6 @@ related_docs:
 disclosure_group: operations
 source_paths:
   md: docs/runbooks/railway-private-networking.md
-  html: docs/runbooks/railway-private-networking.html
 metadata_quality:
   state: needs_human_review
   inferred_from:
@@ -289,8 +288,6 @@ changelog:
 ---
 
 # Railway Private Backend Routing
-
-> **Companion HTML:** [railway-private-networking.html](railway-private-networking.html)
 
 Use this when moving `neura-frontend` server-side backend traffic from the
 public API URL to Railway private networking. Do not expose

@@ -39,7 +39,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/reference/agents/registry.md
-  html: docs/reference/agents/registry.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -62,8 +61,6 @@ changelog:
 ---
 
 # Agent Registry
-
-> **Companion HTML:** [registry.html](registry.html)
 
 `AgentRegistry` in [`src/neura/agents/registry.py`][src] dispatches backend names
 to their implementing class. Flows and the session manager call into the

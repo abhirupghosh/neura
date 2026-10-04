@@ -39,7 +39,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/reference/mcp/consumed-codex.md
-  html: docs/reference/mcp/consumed-codex.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -62,8 +61,6 @@ changelog:
 ---
 
 # Consumed MCP — Codex MCP
-
-> **Companion HTML:** [consumed-codex.html](consumed-codex.html)
 
 External MCP server neura consumes. Configured in [`mcp_servers/codex.yaml`][cfg].
 

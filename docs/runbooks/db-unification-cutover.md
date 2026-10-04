@@ -1,7 +1,73 @@
 ---
-title: DB unification cutover (NEURA-703)
+doc_id: runbooks.db-unification-cutover
+title: Runbook — DB unification cutover (NEURA-703)
+section: runbooks
+type: runbook
+doc_kind: runbook
 status: active
-owner: platform
+sync_mode: manual
+owners:
+- team: platform
+created_at: '2026-07-31'
+last_updated: '2026-08-01'
+last_reviewed_at: '2026-08-01'
+review_due_at: '2026-10-30'
+review_cadence: 90d
+human_summary: Two-phase procedure that moves the agent_workbench and design_system data into the main
+  app database per ADR-0027, including the mandatory delta check that closes each phase's write window.
+machine_summary: 'NEURA-703 cutover runbook executing ADR-0027: phase 1 agent_workbench and phase 2 design_system
+  copy into the main DB via scripts/db-unification/, DSN repoint + redeploy, and a mandatory max(created_at)/max(updated_at)
+  delta check because legacy MCP servers keep writing to the old DB until the repoint.'
+source_of_truth: markdown_frontmatter
+generated_from: null
+audiences:
+- engineer
+- operator
+- agent
+systems:
+- database
+- agent-workbench
+- design-system
+related_docs:
+  implements:
+  - decisions.0027-unify-postgres-databases
+  depends_on: []
+  governed_by: []
+  verified_by: []
+  supersedes: []
+  superseded_by: []
+  related_to: []
+disclosure_group: procedure
+source_paths:
+  md: docs/runbooks/db-unification-cutover.md
+metadata_quality:
+  state: needs_human_review
+  inferred_from:
+  - existing frontmatter
+  - document body
+  - git history
+  review_required_fields:
+  - owners
+  - systems
+  - related_docs
+  - machine_summary
+  - last_reviewed_at
+changelog:
+- date: '2026-07-31'
+  author: abhirup
+  change_type: created
+  summary: Created document (date from git history).
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-10-03'
+  author: docs-metadata-backfill
+  change_type: metadata_backfill
+  summary: Completed frontmatter to the DocMetadata contract when the HTML twin registry was removed;
+    metadata is inferred and needs human review.
+  content_changed: false
+  reviewers: []
+  related_pr: '407'
 adr: docs/decisions/0027-unify-postgres-databases.md
 ---
 

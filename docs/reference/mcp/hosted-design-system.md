@@ -43,7 +43,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/reference/mcp/hosted-design-system.md
-  html: docs/reference/mcp/hosted-design-system.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -66,8 +65,6 @@ changelog:
 ---
 
 # Hosted MCP — Design System
-
-> **Companion HTML:** [hosted-design-system.html](hosted-design-system.html)
 
 FastMCP server mounted at `POST /mcp/design-system` (Streamable HTTP). 62 tools
 covering reads + writes against the design-system Postgres database. Companion to the

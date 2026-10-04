@@ -45,7 +45,6 @@ related_docs:
 disclosure_group: decisions
 source_paths:
   md: docs/decisions/0005-postgres-with-rls-for-multitenancy.md
-  html: docs/decisions/0005-postgres-with-rls-for-multitenancy.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -73,8 +72,6 @@ summary: Architecture decision — tenant isolation enforced at the DB via Postg
 ---
 
 # 0005. Postgres + RLS for Multi-Tenancy
-
-> **Companion HTML:** [0005-postgres-with-rls-for-multitenancy.html](0005-postgres-with-rls-for-multitenancy.html)
 
 - Status: accepted
 - Decision date: 2026-Q1 (Postgres cutover, see [ADR-0013](0013-postgres-cutover-from-mysql.md))

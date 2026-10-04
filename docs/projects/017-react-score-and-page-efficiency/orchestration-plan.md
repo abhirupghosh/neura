@@ -45,7 +45,6 @@ related_docs:
 disclosure_group: overview
 source_paths:
   md: docs/projects/017-react-score-and-page-efficiency/orchestration-plan.md
-  html: docs/projects/017-react-score-and-page-efficiency/orchestration-plan.html
 metadata_quality:
   state: needs_human_review
   inferred_from:
@@ -66,8 +65,6 @@ changelog:
 
 # 017 - Orchestration Plan
 
-> Companion HTML: [orchestration-plan.html](orchestration-plan.html)
->
 > Run this plan from the Project 017 worktree, not the main checkout.
 
 ## Goal statement
@@ -83,7 +80,7 @@ Complete Project 017 by coordinating specialist subagents to improve code-agent 
 | React Doctor baseline | `88/100`, `73` diagnostics, no errors |
 | Payload work | Summary projections, filters, cursors, metric headers, and fixture harnesses are partially implemented |
 | Railway work | Private-network runbook and measurement harness exist; production mutation is not authorized |
-| Documentation | Keep `spec.md`, `spec.html`, and this plan current when baselines or exit criteria change |
+| Documentation | Keep `spec.md` and this plan current when baselines or exit criteria change |
 
 ## Non-negotiables
 

@@ -33,7 +33,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/index.md
-  html: docs/index.html
 metadata_quality:
   state: needs_human_review
   inferred_from:
@@ -71,8 +70,6 @@ changelog:
 
 # Neura — Documentation Index
 
-> **Companion HTML:** [index.html](index.html)
->
 > Diátaxis landing page for human and agent readers. The agent-facing entry
 > point for navigating this tree is [CLAUDE.md](CLAUDE.md).
 
@@ -124,7 +121,7 @@ The `_agent/questions.v1.json` file already maps every system and every doc to o
 | How does the flow runner work? | `architecture.flow-runner` &rarr; `encyclopedia.flows` |
 | How do GitHub webhooks reach an agent? | `architecture.webhook-fanout` &rarr; `encyclopedia.webhooks` &rarr; `reference.webhooks` &rarr; `api.webhook-github` &rarr; `decisions.0016-github-app-auth-model` |
 | How do I find the right ADR? | `decisions.router` |
-| How do I use the docs CLI? | `runbooks.docs-cli-agent-index` &rarr; `decisions.0006-paired-md-html-docs` &rarr; `decisions.0012-three-layer-docs-schema-rule` |
+| How do I use the docs CLI? | `runbooks.docs-cli-agent-index` &rarr; `runbooks.docs-ci-gate` &rarr; `decisions.0012-three-layer-docs-schema-rule` |
 | How does the design-system MCP work? | `reference.mcp.hosted-design-system` &rarr; `projects.003-design-system` &rarr; `projects.010-design-system-nested-sections` &rarr; `decisions.0010-design-system-nested-sections` &rarr; `api.design-system` |
 | How do the agent-workbench MCPs work? | `reference.mcp.hosted-pr-evidence` &rarr; `reference.mcp.hosted-agent-memory` &rarr; `projects.002-agent-workbench` &rarr; `decisions.0001-agent-workbench-mcp` &rarr; `decisions.0008-cloudflare-r2-for-agent-evidence` &rarr; `runbooks.agent-workbench-r2-setup` |
 | How does MCP transport work? | `architecture.mcp-transport` &rarr; `decisions.0003-mcp-transport-streamable-http` &rarr; `decisions.0009-fastmcp-mounted-inside-fastapi` &rarr; `encyclopedia.mcp` |

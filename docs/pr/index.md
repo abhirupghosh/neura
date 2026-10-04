@@ -39,7 +39,6 @@ related_docs:
 disclosure_group: reviews
 source_paths:
   md: docs/pr/index.md
-  html: docs/pr/index.html
 metadata_quality:
   state: human_reviewed
   inferred_from:
@@ -89,11 +88,6 @@ agents and reviewers who need to answer "why did this exist?", "what changed?", 
 
 ## Maintenance Rules
 
-- Add both `.md` and `.html` for every documented PR.
+- Author one `.md` per documented PR; do not add an `.html` twin.
 - Keep the Markdown agent-readable: summary, changed surfaces, risks, verification,
   and follow-up boundaries.
-- Keep the HTML reviewer-readable: first-screen status, detailed changed areas,
-  test evidence, and links to related runbooks or initiative summaries.
-- Update `.docs-pairs.yaml` when adding a new pair.
-
-HTML source: [index.html](index.html).

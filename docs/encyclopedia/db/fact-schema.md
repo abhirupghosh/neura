@@ -37,7 +37,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/encyclopedia/db/fact-schema.md
-  html: docs/encyclopedia/db/fact-schema.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -60,8 +59,6 @@ changelog:
 ---
 
 # `fact_schema` table
-
-> **Companion HTML:** [fact_schema.html](fact_schema.html)
 
 Schema registry for typed facts — type name + JSON Schema + version.
 

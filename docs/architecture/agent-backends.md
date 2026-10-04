@@ -43,7 +43,6 @@ recommended_next_docs:
 disclosure_group: reference
 source_paths:
   md: docs/architecture/agent-backends.md
-  html: docs/architecture/agent-backends.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -68,8 +67,6 @@ summary: "Architecture of the agent-backend abstraction — Claude SDK, Claude C
 ---
 
 # Agent Backends — Architecture
-
-> **Companion HTML:** [agent-backends.html](agent-backends.html)
 
 Per [ADR-0002][adr2], Neura supports four agent runtimes: the in-process
 Claude Agent SDK, the Claude CLI subprocess, the Codex CLI subprocess,

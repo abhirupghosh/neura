@@ -44,7 +44,6 @@ related_docs:
 disclosure_group: decisions
 source_paths:
   md: docs/decisions/0015-slack-socket-mode-opt-in.md
-  html: docs/decisions/0015-slack-socket-mode-opt-in.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -71,8 +70,6 @@ summary: Architecture decision — Slack runs HTTP-webhook by default; Socket Mo
 ---
 
 # 0015. Slack Socket Mode (opt-in via SLACK_APP_TOKEN)
-
-> **Companion HTML:** [0015-slack-socket-mode-opt-in.html](0015-slack-socket-mode-opt-in.html)
 
 - Status: accepted
 - Decision date: 2026-Q1 (initial Slack integration, commit `f44ef20` — "feat: wire Slack @mentions through Claude Agent SDK + OpenRouter")

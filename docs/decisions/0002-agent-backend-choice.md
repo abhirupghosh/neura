@@ -47,7 +47,6 @@ related_docs:
 disclosure_group: decisions
 source_paths:
   md: docs/decisions/0002-agent-backend-choice.md
-  html: docs/decisions/0002-agent-backend-choice.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -75,8 +74,6 @@ summary: Architecture decision — Neura runs four agent backends (Claude SDK, C
 ---
 
 # 0002. Agent Backend Choice (Claude SDK / Claude CLI / Codex / OpenRouter proxy)
-
-> **Companion HTML:** [0002-agent-backend-choice.html](0002-agent-backend-choice.html)
 
 - Status: accepted
 - Decision date: 2025-12 (initial backend landing); ratified retroactively 2026-05-23

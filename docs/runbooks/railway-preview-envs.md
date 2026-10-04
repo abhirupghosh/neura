@@ -35,7 +35,6 @@ related_docs:
 disclosure_group: procedure
 source_paths:
   md: docs/runbooks/railway-preview-envs.md
-  html: docs/runbooks/railway-preview-envs.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []

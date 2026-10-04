@@ -37,7 +37,6 @@ related_docs:
 disclosure_group: overview
 source_paths:
   md: docs/projects/004-mobile-first/spec.md
-  html: docs/projects/004-mobile-first/spec.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -62,8 +61,6 @@ summary: Mobile-first frontend initiative (NEURA-501) — five-device Playwright
 ---
 
 # 004. Mobile-First Frontend (Five-Device Playwright Matrix)
-
-> **Companion HTML:** [spec.html](spec.html)
 
 ## Problem
 

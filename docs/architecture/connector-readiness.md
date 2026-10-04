@@ -80,12 +80,9 @@ order: 30
 summary: Readiness report for Neura source connectors, covering live access status, code paths, blockers, and residual work.
 source_paths:
   md: docs/architecture/connector-readiness.md
-  html: docs/architecture/connector-readiness.html
 ---
 
 # Neura Connector Readiness
-
-> **Companion HTML:** [connector-readiness.html](connector-readiness.html)
 
 ## Components
 

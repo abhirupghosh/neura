@@ -38,7 +38,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/encyclopedia/db/project-members.md
-  html: docs/encyclopedia/db/project-members.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -61,8 +60,6 @@ changelog:
 ---
 
 # `project_members` table
-
-> **Companion HTML:** [project_members.html](project_members.html)
 
 Per-project membership rows. Role enum gates the API: owners can write project metadata + manage members; members can read and use integrations.
 

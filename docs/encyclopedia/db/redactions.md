@@ -37,7 +37,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/encyclopedia/db/redactions.md
-  html: docs/encyclopedia/db/redactions.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -60,8 +59,6 @@ changelog:
 ---
 
 # `redactions` table
-
-> **Companion HTML:** [redactions.html](redactions.html)
 
 Per-tenant redaction rules and applied redactions (GDPR + access control).
 

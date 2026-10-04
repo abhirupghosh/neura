@@ -38,7 +38,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/api/artifacts.md
-  html: docs/api/artifacts.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -61,8 +60,6 @@ changelog:
 ---
 
 # Artifacts Router — /api/artifacts
-
-> **Companion HTML:** [artifacts.html](artifacts.html)
 
 Artifacts are durable outputs an assistant emits during a chat: canvases, code blocks,
 file uploads. The router exposes CRUD; emit happens inline from the chat append path,
