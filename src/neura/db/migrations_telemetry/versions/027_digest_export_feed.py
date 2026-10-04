@@ -42,8 +42,12 @@ is never older than the statement that wrote it. The export only serves rows
 stamped a settle window before its own clock read: a margin over how long a
 digest write can stay open after its stamp (its statement and idle timeouts,
 ``session_text_derivation.bound_write_transaction``), so a slow write does
-not land behind a cursor already handed out. A ``COMMIT`` itself stalled past
-the window is the remaining risk (``docs/telemetry-analytics.md`` §9.4).
+not land behind a cursor already handed out. The exception is the substrate
+purge, whose bare ``TRUNCATE`` stamps tombstones outside those timeouts — but
+it holds ``ACCESS EXCLUSIVE`` on the digest table from before its tombstones
+are stamped until it commits, so no later-stamped change can commit ahead of
+them. A ``COMMIT`` itself stalled past the window is the remaining risk, which
+the feed's ``rewind_cursor`` covers (``docs/telemetry-analytics.md`` §9.4).
 
 Every statement runs in Alembic's one migration transaction under a short
 ``lock_timeout`` (the digest table is small — one row per human session

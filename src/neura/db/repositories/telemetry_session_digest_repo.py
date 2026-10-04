@@ -24,6 +24,7 @@ a rule added since never waits for the job to reach a row.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -135,6 +136,42 @@ def scrub_row(row: dict[str, Any]) -> dict[str, Any]:
     return scrub_stored_digest(row)[0]
 
 
+class UnservableDigestError(Exception):
+    """A stored digest the export feed cannot serve: it will not decode or re-scrub.
+
+    Raised rather than skipped: skipping would move the collector's cursor
+    past the family for good, and serving it as stored could ship text the
+    current redactor would remove. The route answers 503 naming the root, so
+    an operator can re-digest or delete that family. The arguments are kept
+    in ``args`` so the error survives ``pickle`` / ``copy``.
+    """
+
+    def __init__(self, root: str, changed_at: datetime, error: str) -> None:
+        super().__init__(root, changed_at, error)
+        self.root = root
+        self.changed_at = changed_at
+        self.error = error
+
+    def __str__(self) -> str:
+        return f"digest {self.root} (changed {self.changed_at.isoformat()}): {self.error}"
+
+
+def _scrub_export_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """``rows`` with every digest decoded and, if stale, redacted again (CPU-bound regex)."""
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        if row["kind"] != "digest":
+            out.append(row)
+            continue
+        try:
+            out.append(scrub_row(row))
+        except (ValueError, TypeError) as exc:
+            raise UnservableDigestError(
+                str(row["family_root_session_id"]), row["changed_at"], type(exc).__name__
+            ) from exc
+    return out
+
+
 class TelemetrySessionDigestRepository(BaseRepository):
     """Reads over ``telemetry_session_digests``."""
 
@@ -202,10 +239,21 @@ class TelemetrySessionDigestRepository(BaseRepository):
         margin over how long a write can stay open after its stamp (its
         statement and idle timeouts, ``bound_write_transaction``), so a change
         does not appear behind a cursor this page hands out unless its
-        ``COMMIT`` itself stalls past the window. Both reads share one snapshot
+        ``COMMIT`` itself stalls past the window. The one write outside those
+        timeouts is the substrate purge, whose ``TRUNCATE`` holds ``ACCESS
+        EXCLUSIVE`` on the digest table from before its tombstones are stamped
+        until it commits, so no later-stamped change can commit ahead of them
+        (and this read waits for it). Both reads share one snapshot
         (``REPEATABLE READ``) and one horizon, so the merge never skips a row
-        one read saw and the other did not. Raises on a missing table/column
-        (027 not applied) or the statement timeout; the route maps both.
+        one read saw and the other did not.
+
+        The merge sorts raw rows; only the digests on the returned page are
+        decoded and re-scrubbed, in a worker thread — a stale row's re-scrub
+        is CPU-bound regex, and after a redaction bump most of a page can be
+        stale. Raises on a missing table/column (027 not applied) or the
+        statement timeout, which the route maps, and
+        :class:`UnservableDigestError` for a digest that will not decode or
+        re-scrub.
         """
         keyset = after is not None
         tail: tuple[Any, ...] = (*after, limit + 1) if after is not None else (limit + 1,)
@@ -242,12 +290,15 @@ class TelemetrySessionDigestRepository(BaseRepository):
             )
             tombstones = await cur.fetchall()  # type: ignore[attr-defined]
         merged = sorted(
-            [{**scrub_row(r), "kind": "digest"} for r in digests]
+            [{**r, "kind": "digest"} for r in digests]
             + [{**r, "kind": "deleted"} for r in tombstones],
             # uuid order is byte order, which is lower-case hex text order.
             key=lambda r: (r["changed_at"], str(r["family_root_session_id"])),
         )
-        return ExportPage(merged[:limit], len(merged) > limit, horizon)
+        items = merged[:limit]
+        if any(r["kind"] == "digest" for r in items):
+            items = await asyncio.to_thread(_scrub_export_rows, items)
+        return ExportPage(items, len(merged) > limit, horizon)
 
     async def missing_reason(self, session_id: str, *, generation_enabled: bool) -> str:
         """Why ``session_id``'s family has no digest: one of the four reasons below.

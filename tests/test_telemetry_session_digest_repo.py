@@ -16,8 +16,10 @@ from typing import Any
 
 import pytest
 
+from neura.db.repositories import telemetry_session_digest_repo as digest_repo
 from neura.db.repositories.telemetry_session_digest_repo import (
     TelemetrySessionDigestRepository,
+    UnservableDigestError,
     scrub_row,
 )
 from neura.telemetry.redaction import REDACTION_VERSION
@@ -447,3 +449,89 @@ def test_export_reads_order_by_the_uuid_column_not_its_text_alias() -> None:
     sql = _export_sql("t_table t", "t.stamp", "t.family_root_session_id", "x", keyset=True)
     assert sql.endswith("ORDER BY t.stamp, t.family_root_session_id LIMIT %s")
     assert "(t.stamp, t.family_root_session_id) > (%s::timestamptz, %s::uuid)" in sql
+
+
+async def test_export_page_redacts_a_row_stored_under_an_older_redactor() -> None:
+    """The feed goes to an external store that keeps what it is given."""
+    stale = {**stored("0"), "family_root_session_id": _root(1), "changed_at": _at(1)}
+    conn = _ExportConn(_at(30), [stale], [])
+    page = await _export_repo(conn).export_page(after=None, limit=50, settle_seconds=300)
+    assert len(page.items) == 1
+    assert GHP not in json.dumps(page.items, default=str, ensure_ascii=False)
+    item = page.items[0]
+    assert isinstance(item["decisions"], list) and item["decisions"][0]["what"] == "rotate"
+    assert item["kind"] == "digest" and item["family_root_session_id"] == _root(1)
+
+
+async def test_export_page_scrubs_only_the_page_it_returns_off_the_event_loop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The ``limit + 1``-th row only decides ``has_more``; scrubbing it is wasted regex."""
+    scrubbed: list[str] = []
+    threads: list[object] = []
+    real = digest_repo.scrub_row
+
+    def spy(row: dict[str, Any]) -> dict[str, Any]:
+        scrubbed.append(row["family_root_session_id"])
+        return real(row)
+
+    real_to_thread = digest_repo.asyncio.to_thread
+
+    async def to_thread(fn: Any, *args: Any) -> Any:
+        threads.append(fn)
+        return await real_to_thread(fn, *args)
+
+    monkeypatch.setattr(digest_repo, "scrub_row", spy)
+    monkeypatch.setattr(digest_repo.asyncio, "to_thread", to_thread)
+    page = await _export_repo(_export_fixture()).export_page(
+        after=None, limit=3, settle_seconds=300
+    )
+    assert _kinds(page.items) == _EXPECTED[:3] and page.has_more is True
+    # Digests 1 and 3 are on the page; digest 6 (read as the limit + 1 row) is not.
+    assert scrubbed == [_root(1), _root(3)]
+    assert threads == [digest_repo._scrub_export_rows]
+
+
+async def test_export_page_tombstones_only_needs_no_thread(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def to_thread(*_: Any) -> Any:  # pragma: no cover - must not run
+        raise AssertionError("no digests, nothing to scrub")
+
+    monkeypatch.setattr(digest_repo.asyncio, "to_thread", to_thread)
+    conn = _ExportConn(_at(30), [], [_tomb(2, 2)])
+    page = await _export_repo(conn).export_page(after=None, limit=50, settle_seconds=300)
+    assert _kinds(page.items) == [("deleted", _root(2))]
+
+
+async def test_export_page_names_a_digest_that_will_not_decode() -> None:
+    """Raised with its root, never skipped and never served as stored."""
+    broken = {**_digest(3, 3), "decisions": "{not json"}
+    conn = _ExportConn(_at(30), [_digest(1, 1), broken], [])
+    with pytest.raises(UnservableDigestError) as info:
+        await _export_repo(conn).export_page(after=None, limit=50, settle_seconds=300)
+    assert info.value.root == _root(3) and info.value.changed_at == _at(3)
+    assert info.value.error == "JSONDecodeError" and _root(3) in str(info.value)
+
+
+def test_unservable_digest_error_round_trips_through_pickle() -> None:
+    import pickle
+
+    err = UnservableDigestError(_root(3), _at(3), "JSONDecodeError")
+    clone = pickle.loads(pickle.dumps(err))
+    assert (clone.root, clone.changed_at, clone.error) == (_root(3), _at(3), "JSONDecodeError")
+
+
+async def test_a_rewind_cursor_re_reads_the_last_settle_window() -> None:
+    """Starting from ``rewind_cursor`` re-serves the cursor's own item and its window."""
+    from neura.server.api_telemetry_export import decode_cursor, encode_cursor, rewind_cursor
+
+    repo = _export_repo(_export_fixture())
+    first = await repo.export_page(after=None, limit=50, settle_seconds=300)
+    last = first.items[-1]  # digest 7, minute 7
+    rewound = decode_cursor(
+        rewind_cursor(encode_cursor(last["changed_at"], last["family_root_session_id"]))
+    )
+    again = await repo.export_page(after=rewound, limit=50, settle_seconds=300)
+    # Everything stamped at or after minute 7 - 5 = 2, ending with the last item again.
+    assert _kinds(again.items) == _EXPECTED[1:]

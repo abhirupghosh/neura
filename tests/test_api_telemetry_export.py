@@ -25,16 +25,21 @@ from fastapi.testclient import TestClient
 import neura.telemetry.session_text_derivation as std
 from neura.config import Settings, get_settings
 from neura.db.connection import PoolNotConnectedError
-from neura.db.repositories.telemetry_session_digest_repo import ExportPage
+from neura.db.repositories.telemetry_session_digest_repo import (
+    ExportPage,
+    UnservableDigestError,
+)
 from neura.server import api_telemetry_export as export
 from neura.server.api_telemetry_export import (
     SETTLE_SECONDS,
     configured_token_hashes,
     decode_cursor,
     encode_cursor,
+    rewind_cursor,
     telemetry_export_router,
     token_matches,
 )
+from neura.telemetry.session_digest import OUTCOMES
 
 TOKEN = "svc-export-" + "x" * 40
 TOKEN_HASH = hashlib.sha256(TOKEN.encode()).hexdigest()
@@ -305,6 +310,7 @@ class TestExportDigests:
         assert r.json() == {
             "items": [],
             "next_cursor": since,
+            "rewind_cursor": rewind_cursor(since),
             "has_more": False,
             "horizon": r.json()["horizon"],
         }
@@ -313,6 +319,72 @@ class TestExportDigests:
         client, _ = _client()
         body = client.get("/api/telemetry/export/digests", headers=AUTH).json()
         assert body["items"] == [] and body["next_cursor"] is None
+        assert body["rewind_cursor"] is None
+
+    def test_rewind_cursor_is_next_cursor_one_settle_window_back(self) -> None:
+        """The collector cannot build this itself: the cursor is opaque."""
+        later = T0 + timedelta(minutes=5)
+        client, _ = _client(items=[_digest_row(), _tombstone(changed_at=later)])
+        body = client.get("/api/telemetry/export/digests", headers=AUTH).json()
+        assert decode_cursor(body["next_cursor"]) == (later, ROOT_B)
+        assert decode_cursor(body["rewind_cursor"]) == (
+            later - timedelta(seconds=SETTLE_SECONDS),
+            "00000000-0000-0000-0000-000000000000",
+        )
+
+    def test_an_empty_page_rewinds_from_its_since(self) -> None:
+        client, _ = _client()
+        since = encode_cursor(T0, ROOT_A)
+        body = client.get(
+            "/api/telemetry/export/digests", params={"since": since}, headers=AUTH
+        ).json()
+        assert decode_cursor(body["rewind_cursor"])[0] == T0 - timedelta(seconds=SETTLE_SECONDS)
+
+    def test_identifiers_are_redacted_like_the_artifacts(self) -> None:
+        """Top-level branch / repo columns are stored raw; the export must not ship them so."""
+        ghp = "ghp_" + "aB3dE5fG7hI9jK1lM3nO5pQ7rS9tU1vW3xY5"
+        client, _ = _client(
+            items=[
+                _digest_row(
+                    branch=f"fix/{ghp}",
+                    repo_owner=f"o-{ghp}",
+                    repo_name=f"leak-{ghp}",
+                )
+            ]
+        )
+        r = client.get("/api/telemetry/export/digests", headers=AUTH)
+        assert r.status_code == 200
+        assert ghp not in json.dumps(r.json())
+        d = r.json()["items"][0]["digest"]
+        assert d["branch"].startswith("fix/") and "[REDACTED" in d["branch"]
+        assert "[REDACTED" in d["repo_name"] and "[REDACTED" in d["repo_owner"]
+        assert d["repo"] == f"{d['repo_owner']}/{d['repo_name']}"
+
+    def test_plain_identifiers_pass_through(self) -> None:
+        client, _ = _client(items=[_digest_row(branch=None)])
+        d = client.get("/api/telemetry/export/digests", headers=AUTH).json()["items"][0]["digest"]
+        assert d["branch"] is None and d["repo"] == "abhirupghosh/neura"
+
+    def test_a_digest_that_will_not_validate_is_a_503_naming_it(self) -> None:
+        """Never skipped (the cursor would pass it for good), never a bare 500."""
+        client, _ = _client(items=[_digest_row(ROOT_B, artifacts={"prs": "not-a-list"})])
+        r = client.get("/api/telemetry/export/digests", headers=AUTH)
+        assert r.status_code == 503 and ROOT_B in r.json()["detail"]
+
+    def test_a_digest_the_repo_cannot_scrub_is_a_503_naming_it(self) -> None:
+        client, digests = _client()
+        digests.export_page.side_effect = UnservableDigestError(ROOT_A, T0, "JSONDecodeError")
+        r = client.get("/api/telemetry/export/digests", headers=AUTH)
+        assert r.status_code == 503 and ROOT_A in r.json()["detail"]
+
+    def test_the_contract_names_the_outcome_vocabulary(self) -> None:
+        app = FastAPI()
+        app.include_router(telemetry_export_router)
+        outcome = app.openapi()["components"]["schemas"]["DigestExportBody"]["properties"][
+            "outcome"
+        ]
+        assert outcome["type"] == "string"
+        assert all(o in outcome["description"] for o in OUTCOMES)
 
     @pytest.mark.parametrize("limit", [0, 201])
     def test_limit_is_bounded(self, limit: int) -> None:

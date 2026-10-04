@@ -1475,9 +1475,13 @@ infisical secrets set --env=prod \
 unset token
 ```
 
-Setting the variable redeploys `neura-api`. **Rotation:** the setting takes a
-comma-separated list — add the new hash next to the old one, switch the
-collector, then remove the old hash. An entry that is not 64 hex characters
+Then redeploy `neura-api`; the setting is read once at process start, so
+setting, changing or unsetting it does nothing until that redeploy.
+**Rotation:** the setting takes a comma-separated list — add the new hash next
+to the old one (`TELEMETRY_EXPORT_TOKEN_HASH="$old,$new"`, not the `set`
+above, which would replace the old hash mid-rotation), switch the collector,
+then remove the old hash. Redeploy `neura-api` after each change; the old
+token stays valid until that redeploy. An entry that is not 64 hex characters
 (the plaintext token pasted by mistake) is ignored with a
 `telemetry_export.malformed_token_hash` warning and never compared.
 
@@ -1492,7 +1496,7 @@ curl -fsS -H "Authorization: Bearer $NEURA_TELEMETRY_EXPORT_TOKEN" \
 
 **Response.**
 
-```json
+```jsonc
 {
   "items": [
     {
@@ -1502,7 +1506,9 @@ curl -fsS -H "Authorization: Bearer $NEURA_TELEMETRY_EXPORT_TOKEN" \
       "cursor": "…",
       "url": "https://neura.abhirupghosh.com/transcripts/0b4f3a52-3c35-4f3e-9d63-6b8f0c1d2e3a",
       "digest": {
-        "title": "…", "goal": "…", "outcome": "shipped", "summary_md": "# …",
+        "title": "…", "goal": "…",
+        "outcome": "shipped",  // shipped | partial | abandoned | exploratory | unknown
+        "summary_md": "# …",
         "decisions": [{"what": "…", "why": "…", "alternatives_rejected": ["…"]}],
         "dead_ends": [{"tried": "…", "why_failed": "…"}],
         "gotchas": [{"symptom": "…", "cause": "…", "fix": "…"}],
@@ -1533,6 +1539,7 @@ curl -fsS -H "Authorization: Bearer $NEURA_TELEMETRY_EXPORT_TOKEN" \
     }
   ],
   "next_cursor": "…",
+  "rewind_cursor": "…",
   "has_more": false,
   "horizon": "2026-10-04T09:45:00.000000Z"
 }
@@ -1553,8 +1560,13 @@ curl -fsS -H "Authorization: Bearer $NEURA_TELEMETRY_EXPORT_TOKEN" \
   page. Writing a digest for the root again removes the tombstone, so a
   family is never both live and deleted.
 - **Content is redacted and digest-only.** A row still stored under an
-  older redaction version is redacted again on the way out. Neither L1 text
-  nor raw events are ever exported.
+  older redaction version is redacted again on the way out, and the
+  top-level `repo_owner`, `repo_name`, `branch` and `repo` are redacted
+  structurally, as `artifacts` are. Neither L1 text nor raw events are ever
+  exported.
+- **`outcome` is a closed vocabulary:** `shipped`, `partial`, `abandoned`,
+  `exploratory` or `unknown`. It is typed as a string so an unexpected stored
+  value cannot fail the page; treat anything else as `unknown`.
 - **Owner name and email are a snapshot, not change-tracked.** `owner.name`
   and `owner.email` are looked up in the main DB when the page is served;
   a rename does not move `changed_at`. It reaches the brain only when the
@@ -1565,15 +1577,21 @@ curl -fsS -H "Authorization: Bearer $NEURA_TELEMETRY_EXPORT_TOKEN" \
   both tables are read in one snapshot. 300 s is a margin, not a guarantee:
   every digest and tombstone write is bounded after its stamp (30 s per
   statement, 60 s idle between statements or before `COMMIT`, past which
-  Postgres rolls it back — 180 s at worst), but a `COMMIT` itself stalled
-  past the window (synchronous replication, a slow fsync) could still land
-  behind a cursor already handed out. To cover that, the collector may
-  re-read from one settle window before its stored cursor's `changed_at`;
-  repeats are harmless (next bullet). Expect a fresh digest in the feed
-  about five minutes after it is written.
-- **Resuming.** Persist `next_cursor` after a page is processed (or an item's
-  own `cursor` after each item). An empty page returns the `since` it was
-  given. `has_more: true` means ask again now. Re-reading from an older
+  Postgres rolls it back — 180 s at worst), except the substrate purge,
+  whose `TRUNCATE` holds `ACCESS EXCLUSIVE` on the digest table from before
+  its tombstones are stamped until it commits, so no later-stamped change
+  can commit ahead of them. A `COMMIT` itself stalled past the window
+  (synchronous replication, a slow fsync) could still land behind a cursor
+  already handed out; `rewind_cursor` covers that (next bullet). Expect a
+  fresh digest in the feed about five minutes after it is written.
+- **Resuming.** Cursors are opaque; never build or edit one. Within a run,
+  follow `next_cursor` while `has_more` is true (an empty page returns the
+  `since` it was given). At the end of a run persist the last page's
+  `rewind_cursor` alongside its `next_cursor`, and start the next run from
+  `rewind_cursor`: it is `next_cursor` moved back one settle window, so each
+  run re-reads the last five minutes of changes and picks up a write whose
+  `COMMIT` landed behind the cursor. The repeats are idempotent (an upsert
+  or a delete by key). Re-reading from an older
   cursor, or from the beginning, is always safe — every item is an upsert or
   a delete by key. A re-read restores content, but it cannot retract a page
   for a delete the feed never recorded: digests deleted while 027 was
@@ -1585,6 +1603,16 @@ out of range · 429 rate limit · 503 export not configured, telemetry DB
 missing or unreachable, migration 027 missing, a read timeout, or the owner
 lookup in the main DB failed or is not wired (retry later; nothing was
 skipped).
+
+A 503 whose detail reads `Digest <root> cannot be served; see logs` is not
+transient: that family's stored digest will not decode, re-scrub or
+validate, and the feed stops at it rather than skip it (the cursor would
+pass it for good) or serve it unredacted. The API logs
+`telemetry_export.row_unservable` with the root, its `changed_at` and the
+error type. It needs an operator: delete that family's row from
+`telemetry_session_digests`. The delete leaves a tombstone, so the feed moves
+on and the brain drops the page, and the family is eligible for the digest
+job again.
 
 **Substrate purge.** The purge (`POST /api/telemetry/admin/purge`)
 `TRUNCATE`s the digest table through `CASCADE`. `TRUNCATE` fires no row
@@ -1612,8 +1640,9 @@ and comes back as new families; no manual reset of the brain is needed.
 
 ### 9.6 Rolling back 027
 
-Unset `TELEMETRY_EXPORT_TOKEN_HASH` to stop the feed (503) without touching
-the schema. To remove 027 itself, downgrade **from the current image first**
+Unset `TELEMETRY_EXPORT_TOKEN_HASH` and redeploy `neura-api` to stop the feed
+(503) without touching the schema; until that redeploy the old token still
+works. To remove 027 itself, downgrade **from the current image first**
 (the previous image does not know the revision and its boot would fail, as in
 §7.4), then redeploy the previous one:
 

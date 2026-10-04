@@ -39,8 +39,10 @@ class PoolNotConnectedError(RuntimeError):
     a caller tell "the database is unavailable" apart from a bug.
     """
 
-    def __init__(self) -> None:
-        super().__init__("Database pool not connected")
+    def __init__(self, message: str = "Database pool not connected") -> None:
+        # The message is a parameter so ``cls(*self.args)`` — how pickle and
+        # ``copy`` rebuild an exception (arq pickles a failed job's) — works.
+        super().__init__(message)
 
 
 class DatabasePool:
