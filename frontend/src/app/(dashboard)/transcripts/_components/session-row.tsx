@@ -22,7 +22,7 @@ import { formatRelative } from "@/lib/format-relative";
 import { cn } from "@/lib/utils";
 
 import { kindLabel, sessionHref, toolBadgeClass } from "./session-chrome";
-import { sessionRepoLabel, stripHarnessPrefix } from "./session-title";
+import { sessionDisplayTitle, sessionRepoLabel } from "./session-title";
 
 const OUTCOME_LABEL: Record<TelemetrySessionOutcome, string> = {
   active: "Active",
@@ -168,7 +168,7 @@ export function SessionRow({
   expanded = false,
   showOwner = false,
 }: SessionRowProps) {
-  const { title, harness } = stripHarnessPrefix(session.first_prompt_preview);
+  const { title, harness, fromDigest, prompt } = sessionDisplayTitle(session);
   const repoLabel = sessionRepoLabel(session);
   const duration = formatDuration(session.duration_sec);
   const lastEventAt = session.last_event_at ? new Date(session.last_event_at) : null;
@@ -188,7 +188,13 @@ export function SessionRow({
   // line is included only when this row actually renders it — a child that
   // inherited its parent's repo would otherwise advertise a label it never
   // showed.
-  const titleTooltip = [title || "(no prompt captured)", showRepo ? repoLabel : null, shortId]
+  const titleTooltip = [
+    title || "(no prompt captured)",
+    // Under a digest title, what the person actually typed.
+    fromDigest && prompt ? `Prompt: ${prompt}` : null,
+    showRepo ? repoLabel : null,
+    shortId,
+  ]
     .filter(Boolean)
     .join("\n");
 

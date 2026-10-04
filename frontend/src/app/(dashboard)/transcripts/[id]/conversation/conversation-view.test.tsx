@@ -70,6 +70,8 @@ vi.mock("@/lib/api/telemetry", async () => {
     useTelemetryEvents: vi.fn(),
     useTelemetrySession: vi.fn(),
     useTelemetrySessionTree: vi.fn(),
+    // No digest unless a test says otherwise: the panel renders nothing.
+    useTelemetrySessionDigest: vi.fn(() => ({ data: undefined })),
     useTelemetrySessionBranches: vi.fn(),
     useTelemetrySessionEventSearch: vi.fn(),
   };

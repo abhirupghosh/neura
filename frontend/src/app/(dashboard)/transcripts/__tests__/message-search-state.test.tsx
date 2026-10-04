@@ -408,6 +408,65 @@ describe("cross-session search — family hits", () => {
     );
   });
 
+  it("titles a family by its digest and shows the digest's matching snippet", async () => {
+    const withDigest = makeHit({
+      session: {
+        ...makeHit().session,
+        digest_title: "Repair the alembic lock",
+        digest_outcome: "shipped",
+      },
+      digest: {
+        title: "Repair the alembic lock",
+        outcome: "shipped",
+        matched: true,
+        snippet: "Repair the alembic lock",
+        highlights: [{ offset: 11, length: 7 }],
+      },
+    });
+    await searchWith({ hits: [withDigest], next_cursor: null, body_scan: "complete", total: 1 });
+
+    const hit = container.querySelector("[data-testid='transcripts-message-search-hit']");
+    const title = hit?.querySelector("[data-testid='search-hit-title']");
+    expect(title?.textContent).toBe("Repair the alembic lock");
+    expect(title?.getAttribute("title")).toBe("Prompt: Fix the alembic lock");
+    expect(hit?.querySelector("[data-testid='digest-outcome']")?.textContent).toBe("Shipped");
+    const digest = hit?.querySelector("[data-testid='search-hit-digest']");
+    expect(digest?.getAttribute("href")).toBe("/transcripts/s1?q=inspect");
+    expect(digest?.querySelector("[data-testid='search-highlight']")?.textContent).toBe(
+      "alembic",
+    );
+    // The messages still list under it.
+    expect(hit?.querySelectorAll("[data-testid='search-hit-match']")).toHaveLength(2);
+  });
+
+  it("a family matching only in its digest lists no messages to jump to", async () => {
+    const digestOnly = makeHit({
+      session: { ...makeHit().session, digest_title: "Rebuild the flywheel cache" },
+      event_id: null,
+      seq: -1,
+      event_type: "digest",
+      speaker: null,
+      snippet: "Rebuild the flywheel cache",
+      match_count: 0,
+      session_count: 0,
+      matches: [],
+      digest: {
+        title: "Rebuild the flywheel cache",
+        outcome: "partial",
+        matched: true,
+        snippet: "Rebuild the flywheel cache",
+        highlights: [{ offset: 12, length: 8 }],
+      },
+    });
+    await searchWith({ hits: [digestOnly], next_cursor: null, body_scan: "complete", total: 1 });
+
+    const hit = container.querySelector("[data-testid='transcripts-message-search-hit']");
+    expect(hit?.querySelector("[data-testid='search-hit-digest']")).not.toBeNull();
+    expect(hit?.querySelectorAll("[data-testid='search-hit-match']")).toHaveLength(0);
+    // Never a `?seq=-1` link.
+    expect(hit?.innerHTML).not.toContain("seq=-1");
+  });
+
   it("searches the team by default and sends the rail's facets", async () => {
     await searchWith({ hits: [], next_cursor: null, body_scan: "complete" });
 

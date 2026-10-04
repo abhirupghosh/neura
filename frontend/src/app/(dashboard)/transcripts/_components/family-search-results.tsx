@@ -33,8 +33,9 @@ import {
 import { formatRelative } from "@/lib/format-relative";
 import { cn } from "@/lib/utils";
 
+import { DigestOutcomeBadge } from "./digest-outcome";
 import { sessionHref, toolBadgeClass } from "./session-chrome";
-import { sessionRepoLabel, stripHarnessPrefix } from "./session-title";
+import { sessionDisplayTitle, sessionRepoLabel } from "./session-title";
 import { speakerLabel } from "./speaker-labels";
 
 /** Facets a search carries; the panel owns paging. */
@@ -389,12 +390,18 @@ export function matchKey(match: TelemetryFamilyMatch): string {
 
 function FamilyHitCard({ hit, query }: { hit: TelemetryMessageSearchHit; query: string }) {
   const { session } = hit;
-  const { title } = stripHarnessPrefix(session.first_prompt_preview);
+  const { title, fromDigest, prompt } = sessionDisplayTitle(session);
   const lastEventAt = session.last_event_at ? new Date(session.last_event_at) : null;
+  // The digest matched the query: show its snippet. A family can match by its
+  // digest alone (no matching message), and then there is no event to jump to.
+  const digestMatch = hit.digest?.matched && hit.digest.snippet ? hit.digest : null;
+  const digestOnly = digestMatch !== null && (hit.matches?.length ?? 0) === 0;
   const matches: TelemetryFamilyMatch[] =
     hit.matches && hit.matches.length > 0
       ? hit.matches
-      : [
+      : digestOnly
+        ? []
+        : [
           {
             session_id: session.id,
             seq: hit.seq,
@@ -442,15 +449,36 @@ function FamilyHitCard({ hit, query }: { hit: TelemetryMessageSearchHit; query: 
           {sessionRepoLabel(session)}
         </span>
       </div>
-      <Link
-        href={`${sessionHref(session)}?q=${encodeURIComponent(query)}`}
-        className="block truncate text-sm font-medium text-foreground hover:underline"
-        data-testid="search-hit-title"
-      >
-        {title || (
-          <span className="font-normal italic text-muted-foreground">(no prompt captured)</span>
+      <div className="flex min-w-0 items-center gap-2">
+        <Link
+          href={`${sessionHref(session)}?q=${encodeURIComponent(query)}`}
+          className="block min-w-0 truncate text-sm font-medium text-foreground hover:underline"
+          title={fromDigest && prompt ? `Prompt: ${prompt}` : undefined}
+          data-testid="search-hit-title"
+        >
+          {title || (
+            <span className="font-normal italic text-muted-foreground">(no prompt captured)</span>
+          )}
+        </Link>
+        {fromDigest && session.digest_outcome && (
+          <DigestOutcomeBadge outcome={session.digest_outcome} />
         )}
-      </Link>
+      </div>
+      {digestMatch && (
+        <Link
+          href={`${sessionHref(session)}?q=${encodeURIComponent(query)}`}
+          className="mt-2 flex min-w-0 items-start gap-2 rounded-md px-1.5 py-1 text-sm hover:bg-accent/50"
+          data-testid="search-hit-digest"
+        >
+          <Badge variant="secondary" className="mt-0.5 shrink-0 text-[10px]">
+            Digest
+          </Badge>
+          <span className="line-clamp-2 min-w-0 flex-1 break-words text-muted-foreground">
+            {renderHighlights(digestMatch.snippet ?? "", digestMatch.highlights, query)}
+          </span>
+        </Link>
+      )}
+      {matches.length > 0 && (
       <ul className="mt-2 space-y-1">
         {matches.map((match) => (
           <li key={matchKey(match)}>
@@ -474,6 +502,7 @@ function FamilyHitCard({ hit, query }: { hit: TelemetryMessageSearchHit; query: 
           </li>
         ))}
       </ul>
+      )}
       {extraMatches > 0 && (
         <p className="mt-1 pl-1.5 text-[11px] text-muted-foreground">
           {extraMatches} more matching message{extraMatches === 1 ? "" : "s"} in this session
