@@ -204,6 +204,26 @@ async def fanout(conn: asyncpg.Connection, sid: str) -> dict[str, tuple[str, str
     }
 
 
+async def digest(conn: asyncpg.Connection, root: str) -> None:
+    """A family digest with no repository, as the digest job writes one."""
+    await conn.execute(
+        "INSERT INTO telemetry_session_digests (family_root_session_id, user_id, tool, "
+        "title, model, prompt_version, redaction_version) "
+        "VALUES ($1::uuid, $2, 'claude', 'Work', 'm', 'p', 'r')",
+        root,
+        USER,
+    )
+
+
+async def digest_repo(conn: asyncpg.Connection, root: str) -> tuple[Any, Any]:
+    row = await conn.fetchrow(
+        "SELECT repo_owner, repo_name FROM telemetry_session_digests "
+        "WHERE family_root_session_id = $1::uuid",
+        root,
+    )
+    return (row["repo_owner"], row["repo_name"])
+
+
 async def inference(conn: asyncpg.Connection, root: str, version: str | None = None) -> Any:
     return await conn.fetchrow(
         "SELECT * FROM telemetry_session_repo_inference "
@@ -340,6 +360,82 @@ async def test_root_with_a_jev_repo_is_reinferred_but_a_deterministic_one_wins(
     assert tuple(await session(conn, child)) == ("abhirupghosh", "neura", "jev")
 
 
+async def sync_primary(sid: str) -> None:
+    """What every later session upsert does: re-point the ``primary`` fan-out row."""
+    assert _DSN is not None
+    pool = await asyncpg.create_pool(
+        _DSN.replace("postgresql+asyncpg://", "postgresql://", 1), min_size=1, max_size=1
+    )
+    try:
+        repo = TelemetrySessionRepository(_DatabasePoolAdapter(pool))  # type: ignore[arg-type]
+        await repo.sync_primary_session_repo(sid)
+    finally:
+        await pool.close()
+
+
+async def test_session_upsert_never_relabels_an_observed_row_as_jev(
+    conn: asyncpg.Connection,
+) -> None:
+    """jev picks a repo a path already proved: the path's row survives every later step."""
+    seed = _Seeder(conn)
+    await history(seed, conn)
+    root, (child,) = await family(seed)
+    await attribute(conn, root, None)
+    await attribute(conn, child, None)
+    await conn.execute(
+        "INSERT INTO telemetry_session_repos (session_id, repo_owner, repo_name, role, source) "
+        "VALUES ($1::uuid, '', 'neura-frontend', 'extra', 'path_prefix')",
+        child,
+    )
+    await project_all(conn)
+    await run(conn, FakeJev(answer(FRONTEND, 0.9)))
+    assert tuple(await session(conn, child)) == ("abhirupghosh", "neura-frontend", "jev")
+    # The child's next upload batch upserts the session, which syncs its primary.
+    await sync_primary(child)
+    assert await fanout(conn, child) == {"neura-frontend": ("extra", "path_prefix", None)}
+
+    # New text; jev now picks another repository, and the child uploads again.
+    await seed.event(root, "user_message", m(9), c_user("Actually the neura repo"))
+    await project_all(conn)
+    await run(conn, FakeJev(answer(NEURA, 0.8)))
+    await sync_primary(child)
+
+    assert await fanout(conn, child) == {
+        "neura-frontend": ("extra", "path_prefix", None),
+        "neura": ("primary", "jev", 0.8),
+    }
+
+
+async def test_reinference_drops_stale_jev_rows_of_a_member_that_gained_a_repo(
+    conn: asyncpg.Connection,
+) -> None:
+    """A member no longer a target still loses the secondaries a newer answer drops."""
+    seed = _Seeder(conn)
+    await history(seed, conn)
+    root, (child,) = await family(seed)
+    await attribute(conn, root, None)
+    await attribute(conn, child, None)
+    await project_all(conn)
+    await run(conn, FakeJev(answer(NEURA, 0.9, neura_frontend=0.8)))
+    assert "neura-frontend" in await fanout(conn, child)
+    # Ingest later learns the child's repo from its touched paths.
+    await conn.execute(
+        "UPDATE telemetry_sessions SET repo_owner = 'abhirupghosh', repo_name = 'repobox', "
+        "repo_source = 'file_paths' WHERE id = $1::uuid",
+        child,
+    )
+    await sync_primary(child)
+    # New text; the new answer no longer says the family touched the frontend.
+    await seed.event(root, "user_message", m(9), c_user("Only the neura repo after all"))
+    await project_all(conn)
+
+    await run(conn, FakeJev(answer(NEURA, 0.9)))
+
+    # No longer a target, so nothing new is written to it — and nothing old is left.
+    assert tuple(await session(conn, child)) == ("abhirupghosh", "repobox", "file_paths")
+    assert await fanout(conn, child) == {"repobox": ("primary", "file_paths", None)}
+
+
 async def attribute_row(
     conn: asyncpg.Connection, sid: str, owner: str, name: str, source: str
 ) -> None:
@@ -365,9 +461,11 @@ async def test_asks_once_per_input_and_again_for_new_text_or_a_new_version(
     await attribute(conn, root, None)
     await attribute(conn, child, None)
     await project_all(conn)
+    await digest(conn, root)
     client = FakeJev(answer(NEURA, 0.9, neura_frontend=0.8))
     await run(conn, client)
     assert len(client.calls) == 1
+    assert await digest_repo(conn, root) == ("abhirupghosh", "neura")
 
     # Nothing new: no call, even after the L1 restamp the repo change caused.
     await project_all(conn)
@@ -381,6 +479,7 @@ async def test_asks_once_per_input_and_again_for_new_text_or_a_new_version(
     assert stats["inferred"] == 1 and len(client.calls) == 2
     assert tuple(await session(conn, root)) == ("abhirupghosh", "neura-frontend", "jev")
     assert await fanout(conn, root) == {"neura-frontend": ("primary", "jev", 0.7)}
+    assert await digest_repo(conn, root) == ("abhirupghosh", "neura-frontend")
     assert (await inference(conn, root))["source_watermark"] == m(20)
 
     # A new question-set version re-asks every family once; "none" clears jev's slot.
@@ -389,6 +488,8 @@ async def test_asks_once_per_input_and_again_for_new_text_or_a_new_version(
     assert (await run(conn, client))["inferred"] == 1 and len(client.calls) == 3
     assert tuple(await session(conn, root)) == (None, None, None)
     assert await fanout(conn, root) == {}
+    # The digest (and its export feed) drops the withdrawn repository too.
+    assert await digest_repo(conn, root) == (None, None)
     assert (await inference(conn, root, "repo_attribution.v99"))["primary_name"] is None
     # The earlier version's record is kept for audit.
     assert (await inference(conn, root, "repo_attribution.v1"))["primary_name"] == (

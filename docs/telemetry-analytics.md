@@ -1821,7 +1821,10 @@ the repo hub and team search count a session under every repository in
 `repo_source` and `also_touched` (non-primary repos with role, source and
 confidence); the session header shows "also touched …" and marks a `jev` repo
 "inferred". Not covered: `telemetry_fact_events.repo_name` (the `/agg/*`
-analytics) stays as ingest stamped it.
+analytics), `telemetry_fact_sessions.repo_name` and knowledge-touch namespaces
+never carry a `jev` repository — ingest stamps them only from deterministic
+evidence, so a session jev filled keeps `NULL` there until ingest learns its
+repo.
 
 | Setting | Default | Service | Effect |
 |---|---|---|---|

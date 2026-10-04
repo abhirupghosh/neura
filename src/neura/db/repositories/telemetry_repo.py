@@ -126,7 +126,13 @@ def sync_primary_session_repo_sql(placeholder: str) -> tuple[str, str]:
         "ON CONFLICT (session_id, repo_name) DO UPDATE SET "
         "  role = 'primary', "
         "  repo_owner = EXCLUDED.repo_owner, "
-        "  source = EXCLUDED.source"
+        "  source = EXCLUDED.source "
+        # A ``jev`` session never claims a row deterministic evidence wrote
+        # (say an ``extra``/``path_prefix`` for the repo jev picked). Relabelled
+        # ``jev``, the next re-inference would delete it; flipped to
+        # ``primary``, the DELETE above would drop it once jev moves elsewhere.
+        f"WHERE NOT (EXCLUDED.source = '{REPO_SOURCE_JEV}' "
+        f"  AND telemetry_session_repos.source IS DISTINCT FROM '{REPO_SOURCE_JEV}')"
     )
     return delete_sql, upsert_sql
 
@@ -2372,6 +2378,7 @@ class TelemetryEventRepository(BaseRepository):
             # ------------------------------------------------------------
             derived_facts: list[FactEvent] = []
             derivation_failures = 0
+            stamp_repo: str | None = None
             if inserted_rows:
                 key_to_event_id = {row["idempotency_key"]: row["id"] for row in inserted_rows}
                 accepted_events = [ev for ev in new_events if ev.idempotency_key in key_to_event_id]
@@ -2445,6 +2452,7 @@ class TelemetryEventRepository(BaseRepository):
                         if cur.rowcount:
                             replaced = session_repo is not None
                             session_repo = touched_match.repo_name
+                            session_source = REPO_SOURCE_FILE_PATHS
                             await _sync_primary_session_repo_on_cursor(cur, session_id)
                             if replaced or has_prior_events:
                                 await _restamp_prior_facts_on_cursor(
@@ -2484,14 +2492,22 @@ class TelemetryEventRepository(BaseRepository):
                         )
                         if cur.rowcount:
                             session_repo = fp_name
+                            session_source = REPO_SOURCE_FILE_PATHS
                             await _sync_primary_session_repo_on_cursor(cur, session_id)
+
+                # A ``jev`` reading is never copied onto facts or touches: the
+                # job re-infers it (or clears it) without restamping them, and
+                # a touch namespaced with jev's guess would read back as
+                # evidence for that guess. Replacing it later is then just the
+                # NULL-replacement case above.
+                stamp_repo = None if session_source == REPO_SOURCE_JEV else session_repo
 
                 derived_facts, derivation_failures = await self._derive_and_insert_fact_events(
                     cur,
                     session_id=session_id,
                     user_id=session_user_id,
                     provider=session_provider,
-                    repo_name=session_repo,
+                    repo_name=stamp_repo,
                     branch=session_branch,
                     accepted_events=accepted_events,
                     key_to_event_id=key_to_event_id,
@@ -2504,7 +2520,7 @@ class TelemetryEventRepository(BaseRepository):
                     session_id=session_id,
                     user_id=session_user_id,
                     provider=session_provider,
-                    repo_name=session_repo,
+                    repo_name=stamp_repo,
                     cwd=session_cwd,
                     accepted_events=accepted_events,
                     key_to_event_id=key_to_event_id,
@@ -2524,7 +2540,7 @@ class TelemetryEventRepository(BaseRepository):
                     session_id=session_id,
                     user_id=session_user_id,
                     provider=session_provider,
-                    repo_name=session_repo,
+                    repo_name=stamp_repo,
                     branch=session_branch,
                     started_at=session_started_at,
                     derived_facts=derived_facts,

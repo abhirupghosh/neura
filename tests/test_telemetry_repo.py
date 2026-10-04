@@ -1845,6 +1845,64 @@ class TestEventBatchInsert:
             )
         assert tuple(row) == ("neura-frontend", "file_paths")
 
+    async def test_jev_repo_is_never_stamped_onto_facts_or_touches(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        """A batch ingested after a jev fill: facts and touches carry no jev guess.
+
+        The job re-infers (or clears) its answer without restamping them, and a
+        touch namespaced with the guess would read back as evidence for it.
+        """
+        _devices, sessions, events_repo = repos
+        user_id = await _seed_user(pool)
+        session = await sessions.upsert(user_id=user_id, tool="claude", external_session_id="s-jn")
+        sid = str(session["id"])
+        async with pool.acquire() as conn:
+            await conn.execute(
+                "UPDATE telemetry_sessions SET repo_owner = 'abhirupghosh', "
+                "repo_name = 'guessed', repo_source = 'jev' WHERE id = $1::uuid",
+                sid,
+            )
+        # A relative path, no clone prefix: nothing deterministic to replace jev with.
+        stray = {
+            "type": "assistant",
+            "message": {
+                "content": [
+                    {"type": "tool_use", "name": "Read", "input": {"file_path": "src/app.py"}}
+                ]
+            },
+        }
+        await events_repo.insert_batch(
+            [
+                _ev(sid, "k-jn-0"),
+                _ev(sid, "k-jn-1", type="tool_call", payload=stray),
+            ]
+        )
+        async with pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "SELECT repo_name, repo_source FROM telemetry_sessions WHERE id = $1::uuid", sid
+            )
+            facts = await conn.fetch(
+                "SELECT repo_name FROM telemetry_fact_events WHERE session_id = $1::uuid", sid
+            )
+            shape = await conn.fetchval(
+                "SELECT repo_name FROM telemetry_fact_sessions WHERE session_id = $1::uuid", sid
+            )
+            namespaces = await conn.fetch(
+                "SELECT namespace FROM telemetry_fact_knowledge_touch WHERE session_id = $1::uuid",
+                sid,
+            )
+        assert tuple(row) == ("guessed", "jev")
+        assert facts and [r["repo_name"] for r in facts] == [None] * len(facts)
+        assert shape is None
+        assert namespaces and "guessed" not in {r["namespace"] for r in namespaces}
+
     async def test_path_prefix_extra_takes_over_a_jev_secondary(
         self,
         pool: asyncpg.Pool,

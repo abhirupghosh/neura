@@ -29,11 +29,13 @@ primary with ``repo_source='jev'`` (or lose a ``jev`` value a newer answer no
 longer supports). The *targets* are the slots plus the root: each gets a
 ``telemetry_session_repos`` row per secondary (``role='secondary'``,
 ``source='jev'``, ``confidence``) — and the primary as a secondary when the
-target's own repository is a different, deterministic one. Earlier ``jev``
-rows of the targets are replaced; a row any other source wrote is never
-removed, changed or duplicated (a ``jev`` row for a repository that already
-has one is skipped). The family's digest takes the root's new repository when
-it had none. Rows are locked ``FOR UPDATE`` first, so live ingest — whose rank
+target's own repository is a different, deterministic one. Every earlier
+``jev`` row in the family is dropped first (a member that has since gained a
+deterministic repository keeps none of an older answer); a row any other
+source wrote is never removed, changed or duplicated (a ``jev`` row for a
+repository that already has one is skipped). The family's digest takes the
+root's new repository when it had none, and follows a ``jev`` one, cleared
+included. Rows are locked ``FOR UPDATE`` first, so live ingest — whose rank
 arbitration replaces ``jev`` — either waits for this transaction or has
 already won.
 
@@ -566,6 +568,13 @@ ORDER BY s.id
 FOR UPDATE OF s
 """
 
+_DROP_JEV_ROWS_SQL = f"""
+DELETE FROM telemetry_session_repos r
+USING telemetry_session_text_state st
+WHERE st.family_root_session_id = $1::uuid AND r.session_id = st.session_id
+  AND r.source = '{REPO_SOURCE_JEV}'
+"""
+
 _FILL_SQL = f"""
 UPDATE telemetry_sessions SET repo_owner = $2, repo_name = $3, repo_source = '{REPO_SOURCE_JEV}'
 WHERE id = ANY($1::uuid[])
@@ -609,7 +618,9 @@ _DIGEST_REPO_SQL = f"""
 UPDATE telemetry_session_digests d SET repo_owner = s.repo_owner, repo_name = s.repo_name
 FROM telemetry_sessions s
 WHERE d.family_root_session_id = $1::uuid AND s.id = d.family_root_session_id
-  AND (d.repo_name IS NULL OR s.repo_source = '{REPO_SOURCE_JEV}')
+  -- A root with no repository can only mean jev's answer was cleared
+  -- (deterministic sources never write NULL), so the digest follows it.
+  AND (d.repo_name IS NULL OR s.repo_source = '{REPO_SOURCE_JEV}' OR s.repo_name IS NULL)
   AND (d.repo_owner, d.repo_name) IS DISTINCT FROM (s.repo_owner, s.repo_name)
 """
 
@@ -676,13 +687,10 @@ async def apply_decision(
         slots = [
             r["id"] for r in rows if r["repo_name"] is None or r["repo_source"] == REPO_SOURCE_JEV
         ]
-        if targets:
-            await conn.execute(
-                "DELETE FROM telemetry_session_repos "
-                "WHERE session_id = ANY($1::uuid[]) AND source = $2",
-                targets,
-                REPO_SOURCE_JEV,
-            )
+        # Every member's earlier jev rows, not only the targets': a member that
+        # has since gained a deterministic repository is no longer a target,
+        # but the secondaries an earlier answer gave it must still go.
+        await conn.execute(_DROP_JEV_ROWS_SQL, ev.root_id)
         primary = decision.primary
         if slots and primary is not None:
             await conn.execute(_FILL_SQL, slots, _owner(primary), primary.name)
