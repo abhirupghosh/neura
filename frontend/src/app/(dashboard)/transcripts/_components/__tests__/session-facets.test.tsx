@@ -23,7 +23,9 @@ import { UNATTRIBUTED_REPO_KEY, type TelemetryRepo } from "@/lib/api/telemetry";
 
 import {
   SessionFacets,
+  countActiveFacets,
   defaultSessionFacets,
+  isNarrowed,
   notLinkedCountTitle,
   notLinkedSessionCount,
   type SessionFacetValue,
@@ -399,3 +401,28 @@ describe("SessionFacets — signal labels", () => {
     );
   });
 });
+
+describe("countActiveFacets / isNarrowed — search mode", () => {
+  const untouched = { ...defaultSessionFacets(), since: undefined };
+
+  it("does not count the untouched all-time search window", () => {
+    expect(countActiveFacets(untouched, new Date(), "search")).toBe(0);
+    // The list reads the same value as "All" — one step from its 30-day default.
+    expect(countActiveFacets(untouched, new Date(), "list")).toBe(1);
+  });
+
+  it("counts a picked search window", () => {
+    const week = { ...defaultSessionFacets(), since: new Date().toISOString() };
+    expect(countActiveFacets(week, new Date(), "search")).toBe(1);
+    expect(isNarrowed(week, "search")).toBe(true);
+  });
+
+  it("skips the list-only toggles while searching", () => {
+    const toggles = { ...untouched, hasErrors: true, showSubagentRuns: true };
+    expect(countActiveFacets(toggles, new Date(), "search")).toBe(0);
+    expect(isNarrowed(toggles, "search")).toBe(false);
+    expect(countActiveFacets(toggles, new Date(), "list")).toBe(3);
+    expect(isNarrowed(toggles, "list")).toBe(true);
+  });
+});
+

@@ -52,6 +52,15 @@ let mockReposResult: {
   mutate: typeof reposMutate;
 };
 
+const teamMutate = vi.fn();
+
+let mockTeamResult: {
+  data?: { members: Array<{ user_id: string; name: string }> };
+  error?: TelemetryApiError;
+  isLoading: boolean;
+  mutate: typeof teamMutate;
+};
+
 let mockMessageSearchResult: {
   data?: SessionMessageSearchResponse;
   error?: TelemetryApiError;
@@ -67,16 +76,7 @@ vi.mock("@/lib/api/telemetry", async (importOriginal) => {
       reposCalls.push(opts);
       return mockReposResult;
     },
-    useTelemetryTeam: () => ({
-      data: {
-        members: [
-          { user_id: "user-1", name: "Abhirup" },
-          { user_id: "user-2", name: "Jordan" },
-        ],
-      },
-      error: undefined,
-      isLoading: false,
-    }),
+    useTelemetryTeam: () => mockTeamResult,
     useTelemetryMessageSearch: (
       _q: string,
       opts: UseTelemetryMessageSearchOptions = {},
@@ -250,6 +250,18 @@ beforeEach(() => {
   reposCalls = [];
   sessionsCalls = [];
   mockMessageSearchResolver = null;
+  teamMutate.mockReset();
+  mockTeamResult = {
+    data: {
+      members: [
+        { user_id: "user-1", name: "Abhirup" },
+        { user_id: "user-2", name: "Jordan" },
+      ],
+    },
+    error: undefined,
+    isLoading: false,
+    mutate: teamMutate,
+  };
   mockReposResult = {
     data: { repos: [makeRepo()] },
     error: undefined,
@@ -719,5 +731,134 @@ describe("repo grid — error retry", () => {
     expect(
       container.querySelector("[data-testid='transcripts-repos-error-retry']"),
     ).toBeNull();
+  });
+});
+
+describe("cross-session search — the search window", () => {
+  function lastSearch(): UseTelemetryMessageSearchOptions {
+    return messageSearchCalls[messageSearchCalls.length - 1];
+  }
+
+  it("Clear filters forgets a picked window, so search is all time again", async () => {
+    await mount(<TranscriptsPage />);
+    await click(container.querySelector("[data-testid='session-facet-date-7']"));
+    // The (empty) list now blames the filters; clearing them resets everything.
+    await click(container.querySelector("[data-testid='transcripts-clear-filters']"));
+    await typeMessageSearch("inspect");
+
+    expect(lastSearch().since).toBeUndefined();
+    expect(
+      container
+        .querySelector("[data-testid='session-facet-date-all']")
+        ?.getAttribute("aria-pressed"),
+    ).toBe("true");
+  });
+
+  it("re-clicking the active 30-day pill is not a window choice", async () => {
+    await mount(<TranscriptsPage />);
+    await click(container.querySelector("[data-testid='session-facet-date-30']"));
+    await typeMessageSearch("inspect");
+
+    expect(lastSearch().since).toBeUndefined();
+  });
+
+  it("a window picked on the list carries into the search", async () => {
+    await mount(<TranscriptsPage />);
+    await click(container.querySelector("[data-testid='session-facet-date-7']"));
+    await typeMessageSearch("inspect");
+
+    expect(lastSearch().since).toBeDefined();
+  });
+
+  it("typing a query alone counts no filters", async () => {
+    await mount(<TranscriptsPage />);
+    await typeMessageSearch("inspect");
+
+    expect(
+      container.querySelector("[data-testid='session-facets-mobile-toggle']")?.textContent,
+    ).toBe("Filters (0)");
+  });
+
+  it("list-only toggles neither count nor narrow a search", async () => {
+    mockMessageSearchResult = {
+      data: { hits: [], next_cursor: null, body_scan: "complete" },
+      error: undefined,
+      isLoading: false,
+      mutate: searchMutate,
+    };
+    await mount(<TranscriptsPage />);
+    await click(container.querySelector("[data-testid='session-facet-has-errors']"));
+    await click(container.querySelector("[data-testid='session-facet-show-subagent-runs']"));
+    await typeMessageSearch("inspect");
+
+    expect(
+      container.querySelector("[data-testid='session-facets-mobile-toggle']")?.textContent,
+    ).toBe("Filters (0)");
+    expect(
+      container.querySelector("[data-testid='transcripts-message-search-empty']")?.textContent,
+    ).toBe("No messages match “inspect”.");
+  });
+});
+
+describe("cross-session search — paging resets on a facet change", () => {
+  it("drops accumulated pages and the cursor when a facet changes", async () => {
+    const s2 = makeHit({ family_root_session_id: "s2", session: { ...makeHit().session, id: "s2" } });
+    const s3 = makeHit({ family_root_session_id: "s3", session: { ...makeHit().session, id: "s3" } });
+    const codex = makeHit({
+      family_root_session_id: "c1",
+      session: { ...makeHit().session, id: "c1", tool: "codex" },
+    });
+    mockMessageSearchResolver = (opts: UseTelemetryMessageSearchOptions) => {
+      if (opts.tool === "codex") {
+        return { hits: [codex], next_cursor: null, body_scan: "complete", total: 1 };
+      }
+      return opts.cursor === "cursor-page-2"
+        ? { hits: [s3], next_cursor: null, body_scan: "complete", total: 3 }
+        : { hits: [makeHit(), s2], next_cursor: "cursor-page-2", body_scan: "complete", total: 3 };
+    };
+    await mount(<TranscriptsPage />);
+    await typeMessageSearch("inspect");
+    const loadMore = Array.from(container.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("Load more"),
+    );
+    await click(loadMore ?? null);
+    expect(
+      container.querySelectorAll("[data-testid='transcripts-message-search-hit']"),
+    ).toHaveLength(3);
+
+    await click(container.querySelector("[data-testid='session-facet-tool-codex']"));
+
+    const last = messageSearchCalls[messageSearchCalls.length - 1];
+    expect(last.tool).toBe("codex");
+    expect(last.cursor).toBeUndefined();
+    expect(
+      container.querySelectorAll("[data-testid='transcripts-message-search-hit']"),
+    ).toHaveLength(1);
+  });
+});
+
+describe("/transcripts — teammate lookup failure", () => {
+  it("shows a retryable notice in the Person facet instead of a one-person team", async () => {
+    mockTeamResult = {
+      data: undefined,
+      error: { status: 503, message: "Team members are unavailable" } as TelemetryApiError,
+      isLoading: false,
+      mutate: teamMutate,
+    };
+    await mount(<TranscriptsPage />);
+
+    expect(
+      container.querySelector("[data-testid='session-facet-person-error']")?.textContent,
+    ).toContain("Failed to load teammates.");
+    expect(container.querySelectorAll("[data-testid='session-facet-person-member']")).toHaveLength(
+      0,
+    );
+    await click(container.querySelector("[data-testid='session-facet-person-retry']"));
+    expect(teamMutate).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders no notice when the lookup succeeds", async () => {
+    await mount(<TranscriptsPage />);
+    expect(container.querySelector("[data-testid='session-facet-person-error']")).toBeNull();
   });
 });

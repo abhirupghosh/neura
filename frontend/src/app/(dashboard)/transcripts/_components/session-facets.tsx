@@ -33,6 +33,8 @@ import {
 } from "@/lib/api/telemetry";
 import { cn } from "@/lib/utils";
 
+import { SPEAKER_LABELS, SPEAKER_TITLES, SPEAKERS } from "./speaker-labels";
+
 // ---------------------------------------------------------------------------
 // Value shape + defaults
 // ---------------------------------------------------------------------------
@@ -72,23 +74,19 @@ const TOOL_FILTERS: ReadonlyArray<{ label: string; value: TelemetryTool | "" }> 
   { label: "Grok", value: "grok" },
 ] as const;
 
-/** Search-only speaker facet, in the order a session tends to produce them. */
+/** Search-only speaker facet, built from the one speaker label table. */
 const SPEAKER_FILTERS: ReadonlyArray<{
   label: string;
   value: TelemetryTextSpeaker | "";
   title?: string;
 }> = [
   { label: "Any", value: "" },
-  { label: "Human", value: "human", title: "What a person typed." },
-  {
-    label: "Brief",
-    value: "parent_agent",
-    title: "A subagent's instructions from the agent that spawned it.",
-  },
-  { label: "Assistant", value: "assistant" },
-  { label: "Summary", value: "compaction", title: "Context-compaction summaries." },
-  { label: "Reasoning", value: "reasoning" },
-] as const;
+  ...SPEAKERS.map((speaker) => ({
+    label: SPEAKER_LABELS[speaker],
+    value: speaker,
+    title: SPEAKER_TITLES[speaker],
+  })),
+];
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -245,38 +243,47 @@ export function isNarrowed(
   value: SessionFacetValue,
   mode: FacetMode = "list",
 ): boolean {
+  const searching = mode === "search";
   return Boolean(
     value.repoKey ||
       value.tool ||
       value.since ||
-      value.hasErrors ||
+      // List-only: the toggle is inert while searching, so a value left on
+      // from the list cannot be what emptied a search.
+      (!searching && value.hasErrors) ||
       value.hasIssueRef ||
       value.userId ||
       // Speaker only filters search: in list mode the facet is hidden, and a
       // value left over from a cleared query narrows nothing.
-      (mode === "search" && value.speaker),
+      (searching && value.speaker),
   );
 }
 
 /**
- * How many facets differ from {@link defaultSessionFacets}. Drives the mobile
- * `Filters (N)` label. Speaker counts only in search mode, the only mode that
- * shows it.
+ * How many facets the reader has set, for the mobile `Filters (N)` label.
+ *
+ * In list mode that is the distance from {@link defaultSessionFacets} (the
+ * default 30-day window counts zero, "All" counts one). In search mode the
+ * default window is all time, so a window counts only when one is set, and
+ * the list-only toggles — inert while searching — never count. Speaker
+ * counts only in search mode, the only mode that shows it.
  */
 export function countActiveFacets(
   value: SessionFacetValue,
   now: Date = new Date(),
   mode: FacetMode = "list",
 ): number {
+  const searching = mode === "search";
   let count = 0;
   if (value.repoKey) count += 1;
   if (value.tool) count += 1;
-  if (activeWindowDays(value.since, now) !== DEFAULT_SINCE_DAYS) count += 1;
-  if (value.hasErrors) count += 1;
+  if (searching ? Boolean(value.since) : activeWindowDays(value.since, now) !== DEFAULT_SINCE_DAYS)
+    count += 1;
+  if (!searching && value.hasErrors) count += 1;
   if (value.hasIssueRef) count += 1;
-  if (value.showSubagentRuns) count += 1;
+  if (!searching && value.showSubagentRuns) count += 1;
   if (value.userId) count += 1;
-  if (mode === "search" && value.speaker) count += 1;
+  if (searching && value.speaker) count += 1;
   return count;
 }
 
@@ -306,6 +313,12 @@ export interface SessionFacetsProps {
   /** True when `/telemetry/repos` 404s — the backend half isn't deployed. */
   reposRollout?: boolean;
   onRetryRepos?: () => void;
+  /**
+   * Message from a failed teammate lookup. The Person facet shows a
+   * retryable notice rather than a one-person "Everyone" list.
+   */
+  teamError?: string | null;
+  onRetryTeam?: () => void;
   className?: string;
 }
 
@@ -319,6 +332,8 @@ export function SessionFacets({
   reposError = null,
   reposRollout = false,
   onRetryRepos,
+  teamError = null,
+  onRetryTeam,
   className,
 }: SessionFacetsProps) {
   // Below `lg` the rail is a disclosure above the list rather than a column.
@@ -499,6 +514,27 @@ export function SessionFacets({
                 onSelect={() => patch({ userId: undefined })}
                 testId="session-facet-person-all"
               />
+              {teamError && (
+                <div
+                  className="flex flex-wrap items-center gap-2 px-2 py-1"
+                  data-testid="session-facet-person-error"
+                  title={teamError}
+                >
+                  <span className="text-xs text-muted-foreground">
+                    Failed to load teammates.
+                  </span>
+                  {onRetryTeam && (
+                    <button
+                      type="button"
+                      onClick={onRetryTeam}
+                      className="text-xs font-medium text-primary underline-offset-4 hover:underline"
+                      data-testid="session-facet-person-retry"
+                    >
+                      Retry
+                    </button>
+                  )}
+                </div>
+              )}
               {team.map((member) => (
                 <FacetRow
                   key={member.user_id}

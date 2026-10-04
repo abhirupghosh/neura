@@ -35,6 +35,7 @@ import { cn } from "@/lib/utils";
 
 import { FamilySearchResults, type FamilySearchFilters } from "./_components/family-search-results";
 import {
+  activeWindowDays,
   countActiveFacets,
   defaultSessionFacets,
   DEFAULT_SINCE_DAYS,
@@ -59,7 +60,11 @@ export default function TranscriptsPage() {
   // the Repo facet counts the selected teammate's sessions.
   const userId = scope === "team" ? facets.userId : undefined;
   const { data, error, mutate } = useTelemetryRepos({ scope, userId });
-  const { data: teamData } = useTelemetryTeam();
+  const {
+    data: teamData,
+    error: teamError,
+    mutate: mutateTeam,
+  } = useTelemetryTeam();
 
   useEffect(() => {
     const handle = window.setTimeout(() => setDebouncedQuery(query.trim()), 250);
@@ -69,21 +74,30 @@ export default function TranscriptsPage() {
   // The landing's 30-day window is a list default, not a search default:
   // "has anyone done this before?" is an all-time question. Search honours a
   // window only once the reader has picked one, and the rail shows exactly
-  // the window the search is using.
-  const [windowTouched, setWindowTouched] = useState(false);
+  // the window the search is using. `windowChoice` says which of the two the
+  // current `facets.since` is: the page's own default, or the reader's pick.
+  // Every path that resets the facets resets it too (`resetFacets`).
+  const [windowChoice, setWindowChoice] = useState<"default" | "picked">("default");
 
   const searching = debouncedQuery.length >= 2;
   const railValue: SessionFacetValue =
-    searching && !windowTouched ? { ...facets, since: undefined } : facets;
+    searching && windowChoice === "default" ? { ...facets, since: undefined } : facets;
 
   function handleFacetsChange(next: SessionFacetValue) {
-    // The rail hands back `railValue` patched, so while searching with an
-    // untouched window its `since` is the search's `undefined`. Only a real
-    // window pick may replace the list's own default window; any other facet
-    // change keeps it, or clearing the query would show all time.
-    const touched = next.since !== railValue.since;
-    if (touched) setWindowTouched(true);
-    setFacets(touched ? next : { ...next, since: facets.since });
+    // The rail hands back `railValue` patched, so while searching with the
+    // default window its `since` is the search's `undefined`. Only picking a
+    // DIFFERENT window replaces the list's own default — compared as windows,
+    // not as timestamps, since every click mints a fresh `since` and
+    // re-clicking the active pill is not a choice. Any other facet change
+    // keeps the window, or clearing the query would show all time.
+    const picked = activeWindowDays(next.since) !== activeWindowDays(railValue.since);
+    if (picked) setWindowChoice("picked");
+    setFacets(picked ? next : { ...next, since: facets.since });
+  }
+
+  function resetFacets() {
+    setFacets(defaultSessionFacets());
+    setWindowChoice("default");
   }
   const repos = data?.repos ?? [];
   const rolloutPending = Boolean(error && error.status === 404);
@@ -105,7 +119,8 @@ export default function TranscriptsPage() {
 
   function changeScope(next: TranscriptScope) {
     setScope(next);
-    // The repo rollup and the teammate list are scope-specific.
+    // The repo rollup and the teammate list are scope-specific. The window
+    // is not, so it — and whether the reader picked it — carries over.
     setFacets((prev) => ({ ...prev, repoKey: undefined, userId: undefined }));
   }
 
@@ -167,6 +182,12 @@ export default function TranscriptsPage() {
           onRetryRepos={() => {
             void mutate();
           }}
+          // A failed teammate lookup is a retryable notice in the Person
+          // facet, never a one-person "Everyone" list.
+          teamError={teamError ? teamError.message || "Failed to load teammates." : null}
+          onRetryTeam={() => {
+            void mutateTeam?.();
+          }}
           className="lg:border-r lg:pr-4"
         />
         <div className="flex min-h-0 flex-col gap-3">
@@ -178,9 +199,8 @@ export default function TranscriptsPage() {
               sitting there, fetched and fine. */}
           {searching ? (
             <FamilySearchResults
-              // Re-keyed on the query AND the facets: the panel accumulates
-              // pages, and a page fetched under other filters must not stay.
-              key={`${debouncedQuery}::${scope}::${facetKey(railValue)}`}
+              // Resets its own page accumulator whenever the request changes
+              // (it keys its body on the first page's request).
               query={debouncedQuery}
               filters={searchFilters}
               narrowed={isNarrowed(railValue, "search")}
@@ -211,7 +231,7 @@ export default function TranscriptsPage() {
                 narrowed ? (
                   <FilteredEmptyState
                     windowOnly={windowOnly}
-                    onClear={() => setFacets(defaultSessionFacets())}
+                    onClear={resetFacets}
                     onShowAllTime={() =>
                       setFacets((prev) => ({ ...prev, since: undefined }))
                     }

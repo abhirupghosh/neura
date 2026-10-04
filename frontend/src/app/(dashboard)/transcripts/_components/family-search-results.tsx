@@ -35,23 +35,12 @@ import { cn } from "@/lib/utils";
 
 import { sessionHref, toolBadgeClass } from "./session-chrome";
 import { sessionRepoLabel, stripHarnessPrefix } from "./session-title";
+import { speakerLabel } from "./speaker-labels";
 
 /** Facets a search carries; the panel owns paging. */
 export type FamilySearchFilters = Omit<UseTelemetryMessageSearchOptions, "cursor" | "limit">;
 
 const PAGE_SIZE = 30;
-
-const SPEAKER_LABEL: Record<string, string> = {
-  human: "Human",
-  parent_agent: "Brief",
-  assistant: "Assistant",
-  compaction: "Summary",
-  reasoning: "Reasoning",
-};
-
-export function speakerLabel(speaker: string | null | undefined): string {
-  return (speaker && SPEAKER_LABEL[speaker]) || "Message";
-}
 
 /**
  * Render `text` with the backend's highlight spans marked.
@@ -104,16 +93,31 @@ function matchHref(match: TelemetryFamilyMatch, query: string): string {
   return `${base}?seq=${match.seq}&q=${encodeURIComponent(query)}`;
 }
 
-export function FamilySearchResults({
-  query,
-  filters = {},
-  narrowed = false,
-}: {
+interface FamilySearchResultsProps {
   query: string;
   filters?: FamilySearchFilters;
   /** True when facets narrow the search, so an empty result can say so. */
   narrowed?: boolean;
-}) {
+}
+
+export function FamilySearchResults(props: FamilySearchResultsProps) {
+  // The body accumulates pages and holds the active cursor, so it is keyed on
+  // the first page's request: any change to the query or a facet starts over
+  // at page 1 instead of appending a page fetched under other filters. The
+  // key is the request itself, so a facet the caller forgets to re-key on
+  // cannot slip through — the caller's own `key` is not load-bearing.
+  const bodyKey = messageSearchKey(props.query, {
+    ...(props.filters ?? {}),
+    limit: PAGE_SIZE,
+  });
+  return <FamilySearchResultsBody key={bodyKey ?? ""} {...props} />;
+}
+
+function FamilySearchResultsBody({
+  query,
+  filters = {},
+  narrowed = false,
+}: FamilySearchResultsProps) {
   const [pages, setPages] = useState<SessionMessageSearchResponse[]>([]);
   const [cursor, setCursor] = useState<string | undefined>(undefined);
   const { data, error, isLoading, mutate } = useTelemetryMessageSearch(query, {
