@@ -137,6 +137,21 @@ class TestShapedSecrets:
         assert f"[REDACTED:url_credentials]@{host}" in r.text
 
     @pytest.mark.parametrize(
+        ("text", "secret"),
+        [
+            # Review round 3: libpq's empty host and a percent-encoded socket path.
+            ("postgresql://app:S3cr3tPw@/mydb?host=/cloudsql/proj:region:inst", "S3cr3tPw"),
+            ("postgresql://user:Secret99@%2Fvar%2Frun%2Fpostgresql/db", "Secret99"),
+            ('psql "postgresql://u:Pw12345678@/db?host=/tmp"', "Pw12345678"),
+        ],
+    )
+    def test_url_password_before_a_socket_host(self, text: str, secret: str) -> None:
+        r = redact(text)
+        assert r.kinds == {"url_credentials": 1}, r.text
+        assert "postgresql://[REDACTED:url_credentials]@" in r.text
+        assert secret not in r.text
+
+    @pytest.mark.parametrize(
         "prefix",
         ["https://localhost:3000/proxy/", "export DATABASE_URL=https://localhost:3000/x,"],
     )
@@ -956,4 +971,4 @@ class TestVersion:
         of the session-text rule version, so the bump re-projects every
         stored session with the new rules.
         """
-        assert (REDACTION_VERSION, pattern_fingerprint()) == ("6", "e1c43f585f8f70e2")
+        assert (REDACTION_VERSION, pattern_fingerprint()) == ("7", "927fd63b6c2a83d2")

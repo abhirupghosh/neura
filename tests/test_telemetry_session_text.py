@@ -547,6 +547,35 @@ class TestContext:
         assert slash_command_text(text) == text
         assert time.perf_counter() - start < 0.5
 
+    @pytest.mark.parametrize(
+        "run",
+        [
+            # Review round 3: unclosed openers once scanned to the end per opener.
+            lambda n: slash_command_text("<command-name>/x</command-name>" + "<command-args>" * n),
+            lambda n: project_event(
+                "user_message",
+                {"type": "user", "content": [{"type": "text", "text": "<user_query>" * n}]},
+                GROK,
+            ),
+        ],
+        ids=["command_args", "user_query"],
+    )
+    def test_unclosed_openers_are_linear(self, run: Any) -> None:
+        """Doubling the openers at most about doubles the time (a ratio, not a wall clock)."""
+
+        def best_of_3(n: int) -> float:
+            runs = []
+            for _ in range(3):
+                started = time.perf_counter()
+                run(n)
+                runs.append(time.perf_counter() - started)
+            return min(runs)
+
+        half = best_of_3(3000)
+        full = best_of_3(6000)
+        assert full < 2.0
+        assert full < max(3 * half, 0.05), (half, full)
+
 
 class TestProjectEvent:
     def test_redacts_and_counts(self) -> None:
@@ -613,7 +642,7 @@ class TestRuleVersion:
         ``looks_like_system_prompt``). An edit there for another feature still
         changes stored attribution, so it must re-project stored sessions.
         """
-        assert (EXTRACTION_VERSION, extraction_fingerprint()) == ("4", "8fff7a74519a33ef")
+        assert (EXTRACTION_VERSION, extraction_fingerprint()) == ("5", "35ef5313d2eb484a")
 
     def test_speakers_match_the_migration_check(self) -> None:
         root = Path(__file__).resolve().parents[1]

@@ -72,7 +72,7 @@ from neura.telemetry.rule_fingerprint import fingerprint
 #: Bump when extraction (what is kept, and as which speaker) changes — here or
 #: in the shared classifier rules this module reuses. ``tests`` pin
 #: :func:`extraction_fingerprint` to it, so an edit to either fails CI first.
-EXTRACTION_VERSION = "4"
+EXTRACTION_VERSION = "5"
 #: What a session's stored rows were produced by: extraction plus redaction
 #: rules. A session whose state carries another value is re-projected from
 #: scratch — on its next pass, or by the hourly job's bounded stale sweep
@@ -119,9 +119,11 @@ _HARNESS_PREFIXES: tuple[str, ...] = tuple(
 )
 
 _COMMAND_NAME_RE = re.compile(r"<command-name>([^<]*)</command-name>")
-_COMMAND_ARGS_RE = re.compile(r"<command-args>(.*?)</command-args>", re.S)
+# A body stops at the next opener, so a run of unclosed openers is scanned
+# once, not once per opener.
+_COMMAND_ARGS_RE = re.compile(r"<command-args>((?:(?!<command-args>).)*?)</command-args>", re.S)
 _TEAMMATE_RE = re.compile(r"^\s*<teammate-message\b[^>]*>(.*?)(?:</teammate-message>\s*)?$", re.S)
-_USER_QUERY_RE = re.compile(r"<user_query>(.*?)</user_query>", re.S | re.I)
+_USER_QUERY_RE = re.compile(r"<user_query>((?:(?!<user_query>).)*?)</user_query>", re.S | re.I)
 _COMPACTION_PREFIX = "this session is being continued"
 
 

@@ -64,7 +64,7 @@ MARKER = "[REDACTED:{kind}]"
 _MARKER_PREFIX = "[REDACTED:"
 
 #: Bump whenever a pattern, threshold or exemption below changes what is kept.
-REDACTION_VERSION = "6"
+REDACTION_VERSION = "7"
 
 #: Shortest token the entropy layer considers. Shorter random-looking ids
 #: (Anthropic ``toolu_…``, request ids) are common in transcripts and harmless.
@@ -113,14 +113,16 @@ _PEM_RE = re.compile(
 # host is matched whole (atomic) and must not run on into more name
 # characters, so any punctuation may follow it: ``…@db.example.com.``,
 # ``**…@host**``, ``{…@host:6379}``. A bracketed IPv6 literal is a host too
-# (``…@[2001:db8::1]:5432``). The password never crosses ``://``: a credentialed
+# (``…@[2001:db8::1]:5432``), and so are a percent-encoded socket path
+# (``…@%2Fvar%2Frun%2Fpostgresql/db``) and libpq's empty host
+# (``…@/db?host=/cloudsql/…``). The password never crosses ``://``: a credentialed
 # URL joined to an earlier one (``https://h:3000/proxy/postgres://u:p@db``,
 # ``…/x,postgres://u:p@db``) must not hide inside that URL's rejected match.
 _URL_USERINFO_RE = re.compile(
     r"(?P<scheme>\b[a-zA-Z][a-zA-Z0-9+.\-]{1,20}://)(?P<user>[^\s:/'\"`<>]{0,256}):"
     r"(?P<password>(?:(?!://)[^\s'\"`<>]){1,512})@"
-    r"(?=(?>\[[0-9A-Za-z:.%]{2,64}\]|[A-Za-z0-9._\-]{1,253})(?::\d{1,5})?"
-    r"(?![A-Za-z0-9\-\[\]@:]))"
+    r"(?=(?:(?>\[[0-9A-Za-z:.%]{2,64}\]|[A-Za-z0-9._%\-]{1,253})(?::\d{1,5})?"
+    r"(?![A-Za-z0-9\-\[\]@:])|[/?#]))"
 )
 # ``scheme://<token>@host``: userinfo that is only a token (a 40-hex GitHub
 # OAuth token, a URL-safe token, a Sentry DSN key). Only credential-shaped
