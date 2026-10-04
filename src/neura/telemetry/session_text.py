@@ -354,20 +354,12 @@ def _codex_units(
 # ---------------------------------------------------------------- Grok
 
 
-def _grok_text(payload: Mapping[str, Any]) -> str:
-    text, _ = extract_user_text(payload)
-    return text
-
-
 def _grok_units(
     event_type: str, payload: Mapping[str, Any], ctx: SessionContext
 ) -> list[tuple[Speaker, str]]:
-    if event_type == "raw_event":
-        if payload.get("type") != "reasoning":
-            return []
-        text = _join(_block_texts(payload.get("summary"), frozenset({"summary_text"})))
-        return [("reasoning", text)] if text else []
-    if event_type == "reasoning":
+    if event_type == "reasoning" or (
+        event_type == "raw_event" and payload.get("type") == "reasoning"
+    ):
         text = _join(_block_texts(payload.get("summary"), frozenset({"summary_text"})))
         return [("reasoning", text)] if text else []
     if event_type == "assistant_message":
@@ -376,7 +368,7 @@ def _grok_units(
         return [("assistant", text)] if text else []
     if event_type != "user_message":
         return []
-    text = _grok_text(payload).strip()
+    text = extract_user_text(payload)[0].strip()
     if not text:
         return []
     synthetic = payload.get("synthetic_reason")

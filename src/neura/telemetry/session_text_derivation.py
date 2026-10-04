@@ -438,16 +438,11 @@ LIMIT $5
 
 
 async def fetch_text_events(
-    conn: Any, session_id: str, after_seq: int, upto_seq: int, limit: int | None = None
+    conn: Any, session_id: str, after_seq: int, upto_seq: int, limit: int
 ) -> list[Any]:
     """One keyset page of a session's events that can carry text, by ``seq``."""
     return await conn.fetch(
-        _EVENTS_SQL,
-        session_id,
-        after_seq,
-        upto_seq,
-        list(TEXT_EVENT_TYPES),
-        limit if limit is not None else EVENT_PAGE_SIZE,
+        _EVENTS_SQL, session_id, after_seq, upto_seq, list(TEXT_EVENT_TYPES), limit
     )
 
 
@@ -798,7 +793,7 @@ async def _project_one(
         return p
     if rebuild and state is not None:
         await reset_projection(conn, s, root)
-    after = -1 if rebuild or state is None else state.projected_seq
+    cursor = -1 if rebuild else watermark
     page_size = EVENT_PAGE_SIZE
     ctx = s.context
     stamps = _StampCarry(conn, s.id)
@@ -810,7 +805,6 @@ async def _project_one(
             fallback.append(at or s.created_at or datetime.now(UTC))
         return fallback[0]
 
-    cursor = after
     # A rebuild deleted every row; otherwise drop proven copies and refresh
     # the session's columns with the first page.
     write = PageWrite(
