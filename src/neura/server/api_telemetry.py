@@ -4468,7 +4468,7 @@ async def get_session_branches(
     description=(
         "Matches the session's redacted L1 session text — human prompts, "
         "briefs, assistant text, compaction summaries, reasoning — by full "
-        "text (``phraseto_tsquery``: words in order, no operators) or literal "
+        "text (``plainto_tsquery``: every word, any order, no operators) or literal "
         "substring, so JSON keys "
         "and tool output no longer match. Events the projection has not "
         "reached yet are matched in their raw message text, redacted. One "

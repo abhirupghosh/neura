@@ -534,6 +534,11 @@ class TestRuleVersionGuards:
         (query, args) = repo.calls[0]
         assert "st.rule_version = %s" in query
         assert RULE_VERSION in args
+        # The deep link from a cross-session hit re-runs the query here: an
+        # AND of the words (no operators, no adjacency) finds it again.
+        assert "plainto_tsquery('english', %s)" in query
+        assert "websearch_to_tsquery" not in query
+        assert "phraseto_tsquery" not in query
 
     async def test_family_search_binds_the_current_rule_version(self) -> None:
         repo = _ProbeRepo(nodes=2, indexable=True)
@@ -1293,14 +1298,31 @@ class TestInSessionSearchAgainstPostgres:
         await seed.unit(sid, 4, "rm the file, then rf it", family=sid)
         repo = TelemetrySessionTextRepository(db)
 
+        # Both words, any position: seq 4 holds "rm" and "rf" too.
         phrase = await repo.search_in_session(session_id=sid, query="rm -rf")
-        assert [r["seq"] for r in phrase.rows] == [1]
+        assert [r["seq"] for r in phrase.rows] == [1, 4]
         row = phrase.rows[0]
         assert _js_slice(row["snippet"], row["snippet_offset"], row["match_length"]) == "rm -rf"
 
         # Seq 4 holds the word "rf"; seqs 2 and 3 are what a negation matched.
         flag = await repo.search_in_session(session_id=sid, query="-rf")
         assert [r["seq"] for r in flag.rows] == [1, 4]
+
+    async def test_finds_every_cross_session_hit_on_its_deep_link(self, db: Any) -> None:
+        """A team-search hit for non-adjacent words is found again in-session."""
+        seed = _Seed(db)
+        sid = await seed.session()
+        await seed.unit(sid, 1, "deploy the api", family=sid)
+        await seed.unit(sid, 2, "the timeout came from redis", family=sid)
+        await seed.watermark(sid, sid, 2)
+        repo = TelemetrySessionTextRepository(db)
+
+        team = await repo.search_families(query="redis timeout")
+        assert [m.seq for h in team.hits for m in h.matches] == [2]
+
+        found = await repo.search_in_session(session_id=sid, query="redis timeout")
+        assert [r["seq"] for r in found.rows] == [2]
+        assert found.rows[0]["snippet_offset"] >= 0
 
     async def test_tail_reads_codex_and_claude_blocks_one_at_a_time(self, db: Any) -> None:
         """Content arrays are read block by block: no JSON text, no glued tokens."""
