@@ -25,3 +25,22 @@ TRANSCRIPT_SCOPES: tuple[TranscriptScope, ...] = get_args(TranscriptScope)
 #: CheckViolation → HTTP 500, which a retrying daemon replays forever.
 TelemetryTool = Literal["claude", "codex", "grok", "cursor", "devin"]
 TELEMETRY_TOOLS: tuple[TelemetryTool, ...] = get_args(TelemetryTool)
+
+#: How far a cross-session (family) search got. ``complete``: every
+#: current-rule session was ranked. ``partial``: some sessions are still
+#: projected under older redaction / extraction rules and are left out until
+#: the re-projection reaches them, so a miss is not proof of absence.
+#: ``timed_out``: the statement timeout cut it off (refine the query).
+#: ``skipped``: too short, or nothing but stop words / negations.
+#: ``unavailable``: the L1 session text is not migrated on this database.
+FamilySearchScan = Literal["complete", "partial", "timed_out", "skipped", "unavailable"]
+FAMILY_SEARCH_SCANS: tuple[FamilySearchScan, ...] = get_args(FamilySearchScan)
+
+#: How far an in-session search got. ``complete``: everything up to the page
+#: (or the session's end) was scanned. ``partial``: the scan stopped at its
+#: batch or time bound with events left unread; the resume cursor continues
+#: it, so an empty page is "nothing so far", not "nothing". ``timed_out``: a
+#: statement timeout (or a spent budget) cut it off. ``skipped``: query too
+#: short.
+SessionSearchScan = Literal["complete", "partial", "timed_out", "skipped"]
+SESSION_SEARCH_SCANS: tuple[SessionSearchScan, ...] = get_args(SessionSearchScan)

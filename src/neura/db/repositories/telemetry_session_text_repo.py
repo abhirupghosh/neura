@@ -48,8 +48,10 @@ import structlog
 
 from neura.db.repositories.base import BaseRepository
 from neura.db.repositories.telemetry_repo import _is_query_canceled, _is_undefined_table
+from neura.telemetry.redacted_cut import drop_partial_token
 from neura.telemetry.redaction import redact_text
 from neura.telemetry.session_text import RULE_VERSION
+from neura.telemetry.transcript_types import FamilySearchScan, SessionSearchScan
 
 logger = structlog.get_logger(__name__)
 
@@ -87,39 +89,74 @@ _MARKER_SPLIT_RE = re.compile(f"({HL_START}|{HL_STOP})")
 #: Event types whose raw message text the unprojected tail is searched in.
 _MESSAGE_EVENT_TYPES = ("user_message", "assistant_message")
 
+#: Longest stretch of one not-yet-projected message the tail scan redacts and
+#: matches. Redaction is CPU-bound regex holding the GIL; a bound per message
+#: keeps one batch from running seconds past the request's budget. A match
+#: past it is found once the projection reaches the event (L1 has no cap).
+TAIL_TEXT_CAP = 16_384
+#: Block types holding message prose: Claude / Grok ``text``, Codex
+#: ``input_text`` / ``output_text``.
+_TAIL_BLOCK_TYPES = ("text", "input_text", "output_text")
+
+
+def _json_str(path: str) -> str:
+    """``payload#>>path`` when that is a non-empty JSON string, else NULL —
+    never the JSON text of an object or array."""
+    return (
+        f"CASE WHEN jsonb_typeof(e.payload#>'{path}') = 'string' "
+        f"THEN NULLIF(e.payload#>>'{path}', '') END"
+    )
+
+
+_BLOCK_TYPES_SQL = ", ".join(f"'{t}'" for t in _TAIL_BLOCK_TYPES)
+#: Where a message keeps its body as one string, first match wins.
+_SINGLE_TEXT_SQL = ",\n        ".join(
+    _json_str(path)
+    for path in (
+        "{text}",
+        "{message,content}",
+        "{payload,text}",
+        "{payload,message}",
+        "{payload,content}",
+        "{content}",
+    )
+)
+
 # Pulls only the spoken/written message body — never tool names, paths, or
 # raw JSON keys: the text of the events the L1 session text has not
-# projected yet.
-_MESSAGE_TEXT_LATERAL = """
+# projected yet. One array element per text block, each cut to
+# TAIL_TEXT_CAP + 1 characters (the +1 tells a cut block from one that fit):
+# blocks are redacted one at a time and joined as L1 joins them, so a token
+# that would be redacted standing alone on its line is not glued onto the
+# previous block's last line, where context-dependent rules would miss it.
+_MESSAGE_TEXT_LATERAL = f"""
 LEFT JOIN LATERAL (
   SELECT COALESCE(
-    NULLIF(e.payload->>'text', ''),
-    CASE
-      WHEN jsonb_typeof(e.payload->'message'->'content') = 'string'
-      THEN NULLIF(e.payload#>>'{message,content}', '')
-    END,
-    NULLIF(e.payload#>>'{payload,text}', ''),
-    NULLIF(e.payload#>>'{payload,message}', ''),
-    NULLIF(e.payload#>>'{payload,content}', ''),
-    CASE
-      WHEN jsonb_typeof(e.payload->'content') = 'string'
-      THEN NULLIF(e.payload->>'content', '')
-    END,
     (
-      SELECT string_agg(block->>'text', ' ')
+      SELECT ARRAY[left(s, {TAIL_TEXT_CAP + 1})]
+      FROM (SELECT COALESCE(
+        {_SINGLE_TEXT_SQL}
+      ) AS s) single
+      WHERE s IS NOT NULL
+    ),
+    (
+      SELECT array_agg(left(block->>'text', {TAIL_TEXT_CAP + 1}) ORDER BY ord)
       FROM jsonb_array_elements(
         CASE
           WHEN jsonb_typeof(e.payload->'message'->'content') = 'array'
             THEN e.payload->'message'->'content'
           WHEN jsonb_typeof(e.payload->'content') = 'array'
             THEN e.payload->'content'
+          WHEN jsonb_typeof(e.payload->'payload'->'content') = 'array'
+            THEN e.payload->'payload'->'content'
           ELSE '[]'::jsonb
         END
-      ) AS block
-      WHERE COALESCE(block->>'text', '') <> ''
-        AND COALESCE(block->>'type', 'text') = 'text'
+      ) WITH ORDINALITY AS b(block, ord)
+      WHERE jsonb_typeof(block->'text') = 'string'
+        AND block->>'text' <> ''
+        AND COALESCE(block->>'type', 'text') IN ({_BLOCK_TYPES_SQL})
     )
-  ) AS message_text
+  ) AS message_blocks
 ) msg ON TRUE
 """
 
@@ -136,6 +173,11 @@ MAX_TAIL_BATCHES = 10
 #: Least time worth starting another tail batch with; below it the scan stops
 #: and hands back its cursor instead of starting a statement doomed to cancel.
 MIN_BATCH_BUDGET_MS = 100
+#: How long a count of sessions still projected under older rules is reused.
+#: The count only moves as the hourly stale sweep re-projects them.
+STALE_COUNT_TTL_S = 60.0
+#: ``(monotonic expiry, rule version, stale session count)``, process-wide.
+_stale_count_cache: tuple[float, str, int] | None = None
 
 
 def _ilike_contains_pattern(query: str) -> str:
@@ -212,14 +254,15 @@ class FamilyHit:
 class FamilySearchResult:
     """A page of families. ``total`` counts every matching family.
 
-    ``scan`` is ``complete``, ``timed_out`` (statement timeout — refine the
-    query), ``skipped`` (query too short, or nothing but stop words) or
-    ``unavailable`` (the L1 table is not migrated on this database).
+    ``scan`` is a :data:`~neura.telemetry.transcript_types.FamilySearchScan`;
+    ``stale_sessions`` counts the sessions still projected under older rules
+    (left out of the ranking until re-projected — ``scan="partial"``).
     """
 
     hits: list[FamilyHit]
     total: int
-    scan: str
+    scan: FamilySearchScan
+    stale_sessions: int = 0
 
 
 @dataclass
@@ -228,14 +271,14 @@ class InSessionSearchResult:
 
     ``resume_after_seq`` is set when the tail scan stopped before reaching
     the end of the session without filling the page — at
-    :data:`MAX_TAIL_BATCHES`, at the request's time budget, or (with
-    ``scan="timed_out"``) on a statement timeout after some progress: the
+    :data:`MAX_TAIL_BATCHES` or the request's time budget (``scan="partial"``),
+    or on a statement timeout after some progress (``scan="timed_out"``): the
     page may be short, and the next one starts after that seq rather than
-    ending the search.
+    ending the search. ``scan="complete"`` never carries a resume cursor.
     """
 
     rows: list[dict[str, Any]]
-    scan: str  # "complete" | "timed_out" | "skipped"
+    scan: SessionSearchScan
     resume_after_seq: int | None = None
 
 
@@ -430,11 +473,17 @@ LEFT JOIN LATERAL (
 ) ev ON TRUE
 ORDER BY pg.best_rank DESC, pg.last_match_at DESC, pg.family_id DESC, tp.rn
 """
-        probe = "SELECT numnode(websearch_to_tsquery('english', %s))::int AS nodes"
         try:
-            probe_rows, rows = await self._timed(
-                [(probe, (needle,)), (sql, tuple(args))], timeout_ms=timeout_ms
-            )
+            # The probe runs alone first: a query it rejects never reaches the
+            # ranking statement, which would otherwise rank the whole corpus.
+            nodes, indexable, stale = await self._probe(needle, timeout_ms=timeout_ms)
+            if nodes == 0 or not indexable:
+                # Nothing but stop words / punctuation matches nothing; a
+                # negation alone (``-wip``) matches nearly everything and no
+                # index can answer it. Say so rather than "no results" or a
+                # corpus-wide rank that ends in the statement timeout.
+                return FamilySearchResult(hits=[], total=0, scan="skipped")
+            (rows,) = await self._timed([(sql, tuple(args))], timeout_ms=timeout_ms)
         except Exception as exc:
             if _is_undefined_table(exc):
                 return FamilySearchResult(hits=[], total=0, scan="unavailable")
@@ -446,10 +495,6 @@ ORDER BY pg.best_rank DESC, pg.last_match_at DESC, pg.family_id DESC, tp.rn
                 scoped_to_user=f.user_id is not None,
             )
             return FamilySearchResult(hits=[], total=0, scan="timed_out")
-        if not probe_rows or int(probe_rows[0].get("nodes") or 0) == 0:
-            # Nothing but stop words / punctuation: the tsquery is empty and
-            # matches nothing. Say so rather than "no results".
-            return FamilySearchResult(hits=[], total=0, scan="skipped")
 
         hits: dict[str, FamilyHit] = {}
         total = 0
@@ -481,7 +526,53 @@ ORDER BY pg.best_rank DESC, pg.last_match_at DESC, pg.family_id DESC, tp.rn
                     event_type=row.get("event_type"),
                 )
             )
-        return FamilySearchResult(hits=list(hits.values()), total=total, scan="complete")
+        # Sessions still projected under older rules are not ranked at all
+        # (they may hold what the current rules redact): until the stale
+        # sweep reaches them a miss is not proof of absence.
+        return FamilySearchResult(
+            hits=list(hits.values()),
+            total=total,
+            scan="partial" if stale else "complete",
+            stale_sessions=stale,
+        )
+
+    async def _probe(self, needle: str, *, timeout_ms: int) -> tuple[int, bool, int]:
+        """``(tsquery nodes, index-answerable, stale sessions)`` for a query.
+
+        ``querytree`` is ``T`` when nothing in the query can use the GIN
+        index — a lone negation. The stale count (sessions whose L1 rows
+        predate :data:`RULE_VERSION`) is cached for
+        :data:`STALE_COUNT_TTL_S`; it moves only as the stale sweep runs.
+        """
+        global _stale_count_cache
+        probe = (
+            "SELECT numnode(q)::int AS nodes, querytree(q) <> 'T' AS indexable "
+            "FROM websearch_to_tsquery('english', %s) AS q"
+        )
+        statements: list[tuple[str, tuple[Any, ...]]] = [(probe, (needle,))]
+        now = time.monotonic()
+        cached = _stale_count_cache
+        stale: int | None = None
+        if cached is not None and cached[0] > now and cached[1] == RULE_VERSION:
+            stale = cached[2]
+        else:
+            statements.append(
+                (
+                    "SELECT count(*)::int AS stale FROM telemetry_session_text_state "
+                    "WHERE rule_version <> %s",
+                    (RULE_VERSION,),
+                )
+            )
+        results = await self._timed(statements, timeout_ms=timeout_ms)
+        probe_rows = results[0]
+        if stale is None:
+            stale_rows = results[1] if len(results) > 1 else []
+            stale = int(stale_rows[0].get("stale") or 0) if stale_rows else 0
+            _stale_count_cache = (now + STALE_COUNT_TTL_S, RULE_VERSION, stale)
+        if not probe_rows:
+            return 0, False, stale
+        row = probe_rows[0]
+        return int(row.get("nodes") or 0), bool(row.get("indexable")), stale
 
     async def projected_seq(self, session_id: str) -> int:
         """The session's projection watermark; ``-1`` when it has none.
@@ -578,9 +669,11 @@ ORDER BY pg.best_rank DESC, pg.last_match_at DESC, pg.family_id DESC, tp.rn
         if tail.resume and tail.cursor <= after_seq:
             # Out of budget before the tail moved: nothing to resume from.
             return InSessionSearchResult(rows=rows, scan="timed_out")
-        return InSessionSearchResult(
-            rows=rows, scan="complete", resume_after_seq=tail.cursor if tail.resume else None
-        )
+        if tail.resume:
+            # Stopped at the batch or time bound with events left unread: the
+            # page is "so far", never "the whole session".
+            return InSessionSearchResult(rows=rows, scan="partial", resume_after_seq=tail.cursor)
+        return InSessionSearchResult(rows=rows, scan="complete")
 
     async def _l1_hits(
         self,
@@ -692,23 +785,24 @@ ORDER BY t.seq
         """Append raw-tail hits to ``out`` until it holds ``limit`` rows.
 
         The tail is read in :data:`TAIL_BATCH_SIZE` message events by ``seq``
-        with no text predicate; every message is redacted, and only the
-        redacted text is matched. A match that lived inside a secret is never
-        seen at all, and the scan's progress, its cursor and its redaction
-        work are the same for a right guess at somebody's token as for a
-        wrong one — so neither the hits, nor ``resume_after_seq``, nor the
-        latency can confirm a guessed prefix.
+        with no text predicate; every message is redacted block by block (each
+        block's first :data:`TAIL_TEXT_CAP` characters), and only the redacted
+        text is matched. A match that lived inside a secret is never seen at
+        all, and neither the hits, nor ``resume_after_seq``, nor the latency
+        depend on the query: how far a request scans is set by the batch
+        bound and by how long redaction takes, which is the same for a right
+        guess at somebody's token as for a wrong one.
 
         Stops when the page fills, the tail runs out, :data:`MAX_TAIL_BATCHES`
-        is reached or the request's ``deadline`` leaves less than
-        :data:`MIN_BATCH_BUDGET_MS`; the last two set ``scan.resume`` with
-        ``scan.cursor`` at the last event scanned. Appends in place (and
-        advances ``scan`` as it goes) so what was found before a statement
-        timeout is still served.
+        is reached or the request's ``deadline`` is hit — checked before each
+        batch and between the rows of one, so a batch of long messages cannot
+        run past it. The last two set ``scan.resume`` with ``scan.cursor`` at
+        the last event redacted. Appends in place (and advances ``scan`` as it
+        goes) so what was found before a statement timeout is still served.
         """
         types = ", ".join(["%s"] * len(_MESSAGE_EVENT_TYPES))
         sql = (
-            "SELECT e.id::text AS id, e.seq, e.type, e.occurred_at, msg.message_text "
+            "SELECT e.id::text AS id, e.seq, e.type, e.occurred_at, msg.message_blocks "
             "FROM telemetry_events e "
             f"{_MESSAGE_TEXT_LATERAL} "
             f"WHERE e.session_id = %s::uuid AND e.seq > %s AND e.type IN ({types}) "
@@ -724,14 +818,14 @@ ORDER BY t.seq
                 [(sql, (session_id, scan.cursor, *_MESSAGE_EVENT_TYPES, TAIL_BATCH_SIZE))],
                 timeout_ms=budget,
             )
-            # Redaction is CPU-bound regex over whole messages: off the event
-            # loop. The whole message is redacted before it is matched or
-            # windowed, so a window edge never cuts a secret short of the
-            # length its pattern needs.
+            # Redaction is CPU-bound regex: off the event loop, and bounded by
+            # the deadline row by row. Each block is redacted whole (to its
+            # cap) before it is matched or windowed, so a window edge never
+            # cuts a secret short of the length its pattern needs.
             texts = await asyncio.to_thread(
-                _redact_all, [str(row.get("message_text") or "") for row in raw]
+                _redact_rows, [row.get("message_blocks") for row in raw], deadline
             )
-            for row, text in zip(raw, texts, strict=True):
+            for row, text in zip(raw, texts, strict=False):
                 scan.cursor = int(row["seq"])
                 window = window_snippet(text, needle)
                 if window is None:
@@ -751,6 +845,10 @@ ORDER BY t.seq
                 )
                 if len(out) >= limit:
                     return
+            if len(texts) < len(raw):
+                # Out of time mid-batch: resume after the last row redacted.
+                scan.resume = True
+                return
             if len(raw) < TAIL_BATCH_SIZE:
                 return
         scan.resume = True
@@ -779,5 +877,49 @@ def _remaining_ms(deadline: float) -> int:
     return max(1, int((deadline - time.monotonic()) * 1000))
 
 
-def _redact_all(texts: list[str]) -> list[str]:
-    return [redact_text(text) for text in texts]
+def message_text(blocks: Any) -> str:
+    """One tail message's redacted text: each block cut to its share of
+    :data:`TAIL_TEXT_CAP` and redacted on its own, joined as L1 joins units
+    (``"\n\n"``), so a token alone on its line is judged alone on its line.
+
+    A block cut at the cap first loses the token run the cut may sit in
+    (:func:`~neura.telemetry.redacted_cut.drop_partial_token`): a secret's
+    clipped prefix is too short for its pattern to recognise.
+    """
+    if isinstance(blocks, str):
+        blocks = [blocks]
+    if not isinstance(blocks, list | tuple):
+        return ""
+    budget = TAIL_TEXT_CAP
+    parts: list[str] = []
+    for block in blocks:
+        if budget <= 0:
+            break
+        if not isinstance(block, str):
+            continue
+        text = block.strip()
+        if not text:
+            continue
+        if len(text) > budget:
+            text = drop_partial_token(text[:budget])
+            budget = 0
+        else:
+            budget -= len(text)
+        redacted = redact_text(text).strip()
+        if redacted:
+            parts.append(redacted)
+    return "\n\n".join(parts)
+
+
+def _redact_rows(rows: list[Any], deadline: float) -> list[str]:
+    """:func:`message_text` for each row, in order, until ``deadline``.
+
+    Always redacts at least one row, so a batch makes progress; returns
+    fewer texts than rows when the deadline stops it.
+    """
+    out: list[str] = []
+    for blocks in rows:
+        if out and time.monotonic() >= deadline:
+            break
+        out.append(message_text(blocks))
+    return out

@@ -15,6 +15,10 @@
  *    in-page counter next to the field says "in loaded events".
  *  - A `scan: "timed_out"` result set is partial. It renders a notice with a
  *    Retry, never a bare "no more matches".
+ *  - So is any page that hands back a cursor (`next_after_seq`): the scan
+ *    stopped at its batch or time bound (`scan: "partial"`) or the page
+ *    filled. The count then says "so far", never "in the full session" over
+ *    events nobody scanned.
  *
  * Highlighting trusts `snippet_offset` from the backend rather than
  * re-searching the snippet: a snippet is a window cut out of a much larger
@@ -78,10 +82,14 @@ export function SessionSearchPanel({
   );
 
   const nextAfterSeq = data?.next_after_seq ?? null;
-  // Once any page came back partial the whole accumulated set is partial, so
-  // the notice stays up across "Load more".
-  const partial =
+  // Once any page timed out the whole accumulated set is partial, so the
+  // notice stays up across "Load more".
+  const timedOut =
     data?.scan === "timed_out" || pages.some((page) => page.scan === "timed_out");
+  // Coverage, separately: events left behind a cursor have not been scanned,
+  // so the count cannot claim the full session — even on a zero-hit page.
+  const partial =
+    timedOut || data?.scan === "partial" || nextAfterSeq !== null;
 
   function handleLoadMore() {
     if (!data || data.next_after_seq == null) return;
@@ -124,7 +132,7 @@ export function SessionSearchPanel({
       aria-label="Session-wide search results"
       data-testid="transcripts-session-search-panel"
     >
-      {partial ? (
+      {timedOut ? (
         <div
           className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-amber-500/40 bg-amber-500/5 px-2 py-1.5 text-xs text-muted-foreground"
           data-testid="transcripts-session-search-timeout"

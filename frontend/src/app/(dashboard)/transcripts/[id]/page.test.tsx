@@ -2519,6 +2519,44 @@ describe("TranscriptDetailPage", () => {
     expect(opts).toEqual({ revalidate: true });
   });
 
+  it("never claims the full session over events a cursor left unscanned", async () => {
+    // The tail scan stops at its batch or time bound with `scan: "partial"`
+    // and a cursor. Read as complete, a zero-hit page said "0 matches in the
+    // full session" right above a Load more button.
+    mockEvents([messageEvent(1)]);
+    mockSessionSearch({ hits: [], next_after_seq: 2000, scan: "partial" });
+
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+    await typeEventSearch(container, "needle");
+
+    expect(panel()?.textContent).toContain("0 matches in the full session so far");
+    expect(
+      container.querySelector("[data-testid='transcripts-session-search-load-more']"),
+    ).toBeTruthy();
+    // Not a timeout: no "narrow your search" notice.
+    expect(
+      container.querySelector("[data-testid='transcripts-session-search-timeout']"),
+    ).toBeNull();
+  });
+
+  it("says so far for any page that hands back a cursor", async () => {
+    mockEvents([messageEvent(1)]);
+    mockSessionSearch({
+      hits: [searchHit(2, "needle here", 0)],
+      next_after_seq: 2,
+      scan: "complete",
+    });
+
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+    await typeEventSearch(container, "needle");
+
+    expect(panel()?.textContent).toContain("1 match in the full session so far");
+  });
+
   it("debounces the session-wide search instead of scanning per keystroke", async () => {
     // Each distinct query is a new SWR key and an unindexed
     // `payload::text ILIKE` scan over the whole session under a 5s statement

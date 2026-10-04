@@ -1570,8 +1570,8 @@ class TestSearchSessionMessages:
 
         assert r.status_code == 400
 
-    @pytest.mark.parametrize("offset", [10_001, 1e30])
-    def test_oversized_offset_cursor_is_400_not_500(self, offset: float) -> None:
+    @pytest.mark.parametrize("offset", [10_001, 10**30])
+    def test_oversized_offset_cursor_is_400_not_500(self, offset: int) -> None:
         import base64
 
         cursor = base64.urlsafe_b64encode(json.dumps({"o": offset}).encode()).decode().rstrip("=")
@@ -1583,6 +1583,46 @@ class TestSearchSessionMessages:
         assert r.status_code == 400
         assert "too large" in r.json()["detail"]
         text.search_families.assert_not_awaited()
+
+    @pytest.mark.parametrize(
+        "cursor",
+        [
+            "eyJvIjpJbmZpbml0eX0",  # {"o":Infinity}: int() raised OverflowError → 500
+            "eyJvIjpOYU59",  # {"o":NaN}
+            "eyJvIjoxZTMwfQ",  # {"o":1e30}
+            "eyJvIjoyLjV9",  # {"o":2.5}
+            "eyJvIjp0cnVlfQ",  # {"o":true}
+            "eyJvIjoiNyJ9",  # {"o":"7"}
+        ],
+    )
+    def test_non_integer_offset_cursor_is_400(self, cursor: str) -> None:
+        text = AsyncMock()
+        client = _client(session_text=text, sessions=AsyncMock())
+
+        r = client.get(f"/api/telemetry/sessions/search?q=hello&cursor={cursor}")
+
+        assert r.status_code == 400
+        text.search_families.assert_not_awaited()
+
+    def test_next_cursor_is_never_past_the_offset_cap(self) -> None:
+        """The deepest page ends the list instead of minting a cursor that 400s."""
+        from neura.server.api_telemetry import MAX_SEARCH_OFFSET, _encode_offset_cursor
+
+        text = AsyncMock()
+        text.search_families.return_value = FamilySearchResult(
+            hits=[_family_hit(f"f{i}", (f"f{i}", 1, "assistant")) for i in range(3)],
+            total=MAX_SEARCH_OFFSET + 50,
+            scan="complete",
+        )
+        sessions = AsyncMock()
+        sessions.list_summaries_by_ids.return_value = [_summary(f"f{i}") for i in range(3)]
+        client = _client(session_text=text, sessions=sessions)
+        cursor = _encode_offset_cursor(MAX_SEARCH_OFFSET - 1)
+
+        r = client.get(f"/api/telemetry/sessions/search?q=hello&limit=2&cursor={cursor}")
+
+        assert r.status_code == 200
+        assert r.json()["next_cursor"] is None
 
     def test_rejects_unknown_tool(self) -> None:
         """A product name is not a tool id: 422 listing the ids, not an empty page."""
@@ -1647,6 +1687,18 @@ class TestSearchSessionMessages:
         assert r.status_code == 200
         assert r.json()["body_scan"] == "timed_out"
         sessions.list_summaries_by_ids.assert_not_awaited()
+
+    def test_partial_scan_and_stale_count_pass_through(self) -> None:
+        text = AsyncMock()
+        text.search_families.return_value = FamilySearchResult(
+            hits=[], total=0, scan="partial", stale_sessions=7
+        )
+        client = _client(session_text=text, sessions=AsyncMock())
+
+        r = client.get("/api/telemetry/sessions/search?q=the+fix")
+
+        assert r.status_code == 200
+        assert (r.json()["body_scan"], r.json()["stale_sessions"]) == ("partial", 7)
 
     def test_inactive_caller_is_403(self) -> None:
         text = AsyncMock()
@@ -2814,6 +2866,44 @@ class TestListSessionEvents:
         )
         assert "truncated" not in short["blocks"][0]
 
+    def test_summary_payload_does_not_flag_text_redaction_only_shortened(self) -> None:
+        """Over the cap raw, under it once redacted: nothing was cut, nothing to show.
+
+        The flag was ``len(text) < len(raw)``, which redaction alone satisfies,
+        so the reader offered a "show full" that showed the same text.
+        """
+        pem_body = "\n".join("MIIEvQIBADANBgkqhkiG9w0BAQEFAASC" + f"{i:032d}" for i in range(12))
+        pem = f"-----BEGIN PRIVATE KEY-----\n{pem_body}\n-----END PRIVATE KEY-----"
+        text = "here is the key:\n" + pem + "\nuse it carefully"
+        assert len(text) > MAX_SUMMARY_TEXT_CHARS
+        payload = self._summary_payload(
+            {"message": {"role": "assistant", "content": [{"type": "text", "text": text}]}}
+        )
+        block = payload["blocks"][0]
+        assert "MIIEvQIBADAN" not in block["text"]
+        assert block["text"].endswith("use it carefully")
+        assert "truncated" not in block
+
+    def test_summary_redacts_each_raw_head_once_per_event(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The one-line summary and the content block share one redaction."""
+        from neura.telemetry import redacted_cut
+
+        seen: list[int] = []
+        real = redacted_cut.redact_text
+
+        def counting(text: str) -> str:
+            seen.append(len(text))
+            return real(text)
+
+        monkeypatch.setattr(redacted_cut, "redact_text", counting)
+        long = "deploy the migration again " * 400
+        self._summary_payload(
+            {"message": {"role": "assistant", "content": [{"type": "text", "text": long}]}}
+        )
+        assert len([n for n in seen if n > MAX_SUMMARY_TEXT_CHARS]) == 1
+
     def test_summary_payload_bounds_parallel_edit_diff_previews(self) -> None:
         # ``diff_preview`` sat outside the per-event text budget, so 24
         # parallel Edit blocks serialized to ~96 KB — 19 MB for a 200-event
@@ -3208,6 +3298,33 @@ class TestListSessionEvents:
         assert rows[0]["payload"]["type"] == "assistant"
         assert rows[1]["payload"]["name"] == "read_file"
         assert rows[1]["payload"]["input_summary"] == "target_file=src/neura/config.py"
+
+    @pytest.mark.parametrize(
+        "tool_input",
+        [
+            {"name": "DATABASE_PASSWORD", "value": "Summer2024Prod"},
+            json.dumps({"name": "DATABASE_PASSWORD", "value": "Summer2024Prod"}),
+            {"env": {"DB_PASSWORD": "Summer2024Prod"}},
+            [{"key": "API_TOKEN", "value": "Summer2024Prod"}],
+            {"arguments": json.dumps({"password": "Summer2024Prod"})},
+        ],
+    )
+    def test_summarize_tool_input_redacts_by_key_before_flattening(self, tool_input: Any) -> None:
+        """No text key: the JSON fallback must not drop the key a value is judged by.
+
+        Flattened first, ``{"name": "DATABASE_PASSWORD", "value": "…"}`` reached
+        the redactor as text under the non-secret ``input_summary`` key and
+        its value survived summary mode, every teammate's default view.
+        """
+        summary = _summarize_tool_input(tool_input)
+        assert summary is not None
+        assert "Summer2024Prod" not in summary
+        assert "[REDACTED:" in summary
+
+    def test_summarize_tool_input_json_fallback_is_bounded(self) -> None:
+        summary = _summarize_tool_input({"blob": "w " * 100_000})
+        assert summary is not None
+        assert len(summary) <= MAX_SUMMARY_TEXT_CHARS
 
     def test_summarize_tool_input_carries_a_read_line_window(self) -> None:
         # The conversation reader turns this back into `Read a.py · L10-L59`.
@@ -5359,6 +5476,27 @@ class TestIngestPayloadBounds:
         assert len(preview) <= _TRUNCATION_PREVIEW_CHARS
         assert token[:6] not in preview
         assert "[REDACTED:" in preview
+
+    def test_truncation_preview_is_redacted_by_key(self) -> None:
+        """An oversized event's stored preview judges values by their key."""
+        args = json.dumps({"name": "DB_PASSWORD", "value": "Summer2024Prod"})
+        ev = EventUpload(
+            external_session_id="sess-A",
+            tool="codex",
+            type="tool_call",
+            occurred_at=datetime(2026, 5, 29, 10, 0, tzinfo=UTC),
+            idempotency_key="k" * 32,
+            payload={
+                "env": [{"name": "API_TOKEN", "value": "Zx9Yw8Vu7Ts6Rq5P"}],
+                "arguments": args,
+                "blob": "x " * 5000,
+            },
+        )
+        bounded, _, _ = _bound_event_payload(ev, limit=4096)
+        preview = bounded.payload["_neura_truncated_preview"]
+        assert "Summer2024Prod" not in preview
+        assert "Zx9Yw8Vu7Ts6Rq5P" not in preview
+        assert len(preview) <= 4096
 
     def test_payload_is_encoded_once_and_handed_to_the_repository(self) -> None:
         """The size check's encoding is reused for the INSERT bind.

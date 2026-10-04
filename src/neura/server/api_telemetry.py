@@ -122,14 +122,19 @@ from neura.telemetry.commits import EVENT_TYPE as COMMIT_EVENT_TYPE
 from neura.telemetry.commits import CommitRecord, normalize_commit
 from neura.telemetry.derivation.event import codex_output_error_type
 from neura.telemetry.git_context import normalize_root_path, parse_remote
-from neura.telemetry.payload_redaction import redact_value
-from neura.telemetry.redacted_cut import drop_partial_token, redact_head
+from neura.telemetry.payload_redaction import redact_json_preview, redact_value
+from neura.telemetry.redacted_cut import drop_partial_token, redact_head, redaction_memo
 from neura.telemetry.redaction import redact_text
 from neura.telemetry.repo_derivation import REPO_KEY_NONE_SENTINEL
 from neura.telemetry.repo_matcher import RegistryIndex, build_registry_index, match
 from neura.telemetry.resume import infer_session_resume
 from neura.telemetry.session_text import Speaker
-from neura.telemetry.transcript_types import TelemetryTool, TranscriptScope
+from neura.telemetry.transcript_types import (
+    FamilySearchScan,
+    SessionSearchScan,
+    TelemetryTool,
+    TranscriptScope,
+)
 
 log = structlog.get_logger(__name__)
 
@@ -648,12 +653,17 @@ class SessionMessageSearchHit(BaseModel):
 class SessionMessageSearchResponse(BaseModel):
     hits: list[SessionMessageSearchHit]
     next_cursor: str | None
-    # ``complete`` | ``timed_out`` (statement timeout: refine the query) |
-    # ``skipped`` (too short, or only stop words) | ``unavailable`` (L1
-    # session text not migrated here). Named for the scan it replaced.
-    body_scan: str = "complete"
+    # How far the search got (:data:`FamilySearchScan`): ``complete`` |
+    # ``partial`` (``stale_sessions`` sessions await re-projection under the
+    # current rules and were left out) | ``timed_out`` (statement timeout:
+    # refine the query) | ``skipped`` (too short, only stop words, or only
+    # exclusions) | ``unavailable`` (L1 session text not migrated here).
+    # Named for the scan it replaced.
+    body_scan: FamilySearchScan = "complete"
     # Families matching across every page; 0 when this page is empty.
     total: int = 0
+    # Sessions still projected under older rules, not searched yet.
+    stale_sessions: int = 0
 
 
 class TeamMember(BaseModel):
@@ -776,7 +786,10 @@ class SessionEventSearchHit(BaseModel):
 class SessionEventSearchResponse(BaseModel):
     hits: list[SessionEventSearchHit]
     next_after_seq: int | None
-    scan: str = "skipped"
+    # :data:`SessionSearchScan`. ``partial``: the scan stopped at its batch
+    # or time bound and ``next_after_seq`` continues it — an empty page means
+    # "nothing so far", not "nothing in the session".
+    scan: SessionSearchScan = "skipped"
 
 
 class SessionTreeNode(BaseModel):
@@ -1678,7 +1691,11 @@ def _row_to_event(
 ) -> EventRow:
     payload = _trim_truncation_preview(row.get("payload") or {})
     if payload_mode == "summary":
-        payload = _summarize_event_payload(row["type"], payload)
+        # One event's summary reads the same raw text along several paths
+        # (its one-line summary, its blocks, a tool input under both):
+        # redact each head once.
+        with redaction_memo():
+            payload = _summarize_event_payload(row["type"], payload)
     # Team-readable (D2): every viewer, the owner included, gets the payload
     # with credentials redacted. Summarise first so the redactor walks the
     # bounded projection, not a megabyte of raw tool output.
@@ -1713,11 +1730,29 @@ def _row_to_event(
 #: secret straddling the cut must be redacted at full length — clipped first,
 #: ``ghp_aB3dE5…`` is too short for its pattern and its prefix leaks. Bounded,
 #: so a megabyte of tool output is not redacted to keep 500 characters of it.
-SUMMARY_REDACT_LOOKAHEAD_CHARS = 8192
+#: Longer than any quoted multi-word value the assignment rule reads
+#: (``MAX_QUOTED_VALUE``); a single token longer than the window (a big JWT)
+#: is read to its end by :func:`~neura.telemetry.redacted_cut.redact_head`,
+#: and a truncated PEM block is redacted from its BEGIN line on, so neither
+#: needs the window itself to be long. A summary page redacts this per
+#: clipped field, for every viewer: it was 8 KiB, ~2.7 s of GIL per page.
+SUMMARY_REDACT_LOOKAHEAD_CHARS = 2560
 
 
 def _truncate_summary_text(value: str, max_chars: int = MAX_SUMMARY_TEXT_CHARS) -> str:
-    """``value`` cut to ``max_chars``, redacted BEFORE the cut.
+    """:func:`_truncate_summary_text_flagged` when only the text is needed."""
+    return _truncate_summary_text_flagged(value, max_chars)[0]
+
+
+def _truncate_summary_text_flagged(
+    value: str, max_chars: int = MAX_SUMMARY_TEXT_CHARS
+) -> tuple[str, bool]:
+    """``value`` cut to ``max_chars``, redacted BEFORE the cut, and whether
+    the cut dropped anything.
+
+    The flag is not ``len(text) < len(value)``: redaction alone shortens a
+    value that then fits uncut, and a reader told "truncated" offers a full
+    view that shows nothing new.
 
     A value that fits is returned untouched (the event's payload is redacted
     whole afterwards, in :func:`_row_to_event`). A value that does not is
@@ -1727,12 +1762,12 @@ def _truncate_summary_text(value: str, max_chars: int = MAX_SUMMARY_TEXT_CHARS) 
     nothing.
     """
     if len(value) <= max_chars:
-        return value
+        return value, False
     redacted = redact_head(value, max_chars, SUMMARY_REDACT_LOOKAHEAD_CHARS)
     whole = len(value) <= max_chars + SUMMARY_REDACT_LOOKAHEAD_CHARS
     if len(redacted) <= max_chars and whole:
-        return redacted
-    return redacted[: max_chars - 3] + "..."
+        return redacted, False
+    return redacted[: max_chars - 3] + "...", True
 
 
 def _summary_string(value: Any) -> str | None:
@@ -1780,8 +1815,7 @@ def _summarize_content_blocks_flagged(blocks: Any) -> tuple[str | None, bool]:
         raw = _raw_summary_string(blocks)
         if raw is None:
             return None, False
-        text = _truncate_summary_text(raw)
-        return text, len(text) < len(raw)
+        return _truncate_summary_text_flagged(raw)
     if not isinstance(blocks, list):
         return None, False
     parts: list[str] = []
@@ -1805,8 +1839,7 @@ def _summarize_content_blocks_flagged(blocks: Any) -> tuple[str | None, bool]:
     joined = "\n\n".join(p for p in parts if p)
     if not joined:
         return None, False
-    text = _truncate_summary_text(joined)
-    return text, len(text) < len(joined)
+    return _truncate_summary_text_flagged(joined)
 
 
 def _summarize_content_blocks(blocks: Any) -> str | None:
@@ -1988,11 +2021,26 @@ def _summarize_tool_input(value: Any) -> str | None:
             if text is not None:
                 parts.append(f"{key}={text}")
         if parts:
+            # The text keys hold no name/value pairing for key-aware
+            # redaction to see; the text rules judge them as they stand.
             return _truncate_summary_text(" ".join(parts))
-        return _truncate_summary_text(json.dumps(value, separators=(",", ":"), default=str))
+        return _summary_json(value)
     if value is None:
         return None
+    if isinstance(value, list):
+        return _summary_json(value)
     return _truncate_summary_text(json.dumps(value, separators=(",", ":"), default=str))
+
+
+def _summary_json(value: dict[str, Any] | list[Any]) -> str:
+    """A tool input with no known text key, as JSON, redacted BY KEY first.
+
+    Flattened to text, ``{"name": "DB_PASSWORD", "value": "…"}`` or
+    ``{"password": "…"}`` loses the key the redactor judges the value by,
+    and only the text rules would see it under ``input_summary``. Bounded:
+    only the head the summary shows is redacted.
+    """
+    return redact_json_preview(value, MAX_SUMMARY_TEXT_CHARS, SUMMARY_REDACT_LOOKAHEAD_CHARS)
 
 
 _CODEX_TOOL_CALL_TYPES: frozenset[str] = frozenset(
@@ -2050,9 +2098,9 @@ def _prose_block(block_type: str, raw: Any) -> dict[str, Any] | None:
     text = _raw_summary_string(raw)
     if text is None:
         return None
-    clipped = _truncate_summary_text(text)
+    clipped, cut = _truncate_summary_text_flagged(text)
     block: dict[str, Any] = {"type": block_type, "text": clipped}
-    if len(clipped) < len(text):
+    if cut:
         block["truncated"] = True
     return block
 
@@ -2204,12 +2252,12 @@ def _cap_summary_block_text(blocks: list[dict[str, Any]]) -> list[dict[str, Any]
             if not isinstance(value, str) or not value:
                 continue
             allowance = min(MAX_SUMMARY_TEXT_CHARS, max(MIN_SUMMARY_BLOCK_TEXT_CHARS, remaining))
-            block[key] = _truncate_summary_text(value, allowance)
+            block[key], cut = _truncate_summary_text_flagged(value, allowance)
             remaining -= len(block[key])
             # A block the BUDGET clipped is just as truncated as one the
             # per-string cap clipped, and the reader offers the full payload
             # off this flag alone.
-            if key == "text" and len(block[key]) < len(value):
+            if key == "text" and cut:
                 block["truncated"] = True
         diff = block.get("diff_preview")
         if isinstance(diff, str) and diff:
@@ -2757,10 +2805,10 @@ def _bound_event_payload(ev: EventUpload, *, limit: int) -> tuple[EventUpload, i
     marker["_neura_truncated_at"] = limit
     # Redacted before the cut (team-readable, D2): a token straddling it would
     # otherwise be stored too short for its pattern and leak its prefix.
+    # Key-aware, like a read: a ``{"name": "DB_PASSWORD", "value": …}`` pair
+    # or a JSON-string ``arguments`` is judged by its key, not as flat text.
     marker["_neura_truncated_preview"] = (
-        redact_head(encoded, _TRUNCATION_PREVIEW_CHARS, SUMMARY_REDACT_LOOKAHEAD_CHARS)[
-            :_TRUNCATION_PREVIEW_CHARS
-        ]
+        redact_json_preview(ev.payload, _TRUNCATION_PREVIEW_CHARS, SUMMARY_REDACT_LOOKAHEAD_CHARS)
         if encoded is not None
         else ""
     )
@@ -3678,9 +3726,14 @@ def _decode_offset_cursor(cursor: str) -> int:
     pad = "=" * (-len(cursor) % 4)
     try:
         payload = json.loads(base64.urlsafe_b64decode(cursor + pad))
-        offset = int(payload["o"])
-    except (ValueError, KeyError, TypeError, json.JSONDecodeError) as e:
+        offset = payload["o"]
+    except (ValueError, KeyError, TypeError) as e:
         raise ValueError(f"Invalid cursor: {e}") from None
+    # The server only mints integers. ``int()`` of what JSON also decodes
+    # (``Infinity`` → OverflowError, ``NaN``, ``2.5``, ``true``, ``"7"``)
+    # either raised past the except or quietly coerced.
+    if not isinstance(offset, int) or isinstance(offset, bool):
+        raise ValueError("Invalid cursor: offset is not an integer")
     if offset < 0:
         raise ValueError("Invalid cursor: negative offset")
     if offset > MAX_SEARCH_OFFSET:
@@ -3740,7 +3793,14 @@ async def search_session_families(
         query=query, filters=filters, offset=offset, limit=limit + 1
     )
     page = found.hits[:limit]
-    next_cursor = _encode_offset_cursor(offset + limit) if len(found.hits) > limit else None
+    # Never mint a cursor :func:`_decode_offset_cursor` would refuse: the
+    # deepest "load more" would answer 400 instead of ending the list.
+    next_offset = offset + limit
+    next_cursor = (
+        _encode_offset_cursor(next_offset)
+        if len(found.hits) > limit and next_offset <= MAX_SEARCH_OFFSET
+        else None
+    )
 
     session_ids = {hit.family_root_session_id for hit in page}
     session_ids.update(m.session_id for hit in page for m in hit.matches)
@@ -3797,7 +3857,11 @@ async def search_session_families(
             )
         )
     return SessionMessageSearchResponse(
-        hits=hits, next_cursor=next_cursor, body_scan=found.scan, total=found.total
+        hits=hits,
+        next_cursor=next_cursor,
+        body_scan=found.scan,
+        total=found.total,
+        stale_sessions=found.stale_sessions,
     )
 
 
@@ -3814,7 +3878,9 @@ async def search_session_families(
         "``scope=team`` (default) covers every user's sessions, ``mine`` the "
         "caller's. ``days`` is a shorthand lower bound when ``from`` is absent. "
         "Statement-timeout bounded: ``body_scan='timed_out'`` asks for a more "
-        "specific query."
+        "specific query. ``body_scan='partial'`` means ``stale_sessions`` "
+        "sessions are still being re-indexed under newer redaction rules and "
+        "were not searched."
     ),
 )
 async def search_session_messages(
@@ -4350,7 +4416,9 @@ async def get_session_branches(
         "hit per event, keyset-paginated on ``seq`` via ``after_seq``; "
         "``snippet_offset`` / ``match_length`` locate the highlight. Queries "
         'shorter than 2 characters short-circuit with ``scan="skipped"``; a '
-        'statement-timeout abort surfaces as ``scan="timed_out"``.'
+        'statement-timeout abort surfaces as ``scan="timed_out"``; a scan that '
+        'stopped at its batch or time bound returns ``scan="partial"`` with '
+        "``next_after_seq`` to continue from."
     ),
 )
 async def search_session_events(

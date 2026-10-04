@@ -351,8 +351,8 @@ describe("cross-session search — family hits", () => {
     const title = hit?.querySelector("[data-testid='search-hit-title']");
     expect(title?.textContent).toBe("Fix the alembic lock");
     expect(title?.getAttribute("href")).toBe("/transcripts/s1?q=inspect");
-    expect(hit?.querySelector("[data-testid='search-hit-subagents']")?.textContent).toBe(
-      "+1 subagent run",
+    expect(hit?.querySelector("[data-testid='search-hit-sessions']")?.textContent).toBe(
+      "matches in 2 sessions",
     );
 
     const matches = Array.from(hit!.querySelectorAll("[data-testid='search-hit-match']"));
@@ -427,6 +427,60 @@ describe("cross-session search — family hits", () => {
 
     await typeMessageSearch("inspect");
     expect(messageSearchCalls[messageSearchCalls.length - 1].scope).toBe("mine");
+  });
+});
+
+describe("cross-session search — index catching up", () => {
+  it("says results may be incomplete while sessions are re-indexed", async () => {
+    await searchWith({
+      hits: [makeHit()],
+      next_cursor: null,
+      body_scan: "partial",
+      stale_sessions: 12,
+      total: 1,
+    });
+
+    const notice = container.querySelector(
+      "[data-testid='transcripts-message-search-indexing']",
+    );
+    expect(notice?.textContent).toContain("may be incomplete");
+    expect(notice?.textContent).toContain("12 sessions are still being re-indexed");
+    // Not a timeout: no "narrow your query" notice, nothing to retry.
+    expect(partialNotice()).toBeNull();
+    expect(countText()).toContain("(partial)");
+  });
+
+  it("never says nobody matched while the index is catching up", async () => {
+    await searchWith({ hits: [], next_cursor: null, body_scan: "partial", stale_sessions: 3 });
+
+    const empty = container.querySelector("[data-testid='transcripts-message-search-empty']");
+    expect(empty?.textContent).toContain("still being indexed");
+    expect(empty?.textContent).not.toContain("No messages match");
+  });
+});
+
+describe("cross-session search — matched sessions", () => {
+  it("counts the sessions that matched, not the root plus subagents", async () => {
+    // Two subagent sessions matched and the root did not: "count - 1" said
+    // "+1 subagent run".
+    await searchWith({
+      hits: [makeHit({ session_count: 2 })],
+      next_cursor: null,
+      body_scan: "complete",
+      total: 1,
+    });
+    const label = container.querySelector("[data-testid='search-hit-sessions']");
+    expect(label?.textContent).toBe("matches in 2 sessions");
+  });
+
+  it("shows no session count for a single matched session", async () => {
+    await searchWith({
+      hits: [makeHit({ session_count: 1 })],
+      next_cursor: null,
+      body_scan: "complete",
+      total: 1,
+    });
+    expect(container.querySelector("[data-testid='search-hit-sessions']")).toBeNull();
   });
 });
 

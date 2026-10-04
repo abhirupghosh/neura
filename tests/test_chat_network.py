@@ -454,3 +454,15 @@ def test_trim_cut_subject_drops_the_last_word_only_at_the_cut() -> None:
     long = ("word " * 40)[: SUBJECT_PREVIEW_CHARS - 10] + " deadbeef12"
     assert trim_cut_subject(long).endswith("…")
     assert "deadbeef12" not in trim_cut_subject(long)
+
+
+def test_trim_cut_subject_without_a_space_drops_the_token_run() -> None:
+    """A spaceless subject cut at the length (a URL, a JWT) loses its run too."""
+    from neura.telemetry.chat_network import SUBJECT_PREVIEW_CHARS, trim_cut_subject
+
+    blob = ("eyJhbGciOiJIUzI1NiJ9" * 20)[:SUBJECT_PREVIEW_CHARS]
+    assert trim_cut_subject(blob) is None
+    url = ("https://x.example/?token=" + "Ab3" * 100)[:SUBJECT_PREVIEW_CHARS]
+    trimmed = trim_cut_subject(url)
+    assert trimmed == "https://x.example/?…"
+    assert "Ab3" not in trimmed

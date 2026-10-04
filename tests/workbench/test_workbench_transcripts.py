@@ -446,14 +446,37 @@ async def test_search_transcripts_returns_family_hits_with_urls(mcp: Any) -> Non
     assert hit["repo"] == "abhirupghosh/neura"
     assert hit["hostname"] == "dev-mbp"
     assert hit["match_count"] == 5
-    assert hit["url"] == "https://neura.abhirupghosh.com/transcripts/root"
+    # The family link carries the query too, so it opens with the term found.
+    assert hit["url"] == "https://neura.abhirupghosh.com/transcripts/root?q=inspect"
     # Each match deep-links its own session (a subagent under /agents/).
     assert hit["matches"][0]["url"] == (
         "https://neura.abhirupghosh.com/transcripts/agents/child?seq=12&q=inspect"
     )
     assert hit["matches"][1]["url"] == "https://neura.abhirupghosh.com/transcripts/root?seq=3&q=inspect"
+    # Addressable, and says which (stemmed) words matched.
+    first, second = hit["matches"]
+    assert (first["session_id"], first["seq"], first["is_root"]) == ("child", 12, False)
+    assert (second["session_id"], second["seq"], second["is_root"]) == ("root", 3, True)
+    assert first["highlights"] == [[0, 7]]
+    assert first["snippet"][0:7] == "inspect"
+    assert second["highlights"] == [[7, 7]]
     assert result["scope"] == "team"
     assert result["body_scan"] == "complete"
+    assert result["stale_sessions"] == 0
+
+
+async def test_search_transcripts_reports_a_partial_scan(mcp: Any) -> None:
+    """Sessions awaiting re-projection: the agent must not read a miss as absence."""
+    text = AsyncMock()
+    found = _family_result()
+    found.scan = "partial"
+    found.stale_sessions = 12
+    text.search_families.return_value = found
+    fn = _tool(mcp, "search_transcripts")
+    ctx = _ctx(session_text=text, sessions=_sessions_repo(), user_repo=_users())
+    with _install_scope(auth=_user_auth(), ctx=ctx):
+        result = await fn(query="inspect")
+    assert (result["body_scan"], result["stale_sessions"]) == ("partial", 12)
     kwargs = text.search_families.await_args.kwargs
     # Team scope by default: nobody's sessions are filtered out.
     assert kwargs["filters"].user_id is None

@@ -770,6 +770,73 @@ class TestMarkdownCredentials:
             "| Email | Password |\n|---|---|\n| `a@x.ai` | `[REDACTED:secret_table_cell]` |"
         )
 
+    #: ``railway variables``: double-line box, ``│`` between columns, a rule
+    #: after every row and long values wrapped onto a blank-name row.
+    RAILWAY_VARIABLES = (
+        "╔═══════════════════════ Variables for platform ═══════════════════════╗\n"
+        "║ DATABASE_URL     │ postgresql://localhost:5432/railway                ║\n"
+        "║──────────────────────────────────────────────────────────────────────║\n"
+        "║ JWT_SECRET       │ QLg3zOuoBFPUn8RRAJcGg2mdCevu18Sh                   ║\n"
+        "║──────────────────────────────────────────────────────────────────────║\n"
+        "║ PORT             │ 3000                                               ║\n"
+        "║──────────────────────────────────────────────────────────────────────║\n"
+        "║ SIGNING_KEY      │ 9f2c41d7ab3e58c6aa01b0e11170d1de123097fe8d5b065c57 ║\n"
+        "║                  │ 37Zq8                                              ║\n"
+        "╚══════════════════════════════════════════════════════════════════════╝"
+    )
+    #: ``infisical secrets``: single-line box with a header row.
+    INFISICAL_SECRETS = (
+        "┌─────────────────┬──────────────────────────────────┬─────────────┐\n"
+        "│ SECRET NAME     │ SECRET VALUE                     │ SECRET TYPE │\n"
+        "├─────────────────┼──────────────────────────────────┼─────────────┤\n"
+        "│ DB_PASSWORD     │ b0e11170d1de123097fe8d5b065c5737 │ shared      │\n"
+        "│ SESSION_SALT    │ Ab12Cd34Ef56Gh78                 │ shared      │\n"
+        "│ REDIS_HOST      │ redis.internal                   │ shared      │\n"
+        "└─────────────────┴──────────────────────────────────┴─────────────┘"
+    )
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "║ JWT_SECRET │ QLg3zOuoBFPUn8RRAJcGg2mdCevu18Sh ║",
+            "│ DB_PASSWORD │ b0e11170d1de123097fe8d5b065c5737 │",
+            "┃ API_TOKEN ┃ Zx9Yw8Vu7Ts6Rq5P ┃",
+        ],
+    )
+    def test_box_drawn_row(self, text: str) -> None:
+        r = redact(text)
+        assert set(r.kinds) == {"secret_table_cell"}, r.text
+        assert r.text.split()[1] in {"JWT_SECRET", "DB_PASSWORD", "API_TOKEN"}
+
+    def test_railway_variables(self) -> None:
+        out = redact_text(self.RAILWAY_VARIABLES)
+        for secret in ("QLg3zOuoBFPUn8RRAJcGg2mdCevu18Sh", "9f2c41d7ab3e", "37Zq8"):
+            assert secret not in out, out
+        # Names, the non-secret values and the box are kept.
+        for kept in ("JWT_SECRET", "SIGNING_KEY", "3000", "postgresql://localhost", "╚═"):
+            assert kept in out
+        assert out.count("[REDACTED:secret_table_cell]") == 3
+
+    def test_infisical_secrets(self) -> None:
+        out = redact_text(self.INFISICAL_SECRETS)
+        assert "b0e11170d1de" not in out, out
+        # The SECRET VALUE column covers names that are not secret-shaped.
+        assert "Ab12Cd34Ef56Gh78" not in out, out
+        assert "redis.internal" in out
+        assert "SECRET VALUE" in out and "SESSION_SALT" in out
+
+    def test_psql_table_header_column(self) -> None:
+        text = " name  | password\n-------+---------------\n admin | Hunter2pass99\n(1 row)"
+        assert "Hunter2pass99" not in redact_text(text)
+
+    def test_table_header_row_holding_a_secret_is_data(self) -> None:
+        # A rule under every row makes each row look like a header; one that
+        # holds a credential is data, and its name does not become a column.
+        text = "║ API_TOKEN │ Zx9Yw8Vu7Ts6Rq5P ║\n║────────║\n║ BUILD_ID2 │ Run42abc ║"
+        out = redact_text(text)
+        assert "Zx9Yw8Vu7Ts6Rq5P" not in out
+        assert "BUILD_ID2 │ Run42abc" in out
+
     @pytest.mark.parametrize(
         "text",
         [
@@ -781,6 +848,8 @@ class TestMarkdownCredentials:
             "| api key | see vault |",
             "| Email | Password |\n|---|---|\n| a@x.ai | <set in Infisical> |",
             "a | b | c with no table",
+            "│ Field    │ Type   │\n├──────────┼────────┤\n│ password │ str    │",
+            "║ PORT │ 3000 ║\n║──────║\n║ HOST │ example.internal ║",
         ],
     )
     def test_table_lookalikes_survive(self, text: str) -> None:
@@ -1116,4 +1185,4 @@ class TestVersion:
         of the session-text rule version, so the bump re-projects every
         stored session with the new rules.
         """
-        assert (REDACTION_VERSION, pattern_fingerprint()) == ("4", "3321d2f8f3c8749f")
+        assert (REDACTION_VERSION, pattern_fingerprint()) == ("4", "a6dea1a187d94bd4")

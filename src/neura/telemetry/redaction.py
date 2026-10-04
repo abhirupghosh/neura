@@ -640,26 +640,55 @@ def _redact_cookies(text: str, kinds: Counter[str]) -> str:
 
 # One cell of a delimiter row: ``---``, ``:---``, ``---:``, ``:---:``.
 _DELIM_CELL_RE = re.compile(r":?-{3,}:?")
-_DELIM_CHARS = frozenset("|-: \t\r")
+_DELIM_CHARS = frozenset("|+-: \t\r")
+#: ASCII delimiter-row cell separators: markdown ``|``, psql / mysql ``+``.
+_DELIM_SPLIT_RE = re.compile(r"[|+]")
+#: Cell separators: the markdown pipe and the box-drawing verticals CLI tables
+#: draw with (``railway variables`` ``║ NAME │ value ║``, ``infisical
+#: secrets`` ``│ NAME │ value │``).
+_CELL_SEPARATORS = frozenset("|\u2502\u2503\u2551")
+#: Horizontal box-drawing rules (``─━═``).
+_BOX_RULES = frozenset("\u2500\u2501\u2550")
+#: Every character a box-drawn border / rule row is made of: the rules, the
+#: verticals and every corner / tee / cross (single, heavy and double).
+_BOX_BORDER_CHARS = (
+    _BOX_RULES
+    | _CELL_SEPARATORS
+    | frozenset(
+        "\u250c\u252c\u2510\u251c\u253c\u2524\u2514\u2534\u2518"  # ┌┬┐├┼┤└┴┘
+        "\u250f\u2533\u2513\u2523\u254b\u252b\u2517\u253b\u251b"  # ┏┳┓┣╋┫┗┻┛
+        "\u2554\u2566\u2557\u2560\u256c\u2563\u255a\u2569\u255d"  # ╔╦╗╠╬╣╚╩╝
+        "\u255f\u2562\u2564\u2567\u256a\u256b\u2552\u2555\u2558\u255b"  # ╟╢╤╧╪╫╒╕╘╛
+        "\u2553\u2556\u2559\u255c\u255e\u2561\u2565\u2568"  # ╓╖╙╜╞╡╥╨
+        "+-=: \t\r"
+    )
+)
 #: Markdown wrapping a table cell's text: emphasis, code spans, quotes.
 _CELL_WRAP = "*_`\"'"
 #: Longest table cell considered as a name or value.
 MAX_CELL_CHARS = 512
 
 
+def _has_separator(line: str) -> bool:
+    return any(ch in line for ch in _CELL_SEPARATORS)
+
+
 def _is_delimiter_row(line: str) -> bool:
-    """``|---|:---:|`` (pipes optional at the edges). Split, not one regex: a
-    pattern with optional pipes between runs of blanks backtracks
-    quadratically on a long line of spaces."""
+    """``|---|:---:|`` (pipes optional at the edges), a psql / mysql
+    ``---+---`` rule, or a box-drawn border (``├────┼────┤``, ``║─────║``).
+    Split, not one regex: a pattern with optional pipes between runs of
+    blanks backtracks quadratically on a long line of spaces."""
+    if any(ch in _BOX_RULES for ch in line):
+        return _BOX_BORDER_CHARS.issuperset(line)
     if "-" not in line or not _DELIM_CHARS.issuperset(line):
         return False
-    cells = line.strip().strip("|").split("|")
+    cells = _DELIM_SPLIT_RE.split(line.strip().strip("|+"))
     return all(_DELIM_CELL_RE.fullmatch(c.strip()) for c in cells)
 
 
 def _cells(line: str) -> list[tuple[int, int]]:
-    """``(start, end)`` of each cell's text in a ``|``-separated row."""
-    bounds = [i for i, ch in enumerate(line) if ch == "|"]
+    """``(start, end)`` of each cell's text in a separator-delimited row."""
+    bounds = [i for i, ch in enumerate(line) if ch in _CELL_SEPARATORS]
     edges = [-1, *bounds, len(line)]
     spans = [(edges[i] + 1, edges[i + 1]) for i in range(len(edges) - 1)]
     # A leading / trailing pipe leaves an empty edge cell, not a column.
@@ -680,11 +709,15 @@ def _cell_core(line: str, span: tuple[int, int]) -> tuple[int, int]:
     return start, end
 
 
+#: A column header that names the secrets column of a secret manager's
+#: listing (``infisical secrets``: ``SECRET NAME │ SECRET VALUE``).
+_SECRET_VALUE_HEADER_RE = re.compile(r"secrets?[ _-]?values?", re.I)
+
+
 def _secret_column_name(text: str) -> bool:
-    return (
-        len(text) <= MAX_CELL_CHARS
-        and _SECRET_NAME_RE.fullmatch(text) is not None
-        and not _is_count_name(text)
+    return len(text) <= MAX_CELL_CHARS and (
+        (_SECRET_NAME_RE.fullmatch(text) is not None and not _is_count_name(text))
+        or _SECRET_VALUE_HEADER_RE.fullmatch(text) is not None
     )
 
 
@@ -696,6 +729,45 @@ def _secret_cell(name: str, value: str) -> bool:
     )
 
 
+def _adjacent_targets(line: str, spans: list[tuple[int, int]]) -> dict[int, str]:
+    """Cells whose left neighbour names a secret, by column."""
+    targets: dict[int, str] = {}
+    for col, span in enumerate(spans[:-1]):
+        start, end = _cell_core(line, span)
+        if _secret_column_name(line[start:end]):
+            targets.setdefault(col + 1, line[start:end])
+    return targets
+
+
+def _redact_row(
+    line: str,
+    spans: list[tuple[int, int]],
+    targets: dict[int, str],
+    carried: set[int],
+    kinds: Counter[str],
+) -> tuple[str, set[int]]:
+    """Replace the credential-shaped ``targets`` cells and every non-blank
+    ``carried`` cell (a wrapped value's tail is part of the secret whatever
+    its shape). Returns the row and the columns redacted."""
+    redacted: set[int] = set()
+    out = []
+    last = 0
+    for col, span in enumerate(spans):
+        if col not in targets and col not in carried:
+            continue
+        start, end = _cell_core(line, span)
+        if start == end:
+            continue
+        if col not in carried and not _secret_cell(targets[col], line[start:end]):
+            continue
+        out.append(line[last:start])
+        out.append(_marker("secret_table_cell"))
+        last = end
+        redacted.add(col)
+        kinds["secret_table_cell"] += 1
+    return ("".join(out) + line[last:] if out else line), redacted
+
+
 def _redact_tables(text: str, kinds: Counter[str]) -> str:
     """Redact credential-shaped table cells a secret name labels.
 
@@ -704,49 +776,51 @@ def _redact_tables(text: str, kinds: Counter[str]) -> str:
     (``| Email | Password |`` over ``|---|---|``, the seed-user table). The
     value must be credential-shaped (:func:`_credential_shaped`) whatever
     the name, so descriptions (``| password | the user's password |``) and
-    type columns (``| token | string |``) are kept. Line by line, linear.
+    type columns (``| token | string |``) are kept.
+
+    Markdown pipes and box-drawn CLI tables alike (``railway variables``,
+    ``infisical secrets``): their rows are separated by rules, so only the
+    first row of a table can be its header, and a "header" holding a
+    credential next to a secret name is a data row. A value the CLI wraps
+    onto continuation rows (blank name cell) is redacted to its end. Line by
+    line, linear.
     """
     lines = text.split("\n")
     columns: dict[int, str] = {}
+    # Cells redacted on the previous row, and that row's width.
+    wrapped: set[int] = set()
+    width = 0
+    header_open = True
     changed = False
     for i, line in enumerate(lines):
-        if "|" not in line:
-            columns = {}
+        if _is_delimiter_row(line):
+            wrapped = set()
+            continue
+        if not _has_separator(line):
+            columns, wrapped, header_open = {}, set(), True
             continue
         spans = _cells(line)
-        if i + 1 < len(lines) and _is_delimiter_row(lines[i + 1]):
+        targets = _adjacent_targets(line, spans)
+        if header_open and i + 1 < len(lines) and _is_delimiter_row(lines[i + 1]):
+            header_open = False
+            new, redacted = _redact_row(line, spans, targets, set(), kinds)
             columns = {}
-            for col, span in enumerate(spans):
-                start, end = _cell_core(line, span)
-                if _secret_column_name(line[start:end]):
-                    columns[col] = line[start:end]
-            continue
-        if _is_delimiter_row(line):
-            continue
-        targets: dict[int, str] = {}
-        for col, span in enumerate(spans):
-            if col in columns:
-                targets[col] = columns[col]
-            if col + 1 < len(spans):
-                start, end = _cell_core(line, span)
-                if _secret_column_name(line[start:end]):
-                    targets.setdefault(col + 1, line[start:end])
-        if not targets:
-            continue
-        out = []
-        last = 0
-        for col, span in enumerate(spans):
-            if col not in targets:
-                continue
-            start, end = _cell_core(line, span)
-            if start == end or not _secret_cell(targets[col], line[start:end]):
-                continue
-            out.append(line[last:start])
-            out.append(_marker("secret_table_cell"))
-            last = end
-            kinds["secret_table_cell"] += 1
-        if out:
-            lines[i] = "".join(out) + line[last:]
+            if not redacted:
+                for col, span in enumerate(spans):
+                    start, end = _cell_core(line, span)
+                    if _secret_column_name(line[start:end]):
+                        columns[col] = line[start:end]
+        else:
+            header_open = False
+            for col, name in columns.items():
+                targets[col] = name
+            name_start, name_end = _cell_core(line, spans[0]) if spans else (0, 0)
+            blank_name = name_start == name_end
+            carried = wrapped if blank_name and len(spans) == width else set()
+            new, redacted = _redact_row(line, spans, targets, carried, kinds)
+        wrapped, width = redacted, len(spans)
+        if new is not line:
+            lines[i] = new
             changed = True
     return "\n".join(lines) if changed else text
 
@@ -924,7 +998,7 @@ def redact(text: str | None, *, structural: bool = False) -> Redaction:
     if "://" in out:
         out = _apply(out, _URL_TOKEN_USER_RE, kinds, "url_credentials", _url_token_user)
     out = _apply(out, _ASSIGN_RE, kinds, "secret_assignment", _assignment)
-    if "|" in out:
+    if _has_separator(out):
         out = _redact_tables(out, kinds)
     if structural:
         return Redaction(out, sum(kinds.values()), dict(kinds))

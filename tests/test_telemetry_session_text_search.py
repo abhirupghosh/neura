@@ -31,9 +31,25 @@ from neura.db.repositories.telemetry_session_text_repo import (
     parse_headline,
     window_snippet,
 )
+from neura.telemetry.payload_redaction import redact_payload
+from neura.telemetry.redaction import redact_text
 from neura.telemetry.session_text import RULE_VERSION
 
 GHP = "ghp_" + "aB3dE5fG7hI9jK1lM3nO5pQ7rS9tU1vW3xY5"
+#: Long prose with no credential or hash word: a 64-hex token glued onto its
+#: last line survives the context-dependent hex rule; alone on its own line
+#: (as L1 and the reader see it) it is redacted.
+PROSE = (
+    "We walked through the deploy plan in detail and agreed on the order of the "
+    "steps for the rollout tomorrow morning with the whole team present, so read "
+    "this before you start"
+)
+
+
+@pytest.fixture(autouse=True)
+def _fresh_stale_count(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The stale-session count is cached process-wide; every test starts cold."""
+    monkeypatch.setattr(text_repo_module, "_stale_count_cache", None)
 
 
 def _js_slice(text: str, offset: int, length: int) -> str:
@@ -152,13 +168,13 @@ def _l1_row(seq: int, text: str, headline: str = "") -> dict:
     }
 
 
-def _tail_row(seq: int, text: str) -> dict:
+def _tail_row(seq: int, text: str | list[str]) -> dict:
     return {
         "id": f"evt-{seq}",
         "seq": seq,
         "type": "user_message",
         "occurred_at": None,
-        "message_text": text,
+        "message_blocks": [text] if isinstance(text, str) else text,
     }
 
 
@@ -271,7 +287,8 @@ class TestInSessionSplit:
         repo = _StubRepo(watermark=-1, tail=tail)
         found = await repo.search_in_session(session_id="s1", query="nothing here", limit=3)
         assert found.rows == []
-        assert found.scan == "complete"
+        # Events are left unread: "nothing so far", never "nothing in the session".
+        assert found.scan == "partial"
         assert len(repo.calls) == MAX_TAIL_BATCHES
         assert found.resume_after_seq == 3 * MAX_TAIL_BATCHES
 
@@ -310,8 +327,10 @@ class TestInSessionSplit:
         assert repo.timeouts == [2_500, 1_500, 500]
         # Out of budget: the page comes back with a cursor past what was scanned.
         assert found.rows == []
-        assert found.scan == "complete"
-        assert found.resume_after_seq == 9
+        assert found.scan == "partial"
+        # The third statement ends past the deadline: one row of its batch is
+        # redacted (progress), the rest are left for the resume cursor.
+        assert found.resume_after_seq == 7
 
     async def test_budget_spent_before_the_tail_moves_is_a_timeout(
         self, monkeypatch: pytest.MonkeyPatch
@@ -362,6 +381,177 @@ class TestInSessionSplit:
         repo = _StubRepo(watermark=10, raises=RuntimeError("boom"))
         with pytest.raises(RuntimeError, match="boom"):
             await repo.search_in_session(session_id="s1", query="deploy")
+
+    async def test_tail_blocks_are_redacted_one_at_a_time(self) -> None:
+        """A token alone in its block stays redacted when the blocks are joined.
+
+        Joined with a space before redaction, a lone 64-hex token landed
+        mid-line after the previous block's words and survived the
+        context-dependent hex rule.
+        """
+        hex64 = "4f" * 32
+        assert redact_text(hex64) == "[REDACTED:hex_token]"
+        # The precondition: glued on with a space, the token survives.
+        assert hex64 in redact_text(f"{PROSE} {hex64}")
+        repo = _StubRepo(watermark=-1, tail=[_tail_row(2, [PROSE, hex64])])
+        found = await repo.search_in_session(session_id="s1", query="before you start")
+        assert [r["seq"] for r in found.rows] == [2]
+        assert hex64 not in found.rows[0]["snippet"]
+
+    async def test_tail_snippet_never_holds_what_the_reader_redacts(self) -> None:
+        """Whatever ``redact_payload`` removes from an event, the tail snippet lacks."""
+        hex64 = "a1" * 32
+        content = [{"type": "text", "text": PROSE}, {"type": "text", "text": hex64}]
+        payload = {"message": {"role": "user", "content": content}}
+        reader, _ = redact_payload(payload)
+        assert hex64 not in json.dumps(reader)
+        blocks = [b["text"] for b in content]
+        repo = _StubRepo(watermark=-1, tail=[_tail_row(2, blocks)])
+        found = await repo.search_in_session(session_id="s1", query="before you start")
+        assert found.rows and hex64 not in found.rows[0]["snippet"]
+
+    async def test_a_partial_page_carries_partial_not_complete(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(text_repo_module, "TAIL_BATCH_SIZE", 2)
+        tail = [_tail_row(seq, "nothing to see") for seq in range(1, 100)]
+        repo = _StubRepo(watermark=-1, tail=tail)
+        found = await repo.search_in_session(session_id="s1", query="deploy", limit=5)
+        assert (found.rows, found.scan) == ([], "partial")
+        assert found.resume_after_seq == 2 * MAX_TAIL_BATCHES
+        # The tail ran out: complete, and no cursor.
+        repo = _StubRepo(watermark=-1, tail=tail[:3])
+        found = await repo.search_in_session(session_id="s1", query="deploy", limit=5)
+        assert (found.scan, found.resume_after_seq) == ("complete", None)
+
+    async def test_deadline_is_checked_between_rows_of_a_batch(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Redaction of one batch stops at the deadline; the cursor covers only what ran."""
+        clock = [1000.0]
+        monkeypatch.setattr(text_repo_module.time, "monotonic", lambda: clock[0])
+        real = text_repo_module.message_text
+
+        def slow(blocks: object) -> str:
+            clock[0] += 1.0  # every row takes a second to redact
+            return real(blocks)
+
+        monkeypatch.setattr(text_repo_module, "message_text", slow)
+        tail = [_tail_row(seq, "nothing to see") for seq in range(1, 50)]
+        repo = _StubRepo(watermark=-1, tail=tail)
+        found = await repo.search_in_session(
+            session_id="s1", query="deploy", limit=5, timeout_ms=3_500
+        )
+        assert len(repo.calls) == 1
+        assert found.scan == "partial"
+        assert found.resume_after_seq == 4
+
+    def test_message_text_caps_each_message(self) -> None:
+        from neura.db.repositories.telemetry_session_text_repo import (
+            TAIL_TEXT_CAP,
+            message_text,
+        )
+
+        assert message_text(["one", "  ", "two"]) == "one\n\ntwo"
+        assert message_text(None) == ""
+        # A secret cut by the cap loses its clipped prefix, not just its tail.
+        text = "w " * ((TAIL_TEXT_CAP - 10) // 2) + GHP
+        out = message_text([text])
+        assert GHP[:6] not in out
+        assert len(out) <= TAIL_TEXT_CAP
+        # Blocks past the cap are not read at all.
+        assert message_text(["x" * TAIL_TEXT_CAP, "needle"]).count("needle") == 0
+
+
+class TestRuleVersionGuards:
+    """The stale-rule guards, without a database."""
+
+    class _StateRepo(TelemetrySessionTextRepository):
+        def __init__(self, rows: list[dict]) -> None:
+            self.rows = rows
+
+        async def _execute(self, query, args=()):  # type: ignore[override]
+            return self.rows
+
+    async def test_projected_seq_ignores_rows_from_older_rules(self) -> None:
+        stale = self._StateRepo([{"projected_seq": 10, "rule_version": "e1+r3"}])
+        assert await stale.projected_seq("s1") == -1
+        current = self._StateRepo([{"projected_seq": 10, "rule_version": RULE_VERSION}])
+        assert await current.projected_seq("s1") == 10
+
+    async def test_l1_hits_bind_the_current_rule_version(self) -> None:
+        repo = _StubRepo(watermark=10)
+        await repo._l1_hits(
+            session_id="s1",
+            needle="deploy",
+            pattern="%deploy%",
+            after_seq=-1,
+            watermark=10,
+            limit=5,
+            timeout_ms=1000,
+        )
+        (query, args) = repo.calls[0]
+        assert "st.rule_version = %s" in query
+        assert RULE_VERSION in args
+
+    async def test_family_search_binds_the_current_rule_version(self) -> None:
+        repo = _ProbeRepo(nodes=2, indexable=True)
+        await repo.search_families(query="alembic lock")
+        ranking = repo.statements[-1]
+        assert "st.rule_version = %s" in ranking[0]
+        assert RULE_VERSION in ranking[1]
+
+
+class _ProbeRepo(TelemetrySessionTextRepository):
+    """Answers the probe (and the stale count) and records every statement."""
+
+    def __init__(self, *, nodes: int, indexable: bool, stale: int = 0) -> None:
+        self.nodes = nodes
+        self.indexable = indexable
+        self.stale = stale
+        self.statements: list[tuple[str, tuple]] = []
+
+    async def _timed(self, statements, *, timeout_ms):  # type: ignore[override]
+        out: list[list[dict]] = []
+        for query, args in statements:
+            self.statements.append((query, args))
+            if "numnode" in query:
+                out.append([{"nodes": self.nodes, "indexable": self.indexable}])
+            elif "AS stale" in query:
+                out.append([{"stale": self.stale}])
+            else:
+                out.append([])
+        return out
+
+
+class TestFamilySearchProbe:
+    @pytest.mark.parametrize(("nodes", "indexable"), [(2, False), (0, False), (0, True)])
+    async def test_rejected_queries_never_reach_the_ranking(
+        self, nodes: int, indexable: bool
+    ) -> None:
+        """``-wip`` has nodes but no indexable term: it would rank the whole corpus."""
+        repo = _ProbeRepo(nodes=nodes, indexable=indexable)
+        found = await repo.search_families(query="-wip")
+        assert found.scan == "skipped"
+        assert not any("ts_rank_cd" in q for q, _ in repo.statements)
+
+    async def test_probe_runs_before_and_apart_from_the_ranking(self) -> None:
+        repo = _ProbeRepo(nodes=2, indexable=True)
+        found = await repo.search_families(query="alembic lock")
+        assert found.scan == "complete"
+        assert "querytree" in repo.statements[0][0]
+        assert "ts_rank_cd" in repo.statements[-1][0]
+
+    async def test_stale_sessions_make_the_scan_partial(self) -> None:
+        repo = _ProbeRepo(nodes=2, indexable=True, stale=42)
+        found = await repo.search_families(query="alembic lock")
+        assert (found.scan, found.stale_sessions) == ("partial", 42)
+
+    async def test_stale_count_is_cached(self) -> None:
+        repo = _ProbeRepo(nodes=2, indexable=True, stale=3)
+        await repo.search_families(query="alembic lock")
+        await repo.search_families(query="alembic lock")
+        assert sum("AS stale" in q for q, _ in repo.statements) == 1
 
 
 class UndefinedTableError(Exception):
@@ -686,6 +876,8 @@ class TestFamilySearchAgainstPostgres:
         found = await repo.search_families(query="infisical token")
         assert [h.family_root_session_id for h in found.hits] == [fresh]
         assert found.total == 1
+        # Left out until re-projected: the search says it is not the whole corpus.
+        assert (found.scan, found.stale_sessions) == ("partial", 1)
 
     async def test_has_pr_is_family_level(self, db: Any) -> None:
         seed = _Seed(db)
@@ -730,6 +922,18 @@ class TestFamilySearchAgainstPostgres:
         assert found.scan == "skipped"
         assert found.hits == []
 
+    @pytest.mark.parametrize("query", ["-wip", "-wip -draft", "alembic or -wip"])
+    async def test_negation_only_query_is_skipped(self, db: Any, query: str) -> None:
+        """No term the index can answer: skipped, not a corpus-wide rank."""
+        seed = _Seed(db)
+        sid = await seed.session()
+        await seed.unit(sid, 1, "alembic lock again", family=sid)
+        repo = TelemetrySessionTextRepository(db)
+        found = await repo.search_families(query=query)
+        assert found.scan == "skipped"
+        # A negation next to a real term still searches.
+        assert (await repo.search_families(query="alembic -wip")).scan == "complete"
+
     async def test_matches_per_family_is_bounded(self, db: Any) -> None:
         seed = _Seed(db)
         sid = await seed.session()
@@ -773,6 +977,49 @@ class TestInSessionSearchAgainstPostgres:
         stemmed = await repo.search_in_session(session_id=sid, query="resetting")
         assert [r["seq"] for r in stemmed.rows] == [3]
         assert stemmed.rows[0]["snippet_offset"] >= 0
+
+    async def test_tail_reads_codex_and_claude_blocks_one_at_a_time(self, db: Any) -> None:
+        """Content arrays are read block by block: no JSON text, no glued tokens."""
+        seed = _Seed(db)
+        sid = await seed.session(tool="codex")
+        hex64 = "c3" * 32
+        await seed.event(
+            sid,
+            1,
+            "assistant_message",
+            {
+                "type": "response_item",
+                "payload": {
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [
+                        {"type": "output_text", "text": PROSE},
+                        {"type": "output_text", "text": hex64},
+                    ],
+                },
+            },
+        )
+        await seed.event(
+            sid,
+            2,
+            "user_message",
+            {
+                "message": {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": PROSE},
+                        {"type": "text", "text": hex64},
+                    ],
+                }
+            },
+        )
+        repo = TelemetrySessionTextRepository(db)
+        found = await repo.search_in_session(session_id=sid, query="before you start")
+        assert [r["seq"] for r in found.rows] == [1, 2]
+        for row in found.rows:
+            assert hex64 not in row["snippet"]
+            assert "output_text" not in row["snippet"]
+        assert (await repo.search_in_session(session_id=sid, query="output_text")).rows == []
 
     async def test_keyset_pagination(self, db: Any) -> None:
         seed = _Seed(db)

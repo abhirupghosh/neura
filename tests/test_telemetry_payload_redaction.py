@@ -216,3 +216,52 @@ def test_structured_secret_shapes_keep_ordinary_values() -> None:
 
     assert redacted == payload
     assert hits == 0
+
+
+def test_json_string_arguments_are_redacted_by_key() -> None:
+    """Codex / Grok ``function_call`` ``arguments`` arrive as a JSON string."""
+    args = json.dumps({"name": "DB_PASSWORD", "value": "Summer2024Prod"})
+    payload = {"type": "function_call", "name": "set_env", "arguments": args}
+    redacted, hits = redact_payload(payload)
+    assert "Summer2024Prod" not in json.dumps(redacted)
+    assert hits == 1
+    decoded = json.loads(redacted["arguments"])
+    assert decoded == {"name": "DB_PASSWORD", "value": "[REDACTED:secret_assignment]"}
+    # A secret-named key inside the string is judged as it would be outside it.
+    nested = redact_value({"arguments": json.dumps({"env": {"API_TOKEN": "Zx9Yw8Vu7Ts6Rq5P"}})})
+    assert "Zx9Yw8Vu7Ts6Rq5P" not in nested["arguments"]
+
+
+def test_json_string_without_a_structural_secret_keeps_its_text() -> None:
+    args = '{"command": ["bash", "-lc", "ls -la"],  "workdir": "/repo"}'
+    assert redact_value({"arguments": args}) == {"arguments": args}
+    # Not a container, or not JSON at all: judged as text, untouched.
+    assert redact_value({"arguments": '"just a string"'}) == {"arguments": '"just a string"'}
+    assert redact_value({"arguments": "{not json"}) == {"arguments": "{not json"}
+
+
+def test_json_preview_is_key_aware_and_bounded() -> None:
+    from neura.telemetry.payload_redaction import redact_json_preview
+
+    value = {"name": "DATABASE_PASSWORD", "value": "Summer2024Prod"}
+    out = redact_json_preview(value, 500, 8192)
+    assert "Summer2024Prod" not in out
+    assert json.loads(out) == {"name": "DATABASE_PASSWORD", "value": "[REDACTED:secret_assignment]"}
+    # A huge value is walked only as far as the preview needs, and cut.
+    big = {"a": "w " * 50_000, "b": [{"password": "Hunter2pass99"}] * 10_000}
+    out = redact_json_preview(big, 500, 8192)
+    assert len(out) <= 500
+    assert out.endswith("…")
+    # A token straddling a string's cut is redacted whole, not clipped.
+    straddle = {"text": "w " * 240 + GHP + " tail" * 3000}
+    out = redact_json_preview(straddle, 500, 8192)
+    assert GHP[:6] not in out
+    assert "[REDACTED:" in out
+
+
+def test_json_preview_redacts_embedded_json_arguments() -> None:
+    from neura.telemetry.payload_redaction import redact_json_preview
+
+    args = json.dumps({"name": "DB_PASSWORD", "value": "Summer2024Prod"})
+    out = redact_json_preview({"arguments": args}, 4096, 8192)
+    assert "Summer2024Prod" not in out

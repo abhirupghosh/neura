@@ -12,7 +12,7 @@ import re
 from typing import Any, Literal
 from urllib.parse import urlparse
 
-from neura.telemetry.redacted_cut import redact_head
+from neura.telemetry.redacted_cut import drop_partial_token, redact_head
 
 SessionKind = Literal["human_root", "spawned_subagent", "workflow_run", "workflow_agent"]
 Speaker = Literal[
@@ -555,7 +555,12 @@ def trim_cut_subject(stored: str | None) -> str | None:
     if not stored or len(stored) < SUBJECT_PREVIEW_CHARS:
         return stored
     cut = stored.rstrip().rfind(" ")
-    return stored[:cut].rstrip() + "…" if cut > 0 else stored
+    if cut > 0:
+        return stored[:cut].rstrip() + "…"
+    # No word to drop back to — a URL, JWT or base64 blob cut mid-run: drop
+    # the token run itself, or the whole subject when that is all it was.
+    kept = drop_partial_token(stored).rstrip()
+    return kept + "…" if kept else None
 
 
 def looks_like_system_prompt(text: str | None) -> bool:

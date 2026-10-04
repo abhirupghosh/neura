@@ -10,7 +10,13 @@ from __future__ import annotations
 
 import pytest
 
-from neura.telemetry.redacted_cut import drop_partial_token, redact_head
+from neura.telemetry import redacted_cut
+from neura.telemetry.redacted_cut import (
+    MAX_TOKEN_RUN_CHARS,
+    drop_partial_token,
+    redact_head,
+    redaction_memo,
+)
 
 GHP = "ghp_" + "aB3dE5fG7hI9jK1lM3nO5pQ7rS9tU1vW3xY5"
 HEX64 = "a1b2c3d4" * 8
@@ -42,9 +48,48 @@ def test_the_lookahead_edge_steps_back_to_whitespace() -> None:
     assert head.startswith("w" * keep)
 
 
-def test_no_whitespace_past_keep_keeps_the_whole_window() -> None:
-    text = "x" * 500
-    assert redact_head(text, 100, lookahead=50) == "x" * 150
+def test_a_token_longer_than_the_window_is_read_to_its_end() -> None:
+    """No whitespace to step back to: the straddling token is finished, not cut."""
+    text = "x" * 500 + " tail " * 100
+    assert redact_head(text, 100, lookahead=50) == "x" * 500
+    # A long JWT straddling the edge is redacted whole, not clipped to a
+    # header-and-claims prefix the JWT pattern no longer recognises.
+    jwt = "eyJhbGciOiJIUzI1NiJ9." + "eyJzdWIiOiIx" + "Q" * 3000 + "." + "sig_" + "A" * 43
+    text = "w " * 40 + jwt + " after"
+    head = redact_head(text, 100, lookahead=50)
+    assert "eyJzdWIi" not in head
+    assert "[REDACTED:" in head
+
+
+def test_a_token_run_is_read_at_most_to_its_bound() -> None:
+    text = "lead " + "x" * (MAX_TOKEN_RUN_CHARS + 500)
+    assert len(redact_head(text, 10, lookahead=10)) == 20 + MAX_TOKEN_RUN_CHARS
+
+
+def test_a_pem_block_straddling_the_edge_is_redacted_from_begin() -> None:
+    body = "\n".join("MIIEvQIBADANBgkqhkiG9w0BAQEFAASC" + f"{i:032d}" for i in range(80))
+    pem = f"-----BEGIN PRIVATE KEY-----\n{body}\n-----END PRIVATE KEY-----"
+    text = "see the key below\n" + pem + "\nthanks"
+    head = redact_head(text, 500, lookahead=2560)
+    assert "MIIEvQIBADAN" not in head[:600]
+
+
+def test_memo_reuses_a_head_inside_its_scope() -> None:
+    calls: list[str] = []
+
+    def counting(text: str) -> str:
+        calls.append(text)
+        return text.upper()
+
+    text = "a " * 400
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(redacted_cut, "redact_text", counting)
+        with redaction_memo():
+            first = redact_head(text, 100, lookahead=50)
+            assert redact_head(text + " different tail", 100, lookahead=50) == first
+        assert len(calls) == 1
+        redact_head(text, 100, lookahead=50)
+        assert len(calls) == 2  # outside the scope: no memo
 
 
 def test_short_text_is_redacted_whole() -> None:

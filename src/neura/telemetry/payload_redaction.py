@@ -36,12 +36,26 @@ Every string *value* in the payload goes through
   pasted token).
 
 Keys themselves are never rewritten.
+
+A string that is itself a JSON object or array — Codex / Grok
+``function_call`` ``arguments``, a tool input the harness serialised — is
+decoded and walked with the key context it sits under, then re-serialised
+when the walk redacted something: flattened to text, ``{"name":
+"DB_PASSWORD", "value": "…"}`` loses the pairing the rules above key on.
+
+:func:`redact_json_preview` is the bounded form for a reader that shows only
+the head of a value as JSON text (a summary's ``input_summary``, an
+oversized event's stored preview): the same key-aware rules, but each string
+is redacted only over its head (:func:`neura.telemetry.redacted_cut.redact_head`)
+and the walk stops once the preview is covered.
 """
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
+from neura.telemetry.redacted_cut import redact_head
 from neura.telemetry.redaction import (
     MIN_SECRET_LENGTH,
     Redaction,
@@ -108,30 +122,95 @@ PAIR_NAME_KEYS = ("name", "key")
 MAX_DEPTH = 32
 _TOO_DEEP = "[REDACTED:nesting]"
 _HEADER_MARKER = "[REDACTED:auth_header]"
+_SECRET_MARKER = "[REDACTED:secret_assignment]"
 
 
-def redact_payload(payload: Any) -> tuple[Any, int]:
-    """Return a redacted copy of ``payload`` and how many secrets it lost.
+#: Longest string decoded as embedded JSON. Past it the string is redacted
+#: as text: a megabyte of serialised arguments is not parsed per read.
+MAX_EMBEDDED_JSON_CHARS = 1 << 20
+_ELIDED = "…"
 
-    Pure: the input is not mutated. Non-string scalars pass through.
-    """
-    hits = 0
 
-    def text(value: str, key: str | None, secret_key: str | None) -> str:
-        nonlocal hits
+class _Walker:
+    """One redaction pass. ``limit`` bounds it for a preview: strings are
+    redacted over their first ``limit`` characters (plus ``lookahead``, so a
+    secret straddling the cut is redacted whole) and cut there, and the walk
+    stops once ``limit`` characters of output are covered."""
+
+    def __init__(self, limit: int | None = None, lookahead: int = 0) -> None:
+        self.hits = 0
+        self.limit = limit
+        self.lookahead = lookahead
+        self.budget = limit if limit is not None else -1
+        #: Something was cut or left unwalked (preview mode only).
+        self.truncated = False
+
+    @property
+    def exhausted(self) -> bool:
+        return self.limit is not None and self.budget <= 0
+
+    def spend(self, n: int) -> None:
+        if self.limit is not None:
+            self.budget -= n
+
+    def text(self, value: str, key: Any, secret_key: str | None, depth: int) -> str:
         if len(value) < MIN_SECRET_LENGTH:
+            self.spend(len(value) + 2)
             return value
+        embedded = self.embedded_json(value, key, secret_key, depth)
+        if embedded is not None:
+            return embedded
+        clipped = self.limit is not None and len(value) > self.limit + self.lookahead
         if isinstance(key, str) and key.lower() in HEADER_KEYS:
-            result = _header_value(key, value)
+            result = Redaction(_HEADER_MARKER, 1, {}) if clipped else _header_value(key, value)
         elif secret_key is not None:
-            result = redact_named_value(secret_key, value)
+            # A secret-named value too long to judge whole is replaced whole.
+            result = (
+                Redaction(_SECRET_MARKER, 1, {})
+                if clipped
+                else redact_named_value(secret_key, value)
+            )
+        elif self.limit is not None and len(value) > self.limit:
+            head = redact_head(value, self.limit, self.lookahead)
+            if len(head) > self.limit or len(value) > self.limit + self.lookahead:
+                head = head[: self.limit] + _ELIDED
+                self.truncated = True
+            result = Redaction(head, int(head != value[: len(head)]), {})
         else:
             result = redact(value, structural=key in STRUCTURAL_KEYS)
-        hits += result.hits
+        self.hits += result.hits
+        self.spend(len(result.text) + 2)
         return result.text
 
+    def embedded_json(self, value: str, key: Any, secret_key: str | None, depth: int) -> str | None:
+        """``value`` redacted as the JSON container it encodes, or ``None``
+        when it is not one (or the walk found nothing to redact in it)."""
+        trimmed = value.lstrip()
+        if not trimmed.startswith(("{", "[")) or len(value) > MAX_EMBEDDED_JSON_CHARS:
+            return None
+        try:
+            decoded = json.loads(value)
+        except ValueError:
+            return None
+        if not isinstance(decoded, dict | list):
+            return None
+        hits, budget = self.hits, self.budget
+        walked = self.walk(decoded, depth + 1, key, secret_key)
+        if self.hits == hits and self.limit is None:
+            # Nothing structural to redact: keep the original text (and its
+            # formatting) and let the text rules judge it as before.
+            return None
+        if self.limit is not None:
+            self.budget = budget
+        out = json.dumps(walked, ensure_ascii=False, separators=(",", ":"))
+        if self.limit is not None and len(out) > self.limit:
+            out = out[: self.limit] + _ELIDED
+            self.truncated = True
+        self.spend(len(out) + 2)
+        return out
+
     def child_context(
-        k: Any, parent_secret: str | None, pair_name: str | None
+        self, k: Any, parent_secret: str | None, pair_name: str | None
     ) -> tuple[Any, str | None]:
         """``(key, secret_key)`` a dict child at key ``k`` is judged with."""
         if not isinstance(k, str):
@@ -147,28 +226,62 @@ def redact_payload(payload: Any) -> tuple[Any, int]:
             return k, parent_secret
         return k, None
 
-    def walk(value: Any, depth: int, key: Any = None, secret_key: str | None = None) -> Any:
+    def walk(self, value: Any, depth: int, key: Any = None, secret_key: str | None = None) -> Any:
         """``key`` is the dict key ``value`` sits under; ``secret_key`` is the
         secret name it is judged by — its own key's, a secret-named
         ancestor's, or its pair's ``name`` — carried into lists under it."""
-        nonlocal hits
         if isinstance(value, str):
-            return text(value, key, secret_key)
+            return self.text(value, key, secret_key, depth)
         if depth >= MAX_DEPTH and isinstance(value, dict | list):
-            hits += 1
+            self.hits += 1
             return _TOO_DEEP
         if isinstance(value, dict):
             pair_name = _pair_name(value)
             out: dict[Any, Any] = {}
             for k, item in value.items():
-                child_key, child_secret = child_context(k, secret_key, pair_name)
-                out[k] = walk(item, depth + 1, child_key, child_secret)
+                if self.exhausted:
+                    self.truncated = True
+                    break
+                self.spend(len(str(k)) + 4)
+                child_key, child_secret = self.child_context(k, secret_key, pair_name)
+                out[k] = self.walk(item, depth + 1, child_key, child_secret)
             return out
         if isinstance(value, list):
-            return [walk(item, depth + 1, key, secret_key) for item in value]
+            items: list[Any] = []
+            for item in value:
+                if self.exhausted:
+                    self.truncated = True
+                    break
+                items.append(self.walk(item, depth + 1, key, secret_key))
+            return items
+        self.spend(8)
         return value
 
-    return walk(payload, 0), hits
+
+def redact_payload(payload: Any) -> tuple[Any, int]:
+    """Return a redacted copy of ``payload`` and how many secrets it lost.
+
+    Pure: the input is not mutated. Non-string scalars pass through.
+    """
+    walker = _Walker()
+    return walker.walk(payload, 0), walker.hits
+
+
+def redact_json_preview(value: Any, keep: int, lookahead: int) -> str:
+    """``value`` as compact JSON text, key-aware redacted, cut to ``keep``.
+
+    The bounded :func:`redact_payload` for a reader that shows only the head:
+    each string is redacted over ``keep + lookahead`` characters before it is
+    cut, and items past the first ``keep`` characters of output are not
+    walked at all, so the cost does not grow with the size of ``value``. The
+    result ends in ``…`` when anything was left out.
+    """
+    walker = _Walker(keep, lookahead)
+    walked = walker.walk(value, 0)
+    out = json.dumps(walked, ensure_ascii=False, separators=(",", ":"), default=str)
+    if len(out) > keep or walker.truncated:
+        return out[: keep - len(_ELIDED)] + _ELIDED
+    return out
 
 
 def _pair_name(value: dict[Any, Any]) -> str | None:

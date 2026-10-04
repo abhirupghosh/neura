@@ -402,7 +402,11 @@ export interface TelemetryMessageSearchHit {
   occurred_at: string | null;
   snippet: string;
   highlights?: TelemetrySearchHighlight[];
-  /** Matching messages across the family, and how many sessions they span. */
+  /**
+   * Matching messages across the family, and how many of its sessions
+   * matched. `session_count` counts MATCHED sessions only — the root among
+   * them only when it matched too — so it is not "1 root + N subagents".
+   */
   match_count: number;
   session_count?: number;
   rank?: number;
@@ -414,13 +418,19 @@ export interface SessionMessageSearchResponse {
   hits: TelemetryMessageSearchHit[];
   next_cursor: string | null;
   /**
+   * `partial`: `stale_sessions` sessions are still being re-indexed under
+   * newer redaction rules and were not searched — results may be incomplete.
    * `timed_out`: the query matched too much text to rank in time — ask for a
-   * more specific one. `skipped`: too short, or only stop words.
-   * `unavailable`: the session-text index is not deployed on this backend.
+   * more specific one. `skipped`: too short, only stop words, or only
+   * exclusions (`-wip`). `unavailable`: the session-text index is not
+   * deployed on this backend. Mirrors `FamilySearchScan` in
+   * `neura.telemetry.transcript_types`.
    */
-  body_scan?: "complete" | "timed_out" | "skipped" | "unavailable";
+  body_scan?: "complete" | "partial" | "timed_out" | "skipped" | "unavailable";
   /** Families matching across every page (0 when this page is empty). */
   total?: number;
+  /** Sessions awaiting re-indexing, left out of this search. */
+  stale_sessions?: number;
 }
 
 /** A teammate a transcript reader can filter by. */
@@ -468,9 +478,14 @@ export interface SessionEventSearchResponse {
   next_after_seq: number | null;
   /**
    * `timed_out` means the scan was aborted by the statement timeout, so the
-   * result set is partial and "no more matches" would be a lie.
+   * result set is partial and "no more matches" would be a lie. `partial`
+   * means the scan stopped at its batch or time bound with events left
+   * unread: `next_after_seq` continues it, and an empty page is "nothing so
+   * far", not "nothing in the session". `complete` never carries a cursor
+   * for unread events. Mirrors `SessionSearchScan` in
+   * `neura.telemetry.transcript_types`.
    */
-  scan: "complete" | "timed_out" | "skipped";
+  scan: "complete" | "partial" | "timed_out" | "skipped";
 }
 
 export interface EventListResponse {

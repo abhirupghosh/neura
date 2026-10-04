@@ -16,6 +16,14 @@ run stopped at its budget).
 Every write is one short transaction per page of a session's events; events
 are read in keyset pages, never in one long cursor.
 
+**Deploy step after a ``RULE_VERSION`` bump.** Rows written under older
+rules are never served (they may hold what the new rules redact), and the
+hourly stale sweep re-projects only ``MAX_STALE_PER_RUN`` sessions per run —
+days for the whole corpus. Until it finishes, cross-session search answers
+``body_scan="partial"`` with a ``stale_sessions`` count. Run ``--rebuild``
+right after deploying a release that changes ``EXTRACTION_VERSION`` or
+``REDACTION_VERSION`` to close that window.
+
 Usage:
 
     infisical run -- uv run python scripts/backfill_session_text.py

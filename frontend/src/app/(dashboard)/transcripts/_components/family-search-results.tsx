@@ -139,6 +139,14 @@ function FamilySearchResultsBody({
   const total = pages[0]?.total ?? data?.total ?? 0;
   const scan = data?.body_scan ?? "complete";
   const timedOut = scan === "timed_out" || pages.some((p) => p.body_scan === "timed_out");
+  // Sessions still being re-indexed under newer redaction rules were not
+  // searched: a miss is not proof nobody did it.
+  const staleSessions = Math.max(
+    data?.stale_sessions ?? 0,
+    ...pages.map((p) => p.stale_sessions ?? 0),
+  );
+  const incomplete =
+    !timedOut && (scan === "partial" || pages.some((p) => p.body_scan === "partial"));
 
   function handleLoadMore() {
     if (!data || !data.next_cursor) return;
@@ -170,9 +178,11 @@ function FamilySearchResultsBody({
           ? "Session search is not available on this server yet."
           : timedOut
             ? "No results before the search timed out."
-            : narrowed
-              ? `No messages match “${query}” with these filters.`
-              : `No messages match “${query}”.`;
+            : incomplete
+              ? `No matches for “${query}” yet — some sessions are still being indexed.`
+              : narrowed
+                ? `No messages match “${query}” with these filters.`
+                : `No messages match “${query}”.`;
   }
 
   return (
@@ -184,6 +194,7 @@ function FamilySearchResultsBody({
       ) : (
         <div className="space-y-2">
           {timedOut && <TimedOutNotice onRetry={handleRetry} />}
+          {incomplete && <IndexingNotice staleSessions={staleSessions} />}
           {hits.length === 0 ? (
             <div
               className="py-12 text-center text-sm text-muted-foreground"
@@ -199,7 +210,7 @@ function FamilySearchResultsBody({
               >
                 {Math.max(total, hits.length)}{" "}
                 {Math.max(total, hits.length) === 1 ? "session" : "sessions"}
-                {timedOut ? " (partial)" : ""}
+                {timedOut || incomplete ? " (partial)" : ""}
               </p>
               {hits.map((hit) => (
                 <FamilyHitCard
@@ -253,6 +264,27 @@ function TimedOutNotice({ onRetry }: { onRetry: () => void }) {
 }
 
 /**
+ * Some sessions are still projected under older redaction rules: the backend
+ * leaves them out until the hourly sweep re-indexes them, so the results may
+ * be incomplete for a while after a rule change. Nothing to retry now.
+ */
+function IndexingNotice({ staleSessions }: { staleSessions: number }) {
+  return (
+    <div
+      role="status"
+      data-testid="transcripts-message-search-indexing"
+      data-partial="true"
+      className="rounded-lg border border-surface-warning-border bg-surface-warning px-3 py-2 text-xs text-surface-warning-foreground"
+    >
+      Results may be incomplete while the index catches up
+      {staleSessions > 0
+        ? ` — ${staleSessions} session${staleSessions === 1 ? " is" : "s are"} still being re-indexed.`
+        : "."}
+    </div>
+  );
+}
+
+/**
  * One card per family, first occurrence kept. Pages are offsets into a live
  * ranking (hourly projection and re-projection keep moving it), so a family
  * that slid across a page boundary comes back on the next page — and cards
@@ -298,7 +330,9 @@ function FamilyHitCard({ hit, query }: { hit: TelemetryMessageSearchHit; query: 
             parent_external_id: session.parent_external_id ?? null,
           },
         ];
-  const subagents = Math.max(0, (hit.session_count ?? 1) - 1);
+  // Sessions that MATCHED, the root among them only if it matched too — so
+  // "count - 1 subagents" was off by one whenever only subagents matched.
+  const matchedSessions = Math.max(1, hit.session_count ?? 1);
   const extraMatches = Math.max(0, hit.match_count - matches.length);
 
   return (
@@ -323,10 +357,8 @@ function FamilyHitCard({ hit, query }: { hit: TelemetryMessageSearchHit; query: 
         {hit.hostname && (
           <span className="truncate font-mono text-[10px]">{hit.hostname}</span>
         )}
-        {subagents > 0 && (
-          <span data-testid="search-hit-subagents">
-            +{subagents} subagent run{subagents === 1 ? "" : "s"}
-          </span>
+        {matchedSessions > 1 && (
+          <span data-testid="search-hit-sessions">matches in {matchedSessions} sessions</span>
         )}
         <span className="min-w-0 flex-1 truncate text-muted-foreground/70">
           {sessionRepoLabel(session)}
@@ -367,7 +399,7 @@ function FamilyHitCard({ hit, query }: { hit: TelemetryMessageSearchHit; query: 
       {extraMatches > 0 && (
         <p className="mt-1 pl-1.5 text-[11px] text-muted-foreground">
           {extraMatches} more matching message{extraMatches === 1 ? "" : "s"} in this session
-          {subagents > 0 ? " family" : ""}
+          {matchedSessions > 1 ? " family" : ""}
         </p>
       )}
     </article>

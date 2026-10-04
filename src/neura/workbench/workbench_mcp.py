@@ -2605,7 +2605,7 @@ def _build_mcp() -> MCPServer:
         return docs_mcp._doc_dump(ctx, row)
 
     # ------------------------------------------------------------------
-    # Transcript search — caller's own sessions, every host
+    # Transcript search — team-scoped (default) or mine, by session family
     # ------------------------------------------------------------------
 
     @mcp.tool(
@@ -2619,8 +2619,12 @@ def _build_mcp() -> MCPServer:
             "reasoning — never tool output. Query syntax is web-search style: "
             'words are ANDed and stemmed, "quoted phrases", `or`, `-exclude`. '
             "Results are session families (a root session and its subagents) "
-            "ranked by best match, each with highlighted snippets, owner, repo, "
-            "and Neura URLs (the family and each matching message). "
+            "ranked by best match, each with owner, repo, the family's Neura URL "
+            "and its best matches: snippet plus highlights ([offset, length] "
+            "spans in UTF-16 code units — matching is stemmed, so the spans say "
+            "which words matched), session_id, seq, is_root (the match is in the "
+            "root, not a subagent) and a deep-link URL. session_count counts the "
+            "family's sessions that matched. "
             "scope='team' (default) or 'mine'; filters: user (a hit's "
             "owner_user_id or owner, an email, or 'me'), repo (a hit's repo_key, "
             "or its 'owner/name' repo), branch, tool (claude, codex, grok, "
@@ -2628,12 +2632,16 @@ def _build_mcp() -> MCPServer:
             "ISO date or datetime — a bare until date includes that whole day, "
             "UTC), has_pr, days (lookback shorthand). body_scan says whether "
             "empty hits mean anything: 'complete' is a real answer; "
+            "'partial' means stale_sessions sessions are still being re-indexed "
+            "under newer redaction rules and were left out — results may be "
+            "incomplete, so retry later before concluding nobody did it; "
             "'timed_out' means the query was too broad — add words or filters; "
             "'skipped' means the query had no searchable words (only stop "
-            "words or punctuation) — rephrase with content words; "
-            "'unavailable' means transcript search is not set up on this "
-            "deployment. Only 'complete' with no hits means nobody has done "
-            "it. Requires a per-user bearer."
+            "words, punctuation or exclusions like '-wip' with nothing to "
+            "include) — rephrase with content words; 'unavailable' means "
+            "transcript search is not set up on this deployment. Only "
+            "'complete' with no hits means nobody has done it. Requires a "
+            "per-user bearer."
         ),
         annotations=_read_ann(title="Search transcripts"),
     )
@@ -2744,12 +2752,17 @@ def _build_mcp() -> MCPServer:
                         session.id,
                         kind=session.kind,
                         parent_external_id=session.parent_external_id,
+                        query=needle,
                     ),
                     "matches": [
                         {
+                            "session_id": m.session_id,
+                            "seq": m.seq,
+                            "is_root": m.is_root,
                             "speaker": m.speaker,
                             "occurred_at": m.occurred_at.isoformat() if m.occurred_at else None,
                             "snippet": m.snippet,
+                            "highlights": [[h.offset, h.length] for h in m.highlights],
                             "url": _transcript_url(
                                 m.session_id,
                                 kind=m.kind,
@@ -2769,6 +2782,7 @@ def _build_mcp() -> MCPServer:
             "query": needle,
             "scope": scope,
             "body_scan": found.body_scan,
+            "stale_sessions": found.stale_sessions,
         }
 
     return mcp
