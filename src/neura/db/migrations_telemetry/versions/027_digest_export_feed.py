@@ -4,16 +4,16 @@ Revision ID: 027_digest_export_feed
 Revises: 026_session_digest_indexes
 
 Why. ``GET /api/telemetry/export/digests`` (:mod:`neura.server.api_telemetry_export`)
-hands digests to the company-brain collector, which keeps a cursor and asks
+hands digests to the knowledge-base collector, which keeps a cursor and asks
 for what changed since. ``generated_at`` cannot be that cursor:
 
 * the hourly job re-redacts stored digests in place after a redaction rule
   change (``session_digest_derivation.rescrub_stale``) without touching
-  ``generated_at`` — keyed on it, the brain would keep the copy the new rule
+  ``generated_at`` — keyed on it, the knowledge base would keep the copy the new rule
   exists to scrub;
 * the job deletes a digest whose root has become another session's child
   (``drop_orphaned``; the new root's family is digested instead). A feed of
-  rows alone cannot say so, and the brain would keep both pages.
+  rows alone cannot say so, and the knowledge base would keep both pages.
 
 What.
 
@@ -30,7 +30,7 @@ What.
   one of the two tables and ``(time, root)`` orders the feed uniquely. No
   foreign key: a tombstone outlives the session it names, which is the point.
   ``TRUNCATE`` fires no row trigger, so the substrate purge leaves no
-  tombstones — after a purge the brain's copy has to be reset by hand
+  tombstones — after a purge the knowledge base's copy has to be reset by hand
   (``docs/telemetry-analytics.md`` §9).
 
 Both stamps use ``clock_timestamp()``, not the transaction start, so a stamp

@@ -7,7 +7,7 @@ its root through the L1 state row), the titles of digests whose root is in a
 list of sessions (session lists label root rows with them), and why a family
 has no digest (:meth:`TelemetrySessionDigestRepository.missing_reason`, by the
 job's own rules in :mod:`neura.telemetry.session_digest_rules`). A fourth,
-:meth:`TelemetrySessionDigestRepository.export_page`, pages the company-brain
+:meth:`TelemetrySessionDigestRepository.export_page`, pages the knowledge-base
 export feed — digests and the tombstones of deleted ones, in change order
 (telemetry migration 027; :mod:`neura.server.api_telemetry_export`).
 Cross-session search reads digests inside its own ranking statement

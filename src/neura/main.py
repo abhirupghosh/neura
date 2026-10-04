@@ -274,7 +274,7 @@ def create_app() -> FastAPI:
     application.include_router(telemetry_router)
     application.include_router(prompt_coach_router)
     application.include_router(telemetry_read_router)
-    # Session-digest export for the company-brain collector (telemetry 027).
+    # Session-digest export for the knowledge-base collector (telemetry 027).
     # Its own service bearer (TELEMETRY_EXPORT_TOKEN_HASH), deliberately not
     # api_auth_dependency: neither the shared token nor a person's API token
     # may read it. 503 until the hash is set.

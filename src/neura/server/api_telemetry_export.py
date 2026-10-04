@@ -1,12 +1,12 @@
-"""The session-digest export feed for the company brain (telemetry migration 027).
+"""The session-digest export feed for the knowledge base (telemetry migration 027).
 
 ``GET /api/telemetry/export/digests?since=<cursor>&limit=<n>`` hands the
-company-brain collector (``company-brain/tools/code_sessions_ingest.py``) every
-session-family digest, and every deletion of one, in the order they changed.
-The collector stores the last cursor and asks again from there; a re-digested
-family comes back with its new content under the same
-``family_root_session_id``, so the brain updates its page rather than adding
-one.
+knowledge-base collector (an external ingest job, ``docs/telemetry-analytics.md``
+§9.4) every session-family digest, and every deletion of one, in the order
+they changed. The collector stores the last cursor and asks again from there;
+a re-digested family comes back with its new content under the same
+``family_root_session_id``, so the knowledge base updates its page rather
+than adding one.
 
 **Auth.** A dedicated service bearer, never a person's API token and never
 the dashboard proxy's shared ``API_AUTH_TOKEN``: the request must carry
@@ -19,8 +19,8 @@ ones this route must refuse.
 
 **What is served.** Only digest content, redacted: rows stored under an older
 redaction version are redacted again on the way out (the repository's
-``scrub_row``), and the brain gets the re-scrubbed text again as a change when
-the hourly job rewrites the row. Never L1 text, never raw events. Each digest
+``scrub_row``), and the knowledge base gets the re-scrubbed text again as a
+change when the hourly job rewrites the row. Never L1 text, never raw events. Each digest
 carries its owner (id, name, email from the main DB), the root session's tool
 / repo / branch, the PRs and commits it produced, and its Neura URL.
 ``visibility`` is not read (team sees everything, D1/D2).
@@ -28,8 +28,8 @@ carries its owner (id, name, email from the main DB), the root session's tool
 **Cursor.** Opaque; it encodes the last item's ``(changed_at,
 family_root_session_id)``. Items are digests (``kind='digest'``) and
 tombstones (``kind='deleted'``: the family's digest was dropped — its root
-became another session's child — and the brain should drop its page). Only
-changes stamped :data:`SETTLE_SECONDS` before the database clock are served,
+became another session's child — and the knowledge base should drop its
+page). Only changes stamped :data:`SETTLE_SECONDS` before the database clock are served,
 so a digest write still committing can never land behind a cursor already
 handed out (``TelemetrySessionDigestRepository.export_page``).
 ``next_cursor`` is where to resume (the request's own ``since`` on an empty
@@ -65,9 +65,10 @@ from neura.server.api_telemetry import (
 
 log = structlog.get_logger(__name__)
 
-#: How old a change must be before the feed serves it. Longer than any digest
-#: write transaction can stay open after stamping (two statements under a 30 s
-#: statement timeout, ``session_text_derivation.WRITE_STATEMENT_TIMEOUT``).
+#: How old a change must be before the feed serves it. A digest write commits
+#: within seconds of its stamp: at most one more statement follows it, under
+#: the 30 s ``session_text_derivation.WRITE_STATEMENT_TIMEOUT``, with no client
+#: work in between. Five minutes leaves a wide margin over that.
 SETTLE_SECONDS = 300
 DEFAULT_LIMIT = 50
 MAX_LIMIT = 200
@@ -228,7 +229,7 @@ async def _owner_profiles(ctx: Any, user_ids: set[str]) -> dict[str, dict[str, A
 
     Unlike the transcript list, a failed lookup fails the page (503): the
     collector writes what it is given once, so a page without owners would
-    stay that way in the brain until the family is re-digested.
+    stay that way in the knowledge base until the family is re-digested.
     """
     repo = getattr(ctx, "user_repo", None)
     if not user_ids or repo is None:
