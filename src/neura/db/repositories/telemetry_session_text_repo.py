@@ -59,7 +59,7 @@ from neura.db.repositories.telemetry_repo import _is_query_canceled, _is_undefin
 from neura.telemetry.redacted_cut import drop_partial_token
 from neura.telemetry.redaction import REDACTION_VERSION, redact_text
 from neura.telemetry.session_digest import scrub_stored_digest
-from neura.telemetry.session_text import RULE_VERSION
+from neura.telemetry.session_text import RULE_VERSION, is_harness_text
 from neura.telemetry.session_text_derivation import STATE_COMPUTED_THROUGH
 from neura.telemetry.transcript_types import FamilySearchScan, SessionSearchScan
 
@@ -407,6 +407,26 @@ def parse_headline(raw: str) -> tuple[str, list[tuple[int, int]]]:
     return "".join(parts), highlights
 
 
+def link_query(snippet: str, highlights: list[tuple[int, int]], query: str) -> str:
+    """The ``q`` a deep link to a cross-session match carries: its highlighted words.
+
+    The transcript's find (:meth:`TelemetrySessionTextRepository.search_in_session`)
+    reads ``q`` as plain words, all required, never as the cross-session
+    search's web-style operators: ``redis -wip`` would ask for "wip" too and
+    ``redis or valkey`` for both words, missing the very unit the link opens.
+    The highlighted words are in that unit by construction. With no usable
+    spans it falls back to ``query``. Spans are UTF-16 code units.
+    """
+    units = snippet.encode("utf-16-le")
+    words: dict[str, str] = {}
+    for offset, length in highlights:
+        if length <= 0 or offset < 0 or 2 * (offset + length) > len(units):
+            continue
+        word = units[2 * offset : 2 * (offset + length)].decode("utf-16-le", errors="ignore")
+        words.setdefault(word.lower(), word)
+    return " ".join(words.values()) or query
+
+
 def window_snippet(text: str, needle: str) -> tuple[str, int, int] | None:
     """A window around the first case-insensitive literal ``needle`` in ``text``.
 
@@ -616,20 +636,17 @@ class TelemetrySessionTextRepository(BaseRepository):
         else:
             statements.append((coverage_sql, coverage_args))
         results = await self._timed(statements, timeout_ms=timeout_ms)
-        probe_rows = results[0]
         if coverage is None:
-            coverage_rows = results[1] if len(results) > 1 else []
-            row = coverage_rows[0] if coverage_rows else {}
+            # An aggregate without GROUP BY: always exactly one row.
+            row = results[1][0]
             coverage = SearchCoverage(
-                stale_sessions=int(row.get("stale") or 0),
-                pending_sessions=int(row.get("pending") or 0),
-                indexed_through=row.get("indexed_through"),
+                stale_sessions=int(row["stale"]),
+                pending_sessions=int(row["pending"]),
+                indexed_through=row["indexed_through"],
             )
             _remember_coverage(cache_key, now + COVERAGE_TTL_S, coverage)
-        if not probe_rows:
-            return 0, False, coverage
-        first = probe_rows[0]
-        return int(first.get("nodes") or 0), bool(first.get("indexable")), coverage
+        probe_row = results[0][0]
+        return int(probe_row["nodes"]), bool(probe_row["indexable"]), coverage
 
     async def projected_seq(self, session_id: str) -> int:
         """The session's projection watermark; ``-1`` when it has none.
@@ -772,8 +789,16 @@ class TelemetrySessionTextRepository(BaseRepository):
     ) -> list[dict[str, Any]]:
         # Pick the unit per event first, headline only the page: ts_headline
         # is the expensive part and must not run for every candidate unit.
+        # A find-in-transcript reads the query as text, never as operators:
+        # ``websearch_to_tsquery`` would turn ``-rf`` into "not rf" and match
+        # nearly every unit. ``plainto_tsquery`` keeps stemming and ANDs the
+        # words at any position, so every hit the cross-session search found
+        # (an AND of the same words) is found again on the deep link it opens.
+        # A phrase parser would drop non-adjacent words and show 0 matches.
+        # Its `or` / `-term` operators are not read here, so a deep link
+        # carries the hit's highlighted words instead (:func:`link_query`).
         sql = f"""
-WITH p AS (SELECT websearch_to_tsquery('english', %s) AS tsq),
+WITH p AS (SELECT plainto_tsquery('english', %s) AS tsq),
 m AS (
   SELECT DISTINCT ON (t.seq) t.session_id, t.seq, t.unit_index
   FROM {self.TABLE} t CROSS JOIN p
@@ -805,30 +830,20 @@ LEFT JOIN LATERAL (
 ) ev ON TRUE
 ORDER BY t.seq
 """
-        try:
-            (raw,) = await self._timed(
-                [
-                    (
-                        sql,
-                        (
-                            needle,
-                            session_id,
-                            after_seq,
-                            watermark,
-                            pattern,
-                            RULE_VERSION,
-                            pattern,
-                            limit,
-                            HEADLINE_OPTIONS,
-                        ),
-                    )
-                ],
-                timeout_ms=timeout_ms,
-            )
-        except Exception as exc:
-            if _is_undefined_table(exc):
-                return []
-            raise
+        # Only reached with a watermark, so the L1 tables exist: an unmigrated
+        # database reads as unprojected in :meth:`projected_seq`.
+        args = (
+            needle,
+            session_id,
+            after_seq,
+            watermark,
+            pattern,
+            RULE_VERSION,
+            pattern,
+            limit,
+            HEADLINE_OPTIONS,
+        )
+        (raw,) = await self._timed([(sql, args)], timeout_ms=timeout_ms)
         out: list[dict[str, Any]] = []
         for row in raw:
             # Every row has a source event: the ``EXISTS`` before the LIMIT
@@ -890,6 +905,9 @@ ORDER BY t.seq
             "FROM telemetry_events e "
             f"{_MESSAGE_TEXT_LATERAL} "
             f"WHERE e.session_id = %s::uuid AND e.seq > %s AND e.type IN ({types}) "
+            # Codex stores every message twice; L1 keeps the response_item
+            # and drops the event_msg copy, and so does the tail.
+            "AND coalesce(e.payload->>'type', '') <> 'event_msg' "
             "ORDER BY e.seq ASC LIMIT %s"
         )
         for _ in range(MAX_TAIL_BATCHES):
@@ -911,6 +929,10 @@ ORDER BY t.seq
             )
             for row, text in zip(raw, texts, strict=False):
                 scan.cursor = int(row["seq"])
+                # Injected context (AGENTS.md, environment, system reminders)
+                # arrives as a user message; L1 drops it, so the tail does too.
+                if row.get("type") == "user_message" and is_harness_text(text):
+                    continue
                 window = window_snippet(text, needle)
                 if window is None:
                     continue

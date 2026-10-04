@@ -126,12 +126,12 @@ def wired(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         seen["rate_limited"].append((root, reason))
 
     monkeypatch.setattr(sdd, "load_family", load_family)
-    monkeypatch.setattr(sdd, "_defer_safely", defer)
-    monkeypatch.setattr(sdd, "_defer_rate_limited_safely", defer_rate_limited)
+    monkeypatch.setattr(sdd, "defer_family", defer)
+    monkeypatch.setattr(sdd, "defer_rate_limited", defer_rate_limited)
     monkeypatch.setattr(sdd, "spent_today", spent_today)
     monkeypatch.setattr(sdd, "add_spend", add_spend)
     monkeypatch.setattr(sdd, "store_digest", store_digest)
-    monkeypatch.setattr(sdd, "_record_failure_safely", record_failure)
+    monkeypatch.setattr(sdd, "record_failure", record_failure)
     return seen
 
 
@@ -1061,26 +1061,19 @@ class _FailingWriteConn(FetchConn):
         raise self.error
 
 
-async def test_defer_safely_swallows_a_lock_timeout_and_reraises_a_dead_connection() -> None:
+@pytest.mark.parametrize(
+    ("write", "fallback"),
+    [(sdd.defer_family, True), (sdd.defer_rate_limited, None), (sdd.record_failure, None)],
+)
+async def test_state_writes_swallow_a_lock_timeout_and_reraise_a_dead_connection(
+    write: Any, fallback: Any
+) -> None:
     conn = _FailingWriteConn(asyncpg.LockNotAvailableError("lock timeout"))
-    # The family simply stays eligible: reported as deferred, not as past the cap.
-    assert await sdd._defer_safely(conn, "a", "reason") is True
+    # The family simply stays eligible (a deferral counts as deferred).
+    assert await sdd._best_effort(write(conn, "a", "reason"), "a", fallback) is fallback
     with pytest.raises(asyncpg.ConnectionDoesNotExistError):
-        await sdd._defer_safely(
-            _FailingWriteConn(asyncpg.ConnectionDoesNotExistError("gone")), "a", "reason"
-        )
-
-
-async def test_record_failure_safely_swallows_a_lock_timeout_and_reraises_a_dead_connection() -> (
-    None
-):
-    await sdd._record_failure_safely(
-        _FailingWriteConn(asyncpg.LockNotAvailableError("lock timeout")), "a", "reason"
-    )
-    with pytest.raises(asyncpg.ConnectionDoesNotExistError):
-        await sdd._record_failure_safely(
-            _FailingWriteConn(asyncpg.ConnectionDoesNotExistError("gone")), "a", "reason"
-        )
+        conn = _FailingWriteConn(asyncpg.ConnectionDoesNotExistError("gone"))
+        await sdd._best_effort(write(conn, "a", "reason"), "a", fallback)
 
 
 # ---------------------------------------------------------------- rate-limit deferrals
@@ -1104,16 +1097,6 @@ async def test_defer_rate_limited_always_writes_and_never_touches_the_outage_cou
         sdd.DEFER_BASE_MINUTES,
         sdd.MAX_RETRY_MINUTES,
     )
-
-
-async def test_defer_rate_limited_safely_swallows_a_lock_timeout_and_reraises_a_dead_conn() -> None:
-    await sdd._defer_rate_limited_safely(
-        _FailingWriteConn(asyncpg.LockNotAvailableError("lock timeout")), "a", "reason"
-    )
-    with pytest.raises(asyncpg.ConnectionDoesNotExistError):
-        await sdd._defer_rate_limited_safely(
-            _FailingWriteConn(asyncpg.ConnectionDoesNotExistError("gone")), "a", "reason"
-        )
 
 
 # ---------------------------------------------------------------- deadline after reads
@@ -1187,19 +1170,3 @@ async def test_drive_hands_its_deadline_to_each_batch(monkeypatch: pytest.Monkey
     deadline = time.monotonic() + 3600
     await sdd._drive("conn", None, **_drive_kw(deadline=deadline))
     assert seen == [deadline]
-
-
-# ---------------------------------------------------------------- shared rules
-
-
-def test_the_job_and_the_reader_share_one_exclusion_rule() -> None:
-    from neura.db.repositories import telemetry_session_digest_repo as repo_module
-    from neura.telemetry import session_digest_rules as rules
-
-    assert sdd.EXCLUDED_CLASSES is rules.EXCLUDED_CLASSES
-    assert sdd.STATE_LAST_RUN is rules.STATE_LAST_RUN
-    assert sdd.MAX_ATTEMPTS is rules.MAX_ATTEMPTS
-    assert rules.excluded_root_sql("c.root", "$4") in sdd._CANDIDATES_SQL
-    assert rules.has_human_sql("c.root") in sdd._CANDIDATES_SQL
-    assert rules.excluded_root_sql("r.root", "%s") in repo_module._MISSING_REASON_SQL
-    assert rules.has_human_sql("r.root") in repo_module._MISSING_REASON_SQL

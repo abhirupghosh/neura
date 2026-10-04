@@ -79,10 +79,7 @@ def test_cron_registered_at_minute_57():
     # The run stops starting sessions and pages before arq cancels it, with
     # time left to refresh roots and stamp its state.
     assert crons[0].timeout_s - INCREMENTAL_BUDGET_SECONDS >= FINALIZE_RESERVE_SECONDS
-    names = {
-        getattr(f, "__name__", getattr(f, "coroutine", None)) for f in WorkerSettings.functions
-    }
-    assert any("process_session_text" in str(n) for n in names)
+    assert job.process_session_text in WorkerSettings.functions
 
 
 def test_minute_not_shared_with_other_hourly_telemetry_jobs():

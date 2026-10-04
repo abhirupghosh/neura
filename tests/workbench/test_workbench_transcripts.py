@@ -478,6 +478,27 @@ async def test_search_transcripts_returns_family_hits_with_urls(mcp: Any) -> Non
     assert result["stale_sessions"] == 0
 
 
+async def test_search_transcripts_links_carry_the_highlighted_words(mcp: Any) -> None:
+    """The transcript's find reads `q` as plain words: no `or` / `-exclude` in links."""
+    found = _family_result()
+    child, root = found.hits[0].matches
+    child.highlights = [(12, 7)]  # "alembic"
+    text = AsyncMock()
+    text.search_families.return_value = found
+    fn = _tool(mcp, "search_transcripts")
+    ctx = _ctx(session_text=text, sessions=_sessions_repo(), user_repo=_users())
+    with _install_scope(auth=_user_auth(), ctx=ctx):
+        result = await fn(query="alembic or inspect -wip")
+    assert "error" not in result, result
+    (hit,) = result["hits"]
+    # The family link opens the root, so it carries the root match's words.
+    assert hit["url"] == "https://neura.abhirupghosh.com/transcripts/root?q=inspect"
+    assert hit["matches"][0]["url"] == (
+        "https://neura.abhirupghosh.com/transcripts/agents/child?seq=12&q=alembic"
+    )
+    assert hit["matches"][1]["url"] == "https://neura.abhirupghosh.com/transcripts/root?seq=3&q=inspect"
+
+
 async def test_search_transcripts_reports_a_partial_scan(mcp: Any) -> None:
     """Sessions awaiting re-projection: the agent must not read a miss as absence."""
     text = AsyncMock()
@@ -926,3 +947,28 @@ async def test_search_transcripts_titles_families_by_their_digest(mcp: Any) -> N
         "snippet": "Repair the alembic head",
         "highlights": [[11, 7]],
     }
+
+
+async def test_search_transcripts_digest_only_link_carries_the_digests_words(mcp: Any) -> None:
+    """A family matching only in its digest has no match: its link reads the digest."""
+    from neura.db.repositories.telemetry_session_text_repo import FamilyDigest
+
+    found = _family_result()
+    found.hits[0].matches = []
+    found.hits[0].digest = FamilyDigest(
+        title="Repair the alembic head",
+        outcome="shipped",
+        matched=True,
+        snippet="Repair the alembic head",
+        highlights=[(11, 7)],
+    )
+    text = AsyncMock()
+    text.search_families.return_value = found
+    fn = _tool(mcp, "search_transcripts")
+    ctx = _ctx(session_text=text, sessions=_sessions_repo(), user_repo=_users())
+    with _install_scope(auth=_user_auth(), ctx=ctx):
+        result = await fn(query="alembic -wip")
+    assert "error" not in result, result
+    (hit,) = result["hits"]
+    assert hit["matches"] == []
+    assert hit["url"] == "https://neura.abhirupghosh.com/transcripts/root?q=alembic"

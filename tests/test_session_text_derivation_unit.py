@@ -12,7 +12,13 @@ import pytest
 
 import neura.telemetry.session_text as session_text
 import neura.telemetry.session_text_derivation as std
+from neura.telemetry.rule_fingerprint import fingerprint
+from neura.telemetry.session_text import EXTRACTION_VERSION
 from neura.telemetry.session_text_derivation import TextSession, UnitRow
+
+#: A Claude main session is named by a UUID; a subagent by its hex ``agentId``.
+CLAUDE_MAIN_ID = "6f1c2a3b-4d5e-4f60-8a71-92b3c4d5e6f7"
+CLAUDE_AGENT_ID = "a1b2c3d4e5f6a7b8d"
 
 
 def test_connection_errors_are_told_apart() -> None:
@@ -25,12 +31,12 @@ def test_connection_errors_are_told_apart() -> None:
     assert not std.is_connection_error(RuntimeError("x"))
 
 
-def _session(tool: str, kind: str, parent: str | None) -> TextSession:
+def _session(tool: str, kind: str, parent: str | None, external_id: str = "ext") -> TextSession:
     return TextSession(
         id="00000000-0000-0000-0000-000000000001",
         user_id="u",
         tool=tool,
-        external_session_id="ext",
+        external_session_id=external_id,
         kind=kind,
         parent_external_id=parent,
     )
@@ -47,9 +53,29 @@ class TestSessionContext:
         assert s.context_key == "codex:0:0"
 
     def test_claude_subagent_naming_a_parent_is_a_child(self) -> None:
-        s = _session("claude", "human_root", "parent-ext")
+        s = _session("claude", "human_root", "parent-ext", CLAUDE_AGENT_ID)
         assert s.context.is_child is True
         assert s.context_key == "claude:1:0"
+
+    def test_claude_main_session_naming_a_parent_keeps_human_attribution(self) -> None:
+        """A quoted ``<source_thread_id>`` sets a parent on a UUID-named main session.
+
+        Ingest reads that tag from free text, so it is not proof of a subagent:
+        the person typing in the main session is still the human speaker.
+        """
+        s = _session("claude", "human_root", "abc123", CLAUDE_MAIN_ID)
+        assert s.context.is_child is False
+        assert s.context_key == "claude:0:0"
+        line = {
+            "type": "user",
+            "userType": "external",
+            "message": {"content": "how does codex delegation work?"},
+        }
+        units = session_text.project_event("user_message", line, s.context)
+        assert [u.speaker for u in units] == ["human"]
+
+    def test_claude_spawned_kind_is_a_child_whatever_its_name(self) -> None:
+        assert _session("claude", "spawned_subagent", None, CLAUDE_MAIN_ID).context.is_child
 
     def test_codex_spawned_subagent_is_a_child(self) -> None:
         s = _session("codex", "spawned_subagent", "parent-ext")
@@ -97,3 +123,18 @@ class TestUnitRow:
 )
 def test_past_deadline(deadline: float | None, past: bool) -> None:
     assert std._past(deadline) is past
+
+
+def test_session_context_rule_is_pinned_to_the_extraction_version() -> None:
+    """Changed who a session's prompts are attributed to? Bump EXTRACTION_VERSION, then re-pin.
+
+    ``TextSession.context`` (and the UUID shape that tells a Claude main
+    session from a subagent) decides human vs parent-agent attribution. It
+    lives outside :mod:`~neura.telemetry.session_text`, so
+    :func:`~neura.telemetry.session_text.extraction_fingerprint` does not see
+    it; stored sessions are only re-projected when the rule version moves.
+    """
+    assert (EXTRACTION_VERSION, fingerprint(std.TextSession, std._UUID_RE)) == (
+        "7",
+        "555af216ddf105d4",
+    )

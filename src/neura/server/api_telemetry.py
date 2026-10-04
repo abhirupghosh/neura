@@ -1392,6 +1392,12 @@ def _team_reader(request: Request) -> str:
     the one place that rule lives, so an org boundary lands here when one
     exists. Writes and admin routes keep their own gates. A deactivated
     account reads nothing (403).
+
+    Release precondition: "authenticated" is only "a teammate" once the
+    auth-server proves inbox ownership. With ``AUTH_REQUIRE_EMAIL_VERIFICATION``
+    unset, anyone can sign up with an unverified @abhirupghosh.com address, get a
+    first-login viewer row and read every transcript. Turn it on (see
+    docs/runbooks/auth-email-verification.md) before this route ships.
     """
     user_id = _user_id(request)
     if user_value(getattr(request.state, "user", None), "is_active", default=True) is False:
@@ -1446,15 +1452,14 @@ async def transcript_owner_names(ctx: Any, user_ids: Any) -> dict[str, str]:
     a join). Never fails a read: no user repo, or a lookup error, leaves the
     names unresolved and the rows still render.
     """
-    ids = sorted({str(uid) for uid in user_ids if uid})
     repo = getattr(ctx, "user_repo", None)
-    if not ids or repo is None:
+    if repo is None:
         return {}
     try:
-        rows = await repo.list_profiles(ids)
+        rows = await repo.list_profiles([str(uid) for uid in user_ids if uid])
         return {str(row["id"]): _display_name(row) for row in rows}
     except Exception:
-        log.warning("telemetry.owner_names_failed", count=len(ids), exc_info=True)
+        log.warning("telemetry.owner_names_failed", exc_info=True)
         return {}
 
 
@@ -1702,20 +1707,14 @@ def _digest_label(
 async def _digest_titles(ctx: Any, session_ids: Any) -> dict[str, dict[str, str]]:
     """``root id -> {title, outcome}`` for the listed sessions, best effort.
 
-    No digest repo wired (telemetry unconfigured, or an older context) means
-    no labels, never a failed read.
+    No digest repo wired (telemetry unconfigured) means no labels;
+    ``titles_for`` never raises.
     """
     repo = getattr(ctx, "telemetry_session_digest_repo", None)
     ids = [str(i) for i in session_ids if i]
     if repo is None or not ids:
         return {}
-    try:
-        return await repo.titles_for(ids)
-    except Exception:
-        # titles_for owns the best-effort policy and never raises; this is a
-        # last guard for any other repo wired here, logged under its own name.
-        log.warning("telemetry.digest_titles_lookup_failed", count=len(ids), exc_info=True)
-        return {}
+    return await repo.titles_for(ids)
 
 
 def _row_to_session(
@@ -4689,7 +4688,8 @@ async def get_session_branches(
     description=(
         "Matches the session's redacted L1 session text — human prompts, "
         "briefs, assistant text, compaction summaries, reasoning — by full "
-        "text (``websearch_to_tsquery``) or literal substring, so JSON keys "
+        "text (``plainto_tsquery``: every word, any order, no operators) or literal "
+        "substring, so JSON keys "
         "and tool output no longer match. Events the projection has not "
         "reached yet are matched in their raw message text, redacted. One "
         "hit per event, keyset-paginated on ``seq`` via ``after_seq``; "

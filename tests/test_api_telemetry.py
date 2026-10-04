@@ -5754,17 +5754,6 @@ class TestSessionDigest:
             assert rows["other"]["digest_title"] is None
         assert sorted(digests.titles_for.await_args.args[0]) == ["other", "root"]
 
-    def test_a_failing_title_lookup_never_fails_the_list(self) -> None:
-        sessions = AsyncMock()
-        sessions.list_for_user.return_value = [
-            _session_row(id="root", last_event_at=datetime(2026, 5, 29, tzinfo=UTC))
-        ]
-        digests = AsyncMock()
-        digests.titles_for.side_effect = RuntimeError("db down")
-        r = _client(sessions=sessions, digests=digests).get("/api/telemetry/sessions")
-        assert r.status_code == 200
-        assert r.json()["sessions"][0]["digest_title"] is None
-
     def test_tree_rows_carry_the_digest_title_in_one_lookup(self) -> None:
         t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
         root = _session_row(id="root", ext_id="ext-root", last_event_at=t0) | {

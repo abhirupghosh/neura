@@ -76,6 +76,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 from collections import defaultdict, deque
 from collections.abc import Callable, Sequence
@@ -132,6 +133,9 @@ MAX_REATTRIBUTED_PER_RUN = 500
 #: Provisional family roots re-resolved per incremental run.
 MAX_ROOT_REFRESH_PER_RUN = 2000
 MAX_FAMILY_DEPTH = 16
+#: A Claude main-session transcript is named by a UUID, a subagent transcript
+#: by its hex ``agentId``.
+_UUID_RE = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.I)
 #: Wall-clock budget of one incremental run, under the cron's 1800 s arq
 #: timeout: once it is spent no new session or page starts (a pass stops
 #: between pages, resumable), and the run reports ``partial`` without moving
@@ -239,8 +243,15 @@ class TextSession:
     @property
     def context(self) -> SessionContext:
         # Claude subagent transcripts carry ``kind = human_root`` but always
-        # name their parent; for Codex a parent can also mean a user fork.
-        parent = self.parent_external_id if self.tool == "claude" else None
+        # name their parent; for Codex a parent can also mean a user fork. A
+        # UUID-named Claude session is a main session: a parent it names was
+        # read from free text (a quoted ``<source_thread_id>``) or comes from a
+        # fork, and its prompts are still a person's.
+        parent = (
+            self.parent_external_id
+            if self.tool == "claude" and not _UUID_RE.fullmatch(self.external_session_id)
+            else None
+        )
         return session_context(
             tool=self.tool, kind=self.kind, parent_external_id=parent, originator=self.originator
         )
@@ -443,16 +454,11 @@ LIMIT $5
 
 
 async def fetch_text_events(
-    conn: Any, session_id: str, after_seq: int, upto_seq: int, limit: int | None = None
+    conn: Any, session_id: str, after_seq: int, upto_seq: int, limit: int
 ) -> list[Any]:
     """One keyset page of a session's events that can carry text, by ``seq``."""
     return await conn.fetch(
-        _EVENTS_SQL,
-        session_id,
-        after_seq,
-        upto_seq,
-        list(TEXT_EVENT_TYPES),
-        limit if limit is not None else EVENT_PAGE_SIZE,
+        _EVENTS_SQL, session_id, after_seq, upto_seq, list(TEXT_EVENT_TYPES), limit
     )
 
 
@@ -853,7 +859,7 @@ async def _project_one(
         return p
     if rebuild and state is not None:
         await reset_projection(conn, s, root)
-    after = -1 if rebuild or state is None else state.projected_seq
+    cursor = -1 if rebuild else watermark
     page_size = EVENT_PAGE_SIZE
     ctx = s.context
     stamps = _StampCarry(conn, s.id)
@@ -865,7 +871,6 @@ async def _project_one(
             fallback.append(at or s.created_at or datetime.now(UTC))
         return fallback[0]
 
-    cursor = after
     # A rebuild deleted every row; otherwise drop proven copies and refresh
     # the session's columns with the first page.
     write = PageWrite(
@@ -1233,7 +1238,7 @@ async def run_incremental(
         chunks = [(c, True) for c in _chunks(fresh, batch_size)]
         chunks += [(c, False) for c in _chunks(tail, batch_size)]
         for chunk, is_fresh in chunks:
-            if time.monotonic() - started >= budget or total.sessions >= cap:
+            if _past(deadline) or total.sessions >= cap:
                 if is_fresh:
                     partial = True
                 else:

@@ -109,11 +109,21 @@ class FakeClient:
         return ChatResult(content, *self.usage, model="provider/model-v1")
 
 
+def agent_ext() -> str:
+    """A subagent transcript's id: its hex ``agentId``, never a UUID.
+
+    L1 reads a UUID-named Claude session as a main session (its prompts a
+    person's) even when it names a parent, so a subagent seeded with a UUID
+    would lose its sidechain text.
+    """
+    return uuid.uuid4().hex[:17]
+
+
 async def human_family(seed: _Seeder, *, prompt: str = "Fix the alembic head") -> tuple[str, str]:
     """A human Claude root with one subagent, idle since 2026-09-20."""
     root_ext = str(uuid.uuid4())
     root = await seed.session(ext=root_ext)
-    child = await seed.session(ext=str(uuid.uuid4()), parent=root_ext, family=root_ext)
+    child = await seed.session(ext=agent_ext(), parent=root_ext, family=root_ext)
     await seed.event(root, "user_message", m(0), c_user(prompt))
     await seed.event(root, "assistant_message", m(1), c_assistant("Spawning a reviewer."))
     await seed.event(
@@ -314,7 +324,7 @@ async def test_late_subagent_counts_as_new_text(conn: asyncpg.Connection) -> Non
     client = FakeClient()
     await run(conn, client)
     # A subagent whose text is all *older* than the digest's watermark.
-    child = await seed.session(ext=str(uuid.uuid4()), parent=root_ext, family=root_ext)
+    child = await seed.session(ext=agent_ext(), parent=root_ext, family=root_ext)
     await seed.event(
         child, "user_message", m(1), c_user("You are a tester.", isSidechain=True, agentId="b")
     )
