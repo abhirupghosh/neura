@@ -9,10 +9,12 @@ its bytes are natural language. This module turns one event into the units the
 Kept, per tool:
 
 * **Claude Code** — human prompts (``user`` lines the productivity classifier
-  calls ``human`` / ``slash``), the parent's brief in a subagent transcript
-  (and a workflow harness's ``[Workflow harness …]`` brief in any transcript),
-  assistant ``text`` blocks, non-empty ``thinking`` blocks, and the
-  ``isCompactSummary`` line (a readable digest of the compacted history).
+  calls ``human`` / ``slash``, and ``queued_command`` attachments: a prompt
+  typed while a turn was running, which never gets a ``user`` line), the
+  parent's brief in a subagent transcript (and a workflow harness's
+  ``[Workflow harness …]`` brief in any transcript), assistant ``text``
+  blocks, non-empty ``thinking`` blocks, and the ``isCompactSummary`` line
+  (a readable digest of the compacted history).
 * **Codex** — ``response_item`` messages only: role ``user`` prompts (human in
   an interactive root, the parent's brief in a child or headless run, or
   whenever it is a delegation / workflow harness envelope),
@@ -70,7 +72,7 @@ from neura.telemetry.rule_fingerprint import fingerprint
 #: Bump when extraction (what is kept, and as which speaker) changes — here or
 #: in the shared classifier rules this module reuses. ``tests`` pin
 #: :func:`extraction_fingerprint` to it, so an edit to either fails CI first.
-EXTRACTION_VERSION = "2"
+EXTRACTION_VERSION = "3"
 #: What a session's stored rows were produced by: extraction plus redaction
 #: rules. A session whose state carries another value is re-projected from
 #: scratch — on its next pass, or by the hourly job's bounded stale sweep
@@ -80,8 +82,9 @@ RULE_VERSION = f"{EXTRACTION_VERSION}+r{REDACTION_VERSION}"
 Speaker = Literal["human", "parent_agent", "assistant", "compaction", "reasoning"]
 SPEAKERS: tuple[Speaker, ...] = get_args(Speaker)
 
-#: Event types that can carry natural language (Grok reasoning arrives as ``raw_event``).
-TEXT_EVENT_TYPES = ("user_message", "assistant_message", "reasoning", "raw_event")
+#: Event types that can carry natural language (Grok reasoning arrives as
+#: ``raw_event``; a Claude prompt typed while a turn runs as an ``attachment``).
+TEXT_EVENT_TYPES = ("user_message", "assistant_message", "reasoning", "raw_event", "attachment")
 
 #: Longest stored unit; longer text is split on whitespace into several units.
 MAX_UNIT_CHARS = 20_000
@@ -233,6 +236,23 @@ def _brief(text: str) -> str | None:
 # ---------------------------------------------------------------- Claude
 
 
+def _queued_prompt(payload: Mapping[str, Any]) -> str | None:
+    """A prompt a person typed while a turn was running, or ``None``.
+
+    Claude Code stores it only as a ``queued_command`` attachment. Task
+    notifications and peer-agent messages queue the same way; only
+    ``commandMode = prompt`` with ``origin.kind = human`` is a person.
+    """
+    att = _as_dict(payload.get("attachment"))
+    if att.get("type") != "queued_command" or att.get("commandMode") != "prompt":
+        return None
+    if _as_dict(att.get("origin")).get("kind") != "human":
+        return None
+    prompt = att.get("prompt")
+    text = prompt if isinstance(prompt, str) else _join(_block_texts(prompt, frozenset({"text"})))
+    return text.strip() or None
+
+
 def _claude_units(
     event_type: str, payload: Mapping[str, Any], ctx: SessionContext
 ) -> list[tuple[Speaker, str]]:
@@ -255,6 +275,10 @@ def _claude_units(
             return []
         prompt = slash_command_text(text.strip())
         return [("human", prompt)] if prompt else []
+    if event_type == "attachment":
+        queued = None if ctx.agent_driven else _queued_prompt(payload)
+        prompt = slash_command_text(queued) if queued else None
+        return [("human", prompt)] if prompt and not is_harness_text(prompt) else []
     if event_type == "assistant_message":
         if payload.get("isApiErrorMessage"):
             return []

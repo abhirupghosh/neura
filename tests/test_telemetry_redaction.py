@@ -711,16 +711,143 @@ class TestContextualHex:
             f"sha256: {HEX64}",
             f"the token file's sha256 digest is {HEX64}",
             f"commit {HEX64} touched the auth module",
-            f"{HEX64}",
             f"checksum of the key {HEX64}",
             # a 40-char SHA-1 next to a credential word is still a hash
             "token rotation landed in 32a80a12f3b1c0e9d8a7b6c5d4e3f2a1b0c9d8e7",
-            # the credential word must be on the same line
-            f"token\n{HEX64}",
+            # a hash word on the line above labels a digest on its own line
+            f"sha256 checksum:\n{HEX64}\n",
+            f"Checksum (sha256):\n```\n{HEX64}\n```",
+            # a digest quoted mid-line in longer prose
+            f"The build printed {HEX64} next to the artifact name, and the release notes "
+            "list the same value for the tarball we published last week.",
         ],
     )
     def test_hashes_survive(self, text: str) -> None:
         assert redact_text(text) == text
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            # Review round 3: a token pasted as a prompt has no credential word.
+            f"{HEX64}",
+            f"use this {HEX64}",
+            f"  {HEX64}  ",
+            f"token\n{HEX64}",
+            f"Here is what you asked for, keep it safe:\n\n{HEX64}\n\nThanks for the help "
+            "with the deploy script earlier today, it worked first time.",
+        ],
+    )
+    def test_pasted_hex_token(self, text: str) -> None:
+        r = redact(text)
+        assert HEX64 not in r.text
+        assert r.kinds == {"hex_token": 1}
+
+
+class TestReviewRound3:
+    """Shapes the round-3 review found kept, and the false positives it found."""
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "Email: test@x.ai, **Password:** Hunter2pass99",
+            "**Password**: Hunter2pass99",
+            "- **DB_PASSWORD:** Hunter2pass99",
+        ],
+    )
+    def test_markdown_labelled_secret(self, text: str) -> None:
+        r = redact(text)
+        assert "Hunter2pass99" not in r.text
+        assert r.kinds == {"secret_assignment": 1}
+
+    @pytest.mark.parametrize(
+        "text",
+        ["**Password:** required", "**Token:** none", "**Password:** see below"],
+    )
+    def test_markdown_label_placeholders_survive(self, text: str) -> None:
+        assert redact_text(text) == text
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            'os.environ["SLACK_SIGNING_SECRET"] = "14f7aa98cc2b0d9e1f"',
+            'config["password"] = "Hunter2pass99"',
+            "os.environ['DB_PASSWORD'] = 'Hunter2pass99'",
+            'secrets["api_key"] = "Ab12Cd34Ef56Gh78Ij90"',
+        ],
+    )
+    def test_subscript_assignment(self, text: str) -> None:
+        r = redact(text)
+        assert r.kinds == {"secret_assignment": 1}
+        assert "[REDACTED:secret_assignment]" in r.text
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            'config["password"] = get_password()',
+            'd["token"] = token_value',
+            'os.environ["GITHUB_TOKEN"] = os.environ["GH_TOKEN"]',
+        ],
+    )
+    def test_subscript_references_survive(self, text: str) -> None:
+        assert redact_text(text) == text
+
+    @pytest.mark.parametrize(
+        "user",
+        [
+            "9cc70dec" * 5,  # 40-hex GitHub OAuth token
+            "-RzF9FSGo0bYGU1wFSmy-w",  # URL-safe token
+            "0123456789abcdef0123456789abcdef",  # Sentry DSN key
+        ],
+    )
+    def test_url_token_only_userinfo(self, user: str) -> None:
+        r = redact(f"git remote set-url origin https://{user}@github.com/o/r.git")
+        assert user not in r.text
+        assert r.text == (
+            "git remote set-url origin https://[REDACTED:url_credentials]@github.com/o/r.git"
+        )
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "ssh://git@github.com/o/r.git",
+            "https://alice@example.com/x",
+            "https://deploy-bot-production@example.com/x",
+            "https://john.smith.2024@example.com/x",
+        ],
+    )
+    def test_url_user_names_survive(self, text: str) -> None:
+        assert redact_text(text) == text
+
+    @pytest.mark.parametrize(
+        ("text", "kind"),
+        [
+            ("daytona key dtn_" + "9f2c41d7ab3e58c6" * 4, "daytona_key"),
+            ("whsec_" + "AbCdEf0123456789AbCdEf0123456789", "stripe_webhook_secret"),
+            ("GOCSPX-" + "AbCdEf0123456789AbCdEf01234", "google_oauth_secret"),
+            (
+                "st." + "0" * 8 + "-1111-2222-3333-" + "4" * 12 + "." + "a1" * 16 + "." + "b2" * 16,
+                "infisical_token",
+            ),
+        ],
+    )
+    def test_stack_provider_tokens(self, text: str, kind: str) -> None:
+        assert _kinds(text) == {kind: 1}
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "git checkout -b feat/x && TOKEN_LIMIT=4096 uv run pytest tests/test_auth.py -k sess",
+            "run git checkout -b fix-auth then set auth_mode=interactive and continue",
+        ],
+    )
+    def test_branch_flag_is_not_a_cookie(self, text: str) -> None:
+        assert redact_text(text) == text
+
+    def test_unquoted_curl_cookie_ends_at_whitespace(self) -> None:
+        r = redact("curl -b session=abcdef123456 https://x -H auth_mode=interactive")
+        assert r.text == (
+            "curl -b session=[REDACTED:session_cookie] https://x -H auth_mode=interactive"
+        )
 
 
 class TestLinearTime:
@@ -743,13 +870,33 @@ class TestLinearTime:
             "Cookie: " + "a=b;" * 50000,
             "password: a(" * 20000,
             '\\"password\\":\\"' * 20000,
+            # Review round 3: a call / subscript value with a long closing run.
+            "token: f[" + "]" * 20000 + "!",
+            "token=f(" + ")" * 20000 + "a",
+            "curl " + "-b '" * 20000,
+            "use " + "a" * 64 + " " + ("b" * 64 + " ") * 2000,
         ],
         ids=lambda t: repr(t[:12]),
     )
-    def test_pathological_input_is_fast(self, text: str) -> None:
-        started = time.perf_counter()
-        redact(text)
-        assert time.perf_counter() - started < 0.2
+    def test_pathological_input_is_linear(self, text: str) -> None:
+        """Doubling the input at most about doubles the time.
+
+        A ratio, not a wall-clock bound, so a slow runner does not fail it; a
+        quadratic pattern quadruples (and costs seconds at this size anyway).
+        """
+
+        def best_of_3(t: str) -> float:
+            runs = []
+            for _ in range(3):
+                started = time.perf_counter()
+                redact(t)
+                runs.append(time.perf_counter() - started)
+            return min(runs)
+
+        half = best_of_3(text[: len(text) // 2])
+        full = best_of_3(text)
+        assert full < 2.0
+        assert full < max(3 * half, 0.05), (half, full)
 
 
 class TestVersion:
@@ -761,4 +908,4 @@ class TestVersion:
         of the session-text rule version, so the bump re-projects every
         stored session with the new rules.
         """
-        assert (REDACTION_VERSION, pattern_fingerprint()) == ("3", "0c91b10be18b955b")
+        assert (REDACTION_VERSION, pattern_fingerprint()) == ("4", "ba38f4c5e4b0ba01")

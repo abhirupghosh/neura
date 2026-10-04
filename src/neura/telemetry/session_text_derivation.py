@@ -130,8 +130,9 @@ MAX_REATTRIBUTED_PER_RUN = 500
 MAX_ROOT_REFRESH_PER_RUN = 2000
 MAX_FAMILY_DEPTH = 16
 #: Wall-clock budget of one incremental run, under the cron's 1800 s arq
-#: timeout: no new batch starts once it is spent, and the run reports
-#: ``partial`` without moving the watermark.
+#: timeout: once it is spent no new session or page starts (a session cut
+#: short resumes from its own watermark), and the run reports ``partial``
+#: without moving the watermark.
 INCREMENTAL_BUDGET_SECONDS = 1500.0
 #: Sessions an incremental run writes before it stops starting new batches.
 MAX_SESSIONS_PER_RUN = 5000
@@ -425,6 +426,7 @@ FROM telemetry_events e
 WHERE e.session_id = $1::uuid AND e.seq > $2 AND e.seq <= $3 AND e.type = ANY($4::text[])
   AND coalesce(e.payload->>'type', '') <> 'event_msg'
   AND (e.type <> 'raw_event' OR e.payload->>'type' = 'reasoning')
+  AND (e.type <> 'attachment' OR e.payload->'attachment'->>'type' = 'queued_command')
   AND (e.type <> 'user_message' OR (jsonb_typeof(e.payload->'message'->'content') = 'array'
        AND e.payload->'message'->'content'->0->>'type' = 'tool_result') IS NOT TRUE)
   AND (e.type <> 'assistant_message' OR (jsonb_typeof(e.payload->'message'->'content') = 'array'
@@ -705,6 +707,8 @@ class BatchResult:
     copied_lines: int = 0
     errors: int = 0
     failed: set[str] = field(default_factory=set)
+    #: The deadline passed: sessions after the last one started were not read.
+    stopped: bool = False
 
     _COUNTERS = (
         "sessions",
@@ -721,6 +725,7 @@ class BatchResult:
         for k in self._COUNTERS:
             setattr(self, k, getattr(self, k) + getattr(other, k))
         self.failed |= other.failed
+        self.stopped = self.stopped or other.stopped
 
     def as_dict(self) -> dict[str, Any]:
         return {k: getattr(self, k) for k in self._COUNTERS}
@@ -738,6 +743,12 @@ class SessionProjection:
     units: int = 0
     redaction_hits: int = 0
     copied_lines: int = 0
+    #: Cut short by the deadline after a page; the state row says incomplete.
+    stopped: bool = False
+
+
+def _past(deadline: float | None) -> bool:
+    return deadline is not None and time.monotonic() >= deadline
 
 
 def _is_noop(
@@ -767,6 +778,7 @@ async def _project_one(
     stored_copies: set[int],
     *,
     rebuild: bool,
+    deadline: float | None = None,
 ) -> SessionProjection:
     rebuild = (
         rebuild
@@ -851,13 +863,26 @@ async def _project_one(
         p.redaction_hits += sum(row[-1] for row in write.rows)
         if write.final:
             return p
+        if _past(deadline):
+            # The page left the state row incomplete at its watermark: the
+            # next pass (retry queue or a rescan) resumes from there.
+            p.stopped = True
+            return p
         write = PageWrite()
 
 
 async def project_session_batch(
-    conn: Any, session_ids: Sequence[str], *, rebuild: bool = False
+    conn: Any,
+    session_ids: Sequence[str],
+    *,
+    rebuild: bool = False,
+    deadline: float | None = None,
 ) -> BatchResult:
-    """Project a batch of sessions' new events into ``telemetry_session_text``."""
+    """Project a batch of sessions' new events into ``telemetry_session_text``.
+
+    Past ``deadline`` (a :func:`time.monotonic` value) no new session or page
+    starts and the result says ``stopped``.
+    """
     result = BatchResult()
     if not session_ids:
         return result
@@ -880,6 +905,9 @@ async def project_session_batch(
             await _fail_session(conn, sid, exc)
         return result
     for s in sessions:
+        if _past(deadline):
+            result.stopped = True
+            break
         try:
             p = await _project_one(
                 conn,
@@ -890,6 +918,7 @@ async def project_session_batch(
                 copied.get(s.id, set()),
                 stored.get(s.id, set()),
                 rebuild=rebuild,
+                deadline=deadline,
             )
         except Exception as exc:
             if _is_connection_error(exc):
@@ -908,6 +937,9 @@ async def project_session_batch(
         result.units += p.units
         result.redaction_hits += p.redaction_hits
         result.copied_lines += p.copied_lines
+        if p.stopped:
+            result.stopped = True
+            break
     return result
 
 
@@ -1099,12 +1131,13 @@ async def run_incremental(
     version (the *tail*) and provisional family roots follow it.
 
     Bounded: once ``budget_seconds`` (default
-    :data:`INCREMENTAL_BUDGET_SECONDS`) have passed or ``max_sessions``
-    (default :data:`MAX_SESSIONS_PER_RUN`) sessions were written, no new batch
-    starts. Stopping inside the fresh work reports ``partial`` and leaves the
-    watermark where it was, so the next run scans the same window again;
-    sessions this run finished are no-ops then (nothing past their own
-    watermark), so it picks up where this one stopped. Stopping inside the
+    :data:`INCREMENTAL_BUDGET_SECONDS`) have passed no new session or page
+    starts, and once ``max_sessions`` (default :data:`MAX_SESSIONS_PER_RUN`)
+    sessions were written no new batch starts. Stopping inside the fresh work
+    reports ``partial`` and leaves the watermark where it was, so the next run
+    scans the same window again; sessions this run finished are no-ops then
+    (nothing past their own watermark) and one cut short mid-session resumes
+    from its own, so it picks up where this one stopped. Stopping inside the
     tail does not: the window's work is done, so the watermark moves and roots
     are refreshed, and ``tail_deferred`` says how many tail sessions wait for
     the next run (they are listed again by their own queries).
@@ -1113,6 +1146,7 @@ async def run_incremental(
         return {"status": "locked"}
     started = time.monotonic()
     budget = INCREMENTAL_BUDGET_SECONDS if budget_seconds is None else budget_seconds
+    deadline = started + budget
     cap = MAX_SESSIONS_PER_RUN if max_sessions is None else max_sessions
     try:
         until = await db_now(conn)
@@ -1142,14 +1176,18 @@ async def run_incremental(
         chunks = [(c, True) for c in _chunks(fresh, batch_size)]
         chunks += [(c, False) for c in _chunks(tail, batch_size)]
         for chunk, is_fresh in chunks:
-            if time.monotonic() - started >= budget or total.sessions >= cap:
+            stop = _past(deadline) or total.sessions >= cap
+            if not stop:
+                batch = await project_session_batch(conn, chunk, deadline=deadline)
+                total.merge(batch)
+                stop = batch.stopped
+                done += 0 if stop else len(chunk)
+            if stop:
                 if is_fresh:
                     partial = True
                 else:
                     tail_deferred = len(fresh) + len(tail) - done
                 break
-            total.merge(await project_session_batch(conn, chunk))
-            done += len(chunk)
         roots_moved = 0 if partial else await refresh_family_roots(conn)
         stats = {
             "status": "partial" if partial else "completed",

@@ -27,6 +27,46 @@ This file is a local cache. The source of truth is the GitHub Issue on `abhirupg
 
 <!-- New entries go below this line. Keep newest at the top. -->
 
+### BUG-010: L1 session-text runs could outlive their arq timeout
+- **Date**: 2026-10-04
+- **Commit**: 0440fd44, and the `fix(review)` commit after 0e24aa80
+- **File(s)**: `src/neura/telemetry/session_text_derivation.py`
+- **Root cause**: Round 1: one session was projected in a single long transaction. Round 3: the wall-clock budget was checked only between 50-session batches, and `_project_one` read every page without looking at the clock. A rule bump (stale sweep from seq -1) or first enablement could run one batch past the 1800 s arq timeout, and a cancelled run skips `put_state`, root refresh and the completion log.
+- **Fix**: Page-bounded transactions (round 1). A `deadline` now goes into `project_session_batch` / `_project_one`, which check it before each session and before each page after the first. A session that is cut short keeps its `projection incomplete` state row and resumes from its own watermark.
+- **Lesson**: A time budget has to be checked at the smallest unit of work that can take a long time, not at the outermost loop. If code yields to a cancellable scheduler, it must leave resumable state after every unit.
+- **Triggered by**: ce-code-review rounds 1 and 3 (reliability, kieran-python)
+- **Tags**: telemetry, arq, budget, transactions, resumability
+- **Issue**: none recorded (S1 session-search slice)
+
+### BUG-009: Prompts the L1 projection dropped (workflow briefs, mid-turn queued prompts)
+- **Date**: 2026-10-04
+- **Commit**: 0440fd44, and the `fix(review)` commit after 0e24aa80
+- **File(s)**: `src/neura/telemetry/session_text.py`, `src/neura/telemetry/session_text_derivation.py`
+- **Root cause**: The human-prompt rule (reused from productivity) drops harness envelopes, and that silently swallowed `[Workflow harness …]` briefs. Separately, Claude Code stores a prompt typed while a turn is running only as an `attachment` line (`queued_command`, `commandMode=prompt`, `origin.kind=human`). That line has no `user` copy, and `attachment` was not in `TEXT_EVENT_TYPES`. Also, the SQL prefilter (`_EVENTS_SQL`) and the copy/child rules sit outside the module that `extraction_fingerprint` hashes, so editing them would not have failed the version pin.
+- **Fix**: Workflow briefs are kept as `parent_agent`. `attachment` is selected only when it is a `queued_command` and is stored as `human` after the harness and slash checks. A second pinned test fingerprints `_EVENTS_SQL`, `_CODEX_COPY_TYPES`, `_CHILD_KINDS` and `TextSession`. `EXTRACTION_VERSION` moved to 3.
+- **Lesson**: When a projection keeps "human prompts", check real transcripts for every line type that carries a person's words, not just `user` lines. Any rule that decides what is stored has to be inside the versioned fingerprint, including the SQL prefilter.
+- **Triggered by**: ce-code-review rounds 1 and 3 (correctness, testing, maintainability)
+- **Tags**: telemetry, l1, claude-code, transcripts, rule-version
+- **Issue**: none recorded (S1 session-search slice)
+
+### BUG-008: L1 redaction let common credential shapes through
+- **Date**: 2026-10-04
+- **Commit**: 0440fd44, 0e24aa80, and the `fix(review)` commit after them
+- **File(s)**: `src/neura/telemetry/redaction.py`
+- **Root cause**: Each rule was written for one canonical form, and real transcripts use many forms:
+  - URL userinfo containing `@ / #` in the password, or only a token with no `:`
+  - unquoted or letters-only assignment values, placeholder exemptions that matched real values, and `config["password"] = …` subscript assignments
+  - markdown-labelled values (`**Password:** x`, where the `**` was read as a placeholder)
+  - a bare 64-hex token pasted with no credential word
+  - Daytona, Stripe-webhook, Google OAuth and Infisical token shapes
+
+  Two regexes for "is this a call or subscript" (`.*\)` followed by a closing-punctuation class) were quadratic: `f[` followed by 30,000 `]` took 4.8 s inside the shared worker. The cookie rule's bare `-b` also fired on `git checkout -b`.
+- **Fix**: Added rules or widened the existing ones for each shape. Replaced the regexes with a linear `_is_call_or_subscript`. `-b` now counts only after `curl` on the same line. The timing test now checks how time scales with input size instead of a 0.2 s wall-clock limit. `REDACTION_VERSION` moved to 4.
+- **Lesson**: Test redaction with the forms agents actually print (markdown, subscripts, git remotes), not just `NAME=value`. Prove every new regex is linear with a test that doubles the input size, and make the redactor's false-positive guards (branch flags, digests, usernames) as explicit as its positive cases.
+- **Triggered by**: ce-code-review rounds 1-3 (security, performance, adversarial, ce-learnings-researcher)
+- **Tags**: telemetry, redaction, secrets, regex, redos, false-positives
+- **Issue**: none recorded (S1 session-search slice)
+
 ### BUG-007: Resumed/forked Claude copies with a rewritten sessionId still double-counted
 - **Date**: 2026-09-25
 - **Commit**: see PR (branch `fix/productivity-fork-session-rewrites`)

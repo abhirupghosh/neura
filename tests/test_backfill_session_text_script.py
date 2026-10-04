@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import sys
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -95,3 +96,38 @@ async def test_exit_code(
     assert await script._amain(argv) == code
     assert calls == (["incremental"] if "--incremental" in argv else ["backfill"])
     assert conn.closed
+
+
+@pytest.mark.parametrize(
+    ("argv", "expected"),
+    [
+        ([], {"since": None, "rebuild": False, "restart": False, "batch_size": 50}),
+        (["--rebuild", "--restart"], {"since": None, "rebuild": True, "restart": True}),
+        (
+            ["--since", "2026-09-01", "--batch-size", "7"],
+            {"since": datetime(2026, 9, 1, tzinfo=UTC), "rebuild": False, "batch_size": 7},
+        ),
+        (["--incremental", "--lookback-hours", "6"], {"lookback_hours": 6, "batch_size": 50}),
+    ],
+)
+async def test_flags_reach_the_driver(
+    script: ModuleType, monkeypatch: pytest.MonkeyPatch, argv: list[str], expected: dict
+) -> None:
+    """A dropped ``--restart`` would silently resume an old cursor."""
+    got: dict[str, Any] = {}
+
+    async def connect(*_: Any, **__: Any) -> _Conn:
+        return _Conn()
+
+    async def fake_driver(_conn: Any, **kwargs: Any) -> dict[str, Any]:
+        got.update(kwargs)
+        return {"status": "completed", "errors": 0}
+
+    monkeypatch.setenv("TELEMETRY_DATABASE_URL", "postgresql://u:p@localhost:5432/t")
+    monkeypatch.setattr(script.asyncpg, "connect", connect)
+    monkeypatch.setattr(script, "run_backfill", fake_driver)
+    monkeypatch.setattr(script, "run_incremental", fake_driver)
+    assert await script._amain(argv) == 0
+    assert {k: got[k] for k in expected} == expected
+    if "--incremental" not in argv:
+        assert callable(got["progress"])

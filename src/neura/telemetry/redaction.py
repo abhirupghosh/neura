@@ -17,11 +17,13 @@ Three layers, applied in order:
    ``sshpass -p value``), provider tokens (GitHub, GitLab, Anthropic /
    OpenAI-style ``sk-``, Slack, AWS access key ids, Google, Stripe, npm,
    Hugging Face, SendGrid, xAI, Modal, DigitalOcean, Shopify, Perplexity,
-   Tavily, Vault) and ``NAME=value`` / ``name: value`` assignments whose name
+   Tavily, Vault, Daytona, Infisical) and ``NAME=value`` / ``name: value`` /
+   ``config["name"] = value`` / ``**Name:** value`` assignments whose name
    says it holds a secret (:func:`_assignment` documents which values count
    as code references rather than literals).
 2. **Contextual hex** — a 64-character hex run (``secrets.token_hex(32)``,
-   the shape of a Neura API token) right after a credential word. Hex is
+   the shape of a Neura API token) right after a credential word, alone on
+   its line, or pasted in a short unit, unless a hash word labels it. Hex is
    otherwise left alone because hashes are hex too.
 3. **High-entropy tokens** — what is left: a run of at least
    :data:`ENTROPY_MIN_LENGTH` token characters that mixes upper case, lower
@@ -62,7 +64,7 @@ MARKER = "[REDACTED:{kind}]"
 _MARKER_PREFIX = "[REDACTED:"
 
 #: Bump whenever a pattern, threshold or exemption below changes what is kept.
-REDACTION_VERSION = "3"
+REDACTION_VERSION = "4"
 
 #: Shortest token the entropy layer considers. Shorter random-looking ids
 #: (Anthropic ``toolu_…``, request ids) are common in transcripts and harmless.
@@ -103,8 +105,8 @@ _PEM_RE = re.compile(
     r"|(?:[ \t]*\r?\n?[ \t]*[A-Za-z0-9+/=]{16,})*)",
     re.S,
 )
-# ``scheme://user:password@host``. The password part must be present: a bare
-# ``https://token@github.com`` is caught by the provider patterns instead.
+# ``scheme://user:password@host``. A bare ``https://token@github.com`` is
+# :data:`_URL_TOKEN_USER_RE`'s.
 # Like :func:`neura.telemetry.git_context.strip_userinfo`, the userinfo runs to
 # the **last** ``@`` that is followed by a host: generated passwords carry
 # unencoded ``/ + @ # ?``, and stopping at the first one leaks the rest. The
@@ -115,6 +117,13 @@ _URL_USERINFO_RE = re.compile(
     r"(?P<scheme>\b[a-zA-Z][a-zA-Z0-9+.\-]{1,20}://)(?P<user>[^\s:/'\"`<>]{0,256}):"
     r"(?P<password>[^\s'\"`<>]{1,512})@"
     r"(?=(?>[A-Za-z0-9._\-\[\]]{1,253})(?::\d{1,5})?(?![A-Za-z0-9\-\[\]@:]))"
+)
+# ``scheme://<token>@host``: userinfo that is only a token (a 40-hex GitHub
+# OAuth token, a URL-safe token, a Sentry DSN key). Only credential-shaped
+# users count (:func:`_url_token_user`): ``git@`` and ``alice@`` are names.
+_URL_TOKEN_USER_RE = re.compile(
+    r"(?P<scheme>\b[a-zA-Z][a-zA-Z0-9+.\-]{1,20}://)(?P<user>[A-Za-z0-9._~\-]{16,256})@"
+    r"(?=[A-Za-z0-9\[])"
 )
 # ``host:8080/path@x`` — a port, not a password, in front of a path ``@``.
 _PORT_THEN_PATH_RE = re.compile(r"^\d{1,5}(?:[/?#]|$)")
@@ -136,12 +145,17 @@ _AUTH_HEADER_RE = re.compile(
 )
 # ``Cookie:`` / ``Set-Cookie:`` headers and curl's ``-b`` / ``--cookie``: the
 # value is split into ``name=value`` pairs and session-named ones redacted.
+# ``-b`` only counts after ``curl`` on the same line (``git checkout -b x`` is
+# a branch), and an unquoted ``-b`` value ends at whitespace.
 _COOKIE_RE = re.compile(
     r"(?P<prefix>(?:\b(?i:set-cookie|cookie)\\?[\"']?\s*:\s*"
     r"|(?<![\w-])(?:-b|--cookie)(?:\s+|=))\\?[\"']?)"
     r"(?P<value>[^\r\n\"'\\]{1,8192})"
 )
 _COOKIE_PAIR_RE = re.compile(r"(?P<lead>\s*)(?P<name>[^=;\s]{1,128})=(?P<value>[^;]*)")
+#: How far back on its line a ``-b`` / ``--cookie`` flag looks for ``curl``.
+CURL_CONTEXT_CHARS = 512
+_WS_RE = re.compile(r"\s")
 _SESSION_COOKIE_RE = re.compile(r"sess|(?:^|[-_.])sid$|^sid|token|auth|jwt|remember", re.I)
 # Credentials passed on a command line. Bare ``-p<pw>`` is left out: it is a
 # port flag as often as a password one. A flag starts a word (``--x``, not
@@ -187,6 +201,13 @@ _PROVIDER_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("perplexity_key", re.compile(r"\bpplx-[A-Za-z0-9]{40,}\b")),
     ("tavily_key", re.compile(r"\btvly-(?:[a-z]{2,8}-)?[A-Za-z0-9]{20,}\b")),
     ("vault_token", re.compile(r"\bhv[sbr]\.[A-Za-z0-9_\-]{20,}")),
+    ("daytona_key", re.compile(r"\bdtn_[0-9a-f]{32,}\b")),
+    ("stripe_webhook_secret", re.compile(r"\bwhsec_[A-Za-z0-9]{24,}\b")),
+    ("google_oauth_secret", re.compile(r"\bGOCSPX-[A-Za-z0-9_\-]{20,}")),
+    (
+        "infisical_token",
+        re.compile(r"\bst\.[0-9a-f\-]{36}\.[0-9a-f]{32}\.[0-9a-f]{32}\b"),
+    ),
     # Modal ``ak-`` token ids / ``as-`` secrets; a digit and a letter are
     # required so kebab-case words survive.
     (
@@ -228,7 +249,9 @@ _ASSIGN_RE = re.compile(
     # A name starts a token run (``X-API-Key``), so ``a-a-a-…`` is not
     # re-scanned from every segment.
     r"(?P<name>(?<![A-Za-z0-9_\-])(?:" + _SECRET_NAME + r"))"
-    r"(?P<q1>\\?[\"']?)(?P<sep>\s*(?::=|[:=])\s*)"
+    # ``config["password"] =`` closes a subscript; ``**Password:** x`` /
+    # ``**Password**: x`` wrap the name in markdown emphasis.
+    r"(?P<q1>\\?[\"']?\]?\*{0,3})(?P<sep>\s*(?::=|[:=])(?:\*{1,3}(?=\s))?\s*)"
     rf"(?:\\\"(?P<eq>(?:[^\\\"\n]|\\[^\"\n]){{0,{MAX_QUOTED_VALUE}}})\\\""
     rf"|\"(?P<dq>[^\"\n]{{0,{MAX_QUOTED_VALUE}}})\""
     rf"|'(?P<sq>[^'\n]{{0,{MAX_QUOTED_VALUE}}})'"
@@ -245,10 +268,10 @@ _DOTTED_PATH_RE = re.compile(r"^[A-Za-z_$][A-Za-z_$]*(?:\.[A-Za-z_$][A-Za-z_$]*)
 _CODE_SEGMENT = r"(?:[A-Za-z_$][A-Za-z_$]*|[a-z_$][a-z0-9_$]*)"
 _CODE_PATH_RE = re.compile(rf"^{_CODE_SEGMENT}(?:\.{_CODE_SEGMENT})+$")
 # ``get_token()``, ``fetch(url)``, ``config["key"]``: a callee / container name
-# then the call or subscript, which may be cut short at a quote
-# (``config[`` from ``config["key"]``) and followed only by closing punctuation.
-_CALL_RE = re.compile(r"^[A-Za-z_][\w.]*\((?:.*\))?[)\]},;.]*$", re.S)
-_SUBSCRIPT_RE = re.compile(r"^[A-Za-z_][\w.]*\[(?:.*\])?[)\]},;.]*$", re.S)
+# then the call or subscript (:func:`_is_call_or_subscript`).
+_CALLEE_RE = re.compile(r"[A-Za-z_][\w.]*(?P<open>[(\[])")
+_CLOSER = {"(": ")", "[": "]"}
+_CLOSING_PUNCT = ")]},;."
 # ``camelCase`` / ``PascalCase``: a lower-case letter followed by an upper-case one.
 _HUMP_RE = re.compile(r"[a-z][A-Z]")
 #: Trailing punctuation an unquoted value is not allowed to end with.
@@ -313,11 +336,22 @@ def _is_code_expression(value: str) -> bool:
     contains ``(``, ``[`` or ``.`` (``P@ss(w0rd)V5q7``, ``Correct.Horse.V5q7``)
     is a literal.
     """
-    return (
-        _CALL_RE.match(value) is not None
-        or _SUBSCRIPT_RE.match(value) is not None
-        or _DOTTED_PATH_RE.match(value) is not None
-    )
+    return _is_call_or_subscript(value) or _DOTTED_PATH_RE.match(value) is not None
+
+
+def _is_call_or_subscript(value: str) -> bool:
+    """``name(…)`` / ``name[…]``, followed only by closing punctuation.
+
+    The call may be cut short at a quote (``config[`` from ``config["key"]``).
+    Otherwise its closer must sit in the closing run that ends the value.
+    Linear: a backtracking regex for this is quadratic on ``f[]]]]…!``.
+    """
+    m = _CALLEE_RE.match(value)
+    if m is None:
+        return False
+    rest = value[m.end() :]
+    body = rest.rstrip(_CLOSING_PUNCT)
+    return body == "" or _CLOSER[m.group("open")] in rest[len(body) :]
 
 
 def _is_identifier_reference(value: str) -> bool:
@@ -406,7 +440,7 @@ def _assignment(m: re.Match[str]) -> str | None:
         return None
     if weak and not _credential_shaped(name, value):
         return None
-    if _keeps_unquoted(name, m.group("sep"), raw, value):
+    if _keeps_unquoted(name, m.group("sep").replace("*", ""), raw, value):
         return None
     return f"{head}{_marker('secret_assignment')}{tail}"
 
@@ -414,6 +448,19 @@ def _assignment(m: re.Match[str]) -> str | None:
 def _url_userinfo(m: re.Match[str]) -> str | None:
     password = m.group("password")
     if _is_placeholder(password) or _PORT_THEN_PATH_RE.match(password):
+        return None
+    return f"{m.group('scheme')}{_marker('url_credentials')}@"
+
+
+def _url_token_user(m: re.Match[str]) -> str | None:
+    user = m.group("user")
+    hex_key = len(user) >= 32 and _STRICT_HEX_RE.match(user) is not None
+    mixed = (
+        any(c.isdigit() for c in user)
+        and any(c.isupper() for c in user)
+        and any(c.islower() for c in user)
+    )
+    if not (hex_key or mixed) or _is_placeholder(user):
         return None
     return f"{m.group('scheme')}{_marker('url_credentials')}@"
 
@@ -491,7 +538,16 @@ def _redact_cookies(text: str, kinds: Counter[str]) -> str:
         return f"{p.group('lead')}{p.group('name')}={_marker('session_cookie')}"
 
     def header(m: re.Match[str]) -> str:
-        return m.group("prefix") + _COOKIE_PAIR_RE.sub(pair, m.group("value"))
+        prefix, value, rest = m.group("prefix"), m.group("value"), ""
+        if prefix.startswith("-"):
+            text, start = m.string, m.start()
+            line_start = text.rfind("\n", max(0, start - CURL_CONTEXT_CHARS), start) + 1
+            if "curl" not in text[max(line_start, start - CURL_CONTEXT_CHARS) : start]:
+                return m.group(0)
+            ws = _WS_RE.search(value) if not prefix.endswith(("'", '"')) else None
+            if ws is not None:
+                value, rest = value[: ws.start()], value[ws.start() :]
+        return prefix + _COOKIE_PAIR_RE.sub(pair, value) + rest
 
     return _COOKIE_RE.sub(header, text)
 
@@ -503,6 +559,10 @@ def _redact_cookies(text: str, kinds: Counter[str]) -> str:
 _HEX64_RE = re.compile(r"(?<![0-9A-Za-z_\-])[0-9a-fA-F]{64}(?![0-9A-Za-z_\-])")
 #: How far before a hex run a credential word may be.
 HEX_CONTEXT_CHARS = 40
+#: A unit this short (characters, words) that holds a bare 64-hex run is a
+#: pasted token (``use this <hex64>``), not prose quoting a digest.
+SHORT_UNIT_CHARS = 400
+SHORT_UNIT_WORDS = 12
 _CREDENTIAL_WORD_RE = re.compile(
     r"(?<![a-z])(?:token|key|bearer|secret|api|auth|neura|password|passwd|pwd|credential)s?"
     r"(?![a-z])",
@@ -515,19 +575,36 @@ _MARKER_RE = re.compile(r"\[REDACTED:[a-z_]+\]")
 
 
 def _hex_secret(m: re.Match[str]) -> str | None:
-    """A 64-hex run counts when a credential word, not a hash word, precedes it.
+    """A 64-hex run counts unless a hash word precedes it.
 
-    Trade-off: ``my api token <hex64>`` is redacted, ``sha256: <hex64>`` and a
-    bare digest are kept; a hash introduced as ``the key is <hex64>`` is
-    redacted too (losing a digest is cheaper than leaking a token).
+    It counts when a credential word precedes it on its line, when it stands
+    alone on its line, or when the whole unit is a short paste
+    (``use this <hex64>``). Trade-off: ``my api token <hex64>`` and a pasted
+    token are redacted, ``sha256: <hex64>`` and a digest quoted in longer
+    prose are kept; a hash introduced as ``the key is <hex64>`` is redacted
+    too (losing a digest is cheaper than leaking a token).
     """
     text = m.string
-    start = m.start()
-    line_start = text.rfind("\n", 0, start) + 1
-    window = _MARKER_RE.sub(" ", text[max(line_start, start - HEX_CONTEXT_CHARS) : start])
-    if _CREDENTIAL_WORD_RE.search(window) is None or _HASH_WORD_RE.search(window):
+    start, end = m.start(), m.end()
+    before = _MARKER_RE.sub(" ", text[max(0, start - HEX_CONTEXT_CHARS) : start])
+    # A hash word on the line above still labels a digest on a line of its own.
+    if _HASH_WORD_RE.search(before):
         return None
-    return _marker("hex_token")
+    nl = before.rfind("\n")
+    line_before = before[nl + 1 :]
+    if _CREDENTIAL_WORD_RE.search(line_before):
+        return _marker("hex_token")
+    after = text[end : end + HEX_CONTEXT_CHARS]
+    nl_after = after.find("\n")
+    starts_line = (nl != -1 or start <= HEX_CONTEXT_CHARS) and not line_before.strip()
+    ends_line = (nl_after != -1 or end + HEX_CONTEXT_CHARS >= len(text)) and not after[
+        : len(after) if nl_after == -1 else nl_after
+    ].strip()
+    if starts_line and ends_line:
+        return _marker("hex_token")
+    if len(text) <= SHORT_UNIT_CHARS and len(text.split()) <= SHORT_UNIT_WORDS:
+        return _marker("hex_token")
+    return None
 
 
 # ---------------------------------------------------------------- entropy layer
@@ -599,6 +676,7 @@ def redact(text: str | None) -> Redaction:
         out = _apply(out, _PEM_RE, kinds, "private_key")
     if "://" in out:
         out = _apply(out, _URL_USERINFO_RE, kinds, "url_credentials", _url_userinfo)
+        out = _apply(out, _URL_TOKEN_USER_RE, kinds, "url_credentials", _url_token_user)
     if "eyJ" in out:
         out = _apply(out, _JWT_RE, kinds, "jwt")
     lowered = out.lower()

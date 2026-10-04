@@ -68,6 +68,30 @@ def claude_assistant(*blocks: dict, **extra: Any) -> dict:
     }
 
 
+def claude_queued(prompt: Any, *, mode: str = "prompt", origin: Any = None) -> dict:
+    """A prompt typed while a turn runs, shaped like a real transcript line."""
+    attachment: dict[str, Any] = {
+        "type": "queued_command",
+        "prompt": prompt,
+        "source_uuid": "1f62fcb1-93bc-4e4e-9a6c-87bfb8da13ef",
+        "commandMode": mode,
+        "timestamp": "2026-09-07T15:44:16.749Z",
+    }
+    if origin is not None:
+        attachment["origin"] = origin
+    return {
+        "parentUuid": "99a731be-cfea-48fe-8427-9973f81d5850",
+        "isSidechain": False,
+        "type": "attachment",
+        "attachment": attachment,
+        "uuid": "00000000-0000-0000-0000-0000000000a3",
+        "sessionId": "5a40f74c-ef5c-4d17-a4f7-72c8e1aefa15",
+    }
+
+
+HUMAN = {"kind": "human"}
+
+
 def codex_line(kind: str, inner: dict) -> dict:
     return {"timestamp": "2026-10-02T10:15:33.443Z", "type": kind, "payload": inner}
 
@@ -128,6 +152,54 @@ class TestClaude:
 
     def test_meta_line_dropped(self) -> None:
         assert extract_units("user_message", claude_user("x", isMeta=True), CLAUDE) == []
+
+    def test_queued_human_prompt_is_kept(self) -> None:
+        """Review round 3: a prompt typed mid-turn exists only as an attachment."""
+        payload = claude_queued("base your branch off of staging please", origin=HUMAN)
+        assert extract_units("attachment", payload, CLAUDE) == [
+            ("human", "base your branch off of staging please")
+        ]
+
+    def test_queued_prompt_blocks_are_joined(self) -> None:
+        payload = claude_queued(
+            [{"type": "text", "text": "first"}, {"type": "image"}, {"type": "text", "text": "two"}],
+            origin=HUMAN,
+        )
+        assert extract_units("attachment", payload, CLAUDE) == [("human", "first\n\ntwo")]
+
+    def test_queued_slash_command(self) -> None:
+        text = "<command-name>/review</command-name><command-args>the diff</command-args>"
+        payload = claude_queued(text, origin=HUMAN)
+        assert extract_units("attachment", payload, CLAUDE) == [("human", "/review the diff")]
+
+    def test_queued_prompt_is_redacted(self) -> None:
+        units = project_event("attachment", claude_queued(f"push with {GHP}", origin=HUMAN), CLAUDE)
+        assert [(u.speaker, u.text, u.redaction_hits) for u in units] == [
+            ("human", "push with [REDACTED:github_token]", 1)
+        ]
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            claude_queued("<task-notification>done</task-notification>", mode="task-notification"),
+            claude_queued(
+                "<task-notification>done</task-notification>",
+                mode="task-notification",
+                origin={"kind": "task-notification", "producer": "session-task"},
+            ),
+            claude_queued("hello from a peer", origin={"kind": "peer"}),
+            claude_queued("no origin recorded"),
+            claude_queued("<system-reminder>ctx</system-reminder>", origin=HUMAN),
+            claude_queued("   ", origin=HUMAN),
+            {"type": "attachment", "attachment": {"type": "hook_success", "stdout": "ok"}},
+        ],
+    )
+    def test_other_attachments_dropped(self, payload: dict) -> None:
+        assert extract_units("attachment", payload, CLAUDE) == []
+
+    def test_queued_prompt_in_a_child_session_dropped(self) -> None:
+        payload = claude_queued("keep going", origin=HUMAN)
+        assert extract_units("attachment", payload, CLAUDE_CHILD) == []
 
     def test_non_external_user_type_dropped(self) -> None:
         payload = claude_user("hook output")
@@ -534,7 +606,7 @@ class TestRuleVersion:
         ``looks_like_system_prompt``). An edit there for another feature still
         changes stored attribution, so it must re-project stored sessions.
         """
-        assert (EXTRACTION_VERSION, extraction_fingerprint()) == ("2", "e2530484186bd328")
+        assert (EXTRACTION_VERSION, extraction_fingerprint()) == ("3", "77e8fcdf379b6e6d")
 
     def test_speakers_match_the_migration_check(self) -> None:
         root = Path(__file__).resolve().parents[1]
