@@ -947,3 +947,28 @@ async def test_search_transcripts_titles_families_by_their_digest(mcp: Any) -> N
         "snippet": "Repair the alembic head",
         "highlights": [[11, 7]],
     }
+
+
+async def test_search_transcripts_digest_only_link_carries_the_digests_words(mcp: Any) -> None:
+    """A family matching only in its digest has no match: its link reads the digest."""
+    from neura.db.repositories.telemetry_session_text_repo import FamilyDigest
+
+    found = _family_result()
+    found.hits[0].matches = []
+    found.hits[0].digest = FamilyDigest(
+        title="Repair the alembic head",
+        outcome="shipped",
+        matched=True,
+        snippet="Repair the alembic head",
+        highlights=[(11, 7)],
+    )
+    text = AsyncMock()
+    text.search_families.return_value = found
+    fn = _tool(mcp, "search_transcripts")
+    ctx = _ctx(session_text=text, sessions=_sessions_repo(), user_repo=_users())
+    with _install_scope(auth=_user_auth(), ctx=ctx):
+        result = await fn(query="alembic -wip")
+    assert "error" not in result, result
+    (hit,) = result["hits"]
+    assert hit["matches"] == []
+    assert hit["url"] == "https://neura.abhirupghosh.com/transcripts/root?q=alembic"

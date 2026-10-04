@@ -290,7 +290,7 @@ def _link_q(match: Any, query: str) -> str:
     """
     from neura.db.repositories.telemetry_session_text_repo import link_query
 
-    return link_query(match.snippet, [(h.offset, h.length) for h in match.highlights], query)
+    return link_query(match.snippet or "", [(h.offset, h.length) for h in match.highlights], query)
 
 
 def _parse_search_instant(
@@ -2794,9 +2794,13 @@ def _build_mcp() -> MCPServer:
         hits = []
         for hit in found.hits:
             session = hit.session
-            # The family link opens the root: carry its best match's words.
-            lead = next((m for m in hit.matches if m.is_root), None) or next(
-                iter(hit.matches), None
+            # The family link opens the root: carry its best match's words. A
+            # family matching only in its digest has no match, so it carries
+            # the digest's highlighted words.
+            lead = (
+                next((m for m in hit.matches if m.is_root), None)
+                or next(iter(hit.matches), None)
+                or (hit.digest if hit.digest is not None and hit.digest.snippet else None)
             )
             hits.append(
                 {
