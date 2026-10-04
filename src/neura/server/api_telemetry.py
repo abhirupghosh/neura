@@ -123,11 +123,13 @@ from neura.telemetry.commits import CommitRecord, normalize_commit
 from neura.telemetry.derivation.event import codex_output_error_type
 from neura.telemetry.git_context import normalize_root_path, parse_remote
 from neura.telemetry.payload_redaction import redact_value
+from neura.telemetry.redacted_cut import drop_partial_token, redact_head
 from neura.telemetry.redaction import redact_text
 from neura.telemetry.repo_derivation import REPO_KEY_NONE_SENTINEL
 from neura.telemetry.repo_matcher import RegistryIndex, build_registry_index, match
 from neura.telemetry.resume import infer_session_resume
 from neura.telemetry.session_text import Speaker
+from neura.telemetry.transcript_types import TelemetryTool, TranscriptScope
 
 log = structlog.get_logger(__name__)
 
@@ -336,7 +338,6 @@ _SESSION_FACT_KEYS = (
 )
 _SpeakerParam = Annotated[TelemetrySpeaker | None, Query()]
 # Whose transcripts a read covers (D2: the team's are readable by anyone).
-TranscriptScope = Literal["mine", "team"]
 _TranscriptScopeParam = Annotated[
     TranscriptScope,
     Query(description="mine = the caller's own sessions; team = every user's."),
@@ -919,11 +920,9 @@ TelemetryEventType = Literal[
 ]
 _KNOWN_TELEMETRY_EVENT_TYPES = frozenset(get_args(TelemetryEventType))
 
-# DB-side source of truth is the ``ck_telemetry_sessions_tool`` CHECK in
-# ``db/migrations_telemetry/versions/008_chat_network.py`` (``_TOOLS``).
-# Keep the two in sync: an unlisted value used to reach asyncpg and raise
-# CheckViolation → HTTP 500, which a retrying daemon replays forever.
-TelemetryTool = Literal["claude", "codex", "grok", "cursor", "devin"]
+# ``TelemetryTool`` (neura.telemetry.transcript_types) mirrors the DB's
+# ``ck_telemetry_sessions_tool`` CHECK: an unlisted value used to reach asyncpg
+# and raise CheckViolation → HTTP 500, which a retrying daemon replays forever.
 _KNOWN_TELEMETRY_TOOLS = frozenset(get_args(TelemetryTool))
 
 # Same contract, sibling axis. ``SessionEdgeUpload.rel`` is a free-form
@@ -1252,18 +1251,21 @@ def _team_reader(request: Request) -> str:
     return user_id
 
 
-def _owner_filter(caller_id: str, *, scope: str, user_id: str | None) -> str | None:
+def _owner_filter(caller_id: str, *, scope: TranscriptScope, user_id: str | None) -> str | None:
     """Resolve a transcript read's ``scope`` + ``user_id`` to an owner filter.
 
     ``mine`` is the caller's own sessions (naming anybody else is a 400 —
     never a silent swap); ``team`` is everybody's, narrowed to ``user_id``
-    when one is given. ``None`` means no owner predicate.
+    when one is given. ``None`` means no owner predicate. Any other value is
+    a programming error, never a silent widening to the team.
     """
     if scope == "mine":
         if user_id and user_id != caller_id:
             raise HTTPException(400, "scope=mine cannot name another user_id")
         return caller_id
-    return user_id or None
+    if scope == "team":
+        return user_id or None
+    raise ValueError(f"Unknown transcript scope: {scope!r}")
 
 
 async def _readable_session(request: Request, session_id: str) -> dict[str, Any]:
@@ -1651,6 +1653,22 @@ def _row_to_session_summary(
     )
 
 
+def _trim_truncation_preview(payload: Any) -> Any:
+    """An oversized event's marker with its preview's cut-off token dropped.
+
+    Markers stored before ingest redacted the preview first were cut raw at
+    :data:`_TRUNCATION_PREVIEW_CHARS`; a secret straddling that cut is too
+    short for its pattern, so read-time redaction alone would show its
+    prefix. A preview at the cut length loses its trailing token run.
+    """
+    if not isinstance(payload, dict) or payload.get("_neura_truncated") is not True:
+        return payload
+    preview = payload.get("_neura_truncated_preview")
+    if not isinstance(preview, str) or len(preview) < _TRUNCATION_PREVIEW_CHARS:
+        return payload
+    return {**payload, "_neura_truncated_preview": drop_partial_token(preview)}
+
+
 def _row_to_event(
     row: dict[str, Any],
     *,
@@ -1658,7 +1676,7 @@ def _row_to_event(
     branch: Literal["active", "abandoned"] = "active",
     fork_id: str | None = None,
 ) -> EventRow:
-    payload = row.get("payload") or {}
+    payload = _trim_truncation_preview(row.get("payload") or {})
     if payload_mode == "summary":
         payload = _summarize_event_payload(row["type"], payload)
     # Team-readable (D2): every viewer, the owner included, gets the payload
@@ -1710,13 +1728,9 @@ def _truncate_summary_text(value: str, max_chars: int = MAX_SUMMARY_TEXT_CHARS) 
     """
     if len(value) <= max_chars:
         return value
-    head = value[: max_chars + SUMMARY_REDACT_LOOKAHEAD_CHARS]
-    if len(head) < len(value):
-        edge = max(head.rfind(" "), head.rfind("\n"), head.rfind("\t"))
-        if edge >= max_chars:
-            head = head[:edge]
-    redacted = redact_text(head)
-    if len(redacted) <= max_chars and len(head) == len(value):
+    redacted = redact_head(value, max_chars, SUMMARY_REDACT_LOOKAHEAD_CHARS)
+    whole = len(value) <= max_chars + SUMMARY_REDACT_LOOKAHEAD_CHARS
+    if len(redacted) <= max_chars and whole:
         return redacted
     return redacted[: max_chars - 3] + "..."
 
@@ -1904,24 +1918,43 @@ def _edit_diff_preview(value: Any) -> str | None:
     if not old and not new:
         return None
 
+    # Counted on the raw strings, exactly as ``_edit_churn`` counts them.
+    removed_total = old.count("\n") + 1 if old else 0
+    added_total = new.count("\n") + 1 if new else 0
+    # Redacted BEFORE the ``-`` / ``+`` prefix goes on: a prefix glued to a
+    # column-0 ``DB_PASSWORD=…`` defeats the assignment rule's name boundary,
+    # so redacting the joined hunk afterwards would let the old value through.
+    # Each side is redacted whole (bounded past what the preview can show),
+    # so a multi-line secret is judged as one.
+    removed = _diff_side_lines(old)
+    added = _diff_side_lines(new)
     lines: list[str] = []
-    removed = old.split("\n") if old else []
-    added = new.split("\n") if new else []
     budget = MAX_DIFF_PREVIEW_LINES
     # Split evenly rather than first-come: a big deletion followed by a small
     # insertion would otherwise spend the whole budget on the removals and
     # show none of what replaced them, which is the half a reader came for.
-    old_budget = min(len(removed), max(1, budget // 2)) if added else min(len(removed), budget)
+    old_budget = (
+        min(removed_total, max(1, budget // 2)) if added_total else min(removed_total, budget)
+    )
     new_budget = budget - old_budget
-    for line in removed[:old_budget]:
+    shown_removed = removed[:old_budget]
+    for line in shown_removed:
         lines.append(f"-{line}")
-    if len(removed) > old_budget:
-        lines.append(f"… {len(removed) - old_budget} more removed lines")
-    for line in added[:new_budget]:
+    if removed_total > len(shown_removed):
+        lines.append(f"… {removed_total - len(shown_removed)} more removed lines")
+    shown_added = added[:new_budget]
+    for line in shown_added:
         lines.append(f"+{line}")
-    if len(added) > new_budget:
-        lines.append(f"… {len(added) - new_budget} more added lines")
+    if added_total > len(shown_added):
+        lines.append(f"… {added_total - len(shown_added)} more added lines")
     return _truncate_summary_text("\n".join(lines), MAX_DIFF_PREVIEW_CHARS)
+
+
+def _diff_side_lines(text: str) -> list[str]:
+    """One side of an edit, redacted, as lines (empty side → no lines)."""
+    if not text:
+        return []
+    return redact_head(text, MAX_DIFF_PREVIEW_CHARS, SUMMARY_REDACT_LOOKAHEAD_CHARS).split("\n")
 
 
 def _summarize_tool_input(value: Any) -> str | None:
@@ -2722,8 +2755,14 @@ def _bound_event_payload(ev: EventUpload, *, limit: int) -> tuple[EventUpload, i
     marker["_neura_truncated"] = True
     marker["_neura_original_bytes"] = len(encoded) if encoded is not None else -1
     marker["_neura_truncated_at"] = limit
+    # Redacted before the cut (team-readable, D2): a token straddling it would
+    # otherwise be stored too short for its pattern and leak its prefix.
     marker["_neura_truncated_preview"] = (
-        encoded[:_TRUNCATION_PREVIEW_CHARS] if encoded is not None else ""
+        redact_head(encoded, _TRUNCATION_PREVIEW_CHARS, SUMMARY_REDACT_LOOKAHEAD_CHARS)[
+            :_TRUNCATION_PREVIEW_CHARS
+        ]
+        if encoded is not None
+        else ""
     )
     return (
         ev.model_copy(update={"payload": marker}),
@@ -3618,6 +3657,12 @@ async def list_sessions(
     return body
 
 
+#: Deepest family a search cursor may page to. Relevance pages that deep are
+#: noise; past it a crafted cursor would reach Postgres' bigint ``OFFSET``
+#: bound and surface as a 500 rather than a 400.
+MAX_SEARCH_OFFSET = 10_000
+
+
 def _encode_offset_cursor(offset: int) -> str:
     raw = json.dumps({"o": offset}, separators=(",", ":")).encode()
     return base64.urlsafe_b64encode(raw).decode().rstrip("=")
@@ -3638,6 +3683,8 @@ def _decode_offset_cursor(cursor: str) -> int:
         raise ValueError(f"Invalid cursor: {e}") from None
     if offset < 0:
         raise ValueError("Invalid cursor: negative offset")
+    if offset > MAX_SEARCH_OFFSET:
+        raise ValueError("Invalid cursor: offset too large")
     return offset
 
 
@@ -3651,12 +3698,12 @@ async def search_session_families(
     *,
     caller_id: str,
     query: str,
-    scope: str = "team",
+    scope: TranscriptScope = "team",
     owner_id: str | None = None,
     repo_key: str | None = None,
     branch: str | None = None,
-    tool: str | None = None,
-    speakers: list[str] | None = None,
+    tool: TelemetryTool | None = None,
+    speakers: list[Speaker] | None = None,
     since: datetime | None = None,
     until: datetime | None = None,
     has_pr: bool = False,
@@ -3782,7 +3829,7 @@ async def search_session_messages(
         default=None, description=f"Repo name, or ``{REPO_KEY_NONE_SENTINEL}`` for unattributed."
     ),
     branch: str | None = Query(default=None, max_length=255),
-    tool: str | None = Query(default=None, max_length=32),
+    tool: Annotated[TelemetryTool | None, Query()] = None,
     speaker: Annotated[list[SessionTextSpeaker] | None, Query()] = None,
     from_: _SearchFromParam = None,
     to: _SearchToParam = None,
@@ -3836,7 +3883,9 @@ async def list_team(request: Request) -> TeamResponse:
     _team_reader(request)
     repo = getattr(_ctx(request), "user_repo", None)
     if repo is None:
-        return TeamResponse(members=[])
+        # Not "a team with no members" either: a 200 would be cached by the
+        # reader as an empty Person facet.
+        raise HTTPException(503, "Team members are unavailable")
     try:
         rows = await repo.list_active_profiles()
     except Exception:

@@ -141,3 +141,78 @@ def test_provider_token_under_a_structural_key_is_redacted() -> None:
     # The entropy / lone-hex layers still skip structural values.
     assert redacted["sha256"] == SHA256
     assert hits == 2
+
+
+def test_a_map_under_a_secret_named_key_inherits_its_name() -> None:
+    """``{"api_keys": {"github": …}}`` is ``API_KEYS_GITHUB=…`` in structured form."""
+    payload = {
+        "api_keys": {"github": "abc123def4567890ghijkLMN", "type": "personal_access"},
+        "secrets": {"prod": {"db": "Hunter2pass99xx"}},
+    }
+
+    redacted, hits = redact_payload(payload)
+
+    assert redacted["api_keys"]["github"] == "[REDACTED:secret_assignment]"
+    assert redacted["secrets"]["prod"]["db"] == "[REDACTED:secret_assignment]"
+    # A structural child is not judged by the parent's name.
+    assert redacted["api_keys"]["type"] == "personal_access"
+    assert hits == 2
+
+
+def test_header_named_keys_are_judged_as_header_lines() -> None:
+    payload = {
+        "headers": {
+            "Authorization": "Token 9f8e7d6c5b4a39281706aBcD",
+            "proxy-authorization": "Basic dXNlcjpodW50ZXIycGFzczk5",
+            "Cookie": "sessionid=q8w7e6r5t4y3u2i1o0pA; theme=dark",
+            "Accept": "application/json",
+        },
+        "set-cookie": ["sid=q8w7e6r5t4y3u2i1o0pA; Path=/; HttpOnly", "theme=dark; Path=/"],
+    }
+
+    redacted, hits = redact_payload(payload)
+    serialized = json.dumps(redacted)
+
+    for secret in ("9f8e7d6c5b4a39281706aBcD", "dXNlcjpodW50ZXIycGFzczk5", "q8w7e6r5t4y3u2i1o0pA"):
+        assert secret not in serialized
+    # Only the credential goes; the header's shape and its harmless parts stay.
+    assert redacted["headers"]["Authorization"].startswith("Token [REDACTED:")
+    assert redacted["headers"]["Cookie"].endswith("; theme=dark")
+    assert redacted["headers"]["Accept"] == "application/json"
+    assert redacted["set-cookie"][1] == "theme=dark; Path=/"
+    assert hits == 4
+
+
+def test_name_value_pairs_judge_value_by_their_name() -> None:
+    payload = {
+        "env": [
+            {"name": "DB_PASSWORD", "value": "Hunter2pass99xx"},
+            {"key": "GITHUB_TOKEN", "value": "abc123def4567890ghijkLMN"},
+            {"name": "PATH", "value": "/usr/local/bin:/usr/bin"},
+        ],
+        # A HAR request's headers.
+        "har_headers": [{"name": "authorization", "value": "Bearer abcdefghijklmnop1234"}],
+    }
+
+    redacted, hits = redact_payload(payload)
+
+    assert redacted["env"][0] == {"name": "DB_PASSWORD", "value": "[REDACTED:secret_assignment]"}
+    assert redacted["env"][1]["value"] == "[REDACTED:secret_assignment]"
+    assert redacted["env"][2] == {"name": "PATH", "value": "/usr/local/bin:/usr/bin"}
+    assert redacted["har_headers"][0]["value"].startswith("Bearer [REDACTED:")
+    assert hits == 3
+
+
+def test_structured_secret_shapes_keep_ordinary_values() -> None:
+    """Inheritance and header context do not eat values that are not credentials."""
+    payload = {
+        "credentials": {"mode": "include"},
+        "auth": {"provider": "github", "enabled": True, "scopes": ["repo", "read:org"]},
+        "headers": {"Cookie": "theme=dark; lang=en"},
+        "env": [{"name": "DB_PASSWORD", "value": "${DB_PASSWORD}"}],
+    }
+
+    redacted, hits = redact_payload(payload)
+
+    assert redacted == payload
+    assert hits == 0

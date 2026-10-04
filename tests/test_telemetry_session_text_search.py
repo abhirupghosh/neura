@@ -20,9 +20,12 @@ from typing import Any
 import pytest
 import pytest_asyncio
 
+from neura.db.repositories import telemetry_session_text_repo as text_repo_module
 from neura.db.repositories.telemetry_session_text_repo import (
     HL_START,
     HL_STOP,
+    MAX_TAIL_BATCHES,
+    TAIL_BATCH_SIZE,
     FamilySearchFilters,
     TelemetrySessionTextRepository,
     parse_headline,
@@ -105,12 +108,18 @@ class _StubRepo(TelemetrySessionTextRepository):
         l1: list[dict] | None = None,
         tail: list[dict] | None = None,
         raises: BaseException | None = None,
+        raise_after: int = 0,
+        on_call: Any = None,
     ) -> None:
         self.watermark = watermark
         self.l1 = l1 or []
         self.tail = tail or []
         self.raises = raises
+        #: Calls that succeed before ``raises`` is raised.
+        self.raise_after = raise_after
+        self.on_call = on_call
         self.calls: list[tuple[str, tuple]] = []
+        self.timeouts: list[int] = []
 
     async def projected_seq(self, session_id: str) -> int:
         return self.watermark
@@ -118,7 +127,10 @@ class _StubRepo(TelemetrySessionTextRepository):
     async def _timed(self, statements, *, timeout_ms):  # type: ignore[override]
         (query, args) = statements[0]
         self.calls.append((query, args))
-        if self.raises is not None:
+        self.timeouts.append(timeout_ms)
+        if self.on_call is not None:
+            self.on_call()
+        if self.raises is not None and len(self.calls) > self.raise_after:
             raise self.raises
         if "FROM telemetry_events e" not in query.split("\n")[0]:
             return [self.l1]
@@ -228,32 +240,117 @@ class TestInSessionSplit:
         found = await repo.search_in_session(session_id="s1", query="deploy")
         assert [r["seq"] for r in found.rows] == [2]
 
-    async def test_dropped_tail_rows_do_not_end_the_page_early(self) -> None:
+    async def test_tail_is_paged_by_seq_without_a_text_predicate(self) -> None:
+        """The raw text is never filtered on: only redacted text is matched."""
+        repo = _StubRepo(watermark=-1, tail=[_tail_row(2, "deploy failed")])
+        await repo.search_in_session(session_id="s1", query="deploy")
+        (query, args) = repo.calls[0]
+        assert "ILIKE" not in query
+        assert not any("deploy" in str(arg) for arg in args)
+        assert args[-1] == TAIL_BATCH_SIZE
+
+    async def test_dropped_tail_rows_do_not_end_the_page_early(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         """Raw matches inside secrets are skipped; later real hits still fill the page."""
+        monkeypatch.setattr(text_repo_module, "TAIL_BATCH_SIZE", 2)
         tail = [_tail_row(seq, f"token {GHP}") for seq in range(1, 6)]
         tail += [_tail_row(seq, f"real ghp_ mention {seq}") for seq in (6, 7, 8)]
         repo = _StubRepo(watermark=-1, tail=tail)
         found = await repo.search_in_session(session_id="s1", query="ghp_", limit=2)
         assert [r["seq"] for r in found.rows] == [6, 7]
-        # Batches resumed after the last raw seq read, not after the last hit.
+        # Fixed-size batches, each resuming after the last seq read.
         assert [args[1] for _, args in repo.calls] == [-1, 2, 4, 6]
         assert found.resume_after_seq is None
 
-    async def test_batch_bound_returns_a_resume_cursor(self) -> None:
-        from neura.db.repositories.telemetry_session_text_repo import MAX_TAIL_BATCHES
-
+    async def test_batch_bound_returns_a_resume_cursor(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(text_repo_module, "TAIL_BATCH_SIZE", 3)
         tail = [_tail_row(seq, f"token {GHP}") for seq in range(1, 200)]
         repo = _StubRepo(watermark=-1, tail=tail)
-        found = await repo.search_in_session(session_id="s1", query=GHP[:8], limit=3)
+        found = await repo.search_in_session(session_id="s1", query="nothing here", limit=3)
         assert found.rows == []
+        assert found.scan == "complete"
         assert len(repo.calls) == MAX_TAIL_BATCHES
         assert found.resume_after_seq == 3 * MAX_TAIL_BATCHES
 
-    async def test_l1_row_without_source_event_is_skipped(self) -> None:
-        row = _l1_row(3, "deploy") | {"event_id": None}
-        repo = _StubRepo(watermark=10, l1=[row])
-        found = await repo.search_in_session(session_id="s1", query="deploy")
+    async def test_resume_cursor_is_the_same_for_a_right_and_a_wrong_guess(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A guessed secret prefix must not move the cursor differently from a wrong one."""
+        monkeypatch.setattr(text_repo_module, "TAIL_BATCH_SIZE", 3)
+        tail = [_tail_row(seq, f"token {GHP}") for seq in range(1, 200)]
+        outcomes = []
+        for guess in (GHP[:8], "ghp_ZZZZ"):
+            repo = _StubRepo(watermark=-1, tail=tail)
+            found = await repo.search_in_session(session_id="s1", query=guess, limit=3)
+            outcomes.append(
+                (found.rows, found.scan, found.resume_after_seq, [a[1] for _, a in repo.calls])
+            )
+        assert outcomes[0] == outcomes[1]
+        assert outcomes[0][0] == []
+
+    async def test_one_time_budget_spans_every_tail_batch(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Each batch gets what is left of the request's budget, not a fresh one."""
+        monkeypatch.setattr(text_repo_module, "TAIL_BATCH_SIZE", 3)
+        clock = [1000.0]
+        monkeypatch.setattr(text_repo_module.time, "monotonic", lambda: clock[0])
+
+        def tick() -> None:
+            clock[0] += 1.0  # every statement takes a second
+
+        tail = [_tail_row(seq, "nothing to see") for seq in range(1, 200)]
+        repo = _StubRepo(watermark=-1, tail=tail, on_call=tick)
+        found = await repo.search_in_session(
+            session_id="s1", query="deploy", limit=3, timeout_ms=2_500
+        )
+        assert repo.timeouts == [2_500, 1_500, 500]
+        # Out of budget: the page comes back with a cursor past what was scanned.
         assert found.rows == []
+        assert found.scan == "complete"
+        assert found.resume_after_seq == 9
+
+    async def test_budget_spent_before_the_tail_moves_is_a_timeout(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """No progress to resume from: a timeout, never the caller's own cursor back."""
+        monkeypatch.setattr(text_repo_module, "MIN_BATCH_BUDGET_MS", 10_000)
+        repo = _StubRepo(watermark=-1, tail=[_tail_row(3, "deploy")])
+        found = await repo.search_in_session(session_id="s1", query="deploy", timeout_ms=5_000)
+        assert repo.calls == []
+        assert found.scan == "timed_out"
+        assert found.resume_after_seq is None
+
+    async def test_rows_found_before_a_timeout_are_served(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(text_repo_module, "TAIL_BATCH_SIZE", 2)
+        tail = [_tail_row(1, "deploy one"), _tail_row(2, "unrelated")]
+        tail += [_tail_row(seq, "deploy again") for seq in range(3, 9)]
+        repo = _StubRepo(
+            watermark=-1,
+            tail=tail,
+            raises=QueryCanceledError("canceling statement"),
+            raise_after=1,
+        )
+        found = await repo.search_in_session(session_id="s1", query="deploy", limit=10)
+        assert found.scan == "timed_out"
+        assert [r["seq"] for r in found.rows] == [1]
+        # Resumes past the batch that completed, not from the start.
+        assert found.resume_after_seq == 2
+
+    async def test_timeout_inside_l1_does_not_skip_past_the_watermark(self) -> None:
+        repo = _StubRepo(
+            watermark=10,
+            tail=[_tail_row(12, "deploy")],
+            raises=QueryCanceledError("canceling statement"),
+        )
+        found = await repo.search_in_session(session_id="s1", query="deploy")
+        assert found.scan == "timed_out"
+        assert found.resume_after_seq is None
 
     async def test_timeout_is_reported_not_raised(self) -> None:
         repo = _StubRepo(watermark=10, raises=QueryCanceledError("canceling statement"))

@@ -12,7 +12,7 @@ import re
 from typing import Any, Literal
 from urllib.parse import urlparse
 
-from neura.telemetry.redaction import redact_text
+from neura.telemetry.redacted_cut import redact_head
 
 SessionKind = Literal["human_root", "spawned_subagent", "workflow_run", "workflow_agent"]
 Speaker = Literal[
@@ -541,12 +541,7 @@ def preview(text: str | None, n: int = SUBJECT_PREVIEW_CHARS) -> str:
     """
     if not text:
         return ""
-    head = text[: n + PREVIEW_REDACT_LOOKAHEAD_CHARS]
-    if len(head) < len(text):
-        edge = max(head.rfind(" "), head.rfind("\n"), head.rfind("\t"))
-        if edge >= n:
-            head = head[:edge]
-    return " ".join(redact_text(head).split())[:n]
+    return " ".join(redact_head(text, n, PREVIEW_REDACT_LOOKAHEAD_CHARS).split())[:n]
 
 
 def trim_cut_subject(stored: str | None) -> str | None:

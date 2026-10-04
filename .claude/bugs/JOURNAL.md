@@ -27,6 +27,17 @@ This file is a local cache. The source of truth is the GitHub Issue on `abhirupg
 
 <!-- New entries go below this line. Keep newest at the top. -->
 
+### BUG-013: Transcript redaction still lost to a diff prefix, structured headers, a raw-text cursor and raw-cut previews
+- **Date**: 2026-10-04
+- **Commit**: this `fix(review)` commit on `feat/transcripts-team-search` (after f8ee2df8)
+- **File(s)**: `src/neura/server/api_telemetry.py`, `src/neura/db/repositories/telemetry_session_text_repo.py`, `src/neura/telemetry/payload_redaction.py`, `src/neura/telemetry/redacted_cut.py`, `src/neura/workbench/workbench_mcp.py`
+- **Root cause**: Same class as BUG-012, with context destroyed before redaction in new places. The summary diff preview glued `-` onto each removed line before redacting, and the assignment rule's name lookbehind rejects a name right after `-`, so an old `.env` value came back in clear. The in-session tail still filtered on raw text with `ILIKE`, so its resume cursor (and its redaction work) moved only when the raw text matched, which made the cursor an oracle for a guessed secret prefix. The payload walker judged a value only by its own key, so `{"Authorization": "Token …"}`, `{"name": "DB_PASSWORD", "value": …}` and maps under `api_keys` reached teammates whole. An oversized event's preview was cut raw at ingest. Up to 10 tail batches each got a fresh 5 s statement timeout.
+- **Fix**: Each edit side is redacted before it is split and prefixed. The tail is paged by `seq` in fixed batches with no text predicate and matched only on redacted text, under one monotonic deadline that returns a resume cursor. The walker treats header-named keys (and HAR / env `name`/`value` pairs) as header lines or named assignments, and dict children inherit a secret-named parent. The ingest preview is redacted before its cut, and at read time a cut preview loses its trailing token. A single `redact_head` helper now owns redact-then-cut.
+- **Lesson**: Any prefix, sibling key or parent key that carries the "this is a secret" signal has to reach the redactor along with the value. A search cursor is part of the response, so it must not depend on raw text either: progress has to be a function of position, never of a match.
+- **Triggered by**: ce-code-review of S2, round 2 (correctness, security, adversarial, reliability, kieran-python).
+- **Tags**: telemetry, redaction, security, search, transcripts, d2, oracle
+- **Issue**: none
+
 ### BUG-012: Team-readable transcript reads leaked secrets through search hits, summaries, dict keys and stale L1 rows
 - **Date**: 2026-10-04
 - **Commit**: c4bdaf5b (`feat/transcripts-team-search`)

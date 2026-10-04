@@ -62,7 +62,7 @@ import re
 import sys
 import time
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -124,7 +124,6 @@ from neura.agent_workbench.storage import (
     is_private_r2_api_url,
 )
 from neura.config import get_settings
-from neura.server.api_telemetry import TranscriptScope
 from neura.server.mcp_auth import (
     MCP_MAX_REQUEST_BODY_SIZE,
     BearerAuthASGIMiddleware,
@@ -136,6 +135,7 @@ from neura.server.mcp_auth import (
     unauthorized_response,
 )
 from neura.telemetry.session_text import Speaker as TranscriptSpeaker
+from neura.telemetry.transcript_types import TelemetryTool, TranscriptScope
 from neura.workbench.company_knowledge import (
     CompanyAgentClient,
     KnowledgeStoreClient,
@@ -279,11 +279,25 @@ def _transcript_url(
     return f"{base}{path}" + (f"?{urlencode(params)}" if params else "")
 
 
-def _parse_search_instant(value: str | None, *, field_name: str) -> datetime | None:
-    """ISO date or datetime → aware datetime (dates are midnight UTC)."""
+def _parse_search_instant(
+    value: str | None, *, field_name: str, end_of_day: bool = False
+) -> datetime | None:
+    """ISO date or datetime → aware datetime (dates are midnight UTC).
+
+    ``end_of_day`` is for an exclusive upper bound given as a bare date:
+    ``until=2026-10-03`` means through the end of that day, so it resolves to
+    the next midnight rather than dropping the day it names.
+    """
     if not value:
         return None
     raw = value.strip()
+    try:
+        day = date.fromisoformat(raw)
+    except ValueError:
+        day = None
+    if day is not None:
+        start = datetime(day.year, day.month, day.day, tzinfo=UTC)
+        return start + timedelta(days=1) if end_of_day else start
     try:
         parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
     except ValueError as exc:
@@ -2609,10 +2623,17 @@ def _build_mcp() -> MCPServer:
             "and Neura URLs (the family and each matching message). "
             "scope='team' (default) or 'mine'; filters: user (a hit's "
             "owner_user_id or owner, an email, or 'me'), repo (a hit's repo_key, "
-            "or its 'owner/name' repo), branch, tool, speaker, since/until (ISO "
-            "dates), has_pr, days (lookback shorthand). body_scan='timed_out' "
-            "means the query was too broad — add words or filters. Requires a "
-            "per-user bearer."
+            "or its 'owner/name' repo), branch, tool (claude, codex, grok, "
+            "cursor or devin), speaker, since (inclusive) / until (exclusive; "
+            "ISO date or datetime — a bare until date includes that whole day, "
+            "UTC), has_pr, days (lookback shorthand). body_scan says whether "
+            "empty hits mean anything: 'complete' is a real answer; "
+            "'timed_out' means the query was too broad — add words or filters; "
+            "'skipped' means the query had no searchable words (only stop "
+            "words or punctuation) — rephrase with content words; "
+            "'unavailable' means transcript search is not set up on this "
+            "deployment. Only 'complete' with no hits means nobody has done "
+            "it. Requires a per-user bearer."
         ),
         annotations=_read_ann(title="Search transcripts"),
     )
@@ -2625,7 +2646,7 @@ def _build_mcp() -> MCPServer:
         user: str | None = None,
         repo: str | None = None,
         branch: str | None = None,
-        tool: str | None = None,
+        tool: TelemetryTool | None = None,
         speaker: list[TranscriptSpeaker] | None = None,
         since: str | None = None,
         until: str | None = None,
@@ -2671,12 +2692,6 @@ def _build_mcp() -> MCPServer:
         if start is None and days is not None:
             start = datetime.now(UTC) - timedelta(days=int(days))
         owner = await _resolve_transcript_owner(ctx, user, caller_id=user_id)
-        if scope == "mine" and owner not in (None, user_id):
-            raise MCPToolError(
-                category="client",
-                code="invalid_input",
-                message="scope='mine' cannot be combined with another user.",
-            )
         try:
             found = await search_session_families(
                 ctx,
@@ -2686,10 +2701,10 @@ def _build_mcp() -> MCPServer:
                 owner_id=owner,
                 repo_key=_transcript_repo_key(repo),
                 branch=(branch or "").strip() or None,
-                tool=(tool or "").strip() or None,
+                tool=tool,
                 speakers=list(speaker or []),
                 since=start,
-                until=_parse_search_instant(until, field_name="until"),
+                until=_parse_search_instant(until, field_name="until", end_of_day=True),
                 has_pr=has_pr,
                 offset=offset,
                 limit=max(1, min(limit, 50)),

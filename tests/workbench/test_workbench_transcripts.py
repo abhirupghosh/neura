@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import uuid
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
@@ -508,6 +509,78 @@ async def test_search_transcripts_mine_with_another_user_is_invalid(mcp: Any) ->
     ctx = _ctx(session_text=text, sessions=_sessions_repo(), user_repo=_users())
     with _install_scope(auth=_user_auth(), ctx=ctx):
         result = await fn(query="drogo", scope="mine", user="Jordan")
+    assert result["error"]["code"] == "invalid_input"
+    text.search_families.assert_not_awaited()
+
+
+async def test_search_transcripts_mine_check_lives_in_the_shared_owner_filter(
+    mcp: Any,
+) -> None:
+    """The 400 from ``_owner_filter`` itself reaches the agent as invalid_input."""
+    text = AsyncMock()
+    fn = _tool(mcp, "search_transcripts")
+    ctx = _ctx(session_text=text, sessions=_sessions_repo(), user_repo=_users())
+    with _install_scope(auth=_user_auth(), ctx=ctx):
+        result = await fn(query="drogo", scope="mine", user="jordan@x.ai")
+    assert result["error"]["code"] == "invalid_input"
+    assert "scope=mine" in result["error"]["message"]
+
+
+def test_search_transcripts_schema_lists_the_tool_ids(mcp: Any) -> None:
+    """The agent sees the closed set of tool ids, not a free-form string."""
+    (tool,) = [t for t in mcp._tool_manager.list_tools() if t.name == "search_transcripts"]
+    schema = json.dumps(tool.parameters["properties"]["tool"])
+    for tool_id in ("claude", "codex", "grok", "cursor", "devin"):
+        assert f'"{tool_id}"' in schema
+    for value in ("skipped", "unavailable", "timed_out"):
+        assert value in tool.description
+
+
+async def test_search_transcripts_bare_until_date_includes_that_day(mcp: Any) -> None:
+    text = AsyncMock()
+    text.search_families.return_value = _family_result()
+    fn = _tool(mcp, "search_transcripts")
+    ctx = _ctx(session_text=text, sessions=_sessions_repo(), user_repo=_users())
+    with _install_scope(auth=_user_auth(), ctx=ctx):
+        result = await fn(query="drogo", since="2026-09-01", until="2026-09-30")
+    assert "error" not in result, result
+    f = text.search_families.await_args.kwargs["filters"]
+    assert f.since == datetime(2026, 9, 1, tzinfo=UTC)
+    # Exclusive bound at the NEXT midnight: matches on 2026-09-30 are kept.
+    assert f.until == datetime(2026, 10, 1, tzinfo=UTC)
+
+
+async def test_search_transcripts_cursor_pages_through_families(mcp: Any) -> None:
+    from neura.db.repositories.telemetry_session_text_repo import FamilySearchResult
+
+    one = _family_result()
+    text = AsyncMock()
+    # limit=1 asks the repo for 2: a second family means another page exists.
+    text.search_families.return_value = FamilySearchResult(
+        hits=[one.hits[0], _family_result(family="root2").hits[0]], total=7, scan="complete"
+    )
+    fn = _tool(mcp, "search_transcripts")
+    ctx = _ctx(session_text=text, sessions=_sessions_repo(), user_repo=_users())
+    with _install_scope(auth=_user_auth(), ctx=ctx):
+        first = await fn(query="drogo", limit=1)
+        assert "error" not in first, first
+        assert len(first["hits"]) == 1
+        assert first["total"] == 7
+        assert first["next_cursor"]
+        assert text.search_families.await_args.kwargs["offset"] == 0
+        assert text.search_families.await_args.kwargs["limit"] == 2
+
+        second = await fn(query="drogo", limit=1, cursor=first["next_cursor"])
+    assert "error" not in second, second
+    assert text.search_families.await_args.kwargs["offset"] == 1
+
+
+async def test_search_transcripts_invalid_cursor_is_invalid_input(mcp: Any) -> None:
+    text = AsyncMock()
+    fn = _tool(mcp, "search_transcripts")
+    ctx = _ctx(session_text=text, sessions=_sessions_repo(), user_repo=_users())
+    with _install_scope(auth=_user_auth(), ctx=ctx):
+        result = await fn(query="drogo", cursor="bm90LWpzb24")
     assert result["error"]["code"] == "invalid_input"
     text.search_families.assert_not_awaited()
 

@@ -1570,6 +1570,39 @@ class TestSearchSessionMessages:
 
         assert r.status_code == 400
 
+    @pytest.mark.parametrize("offset", [10_001, 1e30])
+    def test_oversized_offset_cursor_is_400_not_500(self, offset: float) -> None:
+        import base64
+
+        cursor = base64.urlsafe_b64encode(json.dumps({"o": offset}).encode()).decode().rstrip("=")
+        text = AsyncMock()
+        client = _client(session_text=text, sessions=AsyncMock())
+
+        r = client.get(f"/api/telemetry/sessions/search?q=hello&cursor={cursor}")
+
+        assert r.status_code == 400
+        assert "too large" in r.json()["detail"]
+        text.search_families.assert_not_awaited()
+
+    def test_rejects_unknown_tool(self) -> None:
+        """A product name is not a tool id: 422 listing the ids, not an empty page."""
+        text = AsyncMock()
+        client = _client(session_text=text, sessions=AsyncMock())
+
+        r = client.get("/api/telemetry/sessions/search?q=hello&tool=Claude+Code")
+
+        assert r.status_code == 422
+        text.search_families.assert_not_awaited()
+
+    def test_unknown_scope_never_widens_to_the_team(self) -> None:
+        from neura.server.api_telemetry import _owner_filter
+
+        assert _owner_filter("user-1", scope="mine", user_id=None) == "user-1"
+        assert _owner_filter("user-1", scope="team", user_id=None) is None
+        assert _owner_filter("user-1", scope="team", user_id="user-2") == "user-2"
+        with pytest.raises(ValueError, match="Unknown transcript scope"):
+            _owner_filter("user-1", scope="Mine", user_id=None)  # type: ignore[arg-type]
+
     def test_missing_root_falls_back_to_best_match_session(self) -> None:
         text = AsyncMock()
         text.search_families.return_value = FamilySearchResult(
@@ -1642,11 +1675,11 @@ class TestListTeam:
             {"user_id": "user-2", "name": "jordan"},
         ]
 
-    def test_no_user_repo_is_an_empty_team(self) -> None:
+    def test_no_user_repo_is_503_not_an_empty_team(self) -> None:
         r = _client().get("/api/telemetry/team")
 
-        assert r.status_code == 200
-        assert r.json()["members"] == []
+        assert r.status_code == 503
+        assert "members" not in r.json()
 
     def test_lookup_failure_is_503_not_an_empty_team(self) -> None:
         users = AsyncMock()
@@ -2187,6 +2220,68 @@ class TestTeamReadAccess:
         serialized = json.dumps(r.json()["events"][0]["payload"])
         assert "diff_preview" in serialized
         assert _GHP[:10] not in serialized
+
+    def test_summary_diff_preview_redacts_a_removed_assignment(self) -> None:
+        """A ``-`` glued to a column-0 ``DB_PASSWORD=…`` must not shield the old value."""
+        sessions = AsyncMock()
+        sessions.get.return_value = _other_users_session()
+        events = self._one_event(
+            {
+                "type": "assistant",
+                "message": {
+                    "role": "assistant",
+                    "content": [
+                        {
+                            "type": "tool_use",
+                            "id": "toolu_01",
+                            "name": "Edit",
+                            "input": {
+                                "file_path": ".env",
+                                "old_string": "DEBUG=1\nDB_PASSWORD=Hunter2pass99xx",
+                                "new_string": "DEBUG=1\nDB_PASSWORD=Rotated7secret42zz",
+                            },
+                        }
+                    ],
+                },
+            }
+        )
+        r = _client(sessions=sessions, events=events).get(
+            "/api/telemetry/sessions/s1/events?payload_mode=summary"
+        )
+        assert r.status_code == 200
+        serialized = json.dumps(r.json()["events"][0]["payload"])
+        assert "diff_preview" in serialized
+        assert "Hunter2pass99xx" not in serialized
+        assert "Rotated7secret42zz" not in serialized
+        assert "-DB_PASSWORD=[REDACTED:" in serialized
+
+    @pytest.mark.parametrize("payload_mode", ["full", "summary"])
+    def test_truncated_preview_drops_a_token_cut_raw_at_ingest(self, payload_mode: str) -> None:
+        """A marker stored before ingest redacted first ends inside a token."""
+        from neura.server.api_telemetry import _TRUNCATION_PREVIEW_CHARS
+
+        # The raw cut lands 12 characters into the token.
+        tail = " my token "
+        lead = '{"text": "' + "w" * (_TRUNCATION_PREVIEW_CHARS - 12 - 10 - len(tail)) + tail
+        preview = (lead + _GHP)[:_TRUNCATION_PREVIEW_CHARS]
+        assert preview.endswith(" my token " + _GHP[:12])
+        sessions = AsyncMock()
+        sessions.get.return_value = _other_users_session()
+        events = self._one_event(
+            {
+                "type": "assistant",
+                "_neura_truncated": True,
+                "_neura_original_bytes": 2_000_000,
+                "_neura_truncated_at": 1_048_576,
+                "_neura_truncated_preview": preview,
+            }
+        )
+        r = _client(sessions=sessions, events=events).get(
+            f"/api/telemetry/sessions/s1/events?payload_mode={payload_mode}"
+        )
+        assert r.status_code == 200
+        serialized = json.dumps(r.json()["events"][0]["payload"])
+        assert _GHP[:6] not in serialized
 
     def test_full_payload_pages_are_clamped(self) -> None:
         from neura.server.api_telemetry import MAX_FULL_EVENTS_LIMIT
@@ -5240,6 +5335,30 @@ class TestIngestPayloadBounds:
         assert bounded.payload["uuid"] == "u-s"
         assert "text" not in bounded.payload
         assert json.loads(payload_json) == bounded.payload
+
+    def test_truncation_preview_is_redacted_before_its_cut(self) -> None:
+        """A token straddling the preview cut is redacted whole, not stored clipped."""
+        from neura.server.api_telemetry import _TRUNCATION_PREVIEW_CHARS
+
+        token = "ghp_" + "aB3dE5fG7hI9jK1lM3nO5pQ7rS9tU1vW3xY5"
+        # ``{"text": "`` is 10 characters; the token starts 12 before the cut.
+        text = "w " * ((_TRUNCATION_PREVIEW_CHARS - 22) // 2) + token + " " + "x" * 5000
+        ev = EventUpload(
+            external_session_id="sess-A",
+            tool="claude",
+            type="user_message",
+            occurred_at=datetime(2026, 5, 29, 10, 0, tzinfo=UTC),
+            idempotency_key="k" * 32,
+            payload={"text": text},
+        )
+        encoded = json.dumps(ev.payload)
+        at = encoded.index(token)
+        assert at < _TRUNCATION_PREVIEW_CHARS < at + len(token)
+        bounded, _, _ = _bound_event_payload(ev, limit=4096)
+        preview = bounded.payload["_neura_truncated_preview"]
+        assert len(preview) <= _TRUNCATION_PREVIEW_CHARS
+        assert token[:6] not in preview
+        assert "[REDACTED:" in preview
 
     def test_payload_is_encoded_once_and_handed_to_the_repository(self) -> None:
         """The size check's encoding is reused for the INSERT bind.

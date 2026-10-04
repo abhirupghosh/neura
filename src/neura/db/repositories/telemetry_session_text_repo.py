@@ -18,9 +18,11 @@ here:
   raw payloads no longer match. Events past the session's projection
   watermark — the hour since the last projection, a session the job has not
   reached, or one whose rows predate the current rule version — are searched
-  in their raw message text instead, and a raw match counts only if it
-  survives redaction, so a live session stays searchable without the search
-  becoming an oracle for redacted secrets.
+  in their raw message text instead: paged by ``seq`` with no text predicate,
+  redacted, and only then matched, so a live session stays searchable
+  without the search becoming an oracle for redacted secrets (neither which
+  rows come back, nor the resume cursor, nor how long the scan takes depends
+  on what the raw text held).
 
 Snippets are plain text plus highlight spans in UTF-16 code units — the unit
 JavaScript's ``String.slice`` indexes by, matching the in-session contract
@@ -37,6 +39,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import time
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -120,12 +123,19 @@ LEFT JOIN LATERAL (
 ) msg ON TRUE
 """
 
-#: Round trips the unprojected tail may take to fill one page of in-session
-#: hits. A raw literal match that only occurs inside text redaction removes is
-#: dropped (otherwise whether a hit comes back would reveal a guessed prefix
-#: of somebody's secret), so a page can need several batches. Past this
-#: bound the page is returned short with a resume cursor.
+#: Raw message events read per round trip of the unprojected-tail scan. Fixed,
+#: and independent of the query: the tail is paged by ``seq`` alone and
+#: matched only after redaction, so how far a request scans can never depend
+#: on whether the raw text matched (a guessed prefix of somebody's secret
+#: would otherwise move the cursor differently from a wrong guess).
+TAIL_BATCH_SIZE = 200
+#: Round trips the unprojected tail may take for one page. Past this bound —
+#: or past the request's time budget — the page is returned (possibly short)
+#: with a resume cursor at the last event scanned.
 MAX_TAIL_BATCHES = 10
+#: Least time worth starting another tail batch with; below it the scan stops
+#: and hands back its cursor instead of starting a statement doomed to cancel.
+MIN_BATCH_BUDGET_MS = 100
 
 
 def _ilike_contains_pattern(query: str) -> str:
@@ -216,9 +226,12 @@ class FamilySearchResult:
 class InSessionSearchResult:
     """In-session hits (seq ASC) plus whether the scan finished.
 
-    ``resume_after_seq`` is set when the tail scan stopped at
-    :data:`MAX_TAIL_BATCHES` before filling the page: the page may be short,
-    and the next one starts after that seq rather than ending the search.
+    ``resume_after_seq`` is set when the tail scan stopped before reaching
+    the end of the session without filling the page — at
+    :data:`MAX_TAIL_BATCHES`, at the request's time budget, or (with
+    ``scan="timed_out"``) on a statement timeout after some progress: the
+    page may be short, and the next one starts after that seq rather than
+    ending the search.
     """
 
     rows: list[dict[str, Any]]
@@ -514,9 +527,10 @@ ORDER BY pg.best_rank DESC, pg.last_match_at DESC, pg.family_id DESC, tp.rn
 
         Projected events (``seq`` up to the watermark) are matched in L1:
         full text or literal substring, the literal match preferred for the
-        snippet. Later events are matched by literal substring in their raw
-        user / assistant message text, and kept only when the needle survives
-        redaction of that text. Keyset-paginated on ``after_seq`` (see
+        snippet. Later events have their raw user / assistant message text
+        redacted, then matched by literal substring (:meth:`_tail_hits`).
+        ``timeout_ms`` bounds the whole request, not each statement.
+        Keyset-paginated on ``after_seq`` (see
         :attr:`InSessionSearchResult.resume_after_seq`); scoping is the
         caller's job.
         """
@@ -524,9 +538,13 @@ ORDER BY pg.best_rank DESC, pg.last_match_at DESC, pg.family_id DESC, tp.rn
         if len(needle) < MIN_QUERY_CHARS:
             return InSessionSearchResult(rows=[], scan="skipped")
         pattern = _ilike_contains_pattern(needle)
+        # One budget for the whole request: every statement gets what is left
+        # of it, so up to MAX_TAIL_BATCHES round trips cannot each take a
+        # fresh ``timeout_ms``.
+        deadline = time.monotonic() + timeout_ms / 1000
         watermark = await self.projected_seq(session_id)
         rows: list[dict[str, Any]] = []
-        resume: int | None = None
+        tail = _TailScan(cursor=max(after_seq, watermark))
         try:
             if after_seq < watermark:
                 rows.extend(
@@ -537,18 +555,12 @@ ORDER BY pg.best_rank DESC, pg.last_match_at DESC, pg.family_id DESC, tp.rn
                         after_seq=after_seq,
                         watermark=watermark,
                         limit=limit,
-                        timeout_ms=timeout_ms,
+                        timeout_ms=_remaining_ms(deadline),
                     )
                 )
             if len(rows) < limit:
-                resume = await self._tail_hits(
-                    rows,
-                    session_id=session_id,
-                    needle=needle,
-                    pattern=pattern,
-                    after_seq=max(after_seq, watermark),
-                    limit=limit,
-                    timeout_ms=timeout_ms,
+                await self._tail_hits(
+                    rows, tail, session_id=session_id, needle=needle, limit=limit, deadline=deadline
                 )
         except Exception as exc:
             if not _is_query_canceled(exc):
@@ -558,8 +570,17 @@ ORDER BY pg.best_rank DESC, pg.last_match_at DESC, pg.family_id DESC, tp.rn
                 session_id=session_id,
                 timeout_ms=timeout_ms,
             )
+            # Rows found before the cancel are served. The cursor resumes past
+            # the tail events already scanned — only when that is progress, so
+            # a client following it can never be handed its own request back.
+            resume = tail.cursor if tail.started and tail.cursor > after_seq else None
+            return InSessionSearchResult(rows=rows, scan="timed_out", resume_after_seq=resume)
+        if tail.resume and tail.cursor <= after_seq:
+            # Out of budget before the tail moved: nothing to resume from.
             return InSessionSearchResult(rows=rows, scan="timed_out")
-        return InSessionSearchResult(rows=rows, scan="complete", resume_after_seq=resume)
+        return InSessionSearchResult(
+            rows=rows, scan="complete", resume_after_seq=tail.cursor if tail.resume else None
+        )
 
     async def _l1_hits(
         self,
@@ -633,8 +654,8 @@ ORDER BY t.seq
             raise
         out: list[dict[str, Any]] = []
         for row in raw:
-            if not row.get("event_id"):
-                continue  # source event gone (purged): nothing to jump to
+            # Every row has a source event: the ``EXISTS`` before the LIMIT
+            # drops purged ones, and the LATERAL reads the same snapshot.
             text = str(row.get("text") or "")
             window = window_snippet(text, needle)
             if window is not None:
@@ -661,61 +682,65 @@ ORDER BY t.seq
     async def _tail_hits(
         self,
         out: list[dict[str, Any]],
+        scan: _TailScan,
         *,
         session_id: str,
         needle: str,
-        pattern: str,
-        after_seq: int,
         limit: int,
-        timeout_ms: int,
-    ) -> int | None:
+        deadline: float,
+    ) -> None:
         """Append raw-tail hits to ``out`` until it holds ``limit`` rows.
 
-        The SQL matches the raw, unredacted message text, so a row only counts
-        when the needle still occurs once that text is redacted: a match that
-        lived inside a secret must not come back at all, or a reader could
-        confirm a guessed prefix of somebody else's token one character at a
-        time. Dropped rows mean a batch can come up short, so batches continue
-        after the last raw seq read until the page fills, the tail runs out,
-        or :data:`MAX_TAIL_BATCHES` is reached — then the last seq read is
-        returned as the resume cursor. Appends in place so rows found before
-        a statement timeout are still served.
+        The tail is read in :data:`TAIL_BATCH_SIZE` message events by ``seq``
+        with no text predicate; every message is redacted, and only the
+        redacted text is matched. A match that lived inside a secret is never
+        seen at all, and the scan's progress, its cursor and its redaction
+        work are the same for a right guess at somebody's token as for a
+        wrong one — so neither the hits, nor ``resume_after_seq``, nor the
+        latency can confirm a guessed prefix.
+
+        Stops when the page fills, the tail runs out, :data:`MAX_TAIL_BATCHES`
+        is reached or the request's ``deadline`` leaves less than
+        :data:`MIN_BATCH_BUDGET_MS`; the last two set ``scan.resume`` with
+        ``scan.cursor`` at the last event scanned. Appends in place (and
+        advances ``scan`` as it goes) so what was found before a statement
+        timeout is still served.
         """
-        batch = limit - len(out)
-        if batch <= 0:
-            return None
         types = ", ".join(["%s"] * len(_MESSAGE_EVENT_TYPES))
         sql = (
             "SELECT e.id::text AS id, e.seq, e.type, e.occurred_at, msg.message_text "
             "FROM telemetry_events e "
             f"{_MESSAGE_TEXT_LATERAL} "
             f"WHERE e.session_id = %s::uuid AND e.seq > %s AND e.type IN ({types}) "
-            "AND msg.message_text ILIKE %s ESCAPE '\\' "
             "ORDER BY e.seq ASC LIMIT %s"
         )
-        cursor = after_seq
         for _ in range(MAX_TAIL_BATCHES):
+            budget = _remaining_ms(deadline)
+            if budget < MIN_BATCH_BUDGET_MS:
+                scan.resume = True
+                return
+            scan.started = True
             (raw,) = await self._timed(
-                [(sql, (session_id, cursor, *_MESSAGE_EVENT_TYPES, pattern, batch))],
-                timeout_ms=timeout_ms,
+                [(sql, (session_id, scan.cursor, *_MESSAGE_EVENT_TYPES, TAIL_BATCH_SIZE))],
+                timeout_ms=budget,
             )
             # Redaction is CPU-bound regex over whole messages: off the event
-            # loop. The whole message is redacted before it is windowed, so a
-            # window edge never cuts a secret short of the length its pattern
-            # needs.
+            # loop. The whole message is redacted before it is matched or
+            # windowed, so a window edge never cuts a secret short of the
+            # length its pattern needs.
             texts = await asyncio.to_thread(
                 _redact_all, [str(row.get("message_text") or "") for row in raw]
             )
             for row, text in zip(raw, texts, strict=True):
-                cursor = int(row["seq"])
+                scan.cursor = int(row["seq"])
                 window = window_snippet(text, needle)
                 if window is None:
-                    continue  # the literal hit was inside something redacted
+                    continue
                 snippet, offset, length = window
                 out.append(
                     {
                         "id": str(row["id"]),
-                        "seq": cursor,
+                        "seq": scan.cursor,
                         "type": str(row.get("type") or ""),
                         "occurred_at": row.get("occurred_at"),
                         "speaker": None,
@@ -725,10 +750,33 @@ ORDER BY t.seq
                     }
                 )
                 if len(out) >= limit:
-                    return None
-            if len(raw) < batch:
-                return None
-        return cursor
+                    return
+            if len(raw) < TAIL_BATCH_SIZE:
+                return
+        scan.resume = True
+
+
+@dataclass
+class _TailScan:
+    """Progress of one request's unprojected-tail scan.
+
+    ``cursor`` is the last ``seq`` scanned (the tail's start before any);
+    ``started`` says a tail statement was issued; ``resume`` says the scan
+    stopped with tail events possibly left unread.
+    """
+
+    cursor: int
+    started: bool = False
+    resume: bool = False
+
+
+def _remaining_ms(deadline: float) -> int:
+    """Milliseconds left until ``deadline`` (a :func:`time.monotonic` value).
+
+    Never below 1: ``statement_timeout = 0`` means *no* timeout in Postgres,
+    so a spent budget must still cancel the next statement, not unbound it.
+    """
+    return max(1, int((deadline - time.monotonic()) * 1000))
 
 
 def _redact_all(texts: list[str]) -> list[str]:
