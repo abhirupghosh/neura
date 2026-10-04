@@ -305,6 +305,9 @@ export function SessionHeader({
   const started =
     startedAt && !isSentinelDate(startedAt) ? formatRelative(new Date(startedAt)) : null;
   const duration = formatDuration(startedAt, current?.last_event_at);
+  // Transcripts are team-readable, so a reader can be in someone else's
+  // session. `/sessions/{id}` resolves the owner's name; `/tree` does not.
+  const ownerName = session?.owner_name ?? current?.owner_name ?? null;
 
   return (
     <header
@@ -399,6 +402,15 @@ export function SessionHeader({
               >
                 {current.tool}
               </Badge>
+            ) : null}
+            {/* Hidden below `sm` with started / duration: same budget. */}
+            {ownerName ? (
+              <>
+                <Separator className="hidden sm:inline" />
+                <span className="hidden sm:inline" data-testid="conversation-header-owner">
+                  {ownerName}
+                </span>
+              </>
             ) : null}
             {/*
               Below `sm` the bar is ~390px wide and every item in it is

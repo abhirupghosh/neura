@@ -53,6 +53,7 @@ vi.mock("@/lib/api/telemetry", async (importOriginal) => {
   return {
     ...actual,
     useTelemetryRepos: () => mockReposResult,
+    useTelemetryTeam: () => ({ data: { members: [] }, error: undefined, isLoading: false }),
     useTelemetryMessageSearch: () => mockMessageSearchResult,
     // The landing body is now the sessions list; it must not reach the network.
     useTelemetrySessions: () => ({
@@ -428,9 +429,8 @@ describe("cross-session message search", () => {
       "[data-testid='transcripts-message-search']",
     ) as HTMLInputElement | null;
     expect(input).toBeTruthy();
-    expect(input?.getAttribute("placeholder")).toBe(
-      "Search sessions and messages…",
-    );
+    expect(input?.getAttribute("aria-label")).toBe("Search sessions and messages…");
+    expect(input?.getAttribute("placeholder")).toBe("Search the team's sessions…");
   });
 
   it("replaces the session list with message hits", async () => {
@@ -476,12 +476,18 @@ describe("cross-session message search", () => {
     expect(hit?.textContent).toContain("please inspect this payload");
     expect(hit?.textContent).toContain("dev-mbp");
     expect(container.querySelector("mark")?.textContent).toBe("inspect");
-    expect(hit?.getAttribute("href")).toBe("/transcripts/s1?q=inspect");
+    expect(
+      hit?.querySelector("[data-testid='search-hit-title']")?.getAttribute("href"),
+    ).toBe("/transcripts/s1?q=inspect");
+    expect(
+      hit?.querySelector("[data-testid='search-hit-match']")?.getAttribute("href"),
+    ).toBe("/transcripts/s1?seq=3&q=inspect");
 
-    // The rail stays on screen (inert) so the page does not reflow between
-    // list mode and search mode.
+    // The rail stays on screen so the page does not reflow between list mode
+    // and search mode — and it keeps filtering: the repo facet applies to the
+    // search too.
     expect(repoRow("neura")).not.toBeNull();
-    expect(repoRow("neura")?.hasAttribute("disabled")).toBe(true);
+    expect(repoRow("neura")?.hasAttribute("disabled")).toBe(false);
   });
 
   it("shows an empty state when no messages match", async () => {

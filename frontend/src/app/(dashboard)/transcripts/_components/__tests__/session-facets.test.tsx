@@ -16,7 +16,7 @@
  */
 
 import { act } from "react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRoot, type Root } from "react-dom/client";
 
 import { UNATTRIBUTED_REPO_KEY, type TelemetryRepo } from "@/lib/api/telemetry";
@@ -274,8 +274,8 @@ describe("SessionFacets — selection vs hover", () => {
   });
 });
 
-describe("SessionFacets — Person lock", () => {
-  it("explains why the locked chip cannot be changed", async () => {
+describe("SessionFacets — Person", () => {
+  it("is a locked You chip under Mine, pointing at Team", async () => {
     await mountRail([makeRepo()]);
 
     const person = container.querySelector(
@@ -284,22 +284,77 @@ describe("SessionFacets — Person lock", () => {
     expect(person?.tagName).toBe("SPAN");
     expect(person?.textContent).toContain("You");
     expect(person?.getAttribute("aria-disabled")).toBe("true");
-    expect(person?.getAttribute("title")).toBe("Admins can filter by teammate.");
+    expect(person?.getAttribute("title")).toBe(
+      "Switch to Team to see and filter by teammates.",
+    );
   });
 
-  it("drops the tooltip for a caller who could filter by teammate", async () => {
+  it("lists every teammate under Team and selects one", async () => {
+    const onChange = vi.fn();
     await mount(
       <SessionFacets
         repos={[makeRepo()]}
         value={defaultSessionFacets()}
-        onChange={() => {}}
-        canReadOrg
+        onChange={onChange}
+        scope="team"
+        team={[
+          { user_id: "u1", name: "Abhirup" },
+          { user_id: "u2", name: "Jordan" },
+        ]}
       />,
     );
+    expect(container.querySelector("[data-testid='session-facet-person']")).toBeNull();
+    const everyone = container.querySelector("[data-testid='session-facet-person-all']");
+    expect(everyone?.getAttribute("aria-pressed")).toBe("true");
+    const members = Array.from(
+      container.querySelectorAll("[data-testid='session-facet-person-member']"),
+    );
+    expect(members.map((m) => m.textContent)).toEqual(["Abhirup", "Jordan"]);
+
+    await act(async () => {
+      members[1].dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ userId: "u2" }));
+  });
+});
+
+describe("SessionFacets — search mode", () => {
+  it("adds the Speaker facet and idles the list-only signals", async () => {
+    const onChange = vi.fn();
+    await mount(
+      <SessionFacets
+        repos={[makeRepo()]}
+        value={defaultSessionFacets()}
+        onChange={onChange}
+        mode="search"
+      />,
+    );
+    const brief = container.querySelector(
+      "[data-testid='session-facet-speaker-parent_agent']",
+    );
+    expect(brief?.textContent).toBe("Brief");
+    await act(async () => {
+      brief?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(onChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({ speaker: "parent_agent" }),
+    );
+
+    const blocked = container.querySelector(
+      "[data-testid='session-facet-has-errors']",
+    ) as HTMLInputElement | null;
+    expect(blocked?.disabled).toBe(true);
+    const pr = container.querySelector(
+      "[data-testid='session-facet-has-issue-ref']",
+    ) as HTMLInputElement | null;
+    expect(pr?.disabled).toBe(false);
+    expect(pr?.closest("label")?.textContent).toContain("Has linked PR");
+  });
+
+  it("hides the Speaker facet on the list", async () => {
+    await mountRail([makeRepo()]);
     expect(
-      container
-        .querySelector("[data-testid='session-facet-person']")
-        ?.getAttribute("title"),
+      container.querySelector("[data-testid='session-facet-speaker-any']"),
     ).toBeNull();
   });
 });

@@ -1,12 +1,11 @@
 /**
- * Partial-result honesty for the cross-session message search, plus the
- * repo-grid error retry.
+ * The cross-session search panel on `/transcripts`, plus the repo-rail retry.
  *
- * The backend bounds the event-body pass of `/telemetry/sessions/search`
- * with an 8s statement timeout and reports the outcome as
- * `body_scan: "complete" | "timed_out" | "skipped"`. When it timed out we
- * must never tell the user "no messages match" — we only know that
- * nothing matched in the slice we managed to scan.
+ * Search runs over the redacted L1 session text and returns one hit per
+ * session FAMILY: the root's subject as the title, its owner (team scope is
+ * the default), and the best-matching messages with highlight spans. The
+ * backend reports `body_scan: "complete" | "timed_out" | "skipped" |
+ * "unavailable"`; a timed-out query must never be told "no messages match".
  *
  * Harness mirrors `repo-card.test.tsx` (createRoot + act, next/link and
  * next/navigation mocked for happy-dom, telemetry hooks stubbed).
@@ -29,6 +28,10 @@ import {
 
 const reposMutate = vi.fn();
 const searchMutate = vi.fn();
+
+/** Every `useTelemetryRepos(opts)` / `useTelemetrySessions(opts)` call, in order. */
+let reposCalls: Array<Record<string, unknown>> = [];
+let sessionsCalls: Array<Record<string, unknown>> = [];
 
 /** Every `useTelemetryMessageSearch(q, opts)` the panel issued, in order. */
 let messageSearchCalls: UseTelemetryMessageSearchOptions[] = [];
@@ -60,7 +63,20 @@ vi.mock("@/lib/api/telemetry", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/api/telemetry")>();
   return {
     ...actual,
-    useTelemetryRepos: () => mockReposResult,
+    useTelemetryRepos: (opts: Record<string, unknown> = {}) => {
+      reposCalls.push(opts);
+      return mockReposResult;
+    },
+    useTelemetryTeam: () => ({
+      data: {
+        members: [
+          { user_id: "user-1", name: "Abhirup" },
+          { user_id: "user-2", name: "Jordan" },
+        ],
+      },
+      error: undefined,
+      isLoading: false,
+    }),
     useTelemetryMessageSearch: (
       _q: string,
       opts: UseTelemetryMessageSearchOptions = {},
@@ -78,12 +94,15 @@ vi.mock("@/lib/api/telemetry", async (importOriginal) => {
     },
     // The landing body is the recent-sessions list now (Project 031). Stub it
     // so these cases stay about the search panel and never hit the network.
-    useTelemetrySessions: () => ({
-      data: { sessions: [], next_cursor: null },
-      error: undefined,
-      isLoading: false,
-      mutate: () => {},
-    }),
+    useTelemetrySessions: (opts: Record<string, unknown> = {}) => {
+      sessionsCalls.push(opts);
+      return {
+        data: { sessions: [], next_cursor: null },
+        error: undefined,
+        isLoading: false,
+        mutate: () => {},
+      };
+    },
     useTelemetrySessionTree: () => ({
       data: undefined,
       error: undefined,
@@ -158,6 +177,8 @@ function makeHit(
   return {
     session: {
       id: "s1",
+      user_id: "user-2",
+      owner_name: "Jordan",
       tool: "claude",
       external_session_id: "ext-1",
       started_at: "2026-06-02T12:00:00Z",
@@ -169,13 +190,44 @@ function makeHit(
       kind: "human_root",
       nick: null,
       parent_external_id: null,
+      first_prompt_preview: "Fix the alembic lock",
     },
+    family_root_session_id: "s1",
     event_id: "e1",
     seq: 3,
     event_type: "user_message",
+    speaker: "parent_agent",
     occurred_at: "2026-06-02T12:01:00Z",
     snippet: "please inspect this payload",
-    match_count: 1,
+    highlights: [{ offset: 7, length: 7 }],
+    match_count: 4,
+    session_count: 2,
+    matches: [
+      {
+        session_id: "child-1",
+        seq: 12,
+        event_id: "e12",
+        speaker: "parent_agent",
+        occurred_at: "2026-06-02T12:01:00Z",
+        snippet: "please inspect this payload",
+        highlights: [{ offset: 7, length: 7 }],
+        is_root: false,
+        kind: "spawned_subagent",
+        parent_external_id: "ext-1",
+      },
+      {
+        session_id: "s1",
+        seq: 3,
+        event_id: "e3",
+        speaker: "human",
+        occurred_at: "2026-06-02T12:00:30Z",
+        snippet: "🎉 inspect it",
+        highlights: [{ offset: 3, length: 7 }],
+        is_root: true,
+        kind: "human_root",
+        parent_external_id: null,
+      },
+    ],
     hostname: "dev-mbp",
     ...overrides,
   };
@@ -195,6 +247,8 @@ beforeEach(() => {
   searchMutate.mockReset();
   globalMutate.mockReset();
   messageSearchCalls = [];
+  reposCalls = [];
+  sessionsCalls = [];
   mockMessageSearchResolver = null;
   mockReposResult = {
     data: { repos: [makeRepo()] },
@@ -265,26 +319,6 @@ async function searchWith(
   await typeMessageSearch("inspect");
 }
 
-function daysSelect(): HTMLSelectElement | null {
-  return container.querySelector(
-    "[data-testid='transcripts-message-search-days']",
-  );
-}
-
-/** Drive a native <select> the way React's onChange listener expects. */
-async function selectDays(value: string): Promise<void> {
-  const select = daysSelect();
-  expect(select).toBeTruthy();
-  await act(async () => {
-    const setter = Object.getOwnPropertyDescriptor(
-      window.HTMLSelectElement.prototype,
-      "value",
-    )?.set;
-    setter?.call(select, value);
-    select?.dispatchEvent(new Event("change", { bubbles: true }));
-  });
-}
-
 function countText(): string | undefined {
   return (
     container.querySelector(
@@ -295,303 +329,221 @@ function countText(): string | undefined {
 
 // ---------- Tests ----------
 
-describe("cross-session search — timed-out body scan", () => {
-  it("flags partial results above a populated hit list", async () => {
-    await searchWith({
-      hits: [makeHit()],
-      next_cursor: null,
-      body_scan: "timed_out",
-    });
+describe("cross-session search — family hits", () => {
+  it("renders the family title, owner, and highlighted matches with deep links", async () => {
+    await searchWith({ hits: [makeHit()], next_cursor: null, body_scan: "complete", total: 1 });
 
-    const notice = partialNotice();
-    expect(notice).not.toBeNull();
-    expect(notice?.textContent).toContain("Results may be incomplete");
-    expect(notice?.textContent).toContain("timed out after 8 seconds");
-    // Narrow-your-search guidance travels with the notice.
-    expect(notice?.textContent).toContain(
-      "Add more words to your search to narrow it",
-    );
-    // Degradation, not failure: warning surface, never destructive.
-    expect(notice?.className).toContain("bg-surface-warning");
-    expect(notice?.className).not.toContain("destructive");
-
-    // The notice precedes the hits it qualifies.
-    const hit = container.querySelector(
-      "[data-testid='transcripts-message-search-hit']",
-    );
+    const hit = container.querySelector("[data-testid='transcripts-message-search-hit']");
     expect(hit).not.toBeNull();
-    expect(
-      notice!.compareDocumentPosition(hit!) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
-
-    // The count line owns up to being a floor, not a total.
-    expect(
-      container.querySelector(
-        "[data-testid='transcripts-message-search-count']",
-      )?.textContent,
-    ).toContain("(partial)");
-  });
-
-  it("never claims there are no matches when the scan was cut short", async () => {
-    await searchWith({ hits: [], next_cursor: null, body_scan: "timed_out" });
-
-    expect(partialNotice()).not.toBeNull();
-    const empty = container.querySelector(
-      "[data-testid='transcripts-message-search-empty']",
-    );
-    expect(empty?.textContent).toContain(
-      "No matches in the part of the corpus we scanned",
-    );
-    expect(empty?.textContent).not.toContain("No messages match");
-  });
-
-  it("retries the search when Retry is clicked", async () => {
-    await searchWith({
-      hits: [makeHit()],
-      next_cursor: null,
-      body_scan: "timed_out",
-    });
-
-    await click(
-      container.querySelector(
-        "[data-testid='transcripts-message-search-retry']",
-      ),
-    );
-    expect(searchMutate).toHaveBeenCalledTimes(1);
-  });
-
-  it("retries against the first page, bypassing the deduping window", async () => {
-    // `partial` can be set by a page already folded into the accumulator, and
-    // `mutate` follows the CURRENT cursor — so revalidating it can never
-    // repair the earlier page. Retry has to reset to page 1 and revalidate
-    // that key by name, with `revalidate: true` so the 8s dedupe does not
-    // serve the same cached body back and clear the notice for free.
-    await searchWith({
-      hits: [makeHit()],
-      next_cursor: "cursor-page-2",
-      body_scan: "timed_out",
-    });
-
-    await click(
-      container.querySelector(
-        "[data-testid='transcripts-message-search-retry']",
-      ),
+    expect(hit?.querySelector("[data-testid='search-hit-owner']")?.textContent).toBe("Jordan");
+    const title = hit?.querySelector("[data-testid='search-hit-title']");
+    expect(title?.textContent).toBe("Fix the alembic lock");
+    expect(title?.getAttribute("href")).toBe("/transcripts/s1?q=inspect");
+    expect(hit?.querySelector("[data-testid='search-hit-subagents']")?.textContent).toBe(
+      "+1 subagent run",
     );
 
-    expect(globalMutate).toHaveBeenCalledTimes(1);
-    const [key, data, opts] = globalMutate.mock.calls[0] as [string, unknown, unknown];
-    // Page 1 means no cursor in the key.
-    expect(key).toContain("/api/proxy/telemetry/sessions/search?");
-    expect(key).not.toContain("cursor=");
-    expect(key).toContain("q=inspect");
-    expect(data).toBeUndefined();
-    expect(opts).toEqual({ revalidate: true });
-  });
-});
+    const matches = Array.from(hit!.querySelectorAll("[data-testid='search-hit-match']"));
+    expect(matches).toHaveLength(2);
+    // A subagent's message opens the subagent's own transcript at its event.
+    expect(matches[0].getAttribute("href")).toBe(
+      "/transcripts/agents/child-1?seq=12&q=inspect",
+    );
+    expect(matches[0].textContent).toContain("Brief · subagent");
+    expect(matches[1].getAttribute("href")).toBe("/transcripts/s1?seq=3&q=inspect");
+    // Spans are UTF-16 offsets: the astral emoji before the match counts two.
+    const marks = Array.from(hit!.querySelectorAll("[data-testid='search-highlight']"));
+    expect(marks.map((m) => m.textContent)).toEqual(["inspect", "inspect"]);
+    expect(hit?.textContent).toContain("2 more matching messages in this session family");
 
-describe("cross-session search — narrowing the time window", () => {
-  /**
-   * Stand in for the real hook: page 1 and page 2 of the default (unpinned)
-   * window, and a single narrower page once `days` is set.
-   */
-  function resolver(
-    opts: UseTelemetryMessageSearchOptions,
-  ): SessionMessageSearchResponse {
-    if (opts.days === 7) {
-      return {
-        hits: [makeHit({ session: { ...makeHit().session, id: "narrow-1" } })],
-        next_cursor: null,
-        body_scan: "timed_out",
-      };
-    }
-    if (opts.cursor === "cursor-page-2") {
-      return {
-        hits: [makeHit({ session: { ...makeHit().session, id: "s3" } })],
-        next_cursor: null,
-        body_scan: "timed_out",
-      };
-    }
-    return {
-      hits: [
-        makeHit(),
-        makeHit({ session: { ...makeHit().session, id: "s2" } }),
-      ],
-      next_cursor: "cursor-page-2",
-      body_scan: "timed_out",
+    expect(countText()).toBe("1 session");
+  });
+
+  it("falls back to the flat best-match fields for an older backend", async () => {
+    const legacy: TelemetryMessageSearchHit = {
+      ...makeHit(),
+      matches: undefined,
+      highlights: undefined,
+      match_count: 1,
+      session_count: 1,
     };
-  }
-
-  /**
-   * Same fixture, but the narrowed scan SUCCEEDS — which is the point of
-   * narrowing, and the state the disclosure has to survive.
-   */
-  function narrowingSucceedsResolver(
-    opts: UseTelemetryMessageSearchOptions,
-  ): SessionMessageSearchResponse {
-    if (opts.days === 7) {
-      return {
-        hits: [makeHit({ session: { ...makeHit().session, id: "narrow-1" } })],
-        next_cursor: null,
-        body_scan: "complete",
-      };
-    }
-    return {
-      hits: [makeHit(), makeHit({ session: { ...makeHit().session, id: "s2" } })],
-      next_cursor: null,
-      body_scan: "timed_out",
-    };
-  }
-
-  it("offers the window control on a timed-out scan", async () => {
     await searchWith({
-      hits: [makeHit()],
-      next_cursor: null,
-      body_scan: "timed_out",
-    });
-
-    const select = daysSelect();
-    expect(select).not.toBeNull();
-    expect(select?.getAttribute("aria-label")).toBe("Search window");
-    // It never lies about the current scope: unset means the backend's 90.
-    expect(select?.value).toBe("90");
-    expect(
-      Array.from(select!.querySelectorAll("option")).map((o) => o.value),
-    ).toEqual(["7", "30", "90"]);
-    // The notice names the new escape hatch alongside the old one.
-    expect(partialNotice()?.textContent).toContain("narrow the time window");
-  });
-
-  it("keeps the window disclosure after the narrowed scan stops timing out", async () => {
-    // The regression: narrowing is the CURE for the timeout, so gating the
-    // disclosure on `partial` retired it at exactly the moment the results
-    // became a clipped corpus presented as a complete one — with no control
-    // left to widen and no mention of the window anywhere on the surface.
-    mockMessageSearchResolver = narrowingSucceedsResolver;
-    await mount(<TranscriptsPage />);
-    await typeMessageSearch("inspect");
-    expect(countText()).toContain("2 sessions");
-
-    await selectDays("7");
-
-    // The scan came back complete — no warning chrome…
-    expect(countText()).not.toContain("(partial)");
-    expect(
-      container.querySelector("[data-testid='transcripts-message-search-retry']"),
-    ).toBeNull();
-    // …but the window is still pinned, still named, and still undoable.
-    expect(partialNotice()?.getAttribute("data-partial")).toBe("false");
-    expect(partialNotice()?.textContent).toContain("Searched the last 7 days");
-    expect(daysSelect()?.value).toBe("7");
-    expect(countText()).toContain("last 7 days");
-  });
-
-  it("widening back to the default unpins the window and retires the notice", async () => {
-    mockMessageSearchResolver = narrowingSucceedsResolver;
-    await mount(<TranscriptsPage />);
-    await typeMessageSearch("inspect");
-    await selectDays("7");
-    expect(daysSelect()?.value).toBe("7");
-
-    await selectDays("90");
-
-    // Cleared, not pinned to 90: the key returns to the unnarrowed form the
-    // backend's own default produces, and the count stops carrying a window.
-    const last = messageSearchCalls[messageSearchCalls.length - 1];
-    expect(last.days).toBeUndefined();
-    expect(countText()).not.toContain("last 90 days");
-  });
-
-  it("re-keys the search with days= and drops the accumulated pages", async () => {
-    mockMessageSearchResolver = resolver;
-    await mount(<TranscriptsPage />);
-    await typeMessageSearch("inspect");
-
-    expect(countText()).toContain("2 sessions");
-
-    // Accumulate a second page, then narrow.
-    const loadMore = Array.from(container.querySelectorAll("button")).find(
-      (b) => b.textContent?.includes("Load more"),
-    );
-    await click(loadMore ?? null);
-    expect(countText()).toContain("3 sessions");
-
-    await selectDays("7");
-
-    // The hook is now bound to the narrowed, cursor-less key…
-    const last = messageSearchCalls[messageSearchCalls.length - 1];
-    expect(last.days).toBe(7);
-    expect(last.cursor).toBeUndefined();
-    // …and the 90-day hits are gone rather than glued above the 7-day ones.
-    expect(countText()).toContain("1 session");
-  });
-
-  it("retries the NARROWED first page, not the default-window one", async () => {
-    mockMessageSearchResolver = resolver;
-    await mount(<TranscriptsPage />);
-    await typeMessageSearch("inspect");
-    await selectDays("7");
-    globalMutate.mockReset();
-
-    await click(
-      container.querySelector(
-        "[data-testid='transcripts-message-search-retry']",
-      ),
-    );
-
-    expect(globalMutate).toHaveBeenCalledTimes(1);
-    const [key] = globalMutate.mock.calls[0] as [string];
-    expect(key).toContain("days=7");
-    expect(key).not.toContain("cursor=");
-  });
-
-  it("keeps days off the query string until the reader narrows", async () => {
-    await searchWith({
-      hits: [makeHit()],
-      next_cursor: null,
-      body_scan: "timed_out",
-    });
-
-    // Retry on an unnarrowed search must rebuild today's exact page-1 key.
-    await click(
-      container.querySelector(
-        "[data-testid='transcripts-message-search-retry']",
-      ),
-    );
-    const [key] = globalMutate.mock.calls[0] as [string];
-    expect(key).toBe(
-      "/api/proxy/telemetry/sessions/search?q=inspect&limit=30",
-    );
-  });
-});
-
-describe("cross-session search — complete / skipped scans", () => {
-  it("renders no partial chrome for a complete scan", async () => {
-    await searchWith({
-      hits: [makeHit()],
+      hits: [legacy],
       next_cursor: null,
       body_scan: "complete",
     });
 
-    expect(partialNotice()).toBeNull();
-    expect(daysSelect()).toBeNull();
-    expect(
-      container.querySelector(
-        "[data-testid='transcripts-message-search-count']",
-      )?.textContent,
-    ).not.toContain("(partial)");
+    const match = container.querySelector("[data-testid='search-hit-match']");
+    expect(match?.getAttribute("href")).toBe("/transcripts/s1?seq=3&q=inspect");
+    expect(match?.querySelector("[data-testid='search-highlight']")?.textContent).toBe(
+      "inspect",
+    );
   });
 
-  it("renders no partial chrome for a skipped scan and keeps the old empty copy", async () => {
+  it("searches the team by default and sends the rail's facets", async () => {
+    await searchWith({ hits: [], next_cursor: null, body_scan: "complete" });
+
+    const first = messageSearchCalls[messageSearchCalls.length - 1];
+    expect(first.scope).toBe("team");
+    expect(first.userId).toBeUndefined();
+
+    // Facets keep working while searching: pick a teammate and a speaker.
+    const jordan = Array.from(
+      container.querySelectorAll("[data-testid='session-facet-person-member']"),
+    ).find((el) => el.textContent === "Jordan");
+    await click(jordan ?? null);
+    await click(container.querySelector("[data-testid='session-facet-speaker-human']"));
+    await click(container.querySelector("[data-testid='session-facet-has-issue-ref']"));
+
+    const last = messageSearchCalls[messageSearchCalls.length - 1];
+    expect(last.userId).toBe("user-2");
+    expect(last.speakers).toEqual(["human"]);
+    expect(last.hasPr).toBe(true);
+    expect(last.cursor).toBeUndefined();
+  });
+
+  it("Mine narrows the search, the list and the repo rail together", async () => {
+    await mount(<TranscriptsPage />);
+    expect(sessionsCalls[sessionsCalls.length - 1].scope).toBe("team");
+    expect(reposCalls[reposCalls.length - 1].scope).toBe("team");
+
+    await click(container.querySelector("[data-testid='transcripts-scope-mine']"));
+    expect(sessionsCalls[sessionsCalls.length - 1].scope).toBe("mine");
+    expect(reposCalls[reposCalls.length - 1].scope).toBe("mine");
+    // Under Mine the Person facet is the locked "You" chip again.
+    expect(container.querySelector("[data-testid='session-facet-person']")).not.toBeNull();
+
+    await typeMessageSearch("inspect");
+    expect(messageSearchCalls[messageSearchCalls.length - 1].scope).toBe("mine");
+  });
+});
+
+describe("cross-session search — timed-out query", () => {
+  it("flags partial results without a stale timeout figure", async () => {
+    await searchWith({ hits: [makeHit()], next_cursor: null, body_scan: "timed_out" });
+
+    const notice = partialNotice();
+    expect(notice).not.toBeNull();
+    expect(notice?.textContent).toContain("The search timed out");
+    expect(notice?.textContent).toContain("Add more specific words");
+    // The copy used to promise "8 seconds"; the budget is the backend's call.
+    expect(notice?.textContent).not.toMatch(/\d+ ?s(econds)?\b/);
+    expect(notice?.className).toContain("bg-surface-warning");
+    expect(notice?.className).not.toContain("destructive");
+
+    const hit = container.querySelector("[data-testid='transcripts-message-search-hit']");
+    expect(
+      notice!.compareDocumentPosition(hit!) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(countText()).toContain("(partial)");
+  });
+
+  it("never claims there are no matches when the query timed out", async () => {
+    await searchWith({ hits: [], next_cursor: null, body_scan: "timed_out" });
+
+    expect(partialNotice()).not.toBeNull();
+    const empty = container.querySelector("[data-testid='transcripts-message-search-empty']");
+    expect(empty?.textContent).toContain("before the search timed out");
+    expect(empty?.textContent).not.toContain("No messages match");
+  });
+
+  it("retries against the first page, bypassing the deduping window", async () => {
+    await searchWith({
+      hits: [makeHit()],
+      next_cursor: "cursor-page-2",
+      body_scan: "timed_out",
+    });
+
+    await click(container.querySelector("[data-testid='transcripts-message-search-retry']"));
+
+    expect(globalMutate).toHaveBeenCalledTimes(1);
+    const [key, data, opts] = globalMutate.mock.calls[0] as [string, unknown, unknown];
+    // Page 1 of the unfiltered team search: the bare key.
+    expect(key).toBe("/api/proxy/telemetry/sessions/search?q=inspect&limit=30");
+    expect(data).toBeUndefined();
+    expect(opts).toEqual({ revalidate: true });
+    expect(searchMutate).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("cross-session search — paging", () => {
+  it("accumulates pages and counts the backend's total", async () => {
+    mockMessageSearchResolver = (opts: UseTelemetryMessageSearchOptions) =>
+      opts.cursor === "cursor-page-2"
+        ? {
+            hits: [makeHit({ family_root_session_id: "s3", session: { ...makeHit().session, id: "s3" } })],
+            next_cursor: null,
+            body_scan: "complete",
+            total: 0,
+          }
+        : {
+            hits: [
+              makeHit(),
+              makeHit({ family_root_session_id: "s2", session: { ...makeHit().session, id: "s2" } }),
+            ],
+            next_cursor: "cursor-page-2",
+            body_scan: "complete",
+            total: 3,
+          };
+    await mount(<TranscriptsPage />);
+    await typeMessageSearch("inspect");
+    expect(countText()).toBe("3 sessions");
+
+    const loadMore = Array.from(container.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("Load more"),
+    );
+    await click(loadMore ?? null);
+
+    expect(
+      container.querySelectorAll("[data-testid='transcripts-message-search-hit']"),
+    ).toHaveLength(3);
+    expect(countText()).toBe("3 sessions");
+  });
+});
+
+describe("cross-session search — complete / skipped / unavailable", () => {
+  it("renders no partial chrome for a complete scan", async () => {
+    await searchWith({ hits: [makeHit()], next_cursor: null, body_scan: "complete" });
+
+    expect(partialNotice()).toBeNull();
+    expect(countText()).not.toContain("(partial)");
+  });
+
+  it("says a stop-word query is too common rather than empty", async () => {
     await searchWith({ hits: [], next_cursor: null, body_scan: "skipped" });
 
     expect(partialNotice()).toBeNull();
-    expect(daysSelect()).toBeNull();
     expect(
-      container.querySelector(
-        "[data-testid='transcripts-message-search-empty']",
-      )?.textContent,
-    ).toContain("No messages match");
+      container.querySelector("[data-testid='transcripts-message-search-empty']")?.textContent,
+    ).toContain("too common to search");
+  });
+
+  it("says when the backend has no session-text index", async () => {
+    await searchWith({ hits: [], next_cursor: null, body_scan: "unavailable" });
+
+    expect(
+      container.querySelector("[data-testid='transcripts-message-search-empty']")?.textContent,
+    ).toContain("not available on this server");
+  });
+
+  it("searches all time by default and names the filters once narrowed", async () => {
+    await searchWith({ hits: [], next_cursor: null, body_scan: "complete" });
+
+    // The landing's 30-day list window is not a search window: the rail
+    // shows All, and the query carries no lower bound.
+    expect(messageSearchCalls[messageSearchCalls.length - 1].since).toBeUndefined();
+    expect(
+      container
+        .querySelector("[data-testid='session-facet-date-all']")
+        ?.getAttribute("aria-pressed"),
+    ).toBe("true");
+    const empty = () =>
+      container.querySelector("[data-testid='transcripts-message-search-empty']")?.textContent;
+    expect(empty()).toBe("No messages match “inspect”.");
+
+    await click(container.querySelector("[data-testid='session-facet-date-7']"));
+    expect(messageSearchCalls[messageSearchCalls.length - 1].since).toBeDefined();
+    expect(empty()).toContain("with these filters");
   });
 });
 
@@ -626,13 +578,7 @@ describe("cross-session search — in-flight and failed states", () => {
     expect(errorMessage?.getAttribute("title")).toBe(message);
   });
 
-  /**
-   * jsdom has no layout, so this cannot measure the 86px the skeleton is
-   * built to match. What it can pin is the silhouette that arithmetic rests
-   * on: three lines, because `MessageSearchHitRow` is a three-line row. The
-   * two-line `SessionRow` skeleton was copied in here once already.
-   */
-  it("stands in for a three-line hit row while the scan is in flight", async () => {
+  it("shows card-shaped placeholders while the search is in flight", async () => {
     mockMessageSearchResult = {
       data: undefined,
       error: undefined,
@@ -642,10 +588,8 @@ describe("cross-session search — in-flight and failed states", () => {
     await mount(<TranscriptsPage />);
     await typeMessageSearch("inspect");
 
-    // Six stubs, five bars each: badge + badge + meta, snippet, timestamp.
-    // Exact, not a threshold: the two-line copy scored 18 and would have
-    // passed any `> 0` this assertion could have been written with.
-    expect(container.querySelectorAll(".animate-pulse")).toHaveLength(30);
+    // Four stubs, five bars each: badge + owner + repo, title, matches.
+    expect(container.querySelectorAll(".animate-pulse")).toHaveLength(20);
   });
 });
 

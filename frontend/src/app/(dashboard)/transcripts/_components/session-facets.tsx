@@ -4,15 +4,20 @@
  * Facet rail for the `/transcripts` recent-sessions list.
  *
  * Deliberately *pure*: props in, one `onChange` out, and no data hooks — the
- * repo rows arrive from the caller's `useTelemetryRepos()`. That is what lets
- * the fixture page mount this rail against synthetic data through the exact
- * production markup, and what keeps it renderable while the page is in
- * message-search mode (disabled, but present, so the layout doesn't reflow).
+ * repo rows and team members arrive from the caller's hooks. That is what
+ * lets the fixture page mount this rail against synthetic data through the
+ * exact production markup.
  *
- * The Person facet is a locked chip rather than a selector on purpose:
- * `GET /api/telemetry/sessions` is unconditionally self-scoped server-side,
- * so there is nothing to choose. Rendering a dead control would be a lie;
- * rendering nothing would hide the scope. A locked chip says both.
+ * One rail drives both modes of the page. In `list` mode every facet filters
+ * the session list; in `search` mode the same values filter the full-text
+ * search (repo, person, tool, date, linked PR), a Speaker facet appears, and
+ * the two list-only signals stay visible but inert so the rail never reflows
+ * under the reader's cursor when they start typing.
+ *
+ * Person follows the page's Mine / Team scope: under Mine it is a locked
+ * "You" chip (there is nothing to choose, and hiding it would hide the
+ * scope); under Team it lists every teammate (transcripts are team-readable,
+ * D2).
  */
 
 import { useState } from "react";
@@ -21,7 +26,10 @@ import { ChevronRight, FolderGit2, Lock, SlidersHorizontal } from "lucide-react"
 import {
   UNATTRIBUTED_REPO_KEY,
   type TelemetryRepo,
+  type TelemetryTeamMember,
+  type TelemetryTextSpeaker,
   type TelemetryTool,
+  type TranscriptScope,
 } from "@/lib/api/telemetry";
 import { cn } from "@/lib/utils";
 
@@ -37,8 +45,13 @@ export interface SessionFacetValue {
   /** ISO instant handed straight to `useTelemetrySessions`. */
   since?: string;
   hasErrors: boolean;
+  /** Issue/PR reference on the list; a linked PR in search (`has_pr`). */
   hasIssueRef: boolean;
   showSubagentRuns: boolean;
+  /** Teammate filter under Team scope. Undefined = everyone. */
+  userId?: string;
+  /** Search-only: who spoke the matching text. `""` = any speaker. */
+  speaker?: TelemetryTextSpeaker | "";
 }
 
 /** Landing-page default window. Other surfaces keep their own. */
@@ -57,6 +70,24 @@ const TOOL_FILTERS: ReadonlyArray<{ label: string; value: TelemetryTool | "" }> 
   { label: "Claude", value: "claude" },
   { label: "Codex", value: "codex" },
   { label: "Grok", value: "grok" },
+] as const;
+
+/** Search-only speaker facet, in the order a session tends to produce them. */
+const SPEAKER_FILTERS: ReadonlyArray<{
+  label: string;
+  value: TelemetryTextSpeaker | "";
+  title?: string;
+}> = [
+  { label: "Any", value: "" },
+  { label: "Human", value: "human", title: "What a person typed." },
+  {
+    label: "Brief",
+    value: "parent_agent",
+    title: "A subagent's instructions from the agent that spawned it.",
+  },
+  { label: "Assistant", value: "assistant" },
+  { label: "Summary", value: "compaction", title: "Context-compaction summaries." },
+  { label: "Reasoning", value: "reasoning" },
 ] as const;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -104,6 +135,8 @@ export function defaultSessionFacets(now: Date = new Date()): SessionFacetValue 
     hasErrors: false,
     hasIssueRef: false,
     showSubagentRuns: false,
+    userId: undefined,
+    speaker: "",
   };
 }
 
@@ -214,7 +247,9 @@ export function isNarrowed(value: SessionFacetValue): boolean {
       value.tool ||
       value.since ||
       value.hasErrors ||
-      value.hasIssueRef,
+      value.hasIssueRef ||
+      value.userId ||
+      value.speaker,
   );
 }
 
@@ -233,6 +268,8 @@ export function countActiveFacets(
   if (value.hasErrors) count += 1;
   if (value.hasIssueRef) count += 1;
   if (value.showSubagentRuns) count += 1;
+  if (value.userId) count += 1;
+  if (value.speaker) count += 1;
   return count;
 }
 
@@ -244,9 +281,13 @@ export interface SessionFacetsProps {
   repos: TelemetryRepo[];
   value: SessionFacetValue;
   onChange: (next: SessionFacetValue) => void;
-  /** True when the caller may read other people's sessions. Always false today. */
-  canReadOrg?: boolean;
-  /** Rendered but inert — used while the page is showing message-search hits. */
+  /** Which surface the facets drive. Search adds Speaker, idles list-only signals. */
+  mode?: "list" | "search";
+  /** The page's Mine / Team scope; decides what the Person facet offers. */
+  scope?: TranscriptScope;
+  /** Teammates for the Person facet under Team scope. */
+  team?: TelemetryTeamMember[];
+  /** Rendered but inert. */
   disabled?: boolean;
   /**
    * Message from a non-404 failure of the repo rollup fetch. The Repo facet
@@ -264,7 +305,9 @@ export function SessionFacets({
   repos,
   value,
   onChange,
-  canReadOrg = false,
+  mode = "list",
+  scope = "mine",
+  team = [],
   disabled = false,
   reposError = null,
   reposRollout = false,
@@ -277,6 +320,7 @@ export function SessionFacets({
   const [mobileOpen, setMobileOpen] = useState(false);
   const activeCount = countActiveFacets(value);
   const activeDays = activeWindowDays(value.since);
+  const searching = mode === "search";
 
   const isLinked = (repo: TelemetryRepo) =>
     repo.repo_key !== UNATTRIBUTED_REPO_KEY &&
@@ -451,16 +495,58 @@ export function SessionFacets({
 
         {/* ---------------- Person ---------------- */}
         <FacetSection title="Person">
-          <span
-            className="inline-flex items-center gap-1.5 rounded-full border border-border bg-muted px-2.5 py-1 text-xs text-muted-foreground"
-            aria-disabled="true"
-            title={canReadOrg ? undefined : "Admins can filter by teammate."}
-            data-testid="session-facet-person"
-          >
-            <Lock aria-hidden className="size-3" />
-            You
-          </span>
+          {scope === "team" ? (
+            <>
+              <FacetRow
+                label="Everyone"
+                selected={!value.userId}
+                disabled={disabled}
+                onSelect={() => patch({ userId: undefined })}
+                testId="session-facet-person-all"
+              />
+              {team.map((member) => (
+                <FacetRow
+                  key={member.user_id}
+                  label={member.name}
+                  labelTitle={member.name}
+                  selected={value.userId === member.user_id}
+                  disabled={disabled}
+                  onSelect={() => patch({ userId: member.user_id })}
+                  testId="session-facet-person-member"
+                />
+              ))}
+            </>
+          ) : (
+            <span
+              className="inline-flex items-center gap-1.5 rounded-full border border-border bg-muted px-2.5 py-1 text-xs text-muted-foreground"
+              aria-disabled="true"
+              title="Switch to Team to see and filter by teammates."
+              data-testid="session-facet-person"
+            >
+              <Lock aria-hidden className="size-3" />
+              You
+            </span>
+          )}
         </FacetSection>
+
+        {/* ---------------- Speaker (search only) ---------------- */}
+        {mode === "search" && (
+          <FacetSection title="Speaker">
+            <div className="flex flex-wrap gap-1.5">
+              {SPEAKER_FILTERS.map((filter) => (
+                <Pill
+                  key={filter.label}
+                  label={filter.label}
+                  title={filter.title}
+                  selected={(value.speaker ?? "") === filter.value}
+                  disabled={disabled}
+                  onSelect={() => patch({ speaker: filter.value })}
+                  testId={`session-facet-speaker-${filter.value || "any"}`}
+                />
+              ))}
+            </div>
+          </FacetSection>
+        )}
 
         {/* ---------------- Tool ---------------- */}
         <FacetSection title="Tool">
@@ -490,14 +576,23 @@ export function SessionFacets({
               its own maintained counter on `telemetry_fact_sessions`. */}
           <Toggle
             label="Blocked or stuck"
-            title="Hook blocks, tool denials, or a detected stuck loop."
+            title={
+              searching
+                ? "Applies to the session list, not to search."
+                : "Hook blocks, tool denials, or a detected stuck loop."
+            }
             checked={value.hasErrors}
-            disabled={disabled}
+            disabled={disabled || searching}
             onChange={(checked) => patch({ hasErrors: checked })}
             testId="session-facet-has-errors"
           />
           <Toggle
-            label="Has issue/PR link"
+            label={searching ? "Has linked PR" : "Has issue/PR link"}
+            title={
+              searching
+                ? "Only session families in which some session linked a pull request."
+                : undefined
+            }
             checked={value.hasIssueRef}
             disabled={disabled}
             onChange={(checked) => patch({ hasIssueRef: checked })}
@@ -505,8 +600,13 @@ export function SessionFacets({
           />
           <Toggle
             label="Show subagent runs"
+            title={
+              searching
+                ? "Search always covers subagent runs, grouped under their family."
+                : undefined
+            }
             checked={value.showSubagentRuns}
-            disabled={disabled}
+            disabled={disabled || searching}
             onChange={(checked) => patch({ showSubagentRuns: checked })}
             testId="session-facet-show-subagent-runs"
           />
@@ -663,12 +763,14 @@ function NotLinkedBadge({ ambiguous }: { ambiguous: boolean }) {
 
 function Pill({
   label,
+  title,
   selected,
   disabled,
   onSelect,
   testId,
 }: {
   label: string;
+  title?: string;
   selected: boolean;
   disabled?: boolean;
   onSelect: () => void;
@@ -680,6 +782,7 @@ function Pill({
       onClick={onSelect}
       disabled={disabled}
       aria-pressed={selected}
+      title={title}
       data-testid={testId}
       className={cn(
         "rounded-full border px-2.5 py-1 text-xs font-medium transition-colors",

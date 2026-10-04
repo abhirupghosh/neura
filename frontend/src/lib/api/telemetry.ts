@@ -8,7 +8,11 @@
  *
  *   GET /api/telemetry/sessions/{id}/events?after_seq=&limit=
  *     → { events: TelemetryEvent[]; next_after_seq: number | null }
- *     → 404 when the session belongs to a different user.
+ *     → 404 only when the session does not exist.
+ *
+ * Transcripts are team-readable (D2, 2026-10-03): any signed-in user can
+ * list (`scope=team`), open and search any teammate's sessions. Payloads,
+ * subjects and snippets arrive redacted from the backend for every viewer.
  *
  * All fetches route through the Next.js server-side proxy at
  * `/api/proxy/*`, which signs the per-user identity into FastAPI via
@@ -24,6 +28,21 @@ import { fetcherWithRetry } from "./fetcher-with-retry";
 // ---------------------------------------------------------------------------
 
 export type TelemetryTool = "claude" | "codex" | "grok" | "cursor" | "devin";
+
+/** Whose sessions a read covers: the caller's, or the whole team's. */
+export type TranscriptScope = "mine" | "team";
+
+/**
+ * Who spoke an L1 session-text unit — the natural-language projection search
+ * runs over. `parent_agent` is a subagent's brief from the agent that spawned
+ * it; `compaction` is a Claude context-compaction summary.
+ */
+export type TelemetryTextSpeaker =
+  | "human"
+  | "parent_agent"
+  | "assistant"
+  | "compaction"
+  | "reasoning";
 
 export type TelemetrySessionKind =
   | "human_root"
@@ -125,6 +144,8 @@ export interface TelemetrySession {
   github_issue?: string | null;
   first_speaker?: string | null;
   first_prompt_preview?: string | null;
+  /** Display name of `user_id`; null when the backend could not resolve it. */
+  owner_name?: string | null;
   /**
    * Per-session rollup LEFT JOINed from `telemetry_fact_sessions`, plus the
    * subagent `child_count`. All optional: a session with no fact row — or a
@@ -188,6 +209,9 @@ export interface TelemetryMemoryFile {
 
 export interface TelemetrySessionListRow {
   id: string;
+  /** Owner — a team-scoped list mixes users' sessions. */
+  user_id?: string | null;
+  owner_name?: string | null;
   tool: TelemetryTool;
   external_session_id: string;
   started_at: string | null;
@@ -334,21 +358,74 @@ export interface SessionListResponse {
   next_cursor: string | null;
 }
 
+/** A highlighted span of a snippet, in UTF-16 code units (`String.slice`). */
+export interface TelemetrySearchHighlight {
+  offset: number;
+  length: number;
+}
+
+/** One matching message inside a family hit — enough to deep-link it. */
+export interface TelemetryFamilyMatch {
+  session_id: string;
+  /** Source event to jump to (`?seq=`), in `session_id`'s transcript. */
+  seq: number;
+  event_id?: string | null;
+  speaker: TelemetryTextSpeaker | string;
+  occurred_at: string | null;
+  snippet: string;
+  highlights?: TelemetrySearchHighlight[];
+  is_root?: boolean;
+  tool?: TelemetryTool | string | null;
+  kind?: TelemetrySessionKind | string | null;
+  parent_external_id?: string | null;
+}
+
+/**
+ * One session FAMILY (a root session and its subagent / workflow runs)
+ * matching a cross-session search. `session` is the family root — its subject
+ * is the family title — and `matches` are the best-matching messages, best
+ * first. The flat `seq` / `snippet` fields repeat `matches[0]`, which may sit
+ * in a subagent's transcript rather than the root's.
+ */
 export interface TelemetryMessageSearchHit {
   session: TelemetrySessionListRow;
+  family_root_session_id?: string;
   event_id: string | null;
   seq: number;
   event_type: string;
+  speaker?: TelemetryTextSpeaker | string | null;
   occurred_at: string | null;
   snippet: string;
+  highlights?: TelemetrySearchHighlight[];
+  /** Matching messages across the family, and how many sessions they span. */
   match_count: number;
+  session_count?: number;
+  rank?: number;
+  matches?: TelemetryFamilyMatch[];
   hostname?: string | null;
 }
 
 export interface SessionMessageSearchResponse {
   hits: TelemetryMessageSearchHit[];
   next_cursor: string | null;
-  body_scan?: "complete" | "timed_out" | "skipped";
+  /**
+   * `timed_out`: the query matched too much text to rank in time — ask for a
+   * more specific one. `skipped`: too short, or only stop words.
+   * `unavailable`: the session-text index is not deployed on this backend.
+   */
+  body_scan?: "complete" | "timed_out" | "skipped" | "unavailable";
+  /** Families matching across every page (0 when this page is empty). */
+  total?: number;
+}
+
+/** A teammate a transcript reader can filter by. */
+export interface TelemetryTeamMember {
+  user_id: string;
+  name: string;
+}
+
+export interface TelemetryTeamResponse {
+  members: TelemetryTeamMember[];
 }
 
 /**
@@ -377,6 +454,8 @@ export interface SessionEventSearchHit {
    */
   snippet_offset: number;
   match_length?: number;
+  /** Who spoke the matched text; null for a not-yet-indexed event. */
+  speaker?: TelemetryTextSpeaker | string | null;
 }
 
 export interface SessionEventSearchResponse {
@@ -539,6 +618,13 @@ async function fetcher<T>(path: string): Promise<T> {
 // ---------------------------------------------------------------------------
 
 export interface UseTelemetrySessionsOptions {
+  /**
+   * `team` lists every teammate's sessions; omitted (or `mine`) keeps the
+   * backend's self-scoped default and the cache key unchanged.
+   */
+  scope?: TranscriptScope;
+  /** Only this owner's sessions (meaningful with `scope: "team"`). */
+  userId?: string;
   tool?: TelemetryTool;
   cursor?: string;
   limit?: number;
@@ -574,6 +660,8 @@ export interface UseTelemetrySessionsOptions {
  */
 export function useTelemetrySessions(opts: UseTelemetrySessionsOptions = {}) {
   const {
+    scope,
+    userId,
     tool,
     cursor,
     limit = 50,
@@ -585,6 +673,8 @@ export function useTelemetrySessions(opts: UseTelemetrySessionsOptions = {}) {
     hasIssueRef,
   } = opts;
   const qs = new URLSearchParams();
+  if (scope === "team") qs.set("scope", "team");
+  if (userId) qs.set("user_id", userId);
   if (tool) qs.set("tool", tool);
   if (cursor) qs.set("cursor", cursor);
   if (repoKey) qs.set("repo_key", repoKey);
@@ -612,8 +702,12 @@ export function useTelemetrySessions(opts: UseTelemetrySessionsOptions = {}) {
  * carry `{ status: 404 }` and callers should render a "rolling out"
  * state rather than crashing.
  */
-export function useTelemetryRepos() {
-  const path = "/api/proxy/telemetry/repos";
+export function useTelemetryRepos(opts: { scope?: TranscriptScope; userId?: string } = {}) {
+  const qs = new URLSearchParams();
+  if (opts.scope === "team") qs.set("scope", "team");
+  if (opts.userId) qs.set("user_id", opts.userId);
+  const query = qs.toString();
+  const path = `/api/proxy/telemetry/repos${query ? `?${query}` : ""}`;
   return useSWR<TelemetryReposResponse, TelemetryApiError>(path, fetcher, {
     revalidateOnFocus: false,
     refreshInterval: 30000,
@@ -621,48 +715,74 @@ export function useTelemetryRepos() {
   });
 }
 
+/** Teammates whose sessions a reader can filter by (every active user). */
+export function useTelemetryTeam() {
+  return useSWR<TelemetryTeamResponse, TelemetryApiError>(
+    "/api/proxy/telemetry/team",
+    fetcher,
+    { revalidateOnFocus: false, dedupingInterval: 60000 },
+  );
+}
+
 export interface UseTelemetryMessageSearchOptions {
   cursor?: string;
   limit?: number;
   /**
-   * Lookback window in days. Left `undefined` the backend applies its own
-   * default (90) — and, load-bearing, the key omits the parameter entirely,
-   * so "Retry" on an unnarrowed search still reconstructs the page-1 key
-   * byte-for-byte.
+   * `mine` narrows to the caller's own sessions. Omitted means the backend's
+   * default — the whole team — and keeps the key free of the parameter.
    */
-  days?: number;
+  scope?: TranscriptScope;
+  /** Only this teammate's sessions. */
+  userId?: string;
+  /** Derived repo key, or {@link UNATTRIBUTED_REPO_KEY}. */
+  repoKey?: string;
+  branch?: string;
+  tool?: TelemetryTool;
+  /** Keep messages spoken by any of these speakers. */
+  speakers?: TelemetryTextSpeaker[];
+  /** ISO instant — only text at/after it (`from`). */
+  since?: string;
+  /** Only families with a linked pull request. */
+  hasPr?: boolean;
 }
 
 /**
- * Substring search over user/assistant message text across the caller's
- * sessions. Short-circuits (no fetch) until ``q`` has two non-space
- * characters so a focused empty field does not scan the event log.
- */
-/**
- * The SWR key for one page of cross-session message-search results. Exported
- * for the same reason as {@link sessionEventSearchKey}: "Retry" resets the
+ * The SWR key for one page of cross-session search results. Exported for the
+ * same reason as {@link sessionEventSearchKey}: "Retry" resets the
  * accumulator to page 1 and therefore has to revalidate a key the hook is not
  * currently bound to.
+ *
+ * Facets are serialised only when set, after `q` / `cursor` / `limit`, so an
+ * unfiltered team search keeps the exact key older callers built.
  */
 export function messageSearchKey(
   q: string | null | undefined,
   opts: UseTelemetryMessageSearchOptions = {},
 ): string | null {
-  const { cursor, limit = 30, days } = opts;
+  const { cursor, limit = 30, scope, userId, repoKey, branch, tool, speakers, since, hasPr } =
+    opts;
   const query = q?.trim() ?? "";
   if (query.length < 2) return null;
   const qs = new URLSearchParams();
   qs.set("q", query);
   if (cursor) qs.set("cursor", cursor);
   qs.set("limit", String(limit));
-  // The backend declares `days: int = Query(default=90, ge=1, le=365)`, so an
-  // out-of-range value is a 422 rather than a wider scan — clamp instead.
-  if (typeof days === "number" && Number.isFinite(days)) {
-    qs.set("days", String(Math.min(365, Math.max(1, Math.round(days)))));
-  }
+  if (scope === "mine") qs.set("scope", "mine");
+  if (userId) qs.set("user_id", userId);
+  if (repoKey) qs.set("repo_key", repoKey);
+  if (branch) qs.set("branch", branch);
+  if (tool) qs.set("tool", tool);
+  for (const speaker of speakers ?? []) qs.append("speaker", speaker);
+  if (since) qs.set("from", since);
+  if (hasPr) qs.set("has_pr", "true");
   return `/api/proxy/telemetry/sessions/search?${qs.toString()}`;
 }
 
+/**
+ * Full-text search across the team's coding sessions, one hit per session
+ * family. Web-search syntax (`"phrase"`, `or`, `-term`), stemmed, all time.
+ * Short-circuits (no fetch) until `q` has two non-space characters.
+ */
 export function useTelemetryMessageSearch(
   q: string | null | undefined,
   opts: UseTelemetryMessageSearchOptions = {},
@@ -705,13 +825,13 @@ export function sessionEventSearchKey(
 }
 
 /**
- * Server-side substring search inside ONE session's untruncated event
- * payloads (Project 031, Lane A item A2).
+ * Server-side search inside ONE session's natural-language text (Project
+ * 031, Lane A item A2) — prompts, briefs, assistant text and summaries, by
+ * full text or literal substring, never tool output or JSON keys. It covers
+ * the text the reader's 500-char summary payloads cut off.
  *
- * This is the session-scoped sibling of {@link useTelemetryMessageSearch}:
- * that one scans message bodies across every session the caller owns, this
- * one scans every payload of a single session — including the text the
- * reader's 500-char summary payloads cut off. Keyset-paginated on `seq`.
+ * This is the session-scoped sibling of {@link useTelemetryMessageSearch}.
+ * Keyset-paginated on `seq`.
  *
  * Short-circuits to a null SWR key (no fetch) until `q` has two non-space
  * characters, so a focused empty field never starts a scan.

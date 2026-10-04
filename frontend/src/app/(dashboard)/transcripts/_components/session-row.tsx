@@ -152,6 +152,12 @@ export interface SessionRowProps {
   /** Provided only when the row owns children worth disclosing. */
   onToggleChildren?: () => void;
   expanded?: boolean;
+  /**
+   * Name whose session this is. Set by team-scoped lists, where rows from
+   * several people interleave; a child row inherits its parent's owner and
+   * never needs it.
+   */
+  showOwner?: boolean;
 }
 
 export function SessionRow({
@@ -160,6 +166,7 @@ export function SessionRow({
   parent,
   onToggleChildren,
   expanded = false,
+  showOwner = false,
 }: SessionRowProps) {
   const { title, harness } = stripHarnessPrefix(session.first_prompt_preview);
   const repoLabel = sessionRepoLabel(session);
@@ -190,6 +197,16 @@ export function SessionRow({
   // present tokens, so no combination of null duration / turn_count /
   // last_event_at can leave one leading or dangling.
   const metaTokens: { key: string; node: ReactNode }[] = [];
+  if (showOwner && session.owner_name) {
+    metaTokens.push({
+      key: "owner",
+      node: (
+        <span className="font-medium text-foreground/80" data-testid="session-row-owner">
+          {session.owner_name}
+        </span>
+      ),
+    });
+  }
   if (lastEventAt) {
     metaTokens.push({
       key: "when",
