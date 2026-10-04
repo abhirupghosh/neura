@@ -88,7 +88,7 @@ from neura.telemetry.git_context import GitContextRoot, RootIndex
 from neura.telemetry.jev import JevClient, JevError, JevResult, safe_error
 from neura.telemetry.productivity_derivation import db_now, put_state
 from neura.telemetry.redaction import REDACTION_VERSION
-from neura.telemetry.repo_catalog import CatalogRepo, build_catalog
+from neura.telemetry.repo_catalog import ALIASES, CatalogRepo, build_catalog
 from neura.telemetry.repo_derivation import (
     REPO_SOURCE_JEV,
     derive_repo_from_cwd,
@@ -600,6 +600,19 @@ WHERE s.id = ANY($1::uuid[]) AND s.repo_source = '{REPO_SOURCE_JEV}'
 ON CONFLICT (session_id, repo_name) DO NOTHING
 """
 
+
+def _canonical_sql(column: str) -> str:
+    """SQL twin of :func:`repo_catalog.canonical_name`, lower-cased: ``$5``/``$6`` carry ALIASES.
+
+    Ingest stores a former name (``pepper``) as written while the catalog
+    folds it, so fan-out de-duplication must compare canonical keys.
+    """
+    return (
+        f"coalesce((SELECT a.dst FROM unnest($5::text[], $6::text[]) AS a(src, dst) "
+        f"WHERE a.src = lower({column})), lower({column}))"
+    )
+
+
 _SECONDARY_ROWS_SQL = f"""
 INSERT INTO telemetry_session_repos
   (session_id, repo_owner, repo_name, role, source, confidence, first_seen)
@@ -608,9 +621,10 @@ SELECT s.id, x.owner, x.name, 'secondary', '{REPO_SOURCE_JEV}', x.p,
 FROM telemetry_sessions s
 CROSS JOIN unnest($2::text[], $3::text[], $4::real[]) AS x(owner, name, p)
 WHERE s.id = ANY($1::uuid[])
-  AND lower(coalesce(s.repo_name, '')) <> lower(x.name)
+  AND {_canonical_sql("coalesce(s.repo_name, '')")} <> {_canonical_sql("x.name")}
   AND NOT EXISTS (SELECT 1 FROM telemetry_session_repos r
-                  WHERE r.session_id = s.id AND lower(r.repo_name) = lower(x.name))
+                  WHERE r.session_id = s.id
+                    AND {_canonical_sql("r.repo_name")} = {_canonical_sql("x.name")})
 ON CONFLICT (session_id, repo_name) DO NOTHING
 """
 
@@ -726,6 +740,8 @@ async def _secondaries(
         [repo.owner for repo, _ in repos],
         [repo.name for repo, _ in repos],
         [float(p) for _, p in repos],
+        [src.lower() for src in ALIASES],
+        [dst.lower() for dst in ALIASES.values()],
     )
     return _rowcount(status)
 

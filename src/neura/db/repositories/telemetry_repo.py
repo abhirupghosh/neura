@@ -2438,8 +2438,12 @@ class TelemetryEventRepository(BaseRepository):
                             "WHERE id = %s "
                             f"  AND {repo_source_rank(REPO_SOURCE_FILE_PATHS) + 1} "
                             f"      > {_REPO_SOURCE_RANK_SQL} "
-                            "  AND (repo_owner, repo_name) "
-                            "      IS DISTINCT FROM (%s::text, %s::text)",
+                            # A ``jev`` reading of the same repo is still
+                            # replaced: git just verified it, so it becomes
+                            # evidence and the facts get stamped.
+                            "  AND ((repo_owner, repo_name) "
+                            "      IS DISTINCT FROM (%s::text, %s::text) "
+                            "    OR repo_source = %s::text)",
                             (
                                 touched_match.repo_owner,
                                 touched_match.repo_name,
@@ -2447,6 +2451,7 @@ class TelemetryEventRepository(BaseRepository):
                                 session_id,
                                 touched_match.repo_owner,
                                 touched_match.repo_name,
+                                REPO_SOURCE_JEV,
                             ),
                         )
                         if cur.rowcount:

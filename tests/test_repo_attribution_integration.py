@@ -323,6 +323,29 @@ async def test_never_clobbers_deterministic_evidence(conn: asyncpg.Connection) -
     assert await fanout(conn, attributed) == {"repobox": ("primary", "cwd_heuristic", None)}
 
 
+async def test_a_former_repo_name_is_not_listed_twice(conn: asyncpg.Connection) -> None:
+    """Review finding: a ``pepper`` root got a jev ``platform`` secondary.
+
+    ``pepper`` is the former name of ``platform``; ingest stores it as written
+    while the catalog folds it, so the fan-out must compare canonical names.
+    """
+    seed = _Seeder(conn)
+    await history(seed, conn)
+    root, (child,) = await family(seed)
+    await attribute(conn, root, "pepper", "cwd_heuristic")
+    await attribute(conn, child, None)
+    await project_all(conn)
+
+    await run(conn, FakeJev(answer(BACKEND, 0.9, neura_frontend=0.8)))
+
+    assert tuple(await session(conn, root)) == (None, "pepper", "cwd_heuristic")
+    assert await fanout(conn, root) == {
+        "pepper": ("primary", "cwd_heuristic", None),
+        "neura-frontend": ("secondary", "jev", 0.8),
+    }
+    assert tuple(await session(conn, child)) == ("abhirupghosh", "platform", "jev")
+
+
 async def test_root_with_a_jev_repo_is_reinferred_but_a_deterministic_one_wins(
     conn: asyncpg.Connection,
 ) -> None:

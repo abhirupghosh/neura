@@ -1071,6 +1071,57 @@ class TestIngestReplacesUnverifiedFilePaths:
         )
         assert await _primary(pool, sid) == ["neura-frontend"]
 
+    async def test_touched_root_confirming_a_jev_reading_becomes_evidence(
+        self, pool: asyncpg.Pool, repos: _Repos
+    ) -> None:
+        """Review finding: a git-verified touch naming jev's own repo left it ``jev``.
+
+        The distinct-guard matched 0 rows, so the session stayed a jev slot
+        and the regex fallback then read the worktree directory (``fe-wt``)
+        as the repository, over the one git verified.
+        """
+        user = _user()
+        root = "/home/dev/code/fe-wt"
+        await repos.contexts.upsert_many(
+            user_id=user, hostname=HOST, entries=[_entry(root, kind="touched_path")]
+        )
+        sid = await _session(repos, user, "s-jev-confirmed")
+        await pool.execute(
+            "UPDATE telemetry_sessions SET cwd = '/home/dev/code' WHERE id = $1::uuid", sid
+        )
+        await _force(pool, sid, "abhirupghosh", "neura-frontend", "jev")
+        await pool.execute(
+            "INSERT INTO telemetry_session_repos "
+            "(session_id, repo_owner, repo_name, role, source, confidence) "
+            "VALUES ($1::uuid, 'abhirupghosh', 'neura-frontend', 'primary', 'jev', 0.7)",
+            sid,
+        )
+        # An earlier batch: its facts carry no repository while jev holds the slot.
+        await repos.events.insert_batch([_ev(sid, "k0", {"cwd": "/home/dev/code"})])
+        assert await _facts(pool, sid) == {None}
+        await repos.events.insert_batch(
+            [
+                _ev(
+                    sid,
+                    "k1",
+                    {"cwd": "/home/dev/code", **_read_payload(f"{root}/app/page.tsx")},
+                    type="tool_call",
+                )
+            ]
+        )
+        assert await _attribution(pool, sid) == (
+            "abhirupghosh",
+            "neura-frontend",
+            "file_paths",
+        )
+        fan = await pool.fetch(
+            "SELECT repo_name, source FROM telemetry_session_repos "
+            "WHERE session_id = $1::uuid AND role = 'primary'",
+            sid,
+        )
+        assert [tuple(r) for r in fan] == [("neura-frontend", "file_paths")]
+        assert await _facts(pool, sid) == {"neura-frontend"}
+
     async def test_verified_file_paths_is_not_flipped_by_a_later_batch(
         self, pool: asyncpg.Pool, repos: _Repos
     ) -> None:
