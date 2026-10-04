@@ -41,13 +41,13 @@ import json
 import re
 import sys
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError, field_validator
 
-from neura.telemetry.redaction import REDACTION_VERSION, redact
+from neura.telemetry.redaction import redact
 from neura.telemetry.rule_fingerprint import fingerprint
 
 #: Bump when the prompt text, unit selection, facts block or output schema
@@ -111,7 +111,6 @@ class DigestUnit:
 
     session_id: str
     seq: int
-    unit_index: int
     speaker: str
     occurred_at: datetime | None
     text: str
@@ -390,10 +389,30 @@ def _facts_block(facts: FamilyFacts) -> list[str]:
 
 
 def build_prompt(
-    units: Sequence[DigestUnit], facts: FamilyFacts, *, budget_chars: int = INPUT_BUDGET_CHARS
+    units: Sequence[DigestUnit],
+    facts: FamilyFacts,
+    *,
+    budget_chars: int = INPUT_BUDGET_CHARS,
+    unloaded: int = 0,
+    unloaded_at: int | None = None,
 ) -> tuple[str, str, Selection]:
-    """``(system, user, selection)`` for one family."""
+    """``(system, user, selection)`` for one family.
+
+    ``unloaded`` units of the family were never read (a family too long to
+    load whole: the driver reads its head and its tail); they sat just before
+    ``units[unloaded_at]``. The prompt marks them where they were and
+    ``selection.omitted`` counts them.
+    """
     selection = select_units(units, budget_chars)
+    join = unloaded_at if unloaded and unloaded_at is not None else None
+    if join is not None:
+        selection = replace(selection, omitted=selection.omitted + unloaded)
+
+    def omitted(after: int, before: int) -> int:
+        """Units missing between kept positions ``after`` and ``before``."""
+        gap = before - after - 1
+        return gap + (unloaded if join is not None and after < join <= before else 0)
+
     subagents = max(0, facts.session_count - 1)
     header = [
         f"Tool: {facts.tool}",
@@ -407,14 +426,14 @@ def build_prompt(
     body: list[str] = []
     previous = -1
     for n, (i, unit, text) in enumerate(selection.units, start=1):
-        gap = i - previous - 1
+        gap = omitted(previous, i)
         if gap > 0:
             body.append(_OMITTED.format(n=gap, s="" if gap == 1 else "s"))
         previous = i
         who = SPEAKER_LABELS.get(unit.speaker, unit.speaker)
         where = "" if unit.is_root else " (subagent)"
         body.append(f"[{n}] {_when(unit.occurred_at)} {who}{where}: {text}")
-    tail = len(units) - previous - 1
+    tail = omitted(previous, len(units))
     if tail > 0:
         body.append(_OMITTED.format(n=tail, s="" if tail == 1 else "s"))
     user = "\n".join(
@@ -698,8 +717,13 @@ def scrub_stored_digest(row: Mapping[str, Any]) -> tuple[dict[str, Any], int]:
     """A stored digest row redacted again under the current rules; ``(row, hits)``.
 
     The one definition of what a re-scrub covers: the read path (rows still
-    under an older :data:`REDACTION_VERSION`) and the hourly job's in-place
-    re-scrub both use it. Only the columns present in ``row`` are touched.
+    under an older :data:`~neura.telemetry.redaction.REDACTION_VERSION`) and
+    the hourly job's in-place re-scrub both use it. Only the columns present in
+    ``row`` are touched. Callers: the digest reads
+    (:func:`neura.db.repositories.telemetry_session_digest_repo.scrub_row`, for
+    ``get_for_session`` and ``titles_for``), the search hits' digest titles
+    (``telemetry_session_text_repo._family_digest``) and the hourly re-scrub
+    (:func:`neura.telemetry.session_digest_derivation.rescrub_stale`).
     """
     out = decode_digest_json(row)
     scrubbed, hits = redact_tree({k: out[k] for k in DIGEST_TEXT_FIELDS if k in out})
@@ -810,7 +834,6 @@ __all__ = [
     "DIGEST_JSON_SCHEMA",
     "OUTCOMES",
     "PROMPT_VERSION",
-    "REDACTION_VERSION",
     "CommitFact",
     "DigestOutput",
     "DigestParseError",

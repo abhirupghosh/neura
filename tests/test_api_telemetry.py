@@ -5763,6 +5763,37 @@ class TestSessionDigest:
         assert r.status_code == 200
         assert r.json()["sessions"][0]["digest_title"] is None
 
+    def test_tree_rows_carry_the_digest_title_in_one_lookup(self) -> None:
+        t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
+        root = _session_row(id="root", ext_id="ext-root", last_event_at=t0) | {
+            "parent_external_id": None
+        }
+        child = _session_row(id="child", ext_id="ext-child", last_event_at=t0) | {
+            "parent_external_id": "ext-root"
+        }
+        grandchild = _session_row(id="gc", ext_id="ext-gc", last_event_at=t0) | {
+            "kind": "workflow_run",
+            "parent_external_id": "ext-child",
+        }
+        sessions = AsyncMock()
+        sessions.get.return_value = child
+        sessions.get_by_external.return_value = root
+        sessions.list_children.return_value = [grandchild]
+        digests = AsyncMock()
+        digests.titles_for.return_value = {
+            "root": {"title": "Repair the alembic head", "outcome": "shipped"}
+        }
+        r = _client(sessions=sessions, digests=digests).get("/api/telemetry/sessions/child/tree")
+        assert r.status_code == 200
+        body = r.json()
+        # Same label list_sessions / get_session give the root row.
+        assert body["ancestors"][0]["session"]["digest_title"] == "Repair the alembic head"
+        assert body["ancestors"][0]["session"]["digest_outcome"] == "shipped"
+        assert body["session"]["digest_title"] is None
+        assert body["children"][0]["session"]["digest_title"] is None
+        digests.titles_for.assert_awaited_once()
+        assert sorted(digests.titles_for.await_args.args[0]) == ["child", "gc", "root"]
+
     def test_get_session_carries_the_digest_title(self) -> None:
         sessions = AsyncMock()
         sessions.get.return_value = _session_row(id="s1", last_event_at=None)

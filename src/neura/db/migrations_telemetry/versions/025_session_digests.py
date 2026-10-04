@@ -36,7 +36,8 @@ Tables:
 * ``telemetry_session_digest_state`` — families whose digest failed:
   ``attempts``, ``last_error`` (never model output or prompt text) and
   ``next_attempt_at`` (exponential backoff), so a broken family cannot spend
-  the daily token budget hour after hour.
+  the daily token budget hour after hour. ``deferrals`` counts tries that a
+  gateway-wide failure pushed back without counting an attempt.
 
 Every statement here runs in Alembic's one migration transaction, so the
 tables, their indexes, the foreign keys and the ``alembic_version`` stamp
@@ -228,6 +229,13 @@ def upgrade() -> None:
         "telemetry_session_digest_state",
         sa.Column("family_root_session_id", uuid, nullable=False),
         sa.Column("attempts", sa.Integer(), nullable=False, server_default=zero),
+        sa.Column(
+            "deferrals",
+            sa.Integer(),
+            nullable=False,
+            server_default=zero,
+            comment="Tries a gateway-wide failure deferred (no attempt counted).",
+        ),
         sa.Column(
             "last_error",
             sa.Text(),

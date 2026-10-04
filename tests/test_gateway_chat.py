@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from types import SimpleNamespace
 
@@ -11,12 +12,21 @@ import respx
 
 from neura.telemetry import gateway_chat
 from neura.telemetry.gateway_chat import (
+    CAUSE_EXHAUSTED,
+    CAUSE_LOST,
+    CAUSE_REJECTED,
+    CAUSE_UNUSABLE,
     CHAT_URL,
+    DEFAULT_ATTEMPTS,
+    DEFAULT_TIMEOUT,
+    UNAVAILABLE_ERROR_TYPES,
     GatewayChatClient,
     GatewayChatError,
+    backoff,
     digest_client_from_settings,
+    worst_call_seconds,
 )
-from neura.telemetry.jev import safe_error
+from neura.telemetry.jev import ALLOWED_ERROR_TYPES, safe_error
 
 SECRET_PROMPT = "transcript text that must never be echoed"
 
@@ -108,18 +118,81 @@ async def test_a_failure_after_the_request_was_sent_is_not_retried(exc: Exceptio
         await call(GatewayChatClient("key", model="m", max_attempts=3))
     assert route.call_count == 1
     assert err.value.maybe_billed_attempts == 1
-    # One request timing out is that request's failure, not a gateway outage.
-    assert err.value.gateway_unavailable is False
+    # Lost after sending: the caller decides from its other calls whose it is.
+    assert err.value.gateway_unavailable is False and err.value.cause == CAUSE_LOST
     assert safe_error(err.value) == f"chat transport {type(exc).__name__}"
 
 
 @respx.mock
-async def test_exhausted_retries_mark_the_gateway_unavailable() -> None:
+async def test_exhausted_retries_say_so_without_blaming_the_gateway() -> None:
+    """One prompt can draw a 5xx every time: running out of retries alone says
+    nothing about the gateway (the caller compares it with its other calls)."""
     respx.post(CHAT_URL).mock(return_value=httpx.Response(503))
     with pytest.raises(GatewayChatError) as err:
         await call(GatewayChatClient("key", model="m", max_attempts=3))
-    assert err.value.gateway_unavailable is True and err.value.transient is True
+    assert err.value.gateway_unavailable is False and err.value.transient is True
+    assert err.value.cause == CAUSE_EXHAUSTED and err.value.status == 503
+    assert err.value.maybe_billed_attempts == 3 and err.value.attempts == 3
+
+
+@respx.mock
+async def test_an_attempt_past_its_wall_clock_cap_is_lost_not_retried() -> None:
+    """A response that keeps dripping bytes never trips httpx's read timeout;
+    the per-attempt cap ends it, and it may have been billed."""
+    hang = asyncio.Event()
+    started: list[int] = []
+
+    async def slow(_request: httpx.Request) -> httpx.Response:
+        started.append(1)
+        await hang.wait()
+        raise AssertionError("unreachable")
+
+    respx.post(CHAT_URL).mock(side_effect=slow)
+    with pytest.raises(GatewayChatError) as err:
+        await call(GatewayChatClient("key", model="m", timeout=0.05))
+    assert len(started) == 1
+    assert err.value.cause == CAUSE_LOST and err.value.maybe_billed_attempts == 1
+
+
+def test_the_client_bounds_connect_and_pool_waits_separately() -> None:
+    client = GatewayChatClient("key", model="m")
+    timeout = client._client.timeout
+    assert timeout.read == DEFAULT_TIMEOUT
+    assert timeout.connect is not None and timeout.connect <= 10
+    assert timeout.pool is not None and timeout.pool <= 10
+
+
+def test_worst_call_bound() -> None:
+    assert worst_call_seconds() == DEFAULT_TIMEOUT * (DEFAULT_ATTEMPTS + 1) + sum(
+        backoff(i) for i in range(DEFAULT_ATTEMPTS - 1)
+    )
+
+
+@respx.mock
+async def test_the_schemaless_retry_gets_only_the_attempts_left() -> None:
+    """Two slow 5xx then a schema rejection: one more attempt, not a fresh round."""
+    route = respx.post(CHAT_URL).mock(
+        side_effect=[
+            httpx.Response(503),
+            httpx.Response(503),
+            httpx.Response(400),
+            httpx.Response(503),
+            ok(),
+        ]
+    )
+    with pytest.raises(GatewayChatError) as err:
+        await call(GatewayChatClient("key", model="m", max_attempts=3))
+    assert route.call_count == 4
+    assert err.value.cause == CAUSE_EXHAUSTED
+    # The 5xx of both rounds may have been billed.
     assert err.value.maybe_billed_attempts == 3
+
+
+@respx.mock
+async def test_an_early_schema_rejection_leaves_the_rest_of_the_round() -> None:
+    route = respx.post(CHAT_URL).mock(side_effect=[httpx.Response(400), httpx.Response(503), ok()])
+    result = await call(GatewayChatClient("key", model="m", max_attempts=3))
+    assert route.call_count == 3 and result.maybe_billed_attempts == 1
 
 
 @respx.mock
@@ -127,6 +200,7 @@ async def test_exhausted_retries_mark_the_gateway_unavailable() -> None:
     ("responses", "unavailable"),
     [
         ([httpx.Response(401)], True),
+        ([httpx.Response(402)], True),
         ([httpx.Response(403)], True),
         ([httpx.Response(404)], True),
         ([httpx.Response(400, json={"error": {"type": "model_not_found"}})] * 2, True),
@@ -141,7 +215,30 @@ async def test_key_and_model_rejections_mark_the_gateway_unavailable(
     with pytest.raises(GatewayChatError) as err:
         await call(GatewayChatClient("key", model="m"))
     assert err.value.gateway_unavailable is unavailable
+    assert err.value.cause == CAUSE_REJECTED
     assert err.value.maybe_billed_attempts == 0
+
+
+def test_outage_error_types_survive_the_jev_allowlist() -> None:
+    """Anything not allowlisted reaches gateway_chat as ``"other"``: an outage
+    type missing from jev's list would silently never match."""
+    assert UNAVAILABLE_ERROR_TYPES <= ALLOWED_ERROR_TYPES
+
+
+def test_error_fields_are_set_at_construction() -> None:
+    err = GatewayChatError(
+        "chat answer has no text",
+        status=200,
+        cause=CAUSE_UNUSABLE,
+        input_tokens=10,
+        output_tokens=2,
+        maybe_billed_attempts=1,
+    )
+    assert (err.input_tokens, err.output_tokens, err.maybe_billed_attempts) == (10, 2, 1)
+    assert err.gateway_unavailable is False and err.cause == CAUSE_UNUSABLE
+    assert safe_error(err) == "chat answer has no text status=200"
+    bare = GatewayChatError("x")
+    assert (bare.input_tokens, bare.maybe_billed_attempts, bare.cause) == (0, 0, "")
 
 
 @respx.mock

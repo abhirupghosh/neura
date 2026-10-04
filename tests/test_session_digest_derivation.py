@@ -2,7 +2,9 @@
 
 No database: the DB-touching helpers are monkeypatched, so CI (which has no
 ``TELEMETRY_TEST_DATABASE_URL``) exercises the budget, the ledger, failure
-accounting and the gateway-outage stop. The integration suite covers the SQL.
+accounting, the batch-level outage classifier, the run's stops (deadline,
+cap, read timeouts) and the gateway-outage stop. The integration suite
+covers the SQL.
 """
 
 from __future__ import annotations
@@ -16,7 +18,14 @@ import asyncpg
 import pytest
 
 import neura.telemetry.session_digest_derivation as sdd
-from neura.telemetry.gateway_chat import ChatResult, GatewayChatError
+from neura.telemetry.gateway_chat import (
+    CAUSE_EXHAUSTED,
+    CAUSE_LOST,
+    CAUSE_REJECTED,
+    CAUSE_UNUSABLE,
+    ChatResult,
+    GatewayChatError,
+)
 from neura.telemetry.redaction import REDACTION_VERSION
 from neura.telemetry.session_digest import PROMPT_VERSION, DigestUnit, FamilyFacts
 
@@ -26,7 +35,7 @@ ANSWER = json.dumps({"title": "Fix the alembic head", "outcome": "shipped"})
 
 
 def family(root: str, text: str = "Fix the alembic head") -> sdd.FamilyInput:
-    unit = DigestUnit(root, 1, 0, "human", NOW, text)
+    unit = DigestUnit(root, 1, "human", NOW, text)
     return sdd.FamilyInput(
         root_id=root,
         user_id="u",
@@ -80,6 +89,8 @@ def wired(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         "spent": 0,
         "families": {},
         "store_error": None,
+        "deferred": [],
+        "defer_ok": True,
     }
 
     async def load_family(_conn: Any, root: str) -> sdd.FamilyInput | None:
@@ -100,7 +111,13 @@ def wired(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def record_failure(_conn: Any, root: str, reason: str) -> None:
         seen["failures"].append((root, reason))
 
+    async def defer(_conn: Any, root: str, reason: str) -> bool:
+        if seen["defer_ok"]:
+            seen["deferred"].append((root, reason))
+        return seen["defer_ok"]
+
     monkeypatch.setattr(sdd, "load_family", load_family)
+    monkeypatch.setattr(sdd, "_defer_safely", defer)
     monkeypatch.setattr(sdd, "spent_today", spent_today)
     monkeypatch.setattr(sdd, "add_spend", add_spend)
     monkeypatch.setattr(sdd, "store_digest", store_digest)
@@ -112,8 +129,10 @@ def cands(*roots: str) -> list[sdd.Candidate]:
     return [sdd.Candidate(r, NOW) for r in roots]
 
 
-async def batch(client: Any, roots: list[str], budget: int = 10_000_000) -> tuple[bool, Any]:
-    result = sdd.RunResult()
+async def batch(
+    client: Any, roots: list[str], budget: int = 10_000_000, result: Any = None
+) -> tuple[bool, Any]:
+    result = result if result is not None else sdd.RunResult()
     more = await sdd._process_batch(
         "conn", client, cands(*roots), result, budget_tokens=budget, dry_run=False
     )
@@ -197,11 +216,12 @@ async def test_attempts_that_may_have_been_billed_are_charged_the_estimate(
     assert net_spend(wired) == 1200 + 2 * est
 
     wired["spend"].clear()
-    err = GatewayChatError("chat transport ReadTimeout", transient=True)
-    err.maybe_billed_attempts = 1
+    err = GatewayChatError(
+        "chat transport ReadTimeout", transient=True, cause=CAUSE_LOST, maybe_billed_attempts=1
+    )
     _, result = await batch(Client(err), ["a"])
     assert net_spend(wired) == est
-    # A timeout after the request was sent is this family's failure, not an outage.
+    # One timeout alone is this family's failure, not an outage.
     assert result.failed == 1 and result.gateway_error is None
 
 
@@ -249,16 +269,240 @@ async def test_spend_is_settled_per_call_as_each_completes(wired: dict[str, Any]
 async def test_a_gateway_outage_stops_the_run_without_recording_failures(
     wired: dict[str, Any],
 ) -> None:
-    err = GatewayChatError("chat request rejected", status=401)
-    err.gateway_unavailable = True
+    err = GatewayChatError(
+        "chat request rejected", status=401, cause=CAUSE_REJECTED, gateway_unavailable=True
+    )
     client = Client(err)
     more, result = await batch(client, ["a", "b"])
     assert more is False
     assert result.status == "gateway_unavailable"
     assert result.gateway_error == "chat request rejected status=401"
     assert result.deferred == 2 and result.failed == 0
-    assert wired["failures"] == []
+    # The key or the model: nothing is written for anyone, not even a deferral.
+    assert wired["failures"] == [] and wired["deferred"] == []
     assert net_spend(wired) == 0
+
+
+def exhausted(status: int = 503) -> GatewayChatError:
+    return GatewayChatError(
+        "chat failed after 3 attempts: chat transient",
+        status=status,
+        transient=True,
+        cause=CAUSE_EXHAUSTED,
+        maybe_billed_attempts=3,
+        attempts=3,
+    )
+
+
+def lost() -> GatewayChatError:
+    return GatewayChatError(
+        "chat transport ReadTimeout", transient=True, cause=CAUSE_LOST, maybe_billed_attempts=1
+    )
+
+
+def rejected(status: int = 400, error_type: str | None = "invalid_request_error") -> Any:
+    return GatewayChatError(
+        "chat request rejected", status=status, error_type=error_type, cause=CAUSE_REJECTED
+    )
+
+
+class PerFamily:
+    """A client whose outcome depends on which family's prompt it was given."""
+
+    model = "test/model"
+
+    def __init__(self, outcomes: dict[str, Any]) -> None:
+        self.outcomes = outcomes
+        self.calls = 0
+
+    async def complete_json(self, *, user: str, **_kw: Any) -> ChatResult:
+        self.calls += 1
+        for marker, item in self.outcomes.items():
+            if f"Human: {marker}" in user:
+                if isinstance(item, BaseException):
+                    raise item
+                return item
+        raise AssertionError("unexpected prompt")
+
+
+def families(*roots: str) -> dict[str, sdd.FamilyInput]:
+    return {r: family(r, f"family-{r}") for r in roots}
+
+
+async def test_one_family_exhausting_while_others_succeed_is_its_own_failure(
+    wired: dict[str, Any],
+) -> None:
+    """Retries running out for one prompt must not stop the run or skip the backoff."""
+    wired["families"] = families("a", "b", "c", "d")
+    client = PerFamily(
+        {"family-a": exhausted(), "family-b": ok(), "family-c": ok(), "family-d": ok()}
+    )
+    more, result = await batch(client, ["a", "b", "c", "d"])
+    assert more is True and result.gateway_error is None
+    assert result.failed == 1 and result.digested == 3 and result.deferred == 0
+    assert wired["failures"] == [("a", str(exhausted()))]
+    assert wired["deferred"] == []
+
+
+async def test_a_batch_that_only_exhausts_is_an_outage_and_records_no_attempt(
+    wired: dict[str, Any],
+) -> None:
+    wired["families"] = families("a", "b", "c", "d")
+    more, result = await batch(Client(exhausted(), exhausted(502)), ["a", "b", "c", "d"])
+    assert more is False and result.status == "gateway_unavailable"
+    assert result.deferred == 4 and result.failed == 0
+    assert wired["failures"] == []
+    # Deferred (moved back, no attempt counted) so they cannot hold the front.
+    assert sorted(root for root, _ in wired["deferred"]) == ["a", "b", "c", "d"]
+
+
+async def test_four_read_timeouts_stop_the_run_without_recording_attempts(
+    wired: dict[str, Any],
+) -> None:
+    more, result = await batch(Client(lost()), ["a", "b", "c", "d"])
+    assert more is False and result.status == "gateway_unavailable"
+    assert result.failed == 0 and result.deferred == 4 and wired["failures"] == []
+    # Every lost call is still charged its estimate: it may have been billed.
+    assert net_spend(wired) == 4 * estimate("a")
+
+
+async def test_exhaustion_and_timeouts_together_are_one_outage(wired: dict[str, Any]) -> None:
+    more, result = await batch(Client(exhausted(), lost()), ["a", "b"])
+    assert more is False and result.deferred == 2 and wired["failures"] == []
+
+
+async def test_a_lone_family_in_its_batch_is_never_an_outage(wired: dict[str, Any]) -> None:
+    more, result = await batch(Client(exhausted()), ["a"])
+    assert more is True and result.failed == 1 and result.gateway_error is None
+    assert [root for root, _ in wired["failures"]] == ["a"]
+
+
+async def test_an_unusable_answer_proves_the_gateway_is_up(wired: dict[str, Any]) -> None:
+    wired["families"] = families("a", "b", "c")
+    unusable = GatewayChatError(
+        "chat answer cut off at the token limit", status=200, cause=CAUSE_UNUSABLE
+    )
+    client = PerFamily({"family-a": exhausted(), "family-b": exhausted(), "family-c": unusable})
+    more, result = await batch(client, ["a", "b", "c"])
+    assert more is True and result.gateway_error is None
+    assert sorted(root for root, _ in wired["failures"]) == ["a", "b", "c"]
+
+
+async def test_the_same_rejection_across_a_batch_is_the_configuration(
+    wired: dict[str, Any],
+) -> None:
+    """A model setting every request trips (an unsupported parameter, no ZDR
+    provider) must not walk the backlog into give-up."""
+    more, result = await batch(Client(rejected()), ["a", "b", "c", "d"])
+    assert more is False and result.status == "gateway_unavailable"
+    assert result.failed == 0 and result.deferred == 4 and wired["failures"] == []
+
+
+async def test_rejections_after_answers_in_the_run_are_the_families(
+    wired: dict[str, Any],
+) -> None:
+    """Once the run has been answered, four rejected prompts (each too long,
+    say) are four families' failures."""
+    result = sdd.RunResult(answered=1)
+    more, result = await batch(Client(rejected()), ["a", "b"], result=result)
+    assert more is True and result.failed == 2 and result.gateway_error is None
+
+
+async def test_different_rejections_are_not_one_outage(wired: dict[str, Any]) -> None:
+    wired["families"] = families("a", "b")
+    client = PerFamily(
+        {
+            "family-a": rejected(400, "context_length_exceeded"),
+            "family-b": rejected(422, "validation_error"),
+        }
+    )
+    more, result = await batch(client, ["a", "b"])
+    assert more is True and result.failed == 2
+
+
+async def test_ambiguous_failures_beside_a_refused_key_are_not_the_families(
+    wired: dict[str, Any],
+) -> None:
+    wired["families"] = families("a", "b")
+    refused = GatewayChatError(
+        "chat request rejected", status=401, cause=CAUSE_REJECTED, gateway_unavailable=True
+    )
+    client = PerFamily({"family-a": refused, "family-b": exhausted()})
+    more, result = await batch(client, ["a", "b"])
+    assert more is False and result.status == "gateway_unavailable"
+    assert result.failed == 0 and result.deferred == 2 and wired["failures"] == []
+    # The refused one writes nothing; the exhausted one is moved back.
+    assert wired["deferred"] == [("b", str(exhausted()))]
+
+
+async def test_a_family_deferred_too_often_is_recorded_as_failed(wired: dict[str, Any]) -> None:
+    wired["defer_ok"] = False
+    more, result = await batch(Client(exhausted()), ["a", "b"])
+    # Still an outage — the run stops — but these two back off for real now.
+    assert more is False and result.status == "gateway_unavailable"
+    assert result.failed == 2 and result.deferred == 0
+    assert sorted(root for root, _ in wired["failures"]) == ["a", "b"]
+
+
+async def test_failures_are_recorded_after_the_whole_batch_settles(
+    wired: dict[str, Any],
+) -> None:
+    release = asyncio.Event()
+
+    async def slow() -> ChatResult:
+        await release.wait()
+        return ok()
+
+    client = Client(exhausted(), slow)
+    task = asyncio.create_task(batch(client, ["a", "b"]))
+    for _ in range(50):
+        await asyncio.sleep(0)
+    # The fast failure has settled its ledger but is not recorded yet: the
+    # slow call may still prove the gateway up (or down).
+    assert len(wired["spend"]) == 2 and wired["failures"] == []
+    release.set()
+    more, result = await task
+    assert more is True and [root for root, _ in wired["failures"]] == ["a"]
+
+
+async def test_a_failed_settlement_cancels_and_awaits_the_calls_in_flight(
+    wired: dict[str, Any],
+) -> None:
+    wired["store_error"] = asyncpg.ConnectionDoesNotExistError("gone")
+    tasks_seen: list[asyncio.Task[Any]] = []
+    started = asyncio.Event()
+
+    async def hang() -> ChatResult:
+        tasks_seen.append(asyncio.current_task())  # type: ignore[arg-type]
+        started.set()
+        await asyncio.sleep(3600)
+        raise AssertionError("unreachable")
+
+    async def fast() -> ChatResult:
+        await started.wait()
+        return ok()
+
+    with pytest.raises(asyncpg.ConnectionDoesNotExistError):
+        await batch(Client(hang, fast), ["a", "b"])
+    # Not just cancelled: finished, so nothing is left pending at shutdown.
+    (hung,) = tasks_seen
+    assert hung.done()
+
+
+async def test_a_family_read_that_times_out_backs_that_family_off(
+    wired: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def slow_load(_conn: Any, root: str) -> sdd.FamilyInput:
+        if root == "a":
+            raise asyncpg.QueryCanceledError("canceling statement due to statement timeout")
+        return family(root)
+
+    monkeypatch.setattr(sdd, "load_family", slow_load)
+    client = Client(ok())
+    more, result = await batch(client, ["a", "b"])
+    assert more is True and result.failed == 1 and result.digested == 1
+    assert wired["failures"] == [("a", "family read timed out")]
+    assert client.calls == 1
 
 
 async def test_a_connection_error_from_the_store_ends_the_run(wired: dict[str, Any]) -> None:
@@ -275,11 +519,16 @@ async def test_a_lock_timeout_on_the_store_backs_the_family_off(wired: dict[str,
     assert wired["failures"] == [("a", "store failed: LockNotAvailableError")]
 
 
-async def test_run_status_reports_the_gateway_outage(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def fake_drive(*_a: Any, **_kw: Any) -> tuple[sdd.RunResult, bool]:
-        return sdd.RunResult(gateway_error="chat failed after 3 attempts", deferred=4), True
+@pytest.fixture
+def run_wired(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """Everything ``run_incremental`` / ``run_backfill`` touch besides ``_drive``, faked."""
+    seen: dict[str, Any] = {"index": True, "states": [], "upkeep": 0}
 
     async def nothing(*_a: Any, **_kw: Any) -> Any:
+        return 0
+
+    async def upkeep(*_a: Any, **_kw: Any) -> int:
+        seen["upkeep"] += 1
         return 0
 
     async def spent(_conn: Any) -> tuple[str, int]:
@@ -291,17 +540,33 @@ async def test_run_status_reports_the_gateway_outage(monkeypatch: pytest.MonkeyP
     async def now(_conn: Any) -> datetime:
         return NOW
 
+    async def index(_conn: Any) -> bool:
+        return seen["index"]
+
+    async def put_state(_conn: Any, key: str, _at: Any, details: Any) -> None:
+        seen["states"].append((key, details))
+
     for name, fake in (
-        ("_drive", fake_drive),
-        ("rescrub_stale", nothing),
-        ("drop_orphaned", nothing),
+        ("rescrub_stale", upkeep),
+        ("drop_orphaned", upkeep),
         ("spent_today", spent),
         ("try_lock", locked),
         ("_release", nothing),
-        ("put_state", nothing),
+        ("put_state", put_state),
         ("db_now", now),
+        ("family_index_ready", index),
     ):
         monkeypatch.setattr(sdd, name, fake)
+    return seen
+
+
+async def test_run_status_reports_the_gateway_outage(
+    run_wired: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def fake_drive(*_a: Any, **_kw: Any) -> tuple[sdd.RunResult, bool]:
+        return sdd.RunResult(gateway_error="chat failed after 3 attempts", deferred=4), True
+
+    monkeypatch.setattr(sdd, "_drive", fake_drive)
     stats = await sdd.run_incremental("conn", Client(), idle_minutes=1, budget_tokens=1)
     assert stats["status"] == "gateway_unavailable" and stats["deferred"] == 4
     stats = await sdd.run_backfill("conn", Client(), idle_minutes=1, budget_tokens=1)
@@ -370,7 +635,7 @@ class FetchConn:
             raise asyncpg.LockNotAvailableError("lock timeout")
         self.executed.append((sql, *args))
 
-    def transaction(self) -> Any:
+    def transaction(self, **_kw: Any) -> Any:
         return _Tx()
 
 
@@ -482,4 +747,163 @@ def test_identifiers_are_redacted_structurally() -> None:
 def test_input_fingerprint_is_pinned_to_the_prompt_version() -> None:
     """The unit / fact loading here shapes what the model sees as much as the
     prompt module does: an edit to it must bump ``PROMPT_VERSION`` and repin."""
-    assert (PROMPT_VERSION, sdd.input_fingerprint()) == ("1", "d627d53078a3e6ac")
+    assert (PROMPT_VERSION, sdd.input_fingerprint()) == ("1", "219b2c4d851c7d03")
+
+
+# ---------------------------------------------------------------- run stops and statuses
+
+
+async def test_run_reports_partial_when_it_stopped_early(
+    run_wired: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def fake_drive(*_a: Any, **_kw: Any) -> tuple[sdd.RunResult, bool]:
+        return sdd.RunResult(digested=2), True
+
+    monkeypatch.setattr(sdd, "_drive", fake_drive)
+    stats = await sdd.run_incremental("conn", Client(), idle_minutes=1, budget_tokens=1)
+    assert stats["status"] == "partial" and stats["digested"] == 2
+    assert run_wired["states"][-1][0] == sdd.STATE_LAST_RUN
+
+
+async def test_a_missing_family_index_stops_before_any_candidate_query(
+    run_wired: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def must_not_run(*_a: Any, **_kw: Any) -> Any:
+        raise AssertionError("the candidate query must not run without its index")
+
+    monkeypatch.setattr(sdd, "_drive", must_not_run)
+    run_wired["index"] = False
+    stats = await sdd.run_incremental("conn", Client(), idle_minutes=1, budget_tokens=1)
+    assert stats["status"] == "index_missing" and stats["index"] == sdd.STATE_FAMILY_INDEX
+    # The free upkeep still ran, and the run is on record.
+    assert run_wired["upkeep"] == 2
+    assert run_wired["states"][-1][0] == sdd.STATE_LAST_RUN
+    stats = await sdd.run_backfill("conn", None, idle_minutes=1, budget_tokens=1, dry_run=True)
+    assert stats["status"] == "index_missing"
+
+
+def _drive_kw(**kw: Any) -> dict[str, Any]:
+    base: dict[str, Any] = {
+        "idle_minutes": 1,
+        "budget_tokens": 1,
+        "max_digests": 10,
+        "deadline": None,
+        "dry_run": False,
+        "regenerate": False,
+    }
+    return {**base, **kw}
+
+
+@pytest.fixture
+def driven(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """``_drive`` over fake candidates with ``_process_batch`` recorded."""
+    seen: dict[str, Any] = {"pages": [cands("a", "b", "c", "d", "e"), []], "batches": []}
+
+    async def list_candidates(_conn: Any, **_kw: Any) -> list[sdd.Candidate]:
+        page = seen["pages"].pop(0)
+        if isinstance(page, BaseException):
+            raise page
+        return page
+
+    async def caught_up(_conn: Any, page: list[sdd.Candidate]) -> list[sdd.Candidate]:
+        return page
+
+    async def process(_conn: Any, _client: Any, b: Any, result: Any, **_kw: Any) -> bool:
+        seen["batches"].append([c.root_id for c in b])
+        result.digested += len(b)
+        return True
+
+    monkeypatch.setattr(sdd, "list_candidates", list_candidates)
+    monkeypatch.setattr(sdd, "filter_caught_up", caught_up)
+    monkeypatch.setattr(sdd, "_process_batch", process)
+    return seen
+
+
+async def test_a_spent_deadline_starts_no_batch(driven: dict[str, Any]) -> None:
+    import time
+
+    result, stopped = await sdd._drive("conn", None, **_drive_kw(deadline=time.monotonic() - 1))
+    assert stopped is True and driven["batches"] == [] and result.digested == 0
+
+
+async def test_max_digests_caps_the_run(driven: dict[str, Any]) -> None:
+    result, stopped = await sdd._drive("conn", None, **_drive_kw(max_digests=1))
+    assert driven["batches"] == [["a"]] and result.digested == 1 and stopped is True
+    driven["pages"] = [cands("a", "b"), []]
+    driven["batches"].clear()
+    result, stopped = await sdd._drive("conn", None, **_drive_kw(max_digests=2))
+    # Exactly the eligible families: nothing remains, so not stopped early.
+    assert driven["batches"] == [["a", "b"]] and stopped is False
+
+
+async def test_batches_are_concurrency_wide(driven: dict[str, Any]) -> None:
+    result, stopped = await sdd._drive("conn", None, **_drive_kw())
+    assert driven["batches"] == [["a", "b", "c", "d"], ["e"]] and stopped is False
+
+
+async def test_a_read_timeout_ends_the_run_with_its_status(
+    driven: dict[str, Any], run_wired: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    driven["pages"] = [asyncpg.QueryCanceledError("canceling statement due to statement timeout")]
+    result, stopped = await sdd._drive("conn", None, **_drive_kw())
+    assert stopped is True and result.read_timeout and result.status == "read_timeout"
+    driven["pages"] = [asyncpg.QueryCanceledError("statement timeout")]
+    stats = await sdd.run_incremental("conn", Client(), idle_minutes=1, budget_tokens=1)
+    assert stats["status"] == "read_timeout" and stats["read_timeout"] is True
+
+
+async def test_the_keyset_carries_the_never_digested_flag(
+    driven: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sdd, "CANDIDATE_PAGE", 2)
+    afters: list[Any] = []
+    pages = [
+        [sdd.Candidate("a", NOW, True), sdd.Candidate("b", NOW, True)],
+        [sdd.Candidate("c", NOW, False)],
+    ]
+
+    async def list_candidates(_conn: Any, **kw: Any) -> list[sdd.Candidate]:
+        afters.append(kw["after"])
+        return pages.pop(0)
+
+    monkeypatch.setattr(sdd, "list_candidates", list_candidates)
+    await sdd._drive("conn", None, **_drive_kw())
+    assert afters == [None, (True, NOW, "b")]
+
+
+async def test_list_candidates_binds_every_parameter_in_place() -> None:
+    conn = FetchConn()
+    await sdd.list_candidates(
+        conn, idle_minutes=120, after=(True, NOW, "r"), regenerate=True, retry_failed=True
+    )
+    (args,) = conn.fetch_args
+    assert len(args) == 12
+    assert (args[5], args[6], args[11]) == (NOW, "r", True)  # $6, $7, $12: the keyset
+    assert (args[8], args[9]) == (True, PROMPT_VERSION)  # $9, $10: regenerate
+    assert args[10] is True  # $11: retry failed
+    # Bounded: the read runs under a statement timeout.
+    assert any("statement_timeout" in e[0] for e in conn.executed)
+    assert (
+        "$12::boolean" in sdd._CANDIDATES_SQL
+        and "ORDER BY (d.family_root_session_id IS NULL) DESC" in sdd._CANDIDATES_SQL
+    )
+
+
+async def test_upkeep_runs_without_a_model_under_the_lock(run_wired: dict[str, Any]) -> None:
+    stats = await sdd.run_upkeep("conn")
+    assert stats == {"status": "upkeep", "rescrubbed": 0, "orphaned_deleted": 0}
+    assert run_wired["upkeep"] == 2
+
+
+async def test_index_ready_reads_validity() -> None:
+    class Conn:
+        def __init__(self, value: Any) -> None:
+            self.value = value
+
+        async def fetchval(self, _sql: str, name: str) -> Any:
+            assert name == sdd.STATE_FAMILY_INDEX
+            return self.value
+
+    assert await sdd.family_index_ready(Conn(True)) is True
+    assert await sdd.family_index_ready(Conn(False)) is False
+    assert await sdd.family_index_ready(Conn(None)) is False

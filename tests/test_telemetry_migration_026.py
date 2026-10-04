@@ -157,11 +157,16 @@ def test_a_failed_build_is_logged_and_swept_not_raised(caplog: pytest.LogCapture
     assert any("still missing" in r.message for r in caplog.records)
 
 
-def test_downgrade_drops_both() -> None:
+def test_downgrade_drops_both_under_a_lock_timeout() -> None:
     op = _Recorder({})
     module = _load(op)
     module.downgrade()
-    assert op.texts() == [f"DROP INDEX IF EXISTS {name}" for name in module.INDEXES]
+    # A rollback must not queue an ACCESS EXCLUSIVE lock on the live L1
+    # tables behind a long reader: the timeout comes first.
+    assert op.texts() == [
+        f"SET LOCAL lock_timeout = '{module._DDL_LOCK_TIMEOUT}'",
+        *(f"DROP INDEX IF EXISTS {name}" for name in module.INDEXES),
+    ]
 
 
 _DSN = os.environ.get("TELEMETRY_TEST_DATABASE_URL")

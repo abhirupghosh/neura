@@ -96,13 +96,14 @@ class JevError(RuntimeError):
         return cls(
             "jev transient" if transient else "jev request rejected",
             status=resp.status_code,
-            error_type=_error_type(resp),
-            request_id=_request_id(resp),
+            error_type=response_error_type(resp),
+            request_id=response_request_id(resp),
             transient=transient,
         )
 
 
-def _error_type(resp: httpx.Response) -> str | None:
+def response_error_type(resp: httpx.Response) -> str | None:
+    """The error body's ``type`` / ``code`` if allowlisted, ``"other"`` if not, else ``None``."""
     try:
         data = resp.json()
     except ValueError:
@@ -119,12 +120,18 @@ def _error_type(resp: httpx.Response) -> str | None:
     return "other" if any(candidates) else None
 
 
-def _request_id(resp: httpx.Response) -> str | None:
+def response_request_id(resp: httpx.Response) -> str | None:
+    """The first well-formed request-id header of ``resp``."""
     for h in REQUEST_ID_HEADERS:
         v = resp.headers.get(h)
         if v and _SAFE_ID.match(v):
             return v
     return None
+
+
+#: Former private names, kept for callers that still use them.
+_error_type = response_error_type
+_request_id = response_request_id
 
 
 def safe_error(exc: BaseException) -> str:
@@ -235,7 +242,7 @@ class JevClient:
         )
 
     def _parse(self, resp: httpx.Response) -> JevResult:
-        rid = _request_id(resp)
+        rid = response_request_id(resp)
         try:
             data = resp.json()
         except ValueError:

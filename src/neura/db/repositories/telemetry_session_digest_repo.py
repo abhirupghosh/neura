@@ -1,11 +1,12 @@
 """Reads over ``telemetry_session_digests`` (L2 session digests, telemetry migration 025).
 
 A digest is one page per human session family, keyed by the family root;
-:mod:`neura.telemetry.session_digest_derivation` writes it. Two reads live
+:mod:`neura.telemetry.session_digest_derivation` writes it. Three reads live
 here: the digest of the family a session belongs to (any member resolves to
-its root through the L1 state row) and the titles of digests whose root is in
-a list of sessions (session lists label root rows with them). Cross-session
-search reads digests inside its own ranking statement
+its root through the L1 state row), the titles of digests whose root is in a
+list of sessions (session lists label root rows with them), and why a family
+has no digest (:meth:`TelemetrySessionDigestRepository.missing_reason`).
+Cross-session search reads digests inside its own ranking statement
 (:mod:`neura.db.repositories.telemetry_session_text_repo`).
 
 Everything returned is redacted. Rows are stored redacted; a row stored under
@@ -76,8 +77,9 @@ class TelemetrySessionDigestRepository(BaseRepository):
     async def titles_for(self, session_ids: Sequence[str]) -> dict[str, dict[str, str]]:
         """``root id -> {title, outcome}`` for the listed sessions that are digest roots.
 
-        Best effort: a missing table (025 not applied) or a failed lookup
-        leaves the rows unlabelled rather than failing the list.
+        Best effort: a missing table (025 not applied), a failed lookup or a
+        row that will not re-scrub leaves the rows unlabelled rather than
+        failing the list. This method owns that policy; it never raises.
         """
         ids = sorted({str(s) for s in session_ids if s})
         if not ids:
@@ -88,12 +90,63 @@ class TelemetrySessionDigestRepository(BaseRepository):
                 f"FROM {self.TABLE} WHERE family_root_session_id = ANY(%s::uuid[])",
                 (ids,),
             )
+            out: dict[str, dict[str, str]] = {}
+            for row in rows:
+                clean = scrub_row(row)
+                out[str(row["id"])] = {"title": clean["title"], "outcome": clean["outcome"]}
         except Exception as exc:
             if not _is_undefined_table(exc):
                 logger.warning("telemetry.digest_titles_failed", count=len(ids), exc_info=True)
             return {}
-        out: dict[str, dict[str, str]] = {}
-        for row in rows:
-            clean = scrub_row(row)
-            out[str(row["id"])] = {"title": clean["title"], "outcome": clean["outcome"]}
         return out
+
+    async def missing_reason(self, session_id: str, *, generation_enabled: bool) -> str:
+        """Why ``session_id``'s family has no digest: one of the three reasons below.
+
+        * ``not_digestible`` — the family will never get one under the job's
+          rules: its root is classed headless or a subagent
+          (:data:`~neura.telemetry.session_digest_derivation.EXCLUDED_CLASSES`),
+          or its projected text holds no human prompt.
+        * ``disabled`` — nothing on this database writes digests: no digest
+          exists and the job has never recorded a run, and this process has
+          generation switched off. Decided from data first because the API
+          and the worker that writes digests are separate processes.
+        * ``pending`` — otherwise: the family is waiting to go idle, for the
+          projection, or for its turn (or its last try failed and it is
+          backing off).
+        """
+        from neura.telemetry.session_digest_derivation import EXCLUDED_CLASSES, STATE_LAST_RUN
+
+        try:
+            rows = await self._execute(
+                "WITH r AS (SELECT coalesce((SELECT st.family_root_session_id "
+                "FROM telemetry_session_text_state st WHERE st.session_id = %s::uuid), "
+                "%s::uuid) AS root) "
+                "SELECT EXISTS (SELECT 1 FROM telemetry_session_text_state st "
+                "WHERE st.session_id = r.root) AS projected, "
+                "(EXISTS (SELECT 1 FROM telemetry_prompt_quality_sessions q "
+                "WHERE q.session_id = r.root AND q.session_class = ANY(%s::text[])) "
+                "OR EXISTS (SELECT 1 FROM telemetry_fact_productivity_sessions q "
+                "WHERE q.session_id = r.root AND q.session_class = ANY(%s::text[]))) AS excluded, "
+                "EXISTS (SELECT 1 FROM telemetry_session_text t "
+                "WHERE t.family_root_session_id = r.root AND t.speaker = 'human') AS has_human, "
+                f"(EXISTS (SELECT 1 FROM {self.TABLE}) OR EXISTS (SELECT 1 FROM "
+                "telemetry_productivity_state WHERE key = %s)) AS job_ran FROM r",
+                (
+                    session_id,
+                    session_id,
+                    list(EXCLUDED_CLASSES),
+                    list(EXCLUDED_CLASSES),
+                    STATE_LAST_RUN,
+                ),
+            )
+        except Exception as exc:
+            if not _is_undefined_table(exc):
+                logger.warning("telemetry.digest_missing_reason_failed", exc_info=True)
+            return "pending" if generation_enabled else "disabled"
+        row = rows[0] if rows else {}
+        if row.get("excluded") or (row.get("projected") and not row.get("has_human")):
+            return "not_digestible"
+        if not generation_enabled and not row.get("job_ran"):
+            return "disabled"
+        return "pending"

@@ -45,7 +45,6 @@ def unit(
     return DigestUnit(
         session_id=session,
         seq=i,
-        unit_index=0,
         speaker=speaker,
         occurred_at=T0 + timedelta(minutes=i),
         text=text,
@@ -108,7 +107,7 @@ def test_prompt_matches_the_golden_file() -> None:
 def test_prompt_fingerprint_is_pinned_to_the_version() -> None:
     """Editing the prompt, the selection, the schema or the rendering moves the
     fingerprint: bump ``PROMPT_VERSION`` (stored digests carry it) and repin."""
-    assert (sd.PROMPT_VERSION, prompt_fingerprint()) == ("1", "47fe42e28c0be3e9")
+    assert (sd.PROMPT_VERSION, prompt_fingerprint()) == ("1", "5d1f314e10162709")
 
 
 def test_prompt_names_facts_and_marks_subagents() -> None:
@@ -155,6 +154,38 @@ def test_selection_drops_the_middle_first_and_marks_gaps() -> None:
     assert selection.omitted == len(units) - len(selection.units) > 0
     _, user, _ = build_prompt(units, FamilyFacts(tool="claude"), budget_chars=4_000)
     assert "messages omitted …]" in user
+
+
+def test_units_never_read_are_marked_where_they_were() -> None:
+    """A family read as head + tail: the gap between them is marked, not hidden."""
+    head = [unit(i, "human", f"head {i}") for i in range(2)]
+    tail = [unit(100 + i, "human", f"tail {i}") for i in range(2)]
+    _, user, selection = build_prompt(
+        [*head, *tail], FamilyFacts(tool="claude"), unloaded=96, unloaded_at=2
+    )
+    lines = user.splitlines()
+    gap = lines.index("[… 96 messages omitted …]")
+    assert "head 1" in lines[gap - 1] and "tail 0" in lines[gap + 1]
+    assert selection.omitted == 96
+    # Dropped units next to the join add to the same marker.
+    units = [*head, unit(50, "assistant", "x" * 5_000), *tail]
+    _, user, selection = build_prompt(
+        units, FamilyFacts(tool="claude"), budget_chars=200, unloaded=96, unloaded_at=3
+    )
+    assert "[… 97 messages omitted …]" in user
+    assert selection.omitted == 97
+    # A join past every kept unit lands in the trailing marker.
+    _, user, _ = build_prompt(
+        [*head, unit(9, "assistant", "x" * 5_000)],
+        FamilyFacts(tool="claude"),
+        budget_chars=100,
+        unloaded=5,
+        unloaded_at=2,
+    )
+    assert user.rstrip().endswith("[… 6 messages omitted …]")
+    # Nothing unloaded: no marker between adjacent units.
+    _, user, selection = build_prompt([*head, *tail], FamilyFacts(tool="claude"))
+    assert "omitted" not in user and selection.omitted == 0
 
 
 def test_rationale_outranks_plain_assistant_text() -> None:

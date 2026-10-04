@@ -37,20 +37,45 @@ usage (a 5xx, a timeout after the request was sent — see
 timeout, redeploy) therefore leaves its calls charged at the estimate, never
 at nothing.
 
-**Failures.** A family whose digest fails backs off exponentially
-(:data:`RETRY_BASE_MINUTES`; the hourly job gives up after
-:data:`MAX_ATTEMPTS` tries, until the family has new activity; the backfill's
-``--retry-failed`` tries again) so it cannot burn the budget hour after hour.
-A gateway-wide failure — the key or the model refused, or the gateway
-unavailable through every retry — is not the family's: no attempt is
-recorded, the run stops at once with status ``gateway_unavailable``, and the
-families wait for the next run.
+**Failures — the family's or the gateway's.** A family whose digest fails
+backs off exponentially (:data:`RETRY_BASE_MINUTES`; the hourly job gives up
+after :data:`MAX_ATTEMPTS` tries, until the family has new activity; the
+backfill's ``--retry-failed`` tries again) so it cannot burn the budget hour
+after hour. A failure that is the gateway's is not recorded against anyone,
+and the run stops with status ``gateway_unavailable``. Which is which is
+decided per batch, once every call in it has settled
+(:func:`_resolve_failures`):
+
+* the key, the account or the model refused (401 / 402 / 403 / 404, an auth
+  or model error type): the gateway's, whatever else happened — and so are
+  the ambiguous failures below in the same batch;
+* retries ran out, or a request was sent and never answered (a timeout), or
+  the gateway rejected the request (another 4xx): the gateway's only when no
+  call in the batch got an answer and at least two failed the same way — for
+  a 4xx, only while nothing in the run has been answered yet either.
+  Otherwise each is its own family's failure: one family whose prompt keeps
+  failing backs off rather than holding the front of the queue and stopping
+  every run. A family caught in a gateway-wide failure is *deferred*: its
+  next try moves back (:data:`DEFER_BASE_MINUTES`, doubling) without counting
+  an attempt, so a batch of families that only ever fail together cannot
+  hold the front either; past :data:`MAX_DEFERRALS` a deferral is recorded as
+  a failure.
+
+**Reads are bounded.** The candidate, catch-up and family reads run under
+:data:`READ_STATEMENT_TIMEOUT`. A candidate or catch-up read that hits it
+ends the run with status ``read_timeout`` instead of holding the lock until
+arq kills the job; one family's read that hits it is that family's failure.
+The candidate query needs ``ix_telemetry_session_text_state_family``
+(migration 026) — without it every touched family rescans the state table —
+so a run that finds it missing or INVALID ends with status ``index_missing``
+after upkeep (build it per ``docs/telemetry-analytics.md`` §7.4).
 
 **Upkeep, every run, no model calls.** Digests stored under an older
 redaction version are re-redacted in place (:func:`rescrub_stale`) and left
 out of search until they are; digests whose root has since become somebody's
 child (a late spawn edge) are deleted (:func:`drop_orphaned`) — the new root's
-family is digested instead.
+family is digested instead. :func:`run_upkeep` does only this, for the hourly
+job while digest generation is switched off or unconfigured.
 
 Drivers: :func:`run_incremental` (hourly arq cron, behind
 ``TELEMETRY_ROLLUPS_ENABLED`` and ``TELEMETRY_DIGESTS_ENABLED``) and
@@ -64,15 +89,27 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from collections.abc import Callable, Sequence
+from collections import defaultdict
+from collections.abc import AsyncIterator, Callable, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
+import asyncpg
 import structlog
 
 from neura.telemetry import session_digest
-from neura.telemetry.gateway_chat import ChatResult, GatewayChatClient, GatewayChatError
+from neura.telemetry.gateway_chat import (
+    CAUSE_EXHAUSTED,
+    CAUSE_LOST,
+    CAUSE_REJECTED,
+    CAUSE_UNUSABLE,
+    ChatResult,
+    GatewayChatClient,
+    GatewayChatError,
+    worst_call_seconds,
+)
 from neura.telemetry.jev import safe_error
 from neura.telemetry.productivity import HEADLESS_CLASSES, SUBAGENT_CLASSES
 from neura.telemetry.productivity_derivation import db_now, get_state, put_state
@@ -100,8 +137,8 @@ from neura.telemetry.session_digest import (
 from neura.telemetry.session_text import RULE_VERSION
 from neura.telemetry.session_text_derivation import (
     REAL_START,
-    _bound_transaction,
-    _is_connection_error,
+    bound_write_transaction,
+    is_connection_error,
 )
 
 logger = structlog.get_logger(__name__)
@@ -119,15 +156,27 @@ MAX_DIGESTS_PER_RUN = 40
 #: Candidate families one query lists (before the projection check).
 CANDIDATE_PAGE = 200
 #: Wall-clock budget of one incremental run, under the cron's 1800 s timeout:
-#: no batch starts after it, and one batch's calls (at most the client's
-#: timeout times its attempts) finish inside the remaining slack.
+#: no batch starts after it, and one batch's calls (each at most
+#: :data:`WORST_CALL_SECONDS`, all in flight at once) finish inside the
+#: remaining slack.
 INCREMENTAL_BUDGET_SECONDS = 1000.0
+WORST_CALL_SECONDS = worst_call_seconds()
+#: Ceiling on each read statement of a run (candidates, catch-up, one family).
+READ_STATEMENT_TIMEOUT = "60s"
+#: The index the candidate query cannot do without (migration 026).
+STATE_FAMILY_INDEX = "ix_telemetry_session_text_state_family"
 #: Failed attempts after which the hourly job stops trying a family
 #: (``scripts/backfill_session_digests.py --retry-failed`` still does).
 MAX_ATTEMPTS = 6
 #: Backoff after the n-th failure: ``RETRY_BASE_MINUTES * 2**(n-1)``, capped.
 RETRY_BASE_MINUTES = 60
 MAX_RETRY_MINUTES = 24 * 60
+#: A family deferred by a gateway-wide failure waits
+#: ``DEFER_BASE_MINUTES * 2**(n-1)`` (capped like failures) before its next
+#: try, without an attempt counted; its ``MAX_DEFERRALS + 1``-th deferral is
+#: recorded as a failure instead.
+DEFER_BASE_MINUTES = 30
+MAX_DEFERRALS = 6
 #: Stale-redaction digests re-scrubbed per run.
 MAX_RESCRUB_PER_RUN = 500
 #: A family member projected this long before the digest's input was read
@@ -205,6 +254,30 @@ async def add_spend(
     )
 
 
+# ---------------------------------------------------------------- bounded reads
+
+
+@asynccontextmanager
+async def _bounded_read(conn: Any) -> AsyncIterator[None]:
+    """A read-only transaction whose statements stop at :data:`READ_STATEMENT_TIMEOUT`.
+
+    A statement that hits it raises :class:`asyncpg.QueryCanceledError`.
+    """
+    async with conn.transaction(readonly=True):
+        await conn.execute(f"SET LOCAL statement_timeout = '{READ_STATEMENT_TIMEOUT}'")
+        yield
+
+
+async def family_index_ready(conn: Any) -> bool:
+    """Whether :data:`STATE_FAMILY_INDEX` exists and is valid."""
+    valid = await conn.fetchval(
+        "SELECT i.indisvalid FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid "
+        "WHERE c.relname = $1",
+        STATE_FAMILY_INDEX,
+    )
+    return valid is True
+
+
 # ---------------------------------------------------------------- candidates
 
 
@@ -212,14 +285,25 @@ async def add_spend(
 class Candidate:
     root_id: str
     last_activity_at: datetime | None
+    #: The family has never had a digest (it sorts ahead of re-digests).
+    fresh: bool = False
+
+
+#: Keyset position after a candidate: ``(fresh, last activity, root)``.
+Cursor = tuple[bool, datetime, str]
 
 
 #: Families with something the stored digest may not have seen; see the module
 #: docstring for every condition. ``$1`` L1 rule version, ``$2`` idle cut-off,
-#: ``$3`` max attempts, ``$4`` excluded classes, ``$5`` page size, ``$6`` / ``$7``
-#: keyset (last activity, root) or NULLs, ``$8`` read margin, ``$9`` regenerate
-#: digests from another prompt version, ``$10`` current prompt version, ``$11``
-#: ignore failure backoff and the attempt cap.
+#: ``$3`` max attempts, ``$4`` excluded classes, ``$5`` page size, ``$12`` /
+#: ``$6`` / ``$7`` keyset (fresh, last activity, root) or NULLs, ``$8`` read
+#: margin, ``$9`` regenerate digests from another prompt version, ``$10``
+#: current prompt version, ``$11`` ignore failure backoff and the attempt cap.
+#:
+#: Families that never had a digest come first, newest activity first within
+#: each group: a digested family that resumes is eligible again at full
+#: price, and without the preference recently resumed families could spend
+#: the daily budget every day while families with no digest at all wait.
 #:
 #: A failed family waits out its backoff and stops after ``$3`` attempts — but
 #: activity since its last attempt makes it eligible again (its text changed;
@@ -241,7 +325,8 @@ WITH touched AS (
      OR ($9 AND d.prompt_version <> $10)
   GROUP BY 1
 )
-SELECT c.root::text AS root, f.last_activity_at
+SELECT c.root::text AS root, f.last_activity_at,
+       (d.family_root_session_id IS NULL) AS fresh
 FROM touched c
 JOIN telemetry_session_text_state rs
   ON rs.session_id = c.root AND rs.family_root_session_id = c.root AND rs.root_complete
@@ -277,8 +362,9 @@ WHERE NOT f.unsettled
        OR (SELECT count(*) FROM telemetry_session_text t
            WHERE t.family_root_session_id = c.root) > d.source_units)
   AND ($6::timestamptz IS NULL
-       OR (f.last_activity_at, c.root) < ($6::timestamptz, $7::uuid))
-ORDER BY f.last_activity_at DESC, c.root DESC
+       OR ((d.family_root_session_id IS NULL), f.last_activity_at, c.root)
+          < ($12::boolean, $6::timestamptz, $7::uuid))
+ORDER BY (d.family_root_session_id IS NULL) DESC, f.last_activity_at DESC, c.root DESC
 LIMIT $5
 """
 
@@ -288,30 +374,34 @@ async def list_candidates(
     *,
     idle_minutes: int,
     limit: int | None = None,
-    after: tuple[datetime, str] | None = None,
+    after: Cursor | None = None,
     regenerate: bool = False,
     retry_failed: bool = False,
 ) -> list[Candidate]:
-    """Eligible families, most recently active first (keyset ``after``).
+    """Eligible families: never digested first, then most recently active first.
 
-    ``limit`` defaults to :data:`CANDIDATE_PAGE`, read at call time.
+    ``after`` is the keyset position of the previous page's last candidate.
+    ``limit`` defaults to :data:`CANDIDATE_PAGE`, read at call time. Bounded
+    by :data:`READ_STATEMENT_TIMEOUT`.
     """
-    cutoff = await db_now(conn) - timedelta(minutes=idle_minutes)
-    rows = await conn.fetch(
-        _CANDIDATES_SQL,
-        RULE_VERSION,
-        cutoff,
-        MAX_ATTEMPTS,
-        list(EXCLUDED_CLASSES),
-        limit if limit is not None else CANDIDATE_PAGE,
-        after[0] if after else None,
-        after[1] if after else None,
-        READ_MARGIN,
-        regenerate,
-        PROMPT_VERSION,
-        retry_failed,
-    )
-    return [Candidate(r["root"], r["last_activity_at"]) for r in rows]
+    async with _bounded_read(conn):
+        cutoff = await db_now(conn) - timedelta(minutes=idle_minutes)
+        rows = await conn.fetch(
+            _CANDIDATES_SQL,
+            RULE_VERSION,
+            cutoff,
+            MAX_ATTEMPTS,
+            list(EXCLUDED_CLASSES),
+            limit if limit is not None else CANDIDATE_PAGE,
+            after[1] if after else None,
+            after[2] if after else None,
+            READ_MARGIN,
+            regenerate,
+            PROMPT_VERSION,
+            retry_failed,
+            after[0] if after else None,
+        )
+    return [Candidate(r["root"], r["last_activity_at"], bool(r["fresh"])) for r in rows]
 
 
 async def filter_caught_up(conn: Any, candidates: Sequence[Candidate]) -> list[Candidate]:
@@ -323,13 +413,15 @@ async def filter_caught_up(conn: Any, candidates: Sequence[Candidate]) -> list[C
     """
     if not candidates:
         return []
-    rows = await conn.fetch(
-        "SELECT st.family_root_session_id::text AS root, bool_and(st.projected_seq >= "
-        "coalesce((SELECT max(e.seq) FROM telemetry_events e WHERE e.session_id = st.session_id),"
-        " -1)) AS caught_up FROM telemetry_session_text_state st "
-        "WHERE st.family_root_session_id = ANY($1::uuid[]) GROUP BY 1",
-        [c.root_id for c in candidates],
-    )
+    async with _bounded_read(conn):
+        rows = await conn.fetch(
+            "SELECT st.family_root_session_id::text AS root, bool_and(st.projected_seq >= "
+            "coalesce((SELECT max(e.seq) FROM telemetry_events e "
+            "WHERE e.session_id = st.session_id), -1)) AS caught_up "
+            "FROM telemetry_session_text_state st "
+            "WHERE st.family_root_session_id = ANY($1::uuid[]) GROUP BY 1",
+            [c.root_id for c in candidates],
+        )
     ready = {r["root"] for r in rows if r["caught_up"]}
     return [c for c in candidates if c.root_id in ready]
 
@@ -351,35 +443,49 @@ class FamilyInput:
     source_units: int
     source_sessions: int
     read_at: datetime
+    #: Units of a family too long to read whole that were never read, and the
+    #: position in ``units`` they sat before (the first tail unit).
+    unloaded: int = 0
+    unloaded_at: int | None = None
 
 
 _UNIT_COLUMNS = (
-    "t.session_id::text AS session_id, t.seq, t.unit_index, t.speaker, t.occurred_at, "
+    "t.session_id::text AS session_id, t.seq, t.speaker, t.occurred_at, "
     f"CASE WHEN length(t.text) > {UNIT_FETCH_CHARS} "
     f"THEN left(t.text, {UNIT_FETCH_CHARS * 2 // 3}) || ' […] ' || "
     f"right(t.text, {UNIT_FETCH_CHARS // 3}) ELSE t.text END AS text"
 )
 
 
-async def _load_units(conn: Any, root_id: str, total: int) -> list[DigestUnit]:
+async def _load_units(
+    conn: Any, root_id: str, total: int
+) -> tuple[list[DigestUnit], int, int | None]:
+    """``(units, unloaded, unloaded_at)``: the family's units in order.
+
+    Past :data:`MAX_FAMILY_UNITS` only the head and the tail are read;
+    ``unloaded`` units between them never were, and they sat just before
+    ``units[unloaded_at]`` — the prompt marks the gap there.
+    """
     order = "t.occurred_at, t.session_id, t.seq, t.unit_index"
     base = (
         f"SELECT {_UNIT_COLUMNS} FROM telemetry_session_text t "
         "WHERE t.family_root_session_id = $1::uuid"
     )
+    unloaded, unloaded_at = 0, None
     if total <= MAX_FAMILY_UNITS:
-        rows = await conn.fetch(f"{base} ORDER BY {order}", root_id)
+        rows = list(await conn.fetch(f"{base} ORDER BY {order}", root_id))
     else:
         half = MAX_FAMILY_UNITS // 2
-        head = await conn.fetch(f"{base} ORDER BY {order} LIMIT $2", root_id, half)
+        head = list(await conn.fetch(f"{base} ORDER BY {order} LIMIT $2", root_id, half))
         desc = order.replace(",", " DESC,") + " DESC"
-        tail = await conn.fetch(f"{base} ORDER BY {desc} LIMIT $2", root_id, half)
-        rows = list(head) + list(reversed(tail))
-    return [
+        tail = list(await conn.fetch(f"{base} ORDER BY {desc} LIMIT $2", root_id, half))
+        rows = head + tail[::-1]
+        unloaded = max(0, total - len(rows))
+        unloaded_at = len(head) if unloaded else None
+    units = [
         DigestUnit(
             session_id=r["session_id"],
             seq=int(r["seq"]),
-            unit_index=int(r["unit_index"]),
             speaker=r["speaker"],
             occurred_at=r["occurred_at"],
             text=r["text"],
@@ -387,6 +493,7 @@ async def _load_units(conn: Any, root_id: str, total: int) -> list[DigestUnit]:
         )
         for r in rows
     ]
+    return units, unloaded, unloaded_at
 
 
 def _repo_label(owner: str | None, name: str | None) -> str | None:
@@ -527,7 +634,15 @@ def _preview_text(raw: str | None) -> str:
 
 
 async def load_family(conn: Any, root_id: str) -> FamilyInput | None:
-    """The family's members, units and facts; ``None`` when the root is gone."""
+    """The family's members, units and facts; ``None`` when the root is gone.
+
+    Every statement is bounded by :data:`READ_STATEMENT_TIMEOUT`.
+    """
+    async with _bounded_read(conn):
+        return await _read_family(conn, root_id)
+
+
+async def _read_family(conn: Any, root_id: str) -> FamilyInput | None:
     read_at = await db_now(conn)
     sessions = await conn.fetch(
         "SELECT s.id::text AS id, s.user_id, s.tool, s.repo_owner, s.repo_name, s.branch, "
@@ -545,7 +660,7 @@ async def load_family(conn: Any, root_id: str) -> FamilyInput | None:
         root_id,
     )
     total = int(span["units"] or 0)
-    units = await _load_units(conn, root_id, total)
+    units, unloaded, unloaded_at = await _load_units(conn, root_id, total)
     real_last = [
         s["last_event_at"]
         for s in sessions
@@ -568,6 +683,8 @@ async def load_family(conn: Any, root_id: str) -> FamilyInput | None:
         source_units=total,
         source_sessions=len(session_ids),
         read_at=read_at,
+        unloaded=unloaded,
+        unloaded_at=unloaded_at,
     )
 
 
@@ -594,7 +711,7 @@ def input_fingerprint() -> str:
         _preview_text,
         _structural,
         _repo_label,
-        load_family,
+        _read_family,
         prepare,
         MAX_PRS,
         MAX_COMMITS,
@@ -624,7 +741,12 @@ class Prepared:
 
 
 def prepare(family: FamilyInput) -> Prepared:
-    system, user, _ = build_prompt(family.units, family.facts)
+    system, user, _ = build_prompt(
+        family.units,
+        family.facts,
+        unloaded=family.unloaded,
+        unloaded_at=family.unloaded_at,
+    )
     return Prepared(family, system, user, estimate_tokens(system, user) + MAX_OUTPUT_TOKENS)
 
 
@@ -681,7 +803,7 @@ async def store_digest(conn: Any, generated: Generated) -> int:
     page = redact(render_markdown(digest, artifacts))
     hits = digest.redaction_hits + page.hits
     async with conn.transaction():
-        await _bound_transaction(conn)
+        await bound_write_transaction(conn)
         await conn.execute(
             _UPSERT_SQL,
             family.root_id,
@@ -728,7 +850,7 @@ def failure_reason(exc: BaseException) -> str:
 
 async def record_failure(conn: Any, root_id: str, reason: str) -> None:
     async with conn.transaction():
-        await _bound_transaction(conn)
+        await bound_write_transaction(conn)
         await conn.execute(
             "INSERT INTO telemetry_session_digest_state AS ds "
             "(family_root_session_id, attempts, last_error, last_attempt_at, next_attempt_at) "
@@ -754,11 +876,60 @@ async def _record_failure_safely(conn: Any, root_id: str, reason: str) -> None:
     try:
         await record_failure(conn, root_id, reason)
     except Exception as exc:
-        if _is_connection_error(exc):
+        if is_connection_error(exc):
             raise
         logger.warning(
             "session_digest.record_failure_failed", root=root_id, error=type(exc).__name__
         )
+
+
+async def defer_family(conn: Any, root_id: str, reason: str) -> bool:
+    """Move a family's next try back after a gateway-wide failure, counting no attempt.
+
+    Returns ``False`` — and writes nothing — when the family has already been
+    deferred :data:`MAX_DEFERRALS` times: the caller records a failure
+    instead, so a family that only ever fails alongside others still backs off
+    for real. A success deletes the row (and with it the count).
+    """
+    async with conn.transaction():
+        await bound_write_transaction(conn)
+        deferrals = await conn.fetchval(
+            "SELECT deferrals FROM telemetry_session_digest_state "
+            "WHERE family_root_session_id = $1::uuid FOR UPDATE",
+            root_id,
+        )
+        if (deferrals or 0) >= MAX_DEFERRALS:
+            return False
+        await conn.execute(
+            "INSERT INTO telemetry_session_digest_state AS ds "
+            "(family_root_session_id, attempts, deferrals, last_error, last_attempt_at, "
+            "next_attempt_at) VALUES ($1::uuid, 0, 1, $2, clock_timestamp(), "
+            "clock_timestamp() + make_interval(mins => $3)) "
+            "ON CONFLICT (family_root_session_id) DO UPDATE SET deferrals = ds.deferrals + 1, "
+            "last_error = EXCLUDED.last_error, last_attempt_at = EXCLUDED.last_attempt_at, "
+            "next_attempt_at = greatest(ds.next_attempt_at, clock_timestamp() + "
+            "make_interval(mins => least($4, $3 * power(2, ds.deferrals))::int))",
+            root_id,
+            reason[:500],
+            DEFER_BASE_MINUTES,
+            MAX_RETRY_MINUTES,
+        )
+    return True
+
+
+async def _defer_safely(conn: Any, root_id: str, reason: str) -> bool:
+    """:func:`defer_family`, logged rather than raised unless the connection died.
+
+    ``True`` when the family was deferred (or the write failed and it simply
+    stays eligible); ``False`` when it is past :data:`MAX_DEFERRALS`.
+    """
+    try:
+        return await defer_family(conn, root_id, reason)
+    except Exception as exc:
+        if is_connection_error(exc):
+            raise
+        logger.warning("session_digest.defer_failed", root=root_id, error=type(exc).__name__)
+        return True
 
 
 # ---------------------------------------------------------------- upkeep
@@ -784,7 +955,7 @@ async def rescrub_stale(conn: Any, limit: int = MAX_RESCRUB_PER_RUN) -> int:
         try:
             scrubbed, hits = scrub_stored_digest(dict(row))
             async with conn.transaction():
-                await _bound_transaction(conn)
+                await bound_write_transaction(conn)
                 await conn.execute(
                     "UPDATE telemetry_session_digests SET title = $2, goal = $3, "
                     "summary_md = $4, decisions = $5::jsonb, dead_ends = $6::jsonb, "
@@ -804,7 +975,7 @@ async def rescrub_stale(conn: Any, limit: int = MAX_RESCRUB_PER_RUN) -> int:
                     _json(scrubbed["artifacts"]),
                 )
         except Exception as exc:
-            if _is_connection_error(exc):
+            if is_connection_error(exc):
                 raise
             logger.warning(
                 "session_digest.rescrub_failed", root=row["root"], error=type(exc).__name__
@@ -817,7 +988,7 @@ async def rescrub_stale(conn: Any, limit: int = MAX_RESCRUB_PER_RUN) -> int:
 async def drop_orphaned(conn: Any) -> int:
     """Delete digests (and failure rows) whose root now sits under another root."""
     async with conn.transaction():
-        await _bound_transaction(conn)
+        await bound_write_transaction(conn)
         await conn.execute(
             "DELETE FROM telemetry_session_digest_state ds USING telemetry_session_text_state st "
             "WHERE st.session_id = ds.family_root_session_id "
@@ -830,6 +1001,25 @@ async def drop_orphaned(conn: Any) -> int:
             "RETURNING d.family_root_session_id"
         )
     return len(deleted)
+
+
+async def run_upkeep(conn: Any) -> dict[str, Any]:
+    """Re-scrub stale digests and drop orphaned ones under the job's lock (no model call).
+
+    For the hourly job while digest generation is off or unconfigured: search
+    serves only digests under the current redaction version, so a redaction
+    bump must not wait for the paid path to be switched back on.
+    """
+    if not await try_lock(conn):
+        return {"status": "locked"}
+    try:
+        rescrubbed = await rescrub_stale(conn)
+        orphaned = await drop_orphaned(conn)
+    finally:
+        await _release(conn)
+    stats = {"status": "upkeep", "rescrubbed": rescrubbed, "orphaned_deleted": orphaned}
+    logger.info("session_digest.upkeep.done", **stats)
+    return stats
 
 
 # ---------------------------------------------------------------- run
@@ -851,17 +1041,23 @@ class RunResult:
     deferred: int = 0
     #: The gateway-wide failure that stopped the run, if one did.
     gateway_error: str | None = None
+    #: A bounded read (candidates, catch-up) hit its statement timeout.
+    read_timeout: bool = False
+    #: Calls the gateway answered (usable or not) — evidence it is up.
+    answered: int = 0
 
     @property
     def stopped(self) -> bool:
-        """The budget or a gateway-wide failure ended the run."""
-        return self.budget_exhausted or self.gateway_error is not None
+        """The budget, a gateway-wide failure or a read timeout ended the run."""
+        return self.budget_exhausted or self.gateway_error is not None or self.read_timeout
 
     @property
     def status(self) -> str | None:
-        """``gateway_unavailable`` / ``budget_exhausted`` when one stopped the run."""
+        """``gateway_unavailable`` / ``read_timeout`` / ``budget_exhausted`` when one stopped it."""
         if self.gateway_error is not None:
             return "gateway_unavailable"
+        if self.read_timeout:
+            return "read_timeout"
         return "budget_exhausted" if self.budget_exhausted else None
 
     def as_dict(self) -> dict[str, Any]:
@@ -877,6 +1073,7 @@ class RunResult:
             "redaction_hits": self.redaction_hits,
             "budget_exhausted": self.budget_exhausted,
             "gateway_error": self.gateway_error,
+            "read_timeout": self.read_timeout,
         }
 
 
@@ -895,32 +1092,59 @@ def _charge(item: Prepared, tokens: int, maybe_billed_attempts: int) -> int:
     return tokens + item.estimate * maybe_billed_attempts
 
 
+@dataclass
+class _Failure:
+    """One family's failed digest, held until its batch has settled."""
+
+    item: Prepared
+    reason: str
+    error: BaseException
+
+
+def _outage_signature(exc: BaseException) -> tuple[Any, ...] | None:
+    """How a failure that may be the gateway's failed; ``None`` for one that cannot be.
+
+    Retries running out and a request lost after sending are one kind (the
+    gateway did not answer); a rejection is told apart by its status and
+    error type. An unusable answer, a store failure or any other exception
+    is always the family's.
+    """
+    if not isinstance(exc, GatewayChatError) or exc.gateway_unavailable:
+        return None
+    if exc.cause in (CAUSE_EXHAUSTED, CAUSE_LOST):
+        return ("unanswered",)
+    if exc.cause == CAUSE_REJECTED:
+        return ("rejected", exc.status, exc.error_type)
+    return None
+
+
+def _is_unavailable(exc: BaseException) -> bool:
+    return isinstance(exc, GatewayChatError) and exc.gateway_unavailable
+
+
 async def _settle(
     conn: Any, item: Prepared, outcome: Generated | Exception, result: RunResult, day: str
-) -> None:
-    """Settle one call's reservation, then store its digest or record its failure."""
+) -> _Failure | None:
+    """Settle one call's reservation, then store its digest; a failure is returned, not recorded.
+
+    Whether a failure is the family's or the gateway's depends on how the
+    rest of the batch fared, so :func:`_resolve_failures` decides once every
+    call has settled.
+    """
     root_id = item.family.root_id
     if isinstance(outcome, Exception):
         billed_in = billed_out = attempts = 0
         if isinstance(outcome, GatewayChatError):
             billed_in, billed_out = outcome.input_tokens, outcome.output_tokens
             attempts = outcome.maybe_billed_attempts
+            if outcome.cause == CAUSE_UNUSABLE:
+                result.answered += 1
         result.input_tokens += billed_in
         result.output_tokens += billed_out
         charged = _charge(item, billed_in + billed_out, attempts)
         await add_spend(conn, charged - item.estimate, reserved_on=day)
-        reason = failure_reason(outcome)
-        if isinstance(outcome, GatewayChatError) and outcome.gateway_unavailable:
-            # The key, the model or the gateway — not this family. Recording it
-            # would exclude every family after MAX_ATTEMPTS outage hours.
-            result.deferred += 1
-            result.gateway_error = reason
-            logger.warning("session_digest.gateway_unavailable", root=root_id, reason=reason)
-            return
-        await _record_failure_safely(conn, root_id, reason)
-        result.failed += 1
-        logger.warning("session_digest.generate_failed", root=root_id, reason=reason)
-        return
+        return _Failure(item, failure_reason(outcome), outcome)
+    result.answered += 1
     usage = outcome.result
     result.input_tokens += usage.input_tokens
     result.output_tokens += usage.output_tokens
@@ -932,18 +1156,63 @@ async def _settle(
         # A dead connection ends the run; anything else (an unusable answer, a
         # lock timeout on the write, the root deleted meanwhile) belongs to
         # this family and backs it off.
-        if _is_connection_error(exc):
+        if is_connection_error(exc):
             raise
         reason = (
             failure_reason(exc)
             if isinstance(exc, DigestParseError)
             else f"store failed: {type(exc).__name__}"
         )
-        await _record_failure_safely(conn, root_id, reason)
-        result.failed += 1
         logger.warning("session_digest.store_failed", root=root_id, reason=reason)
-        return
+        return _Failure(item, reason, exc)
     result.digested += 1
+    return None
+
+
+async def _resolve_failures(
+    conn: Any, failures: Sequence[_Failure], result: RunResult, *, batch_answered: bool
+) -> None:
+    """Record each failure of a settled batch as the family's, or defer it as the gateway's.
+
+    See the module docstring ("Failures"). A gateway-wide failure stops the
+    run (``result.gateway_error``).
+    """
+    groups: dict[tuple[Any, ...], list[_Failure]] = defaultdict(list)
+    for f in failures:
+        sig = _outage_signature(f.error)
+        if sig is not None:
+            groups[sig].append(f)
+    outage: set[tuple[Any, ...]] = set()
+    if any(_is_unavailable(f.error) for f in failures):
+        # The gateway refused the key or the model in this very batch: the
+        # ambiguous failures beside it are not evidence against their families.
+        outage = set(groups)
+    elif not batch_answered:
+        for sig, group in groups.items():
+            # A rejection is the configuration's only while nothing in the
+            # run has been answered: four big prompts can each be too long.
+            if len(group) >= 2 and (sig[0] != "rejected" or result.answered == 0):
+                outage.add(sig)
+    stop_reason: str | None = None
+    for f in failures:
+        root_id = f.item.family.root_id
+        if _is_unavailable(f.error):
+            # The key, the account or the model: nobody's attempt, nothing written.
+            result.deferred += 1
+            stop_reason = stop_reason or f.reason
+            logger.warning("session_digest.gateway_unavailable", root=root_id, reason=f.reason)
+            continue
+        if _outage_signature(f.error) in outage:
+            stop_reason = stop_reason or f.reason
+            if await _defer_safely(conn, root_id, f.reason):
+                result.deferred += 1
+                logger.warning("session_digest.deferred", root=root_id, reason=f.reason)
+                continue
+        await _record_failure_safely(conn, root_id, f.reason)
+        result.failed += 1
+        logger.warning("session_digest.generate_failed", root=root_id, reason=f.reason)
+    if stop_reason is not None:
+        result.gateway_error = stop_reason
 
 
 async def _process_batch(
@@ -959,13 +1228,21 @@ async def _process_batch(
 
     The batch's estimate is reserved in the ledger before any call goes out;
     each call settles its own reservation as it completes (the calls run
-    concurrently, the bookkeeping one at a time on ``conn``). If the batch is
-    cancelled the calls still in flight are cancelled and keep their
-    reservation.
+    concurrently, the bookkeeping one at a time on ``conn``) and failures are
+    resolved once all of them have. If the batch is cancelled the calls still
+    in flight are cancelled, awaited, and keep their reservation.
     """
     prepared: list[Prepared] = []
     for cand in batch:
-        family = await load_family(conn, cand.root_id)
+        try:
+            family = await load_family(conn, cand.root_id)
+        except asyncpg.QueryCanceledError:
+            # This family's read is too slow to finish: back it off rather
+            # than pay the timeout for it at the front of every run.
+            await _record_failure_safely(conn, cand.root_id, "family read timed out")
+            result.failed += 1
+            logger.warning("session_digest.load_timed_out", root=cand.root_id)
+            continue
         if family is None or not family.units:
             result.skipped += 1
             continue
@@ -990,14 +1267,22 @@ async def _process_batch(
     reserved = sum(p.estimate for p in affordable)
     result.estimated_tokens += reserved
     await add_spend(conn, reserved, calls=0)
+    answered_before = result.answered
+    failures: list[_Failure] = []
     tasks = [asyncio.ensure_future(_attempt(client, item)) for item in affordable]
     try:
         for next_done in asyncio.as_completed(tasks):
             item, outcome = await next_done
-            await _settle(conn, item, outcome, result, day)
+            failure = await _settle(conn, item, outcome, result, day)
+            if failure is not None:
+                failures.append(failure)
     finally:
         for task in tasks:
             task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+    await _resolve_failures(
+        conn, failures, result, batch_answered=result.answered > answered_before
+    )
     return not result.stopped
 
 
@@ -1017,28 +1302,33 @@ async def _drive(
     """Page through candidates and digest them; ``(result, stopped early)``.
 
     "Stopped early" means eligible families may remain: the deadline, the
-    token budget, a gateway-wide failure or ``max_digests`` ended the walk
-    before the candidates did.
+    token budget, a gateway-wide failure, a read timeout or ``max_digests``
+    ended the walk before the candidates did.
     """
     result = RunResult()
-    after: tuple[datetime, str] | None = None
+    after: Cursor | None = None
     started = 0
     page_size = CANDIDATE_PAGE
     while True:
-        page = await list_candidates(
-            conn,
-            idle_minutes=idle_minutes,
-            limit=page_size,
-            after=after,
-            regenerate=regenerate,
-            retry_failed=retry_failed,
-        )
-        if not page:
-            return result, False
+        try:
+            page = await list_candidates(
+                conn,
+                idle_minutes=idle_minutes,
+                limit=page_size,
+                after=after,
+                regenerate=regenerate,
+                retry_failed=retry_failed,
+            )
+            if not page:
+                return result, False
+            ready = await filter_caught_up(conn, page)
+        except asyncpg.QueryCanceledError:
+            result.read_timeout = True
+            logger.warning("session_digest.read_timed_out", after=bool(after))
+            return result, True
         last = page[-1]
-        after = (last.last_activity_at, last.root_id) if last.last_activity_at else None
+        after = (last.fresh, last.last_activity_at, last.root_id) if last.last_activity_at else None
         more_pages = after is not None and len(page) == page_size
-        ready = await filter_caught_up(conn, page)
         for i in range(0, len(ready), CONCURRENCY):
             if deadline is not None and time.monotonic() >= deadline:
                 return result, True
@@ -1054,6 +1344,13 @@ async def _drive(
                 return result, more_pages or i + len(batch) < len(ready)
         if not more_pages:
             return result, False
+
+
+_INDEX_MISSING = {
+    "status": "index_missing",
+    "index": STATE_FAMILY_INDEX,
+    "hint": "build it per docs/telemetry-analytics.md 7.4",
+}
 
 
 async def run_incremental(
@@ -1072,6 +1369,11 @@ async def run_incremental(
     try:
         rescrubbed = await rescrub_stale(conn)
         orphaned = await drop_orphaned(conn)
+        if not await family_index_ready(conn):
+            stats = {**_INDEX_MISSING, "rescrubbed": rescrubbed, "orphaned_deleted": orphaned}
+            logger.warning("session_digest.index_missing", **stats)
+            await put_state(conn, STATE_LAST_RUN, await db_now(conn), stats)
+            return stats
         result, stopped = await _drive(
             conn,
             client,
@@ -1113,7 +1415,7 @@ async def run_backfill(
     retry_failed: bool = False,
     progress: Callable[[RunResult], None] | None = None,
 ) -> dict[str, Any]:
-    """Digest every eligible family (or ``limit`` of them), newest activity first.
+    """Digest every eligible family (or ``limit`` of them), never-digested and newest first.
 
     ``dry_run`` builds every prompt and reports the estimated token cost
     without calling the model or writing anything (``client`` may be
@@ -1133,6 +1435,8 @@ async def run_backfill(
     try:
         rescrubbed = 0 if dry_run else await rescrub_stale(conn)
         orphaned = 0 if dry_run else await drop_orphaned(conn)
+        if not await family_index_ready(conn):
+            return {**_INDEX_MISSING, "rescrubbed": rescrubbed, "orphaned_deleted": orphaned}
         result, stopped = await _drive(
             conn,
             client,

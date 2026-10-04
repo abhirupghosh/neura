@@ -12,9 +12,14 @@ asks two questions of the large, live L1 tables every run:
   "does this family hold a human prompt?" in one lookup; without it every
   headless family (most of them) scans all its units each run.
 
-Neither is a correctness precondition: the job returns the same answers
-without them, only slower. That is what lets this migration treat a build it
-cannot finish as a warning rather than a failed deploy.
+Neither changes an answer, but the job does not run without the first: its
+candidate query looks up every touched family's members, and without
+``ix_telemetry_session_text_state_family`` each lookup scans the whole state
+table, so the job checks for the index and ends each run with status
+``index_missing`` (after its no-model upkeep) until it is valid. The second
+only makes the job slower when missing. A build this migration cannot finish
+is still a warning rather than a failed deploy — the boot budget is not the
+place to wait for it — and the runbook's out-of-band build finishes it.
 
 Why a revision of its own. ``CREATE INDEX CONCURRENTLY`` cannot run inside a
 transaction, so it goes through ``autocommit_block()``, which commits the
@@ -46,7 +51,7 @@ On a large L1 corpus, pre-build both indexes before deploying (the runbook's
 ``CREATE INDEX CONCURRENTLY`` statements); this migration then finds them
 valid and does nothing.
 
-Downgrade drops both (``IF EXISTS``).
+Downgrade drops both (``IF EXISTS``) under ``lock_timeout``.
 """
 
 from __future__ import annotations
@@ -120,7 +125,8 @@ def build_index(name: str, ddl: str) -> bool:
     except Exception as exc:  # noqa: BLE001 — deliberately non-fatal, see the docstring
         log.warning(
             "telemetry migration 026: could not build %s inside the boot budget (%s). "
-            "The digest job still works, only slower. Finish the build out of band per "
+            "The digest job will not digest until it is built (status index_missing for "
+            "the state-family index). Finish the build out of band per "
             "docs/telemetry-analytics.md 7.4.",
             name,
             _reason(exc),
@@ -158,5 +164,9 @@ def upgrade() -> None:
 def downgrade() -> None:
     if not _is_postgres():
         return
+    # A plain DROP INDEX takes an ACCESS EXCLUSIVE lock on the live L1 table;
+    # queued behind a long reader it would block search and projection for as
+    # long as it waits. Fail fast instead, and retry the rollback.
+    op.execute(sa.text(f"SET LOCAL lock_timeout = '{_DDL_LOCK_TIMEOUT}'"))
     for name in INDEXES:
         op.execute(sa.text(f"DROP INDEX IF EXISTS {name}"))

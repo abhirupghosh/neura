@@ -817,6 +817,7 @@ async def test_get_session_digest_errors(mcp: Any, monkeypatch: pytest.MonkeyPat
     fn = _tool(mcp, "get_session_digest")
     sessions = AsyncMock()
     digests = AsyncMock()
+    digests.missing_reason.return_value = "pending"
     ctx = _ctx(digests=digests, sessions=sessions)
     with _install_scope(auth=_user_auth(), ctx=ctx):
         bad = await fn(session_id="not-a-session")
@@ -827,9 +828,11 @@ async def test_get_session_digest_errors(mcp: Any, monkeypatch: pytest.MonkeyPat
         pending = await fn(session_id=_ROOT)
     assert bad["error"]["code"] == "invalid_input"
     assert missing["error"]["code"] == "not_found"
+    assert missing["error"]["reason"] == "unknown_session"
     assert pending["error"]["code"] == "not_found"
     assert "no digest yet" in pending["error"]["message"]
     assert pending["error"]["reason"] == "pending"
+    digests.missing_reason.assert_awaited_once_with(_ROOT, generation_enabled=True)
     with _install_scope(auth=_user_auth(), ctx=_ctx()):
         unconfigured = await fn(session_id=_ROOT)
     assert unconfigured["error"]["code"] == "telemetry_unavailable"
@@ -842,8 +845,16 @@ def _digests_enabled(monkeypatch: pytest.MonkeyPatch, enabled: bool) -> None:
     get_settings.cache_clear()
 
 
-async def test_get_session_digest_says_when_digests_are_disabled(
-    mcp: Any, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("reason", "says"),
+    [
+        ("not_digestible", "will never get a digest"),
+        ("disabled", "disabled on this deployment"),
+        ("pending", "Retry later"),
+    ],
+)
+async def test_get_session_digest_names_why_there_is_none(
+    mcp: Any, monkeypatch: pytest.MonkeyPatch, reason: str, says: str
 ) -> None:
     _digests_enabled(monkeypatch, False)
     fn = _tool(mcp, "get_session_digest")
@@ -851,11 +862,25 @@ async def test_get_session_digest_says_when_digests_are_disabled(
     sessions.get.return_value = {"id": _ROOT}
     digests = AsyncMock()
     digests.get_for_session.return_value = None
+    digests.missing_reason.return_value = reason
     with _install_scope(auth=_user_auth(), ctx=_ctx(digests=digests, sessions=sessions)):
-        disabled = await fn(session_id=_ROOT)
-    assert disabled["error"]["code"] == "not_found"
-    assert disabled["error"]["reason"] == "disabled"
-    assert "disabled on this deployment" in disabled["error"]["message"]
+        result = await fn(session_id=_ROOT)
+    assert result["error"]["code"] == "not_found"
+    assert result["error"]["reason"] == reason
+    message = result["error"]["message"]
+    assert says in message
+    # Only actions an agent has a tool for: no "open the transcript".
+    assert "open the transcript" not in message and "search_transcripts" in message
+    # The API process's flag is passed along, not decisive on its own.
+    digests.missing_reason.assert_awaited_once_with(_ROOT, generation_enabled=False)
+
+
+def test_get_session_digest_description_lists_every_reason(mcp: Any) -> None:
+    (tool,) = [t for t in mcp._tool_manager.list_tools() if t.name == "get_session_digest"]
+    description = tool.description
+    for reason in ("unknown_session", "not_digestible", "disabled", "pending"):
+        assert reason in description
+    assert "open the transcript" not in description
 
 
 async def test_get_session_digest_requires_a_user_bearer(mcp: Any) -> None:

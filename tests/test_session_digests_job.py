@@ -10,8 +10,11 @@ import pytest
 
 import neura.queue.jobs.session_digests as job
 from neura.queue.worker import WorkerSettings
-from neura.telemetry.gateway_chat import DEFAULT_ATTEMPTS, DEFAULT_TIMEOUT, backoff
-from neura.telemetry.session_digest_derivation import INCREMENTAL_BUDGET_SECONDS
+from neura.telemetry.gateway_chat import worst_call_seconds
+from neura.telemetry.session_digest_derivation import (
+    INCREMENTAL_BUDGET_SECONDS,
+    WORST_CALL_SECONDS,
+)
 
 
 class _Pool:
@@ -51,11 +54,16 @@ def wired(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         seen.update(conn=conn, run_client=client, **kwargs)
         return {"status": "completed"}
 
+    async def fake_upkeep(conn: Any) -> dict[str, Any]:
+        seen["upkeep_conn"] = conn
+        return {"status": "upkeep", "rescrubbed": 3, "orphaned_deleted": 0}
+
     monkeypatch.setattr(job, "_rollups_enabled", lambda: True)
     monkeypatch.setattr(job, "get_settings", lambda: _settings())
     monkeypatch.setattr(job, "digest_client_from_settings", lambda _s: seen["client"])
     monkeypatch.setattr(job, "_resolve_telemetry_pool", fake_pool)
     monkeypatch.setattr(job, "run_incremental", fake_run)
+    monkeypatch.setattr(job, "run_upkeep", fake_upkeep)
     return seen
 
 
@@ -69,16 +77,36 @@ async def test_force_does_not_bypass_the_spend_flag(
 ) -> None:
     monkeypatch.setattr(job, "get_settings", lambda: _settings(TELEMETRY_DIGESTS_ENABLED=False))
     got = await job.process_session_digests({}, force=True)
-    assert got == {"status": "disabled", "reason": "digests_disabled"}
-    assert "conn" not in wired
+    assert got["status"] == "disabled" and got["reason"] == "digests_disabled"
+    # No model run — but the free upkeep (re-scrub after a redaction bump) did.
+    assert "conn" not in wired and "run_client" not in wired
+    assert wired["upkeep_conn"] == "conn"
+    assert got["upkeep"]["rescrubbed"] == 3
 
 
-async def test_unconfigured_gateway_is_a_no_op(
+async def test_unconfigured_gateway_still_runs_the_upkeep(
     wired: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(job, "digest_client_from_settings", lambda _s: None)
     got = await job.process_session_digests({})
-    assert got == {"status": "disabled", "reason": "gateway_unconfigured"}
+    assert got["status"] == "disabled" and got["reason"] == "gateway_unconfigured"
+    assert got["upkeep"]["status"] == "upkeep" and "run_client" not in wired
+
+
+async def test_disabled_without_a_pool_says_both(
+    wired: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def none_pool(ctx: Any) -> None:
+        return None
+
+    monkeypatch.setattr(job, "get_settings", lambda: _settings(TELEMETRY_DIGESTS_ENABLED=False))
+    monkeypatch.setattr(job, "_resolve_telemetry_pool", none_pool)
+    got = await job.process_session_digests({})
+    assert got == {
+        "status": "unavailable",
+        "reason": "telemetry_pool_missing",
+        "generation": "digests_disabled",
+    }
 
 
 async def test_runs_with_the_settings_and_closes_the_client(wired: dict[str, Any]) -> None:
@@ -110,12 +138,11 @@ def test_cron_registered_at_minute_7_with_room_for_a_batch() -> None:
     assert len(crons) == 1
     assert crons[0].minute == {7} and crons[0].max_tries == 1
     # A batch that starts just before the budget runs out finishes (every
-    # call at its full retry span, after one schema-rejected round) before
-    # arq cancels the job.
-    worst_call = DEFAULT_TIMEOUT * (DEFAULT_ATTEMPTS + 1) + sum(
-        backoff(i) for i in range(DEFAULT_ATTEMPTS - 1)
-    )
-    assert crons[0].timeout_s - INCREMENTAL_BUDGET_SECONDS >= worst_call + 30
+    # call at its full retry span plus the schemaless attempt, each capped by
+    # the client) before arq cancels the job. The bound is the one the client
+    # enforces (tests/test_gateway_chat.py pins each part of it).
+    assert worst_call_seconds() == WORST_CALL_SECONDS
+    assert crons[0].timeout_s - INCREMENTAL_BUDGET_SECONDS >= WORST_CALL_SECONDS + 30
     hourly = [
         next(iter(c.minute))
         for c in WorkerSettings.cron_jobs

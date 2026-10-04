@@ -151,7 +151,7 @@ export interface TelemetrySession {
    * family root (telemetry migration 025). Shown in place of the prompt.
    */
   digest_title?: string | null;
-  digest_outcome?: TelemetryDigestOutcome | string | null;
+  digest_outcome?: TelemetryDigestOutcome | (string & {}) | null;
   /**
    * Per-session rollup LEFT JOINed from `telemetry_fact_sessions`, plus the
    * subagent `child_count`. All optional: a session with no fact row — or a
@@ -198,7 +198,7 @@ export interface TelemetrySessionDigest {
   is_root: boolean;
   title: string;
   goal: string;
-  outcome: TelemetryDigestOutcome | string;
+  outcome: TelemetryDigestOutcome | (string & {});
   summary_md: string;
   decisions: { what: string; why: string; alternatives_rejected: string[] }[];
   dead_ends: { tried: string; why_failed: string }[];
@@ -265,7 +265,7 @@ export interface TelemetrySessionListRow {
   owner_name?: string | null;
   /** Same digest label as {@link TelemetrySession} — see the note there. */
   digest_title?: string | null;
-  digest_outcome?: TelemetryDigestOutcome | string | null;
+  digest_outcome?: TelemetryDigestOutcome | (string & {}) | null;
   tool: TelemetryTool;
   external_session_id: string;
   started_at: string | null;
@@ -445,7 +445,7 @@ export interface TelemetryFamilyMatch {
  */
 export interface TelemetryFamilyDigest {
   title: string;
-  outcome: TelemetryDigestOutcome | string;
+  outcome: TelemetryDigestOutcome | (string & {});
   matched?: boolean;
   snippet?: string | null;
   highlights?: TelemetrySearchHighlight[];

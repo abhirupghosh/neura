@@ -31,6 +31,12 @@ import { DigestOutcomeBadge } from "../../_components/digest-outcome";
 /** PR links shown on the collapsed line; the rest are under "Details". */
 const INLINE_PRS = 3;
 
+/**
+ * Only GitHub links leave the app: the URL is built server-side from fact
+ * rows, but a link out is still checked before it is counted or rendered.
+ */
+const GITHUB_URL = /^https:\/\/github\.com\//;
+
 export function SessionDigestPanel({ sessionId }: { sessionId: string }) {
   const { data } = useTelemetrySessionDigest(sessionId);
   if (!data) return null;
@@ -40,7 +46,9 @@ export function SessionDigestPanel({ sessionId }: { sessionId: string }) {
 function DigestCard({ digest }: { digest: TelemetrySessionDigest }) {
   const [open, setOpen] = useState(false);
   const detailsId = useId();
-  const prs = digest.artifacts?.prs ?? [];
+  // Filtered once, so the "+N PRs" count and the details toggle never
+  // count a link that would not render.
+  const prs = (digest.artifacts?.prs ?? []).filter((pr) => GITHUB_URL.test(pr.url));
   const generatedAt = new Date(digest.generated_at);
   const coveredThrough = digest.source_watermark ? new Date(digest.source_watermark) : null;
   const hasDetails =
@@ -217,9 +225,8 @@ function PrLink({
   url: string;
   showRepo?: boolean;
 }) {
-  // Only GitHub links: the URL is built server-side from fact rows, but a
-  // link out of the app is still checked before it is rendered.
-  if (!/^https:\/\/github\.com\//.test(url)) return null;
+  // Callers pass filtered PRs; kept as a last guard on the link itself.
+  if (!GITHUB_URL.test(url)) return null;
   return (
     <a
       href={url}

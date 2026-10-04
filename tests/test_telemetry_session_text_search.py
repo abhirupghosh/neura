@@ -749,6 +749,25 @@ class TestFamilySearchDigests:
         assert "FALSE" in sql
         assert sql.count("%s") == len(args)
 
+    async def test_the_digest_headline_runs_once_per_family_over_the_page(self) -> None:
+        repo = _ProbeRepo(nodes=2, indexable=True)
+        await repo.search_families(query="alembic lock")
+        sql, args = repo.statements[-1]
+        # In a materialized per-family CTE, not the final per-match SELECT,
+        # and over the stored page alone (it opens with the title and goal).
+        cte = sql[sql.index("digest_page AS MATERIALIZED") :]
+        cte = cte[: cte.index("\n)")]
+        assert "ts_headline('english', d.summary_md, p.tsq, %s)" in cte
+        assert "concat_ws" not in sql
+        final = sql[sql.rindex("SELECT pg.family_id::text") :]
+        assert "ts_headline('english', t.text" in final and "d.summary_md" not in final
+        # Each headline's %s binds the headline options, in order.
+        marks = [i for i in range(len(sql)) if sql.startswith("%s", i)]
+        assert len(marks) == len(args)
+        for needle in ("d.summary_md, p.tsq, %s", "t.text, p.tsq, %s"):
+            at = sql.index(needle) + len(needle) - 2
+            assert args[marks.index(at)] == text_repo_module.HEADLINE_OPTIONS
+
     async def test_without_the_digest_table_units_still_rank(self) -> None:
         class _NoDigests(_ProbeRepo):
             async def _timed(self, statements, *, timeout_ms):  # type: ignore[override]

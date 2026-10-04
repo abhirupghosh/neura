@@ -330,6 +330,27 @@ _UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$")
 #: A session id anywhere in a string (a bare id or a ``/transcripts/<id>`` URL).
 _UUID_SEARCH_RE = re.compile(r"[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}")
 
+#: get_session_digest not_found messages by ``error.reason``. Each names only
+#: actions an agent can take with these tools.
+_SEARCH_INSTEAD = (
+    " To find its messages, call search_transcripts with words from what the "
+    "session was about and its repo, branch or user filters."
+)
+_DIGEST_MISSING_MESSAGES: dict[str, str] = {
+    "not_digestible": (
+        "This session's family will never get a digest: it is a headless or "
+        "subagent run, or holds no human prompt. Do not retry." + _SEARCH_INSTEAD
+    ),
+    "disabled": (
+        "Session digests are disabled on this deployment, so no family has one. "
+        "Do not retry." + _SEARCH_INSTEAD
+    ),
+    "pending": (
+        "This session's family has no digest yet: digests are written once a "
+        "person's session has been idle for a while. Retry later." + _SEARCH_INSTEAD
+    ),
+}
+
 
 async def _resolve_transcript_owner(ctx: Any, user: str | None, *, caller_id: str) -> str | None:
     """Map an MCP ``user`` argument (id, email, name or ``me``) to a user id.
@@ -1078,7 +1099,9 @@ on Neura (share.neura.abhirupghosh.com / `/d/{token}`).
   instead of the transcript: title, goal, outcome, decisions (and why),
   dead ends, gotchas, follow-ups, PRs / commits / files. Any member of a
   family (a subagent too) resolves to the family root. Use it on a
-  search hit before re-doing work someone already did.
+  search hit before re-doing work someone already did. `not_found`
+  carries `error.reason`: `unknown_session`, `not_digestible` (never
+  gets one), `disabled` or `pending` (retry later).
 
 Public setup URL:
 https://api.neura.abhirupghosh.com/mcp/agent-workbench/setup
@@ -2845,12 +2868,16 @@ def _build_mcp() -> MCPServer:
             "session_id is any member's id (a search hit's "
             "family_root_session_id or a match's session_id) or its Neura "
             "transcript URL; a subagent resolves to its family. Redacted. "
-            "not_found when the family has no digest: error.reason is "
-            "'disabled' (this deployment writes no digests — do not retry) or "
-            "'pending' (digests are written once a person's session has been "
-            "idle for a while; headless runs never get one) — read the "
-            "transcript (search_transcripts) instead. source_watermark is the "
-            "latest activity the digest covers. Requires a per-user bearer."
+            "not_found errors carry error.reason: 'unknown_session' (no session "
+            "has that id — check it), 'not_digestible' (the family will never "
+            "get a digest: a headless or subagent run, or no human prompt — do "
+            "not retry), 'disabled' (this deployment writes no digests — do not "
+            "retry) or 'pending' (the family has none yet: digests are written "
+            "once a person's session has been idle for a while — retry later). "
+            "Without a digest, search_transcripts with the session's repo, "
+            "branch or user filters and words from what it was about finds its "
+            "messages. source_watermark is the latest activity the digest "
+            "covers. Requires a per-user bearer."
         ),
         annotations=_read_ann(title="Get session digest"),
     )
@@ -2880,30 +2907,22 @@ def _build_mcp() -> MCPServer:
         session_row = await sessions.get(sid)
         if not session_row:
             raise MCPToolError(
-                category="client", code="not_found", message=f"No session with id={sid}."
+                category="client",
+                code="not_found",
+                message=f"No session with id={sid}. Check the id (a search hit's session_id).",
+                details={"reason": "unknown_session"},
             )
         sid = str(session_row.get("id") or sid)
         row = await digests.get_for_session(sid)
         if row is None:
-            if not get_settings().TELEMETRY_DIGESTS_ENABLED:
-                raise MCPToolError(
-                    category="client",
-                    code="not_found",
-                    message=(
-                        "Session digests are disabled on this deployment, so no family "
-                        "has one. Use search_transcripts or open the transcript instead."
-                    ),
-                    details={"reason": "disabled"},
-                )
+            reason = await digests.missing_reason(
+                sid, generation_enabled=bool(get_settings().TELEMETRY_DIGESTS_ENABLED)
+            )
             raise MCPToolError(
                 category="client",
                 code="not_found",
-                message=(
-                    "This session's family has no digest yet (digests are written once "
-                    "a person's session has been idle for a while; headless runs never "
-                    "get one). Use search_transcripts or open the transcript instead."
-                ),
-                details={"reason": "pending"},
+                message=_DIGEST_MISSING_MESSAGES.get(reason, _DIGEST_MISSING_MESSAGES["pending"]),
+                details={"reason": reason},
             )
         # The REST endpoint's projection, so the two surfaces cannot drift.
         payload = session_digest_response(sid, row).model_dump(mode="json")

@@ -58,6 +58,7 @@ from neura.db.repositories.base import BaseRepository
 from neura.db.repositories.telemetry_repo import _is_query_canceled, _is_undefined_table
 from neura.telemetry.redacted_cut import drop_partial_token
 from neura.telemetry.redaction import REDACTION_VERSION, redact_text
+from neura.telemetry.session_digest import scrub_stored_digest
 from neura.telemetry.session_text import RULE_VERSION
 from neura.telemetry.session_text_derivation import STATE_COMPUTED_THROUGH
 from neura.telemetry.transcript_types import FamilySearchScan, SessionSearchScan
@@ -941,7 +942,9 @@ def _family_digest(row: dict[str, Any]) -> FamilyDigest | None:
         return None
     outcome = str(row.get("digest_outcome") or "unknown")
     if row.get("digest_redaction_version") != REDACTION_VERSION:
-        title = redact_text(title)
+        # The one re-scrub definition, so a list and a search hit label the
+        # same family alike.
+        title = scrub_stored_digest({"title": title})[0]["title"]
     headline = row.get("digest_headline")
     if not headline:
         return FamilyDigest(title=title, outcome=outcome)
@@ -1003,6 +1006,7 @@ def _family_search_sql(
 
     digest_cte = ""
     digest_union = ""
+    digest_page_cte = ""
     digest_columns = (
         "NULL::text AS digest_title, NULL::text AS digest_outcome, "
         "NULL::text AS digest_redaction_version, NULL::text AS digest_headline"
@@ -1058,15 +1062,22 @@ digest_hits AS MATERIALIZED (
         digest_union = """
     UNION ALL
     SELECT family_id, NULL::float8, rank, NULL::uuid, occurred_at FROM digest_hits"""
+        # Once per family on the page (materialized: the final SELECT joins
+        # up to matches_per_family rows per family), over the stored page
+        # alone — it already opens with the title, outcome and goal.
+        digest_page_cte = """,
+digest_page AS MATERIALIZED (
+  SELECT pg.family_id, d.title AS digest_title, d.outcome AS digest_outcome,
+         d.redaction_version AS digest_redaction_version,
+         CASE WHEN pg.digest_rank IS NOT NULL
+              THEN ts_headline('english', d.summary_md, p.tsq, %s) END AS digest_headline
+  FROM page pg CROSS JOIN p
+  JOIN telemetry_session_digests d ON d.family_root_session_id = pg.family_id
+)"""
         digest_columns = (
-            "d.title AS digest_title, d.outcome AS digest_outcome, "
-            "d.redaction_version AS digest_redaction_version, "
-            "CASE WHEN pg.digest_rank IS NOT NULL THEN ts_headline('english', "
-            "concat_ws(' — ', d.title, d.goal, d.summary_md), p.tsq, %s) END AS digest_headline"
+            "dp.digest_title, dp.digest_outcome, dp.digest_redaction_version, dp.digest_headline"
         )
-        digest_join = (
-            "LEFT JOIN telemetry_session_digests d ON d.family_root_session_id = pg.family_id"
-        )
+        digest_join = "LEFT JOIN digest_page dp ON dp.family_id = pg.family_id"
         digest_count = "(SELECT count(*) FROM digest_hits)"
 
     # Family-level facet, applied after the rollup so it is evaluated once
@@ -1078,9 +1089,12 @@ digest_hits AS MATERIALIZED (
         if f.has_pr
         else ""
     )
-    args.extend([offset, limit, matches_per_family, HEADLINE_OPTIONS])
+    # In order of appearance: page, top, digest_page (its headline), then the
+    # final SELECT's unit headline.
+    args.extend([offset, limit, matches_per_family])
     if digests:
         args.append(HEADLINE_OPTIONS)
+    args.append(HEADLINE_OPTIONS)
 
     sql = f"""
 WITH p AS (SELECT websearch_to_tsquery('english', %s) AS tsq),
@@ -1132,7 +1146,7 @@ top AS (
     ) AS rn
     FROM hits h WHERE h.family_id IN (SELECT family_id FROM page)
   ) ranked WHERE rn <= %s
-)
+){digest_page_cte}
 SELECT pg.family_id::text AS family_id, pg.best_rank, pg.match_count, pg.session_count,
        pg.last_match_at, pg.total, pg.candidates, pg.digest_candidates,
        tp.session_id::text AS session_id, tp.seq,

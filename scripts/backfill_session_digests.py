@@ -27,12 +27,15 @@ Usage:
     infisical run -- uv run python scripts/backfill_session_digests.py --limit 20
     infisical run -- uv run python scripts/backfill_session_digests.py --max-tokens 50000000
 
-``TELEMETRY_DATABASE_URL`` is required (telemetry migration 025 applied:
-``infisical run -- uv run alembic -c alembic_telemetry.ini upgrade head``), and
-``AI_GATEWAY_API_KEY`` unless ``--dry-run``.
+``TELEMETRY_DATABASE_URL`` is required (telemetry migrations 025 and 026
+applied: ``infisical run -- uv run alembic -c alembic_telemetry.ini upgrade
+head``), and ``AI_GATEWAY_API_KEY`` plus ``TELEMETRY_DIGEST_MODEL`` unless
+``--dry-run``.
 
-Exit codes: 0 done; 1 a family failed, another run holds the lock, or the
-gateway refused the key / model or stayed down (``gateway_unavailable``);
+Exit codes: 0 done; 1 a family failed, another run holds the lock, the
+gateway refused the key / model or stayed down (``gateway_unavailable``), a
+read hit its statement timeout (``read_timeout``) or the state-family index
+is missing (``index_missing``, see ``docs/telemetry-analytics.md`` §7.4);
 3 the token budget stopped the run (re-run to continue).
 """
 
@@ -45,6 +48,7 @@ import os
 import sys
 import time
 from collections.abc import Sequence
+from contextlib import AsyncExitStack
 from urllib.parse import urlparse
 
 import asyncpg
@@ -120,7 +124,7 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
 def _exit_code(stats: dict) -> int:
     # A gateway outage (revoked key, unknown model, gateway down) stopped the
     # run with families left undone: a failure, never a clean exit.
-    if stats.get("status") in ("locked", "gateway_unavailable"):
+    if stats.get("status") in ("locked", "gateway_unavailable", "read_timeout", "index_missing"):
         return EXIT_FAILED
     if stats.get("failed"):
         return EXIT_FAILED
@@ -138,13 +142,11 @@ async def _amain(argv: Sequence[str] | None = None) -> int:
             "TELEMETRY_DIGESTS_ENABLED is off: digests spend model tokens. "
             "Enable it deliberately, or pass --dry-run."
         )
-    client: GatewayChatClient | None = None
     if not args.dry_run:
         if not settings.AI_GATEWAY_API_KEY:
             raise SystemExit("AI_GATEWAY_API_KEY is not set. Run under `infisical run --`.")
-        client = GatewayChatClient(
-            settings.AI_GATEWAY_API_KEY, model=settings.TELEMETRY_DIGEST_MODEL
-        )
+        if not settings.TELEMETRY_DIGEST_MODEL:
+            raise SystemExit("TELEMETRY_DIGEST_MODEL is not set: name the gateway model to use.")
     dsn, ssl = _connect_args("TELEMETRY_DATABASE_URL")
     started = time.monotonic()
 
@@ -162,8 +164,16 @@ async def _amain(argv: Sequence[str] | None = None) -> int:
             time.monotonic() - started,
         )
 
-    conn = await asyncpg.connect(dsn, ssl=ssl, command_timeout=600)
-    try:
+    # Everything opened is closed on every path, a failed connect included.
+    async with AsyncExitStack() as stack:
+        client: GatewayChatClient | None = None
+        if not args.dry_run:
+            client = GatewayChatClient(
+                settings.AI_GATEWAY_API_KEY, model=settings.TELEMETRY_DIGEST_MODEL
+            )
+            stack.push_async_callback(client.aclose)
+        conn = await asyncpg.connect(dsn, ssl=ssl, command_timeout=600)
+        stack.push_async_callback(conn.close)
         stats = await run_backfill(
             conn,
             client,
@@ -175,10 +185,6 @@ async def _amain(argv: Sequence[str] | None = None) -> int:
             retry_failed=args.retry_failed,
             progress=progress,
         )
-    finally:
-        await conn.close()
-        if client is not None:
-            await client.aclose()
     logger.info("done %s", stats)
     return _exit_code(stats)
 

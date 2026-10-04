@@ -28,7 +28,7 @@ from neura.db.repositories.telemetry_session_text_repo import (
     FamilySearchFilters,
     TelemetrySessionTextRepository,
 )
-from neura.telemetry.gateway_chat import ChatResult, GatewayChatError
+from neura.telemetry.gateway_chat import CAUSE_EXHAUSTED, ChatResult, GatewayChatError
 from neura.telemetry.redaction import REDACTION_VERSION
 from neura.telemetry.session_digest import PROMPT_VERSION
 from neura.telemetry.session_text_derivation import run_backfill as project_all
@@ -522,6 +522,11 @@ async def test_large_family_keeps_head_and_tail(
     assert family is not None
     assert [u.text for u in family.units] == ["step 0", "step 1", "step 8", "step 9"]
     assert family.source_units == 10
+    # The six never read are marked where they were, not joined over.
+    assert (family.unloaded, family.unloaded_at) == (6, 2)
+    lines = sdd.prepare(family).user.splitlines()
+    gap = lines.index("[… 6 messages omitted …]")
+    assert lines[gap - 1].endswith("step 1") and lines[gap + 1].endswith("step 8")
 
 
 # ---------------------------------------------------------------- reads
@@ -617,16 +622,44 @@ async def test_search_ranks_families_with_their_digest(
         == 1
     )
 
+    # Every digest-side facet filters the digest-only hit: excluded, then included.
+    for excluding, including in (
+        (
+            FamilySearchFilters(repo_name="other-repo"),
+            FamilySearchFilters(repo_name="neura"),
+        ),
+        (FamilySearchFilters(branch="dev"), FamilySearchFilters(branch="main")),
+        (FamilySearchFilters(tool="codex"), FamilySearchFilters(tool="claude")),
+        # since: on the family's last activity (T0 + 1 h, its sessions' last event).
+        (FamilySearchFilters(since=m(120)), FamilySearchFilters(since=m(0))),
+        # until (exclusive): on the family's start (its first unit, T0).
+        (FamilySearchFilters(until=m(0)), FamilySearchFilters(until=m(1))),
+    ):
+        text_repo_module._coverage_cache.clear()
+        assert (await text_repo.search_families(query="flywheel", filters=excluding)).hits == [], (
+            excluding
+        )
+        text_repo_module._coverage_cache.clear()
+        hits = (await text_repo.search_families(query="flywheel", filters=including)).hits
+        assert [h.family_root_session_id for h in hits] == [flywheel], including
+
     # A digest under an older redactor is not matched until re-scrubbed.
-    await conn.execute("UPDATE telemetry_session_digests SET redaction_version = '0'")
+    await conn.execute(
+        "UPDATE telemetry_session_digests SET redaction_version = '0', title = title || ' ' || $1",
+        GHP,
+    )
     text_repo_module._coverage_cache.clear()
     assert (await text_repo.search_families(query="flywheel")).hits == []
-    # The alembic families still match through their units, but no hit is
-    # matched (or labelled) by a stale digest.
+    # The alembic families still match through their units, and none is
+    # matched by a stale digest — it may still label its hit, re-redacted.
     stale = await text_repo.search_families(query="alembic head")
     stale_ids = {h.family_root_session_id for h in stale.hits}
     assert {plain, alembic_digest} <= stale_ids and concept not in stale_ids
     assert all(h.digest is None or not h.digest.matched for h in stale.hits)
+    labelled = next(h for h in stale.hits if h.family_root_session_id == alembic_digest)
+    assert labelled.digest is not None
+    assert labelled.digest.title.startswith("Repair the alembic head after a branch merge")
+    assert GHP not in labelled.digest.title and "[REDACTED:" in labelled.digest.title
 
 
 async def test_digest_matches_past_the_cap_report_a_capped_search(
@@ -785,3 +818,227 @@ async def test_rescrub_redacts_artifacts_structurally(conn: asyncpg.Connection) 
         "files_touched"
     ]
     assert GHP not in files[0] and files[1] == "src/neura/x.py"
+
+
+# ---------------------------------------------------------------- round-3 review
+
+
+async def test_regenerate_redigests_families_from_an_older_prompt_version(
+    conn: asyncpg.Connection,
+) -> None:
+    seed = _Seeder(conn)
+    root, _ = await human_family(seed)
+    await project_all(conn)
+    client = FakeClient(answer(), answer(title="Fix the head under the new prompt"))
+    assert (await run(conn, client))["digested"] == 1
+    await conn.execute("UPDATE telemetry_session_digests SET prompt_version = '0'")
+
+    # The hourly job never regenerates (it costs money)...
+    assert (await run(conn, client))["digested"] == 0
+    # ...the backfill does, when asked, and stores the current version.
+    stats = await sdd.run_backfill(
+        conn, client, idle_minutes=120, budget_tokens=BUDGET, regenerate=True
+    )
+    assert stats["mode"] == "regenerate" and stats["digested"] == 1
+    row = await digest(conn, root)
+    assert row is not None and row["prompt_version"] == PROMPT_VERSION
+    assert row["title"] == "Fix the head under the new prompt"
+    # Current again: a second regenerate finds nothing to do.
+    stats = await sdd.run_backfill(
+        conn, client, idle_minutes=120, budget_tokens=BUDGET, regenerate=True
+    )
+    assert stats["digested"] == 0 and len(client.calls) == 2
+
+
+def _exhausted() -> GatewayChatError:
+    return GatewayChatError(
+        "chat failed after 3 attempts: chat transient status=503",
+        status=503,
+        transient=True,
+        cause=CAUSE_EXHAUSTED,
+        maybe_billed_attempts=3,
+        attempts=3,
+    )
+
+
+async def test_an_outage_batch_defers_without_counting_attempts(
+    conn: asyncpg.Connection,
+) -> None:
+    seed = _Seeder(conn)
+    roots = [(await human_family(seed, prompt=f"Family {i}"))[0] for i in range(2)]
+    await project_all(conn)
+    client = FakeClient(_exhausted())
+
+    stats = await run(conn, client)
+
+    assert stats["status"] == "gateway_unavailable" and stats["deferred"] == 2
+    assert stats["failed"] == 0
+    rows = await conn.fetch(
+        "SELECT family_root_session_id::text AS root, attempts, deferrals, "
+        "next_attempt_at > now() AS later FROM telemetry_session_digest_state"
+    )
+    assert {r["root"] for r in rows} == set(roots)
+    assert all(r["attempts"] == 0 and r["deferrals"] == 1 and r["later"] for r in rows)
+    # Moved back: the next run leaves them alone until due.
+    assert (await run(conn, client))["deferred"] == 0
+    assert len(client.calls) == 2
+
+    # Due again, still failing together: the deferral doubles.
+    await conn.execute(
+        "UPDATE telemetry_session_digest_state SET next_attempt_at = now() - interval '1 s'"
+    )
+    await run(conn, client)
+    wait = await conn.fetchval(
+        "SELECT min(extract(epoch FROM next_attempt_at - now())) "
+        "FROM telemetry_session_digest_state"
+    )
+    assert wait > (sdd.DEFER_BASE_MINUTES * 2 - 1) * 60
+
+    # Past the cap a deferral becomes a real failure, with an attempt counted.
+    await conn.execute(
+        "UPDATE telemetry_session_digest_state SET deferrals = $1, "
+        "next_attempt_at = now() - interval '1 s'",
+        sdd.MAX_DEFERRALS,
+    )
+    stats = await run(conn, client)
+    assert stats["failed"] == 2 and stats["deferred"] == 0
+    assert await conn.fetchval("SELECT bool_and(attempts = 1) FROM telemetry_session_digest_state")
+
+    # A success clears the row, deferrals and all.
+    await conn.execute(
+        "UPDATE telemetry_session_digest_state SET next_attempt_at = now() - interval '1 s'"
+    )
+    client.answers = [answer()]
+    assert (await run(conn, client))["digested"] == 2
+    assert await conn.fetchval("SELECT count(*) FROM telemetry_session_digest_state") == 0
+
+
+async def test_one_family_exhausting_beside_successes_backs_off_alone(
+    conn: asyncpg.Connection,
+) -> None:
+    seed = _Seeder(conn)
+    poison, _ = await human_family(seed, prompt="Poison family")
+    for i in range(3):
+        await human_family(seed, prompt=f"Healthy family {i}")
+    await project_all(conn)
+
+    class Poisoned(FakeClient):
+        async def complete_json(self, **kwargs: Any) -> ChatResult:
+            if "Poison family" in kwargs["user"]:
+                self.calls.append(kwargs)
+                raise _exhausted()
+            return await super().complete_json(**kwargs)
+
+    stats = await run(conn, Poisoned())
+
+    assert stats["status"] == "completed"
+    assert (stats["digested"], stats["failed"], stats["deferred"]) == (3, 1, 0)
+    st = await conn.fetchrow(
+        "SELECT attempts, deferrals FROM telemetry_session_digest_state "
+        "WHERE family_root_session_id = $1::uuid",
+        poison,
+    )
+    assert (st["attempts"], st["deferrals"]) == (1, 0)
+
+
+async def test_never_digested_families_go_before_resumed_ones(conn: asyncpg.Connection) -> None:
+    seed = _Seeder(conn)
+    resumed, _ = await human_family(seed, prompt="Resumed family")
+    await project_all(conn)
+    await run(conn, FakeClient())
+    fresh, _ = await human_family(seed, prompt="Never digested family")
+    # The resumed family has newer activity than the fresh one (whose
+    # sessions' last event is T0 + 1 h)...
+    await seed.event(resumed, "user_message", m(90), c_user("Back again"))
+    await project_all(conn)
+    client = FakeClient()
+
+    # ...but with room for one, the family with no digest at all goes first.
+    stats = await run(conn, client, max_digests=1)
+
+    assert stats["digested"] == 1 and stats["status"] == "partial"
+    assert "Never digested family" in client.calls[0]["user"]
+    assert await digest(conn, fresh) is not None
+
+
+async def test_a_slow_candidate_query_ends_the_run_with_read_timeout(
+    conn: asyncpg.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seed = _Seeder(conn)
+    await human_family(seed)
+    await project_all(conn)
+    slow = sdd._CANDIDATES_SQL.replace(
+        "WITH touched AS (", "WITH _slow AS MATERIALIZED (SELECT pg_sleep(2)), touched AS ("
+    ).replace("WHERE NOT f.unsettled", "WHERE (SELECT count(*) FROM _slow) = 1 AND NOT f.unsettled")
+    monkeypatch.setattr(sdd, "_CANDIDATES_SQL", slow)
+    monkeypatch.setattr(sdd, "READ_STATEMENT_TIMEOUT", "100ms")
+    client = FakeClient()
+
+    stats = await run(conn, client)
+
+    assert stats["status"] == "read_timeout" and client.calls == []
+    # The lock was released and the connection is usable: the next run works.
+    monkeypatch.undo()
+    assert (await run(conn, client))["digested"] == 1
+
+
+async def test_without_the_state_family_index_the_job_only_does_upkeep(
+    conn: asyncpg.Connection,
+) -> None:
+    seed = _Seeder(conn)
+    await human_family(seed)
+    await project_all(conn)
+    client = FakeClient()
+    await conn.execute(f"DROP INDEX {sdd.STATE_FAMILY_INDEX}")
+    try:
+        stats = await run(conn, client)
+        assert stats["status"] == "index_missing" and client.calls == []
+        last = await sdd.get_state(conn, sdd.STATE_LAST_RUN)
+        assert last is not None and last[1]["status"] == "index_missing"
+    finally:
+        await conn.execute(
+            f"CREATE INDEX IF NOT EXISTS {sdd.STATE_FAMILY_INDEX} "
+            "ON telemetry_session_text_state (family_root_session_id)"
+        )
+    assert (await run(conn, client))["digested"] == 1
+
+
+async def test_upkeep_alone_rescrubs_a_stale_digest(conn: asyncpg.Connection) -> None:
+    seed = _Seeder(conn)
+    root, _ = await human_family(seed)
+    await project_all(conn)
+    await run(conn, FakeClient())
+    await conn.execute(
+        "UPDATE telemetry_session_digests SET redaction_version = '0', title = $1",
+        f"Leaked {GHP}",
+    )
+    stats = await sdd.run_upkeep(conn)
+    assert stats["rescrubbed"] == 1
+    row = await digest(conn, root)
+    assert row is not None and GHP not in row["title"]
+    assert row["redaction_version"] == REDACTION_VERSION
+
+
+async def test_missing_reason_tells_never_from_not_yet(
+    conn: asyncpg.Connection, repos: tuple[Any, Any]
+) -> None:
+    _, digest_repo = repos
+    seed = _Seeder(conn)
+    human, child = await human_family(seed)
+    headless = await seed.session(tool="codex", originator="codex_exec")
+    await seed.event(headless, "user_message", m(0), x_msg("user", "Review this diff"))
+    await seed.event(headless, "assistant_message", m(1), x_msg("assistant", "Looks fine."))
+    await project_all(conn)
+
+    # Nothing has ever written a digest here and this process has generation off.
+    assert await digest_repo.missing_reason(human, generation_enabled=False) == "disabled"
+    assert await digest_repo.missing_reason(human, generation_enabled=True) == "pending"
+    assert await digest_repo.missing_reason(child, generation_enabled=True) == "pending"
+    # A headless run never gets one, whatever the flags say.
+    assert await digest_repo.missing_reason(headless, generation_enabled=False) == (
+        "not_digestible"
+    )
+    # Once the job has run on this database, "disabled" no longer follows from
+    # one process's flag (the worker writes digests, not the API).
+    await sdd.put_state(conn, sdd.STATE_LAST_RUN, m(0), {"status": "completed"})
+    assert await digest_repo.missing_reason(human, generation_enabled=False) == "pending"

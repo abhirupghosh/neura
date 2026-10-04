@@ -87,6 +87,48 @@ async def test_needs_a_gateway_key(
         await script._amain([])
 
 
+async def test_needs_a_model(
+    script: ModuleType, wired: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A clean exit message, not a ValueError traceback from the client."""
+    monkeypatch.setattr(script, "get_settings", lambda: _settings(TELEMETRY_DIGEST_MODEL=""))
+    with pytest.raises(SystemExit, match="TELEMETRY_DIGEST_MODEL"):
+        await script._amain([])
+    # A dry run needs no model.
+    assert await script._amain(["--dry-run"]) == 0
+
+
+async def test_a_failed_connect_still_closes_the_client(
+    script: ModuleType, wired: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    closed: list[bool] = []
+    real_aclose = script.GatewayChatClient.aclose
+
+    async def aclose(self: Any) -> None:
+        closed.append(True)
+        await real_aclose(self)
+
+    async def refuse(*_: Any, **__: Any) -> None:
+        raise OSError("connection refused")
+
+    monkeypatch.setattr(script.GatewayChatClient, "aclose", aclose)
+    monkeypatch.setattr(script.asyncpg, "connect", refuse)
+    with pytest.raises(OSError):
+        await script._amain([])
+    assert closed == [True]
+
+
+async def test_a_missing_dsn_builds_no_client(
+    script: ModuleType, wired: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    built: list[bool] = []
+    monkeypatch.delenv("TELEMETRY_DATABASE_URL")
+    monkeypatch.setattr(script, "GatewayChatClient", lambda *a, **k: built.append(True))
+    with pytest.raises(SystemExit, match="TELEMETRY_DATABASE_URL"):
+        await script._amain([])
+    assert built == []
+
+
 async def test_flags_reach_run_backfill(script: ModuleType, wired: dict[str, Any]) -> None:
     argv = [
         "--limit",
@@ -121,6 +163,8 @@ async def test_defaults_come_from_settings(script: ModuleType, wired: dict[str, 
         ({"status": "locked"}, 1),
         ({"status": "budget_exhausted", "failed": 0}, 3),
         ({"status": "gateway_unavailable", "failed": 0, "deferred": 4}, 1),
+        ({"status": "read_timeout", "failed": 0}, 1),
+        ({"status": "index_missing"}, 1),
     ],
 )
 async def test_exit_code(

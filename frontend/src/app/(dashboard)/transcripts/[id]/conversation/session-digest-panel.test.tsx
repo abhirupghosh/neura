@@ -163,6 +163,68 @@ describe("SessionDigestPanel", () => {
     expect(q("session-digest-family-link")?.getAttribute("href")).toBe("/transcripts/root");
   });
 
+  it("never counts a PR link it would not render", async () => {
+    const github = (n: number) => ({
+      repo: "a/b",
+      number: n,
+      url: `https://github.com/a/b/pull/${n}`,
+      confidence: "high",
+    });
+    mockDigest(
+      digest({
+        decisions: [],
+        dead_ends: [],
+        gotchas: [],
+        follow_ups: [],
+        artifacts: {
+          repos: [],
+          branches: [],
+          // Three renderable links and one that is not: no "+1 PRs", and with
+          // nothing else to show there is no details toggle either.
+          prs: [
+            github(1),
+            github(2),
+            github(3),
+            { repo: "x/y", number: 9, url: "https://evil.example/pull/9", confidence: "low" },
+          ],
+          commits: [],
+          files_touched: [],
+        },
+      }),
+    );
+    await mount();
+    expect(container.querySelectorAll("[data-testid='session-digest-pr']")).toHaveLength(3);
+    expect(container.textContent).not.toContain("PRs");
+    expect(q("session-digest-toggle")).not.toBeNull();
+    await act(async () => {
+      q("session-digest-toggle")?.click();
+    });
+    // The details list holds the three links only, no empty bullet.
+    const listed = q("session-digest-section-pull-requests")?.querySelectorAll("li") ?? [];
+    expect(listed).toHaveLength(3);
+  });
+
+  it("hides the toggle when the only details would be links it cannot render", async () => {
+    mockDigest(
+      digest({
+        decisions: [],
+        dead_ends: [],
+        gotchas: [],
+        follow_ups: [],
+        artifacts: {
+          repos: [],
+          branches: [],
+          prs: [{ repo: "x/y", number: 9, url: "javascript:alert(1)", confidence: "low" }],
+          commits: [],
+          files_touched: [],
+        },
+      }),
+    );
+    await mount();
+    expect(q("session-digest-toggle")).toBeNull();
+    expect(container.querySelectorAll("[data-testid='session-digest-pr']")).toHaveLength(0);
+  });
+
   it("has no toggle when there is nothing more to show", async () => {
     mockDigest(
       digest({

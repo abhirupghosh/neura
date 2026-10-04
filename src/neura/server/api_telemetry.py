@@ -30,7 +30,10 @@ per-user token minted at ``/api/me/api-tokens``; the bearer *is* the identity):
 * ``GET /api/telemetry/sessions`` — Paginated list of sessions, newest
   activity first: the caller's (``scope=mine``, default) or the team's.
 * ``GET /api/telemetry/sessions/search`` — Full-text search over the L1
-  session text, rolled up to session families (``scope=team`` default).
+  session text and each family's digest (telemetry migration 025), rolled up
+  to session families (``scope=team`` default). A family can match by its
+  digest alone: that hit has no unit matches, and its flat fields carry
+  ``event_type='digest'`` and ``seq=-1``.
 * ``GET /api/telemetry/team`` — Active users a reader can filter by.
 * ``GET /api/telemetry/sessions/{session_id}`` — One session row.
 * ``GET /api/telemetry/sessions/{session_id}/tree`` — Ancestor chain plus
@@ -49,6 +52,8 @@ per-user token minted at ``/api/me/api-tokens``; the bearer *is* the identity):
   stream for one session in ``seq ASC`` order.
 * ``GET /api/telemetry/sessions/{session_id}/search`` — Server-side
   search over one session's natural-language text.
+* ``GET /api/telemetry/sessions/{session_id}/digest`` — The digest of the
+  session's family (any member resolves to the family root), redacted.
 
 Auth model: per-user identity only. Shared-token (``API_AUTH_TOKEN``)
 requests without a proxy-signed ``X-User-Id`` header are rejected with
@@ -1703,7 +1708,9 @@ async def _digest_titles(ctx: Any, session_ids: Any) -> dict[str, dict[str, str]
     try:
         return await repo.titles_for(ids)
     except Exception:
-        log.warning("telemetry.digest_titles_failed", count=len(ids), exc_info=True)
+        # titles_for owns the best-effort policy and never raises; this is a
+        # last guard for any other repo wired here, logged under its own name.
+        log.warning("telemetry.digest_titles_lookup_failed", count=len(ids), exc_info=True)
         return {}
 
 
@@ -4312,7 +4319,7 @@ async def get_session_tree(
     # A family never crosses owners: walk it under the session's owner.
     user_id = str(session_row["user_id"])
 
-    ancestors: list[SessionTreeNode] = []
+    ancestors_rows: list[dict[str, Any]] = []
     seen: set[str] = {str(session_row["id"])}
     current = session_row
     for _ in range(8):
@@ -4327,27 +4334,33 @@ async def get_session_tree(
         if not parent or str(parent["id"]) in seen:
             break
         seen.add(str(parent["id"]))
-        ancestors.append(SessionTreeNode(session=_row_to_session(parent)))
+        ancestors_rows.append(parent)
         current = parent
-    ancestors.reverse()
+    ancestors_rows.reverse()
 
-    children_rows = await sessions_repo.list_children(
-        user_id=user_id,
-        tool=session_row["tool"],
-        parent_external_id=session_row["external_session_id"],
-    )
-    children = [
-        SessionTreeNode(
-            session=_row_to_session(row),
-            rel=row.get("kind"),
+    children_rows = [
+        row
+        for row in await sessions_repo.list_children(
+            user_id=user_id,
+            tool=session_row["tool"],
+            parent_external_id=session_row["external_session_id"],
         )
-        for row in children_rows
         if str(row["id"]) not in seen
     ]
+    # The same digest label list_sessions / get_session carry, one lookup.
+    digests = await _digest_titles(
+        _ctx(request),
+        [r.get("id") for r in (session_row, *ancestors_rows, *children_rows)],
+    )
     return SessionTreeResponse(
-        session=_row_to_session(session_row),
-        ancestors=ancestors,
-        children=children,
+        session=_row_to_session(session_row, digests=digests),
+        ancestors=[
+            SessionTreeNode(session=_row_to_session(row, digests=digests)) for row in ancestors_rows
+        ],
+        children=[
+            SessionTreeNode(session=_row_to_session(row, digests=digests), rel=row.get("kind"))
+            for row in children_rows
+        ],
     )
 
 

@@ -23,9 +23,58 @@ This file is a local cache. The source of truth is the GitHub Issue on `abhirupg
 
 ---
 
+## Recurring Patterns
+
+Rules codified because three or more logged bugs share the root cause. Check
+new work against them before review does.
+
+### Redact before you transform (BUG-012, 013, 015, 016, 017, 018)
+
+Every leak in the transcript and digest work came from text losing the context
+a redaction rule needs *before* redaction ran: a cut (preview clipping, a
+validator's middle-clip, a fixed-length ingest preview), a join (collapsed
+whitespace, glued blocks), or a serialisation (flattened JSON, box-drawn
+tables). The rule:
+
+- Redact the original text, on its original line structure, before anything
+  can cut, join, collapse, serialise or clip it — validators and SQL `left()`
+  included.
+- Text that was already cut raw (stored previews) loses its trailing partial
+  token before it is redacted (`redacted_cut.drop_partial_token`), wherever it
+  is read.
+- Legacy rows may already have lost structure: read-time redaction assumes the
+  weakest shape.
+
+### Decide whether a failure is the item's or its dependency's (BUG-017, 018, 019)
+
+A queue that blames every failure on the item it was processing turns one
+dependency outage into a backlog of give-ups; one that blames every failure on
+the dependency lets a single poisoned item stop every run. The rule:
+
+- A failure that names the dependency (auth, account, model refused) stops
+  the run and charges nobody.
+- An ambiguous failure (retries exhausted, a timeout, a uniform rejection) is
+  decided from evidence across the batch, after the whole batch settles: the
+  dependency's only when nothing else got through and several failed the same
+  way; otherwise the item's.
+- Even the dependency's failures must move the items back (without counting
+  an attempt), capped, so the same items cannot hold the front of the queue.
+- Spend is reserved when committed and settled per call, whatever the outcome.
+
 ## Entries
 
 <!-- New entries go below this line. Keep newest at the top. -->
+
+### BUG-019: Retry exhaustion stopped every run as an outage, uniform 4xx and timeouts walked the backlog into give-up, and the candidate read was unbounded
+- **Date**: 2026-10-04
+- **Commit**: see `fix(review): S3 round-3` (`feat/transcripts-session-digests`)
+- **File(s)**: `src/neura/telemetry/{gateway_chat,session_digest,session_digest_derivation,session_text_derivation,jev}.py`, `src/neura/db/migrations_telemetry/versions/{025_session_digests,026_session_digest_indexes}.py`, `src/neura/db/repositories/{telemetry_session_digest_repo,telemetry_session_text_repo}.py`, `src/neura/queue/jobs/session_digests.py`, `scripts/backfill_session_digests.py`, `src/neura/server/api_telemetry.py`, `src/neura/workbench/workbench_mcp.py`, `frontend/src/app/(dashboard)/transcripts/[id]/conversation/session-digest-panel.tsx`, `frontend/src/lib/api/telemetry.ts`
+- **Root cause**: BUG-018's outage fix classified failures per call. Exhausted retries were always `gateway_unavailable`, so one family whose prompt kept drawing a 5xx was never recorded, never backed off, and stopped every hourly run from the front of the queue. A uniform 400 (unsupported parameter, no ZDR provider), a 402 and gateway-wide read timeouts were each recorded against every family, moving the backlog past `MAX_ATTEMPTS`. The candidate, catch-up and family reads had no statement timeout and depended on an index 026 may skip. The schemaless retry started a fresh round of attempts and httpx's scalar timeout did not bound an attempt's wall clock. Redaction upkeep only ran on the paid path. Head + tail unit loading joined the halves with no gap marker. Resumed families could outrank never-digested ones for the daily budget. `get_session_digest` advised an action no tool offers and guessed `disabled` from the API process's flag.
+- **Fix**: Failures are held until the batch settles and classified there (`_resolve_failures`): 401/402/403/404 and auth/model types stop the run with nothing written; exhausted / lost / rejected are an outage only when no call in the batch was answered and two or more failed the same way (a 4xx only while nothing in the run was answered), and outage families are deferred (`deferrals`, doubling, capped by `MAX_DEFERRALS`) without an attempt; otherwise each is its family's failure. `GatewayChatError` carries `cause` and keyword-only billing fields. Reads run under `READ_STATEMENT_TIMEOUT` (status `read_timeout`) and the job checks the state-family index (status `index_missing`). Every attempt is wall-clock capped, connect/pool are bounded separately, and the schemaless retry gets the attempts left. `run_upkeep` runs while generation is off. The prompt marks the unloaded gap. Never-digested families sort first. The MCP tool reports `unknown_session` / `not_digestible` / `disabled` / `pending`, decided from data.
+- **Lesson**: Whether a failure is the item's or the dependency's is a property of the batch, not of one call — decide after everything has settled, and make even the dependency's failures move the item back. A read on a job's hot path needs its own statement timeout and a precondition check for the index it cannot do without. Free maintenance must not hide behind the paid feature's kill switch.
+- **Triggered by**: ce-code-review S3 round 3 (correctness, reliability, adversarial, kieran-python, performance, data-migrations, ce-agent-native-reviewer, api-contract, testing, maintainability, kieran-typescript, project-standards, ce-learnings-researcher).
+- **Tags**: telemetry, digests, reliability, llm, spend, migrations, mcp, frontend
+- **Issue**: none
 
 ### BUG-018: Migration 025 committed its tables ahead of its stamp, digests were clipped before redaction, and a gateway outage was blamed on every family
 - **Date**: 2026-10-04

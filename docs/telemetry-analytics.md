@@ -9,7 +9,7 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-31'
-last_updated: '2026-09-21'
+last_updated: '2026-10-04'
 last_reviewed_at: '2026-05-31'
 review_due_at: '2026-08-30'
 review_cadence: 90d
@@ -1084,9 +1084,18 @@ transaction first.
 Like 014, each build runs under `statement_timeout = 25s` and
 `lock_timeout = 5s`, an already-valid index is left alone, an INVALID
 leftover is dropped, and a build that does not fit is **logged and skipped**
-(`telemetry migration 026: could not build …`). The digest job is correct
-without the indexes, only slower. On a large L1 corpus, build them by hand
-before the deploy so the migration finds them valid:
+(`telemetry migration 026: could not build …`) so the deploy proceeds.
+
+The state-family index is **required by the digest job**, not an
+optimisation: without it the job's candidate query rescans the whole state
+table once per touched family. Each run checks for it and, while it is
+missing or INVALID, does only its no-model upkeep and ends with status
+`index_missing` (recorded in `telemetry_productivity_state` under
+`session_digest.last_run`; the backfill script exits 1). Every read the job
+makes is also bounded at 60 s (status `read_timeout`). The partial
+human-unit index only makes the job slower when missing. On a large L1
+corpus, build both by hand before the deploy so the migration finds them
+valid:
 
 ```bash
 psql "$TELEMETRY_DATABASE_URL" -c \
@@ -1109,7 +1118,8 @@ DROP INDEX CONCURRENTLY IF EXISTS ix_telemetry_session_text_family_human;
 ```
 
 If the container log carries the `could not build` warning after a deploy,
-run the statements above; nothing else is waiting on them.
+run the statements above; the digest job resumes on its next hourly run once
+the state-family index is valid.
 
 ### Structlog signals
 
