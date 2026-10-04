@@ -1532,7 +1532,7 @@
       "chunk_hashes": [
         "c4eded22b39fd5859b5da1435aa681e54e842c067c1f84f6e26eccc1dcab153c"
       ],
-      "content_hash": "5f7ef3e58a98aa12115aa0dfb0845f317e05fc3052c49faf9409d93b2f0f28d7",
+      "content_hash": "9636ba32b5266cb7b8323509ec40b767203c86767b66913a920186d970398d1d",
       "disclosure_group": "reference",
       "doc_id": "architecture.agent-backends",
       "doc_kind": "architecture_detail",
@@ -1667,7 +1667,7 @@
       "chunk_hashes": [
         "b745212f3760706c5cd16f57a7214af886132ae11e85e98cdcab6e0e24fec29f"
       ],
-      "content_hash": "ef5216722395b76af5f55d6ccebca98eda470f3d6299f326cd028bf2cc3157b7",
+      "content_hash": "8b0a742b45910e4996636cf5b8352fa6c6be27b380abaf1d7bdd8cc76191271d",
       "disclosure_group": "reference",
       "doc_id": "architecture.connector-readiness",
       "doc_kind": "architecture_detail",
@@ -4482,7 +4482,7 @@
       "chunk_hashes": [
         "86ff1b2409d0813015a115b753bfd124e4388a6753cf7126c47116bb58f13bc7"
       ],
-      "content_hash": "beb4606ec583743c732a9733458b4d0b362ff1f1cbe862e24af0a6259b7c243a",
+      "content_hash": "96059d22903186dd191e08b3005ea76ca9565712452a80bd80790406862a6e77",
       "disclosure_group": "decisions",
       "doc_id": "decisions.0029-vercel-ai-gateway-gpt6",
       "doc_kind": "adr_madr",
@@ -4493,7 +4493,7 @@
       "excerpt": "0029. Vercel AI Gateway and the GPT 6 Model Catalog for Every Neura LLM Call Status: accepted Decision date: 2026 10 04 Deciders: @abhirup Supersedes: (its OpenRouter proxy and multi backend choice; the Claude SDK / Claude CLI / Codex backends it describes were already removed). Also replaces the DeepSeek default named in for automation model config. Shipped surface: src/neura/llm/gateway.py, src/neura/llm/models.py,",
       "last_reviewed_at": "2026-10-04",
       "last_updated": "2026-10-04",
-      "machine_summary": "Client: neura.llm.gateway.gateway_client() = AsyncOpenAI(base_url=https://ai-gateway.vercel.sh/v1, api_key=settings.AI_GATEWAY_API_KEY). Catalog: neura.llm.models.CHAT_MODELS = {openai/gpt-6.1-sol, openai/gpt-6-luna}; DEFAULT_CHAT_MODEL = SLACK_DEFAULT_CHAT_MODEL = openai/gpt-6.1-sol; BACKGROUND_MODEL = openai/gpt-6-luna (chat_title_model, TODO_CAPTURE_MODEL, SALES_EXTRACT_MODEL, automations ModelConfig.model_id). Request shape: standard reasoning_effort (low|medium|high), stream_options.include_usage for streams, providerOptions.gateway.zeroDataRetention when AI_GATEWAY_ZERO_DATA_RETENTION. Write path: ConversationMessageRequest.model and ModelConfigPayload.model_id/fallback_model validated against the catalog (422). Read path: model_and_effort_from_prefs() and effective_model_config() resolve retired ids to the default. Usage: LLMUsage.from_response() reads usage.cost (USD) into cost_credits with cost_source=gateway, else estimates from catalog list price (cost_source=estimated); provider label vercel-ai-gateway. Errors: gateway error.type (model_not_found, authentication_error, rate_limit_exceeded, no_providers_available) mapped to chat ErrorEvent types.",
+      "machine_summary": "Client: neura.llm.gateway.gateway_client() = AsyncOpenAI(base_url=https://ai-gateway.vercel.sh/v1, api_key=settings.AI_GATEWAY_API_KEY). Catalog: neura.llm.models.CHAT_MODELS = {openai/gpt-6.1-sol, openai/gpt-6-luna}; DEFAULT_CHAT_MODEL = SLACK_DEFAULT_CHAT_MODEL = openai/gpt-6.1-sol; BACKGROUND_MODEL = openai/gpt-6-luna (chat_title_model, TODO_CAPTURE_MODEL, SALES_EXTRACT_MODEL, automations ModelConfig.model_id). Request shape: standard reasoning_effort (low|medium|high), stream_options.include_usage for streams, providerOptions.gateway.zeroDataRetention on every request. Write path: ConversationMessageRequest.model and ModelConfigPayload.model_id/fallback_model validated against the catalog (422). Read path: model_and_effort_from_prefs() and effective_model_config() resolve retired ids to the default. Usage: LLMUsage.from_response() reads usage.cost (USD) into cost_credits with cost_source=gateway, else estimates from catalog list price (cost_source=estimated); provider label vercel-ai-gateway. Errors: gateway error.type (model_not_found, authentication_error, rate_limit_exceeded, no_providers_available) mapped to chat ErrorEvent types.",
       "metadata_quality": {
         "inferred_from": [],
         "review_required_fields": [],
@@ -11705,9 +11705,9 @@
       "chunk_count": 1,
       "chunk_file": "chunks/reference.agents.llm-gateway.jsonl",
       "chunk_hashes": [
-        "6ca9ac004d53a36b1b1eb8a1ea824182c913b767e8ac0113c01d9d0ba6fb645a"
+        "9fd8d4af30f0c60acd3d7feb23f068a12d7f1becd139288709a0f0201196c1ff"
       ],
-      "content_hash": "206c313c63248f15d0e0dcd1bd334cea4f957ce0c9764439cabea23ad0801d67",
+      "content_hash": "2e0dabfd00ee3776097f00ec243ea7bd352ffa73e1f086ec5ea4d0a2c6d036c7",
       "disclosure_group": "reference",
       "doc_id": "reference.agents.llm-gateway",
       "doc_kind": "api_reference",
@@ -11718,7 +11718,7 @@
       "excerpt": "LLM Gateway Client and Model Catalog Every Neura LLM call goes through the Vercel AI Gateway's OpenAI compatible Chat Completions API ([ADR 0029][adr]). Two modules own that path: [llm/gateway.py][gateway] (client, request options, error normalization) and [llm/models.py][models] (the model catalog). OpenRouter, its proxy, provider pins and :nitro model ids are gone. Model catalog Constant Id Used for SOL, DEFAULT CH",
       "last_reviewed_at": "2026-10-04",
       "last_updated": "2026-10-04",
-      "machine_summary": "gateway_client(api_key=None) -> AsyncOpenAI(base_url=https://ai-gateway.vercel.sh/v1, api_key=AI_GATEWAY_API_KEY); request_options(reasoning_effort, stream, zero_data_retention) -> reasoning_effort, stream_options.include_usage, extra_body.providerOptions.gateway.zeroDataRetention; error_detail(exc) -> GatewayErrorDetail(status, type, code, message). CHAT_MODELS = {openai/gpt-6.1-sol, openai/gpt-6-luna}; resolve_model, resolve_reasoning_effort, model_and_effort_from_prefs, stored_reasoning_by_model, estimate_cost_usd. Callers - agents/gateway_chat.py (stream_completion, summarize_title_with_usage), agents/todo_extraction.py, sales/field_enrich.py GatewayFieldExtractor. LLMUsage.from_response reads usage.cost.",
+      "machine_summary": "gateway_client(api_key=None) -> AsyncOpenAI(base_url=https://ai-gateway.vercel.sh/v1, api_key=AI_GATEWAY_API_KEY); request_options(reasoning_effort, stream) -> reasoning_effort, stream_options.include_usage, extra_body.providerOptions.gateway.zeroDataRetention; error_detail(exc) -> GatewayErrorDetail(status, type, code, message). CHAT_MODELS = {openai/gpt-6.1-sol, openai/gpt-6-luna}; resolve_model, resolve_reasoning_effort, model_and_effort_from_prefs, stored_reasoning_by_model, estimate_cost_usd. Callers - agents/gateway_chat.py (stream_completion, summarize_title_with_usage), agents/todo_extraction.py, sales/field_enrich.py GatewayFieldExtractor. LLMUsage.from_response reads usage.cost.",
       "metadata_quality": {
         "inferred_from": [],
         "review_required_fields": [],
@@ -11938,7 +11938,7 @@
       "chunk_hashes": [
         "1e188ff478b7780b6facfca0f7884c47e56260063a36b9b2f536e07465ec868d"
       ],
-      "content_hash": "8d75aabed503021d22f0cbb53e2b396e667f50117c469740748a7828135cc155",
+      "content_hash": "0d315c1ba7ded6871c55f268edc87ac5060ea6087b5f519e9d479848e3368498",
       "disclosure_group": "reference",
       "doc_id": "reference.config",
       "doc_kind": "api_reference",

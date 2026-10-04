@@ -395,7 +395,7 @@
       "review_due_at": "2026-11-08"
     },
     {
-      "content_hash": "5f7ef3e58a98aa12115aa0dfb0845f317e05fc3052c49faf9409d93b2f0f28d7",
+      "content_hash": "9636ba32b5266cb7b8323509ec40b767203c86767b66913a920186d970398d1d",
       "doc_id": "architecture.agent-backends",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -425,7 +425,7 @@
       "review_due_at": "2026-08-26"
     },
     {
-      "content_hash": "ef5216722395b76af5f55d6ccebca98eda470f3d6299f326cd028bf2cc3157b7",
+      "content_hash": "8b0a742b45910e4996636cf5b8352fa6c6be27b380abaf1d7bdd8cc76191271d",
       "doc_id": "architecture.connector-readiness",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -1194,7 +1194,7 @@
       "review_due_at": "2026-11-07"
     },
     {
-      "content_hash": "beb4606ec583743c732a9733458b4d0b362ff1f1cbe862e24af0a6259b7c243a",
+      "content_hash": "96059d22903186dd191e08b3005ea76ca9565712452a80bd80790406862a6e77",
       "doc_id": "decisions.0029-vercel-ai-gateway-gpt6",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -3264,7 +3264,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "206c313c63248f15d0e0dcd1bd334cea4f957ce0c9764439cabea23ad0801d67",
+      "content_hash": "2e0dabfd00ee3776097f00ec243ea7bd352ffa73e1f086ec5ea4d0a2c6d036c7",
       "doc_id": "reference.agents.llm-gateway",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -3324,7 +3324,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "8d75aabed503021d22f0cbb53e2b396e667f50117c469740748a7828135cc155",
+      "content_hash": "0d315c1ba7ded6871c55f268edc87ac5060ea6087b5f519e9d479848e3368498",
       "doc_id": "reference.config",
       "embedding_coverage": {
         "expected_chunks": 1,
