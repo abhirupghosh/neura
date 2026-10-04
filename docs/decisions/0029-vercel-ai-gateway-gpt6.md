@@ -14,7 +14,7 @@ last_reviewed_at: '2026-10-04'
 review_due_at: '2027-01-02'
 review_cadence: 90d
 human_summary: Every Neura LLM call (web chat, Slack answers, chat titles, to-do capture, sales field extraction, automation model configs) moves from OpenRouter to the Vercel AI Gateway's OpenAI-compatible API, and the model list collapses to two GPT-6 models - GPT-6.1 Sol for interactive reasoning and GPT-6 Luna for background work. The chat and automations APIs reject any other model on write; stored preferences and automation configs that name a retired model fall back to the default on read. Gateway-reported cost is recorded per call. OpenRouter provider pins, :nitro ids, OPENROUTER_API_KEY and the per-model reasoning body hacks are removed.
-machine_summary: "Client: neura.llm.gateway.gateway_client() = AsyncOpenAI(base_url=https://ai-gateway.vercel.sh/v1, api_key=settings.AI_GATEWAY_API_KEY). Catalog: neura.llm.models.CHAT_MODELS = {openai/gpt-6.1-sol, openai/gpt-6-luna}; DEFAULT_CHAT_MODEL = SLACK_DEFAULT_CHAT_MODEL = openai/gpt-6.1-sol; BACKGROUND_MODEL = openai/gpt-6-luna (chat_title_model, TODO_CAPTURE_MODEL, SALES_EXTRACT_MODEL, automations ModelConfig.model_id). Request shape: standard reasoning_effort (low|medium|high), stream_options.include_usage for streams, providerOptions.gateway.zeroDataRetention when AI_GATEWAY_ZERO_DATA_RETENTION. Write path: ConversationMessageRequest.model and ModelConfigPayload.model_id/fallback_model validated against the catalog (422). Read path: model_and_effort_from_prefs() and effective_model_config() resolve retired ids to the default. Usage: LLMUsage.from_response() reads usage.cost (USD) into cost_credits with cost_source=gateway, else estimates from catalog list price (cost_source=estimated); provider label vercel-ai-gateway. Errors: gateway error.type (model_not_found, authentication_error, rate_limit_exceeded, no_providers_available) mapped to chat ErrorEvent types."
+machine_summary: "Client: neura.llm.gateway.gateway_client() = AsyncOpenAI(base_url=https://ai-gateway.vercel.sh/v1, api_key=settings.AI_GATEWAY_API_KEY). Catalog: neura.llm.models.CHAT_MODELS = {openai/gpt-6.1-sol, openai/gpt-6-luna}; DEFAULT_CHAT_MODEL = SLACK_DEFAULT_CHAT_MODEL = openai/gpt-6.1-sol; BACKGROUND_MODEL = openai/gpt-6-luna (chat_title_model, TODO_CAPTURE_MODEL, SALES_EXTRACT_MODEL, automations ModelConfig.model_id). Request shape: standard reasoning_effort (low|medium|high), stream_options.include_usage for streams, providerOptions.gateway.zeroDataRetention on every request. Write path: ConversationMessageRequest.model and ModelConfigPayload.model_id/fallback_model validated against the catalog (422). Read path: model_and_effort_from_prefs() and effective_model_config() resolve retired ids to the default. Usage: LLMUsage.from_response() reads usage.cost (USD) into cost_credits with cost_source=gateway, else estimates from catalog list price (cost_source=estimated); provider label vercel-ai-gateway. Errors: gateway error.type (model_not_found, authentication_error, rate_limit_exceeded, no_providers_available) mapped to chat ErrorEvent types."
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -96,8 +96,10 @@ extraction all use it. `request_options()` is the only place request extensions 
 - reasoning is the standard `reasoning_effort` field (the gateway aliases it to `reasoning.effort`
   and maps it to the serving provider);
 - streams set `stream_options.include_usage` so the last chunk carries usage;
-- `AI_GATEWAY_ZERO_DATA_RETENTION=true` adds `providerOptions.gateway.zeroDataRetention` (off by
-  default; verified to route Luna to OpenAI and Azure only, skipping Bedrock).
+- every request sets `providerOptions.gateway.zeroDataRetention: true` (founder decision
+  2026-10-04: Vercel and its providers retain nothing). The gateway then routes only to
+  providers with a ZDR agreement and fails rather than fall back; verified live for Luna
+  (OpenAI/Azure, Bedrock skipped) and Sol. There is no off switch.
 
 There are no provider pins and no model fallbacks: the gateway routes each model itself (observed
 execution order for both models: OpenAI, then Bedrock, then Azure).

@@ -18,7 +18,7 @@ human_summary: Reference for Neura's single LLM path - the Vercel AI Gateway cli
   covering request options, reasoning effort, usage and cost, error mapping, and the
   read-time fallback for retired model ids.
 machine_summary: gateway_client(api_key=None) -> AsyncOpenAI(base_url=https://ai-gateway.vercel.sh/v1,
-  api_key=AI_GATEWAY_API_KEY); request_options(reasoning_effort, stream, zero_data_retention)
+  api_key=AI_GATEWAY_API_KEY); request_options(reasoning_effort, stream)
   -> reasoning_effort, stream_options.include_usage, extra_body.providerOptions.gateway.zeroDataRetention;
   error_detail(exc) -> GatewayErrorDetail(status, type, code, message). CHAT_MODELS =
   {openai/gpt-6.1-sol, openai/gpt-6-luna}; resolve_model, resolve_reasoning_effort,
@@ -111,7 +111,7 @@ to the default when read.
 
 ```python
 gateway_client(api_key: str | None = None) -> AsyncOpenAI
-request_options(*, reasoning_effort=None, stream=False, zero_data_retention=None) -> dict
+request_options(*, reasoning_effort=None, stream=False) -> dict
 ```
 
 - `gateway_client()` uses `settings.AI_GATEWAY_API_KEY` unless a key is passed.
@@ -119,8 +119,8 @@ request_options(*, reasoning_effort=None, stream=False, zero_data_retention=None
   to the serving provider. Both models accept `low`, `medium` and `high`.
 - `stream=True` adds `stream_options: {"include_usage": true}` so the last
   chunk carries usage and cost.
-- `zero_data_retention` defaults to `settings.AI_GATEWAY_ZERO_DATA_RETENTION`
-  and adds `providerOptions.gateway.zeroDataRetention`.
+- Every request carries `providerOptions.gateway.zeroDataRetention: true`, so
+  only providers with a ZDR agreement serve it; there is no setting to turn it off.
 
 Callers: `agents/gateway_chat.py` (`stream_completion`, `summarize_title_with_usage`),
 `agents/todo_extraction.py` (`extract_todos`), `sales/field_enrich.py`
@@ -166,7 +166,6 @@ from either error shape the gateway sends:
 | Setting | Default | Purpose |
 |---|---|---|
 | `AI_GATEWAY_API_KEY` | `""` | Gateway key (Infisical `prod`). Also used by jev. |
-| `AI_GATEWAY_ZERO_DATA_RETENTION` | `false` | Route chat completions to ZDR providers only. |
 | `chat_title_model` | `openai/gpt-6-luna` | Title summaries. |
 | `TODO_CAPTURE_MODEL` | `openai/gpt-6-luna` | Slack to-do extraction. |
 | `SALES_EXTRACT_MODEL` | `openai/gpt-6-luna` | Sales field extraction. |

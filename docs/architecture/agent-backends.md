@@ -166,7 +166,6 @@ POST /api/chats/{id}/messages            Slack @mention / thread reply
 | Setting | Source | Default | Purpose |
 |---|---|---|---|
 | `AI_GATEWAY_API_KEY` | Infisical `prod` | `""` | Every LLM call (and jev). |
-| `AI_GATEWAY_ZERO_DATA_RETENTION` | env | `false` | Adds `providerOptions.gateway.zeroDataRetention`. |
 | `chat_max_tool_calls` | env | `25` | Per-turn tool-call budget. |
 | `chat_title_model` | env | `openai/gpt-6-luna` | Title model. |
 | `TODO_CAPTURE_MODEL` | env | `openai/gpt-6-luna` | To-do extraction model. |

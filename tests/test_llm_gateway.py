@@ -15,7 +15,6 @@ from neura.llm.gateway import AI_GATEWAY_BASE_URL, error_detail, gateway_client,
 def _settings_env(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "test-secret")
     monkeypatch.setenv("AI_GATEWAY_API_KEY", "vck-from-settings")
-    monkeypatch.delenv("AI_GATEWAY_ZERO_DATA_RETENTION", raising=False)
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()
@@ -34,28 +33,19 @@ def test_client_explicit_key_wins_and_empty_key_gets_placeholder() -> None:
     assert gateway_client("").api_key == "missing-ai-gateway-api-key"
 
 
-def test_request_options_default_is_empty() -> None:
-    assert request_options() == {}
+_ZDR = {"extra_body": {"providerOptions": {"gateway": {"zeroDataRetention": True}}}}
+
+
+def test_request_options_always_request_zero_data_retention() -> None:
+    assert request_options() == _ZDR
 
 
 def test_request_options_reasoning_and_stream_usage() -> None:
     assert request_options(reasoning_effort="high", stream=True) == {
+        **_ZDR,
         "reasoning_effort": "high",
         "stream_options": {"include_usage": True},
     }
-
-
-def test_request_options_zero_data_retention_from_settings(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv("AI_GATEWAY_ZERO_DATA_RETENTION", "true")
-    get_settings.cache_clear()
-
-    assert request_options() == {
-        "extra_body": {"providerOptions": {"gateway": {"zeroDataRetention": True}}}
-    }
-    # An explicit argument overrides the setting.
-    assert request_options(zero_data_retention=False) == {}
 
 
 def _status_error(status: int, body: object) -> openai.APIStatusError:

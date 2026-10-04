@@ -157,7 +157,7 @@ OpenRouter is gone (no `OPENROUTER_API_KEY`, no provider pins, no `:nitro` ids).
 - **Usage/cost:** `LLMUsage.from_response()` records the gateway-reported `usage.cost` (USD) into
   `llm_usage_events.cost_credits` with `metadata.cost_source = "gateway"`; if absent it estimates from the
   catalog list price (`"estimated"`).
-- **ZDR:** `AI_GATEWAY_ZERO_DATA_RETENTION=true` adds `providerOptions.gateway.zeroDataRetention` (off by default).
+- **ZDR, always on:** every request sets `providerOptions.gateway.zeroDataRetention` (no off switch); jev and session digests do too.
 
 ## Seed Users (Railway / Production Database)
 

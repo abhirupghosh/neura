@@ -226,7 +226,6 @@ class TestSettings:
         monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "test-secret")
         for key in (
             "AI_GATEWAY_API_KEY",
-            "AI_GATEWAY_ZERO_DATA_RETENTION",
             "CHAT_TITLE_MODEL",
             "TODO_CAPTURE_MODEL",
             "SALES_EXTRACT_MODEL",
@@ -234,7 +233,6 @@ class TestSettings:
             monkeypatch.delenv(key, raising=False)
         settings = Settings(_env_file=None)
         assert settings.AI_GATEWAY_API_KEY == ""
-        assert settings.AI_GATEWAY_ZERO_DATA_RETENTION is False
         assert settings.chat_title_model == "openai/gpt-6-luna"
         assert settings.TODO_CAPTURE_MODEL == "openai/gpt-6-luna"
         assert settings.SALES_EXTRACT_MODEL == "openai/gpt-6-luna"

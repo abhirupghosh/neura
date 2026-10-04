@@ -31,7 +31,6 @@ GATEWAY_CHAT_URL = "https://ai-gateway.vercel.sh/v1/chat/completions"
 def _settings_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "test-secret")
     monkeypatch.setenv("AI_GATEWAY_API_KEY", "vck-test")
-    monkeypatch.delenv("AI_GATEWAY_ZERO_DATA_RETENTION", raising=False)
     monkeypatch.delenv("CHAT_TITLE_MODEL", raising=False)
     get_settings.cache_clear()
     yield
@@ -440,16 +439,12 @@ async def test_stream_request_shape_has_no_openrouter_extensions() -> None:
     assert body["stream"] is True
     assert body["stream_options"] == {"include_usage": True}
     assert "provider" not in body
-    assert "providerOptions" not in body
+    assert body["providerOptions"] == {"gateway": {"zeroDataRetention": True}}
     assert "models" not in body
 
 
 @respx.mock
-async def test_zero_data_retention_setting_adds_gateway_provider_option(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv("AI_GATEWAY_ZERO_DATA_RETENTION", "true")
-    get_settings.cache_clear()
+async def test_every_request_asks_for_zero_data_retention() -> None:
     route = respx.post(GATEWAY_CHAT_URL).mock(
         return_value=_stream_response(_chunk(model=LUNA, finish_reason="stop"))
     )

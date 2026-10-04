@@ -48,7 +48,7 @@ changelog:
 - date: '2026-10-04'
   author: vercel-gateway-gpt6
   change_type: updated
-  summary: OpenRouter settings replaced by AI_GATEWAY_API_KEY, AI_GATEWAY_ZERO_DATA_RETENTION and the GPT-6 Luna model settings (ADR-0029).
+  summary: OpenRouter settings replaced by AI_GATEWAY_API_KEY and the GPT-6 Luna model settings; zero data retention is always on (ADR-0029).
   content_changed: true
   reviewers: []
   related_pr: null
@@ -128,7 +128,6 @@ Set on `prod` only — `dev` and `staging` import from `prod`.
 | `ANTHROPIC_API_KEY` | `""` | Anthropic API. |
 | `OPENAI_API_KEY` | `""` | OpenAI direct (rare; prefer Codex MCP). |
 | `AI_GATEWAY_API_KEY` | `""` | Vercel AI Gateway (chat, Slack, titles, to-do capture, sales extraction, jev). |
-| `AI_GATEWAY_ZERO_DATA_RETENTION` | `false` | Request zero-data-retention routing on chat completions. |
 | `chat_title_model` | `"openai/gpt-6-luna"` | Chat title summaries. Chat/Slack defaults are fixed in `neura.llm.models` (`openai/gpt-6.1-sol`). |
 | `chat_max_tool_calls` | `25` | Per-turn tool-call budget. |
 | `TODO_CAPTURE_MODEL` | `"openai/gpt-6-luna"` | Slack to-do extraction model. |

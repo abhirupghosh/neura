@@ -175,9 +175,6 @@ class Settings(BaseSettings):
     # Vercel AI Gateway: every Neura LLM call (chat, Slack, titles, to-do capture, sales
     # extraction via neura.llm.gateway) and the project 033 evaluation models (typesafe-ai/jev).
     AI_GATEWAY_API_KEY: str = ""
-    # Ask the gateway to route chat completions only to zero-data-retention providers
-    # (providerOptions.gateway.zeroDataRetention). Off by default; jev always requests ZDR.
-    AI_GATEWAY_ZERO_DATA_RETENTION: bool = False
     JEV_MODEL: str = "typesafe-ai/jev"
     JEV_ENABLED: bool = False
     # Run-level jev budget for the hourly prompt-quality job (its arq timeout is 1800 s). Work over

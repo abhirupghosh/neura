@@ -146,7 +146,7 @@ Still blocked or manually gated:
 | Figma | `src/neura/server/adapters/figma.py`, `src/neura/figma/polling.py` | PAT can be validated; team/file target is not durable. | Configure known team/project/file and add a read-only probe. |
 | Railway | `src/neura/server/adapters/railway.py`, `src/neura/railway/client.py`, `src/neura/railway/polling.py` | Adapter exists; token-based API readiness blocked. | Replace or re-scope `RAILWAY_API_TOKEN`, then add project metadata probe. |
 | Notion | `src/neura/notion/scoped.py`, `src/neura/notion/guard.py`, `src/neura/notion/scaffold.py` | Basic workspace install and scoped helper tests exist. | Keep workspace install marker fresh and avoid broad workspace reads. |
-| Vercel AI Gateway | `src/neura/llm/gateway.py`, `src/neura/llm/models.py`, `src/neura/agents/gateway_chat.py` | Chat/model path ready on GPT-6.1 Sol / GPT-6 Luna; embeddings not adopted. | Decide whether to enable `AI_GATEWAY_ZERO_DATA_RETENTION` for customer content. |
+| Vercel AI Gateway | `src/neura/llm/gateway.py`, `src/neura/llm/models.py`, `src/neura/agents/gateway_chat.py` | Chat/model path ready on GPT-6.1 Sol / GPT-6 Luna; embeddings not adopted. | Zero data retention is always on. |
 | OpenAI | `src/neura/retrieval/providers.py`, config `OPENAI_API_KEY` | Embedding fallback ready when key can see `text-embedding-3-*`. | Store embedding model/version per chunk and reindex on change. |
 | Better Auth | frontend auth proxy + `frontend/e2e/project-and-personal-chat.spec.ts` | E2E user harness is documented and tested. | Live E2E runs should create disposable `codex-e2e-*` users only. |
 
@@ -191,7 +191,7 @@ The adapter records deployment provenance and restricted visibility scope, but t
 
 ### Model Providers
 
-Chat runs on the Vercel AI Gateway (ADR-0029), which supports per-request zero data retention (`AI_GATEWAY_ZERO_DATA_RETENTION`). Customer corpus embedding does not go through the gateway; use direct OpenAI embeddings or keep enrichment paused.
+Chat runs on the Vercel AI Gateway (ADR-0029), with zero data retention requested on every call. Customer corpus embedding does not go through the gateway; use direct OpenAI embeddings or keep enrichment paused.
 
 ## Verification References
 

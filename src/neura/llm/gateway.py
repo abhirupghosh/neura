@@ -11,8 +11,9 @@ Request shaping lives here so callers never hand-build gateway extensions:
   ``reasoning.effort`` and maps it to the serving provider's native control);
 * streaming usage — ``stream_options.include_usage`` so the final chunk carries
   token counts;
-* zero data retention — ``providerOptions.gateway.zeroDataRetention`` when
-  ``AI_GATEWAY_ZERO_DATA_RETENTION`` is on.
+* zero data retention — ``providerOptions.gateway.zeroDataRetention`` on every
+  request, so the gateway routes only to providers with a ZDR agreement and fails
+  the request rather than fall back to one without.
 
 No provider pins and no model fallbacks: the gateway routes each model itself.
 """
@@ -46,21 +47,15 @@ def request_options(
     *,
     reasoning_effort: ReasoningEffort | None = None,
     stream: bool = False,
-    zero_data_retention: bool | None = None,
 ) -> dict[str, Any]:
-    """Gateway-specific ``chat.completions.create`` kwargs shared by every caller.
-
-    ``zero_data_retention`` defaults to ``settings.AI_GATEWAY_ZERO_DATA_RETENTION``.
-    """
-    options: dict[str, Any] = {}
+    """Gateway-specific ``chat.completions.create`` kwargs shared by every caller."""
+    options: dict[str, Any] = {
+        "extra_body": {"providerOptions": {"gateway": {"zeroDataRetention": True}}}
+    }
     if reasoning_effort is not None:
         options["reasoning_effort"] = reasoning_effort
     if stream:
         options["stream_options"] = {"include_usage": True}
-    if zero_data_retention is None:
-        zero_data_retention = bool(get_settings().AI_GATEWAY_ZERO_DATA_RETENTION)
-    if zero_data_retention:
-        options["extra_body"] = {"providerOptions": {"gateway": {"zeroDataRetention": True}}}
     return options
 
 
