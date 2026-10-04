@@ -19,7 +19,6 @@ a rule added since never waits for the job to reach a row.
 
 from __future__ import annotations
 
-import json
 from collections.abc import Sequence
 from typing import Any
 
@@ -28,14 +27,9 @@ import structlog
 from neura.db.repositories.base import BaseRepository
 from neura.db.repositories.telemetry_repo import _is_undefined_table
 from neura.telemetry.redaction import REDACTION_VERSION
-from neura.telemetry.session_digest import redact_tree
+from neura.telemetry.session_digest import decode_digest_json, scrub_stored_digest
 
 logger = structlog.get_logger(__name__)
-
-_JSON_FIELDS = ("decisions", "dead_ends", "gotchas", "artifacts", "follow_ups")
-#: Fields re-redacted when a row predates the current redactor. ``artifacts``
-#: is structural (PR numbers, SHAs, paths) and is re-redacted as such.
-_TEXT_FIELDS = ("title", "goal", "summary_md", "decisions", "dead_ends", "gotchas", "follow_ups")
 
 _DIGEST_COLUMNS = (
     "d.family_root_session_id::text AS family_root_session_id, d.user_id, d.tool, "
@@ -47,23 +41,11 @@ _DIGEST_COLUMNS = (
 )
 
 
-def _decoded(value: Any) -> Any:
-    return json.loads(value) if isinstance(value, str) else value
-
-
 def scrub_row(row: dict[str, Any]) -> dict[str, Any]:
     """``row`` with JSON decoded and, when stored under an older redactor, redacted now."""
-    out = dict(row)
-    for key in _JSON_FIELDS:
-        if key in out:
-            out[key] = _decoded(out[key])
-    if out.get("redaction_version") != REDACTION_VERSION:
-        present = {k: out[k] for k in _TEXT_FIELDS if k in out}
-        scrubbed, _ = redact_tree(present)
-        out.update(scrubbed)
-        if "artifacts" in out:
-            out["artifacts"], _ = redact_tree(out["artifacts"], structural=True)
-    return out
+    if row.get("redaction_version") == REDACTION_VERSION:
+        return decode_digest_json(row)
+    return scrub_stored_digest(row)[0]
 
 
 class TelemetrySessionDigestRepository(BaseRepository):

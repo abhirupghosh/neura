@@ -387,6 +387,73 @@ async def test_token_budget_stops_before_the_call(conn: asyncpg.Connection) -> N
     assert (await run(conn, client))["status"] == "budget_exhausted"
 
 
+async def test_a_gateway_outage_stops_the_run_without_charging_families(
+    conn: asyncpg.Connection,
+) -> None:
+    seed = _Seeder(conn)
+    for i in range(sdd.CONCURRENCY + 2):
+        await human_family(seed, prompt=f"Family {i}")
+    await project_all(conn)
+    err = GatewayChatError("chat request rejected", status=401, error_type="invalid_api_key")
+    err.gateway_unavailable = True
+    client = FakeClient(err)
+
+    stats = await run(conn, client)
+
+    assert stats["status"] == "gateway_unavailable"
+    assert stats["gateway_error"] == "chat request rejected status=401 type=invalid_api_key"
+    assert stats["failed"] == 0 and stats["deferred"] == sdd.CONCURRENCY
+    # One batch, then the run stopped: no request storm against a failing gateway.
+    assert len(client.calls) == sdd.CONCURRENCY
+    assert await conn.fetchval("SELECT count(*) FROM telemetry_session_digest_state") == 0
+    # The reservation was settled back down: nothing was billed.
+    assert (await sdd.spent_today(conn))[1] == 0
+    # Once the gateway answers again every family is digested.
+    client.answers = [answer()]
+    assert (await run(conn, client))["digested"] == sdd.CONCURRENCY + 2
+
+
+async def test_new_activity_requalifies_a_family_the_job_gave_up_on(
+    conn: asyncpg.Connection,
+) -> None:
+    seed = _Seeder(conn)
+    root, _ = await human_family(seed)
+    await project_all(conn)
+    await conn.execute(
+        "INSERT INTO telemetry_session_digest_state (family_root_session_id, attempts, "
+        "last_error, last_attempt_at, next_attempt_at) "
+        "VALUES ($1::uuid, $2, 'x', now(), now() - interval '1 day')",
+        root,
+        sdd.MAX_ATTEMPTS,
+    )
+    client = FakeClient()
+    assert (await run(conn, client))["digested"] == 0
+    # Activity after the last attempt: the family's text changed, try again.
+    await seed.event(root, "user_message", m(30), c_user("One more thing"))
+    await project_all(conn)
+    await conn.execute("UPDATE telemetry_session_digest_state SET last_attempt_at = $1", m(10))
+    assert (await run(conn, client))["digested"] == 1
+
+
+async def test_backfill_pages_through_every_candidate(
+    conn: asyncpg.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sdd, "CANDIDATE_PAGE", 1)
+    seed = _Seeder(conn)
+    roots = {(await human_family(seed, prompt=f"Family {i}"))[0] for i in range(3)}
+    await project_all(conn)
+    client = FakeClient()
+
+    stats = await sdd.run_backfill(conn, client, idle_minutes=120, budget_tokens=BUDGET)
+
+    assert stats["digested"] == 3 and stats["limited"] is False
+    assert len(client.calls) == 3
+    digested = await conn.fetch(
+        "SELECT family_root_session_id::text AS root FROM telemetry_session_digests"
+    )
+    assert {r["root"] for r in digested} == roots
+
+
 async def test_backfill_dry_run_writes_nothing(conn: asyncpg.Connection) -> None:
     seed = _Seeder(conn)
     await human_family(seed)
@@ -554,7 +621,30 @@ async def test_search_ranks_families_with_their_digest(
     await conn.execute("UPDATE telemetry_session_digests SET redaction_version = '0'")
     text_repo_module._coverage_cache.clear()
     assert (await text_repo.search_families(query="flywheel")).hits == []
-    assert concept not in ids and plain in ids
+    # The alembic families still match through their units, but no hit is
+    # matched (or labelled) by a stale digest.
+    stale = await text_repo.search_families(query="alembic head")
+    stale_ids = {h.family_root_session_id for h in stale.hits}
+    assert {plain, alembic_digest} <= stale_ids and concept not in stale_ids
+    assert all(h.digest is None or not h.digest.matched for h in stale.hits)
+
+
+async def test_digest_matches_past_the_cap_report_a_capped_search(
+    conn: asyncpg.Connection, repos: tuple[Any, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    text_repo, _ = repos
+    seed = _Seeder(conn)
+    for i in range(3):
+        await human_family(seed, prompt=f"Speed up job {i}")
+    await project_all(conn)
+    await run(conn, FakeClient(answer(title="Rebuild the telemetry flywheel cache")))
+    monkeypatch.setattr(text_repo_module, "MAX_RANKED_CANDIDATES", 2)
+    found = await text_repo.search_families(query="flywheel")
+    assert (found.scan, found.capped) == ("partial", True)
+    monkeypatch.setattr(text_repo_module, "MAX_RANKED_CANDIDATES", 3)
+    text_repo_module._coverage_cache.clear()
+    found = await text_repo.search_families(query="flywheel")
+    assert (found.scan, found.capped, len(found.hits)) == ("complete", False, 3)
 
 
 async def test_digest_repo_resolves_members_and_titles(

@@ -120,6 +120,7 @@ async def test_defaults_come_from_settings(script: ModuleType, wired: dict[str, 
         ({"status": "completed", "failed": 2}, 1),
         ({"status": "locked"}, 1),
         ({"status": "budget_exhausted", "failed": 0}, 3),
+        ({"status": "gateway_unavailable", "failed": 0, "deferred": 4}, 1),
     ],
 )
 async def test_exit_code(

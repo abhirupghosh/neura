@@ -901,6 +901,23 @@ class SessionDigestResponse(BaseModel):
     family_last_activity_at: datetime | None = None
 
 
+def session_digest_response(session_id: str, row: dict[str, Any]) -> SessionDigestResponse:
+    """The one projection of a stored digest row, for REST and the workbench MCP tool.
+
+    ``session_id`` must be the canonical (stored) id of the session asked
+    about — ``is_root`` compares it with the root the row is keyed by.
+    """
+    root = str(row["family_root_session_id"])
+    return SessionDigestResponse.model_validate(
+        {
+            **row,
+            "session_id": session_id,
+            "family_root_session_id": root,
+            "is_root": root == session_id,
+        }
+    )
+
+
 class SessionTreeNode(BaseModel):
     session: SessionRow
     rel: str | None = None
@@ -1413,7 +1430,7 @@ def _display_name(row: dict[str, Any]) -> str:
     return email.split("@", 1)[0] or str(row.get("id") or "")
 
 
-async def _owner_names(ctx: Any, user_ids: Any) -> dict[str, str]:
+async def transcript_owner_names(ctx: Any, user_ids: Any) -> dict[str, str]:
     """``user_id → display name`` for transcript owners, best effort.
 
     Reads the main DB (telemetry lives in its own database, so this cannot be
@@ -3855,7 +3872,7 @@ async def list_sessions(
     # facet rail whose counts came from the enriched `/telemetry/repos`.
     # The index is cached (Redis, else in-process LRU) and never raises.
     index = await _build_repo_registry_index(request)
-    names = await _owner_names(_ctx(request), (r.get("user_id") for r in page))
+    names = await transcript_owner_names(_ctx(request), (r.get("user_id") for r in page))
     digests = await _digest_titles(_ctx(request), (r.get("id") for r in page))
     if view == "summary":
         sessions = [
@@ -3980,7 +3997,7 @@ async def search_session_families(
     session_ids.update(m.session_id for hit in page for m in hit.matches)
     rows = await sessions_repo.list_summaries_by_ids(sorted(session_ids)) if page else []
     by_id = {str(row["id"]): row for row in rows}
-    names = await _owner_names(ctx, (row.get("user_id") for row in rows))
+    names = await transcript_owner_names(ctx, (row.get("user_id") for row in rows))
     index = await _registry_index_for_ctx(ctx) if page else None
 
     hits: list[SessionMessageSearchHit] = []
@@ -4251,7 +4268,7 @@ async def get_session(
     session_id: str,
 ) -> SessionRow:
     session_row = await _readable_session(request, session_id)
-    names = await _owner_names(_ctx(request), [session_row.get("user_id")])
+    names = await transcript_owner_names(_ctx(request), [session_row.get("user_id")])
     digests = await _digest_titles(_ctx(request), [session_row.get("id")])
     return _row_to_session(session_row, include_resume=True, owner_names=names, digests=digests)
 
@@ -4269,22 +4286,16 @@ async def get_session_digest(request: Request, session_id: str) -> SessionDigest
     written once a human family has been idle for a while, and only where
     ``TELEMETRY_DIGESTS_ENABLED`` is on.
     """
-    await _readable_session(request, session_id)
+    session_row = await _readable_session(request, session_id)
+    # The stored id, not the path's spelling (an upper-case UUID is the same session).
+    sid = str(session_row["id"])
     repo = getattr(_ctx(request), "telemetry_session_digest_repo", None)
     if repo is None:
         raise HTTPException(503, "Session digests are not available")
-    row = await repo.get_for_session(session_id)
+    row = await repo.get_for_session(sid)
     if row is None:
         raise HTTPException(404, "No digest for this session yet")
-    root = str(row["family_root_session_id"])
-    return SessionDigestResponse.model_validate(
-        {
-            **row,
-            "session_id": session_id,
-            "family_root_session_id": root,
-            "is_root": root == session_id,
-        }
-    )
+    return session_digest_response(sid, row)
 
 
 @telemetry_read_router.get(

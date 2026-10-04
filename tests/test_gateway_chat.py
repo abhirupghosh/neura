@@ -85,6 +85,81 @@ async def test_transient_errors_are_retried() -> None:
 
 
 @respx.mock
+async def test_only_attempts_that_may_have_been_processed_are_counted_as_billed() -> None:
+    route = respx.post(CHAT_URL).mock(
+        side_effect=[
+            httpx.Response(502),
+            httpx.Response(429),
+            httpx.ConnectError("boom"),
+            httpx.Response(500),
+            ok(),
+        ]
+    )
+    result = await call(GatewayChatClient("key", model="m", max_attempts=5))
+    # The two 5xx may have been processed; a 429 and an unsent request were not.
+    assert route.call_count == 5 and result.maybe_billed_attempts == 2
+
+
+@respx.mock
+@pytest.mark.parametrize("exc", [httpx.ReadTimeout("slow"), httpx.RemoteProtocolError("drop")])
+async def test_a_failure_after_the_request_was_sent_is_not_retried(exc: Exception) -> None:
+    route = respx.post(CHAT_URL).mock(side_effect=[exc, ok()])
+    with pytest.raises(GatewayChatError) as err:
+        await call(GatewayChatClient("key", model="m", max_attempts=3))
+    assert route.call_count == 1
+    assert err.value.maybe_billed_attempts == 1
+    # One request timing out is that request's failure, not a gateway outage.
+    assert err.value.gateway_unavailable is False
+    assert safe_error(err.value) == f"chat transport {type(exc).__name__}"
+
+
+@respx.mock
+async def test_exhausted_retries_mark_the_gateway_unavailable() -> None:
+    respx.post(CHAT_URL).mock(return_value=httpx.Response(503))
+    with pytest.raises(GatewayChatError) as err:
+        await call(GatewayChatClient("key", model="m", max_attempts=3))
+    assert err.value.gateway_unavailable is True and err.value.transient is True
+    assert err.value.maybe_billed_attempts == 3
+
+
+@respx.mock
+@pytest.mark.parametrize(
+    ("responses", "unavailable"),
+    [
+        ([httpx.Response(401)], True),
+        ([httpx.Response(403)], True),
+        ([httpx.Response(404)], True),
+        ([httpx.Response(400, json={"error": {"type": "model_not_found"}})] * 2, True),
+        ([httpx.Response(400, json={"error": {"type": "invalid_request_error"}})] * 2, False),
+        ([httpx.Response(400, json={"error": {"code": "context_length_exceeded"}})] * 2, False),
+    ],
+)
+async def test_key_and_model_rejections_mark_the_gateway_unavailable(
+    responses: list[httpx.Response], unavailable: bool
+) -> None:
+    respx.post(CHAT_URL).mock(side_effect=responses)
+    with pytest.raises(GatewayChatError) as err:
+        await call(GatewayChatClient("key", model="m"))
+    assert err.value.gateway_unavailable is unavailable
+    assert err.value.maybe_billed_attempts == 0
+
+
+@respx.mock
+async def test_billed_attempts_carry_across_the_schemaless_retry() -> None:
+    respx.post(CHAT_URL).mock(side_effect=[httpx.Response(500), httpx.Response(400), ok()])
+    result = await call(GatewayChatClient("key", model="m", max_attempts=3))
+    assert result.maybe_billed_attempts == 1
+
+
+@respx.mock
+async def test_an_unreadable_success_counts_as_possibly_billed() -> None:
+    respx.post(CHAT_URL).mock(return_value=httpx.Response(200, text="nope"))
+    with pytest.raises(GatewayChatError) as err:
+        await call(GatewayChatClient("key", model="m"))
+    assert err.value.maybe_billed_attempts == 1 and err.value.gateway_unavailable is False
+
+
+@respx.mock
 async def test_retries_run_out_with_a_safe_message() -> None:
     respx.post(CHAT_URL).mock(return_value=httpx.Response(429, json={"error": SECRET_PROMPT}))
     with pytest.raises(GatewayChatError) as exc:

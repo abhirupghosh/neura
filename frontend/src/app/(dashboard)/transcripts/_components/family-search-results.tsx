@@ -383,6 +383,18 @@ export function dedupeFamilies(
   return out;
 }
 
+/**
+ * A hit that matched by its family's digest alone: no matching message, so
+ * no event to link to. The backend marks it with `event_type: "digest"` (and
+ * `seq: -1`) and `digest.matched`; the digest's snippet may still be null.
+ */
+export function isDigestOnlyHit(hit: TelemetryMessageSearchHit): boolean {
+  return (
+    (hit.matches?.length ?? 0) === 0 &&
+    (hit.event_type === "digest" || hit.digest?.matched === true)
+  );
+}
+
 /** A match's identity: one event can yield several matching units. */
 export function matchKey(match: TelemetryFamilyMatch): string {
   return `${match.session_id}:${match.seq}:${match.unit_index ?? 0}`;
@@ -392,10 +404,12 @@ function FamilyHitCard({ hit, query }: { hit: TelemetryMessageSearchHit; query: 
   const { session } = hit;
   const { title, fromDigest, prompt } = sessionDisplayTitle(session);
   const lastEventAt = session.last_event_at ? new Date(session.last_event_at) : null;
-  // The digest matched the query: show its snippet. A family can match by its
-  // digest alone (no matching message), and then there is no event to jump to.
+  // The digest matched the query: show its snippet when it has one. A family
+  // can match by its digest alone (no matching message, flagged by the
+  // backend's digest marker — not by the snippet, which may be absent), and
+  // then there is no event to jump to.
   const digestMatch = hit.digest?.matched && hit.digest.snippet ? hit.digest : null;
-  const digestOnly = digestMatch !== null && (hit.matches?.length ?? 0) === 0;
+  const digestOnly = isDigestOnlyHit(hit);
   const matches: TelemetryFamilyMatch[] =
     hit.matches && hit.matches.length > 0
       ? hit.matches

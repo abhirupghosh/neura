@@ -45,7 +45,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Literal, get_args
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError, field_validator
 
 from neura.telemetry.redaction import REDACTION_VERSION, redact
 from neura.telemetry.rule_fingerprint import fingerprint
@@ -467,11 +467,9 @@ class Decision(_Item):
     @field_validator("alternatives_rejected", mode="before")
     @classmethod
     def _alternatives(cls, value: Any) -> list[str]:
-        if value is None:
-            return []
-        items = [value] if isinstance(value, str) else list(value)
+        items = [value] if isinstance(value, str) else (value if isinstance(value, list) else [])
         clip = _clip(MAX_ITEM_CHARS)
-        return [clip(v) for v in items if clip(v)][:MAX_LIST_ITEMS]
+        return [clip(v) for v in items if isinstance(v, str) and clip(v)][:MAX_LIST_ITEMS]
 
 
 class DeadEnd(_Item):
@@ -503,9 +501,16 @@ def _bounded(items: Any, key: str) -> list[Any]:
 
 
 class DigestOutput(BaseModel):
-    """A validated digest, as the model wrote it (before redaction)."""
+    """A validated digest, as the model wrote it.
+
+    :func:`parse_digest` redacts the decoded answer *before* validating it,
+    so the clip validators below only ever cut already-redacted text;
+    :func:`redact_digest` is the second pass.
+    """
 
     model_config = ConfigDict(extra="ignore")
+    #: Redaction hits of the pre-validation pass (:func:`parse_digest`).
+    _input_hits: int = PrivateAttr(default=0)
 
     title: str
     goal: str = ""
@@ -564,7 +569,14 @@ _FENCE_RE = re.compile(r"^\s*```(?:json)?\s*(.*?)\s*```\s*$", re.S | re.I)
 
 
 def parse_digest(content: str) -> DigestOutput:
-    """Validate the model's answer. Tolerates a code fence or prose around the object."""
+    """Redact, then validate the model's answer. Tolerates a code fence or prose around it.
+
+    Redaction runs over the decoded JSON first, on the model's original line
+    structure: the validators collapse whitespace and cut the middle out of
+    long strings, and a secret straddling that cut would leave a fragment too
+    short for its pattern. Redacting first means the cut only ever lands in
+    already-redacted text.
+    """
     text = (content or "").strip()
     fenced = _FENCE_RE.match(text)
     if fenced:
@@ -581,11 +593,14 @@ def parse_digest(content: str) -> DigestOutput:
             raise DigestParseError("digest answer is not JSON") from None
     if not isinstance(data, dict):
         raise DigestParseError("digest answer is not a JSON object")
+    data, hits = redact_tree(data)
     try:
-        return DigestOutput.model_validate(data)
+        output = DigestOutput.model_validate(data)
     except ValidationError as exc:
         fields = sorted({".".join(str(p) for p in err["loc"]) for err in exc.errors()})
         raise DigestParseError(f"digest answer failed validation: {', '.join(fields)}") from None
+    output._input_hits = hits
+    return output
 
 
 # ---------------------------------------------------------------- redaction
@@ -635,7 +650,13 @@ class RedactedDigest:
 
 
 def redact_digest(output: DigestOutput) -> RedactedDigest:
+    """The second redaction pass, over the validated (clipped) digest.
+
+    ``redaction_hits`` sums both passes: :func:`parse_digest`'s over the raw
+    answer and this one.
+    """
     data, hits = redact_tree(output.model_dump())
+    hits += output._input_hits
     return RedactedDigest(
         title=data["title"],
         goal=data["goal"],
@@ -647,6 +668,46 @@ def redact_digest(output: DigestOutput) -> RedactedDigest:
         follow_ups=data["follow_ups"],
         redaction_hits=hits,
     )
+
+
+#: Stored digest columns that hold JSON (asyncpg may hand them back as text).
+DIGEST_JSON_FIELDS = ("decisions", "dead_ends", "gotchas", "artifacts", "follow_ups")
+#: Stored digest columns holding model text, re-redacted as prose. ``artifacts``
+#: (PR numbers, SHAs, branches, paths) is re-redacted structurally.
+DIGEST_TEXT_FIELDS = (
+    "title",
+    "goal",
+    "summary_md",
+    "decisions",
+    "dead_ends",
+    "gotchas",
+    "follow_ups",
+)
+
+
+def decode_digest_json(row: Mapping[str, Any]) -> dict[str, Any]:
+    """``row`` with its JSON columns decoded (the ones present)."""
+    out = dict(row)
+    for key in DIGEST_JSON_FIELDS:
+        if isinstance(out.get(key), str):
+            out[key] = json.loads(out[key])
+    return out
+
+
+def scrub_stored_digest(row: Mapping[str, Any]) -> tuple[dict[str, Any], int]:
+    """A stored digest row redacted again under the current rules; ``(row, hits)``.
+
+    The one definition of what a re-scrub covers: the read path (rows still
+    under an older :data:`REDACTION_VERSION`) and the hourly job's in-place
+    re-scrub both use it. Only the columns present in ``row`` are touched.
+    """
+    out = decode_digest_json(row)
+    scrubbed, hits = redact_tree({k: out[k] for k in DIGEST_TEXT_FIELDS if k in out})
+    out.update(scrubbed)
+    if "artifacts" in out:
+        out["artifacts"], artifact_hits = redact_tree(out["artifacts"] or {}, structural=True)
+        hits += artifact_hits
+    return out, hits
 
 
 # ---------------------------------------------------------------- artifacts + page
@@ -760,10 +821,12 @@ __all__ = [
     "RedactedDigest",
     "build_artifacts",
     "build_prompt",
+    "decode_digest_json",
     "estimate_tokens",
     "parse_digest",
     "redact_digest",
     "redact_tree",
     "render_markdown",
+    "scrub_stored_digest",
     "select_units",
 ]

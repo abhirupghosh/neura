@@ -1070,15 +1070,27 @@ export function useTelemetrySession(sessionId: string | null | undefined) {
 }
 
 /**
- * The session family's digest. A 404 (no digest yet — the common case for a
- * live or brand-new session) is not retried; callers render nothing for it.
+ * Whether a failed digest fetch is worth another try: only when the request
+ * never got an HTTP answer (a network blip). Every HTTP error is final for
+ * this optional panel — 404 is "no digest yet" (the common case), 403 and
+ * 503 ("not available") will not change, and 5xx follows the no-retry
+ * policy in `fetcher-with-retry.ts` (which already retries 429s).
+ */
+export function shouldRetryDigestError(err: unknown): boolean {
+  return !(err instanceof TelemetryApiError);
+}
+
+/**
+ * The session family's digest. Callers render nothing on error; see
+ * {@link shouldRetryDigestError} for what is retried (at most twice).
  */
 export function useTelemetrySessionDigest(sessionId: string | null | undefined) {
   const path = sessionId ? `/api/proxy/telemetry/sessions/${sessionId}/digest` : null;
   return useSWR<TelemetrySessionDigest, TelemetryApiError>(path, fetcher, {
     revalidateOnFocus: false,
     dedupingInterval: 60_000,
-    shouldRetryOnError: (err) => (err as TelemetryApiError | undefined)?.status !== 404,
+    shouldRetryOnError: shouldRetryDigestError,
+    errorRetryCount: 2,
   });
 }
 

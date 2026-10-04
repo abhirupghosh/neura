@@ -30,6 +30,10 @@ Usage:
 ``TELEMETRY_DATABASE_URL`` is required (telemetry migration 025 applied:
 ``infisical run -- uv run alembic -c alembic_telemetry.ini upgrade head``), and
 ``AI_GATEWAY_API_KEY`` unless ``--dry-run``.
+
+Exit codes: 0 done; 1 a family failed, another run holds the lock, or the
+gateway refused the key / model or stayed down (``gateway_unavailable``);
+3 the token budget stopped the run (re-run to continue).
 """
 
 from __future__ import annotations
@@ -114,7 +118,9 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
 
 
 def _exit_code(stats: dict) -> int:
-    if stats.get("status") == "locked":
+    # A gateway outage (revoked key, unknown model, gateway down) stopped the
+    # run with families left undone: a failure, never a clean exit.
+    if stats.get("status") in ("locked", "gateway_unavailable"):
         return EXIT_FAILED
     if stats.get("failed"):
         return EXIT_FAILED

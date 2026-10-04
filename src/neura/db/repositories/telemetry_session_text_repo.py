@@ -527,7 +527,12 @@ class TelemetrySessionTextRepository(BaseRepository):
         for row in rows:
             family_id = str(row["family_id"])
             total = int(row.get("total") or 0)
-            capped = capped or int(row.get("candidates") or 0) > MAX_RANKED_CANDIDATES
+            # Either side past its cap (each fetches one extra row to say so).
+            capped = (
+                capped
+                or int(row.get("candidates") or 0) > MAX_RANKED_CANDIDATES
+                or int(row.get("digest_candidates") or 0) > MAX_RANKED_CANDIDATES
+            )
             hit = hits.get(family_id)
             if hit is None:
                 hit = FamilyHit(
@@ -1003,6 +1008,7 @@ def _family_search_sql(
         "NULL::text AS digest_redaction_version, NULL::text AS digest_headline"
     )
     digest_join = ""
+    digest_count = "0"
     if digests:
         # The digest side of the same facets. A digest is the family's, so it
         # is filtered on the root's owner / tool / repo / branch and the
@@ -1039,7 +1045,8 @@ def _family_search_sql(
             dadd("d.family_last_activity_at >= %s", f.since)
         if f.until is not None:
             dadd("d.family_started_at < %s", f.until)
-        args.append(MAX_RANKED_CANDIDATES)
+        # One past the cap, like the units: the extra row says it was hit.
+        args.append(MAX_RANKED_CANDIDATES + 1)
         digest_cte = f"""
 digest_hits AS MATERIALIZED (
   SELECT d.family_root_session_id AS family_id, ts_rank_cd(d.tsv, p.tsq, 1)::float8 AS rank,
@@ -1060,6 +1067,7 @@ digest_hits AS MATERIALIZED (
         digest_join = (
             "LEFT JOIN telemetry_session_digests d ON d.family_root_session_id = pg.family_id"
         )
+        digest_count = "(SELECT count(*) FROM digest_hits)"
 
     # Family-level facet, applied after the rollup so it is evaluated once
     # per family rather than once per matching unit.
@@ -1110,7 +1118,8 @@ families AS (
 ),
 page AS (
   SELECT f.*, count(*) OVER ()::int AS total,
-         (SELECT count(*) FROM hits)::int AS candidates
+         (SELECT count(*) FROM hits)::int AS candidates,
+         {digest_count}::int AS digest_candidates
   FROM families f
   ORDER BY f.best_rank DESC, f.last_match_at DESC NULLS LAST, f.family_id DESC
   OFFSET %s LIMIT %s
@@ -1125,7 +1134,8 @@ top AS (
   ) ranked WHERE rn <= %s
 )
 SELECT pg.family_id::text AS family_id, pg.best_rank, pg.match_count, pg.session_count,
-       pg.last_match_at, pg.total, pg.candidates, tp.session_id::text AS session_id, tp.seq,
+       pg.last_match_at, pg.total, pg.candidates, pg.digest_candidates,
+       tp.session_id::text AS session_id, tp.seq,
        tp.unit_index, tp.rank, t.speaker, t.occurred_at,
        CASE WHEN t.session_id IS NOT NULL THEN ts_headline('english', t.text, p.tsq, %s) END
          AS headline,

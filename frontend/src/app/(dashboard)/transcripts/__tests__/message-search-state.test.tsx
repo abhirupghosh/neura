@@ -467,6 +467,32 @@ describe("cross-session search — family hits", () => {
     expect(hit?.innerHTML).not.toContain("seq=-1");
   });
 
+  it("a digest-only hit with no snippet still links to no message", async () => {
+    // The backend sends `snippet: hit.digest.snippet or None`: a digest that
+    // matched without a headline must not turn into a synthetic match.
+    const digestOnly = makeHit({
+      session: { ...makeHit().session, digest_title: "Rebuild the flywheel cache" },
+      event_id: null,
+      seq: -1,
+      event_type: "digest",
+      speaker: null,
+      snippet: "Rebuild the flywheel cache",
+      match_count: 0,
+      session_count: 0,
+      matches: [],
+      digest: { title: "Rebuild the flywheel cache", outcome: "partial", matched: true, snippet: null },
+    });
+    await searchWith({ hits: [digestOnly], next_cursor: null, body_scan: "complete", total: 1 });
+
+    const hit = container.querySelector("[data-testid='transcripts-message-search-hit']");
+    expect(hit?.querySelector("[data-testid='search-hit-title']")?.textContent).toBe(
+      "Rebuild the flywheel cache",
+    );
+    expect(hit?.querySelector("[data-testid='search-hit-digest']")).toBeNull();
+    expect(hit?.querySelectorAll("[data-testid='search-hit-match']")).toHaveLength(0);
+    expect(hit?.innerHTML).not.toContain("seq=-1");
+  });
+
   it("searches the team by default and sends the rail's facets", async () => {
     await searchWith({ hits: [], next_cursor: null, body_scan: "complete" });
 

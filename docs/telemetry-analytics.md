@@ -1071,6 +1071,46 @@ has been ingested meanwhile (which is the data the change exists to
 admit), so the previous release cannot be restored without a hand
 de-duplication first. That is the whole reason step 3 is separate.
 
+### 7.4 Migration 026 — the session-digest job's L1 indexes (operator steps)
+
+Telemetry migration `026_session_digest_indexes` builds two indexes the
+hourly digest job reads on the large, live L1 tables:
+`ix_telemetry_session_text_state_family` and the partial
+`ix_telemetry_session_text_family_human`. They are a separate revision from
+025 (the digest tables) so that 025's DDL and its `alembic_version` stamp
+commit together; a `CONCURRENTLY` build has to commit the migration
+transaction first.
+
+Like 014, each build runs under `statement_timeout = 25s` and
+`lock_timeout = 5s`, an already-valid index is left alone, an INVALID
+leftover is dropped, and a build that does not fit is **logged and skipped**
+(`telemetry migration 026: could not build …`). The digest job is correct
+without the indexes, only slower. On a large L1 corpus, build them by hand
+before the deploy so the migration finds them valid:
+
+```bash
+psql "$TELEMETRY_DATABASE_URL" -c \
+  "CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_telemetry_session_text_state_family
+     ON telemetry_session_text_state (family_root_session_id);"
+psql "$TELEMETRY_DATABASE_URL" -c \
+  "CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_telemetry_session_text_family_human
+     ON telemetry_session_text (family_root_session_id) WHERE speaker = 'human';"
+```
+
+Check validity, and sweep an interrupted build before retrying it:
+
+```sql
+SELECT c.relname, i.indisvalid
+FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+WHERE c.relname IN ('ix_telemetry_session_text_state_family',
+                    'ix_telemetry_session_text_family_human');
+-- indisvalid = f  →
+DROP INDEX CONCURRENTLY IF EXISTS ix_telemetry_session_text_family_human;
+```
+
+If the container log carries the `could not build` warning after a deploy,
+run the statements above; nothing else is waiting on them.
+
 ### Structlog signals
 
 The derivation path emits these warning-level signals when something

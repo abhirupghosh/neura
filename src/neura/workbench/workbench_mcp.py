@@ -2631,7 +2631,9 @@ def _build_mcp() -> MCPServer:
             'words are ANDed and stemmed, "quoted phrases", `or`, `-exclude`. '
             "Results are session families (a root session and its subagents) "
             "ranked by best match, each with a title (the digest's when there is "
-            "one) and outcome, a digest block when the digest itself matched "
+            "one, else the first prompt) and outcome (null when the family has "
+            "no digest — get_session_digest would answer not_found, so do not "
+            "call it for those), a digest block when the digest itself matched "
             "(snippet + highlights; a family can match by its digest alone, with "
             "no matches — call get_session_digest for the page), owner, repo, the "
             "family's Neura URL "
@@ -2838,11 +2840,15 @@ def _build_mcp() -> MCPServer:
             "why, alternatives_rejected}], dead_ends [{tried, why_failed}], "
             "gotchas [{symptom, cause, fix}], follow_ups, artifacts (repos, "
             "branches, PRs with URLs, commits, files touched), owner, and the "
-            "family's Neura URL. session_id is any member's id (a search hit's "
+            "family's Neura URL; is_root says whether session_id is the family "
+            "root, source_sessions how many sessions the digest covered. "
+            "session_id is any member's id (a search hit's "
             "family_root_session_id or a match's session_id) or its Neura "
             "transcript URL; a subagent resolves to its family. Redacted. "
-            "not_found when the family has no digest yet: digests are written "
-            "once a person's session has been idle for a while — read the "
+            "not_found when the family has no digest: error.reason is "
+            "'disabled' (this deployment writes no digests — do not retry) or "
+            "'pending' (digests are written once a person's session has been "
+            "idle for a while; headless runs never get one) — read the "
             "transcript (search_transcripts) instead. source_watermark is the "
             "latest activity the digest covers. Requires a per-user bearer."
         ),
@@ -2850,7 +2856,7 @@ def _build_mcp() -> MCPServer:
     )
     @_tool("get_session_digest")
     async def get_session_digest(session_id: str) -> dict[str, Any]:
-        from neura.server.api_telemetry import _owner_names
+        from neura.server.api_telemetry import session_digest_response, transcript_owner_names
 
         authorize_write_or_raise()
         found = _UUID_SEARCH_RE.search(session_id or "")
@@ -2871,49 +2877,46 @@ def _build_mcp() -> MCPServer:
                 message="Session digests are not configured on this deployment.",
                 retry_after_s=5,
             )
-        if not await sessions.get(sid):
+        session_row = await sessions.get(sid)
+        if not session_row:
             raise MCPToolError(
                 category="client", code="not_found", message=f"No session with id={sid}."
             )
+        sid = str(session_row.get("id") or sid)
         row = await digests.get_for_session(sid)
         if row is None:
+            if not get_settings().TELEMETRY_DIGESTS_ENABLED:
+                raise MCPToolError(
+                    category="client",
+                    code="not_found",
+                    message=(
+                        "Session digests are disabled on this deployment, so no family "
+                        "has one. Use search_transcripts or open the transcript instead."
+                    ),
+                    details={"reason": "disabled"},
+                )
             raise MCPToolError(
                 category="client",
                 code="not_found",
                 message=(
                     "This session's family has no digest yet (digests are written once "
-                    "a session has been idle for a while). Use search_transcripts or "
-                    "open the transcript instead."
+                    "a person's session has been idle for a while; headless runs never "
+                    "get one). Use search_transcripts or open the transcript instead."
                 ),
+                details={"reason": "pending"},
             )
-        root = str(row["family_root_session_id"])
-        names = await _owner_names(ctx, [row.get("user_id")])
+        # The REST endpoint's projection, so the two surfaces cannot drift.
+        payload = session_digest_response(sid, row).model_dump(mode="json")
+        root = payload["family_root_session_id"]
+        names = await transcript_owner_names(ctx, [row.get("user_id")])
         repo_owner, repo_name = row.get("repo_owner"), row.get("repo_name")
-
-        def iso(value: Any) -> str | None:
-            return value.isoformat() if value is not None else None
-
         return {
-            "session_id": sid,
-            "family_root_session_id": root,
-            "title": row["title"],
-            "goal": row.get("goal") or "",
-            "outcome": row["outcome"],
-            "summary_md": row.get("summary_md") or "",
-            "decisions": row.get("decisions") or [],
-            "dead_ends": row.get("dead_ends") or [],
-            "gotchas": row.get("gotchas") or [],
-            "follow_ups": row.get("follow_ups") or [],
-            "artifacts": row.get("artifacts") or {},
+            **payload,
             "owner": names.get(str(row.get("user_id"))),
             "owner_user_id": row.get("user_id"),
             "tool": row.get("tool"),
             "repo": f"{repo_owner}/{repo_name}" if repo_owner and repo_name else repo_name,
             "branch": row.get("branch"),
-            "family_started_at": iso(row.get("family_started_at")),
-            "family_last_activity_at": iso(row.get("family_last_activity_at")),
-            "source_watermark": iso(row.get("source_watermark")),
-            "generated_at": iso(row.get("generated_at")),
             "url": _transcript_url(root, kind=None, parent_external_id=None),
         }
 

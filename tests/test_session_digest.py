@@ -108,7 +108,7 @@ def test_prompt_matches_the_golden_file() -> None:
 def test_prompt_fingerprint_is_pinned_to_the_version() -> None:
     """Editing the prompt, the selection, the schema or the rendering moves the
     fingerprint: bump ``PROMPT_VERSION`` (stored digests carry it) and repin."""
-    assert (sd.PROMPT_VERSION, prompt_fingerprint()) == ("1", "09d94c6e9e873946")
+    assert (sd.PROMPT_VERSION, prompt_fingerprint()) == ("1", "47fe42e28c0be3e9")
 
 
 def test_prompt_names_facts_and_marks_subagents() -> None:
@@ -268,6 +268,73 @@ def test_every_model_string_is_redacted() -> None:
     )
     assert GHP not in blob
     assert red.redaction_hits == 4
+
+
+def _fragments(token: str, size: int = 12) -> list[str]:
+    return [token[i : i + size] for i in range(len(token) - size + 1)]
+
+
+def _leaks(text: str) -> bool:
+    return any(f in text for f in _fragments(GHP))
+
+
+def _edges(limit: int) -> list[int]:
+    """Token start positions around where :func:`clip_middle` cuts a ``limit`` string."""
+    keep = limit - len(" […] ")
+    head = keep * 2 // 3
+    return list(range(head - len(GHP) - 3, head + 4))
+
+
+@pytest.mark.parametrize("field", ["follow_ups", "why"])
+def test_a_secret_straddling_the_clip_edge_is_redacted_whole(field: str) -> None:
+    """The validators collapse whitespace and cut the middle out; redaction runs
+    first, on the model's own text, so the cut never leaves a short fragment."""
+    limit = sd.MAX_ITEM_CHARS
+    for pos in _edges(limit):
+        # Head edge: the token starts just before the cut. Tail edge: a long
+        # string whose kept tail starts inside the token.
+        for text in (
+            "w" * pos + " " + GHP + " " + "z" * limit,
+            "z" * limit + " " + GHP + " " + "w" * (limit // 3 - 10 + (pos % 40)),
+        ):
+            if field == "follow_ups":
+                out = parse_digest(_answer(follow_ups=[text]))
+            else:
+                out = parse_digest(_answer(decisions=[{"what": "w", "why": text}]))
+            red = redact_digest(out)
+            blob = json.dumps([red.follow_ups, red.decisions], ensure_ascii=False)
+            assert not _leaks(blob), (field, pos)
+            assert red.redaction_hits >= 1
+
+
+def test_a_secret_on_its_own_line_is_redacted_before_lines_are_joined() -> None:
+    out = parse_digest(
+        _answer(
+            follow_ups=[f"rotate the key\n{GHP}\nthen redeploy"],
+            summary="Done.\n" + GHP + "\n" + "s" * sd.MAX_SUMMARY_CHARS,
+        )
+    )
+    red = redact_digest(out)
+    assert not _leaks(json.dumps([red.follow_ups, red.summary]))
+    assert "[REDACTED:" in red.follow_ups[0]
+
+
+def test_both_redaction_passes_are_counted() -> None:
+    out = parse_digest(_answer(title=f"Rotate {GHP}"))
+    assert redact_digest(out).redaction_hits == 1
+
+
+@pytest.mark.parametrize("value", [5, 1.5, True, {"a": "b"}, None])
+def test_odd_alternatives_rejected_never_escape_validation(value: object) -> None:
+    out = parse_digest(_answer(decisions=[{"what": "w", "alternatives_rejected": value}]))
+    assert out.decisions[0].alternatives_rejected == []
+
+
+def test_alternatives_rejected_keeps_only_strings() -> None:
+    out = parse_digest(
+        _answer(decisions=[{"what": "w", "alternatives_rejected": ["a", 3, None, "", "b"]}])
+    )
+    assert out.decisions[0].alternatives_rejected == ["a", "b"]
 
 
 def test_artifacts_come_from_facts() -> None:

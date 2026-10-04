@@ -752,7 +752,18 @@ def _digest_row() -> dict[str, Any]:
         "dead_ends": [],
         "gotchas": [{"symptom": "two heads", "cause": "parallel work", "fix": "rebase"}],
         "follow_ups": ["add a CI check"],
-        "artifacts": {"prs": [{"repo": "abhirupghosh/neura", "number": 412}]},
+        "artifacts": {
+            "prs": [
+                {
+                    "repo": "abhirupghosh/neura",
+                    "number": 412,
+                    "url": "https://github.com/abhirupghosh/neura/pull/412",
+                }
+            ]
+        },
+        "model": "moonshotai/kimi-k3",
+        "prompt_version": "1",
+        "source_sessions": 2,
         "source_watermark": t0,
         "family_started_at": t0,
         "family_last_activity_at": t0,
@@ -780,10 +791,29 @@ async def test_get_session_digest_resolves_a_transcript_url(mcp: Any) -> None:
     assert result["gotchas"][0]["fix"] == "rebase"
     assert result["artifacts"]["prs"][0]["number"] == 412
     assert result["url"] == f"https://neura.abhirupghosh.com/transcripts/{_ROOT}"
-    assert result["generated_at"] == "2026-09-20T10:00:00+00:00"
+    assert result["generated_at"] == "2026-09-20T10:00:00Z"  # as the REST endpoint emits it
+    # The REST endpoint's shape: nothing the panel shows is missing here.
+    assert result["is_root"] is False and result["source_sessions"] == 2
+    assert result["model"] == "moonshotai/kimi-k3" and result["prompt_version"] == "1"
 
 
-async def test_get_session_digest_errors(mcp: Any) -> None:
+async def test_get_session_digest_matches_the_rest_projection(mcp: Any) -> None:
+    from neura.server.api_telemetry import SessionDigestResponse
+
+    digests = AsyncMock()
+    digests.get_for_session.return_value = _digest_row()
+    sessions = AsyncMock()
+    sessions.get.return_value = {"id": _ROOT}
+    fn = _tool(mcp, "get_session_digest")
+    ctx = _ctx(digests=digests, sessions=sessions, user_repo=_users())
+    with _install_scope(auth=_user_auth(), ctx=ctx):
+        result = await fn(session_id=_ROOT.upper())
+    assert result["session_id"] == _ROOT and result["is_root"] is True
+    assert set(SessionDigestResponse.model_fields) <= set(result)
+
+
+async def test_get_session_digest_errors(mcp: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    _digests_enabled(monkeypatch, True)
     fn = _tool(mcp, "get_session_digest")
     sessions = AsyncMock()
     digests = AsyncMock()
@@ -799,9 +829,33 @@ async def test_get_session_digest_errors(mcp: Any) -> None:
     assert missing["error"]["code"] == "not_found"
     assert pending["error"]["code"] == "not_found"
     assert "no digest yet" in pending["error"]["message"]
+    assert pending["error"]["reason"] == "pending"
     with _install_scope(auth=_user_auth(), ctx=_ctx()):
         unconfigured = await fn(session_id=_ROOT)
     assert unconfigured["error"]["code"] == "telemetry_unavailable"
+
+
+def _digests_enabled(monkeypatch: pytest.MonkeyPatch, enabled: bool) -> None:
+    from neura.config import get_settings
+
+    monkeypatch.setenv("TELEMETRY_DIGESTS_ENABLED", "true" if enabled else "false")
+    get_settings.cache_clear()
+
+
+async def test_get_session_digest_says_when_digests_are_disabled(
+    mcp: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _digests_enabled(monkeypatch, False)
+    fn = _tool(mcp, "get_session_digest")
+    sessions = AsyncMock()
+    sessions.get.return_value = {"id": _ROOT}
+    digests = AsyncMock()
+    digests.get_for_session.return_value = None
+    with _install_scope(auth=_user_auth(), ctx=_ctx(digests=digests, sessions=sessions)):
+        disabled = await fn(session_id=_ROOT)
+    assert disabled["error"]["code"] == "not_found"
+    assert disabled["error"]["reason"] == "disabled"
+    assert "disabled on this deployment" in disabled["error"]["message"]
 
 
 async def test_get_session_digest_requires_a_user_bearer(mcp: Any) -> None:

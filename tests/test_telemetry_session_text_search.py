@@ -676,6 +676,19 @@ class TestFamilySearchProbe:
 class TestFamilySearchDigests:
     """Digests (telemetry migration 025) in the cross-session ranking."""
 
+    async def test_digest_side_past_its_cap_is_partial(self) -> None:
+        cap = text_repo_module.MAX_RANKED_CANDIDATES
+        row = _ranked_row(digest_candidates=cap + 1)
+        repo = _ProbeRepo(nodes=2, indexable=True, ranking=[row])
+        found = await repo.search_families(query="alembic lock")
+        assert (found.scan, found.capped) == ("partial", True)
+        ranking_sql, ranking_args = repo.statements[-1]
+        # Both sides fetch one row past the cap and count it.
+        assert ranking_args.count(cap + 1) == 2
+        assert "(SELECT count(*) FROM digest_hits)::int AS digest_candidates" in ranking_sql
+        repo = _ProbeRepo(nodes=2, indexable=True, ranking=[_ranked_row(digest_candidates=cap)])
+        assert (await repo.search_families(query="alembic lock")).capped is False
+
     async def test_digest_only_family_has_no_unit_matches(self) -> None:
         row = _ranked_row(
             session_id=None,

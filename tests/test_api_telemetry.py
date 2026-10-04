@@ -5686,6 +5686,21 @@ class TestSessionDigest:
         assert body["source_sessions"] == 2
         digests.get_for_session.assert_awaited_once_with("child")
 
+    def test_the_root_is_the_root_whatever_the_path_spelling(self) -> None:
+        root = "11111111-2222-4333-8444-555555555555"
+        sessions = AsyncMock()
+        sessions.get.return_value = _other_users_session(id=root)
+        digests = AsyncMock()
+        digests.get_for_session.return_value = _digest_row(family_root_session_id=root)
+        client = _client(sessions=sessions, digests=digests)
+
+        r = client.get(f"/api/telemetry/sessions/{root.upper()}/digest")
+
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["session_id"] == root and body["is_root"] is True
+        digests.get_for_session.assert_awaited_once_with(root)
+
     def test_no_digest_yet_is_404(self) -> None:
         sessions = AsyncMock()
         sessions.get.return_value = _other_users_session()

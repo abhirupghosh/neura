@@ -10,10 +10,23 @@ HTTP status, an allowlisted error ``type`` and request-id headers only — never
 from a response body, which can echo the prompt (transcript text) — so
 :func:`~neura.telemetry.jev.safe_error` makes them safe to log and persist.
 
-Transient failures (429, 5xx, transport) are retried with backoff; anything
-else raises at once. Token usage is reported on every result and, when the
+**Retries and billing.** A request that never reached the gateway (connect
+error, connect / pool timeout) and a 429 are retried with backoff and are
+never billed. A 5xx is retried too, but the provider may already have
+processed (and billed) the prompt, and its response carries no usage; a
+transport failure *after* the request was sent (read / write timeout, a
+dropped connection) is not retried at all, for the same reason — the caller's
+own backoff tries the request again later. Each such attempt is counted in
+``maybe_billed_attempts`` on the result or the error, so a caller can charge
+its estimate for it. Token usage is reported on every result and, when the
 gateway answered but the answer is unusable (cut off at the token limit, not
-text), on the error too, so a caller can charge what was spent to its budget.
+text), on the error too.
+
+**Gateway-wide failures.** :attr:`GatewayChatError.gateway_unavailable` marks
+an error that says nothing about the request: the key or the model was
+refused (401 / 403 / 404, or an auth / model error type), or the gateway
+stayed unavailable through every retry. A caller working through a queue
+should stop rather than blame the item.
 """
 
 from __future__ import annotations
@@ -38,17 +51,34 @@ DEFAULT_ATTEMPTS = 3
 SCHEMA_REJECTED_STATUSES = frozenset({400, 422})
 #: Status codes worth another attempt.
 TRANSIENT_STATUSES = frozenset({429, 500, 502, 503, 504})
+#: Transport failures raised before the request reached the gateway: retried, never billed.
+UNSENT_ERRORS: tuple[type[httpx.HTTPError], ...] = (
+    httpx.ConnectError,
+    httpx.ConnectTimeout,
+    httpx.PoolTimeout,
+)
+#: Rejections of the key or the model rather than of one request.
+UNAVAILABLE_STATUSES = frozenset({401, 403, 404})
+UNAVAILABLE_ERROR_TYPES = frozenset(
+    {"authentication_error", "invalid_api_key", "model_not_found", "permission_denied"}
+)
 
 
 class GatewayChatError(JevError):
     """A chat completion failed, or its answer is unusable.
 
     ``input_tokens`` / ``output_tokens`` are what the gateway billed for the
-    failed answer (0 when it never answered).
+    failed answer (0 when it never answered). ``maybe_billed_attempts`` counts
+    the attempts that may have been processed without reporting usage (a 5xx,
+    a transport failure after the request was sent). ``gateway_unavailable``
+    is set when the failure is the gateway's or the configuration's, not the
+    request's (see the module docstring).
     """
 
     input_tokens: int = 0
     output_tokens: int = 0
+    maybe_billed_attempts: int = 0
+    gateway_unavailable: bool = False
 
 
 @dataclass(frozen=True)
@@ -58,6 +88,8 @@ class ChatResult:
     output_tokens: int
     model: str | None = None
     finish_reason: str | None = None
+    #: Earlier attempts of this call that may have been billed without usage (5xx).
+    maybe_billed_attempts: int = 0
 
 
 def backoff(attempt: int) -> float:
@@ -150,54 +182,75 @@ class GatewayChatClient:
             except GatewayChatError as exc:
                 if exc.transient or exc.status not in SCHEMA_REJECTED_STATUSES:
                     raise
+                prior = exc.maybe_billed_attempts
             plain = {k: v for k, v in body.items() if k != "response_format"}
-            return await self._post(plain)
+            return await self._post(plain, maybe_billed=prior)
 
-    async def _post(self, body: dict[str, Any]) -> ChatResult:
+    async def _post(self, body: dict[str, Any], *, maybe_billed: int = 0) -> ChatResult:
         headers = {"Authorization": f"Bearer {self._key}", "Content-Type": "application/json"}
         last: JevError | None = None
         for attempt in range(self._attempts):
             try:
                 resp = await self._client.post(CHAT_URL, json=body, headers=headers)
-            except httpx.HTTPError as exc:
+            except UNSENT_ERRORS as exc:
                 # Class name only: library messages can carry the URL / body.
                 last = GatewayChatError(f"chat transport {type(exc).__name__}", transient=True)
+            except httpx.HTTPError as exc:
+                # Sent, then lost: the provider may have processed (and billed) it.
+                err = GatewayChatError(f"chat transport {type(exc).__name__}", transient=True)
+                err.maybe_billed_attempts = maybe_billed + 1
+                raise err from None
             else:
                 if resp.status_code in TRANSIENT_STATUSES:
+                    if resp.status_code >= 500:
+                        maybe_billed += 1
                     last = self._error(resp, transient=True)
                 elif resp.status_code >= 400:
-                    raise self._error(resp, transient=False)
+                    err = self._error(resp, transient=False)
+                    err.maybe_billed_attempts = maybe_billed
+                    raise err
                 else:
-                    return self._parse(resp)
+                    return self._parse(resp, maybe_billed)
             if attempt + 1 < self._attempts:
                 await asyncio.sleep(backoff(attempt))
-        raise GatewayChatError(
+        exhausted = GatewayChatError(
             f"chat failed after {self._attempts} attempts: {last}",
             status=getattr(last, "status", None),
             request_id=getattr(last, "request_id", None),
             transient=True,
         )
+        exhausted.maybe_billed_attempts = maybe_billed
+        exhausted.gateway_unavailable = True
+        raise exhausted
 
     @staticmethod
     def _error(resp: httpx.Response, *, transient: bool) -> GatewayChatError:
-        return GatewayChatError(
+        err = GatewayChatError(
             "chat transient" if transient else "chat request rejected",
             status=resp.status_code,
             error_type=_error_type(resp),
             request_id=_request_id(resp),
             transient=transient,
         )
+        err.gateway_unavailable = (
+            resp.status_code in UNAVAILABLE_STATUSES or err.error_type in UNAVAILABLE_ERROR_TYPES
+        )
+        return err
 
-    def _parse(self, resp: httpx.Response) -> ChatResult:
+    def _parse(self, resp: httpx.Response, maybe_billed: int = 0) -> ChatResult:
         rid = _request_id(resp)
         try:
             data = resp.json()
         except ValueError:
-            raise GatewayChatError(
+            err = GatewayChatError(
                 "chat response is not JSON", status=resp.status_code, request_id=rid
-            ) from None
+            )
+            err.maybe_billed_attempts = maybe_billed + 1
+            raise err from None
         if not isinstance(data, dict):
-            raise GatewayChatError("chat response is not an object", request_id=rid)
+            err = GatewayChatError("chat response is not an object", request_id=rid)
+            err.maybe_billed_attempts = maybe_billed + 1
+            raise err
         input_tokens, output_tokens = _usage(data)
         choices = data.get("choices")
         choice = choices[0] if isinstance(choices, list) and choices else {}
@@ -208,6 +261,7 @@ class GatewayChatClient:
         def unusable(reason: str) -> GatewayChatError:
             err = GatewayChatError(reason, status=resp.status_code, request_id=rid)
             err.input_tokens, err.output_tokens = input_tokens, output_tokens
+            err.maybe_billed_attempts = maybe_billed
             return err
 
         if finish == "length":
@@ -221,6 +275,7 @@ class GatewayChatClient:
             output_tokens=output_tokens,
             model=model if isinstance(model, str) else None,
             finish_reason=finish if isinstance(finish, str) else None,
+            maybe_billed_attempts=maybe_billed,
         )
 
 
