@@ -25,6 +25,7 @@ from neura.queue.jobs.productivity_rollup import (
     process_productivity_rollup,
 )
 from neura.queue.jobs.prompt_quality import process_prompt_quality
+from neura.queue.jobs.repo_inference import process_repo_inference
 from neura.queue.jobs.session_digests import process_session_digests
 from neura.queue.jobs.session_pr_linkage import process_session_pr_linkage
 from neura.queue.jobs.session_text import process_session_text
@@ -317,6 +318,7 @@ class WorkerSettings:
         process_prompt_quality,
         process_session_text,
         process_session_digests,
+        process_repo_inference,
         process_comment_objective,
         process_website_inquiry_snapshots,
         process_evidence_transcode,
@@ -390,6 +392,17 @@ class WorkerSettings:
         cron(
             process_session_digests,
             minute={7},
+            run_at_startup=False,
+            keep_result=300,
+            timeout=1800,
+            max_tries=1,
+        ),
+        # jev repository attribution (telemetry migration 028): hourly at :12,
+        # after the :57 L1 projection and the :07 digests; also no-ops unless
+        # TELEMETRY_REPO_INFERENCE_ENABLED (it spends jev tokens).
+        cron(
+            process_repo_inference,
+            minute={12},
             run_at_startup=False,
             keep_result=300,
             timeout=1800,

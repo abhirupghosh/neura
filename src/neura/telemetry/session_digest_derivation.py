@@ -102,7 +102,7 @@ from collections.abc import AsyncIterator, Callable, Coroutine, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, Protocol
 
 import asyncpg
 import structlog
@@ -233,17 +233,26 @@ async def _release(conn: Any) -> None:
 # ---------------------------------------------------------------- budget
 
 
-async def spent_today(conn: Any) -> tuple[str, int]:
-    """``(UTC day, tokens spent on it)``."""
+async def spent_today(conn: Any, *, key: str = STATE_DAILY_SPEND) -> tuple[str, int]:
+    """``(UTC day, tokens spent on it)`` on the ledger ``key`` (the digest job's by default).
+
+    The jev repository attribution keeps its own ledger under its own key
+    (:mod:`neura.telemetry.repo_attribution_derivation`) with the same shape.
+    """
     day = (await db_now(conn)).date().isoformat()
-    state = await get_state(conn, STATE_DAILY_SPEND)
+    state = await get_state(conn, key)
     if state is None or state[1].get("day") != day:
         return day, 0
     return day, int(state[1].get("tokens") or 0)
 
 
 async def add_spend(
-    conn: Any, tokens: int, *, calls: int = 1, reserved_on: str | None = None
+    conn: Any,
+    tokens: int,
+    *,
+    calls: int = 1,
+    reserved_on: str | None = None,
+    key: str = STATE_DAILY_SPEND,
 ) -> None:
     """Add ``tokens`` (negative settles a reservation down) and ``calls`` to today.
 
@@ -257,11 +266,11 @@ async def add_spend(
         tokens = 0
     if tokens == 0 and calls == 0:
         return
-    state = await get_state(conn, STATE_DAILY_SPEND)
+    state = await get_state(conn, key)
     details = state[1] if state is not None and state[1].get("day") == day else {}
     await put_state(
         conn,
-        STATE_DAILY_SPEND,
+        key,
         now,
         {
             "day": day,
@@ -417,12 +426,18 @@ async def list_candidates(
     return [Candidate(r["root"], r["last_activity_at"], bool(r["fresh"])) for r in rows]
 
 
-async def filter_caught_up(conn: Any, candidates: Sequence[Candidate]) -> list[Candidate]:
+class _FamilyRef(Protocol):
+    @property
+    def root_id(self) -> str: ...
+
+
+async def filter_caught_up[C: _FamilyRef](conn: Any, candidates: Sequence[C]) -> list[C]:
     """The candidates every member of which is projected through its newest event.
 
     One backward index probe per member; a family with text the hourly
     projection has not reached yet waits for it rather than being digested
-    from half its text.
+    from half its text. Takes anything with a ``root_id`` (the jev
+    repository attribution filters its own candidates with it).
     """
     if not candidates:
         return []

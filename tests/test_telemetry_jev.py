@@ -126,3 +126,32 @@ def test_safe_error_reduces_foreign_exceptions_to_their_class():
     assert safe_error(JevError("jev request rejected", status=400)) == (
         "jev request rejected status=400"
     )
+
+
+# ---------------------------------------------------------------- request id, usage, cost
+
+
+@respx.mock
+async def test_parses_request_id_output_tokens_and_gateway_cost():
+    """The shape the gateway returned in the 2026-10-04 live smoke (repo attribution)."""
+    body = _ok()
+    body["usage"] = {"inputTokens": 585, "outputTokens": 125}
+    body["providerMetadata"]["gateway"]["cost"] = "0.00002457"
+    respx.post(EVALUATE_URL).mock(
+        return_value=httpx.Response(
+            200, json=body, headers={"x-vercel-id": "pdx1::cle1::2zmpc-1791149853273-cdb7"}
+        )
+    )
+    r = await JevClient("k").evaluate("x", QS)
+    assert (r.input_tokens, r.output_tokens) == (585, 125)
+    assert r.cost_usd == pytest.approx(0.00002457)
+    assert r.request_id == "pdx1::cle1::2zmpc-1791149853273-cdb7"
+
+
+@respx.mock
+async def test_missing_or_malformed_cost_is_none():
+    body = _ok()
+    body["providerMetadata"]["gateway"]["cost"] = "free"
+    respx.post(EVALUATE_URL).mock(return_value=httpx.Response(200, json=body))
+    r = await JevClient("k").evaluate("x", QS)
+    assert r.cost_usd is None and r.request_id is None and r.output_tokens == 0

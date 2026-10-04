@@ -159,6 +159,12 @@ class JevResult:
     input_tokens: int = 0
     provider: str | None = None
     raw_usage: dict[str, Any] = field(default_factory=dict)
+    #: The gateway's request id header (``x-request-id`` / ``x-vercel-id``), when well formed.
+    request_id: str | None = None
+    #: ``usage.outputTokens``: the gateway reports the answer's size, but jev bills input only.
+    output_tokens: int = 0
+    #: What the gateway billed, in USD (``providerMetadata.gateway.cost``), when it says.
+    cost_usd: float | None = None
 
     def probability(self, name: str) -> float | None:
         a = self.answers.get(name) or {}
@@ -254,7 +260,26 @@ class JevClient:
         usage = data.get("usage") or {}
         tokens = int(usage.get("inputTokens") or 0)
         self.tokens_used += tokens
-        return JevResult(data.get("answers") or {}, tokens, provider, usage)
+        return JevResult(
+            data.get("answers") or {},
+            tokens,
+            provider,
+            usage,
+            request_id=rid,
+            output_tokens=int(usage.get("outputTokens") or 0),
+            cost_usd=_gateway_cost(data),
+        )
+
+
+def _gateway_cost(data: Mapping[str, Any]) -> float | None:
+    """``providerMetadata.gateway.cost`` (a decimal string, USD) as a float, if present."""
+    gateway = (data.get("providerMetadata") or {}).get("gateway") or {}
+    raw = gateway.get("cost") if isinstance(gateway, Mapping) else None
+    try:
+        cost = float(raw) if raw is not None else None
+    except (TypeError, ValueError):
+        return None
+    return cost if cost is not None and cost >= 0 else None
 
 
 def client_from_settings(settings: Any) -> JevClient | None:

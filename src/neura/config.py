@@ -194,6 +194,15 @@ class Settings(BaseSettings):
     TELEMETRY_DIGEST_MODEL: str = "openai/gpt-6-luna"
     TELEMETRY_DIGEST_IDLE_MINUTES: int = Field(default=120, ge=1)
     TELEMETRY_DIGEST_DAILY_TOKEN_BUDGET: int = Field(default=4_000_000, ge=0)
+    # jev repository attribution (telemetry migration 028): one typesafe-ai/jev call per human
+    # session family names its primary repo and the others it touched, written below every
+    # deterministic source. Spends money (input tokens only, $0.042 / 1M), so OFF by default;
+    # the hourly job also needs TELEMETRY_ROLLUPS_ENABLED and AI_GATEWAY_API_KEY (JEV_MODEL is
+    # the model). The daily cap counts jev input tokens across the job and the backfill (UTC day).
+    TELEMETRY_REPO_INFERENCE_ENABLED: bool = False
+    TELEMETRY_REPO_INFERENCE_IDLE_MINUTES: int = Field(default=120, ge=1)
+    TELEMETRY_REPO_INFERENCE_MAX_FAMILIES: int = Field(default=200, ge=1)
+    TELEMETRY_REPO_INFERENCE_DAILY_TOKEN_BUDGET: int = Field(default=2_000_000, ge=0)
     # GET /api/telemetry/export/digests (the knowledge-base collector's feed) authenticates a
     # dedicated service bearer, never a person's token: this holds the SHA-256 hex digest of it
     # (comma-separated to accept the next one during a rotation). Empty = the export is off (503).

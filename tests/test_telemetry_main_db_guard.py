@@ -91,6 +91,7 @@ ALLOWLISTED_MODULES: frozenset[str] = frozenset(
         "src/neura/db/migrations_telemetry/versions/024_session_text.py",
         "src/neura/db/migrations_telemetry/versions/025_session_digests.py",
         "src/neura/db/migrations_telemetry/versions/027_digest_export_feed.py",
+        "src/neura/db/migrations_telemetry/versions/028_session_repo_inference.py",
         # --- Main-tree migrations that created/widened the duplicate copies.
         #     Historical; retirement plan in docs/telemetry-analytics.md §8.
         "src/neura/db/migrations/versions/053_telemetry_ingestion.py",
@@ -123,6 +124,9 @@ ALLOWLISTED_MODULES: frozenset[str] = frozenset(
         # session_digest_derivation runs on the telemetry pool (queue job /
         # backfill script), like the L1 projection it reads.
         "src/neura/telemetry/session_digest_derivation.py",
+        # repo_attribution_derivation (jev repository attribution) runs on the
+        # telemetry pool too (queue/jobs/repo_inference.py, backfill script).
+        "src/neura/telemetry/repo_attribution_derivation.py",
         # originating_sessions' AsyncpgTelemetryReader is built on a
         # telemetry-pool connection (queue/jobs/comment_objective.py, backfill
         # script); main-DB comments are read through a separate MainStore.
