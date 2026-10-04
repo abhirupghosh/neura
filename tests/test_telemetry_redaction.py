@@ -788,6 +788,42 @@ class TestAfterLiteralEscape:
         assert redact_text(text) == text
 
 
+class TestAfterPercentEscape:
+    """URL-encoded query strings and form bodies put a token right after ``%3D``.
+
+    ``\\b`` sees two word characters there (a hex digit then ``x``) and never
+    matches, so these leaked before the start anchor learned percent escapes.
+    """
+
+    @pytest.mark.parametrize(
+        ("secret", "kind"),
+        [
+            ("xoxp-" + "1148123456789-1148123456789-8911cc", "slack_token"),
+            ("sk-ant-" + "abcDEF123456789012345678", "anthropic_key"),
+            ("sk-proj-" + "abcDEF123456789012345678", "api_key"),
+        ],
+    )
+    @pytest.mark.parametrize(
+        "prefix", ["token%3D", "%20", "%22", "x%3D", "Authorization%3A%20Bearer%20"]
+    )
+    def test_token_after_percent_escape_is_redacted(
+        self, secret: str, kind: str, prefix: str
+    ) -> None:
+        r = redact(f"GET /api?{prefix}{secret}")
+        assert secret not in r.text
+        assert r.kinds == {kind: 1}, r.text
+        assert r.text == f"GET /api?{prefix}[REDACTED:{kind}]"
+
+    def test_payload_value_after_percent_escape_is_redacted(self) -> None:
+        secret = "xoxp-" + "1148123456789-1148123456789-8911cc"
+        out = redact_value({"output": "GET /api?token%3D" + secret})
+        assert out["output"] == "GET /api?token%3D[REDACTED:slack_token]"
+
+    def test_words_after_percent_escape_survive(self) -> None:
+        text = "a%20skip-this%20sk-learn%20docs%2FAKIA"
+        assert redact_text(text) == text
+
+
 class TestContextualHex:
     @pytest.mark.parametrize(
         "text",
@@ -1421,4 +1457,4 @@ class TestVersion:
         of the session-text rule version, so the bump re-projects every
         stored session with the new rules.
         """
-        assert (REDACTION_VERSION, pattern_fingerprint()) == ("10", "bdc853c673e83787")
+        assert (REDACTION_VERSION, pattern_fingerprint()) == ("11", "3a04340e4708ea87")

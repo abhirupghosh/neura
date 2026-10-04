@@ -1283,6 +1283,25 @@ class TestInSessionSearchAgainstPostgres:
         assert [r["seq"] for r in stemmed.rows] == [3]
         assert stemmed.rows[0]["snippet_offset"] >= 0
 
+    async def test_dash_prefixed_flags_are_text_not_negation(self, db: Any) -> None:
+        """``-rf`` is a flag, not "not rf": only units that hold it match."""
+        seed = _Seed(db)
+        sid = await seed.session()
+        await seed.unit(sid, 1, "run rm -rf /tmp/build first", family=sid)
+        await seed.unit(sid, 2, "rm the stale lockfile", family=sid)
+        await seed.unit(sid, 3, "deploy the api", family=sid)
+        await seed.unit(sid, 4, "rm the file, then rf it", family=sid)
+        repo = TelemetrySessionTextRepository(db)
+
+        phrase = await repo.search_in_session(session_id=sid, query="rm -rf")
+        assert [r["seq"] for r in phrase.rows] == [1]
+        row = phrase.rows[0]
+        assert _js_slice(row["snippet"], row["snippet_offset"], row["match_length"]) == "rm -rf"
+
+        # Seq 4 holds the word "rf"; seqs 2 and 3 are what a negation matched.
+        flag = await repo.search_in_session(session_id=sid, query="-rf")
+        assert [r["seq"] for r in flag.rows] == [1, 4]
+
     async def test_tail_reads_codex_and_claude_blocks_one_at_a_time(self, db: Any) -> None:
         """Content arrays are read block by block: no JSON text, no glued tokens."""
         seed = _Seed(db)

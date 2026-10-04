@@ -812,8 +812,12 @@ ORDER BY pg.best_rank DESC, pg.last_match_at DESC, pg.family_id DESC, tp.rn
     ) -> list[dict[str, Any]]:
         # Pick the unit per event first, headline only the page: ts_headline
         # is the expensive part and must not run for every candidate unit.
+        # A find-in-transcript reads the query as text, never as operators:
+        # ``websearch_to_tsquery`` would turn ``-rf`` into "not rf" and match
+        # nearly every unit. ``phraseto_tsquery`` keeps stemming and asks for
+        # the words in order, as the literal tail scan does.
         sql = f"""
-WITH p AS (SELECT websearch_to_tsquery('english', %s) AS tsq),
+WITH p AS (SELECT phraseto_tsquery('english', %s) AS tsq),
 m AS (
   SELECT DISTINCT ON (t.seq) t.session_id, t.seq, t.unit_index
   FROM {self.TABLE} t CROSS JOIN p

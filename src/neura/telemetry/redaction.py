@@ -69,7 +69,7 @@ MARKER = "[REDACTED:{kind}]"
 _MARKER_PREFIX = "[REDACTED:"
 
 #: Bump whenever a pattern, threshold or exemption below changes what is kept.
-REDACTION_VERSION = "10"
+REDACTION_VERSION = "11"
 
 #: Shortest token the entropy layer considers. Shorter random-looking ids
 #: (Anthropic ``toolu_…``, request ids) are common in transcripts and harmless.
@@ -197,11 +197,12 @@ _CLI_TOKEN_RE = re.compile(
     r"(?P<q>[\"']?)(?P<val>[^\s'\"]+)(?P=q)",
     re.I,
 )
-# Where a provider token may start: a word boundary, or right after a literal
-# ``\n`` / ``\r`` / ``\t`` escape. JSON-escaped tool output (``cat`` of a
-# .jsonl file, printed JSON) puts a token straight after one, where ``\b``
-# sees two word characters and never matches.
-_START = r"(?:\b|(?<=\\[nrt]))"
+# Where a provider token may start: a word boundary, right after a literal
+# ``\n`` / ``\r`` / ``\t`` escape, or right after a percent escape
+# (``%3D``, ``%20``). JSON-escaped tool output (``cat`` of a .jsonl file,
+# printed JSON) and URL-encoded query strings or form bodies put a token
+# straight after one, where ``\b`` sees two word characters and never matches.
+_START = r"(?:\b|(?<=\\[nrt])|(?<=%[0-9A-Fa-f]{2}))"
 _PROVIDER_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "github_token",
@@ -248,7 +249,7 @@ _PROVIDER_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 # and ``sk-xxxx…`` placeholders survive. Only at the start of a token run, so
 # ``sk-sk-sk-…`` is scanned once.
 _SK_RE = re.compile(
-    r"(?:(?<![A-Za-z0-9_\-])|(?<=\\[nrt]))sk-(?=[A-Za-z0-9_\-]{0,255}\d)(?=[A-Za-z0-9_\-]{0,255}[A-Za-z])"
+    r"(?:(?<![A-Za-z0-9_\-])|(?<=\\[nrt])|(?<=%[0-9A-Fa-f]{2}))sk-(?=[A-Za-z0-9_\-]{0,255}\d)(?=[A-Za-z0-9_\-]{0,255}[A-Za-z])"
     r"[A-Za-z0-9_\-]{20,}"
 )
 
