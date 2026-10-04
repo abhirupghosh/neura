@@ -13151,7 +13151,7 @@
       "chunk_hashes": [
         "92b4850db807c2c18dfe4c01b0eb56d03c0c2f7ae2fa93a0fdd7bffcab255ef8"
       ],
-      "content_hash": "c0312d881bf1a0c7b80b4fe7266074bfc113e30a9b9d23d4703e258e92de0fe9",
+      "content_hash": "d796ad7023d135d9a7a702d0ddb774e8c6f3e835f900110e1eea146db1bf5080",
       "disclosure_group": "procedure",
       "doc_id": "runbooks.smoke-mcp-tools",
       "doc_kind": "runbook",
@@ -13159,7 +13159,7 @@
         "expected_chunks": 1,
         "stored_chunks": 1
       },
-      "excerpt": "Runbook \u2014 Smoke MCP Tools Companion HTML: Scope Covers smoke testing Neura's three hosted MCP servers after a deploy or migration: Server Endpoint Backing store Purpose agent workbench POST /mcp/agent workbench Postgres + R2 23 tools \u2014 claim, evidence, learnings, ask user, knowledge, artifacts, transcripts todo POST /mcp/todo main app Postgres 5 owner scoped to do tools docs POST /mcp/docs main app Postgres + object ",
+      "excerpt": "Runbook \u2014 Smoke MCP Tools Companion HTML: Scope Covers smoke testing Neura's three hosted MCP servers after a deploy or migration: Server Endpoint Backing store Purpose agent workbench POST /mcp/agent workbench Postgres + R2 24 tools \u2014 claim, evidence, learnings, ask user, knowledge, artifacts, transcripts, session digests todo POST /mcp/todo main app Postgres 5 owner scoped to do tools docs POST /mcp/docs main app P",
       "last_reviewed_at": "2026-05-23",
       "last_updated": "2026-05-23",
       "machine_summary": "Smoke MCP tools runbook covering /mcp/agent-workbench /ready /mcp/todo /ready /mcp/docs /ready bearer-auth health probes, scripts/smoke-mcp-tools.py, R2 + Postgres dependency interpretation, and dual-shared-token + per-user-token distinction.",

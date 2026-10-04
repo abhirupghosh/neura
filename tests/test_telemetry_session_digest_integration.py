@@ -1,0 +1,587 @@
+"""Integration tests for session-family digests (telemetry migration 025).
+
+Opt in with ``TELEMETRY_TEST_DATABASE_URL`` pointing at a TimescaleDB with the
+telemetry Alembic tree at head. Seeds raw sessions shaped like the daemon's
+uploads, projects them into L1 (:mod:`neura.telemetry.session_text_derivation`),
+then runs the digest drivers with the model mocked: eligibility (human vs
+headless, idle, caught up, backoff), family rollup, facts, redaction of the
+model's answer, spend accounting, dry runs, re-scrubbing and orphans.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import uuid
+from collections.abc import AsyncIterator
+from datetime import datetime, timedelta
+from typing import Any
+
+import asyncpg
+import pytest
+import pytest_asyncio
+
+import neura.telemetry.session_digest_derivation as sdd
+from neura.db.repositories import telemetry_session_text_repo as text_repo_module
+from neura.db.repositories.telemetry_session_digest_repo import TelemetrySessionDigestRepository
+from neura.db.repositories.telemetry_session_text_repo import (
+    FamilySearchFilters,
+    TelemetrySessionTextRepository,
+)
+from neura.telemetry.gateway_chat import ChatResult, GatewayChatError
+from neura.telemetry.redaction import REDACTION_VERSION
+from neura.telemetry.session_digest import PROMPT_VERSION
+from neura.telemetry.session_text_derivation import run_backfill as project_all
+from tests.test_telemetry_repo import _DatabasePoolAdapter
+from tests.test_telemetry_session_text_integration import (
+    GHP,
+    USER,
+    _Seeder,
+    c_assistant,
+    c_user,
+    m,
+    x_msg,
+)
+
+_DSN = os.environ.get("TELEMETRY_TEST_DATABASE_URL")
+
+pytestmark = pytest.mark.skipif(
+    _DSN is None,
+    reason="Set TELEMETRY_TEST_DATABASE_URL (Timescale, telemetry migrations at head).",
+)
+
+BUDGET = 10_000_000
+
+
+@pytest_asyncio.fixture
+async def conn() -> AsyncIterator[asyncpg.Connection]:
+    assert _DSN is not None
+    c = await asyncpg.connect(_DSN.replace("postgresql+asyncpg://", "postgresql://", 1))
+    try:
+        await c.execute(
+            "TRUNCATE telemetry_sessions, telemetry_devices, telemetry_productivity_state, "
+            "telemetry_session_edges CASCADE"
+        )
+        yield c
+    finally:
+        await c.close()
+
+
+def answer(**overrides: Any) -> dict[str, Any]:
+    base: dict[str, Any] = {
+        "title": "Fix the stale alembic head in neura",
+        "goal": "Get the telemetry migrations applying again.",
+        "outcome": "shipped",
+        "summary": "The agent found a stale head and fixed it.",
+        "decisions": [
+            {
+                "what": "Rebase the migration",
+                "why": "because two heads diverged",
+                "alternatives_rejected": ["merge revision"],
+            }
+        ],
+        "dead_ends": [{"tried": "alembic stamp", "why_failed": "hid the real head"}],
+        "gotchas": [
+            {"symptom": "Multiple head revisions", "cause": "parallel branches", "fix": "rebase"}
+        ],
+        "follow_ups": ["Add a CI check for single heads"],
+    }
+    base.update(overrides)
+    return base
+
+
+class FakeClient:
+    """Stands in for :class:`GatewayChatClient`: canned answers, recorded prompts."""
+
+    model = "test/model"
+
+    def __init__(self, *answers: Any, usage: tuple[int, int] = (1000, 200)) -> None:
+        self.answers = list(answers) or [answer()]
+        self.usage = usage
+        self.calls: list[dict[str, Any]] = []
+
+    async def complete_json(self, **kwargs: Any) -> ChatResult:
+        self.calls.append(kwargs)
+        item = self.answers[min(len(self.calls), len(self.answers)) - 1]
+        if isinstance(item, BaseException):
+            raise item
+        content = item if isinstance(item, str) else json.dumps(item)
+        return ChatResult(content, *self.usage, model="provider/model-v1")
+
+
+async def human_family(seed: _Seeder, *, prompt: str = "Fix the alembic head") -> tuple[str, str]:
+    """A human Claude root with one subagent, idle since 2026-09-20."""
+    root_ext = str(uuid.uuid4())
+    root = await seed.session(ext=root_ext)
+    child = await seed.session(ext=str(uuid.uuid4()), parent=root_ext, family=root_ext)
+    await seed.event(root, "user_message", m(0), c_user(prompt))
+    await seed.event(root, "assistant_message", m(1), c_assistant("Spawning a reviewer."))
+    await seed.event(
+        child,
+        "user_message",
+        m(2),
+        c_user("You are a reviewer. Check the migration chain.", isSidechain=True, agentId="a1"),
+    )
+    await seed.event(
+        child, "assistant_message", m(3), c_assistant("Two heads diverged.", isSidechain=True)
+    )
+    await seed.event(
+        root, "assistant_message", m(4), c_assistant("Fixed it because heads diverged.")
+    )
+    return root, child
+
+
+async def run(conn: asyncpg.Connection, client: Any, **kw: Any) -> dict[str, Any]:
+    kw.setdefault("idle_minutes", 120)
+    kw.setdefault("budget_tokens", BUDGET)
+    return await sdd.run_incremental(conn, client, **kw)
+
+
+async def digest(conn: asyncpg.Connection, root: str) -> asyncpg.Record | None:
+    return await conn.fetchrow(
+        "SELECT * FROM telemetry_session_digests WHERE family_root_session_id = $1::uuid", root
+    )
+
+
+async def test_digests_a_human_family_with_its_subagents(conn: asyncpg.Connection) -> None:
+    seed = _Seeder(conn)
+    root, child = await human_family(seed)
+    await conn.execute(
+        "INSERT INTO telemetry_session_prs (session_id, repo_owner, repo_name, pr_number, "
+        "source, confidence, first_seen_at) VALUES ($1::uuid, 'abhirupghosh', 'neura', "
+        "412, 'url', 'high', $2)",
+        child,
+        m(3),
+    )
+    await conn.execute(
+        "INSERT INTO telemetry_session_commits (session_id, short_sha, repo_full_name, branch, "
+        "first_seen_at) VALUES ($1::uuid, 'abc1234', 'abhirupghosh/neura', "
+        "'fix-head', $2)",
+        root,
+        m(4),
+    )
+    await project_all(conn)
+    client = FakeClient()
+
+    stats = await run(conn, client)
+
+    assert stats["status"] == "completed"
+    assert stats["digested"] == 1 and stats["failed"] == 0
+    (call,) = client.calls
+    # The family is one prompt: the root's prompt and the subagent's brief.
+    assert "Human: Fix the alembic head" in call["user"]
+    assert "Agent brief (subagent): You are a reviewer." in call["user"]
+    assert "abhirupghosh/neura#412 (high)" in call["user"]
+    row = await digest(conn, root)
+    assert row is not None
+    assert row["title"] == "Fix the stale alembic head in neura"
+    assert row["outcome"] == "shipped"
+    assert row["model"] == "provider/model-v1"
+    assert row["prompt_version"] == PROMPT_VERSION
+    assert row["redaction_version"] == REDACTION_VERSION
+    assert row["source_sessions"] == 2 and row["source_units"] == 5
+    assert row["source_watermark"] == m(4)
+    assert row["user_id"] == USER and row["visibility"] == "team"
+    assert (row["input_tokens"], row["output_tokens"]) == (1000, 200)
+    artifacts = json.loads(row["artifacts"])
+    assert artifacts["prs"] == [
+        {
+            "repo": "abhirupghosh/neura",
+            "number": 412,
+            "url": "https://github.com/abhirupghosh/neura/pull/412",
+            "confidence": "high",
+        }
+    ]
+    assert artifacts["commits"][0]["sha"] == "abc1234"
+    assert json.loads(row["decisions"])[0]["alternatives_rejected"] == ["merge revision"]
+    assert "## Gotchas" in row["summary_md"]
+    # The weighted tsv answers on the title.
+    found = await conn.fetchval(
+        "SELECT count(*) FROM telemetry_session_digests "
+        "WHERE tsv @@ websearch_to_tsquery('english', 'stale alembic')"
+    )
+    assert found == 1
+    # Spend landed in today's ledger.
+    _, spent = await sdd.spent_today(conn)
+    assert spent == 1200
+
+
+async def test_model_output_is_redacted_before_storage(conn: asyncpg.Connection) -> None:
+    seed = _Seeder(conn)
+    root, _ = await human_family(seed)
+    await project_all(conn)
+    leaky = answer(
+        gotchas=[{"symptom": f"auth failed with {GHP}", "cause": "expired", "fix": "rotate"}],
+        summary=f"Used token {GHP} to push.",
+    )
+    await run(conn, FakeClient(leaky))
+
+    row = await digest(conn, root)
+    assert row is not None
+    assert GHP not in row["gotchas"] and GHP not in row["summary_md"]
+    assert "[REDACTED:github_token]" in row["summary_md"]
+    assert row["redaction_hits"] >= 2
+
+
+async def test_headless_and_busy_families_are_not_digested(conn: asyncpg.Connection) -> None:
+    seed = _Seeder(conn)
+    # codex exec: its prompt is a script's brief, never a human unit.
+    headless = await seed.session(tool="codex", originator="codex_exec")
+    await seed.event(headless, "user_message", m(0), x_msg("user", "Review this diff"))
+    await seed.event(headless, "assistant_message", m(1), x_msg("assistant", "Looks fine."))
+    # A human-looking root the facts class as the Codex auto-approval reviewer.
+    guardian, _ = await human_family(seed, prompt="Approve this command?")
+    await conn.execute(
+        "INSERT INTO telemetry_prompt_quality_sessions (session_id, user_id, tool, "
+        "session_class, feature_rule_version) VALUES ($1::uuid, $2, 'claude', "
+        "'guardian_review', 'x')",
+        guardian,
+        USER,
+    )
+    # Still active: its last event is a minute ago.
+    busy, _ = await human_family(seed, prompt="Keep going")
+    await conn.execute(
+        "UPDATE telemetry_sessions SET last_event_at = now() - interval '1 minute' "
+        "WHERE id = $1::uuid",
+        busy,
+    )
+    await project_all(conn)
+    client = FakeClient()
+
+    stats = await run(conn, client)
+
+    assert stats["digested"] == 0 and client.calls == []
+    # Idle for 10 minutes: past a 5-minute threshold, not a 2-hour one.
+    await conn.execute(
+        "UPDATE telemetry_sessions SET last_event_at = now() - interval '10 minutes' "
+        "WHERE id = $1::uuid",
+        busy,
+    )
+    assert (await run(conn, client))["digested"] == 0
+    stats = await run(conn, client, idle_minutes=5)
+    assert stats["digested"] == 1
+    assert await digest(conn, busy) is not None
+    assert await digest(conn, headless) is None and await digest(conn, guardian) is None
+
+
+async def test_waits_for_the_projection_to_catch_up(conn: asyncpg.Connection) -> None:
+    seed = _Seeder(conn)
+    root, child = await human_family(seed)
+    await project_all(conn)
+    # An event the hourly projection has not reached yet.
+    await seed.event(child, "assistant_message", m(5), c_assistant("One more finding."))
+    client = FakeClient()
+
+    assert (await run(conn, client))["digested"] == 0
+    await project_all(conn)
+    assert (await run(conn, client))["digested"] == 1
+
+
+async def test_no_new_text_no_call_new_text_regenerates(conn: asyncpg.Connection) -> None:
+    seed = _Seeder(conn)
+    root, _ = await human_family(seed)
+    await project_all(conn)
+    client = FakeClient(answer(), answer(title="Fix the head and add a CI guard"))
+    await run(conn, client)
+    first = await digest(conn, root)
+    assert first is not None
+
+    # Nothing new: re-running (even a forced re-projection) spends nothing.
+    assert (await run(conn, client))["digested"] == 0
+    await project_all(conn, rebuild=True)
+    assert (await run(conn, client))["digested"] == 0
+    assert len(client.calls) == 1
+
+    # The family resumes, then goes idle again: one more digest.
+    await seed.event(root, "user_message", m(30), c_user("Also add a CI guard"))
+    await project_all(conn)
+    stats = await run(conn, client)
+    assert stats["digested"] == 1
+    second = await digest(conn, root)
+    assert second is not None
+    assert second["title"] == "Fix the head and add a CI guard"
+    assert second["source_units"] == first["source_units"] + 1
+    assert second["generated_at"] > first["generated_at"]
+
+
+async def test_late_subagent_counts_as_new_text(conn: asyncpg.Connection) -> None:
+    seed = _Seeder(conn)
+    root_ext = str(uuid.uuid4())
+    root = await seed.session(ext=root_ext)
+    await seed.event(root, "user_message", m(0), c_user("Investigate the flaky test"))
+    await seed.event(root, "assistant_message", m(9), c_assistant("Done."))
+    await project_all(conn)
+    client = FakeClient()
+    await run(conn, client)
+    # A subagent whose text is all *older* than the digest's watermark.
+    child = await seed.session(ext=str(uuid.uuid4()), parent=root_ext, family=root_ext)
+    await seed.event(
+        child, "user_message", m(1), c_user("You are a tester.", isSidechain=True, agentId="b")
+    )
+    await project_all(conn)
+
+    assert (await run(conn, client))["digested"] == 1
+    row = await digest(conn, root)
+    assert row is not None and row["source_sessions"] == 2
+
+
+async def test_failures_back_off_and_record_a_safe_reason(conn: asyncpg.Connection) -> None:
+    seed = _Seeder(conn)
+    root, _ = await human_family(seed)
+    await project_all(conn)
+    err = GatewayChatError("chat request rejected", status=400, error_type="invalid_request")
+    client = FakeClient(err)
+
+    stats = await run(conn, client)
+
+    assert stats["failed"] == 1 and stats["digested"] == 0
+    st = await conn.fetchrow(
+        "SELECT attempts, last_error, next_attempt_at > now() AS later "
+        "FROM telemetry_session_digest_state WHERE family_root_session_id = $1::uuid",
+        root,
+    )
+    assert st["attempts"] == 1 and st["later"] is True
+    assert st["last_error"] == "chat request rejected status=400 type=invalid_request"
+    # Backing off: the next run does not call the model for it.
+    await run(conn, client)
+    assert len(client.calls) == 1
+
+    # Once due, a success clears the failure row.
+    await conn.execute(
+        "UPDATE telemetry_session_digest_state SET next_attempt_at = now() - interval '1 second'"
+    )
+    client.answers = [answer()]
+    assert (await run(conn, client))["digested"] == 1
+    assert await conn.fetchval("SELECT count(*) FROM telemetry_session_digest_state") == 0
+
+
+async def test_unusable_answer_is_a_failure_and_its_tokens_count(
+    conn: asyncpg.Connection,
+) -> None:
+    seed = _Seeder(conn)
+    root, _ = await human_family(seed)
+    await project_all(conn)
+    client = FakeClient("I could not do that. secret: " + GHP, usage=(900, 50))
+
+    stats = await run(conn, client)
+
+    assert stats["failed"] == 1
+    assert await digest(conn, root) is None
+    reason = await conn.fetchval("SELECT last_error FROM telemetry_session_digest_state")
+    assert reason == "digest answer is not JSON"
+    assert (await sdd.spent_today(conn))[1] == 950
+
+
+async def test_token_budget_stops_before_the_call(conn: asyncpg.Connection) -> None:
+    seed = _Seeder(conn)
+    await human_family(seed)
+    await project_all(conn)
+    client = FakeClient()
+
+    stats = await run(conn, client, budget_tokens=100)
+
+    assert stats["status"] == "budget_exhausted"
+    assert client.calls == [] and stats["digested"] == 0
+    # Spend already recorded today counts against the cap.
+    await sdd.add_spend(conn, BUDGET)
+    assert (await run(conn, client))["status"] == "budget_exhausted"
+
+
+async def test_backfill_dry_run_writes_nothing(conn: asyncpg.Connection) -> None:
+    seed = _Seeder(conn)
+    await human_family(seed)
+    await human_family(seed, prompt="Second family")
+    await project_all(conn)
+
+    stats = await sdd.run_backfill(conn, None, idle_minutes=120, budget_tokens=BUDGET, dry_run=True)
+
+    assert stats["mode"] == "dry_run" and stats["planned"] == 2
+    assert stats["estimated_tokens"] > 0 and stats["digested"] == 0
+    assert await conn.fetchval("SELECT count(*) FROM telemetry_session_digests") == 0
+    assert (await sdd.spent_today(conn))[1] == 0
+
+    client = FakeClient()
+    stats = await sdd.run_backfill(conn, client, idle_minutes=120, budget_tokens=BUDGET, limit=1)
+    assert stats["digested"] == 1 and stats["limited"] is True
+    stats = await sdd.run_backfill(conn, client, idle_minutes=120, budget_tokens=BUDGET)
+    assert stats["digested"] == 1 and stats["limited"] is False
+    assert len(client.calls) == 2
+
+
+async def test_rescrub_and_orphans(conn: asyncpg.Connection) -> None:
+    seed = _Seeder(conn)
+    root, child = await human_family(seed)
+    other, _ = await human_family(seed, prompt="Another family")
+    await project_all(conn)
+    await run(conn, FakeClient())
+    # A digest stored under an older redactor, holding what the current one removes.
+    await conn.execute(
+        "UPDATE telemetry_session_digests SET redaction_version = '0', title = $2, "
+        "gotchas = $3::jsonb WHERE family_root_session_id = $1::uuid",
+        root,
+        f"Leaked {GHP}",
+        json.dumps([{"symptom": GHP, "cause": "", "fix": ""}]),
+    )
+    # The other family's root became somebody's child.
+    await conn.execute(
+        "UPDATE telemetry_session_text_state SET family_root_session_id = $2::uuid "
+        "WHERE session_id = $1::uuid",
+        other,
+        root,
+    )
+
+    stats = await run(conn, FakeClient())
+
+    assert stats["rescrubbed"] == 1 and stats["orphaned_deleted"] == 1
+    row = await digest(conn, root)
+    assert row is not None
+    assert row["redaction_version"] == REDACTION_VERSION
+    assert GHP not in row["title"] and GHP not in row["gotchas"]
+    assert await digest(conn, other) is None
+
+
+async def test_large_family_keeps_head_and_tail(
+    conn: asyncpg.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sdd, "MAX_FAMILY_UNITS", 4)
+    seed = _Seeder(conn)
+    root = await seed.session()
+    start: datetime = m(0)
+    for i in range(10):
+        await seed.event(root, "user_message", start + timedelta(minutes=i), c_user(f"step {i}"))
+    await project_all(conn)
+    family = await sdd.load_family(conn, root)
+
+    assert family is not None
+    assert [u.text for u in family.units] == ["step 0", "step 1", "step 8", "step 9"]
+    assert family.source_units == 10
+
+
+# ---------------------------------------------------------------- reads
+
+
+@pytest_asyncio.fixture
+async def repos(
+    conn: asyncpg.Connection,
+) -> AsyncIterator[tuple[TelemetrySessionTextRepository, TelemetrySessionDigestRepository]]:
+    """The real search / digest repositories on a pool over the same database."""
+    assert _DSN is not None
+    text_repo_module._coverage_cache.clear()
+    pool = await asyncpg.create_pool(
+        dsn=_DSN.replace("postgresql+asyncpg://", "postgresql://", 1), min_size=1, max_size=2
+    )
+    adapter = _DatabasePoolAdapter(pool)
+    try:
+        yield (
+            TelemetrySessionTextRepository(adapter),  # type: ignore[arg-type]
+            TelemetrySessionDigestRepository(adapter),  # type: ignore[arg-type]
+        )
+    finally:
+        await pool.close()
+        text_repo_module._coverage_cache.clear()
+
+
+async def test_search_ranks_families_with_their_digest(
+    conn: asyncpg.Connection, repos: tuple[Any, Any]
+) -> None:
+    text_repo, _ = repos
+    seed = _Seeder(conn)
+    plain, _ = await human_family(seed, prompt="Fix the alembic head on staging")
+    digested, _ = await human_family(seed, prompt="Fix the alembic head on prod")
+    concept, _ = await human_family(seed, prompt="Speed up the nightly job")
+    await project_all(conn)
+    await run(conn, FakeClient(), max_digests=3)
+    # Pin each family's digest: one names the query, one a concept no
+    # transcript used, the third has none.
+    for root, title in (
+        (digested, "Repair the alembic head after a branch merge"),
+        (concept, "Rebuild the telemetry flywheel cache"),
+    ):
+        await conn.execute(
+            "UPDATE telemetry_session_digests SET title = $2, goal = '', summary_md = $2 "
+            "WHERE family_root_session_id = $1::uuid",
+            root,
+            title,
+        )
+    await conn.execute(
+        "DELETE FROM telemetry_session_digests WHERE family_root_session_id = $1::uuid", plain
+    )
+    alembic_digest, flywheel = digested, concept
+
+    found = await text_repo.search_families(query="alembic head")
+
+    assert found.scan == "complete"
+    ids = [h.family_root_session_id for h in found.hits]
+    # Units match in every alembic family; the one whose digest also
+    # matches ranks first and is labelled by it.
+    assert ids[0] == alembic_digest
+    top = found.hits[0]
+    assert top.digest is not None and top.digest.matched
+    assert top.digest.title == "Repair the alembic head after a branch merge"
+    assert top.digest.highlights and top.matches
+
+    # A concept only the digest names: a hit with no unit matches.
+    found = await text_repo.search_families(query="flywheel")
+    (hit,) = found.hits
+    assert hit.family_root_session_id == flywheel
+    assert hit.matches == [] and hit.match_count == 0
+    assert hit.digest is not None and hit.digest.matched and "flywheel" in hit.digest.snippet
+    assert found.total == 1
+
+    # A speaker facet leaves digests out; an owner facet applies to them.
+    assert (
+        await text_repo.search_families(
+            query="flywheel", filters=FamilySearchFilters(speakers=("human",))
+        )
+    ).hits == []
+    assert (
+        await text_repo.search_families(
+            query="flywheel", filters=FamilySearchFilters(user_id="somebody-else")
+        )
+    ).hits == []
+    assert (
+        len(
+            (
+                await text_repo.search_families(
+                    query="flywheel", filters=FamilySearchFilters(user_id=USER)
+                )
+            ).hits
+        )
+        == 1
+    )
+
+    # A digest under an older redactor is not matched until re-scrubbed.
+    await conn.execute("UPDATE telemetry_session_digests SET redaction_version = '0'")
+    text_repo_module._coverage_cache.clear()
+    assert (await text_repo.search_families(query="flywheel")).hits == []
+    assert concept not in ids and plain in ids
+
+
+async def test_digest_repo_resolves_members_and_titles(
+    conn: asyncpg.Connection, repos: tuple[Any, Any]
+) -> None:
+    _, digest_repo = repos
+    seed = _Seeder(conn)
+    root, child = await human_family(seed)
+    lonely = await seed.session()
+    await project_all(conn)
+    await run(conn, FakeClient(answer(gotchas=[{"symptom": "s", "cause": "c", "fix": "f"}])))
+
+    by_child = await digest_repo.get_for_session(child)
+    assert by_child is not None
+    assert by_child["family_root_session_id"] == root
+    assert by_child["gotchas"] == [{"symptom": "s", "cause": "c", "fix": "f"}]
+    assert by_child["artifacts"]["prs"] == []
+    assert await digest_repo.get_for_session(lonely) is None
+    assert await digest_repo.titles_for([root, child, lonely]) == {
+        root: {"title": "Fix the stale alembic head in neura", "outcome": "shipped"}
+    }
+
+    # Read-time redaction of a row the re-scrub has not reached.
+    await conn.execute(
+        "UPDATE telemetry_session_digests SET redaction_version = '0', title = $1",
+        f"Rotated {GHP}",
+    )
+    stale = await digest_repo.get_for_session(root)
+    assert stale is not None and GHP not in stale["title"]
+    assert GHP not in (await digest_repo.titles_for([root]))[root]["title"]

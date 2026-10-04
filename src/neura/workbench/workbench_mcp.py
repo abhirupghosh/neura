@@ -35,8 +35,10 @@ Hosted artifacts (3): ``publish_artifact``, ``list_artifacts``,
 ``get_artifact`` — drop-in for Claude Code's hosted-HTML Artifact
 tool. Same store as ``/mcp/docs`` (share.neura.abhirupghosh.com).
 
-Transcripts (1): ``search_transcripts`` — full-text search over the team's
-coding-session text (redacted L1), by session family, with Neura URLs.
+Transcripts (2): ``search_transcripts`` — full-text search over the team's
+coding-session text (redacted L1) and family digests, by session family, with
+Neura URLs; ``get_session_digest`` — the digest (L2) of a session's family:
+goal, outcome, decisions, dead ends, gotchas, artifacts.
 
 Auth
 ----
@@ -325,6 +327,8 @@ def _transcript_repo_key(repo: str | None) -> str | None:
 
 
 _UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$")
+#: A session id anywhere in a string (a bare id or a ``/transcripts/<id>`` URL).
+_UUID_SEARCH_RE = re.compile(r"[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}")
 
 
 async def _resolve_transcript_owner(ctx: Any, user: str | None, *, caller_id: str) -> str | None:
@@ -1066,9 +1070,15 @@ on Neura (share.neura.abhirupghosh.com / `/d/{token}`).
   speaker?, since?, until?, has_pr?, days?)` — has anyone on the team
   done X before? Full-text (web-search syntax) over every user's coding
   sessions (Claude / Codex / Grok, all time): prompts, subagent briefs,
-  assistant text, compaction summaries — redacted, never tool output.
-  Returns session families with highlighted snippets, owner, repo and
+  assistant text, compaction summaries — redacted, never tool output —
+  plus each family's digest. Returns session families with their title
+  (the digest's when there is one), highlighted snippets, owner, repo and
   Neura URLs (family + each matching message).
+- `get_session_digest(session_id)` — the page a teammate would read
+  instead of the transcript: title, goal, outcome, decisions (and why),
+  dead ends, gotchas, follow-ups, PRs / commits / files. Any member of a
+  family (a subagent too) resolves to the family root. Use it on a
+  search hit before re-doing work someone already did.
 
 Public setup URL:
 https://api.neura.abhirupghosh.com/mcp/agent-workbench/setup
@@ -2616,10 +2626,15 @@ def _build_mcp() -> MCPServer:
             "team's coding sessions (Claude Code, Codex, Grok; every user, every "
             "host, all time). Searches the redacted natural language only — human "
             "prompts, subagent briefs, assistant text, compaction summaries, "
-            "reasoning — never tool output. Query syntax is web-search style: "
+            "reasoning — never tool output — and each family's digest (an "
+            "LLM-written summary: title, goal, decisions). Query syntax is web-search style: "
             'words are ANDed and stemmed, "quoted phrases", `or`, `-exclude`. '
             "Results are session families (a root session and its subagents) "
-            "ranked by best match, each with owner, repo, the family's Neura URL "
+            "ranked by best match, each with a title (the digest's when there is "
+            "one) and outcome, a digest block when the digest itself matched "
+            "(snippet + highlights; a family can match by its digest alone, with "
+            "no matches — call get_session_digest for the page), owner, repo, the "
+            "family's Neura URL "
             "and its best matches: snippet plus highlights ([offset, length] "
             "spans in UTF-16 code units — matching is stemmed, so the spans say "
             "which words matched), session_id, seq, is_root (the match is in the "
@@ -2737,7 +2752,17 @@ def _build_mcp() -> MCPServer:
             hits.append(
                 {
                     "family_root_session_id": hit.family_root_session_id,
-                    "title": session.first_prompt_preview,
+                    "title": session.digest_title or session.first_prompt_preview,
+                    "outcome": session.digest_outcome,
+                    "digest": (
+                        {
+                            "matched": hit.digest.matched,
+                            "snippet": hit.digest.snippet,
+                            "highlights": [[h.offset, h.length] for h in hit.digest.highlights],
+                        }
+                        if hit.digest is not None
+                        else None
+                    ),
                     "owner": session.owner_name,
                     "owner_user_id": session.user_id,
                     "tool": session.tool,
@@ -2796,6 +2821,100 @@ def _build_mcp() -> MCPServer:
                 found.indexed_through.isoformat() if found.indexed_through else None
             ),
             "capped": found.capped,
+        }
+
+    # ------------------------------------------------------------------
+    # Session digest — the family page (telemetry migration 025)
+    # ------------------------------------------------------------------
+
+    @mcp.tool(
+        name="get_session_digest",
+        title="Get session digest",
+        description=(
+            "The digest of a coding session's family (a root session and the "
+            "subagents it spawned): the page a teammate reads instead of the "
+            "transcript. Returns title, goal, outcome (shipped | partial | "
+            "abandoned | exploratory | unknown), summary_md, decisions [{what, "
+            "why, alternatives_rejected}], dead_ends [{tried, why_failed}], "
+            "gotchas [{symptom, cause, fix}], follow_ups, artifacts (repos, "
+            "branches, PRs with URLs, commits, files touched), owner, and the "
+            "family's Neura URL. session_id is any member's id (a search hit's "
+            "family_root_session_id or a match's session_id) or its Neura "
+            "transcript URL; a subagent resolves to its family. Redacted. "
+            "not_found when the family has no digest yet: digests are written "
+            "once a person's session has been idle for a while — read the "
+            "transcript (search_transcripts) instead. source_watermark is the "
+            "latest activity the digest covers. Requires a per-user bearer."
+        ),
+        annotations=_read_ann(title="Get session digest"),
+    )
+    @_tool("get_session_digest")
+    async def get_session_digest(session_id: str) -> dict[str, Any]:
+        from neura.server.api_telemetry import _owner_names
+
+        authorize_write_or_raise()
+        found = _UUID_SEARCH_RE.search(session_id or "")
+        if found is None:
+            raise MCPToolError(
+                category="client",
+                code="invalid_input",
+                message="session_id must be a session id or its Neura transcript URL.",
+            )
+        sid = found.group(0).lower()
+        ctx = _app_ctx()
+        digests = getattr(ctx, "telemetry_session_digest_repo", None) if ctx else None
+        sessions = getattr(ctx, "telemetry_session_repo", None) if ctx else None
+        if digests is None or sessions is None:
+            raise MCPToolError(
+                category="external",
+                code="telemetry_unavailable",
+                message="Session digests are not configured on this deployment.",
+                retry_after_s=5,
+            )
+        if not await sessions.get(sid):
+            raise MCPToolError(
+                category="client", code="not_found", message=f"No session with id={sid}."
+            )
+        row = await digests.get_for_session(sid)
+        if row is None:
+            raise MCPToolError(
+                category="client",
+                code="not_found",
+                message=(
+                    "This session's family has no digest yet (digests are written once "
+                    "a session has been idle for a while). Use search_transcripts or "
+                    "open the transcript instead."
+                ),
+            )
+        root = str(row["family_root_session_id"])
+        names = await _owner_names(ctx, [row.get("user_id")])
+        repo_owner, repo_name = row.get("repo_owner"), row.get("repo_name")
+
+        def iso(value: Any) -> str | None:
+            return value.isoformat() if value is not None else None
+
+        return {
+            "session_id": sid,
+            "family_root_session_id": root,
+            "title": row["title"],
+            "goal": row.get("goal") or "",
+            "outcome": row["outcome"],
+            "summary_md": row.get("summary_md") or "",
+            "decisions": row.get("decisions") or [],
+            "dead_ends": row.get("dead_ends") or [],
+            "gotchas": row.get("gotchas") or [],
+            "follow_ups": row.get("follow_ups") or [],
+            "artifacts": row.get("artifacts") or {},
+            "owner": names.get(str(row.get("user_id"))),
+            "owner_user_id": row.get("user_id"),
+            "tool": row.get("tool"),
+            "repo": f"{repo_owner}/{repo_name}" if repo_owner and repo_name else repo_name,
+            "branch": row.get("branch"),
+            "family_started_at": iso(row.get("family_started_at")),
+            "family_last_activity_at": iso(row.get("family_last_activity_at")),
+            "source_watermark": iso(row.get("source_watermark")),
+            "generated_at": iso(row.get("generated_at")),
+            "url": _transcript_url(root, kind=None, parent_external_id=None),
         }
 
     return mcp

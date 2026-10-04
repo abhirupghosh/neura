@@ -35,7 +35,7 @@ from neura.db.repositories.telemetry_session_text_repo import (
     window_snippet,
 )
 from neura.telemetry.payload_redaction import redact_payload
-from neura.telemetry.redaction import redact_text
+from neura.telemetry.redaction import REDACTION_VERSION, redact_text
 from neura.telemetry.session_text import RULE_VERSION
 
 GHP = "ghp_" + "aB3dE5fG7hI9jK1lM3nO5pQ7rS9tU1vW3xY5"
@@ -671,6 +671,85 @@ class TestFamilySearchProbe:
         repo = _ProbeRepo(nodes=2, indexable=True, ranking=[_ranked_row(candidates=cap)])
         found = await repo.search_families(query="alembic lock")
         assert (found.scan, found.capped) == ("complete", False)
+
+
+class TestFamilySearchDigests:
+    """Digests (telemetry migration 025) in the cross-session ranking."""
+
+    async def test_digest_only_family_has_no_unit_matches(self) -> None:
+        row = _ranked_row(
+            session_id=None,
+            seq=None,
+            headline=None,
+            match_count=0,
+            session_count=0,
+            digest_title="Rebuild the flywheel cache",
+            digest_outcome="partial",
+            digest_redaction_version=REDACTION_VERSION,
+            digest_headline=f"# Rebuild the {HL_START}flywheel{HL_STOP} cache **Outcome:** x",
+        )
+        repo = _ProbeRepo(nodes=1, indexable=True, ranking=[row])
+        found = await repo.search_families(query="flywheel")
+        (hit,) = found.hits
+        assert hit.matches == []
+        assert hit.digest is not None and hit.digest.matched
+        # Markdown marks are stripped before the spans are computed.
+        assert hit.digest.snippet == "Rebuild the flywheel cache Outcome: x"
+        assert hit.digest.highlights == [(12, 8)]
+
+    async def test_unmatched_digest_titles_the_hit_and_stale_titles_are_redacted(self) -> None:
+        row = _ranked_row(
+            digest_title=f"Rotate {GHP}",
+            digest_outcome="shipped",
+            digest_redaction_version="0",
+            digest_headline=None,
+        )
+        repo = _ProbeRepo(nodes=2, indexable=True, ranking=[row])
+        (hit,) = (await repo.search_families(query="alembic lock")).hits
+        assert hit.digest is not None and not hit.digest.matched
+        assert GHP not in hit.digest.title and hit.matches
+
+    async def test_ranking_reads_current_digests_and_a_speaker_facet_excludes_them(
+        self,
+    ) -> None:
+        repo = _ProbeRepo(nodes=2, indexable=True)
+        await repo.search_families(query="alembic lock")
+        sql, args = repo.statements[-1]
+        assert "telemetry_session_digests" in sql and "d.redaction_version = %s" in sql
+        assert REDACTION_VERSION in args
+        assert sql.count("%s") == len(args)
+        repo = _ProbeRepo(nodes=2, indexable=True)
+        await repo.search_families(
+            query="alembic lock",
+            filters=FamilySearchFilters(
+                speakers=("human",),
+                user_id="u",
+                repo_name="r",
+                branch="b",
+                tool="claude",
+                since=T0,
+                until=T0 + timedelta(days=1),
+                has_pr=True,
+            ),
+        )
+        sql, args = repo.statements[-1]
+        assert "FALSE" in sql
+        assert sql.count("%s") == len(args)
+
+    async def test_without_the_digest_table_units_still_rank(self) -> None:
+        class _NoDigests(_ProbeRepo):
+            async def _timed(self, statements, *, timeout_ms):  # type: ignore[override]
+                for query, _ in statements:
+                    if "telemetry_session_digests" in query:
+                        self.statements.append(statements[0])
+                        raise UndefinedTableError("relation does not exist")
+                return await super()._timed(statements, timeout_ms=timeout_ms)
+
+        repo = _NoDigests(nodes=2, indexable=True, ranking=[_ranked_row()])
+        found = await repo.search_families(query="alembic lock")
+        assert found.scan == "complete"
+        assert [h.family_root_session_id for h in found.hits] == ["f1"]
+        assert "telemetry_session_digests" not in repo.statements[-1][0]
 
 
 class TestSearchSlots:

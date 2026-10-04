@@ -150,6 +150,7 @@ class _FakeCtx:
         session_text: Any = None,
         sessions: Any = None,
         user_repo: Any = None,
+        digests: Any = None,
     ) -> None:
         self.db_pool = db_pool
         self.s3_storage = storage
@@ -157,6 +158,7 @@ class _FakeCtx:
         self.telemetry_event_repo = events
         self.telemetry_session_text_repo = session_text
         self.telemetry_session_repo = sessions
+        self.telemetry_session_digest_repo = digests
         self.user_repo = user_repo
         self.redis = None
 
@@ -189,9 +191,17 @@ def _user_auth(user_id: str = "user-1") -> dict[str, Any]:
 
 
 def _ctx(
-    *, db_rows=None, role="editor", events=None, session_text=None, sessions=None, user_repo=None
+    *,
+    db_rows=None,
+    role="editor",
+    events=None,
+    session_text=None,
+    sessions=None,
+    user_repo=None,
+    digests=None,
 ) -> _FakeCtx:
     return _FakeCtx(
+        digests=digests,
         db_pool=_FakeDbPool(db_rows),
         storage=_FakeStorage(),
         member_repo=_FakeMemberRepo(role),
@@ -715,3 +725,114 @@ async def test_search_transcripts_repo_round_trips_a_hit(mcp: Any) -> None:
             await fn(query="drogo", repo=value)
             f = text.search_families.await_args.kwargs["filters"]
             assert f.repo_name == "neura", value
+
+
+# ---------------------------------------------------------------------------
+# get_session_digest + digest titles in search (telemetry migration 025)
+# ---------------------------------------------------------------------------
+
+_ROOT = "11111111-2222-4333-8444-555555555555"
+_CHILD = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+
+
+def _digest_row() -> dict[str, Any]:
+    t0 = datetime(2026, 9, 20, 10, 0, tzinfo=UTC)
+    return {
+        "family_root_session_id": _ROOT,
+        "user_id": "user-2",
+        "tool": "claude",
+        "repo_owner": "abhirupghosh",
+        "repo_name": "neura",
+        "branch": "main",
+        "title": "Repair the alembic head",
+        "goal": "Unblock migrations",
+        "outcome": "shipped",
+        "summary_md": "# Repair the alembic head\n",
+        "decisions": [{"what": "rebase", "why": "two heads", "alternatives_rejected": []}],
+        "dead_ends": [],
+        "gotchas": [{"symptom": "two heads", "cause": "parallel work", "fix": "rebase"}],
+        "follow_ups": ["add a CI check"],
+        "artifacts": {"prs": [{"repo": "abhirupghosh/neura", "number": 412}]},
+        "source_watermark": t0,
+        "family_started_at": t0,
+        "family_last_activity_at": t0,
+        "generated_at": t0,
+    }
+
+
+async def test_get_session_digest_resolves_a_transcript_url(mcp: Any) -> None:
+    digests = AsyncMock()
+    digests.get_for_session.return_value = _digest_row()
+    sessions = AsyncMock()
+    sessions.get.return_value = {"id": _CHILD}
+    fn = _tool(mcp, "get_session_digest")
+    ctx = _ctx(digests=digests, sessions=sessions, user_repo=_users())
+    url = f"https://neura.abhirupghosh.com/transcripts/agents/{_CHILD.upper()}?seq=4"
+    with _install_scope(auth=_user_auth(), ctx=ctx):
+        result = await fn(session_id=url)
+    assert "error" not in result, result
+    digests.get_for_session.assert_awaited_once_with(_CHILD)
+    assert result["session_id"] == _CHILD
+    assert result["family_root_session_id"] == _ROOT
+    assert result["title"] == "Repair the alembic head"
+    assert result["owner"] == "Jordan"
+    assert result["repo"] == "abhirupghosh/neura"
+    assert result["gotchas"][0]["fix"] == "rebase"
+    assert result["artifacts"]["prs"][0]["number"] == 412
+    assert result["url"] == f"https://neura.abhirupghosh.com/transcripts/{_ROOT}"
+    assert result["generated_at"] == "2026-09-20T10:00:00+00:00"
+
+
+async def test_get_session_digest_errors(mcp: Any) -> None:
+    fn = _tool(mcp, "get_session_digest")
+    sessions = AsyncMock()
+    digests = AsyncMock()
+    ctx = _ctx(digests=digests, sessions=sessions)
+    with _install_scope(auth=_user_auth(), ctx=ctx):
+        bad = await fn(session_id="not-a-session")
+        sessions.get.return_value = None
+        missing = await fn(session_id=_ROOT)
+        sessions.get.return_value = {"id": _ROOT}
+        digests.get_for_session.return_value = None
+        pending = await fn(session_id=_ROOT)
+    assert bad["error"]["code"] == "invalid_input"
+    assert missing["error"]["code"] == "not_found"
+    assert pending["error"]["code"] == "not_found"
+    assert "no digest yet" in pending["error"]["message"]
+    with _install_scope(auth=_user_auth(), ctx=_ctx()):
+        unconfigured = await fn(session_id=_ROOT)
+    assert unconfigured["error"]["code"] == "telemetry_unavailable"
+
+
+async def test_get_session_digest_requires_a_user_bearer(mcp: Any) -> None:
+    fn = _tool(mcp, "get_session_digest")
+    with _install_scope(auth=None, ctx=_ctx(digests=AsyncMock(), sessions=AsyncMock())):
+        result = await fn(session_id=_ROOT)
+    assert "error" in result
+
+
+async def test_search_transcripts_titles_families_by_their_digest(mcp: Any) -> None:
+    from neura.db.repositories.telemetry_session_text_repo import FamilyDigest
+
+    found = _family_result()
+    found.hits[0].digest = FamilyDigest(
+        title="Repair the alembic head",
+        outcome="shipped",
+        matched=True,
+        snippet="Repair the alembic head",
+        highlights=[(11, 7)],
+    )
+    text = AsyncMock()
+    text.search_families.return_value = found
+    fn = _tool(mcp, "search_transcripts")
+    ctx = _ctx(session_text=text, sessions=_sessions_repo(), user_repo=_users())
+    with _install_scope(auth=_user_auth(), ctx=ctx):
+        result = await fn(query="alembic")
+    (hit,) = result["hits"]
+    assert hit["title"] == "Repair the alembic head"
+    assert hit["outcome"] == "shipped"
+    assert hit["digest"] == {
+        "matched": True,
+        "snippet": "Repair the alembic head",
+        "highlights": [[11, 7]],
+    }

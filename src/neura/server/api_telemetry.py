@@ -526,6 +526,11 @@ class SessionRow(BaseModel):
     # Display name of ``user_id`` (transcripts are team-readable, D2), from
     # the main DB's ``users``. None when it cannot be resolved.
     owner_name: str | None = None
+    # Title / outcome of the session family's digest (telemetry migration
+    # 025) when this session is a digested family root; None otherwise.
+    # Clients show the title in place of ``first_prompt_preview``.
+    digest_title: str | None = None
+    digest_outcome: str | None = None
     # Read-time canonical-repo enrichment (transcripts-repo-tying). Derived
     # from the cwd-based ``repo_name`` matched against the GitHub App's
     # accessible-repo registry. Additive + nullable: existing consumers
@@ -555,6 +560,9 @@ class SessionSummaryRow(BaseModel):
     # Optional so a row source predating them still validates.
     user_id: str | None = None
     owner_name: str | None = None
+    # Same digest label as ``SessionRow`` — see the note there.
+    digest_title: str | None = None
+    digest_outcome: str | None = None
     tool: str
     external_session_id: str
     started_at: datetime | None
@@ -624,15 +632,32 @@ class SessionFamilyMatch(BaseModel):
     parent_external_id: str | None = None
 
 
+class SessionFamilyDigest(BaseModel):
+    """The family's digest as a search hit shows it (telemetry migration 025).
+
+    ``title`` names the family whenever it has a digest. ``snippet`` /
+    ``highlights`` (UTF-16 code units) are set when the digest itself
+    matched the query (``matched``).
+    """
+
+    title: str
+    outcome: str
+    matched: bool = False
+    snippet: str | None = None
+    highlights: list[SearchHighlight] = Field(default_factory=list)
+
+
 class SessionMessageSearchHit(BaseModel):
     """One session FAMILY matching a cross-session search.
 
-    ``session`` is the family root (its subject is the family title until
-    digests add one); ``matches`` are its best-matching units, best first.
-    The flat ``event_id`` / ``seq`` / ``event_type`` / ``snippet`` fields
-    repeat the best match for clients that predate ``matches`` — note its
-    ``seq`` may belong to a subagent session, named by
-    ``matches[0].session_id``.
+    ``session`` is the family root; its ``digest_title`` (when the family has
+    a digest) is the family title, else its subject. ``matches`` are its
+    best-matching units, best first. The flat ``event_id`` / ``seq`` /
+    ``event_type`` / ``snippet`` fields repeat the best match for clients
+    that predate ``matches`` — note its ``seq`` may belong to a subagent
+    session, named by ``matches[0].session_id``. A family that matched only
+    in its digest has no ``matches``: its flat fields carry the digest
+    snippet, ``event_type="digest"`` and ``seq=-1`` (no event to jump to).
     """
 
     session: SessionSummaryRow
@@ -650,6 +675,7 @@ class SessionMessageSearchHit(BaseModel):
     session_count: int = 1
     rank: float = 0.0
     matches: list[SessionFamilyMatch] = Field(default_factory=list)
+    digest: SessionFamilyDigest | None = None
     hostname: str | None = None
 
 
@@ -803,6 +829,76 @@ class SessionEventSearchResponse(BaseModel):
     # or time bound and ``next_after_seq`` continues it — an empty page means
     # "nothing so far", not "nothing in the session".
     scan: SessionSearchScan = "skipped"
+
+
+class DigestDecision(BaseModel):
+    what: str
+    why: str = ""
+    alternatives_rejected: list[str] = Field(default_factory=list)
+
+
+class DigestDeadEnd(BaseModel):
+    tried: str
+    why_failed: str = ""
+
+
+class DigestGotcha(BaseModel):
+    symptom: str
+    cause: str = ""
+    fix: str = ""
+
+
+class DigestPullRequest(BaseModel):
+    repo: str
+    number: int
+    url: str
+    confidence: str = ""
+
+
+class DigestCommit(BaseModel):
+    sha: str
+    repo: str | None = None
+    branch: str | None = None
+
+
+class DigestArtifacts(BaseModel):
+    """What the family produced, from the fact tables (never from the model)."""
+
+    repos: list[str] = Field(default_factory=list)
+    branches: list[str] = Field(default_factory=list)
+    prs: list[DigestPullRequest] = Field(default_factory=list)
+    commits: list[DigestCommit] = Field(default_factory=list)
+    files_touched: list[str] = Field(default_factory=list)
+
+
+class SessionDigestResponse(BaseModel):
+    """The digest of a session's family (telemetry migration 025), redacted.
+
+    ``session_id`` is the session asked about; ``family_root_session_id`` the
+    root the digest is keyed by (``is_root`` when they are the same).
+    ``source_watermark`` is the latest activity the digest covers — the
+    family may have moved on since (it is re-digested once idle again).
+    """
+
+    session_id: str
+    family_root_session_id: str
+    is_root: bool
+    title: str
+    goal: str = ""
+    outcome: str
+    summary_md: str = ""
+    decisions: list[DigestDecision] = Field(default_factory=list)
+    dead_ends: list[DigestDeadEnd] = Field(default_factory=list)
+    gotchas: list[DigestGotcha] = Field(default_factory=list)
+    follow_ups: list[str] = Field(default_factory=list)
+    artifacts: DigestArtifacts = Field(default_factory=DigestArtifacts)
+    model: str
+    prompt_version: str
+    generated_at: datetime
+    source_watermark: datetime | None = None
+    source_sessions: int = 0
+    family_started_at: datetime | None = None
+    family_last_activity_at: datetime | None = None
 
 
 class SessionTreeNode(BaseModel):
@@ -1567,12 +1663,40 @@ def _session_subject(row: dict[str, Any]) -> str | None:
     return _SUBJECT_HEX64_RE.sub(_SUBJECT_HEX_MARKER, redact_text(subject))
 
 
+def _digest_label(
+    row: dict[str, Any], digests: dict[str, dict[str, str]] | None
+) -> dict[str, str | None]:
+    """``digest_title`` / ``digest_outcome`` for a row from a ``titles_for`` map."""
+    found = (digests or {}).get(str(row.get("id")))
+    if not found:
+        return {"digest_title": None, "digest_outcome": None}
+    return {"digest_title": found.get("title"), "digest_outcome": found.get("outcome")}
+
+
+async def _digest_titles(ctx: Any, session_ids: Any) -> dict[str, dict[str, str]]:
+    """``root id -> {title, outcome}`` for the listed sessions, best effort.
+
+    No digest repo wired (telemetry unconfigured, or an older context) means
+    no labels, never a failed read.
+    """
+    repo = getattr(ctx, "telemetry_session_digest_repo", None)
+    ids = [str(i) for i in session_ids if i]
+    if repo is None or not ids:
+        return {}
+    try:
+        return await repo.titles_for(ids)
+    except Exception:
+        log.warning("telemetry.digest_titles_failed", count=len(ids), exc_info=True)
+        return {}
+
+
 def _row_to_session(
     row: dict[str, Any],
     index: RegistryIndex | None = None,
     *,
     include_resume: bool = False,
     owner_names: dict[str, str] | None = None,
+    digests: dict[str, dict[str, str]] | None = None,
 ) -> SessionRow:
     """Project a session row → :class:`SessionRow`, optionally enriched.
 
@@ -1637,6 +1761,7 @@ def _row_to_session(
         first_speaker=row.get("first_speaker"),
         first_prompt_preview=_session_subject(row),
         owner_name=(owner_names or {}).get(str(row["user_id"])),
+        **_digest_label(row, digests),
         repo_full_name=repo_full_name,
         repo_owner_canonical=repo_owner_canonical,
         repo_matched=repo_matched,
@@ -1649,6 +1774,7 @@ def _row_to_session_summary(
     index: RegistryIndex | None = None,
     *,
     owner_names: dict[str, str] | None = None,
+    digests: dict[str, dict[str, str]] | None = None,
 ) -> SessionSummaryRow:
     """Project a session row → :class:`SessionSummaryRow`, optionally enriched.
 
@@ -1677,6 +1803,7 @@ def _row_to_session_summary(
         id=str(row["id"]),
         user_id=str(owner_id) if owner_id else None,
         owner_name=(owner_names or {}).get(str(owner_id)) if owner_id else None,
+        **_digest_label(row, digests),
         tool=row["tool"],
         external_session_id=row["external_session_id"],
         started_at=row.get("started_at"),
@@ -3729,10 +3856,13 @@ async def list_sessions(
     # The index is cached (Redis, else in-process LRU) and never raises.
     index = await _build_repo_registry_index(request)
     names = await _owner_names(_ctx(request), (r.get("user_id") for r in page))
+    digests = await _digest_titles(_ctx(request), (r.get("id") for r in page))
     if view == "summary":
-        sessions = [_row_to_session_summary(r, index, owner_names=names) for r in page]
+        sessions = [
+            _row_to_session_summary(r, index, owner_names=names, digests=digests) for r in page
+        ]
     else:
-        sessions = [_row_to_session(r, index, owner_names=names) for r in page]
+        sessions = [_row_to_session(r, index, owner_names=names, digests=digests) for r in page]
 
     body = SessionListResponse(
         sessions=sessions,
@@ -3874,29 +4004,63 @@ async def search_session_families(
                     parent_external_id=session_row.get("parent_external_id"),
                 )
             )
+        digest = (
+            SessionFamilyDigest(
+                title=hit.digest.title,
+                outcome=hit.digest.outcome,
+                matched=hit.digest.matched,
+                snippet=hit.digest.snippet or None,
+                highlights=[SearchHighlight(offset=o, length=n) for o, n in hit.digest.highlights],
+            )
+            if hit.digest is not None
+            else None
+        )
         # The root labels the family. A root that is gone (purged) falls back
         # to the best match's session rather than dropping a real hit.
         root = by_id.get(hit.family_root_session_id)
         if root is None and matches:
             root = by_id.get(matches[0].session_id)
-        if root is None or not matches:
+        if root is None or not (matches or (digest is not None and digest.matched)):
             continue
-        best = matches[0]
+        labels = (
+            {str(root["id"]): {"title": digest.title, "outcome": digest.outcome}}
+            if digest is not None and str(root["id"]) == hit.family_root_session_id
+            else None
+        )
+        summary = _row_to_session_summary(root, index, owner_names=names, digests=labels)
+        if matches:
+            best = matches[0]
+            flat: dict[str, Any] = {
+                "event_id": best.event_id,
+                "seq": best.seq,
+                "event_type": _speaker_event_type(best.speaker),
+                "speaker": best.speaker,
+                "occurred_at": best.occurred_at,
+                "snippet": best.snippet,
+                "highlights": best.highlights,
+            }
+        else:
+            # Only the digest matched: no event to point at.
+            assert digest is not None
+            flat = {
+                "event_id": None,
+                "seq": -1,
+                "event_type": "digest",
+                "speaker": None,
+                "occurred_at": hit.last_match_at,
+                "snippet": digest.snippet or digest.title,
+                "highlights": digest.highlights,
+            }
         hits.append(
             SessionMessageSearchHit(
-                session=_row_to_session_summary(root, index, owner_names=names),
+                session=summary,
                 family_root_session_id=hit.family_root_session_id,
-                event_id=best.event_id,
-                seq=best.seq,
-                event_type=_speaker_event_type(best.speaker),
-                speaker=best.speaker,
-                occurred_at=best.occurred_at,
-                snippet=best.snippet,
-                highlights=best.highlights,
+                **flat,
                 match_count=hit.match_count,
                 session_count=hit.session_count,
                 rank=hit.best_rank,
                 matches=matches,
+                digest=digest,
                 hostname=root.get("hostname"),
             )
         )
@@ -4088,7 +4252,39 @@ async def get_session(
 ) -> SessionRow:
     session_row = await _readable_session(request, session_id)
     names = await _owner_names(_ctx(request), [session_row.get("user_id")])
-    return _row_to_session(session_row, include_resume=True, owner_names=names)
+    digests = await _digest_titles(_ctx(request), [session_row.get("id")])
+    return _row_to_session(session_row, include_resume=True, owner_names=names, digests=digests)
+
+
+@telemetry_read_router.get(
+    "/sessions/{session_id}/digest",
+    response_model=SessionDigestResponse,
+    summary="The digest of a session's family (any team member's), resolved to the root.",
+)
+async def get_session_digest(request: Request, session_id: str) -> SessionDigestResponse:
+    """The LLM-written page for the family ``session_id`` belongs to.
+
+    Any member (a subagent included) resolves to the family root. 404 when
+    the session is unknown or its family has no digest yet — digests are
+    written once a human family has been idle for a while, and only where
+    ``TELEMETRY_DIGESTS_ENABLED`` is on.
+    """
+    await _readable_session(request, session_id)
+    repo = getattr(_ctx(request), "telemetry_session_digest_repo", None)
+    if repo is None:
+        raise HTTPException(503, "Session digests are not available")
+    row = await repo.get_for_session(session_id)
+    if row is None:
+        raise HTTPException(404, "No digest for this session yet")
+    root = str(row["family_root_session_id"])
+    return SessionDigestResponse.model_validate(
+        {
+            **row,
+            "session_id": session_id,
+            "family_root_session_id": root,
+            "is_root": root == session_id,
+        }
+    )
 
 
 @telemetry_read_router.get(

@@ -51,7 +51,7 @@ def mcp(patched_pools: Any, _no_fanout: Any) -> Any:
 # ===========================================================================
 
 
-def test_tool_surface_is_23(mcp: Any) -> None:
+def test_tool_surface_is_24(mcp: Any) -> None:
     names = sorted(t.name for t in mcp._tool_manager.list_tools())
     assert names == sorted(
         [
@@ -78,6 +78,7 @@ def test_tool_surface_is_23(mcp: Any) -> None:
             "list_artifacts",
             "get_artifact",
             "search_transcripts",
+            "get_session_digest",
         ]
     )
 
@@ -96,6 +97,7 @@ def test_tools_use_spec_annotations(mcp: Any) -> None:
         "list_artifacts",
         "get_artifact",
         "search_transcripts",
+        "get_session_digest",
     }
     for name, tool in tools.items():
         ann = tool.annotations

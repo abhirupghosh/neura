@@ -74,7 +74,7 @@ or migration:
 
 | Server | Endpoint | Backing store | Purpose |
 |---|---|---|---|
-| agent-workbench | `POST /mcp/agent-workbench` | Postgres + R2 | 23 tools — claim, evidence, learnings, ask-user, knowledge, artifacts, transcripts |
+| agent-workbench | `POST /mcp/agent-workbench` | Postgres + R2 | 24 tools — claim, evidence, learnings, ask-user, knowledge, artifacts, transcripts, session digests |
 | todo | `POST /mcp/todo` | main app Postgres | 5 owner-scoped to-do tools |
 | docs | `POST /mcp/docs` | main app Postgres + object storage | 5 hosted-document tools |
 
