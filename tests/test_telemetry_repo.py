@@ -67,6 +67,7 @@ from neura.db.repositories.telemetry_repo import (
     _roll_up_children_clause,
     unattributed_clause,
 )
+from neura.telemetry.chat_network import session_identity_from_payloads
 from neura.telemetry.repo_catalog import (
     canonical_name_sql,
     canonicalize,
@@ -1076,6 +1077,114 @@ class TestSessionListRollUpAgainstPostgres:
         assert "workspace" not in rollup
         # …while the parent's own repo still folds its in-repo children away.
         assert rollup["neura"]["root_session_count"] == 1
+
+
+@requires_db
+class TestWorkflowRunKindAgainstPostgres:
+    """Claude ``wf_<id>`` runs: ingest upgrades them, the human list leaves them out."""
+
+    _JOURNAL = (
+        {"type": "launched"},
+        {"type": "started", "key": "v2:59f1", "agentId": "acaefc5d3f2b4404d"},
+        {"type": "result", "key": "v2:59f1", "agentId": "acaefc5d3f2b4404d", "result": "ok"},
+    )
+
+    @pytest_asyncio.fixture(autouse=True)
+    async def _fact_table(self, pool: asyncpg.Pool) -> AsyncIterator[None]:
+        async with _fact_sessions_stub(pool):
+            yield
+
+    async def test_ingest_upgrades_a_stored_human_root_and_never_downgrades(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        _devices, sessions, _events = repos
+        user_id = await _seed_user(pool)
+        t0 = datetime(2026, 10, 5, 9, 0, tzinfo=UTC)
+        # What the previous release stored for a journal batch.
+        legacy = {"kind": "human_root"}
+        await sessions.upsert(
+            user_id=user_id,
+            tool="claude",
+            external_session_id="wf_1",
+            last_event_at=t0,
+            identity=legacy,
+        )
+        # The next journal batch, classified by this release.
+        row = await sessions.upsert(
+            user_id=user_id,
+            tool="claude",
+            external_session_id="wf_1",
+            last_event_at=t0 + timedelta(minutes=1),
+            identity=session_identity_from_payloads(
+                list(self._JOURNAL), atomic_id="wf_1", tool="claude"
+            ),
+        )
+        assert row["kind"] == "workflow_run"
+        # A release still writing the old classification cannot lower it.
+        row = await sessions.upsert(
+            user_id=user_id,
+            tool="claude",
+            external_session_id="wf_1",
+            last_event_at=t0 + timedelta(minutes=2),
+            identity=legacy,
+        )
+        assert row["kind"] == "workflow_run"
+
+    async def test_rolled_up_list_and_repo_counts_leave_workflow_runs_out(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        _devices, sessions, _events = repos
+        user_id = await _seed_user(pool)
+        t0 = datetime(2026, 10, 5, 9, 0, tzinfo=UTC)
+
+        async def upsert(ext: str, **identity: str) -> None:
+            await sessions.upsert(
+                user_id=user_id,
+                tool=identity.pop("tool", "claude"),
+                external_session_id=ext,
+                last_event_at=t0,
+                identity=identity,
+            )
+
+        # A person's session with no repository (the "unattributed" bucket) ...
+        await upsert("bed5f243-bc78-4ac4-81eb-f9514597b3eb", kind="human_root")
+        # ... the workflow run it launched, which names no parent and no repo ...
+        await upsert("wf_1", kind="workflow_run")
+        # ... a Grok workflow agent that names the run as its parent ...
+        await upsert("g-agent", kind="workflow_agent", parent_external_id="wf_g", tool="grok")
+        await upsert("wf_g", kind="workflow_run", tool="grok")
+        # ... and an orphaned human-root row nothing else claims.
+        await upsert("orphan", kind="human_root", parent_external_id="never-ingested")
+
+        rolled = await sessions.list_for_user(user_id=user_id, roll_up_children=True)
+        assert sorted(r["external_session_id"] for r in rolled) == [
+            "bed5f243-bc78-4ac4-81eb-f9514597b3eb",
+            "orphan",
+        ]
+        unattributed = await sessions.list_for_user(
+            user_id=user_id, repo_name_is_null=True, roll_up_children=True
+        )
+        assert len(unattributed) == 2
+
+        rollup = {r["repo_key"]: r for r in await sessions.list_repos_for_user(user_id=user_id)}
+        assert rollup["__none__"]["root_session_count"] == len(unattributed) == 2
+        assert rollup["__none__"]["session_count"] == 5
+
+        # "Show subagent runs" still lists every one of them.
+        everything = await sessions.list_for_user(user_id=user_id)
+        assert len(everything) == 5
 
 
 @requires_db
