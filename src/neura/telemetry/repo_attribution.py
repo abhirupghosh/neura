@@ -101,9 +101,12 @@ TOUCHED_INSTRUCTIONS = (
 #: sweeps them over a saved evaluation). v2 raises both over v1's 0.6 / 0.75:
 #: the families jev fills are the ones with no path or git evidence, which the
 #: v1 evaluation's *blind* mode models (74 % precision when decided at 0.6),
-#: and a wrong secondary is worse than a missing one.
-PRIMARY_MIN_P = 0.7
-SECONDARY_MIN_P = 0.85
+#: and a wrong secondary is worse than a missing one. Both set to 0.95 from the
+#: v3 prod sweep (2026-10-05, 200 git-attributed families): with evidence,
+#: primary precision 98.3 % and multi-repo 97.8 %; text-only (blind) 89.0 % and
+#: 73.6 % — the highest precision the sweep measured on either mode.
+PRIMARY_MIN_P = 0.95
+SECONDARY_MIN_P = 0.95
 #: Thresholds ``--evaluate`` / ``--rescore`` report precision and recall at.
 SWEEP_THRESHOLDS = (0.6, 0.7, 0.8, 0.9, 0.95)
 

@@ -84,12 +84,14 @@ def test_rescore_reads_a_saved_run_without_a_database(
     saved = tmp_path / "eval.json"
     saved.write_text(json.dumps({"families": [_row(0.82, 0.8)]}))
 
-    code = script.main_exit_code(["--rescore", str(saved), "--secondary-min-p", "0.75"])
+    code = script.main_exit_code(
+        ["--rescore", str(saved), "--primary-min-p", "0.7", "--secondary-min-p", "0.75"]
+    )
 
     report = json.loads(capsys.readouterr().out)
     assert code == 0
     assert report["mode"] == "rescore"
-    assert report["thresholds"] == {"primary_min_p": ra.PRIMARY_MIN_P, "secondary_min_p": 0.75}
+    assert report["thresholds"] == {"primary_min_p": 0.7, "secondary_min_p": 0.75}
     assert report["full"]["primary_decided_precision"] == 1.0
     assert report["full"]["multi_repo_recall"] == 1.0
     assert report["blind"]["families"] == 0  # the failed call is not scored

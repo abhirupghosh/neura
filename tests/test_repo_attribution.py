@@ -373,7 +373,7 @@ def candidates() -> list[ra.Candidate]:
 
 
 def test_thresholds() -> None:
-    assert (ra.PRIMARY_MIN_P, ra.SECONDARY_MIN_P) == (0.7, 0.85)
+    assert (ra.PRIMARY_MIN_P, ra.SECONDARY_MIN_P) == (0.95, 0.95)
     assert ra.SWEEP_THRESHOLDS == (0.6, 0.7, 0.8, 0.9, 0.95)
 
 
@@ -415,9 +415,14 @@ def answers(probs: dict[str, float], touched: dict[str, float], choice: str | No
     return out
 
 
+def _decide(*args: object) -> ra.Decision:
+    """The decision rule at fixed thresholds, so these cases do not move with the tuned defaults."""
+    return ra.decide(*args, primary_min_p=0.7, secondary_min_p=0.85)  # type: ignore[arg-type]
+
+
 class TestDecide:
     def test_primary_above_threshold_and_secondaries_exclude_it(self) -> None:
-        d = ra.decide(
+        d = _decide(
             answers(
                 {"abhirupghosh/neura": 0.82, "none": 0.1},
                 {
@@ -431,7 +436,7 @@ class TestDecide:
         assert d.primary is not None and d.primary.key == "neura"
         assert d.primary_probability == pytest.approx(0.82)
         assert [(r.key, p) for r, p in d.secondaries] == [("neura-frontend", 0.9)]
-        assert d.as_record()["primary_min_p"] == ra.PRIMARY_MIN_P
+        assert d.as_record()["primary_min_p"] == 0.7
         assert [r.key for r in d.repos()] == ["neura", "neura-frontend"]
 
     def test_thresholds_can_be_overridden(self) -> None:
@@ -448,14 +453,12 @@ class TestDecide:
         assert loose.as_record()["secondary_min_p"] == 0.75
 
     def test_below_threshold_or_none_means_no_primary(self) -> None:
-        low = ra.decide(
+        low = _decide(
             answers({"abhirupghosh/neura": 0.65, "none": 0.35}, {}), candidates()
         )
         assert low.primary is None and low.top_label == "abhirupghosh/neura"
         assert low.top_probability == pytest.approx(0.65)
-        none = ra.decide(
-            answers({"none": 0.9, "scratchpad": 0.1}, {"scratchpad": 0.9}), candidates()
-        )
+        none = _decide(answers({"none": 0.9, "scratchpad": 0.1}, {"scratchpad": 0.9}), candidates())
         assert none.primary is None and none.top_label == "none"
         # Secondaries still count without a primary.
         assert [r.key for r, _ in none.secondaries] == ["scratchpad"]
@@ -465,7 +468,7 @@ class TestDecide:
         assert d.primary is not None and d.primary.key == "scratchpad"
 
     def test_ignores_unasked_labels_and_bad_probabilities(self) -> None:
-        d = ra.decide(
+        d = _decide(
             answers(
                 {"abhirupghosh/other": 0.99, "scratchpad": 0.7, "none": True},  # type: ignore[dict-item]
                 {"scratchpad": 1.7, "abhirupghosh/neura-frontend": "high"},  # type: ignore[dict-item]
