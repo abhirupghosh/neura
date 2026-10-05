@@ -34,7 +34,7 @@ concurrency:
 
 jobs:
   hookdeck-connection:
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-2vcpu-ubuntu-2404-arm
     # The script waits out Railway provisioning (up to ~10 min per wait); this
     # caps the pathological case (hung API calls stacking on the sleeps).
     timeout-minutes: 30
