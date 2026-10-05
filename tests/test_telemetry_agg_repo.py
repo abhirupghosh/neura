@@ -633,6 +633,51 @@ async def test_org_scope_returns_every_user(
 
 @_requires_dsn
 @pytest.mark.asyncio
+async def test_catalog_repo_filter_counts_every_spelling(
+    pool: asyncpg.Pool,
+    repo: TelemetryAggregateRepository,
+) -> None:
+    """Review finding: ``/repos`` offers the catalog name, facts keep ingest's spelling.
+
+    ``platform`` must count facts stamped ``neura-worktrees`` / ``pepper``;
+    a key outside the catalog stays an exact match.
+    """
+    user_id = f"itest-catalog-{uuid.uuid4().hex[:8]}"
+    t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
+    try:
+        for name in ("platform", "neura-worktrees", "pepper", "workspace"):
+            sid = await _seed_session(pool, user_id=user_id, repo_name=name)
+            await _seed_event(
+                pool,
+                session_id=sid,
+                user_id=user_id,
+                repo_name=name,
+                occurred_at=t0,
+                event_type="user_message",
+            )
+        await _refresh_all(pool)
+
+        async def sessions(key: str) -> int:
+            rows, _ = await repo.query(
+                kind="sessions",
+                bucket="hour",
+                from_=t0,
+                to=t0 + timedelta(hours=1),
+                user_id=user_id,
+                repo_name=key,
+                group_by="none",
+                limit=100,
+            )
+            return sum(int(r["sessions"]) for r in rows)
+
+        assert await sessions("platform") == 3
+        assert await sessions("workspace") == 1
+    finally:
+        await _cleanup_user(pool, user_id)
+
+
+@_requires_dsn
+@pytest.mark.asyncio
 async def test_truncation_boundary_keeps_the_newest_buckets(
     pool: asyncpg.Pool,
     repo: TelemetryAggregateRepository,

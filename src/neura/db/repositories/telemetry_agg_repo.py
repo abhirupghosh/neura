@@ -42,6 +42,7 @@ from typing import Any, Literal
 
 from neura.db.repositories.base import BaseRepository
 from neura.db.repositories.telemetry_repo import _is_query_canceled
+from neura.telemetry.repo_catalog import canonicalize, matches_repo_sql
 
 # Ceiling for the two vendor-drift scans on ``/health``.
 #
@@ -262,9 +263,13 @@ class TelemetryAggregateRepository(BaseRepository):
            means the route layer resolved an org-wide scope
            (``scope=org`` + admin), so no ``user_id`` predicate is
            emitted at all and rows for every user survive.
-        4. ``repo_name`` (text or NULL) — when non-None we add an ``=
-           %s`` clause; when None we add no clause so rows with
-           ``repo_name IS NULL`` survive the filter.
+        4. ``repo_name`` (text or NULL) — when non-None we add a
+           clause; when None we add no clause so rows with
+           ``repo_name IS NULL`` survive the filter. A catalog
+           repository (the ``/repos`` facet keys) matches every
+           spelling facts carry for it (``pepper``,
+           ``neura-worktrees``) with no bind argument; any other
+           key is an exact ``= %s`` match.
         5. ``limit + 1`` (int) — the probe row, see above.
         """
         spec = self.spec(kind)
@@ -319,8 +324,14 @@ class TelemetryAggregateRepository(BaseRepository):
             where_parts.append("user_id = %s")
             args.append(user_id)
         if repo_name is not None:
-            where_parts.append("repo_name = %s")
-            args.append(repo_name)
+            # The same rule as ``repo_key_clause``: facts keep the spelling
+            # ingest stamped, the facet offers the catalog name.
+            ref = canonicalize(None, repo_name)
+            if ref is not None:
+                where_parts.append(matches_repo_sql("repo_name", ref))
+            else:
+                where_parts.append("repo_name = %s")
+                args.append(repo_name)
 
         sql = (
             f"SELECT {', '.join(select_parts)} "

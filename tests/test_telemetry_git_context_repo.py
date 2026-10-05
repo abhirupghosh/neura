@@ -1369,3 +1369,60 @@ class TestSweepCompareAndSwap:
         )
         assert (result.written, result.lost_rank) == (0, 1)
         assert await _attribution(pool, sid) == ("org", "sub", "git_context")
+
+
+@requires_db
+class TestNormalizeKeepsGitsSpelling:
+    @pytest.mark.parametrize("via", ["cwd", "touched_path"])
+    async def test_a_spelling_a_host_root_carries_is_not_renamed_back_and_forth(
+        self, pool: asyncpg.Pool, repos: _Repos, via: str
+    ) -> None:
+        """Review finding: normalization and ingest renamed an old clone's session forever.
+
+        A clone whose remote is still ``abhirupghosh/pepper``: normalization
+        moved the session onto ``platform``, the next batch's git-context
+        correction (or verified touch) wrote ``pepper`` back and re-stamped
+        every fact, hour after hour.
+        """
+        from neura.telemetry.repo_attribution_derivation import run_normalize_steps
+
+        user = _user()
+        root = "/home/dev/code/pepper"
+        await repos.contexts.upsert_many(
+            user_id=user,
+            hostname=HOST,
+            entries=[
+                _entry(
+                    root,
+                    remote="https://github.com/abhirupghosh/pepper.git",
+                    name="pepper",
+                    kind=via,
+                )
+            ],
+        )
+        sid = await _session(repos, user, f"s-pepper-{via}")
+        await pool.execute(
+            "UPDATE telemetry_sessions SET cwd = '/home/dev/code' WHERE id = $1::uuid", sid
+        )
+
+        def batch(key: str) -> EventInput:
+            if via == "cwd":
+                return _ev(sid, key, {"cwd": f"{root}/src"})
+            return _ev(
+                sid,
+                key,
+                {"cwd": "/home/dev/code", **_read_payload(f"{root}/app.py")},
+                type="tool_call",
+            )
+
+        await repos.events.insert_batch([batch("k0")])
+        source = "git_context" if via == "cwd" else "file_paths"
+        assert await _attribution(pool, sid) == ("abhirupghosh", "pepper", source)
+
+        async with pool.acquire() as conn:
+            normalized = await run_normalize_steps(conn)
+
+        assert normalized.sessions == 0
+        await repos.events.insert_batch([batch("k1")])
+        assert await _attribution(pool, sid) == ("abhirupghosh", "pepper", source)
+        assert await _facts(pool, sid) == {"pepper"}

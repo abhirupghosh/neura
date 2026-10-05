@@ -1346,3 +1346,115 @@ async def test_sql_twins_agree_with_canonicalize(conn: asyncpg.Connection) -> No
         f"SELECT {repo_catalog.canonical_name_sql('NULL::text')} IS NULL "
         f"AND NOT {repo_catalog.is_canonical_sql('NULL::text')}"
     )
+
+
+# ---------------------------------------------------------------- review fixes
+
+
+async def test_normalize_hands_a_jev_secondary_to_the_observed_row(
+    conn: asyncpg.Connection,
+) -> None:
+    """Review finding: the fold dropped a ``path_prefix`` row when jev held the name.
+
+    The copy hit the ``jev`` secondary and did nothing, the drop deleted the
+    observation, and the next re-inference (which deletes every ``jev`` row)
+    left the session without a repository it provably touched.
+    """
+    seed = _Seeder(conn)
+    await history(seed, conn)
+    root, (child,) = await family(seed)
+    await attribute(conn, root, NEURA, "git_remote")
+    await attribute(conn, child, NEURA, "git_remote")
+    await project_all(conn)
+    await run(conn, FakeJev(answer(NEURA, 0.9, platform=0.9)))
+    assert (await fanout(conn, root))["platform"] == ("secondary", "jev", 0.9)
+    await conn.execute(
+        "INSERT INTO telemetry_session_repos (session_id, repo_owner, repo_name, role, source) "
+        "VALUES ($1::uuid, '', 'neura-worktrees', 'extra', 'path_prefix')",
+        root,
+    )
+
+    stats = await rad.run_normalize(conn)
+
+    assert stats["rows_folded"] == 1
+    fan = await fanout(conn, root)
+    assert "neura-worktrees" not in fan
+    assert fan["platform"] == ("extra", "path_prefix", None)
+    # New text; jev no longer sees the second repository. The observation stays.
+    await seed.event(root, "user_message", m(9), c_user("Also bump the jev client"))
+    await project_all(conn)
+    await run(conn, FakeJev(answer(NEURA, 0.9)))
+    assert (await fanout(conn, root))["platform"] == ("extra", "path_prefix", None)
+
+
+async def test_a_touched_path_a_host_root_names_is_not_a_slot(
+    conn: asyncpg.Connection,
+) -> None:
+    """Review finding: jev replaced a git-verified touched-path repo outside the catalog.
+
+    Ingest and the sweep store a touch verified against the host's git roots
+    as ``file_paths``; jev's answer over it was written straight back by the
+    next batch, so the session alternated.
+    """
+    seed = _Seeder(conn)
+    await history(seed, conn)
+    root, (child,) = await family(seed)
+    await attribute(conn, root, NEURA, "git_remote")
+    await attribute(conn, child, "acme/widgets", "file_paths")
+    device = await conn.fetchval(
+        "INSERT INTO telemetry_devices (user_id, hostname) VALUES ($1, 'lap') RETURNING id", USER
+    )
+    await conn.execute(
+        "UPDATE telemetry_sessions SET device_id = $2 WHERE id = $1::uuid", child, device
+    )
+    await conn.execute(
+        "INSERT INTO telemetry_git_contexts (user_id, hostname, root_path, kind, repo_owner, "
+        "repo_name) VALUES ($1, 'lap', '/code/widgets', 'touched_path', 'acme', 'widgets')",
+        USER,
+    )
+    await project_all(conn)
+
+    assert (await rad.noncanonical_report(conn))["eligible_for_jev"] == 0
+    await run(conn, FakeJev(answer(FRONTEND, 0.9)))
+
+    assert tuple(await session(conn, child)) == ("acme", "widgets", "file_paths")
+    decision = json.loads((await inference(conn, root))["decision"])
+    assert decision["replaced"] == []
+
+
+async def test_repo_space_raw_event_fallback_matches_every_spelling(
+    conn: asyncpg.Connection,
+) -> None:
+    """Review finding: the raw-events fallback matched only the stored spelling.
+
+    ``get_repo_space`` passes the catalog name, so a session stored as
+    ``neura-worktrees`` with no fact rows showed an empty space.
+    """
+    seed = _Seeder(conn)
+    sid = await seed.session()
+    await attribute(conn, sid, "neura-worktrees", "cwd_heuristic")
+    cwd = "/code/neura-worktrees/fix"
+    await seed.event(
+        sid,
+        "assistant_message",
+        m(1),
+        {
+            "type": "assistant",
+            "cwd": cwd,
+            "message": {
+                "content": [
+                    {"type": "tool_use", "name": "Read", "input": {"file_path": f"{cwd}/app.py"}}
+                ]
+            },
+        },
+    )
+    assert _DSN is not None
+    pool = await asyncpg.create_pool(
+        _DSN.replace("postgresql+asyncpg://", "postgresql://", 1), min_size=1, max_size=2
+    )
+    try:
+        repo = TelemetrySessionRepository(_DatabasePoolAdapter(pool))  # type: ignore[arg-type]
+        rows = await repo.list_space_touches(user_id=USER, repo_name="platform")
+    finally:
+        await pool.close()
+    assert [(str(r["session_id"]), r["locator"]) for r in rows] == [(sid, "app.py")]

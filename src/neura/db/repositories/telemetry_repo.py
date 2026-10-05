@@ -1433,8 +1433,9 @@ class TelemetrySessionRepository(BaseRepository):
             clauses.append("e.session_id = %s")
             args.append(session_id)
         if repo_name is not None:
-            clauses.append("s.repo_name = %s")
-            args.append(repo_name)
+            own, own_args = repo_key_clause("s", repo_name, with_extras=False)
+            clauses.append(own)
+            args.extend(own_args)
         scan_cap = min(max(limit, 400), _SPACE_EVENT_SCAN_CAP)
         args.append(scan_cap)
         try:

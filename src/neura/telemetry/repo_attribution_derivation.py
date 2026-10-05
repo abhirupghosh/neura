@@ -25,8 +25,9 @@ then those with a member still lacking a repository, newest first.
 no repository, a ``jev`` one, or a deterministic one that names no catalog
 repository (:mod:`neura.telemetry.repo_catalog`: ``workspace``,
 ``worksheets``) and was not verified by git (``git_remote`` /
-``git_context`` values are kept even outside the catalog — the catalog is
-stale then, not the evidence). A catalog repository under another spelling
+``git_context`` values, and a touched path one of the host's git roots names,
+are kept even outside the catalog — the catalog is stale then, not the
+evidence). A catalog repository under another spelling
 (``neura-worktrees``) is a repository: :func:`run_normalize_steps` moves it
 onto the catalog name, no model call.
 
@@ -207,26 +208,52 @@ async def _release(conn: Any) -> None:
 GIT_VERIFIED_SOURCES = (REPO_SOURCE_GIT_REMOTE, REPO_SOURCE_GIT_CONTEXT)
 
 
+def root_named_sql(alias: str = "s") -> str:
+    """SQL: a git root stored for the session's host names its repository.
+
+    Ingest's ``verified_identities`` check, per row: such a value — a
+    ``git_context`` one, or a touched path git verified (stored as
+    ``file_paths``) — is git's own answer, and ingest and the git-context
+    sweep write git's spelling of it back whenever it differs.
+    """
+    return (
+        "EXISTS (SELECT 1 FROM telemetry_git_contexts g "
+        "JOIN telemetry_devices d ON d.user_id = g.user_id AND d.hostname = g.hostname "
+        f"WHERE d.id = {alias}.device_id AND d.user_id = {alias}.user_id "
+        f"AND g.repo_name = {alias}.repo_name "
+        f"AND g.repo_owner IS NOT DISTINCT FROM {alias}.repo_owner)"
+    )
+
+
 def slot_sql(alias: str = "s") -> str:
     """SQL: the session's repository is jev's to fill (or replace).
 
     Empty, jev's own, or a deterministic value that names no catalog
-    repository (``workspace``, ``worksheets``) and was not verified by git.
+    repository (``workspace``, ``worksheets``) and was not verified by git
+    (neither a git source nor named by one of the host's git roots).
     :func:`is_slot` is the Python twin.
     """
     return (
         f"({alias}.repo_name IS NULL OR {alias}.repo_source = '{REPO_SOURCE_JEV}' "
         f"OR (NOT {is_canonical_sql(f'{alias}.repo_name')} "
         f"AND {alias}.repo_source IS DISTINCT FROM '{REPO_SOURCE_GIT_REMOTE}' "
-        f"AND {alias}.repo_source IS DISTINCT FROM '{REPO_SOURCE_GIT_CONTEXT}'))"
+        f"AND {alias}.repo_source IS DISTINCT FROM '{REPO_SOURCE_GIT_CONTEXT}' "
+        f"AND NOT {root_named_sql(alias)}))"
     )
 
 
-def is_slot(repo_name: str | None, repo_source: str | None) -> bool:
-    """Python twin of :func:`slot_sql` for a row already read."""
+def is_slot(repo_name: str | None, repo_source: str | None, *, root_named: bool = False) -> bool:
+    """Python twin of :func:`slot_sql` for a row already read.
+
+    ``root_named``: :func:`root_named_sql` for the row (read with it).
+    """
     if repo_name is None or repo_source == REPO_SOURCE_JEV:
         return True
-    return canonicalize(None, repo_name) is None and repo_source not in GIT_VERIFIED_SOURCES
+    return (
+        canonicalize(None, repo_name) is None
+        and repo_source not in GIT_VERIFIED_SOURCES
+        and not root_named
+    )
 
 
 # ---------------------------------------------------------------- candidates
@@ -627,7 +654,8 @@ async def prepare(
 
 
 _SLOTS_SQL = f"""
-SELECT s.id::text AS id, s.repo_owner, s.repo_name, s.repo_source
+SELECT s.id::text AS id, s.repo_owner, s.repo_name, s.repo_source,
+       {root_named_sql("s")} AS root_named
 FROM telemetry_session_text_state st
 JOIN telemetry_sessions s ON s.id = st.session_id
 WHERE st.family_root_session_id = $1::uuid
@@ -782,7 +810,11 @@ async def apply_decision(
         await bound_write_transaction(conn)
         rows = await conn.fetch(_SLOTS_SQL, ev.root_id)
         targets = [r["id"] for r in rows]
-        slots = [r["id"] for r in rows if is_slot(r["repo_name"], r["repo_source"])]
+        slots = [
+            r["id"]
+            for r in rows
+            if is_slot(r["repo_name"], r["repo_source"], root_named=r["root_named"])
+        ]
         # Deterministic values that name no catalog repository: jev's primary
         # replaces them, and the audit row keeps what they were.
         replaceable = [
@@ -998,12 +1030,17 @@ NORMALIZE_PAGE = 200
 #: Sessions per write transaction (each under its own savepoint).
 NORMALIZE_BATCH = 25
 
+# A spelling one of the host's git roots carries (an old clone whose remote
+# is still ``abhirupghosh/pepper``) is left as git spells it: ingest's
+# git-context correction and the sweep would write it straight back, and the
+# session would flip every hour. Readers canonicalize it anyway.
 _NORMALIZE_SESSIONS_SQL = f"""
 SELECT s.id::text AS id, s.repo_owner, s.repo_name, s.repo_source
 FROM telemetry_sessions s
 WHERE s.repo_name IS NOT NULL
   AND {is_canonical_sql("s.repo_name")}
   AND s.repo_name IS DISTINCT FROM {canonical_name_sql("s.repo_name")}
+  AND NOT {root_named_sql("s")}
   AND ($1::uuid IS NULL OR s.id > $1::uuid)
 ORDER BY s.id
 LIMIT $2
@@ -1046,15 +1083,22 @@ WHERE d.family_root_session_id = $1::uuid AND s.id = d.family_root_session_id
 
 # A non-primary row under another spelling moves onto the catalog name —
 # unless the session already holds a row for it, which then stands for both.
-_NORMALIZE_ROW_COPY_SQL = """
-INSERT INTO telemetry_session_repos
+# A ``jev`` secondary there is the model's reading of a repository this row
+# observed, so the observation takes it over (ingest's ``path_prefix`` upsert
+# does the same): otherwise the drop below loses the evidence and the next
+# re-inference, which deletes every ``jev`` row, may not write it back.
+_NORMALIZE_ROW_COPY_SQL = f"""
+INSERT INTO telemetry_session_repos AS t
   (session_id, repo_owner, repo_name, role, source, confidence, first_seen)
 SELECT r.session_id, CASE WHEN coalesce(r.repo_owner, '') = '' THEN $4::text
                           ELSE r.repo_owner END,
        $3::text, r.role, r.source, r.confidence, r.first_seen
 FROM telemetry_session_repos r
 WHERE r.session_id = $1::uuid AND r.repo_name = $2::text AND r.role <> 'primary'
-ON CONFLICT (session_id, repo_name) DO NOTHING
+ON CONFLICT (session_id, repo_name) DO UPDATE SET
+  role = EXCLUDED.role, source = EXCLUDED.source, confidence = EXCLUDED.confidence,
+  repo_owner = CASE WHEN t.repo_owner <> '' THEN t.repo_owner ELSE EXCLUDED.repo_owner END
+WHERE t.source = '{REPO_SOURCE_JEV}' AND t.role <> 'primary'
 """
 
 _NORMALIZE_ROW_DROP_SQL = """
@@ -1063,10 +1107,11 @@ WHERE session_id = $1::uuid AND repo_name = $2::text AND role <> 'primary'
 """
 
 _NONCANONICAL_SQL = f"""
-SELECT s.repo_name, s.repo_source, count(*)::int AS n
+SELECT s.repo_name, count(*)::int AS n,
+       (count(*) FILTER (WHERE {slot_sql("s")}))::int AS eligible
 FROM telemetry_sessions s
 WHERE s.repo_name IS NOT NULL AND NOT {is_canonical_sql("s.repo_name")}
-GROUP BY 1, 2 ORDER BY n DESC, 1, 2
+GROUP BY 1 ORDER BY n DESC, 1
 """
 
 _PLAN_SESSIONS_SQL = f"""
@@ -1075,6 +1120,7 @@ FROM telemetry_sessions s
 WHERE s.repo_name IS NOT NULL
   AND {is_canonical_sql("s.repo_name")}
   AND s.repo_name IS DISTINCT FROM {canonical_name_sql("s.repo_name")}
+  AND NOT {root_named_sql("s")}
 GROUP BY 1, 2 ORDER BY n DESC, 1
 """
 
@@ -1222,7 +1268,9 @@ async def run_normalize_steps(
     repository; the L1 text rows follow on the projection's next pass (it
     re-stamps re-attributed sessions). Then non-primary fan-out rows under
     another spelling are folded onto the catalog name. ``repo_source`` is
-    kept: the evidence is the same, only its spelling changes. No model call.
+    kept: the evidence is the same, only its spelling changes. A spelling one
+    of the host's git roots carries (:func:`root_named_sql`) stays: ingest
+    would write it straight back. No model call.
     A dry run counts what would move. ``deadline`` (``time.monotonic()``)
     stops between batches.
     """
@@ -1268,10 +1316,8 @@ async def noncanonical_report(conn: Any) -> dict[str, Any]:
     async with _bounded_read(conn):
         rows = await conn.fetch(_NONCANONICAL_SQL)
     total = sum(int(r["n"]) for r in rows)
-    eligible = sum(int(r["n"]) for r in rows if is_slot(r["repo_name"], r["repo_source"]))
-    by_name: Counter[str] = Counter()
-    for r in rows:
-        by_name[r["repo_name"]] += int(r["n"])
+    eligible = sum(int(r["eligible"]) for r in rows)
+    by_name: Counter[str] = Counter({r["repo_name"]: int(r["n"]) for r in rows})
     return {
         "sessions": total,
         "distinct_names": len(by_name),

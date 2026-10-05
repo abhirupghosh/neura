@@ -1815,8 +1815,9 @@ precision when decided at 0.6. Re-tune with `--evaluate` / `--rescore`.)
 
 **Writes — never over evidence.** Family sessions with no repository, a `jev`
 one, or a deterministic one naming no catalog repository and not verified by
-git (`workspace` from the cwd heuristic; a `git_remote` / `git_context` value
-is kept even outside the catalog) get the primary with `repo_source='jev'` and a
+git (`workspace` from the cwd heuristic; a `git_remote` / `git_context` value,
+or a touched path one of the host's git roots names, is kept even outside the
+catalog) get the primary with `repo_source='jev'` and a
 `telemetry_session_repos` row `role='primary'`, `source='jev'`,
 `confidence=p`. Those sessions and the root get one `role='secondary'` row per
 secondary (and the root, when its own deterministic repo differs, jev's
@@ -1841,8 +1842,9 @@ repository**: every spelling of one (`pepper`, `neura-worktrees`) counts
 under its catalog name, and a session whose repository is not in the catalog
 (or none) is "unattributed" (`__none__`); a fan-out row naming no catalog
 repository counts nowhere. A `?repo_key=` outside the catalog (an old link)
-still matches its stored spelling. "Also touched" lists catalog repositories
-only, once each. `GET /sessions/{id}` returns
+still matches its stored spelling. The `/agg/*` repo filter follows the same
+rule over `telemetry_fact_events.repo_name`. "Also touched" lists catalog
+repositories only, once each. `GET /sessions/{id}` returns
 `repo_source` and `also_touched` (non-primary repos with role, source and
 confidence); the session header shows "also touched …" and marks a `jev` repo
 "inferred". Not covered: `telemetry_fact_events.repo_name` (the `/agg/*`
@@ -1950,11 +1952,15 @@ mapping in the readers and the job.
   `primary` fan-out row, `telemetry_fact_events.repo_name`, the family digest;
   the L1 text rows follow on the projection's next pass. Non-primary fan-out
   rows under another spelling fold onto the catalog name (two spellings of
-  one repository become one row). Writes are optimistic: a session a
-  concurrent ingest moved is left to ingest (`raced`).
+  one repository become one row; the observed row takes over a `jev`
+  secondary). Writes are optimistic: a session a concurrent ingest moved is
+  left to ingest (`raced`). A spelling one of the host's git roots carries (an
+  old clone whose remote is still `abhirupghosh/pepper`) is left as git spells
+  it: ingest and the git-context sweep would write it straight back.
 - After normalizing, refresh the continuous aggregates over
-  `telemetry_fact_events` if the `/agg/*` repo filter must reflect it at once
-  (`CALL refresh_continuous_aggregate('<agg>', NULL, NULL)`).
+  `telemetry_fact_events` if the `/agg/*` per-repository breakdown must show
+  the catalog spelling at once (the repo filter already matches every
+  spelling): `CALL refresh_continuous_aggregate('<agg>', NULL, NULL)`.
 
 ## Related
 
