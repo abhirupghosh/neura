@@ -29,6 +29,7 @@ from neura.db.repositories.telemetry_repo import (
     TelemetrySessionRepository,
 )
 from neura.telemetry.jev import JevError, JevResult, QuestionSet
+from neura.telemetry.redaction import REDACTION_VERSION
 from neura.telemetry.session_text_derivation import run_backfill as project_all
 from tests.test_telemetry_repo import _DatabasePoolAdapter
 from tests.test_telemetry_session_text_integration import (
@@ -249,7 +250,7 @@ async def test_fills_an_unattributed_family_and_records_the_answer(
     await attribute(conn, root, None)
     await attribute(conn, child, None)
     await project_all(conn)
-    client = FakeJev(answer(NEURA, 0.9, neura_frontend=0.8, platform=0.3))
+    client = FakeJev(answer(NEURA, 0.9, neura_frontend=0.9, platform=0.3))
 
     stats = await run(conn, client)
 
@@ -267,15 +268,17 @@ async def test_fills_an_unattributed_family_and_records_the_answer(
         assert tuple(await session(conn, sid)) == ("abhirupghosh", "neura", "jev")
         assert await fanout(conn, sid) == {
             "neura": ("primary", "jev", 0.9),
-            "neura-frontend": ("secondary", "jev", 0.8),
+            "neura-frontend": ("secondary", "jev", 0.9),
         }
     row = await inference(conn, root)
     assert (row["primary_owner"], row["primary_name"]) == ("abhirupghosh", "neura")
     assert row["primary_probability"] == pytest.approx(0.9)
     assert json.loads(row["secondaries"]) == [
-        {"repo_owner": "abhirupghosh", "repo_name": "neura-frontend", "probability": 0.8}
+        {"repo_owner": "abhirupghosh", "repo_name": "neura-frontend", "probability": 0.9}
     ]
     assert json.loads(row["decision"])["primary_min_p"] == ra.PRIMARY_MIN_P
+    # Nothing was replaced: both slots were empty.
+    assert json.loads(row["decision"])["replaced"] == []
     assert ra.PRIMARY_QUESTION in json.loads(row["probabilities"])
     assert json.loads(row["candidates"])[0]["evidence"] == ["named 1x in the text"]
     assert row["source_units"] == 4 and row["source_watermark"] == m(5)
@@ -330,8 +333,9 @@ async def test_never_clobbers_deterministic_evidence(conn: asyncpg.Connection) -
 async def test_a_former_repo_name_is_not_listed_twice(conn: asyncpg.Connection) -> None:
     """Review finding: a ``pepper`` root got a jev ``platform`` secondary.
 
-    ``pepper`` is the former name of ``platform``; ingest stores it as written
-    while the catalog folds it, so the fan-out must compare canonical names.
+    ``pepper`` is the former name of ``platform``. The hourly run normalizes it
+    onto the catalog name first; the fan-out still compares canonical names,
+    so a ``pepper`` row left behind (a race with ingest) never doubles up.
     """
     seed = _Seeder(conn)
     await history(seed, conn)
@@ -346,19 +350,52 @@ async def test_a_former_repo_name_is_not_listed_twice(conn: asyncpg.Connection) 
     )
     await project_all(conn)
 
-    await run(conn, FakeJev(answer(BACKEND, 0.9, neura_frontend=0.8)))
+    stats = await run(conn, FakeJev(answer(BACKEND, 0.9, neura_frontend=0.9)))
 
-    assert tuple(await session(conn, root)) == (None, "pepper", "cwd_heuristic")
+    assert (stats["normalized_sessions"], stats["normalized_rows"]) == (1, 1)
+    # Normalized: same evidence (source kept), catalog spelling and owner.
+    assert tuple(await session(conn, root)) == ("abhirupghosh", "platform", "cwd_heuristic")
     assert await fanout(conn, root) == {
-        "pepper": ("primary", "cwd_heuristic", None),
-        "neura-frontend": ("secondary", "jev", 0.8),
+        "platform": ("primary", "cwd_heuristic", None),
+        "neura-frontend": ("secondary", "jev", 0.9),
     }
-    # The filled slot gets no jev ``platform`` primary row beside its ``pepper`` one.
+    # The filled slot gets no jev ``platform`` primary row beside its path row.
     assert tuple(await session(conn, child)) == ("abhirupghosh", "platform", "jev")
     assert await fanout(conn, child) == {
-        "pepper": ("extra", "path_prefix", None),
-        "neura-frontend": ("secondary", "jev", 0.8),
+        "platform": ("extra", "path_prefix", None),
+        "neura-frontend": ("secondary", "jev", 0.9),
     }
+
+
+async def test_fan_out_compares_catalog_names_when_a_spelling_survives(
+    conn: asyncpg.Connection,
+) -> None:
+    """A ``neura-worktrees`` row (not yet normalized) is ``platform`` to the fan-out."""
+    seed = _Seeder(conn)
+    await history(seed, conn)
+    root, (child,) = await family(seed)
+    await attribute(conn, root, None)
+    await attribute(conn, child, None)
+    await conn.execute(
+        "INSERT INTO telemetry_session_repos (session_id, repo_owner, repo_name, role, source) "
+        "VALUES ($1::uuid, '', 'neura-worktrees', 'extra', 'path_prefix')",
+        child,
+    )
+    await project_all(conn)
+    prepared = await rad.prepare(
+        conn,
+        await rad.load_evidence(conn, root),  # type: ignore[arg-type]
+        await rad.load_catalog(conn),
+        rad.OwnerHistory(await rad.load_catalog(conn)),
+    )
+    decision = ra.decide(
+        answer(BACKEND, 0.9)(prepared.state.text, prepared.questions), prepared.candidates
+    )
+
+    await rad.apply_decision(conn, prepared, decision, None)
+
+    assert tuple(await session(conn, child)) == ("abhirupghosh", "platform", "jev")
+    assert await fanout(conn, child) == {"neura-worktrees": ("extra", "path_prefix", None)}
 
 
 async def test_reinference_ignores_a_digest_written_under_jevs_answer(
@@ -502,7 +539,7 @@ async def test_reinference_drops_stale_jev_rows_of_a_member_that_gained_a_repo(
     await attribute(conn, root, None)
     await attribute(conn, child, None)
     await project_all(conn)
-    await run(conn, FakeJev(answer(NEURA, 0.9, neura_frontend=0.8)))
+    await run(conn, FakeJev(answer(NEURA, 0.9, neura_frontend=0.9)))
     assert "neura-frontend" in await fanout(conn, child)
     # Ingest later learns the child's repo from its touched paths.
     await conn.execute(
@@ -607,10 +644,11 @@ async def test_asks_once_per_input_and_again_for_new_text_or_a_new_version(
     await attribute(conn, child, None)
     await project_all(conn)
     await digest(conn, root)
-    client = FakeJev(answer(NEURA, 0.9, neura_frontend=0.8))
+    client = FakeJev(answer(NEURA, 0.9, neura_frontend=0.9))
     await run(conn, client)
     assert len(client.calls) == 1
     assert await digest_repo(conn, root) == ("abhirupghosh", "neura")
+    first_version = ra.QUESTION_SET_KEY
 
     # Nothing new: no call, even after the L1 restamp the repo change caused.
     await project_all(conn)
@@ -637,9 +675,7 @@ async def test_asks_once_per_input_and_again_for_new_text_or_a_new_version(
     assert await digest_repo(conn, root) == (None, None)
     assert (await inference(conn, root, "repo_attribution.v99"))["primary_name"] is None
     # The earlier version's record is kept for audit.
-    assert (await inference(conn, root, "repo_attribution.v1"))["primary_name"] == (
-        "neura-frontend"
-    )
+    assert (await inference(conn, root, first_version))["primary_name"] == ("neura-frontend")
     assert (await run(conn, client))["inferred"] == 0 and len(client.calls) == 3
 
 
@@ -832,7 +868,7 @@ async def test_evaluate_scores_full_and_blind_and_writes_nothing(
     def respond(state: str, qs: QuestionSet) -> dict[str, Any]:
         # Right with the evidence, wrong blind.
         if "Launch directories" in state:
-            return answer(NEURA, 0.9, neura_frontend=0.8)(state, qs)
+            return answer(NEURA, 0.9, neura_frontend=0.9)(state, qs)
         return answer(BACKEND, 0.7)(state, qs)
 
     client = FakeJev(respond)
@@ -901,7 +937,7 @@ async def test_readers_count_a_session_under_every_repo(conn: asyncpg.Connection
     await attribute(conn, root, None)
     await attribute(conn, child, None)
     await project_all(conn)
-    await run(conn, FakeJev(answer(NEURA, 0.9, neura_frontend=0.8)))
+    await run(conn, FakeJev(answer(NEURA, 0.9, neura_frontend=0.9)))
     assert _DSN is not None
     pool = await asyncpg.create_pool(
         _DSN.replace("postgresql+asyncpg://", "postgresql://", 1), min_size=1, max_size=2
@@ -922,8 +958,503 @@ async def test_readers_count_a_session_under_every_repo(conn: asyncpg.Connection
                 "repo_name": "neura-frontend",
                 "role": "secondary",
                 "source": "jev",
-                "confidence": pytest.approx(0.8),
+                "confidence": pytest.approx(0.9),
             }
         ]
     finally:
         await pool.close()
+
+
+# ---------------------------------------------------------------- v2: the catalog
+
+
+async def test_jev_replaces_a_non_catalog_value_and_keeps_it_for_audit(
+    conn: asyncpg.Connection,
+) -> None:
+    """``workspace`` / ``worksheets`` are no repositories: the family counts as unattributed."""
+    seed = _Seeder(conn)
+    await history(seed, conn)
+    root, (child,) = await family(seed, "Fix the request ids")
+    await attribute(conn, root, "workspace", "cwd_heuristic")
+    await attribute(conn, child, "worksheets", None)  # a legacy row with no source
+    await project_all(conn)
+    client = FakeJev(answer(NEURA, 0.9))
+
+    stats = await run(conn, client)
+
+    assert stats["inferred"] == 1 and stats["sessions_filled"] == 2
+    ((state, qs),) = client.calls
+    labels = list(qs.questions[ra.PRIMARY_QUESTION]["criteria"])
+    # Never offered as candidates — but the raw evidence still reaches jev.
+    assert not {"workspace", "worksheets"} & {label.rsplit("/", 1)[-1] for label in labels}
+    assert "Launch directories" in state
+    for sid in (root, child):
+        assert tuple(await session(conn, sid)) == ("abhirupghosh", "neura", "jev")
+    # The replaced primary row is kept as an ``extra`` record (readers hide it).
+    assert await fanout(conn, root) == {
+        "workspace": ("extra", "cwd_heuristic", None),
+        "neura": ("primary", "jev", 0.9),
+    }
+    replaced = json.loads((await inference(conn, root))["decision"])["replaced"]
+    assert sorted((r["session_id"], r["repo_name"], r["repo_source"]) for r in replaced) == sorted(
+        [(root, "workspace", "cwd_heuristic"), (child, "worksheets", None)]
+    )
+
+    # Re-inferred on new text: jev's own answer moves, the audit keeps the originals.
+    await seed.event(root, "user_message", m(9), c_user("Actually the frontend"))
+    await project_all(conn)
+    await run(conn, FakeJev(answer(FRONTEND, 0.9)))
+    assert tuple(await session(conn, root)) == ("abhirupghosh", "neura-frontend", "jev")
+    decision = json.loads((await inference(conn, root))["decision"])
+    assert len(decision["replaced"]) == 2
+
+
+async def test_a_git_verified_repository_outside_the_catalog_is_kept(
+    conn: asyncpg.Connection,
+) -> None:
+    """The catalog may be stale; git's own answer is never replaced by a model's."""
+    seed = _Seeder(conn)
+    await history(seed, conn)
+    root, (child,) = await family(seed)
+    await attribute(conn, root, "acme/widgets", "git_remote")
+    await attribute(conn, child, "workspace", "cwd_heuristic")
+    await project_all(conn)
+
+    await run(conn, FakeJev(answer(NEURA, 0.9)))
+
+    assert tuple(await session(conn, root)) == ("acme", "widgets", "git_remote")
+    assert await fanout(conn, root) == {
+        "widgets": ("primary", "git_remote", None),
+        "neura": ("secondary", "jev", 0.9),
+    }
+    assert tuple(await session(conn, child)) == ("abhirupghosh", "neura", "jev")
+
+
+async def test_none_keeps_a_non_catalog_value(conn: asyncpg.Connection) -> None:
+    seed = _Seeder(conn)
+    await history(seed, conn)
+    root, (child,) = await family(seed, "Explain advisory locks")
+    await attribute(conn, root, "workspace", "cwd_heuristic")
+    await attribute(conn, child, None)
+    await project_all(conn)
+
+    await run(conn, FakeJev(answer(None, 0.9)))
+
+    assert tuple(await session(conn, root)) == (None, "workspace", "cwd_heuristic")
+    assert await fanout(conn, root) == {"workspace": ("primary", "cwd_heuristic", None)}
+    assert json.loads((await inference(conn, root))["decision"])["replaced"] == []
+
+
+async def _fact(seed: _Seeder, sid: str, repo: str) -> None:
+    """One derived fact row carrying the session's repository, as ingest stamps it."""
+    await seed.event(sid, "user_message", m(0), c_user("hello"))
+    await seed.conn.execute(
+        "INSERT INTO telemetry_fact_events (session_id, user_id, repo_name, occurred_at, "
+        "event_type, provider, source_event_id) "
+        "SELECT $1::uuid, $2, $3, occurred_at, 'user_message', 'claude', id "
+        "FROM telemetry_events WHERE session_id = $1::uuid ORDER BY seq DESC LIMIT 1",
+        sid,
+        USER,
+        repo,
+    )
+
+
+async def _facts(conn: asyncpg.Connection, sid: str) -> list[str]:
+    return [
+        r["repo_name"]
+        for r in await conn.fetch(
+            "SELECT repo_name FROM telemetry_fact_events WHERE session_id = $1::uuid", sid
+        )
+    ]
+
+
+async def test_normalize_moves_other_spellings_onto_the_catalog_name(
+    conn: asyncpg.Connection,
+) -> None:
+    seed = _Seeder(conn)
+    worktree = await seed.session()
+    await attribute(conn, worktree, "neura-worktrees", "cwd_heuristic")
+    await conn.execute(
+        "UPDATE telemetry_sessions SET repo_owner = NULL WHERE id = $1::uuid", worktree
+    )
+    await _fact(seed, worktree, "neura-worktrees")
+    await conn.execute(
+        "INSERT INTO telemetry_session_digests (family_root_session_id, user_id, tool, title, "
+        "model, prompt_version, redaction_version, repo_owner, repo_name) "
+        "VALUES ($1::uuid, $2, 'claude', 'Work', 'm', 'p', 'r', NULL, 'neura-worktrees')",
+        worktree,
+        USER,
+    )
+    cased = await seed.session()
+    await attribute(conn, cased, "abhirupghosh/ui", "git_context")
+    fork = await seed.session()
+    await attribute(conn, fork, "someone/pepper", "git_remote")
+    junk = await seed.session()
+    await attribute(conn, junk, "workspace", "cwd_heuristic")
+    exact = await seed.session()
+    await attribute(conn, exact, "repobox", "cwd_heuristic")
+    for name, role, source in (
+        ("di-worktrees", "extra", "path_prefix"),
+        ("di", "extra", "file_paths"),
+        ("repobox-wt", "extra", "path_prefix"),
+        ("can", "extra", "path_prefix"),
+    ):
+        await conn.execute(
+            "INSERT INTO telemetry_session_repos (session_id, repo_owner, repo_name, role, source) "
+            "VALUES ($1::uuid, '', $2, $3, $4)",
+            exact,
+            name,
+            role,
+            source,
+        )
+
+    dry = await rad.run_normalize(conn, dry_run=True)
+
+    assert dry["mode"] == "normalize_dry_run" and dry["sessions"] == 3 and dry["rows_folded"] == 3
+    assert dry["renamed"] == {
+        "neura-worktrees -> platform": 1,
+        "ui -> UI": 1,
+        "pepper -> platform": 1,
+    }
+    assert dry["noncanonical_remaining"] == {
+        "sessions": 1,
+        "distinct_names": 1,
+        "eligible_for_jev": 1,
+        "top": {"workspace": 1},
+    }
+    assert tuple(await session(conn, worktree)) == (None, "neura-worktrees", "cwd_heuristic")
+
+    stats = await rad.run_normalize(conn)
+
+    assert stats["status"] == "completed", stats
+    assert (stats["sessions"], stats["raced"], stats["failed"]) == (3, 0, 0)
+    assert (stats["facts_restamped"], stats["digests"], stats["rows_folded"]) == (1, 1, 3)
+    # Name and (absent) owner normalized; the evidence's source is kept.
+    assert tuple(await session(conn, worktree)) == ("abhirupghosh", "platform", "cwd_heuristic")
+    assert await fanout(conn, worktree) == {"platform": ("primary", "cwd_heuristic", None)}
+    assert await _facts(conn, worktree) == ["platform"]
+    assert await digest_repo(conn, worktree) == ("abhirupghosh", "platform")
+    assert tuple(await session(conn, cased)) == ("abhirupghosh", "UI", "git_context")
+    # A fork's own owner is evidence too: only the name moves.
+    assert tuple(await session(conn, fork)) == ("someone", "platform", "git_remote")
+    assert tuple(await session(conn, junk)) == (None, "workspace", "cwd_heuristic")
+    # Two spellings of one repository fold into one row; the session's own
+    # repository is not listed again; a non-repository is left for the readers.
+    assert await fanout(conn, exact) == {
+        "repobox": ("primary", "cwd_heuristic", None),
+        # ``di`` and ``di-worktrees`` fold into one row (the first spelling's).
+        "document-intelligence": ("extra", "file_paths", None),
+        "can": ("extra", "path_prefix", None),
+    }
+    again = await rad.run_normalize(conn)
+    assert (again["sessions"], again["rows_folded"]) == (0, 0)
+
+
+async def test_normalize_loses_to_a_concurrent_ingest(conn: asyncpg.Connection) -> None:
+    seed = _Seeder(conn)
+    sid = await seed.session()
+    await attribute(conn, sid, "neura-worktrees", "cwd_heuristic")
+    row = await conn.fetchrow(
+        "SELECT id::text AS id, repo_owner, repo_name, repo_source FROM telemetry_sessions "
+        "WHERE id = $1::uuid",
+        sid,
+    )
+    # Ingest moves the session between the read and the write.
+    await conn.execute(
+        "UPDATE telemetry_sessions SET repo_owner = 'abhirupghosh', repo_name = 'repobox', "
+        "repo_source = 'git_context' WHERE id = $1::uuid",
+        sid,
+    )
+    result = rad.NormalizeResult()
+
+    await rad._normalize_batch(conn, [row], result)
+
+    assert (result.sessions, result.raced) == (0, 1)
+    assert tuple(await session(conn, sid)) == ("abhirupghosh", "repobox", "git_context")
+
+
+async def test_hourly_run_normalizes_before_inferring(conn: asyncpg.Connection) -> None:
+    seed = _Seeder(conn)
+    await history(seed, conn)
+    root, (child,) = await family(seed)
+    await attribute(conn, root, "di-worktrees", "cwd_heuristic")
+    await attribute(conn, child, None)
+    await project_all(conn)
+    client = FakeJev(answer("abhirupghosh/document-intelligence", 0.9))
+
+    stats = await run(conn, client)
+
+    assert stats["normalized_sessions"] == 1
+    assert tuple(await session(conn, root)) == (
+        "abhirupghosh",
+        "document-intelligence",
+        "cwd_heuristic",
+    )
+    ((_state, qs),) = client.calls
+    labels = qs.questions[ra.PRIMARY_QUESTION]["criteria"]
+    assert "abhirupghosh/document-intelligence" in labels
+    assert tuple(await session(conn, child)) == (
+        "abhirupghosh",
+        "document-intelligence",
+        "jev",
+    )
+
+
+async def test_evaluate_uses_catalog_labels_and_withholds_the_digest_label(
+    conn: asyncpg.Connection,
+) -> None:
+    seed = _Seeder(conn)
+    await history(seed, conn)
+    root, (child,) = await family(seed, "Fix the request id plumbing")
+    await attribute(conn, root, NEURA, "git_remote")
+    await attribute_row(conn, child, "", "workspace", "path_prefix")
+    await attribute_row(conn, child, "abhirupghosh", "neura-frontend", "path_prefix")
+    await conn.execute(
+        "UPDATE telemetry_session_repos SET role = 'extra' WHERE session_id = $1::uuid", child
+    )
+    await conn.execute(
+        "INSERT INTO telemetry_session_digests (family_root_session_id, user_id, tool, title, "
+        "goal, model, prompt_version, redaction_version) "
+        "VALUES ($1::uuid, $2, 'claude', 'Request ids in neura', "
+        "'Make every request traceable.', 'm', 'p', $3)",
+        root,
+        USER,
+        REDACTION_VERSION,
+    )
+    # A root whose git repository is outside the catalog has no label: not sampled.
+    other, _ = await family(seed, "Widgets")
+    await attribute(conn, other, "acme/widgets", "git_remote")
+    await project_all(conn)
+
+    def respond(state: str, qs: QuestionSet) -> dict[str, Any]:
+        if "Launch directories" in state:
+            return answer(NEURA, 0.9, neura_frontend=0.9)(state, qs)
+        return answer(BACKEND, 0.7)(state, qs)
+
+    client = FakeJev(respond)
+
+    report = await rad.run_evaluate(conn, client, n=5, seed="t")
+
+    assert report["sampled"] == 1 and len(client.calls) == 2
+    (row,) = report["families"]
+    assert row["labels"] == ["neura-frontend", "neura"]
+    full_state = next(s for s, _ in client.calls if "Launch directories" in s)
+    # The digest title names the label and is withheld; the goal does not and stays.
+    assert "Request ids in neura" not in full_state
+    assert "Make every request traceable." in full_state
+    assert report["full"]["multi_repo_precision"] == 1.0
+    assert report["full"]["multi_repo_recall"] == 1.0
+    # The sweep covers every threshold, per mode, from the same answers.
+    assert [r["p"] for r in report["sweep"]["full"]] == list(ra.SWEEP_THRESHOLDS)
+    at = {r["p"]: r for r in report["sweep"]["full"]}
+    assert at[0.6]["primary_decided_precision"] == 1.0 and at[0.95]["primary_decided_rate"] == 0.0
+    assert at[0.95]["multi_repo_recall"] == 0.5  # the primary stays, the secondary drops
+    # Re-scoring the saved answers reproduces the report without a call.
+    rescored = rad.rescore(json.loads(json.dumps(report["families"])))
+    assert rescored["full"] == {**report["full"], "input_tokens": 0, "cost_usd": 0.0}
+    assert rescored["sweep"] == report["sweep"]
+    assert len(client.calls) == 2
+    # Threshold overrides apply to the live run too.
+    strict = await rad.run_evaluate(conn, client, n=5, seed="t", primary_min_p=0.95)
+    assert strict["thresholds"]["primary_min_p"] == 0.95
+    assert strict["full"]["primary_decided_rate"] == 0.0
+
+
+async def test_readers_group_by_catalog_repository(conn: asyncpg.Connection) -> None:
+    seed = _Seeder(conn)
+    worktree = await seed.session()
+    await attribute(conn, worktree, "neura-worktrees", "cwd_heuristic")
+    pepper = await seed.session()
+    await attribute(conn, pepper, "pepper", "cwd_heuristic")
+    junk = await seed.session()
+    await attribute(conn, junk, "workspace", "cwd_heuristic")
+    none = await seed.session()
+    await attribute(conn, none, None)
+    neura = await seed.session()
+    await attribute(conn, neura, NEURA)
+    for name in ("can", "neura-frontend-worktrees", "neura-worktrees"):
+        await conn.execute(
+            "INSERT INTO telemetry_session_repos (session_id, repo_owner, repo_name, role, source) "
+            "VALUES ($1::uuid, '', $2, 'extra', 'path_prefix')",
+            neura,
+            name,
+        )
+    assert _DSN is not None
+    pool = await asyncpg.create_pool(
+        _DSN.replace("postgresql+asyncpg://", "postgresql://", 1), min_size=1, max_size=2
+    )
+    try:
+        repo = TelemetrySessionRepository(_DatabasePoolAdapter(pool))  # type: ignore[arg-type]
+        facet = {r["repo_key"]: r for r in await repo.list_repos_for_user(user_id=USER)}
+        assert set(facet) == {"platform", "neura", "neura-frontend", "__none__"}
+        assert facet["platform"]["session_count"] == facet["platform"]["root_session_count"] == 2
+        assert facet["__none__"]["session_count"] == 2  # no repo, and ``workspace``
+        assert facet["neura-frontend"]["is_primary"] is False
+        assert facet["neura"]["session_count"] == 1  # its own worktree row folds
+
+        async def ids(**kw: Any) -> set[str]:
+            return {str(r["id"]) for r in await repo.list_for_user(user_id=USER, **kw)}
+
+        assert await ids(repo_name="platform") == {worktree, pepper}
+        assert await ids(repo_name="pepper") == {worktree, pepper}  # an alias key too
+        assert await ids(repo_name="neura-frontend") == {neura}
+        assert await ids(repo_name_is_null=True) == {junk, none}
+        # A key outside the catalog (an old link) still matches its spelling.
+        assert await ids(repo_name="workspace") == {junk}
+        # Roll-up counts agree with the rolled-up lists.
+        for key, row in facet.items():
+            listed = await repo.list_for_user(
+                user_id=USER,
+                repo_name=None if key == "__none__" else key,
+                repo_name_is_null=key == "__none__",
+                roll_up_children=True,
+            )
+            assert row["root_session_count"] == len(listed), key
+        also = await repo.list_session_repos(neura)
+        assert [r["repo_name"] for r in also] == ["neura-frontend"]
+    finally:
+        await pool.close()
+
+
+async def test_sql_twins_agree_with_canonicalize(conn: asyncpg.Connection) -> None:
+    from neura.telemetry import repo_catalog
+
+    names = [
+        *repo_catalog.BY_SPELLING,
+        "Neura-Worktrees",
+        "neura-wt-ci-cost-a",
+        "neura-wt-x",
+        "UI",
+        ".responsive-worktrees",
+        "workspace",
+        "can",
+        "i-n",
+        "neura",
+        "harness-research",
+    ]
+    rows = await conn.fetch(
+        f"SELECT n, {repo_catalog.canonical_name_sql('n')} AS canon, "
+        f"{repo_catalog.is_canonical_sql('n')} AS ok "
+        "FROM unnest($1::text[]) AS t(n)",
+        names,
+    )
+    for r in rows:
+        ref = repo_catalog.canonicalize(None, r["n"])
+        assert r["canon"] == (ref.name if ref else None), r["n"]
+        assert r["ok"] is (ref is not None), r["n"]
+    assert await conn.fetchval(
+        f"SELECT {repo_catalog.canonical_name_sql('NULL::text')} IS NULL "
+        f"AND NOT {repo_catalog.is_canonical_sql('NULL::text')}"
+    )
+
+
+# ---------------------------------------------------------------- review fixes
+
+
+async def test_normalize_hands_a_jev_secondary_to_the_observed_row(
+    conn: asyncpg.Connection,
+) -> None:
+    """Review finding: the fold dropped a ``path_prefix`` row when jev held the name.
+
+    The copy hit the ``jev`` secondary and did nothing, the drop deleted the
+    observation, and the next re-inference (which deletes every ``jev`` row)
+    left the session without a repository it provably touched.
+    """
+    seed = _Seeder(conn)
+    await history(seed, conn)
+    root, (child,) = await family(seed)
+    await attribute(conn, root, NEURA, "git_remote")
+    await attribute(conn, child, NEURA, "git_remote")
+    await project_all(conn)
+    await run(conn, FakeJev(answer(NEURA, 0.9, platform=0.9)))
+    assert (await fanout(conn, root))["platform"] == ("secondary", "jev", 0.9)
+    await conn.execute(
+        "INSERT INTO telemetry_session_repos (session_id, repo_owner, repo_name, role, source) "
+        "VALUES ($1::uuid, '', 'neura-worktrees', 'extra', 'path_prefix')",
+        root,
+    )
+
+    stats = await rad.run_normalize(conn)
+
+    assert stats["rows_folded"] == 1
+    fan = await fanout(conn, root)
+    assert "neura-worktrees" not in fan
+    assert fan["platform"] == ("extra", "path_prefix", None)
+    # New text; jev no longer sees the second repository. The observation stays.
+    await seed.event(root, "user_message", m(9), c_user("Also bump the jev client"))
+    await project_all(conn)
+    await run(conn, FakeJev(answer(NEURA, 0.9)))
+    assert (await fanout(conn, root))["platform"] == ("extra", "path_prefix", None)
+
+
+async def test_a_touched_path_a_host_root_names_is_not_a_slot(
+    conn: asyncpg.Connection,
+) -> None:
+    """Review finding: jev replaced a git-verified touched-path repo outside the catalog.
+
+    Ingest and the sweep store a touch verified against the host's git roots
+    as ``file_paths``; jev's answer over it was written straight back by the
+    next batch, so the session alternated.
+    """
+    seed = _Seeder(conn)
+    await history(seed, conn)
+    root, (child,) = await family(seed)
+    await attribute(conn, root, NEURA, "git_remote")
+    await attribute(conn, child, "acme/widgets", "file_paths")
+    device = await conn.fetchval(
+        "INSERT INTO telemetry_devices (user_id, hostname) VALUES ($1, 'lap') RETURNING id", USER
+    )
+    await conn.execute(
+        "UPDATE telemetry_sessions SET device_id = $2 WHERE id = $1::uuid", child, device
+    )
+    await conn.execute(
+        "INSERT INTO telemetry_git_contexts (user_id, hostname, root_path, kind, repo_owner, "
+        "repo_name) VALUES ($1, 'lap', '/code/widgets', 'touched_path', 'acme', 'widgets')",
+        USER,
+    )
+    await project_all(conn)
+
+    assert (await rad.noncanonical_report(conn))["eligible_for_jev"] == 0
+    await run(conn, FakeJev(answer(FRONTEND, 0.9)))
+
+    assert tuple(await session(conn, child)) == ("acme", "widgets", "file_paths")
+    decision = json.loads((await inference(conn, root))["decision"])
+    assert decision["replaced"] == []
+
+
+async def test_repo_space_raw_event_fallback_matches_every_spelling(
+    conn: asyncpg.Connection,
+) -> None:
+    """Review finding: the raw-events fallback matched only the stored spelling.
+
+    ``get_repo_space`` passes the catalog name, so a session stored as
+    ``neura-worktrees`` with no fact rows showed an empty space.
+    """
+    seed = _Seeder(conn)
+    sid = await seed.session()
+    await attribute(conn, sid, "neura-worktrees", "cwd_heuristic")
+    cwd = "/code/neura-worktrees/fix"
+    await seed.event(
+        sid,
+        "assistant_message",
+        m(1),
+        {
+            "type": "assistant",
+            "cwd": cwd,
+            "message": {
+                "content": [
+                    {"type": "tool_use", "name": "Read", "input": {"file_path": f"{cwd}/app.py"}}
+                ]
+            },
+        },
+    )
+    assert _DSN is not None
+    pool = await asyncpg.create_pool(
+        _DSN.replace("postgresql+asyncpg://", "postgresql://", 1), min_size=1, max_size=2
+    )
+    try:
+        repo = TelemetrySessionRepository(_DatabasePoolAdapter(pool))  # type: ignore[arg-type]
+        rows = await repo.list_space_touches(user_id=USER, repo_name="platform")
+    finally:
+        await pool.close()
+    assert [(str(r["session_id"]), r["locator"]) for r in rows] == [(sid, "app.py")]

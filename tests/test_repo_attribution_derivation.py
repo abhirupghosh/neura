@@ -93,3 +93,84 @@ def test_mode_score_metrics() -> None:
     assert report["multi_repo_precision"] == 0.5
     assert report["multi_repo_recall"] == pytest.approx(1 / 3, abs=1e-3)
     assert report["label_in_candidates"] == 1.0
+
+
+@pytest.mark.parametrize(
+    ("name", "source", "slot"),
+    [
+        (None, None, True),
+        ("neura", "jev", True),
+        ("workspace", "cwd_heuristic", True),
+        ("worksheets", None, True),
+        ("i-n", "file_paths", True),
+        ("widgets", "git_remote", False),  # git-verified: the catalog is stale, not the evidence
+        ("widgets", "git_context", False),
+        ("neura", "cwd_heuristic", False),
+        ("neura-worktrees", "cwd_heuristic", False),  # an alias is a catalog repository
+        ("pepper", "file_paths", False),
+    ],
+)
+def test_is_slot(name: str | None, source: str | None, slot: bool) -> None:
+    assert rad.is_slot(name, source) is slot
+
+
+def test_a_touched_path_a_host_root_names_is_not_a_slot() -> None:
+    assert rad.is_slot("widgets", "file_paths", root_named=True) is False
+    assert rad.is_slot(None, None, root_named=True) is True
+
+
+def test_family_labels_keep_catalog_repositories_only() -> None:
+    attributed = [
+        (ra.RepoRef("", "workspace"), "cwd_heuristic"),
+        (ra.RepoRef("", "neura-frontend-worktrees"), "path_prefix"),
+        (ra.RepoRef("abhirupghosh", "repobox"), "file_paths"),
+    ]
+    assert rad.family_labels(ra.RepoRef("", "pepper"), attributed) == (
+        "platform",
+        {"platform", "neura-frontend", "repobox"},
+    )
+    assert rad.family_labels(ra.RepoRef("acme", "widgets"), attributed) is None
+    assert rad.family_labels(None, attributed) is None
+
+
+def test_evaluation_evidence_withholds_the_label() -> None:
+    ev = ra.FamilyEvidence(
+        root_id="r",
+        user_id="u",
+        tool="claude",
+        attributed=[(ra.RepoRef("abhirupghosh", "neura"), "git_remote")],
+        digest_title="Request ids in neura",
+        digest_goal="Make every request traceable.",
+    )
+    asked = rad.evaluation_evidence(ev)
+    assert asked.attributed == [] and asked.digest_title is None
+    assert asked.digest_goal == "Make every request traceable."
+    # The production evidence is untouched.
+    assert ev.digest_title == "Request ids in neura"
+
+
+def test_sweep_moves_one_threshold_at_a_time() -> None:
+    label = "abhirupghosh/neura"
+    other = "abhirupghosh/neura-frontend"
+    row = {
+        "label": "neura",
+        "labels": ["neura", "neura-frontend"],
+        "full": {
+            "candidates": [
+                {"label": label, "owner": "abhirupghosh", "name": "neura"},
+                {"label": other, "owner": "abhirupghosh", "name": "neura-frontend"},
+            ],
+            "answers": {
+                ra.PRIMARY_QUESTION: {
+                    "choice": label,
+                    "probabilities": {label: 0.75, "none": 0.25},
+                },
+                f"touched::{other}": {"probability": 0.92},
+            },
+        },
+    }
+    got = {r["p"]: r for r in rad.sweep([row])["full"]}
+    assert [got[p]["primary_decided_rate"] for p in ra.SWEEP_THRESHOLDS] == [1, 1, 0, 0, 0]
+    # With the primary held at its default (0.7, decided), only the secondary moves.
+    assert [got[p]["multi_repo_recall"] for p in ra.SWEEP_THRESHOLDS] == [1, 1, 1, 1, 0.5]
+    assert rad.sweep([row])["blind"][0]["primary_decided_rate"] is None

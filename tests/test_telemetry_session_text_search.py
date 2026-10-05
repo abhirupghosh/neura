@@ -1189,6 +1189,29 @@ class TestFamilySearchAgainstPostgres:
         )
         assert {h.family_root_session_id for h in only.hits} == {extra}
 
+    async def test_repo_filter_groups_by_catalog_repository(self, db: Any) -> None:
+        """Every spelling of a catalog repository is that repository; a non-repo is none."""
+        seed = _Seed(db)
+        canon = await seed.session(repo="platform")
+        worktree = await seed.session(repo="neura-worktrees")
+        junk = await seed.session(repo="workspace")
+        for sid, repo_name in ((canon, "platform"), (worktree, "neura-worktrees")):
+            await seed.unit(sid, 1, "queue fixture rebuild", family=sid, repo=repo_name)
+        await seed.unit(junk, 1, "queue fixture rebuild", family=junk, repo="workspace")
+        repo = TelemetrySessionTextRepository(db)
+
+        async def roots(**filters: Any) -> set[str]:
+            found = await repo.search_families(
+                query="fixture rebuild", filters=FamilySearchFilters(**filters)
+            )
+            return {h.family_root_session_id for h in found.hits}
+
+        assert await roots(repo_name="platform") == {canon, worktree}
+        assert await roots(repo_name="pepper") == {canon, worktree}
+        assert await roots(repo_name_is_null=True) == {junk}
+        # A key outside the catalog still matches its own spelling.
+        assert await roots(repo_name="Workspace") == {junk}
+
     async def test_rows_from_older_rules_are_not_served(self, db: Any) -> None:
         seed = _Seed(db)
         fresh = await seed.session()

@@ -23,27 +23,53 @@ re-running continues, because answered families are no longer eligible.
 families with a member that has no repository; ``--retry-failed`` also tries
 families in failure backoff.
 
+Candidates and labels come from the canonical repository catalog
+(:mod:`neura.telemetry.repo_catalog`, question set ``repo_attribution.v2``):
+a session whose repository names no catalog repository (``workspace``,
+``worksheets``; not git-verified) counts as unattributed, and jev's answer may
+replace it (the inference row keeps the replaced value).
+
+``--normalize-only`` makes no model call: it moves deterministic
+attributions under another spelling of a catalog repository onto its catalog
+name (``neura-worktrees`` → ``platform``, ``pepper`` → ``platform``) —
+sessions, their fan-out rows, fact rows and digests — and reports the names
+left outside the catalog. Run it with ``--dry-run`` first for the counts. The
+hourly job normalizes too, while inference is enabled.
+
 ``--evaluate N`` measures before anything is written: it samples ``N``
 eligible families whose root has strong deterministic attribution
-(``git_remote`` / ``git_context``), asks jev twice per family — once with the
-full evidence block (minus the line that states the label) and once *blind*
+(``git_remote`` / ``git_context``) to a catalog repository, asks jev twice per
+family — once with the full evidence block (minus the line that states the
+label, and minus digest text that names a repository) and once *blind*
 (transcript only: no paths, cwd, remotes, PR / commit repositories) — and
 prints primary top-1 / top-2 accuracy, how often the threshold decided and how
-precisely, and multi-repo precision / recall against the deterministic labels.
-It never writes (not even the spend ledger); ``--max-tokens`` bounds it.
-``--seed`` changes the sample; ``--verbose`` prints one line per family (ids
-and repository names only, never text).
+precisely, and multi-repo precision / recall against the catalog labels
+(labels outside the catalog are ignored; a family with none is skipped), plus a
+sweep of precision / recall at p ∈ {0.6, 0.7, 0.8, 0.9, 0.95}. It never writes
+to the database (not even the spend ledger); ``--max-tokens`` bounds it.
+``--primary-min-p`` / ``--secondary-min-p`` override the decision thresholds.
+``--answers-out FILE`` saves the raw answers (ids, repository names and
+probabilities — never text) so ``--rescore FILE`` can re-threshold them later
+without a call. ``--seed`` changes the sample; ``--verbose`` prints one line
+per family.
 
 Usage:
 
+    infisical run -- uv run python scripts/backfill_session_repo_attribution.py \\
+        --normalize-only --dry-run
+    infisical run -- uv run python scripts/backfill_session_repo_attribution.py --normalize-only
     infisical run -- uv run python scripts/backfill_session_repo_attribution.py --dry-run
-    infisical run -- uv run python scripts/backfill_session_repo_attribution.py --evaluate 50
+    infisical run -- uv run python scripts/backfill_session_repo_attribution.py \\
+        --evaluate 50 --answers-out /tmp/repo-eval.json
+    uv run python scripts/backfill_session_repo_attribution.py --rescore /tmp/repo-eval.json \\
+        --primary-min-p 0.8
     infisical run -- uv run python scripts/backfill_session_repo_attribution.py \\
         --only-unattributed --limit 200
 
 ``TELEMETRY_DATABASE_URL`` is required (telemetry migration 028 applied:
-``infisical run -- uv run alembic -c alembic_telemetry.ini upgrade head``),
-and ``AI_GATEWAY_API_KEY`` unless ``--dry-run``.
+``infisical run -- uv run alembic -c alembic_telemetry.ini upgrade head``)
+except for ``--rescore``, and ``AI_GATEWAY_API_KEY`` unless ``--dry-run``,
+``--normalize-only`` or ``--rescore``.
 
 Exit codes: 0 done; 1 a family failed, another run holds the lock, the
 gateway refused the key / model or stayed down (``gateway_unavailable``), a
@@ -68,12 +94,15 @@ from urllib.parse import urlparse
 import asyncpg
 
 from neura.config import get_settings
+from neura.telemetry import repo_attribution as ra
 from neura.telemetry.jev import JevClient
 from neura.telemetry.repo_attribution_derivation import (
     EvaluateResult,
     RunResult,
+    rescore,
     run_backfill,
     run_evaluate,
+    run_normalize,
 )
 
 logger = logging.getLogger("backfill_session_repo_attribution")
@@ -105,6 +134,13 @@ def _positive(value: str) -> int:
     if n < 1:
         raise argparse.ArgumentTypeError("must be at least 1")
     return n
+
+
+def _probability(value: str) -> float:
+    p = float(value)
+    if not 0.0 < p <= 1.0:
+        raise argparse.ArgumentTypeError("must be in (0, 1]")
+    return p
 
 
 def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
@@ -149,9 +185,56 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     )
     p.add_argument("--seed", default="", help="Sample seed for --evaluate.")
     p.add_argument("--verbose", action="store_true", help="--evaluate: print one line per family.")
+    p.add_argument(
+        "--primary-min-p",
+        type=_probability,
+        default=None,
+        help=f"--evaluate / --rescore: primary threshold (default {ra.PRIMARY_MIN_P}).",
+    )
+    p.add_argument(
+        "--secondary-min-p",
+        type=_probability,
+        default=None,
+        help=f"--evaluate / --rescore: secondary threshold (default {ra.SECONDARY_MIN_P}).",
+    )
+    p.add_argument(
+        "--answers-out",
+        default=None,
+        metavar="FILE",
+        help="--evaluate: save the raw answers (no text) for --rescore.",
+    )
+    p.add_argument(
+        "--rescore",
+        default=None,
+        metavar="FILE",
+        help="Re-score a saved --evaluate run at new thresholds; no database, no calls.",
+    )
+    p.add_argument(
+        "--normalize-only",
+        action="store_true",
+        help=(
+            "Move attributions under another spelling onto the catalog name; no jev calls "
+            "(with --dry-run: counts only)."
+        ),
+    )
     args = p.parse_args(argv)
-    if args.evaluate is not None and (args.dry_run or args.limit or args.only_unattributed):
-        p.error("--evaluate takes only --max-tokens, --seed and --verbose")
+    thresholds = args.primary_min_p is not None or args.secondary_min_p is not None
+    if args.evaluate is not None and (
+        args.dry_run or args.limit or args.only_unattributed or args.normalize_only or args.rescore
+    ):
+        p.error(
+            "--evaluate takes only --max-tokens, --seed, --verbose, --answers-out and thresholds"
+        )
+    if args.rescore is not None and (
+        args.dry_run or args.limit or args.only_unattributed or args.normalize_only
+    ):
+        p.error("--rescore takes only --primary-min-p / --secondary-min-p")
+    if args.normalize_only and (args.limit or args.only_unattributed or args.retry_failed):
+        p.error("--normalize-only takes only --dry-run")
+    if thresholds and args.evaluate is None and args.rescore is None:
+        p.error("--primary-min-p / --secondary-min-p apply to --evaluate and --rescore")
+    if args.answers_out is not None and args.evaluate is None:
+        p.error("--answers-out applies to --evaluate")
     return args
 
 
@@ -167,19 +250,46 @@ def _exit_code(stats: dict[str, Any]) -> int:
     return 0
 
 
-def _print_evaluation(stats: dict[str, Any], *, verbose: bool) -> None:
+def _print_evaluation(
+    stats: dict[str, Any], *, verbose: bool, answers_out: str | None = None
+) -> None:
     rows = stats.pop("families", [])
+    if answers_out:
+        with open(answers_out, "w", encoding="utf-8") as fh:
+            json.dump({"question_set": stats.get("question_set"), "families": rows}, fh)
+        stats["answers_out"] = answers_out
     print(json.dumps(stats, indent=2, default=str))
     if verbose:
         for row in rows:
-            print(json.dumps(row, default=str))
+            brief = {k: v for k, v in row.items() if k not in ("full", "blind")}
+            for mode in ("full", "blind"):
+                got = row.get(mode) or {}
+                brief[mode] = {k: v for k, v in got.items() if k not in ("answers", "candidates")}
+            print(json.dumps(brief, default=str))
+
+
+def _rescore(path: str, args: argparse.Namespace) -> int:
+    with open(path, encoding="utf-8") as fh:
+        saved = json.load(fh)
+    rows = saved.get("families") if isinstance(saved, dict) else saved
+    if not isinstance(rows, list):
+        raise SystemExit(f"{path} is not a saved --evaluate run.")
+    report = rescore(
+        rows,
+        primary_min_p=args.primary_min_p or ra.PRIMARY_MIN_P,
+        secondary_min_p=args.secondary_min_p or ra.SECONDARY_MIN_P,
+    )
+    print(json.dumps(report, indent=2, default=str))
+    return 0
 
 
 async def _amain(argv: Sequence[str] | None = None) -> int:
     args = _parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    if args.rescore is not None:
+        return _rescore(args.rescore, args)
     settings = get_settings()
-    spends = not args.dry_run
+    spends = not args.dry_run and not args.normalize_only
     if spends and args.evaluate is None and not settings.TELEMETRY_REPO_INFERENCE_ENABLED:
         raise SystemExit(
             "TELEMETRY_REPO_INFERENCE_ENABLED is off: the backfill spends jev tokens and writes "
@@ -223,6 +333,10 @@ async def _amain(argv: Sequence[str] | None = None) -> int:
             stack.push_async_callback(client.aclose)
         conn = await asyncpg.connect(dsn, ssl=ssl, command_timeout=600)
         stack.push_async_callback(conn.close)
+        if args.normalize_only:
+            stats = await run_normalize(conn, dry_run=args.dry_run)
+            print(json.dumps(stats, indent=2, default=str))
+            return _exit_code(stats)
         if args.evaluate is not None:
             assert client is not None
             stats = await run_evaluate(
@@ -231,9 +345,11 @@ async def _amain(argv: Sequence[str] | None = None) -> int:
                 n=args.evaluate,
                 seed=args.seed,
                 max_tokens=budget,
+                primary_min_p=args.primary_min_p or ra.PRIMARY_MIN_P,
+                secondary_min_p=args.secondary_min_p or ra.SECONDARY_MIN_P,
                 progress=eval_progress,
             )
-            _print_evaluation(stats, verbose=args.verbose)
+            _print_evaluation(stats, verbose=args.verbose, answers_out=args.answers_out)
             return _exit_code(stats)
         stats = await run_backfill(
             conn,
@@ -251,8 +367,13 @@ async def _amain(argv: Sequence[str] | None = None) -> int:
     return _exit_code(stats)
 
 
+def main_exit_code(argv: Sequence[str] | None = None) -> int:
+    """Run the CLI and return its exit code (what :func:`main` exits with)."""
+    return asyncio.run(_amain(argv))
+
+
 def main(argv: Sequence[str] | None = None) -> None:
-    sys.exit(asyncio.run(_amain(argv)))
+    sys.exit(main_exit_code(argv))
 
 
 if __name__ == "__main__":

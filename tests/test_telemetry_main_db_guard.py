@@ -135,9 +135,6 @@ ALLOWLISTED_MODULES: frozenset[str] = frozenset(
         "src/neura/telemetry/derivation/__init__.py",
         "src/neura/telemetry/derivation/event.py",
         "src/neura/queue/jobs/telemetry_rollups.py",
-        # --- Ingest/read API: one docstring reference in a query-param
-        #     description; all data access goes through the telemetry repos.
-        "src/neura/server/api_telemetry.py",
         # --- Field catalog: provenance labels ("telemetry_sessions.tool") shown
         #     in the UI as the source of a column. Metadata strings, not SQL.
         "src/neura/database_views/field_catalog.py",

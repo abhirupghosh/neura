@@ -24,12 +24,18 @@ message first, ends before middles) under :data:`TEXT_BUDGET_CHARS`. A
 remotes, PR / commit repositories or digest — for the ``--evaluate`` run that
 measures what the text alone is worth.
 
-**Candidates** (:func:`select_candidates`, at most :data:`MAX_CANDIDATES`).
-Every repository with an evidence hit (a cwd, a git checkout, a PR / commit /
+**Candidates** (:func:`select_candidates`, at most :data:`MAX_CANDIDATES`)
+come only from the canonical catalog (:mod:`neura.telemetry.repo_catalog`):
+every repository with an evidence hit (a cwd, a git checkout, a PR / commit /
 branch, a touched path, an attribution already on a member, a name mentioned
 in the text), strongest first, then the owner's most-used repositories to
-fill the list, plus the catch-all ``none``. A blind state's candidates come
-from text mentions and the owner's history only.
+fill the list, plus the catch-all ``none``. Evidence is canonicalized first
+and evidence naming no catalog repository (``workspace``, ``worksheets``) is
+dropped from the list — its raw line stays in the state. A name mention
+counts only for a catalog name or alias, on word boundaries, never for a
+generic word (:attr:`~neura.telemetry.repo_catalog.RepoRef.generic` names
+need ``owner/name``). A blind state's candidates come from text mentions and
+the owner's history only.
 
 **Questions** (:func:`question_set`, one :class:`~neura.telemetry.jev.QuestionSet`
 ``repo_attribution.v<N>``): ``primary_repo`` (``choice`` over the candidates
@@ -61,14 +67,14 @@ from typing import Any
 from neura.telemetry import repo_catalog
 from neura.telemetry.jev import MAX_STATE_CHARS, QuestionSet
 from neura.telemetry.redaction import redact
-from neura.telemetry.repo_catalog import GENERIC_NAMES, CatalogRepo, canonical_name
+from neura.telemetry.repo_catalog import CatalogRepo, canonicalize
 from neura.telemetry.repo_derivation import NON_REPO_SEGMENTS
 from neura.telemetry.rule_fingerprint import fingerprint
 from neura.telemetry.session_digest import SPEAKER_LABELS, DigestUnit, select_units
 
 QUESTION_SET_NAME = "repo_attribution"
 #: Bump with any change :func:`question_fingerprint` sees.
-QUESTION_SET_VERSION = 1
+QUESTION_SET_VERSION = 2
 QUESTION_SET_KEY = f"{QUESTION_SET_NAME}.v{QUESTION_SET_VERSION}"
 
 PRIMARY_QUESTION = "primary_repo"
@@ -91,9 +97,15 @@ TOUCHED_INSTRUCTIONS = (
 )
 
 #: Decision thresholds (tunable after ``--evaluate``; the stored answers keep
-#: every probability, so a re-threshold needs no new calls).
-PRIMARY_MIN_P = 0.6
-SECONDARY_MIN_P = 0.75
+#: every probability, so a re-threshold needs no new calls — ``--rescore``
+#: sweeps them over a saved evaluation). v2 raises both over v1's 0.6 / 0.75:
+#: the families jev fills are the ones with no path or git evidence, which the
+#: v1 evaluation's *blind* mode models (74 % precision when decided at 0.6),
+#: and a wrong secondary is worse than a missing one.
+PRIMARY_MIN_P = 0.7
+SECONDARY_MIN_P = 0.85
+#: Thresholds ``--evaluate`` / ``--rescore`` report precision and recall at.
+SWEEP_THRESHOLDS = (0.6, 0.7, 0.8, 0.9, 0.95)
 
 #: Candidates asked about, ``none`` excluded.
 MAX_CANDIDATES = 15
@@ -150,8 +162,15 @@ class RepoRef:
         return cls(who.strip(), name)
 
     @property
+    def canonical(self) -> repo_catalog.RepoRef | None:
+        """The catalog repository this names, or ``None`` (not a repository)."""
+        return canonicalize(self.owner, self.name)
+
+    @property
     def key(self) -> str:
-        return canonical_name(self.name).lower()
+        """The catalog key, or the lower-cased name when the ref is not canonical."""
+        ref = self.canonical
+        return ref.key if ref is not None else self.name.lower()
 
     @property
     def label(self) -> str:
@@ -239,36 +258,58 @@ def _mention_pattern(name: str) -> re.Pattern[str]:
     return re.compile(rf"(?<![\w.-]){re.escape(name)}(?![\w-])", re.IGNORECASE)
 
 
+#: Shortest bare name or alias that counts as a mention (``di`` does not).
+MIN_MENTION_CHARS = 3
+
+
+def _mention_spellings(ref: repo_catalog.RepoRef, *, strict: bool) -> set[str]:
+    """What counts as naming ``ref``: ``owner/name`` always; the bare name and the
+    aliases unless generic or too short (``strict=False`` counts those too)."""
+    spellings = {ref.full_name}
+    for spelling in (ref.name, *ref.aliases):
+        if strict and (len(spelling) < MIN_MENTION_CHARS or (ref.generic and spelling == ref.key)):
+            continue
+        spellings.add(spelling)
+    return spellings
+
+
 def text_mentions(text: str, catalog: Mapping[str, CatalogRepo]) -> Counter[str]:
     """``{catalog key: mentions}`` of catalog repositories named in ``text``.
 
-    A bare name counts unless it is generic (:data:`GENERIC_NAMES`); an
-    ``owner/name`` mention always counts. Former names (aliases) count for
-    the current repository.
+    Only catalog names and aliases count, matched on word boundaries
+    (``platform`` inside ``neura`` is not a mention). A generic bare
+    name (``UI``, ``platform``) or an alias shorter than
+    :data:`MIN_MENTION_CHARS` counts only as ``owner/name``.
     """
     hits: Counter[str] = Counter()
     if not text:
         return hits
-    names: dict[str, set[str]] = {}
-    for key, repo in catalog.items():
-        spellings = names.setdefault(key, set())
-        spellings.add(repo.name)
-        if repo.owner:
-            spellings.add(f"{repo.owner}/{repo.name}")
-    for alias, target in repo_catalog.ALIASES.items():
-        if target in names:
-            names[target].add(alias)
-    for key, spellings in names.items():
-        n = 0
-        for spelling in spellings:
-            if "/" not in spelling and spelling.lower() in GENERIC_NAMES:
-                continue
-            if len(spelling) < 3:
-                continue
-            n += len(_mention_pattern(spelling).findall(text))
+    for key in catalog:
+        ref = repo_catalog.BY_KEY.get(key)
+        if ref is None:
+            continue
+        n = sum(
+            len(_mention_pattern(spelling).findall(text))
+            for spelling in _mention_spellings(ref, strict=True)
+        )
         if n:
             hits[key] = n
     return hits
+
+
+def names_a_repo(text: str | None) -> bool:
+    """Whether ``text`` names any catalog repository, generic names and aliases included.
+
+    The evaluation drops digest text that does: the digest was written from
+    the family's deterministic repositories, so it would hand jev the label.
+    """
+    if not text:
+        return False
+    return any(
+        _mention_pattern(spelling).search(text)
+        for ref in repo_catalog.CATALOG
+        for spelling in _mention_spellings(ref, strict=False)
+    )
 
 
 class _Board:
@@ -279,19 +320,16 @@ class _Board:
         self.items: dict[str, Candidate] = {}
 
     def add(self, ref: RepoRef | None, weight: float, reason: str) -> None:
-        if ref is None:
+        canonical = ref.canonical if ref is not None else None
+        if canonical is None:
+            # Not a catalog repository (``workspace``, a scratch directory):
+            # never a candidate. Its evidence line stays in the state.
             return
-        key = ref.key
-        repo = self.catalog.get(key)
-        if repo is None:
-            # Evidence names a repository no session is attributed to yet: it
-            # is still a candidate (the evidence says so), labelled as seen.
-            repo = CatalogRepo(owner=ref.owner, name=canonical_name(ref.name))
+        key = canonical.key
         cand = self.items.get(key)
         if cand is None:
+            repo = self.catalog.get(key) or CatalogRepo.of(canonical)
             cand = self.items[key] = Candidate(repo)
-        elif not cand.repo.owner and ref.owner and key not in self.catalog:
-            cand.repo = CatalogRepo(owner=ref.owner, name=cand.repo.name)
         cand.score += weight
         if reason not in cand.reasons and len(cand.reasons) < 6:
             cand.reasons.append(reason)
@@ -560,12 +598,16 @@ class Decision:
         out = [self.primary] if self.primary is not None else []
         return out + [repo for repo, _ in self.secondaries]
 
+    #: Thresholds the decision was taken at.
+    primary_min_p: float = PRIMARY_MIN_P
+    secondary_min_p: float = SECONDARY_MIN_P
+
     def as_record(self) -> dict[str, Any]:
         return {
             "top_label": self.top_label,
             "top_probability": self.top_probability,
-            "primary_min_p": PRIMARY_MIN_P,
-            "secondary_min_p": SECONDARY_MIN_P,
+            "primary_min_p": self.primary_min_p,
+            "secondary_min_p": self.secondary_min_p,
         }
 
 
@@ -630,6 +672,8 @@ def decide(
         choice_probabilities=choice_probs,
         touched_probabilities=touched,
         chosen=chosen,
+        primary_min_p=primary_min_p,
+        secondary_min_p=secondary_min_p,
     )
 
 
@@ -650,6 +694,9 @@ def question_fingerprint() -> str:
         evidence_lines,
         select_candidates,
         text_mentions,
+        _mention_spellings,
+        MIN_MENTION_CHARS,
+        RepoRef,
     )
 
 
@@ -658,6 +705,7 @@ __all__ = [
     "NONE_LABEL",
     "PRIMARY_MIN_P",
     "PRIMARY_QUESTION",
+    "SWEEP_THRESHOLDS",
     "QUESTION_SET_KEY",
     "QUESTION_SET_NAME",
     "QUESTION_SET_VERSION",
@@ -673,6 +721,7 @@ __all__ = [
     "decide",
     "estimate_tokens",
     "evidence_lines",
+    "names_a_repo",
     "question_fingerprint",
     "question_set",
     "select_candidates",

@@ -15,9 +15,11 @@ jev calls spend money, so the gates are no-op statuses rather than errors:
 * the telemetry pool.
 
 While inference is off or unconfigured the tick still runs the free upkeep
-(:func:`~neura.telemetry.repo_attribution_derivation.run_upkeep`). Each tick is
-bounded by ``TELEMETRY_REPO_INFERENCE_MAX_FAMILIES``, a wall-clock budget and
-``TELEMETRY_REPO_INFERENCE_DAILY_TOKEN_BUDGET``. The backfill and the
+(:func:`~neura.telemetry.repo_attribution_derivation.run_upkeep`). While it is
+on, each tick first normalizes attributions spelled other than their catalog
+repository (``neura-worktrees`` → ``platform``, no model call), then
+infers. Each tick is bounded by ``TELEMETRY_REPO_INFERENCE_MAX_FAMILIES``, a
+wall-clock budget and ``TELEMETRY_REPO_INFERENCE_DAILY_TOKEN_BUDGET``. The backfill and the
 evaluation are ``scripts/backfill_session_repo_attribution.py``.
 """
 

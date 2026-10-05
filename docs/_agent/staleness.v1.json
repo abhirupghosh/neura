@@ -1389,7 +1389,7 @@
       "review_due_at": "2026-12-20"
     },
     {
-      "content_hash": "dc2ce54a67e13ee197aeee390230d26c20fc4d41328dbe7914b5aaddcbddf145",
+      "content_hash": "6dd9e766d95cabeb00a82e627d2d14cf712149037bf0e93f7d826a919a4965ba",
       "doc_id": "docs.telemetry-analytics",
       "embedding_coverage": {
         "expected_chunks": 1,

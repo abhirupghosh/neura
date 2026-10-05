@@ -58,6 +58,7 @@ from neura.db.repositories.base import BaseRepository
 from neura.db.repositories.telemetry_repo import _is_query_canceled, _is_undefined_table
 from neura.telemetry.redacted_cut import drop_partial_token
 from neura.telemetry.redaction import REDACTION_VERSION, redact_text
+from neura.telemetry.repo_catalog import canonicalize, is_canonical_sql, matches_repo_sql
 from neura.telemetry.session_digest import scrub_stored_digest
 from neura.telemetry.session_text import RULE_VERSION, is_harness_text
 from neura.telemetry.session_text_derivation import STATE_COMPUTED_THROUGH
@@ -231,8 +232,11 @@ class FamilySearchFilters:
     """Facets of a cross-session search. Every one narrows; none widens.
 
     ``user_id`` is the owner filter (``scope=mine`` sets it to the caller).
-    ``repo_name`` matches case-insensitively; ``repo_name_is_null`` selects
-    units whose session has no attributed repo. ``speakers`` keeps units
+    ``repo_name`` is a repository facet key: a catalog repository
+    (:mod:`neura.telemetry.repo_catalog`) matches every spelling telemetry
+    uses for it, any other key its stored spelling case-insensitively.
+    ``repo_name_is_null`` selects units whose session has no catalog
+    repository (none, or a name like ``workspace`` the facets hide). ``speakers`` keeps units
     spoken by any of the listed speakers. ``since`` / ``until`` bound the
     unit's ``occurred_at`` (``until`` exclusive). ``has_pr`` keeps families
     in which some projected session has a linked pull request.
@@ -997,6 +1001,30 @@ def _family_digest(row: dict[str, Any]) -> FamilyDigest | None:
 _MARKDOWN_MARKS_RE = re.compile(r"(?m)^#+\s+|\*\*")
 
 
+def _repo_facet(column: str, sessions_sql: str, repo_key: str) -> tuple[str, list[Any]]:
+    """``column`` (a row's own repository) or a fan-out row of ``sessions_sql`` is ``repo_key``.
+
+    ``sessions_sql`` is a subquery template over ``telemetry_session_repos r``
+    whose ``{match}`` is the condition on ``r.repo_name``; it yields the ids
+    the row's id column is tested against. The same facet the session list
+    and the repo rollup apply (:func:`neura.db.repositories.telemetry_repo.repo_key_clause`).
+    """
+    ref = canonicalize(None, repo_key)
+    if ref is None:
+        return (
+            f"(lower({column}) = lower(%s) OR "
+            + sessions_sql.format(match="lower(r.repo_name) = lower(%s)")
+            + ")",
+            [repo_key, repo_key],
+        )
+    return (
+        f"({matches_repo_sql(column, ref)} OR "
+        + sessions_sql.format(match=matches_repo_sql("r.repo_name", ref))
+        + ")",
+        [],
+    )
+
+
 def _digest_scope(f: FamilySearchFilters) -> tuple[list[str], list[Any]]:
     """The facet clauses on ``telemetry_session_digests d`` and their arguments.
 
@@ -1016,16 +1044,17 @@ def _digest_scope(f: FamilySearchFilters) -> tuple[list[str], list[Any]]:
     if f.user_id is not None:
         add("d.user_id = %s", f.user_id)
     if f.repo_name_is_null:
-        clauses.append("d.repo_name IS NULL")
+        clauses.append(f"NOT {is_canonical_sql('d.repo_name')}")
     elif f.repo_name:
-        add(
-            "(lower(d.repo_name) = lower(%s) OR d.family_root_session_id IN ("
+        clause, clause_args = _repo_facet(
+            "d.repo_name",
+            "d.family_root_session_id IN ("
             "SELECT st.family_root_session_id FROM telemetry_session_repos r "
             "JOIN telemetry_session_text_state st ON st.session_id = r.session_id "
-            "WHERE lower(r.repo_name) = lower(%s)))",
-            f.repo_name,
+            "WHERE {match})",
             f.repo_name,
         )
+        add(clause, *clause_args)
     if f.branch:
         add("d.branch = %s", f.branch)
     if f.tool:
@@ -1076,16 +1105,17 @@ def _family_search_sql(
     if f.user_id is not None:
         add("t.user_id = %s", f.user_id)
     if f.repo_name_is_null:
-        where.append("t.repo_name IS NULL")
+        where.append(f"NOT {is_canonical_sql('t.repo_name')}")
     elif f.repo_name:
         # The same repo the session list and the repo facet counts match:
         # the session's primary repo or one it also worked in.
-        where.append(
-            "(lower(t.repo_name) = lower(%s) OR t.session_id IN ("
-            "SELECT r.session_id FROM telemetry_session_repos r "
-            "WHERE lower(r.repo_name) = lower(%s)))"
+        clause, clause_args = _repo_facet(
+            "t.repo_name",
+            "t.session_id IN (SELECT r.session_id FROM telemetry_session_repos r WHERE {match})",
+            f.repo_name,
         )
-        args.extend([f.repo_name, f.repo_name])
+        where.append(clause)
+        args.extend(clause_args)
     if f.branch:
         add("t.branch = %s", f.branch)
     if f.tool:
@@ -1308,14 +1338,15 @@ def _coverage_statement(
         where.append("s.user_id = %s")
         args.append(f.user_id)
     if f.repo_name_is_null:
-        where.append("s.repo_name IS NULL")
+        where.append(f"NOT {is_canonical_sql('s.repo_name')}")
     elif f.repo_name:
-        where.append(
-            "(lower(s.repo_name) = lower(%s) OR s.id IN ("
-            "SELECT r.session_id FROM telemetry_session_repos r "
-            "WHERE lower(r.repo_name) = lower(%s)))"
+        clause, clause_args = _repo_facet(
+            "s.repo_name",
+            "s.id IN (SELECT r.session_id FROM telemetry_session_repos r WHERE {match})",
+            f.repo_name,
         )
-        args.extend([f.repo_name, f.repo_name])
+        where.append(clause)
+        args.extend(clause_args)
     if f.branch:
         where.append("s.branch = %s")
         args.append(f.branch)
