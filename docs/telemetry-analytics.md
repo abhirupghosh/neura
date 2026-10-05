@@ -9,7 +9,7 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-31'
-last_updated: '2026-10-04'
+last_updated: '2026-10-05'
 last_reviewed_at: '2026-05-31'
 review_due_at: '2026-08-30'
 review_cadence: 90d
@@ -83,6 +83,15 @@ changelog:
   change_type: updated
   summary: Added the jev repository attribution (migration 028) — the attribution source
     ladder, flags, backfill and evaluation commands, rollback.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-10-05'
+  author: abhirup
+  change_type: updated
+  summary: Repository attribution v2 — the canonical repo catalog, non-catalog values
+    as unattributed, --normalize-only, catalog-grouped readers, evaluation labels,
+    threshold sweep and --rescore.
   content_changed: true
   reviewers: []
   related_pr: null
@@ -1766,8 +1775,8 @@ recovered none of them. The transcript still says what was worked on, so the
 jev evaluation model (`typesafe-ai/jev`, $0.042 / 1M input tokens, always zero
 data retention) is asked once per human session family. Code:
 `src/neura/telemetry/repo_attribution.py` (state, candidates, questions,
-decision), `repo_attribution_derivation.py` (job, writes, evaluation),
-`repo_catalog.py` (the candidate descriptions).
+decision), `repo_attribution_derivation.py` (job, writes, normalization,
+evaluation), `repo_catalog.py` (the canonical repository catalog, §9.7.1).
 
 **The attribution ladder** (`REPO_SOURCE_RANKS`): a strictly higher rank
 replaces a stored value, so jev only ever fills an empty slot and anything
@@ -1787,37 +1796,53 @@ members already have, the most-touched file paths with home directories
 shortened to `~`), the family digest's title and goal when there is one, and
 the redacted L1 transcript — human prompts, subagent briefs, compaction
 summaries and final assistant messages first. It is asked one versioned
-question set (`repo_attribution.v1`): `primary_repo`, a `choice` over at most
+question set (`repo_attribution.v2`): `primary_repo`, a `choice` over at most
 15 candidates plus `none`, and `touched::<owner/name>`, a `boolean` per
-candidate. Candidates are every repository with an evidence hit (including a
-name mentioned in the text) and then the owner's most-used repositories, each
-with a one-line description; former names fold into the current one (`pepper`
-→ `platform`).
+candidate. Candidates come **only from the catalog** (§9.7.1): every catalog
+repository with an evidence hit (a name mentioned in the text counts only for a
+catalog name or alias, on word boundaries, never a generic word) and then the
+owner's most-used catalog repositories, each with a one-line description.
+Evidence naming no catalog repository (`workspace`, `i-n`) is dropped from the
+candidates; its raw line stays in the state.
 
 **Decision rule** (constants in `repo_attribution.py`, re-tunable against the
 stored probabilities without new calls): primary = the top choice when its
-probability is ≥ `PRIMARY_MIN_P` = 0.6 and it is not `none`; secondaries =
-candidates whose `touched` probability is ≥ `SECONDARY_MIN_P` = 0.75, the
-primary excluded.
+probability is ≥ `PRIMARY_MIN_P` = 0.7 and it is not `none`; secondaries =
+candidates whose `touched` probability is ≥ `SECONDARY_MIN_P` = 0.85, the
+primary excluded. (v1 used 0.6 / 0.75; v2 raised both because the families jev
+fills are the evidence-poor ones the v1 *blind* evaluation models, 74 %
+precision when decided at 0.6. Re-tune with `--evaluate` / `--rescore`.)
 
-**Writes — never over evidence.** Family sessions with no repository (or a
-`jev` one) get the primary with `repo_source='jev'` and a
+**Writes — never over evidence.** Family sessions with no repository, a `jev`
+one, or a deterministic one naming no catalog repository and not verified by
+git (`workspace` from the cwd heuristic; a `git_remote` / `git_context` value
+is kept even outside the catalog) get the primary with `repo_source='jev'` and a
 `telemetry_session_repos` row `role='primary'`, `source='jev'`,
 `confidence=p`. Those sessions and the root get one `role='secondary'` row per
 secondary (and the root, when its own deterministic repo differs, jev's
 primary as a secondary). A repository that already has a row from any other
-source is skipped; deterministic rows are never removed or changed. Earlier
+source is skipped; deterministic rows are never removed, and changed only when
+jev replaced a non-catalog value: that row becomes `role='extra'` and the value
+is recorded in the inference row's `decision.replaced` (kept across
+re-inferences). A `none` answer leaves a non-catalog value in place. Earlier
 `jev` rows are replaced when a family is asked again. The digest's repo
 columns follow a root whose repo jev filled. The answer, every probability,
 the candidates and the coverage watermark are kept in
 `telemetry_session_repo_inference` (one row per family root and question-set
-version). Ingest treats a `jev` value as replaceable by every deterministic
-source, including the `file_paths` fallback, and a path-prefix `extra` takes
-over a `jev` secondary row.
+version). Ingest treats a `jev` value as replaceable by every git answer and
+every catalog repository from the cwd heuristic or the `file_paths` fallback —
+not by a launch-directory or touched-path name outside the catalog, which is
+what jev replaced — and a path-prefix `extra` takes over a `jev` secondary row.
 
 **Readers.** The repo facet (`GET /repos`), the session list's `?repo_key=`,
 the repo hub and team search count a session under every repository in
-`telemetry_session_repos` (any role, any source). `GET /sessions/{id}` returns
+`telemetry_session_repos` (any role, any source), **grouped by catalog
+repository**: every spelling of one (`pepper`, `neura-worktrees`) counts
+under its catalog name, and a session whose repository is not in the catalog
+(or none) is "unattributed" (`__none__`); a fan-out row naming no catalog
+repository counts nowhere. A `?repo_key=` outside the catalog (an old link)
+still matches its stored spelling. "Also touched" lists catalog repositories
+only, once each. `GET /sessions/{id}` returns
 `repo_source` and `also_touched` (non-primary repos with role, source and
 confidence); the session header shows "also touched …" and marks a `jev` repo
 "inferred". Not covered: `telemetry_fact_events.repo_name` (the `/agg/*`
@@ -1841,23 +1866,42 @@ repo.
   only when L1 text arrives past its watermark. A rejected request backs off
   exponentially (6 attempts until new activity); a refused key or a
   gateway-wide outage stops the run without blaming anyone.
-- **Measure first, then backfill** (one script; the backfill is refused unless
-  the flag is set, except `--dry-run` and `--evaluate`):
+- **Normalize, measure, then backfill** (one script; the backfill is refused
+  unless the flag is set, except `--dry-run`, `--normalize-only`, `--evaluate`
+  and `--rescore`):
 
   ```bash
+  # Catalog spellings: counts first, then apply (no model calls; also hourly while on).
+  infisical run -- uv run python scripts/backfill_session_repo_attribution.py --normalize-only --dry-run
+  infisical run -- uv run python scripts/backfill_session_repo_attribution.py --normalize-only
   # Accuracy on N git-attributed families, jev with the evidence vs blind
-  # (transcript only). Writes nothing. 2 calls per family.
-  infisical run -- uv run python scripts/backfill_session_repo_attribution.py --evaluate 100 --verbose
+  # (transcript only). Writes nothing to the database. 2 calls per family.
+  infisical run -- uv run python scripts/backfill_session_repo_attribution.py --evaluate 100 \
+      --answers-out /tmp/repo-eval.json
+  # Re-threshold the saved answers: no database, no calls.
+  uv run python scripts/backfill_session_repo_attribution.py --rescore /tmp/repo-eval.json \
+      --primary-min-p 0.8 --secondary-min-p 0.9
   infisical run -- uv run python scripts/backfill_session_repo_attribution.py --dry-run
   infisical run -- uv run python scripts/backfill_session_repo_attribution.py --only-unattributed --limit 200
   infisical run -- uv run python scripts/backfill_session_repo_attribution.py --max-tokens 30000000
   infisical run -- uv run python scripts/backfill_session_repo_attribution.py --retry-failed
   ```
 
-  `--evaluate` prints primary top-1 / top-2 accuracy, how often the threshold
-  decided and how precisely, and multi-repo precision / recall against the
-  deterministic labels, for both states. Exit 3 means the budget stopped the
-  run; exit 1 a failure, the lock, a gateway refusal or a read timeout.
+  `--normalize-only` reports the sessions and fan-out rows it moved
+  (`renamed`: `old -> new` counts) and the names left outside the catalog
+  (`noncanonical_remaining`: how many sessions, how many jev may fill, the
+  commonest names). `--evaluate` prints primary top-1 / top-2 accuracy, how
+  often the threshold decided and how precisely, primary recall, and
+  multi-repo precision / recall against the catalog labels, for both states
+  (the full state withholds the "already attributed" line and any digest
+  title / goal that names a repository; labels outside the catalog are
+  ignored, a family with none is skipped), plus a `sweep` at p ∈ {0.6, 0.7,
+  0.8, 0.9, 0.95} — the primary columns move `PRIMARY_MIN_P`, the multi-repo
+  columns `SECONDARY_MIN_P`. `--primary-min-p` / `--secondary-min-p` override
+  the thresholds; `--answers-out` keeps the raw answers (ids, repository
+  names, probabilities — no text) for `--rescore`. Exit 3 means the budget
+  stopped the run; exit 1 a failure, the lock, a gateway refusal or a read
+  timeout.
 - **Rolling back 028:** unset `TELEMETRY_REPO_INFERENCE_ENABLED` to stop
   spending. To remove 028 (from the current image first, as in §7.4):
 
@@ -1868,8 +1912,49 @@ repo.
   The downgrade first removes everything the job wrote — `jev` session repos
   go back to NULL, `jev` and `secondary` fan-out rows are deleted — then
   narrows the CHECKs and drops the table and the `confidence` column.
-  Deterministic attribution is untouched; a re-upgrade plus a backfill
-  recreates the rest.
+  Deterministic attribution is untouched (a non-catalog value jev replaced
+  stays as its `extra` fan-out row; normalized spellings stay normalized); a
+  re-upgrade plus a backfill recreates the rest.
+
+#### 9.7.1 The canonical repository catalog (question set v2)
+
+The 2026-10-05 production evaluation (200 git-attributed families) put
+primary attribution with full evidence at 96 % top-1, but blind multi-repo
+precision at 11–15 %: candidates and labels were polluted by names telemetry
+mints that are not repositories — `can`, `help`, `workspace`, `worksheets`,
+`i-n`, worktree containers (`neura-worktrees`, `di-worktrees`) — 15.5k of
+27.8k `telemetry_session_repos` rows. `src/neura/telemetry/repo_catalog.py`
+is now the authority: a checked-in list of real repositories (the
+`abhirupghosh` organisation's from `gh repo list abhirupghosh --limit 200`,
+minus the `bayestree-*` GitLab mirrors and archived repos, plus the personal /
+third-party ones team sessions work in with git evidence — except repositories
+named after the agent substrates the backend must not name, which
+`tests/test_neura_interface_copy_guard.py` forbids in `src/neura`; their
+git-verified sessions keep that attribution), each with its owner,
+a one-line description and **aliases** that provably name it (`pepper`,
+`pepper-worktrees` → `platform`; `di`, `document-intelligence-staging` →
+`document-intelligence`; `neura-worktrees` → `neura`). The worktree
+conventions `<repo>-worktrees`, `<repo>-wt` and `<repo>-wt-<topic>` fold onto
+`<repo>` when it is in the catalog. `canonicalize(owner, name)` returns the
+catalog `RepoRef` or `None` (not a repository); SQL twins
+(`canonical_name_sql`, `is_canonical_sql`, `matches_repo_sql`) apply the same
+mapping in the readers and the job.
+
+- **Adding a repository:** add a `RepoRef` (owner, name, description, aliases;
+  `generic=True` when the bare name is an everyday word such as `UI`). Until
+  then its sessions read as unattributed. Editing the module changes the
+  question fingerprint, so bump `QUESTION_SET_VERSION` (a test pins it): every
+  family is re-asked once.
+- **Normalization** keeps the evidence's `repo_source` and only moves its
+  spelling: `telemetry_sessions` (and the owner, when none was observed), the
+  `primary` fan-out row, `telemetry_fact_events.repo_name`, the family digest;
+  the L1 text rows follow on the projection's next pass. Non-primary fan-out
+  rows under another spelling fold onto the catalog name (two spellings of
+  one repository become one row). Writes are optimistic: a session a
+  concurrent ingest moved is left to ingest (`raced`).
+- After normalizing, refresh the continuous aggregates over
+  `telemetry_fact_events` if the `/agg/*` repo filter must reflect it at once
+  (`CALL refresh_continuous_aggregate('<agg>', NULL, NULL)`).
 
 ## Related
 
