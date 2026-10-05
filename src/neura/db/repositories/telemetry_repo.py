@@ -57,6 +57,12 @@ from neura.telemetry.git_context import (
     GitContextRoot,
     attribute_from_contexts,
 )
+from neura.telemetry.repo_catalog import (
+    canonical_name_sql,
+    canonicalize,
+    is_canonical_sql,
+    matches_repo_sql,
+)
 from neura.telemetry.repo_derivation import (
     REPO_SOURCE_CWD,
     REPO_SOURCE_FILE_PATHS,
@@ -461,6 +467,9 @@ def _tool_class_clause(tool_class: str) -> tuple[str, list[Any]]:
 
 _UNDEFINED_TABLE_SQLSTATE = "42P01"
 _UNDEFINED_COLUMN_SQLSTATE = "42703"
+# "Also touched": rows read, and catalog repositories shown, per session.
+_SESSION_REPOS_SCAN = 60
+_SESSION_REPOS_SHOWN = 20
 # Scan this many raw events when fact tables are empty. Touches are
 # capped separately at the caller ``limit`` (default 8000). Keep this
 # small: a 12k JSONB scan stalled the API and the frontend proxy
@@ -518,6 +527,46 @@ _HAS_ERRORS_CLAUSE = (
     "(COALESCE(f.hook_block_count, 0) + COALESCE(f.tool_denial_count, 0) > 0 "
     "OR COALESCE(f.stuck_loop_detected, false))"
 )
+
+
+def repo_key_clause(
+    alias: str, repo_key: str, *, with_extras: bool = True
+) -> tuple[str, list[Any]]:
+    """Session ``alias`` is in the repository facet ``repo_key``, and its args.
+
+    In it means: its own repository or a ``telemetry_session_repos`` row
+    (any role, any source) names that repository. A key that is a catalog
+    repository (:mod:`neura.telemetry.repo_catalog`) matches every spelling
+    telemetry uses for it — aliases, worktree containers — so the list
+    agrees with the facet that offered the key. Any other key (a link from
+    before the catalog) matches its stored spelling exactly.
+    """
+    ref = canonicalize(None, repo_key)
+    if ref is None:
+        own, own_args = f"{alias}.repo_name = %s", [repo_key]
+        extra = (
+            f"{alias}.id IN (SELECT session_id FROM telemetry_session_repos WHERE repo_name = %s)"
+        )
+        extra_args: list[Any] = [repo_key]
+    else:
+        own, own_args = matches_repo_sql(f"{alias}.repo_name", ref), []
+        extra = (
+            f"{alias}.id IN (SELECT rk.session_id FROM telemetry_session_repos rk "
+            f"WHERE {matches_repo_sql('rk.repo_name', ref)})"
+        )
+        extra_args = []
+    if not with_extras:
+        return own, own_args
+    return f"({own} OR {extra})", [*own_args, *extra_args]
+
+
+def unattributed_clause(alias: str) -> str:
+    """Session ``alias`` belongs to the "unattributed" (``__none__``) facet.
+
+    No repository, or one the catalog does not list (``workspace``, a
+    scratch directory): the facets show neither as a repository.
+    """
+    return f"NOT {is_canonical_sql(f'{alias}.repo_name')}"
 
 
 def _roll_up_children_clause(
@@ -583,29 +632,26 @@ def _roll_up_children_clause(
     args: list[Any] = ["memory:%"]
     if repo_key_sql is not None:
         # Same two shapes the bound branch below emits, chosen per row by
-        # whether the counted key is the ``__none__`` bucket.
+        # whether the counted key is the ``__none__`` bucket. The key is a
+        # catalog name (or NULL), so the parent's names are compared as
+        # catalog names too.
+        own = f"{canonical_name_sql('p.repo_name')} = {repo_key_sql}"
         in_repo = (
-            "(p.repo_name = {key} OR p.id IN ("
-            "SELECT session_id FROM telemetry_session_repos WHERE repo_name = {key}))"
+            f"({own} OR EXISTS (SELECT 1 FROM telemetry_session_repos pr "
+            f"WHERE pr.session_id = p.id "
+            f"AND {canonical_name_sql('pr.repo_name')} = {repo_key_sql}))"
             if with_extras
-            else "p.repo_name = {key}"
-        ).format(key=repo_key_sql)
+            else own
+        )
         parts.append(
-            f"(CASE WHEN {repo_key_sql} IS NULL THEN p.repo_name IS NULL ELSE {in_repo} END)"
+            f"(CASE WHEN {repo_key_sql} IS NULL THEN {unattributed_clause('p')} ELSE {in_repo} END)"
         )
     elif repo_name_is_null:
-        parts.append("p.repo_name IS NULL")
+        parts.append(unattributed_clause("p"))
     elif repo_name is not None:
-        if with_extras:
-            parts.append(
-                "(p.repo_name = %s OR p.id IN ("
-                "SELECT session_id FROM telemetry_session_repos WHERE repo_name = %s"
-                "))"
-            )
-            args.extend([repo_name, repo_name])
-        else:
-            parts.append("p.repo_name = %s")
-            args.append(repo_name)
+        clause, clause_args = repo_key_clause("p", repo_name, with_extras=with_extras)
+        parts.append(clause)
+        args.extend(clause_args)
     if since is not None:
         parts.append("p.last_event_at >= %s")
         args.append(since)
@@ -1077,16 +1123,20 @@ class TelemetrySessionRepository(BaseRepository):
         repository attribution, telemetry migration 028, with its
         ``confidence``). The session's own ``repo_name`` is left out — it is
         the header's repository already. Deterministic rows sort before
-        ``jev`` ones, then by confidence. A database without migration 011 /
-        028 yields ``[]``.
+        ``jev`` ones, then by confidence. Only catalog repositories are listed
+        (:mod:`neura.telemetry.repo_catalog`), each once under its catalog
+        name: a row under another spelling of the session's own repository,
+        or naming no repository at all (``can``, ``workspace``), is left out.
+        A database without migration 011 / 028 yields ``[]``.
         """
         sql = (
-            "SELECT r.repo_owner, r.repo_name, r.role, r.source, {confidence} AS confidence "
+            "SELECT r.repo_owner, r.repo_name, r.role, r.source, {confidence} AS confidence, "
+            "       s.repo_name AS own_name "
             "FROM telemetry_session_repos r JOIN telemetry_sessions s ON s.id = r.session_id "
             "WHERE r.session_id = %s AND r.role <> 'primary' "
             "  AND r.repo_name IS DISTINCT FROM s.repo_name "
             "ORDER BY (r.source = %s), {confidence} DESC NULLS LAST, r.repo_name "
-            "LIMIT 20"
+            f"LIMIT {_SESSION_REPOS_SCAN}"
         )
         try:
             rows = await self._execute(
@@ -1101,7 +1151,19 @@ class TelemetrySessionRepository(BaseRepository):
             rows = await self._execute(
                 sql.format(confidence="NULL::real"), (session_id, REPO_SOURCE_JEV)
             )
-        return [dict(r) for r in rows]
+        out: list[dict] = []
+        seen: set[str] = set()
+        for row in rows:
+            ref = canonicalize(row.get("repo_owner"), row["repo_name"])
+            own = canonicalize(None, row.get("own_name"))
+            if ref is None or ref.key in seen or (own is not None and own.key == ref.key):
+                continue
+            seen.add(ref.key)
+            item = {k: v for k, v in dict(row).items() if k != "own_name"}
+            item["repo_owner"] = row.get("repo_owner") or ref.owner
+            item["repo_name"] = ref.name
+            out.append(item)
+        return out[:_SESSION_REPOS_SHOWN]
 
     async def get_for_user(self, *, session_id: str, user_id: str) -> dict | None:
         """Authorization-scoped fetch — only returns the row if it belongs to *user_id*."""
@@ -1268,12 +1330,12 @@ class TelemetrySessionRepository(BaseRepository):
             clauses.append(f"{alias}.session_id = %s")
             args.append(session_id)
         if repo_name is not None:
+            own, own_args = repo_key_clause("ts", repo_name, with_extras=False)
             clauses.append(
                 f"({alias}.session_id IN ("
-                "SELECT id FROM telemetry_sessions WHERE user_id = %s "
-                "AND repo_name = %s))"
+                f"SELECT ts.id FROM telemetry_sessions ts WHERE ts.user_id = %s AND {own}))"
             )
-            args.extend([user_id, repo_name])
+            args.extend([user_id, *own_args])
         return " AND ".join(clauses), args
 
     async def _space_from_knowledge_touch(
@@ -1605,14 +1667,11 @@ class TelemetrySessionRepository(BaseRepository):
                 clauses.append("s.tool = %s")
                 args.append(tool)
             if repo_name_is_null:
-                clauses.append("s.repo_name IS NULL")
+                clauses.append(unattributed_clause("s"))
             elif repo_name is not None:
-                clauses.append(
-                    "(s.repo_name = %s OR s.id IN ("
-                    "SELECT session_id FROM telemetry_session_repos WHERE repo_name = %s"
-                    "))"
-                )
-                args.extend([repo_name, repo_name])
+                clause, clause_args = repo_key_clause("s", repo_name)
+                clauses.append(clause)
+                args.extend(clause_args)
             if roll_up_children:
                 # Mirrors every other facet onto the parent probe, so a
                 # child is rolled up only when its parent would itself be
@@ -1719,8 +1778,9 @@ class TelemetrySessionRepository(BaseRepository):
         """
 
         def build(*, with_facts: bool) -> tuple[str, tuple[Any, ...]]:
-            clauses = ["s.repo_name = %s", "s.external_session_id NOT LIKE %s"]
-            args: list[Any] = [repo_name, "memory:%"]
+            own, own_args = repo_key_clause("s", repo_name, with_extras=False)
+            clauses = [own, "s.external_session_id NOT LIKE %s"]
+            args: list[Any] = [*own_args, "memory:%"]
             if user_id is not None:
                 clauses.insert(0, "s.user_id = %s")
                 args.insert(0, user_id)
@@ -1820,85 +1880,73 @@ class TelemetrySessionRepository(BaseRepository):
         ``user_id=None`` rolls up the whole team's sessions (the team scope
         of ``GET /sessions``); a value narrows to that owner.
         """
-        owner_sql = "s.user_id = %s AND " if user_id is not None else ""
+        owner_sql = "ss.user_id = %s AND " if user_id is not None else ""
         owner_args: tuple[Any, ...] = (user_id,) if user_id is not None else ()
         # No facets — an unfiltered rollup asks only "was this parent
         # ingested, and is it not a memory row" — except the repo, which is
         # mirrored per row because each union half counts a different key.
-        primary_root_expr, is_root_args = _roll_up_children_clause(repo_key_sql="s.repo_name")
-        extras_root_expr, _ = _roll_up_children_clause(repo_key_sql="r.repo_name")
-        extras_sql = (
-            "SELECT repo_key, COUNT(*)::int AS session_count, "
-            "       COUNT(*) FILTER (WHERE is_root)::int AS root_session_count, "
-            "       MAX(last_event_at) AS last_event_at, "
-            "       ARRAY_AGG(DISTINCT tool) AS tools, "
-            "       BOOL_OR(is_primary) AS is_primary "
-            "FROM ("
-            "  SELECT COALESCE(s.repo_name, '__none__') AS repo_key, "
-            "         s.last_event_at, s.tool, s.id, TRUE AS is_primary, "
-            f"         {primary_root_expr} AS is_root "
-            f"  FROM {self.TABLE} s "
-            f"  WHERE {owner_sql}s.external_session_id NOT LIKE %s "
-            "  UNION "
-            "  SELECT r.repo_name AS repo_key, s.last_event_at, s.tool, s.id, "
-            "         FALSE AS is_primary, "
-            f"         {extras_root_expr} AS is_root "
+        # The key is computed once per row (the catalog name, NULL for the
+        # ``__none__`` bucket) in the inner query; the probe reads it as
+        # ``s.repo_key``, and ``s`` there is the keyed row.
+        root_expr, root_args = _roll_up_children_clause(repo_key_sql="s.repo_key")
+        primary_half = (
+            f"  SELECT {canonical_name_sql('ss.repo_name')} AS repo_key, ss.last_event_at, "
+            "         ss.tool, ss.id, ss.user_id, ss.parent_external_id, TRUE AS is_primary "
+            f"  FROM {self.TABLE} ss "
+            f"  WHERE {owner_sql}ss.external_session_id NOT LIKE %s "
+        )
+        extras_half = (
+            f"  SELECT {canonical_name_sql('r.repo_name')} AS repo_key, ss.last_event_at, "
+            "         ss.tool, ss.id, ss.user_id, ss.parent_external_id, FALSE AS is_primary "
             "  FROM telemetry_session_repos r "
-            f"  JOIN {self.TABLE} s ON s.id = r.session_id "
-            f"  WHERE {owner_sql}s.external_session_id NOT LIKE %s "
+            f"  JOIN {self.TABLE} ss ON ss.id = r.session_id "
+            f"  WHERE {owner_sql}ss.external_session_id NOT LIKE %s "
             # Every non-primary row — ``extra`` (a path prefix) and
             # ``secondary`` (jev) alike — so a multi-repo session counts
-            # under each repo it worked in. Not the session's own repo
-            # again: that is the first half's row, and UNION keeps both
-            # when ``is_primary`` differs.
+            # under each repo it worked in; a row naming no catalog
+            # repository counts nowhere (the session is counted by its own
+            # repo already). Not the session's own repo again: UNION would
+            # keep both when ``is_primary`` differs.
             "    AND r.role <> 'primary' "
-            "    AND r.repo_name IS DISTINCT FROM s.repo_name"
-            ") x "
-            "GROUP BY repo_key "
-            "ORDER BY MAX(last_event_at) DESC NULLS LAST"
+            f"    AND {is_canonical_sql('r.repo_name')} "
+            f"    AND {canonical_name_sql('r.repo_name')} "
+            f"        IS DISTINCT FROM {canonical_name_sql('ss.repo_name')} "
         )
-        # Placeholders are numbered in textual order, so each half
-        # contributes its own copy of the probe's args before its WHERE.
-        extras_args = (
-            *is_root_args,
-            *owner_args,
-            "memory:%",
-            *is_root_args,
-            *owner_args,
-            "memory:%",
-        )
+
+        def rollup(halves: str) -> str:
+            return (
+                "SELECT COALESCE(repo_key, '__none__') AS repo_key, "
+                "       COUNT(*)::int AS session_count, "
+                "       COUNT(*) FILTER (WHERE is_root)::int AS root_session_count, "
+                "       MAX(last_event_at) AS last_event_at, "
+                "       ARRAY_AGG(DISTINCT tool) AS tools, "
+                "       BOOL_OR(is_primary) AS is_primary "
+                "FROM ("
+                "  SELECT s.repo_key, s.last_event_at, s.tool, s.is_primary, "
+                f"         {root_expr} AS is_root "
+                f"  FROM ({halves}) s"
+                ") x "
+                "GROUP BY 1 "
+                "ORDER BY MAX(last_event_at) DESC NULLS LAST"
+            )
+
         try:
-            rows = await self._execute(extras_sql, extras_args)
+            rows = await self._execute(
+                rollup(f"{primary_half} UNION {extras_half}"),
+                # Placeholders bind in textual order: the probe in the
+                # select list comes before the halves in the FROM.
+                (*root_args, *owner_args, "memory:%", *owner_args, "memory:%"),
+            )
         except Exception as exc:
             if not _is_undefined_table(exc):
                 raise
             # No ``telemetry_session_repos`` table → no extras exist, so
-            # every key in this fallback is a primary ``repo_name`` and the
-            # repo mirror must not reference the missing table either.
-            # Same two-level shape as the extras query rather than a
-            # ``FILTER`` over the correlated probe directly: ``is_root`` is
-            # projected once per row in the inner SELECT, then aggregated
-            # as a plain boolean column.
-            is_root_expr, is_root_args = _roll_up_children_clause(
-                repo_key_sql="s.repo_name", with_extras=False
+            # every key in this fallback is a session's own repository and
+            # the repo mirror must not reference the missing table either.
+            root_expr, root_args = _roll_up_children_clause(
+                repo_key_sql="s.repo_key", with_extras=False
             )
-            rows = await self._execute(
-                "SELECT repo_key, COUNT(*)::int AS session_count, "
-                "       COUNT(*) FILTER (WHERE is_root)::int AS root_session_count, "
-                "       MAX(last_event_at) AS last_event_at, "
-                "       ARRAY_AGG(DISTINCT tool) AS tools, "
-                "       TRUE AS is_primary "
-                "FROM ("
-                "  SELECT COALESCE(s.repo_name, '__none__') AS repo_key, "
-                "         s.last_event_at, s.tool, "
-                f"         {is_root_expr} AS is_root "
-                f"  FROM {self.TABLE} s "
-                f"  WHERE {owner_sql}s.external_session_id NOT LIKE %s"
-                ") x "
-                "GROUP BY repo_key "
-                "ORDER BY MAX(last_event_at) DESC NULLS LAST",
-                (*is_root_args, *owner_args, "memory:%"),
-            )
+            rows = await self._execute(rollup(primary_half), (*root_args, *owner_args, "memory:%"))
         return [dict(r) for r in rows]
 
 
@@ -2265,6 +2313,17 @@ class TelemetryEventRepository(BaseRepository):
                 # ``/home/dev/code`` batch would leave ``cwd_heuristic`` on
                 # the row and lock out the ``file_paths`` fallback below.
                 incoming_rank = repo_source_rank(incoming_source) if repo_name else 0
+                # A launch-directory guess that names no catalog repository
+                # (``workspace``) is exactly what jev's answer replaced: it
+                # makes no claim on a jev row (the job would only re-infer
+                # it). Git's own answers still win, catalog or not.
+                if (
+                    incoming_rank
+                    and incoming_source == REPO_SOURCE_CWD
+                    and session_source == REPO_SOURCE_JEV
+                    and canonicalize(None, repo_name) is None
+                ):
+                    incoming_rank = 0
                 effective_branch = branch_value or derived_branch
                 # Every SET expression reads the pre-update row, so the rank
                 # comparison is the same one for all three repo columns and
@@ -2481,6 +2540,14 @@ class TelemetryEventRepository(BaseRepository):
                         provider=session_provider,
                         cwd=session_cwd,
                     )
+                    # Same rule as the cwd guess above: a touched-path name
+                    # outside the catalog does not displace a jev answer.
+                    if (
+                        fp_name
+                        and session_source == REPO_SOURCE_JEV
+                        and canonicalize(fp_owner, fp_name) is None
+                    ):
+                        fp_name = None
                     if fp_name:
                         await cur.execute(
                             "UPDATE telemetry_sessions SET "

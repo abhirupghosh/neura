@@ -21,23 +21,38 @@ family is asked once per question-set version and again only when new text
 arrives: never twice for the same input. Families never asked come first,
 then those with a member still lacking a repository, newest first.
 
+**What counts as lacking a repository** (:func:`slot_sql` / :func:`is_slot`):
+no repository, a ``jev`` one, or a deterministic one that names no catalog
+repository (:mod:`neura.telemetry.repo_catalog`: ``workspace``,
+``worksheets``) and was not verified by git (``git_remote`` /
+``git_context`` values are kept even outside the catalog — the catalog is
+stale then, not the evidence). A catalog repository under another spelling
+(``neura-worktrees``) is a repository: :func:`run_normalize_steps` moves it
+onto the catalog name, no model call.
+
 **Writes — never over evidence** (:func:`apply_decision`, one short
-transaction per family). The *slots* are the family's sessions with no
-repository or a ``jev`` one (every deterministic source outranks ``jev``,
+transaction per family). The *slots* are the family's sessions lacking a
+repository as above (every deterministic catalog source outranks ``jev``,
 :data:`~neura.telemetry.repo_derivation.REPO_SOURCE_RANKS`): they get the
 primary with ``repo_source='jev'`` (or lose a ``jev`` value a newer answer no
-longer supports). The *targets* are the slots plus the root: each gets a
+longer supports; a non-catalog value stays when the answer is ``none``). A
+replaced non-catalog value is recorded in the inference row's
+``decision.replaced`` (kept across re-inferences) and its ``primary`` fan-out
+row is kept as an ``extra`` record the readers hide. The *targets* are the
+slots plus the root: each gets a
 ``telemetry_session_repos`` row per secondary (``role='secondary'``,
 ``source='jev'``, ``confidence``) — and the primary as a secondary when the
 target's own repository is a different, deterministic one. Every earlier
 ``jev`` row in the family is dropped first (a member that has since gained a
 deterministic repository keeps none of an older answer); a row any other
-source wrote is never removed, changed or duplicated (a ``jev`` row for a
-repository that already has one is skipped). The family's digest takes the
+source wrote is never removed or duplicated, and changed only as above (a
+replaced value's row becomes ``extra``; a ``jev`` row for a repository that
+already has one is skipped). The family's digest takes the
 root's new repository when it had none, and follows a ``jev`` one, cleared
 included. Rows are locked ``FOR UPDATE`` first, so live ingest — whose rank
-arbitration replaces ``jev`` — either waits for this transaction or has
-already won.
+arbitration replaces ``jev`` with any git or catalog answer (never with a
+launch-directory or touched-path name outside the catalog) — either waits for
+this transaction or has already won.
 
 **Spend.** At most ``max_families`` per run, :data:`CONCURRENCY` calls at a
 time, a wall-clock budget for the hourly job, and a daily token cap
@@ -60,13 +75,16 @@ previous answer.
 **Upkeep, every run, no model calls.** A ``confidence`` left on a fan-out row
 a deterministic source has since taken over is cleared, and inference rows
 whose root has become another session's child are deleted (the new root's
-family is inferred instead).
+family is inferred instead). While inference is enabled the hourly run then
+normalizes catalog spellings (:func:`run_normalize_steps`, bounded by
+:data:`MAX_NORMALIZE_PER_RUN` and :data:`NORMALIZE_BUDGET_SECONDS`) before it
+infers.
 
 Drivers: :func:`run_incremental` (hourly arq cron, behind
 ``TELEMETRY_ROLLUPS_ENABLED`` and ``TELEMETRY_REPO_INFERENCE_ENABLED``),
-:func:`run_backfill` and :func:`run_evaluate`
-(``scripts/backfill_session_repo_attribution.py``). All hold one advisory
-lock.
+:func:`run_backfill`, :func:`run_normalize`, :func:`run_evaluate` and
+:func:`rescore` (``scripts/backfill_session_repo_attribution.py``). All but
+:func:`rescore` hold one advisory lock.
 """
 
 from __future__ import annotations
@@ -75,7 +93,7 @@ import asyncio
 import json
 import time
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Any
@@ -83,13 +101,22 @@ from typing import Any
 import asyncpg
 import structlog
 
+from neura.db.repositories.telemetry_repo import sync_primary_session_repo_sql
 from neura.telemetry import repo_attribution as ra
 from neura.telemetry.git_context import GitContextRoot, RootIndex
 from neura.telemetry.jev import JevClient, JevError, JevResult, safe_error
 from neura.telemetry.productivity_derivation import db_now, put_state
 from neura.telemetry.redaction import REDACTION_VERSION
-from neura.telemetry.repo_catalog import ALIASES, CatalogRepo, build_catalog
+from neura.telemetry.repo_catalog import (
+    CatalogRepo,
+    build_catalog,
+    canonical_name_sql,
+    canonicalize,
+    is_canonical_sql,
+)
 from neura.telemetry.repo_derivation import (
+    REPO_SOURCE_GIT_CONTEXT,
+    REPO_SOURCE_GIT_REMOTE,
     REPO_SOURCE_JEV,
     derive_repo_from_cwd,
     repo_locator_from_path,
@@ -171,6 +198,37 @@ async def _release(conn: Any) -> None:
         logger.warning("repo_inference.unlock_failed", exc_info=True)
 
 
+# ---------------------------------------------------------------- slots
+
+#: Sources that verified the repository with git itself. A value from one of
+#: these is never replaced by jev, even when the catalog does not list it
+#: (the catalog is stale, not the evidence): it reads as "unattributed" until
+#: the repository is added to :data:`~neura.telemetry.repo_catalog.CATALOG`.
+GIT_VERIFIED_SOURCES = (REPO_SOURCE_GIT_REMOTE, REPO_SOURCE_GIT_CONTEXT)
+
+
+def slot_sql(alias: str = "s") -> str:
+    """SQL: the session's repository is jev's to fill (or replace).
+
+    Empty, jev's own, or a deterministic value that names no catalog
+    repository (``workspace``, ``worksheets``) and was not verified by git.
+    :func:`is_slot` is the Python twin.
+    """
+    return (
+        f"({alias}.repo_name IS NULL OR {alias}.repo_source = '{REPO_SOURCE_JEV}' "
+        f"OR (NOT {is_canonical_sql(f'{alias}.repo_name')} "
+        f"AND {alias}.repo_source IS DISTINCT FROM '{REPO_SOURCE_GIT_REMOTE}' "
+        f"AND {alias}.repo_source IS DISTINCT FROM '{REPO_SOURCE_GIT_CONTEXT}'))"
+    )
+
+
+def is_slot(repo_name: str | None, repo_source: str | None) -> bool:
+    """Python twin of :func:`slot_sql` for a row already read."""
+    if repo_name is None or repo_source == REPO_SOURCE_JEV:
+        return True
+    return canonicalize(None, repo_name) is None and repo_source not in GIT_VERIFIED_SOURCES
+
+
 # ---------------------------------------------------------------- candidates
 
 
@@ -180,7 +238,7 @@ class FamilyCandidate:
     last_activity_at: datetime | None
     #: Never answered under the current question set.
     fresh: bool = False
-    #: A member has no repository (or only a ``jev`` one).
+    #: A member has no repository, a ``jev`` one, or a non-catalog one jev may replace.
     needs_repo: bool = False
 
 
@@ -211,7 +269,7 @@ CROSS JOIN LATERAL (
             WHERE t.family_root_session_id = c.root)
          ) AS last_activity_at,
          bool_or(st.last_error IS NOT NULL OR st.rule_version <> $3) AS unsettled,
-         bool_or(s.repo_name IS NULL OR s.repo_source = '{jev}') AS needs_repo
+         bool_or({slot}) AS needs_repo
   FROM telemetry_session_text_state st
   JOIN telemetry_sessions s ON s.id = st.session_id
   WHERE st.family_root_session_id = c.root
@@ -236,7 +294,7 @@ WHERE NOT f.unsettled
 ORDER BY (i.inferred_at IS NULL) DESC, f.needs_repo DESC, f.last_activity_at DESC, c.root DESC
 LIMIT $13
 """.format(
-    jev=REPO_SOURCE_JEV,
+    slot=slot_sql("s"),
     excluded=excluded_root_sql("c.root", "$7"),
     has_human=has_human_sql("c.root"),
 )
@@ -573,7 +631,7 @@ SELECT s.id::text AS id, s.repo_owner, s.repo_name, s.repo_source
 FROM telemetry_session_text_state st
 JOIN telemetry_sessions s ON s.id = st.session_id
 WHERE st.family_root_session_id = $1::uuid
-  AND (s.id = $1::uuid OR s.repo_name IS NULL OR s.repo_source = '{REPO_SOURCE_JEV}')
+  AND (s.id = $1::uuid OR {slot_sql("s")})
 ORDER BY s.id
 FOR UPDATE OF s
 """
@@ -586,11 +644,22 @@ WHERE st.family_root_session_id = $1::uuid AND r.session_id = st.session_id
 """
 
 _FILL_SQL = f"""
-UPDATE telemetry_sessions SET repo_owner = $2, repo_name = $3, repo_source = '{REPO_SOURCE_JEV}'
-WHERE id = ANY($1::uuid[])
-  AND (repo_name IS NULL OR repo_source = '{REPO_SOURCE_JEV}')
-  AND (repo_owner, repo_name, repo_source)
+UPDATE telemetry_sessions s
+SET repo_owner = $2, repo_name = $3, repo_source = '{REPO_SOURCE_JEV}'
+WHERE s.id = ANY($1::uuid[])
+  AND {slot_sql("s")}
+  AND (s.repo_owner, s.repo_name, s.repo_source)
       IS DISTINCT FROM ($2::text, $3::text, '{REPO_SOURCE_JEV}'::text)
+"""
+
+# The replaced value's own ``primary`` fan-out row (``workspace``, from the
+# cwd heuristic) is kept as an ``extra`` record rather than deleted: it is
+# still what the evidence said, and the readers hide non-catalog names.
+_DEMOTE_REPLACED_SQL = f"""
+UPDATE telemetry_session_repos r SET role = 'extra'
+WHERE r.session_id = ANY($1::uuid[]) AND r.role = 'primary'
+  AND r.source IS DISTINCT FROM '{REPO_SOURCE_JEV}'
+  AND NOT {is_canonical_sql("r.repo_name")}
 """
 
 _CLEAR_SQL = f"""
@@ -599,23 +668,14 @@ WHERE id = ANY($1::uuid[]) AND repo_source = '{REPO_SOURCE_JEV}'
 """
 
 
-def _canonical_sql(column: str, aliases_at: int = 5) -> str:
-    """SQL twin of :func:`repo_catalog.canonical_name`, lower-cased.
+def _same_repo_sql(left: str, right: str) -> str:
+    """SQL: two name columns name the same catalog repository.
 
-    Parameters ``$<aliases_at>`` / ``$<aliases_at + 1>`` carry the ALIASES
-    sources / destinations (:func:`_alias_args`). Ingest stores a former name
-    (``pepper``) as written while the catalog folds it, so fan-out
-    de-duplication must compare canonical keys.
+    Ingest stores a former name or a worktree container (``pepper``,
+    ``neura-worktrees``) as written while jev answers with the catalog
+    name, so fan-out de-duplication compares canonical names.
     """
-    src, dst = f"${aliases_at}", f"${aliases_at + 1}"
-    return (
-        f"coalesce((SELECT a.dst FROM unnest({src}::text[], {dst}::text[]) AS a(src, dst) "
-        f"WHERE a.src = lower({column})), lower({column}))"
-    )
-
-
-def _alias_args() -> tuple[list[str], list[str]]:
-    return [src.lower() for src in ALIASES], [dst.lower() for dst in ALIASES.values()]
+    return f"{canonical_name_sql(left)} = {canonical_name_sql(right)}"
 
 
 _PRIMARY_ROWS_SQL = f"""
@@ -626,8 +686,7 @@ SELECT s.id, coalesce(s.repo_owner, ''), s.repo_name, 'primary', '{REPO_SOURCE_J
 FROM telemetry_sessions s
 WHERE s.id = ANY($1::uuid[]) AND s.repo_source = '{REPO_SOURCE_JEV}'
   AND NOT EXISTS (SELECT 1 FROM telemetry_session_repos r
-                  WHERE r.session_id = s.id
-                    AND {_canonical_sql("r.repo_name", 3)} = {_canonical_sql("s.repo_name", 3)})
+                  WHERE r.session_id = s.id AND {_same_repo_sql("r.repo_name", "s.repo_name")})
 ON CONFLICT (session_id, repo_name) DO NOTHING
 """
 
@@ -640,10 +699,9 @@ SELECT s.id, x.owner, x.name, 'secondary', '{REPO_SOURCE_JEV}', x.p,
 FROM telemetry_sessions s
 CROSS JOIN unnest($2::text[], $3::text[], $4::real[]) AS x(owner, name, p)
 WHERE s.id = ANY($1::uuid[])
-  AND {_canonical_sql("coalesce(s.repo_name, '')")} <> {_canonical_sql("x.name")}
+  AND {canonical_name_sql("s.repo_name")} IS DISTINCT FROM {canonical_name_sql("x.name")}
   AND NOT EXISTS (SELECT 1 FROM telemetry_session_repos r
-                  WHERE r.session_id = s.id
-                    AND {_canonical_sql("r.repo_name")} = {_canonical_sql("x.name")})
+                  WHERE r.session_id = s.id AND {_same_repo_sql("r.repo_name", "x.name")})
 ON CONFLICT (session_id, repo_name) DO NOTHING
 """
 
@@ -673,13 +731,18 @@ ON CONFLICT (family_root_session_id, question_set_version) DO UPDATE SET
   user_id = EXCLUDED.user_id, candidates = EXCLUDED.candidates,
   probabilities = EXCLUDED.probabilities, primary_owner = EXCLUDED.primary_owner,
   primary_name = EXCLUDED.primary_name, primary_probability = EXCLUDED.primary_probability,
-  secondaries = EXCLUDED.secondaries, decision = EXCLUDED.decision,
+  secondaries = EXCLUDED.secondaries,
   source_watermark = EXCLUDED.source_watermark, source_units = EXCLUDED.source_units,
   source_sessions = EXCLUDED.source_sessions, source_read_at = EXCLUDED.source_read_at,
   input_chars = EXCLUDED.input_chars, input_tokens = EXCLUDED.input_tokens,
   cost_usd = EXCLUDED.cost_usd, request_id = EXCLUDED.request_id,
   provider = EXCLUDED.provider, applied_sessions = EXCLUDED.applied_sessions,
   inferred_at = EXCLUDED.inferred_at, attempts = 0, last_error = NULL,
+  -- The values jev replaced survive a re-inference (the slot then holds jev's
+  -- own answer, so a later answer has nothing new to record for it).
+  decision = EXCLUDED.decision || jsonb_build_object('replaced',
+    coalesce(i.decision -> 'replaced', '[]'::jsonb)
+    || coalesce(EXCLUDED.decision -> 'replaced', '[]'::jsonb)),
   last_attempt_at = EXCLUDED.last_attempt_at, next_attempt_at = EXCLUDED.next_attempt_at
 """
 
@@ -695,6 +758,8 @@ class Applied:
     filled: int = 0
     #: Fan-out rows written (primary + secondary).
     rows: int = 0
+    #: Non-catalog deterministic values the primary replaced (audit).
+    replaced: list[dict[str, Any]] = field(default_factory=list)
 
 
 def _rowcount(status: str) -> int:
@@ -717,8 +782,15 @@ async def apply_decision(
         await bound_write_transaction(conn)
         rows = await conn.fetch(_SLOTS_SQL, ev.root_id)
         targets = [r["id"] for r in rows]
-        slots = [
-            r["id"] for r in rows if r["repo_name"] is None or r["repo_source"] == REPO_SOURCE_JEV
+        slots = [r["id"] for r in rows if is_slot(r["repo_name"], r["repo_source"])]
+        # Deterministic values that name no catalog repository: jev's primary
+        # replaces them, and the audit row keeps what they were.
+        replaceable = [
+            r
+            for r in rows
+            if r["id"] in slots
+            and r["repo_name"] is not None
+            and r["repo_source"] != REPO_SOURCE_JEV
         ]
         # Every member's earlier jev rows, not only the targets': a member that
         # has since gained a deterministic repository is no longer a target,
@@ -729,10 +801,19 @@ async def apply_decision(
             await conn.execute(_FILL_SQL, slots, _owner(primary), primary.name)
             # Every slot now holds the primary (the UPDATE skips those already did).
             applied.filled = len(slots)
+            if replaceable:
+                await conn.execute(_DEMOTE_REPLACED_SQL, [r["id"] for r in replaceable])
+                applied.replaced = [
+                    {
+                        "session_id": r["id"],
+                        "repo_owner": r["repo_owner"],
+                        "repo_name": r["repo_name"],
+                        "repo_source": r["repo_source"],
+                    }
+                    for r in replaceable
+                ]
             applied.rows += _rowcount(
-                await conn.execute(
-                    _PRIMARY_ROWS_SQL, slots, decision.primary_probability, *_alias_args()
-                )
+                await conn.execute(_PRIMARY_ROWS_SQL, slots, decision.primary_probability)
             )
         elif slots:
             applied.filled += _rowcount(await conn.execute(_CLEAR_SQL, slots))
@@ -748,7 +829,7 @@ async def apply_decision(
                 conn, others, [(primary, decision.primary_probability or 0.0)]
             )
         await conn.execute(_DIGEST_REPO_SQL, ev.root_id)
-        await _record(conn, prepared, decision, result, applied.filled)
+        await _record(conn, prepared, decision, result, applied)
     return applied
 
 
@@ -761,7 +842,6 @@ async def _secondaries(
         [repo.owner for repo, _ in repos],
         [repo.name for repo, _ in repos],
         [float(p) for _, p in repos],
-        *_alias_args(),
     )
     return _rowcount(status)
 
@@ -775,10 +855,12 @@ async def _record(
     prepared: Prepared,
     decision: ra.Decision,
     result: JevResult | None,
-    filled: int,
+    applied: Applied,
 ) -> None:
     ev = prepared.evidence
     primary = decision.primary
+    record = decision.as_record()
+    record["replaced"] = applied.replaced
     await conn.execute(
         _RECORD_SQL,
         ev.root_id,
@@ -795,7 +877,7 @@ async def _record(
                 for repo, p in decision.secondaries
             ]
         ),
-        _json(decision.as_record()),
+        _json(record),
         ev.source_watermark,
         ev.source_units,
         ev.session_count,
@@ -805,7 +887,7 @@ async def _record(
         result.cost_usd if result is not None else None,
         result.request_id if result is not None else None,
         result.provider if result is not None else None,
-        filled,
+        applied.filled,
     )
 
 
@@ -898,6 +980,332 @@ async def run_upkeep(conn: Any) -> dict[str, Any]:
     finally:
         await _release(conn)
     logger.info("repo_inference.upkeep.done", **stats)
+    return stats
+
+
+# ---------------------------------------------------------------- normalize
+
+# Ingest's own statements (and the deterministic backfill's) that re-point a
+# session's ``primary`` fan-out row at its repository.
+_SYNC_PRIMARY_DELETE_SQL, _SYNC_PRIMARY_UPSERT_SQL = sync_primary_session_repo_sql("$1")
+
+#: Sessions one hourly run normalizes; the backfill's ``--normalize-only``
+#: loops until none is left.
+MAX_NORMALIZE_PER_RUN = 2000
+#: Wall-clock share of an hourly run normalization may use.
+NORMALIZE_BUDGET_SECONDS = 300.0
+NORMALIZE_PAGE = 200
+#: Sessions per write transaction (each under its own savepoint).
+NORMALIZE_BATCH = 25
+
+_NORMALIZE_SESSIONS_SQL = f"""
+SELECT s.id::text AS id, s.repo_owner, s.repo_name, s.repo_source
+FROM telemetry_sessions s
+WHERE s.repo_name IS NOT NULL
+  AND {is_canonical_sql("s.repo_name")}
+  AND s.repo_name IS DISTINCT FROM {canonical_name_sql("s.repo_name")}
+  AND ($1::uuid IS NULL OR s.id > $1::uuid)
+ORDER BY s.id
+LIMIT $2
+"""
+
+_NORMALIZE_ROWS_SQL = f"""
+SELECT r.session_id::text AS session_id, r.repo_owner, r.repo_name
+FROM telemetry_session_repos r
+WHERE r.role <> 'primary'
+  AND {is_canonical_sql("r.repo_name")}
+  AND r.repo_name IS DISTINCT FROM {canonical_name_sql("r.repo_name")}
+ORDER BY r.session_id, r.repo_name
+LIMIT $1
+"""
+
+# Optimistic: matches only while the row still holds what was read, so a
+# concurrent ingest that moved the session wins. The owner is filled only
+# where none was observed (a fork's own owner is evidence too).
+_NORMALIZE_SESSION_SQL = """
+UPDATE telemetry_sessions
+SET repo_name = $2::text,
+    repo_owner = CASE WHEN coalesce(repo_owner, '') = '' THEN $3::text ELSE repo_owner END
+WHERE id = $1::uuid
+  AND repo_name = $4::text
+  AND repo_owner IS NOT DISTINCT FROM $5::text
+  AND repo_source IS NOT DISTINCT FROM $6::text
+"""
+
+_NORMALIZE_FACTS_SQL = """
+UPDATE telemetry_fact_events SET repo_name = $2::text
+WHERE session_id = $1::uuid AND repo_name IS DISTINCT FROM $2::text
+"""
+
+_NORMALIZE_DIGEST_SQL = """
+UPDATE telemetry_session_digests d SET repo_owner = s.repo_owner, repo_name = s.repo_name
+FROM telemetry_sessions s
+WHERE d.family_root_session_id = $1::uuid AND s.id = d.family_root_session_id
+  AND lower(d.repo_name) = lower($2::text)
+"""
+
+# A non-primary row under another spelling moves onto the catalog name —
+# unless the session already holds a row for it, which then stands for both.
+_NORMALIZE_ROW_COPY_SQL = """
+INSERT INTO telemetry_session_repos
+  (session_id, repo_owner, repo_name, role, source, confidence, first_seen)
+SELECT r.session_id, CASE WHEN coalesce(r.repo_owner, '') = '' THEN $4::text
+                          ELSE r.repo_owner END,
+       $3::text, r.role, r.source, r.confidence, r.first_seen
+FROM telemetry_session_repos r
+WHERE r.session_id = $1::uuid AND r.repo_name = $2::text AND r.role <> 'primary'
+ON CONFLICT (session_id, repo_name) DO NOTHING
+"""
+
+_NORMALIZE_ROW_DROP_SQL = """
+DELETE FROM telemetry_session_repos
+WHERE session_id = $1::uuid AND repo_name = $2::text AND role <> 'primary'
+"""
+
+_NONCANONICAL_SQL = f"""
+SELECT s.repo_name, s.repo_source, count(*)::int AS n
+FROM telemetry_sessions s
+WHERE s.repo_name IS NOT NULL AND NOT {is_canonical_sql("s.repo_name")}
+GROUP BY 1, 2 ORDER BY n DESC, 1, 2
+"""
+
+_PLAN_SESSIONS_SQL = f"""
+SELECT s.repo_name, {canonical_name_sql("s.repo_name")} AS target, count(*)::int AS n
+FROM telemetry_sessions s
+WHERE s.repo_name IS NOT NULL
+  AND {is_canonical_sql("s.repo_name")}
+  AND s.repo_name IS DISTINCT FROM {canonical_name_sql("s.repo_name")}
+GROUP BY 1, 2 ORDER BY n DESC, 1
+"""
+
+_PLAN_ROWS_SQL = f"""
+SELECT count(*)::int FROM telemetry_session_repos r
+WHERE r.role <> 'primary'
+  AND {is_canonical_sql("r.repo_name")}
+  AND r.repo_name IS DISTINCT FROM {canonical_name_sql("r.repo_name")}
+"""
+
+#: Non-catalog names listed by a normalize report.
+NONCANONICAL_REPORT_TOP = 25
+
+
+@dataclass
+class NormalizeResult:
+    #: Sessions moved onto their catalog name (a dry run: that would be).
+    sessions: int = 0
+    #: Rows a concurrent ingest changed first (it wins; nothing written).
+    raced: int = 0
+    failed: int = 0
+    #: Non-primary ``telemetry_session_repos`` rows folded onto the catalog name.
+    rows_folded: int = 0
+    facts_restamped: int = 0
+    digests: int = 0
+    #: ``"old -> new"`` → sessions.
+    renamed: Counter[str] = field(default_factory=Counter)
+    #: More sessions remain past this run's cap.
+    limited: bool = False
+
+    def as_dict(self) -> dict[str, Any]:
+        out = {k: v for k, v in asdict(self).items() if k != "renamed"}
+        out["renamed"] = dict(self.renamed.most_common())
+        return out
+
+
+async def _normalize_one(conn: Any, row: Any, result: NormalizeResult) -> None:
+    ref = canonicalize(None, row["repo_name"])
+    if ref is None or ref.name == row["repo_name"]:
+        return
+    async with conn.transaction():  # a savepoint inside the batch
+        status = await conn.execute(
+            _NORMALIZE_SESSION_SQL,
+            row["id"],
+            ref.name,
+            ref.owner,
+            row["repo_name"],
+            row["repo_owner"],
+            row["repo_source"],
+        )
+        if _rowcount(status) == 0:
+            result.raced += 1
+            return
+        await conn.execute(_SYNC_PRIMARY_DELETE_SQL, row["id"])
+        await conn.execute(_SYNC_PRIMARY_UPSERT_SQL, row["id"])
+        try:
+            # Best effort, like ingest's re-stamp: stale facts never keep a
+            # session on its old spelling.
+            async with conn.transaction():
+                result.facts_restamped += _rowcount(
+                    await conn.execute(_NORMALIZE_FACTS_SQL, row["id"], ref.name)
+                )
+        except Exception as exc:
+            if is_connection_error(exc):
+                raise
+            logger.warning(
+                "repo_inference.normalize_facts_failed",
+                session=row["id"],
+                error=type(exc).__name__,
+            )
+        result.digests += _rowcount(
+            await conn.execute(_NORMALIZE_DIGEST_SQL, row["id"], row["repo_name"])
+        )
+    result.sessions += 1
+    result.renamed[f"{row['repo_name']} -> {ref.name}"] += 1
+
+
+async def _normalize_batch(conn: Any, rows: Sequence[Any], result: NormalizeResult) -> None:
+    """One write transaction; a failing session rolls back only itself."""
+    async with conn.transaction():
+        await bound_write_transaction(conn)
+        for row in rows:
+            try:
+                await _normalize_one(conn, row, result)
+            except Exception as exc:
+                if is_connection_error(exc):
+                    raise
+                result.failed += 1
+                logger.warning(
+                    "repo_inference.normalize_failed", session=row["id"], error=type(exc).__name__
+                )
+
+
+async def _fold_rows(conn: Any, limit: int, result: NormalizeResult) -> None:
+    """Fold non-primary fan-out rows under another spelling onto the catalog name."""
+    while limit > 0:
+        async with _bounded_read(conn):
+            rows = await conn.fetch(_NORMALIZE_ROWS_SQL, min(limit, NORMALIZE_PAGE))
+        if not rows:
+            return
+        folded = 0
+        async with conn.transaction():
+            await bound_write_transaction(conn)
+            for r in rows:
+                ref = canonicalize(None, r["repo_name"])
+                if ref is None:
+                    continue
+                try:
+                    async with conn.transaction():
+                        await conn.execute(
+                            _NORMALIZE_ROW_COPY_SQL,
+                            r["session_id"],
+                            r["repo_name"],
+                            ref.name,
+                            ref.owner,
+                        )
+                        folded += _rowcount(
+                            await conn.execute(
+                                _NORMALIZE_ROW_DROP_SQL, r["session_id"], r["repo_name"]
+                            )
+                        )
+                except Exception as exc:
+                    if is_connection_error(exc):
+                        raise
+                    result.failed += 1
+        result.rows_folded += folded
+        limit -= len(rows)
+        if not folded:
+            return  # nothing moved (every row failed): try again next run
+
+
+async def run_normalize_steps(
+    conn: Any,
+    *,
+    limit: int = MAX_NORMALIZE_PER_RUN,
+    dry_run: bool = False,
+    deadline: float | None = None,
+) -> NormalizeResult:
+    """Move deterministic attributions under another spelling onto the catalog name.
+
+    ``neura-worktrees`` → ``platform``, ``pepper`` → ``platform``, ``ui`` →
+    ``UI``: per session (optimistic, a savepoint each) the repository name
+    (and the owner, when none was observed), its ``primary`` fan-out row, the
+    de-normalised ``telemetry_fact_events.repo_name`` and the family digest's
+    repository; the L1 text rows follow on the projection's next pass (it
+    re-stamps re-attributed sessions). Then non-primary fan-out rows under
+    another spelling are folded onto the catalog name. ``repo_source`` is
+    kept: the evidence is the same, only its spelling changes. No model call.
+    A dry run counts what would move. ``deadline`` (``time.monotonic()``)
+    stops between batches.
+    """
+    result = NormalizeResult()
+    if dry_run:
+        async with _bounded_read(conn):
+            plan = await conn.fetch(_PLAN_SESSIONS_SQL)
+            result.rows_folded = int(await conn.fetchval(_PLAN_ROWS_SQL) or 0)
+        for r in plan:
+            result.sessions += int(r["n"])
+            result.renamed[f"{r['repo_name']} -> {r['target']}"] += int(r["n"])
+        return result
+
+    def out_of_time() -> bool:
+        return deadline is not None and time.monotonic() >= deadline
+
+    after: str | None = None
+    budget = limit
+    while budget > 0:
+        async with _bounded_read(conn):
+            page = await conn.fetch(_NORMALIZE_SESSIONS_SQL, after, min(budget, NORMALIZE_PAGE))
+        if not page:
+            break
+        after = page[-1]["id"]
+        for i in range(0, len(page), NORMALIZE_BATCH):
+            if out_of_time():
+                result.limited = True
+                return result
+            await _normalize_batch(conn, page[i : i + NORMALIZE_BATCH], result)
+        budget -= len(page)
+        result.limited = budget <= 0  # more may remain for the next run
+    if not out_of_time():
+        await _fold_rows(conn, limit, result)
+    return result
+
+
+async def noncanonical_report(conn: Any) -> dict[str, Any]:
+    """Sessions whose repository names no catalog repository (bounded read).
+
+    ``eligible`` counts those jev may fill (not git-verified); ``top`` lists
+    the commonest names. Names and counts only.
+    """
+    async with _bounded_read(conn):
+        rows = await conn.fetch(_NONCANONICAL_SQL)
+    total = sum(int(r["n"]) for r in rows)
+    eligible = sum(int(r["n"]) for r in rows if is_slot(r["repo_name"], r["repo_source"]))
+    by_name: Counter[str] = Counter()
+    for r in rows:
+        by_name[r["repo_name"]] += int(r["n"])
+    return {
+        "sessions": total,
+        "distinct_names": len(by_name),
+        "eligible_for_jev": eligible,
+        "top": dict(by_name.most_common(NONCANONICAL_REPORT_TOP)),
+    }
+
+
+async def run_normalize(
+    conn: Any, *, dry_run: bool = False, limit: int | None = None
+) -> dict[str, Any]:
+    """``--normalize-only``: :func:`run_normalize_steps` to completion, under the job's lock."""
+    if not await try_lock(conn):
+        return {"status": "locked"}
+    started = time.monotonic()
+    try:
+        result = await run_normalize_steps(
+            conn, limit=limit if limit is not None else 1 << 30, dry_run=dry_run
+        )
+        stats = {
+            "status": "completed",
+            "mode": "normalize_dry_run" if dry_run else "normalize",
+            **result.as_dict(),
+            "noncanonical_remaining": await noncanonical_report(conn),
+            "elapsed_seconds": round(time.monotonic() - started, 1),
+        }
+    except asyncpg.QueryCanceledError:
+        stats = {"status": "read_timeout", "mode": "normalize"}
+    finally:
+        await _release(conn)
+    logger.info(
+        "repo_inference.normalize.done",
+        **{k: v for k, v in stats.items() if k not in ("renamed", "noncanonical_remaining")},
+    )
     return stats
 
 
@@ -1189,12 +1597,21 @@ async def run_incremental(
     max_families: int = MAX_FAMILIES_PER_RUN,
     budget_seconds: float = INCREMENTAL_BUDGET_SECONDS,
 ) -> dict[str, Any]:
-    """Upkeep, then infer up to ``max_families`` eligible families."""
+    """Upkeep, normalize catalog spellings, then infer up to ``max_families`` families."""
     if not await try_lock(conn):
         return {"status": "locked"}
     started = time.monotonic()
     try:
         upkeep = await run_upkeep_steps(conn)
+        normalized = await run_normalize_steps(
+            conn, deadline=started + min(NORMALIZE_BUDGET_SECONDS, budget_seconds)
+        )
+        upkeep = {
+            **upkeep,
+            "normalized_sessions": normalized.sessions,
+            "normalized_rows": normalized.rows_folded,
+            "normalize_failed": normalized.failed,
+        }
         if not await family_index_ready(conn):
             stats = {**_INDEX_MISSING, **upkeep}
             await put_state(conn, STATE_LAST_RUN, await db_now(conn), stats)
@@ -1296,13 +1713,19 @@ JOIN telemetry_sessions s ON s.id = rs.session_id
 WHERE rs.family_root_session_id = rs.session_id AND rs.root_complete
   AND rs.last_error IS NULL AND rs.rule_version = $1
   AND s.repo_name IS NOT NULL AND s.repo_source = ANY($2::text[])
+  AND {canonical}
   AND NOT {excluded}
   AND {has_human}
 ORDER BY md5(rs.session_id::text || $4)
 LIMIT $5
 """.format(
-    excluded=excluded_root_sql("rs.session_id", "$3"), has_human=has_human_sql("rs.session_id")
+    canonical=is_canonical_sql("s.repo_name"),
+    excluded=excluded_root_sql("rs.session_id", "$3"),
+    has_human=has_human_sql("rs.session_id"),
 )
+
+#: The two state modes ``--evaluate`` scores.
+EVAL_MODES = ("full", "blind")
 
 
 @dataclass
@@ -1337,22 +1760,24 @@ class ModeScore:
         self.multi_fn += len(labels - predicted)
 
     def report(self) -> dict[str, Any]:
-        def ratio(a: int, b: int) -> float | None:
-            return round(a / b, 3) if b else None
-
         return {
             "families": self.families,
             "errors": self.errors,
-            "label_in_candidates": ratio(self.label_in_candidates, self.families),
-            "primary_top1_accuracy": ratio(self.top1, self.families),
-            "primary_top2_accuracy": ratio(self.top2, self.families),
-            "primary_decided_rate": ratio(self.decided, self.families),
-            "primary_decided_precision": ratio(self.decided_correct, self.decided),
-            "multi_repo_precision": ratio(self.multi_tp, self.multi_tp + self.multi_fp),
-            "multi_repo_recall": ratio(self.multi_tp, self.multi_tp + self.multi_fn),
+            "label_in_candidates": _ratio(self.label_in_candidates, self.families),
+            "primary_top1_accuracy": _ratio(self.top1, self.families),
+            "primary_top2_accuracy": _ratio(self.top2, self.families),
+            "primary_decided_rate": _ratio(self.decided, self.families),
+            "primary_decided_precision": _ratio(self.decided_correct, self.decided),
+            "primary_recall": _ratio(self.decided_correct, self.families),
+            "multi_repo_precision": _ratio(self.multi_tp, self.multi_tp + self.multi_fp),
+            "multi_repo_recall": _ratio(self.multi_tp, self.multi_tp + self.multi_fn),
             "input_tokens": self.input_tokens,
             "cost_usd": round(self.cost_usd, 6),
         }
+
+
+def _ratio(a: int, b: int) -> float | None:
+    return round(a / b, 3) if b else None
 
 
 @dataclass
@@ -1363,11 +1788,15 @@ class EvaluateResult:
     skipped: int = 0
     budget_exhausted: bool = False
     gateway_error: str | None = None
+    #: One record per scored family: ids, repository names and jev's raw
+    #: probabilities only (never text) — what :func:`rescore` re-reads.
     rows: list[dict[str, Any]] = field(default_factory=list)
+    primary_min_p: float = ra.PRIMARY_MIN_P
+    secondary_min_p: float = ra.SECONDARY_MIN_P
 
 
 async def sample_strong_families(conn: Any, n: int, *, seed: str = "") -> list[str]:
-    """``n`` eligible roots whose own repository came from git (bounded read)."""
+    """``n`` eligible roots whose own catalog repository came from git (bounded read)."""
     async with _bounded_read(conn):
         rows = await conn.fetch(
             _EVAL_SAMPLE_SQL,
@@ -1386,6 +1815,121 @@ async def sample_strong_families(conn: Any, n: int, *, seed: str = "") -> list[s
     return [r.root_id for r in ready]
 
 
+def evaluation_evidence(evidence: ra.FamilyEvidence) -> ra.FamilyEvidence:
+    """The evidence ``--evaluate`` asks about: the label withheld.
+
+    The "already attributed" line *is* the label, and a digest title / goal
+    that names a repository restates it (the digest is written from the
+    family's deterministic repositories), so both are dropped. The blind
+    state carries neither anyway.
+    """
+    return replace(
+        evidence,
+        attributed=[],
+        digest_title=None if ra.names_a_repo(evidence.digest_title) else evidence.digest_title,
+        digest_goal=None if ra.names_a_repo(evidence.digest_goal) else evidence.digest_goal,
+    )
+
+
+def family_labels(
+    root: ra.RepoRef | None, attributed: Sequence[tuple[ra.RepoRef, str]]
+) -> tuple[str, set[str]] | None:
+    """``(primary key, every label key)`` in catalog keys, or ``None`` to skip the family.
+
+    Labels that name no catalog repository are ignored; a family whose root
+    repository is not in the catalog has no primary label and is skipped.
+    """
+    primary = root.canonical if root is not None else None
+    if primary is None:
+        return None
+    labels = {ref.canonical.key for ref, _ in attributed if ref.canonical is not None}
+    labels.add(primary.key)
+    return primary.key, labels
+
+
+def _candidate_record(c: ra.Candidate) -> dict[str, str]:
+    return {"label": c.label, "owner": c.repo.owner, "name": c.repo.name}
+
+
+def _candidates_from(records: Sequence[Mapping[str, str]]) -> list[ra.Candidate]:
+    return [ra.Candidate(CatalogRepo(r["owner"], r["name"])) for r in records]
+
+
+def score_records(
+    rows: Sequence[Mapping[str, Any]],
+    *,
+    primary_min_p: float = ra.PRIMARY_MIN_P,
+    secondary_min_p: float = ra.SECONDARY_MIN_P,
+) -> dict[str, ModeScore]:
+    """Re-score saved evaluation records at the given thresholds (no jev calls)."""
+    scores = {mode: ModeScore() for mode in EVAL_MODES}
+    for row in rows:
+        labels = set(row["labels"])
+        for mode in EVAL_MODES:
+            got = row.get(mode)
+            if not isinstance(got, Mapping) or "answers" not in got:
+                continue
+            candidates = _candidates_from(got["candidates"])
+            decision = ra.decide(
+                got["answers"],
+                candidates,
+                primary_min_p=primary_min_p,
+                secondary_min_p=secondary_min_p,
+            )
+            scores[mode].add(labels, row["label"], decision, {c.label: c.key for c in candidates})
+    return scores
+
+
+def sweep(
+    rows: Sequence[Mapping[str, Any]],
+    *,
+    primary_min_p: float = ra.PRIMARY_MIN_P,
+    secondary_min_p: float = ra.SECONDARY_MIN_P,
+    thresholds: Sequence[float] = ra.SWEEP_THRESHOLDS,
+) -> dict[str, list[dict[str, Any]]]:
+    """Precision / recall per mode at each threshold in ``thresholds``.
+
+    The primary columns move ``primary_min_p`` (``secondary_min_p`` held),
+    the multi-repository columns move ``secondary_min_p`` (``primary_min_p``
+    held), so each column answers "what if only this threshold changed".
+    """
+    out: dict[str, list[dict[str, Any]]] = {mode: [] for mode in EVAL_MODES}
+    for p in thresholds:
+        primary = score_records(rows, primary_min_p=p, secondary_min_p=secondary_min_p)
+        multi = score_records(rows, primary_min_p=primary_min_p, secondary_min_p=p)
+        for mode in EVAL_MODES:
+            pr, mr = primary[mode].report(), multi[mode].report()
+            out[mode].append(
+                {
+                    "p": p,
+                    "primary_decided_rate": pr["primary_decided_rate"],
+                    "primary_decided_precision": pr["primary_decided_precision"],
+                    "primary_recall": pr["primary_recall"],
+                    "multi_repo_precision": mr["multi_repo_precision"],
+                    "multi_repo_recall": mr["multi_repo_recall"],
+                }
+            )
+    return out
+
+
+def rescore(
+    rows: Sequence[Mapping[str, Any]],
+    *,
+    primary_min_p: float = ra.PRIMARY_MIN_P,
+    secondary_min_p: float = ra.SECONDARY_MIN_P,
+) -> dict[str, Any]:
+    """The ``--evaluate`` report of saved records, at new thresholds, without a call."""
+    scores = score_records(rows, primary_min_p=primary_min_p, secondary_min_p=secondary_min_p)
+    return {
+        "mode": "rescore",
+        "question_set": rows[0].get("question_set") if rows else ra.QUESTION_SET_KEY,
+        "thresholds": {"primary_min_p": primary_min_p, "secondary_min_p": secondary_min_p},
+        "families_scored": len(rows),
+        **{mode: scores[mode].report() for mode in EVAL_MODES},
+        "sweep": sweep(rows, primary_min_p=primary_min_p, secondary_min_p=secondary_min_p),
+    }
+
+
 async def run_evaluate(
     conn: Any,
     client: JevClient,
@@ -1393,54 +1937,67 @@ async def run_evaluate(
     n: int,
     seed: str = "",
     max_tokens: int | None = None,
+    primary_min_p: float = ra.PRIMARY_MIN_P,
+    secondary_min_p: float = ra.SECONDARY_MIN_P,
     progress: Callable[[EvaluateResult], None] | None = None,
 ) -> dict[str, Any]:
     """Score jev against deterministic labels, with and without the evidence. Never writes.
 
-    For each sampled family the label is the root's own repository (from
-    ``git_remote`` / ``git_context``) and the multi-repo label set every
-    deterministic repository of the family. The *full* state is the
-    production one minus the "attributed" line (that line is the label); the
-    *blind* state is the transcript alone, its candidates from text mentions
-    and the owner's history only. Two jev calls per family, bounded by
-    ``max_tokens``; nothing is written, not even the spend ledger.
+    For each sampled family the label is the root's own catalog repository
+    (from ``git_remote`` / ``git_context``) and the multi-repo label set every
+    deterministic catalog repository of the family; names outside the catalog
+    are ignored and a family with no catalog label is skipped. The *full*
+    state is the production one minus the label (:func:`evaluation_evidence`);
+    the *blind* state is the transcript alone, its candidates from text
+    mentions and the owner's history only. Two jev calls per family, bounded
+    by ``max_tokens``; nothing is written, not even the spend ledger. The
+    report carries both modes at the given thresholds and a sweep over
+    :data:`~neura.telemetry.repo_attribution.SWEEP_THRESHOLDS`; ``rows`` holds
+    the raw answers so :func:`rescore` can re-threshold them later.
     """
     started = time.monotonic()
     catalog = await load_catalog(conn)
     history = OwnerHistory(catalog)
     roots = await sample_strong_families(conn, n, seed=seed)
-    out = EvaluateResult(sampled=len(roots))
+    out = EvaluateResult(
+        sampled=len(roots), primary_min_p=primary_min_p, secondary_min_p=secondary_min_p
+    )
     spent = 0
     for root_id in roots:
         evidence = await load_evidence(conn, root_id)
-        if evidence is None or not evidence.units or not evidence.attributed:
+        if evidence is None or not evidence.units:
             out.skipped += 1
             continue
-        labels = {ref.key for ref, _ in evidence.attributed}
         root_row = await conn.fetchrow(
             "SELECT repo_owner, repo_name FROM telemetry_sessions WHERE id = $1::uuid", root_id
         )
         root_ref = _ref(root_row["repo_name"], root_row["repo_owner"]) if root_row else None
-        if root_ref is None:
+        labelled = family_labels(root_ref, evidence.attributed)
+        if labelled is None:
             out.skipped += 1
             continue
-        primary = root_ref.key
-        labels.add(primary)
-        stripped = replace(evidence, attributed=[])
+        primary, labels = labelled
+        asked = evaluation_evidence(evidence)
         modes = [
-            ("full", await prepare(conn, stripped, catalog, history)),
-            ("blind", await prepare(conn, stripped, catalog, history, blind=True)),
+            ("full", await prepare(conn, asked, catalog, history)),
+            ("blind", await prepare(conn, asked, catalog, history, blind=True)),
         ]
         estimate = sum(p.estimate for _, p in modes)
         if max_tokens is not None and spent + estimate > max_tokens:
             out.budget_exhausted = True
             break
-        row: dict[str, Any] = {"root": root_id, "label": primary, "labels": sorted(labels)}
+        row: dict[str, Any] = {
+            "root": root_id,
+            "question_set": ra.QUESTION_SET_KEY,
+            "label": primary,
+            "labels": sorted(labels),
+        }
         for name, item in modes:
             score = out.full if name == "full" else out.blind
+            keys = {c.label: c.key for c in item.candidates}
             if not item.candidates:
                 score.add(labels, primary, ra.decide({}, []), {})
-                row[name] = {"top": None, "note": "no candidates"}
+                row[name] = {"candidates": [], "answers": {}, "note": "no candidates"}
                 continue
             try:
                 answer = await client.evaluate(item.state.text, item.questions)
@@ -1454,15 +2011,20 @@ async def run_evaluate(
             spent += answer.input_tokens
             score.input_tokens += answer.input_tokens
             score.cost_usd += answer.cost_usd or 0.0
-            decision = ra.decide(answer.answers, item.candidates)
-            keys = {c.label: c.key for c in item.candidates}
+            decision = ra.decide(
+                answer.answers,
+                item.candidates,
+                primary_min_p=primary_min_p,
+                secondary_min_p=secondary_min_p,
+            )
             score.add(labels, primary, decision, keys)
             row[name] = {
                 "top": keys.get(decision.top_label or "", decision.top_label),
                 "p": decision.top_probability,
                 "primary": decision.primary.key if decision.primary else None,
                 "secondaries": [repo.key for repo, _ in decision.secondaries],
-                "candidates": len(item.candidates),
+                "candidates": [_candidate_record(c) for c in item.candidates],
+                "answers": answer.answers,
             }
         out.rows.append(row)
         if progress is not None:
@@ -1474,13 +2036,19 @@ def _evaluate_report(out: EvaluateResult, started: float) -> dict[str, Any]:
     return {
         "mode": "evaluate",
         "question_set": ra.QUESTION_SET_KEY,
-        "thresholds": {"primary_min_p": ra.PRIMARY_MIN_P, "secondary_min_p": ra.SECONDARY_MIN_P},
+        "thresholds": {
+            "primary_min_p": out.primary_min_p,
+            "secondary_min_p": out.secondary_min_p,
+        },
         "sampled": out.sampled,
         "skipped": out.skipped,
         "budget_exhausted": out.budget_exhausted,
         "gateway_error": out.gateway_error,
         "full": out.full.report(),
         "blind": out.blind.report(),
+        "sweep": sweep(
+            out.rows, primary_min_p=out.primary_min_p, secondary_min_p=out.secondary_min_p
+        ),
         "elapsed_seconds": round(time.monotonic() - started, 1),
         "families": out.rows,
     }

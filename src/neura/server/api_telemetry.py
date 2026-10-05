@@ -136,6 +136,7 @@ from neura.telemetry.redacted_cut import (
     redaction_memo,
 )
 from neura.telemetry.redaction import redact_text
+from neura.telemetry.repo_catalog import canonical_name
 from neura.telemetry.repo_derivation import REPO_KEY_NONE_SENTINEL
 from neura.telemetry.repo_matcher import RegistryIndex, build_registry_index, match
 from neura.telemetry.resume import infer_session_resume
@@ -3825,9 +3826,10 @@ async def list_sessions(
     repo_key: str | None = Query(
         default=None,
         description=(
-            "Filter sessions to a single repo (matches ``telemetry_sessions.repo_name``). "
-            f"Pass ``{REPO_KEY_NONE_SENTINEL}`` to fetch only sessions whose cwd-derived "
-            "repo is unknown (NULL)."
+            "Filter sessions to a single repo facet key (``GET /repos``): the session's own "
+            "repository or one it also worked in, every telemetry spelling of a catalog "
+            f"repository included. Pass ``{REPO_KEY_NONE_SENTINEL}`` for sessions with no "
+            "catalog repository (none, or a name like ``workspace``)."
         ),
     ),
     cursor: str | None = Query(default=None),
@@ -4248,9 +4250,13 @@ async def list_repos(
     annotated with the session count, the most recent activity
     timestamp, and the distinct set of tools observed in that repo.
 
-    Sessions whose repo couldn't be derived (``repo_name IS NULL``) are
-    grouped under the ``__none__`` sentinel so the landing page can link
-    users to the same ``/sessions?repo_key=__none__`` filtered view.
+    Keys are canonical catalog repositories
+    (:mod:`neura.telemetry.repo_catalog`): every spelling telemetry uses for
+    one (``pepper``, ``neura-worktrees``) counts under its catalog name.
+    Sessions with no repository, or one the catalog does not list
+    (``workspace``, a scratch directory), are grouped under the ``__none__``
+    sentinel ("unattributed") so the landing page can link users to the
+    same ``/sessions?repo_key=__none__`` filtered view.
     """
     owner = _owner_filter(_team_reader(request), scope=scope, user_id=user_id)
     sessions_repo = _sessions_repo(request)
@@ -4540,6 +4546,8 @@ async def get_repo_space(request: Request, repo_key: str) -> SpaceResponse:
     key = repo_key.strip()
     if not key or key in {"__none__", "unattributed"}:
         return _space_payload([])
+    # A catalog key's touches are namespaced under its catalog name.
+    key = canonical_name(key)
     rows = await sessions_repo.list_space_touches(user_id=user_id, repo_name=key)
     return _space_payload(rows)
 

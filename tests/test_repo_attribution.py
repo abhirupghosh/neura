@@ -12,12 +12,18 @@ from datetime import UTC, datetime
 import pytest
 
 from neura.telemetry import repo_attribution as ra
+from neura.telemetry import repo_catalog
+from neura.telemetry.repo_catalog import (
+    CATALOG as REPOS,
+)
 from neura.telemetry.repo_catalog import (
     NEURA_OWNER,
     CatalogRepo,
     build_catalog,
     canonical_name,
+    canonicalize,
     describe,
+    strip_worktree_suffix,
 )
 from neura.telemetry.session_digest import DigestUnit
 
@@ -58,33 +64,108 @@ def evidence(**kw: object) -> ra.FamilyEvidence:
 
 # ---------------------------------------------------------------- catalog
 
+#: Names the 2026-10-05 production evaluation found in telemetry that are not
+#: repositories (generic words, plain directories, tool-private worktrees).
+NOT_REPOS = [
+    "can",
+    "any",
+    "here",
+    "backend",
+    "references",
+    "help",
+    "repo",
+    "github",
+    "memory",
+    "tests",
+    "head",
+    "base",
+    "sessions",
+    "renders",
+    "workspace",
+    ".responsive-worktrees",
+    "ui-govern-remaining-2026-09-24",
+    ".ui-govern-remaining",
+    "worksheets",
+    "i-n",
+    "Neura Context",
+    "harness-research",
+    "harness-e03-review-20260919",
+    "",
+    None,
+]
+
 
 class TestCatalog:
-    def test_folds_aliases_case_and_picks_the_majority_owner(self) -> None:
-        assert set(CATALOG) == {
-            "platform",
-            "neura-frontend",
-            "neura",
-            "ui",
-            "scratchpad",
-        }
+    @pytest.mark.parametrize(
+        ("owner", "name", "expected"),
+        [
+            ("abhirupghosh", "platform", "abhirupghosh/platform"),
+            (None, "pepper", "abhirupghosh/platform"),
+            (None, "Pepper", "abhirupghosh/platform"),
+            (None, "neura-worktrees", "abhirupghosh/platform"),
+            (None, "neura-wt-ci-cost-a", "abhirupghosh/platform"),
+            (None, "di", "abhirupghosh/document-intelligence"),
+            (None, "di-worktrees", "abhirupghosh/document-intelligence"),
+            (None, "document-intelligence-staging", "abhirupghosh/document-intelligence"),
+            (None, "neura-frontend-worktrees", "abhirupghosh/neura-frontend"),
+            (None, "neura-worktrees", "abhirupghosh/neura"),
+            (None, "neura-worktrees", "abhirupghosh/neura"),
+            (None, "neura-wt-remove-docs-index", "abhirupghosh/neura"),
+            (None, "tenant-config-wt", "abhirupghosh/tenant-config"),
+            (None, "ui", "abhirupghosh/UI"),
+            (None, "abhirupghosh/repobox", "abhirupghosh/repobox"),
+            (None, "https://github.com/abhirupghosh/leo.git", "abhirupghosh/leo"),
+            ("xai-org", "grok-build", "xai-org/grok-build"),
+            # Resolution is by name: a fork names the same code.
+            ("someone-else", "neura-frontend", "abhirupghosh/neura-frontend"),
+        ],
+    )
+    def test_canonicalize(self, owner: str | None, name: str, expected: str) -> None:
+        ref = canonicalize(owner, name)
+        assert ref is not None and ref.full_name == expected
+
+    @pytest.mark.parametrize("name", NOT_REPOS)
+    def test_non_repositories_are_not_canonical(self, name: str | None) -> None:
+        assert canonicalize(None, name) is None
+
+    def test_spellings_are_unique_lower_case_and_safe(self) -> None:
+        seen: dict[str, str] = {}
+        for ref in REPOS:
+            for spelling in ref.spellings():
+                assert spelling == spelling.lower()
+                assert spelling not in seen, (spelling, seen.get(spelling))
+                seen[spelling] = ref.key
+        assert len(seen) == len(repo_catalog.BY_SPELLING)
+
+    def test_a_spelling_and_its_stripped_form_never_disagree(self) -> None:
+        """The SQL twin looks up either form; they must name the same repository."""
+        for spelling, ref in repo_catalog.BY_SPELLING.items():
+            stripped = canonicalize(None, strip_worktree_suffix(spelling))
+            assert stripped is None or stripped.key == ref.key, spelling
+        # And no canonical name is itself a worktree-suffixed name.
+        assert all(strip_worktree_suffix(ref.name) == ref.key for ref in REPOS)
+
+    def test_every_entry_is_described(self) -> None:
+        for ref in REPOS:
+            assert ref.owner and ref.name and ref.description.strip()
+            assert len(ref.description) <= 200
+
+    def test_build_catalog_counts_aliases_and_drops_non_repos(self) -> None:
+        assert set(CATALOG) == {ref.key for ref in REPOS}
         # ``pepper`` is GitHub's redirect to ``platform``: one repository.
         assert CATALOG["platform"].sessions == 450
         assert CATALOG["platform"].label == "abhirupghosh/platform"
-        assert CATALOG["neura"].owner == "abhirupghosh"
         assert CATALOG["neura"].sessions == 220
-
-    def test_own_repos_default_to_the_org_and_others_stay_bare(self) -> None:
         assert CATALOG["ui"].owner == NEURA_OWNER and CATALOG["ui"].name == "UI"
-        assert CATALOG["scratchpad"].owner == "" and CATALOG["scratchpad"].label == "scratchpad"
+        assert "scratchpad" not in CATALOG and ".responsive-worktrees" not in CATALOG
 
     def test_descriptions(self) -> None:
         assert "Next.js" in (describe("abhirupghosh", "neura-frontend") or "")
-        assert describe("someone-else", "platform") is None
         assert describe(None, "pepper") == describe("abhirupghosh", "platform")
-        assert CATALOG["scratchpad"].description == "A repository seen in team telemetry."
+        assert describe(None, "scratchpad") is None
         assert canonical_name("Pepper") == "platform"
         assert canonical_name("repobox") == "repobox"
+        assert canonical_name("workspace") == "workspace"
 
 
 # ---------------------------------------------------------------- refs + mentions
@@ -116,12 +197,20 @@ class TestMentions:
     def test_counts_names_paths_and_owner_names(self) -> None:
         text = (
             "Open ~/code/neura/src/x.py and abhirupghosh/neura-frontend; "
-            "the platform backend too. Not neura-worktrees."
+            "the abhirupghosh/platform backend too, and ~/data/code/neura-worktrees/x."
         )
         hits = ra.text_mentions(text, CATALOG)
-        assert hits["neura"] == 1
+        # The bare name, and the worktree container (an alias).
+        assert hits["neura"] == 2
         assert hits["neura-frontend"] == 2  # bare name inside owner/name, and owner/name
         assert hits["platform"] == 1
+
+    def test_never_counts_generic_words_or_non_repositories(self) -> None:
+        text = (
+            "Here you can help with any repo: run the tests in the backend workspace, "
+            "check memory, the platform product, the UI, grab a quota, ask leo; di."
+        )
+        assert ra.text_mentions(text, CATALOG) == {}
 
     def test_generic_names_need_the_owner(self) -> None:
         assert "ui" not in ra.text_mentions("fix the UI please", CATALOG)
@@ -144,8 +233,8 @@ class TestCandidates:
         got = ra.select_candidates(ev, CATALOG, ["platform", "neura"])
         labels = [c.label for c in got]
         assert labels[:2] == ["abhirupghosh/neura-frontend", "abhirupghosh/neura"]
-        # A touched repo nobody is attributed to yet is still a candidate.
-        assert "repobox" in labels
+        # A touched catalog repo nobody is attributed to yet is still a candidate.
+        assert "abhirupghosh/repobox" in labels
         # The owner's usual repo fills the list, after the evidence.
         assert labels[-1] == "abhirupghosh/platform"
         assert got[1].reasons == ["pull request #412"]
@@ -153,10 +242,28 @@ class TestCandidates:
 
     def test_caps_the_list(self) -> None:
         paths = [
-            ra.PathHit(f"/x/{i}.py", ra.RepoRef("", f"repo-{i:02d}"), "edit", 1) for i in range(30)
+            ra.PathHit(f"/x/{i}.py", ra.RepoRef(ref.owner, ref.name), "edit", 1)
+            for i, ref in enumerate(REPOS[:30])
         ]
         got = ra.select_candidates(evidence(paths=paths), CATALOG, ["platform"])
         assert len(got) == ra.MAX_CANDIDATES
+
+    def test_non_catalog_evidence_is_dropped_but_aliases_fold(self) -> None:
+        ev = evidence(
+            cwd_repos=[ra.RepoRef("", "workspace"), ra.RepoRef("", "neura-worktrees")],
+            attributed=[(ra.RepoRef("", "worksheets"), "cwd_heuristic")],
+            paths=[ra.PathHit("/tmp/i-n/a.py", ra.RepoRef("", "i-n"), "edit", 9)],
+            branches=[("main", ra.RepoRef("", "harness-research"))],
+        )
+        got = ra.select_candidates(ev, CATALOG, [])
+        assert [c.label for c in got] == ["abhirupghosh/platform"]
+        assert got[0].reasons == ["launch directory"]
+        # The raw evidence still reaches the state.
+        assert "worksheets (cwd_heuristic)" in ra.build_state(ev).text
+
+    def test_owner_history_outside_the_catalog_is_ignored(self) -> None:
+        got = ra.select_candidates(evidence(), CATALOG, ["workspace", "repobox"])
+        assert [c.key for c in got] == ["repobox"]
 
     def test_blind_ignores_evidence_but_keeps_mentions_and_history(self) -> None:
         ev = evidence(cwd_repos=[ra.RepoRef("", "neura-frontend")])
@@ -167,6 +274,25 @@ class TestCandidates:
 
     def test_no_evidence_no_history_no_candidates(self) -> None:
         assert ra.select_candidates(evidence(), CATALOG, []) == []
+
+
+class TestNamesARepo:
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "Fix auth in neura",
+            "Polish the UI tokens",  # generic names count here
+            "Port pepper's queue",
+            "Work in di",
+            "abhirupghosh/tenant-config specs",
+        ],
+    )
+    def test_names_a_repo(self, text: str) -> None:
+        assert ra.names_a_repo(text)
+
+    @pytest.mark.parametrize("text", [None, "", "Make login work.", "Investigate the outage"])
+    def test_names_no_repo(self, text: str | None) -> None:
+        assert not ra.names_a_repo(text)
 
 
 # ---------------------------------------------------------------- state
@@ -245,6 +371,11 @@ def candidates() -> list[ra.Candidate]:
     ]
 
 
+def test_thresholds() -> None:
+    assert (ra.PRIMARY_MIN_P, ra.SECONDARY_MIN_P) == (0.7, 0.85)
+    assert ra.SWEEP_THRESHOLDS == (0.6, 0.7, 0.8, 0.9, 0.95)
+
+
 class TestQuestions:
     def test_shape(self) -> None:
         qs = ra.question_set(candidates())
@@ -290,23 +421,37 @@ class TestDecide:
                 {"abhirupghosh/neura": 0.82, "none": 0.1},
                 {
                     "abhirupghosh/neura": 0.95,
-                    "abhirupghosh/neura-frontend": 0.8,
-                    "scratchpad": 0.74,
+                    "abhirupghosh/neura-frontend": 0.9,
+                    "scratchpad": 0.84,
                 },
             ),
             candidates(),
         )
         assert d.primary is not None and d.primary.key == "neura"
         assert d.primary_probability == pytest.approx(0.82)
-        assert [(r.key, p) for r, p in d.secondaries] == [("neura-frontend", 0.8)]
+        assert [(r.key, p) for r, p in d.secondaries] == [("neura-frontend", 0.9)]
+        assert d.as_record()["primary_min_p"] == ra.PRIMARY_MIN_P
         assert [r.key for r in d.repos()] == ["neura", "neura-frontend"]
+
+    def test_thresholds_can_be_overridden(self) -> None:
+        got = answers(
+            {"abhirupghosh/neura": 0.82, "none": 0.1},
+            {"abhirupghosh/neura-frontend": 0.8},
+        )
+        strict = ra.decide(got, candidates(), primary_min_p=0.9, secondary_min_p=0.95)
+        assert strict.primary is None and strict.secondaries == []
+        loose = ra.decide(got, candidates(), primary_min_p=0.6, secondary_min_p=0.75)
+        assert loose.primary is not None and [r.key for r, _ in loose.secondaries] == [
+            "neura-frontend"
+        ]
+        assert loose.as_record()["secondary_min_p"] == 0.75
 
     def test_below_threshold_or_none_means_no_primary(self) -> None:
         low = ra.decide(
-            answers({"abhirupghosh/neura": 0.55, "none": 0.45}, {}), candidates()
+            answers({"abhirupghosh/neura": 0.65, "none": 0.35}, {}), candidates()
         )
         assert low.primary is None and low.top_label == "abhirupghosh/neura"
-        assert low.top_probability == pytest.approx(0.55)
+        assert low.top_probability == pytest.approx(0.65)
         none = ra.decide(
             answers({"none": 0.9, "scratchpad": 0.1}, {"scratchpad": 0.9}), candidates()
         )
@@ -352,4 +497,4 @@ def test_question_fingerprint_is_pinned_to_the_version() -> None:
 
     Re-pin both together: a new version re-infers every family once.
     """
-    assert (ra.QUESTION_SET_VERSION, ra.question_fingerprint()) == (1, "d3b5332e470526be")
+    assert (ra.QUESTION_SET_VERSION, ra.question_fingerprint()) == (2, "956a981e9de0e451")

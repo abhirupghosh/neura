@@ -1,126 +1,382 @@
-"""The repositories jev may attribute a session to, and one line about each.
+"""The canonical repository catalog: what counts as a repository, and one line about each.
 
-The jev repository attribution (:mod:`neura.telemetry.repo_attribution`) asks
-the model to choose among *candidates*. A candidate is a repository the
-telemetry has already seen with deterministic evidence — the catalog is read
-from ``telemetry_session_repos`` at run time, never invented here — plus the
-description below when the repository is one of Neura's own. A model told
-only ``platform`` and ``neura`` cannot tell them apart; told what each
-holds, it can match the transcript's subject to the right one.
+Telemetry names repositories from many sources — git remotes, git contexts
+the daemon resolved, launch directories, touched paths — and the weaker ones
+mint names that are not repositories at all: generic words (``can``,
+``help``), plain directories (``worksheets``, ``harness-research``) and
+worktree containers (``neura-worktrees``, ``di-worktrees``). A production
+evaluation (2026-10-05) found 15.5k of 27.8k ``telemetry_session_repos`` rows
+named something no git evidence ever confirmed, and those names, offered to
+jev as candidates and used as evaluation labels, collapsed multi-repository
+precision to 11–15 %.
 
-Descriptions are taken from each repository's GitHub description or the first
-lines of its README (``gh repo list abhirupghosh``, 2026-10-04) and kept to one
-line. **Editing a description or an alias changes what jev is asked**, so it
-bumps the attribution question-set version
-(:data:`neura.telemetry.repo_attribution.QUESTION_SET_VERSION`; a test pins the
-version to a fingerprint of this module) and every family is re-inferred under
-the new wording.
+So this checked-in catalog is the authority. :data:`CATALOG` lists the real
+repositories — the ``abhirupghosh`` organisation's (``gh repo list
+abhirupghosh --limit 200``, 2026-10-05; the ~120 migrated ``bayestree-*``
+GitLab mirrors, archived repositories and throwaways are omitted) and the
+personal / third-party ones team sessions work in with git evidence — each
+with its GitHub owner, a one-line description (from the GitHub description
+or README) and the *aliases* that fold telemetry's other spellings onto it.
+An alias is listed only where it provably names that repository: a former
+name GitHub redirects (``pepper``), a worktree container whose checkouts all
+carry that remote (``neura-worktrees``), or a staging clone directory.
 
-Aliases fold a repository's former names into its current one: GitHub
-redirects ``abhirupghosh/pepper`` to ``abhirupghosh/platform`` and older clones
-still carry the old name, so both names in the candidate list would ask the
-model to split one repository's sessions between two labels.
+:func:`canonicalize` maps an ``(owner, name)`` from telemetry to its
+:class:`RepoRef`, or ``None`` — not a repository. Besides the exact name and
+the aliases it folds the worktree-container conventions
+(:data:`WORKTREE_SUFFIX_PATTERN`: ``<repo>-worktrees``, ``<repo>-wt`` and
+``<repo>-wt-<topic>``) onto ``<repo>`` when that is in the catalog. The SQL
+twins (:func:`canonical_name_sql`, :func:`is_canonical_sql`,
+:func:`matches_repo_sql`) evaluate the same mapping in a statement, for the
+readers and the attribution job; they are rendered from the catalog as
+literals (every spelling is checked against :data:`_SAFE_NAME` at import), so
+they take no bind parameters and fit either driver's placeholder style.
+
+Resolution is by name: owners are not consulted (a session's ``repo_owner``
+is usually empty, and a fork names the same code). Names and aliases are
+therefore unique case-insensitively across the catalog.
+
+**Editing an entry changes what jev is asked**, so it bumps the attribution
+question-set version (:data:`neura.telemetry.repo_attribution.QUESTION_SET_VERSION`;
+a test pins the version to a fingerprint of this module), and every family is
+re-inferred under the new catalog. A repository missing here reads as
+"unattributed" in the transcripts UI until it is added.
 
 Pure: no IO.
 """
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
-#: GitHub owner of the descriptions below.
+#: GitHub organisation of Neura's own repositories.
 NEURA_OWNER = "abhirupghosh"
 
-#: Lower-cased repository name -> one-line description (abhirupghosh repos).
-DESCRIPTIONS: Mapping[str, str] = {
-    "platform": (
+
+@dataclass(frozen=True)
+class RepoRef:
+    """A canonical repository: one entry of :data:`CATALOG`."""
+
+    owner: str
+    name: str
+    description: str
+    #: Other spellings telemetry uses for this repository (lower-cased).
+    aliases: tuple[str, ...] = ()
+    #: The bare name is an everyday word in this company's transcripts
+    #: (``platform``, ``UI``): only an ``owner/name`` mention counts for it.
+    generic: bool = False
+
+    @property
+    def key(self) -> str:
+        """Identity: the lower-cased name (names are unique in the catalog)."""
+        return self.name.lower()
+
+    @property
+    def full_name(self) -> str:
+        return f"{self.owner}/{self.name}"
+
+    def spellings(self) -> tuple[str, ...]:
+        """Every lower-cased name telemetry may use for this repository."""
+        return (self.key, *self.aliases)
+
+
+def _s(name: str, description: str, *aliases: str, generic: bool = False) -> RepoRef:
+    return RepoRef(NEURA_OWNER, name, description, tuple(aliases), generic)
+
+
+#: The canonical repositories.
+CATALOG: tuple[RepoRef, ...] = (
+    # ---- abhirupghosh: the product and the platform around it
+    _s(
+        "platform",
         "The Neura product backend (Python uv workspace): FastAPI API, workers, CLIs, "
-        "integrations runtime, Astro docs website and the Initech marketplace app."
+        "integrations runtime, Astro docs website and the Initech marketplace app.",
+        # GitHub redirects the former name; old clones and their worktrees keep it.
+        "pepper",
+        "pepper-worktrees",
+        generic=True,
     ),
-    "neura-frontend": (
-        "Neura v2 product web app (Next.js 16, React); talks to the platform backend."
+    _s(
+        "neura-frontend",
+        "Neura v2 product web app (Next.js 16, React); talks to the platform backend.",
     ),
-    "neura": (
+    _s(
+        "neura",
         "Neura: internal agent platform — FastAPI backend, Next.js dashboard, Slack/GitHub/"
-        "Linear agents, code-session telemetry (transcripts, digests, jev), agent-workbench MCP."
+        "Linear agents, code-session telemetry (transcripts, digests, jev), agent-workbench MCP.",
+        "neura-worktrees",
     ),
-    "neura-harness": (
-        "Portable Temporal-first execution harness for Neura Neurons (the axon agent SDK)."
+    _s(
+        "neura-harness",
+        "Portable Temporal-first execution harness for Neura Neurons (the axon agent SDK).",
     ),
-    "document-intelligence": (
+    _s(
+        "document-intelligence",
         "docAI order automation for Acme Labels: LLM field extraction from order emails/"
-        "PDFs/spreadsheets, Oracle CPQ mapping and submission, Next.js operator review UI."
+        "PDFs/spreadsheets, Oracle CPQ mapping and submission, Next.js operator review UI.",
+        "di",
+        "document-intelligence-staging",
     ),
-    "neura-website": "Neura website: a zero-build library of JavaScript / p5.js artifacts.",
-    "ui": (
+    _s(
+        "neura-website",
+        "Neura website: a zero-build library of JavaScript / p5.js artifacts.",
+    ),
+    _s(
+        "UI",
         "Shared design foundations (type, faces, colour, radius, motion) vendored into the "
-        "platform and website."
+        "platform and website.",
+        generic=True,
     ),
-    "repobox": "Agent-native persistent development environments from the terminal.",
-    "agent-skills": (
+    _s("repobox", "Agent-native persistent development environments from the terminal."),
+    _s(
+        "agent-skills",
         "Registry of Claude Code / Codex skills, hooks and org-wide agent instructions, with "
-        "the sync scripts that install them."
+        "the sync scripts that install them.",
     ),
-    "agent-learnings": "Append-only store of engineering learnings from agent sessions.",
-    "agent-orchestrator": (
-        "Multi-model agent orchestrator: a Claude lead driving sandboxed Codex workers."
+    _s("agent-learnings", "Append-only store of engineering learnings from agent sessions."),
+    _s(
+        "agent-orchestrator",
+        "Multi-model agent orchestrator: a Claude lead driving sandboxed Codex workers.",
     ),
-    "code-telemetry": (
-        "Per-laptop daemon that tails Claude Code / Codex transcripts and ships them to Neura."
+    _s(
+        "code-telemetry",
+        "Per-laptop daemon that tails Claude Code / Codex transcripts and ships them to Neura.",
     ),
-    "design-system-schema": (
-        "Design-system schema and build: canonical tokens/components published as a package."
+    _s(
+        "design-system-schema",
+        "Design-system schema and build: canonical tokens/components published as a package.",
     ),
-    "tenant-config": (
-        "Per-tenant configuration specs (type system, intake bindings, decision procedures)."
+    _s(
+        "tenant-config",
+        "Per-tenant configuration specs (type system, intake bindings, decision procedures).",
     ),
-    "neura-globex": (
+    _s(
+        "neura-globex",
         "Globex Shipping South Africa CX agent accuracy programme: failure-mode analysis, SOP "
-        "knowledge base, replay gym and SME review packs."
+        "knowledge base, replay gym and SME review packs.",
     ),
-    "neura-gmail-addon": "Gmail Workspace add-on (Neura SR Preview), Apps Script.",
-    "neura-glyphs": "Compound-grid SVG compiler and Neura glyph collections.",
-    "neura-extension-prototype": "Prototype of the Neura browser extension (Feed + Chat).",
-    "neura-screen": "Live GitHub activity board for the office TV.",
-    "initech-backend": "Initech integration backend.",
-    "oca-gmail-adapter": "Gmail adapter for Acme Labels order automation.",
-    "oca_validation_tool_backend": (
-        "Validates extracted order values against source emails and xlsx attachments."
+    _s("neura-gmail-addon", "Gmail Workspace add-on (Neura SR Preview), Apps Script."),
+    _s("neura-glyphs", "Compound-grid SVG compiler and Neura glyph collections."),
+    _s(
+        "neura-extension-prototype",
+        "Prototype of the Neura browser extension (Feed + Chat).",
     ),
-    "grab": "Local-only browser design-review overlay that hands element feedback to agents.",
-    "t3code": "Fork of T3 Code, a desktop GUI for coding agents.",
-}
+    _s("neura-screen", "Live GitHub activity board for the office TV."),
+    _s("neura-legacy", "Neura's legacy data loader for indexing and database generation."),
+    _s("neura-browser-use", "Neura fork of browser-use."),
+    _s("neura-freshdesk", "The Neura application as deployed on Freshdesk."),
+    _s(
+        "neura-salesforce-widget",
+        "Salesforce LWC widget for Neura AI-powered case activity.",
+    ),
+    _s("neura-e2e-sandbox", "Sandbox repository for Neura end-to-end tests."),
+    _s("glia", "Breakaway document-intelligence codebase."),
+    _s("initech-backend", "Initech integration backend."),
+    _s("initech", "Initech frontend app.", generic=True),
+    _s("initech_serverless_app", "Initech serverless app for Freshdesk event triggers."),
+    _s("initech-tickets", "Initech ticket data tooling."),
+    _s("oca-backend", "Order automation backend."),
+    _s("oca-frontend", "Order automation frontend."),
+    _s("oca-gmail-adapter", "Gmail adapter for Acme Labels order automation."),
+    _s(
+        "oca_validation_tool_backend",
+        "Validates extracted order values against source emails and xlsx attachments.",
+    ),
+    _s(
+        "oca_validation_tool_frontend",
+        "Web app comparing order form data with Neura / CPQ data (matches vs mismatches).",
+    ),
+    _s("cpq-data-tables", "CPQ data tables."),
+    _s("kb-consolidation", "Knowledge-base consolidation tooling."),
+    _s("qa-metrics-dashboard", "QA metrics dashboard."),
+    _s(
+        "agent-context-auditor",
+        "Browser extension that checks what other agents can see on a webpage.",
+    ),
+    _s("homebrew-tap", "Homebrew formulas for Neura projects."),
+    _s(
+        "grab",
+        "Local-only browser design-review overlay that hands element feedback to agents.",
+        generic=True,
+    ),
+    _s("t3code", "Fork of T3 Code, a desktop GUI for coding agents."),
+    # ---- personal and third-party repositories team sessions work in (git evidence).
+    # Repositories named after the agent substrates Neura must not name in its
+    # runtime copy (tests/test_neura_interface_copy_guard.py) are left out;
+    # their git-verified sessions keep their attribution (jev never replaces
+    # git evidence) and read as unattributed in the facets.
+    RepoRef(
+        "abhirupghosh",
+        "leo",
+        "Leo: a private Jarvis-like personal agent.",
+        generic=True,
+    ),
+    RepoRef("abhirupghosh", "leo-brain", "Backup of the personal agent's knowledge store."),
+    RepoRef("abhirupghosh", "gho-stack", "Personal agent / workflow stack."),
+    RepoRef(
+        "abhirupghosh",
+        "quota",
+        "Mac menu bar + CLI for Claude/Codex/Grok usage and account switching.",
+        generic=True,
+    ),
+    RepoRef(
+        "abhirupghosh",
+        "investment-research-skills",
+        "Personal stock and mutual-fund research skills with Python analytics.",
+    ),
+    RepoRef(
+        "abhirupghosh",
+        "tweet-factory",
+        "Self-updating system that drafts algorithm-optimised tweets from X activity.",
+    ),
+    RepoRef("abhirupghosh", "abhirupghosh-website", "Personal website."),
+    RepoRef(
+        "abhirupghosh",
+        "leopoldgarcia",
+        "A public notebook on attention, agency, and useful work.",
+    ),
+    RepoRef("xai-org", "grok-build", "xAI's coding-agent harness and TUI."),
+    RepoRef("xai-org", "x-algorithm", "The algorithm behind X's For You feed."),
+    RepoRef(
+        "samleeney",
+        "tmux-agent-status",
+        "Shows which tmux sessions have Claude/Codex working vs idle.",
+    ),
+    RepoRef(
+        "realiti4",
+        "claude-swap",
+        "Switches between Claude Code accounts with rate-limit rotation.",
+    ),
+)
 
-#: Former name -> current name (both lower-cased).
-ALIASES: Mapping[str, str] = {
-    "pepper": "platform",
-}
+#: ``<repo>-worktrees`` / ``<repo>-worktree`` / ``<repo>-wt`` / ``<repo>-wt-<topic>``:
+#: the sibling-directory worktree conventions; the prefix is the repository.
+#: Applied to the lower-cased name; the SQL twin uses the same POSIX pattern.
+WORKTREE_SUFFIX_PATTERN = r"-(worktrees?|wt)(-.*)?$"
+_WORKTREE_SUFFIX_RE = re.compile(r"-(?:worktrees?|wt)(?:-.*)?$")
+_SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
-#: Repository names that are too generic to count as "mentioned" when they
-#: appear as a bare word in a transcript (``ui``, ``grab``); an ``owner/name``
-#: mention still counts.
-GENERIC_NAMES = frozenset({"ui", "grab", "log", "api", "app", "web", "docs", "code", "test"})
+
+def _index(catalog: Iterable[RepoRef]) -> dict[str, RepoRef]:
+    out: dict[str, RepoRef] = {}
+    for ref in catalog:
+        for part in (ref.owner, ref.name, *ref.aliases):
+            if not _SAFE_NAME.match(part):
+                raise ValueError(f"unsafe catalog spelling: {part!r}")
+        for spelling in ref.spellings():
+            if spelling != spelling.lower():
+                raise ValueError(f"alias must be lower-case: {spelling!r}")
+            if spelling in out:
+                raise ValueError(f"duplicate catalog spelling: {spelling!r}")
+            out[spelling] = ref
+    return out
+
+
+#: Lower-cased spelling -> repository.
+BY_SPELLING: Mapping[str, RepoRef] = _index(CATALOG)
+#: Lower-cased canonical name -> repository.
+BY_KEY: Mapping[str, RepoRef] = {ref.key: ref for ref in CATALOG}
+
+
+def strip_worktree_suffix(name: str) -> str:
+    """``name`` (lower-cased) without a worktree-container suffix."""
+    return _WORKTREE_SUFFIX_RE.sub("", name.lower(), count=1)
+
+
+def _split(owner: str | None, name: str | None) -> tuple[str, str]:
+    raw = (name or "").strip().strip("/")
+    who = (owner or "").strip()
+    if "/" in raw:
+        prefix, _, raw = raw.rpartition("/")
+        who = who or prefix.rsplit("/", 1)[-1]
+    return who, raw.removesuffix(".git").strip()
+
+
+def canonicalize(owner: str | None, name: str | None) -> RepoRef | None:
+    """The catalog repository ``owner/name`` names, or ``None`` (not a repository).
+
+    ``name`` may carry the owner (``abhirupghosh/platform``) or be a GitHub
+    URL path; the owner is not consulted (see the module docstring).
+    """
+    _owner, raw = _split(owner, name)
+    if not raw:
+        return None
+    key = raw.lower()
+    ref = BY_SPELLING.get(key)
+    if ref is None:
+        ref = BY_SPELLING.get(strip_worktree_suffix(key))
+    return ref
 
 
 def canonical_name(name: str) -> str:
-    """``name`` with a former name replaced by the current one (case kept otherwise)."""
-    target = ALIASES.get(name.strip().lower())
-    return target if target is not None else name.strip()
+    """``name`` as its catalog repository's name, or unchanged when it is none."""
+    ref = canonicalize(None, name)
+    return ref.name if ref is not None else name.strip()
 
 
 def describe(owner: str | None, name: str) -> str | None:
-    """The checked-in description of ``owner/name``, or ``None`` for a repo we do not own."""
-    if owner and owner.lower() != NEURA_OWNER.lower():
-        return None
-    return DESCRIPTIONS.get(canonical_name(name).lower())
+    """The catalog description of ``owner/name``, or ``None`` when it is not a catalog repo."""
+    ref = canonicalize(owner, name)
+    return ref.description if ref is not None else None
+
+
+# ---------------------------------------------------------------- SQL twins
+
+
+def _literal(value: str) -> str:
+    # Every spelling matched _SAFE_NAME at import; quoting is belt and braces.
+    return "'" + value.replace("'", "''") + "'"
+
+
+def _array(values: Iterable[str]) -> str:
+    return "ARRAY[" + ",".join(_literal(v) for v in values) + "]::text[]"
+
+
+_ALL_SPELLINGS = _array(BY_SPELLING)
+_STRIPPED = "regexp_replace(lower({col}), '" + WORKTREE_SUFFIX_PATTERN + "', '')"
+_WHENS = " ".join(f"WHEN {_literal(s)} THEN {_literal(ref.name)}" for s, ref in BY_SPELLING.items())
+
+
+def canonical_name_sql(column: str) -> str:
+    """SQL twin of :func:`canonicalize` for a name column: the catalog name, or NULL.
+
+    ``column`` is a trusted column reference (never caller input). The exact
+    spelling wins; otherwise the suffix-stripped one is looked up (a name and
+    its stripped form never resolve to two repositories: a test pins it).
+    An inline ``CASE`` rather than a lookup subquery, so a reader can map
+    every row without a subplan per row.
+    """
+    spelling = (
+        f"CASE WHEN lower({column}) = ANY({_ALL_SPELLINGS}) THEN lower({column}) "
+        f"ELSE {_STRIPPED.format(col=column)} END"
+    )
+    return f"(CASE {spelling} {_WHENS} END)"
+
+
+def matches_repo_sql(column: str, ref: RepoRef | None = None) -> str:
+    """SQL: ``column`` names ``ref`` (any catalog repository when ``ref`` is ``None``).
+
+    NULL ``column`` → NULL (falsy). Membership tests against constant arrays,
+    which Postgres hashes.
+    """
+    arr = _ALL_SPELLINGS if ref is None else _array(ref.spellings())
+    return f"(lower({column}) = ANY({arr}) OR {_STRIPPED.format(col=column)} = ANY({arr}))"
+
+
+def is_canonical_sql(column: str) -> str:
+    """SQL: ``column`` names a catalog repository (``FALSE`` for NULL)."""
+    return f"coalesce({matches_repo_sql(column)}, FALSE)"
+
+
+# ---------------------------------------------------------------- jev candidates
 
 
 @dataclass(frozen=True)
 class CatalogRepo:
-    """One repository identity the telemetry knows, as jev will be asked about it."""
+    """One catalog repository as jev is asked about it, with its team usage."""
 
-    #: ``''`` when no owner was ever observed for the name.
     owner: str
     name: str
     #: Attributed sessions across the team (deterministic sources only).
@@ -128,67 +384,50 @@ class CatalogRepo:
 
     @property
     def label(self) -> str:
-        """The candidate label jev sees and answers with: ``owner/name`` or ``name``."""
+        """The candidate label jev sees and answers with: ``owner/name``."""
         return f"{self.owner}/{self.name}" if self.owner else self.name
 
     @property
     def key(self) -> str:
-        """Identity for de-duplication: the lower-cased canonical name."""
         return self.name.lower()
 
     @property
     def description(self) -> str:
         return describe(self.owner or None, self.name) or "A repository seen in team telemetry."
 
+    @classmethod
+    def of(cls, ref: RepoRef, sessions: int = 0) -> CatalogRepo:
+        return cls(owner=ref.owner, name=ref.name, sessions=sessions)
+
 
 def build_catalog(rows: Iterable[tuple[str | None, str | None, int]]) -> dict[str, CatalogRepo]:
-    """``{key: CatalogRepo}`` from ``(owner, name, sessions)`` telemetry rows.
+    """``{key: CatalogRepo}``: every catalog repository, with team usage from ``rows``.
 
-    Names fold through :data:`ALIASES` and case; per name the owner is the
-    one non-empty owner observed with the most sessions (Neura's own repos
-    default to ``abhirupghosh`` when telemetry only ever saw the bare name).
-    The name's casing is the most-used one. Dot-prefixed and blank names
-    (tool directories older ingest stored) are skipped.
+    ``rows`` are ``(owner, name, sessions)`` from telemetry; names that do not
+    canonicalize are ignored, aliases count for their repository.
     """
-    owners: dict[str, dict[str, int]] = {}
-    spellings: dict[str, dict[str, int]] = {}
     totals: dict[str, int] = {}
     for owner, name, sessions in rows:
-        raw = (name or "").strip()
-        if not raw or raw.startswith("."):
-            continue
-        canon = canonical_name(raw)
-        key = canon.lower()
-        n = max(int(sessions or 0), 0)
-        totals[key] = totals.get(key, 0) + n
-        spelled = canon if raw.lower() != canon.lower() else raw
-        spellings.setdefault(key, {})
-        spellings[key][spelled] = spellings[key].get(spelled, 0) + n
-        who = (owner or "").strip()
-        if who:
-            owners.setdefault(key, {})
-            owners[key][who] = owners[key].get(who, 0) + n
-    out: dict[str, CatalogRepo] = {}
-    for key, total in totals.items():
-        name = max(spellings[key].items(), key=lambda kv: (kv[1], kv[0]))[0]
-        seen = owners.get(key) or {}
-        if seen:
-            owner = max(seen.items(), key=lambda kv: (kv[1], kv[0]))[0]
-        elif key in DESCRIPTIONS:
-            owner = NEURA_OWNER
-        else:
-            owner = ""
-        out[key] = CatalogRepo(owner=owner, name=name, sessions=total)
-    return out
+        ref = canonicalize(owner, name)
+        if ref is not None:
+            totals[ref.key] = totals.get(ref.key, 0) + max(int(sessions or 0), 0)
+    return {ref.key: CatalogRepo.of(ref, totals.get(ref.key, 0)) for ref in CATALOG}
 
 
 __all__ = [
-    "ALIASES",
-    "DESCRIPTIONS",
-    "GENERIC_NAMES",
+    "BY_KEY",
+    "BY_SPELLING",
+    "CATALOG",
     "NEURA_OWNER",
+    "WORKTREE_SUFFIX_PATTERN",
     "CatalogRepo",
+    "RepoRef",
     "build_catalog",
     "canonical_name",
+    "canonical_name_sql",
+    "canonicalize",
     "describe",
+    "is_canonical_sql",
+    "matches_repo_sql",
+    "strip_worktree_suffix",
 ]
