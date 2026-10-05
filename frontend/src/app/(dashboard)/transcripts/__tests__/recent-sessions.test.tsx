@@ -474,6 +474,14 @@ describe("/transcripts — facet rail", () => {
       )?.checked,
     ).toBe(false);
     expect(lastSessionsCall().rollUpChildren).toBe(true);
+    // The folded list also leaves workflow runs out (backend roll-up); the
+    // toggle's hover copy is the only place that says so.
+    expect(
+      container
+        .querySelector("[data-testid='session-facet-show-subagent-runs']")
+        ?.closest("label")
+        ?.getAttribute("title"),
+    ).toContain("workflow runs");
 
     await click(
       container.querySelector(
