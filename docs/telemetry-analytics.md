@@ -95,6 +95,14 @@ changelog:
   content_changed: true
   reviewers: []
   related_pr: null
+- date: '2026-10-05'
+  author: abhirup
+  change_type: updated
+  summary: Claude workflow runs reclassified as workflow_run (migration 029) — what reads
+    the kind, what the derived tables do, rollback.
+  content_changed: true
+  reviewers: []
+  related_pr: null
 linear: NEURA-645, NEURA-653
 related_adrs:
 - 0023-telemetry-analytics-substrate
@@ -1962,6 +1970,47 @@ mapping in the readers and the job.
 - The `/agg/*` repo filter and per-repository breakdown read every spelling
   as its catalog repository, so normalizing needs no continuous-aggregate
   refresh for them.
+
+### 9.8 Claude workflow runs are `workflow_run` (migration 029)
+
+A Claude workflow's directory
+(`~/.claude/projects/<proj>/<session>/subagents/workflows/wf_<id>/`) is one
+telemetry session named `wf_<id>`: its `journal.jsonl` (`started` / `result`
+/ `launched` / `failed` lines), `state.json` and `wf_<id>.json`. Ingest used
+to decide `kind` from line content only, and no journal line names a run, so
+these landed as `human_root` sessions with no parent, no repository and no
+conversation — counted as human sessions, listed at the top of the session
+list and in "Unattributed". Ingest now classifies a Claude `wf_` session as
+`workflow_run` by its external id (telemetry-ingest §3); the agents' own
+`agent-<id>.jsonl` transcripts are untouched.
+
+- **Migration 029** sets `kind = 'workflow_run'` on every stored Claude
+  session named `wf_*` whose kind is `human_root` (or unset), in one bounded
+  statement (5 s lock timeout, 60 s statement timeout), and records each
+  corrected row and its previous kind in `telemetry_session_kind_corrections`.
+- **Readers.** The rolled-up session list (`GET /sessions?roll_up_children=true`)
+  and the repository rail's `root_session_count` leave workflow runs (and the
+  agents a run spawned) out; `roll_up_children=false` ("Show subagent runs")
+  and `session_count` still include them. Team search, digests and jev repo
+  inference read L1 text and require a `human` unit, which a journal never
+  yields, so they never included these sessions.
+- **Derived tables need no rewrite.** No table copies `kind`. L1 state rows
+  re-project to nothing on the session's next activity (its speaker context
+  changed); the family-root walk treats a Claude `wf_` run as a final root
+  rather than a provisional one, so it never joins the `refresh_family_roots`
+  queue. The productivity and prompt-quality facts class these sessions
+  `interactive_no_prompt`, which no human-only reader counts, and re-deriving
+  them yields the same class.
+- **Rolling back 029** (from the current image first, as in §7.4):
+
+  ```bash
+  infisical run -- uv run alembic -c alembic_telemetry.ini downgrade 028_session_repo_inference
+  ```
+
+  The downgrade restores the recorded kind on exactly the rows 029 corrected
+  (when they are still `workflow_run`) and drops the audit table. `wf_`
+  sessions ingested after the upgrade stay `workflow_run`: the previous
+  release never lowers a kind either, and nothing it reads breaks on them.
 
 ## Related
 
