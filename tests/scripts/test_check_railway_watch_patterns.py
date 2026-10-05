@@ -25,7 +25,7 @@ def test_docs_and_script_changes_do_not_match_share_watch_patterns() -> None:
         config_path="railway.share.toml",
         changed_files=[
             "docs/runbooks/unified-intelligence-activation.md",
-            "docs/_agent/index.v1.json",
+            "docs/index.md",
             "scripts/export-deployment-status-evidence.py",
             "tests/scripts/test_export_deployment_status_evidence.py",
         ],

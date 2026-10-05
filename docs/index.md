@@ -9,7 +9,7 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-23'
-last_updated: '2026-05-23'
+last_updated: '2026-10-03'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-06-23'
 review_cadence: 90d
@@ -45,6 +45,13 @@ metadata_quality:
   - human_summary
   - machine_summary
 changelog:
+- date: '2026-10-03'
+  author: claude
+  change_type: updated
+  summary: Removed the generated agent index (docs/_agent/) and the docs plan/explain/read CLI; the FAQ table is now hand-edited in place.
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-05-23'
   author: docs-cli-hand-authored-questions
   change_type: updated
@@ -90,24 +97,16 @@ changelog:
 
 ## Project 012 — Documentation Overhaul
 
-This entire tree was reshaped under [project 012](projects/012-documentation-overhaul/spec.md). PR1 (the present commit history) scaffolded the structure; PR2-PR6 fill bodies; PR7 polishes and rebuilds the agent index.
+This entire tree was reshaped under [project 012](projects/012-documentation-overhaul/spec.md). PR1 (the present commit history) scaffolded the structure; PR2-PR6 fill bodies; PR7 polishes.
 
 ## For agents
 
-Read [CLAUDE.md](CLAUDE.md) for filing rules and navigation. Use the docs CLI to retrieve docs by id:
-
-```bash
-uv run neura docs plan "<task>" --format json
-uv run neura docs explain <doc_id> --format json
-uv run neura docs read <doc_id> --format json
-```
+Read [CLAUDE.md](CLAUDE.md) for filing rules and navigation, then the `CLAUDE.md` router in the relevant subdirectory. Follow links and `related_docs` frontmatter from there, and search with `rg` rather than loading whole trees.
 
 ## FAQ — common navigation questions
 
-The `_agent/questions.v1.json` file already maps every system and every doc to ordered doc_id lists. This FAQ surfaces the most frequent cross-quadrant questions agents ask before changing the system. Entries are sourced from [`docs/_agent/questions.hand.yaml`](_agent/questions.hand.yaml) and mirrored here on every `neura docs index build`.
+This FAQ surfaces the most frequent cross-quadrant questions agents ask before changing the system. Each row lists `doc_id`s in reading order. Edit the table directly.
 
-<!-- BEGIN FAQ -->
-<!-- This block is rewritten by `neura docs index build` from `docs/_agent/questions.hand.yaml`. Edit the YAML, not this table. -->
 
 | Question | Read in order |
 |---|---|
@@ -121,7 +120,7 @@ The `_agent/questions.v1.json` file already maps every system and every doc to o
 | How does the flow runner work? | `architecture.flow-runner` &rarr; `encyclopedia.flows` |
 | How do GitHub webhooks reach an agent? | `architecture.webhook-fanout` &rarr; `encyclopedia.webhooks` &rarr; `reference.webhooks` &rarr; `api.webhook-github` &rarr; `decisions.0016-github-app-auth-model` |
 | How do I find the right ADR? | `decisions.router` |
-| How do I use the docs CLI? | `runbooks.docs-cli-agent-index` &rarr; `runbooks.docs-ci-gate` &rarr; `decisions.0012-three-layer-docs-schema-rule` |
+| How do I use the docs CLI? | `runbooks.docs-ci-gate` &rarr; `decisions.0012-three-layer-docs-schema-rule` |
 | How does the design-system MCP work? | `reference.mcp.hosted-design-system` &rarr; `projects.003-design-system` &rarr; `projects.010-design-system-nested-sections` &rarr; `decisions.0010-design-system-nested-sections` &rarr; `api.design-system` |
 | How do the agent-workbench MCPs work? | `reference.mcp.hosted-pr-evidence` &rarr; `reference.mcp.hosted-agent-memory` &rarr; `projects.002-agent-workbench` &rarr; `decisions.0001-agent-workbench-mcp` &rarr; `decisions.0008-cloudflare-r2-for-agent-evidence` &rarr; `runbooks.agent-workbench-r2-setup` |
 | How does MCP transport work? | `architecture.mcp-transport` &rarr; `decisions.0003-mcp-transport-streamable-http` &rarr; `decisions.0009-fastmcp-mounted-inside-fastapi` &rarr; `encyclopedia.mcp` |
@@ -137,5 +136,4 @@ The `_agent/questions.v1.json` file already maps every system and every doc to o
 | How does Slack integration work? | `decisions.0015-slack-socket-mode-opt-in` &rarr; `encyclopedia.webhooks` &rarr; `architecture.connector-readiness` |
 | Where do tool budgets come from? | `architecture.tool-budget` &rarr; `reference.tools` &rarr; `encyclopedia.tools-and-skills` |
 | How is observability wired up? | `architecture.observability` &rarr; `encyclopedia.observability` &rarr; `decisions.0007-langfuse-observability-and-chat-feedback` &rarr; `projects.009-langfuse-integration` |
-<!-- END FAQ -->
 

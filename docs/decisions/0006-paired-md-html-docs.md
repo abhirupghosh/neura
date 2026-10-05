@@ -9,7 +9,7 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-23'
-last_updated: '2026-05-23'
+last_updated: '2026-10-03'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-08-23'
 review_cadence: 90d
@@ -61,6 +61,13 @@ changelog:
   summary: Authored ADR body — paired MD/HTML docs with .docs-pairs.yaml manifest,
     neura docs CLI as the validation gate, frontmatter contract from md-doc-author
     skill.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-10-03'
+  author: claude
+  change_type: updated
+  summary: Amended §6 and the implementation outline — the generated docs/_agent index and the docs plan/explain/read/index commands were removed.
   content_changed: true
   reviewers: []
   related_pr: null
@@ -143,6 +150,8 @@ For docs auto-generated from another source — for example, per-table DB schema
 
 ### §6 — Agent navigation via `neura docs plan/explain/read`
 
+> **Amended 2026-10-03:** the generated index in `docs/_agent/` and the `neura docs plan`, `explain`, `read`, `retrieve`, `stale`, `graph` and `index` commands were removed. Agents rarely used them, and keeping the index fresh cost more in regen commits and CI reruns than it returned. Agents now navigate from `docs/index.md` and the per-directory `CLAUDE.md` routers. The text below is kept as the original decision record.
+
 Agents do not navigate `docs/` by globbing. They call:
 
 - `neura docs plan "<task>"` — returns the most-relevant 3–5 docs for a task with rationale.
@@ -182,7 +191,7 @@ The CLI follows typed `related_docs` edges and the manifest's `recommended_next_
 2. `src/neura/docs_cli.py` parses the manifest, walks the tree, and validates pair parity + frontmatter + typed relationships. Pydantic models: `Pair`, `Section`, `DocMetadata`, `Manifest`, `CheckFailure`, `CheckResult`.
 3. CI workflow runs `uv run neura docs check` on every PR. Local pre-commit runs the same command (optional but encouraged).
 4. `~/.claude/skills/md-doc-author/SKILL.md` is the writing-side contract: what fields are required, how to choose `doc_id`, how to populate `related_docs`.
-5. The `neura docs index build` command regenerates `docs/_agent/` (index.v1.json, graph.v1.json, embeddings.v1.jsonl) after structural changes.
+5. ~~The `neura docs index build` command regenerates `docs/_agent/` (index.v1.json, graph.v1.json, embeddings.v1.jsonl) after structural changes.~~ Removed 2026-10-03 (see §6).
 6. Tests at `tests/test_docs_cli.py` cover manifest validation, frontmatter parsing, and the `check` command's failure modes.
 
 ## Open questions

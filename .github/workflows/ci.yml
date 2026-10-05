@@ -94,9 +94,6 @@ jobs:
       - name: Validate docs frontmatter
         run: uv run neura docs check --format json
 
-      - name: Validate docs agent index
-        run: uv run neura docs index check --format json
-
   test:
     name: Test
     runs-on: blacksmith-8vcpu-ubuntu-2404

@@ -832,12 +832,12 @@ Store the JSON artifact in the rollout evidence location. Do not commit producti
 Run local/doc checks before promoting the PR:
 
 ```bash
-uv run neura docs index check --format json
+uv run neura docs check --format json
 git diff --check
 node .gitnexus/run.cjs detect-changes --scope staged
 ```
 
-Use focused test suites for any changed runtime slice. For a docs-only activation update, docs index check and whitespace check are sufficient locally, but CI remains the source of truth after push.
+Use focused test suites for any changed runtime slice. For a docs-only activation update, docs check and whitespace check are sufficient locally, but CI remains the source of truth after push.
 
 Run the read-only activation preflight after enabling each rollout phase:
 
