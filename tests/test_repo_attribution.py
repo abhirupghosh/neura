@@ -112,6 +112,7 @@ class TestCatalog:
             (None, "neura-worktrees", "abhirupghosh/neura"),
             (None, "neura-wt-remove-docs-index", "abhirupghosh/neura"),
             (None, "tenant-config-wt", "abhirupghosh/tenant-config"),
+            ("abhirupghosh", "data-loader", "abhirupghosh/neura-legacy"),
             (None, "ui", "abhirupghosh/UI"),
             (None, "abhirupghosh/repobox", "abhirupghosh/repobox"),
             (None, "https://github.com/abhirupghosh/leo.git", "abhirupghosh/leo"),
@@ -497,4 +498,4 @@ def test_question_fingerprint_is_pinned_to_the_version() -> None:
 
     Re-pin both together: a new version re-infers every family once.
     """
-    assert (ra.QUESTION_SET_VERSION, ra.question_fingerprint()) == (2, "956a981e9de0e451")
+    assert (ra.QUESTION_SET_VERSION, ra.question_fingerprint()) == (3, "1ba84f145c6cede5")

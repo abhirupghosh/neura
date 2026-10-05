@@ -1796,7 +1796,7 @@ members already have, the most-touched file paths with home directories
 shortened to `~`), the family digest's title and goal when there is one, and
 the redacted L1 transcript — human prompts, subagent briefs, compaction
 summaries and final assistant messages first. It is asked one versioned
-question set (`repo_attribution.v2`): `primary_repo`, a `choice` over at most
+question set (`repo_attribution.v3`): `primary_repo`, a `choice` over at most
 15 candidates plus `none`, and `touched::<owner/name>`, a `boolean` per
 candidate. Candidates come **only from the catalog** (§9.7.1): every catalog
 repository with an evidence hit (a name mentioned in the text counts only for a
