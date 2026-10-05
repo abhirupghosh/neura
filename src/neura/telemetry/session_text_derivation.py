@@ -43,7 +43,9 @@ through ``parent_external_id``, ``telemetry_session_edges`` and finally
 that has not been uploaded yet — or is a subagent / workflow session whose
 spawn edge has not arrived — its root is provisional
 (``root_complete = false``); every incremental run re-resolves a bounded
-number of those and moves their rows once the parent arrives. Edges that
+number of those and moves their rows once the parent arrives. A Claude
+workflow run (``wf_<id>``) is the exception: no link to it is ever uploaded,
+so it is a final root. Edges that
 arrive after their child was projected also put the child back in the run.
 
 Events whose ``occurred_at`` is the daemon's epoch-0 placeholder (a line with
@@ -87,7 +89,7 @@ from typing import Any, NamedTuple
 import asyncpg
 import structlog
 
-from neura.telemetry.chat_network import extract_cwd_git
+from neura.telemetry.chat_network import claude_workflow_run_sql, extract_cwd_git
 from neura.telemetry.productivity_derivation import (
     WATERMARK_MARGIN,
     db_now,
@@ -292,15 +294,21 @@ CROSS JOIN LATERAL (
     ) AS claimed) c
 ) {alias}
 """
+# A walk that tops out at a child kind with no parent link is provisional —
+# except a Claude workflow run (``wf_<id>``): the daemon never ships a link
+# from it to the session that launched it, so it is final as soon as it is
+# the top. Without the exception every Claude workflow run would sit in the
+# ``refresh_family_roots`` queue forever, crowding out roots that do resolve.
 _FAMILY_ROOTS_SQL = f"""
 WITH RECURSIVE walk AS (
-    SELECT s.id AS sid, s.id AS cur, s.user_id, s.tool, s.kind, ARRAY[s.id] AS path, 0 AS depth,
-           l.claimed, l.hop
+    SELECT s.id AS sid, s.id AS cur, s.user_id, s.tool, s.kind, s.external_session_id AS ext,
+           ARRAY[s.id] AS path, 0 AS depth, l.claimed, l.hop
     FROM telemetry_sessions s
     {_LINKS_SQL.format(x="s", alias="l")}
     WHERE s.id = ANY($1::uuid[])
   UNION ALL
-    SELECT w.sid, p.id, p.user_id, p.tool, p.kind, w.path || p.id, w.depth + 1, l.claimed, l.hop
+    SELECT w.sid, p.id, p.user_id, p.tool, p.kind, p.external_session_id,
+           w.path || p.id, w.depth + 1, l.claimed, l.hop
     FROM walk w
     JOIN telemetry_sessions p
       ON p.user_id = w.user_id AND p.tool = w.tool AND p.external_session_id = w.hop
@@ -308,7 +316,8 @@ WITH RECURSIVE walk AS (
     WHERE w.hop IS NOT NULL AND w.depth < $2 AND NOT (p.id = ANY(w.path))
 )
 SELECT DISTINCT ON (sid) sid::text AS sid, cur::text AS root,
-    claimed IS NULL AND coalesce(kind, '') <> ALL($3::text[]) AS complete
+    claimed IS NULL AND (coalesce(kind, '') <> ALL($3::text[])
+                         OR {claude_workflow_run_sql("tool", "ext")}) AS complete
 FROM walk ORDER BY sid, depth DESC
 """
 

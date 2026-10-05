@@ -5044,7 +5044,7 @@
       "chunk_hashes": [
         "7abeebd42b02fef185bdbfb410d72bccca8391552c7b30a4553055e965cb452a"
       ],
-      "content_hash": "db7b6e5a277bb801202dc015cf5bdce3957443f40111afa8cef6388d593548df",
+      "content_hash": "b26c379deefb228c22f7ee61b62f3d2caa4b19aed480c470b188d0ec8438626c",
       "disclosure_group": "reference",
       "doc_id": "docs.telemetry-analytics",
       "doc_kind": "runbook",
@@ -5111,7 +5111,7 @@
       "chunk_hashes": [
         "296f13d980b79d9ac17e335abd7a45bbd0c79f7229b875dd84f4466d4ae4ad90"
       ],
-      "content_hash": "7bba63a656a2b8a7cec5a30df7b99fff496ad1769dbfe2ca49bff449e18763ae",
+      "content_hash": "69475b696fe3a078ef9bc518f2a1c956416c5d73e4e219fb375b4d096a462475",
       "disclosure_group": "reference",
       "doc_id": "docs.telemetry-ingest",
       "doc_kind": "runbook",
@@ -5121,7 +5121,7 @@
       },
       "excerpt": "Telemetry ingest contract This is the contract for agents and humans extending transcript ingest. Pair with (facts / CAGGs) and ADR 0023. Do not invent a second event log. Raw telemetry events.payload is the source of truth. 1. Layers A batch that has already been accepted is a no op (idempotency key). Never rewrite an existing session's event history. New lines and changed sidecars become new events. Session columns",
       "last_reviewed_at": "2026-09-24",
-      "last_updated": "2026-09-24",
+      "last_updated": "2026-10-05",
       "machine_summary": "Keep-all JSONL plus a sidecar allow-list. Identity, edges, repo remotes, and file accesses are derived from payload and are recomputable. Existing sessions append. Source homes are walked with skip-dirs. Daemon-resolved git toplevels arrive on POST /api/telemetry/git-context and attribute sessions as repo_source=git_context (rank 3).",
       "metadata_quality": {
         "inferred_from": [

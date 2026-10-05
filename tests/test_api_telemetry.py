@@ -712,6 +712,67 @@ class TestUploadEvents:
             "internal-codex",
         }
 
+    def test_claude_workflow_journal_batch_is_a_workflow_run(self) -> None:
+        """A ``wf_<id>`` journal batch is a workflow run; its agents' transcripts are not.
+
+        The daemon ships ``journal.jsonl`` lines verbatim as ``raw_event``
+        under the workflow directory's name, and each ``agent-<id>.jsonl``
+        beside it under the agent id. Only the first is re-kinded.
+        """
+        sessions = AsyncMock()
+        sessions.upsert.side_effect = lambda **kw: {
+            "id": "internal-" + kw["external_session_id"],
+            "user_id": "user-1",
+            "tool": kw["tool"],
+            "external_session_id": kw["external_session_id"],
+        }
+        events = AsyncMock()
+        events.insert_batch.return_value = BatchResult(accepted=5, deduped=0)
+        journal = [
+            {"type": "launched"},
+            {"type": "started", "key": "v2:59f1", "agentId": "acaefc5d3f2b4404d"},
+            {"type": "result", "key": "v2:59f1", "agentId": "acaefc5d3f2b4404d", "result": "ok"},
+            {"type": "failed", "key": "v2:4627", "agentId": "a36e6a450dd882d45"},
+        ]
+        agent_line = {
+            "type": "user",
+            "isSidechain": True,
+            "agentId": "acaefc5d3f2b4404d",
+            "sessionId": "bed5f243-bc78-4ac4-81eb-f9514597b3eb",
+            "uuid": "0b0c0d0e-0000-4000-8000-000000000001",
+            "userType": "external",
+            "message": {"role": "user", "content": "Build the thing."},
+        }
+        body_events = [
+            _ev("wf_00e559de-19a", f"kW{i}", type="raw_event", offset_min=i, payload=line)
+            for i, line in enumerate(journal)
+        ]
+        body_events.append(_ev("acaefc5d3f2b4404d", "kG0", payload=agent_line))
+
+        r = _client(sessions=sessions, events=events).post(
+            "/api/telemetry/events", json={"events": body_events}
+        )
+
+        assert r.status_code == 200, r.text
+        idents = {
+            c.kwargs["external_session_id"]: c.kwargs["identity"]
+            for c in sessions.upsert.await_args_list
+        }
+        assert idents["wf_00e559de-19a"]["kind"] == "workflow_run"
+        assert idents["wf_00e559de-19a"]["parent_external_id"] is None
+        # The agent transcript keeps today's identity: parent named, kind untouched.
+        assert idents["acaefc5d3f2b4404d"]["kind"] == "human_root"
+        assert idents["acaefc5d3f2b4404d"]["parent_external_id"] == agent_line["sessionId"]
+        # Nothing in a journal names a parent, so no edge touches the run;
+        # the agent transcript still draws its sidechain edge to its parent.
+        edges = [c.kwargs for c in sessions.upsert_edge.await_args_list]
+        assert not any(
+            "wf_00e559de-19a" in (e["src_external_id"], e["dst_external_id"]) for e in edges
+        )
+        assert {(e["src_external_id"], e["dst_external_id"], e["rel"]) for e in edges} == {
+            (agent_line["sessionId"], "acaefc5d3f2b4404d", "sidechain")
+        }
+
     def test_accepts_newer_codex_event_classes(self) -> None:
         sessions = AsyncMock()
         sessions.upsert.return_value = {

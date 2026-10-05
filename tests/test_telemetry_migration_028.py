@@ -2,7 +2,8 @@
 
 DB-backed: set ``TELEMETRY_TEST_DATABASE_URL`` to a TimescaleDB migrated to
 head with ``alembic -c alembic_telemetry.ini``. The round-trip tests skip unless
-the database is alembic-managed at 028 (they downgrade and re-upgrade it).
+the database is alembic-managed at the script head (they downgrade through 028
+and re-upgrade it), so a later revision does not silently retire them.
 """
 
 from __future__ import annotations
@@ -16,9 +17,10 @@ from pathlib import Path
 import asyncpg
 import pytest
 import pytest_asyncio
+from alembic.config import Config
+from alembic.script import ScriptDirectory
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-REVISION = "028_session_repo_inference"
 _DSN = os.environ.get("TELEMETRY_TEST_DATABASE_URL")
 
 pytestmark = pytest.mark.skipif(
@@ -64,10 +66,18 @@ async def _constraint(conn: asyncpg.Connection, name: str) -> str:
     )
 
 
+def _head() -> str:
+    cfg = Config(str(REPO_ROOT / "alembic_telemetry.ini"))
+    cfg.set_main_option("script_location", str(REPO_ROOT / "src/neura/db/migrations_telemetry"))
+    head = ScriptDirectory.from_config(cfg).get_current_head()
+    assert head is not None
+    return head
+
+
 async def _at_head(conn: asyncpg.Connection) -> None:
     version = await conn.fetchval("SELECT version_num FROM alembic_version")
-    if version != REVISION:
-        pytest.skip(f"test DB is not alembic-managed at {REVISION} (found {version!r})")
+    if version != _head():
+        pytest.skip(f"test DB is not alembic-managed at head (found {version!r})")
 
 
 async def _session(conn: asyncpg.Connection, ext: str, **repo: str | None) -> str:
@@ -167,7 +177,7 @@ async def test_downgrade_with_jev_rows_then_upgrade(conn: asyncpg.Connection) ->
     finally:
         up = _alembic("upgrade", "head")
         assert up.returncode == 0, up.stderr
-    assert await conn.fetchval("SELECT version_num FROM alembic_version") == REVISION
+    assert await conn.fetchval("SELECT version_num FROM alembic_version") == _head()
     for name in (
         "ck_telemetry_sessions_repo_source",
         "ck_session_repos_source",
@@ -185,4 +195,4 @@ async def test_upgrade_is_rerunnable_after_a_partial_apply(conn: asyncpg.Connect
     assert stamp.returncode == 0, stamp.stderr
     up = _alembic("upgrade", "head")
     assert up.returncode == 0, up.stderr
-    assert await conn.fetchval("SELECT version_num FROM alembic_version") == REVISION
+    assert await conn.fetchval("SELECT version_num FROM alembic_version") == _head()

@@ -3257,7 +3257,9 @@ async def upload_events(
             for e in normalized_events
             if (e.tool, e.external_session_id) == key and isinstance(e.payload, dict)
         ]
-        identity = session_identity_from_payloads(batch_payloads, atomic_id=external_session_id)
+        identity = session_identity_from_payloads(
+            batch_payloads, atomic_id=external_session_id, tool=ev.tool
+        )
         session_row = await sessions_repo.upsert(
             user_id=user_id,
             tool=ev.tool,
@@ -3838,8 +3840,10 @@ async def list_sessions(
     roll_up_children: bool = Query(
         default=False,
         description=(
-            "Fold subagent sessions out of the top level. Orphaned children "
-            "(parent never ingested) are kept so no row silently disappears."
+            "Fold subagent sessions out of the top level and leave workflow runs "
+            "(kind=workflow_run: a workflow script's run record, not a conversation) "
+            "out of it. Orphaned children (parent never ingested) are kept so no "
+            "row silently disappears."
         ),
     ),
     since: _SinceParam = None,

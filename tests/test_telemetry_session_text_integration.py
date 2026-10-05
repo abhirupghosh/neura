@@ -691,6 +691,41 @@ async def test_provisional_subagent_root_is_refreshed_without_new_events(
     assert {r["root"] for r in await rows(conn, child)} == {root}
 
 
+async def test_claude_workflow_run_is_a_final_root(conn: asyncpg.Connection) -> None:
+    """A Claude ``wf_`` run never gets a parent link, so it never waits for one.
+
+    Its journal yields no text, but it is projected (a state row) like any
+    session. Were it provisional it would sit in the ``refresh_family_roots``
+    queue forever, one more row per workflow ever run, crowding out roots that
+    do resolve. A Grok workflow run, whose spawn edge can still arrive, stays
+    provisional; a Claude agent transcript beside the journal is untouched.
+    """
+    seed = _Seeder(conn)
+    run = await seed.session(ext="wf_00e559de-19a", kind="workflow_run")
+    for i, line in enumerate(
+        (
+            {"type": "launched"},
+            {"type": "started", "key": "v2:59f1", "agentId": "acaefc5d3f2b4404d"},
+            {"type": "result", "key": "v2:59f1", "agentId": "acaefc5d3f2b4404d", "result": "ok"},
+        )
+    ):
+        await seed.event(run, "raw_event", m(i), line)
+    grok_run = await seed.session(tool="grok", ext="wf_grok", kind="workflow_run")
+    await seed.event(grok_run, "user_message", m(1), {"type": "user", "content": "Plan it."})
+    await run_backfill(conn)
+
+    assert await rows(conn, run) == []
+    st = await state(conn, run)
+    assert st["family_root_session_id"] == uuid.UUID(run)
+    assert st["root_complete"] is True
+    assert (await state(conn, grok_run))["root_complete"] is False
+    # Only the Grok run is waiting for its parent.
+    assert await conn.fetchval(
+        "SELECT array_agg(session_id::text) FROM telemetry_session_text_state "
+        "WHERE NOT root_complete"
+    ) == [grok_run]
+
+
 async def test_failure_on_a_projected_session_keeps_its_watermark(
     conn: asyncpg.Connection, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -243,6 +243,65 @@ _KIND_RANK: dict[SessionKind, int] = {
 }
 
 
+#: External-id prefix of a Claude workflow run. The code-telemetry daemon
+#: ingests ``~/.claude/projects/<proj>/<session>/subagents/workflows/wf_<id>/``
+#: (``journal.jsonl``, ``state.json``, ``wf_<id>.json``) as one session whose
+#: external id is ``wf_<id>`` (``internal/sources/sources.go`` ``SessionID``).
+#: The ``agent-<id>.jsonl`` transcripts in the same directory are their own
+#: sessions, named by the agent id, and are not covered by this prefix.
+CLAUDE_WORKFLOW_RUN_PREFIX = "wf_"
+
+#: ``type`` of a Claude workflow ``journal.jsonl`` line that names the agent it
+#: is about. ``launched`` lines carry nothing but their type, so only the
+#: external-id rule recognises them.
+_WORKFLOW_JOURNAL_AGENT_TYPES = frozenset({"started", "result", "failed"})
+#: Keys every Claude transcript line carries and no journal line does.
+_TRANSCRIPT_LINE_KEYS = ("message", "sessionId", "uuid")
+
+
+def session_kind_from_external_id(tool: str | None, external_id: str | None) -> SessionKind | None:
+    """The kind an external session id alone proves, else ``None``.
+
+    A Claude session named ``wf_<id>`` is a workflow run's record (its
+    journal, state and summary files), never a conversation: no line in it
+    says so (journal lines are ``{"type": "started", "key", "agentId"}``), so
+    the content rules below would leave it ``human_root``. Other tools are not
+    covered: a Grok ``wf_`` directory carries its ``run_id`` in ``state.json``.
+    """
+    if (
+        tool == "claude"
+        and isinstance(external_id, str)
+        and external_id.startswith(CLAUDE_WORKFLOW_RUN_PREFIX)
+    ):
+        return "workflow_run"
+    return None
+
+
+def claude_workflow_run_sql(tool: str, external_id: str) -> str:
+    """SQL twin of :func:`session_kind_from_external_id` for trusted column refs.
+
+    ``starts_with`` rather than ``LIKE``: no ``_`` wildcard to escape and no
+    ``%`` for a ``%s``-placeholder driver to trip on.
+    """
+    return f"({tool} = 'claude' AND starts_with({external_id}, '{CLAUDE_WORKFLOW_RUN_PREFIX}'))"
+
+
+def is_workflow_journal_line(payload: dict[str, Any]) -> bool:
+    """A Claude workflow ``journal.jsonl`` line about one of its agents.
+
+    ``{"type": "started" | "result" | "failed", "key": "v2:…", "agentId": …}``
+    (``started`` may add ``label`` / ``phase``, ``result`` the agent's
+    answer). A transcript line always carries ``message`` / ``sessionId`` /
+    ``uuid``; a journal line never does.
+    """
+    if payload.get("type") not in _WORKFLOW_JOURNAL_AGENT_TYPES:
+        return False
+    key, agent = payload.get("key"), payload.get("agentId")
+    if not (isinstance(key, str) and key and isinstance(agent, str) and agent):
+        return False
+    return not any(k in payload for k in _TRANSCRIPT_LINE_KEYS)
+
+
 def session_kind_from_payload(payload: dict[str, Any]) -> SessionKind:
     """Session-level kind only. Per-line ``isSidechain`` / ``agentId`` on a
     parent transcript must not re-kind the whole session.
@@ -251,6 +310,8 @@ def session_kind_from_payload(payload: dict[str, Any]) -> SessionKind:
     thread_source = inner.get("thread_source") or payload.get("thread_source")
     if payload.get("kind") in ("human_root", "spawned_subagent", "workflow_run", "workflow_agent"):
         return payload["kind"]  # type: ignore[return-value]
+    if is_workflow_journal_line(payload):
+        return "workflow_run"
     session_kind = payload.get("session_kind") or inner.get("session_kind")
     if session_kind == "subagent":
         return "spawned_subagent"
@@ -707,12 +768,19 @@ def session_identity_from_payloads(
     payloads: list[dict[str, Any]],
     *,
     atomic_id: str,
+    tool: str | None = None,
 ) -> dict[str, Any]:
-    """First-wins merge of identity fields across a batch of raw payloads."""
+    """First-wins merge of identity fields across a batch of raw payloads.
+
+    ``kind`` is the strongest of what the external id proves
+    (:func:`session_kind_from_external_id`, needs ``tool``) and what any
+    payload says (:func:`session_kind_from_payload`), ranked by
+    :func:`stronger_kind` — so the id can only raise it.
+    """
     ident: dict[str, Any] = {
         "family_id": None,
         "parent_external_id": None,
-        "kind": None,
+        "kind": session_kind_from_external_id(tool, atomic_id),
         "nick": None,
         "agent_path": None,
         "originator": None,

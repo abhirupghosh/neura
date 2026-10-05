@@ -9,7 +9,7 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-08-18'
-last_updated: '2026-09-24'
+last_updated: '2026-10-05'
 last_reviewed_at: '2026-09-24'
 review_due_at: '2026-12-23'
 review_cadence: 90d
@@ -68,6 +68,14 @@ changelog:
   content_changed: false
   reviewers: []
   related_pr: '407'
+- date: '2026-10-05'
+  author: abhirup
+  change_type: updated
+  summary: Claude workflow runs (`wf_*`) are `workflow_run` by external id; kind ranking
+    and the rolled-up session list.
+  content_changed: true
+  reviewers: []
+  related_pr: null
 ---
 
 # Telemetry ingest contract
@@ -137,13 +145,27 @@ Atomic id (URL / `external_session_id`) is **not** always `sessionId`:
 |---|---|---|---|
 | Claude parent | file uuid | same | — |
 | Claude child | `agentId` / `agent-*` stem | parent `sessionId` | `claude.isSidechain` or `claude.meta.parentAgentId` |
-| Claude workflow | `runId` (`wf_*`) | parent session | `started_workflow` |
+| Claude workflow | `wf_<id>` directory name | itself (no link is shipped) | — |
 | Codex | `payload.id` | `session_id` | `parent_thread_id` → `forked_from_id` → sqlite spawn edge |
 | Grok parent | session dir uuid | same | — |
 | Grok child | `child_session_id` / dir | `parent_session_id` | `parent_session_id` |
 | Grok workflow | `state.run_id` | parent session | `started_workflow` |
 
-Kinds: `human_root | spawned_subagent | workflow_run | workflow_agent`.
+Kinds: `human_root | spawned_subagent | workflow_run | workflow_agent`,
+ranked in that order (`stronger_kind`): a batch can raise a session's kind,
+never lower it, and the session upsert only ever moves `human_root` up.
+
+A Claude session whose external id starts with `wf_` is `workflow_run` by
+its id alone (`session_kind_from_external_id`). The daemon ships a workflow's
+directory (`journal.jsonl`, `state.json`, `wf_<id>.json`) under that id, and
+journal lines (`{"type": "started" | "result" | "launched" | "failed", "key",
+"agentId"}`) name no run, so content rules alone would leave it `human_root`
+(`is_workflow_journal_line` also recognises the agent lines). The
+`agent-<id>.jsonl` transcripts in the same directory are separate sessions
+named by agent id and keep the ordinary rules. Migration 029 corrected the rows
+stored before this rule (analytics runbook §9.8). The rolled-up session list
+(`roll_up_children=true`, the default view) and the repository counts leave
+`workflow_run` sessions out; "Show subagent runs" lists them.
 
 ## 4. Repo identity
 

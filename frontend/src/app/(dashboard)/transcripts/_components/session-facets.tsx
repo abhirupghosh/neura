@@ -630,7 +630,7 @@ export function SessionFacets({
             title={
               searching
                 ? "Search always covers subagent runs, grouped under their family."
-                : undefined
+                : "Also list subagent runs and workflow runs, which the default list leaves out."
             }
             checked={value.showSubagentRuns}
             disabled={searching}

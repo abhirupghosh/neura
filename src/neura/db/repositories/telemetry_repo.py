@@ -569,6 +569,15 @@ def unattributed_clause(alias: str) -> str:
     return f"NOT {is_canonical_sql(f'{alias}.repo_name')}"
 
 
+#: A workflow run (``kind = 'workflow_run'``) is a workflow script's run
+#: record — a Claude ``wf_<id>`` journal, a Grok workflow state — not a
+#: conversation anyone had, so it is never a top-level row of the rolled-up
+#: list. Its parent probe is deliberately *not* narrowed the same way: the
+#: agents a run spawned fold under it and stay out of the top level with it.
+#: "Show subagent runs" (``roll_up_children=False``) lists all of them.
+_NOT_WORKFLOW_RUN = "s.kind IS DISTINCT FROM 'workflow_run'"
+
+
 def _roll_up_children_clause(
     *,
     repo_name: str | None = None,
@@ -581,6 +590,9 @@ def _roll_up_children_clause(
     with_facts: bool = True,
 ) -> tuple[str, list[Any]]:
     """Keep only rows the list should show at top level, plus their args.
+
+    Workflow runs never are (:data:`_NOT_WORKFLOW_RUN`); the rest of this
+    docstring is about everything else.
 
     "Top level" is not simply "has no parent". A child must stay in the
     list whenever its parent would *not* itself be listed — otherwise the
@@ -665,8 +677,8 @@ def _roll_up_children_clause(
     if has_issue_ref:
         parts.append("p.github_issue IS NOT NULL")
     clause = (
-        "(s.parent_external_id IS NULL OR NOT EXISTS ("
-        "SELECT 1 FROM telemetry_sessions p WHERE " + " AND ".join(parts) + "))"
+        f"({_NOT_WORKFLOW_RUN} AND (s.parent_external_id IS NULL OR NOT EXISTS ("
+        "SELECT 1 FROM telemetry_sessions p WHERE " + " AND ".join(parts) + ")))"
     )
     return clause, args
 
@@ -1859,7 +1871,9 @@ class TelemetrySessionRepository(BaseRepository):
         sits above. ``session_count`` is every session in the repo;
         ``root_session_count`` counts only the rows a rolled-up list
         actually renders — the same ``parent_external_id IS NULL OR NOT
-        EXISTS(parent)`` predicate ``list_for_user`` applies. Without it
+        EXISTS(parent)`` predicate ``list_for_user`` applies, workflow runs
+        excluded with it (Claude ``wf_`` journals carry no repository and
+        would otherwise inflate "Unattributed"). Without it
         a repo whose newest fifteen sessions are subagent runs under one
         parent advertised "705 sessions" above a list that could never
         reach 705 rows. ``memory:`` sessions are excluded from both, as
@@ -1892,13 +1906,15 @@ class TelemetrySessionRepository(BaseRepository):
         root_expr, root_args = _roll_up_children_clause(repo_key_sql="s.repo_key")
         primary_half = (
             f"  SELECT {canonical_name_sql('ss.repo_name')} AS repo_key, ss.last_event_at, "
-            "         ss.tool, ss.id, ss.user_id, ss.parent_external_id, TRUE AS is_primary "
+            "         ss.tool, ss.id, ss.user_id, ss.parent_external_id, ss.kind, "
+            "         TRUE AS is_primary "
             f"  FROM {self.TABLE} ss "
             f"  WHERE {owner_sql}ss.external_session_id NOT LIKE %s "
         )
         extras_half = (
             f"  SELECT {canonical_name_sql('r.repo_name')} AS repo_key, ss.last_event_at, "
-            "         ss.tool, ss.id, ss.user_id, ss.parent_external_id, FALSE AS is_primary "
+            "         ss.tool, ss.id, ss.user_id, ss.parent_external_id, ss.kind, "
+            "         FALSE AS is_primary "
             "  FROM telemetry_session_repos r "
             f"  JOIN {self.TABLE} ss ON ss.id = r.session_id "
             f"  WHERE {owner_sql}ss.external_session_id NOT LIKE %s "
@@ -2058,6 +2074,11 @@ class TelemetryEventRepository(BaseRepository):
             await self._execute("TRUNCATE telemetry_fact_knowledge_touch CASCADE")
         with contextlib.suppress(Exception):
             await self._execute("TRUNCATE telemetry_session_repos CASCADE")
+        # Migration 029's audit rows name sessions by id with no foreign key,
+        # so the cascade above does not reach them; they are meaningless once
+        # the sessions are gone.
+        with contextlib.suppress(Exception):
+            await self._execute("TRUNCATE telemetry_session_kind_corrections")
 
     async def insert_batch(self, events: list[EventInput]) -> BatchResult:
         """Insert a batch and return ``BatchResult``.
