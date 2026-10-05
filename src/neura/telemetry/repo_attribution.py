@@ -74,7 +74,7 @@ from neura.telemetry.session_digest import SPEAKER_LABELS, DigestUnit, select_un
 
 QUESTION_SET_NAME = "repo_attribution"
 #: Bump with any change :func:`question_fingerprint` sees.
-QUESTION_SET_VERSION = 2
+QUESTION_SET_VERSION = 3
 QUESTION_SET_KEY = f"{QUESTION_SET_NAME}.v{QUESTION_SET_VERSION}"
 
 PRIMARY_QUESTION = "primary_repo"

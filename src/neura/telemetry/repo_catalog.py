@@ -164,7 +164,12 @@ CATALOG: tuple[RepoRef, ...] = (
         "Prototype of the Neura browser extension (Feed + Chat).",
     ),
     _s("neura-screen", "Live GitHub activity board for the office TV."),
-    _s("neura-legacy", "Neura's legacy data loader for indexing and database generation."),
+    _s(
+        "neura-legacy",
+        "Neura's legacy data loader for indexing and database generation.",
+        # GitHub redirects the former name; telemetry recorded it before the rename.
+        "data-loader",
+    ),
     _s("neura-browser-use", "Neura fork of browser-use."),
     _s("neura-freshdesk", "The Neura application as deployed on Freshdesk."),
     _s(
