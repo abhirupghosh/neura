@@ -1807,8 +1807,8 @@ candidates; its raw line stays in the state.
 
 **Decision rule** (constants in `repo_attribution.py`, re-tunable against the
 stored probabilities without new calls): primary = the top choice when its
-probability is ≥ `PRIMARY_MIN_P` = 0.7 and it is not `none`; secondaries =
-candidates whose `touched` probability is ≥ `SECONDARY_MIN_P` = 0.85, the
+probability is ≥ `PRIMARY_MIN_P` = 0.95 and it is not `none`; secondaries =
+candidates whose `touched` probability is ≥ `SECONDARY_MIN_P` = 0.95, the
 primary excluded. (v1 used 0.6 / 0.75; v2 raised both because the families jev
 fills are the evidence-poor ones the v1 *blind* evaluation models, 74 %
 precision when decided at 0.6. Re-tune with `--evaluate` / `--rescore`.)

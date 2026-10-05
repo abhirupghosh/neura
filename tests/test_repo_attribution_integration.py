@@ -48,6 +48,20 @@ pytestmark = pytest.mark.skipif(
     reason="Set TELEMETRY_TEST_DATABASE_URL (Timescale, telemetry migrations at head).",
 )
 
+
+@pytest.fixture(autouse=True)
+def _rule_thresholds(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run the pipeline at fixed thresholds so these cases do not move with the tuned defaults."""
+    decide = ra.decide
+
+    def _fixed(answers: Any, candidates: Any, **kw: Any) -> ra.Decision:
+        kw.setdefault("primary_min_p", 0.7)
+        kw.setdefault("secondary_min_p", 0.85)
+        return decide(answers, candidates, **kw)
+
+    monkeypatch.setattr(ra, "decide", _fixed)
+
+
 BUDGET = 10_000_000
 NEURA = "abhirupghosh/neura"
 FRONTEND = "abhirupghosh/neura-frontend"
@@ -276,7 +290,7 @@ async def test_fills_an_unattributed_family_and_records_the_answer(
     assert json.loads(row["secondaries"]) == [
         {"repo_owner": "abhirupghosh", "repo_name": "neura-frontend", "probability": 0.9}
     ]
-    assert json.loads(row["decision"])["primary_min_p"] == ra.PRIMARY_MIN_P
+    assert json.loads(row["decision"])["primary_min_p"] == 0.7
     # Nothing was replaced: both slots were empty.
     assert json.loads(row["decision"])["replaced"] == []
     assert ra.PRIMARY_QUESTION in json.loads(row["probabilities"])
@@ -873,7 +887,9 @@ async def test_evaluate_scores_full_and_blind_and_writes_nothing(
 
     client = FakeJev(respond)
 
-    report = await rad.run_evaluate(conn, client, n=5, seed="t")
+    report = await rad.run_evaluate(
+        conn, client, n=5, seed="t", primary_min_p=0.7, secondary_min_p=0.85
+    )
 
     assert report["sampled"] == 1 and len(client.calls) == 2
     full, blind = report["full"], report["blind"]
@@ -1233,7 +1249,9 @@ async def test_evaluate_uses_catalog_labels_and_withholds_the_digest_label(
 
     client = FakeJev(respond)
 
-    report = await rad.run_evaluate(conn, client, n=5, seed="t")
+    report = await rad.run_evaluate(
+        conn, client, n=5, seed="t", primary_min_p=0.7, secondary_min_p=0.85
+    )
 
     assert report["sampled"] == 1 and len(client.calls) == 2
     (row,) = report["families"]
@@ -1250,7 +1268,9 @@ async def test_evaluate_uses_catalog_labels_and_withholds_the_digest_label(
     assert at[0.6]["primary_decided_precision"] == 1.0 and at[0.95]["primary_decided_rate"] == 0.0
     assert at[0.95]["multi_repo_recall"] == 0.5  # the primary stays, the secondary drops
     # Re-scoring the saved answers reproduces the report without a call.
-    rescored = rad.rescore(json.loads(json.dumps(report["families"])))
+    rescored = rad.rescore(
+        json.loads(json.dumps(report["families"])), primary_min_p=0.7, secondary_min_p=0.85
+    )
     assert rescored["full"] == {**report["full"], "input_tokens": 0, "cost_usd": 0.0}
     assert rescored["sweep"] == report["sweep"]
     assert len(client.calls) == 2

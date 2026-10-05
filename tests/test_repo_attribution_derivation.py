@@ -171,6 +171,7 @@ def test_sweep_moves_one_threshold_at_a_time() -> None:
     }
     got = {r["p"]: r for r in rad.sweep([row])["full"]}
     assert [got[p]["primary_decided_rate"] for p in ra.SWEEP_THRESHOLDS] == [1, 1, 0, 0, 0]
-    # With the primary held at its default (0.7, decided), only the secondary moves.
-    assert [got[p]["multi_repo_recall"] for p in ra.SWEEP_THRESHOLDS] == [1, 1, 1, 1, 0.5]
+    # With the primary held at its default (0.95: the 0.75 primary is undecided),
+    # only the secondary moves.
+    assert [got[p]["multi_repo_recall"] for p in ra.SWEEP_THRESHOLDS] == [0.5, 0.5, 0.5, 0.5, 0.0]
     assert rad.sweep([row])["blind"][0]["primary_decided_rate"] is None
