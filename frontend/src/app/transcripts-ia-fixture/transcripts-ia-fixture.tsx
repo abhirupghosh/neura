@@ -482,7 +482,7 @@ export function TranscriptsIaFixture() {
                 repos={REPOS}
                 value={facets}
                 onChange={setFacets}
-                canReadOrg={false}
+                scope="mine"
                 className="lg:border-r lg:pr-4"
               />
               {/* The list column, tagged so the fold budget in

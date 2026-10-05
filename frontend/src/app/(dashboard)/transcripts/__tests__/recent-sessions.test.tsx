@@ -55,6 +55,11 @@ vi.mock("@/lib/api/telemetry", async (importOriginal) => {
   return {
     ...actual,
     useTelemetryRepos: () => mockReposResult,
+    useTelemetryTeam: () => ({
+      data: { members: [{ user_id: "user-2", name: "Jordan" }] },
+      error: undefined,
+      isLoading: false,
+    }),
     useTelemetrySessions: (opts: UseTelemetrySessionsOptions = {}) => {
       sessionsCalls.push(opts);
       return mockSessionsResult;
@@ -289,13 +294,19 @@ describe("/transcripts — first paint", () => {
     ).toBeNull();
   });
 
-  it("reads Sessions / 'Your recent coding sessions…' with no Graph link", async () => {
+  it("reads Sessions / the team's sessions by default, with no Graph link", async () => {
     await mount(<TranscriptsPage />);
 
     expect(container.querySelector("h1")?.textContent).toBe("Sessions");
     expect(container.textContent).toContain(
+      "Coding sessions from everyone on the team — Claude Code, Codex, and Grok.",
+    );
+    expect(lastSessionsCall().scope).toBe("team");
+    await click(container.querySelector("[data-testid='transcripts-scope-mine']"));
+    expect(container.textContent).toContain(
       "Your recent coding sessions from Claude Code, Codex, and Grok.",
     );
+    expect(lastSessionsCall().scope).toBe("mine");
     // The 3D graph is an experiment, not a peer of the session list.
     expect(headerLinkTexts()).not.toContain("Graph");
     expect(container.querySelector("a[href='/transcripts/graph']")).toBeNull();
@@ -377,16 +388,13 @@ describe("/transcripts — facet rail", () => {
     ).toBe("6");
     expect(notLinked?.open).toBeFalsy();
 
-    // Person — a locked chip, not a selector: the endpoint is self-scoped
-    // server-side, so there is nothing to pick.
-    const person = container.querySelector(
-      "[data-testid='session-facet-person']",
-    );
-    expect(person?.textContent).toContain("You");
-    expect(person?.tagName).toBe("SPAN");
-    expect(person?.getAttribute("title")).toBe(
-      "Admins can filter by teammate.",
-    );
+    // Person — under the default Team scope, every teammate is selectable.
+    expect(
+      container.querySelector("[data-testid='session-facet-person-all']")?.textContent,
+    ).toBe("Everyone");
+    expect(
+      container.querySelector("[data-testid='session-facet-person-member']")?.textContent,
+    ).toBe("Jordan");
 
     for (const testId of [
       "session-facet-tool-all",
@@ -466,6 +474,14 @@ describe("/transcripts — facet rail", () => {
       )?.checked,
     ).toBe(false);
     expect(lastSessionsCall().rollUpChildren).toBe(true);
+    // The folded list also leaves workflow runs out (backend roll-up); the
+    // toggle's hover copy is the only place that says so.
+    expect(
+      container
+        .querySelector("[data-testid='session-facet-show-subagent-runs']")
+        ?.closest("label")
+        ?.getAttribute("title"),
+    ).toContain("workflow runs");
 
     await click(
       container.querySelector(
@@ -514,7 +530,7 @@ describe("/transcripts — list states", () => {
       container.querySelector("[data-testid='session-facet-date-all']"),
     );
 
-    expect(container.textContent).toContain("No sessions yet.");
+    expect(container.textContent).toContain("No team sessions yet.");
     expect(container.textContent).toContain("Install instructions");
     expect(
       container.querySelector("[data-testid='transcripts-filtered-empty']"),
@@ -544,7 +560,7 @@ describe("/transcripts — list states", () => {
       container.querySelector("[data-testid='transcripts-show-all-time']"),
     );
     expect(lastSessionsCall().since).toBeUndefined();
-    expect(container.textContent).toContain("No sessions yet.");
+    expect(container.textContent).toContain("No team sessions yet.");
   });
 
   it("blames the filters — not the daemon — when a filtered list is empty", async () => {
@@ -555,7 +571,7 @@ describe("/transcripts — list states", () => {
 
     expect(container.textContent).toContain("Nothing matches these filters.");
     // The install prompt would be a lie here: the rows exist, they're filtered.
-    expect(container.textContent).not.toContain("No sessions yet.");
+    expect(container.textContent).not.toContain("No team sessions yet.");
     expect(rail()).not.toBeNull();
 
     // Clearing restores the default query — which still carries the default

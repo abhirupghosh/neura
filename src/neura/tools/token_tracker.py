@@ -1,7 +1,7 @@
 """Token usage tracking for agent sessions (NEURA-295).
 
 Records prompt / completion token counts per session and provides
-helpers for extracting usage from OpenRouter API responses.
+helpers for extracting usage from Vercel AI Gateway (OpenAI-compatible) responses.
 """
 
 from __future__ import annotations
@@ -93,14 +93,14 @@ class TokenTracker:
         return self._local.get(session_id, TokenUsage())
 
     @staticmethod
-    def extract_openrouter_usage(response: dict[str, Any]) -> TokenUsage:
-        """Parse token usage from an OpenRouter API response.
+    def extract_usage(response: dict[str, Any]) -> TokenUsage:
+        """Parse token usage from a gateway Chat Completions response.
 
-        OpenRouter returns usage in ``response["usage"]`` with keys
+        The gateway returns OpenAI-shaped usage in ``response["usage"]`` with keys
         ``prompt_tokens``, ``completion_tokens``, and ``total_tokens``.
 
         Args:
-            response: The parsed JSON response body from OpenRouter.
+            response: The parsed JSON response body from the gateway.
 
         Returns:
             Extracted TokenUsage.

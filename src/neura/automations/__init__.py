@@ -19,6 +19,7 @@ from neura.automations.base import (
     ToolGrants,
     default_model_config,
     default_tool_grants,
+    effective_model_config,
 )
 from neura.automations.observability import (
     PHASE_EMITTING,
@@ -57,6 +58,7 @@ __all__ = [
     "build_brief_validator",
     "compute_next_run_at",
     "default_model_config",
+    "effective_model_config",
     "default_tool_grants",
     "initial_next_run_at",
     "list_kinds",

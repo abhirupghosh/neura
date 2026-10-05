@@ -1,4 +1,4 @@
-"""Slack Thread Reply flow — answers thread replies via the OpenRouter ChatAgent."""
+"""Slack Thread Reply flow — answers thread replies via the gateway-backed ChatAgent."""
 
 from __future__ import annotations
 
@@ -34,7 +34,7 @@ class SlackThreadReplyFlow(FlowDefinition):
         )
 
     async def execute(self, event: NormalizedEvent, context: dict[str, Any]) -> FlowResult:
-        """Delegate the thread reply to the OpenRouter-backed Slack chat harness."""
+        """Delegate the thread reply to the gateway-backed Slack chat harness."""
         start = time.monotonic()
         payload = event.payload
         channel = payload.get("channel", "")

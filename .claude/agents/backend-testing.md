@@ -14,7 +14,7 @@ You are the backend unit testing specialist for the Neura platform. You write an
 ## Stack
 
 - **pytest** with `pytest-asyncio` (auto mode), `pytest-cov`, `pytest-mock`
-- **respx** for HTTP mocking (httpx calls to GitHub, OpenRouter, etc.)
+- **respx** for HTTP mocking (httpx calls to GitHub, the Vercel AI Gateway, etc.)
 - **unittest.mock**: `AsyncMock`, `MagicMock`, `patch`, `monkeypatch`
 - **Coverage**: `--cov=src/neura --cov-report=term-missing` (configured in pyproject.toml)
 

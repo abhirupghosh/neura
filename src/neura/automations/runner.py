@@ -86,7 +86,13 @@ from typing import TYPE_CHECKING, Any
 import structlog
 from pydantic import BaseModel, ValidationError
 
-from neura.automations.base import AutomationKind, BriefBlock, ModelConfig, ToolGrants
+from neura.automations.base import (
+    AutomationKind,
+    BriefBlock,
+    ModelConfig,
+    ToolGrants,
+    effective_model_config,
+)
 from neura.automations.observability import (
     PHASE_EMITTING,
     PHASE_GATHERING,
@@ -534,7 +540,8 @@ class AutomationRunner:
         # are decoded from the automation row JSONB; the column names on
         # the row are ``model_config`` and ``tool_grants``.
         try:
-            model = ModelConfig.model_validate(automation["model_config"])
+            # Retired model ids (pre-gateway) fall back to the catalog default.
+            model = ModelConfig.model_validate(effective_model_config(automation["model_config"]))
         except ValidationError:
             model = kind_cls.default_model_config
         try:

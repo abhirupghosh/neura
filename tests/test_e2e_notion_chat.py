@@ -10,7 +10,7 @@ import respx
 
 from neura.agents import chat_agent
 from neura.agents.chat_agent import ChatAgent
-from neura.agents.openrouter_chat import (
+from neura.agents.gateway_chat import (
     DoneEvent,
     MessageCreatedEvent,
     MessageDeltaEvent,
@@ -104,7 +104,7 @@ async def test_project_chat_invokes_notion_query_via_native_client(
             arguments={"query": "customer context"},
         )
         yield MessageDeltaEvent(message_id="temp", delta="done")
-        yield DoneEvent(message_id="temp", model="openai/gpt-5.5", finish_reason="stop")
+        yield DoneEvent(message_id="temp", model="openai/gpt-6.1-sol", finish_reason="stop")
 
     async def fake_summary(_: str) -> tuple[str, None]:
         return "Notion Title", None
@@ -144,7 +144,7 @@ async def test_project_chat_invokes_notion_query_via_native_client(
                 conversation_id=42,
                 user_message="Use Notion context",
                 user_id="u1",
-                model="openai/gpt-5.5",
+                model="openai/gpt-6.1-sol",
             )
         ]
 

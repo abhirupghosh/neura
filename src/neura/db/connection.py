@@ -32,6 +32,17 @@ _PERCENT_S_RE = re.compile(r"%s")
 _DOLLAR_N_RE = re.compile(r"\$\d+")
 
 
+class PoolNotConnectedError(RuntimeError):
+    """The pool was never connected (or has been closed): the database is unavailable.
+
+    A ``RuntimeError`` so existing handlers keep catching it. The message stays
+    an optional parameter so pickle / ``copy`` (arq pickles job errors) can rebuild it.
+    """
+
+    def __init__(self, message: str = "Database pool not connected") -> None:
+        super().__init__(message)
+
+
 class DatabasePool:
     """Async Postgres connection pool."""
 
@@ -152,7 +163,7 @@ class DatabasePool:
         return ``[]``.
         """
         if not self._pool:
-            raise RuntimeError("Database pool not connected")
+            raise PoolNotConnectedError
         return await self._execute_postgres(query, args)
 
     async def execute_many(self, query: str, args_list: list[tuple]) -> int:
@@ -163,7 +174,7 @@ class DatabasePool:
         ``execute()`` calls or do their own counting.
         """
         if not self._pool:
-            raise RuntimeError("Database pool not connected")
+            raise PoolNotConnectedError
         return await self._execute_many_postgres(query, args_list)
 
     async def _execute_postgres(self, query: str, args: tuple = ()) -> list[dict[str, Any]]:
@@ -194,7 +205,7 @@ class DatabasePool:
         (``$1, $2, …`` placeholders).
         """
         if not self._pool:
-            raise RuntimeError("Database pool not connected")
+            raise PoolNotConnectedError
         async with self._pool.acquire() as conn:
             return await conn.fetchval(query, *args)
 

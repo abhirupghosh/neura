@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel
+
+from neura.llm.gateway import PROVIDER_NAME
+from neura.llm.models import estimate_cost_usd
+
+type CostSource = Literal["gateway", "estimated"]
 
 
 def _plain(value: Any) -> Any:
@@ -37,10 +42,38 @@ def _float_or_none(value: Any) -> float | None:
         return None
 
 
-class LLMUsage(BaseModel):
-    """Normalized token and cost counters from an LLM provider response."""
+def _gateway_cost(body: dict[str, Any], raw_usage: dict[str, Any]) -> float | None:
+    """Return the USD cost the gateway reported for this response, if any.
 
-    provider: str = "openrouter"
+    Checked in order: ``usage.cost``, ``usage.market_cost``, then the gateway's
+    ``providerMetadata.gateway.cost`` (camel- or snake-case container).
+    """
+    for key in ("cost", "market_cost"):
+        cost = _float_or_none(raw_usage.get(key))
+        if cost is not None:
+            return cost
+    for container_key in ("providerMetadata", "provider_metadata"):
+        container = body.get(container_key)
+        if not isinstance(container, dict):
+            continue
+        gateway = container.get("gateway")
+        if isinstance(gateway, dict):
+            for key in ("cost", "marketCost", "market_cost"):
+                cost = _float_or_none(gateway.get(key))
+                if cost is not None:
+                    return cost
+    return None
+
+
+class LLMUsage(BaseModel):
+    """Normalized token and cost counters from a gateway response.
+
+    ``cost_credits`` is USD. ``cost_source`` says whether the gateway reported it
+    (``"gateway"``) or Neura computed it from token counts and the catalog list
+    price (``"estimated"``); ``None`` means no cost is known.
+    """
+
+    provider: str = PROVIDER_NAME
     model: str | None = None
     provider_request_id: str | None = None
     prompt_tokens: int = 0
@@ -50,10 +83,22 @@ class LLMUsage(BaseModel):
     cache_write_tokens: int = 0
     total_tokens: int = 0
     cost_credits: float | None = None
+    cost_source: CostSource | None = None
 
     @classmethod
-    def from_openrouter_response(cls, response: Any) -> LLMUsage | None:
-        """Extract normalized usage from an OpenRouter response or stream chunk."""
+    def from_response(
+        cls,
+        response: Any,
+        *,
+        requested_model: str | None = None,
+    ) -> LLMUsage | None:
+        """Extract normalized usage from a gateway response or stream chunk.
+
+        Returns ``None`` when the payload carries no ``usage`` (every stream chunk
+        but the last). ``requested_model`` prices the estimate when the gateway
+        reports no cost; it wins over the response's ``model`` because the catalog
+        is keyed by the ids Neura requests.
+        """
         body = _plain(response)
         if not isinstance(body, dict):
             return None
@@ -90,9 +135,30 @@ class LLMUsage(BaseModel):
             )
         )
         total_tokens = _int(raw_usage.get("total_tokens")) or prompt_tokens + completion_tokens
+        response_model = str(body["model"]) if body.get("model") else None
+
+        cost = _gateway_cost(body, raw_usage)
+        cost_source: CostSource | None = "gateway" if cost is not None else None
+        if cost is None:
+            cost = estimate_cost_usd(
+                requested_model or response_model,
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+                cached_tokens=cached_tokens,
+                cache_write_tokens=cache_write_tokens,
+            )
+            if cost is None and requested_model and response_model:
+                cost = estimate_cost_usd(
+                    response_model,
+                    prompt_tokens=prompt_tokens,
+                    completion_tokens=completion_tokens,
+                    cached_tokens=cached_tokens,
+                    cache_write_tokens=cache_write_tokens,
+                )
+            cost_source = "estimated" if cost is not None else None
 
         return cls(
-            model=str(body["model"]) if body.get("model") else None,
+            model=response_model,
             provider_request_id=str(body["id"]) if body.get("id") else None,
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
@@ -100,5 +166,6 @@ class LLMUsage(BaseModel):
             cached_tokens=cached_tokens,
             cache_write_tokens=cache_write_tokens,
             total_tokens=total_tokens,
-            cost_credits=_float_or_none(raw_usage.get("cost")),
+            cost_credits=cost,
+            cost_source=cost_source,
         )

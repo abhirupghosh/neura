@@ -23,9 +23,278 @@ This file is a local cache. The source of truth is the GitHub Issue on `abhirupg
 
 ---
 
+## Recurring Patterns
+
+Rules codified because three or more logged bugs share the root cause. Check
+new work against them before review does.
+
+### Redact before you transform (BUG-012, 013, 015, 016, 017, 018, 023)
+
+Every leak in the transcript and digest work came from text losing the context
+a redaction rule needs *before* redaction ran: a cut (preview clipping, a
+validator's middle-clip, a fixed-length ingest preview), a join (collapsed
+whitespace, glued blocks), or a serialisation (flattened JSON, box-drawn
+tables). The rule:
+
+- Redact the original text, on its original line structure, before anything
+  can cut, join, collapse, serialise or clip it — validators and SQL `left()`
+  included.
+- Text that was already cut raw (stored previews) loses its trailing partial
+  token before it is redacted (`redacted_cut.drop_partial_token`), wherever it
+  is read.
+- Legacy rows may already have lost structure: read-time redaction assumes the
+  weakest shape.
+- A field stored raw next to a redacted copy of itself (a digest's top-level
+  `repo_owner` / `repo_name` / `branch` beside `artifacts`) is redacted on the
+  way out by the *same* helper that made the copy, inside the reader that
+  claims to return redacted rows — never by a second copy of the rule in a
+  route (BUG-023, BUG-024).
+
+### Decide whether a failure is the item's or its dependency's (BUG-017, 018, 019, 020)
+
+A queue that blames every failure on the item it was processing turns one
+dependency outage into a backlog of give-ups; one that blames every failure on
+the dependency lets a single poisoned item stop every run. The rule:
+
+- A failure that names the dependency (auth, account, model refused) stops
+  the run and charges nobody.
+- An ambiguous failure (retries exhausted, a timeout, a uniform rejection) is
+  decided from evidence across the batch, after the whole batch settles: the
+  dependency's only when nothing else got through and several failed the same
+  way; otherwise the item's.
+- Even the dependency's failures must move the items back (without counting
+  an attempt), so the same items cannot hold the front of the queue. An
+  outage deferral is capped (past the cap it counts as an attempt); a
+  capacity refusal (429) is never an attempt and never capped, so it keeps
+  its own counter and always moves the item back, doubling to a ceiling.
+  Two kinds of deferral never share one counter: the uncapped kind would use
+  up the capped kind's allowance, and past the cap would stop moving at all.
+- Spend is reserved when committed and settled per call, whatever the outcome.
+
+### Classify every failure at an HTTP edge (BUG-022, 023, 024, 025)
+
+Four review rounds in a row on the digest export found the same defect class:
+an exception nobody classified reached the client as a bare 500, a client
+mistake surfaced as a server error, or a value the server built went back
+through a validator that blames the client. The rule, for every route an
+unattended client consumes:
+
+- Validate shape before parsing, and do the same arithmetic (rewinds, time
+  zone conversions) the code will later do with the value, so a bad input is
+  a 400 up front, never a 500 halfway through. Include `RecursionError` from
+  any parser of client or stored JSON.
+- Treat a present-but-empty parameter as absent at the edge.
+- Map pool exhaustion, connection loss, `OSError`, timeouts (via the shared
+  `_is_query_canceled`, which walks the cause chain) and SQLSTATE class 53 to
+  a retryable 503 with a machine-readable signal (a stable header plus
+  `Retry-After`), never only a `detail` string a client would have to match.
+- An item the feed cannot serve is a loud, non-transient 503 naming it,
+  carrying a code that says "page an operator", never a skip.
+- Never send a server-built value back through a client-facing validator:
+  pass the decoded value, and make every value the server hands out one it
+  accepts back.
+
 ## Entries
 
 <!-- New entries go below this line. Keep newest at the top. -->
+
+### BUG-025: The digest export's errors were distinguishable only by `detail` wording, a crafted cursor could rewind to one the server rejects, and its horizon SQL was untested in CI
+- **Date**: 2026-10-04
+- **Commit**: `fix(review): S4 round-4` (`feat/transcripts-digest-export`)
+- **File(s)**: `src/neura/server/{api_telemetry_export,links}.py`, `src/neura/workbench/workbench_mcp.py`, `src/neura/db/repositories/telemetry_session_digest_repo.py`, `src/neura/db/migrations_telemetry/versions/027_digest_export_feed.py`, `docs/telemetry-analytics.md`, `tests/test_{api_telemetry_export,telemetry_session_digest_repo}.py`, `tests/fixtures/telemetry/digest_export_schema.json`
+- **Root cause**: Every 503 (unconfigured, DB down, timeout, schema behind, owner lookup, one unservable row) was the same status with no header, so the unattended collector could tell a permanent stop from a transient one only by string-matching `detail`, and nothing sent `Retry-After`. `decode_cursor` checked the cursor's UTC conversion and its rewind subtraction separately but not the rewound instant's UTC conversion, so a positive offset near year 1 was accepted and rewound to a cursor it then rejected. A cursor nested past the recursion limit raised `RecursionError` (500), and so did deeply nested stored JSON in the export scrub (a bare 500 not naming the root). The route detected statement timeouts by top-level SQLSTATE instead of the shared cause-chain helper. The fake export connection applied `<= horizon` from the bound args without reading the SQL, so the horizon predicate could be flipped or dropped with CI green. The transcript URL rule was copied between the export and the workbench MCP. The external response schema reused the dashboard's digest models with no snapshot. The docs said `rewind_cursor` "covers" an unbounded `COMMIT` stall and called re-reads "always safe" without requiring a single-flight collector.
+- **Fix**: `X-Neura-Export-Error` on every error the route raises (`invalid_cursor`, `unauthorized`, `rate_limited`, `not_configured`, `unavailable`, `row_unservable`) with `Retry-After: 60` on the retryable two, built by one `export_error` helper over an `ERROR_CODES` table, documented as a table in §9.4 and pinned per case. `decode_cursor` probes `(t - SETTLE_SECONDS).astimezone(UTC)` for non-nil roots (a nil-root rewind cursor is never rewound again, so it only needs to bind) and catches `RecursionError`; `_scrub_export_rows` maps `RecursionError` to `UnservableDigestError`. `_is_query_canceled` replaces the raw SQLSTATE check. The fake connection asserts each read's horizon predicate and `_export_sql` is pinned for both keyset modes (mutation-checked). `neura.server.links.transcript_page_url` is the one URL rule. A checked-in OpenAPI snapshot of the export schemas, resolved through `$ref`. A test that failed auth never spends the shared rate-limit bucket. Docs reworded: the rewind widens the margin by one window; a periodic re-read is the backstop; runs must be single-flight.
+- **Lesson**: An unattended client needs a machine-readable error class and a retry hint on every non-2xx, not prose. A validator must accept exactly what the server will later hand out from it; prove it with an accept-then-rewind-then-accept test. A fake must refuse SQL whose semantics it does not implement. Do not say a mitigation "covers" an unbounded case.
+- **Triggered by**: ce-code-review S4 round 4 (testing, api-contract, ce-agent-native-reviewer, maintainability, correctness, kieran-python, security, adversarial, ce-learnings-researcher).
+- **Tags**: telemetry, export, api-contract, errors, retry-after, cursor, recursion, testing, docs
+- **Issue**: none
+
+### BUG-024: The digest export 400'd an empty `since=`, 500'd on out-of-range cursors and a full connection table, and walked its rewind cursor backwards on quiet runs
+- **Date**: 2026-10-04
+- **Commit**: `fix(review): S4 round-3` (`feat/transcripts-digest-export`)
+- **File(s)**: `src/neura/server/api_telemetry_export.py`, `src/neura/db/repositories/telemetry_session_digest_repo.py`, `src/neura/telemetry/session_digest_derivation.py`, `docs/telemetry-analytics.md`, `tests/test_{api_telemetry_export,telemetry_session_digest_repo}.py`
+- **Root cause**: `since=` (empty) was falsy for the decode but echoed back as `next_cursor`, then `rewind_cursor` (which guarded only `None`) decoded `""` and raised a 400 *after* the read, on exactly the request the §9.4 first-run curl sends. `rewind_cursor` took a cursor string and pushed server-built values back through the client-facing 400 validator; on an empty page it rewound from `since`, which under the documented protocol is already a rewind cursor, so every quiet run moved the resume point back another 300 s. `decode_cursor` accepted instants near `datetime`'s limits that overflow when rewound or converted to UTC (500). `asyncpg.TooManyConnectionsError` is SQLSTATE class 53, not a connection error, so a full connection table was a 500 instead of the retryable 503. The route kept a byte-for-byte copy of the digest job's identifier redaction, and `ExportPage` claimed fully-redacted items while the repository left those columns raw. `TELEMETRY_EXPORT_TOKEN_HASH` was re-parsed per request before rate limiting, so a malformed entry let unauthenticated probes write one warning each. The documented `openssl rand -hex 32` token is itself 64 hex characters, so pasted as its own hash it passes the malformed-hash guard silently. The fake connection discarded the horizon query's args, so dropping the settle window passed CI, and no test ran real `export_page` row shapes through the route.
+- **Fix**: `since = since or None` at the top of the route. `rewind_cursor` takes the decoded `(changed_at, root)` — the last item's, or the request's decoded `after` on an empty page — and returns a nil-root position unchanged. `decode_cursor` probes `astimezone(UTC)` and the rewind subtraction and maps `OverflowError` to 400. `_is_db_unavailable` includes `asyncpg.InsufficientResourcesError`. `session_digest_derivation.redact_identifier` (an alias of `_structural`, so `input_fingerprint` does not move) is applied to the raw identifier columns inside `_scrub_export_rows` (off-loop) and the route's copy is gone. `configured_token_hashes` is `lru_cache`d on the raw string (tuple result); the docs mint `nte_`-prefixed base64url tokens, and an `nte_` entry in the hash setting logs `telemetry_export.plaintext_token_in_hash_setting`. Tests: `?since=` on empty and non-empty pages, three overflow cursors, repeated empty pages from a rewind cursor, `TooManyConnectionsError` 503, warning-once, the recipe pinned in the docs, the horizon's bound settle seconds, repository identifier redaction, and the real repository over the fake connection with rows built from `_EXPORT_COLUMNS`, served through the route.
+- **Lesson**: Normalise "present but empty" query parameters to absent at the edge, before any branch reads them twice. Never round-trip a value the server built through a parser that blames the client; pass the decoded value. A resume point derived from the request must be idempotent when nothing changed. Validate a parsed timestamp by doing the arithmetic the code will do with it. A fake that ignores a statement's args cannot test the value those args carry. When dedup collides with a source-hash pin, alias the pinned definition instead of renaming it.
+- **Triggered by**: ce-code-review S4 round 3 (api-contract, correctness, adversarial, kieran-python, maintainability, reliability, testing, project-standards, ce-learnings-researcher).
+- **Tags**: telemetry, export, cursor, pagination, asyncpg, redaction, auth, logging, testing
+- **Issue**: none
+
+### BUG-023: The digest export shipped raw repo/branch identifiers, served or skipped unservable rows, re-scrubbed on the event loop, and left the rewind cursor to the client
+- **Date**: 2026-10-04
+- **Commit**: d8e2261a (`feat/transcripts-digest-export`)
+- **File(s)**: `src/neura/server/api_telemetry_export.py`, `src/neura/db/repositories/telemetry_session_digest_repo.py`, `src/neura/db/connection.py`, `docs/telemetry-analytics.md`, `tests/test_{api_telemetry_export,telemetry_session_digest_repo}.py`, `tests/db/test_base_transaction.py`
+- **Root cause**: The digest's top-level `repo_owner` / `repo_name` / `branch` are stored as the session captured them, while `artifacts` holds structurally redacted copies; the export served the raw columns, so a token in a branch name reached the external knowledge base. A digest that would not decode, re-scrub or validate surfaced as a bare 500 (and an earlier draft would have skipped it, moving the collector's cursor past the family for good). `export_page` decoded and re-scrubbed every merged row (including the `limit + 1` lookahead) on the event loop, and after a redaction-version bump that is a page of CPU-bound regex. The docs told the collector to rewind one settle window itself, but the cursor is opaque, so it could not. `PoolNotConnectedError` required its message positionally, so `pickle` / `copy` of it failed.
+- **Fix**: Structural redaction of the three identifier columns (and the derived `repo`) in the export; `UnservableDigestError` raised by the repository (arguments kept in `args` for pickling) and every validation failure mapped to a 503 naming the root, logged as `telemetry_export.row_unservable`; the merge sorts raw rows, slices to the page, then scrubs only that page's digests in `asyncio.to_thread`; the response carries a server-built `rewind_cursor`; `PoolNotConnectedError` takes its message as an optional parameter.
+- **Lesson**: Audit every field an external feed serves, not just the ones a redaction pass already covers: a raw column beside its redacted copy is a leak. A feed that cannot serve an item must stop on it, loudly, never skip it. CPU-bound per-row work in an async request goes off-loop and only over the rows actually returned. Anything a client must compute from an opaque value, the server computes.
+- **Triggered by**: ce-code-review S4 round 2.
+- **Tags**: telemetry, export, redaction, pagination, asyncio, pickle, api-contract
+- **Issue**: none
+
+### BUG-022: The digest export's settle window assumed every write committed in time, the purge left no tombstones, and the feed's merge was untested in CI
+- **Date**: 2026-10-04
+- **Commit**: `fix(review): S4 round-1` (`feat/transcripts-digest-export`)
+- **File(s)**: `src/neura/telemetry/session_text_derivation.py`, `src/neura/db/connection.py`, `src/neura/db/repositories/{base,telemetry_session_digest_repo}.py`, `src/neura/db/migrations_telemetry/versions/027_digest_export_feed.py`, `src/neura/server/api_telemetry_export.py`, `docs/telemetry-analytics.md`, `tests/test_{api_telemetry_export,telemetry_session_digest_repo,telemetry_migration_027,telemetry_digest_export_integration}.py`
+- **Root cause**: The 300 s settle window was described as a guarantee that no digest or tombstone write could commit behind a handed-out cursor, but `bound_write_transaction` set only `lock_timeout` and `statement_timeout`, which do not cover idle time between statements or before `COMMIT`; a stalled writer could hold its stamped transaction open indefinitely. The substrate purge's `TRUNCATE … CASCADE` fires no row trigger, so purged (possibly leaked) digests stayed in the knowledge base forever. Both export reads selected `family_root_session_id::text AS family_root_session_id` and ordered by the bare name, which binds to the text output column, so Postgres sorted by collation and could not use the new `(stamp, root)` indexes. `export_page`'s merge, `limit + 1` reads and `has_more` had no test CI runs. A digest page served with null owners when `user_repo` was unwired, contradicting the module's own fail-the-page rule. A cursor whose `id` was a JSON number raised `AttributeError` (500). Pool-not-connected and connection errors escaped as 500 though the contract promised 503. The mount test inspected the router, not the app.
+- **Fix**: `SET LOCAL idle_in_transaction_session_timeout = WRITE_IDLE_TIMEOUT` (60 s) in every bounded write, with a unit test pinning `SETTLE_SECONDS >= 1.5 x (2 statements x (statement + idle timeout))`, and the window reworded as a margin everywhere (the unbounded `COMMIT` named as the residual, with a re-read-one-window-back recommendation for the collector). 027 gains a `BEFORE TRUNCATE` statement trigger that tombstones every digest (verified against Timescale through the real `purge_substrate`). The export SQL orders and keysets on table-qualified uuid columns (EXPLAIN now shows an index-only scan with no sort). A fake-connection unit test walks the merge at limits 1-4 across interleaved digests, tombstones and a same-instant tie, and an integration test walks a real interleaved feed. `user_repo` missing with digests on the page is 503; cursor shape is validated before parsing; `PoolNotConnectedError` (a `RuntimeError` subclass) plus connection/OS errors map to 503. The mount test walks `create_app()`'s route dependency tree. Docs: owner details are a served-time snapshot; §9.6 rollback requires clearing the brain's pages, not just the cursor.
+- **Lesson**: `statement_timeout` bounds statements, not transactions: any invariant that needs "this write is visible within N seconds of its stamp" must also bound idle-in-transaction time, and still call the `COMMIT` an unbounded remainder. A row-trigger change feed must also handle `TRUNCATE` with a statement trigger. When a query aliases a cast column to its own name, qualify the column in `ORDER BY`. A merge of two paged reads needs a no-DB test that walks page boundaries.
+- **Triggered by**: ce-code-review S4 round 1 (reliability, adversarial, maintainability, correctness, kieran-python, testing, api-contract, data-migrations, ce-agent-native-reviewer, ce-learnings-researcher, security, project-standards).
+- **Tags**: telemetry, export, postgres, timeouts, triggers, truncate, keyset-pagination, api-contract, testing
+- **Issue**: none
+
+### BUG-021: The digest export's backend copy named the external knowledge provider
+- **Date**: 2026-10-04
+- **Commit**: 5b7753b0 (`feat/transcripts-digest-export`)
+- **File(s)**: `src/neura/server/api_telemetry_export.py`, `src/neura/db/migrations_telemetry/versions/027_digest_export_feed.py`, `src/neura/db/repositories/telemetry_session_digest_repo.py`, `src/neura/config.py`, `src/neura/main.py`
+- **Root cause**: The export module, the migration 027 docstring, a config comment and a `main.py` comment named the external knowledge provider and its ingest host, which `tests/test_neura_interface_copy_guard.py` forbids anywhere under `src/neura`.
+- **Fix**: Reworded to "knowledge base" / "knowledge-base collector"; the provider's name stays in `docs/` only.
+- **Lesson**: Provider and host names belong in `docs/`, never in `src/neura` copy, docstrings or comments included; run the copy-guard test before committing new backend modules.
+- **Triggered by**: self-discovered (`tests/test_neura_interface_copy_guard.py` failure).
+- **Tags**: telemetry, copy-guard, export
+- **Issue**: none
+
+### BUG-020: A 429 shared the outage-deferral counter and stopped backing off past its cap; usage, midnight, digest coverage and dry-run gaps in the digest job
+- **Date**: 2026-10-04
+- **Commit**: d42457fb (round 4) and `fix(review): S3 round-5` (`feat/transcripts-session-digests`)
+- **File(s)**: `src/neura/telemetry/{gateway_chat,session_digest_derivation,session_digest_rules}.py`, `src/neura/db/migrations_telemetry/versions/025_session_digests.py`, `src/neura/db/repositories/{telemetry_session_digest_repo,telemetry_session_text_repo}.py`, `src/neura/server/api_telemetry.py`, `src/neura/workbench/workbench_mcp.py`, `frontend/src/lib/api/telemetry.ts`, `frontend/src/app/(dashboard)/transcripts/_components/family-search-results.tsx`, `docs/runbooks/production-rollback.{md,html}`
+- **Root cause**: Round 4: an answer with no usage block (or other field names, or zero prompt tokens) settled its reservation to 0, so unreported spend left the ledger. An exhausted 429 counted as an outage or as the family's failure, even though a 429 is the shared key's capacity. The token cap was checked only against today's ledger, so a backfill that crossed UTC midnight got a second allowance. Digests stored under an older redaction version were left out of search, but coverage still said `complete`. A dry run's family read timeout wrote a failure. Round 5: round 4's 429 fix reused `defer_family`, which bumps the shared `deferrals` counter and writes nothing once that counter reaches `MAX_DEFERRALS`. After about six 429 hours a family stopped moving back: it was eligible, sorted first and hit the 429 every hour, which stopped every run (BUG-019's stuck queue again). It also used up the outage deferrals, so a later outage charged it a real attempt. `_drive` checked the deadline before a batch's family reads, which can take minutes, so calls could start too late and be cancelled by arq mid-flight. The frontend dropped `stale_digests` and gave no reason for "Results may be incomplete". `missing_reason` said `pending` for families the job had given up on (`MAX_ATTEMPTS` with no activity since, or a member past the L1 retry cap), and the repository imported the job driver to read its exclusion rules.
+- **Fix**: Round 4: unreported usage counts the answering attempt as maybe-billed. An exhausted 429 is a capacity deferral that stops the run. The cap bounds `max(today, run_tokens)`. `stale_digests` makes the scan `partial`. A dry run only counts a read timeout. Round 5: a `rate_limits` column (025, unshipped) and `defer_rate_limited` always write and double from `DEFER_BASE_MINUTES` to `MAX_RETRY_MINUTES` on their own counter, with no cap. `deferrals` and `MAX_DEFERRALS` now mean gateway outages only. `_process_batch` checks the deadline again after the reads and before reserving. The UI names re-redacting digests in the notice and in the empty state. `missing_reason` returns `failed` for both give-up cases, and the MCP tool says not to retry and points to `--retry-failed`. `EXCLUDED_CLASSES`, `STATE_LAST_RUN`, `MAX_ATTEMPTS` and the exclusion and human-prompt SQL predicates live in `session_digest_rules`, used by both the job and the repository. The rollback runbook got its changelog, `last_updated` and HTML twin.
+- **Lesson**: A capped counter and an uncapped rule cannot share state. Once a fix exempts one failure kind from a cap, give it its own counter and write path, and test the path past the cap. A wall-clock budget check belongs right before the expensive, uncancellable step, not before the reads that come first. When the backend adds a coverage field, the client that renders coverage has to read it in the same change. An "it isn't ready yet" answer must check every way the job can give up for good.
+- **Triggered by**: ce-code-review S3 rounds 4 and 5 (correctness, ce-learnings-researcher, kieran-python, kieran-typescript, testing, adversarial, maintainability, project-standards).
+- **Tags**: telemetry, digests, reliability, llm, spend, rate-limit, mcp, frontend, docs
+- **Issue**: none
+
+### BUG-019: Retry exhaustion stopped every run as an outage, uniform 4xx and timeouts walked the backlog into give-up, and the candidate read was unbounded
+- **Date**: 2026-10-04
+- **Commit**: see `fix(review): S3 round-3` (`feat/transcripts-session-digests`)
+- **File(s)**: `src/neura/telemetry/{gateway_chat,session_digest,session_digest_derivation,session_text_derivation,jev}.py`, `src/neura/db/migrations_telemetry/versions/{025_session_digests,026_session_digest_indexes}.py`, `src/neura/db/repositories/{telemetry_session_digest_repo,telemetry_session_text_repo}.py`, `src/neura/queue/jobs/session_digests.py`, `scripts/backfill_session_digests.py`, `src/neura/server/api_telemetry.py`, `src/neura/workbench/workbench_mcp.py`, `frontend/src/app/(dashboard)/transcripts/[id]/conversation/session-digest-panel.tsx`, `frontend/src/lib/api/telemetry.ts`
+- **Root cause**: BUG-018's outage fix classified failures per call. Exhausted retries were always `gateway_unavailable`, so one family whose prompt kept drawing a 5xx was never recorded, never backed off, and stopped every hourly run from the front of the queue. A uniform 400 (unsupported parameter, no ZDR provider), a 402 and gateway-wide read timeouts were each recorded against every family, moving the backlog past `MAX_ATTEMPTS`. The candidate, catch-up and family reads had no statement timeout and depended on an index 026 may skip. The schemaless retry started a fresh round of attempts and httpx's scalar timeout did not bound an attempt's wall clock. Redaction upkeep only ran on the paid path. Head + tail unit loading joined the halves with no gap marker. Resumed families could outrank never-digested ones for the daily budget. `get_session_digest` advised an action no tool offers and guessed `disabled` from the API process's flag.
+- **Fix**: Failures are held until the batch settles and classified there (`_resolve_failures`): 401/402/403/404 and auth/model types stop the run with nothing written; exhausted / lost / rejected are an outage only when no call in the batch was answered and two or more failed the same way (a 4xx only while nothing in the run was answered), and outage families are deferred (`deferrals`, doubling, capped by `MAX_DEFERRALS`) without an attempt; otherwise each is its family's failure. `GatewayChatError` carries `cause` and keyword-only billing fields. Reads run under `READ_STATEMENT_TIMEOUT` (status `read_timeout`) and the job checks the state-family index (status `index_missing`). Every attempt is wall-clock capped, connect/pool are bounded separately, and the schemaless retry gets the attempts left. `run_upkeep` runs while generation is off. The prompt marks the unloaded gap. Never-digested families sort first. The MCP tool reports `unknown_session` / `not_digestible` / `disabled` / `pending`, decided from data.
+- **Lesson**: Whether a failure is the item's or the dependency's is a property of the batch, not of one call — decide after everything has settled, and make even the dependency's failures move the item back. A read on a job's hot path needs its own statement timeout and a precondition check for the index it cannot do without. Free maintenance must not hide behind the paid feature's kill switch.
+- **Triggered by**: ce-code-review S3 round 3 (correctness, reliability, adversarial, kieran-python, performance, data-migrations, ce-agent-native-reviewer, api-contract, testing, maintainability, kieran-typescript, project-standards, ce-learnings-researcher).
+- **Tags**: telemetry, digests, reliability, llm, spend, migrations, mcp, frontend
+- **Issue**: none
+
+### BUG-018: Migration 025 committed its tables ahead of its stamp, digests were clipped before redaction, and a gateway outage was blamed on every family
+- **Date**: 2026-10-04
+- **Commit**: see `fix(review): S3 round-2` (`feat/transcripts-session-digests`)
+- **File(s)**: `src/neura/db/migrations_telemetry/versions/{025_session_digests,026_session_digest_indexes}.py`, `src/neura/telemetry/{session_digest,session_digest_derivation,gateway_chat}.py`, `src/neura/db/repositories/{telemetry_session_digest_repo,telemetry_session_text_repo}.py`, `src/neura/server/api_telemetry.py`, `src/neura/workbench/workbench_mcp.py`, `frontend/src/lib/api/telemetry.ts`, `frontend/src/app/(dashboard)/transcripts/_components/family-search-results.tsx`
+- **Root cause**: BUG-017's fix moved the 024-table index builds into an `autocommit_block` at the end of 025. That block commits the migration transaction, so 025's tables committed while `alembic_version` still read 024. A 30-minute build cannot fit the container's `timeout 90`, so a killed or timed-out boot left the tables behind, and every later boot died on `DuplicateTable`. The digest validators collapsed whitespace and cut the middle out of long strings before redaction ran, so a token straddling the cut was stored as a fragment too short for its pattern (BUG-012/013/016 again). Every `_generate` exception was recorded against the family, so a revoked key or a bad model would exclude every family after about 31 hours of outage. The ledger charged 0 for retried 5xx and timed-out calls, and only after the whole batch returned. The prompt fingerprint covered the pure module, not the SQL that selects and pre-clips its input. Root and commit branches reached the prompt unredacted. The MCP tool hand-built a second digest shape that had already drifted from REST.
+- **Fix**: The CONCURRENTLY builds moved to revision 026, which uses 014's bounded, non-fatal pattern (25 s statement / 5 s lock timeout, a valid index is skipped, INVALID leftovers are swept, a failed build is logged and skipped) and has a runbook (§7.4). `parse_digest` redacts the decoded JSON before validating it; hits from both passes are summed. `GatewayChatError.gateway_unavailable` (401/403/404, auth or model error types, exhausted retries) stops the run with status `gateway_unavailable` and records no attempt. New activity re-qualifies a family that gave up. The batch estimate is reserved before any call and each call settles it as it completes. Read/write timeouts are not retried. Attempts that may have been billed are charged at the estimate. `input_fingerprint()` covers the loaders and is pinned to `PROMPT_VERSION`. There is one shared `scrub_stored_digest`, and the re-scrub isolates each row. The MCP tool uses the REST projection and says when digests are disabled. Unit tests now cover the money paths without a database.
+- **Lesson**: `autocommit_block()` commits everything before it, so never put it after DDL in the same revision: give CONCURRENTLY builds their own revision, bounded and non-fatal. Redact before any transform that can cut or join text, validators included. When a queue item fails, decide whether the failure belongs to the item or to its dependency before you charge the item. A spend cap must count spend when it is committed (reserve), not when it is confirmed.
+- **Triggered by**: ce-code-review S3 round 2 (correctness, data-migrations, kieran-python, reliability, adversarial, maintainability, testing, api-contract, ce-learnings-researcher, ce-agent-native-reviewer, kieran-typescript, julik-frontend-races).
+- **Tags**: telemetry, digests, migrations, alembic, redaction, llm, spend, reliability, mcp, frontend
+- **Issue**: none
+
+### BUG-017: Digest job scanned every headless family's units hourly, trusted epoch timestamps and raw-cut previews, and aborted on one failed write
+- **Date**: 2026-10-04
+- **Commit**: see `fix(review): S3 round-1` (`feat/transcripts-session-digests`)
+- **File(s)**: `src/neura/telemetry/session_digest_derivation.py`, `src/neura/db/migrations_telemetry/versions/025_session_digests.py`, `src/neura/telemetry/gateway_chat.py`, `src/neura/telemetry/session_digest.py`, `src/neura/db/repositories/telemetry_session_digest_repo.py`, `scripts/backfill_session_digests.py`, `frontend/src/app/(dashboard)/transcripts/_components/digest-outcome.tsx`
+- **Root cause**: The candidate query re-evaluates every family without a digest each hour, and its "holds a human prompt" probe scanned all of a family's L1 units — for the headless majority, nearly the whole table every run. Idleness read `telemetry_sessions.last_event_at`, which is the epoch placeholder for timestamp-less lines, so a live family looked idle. Agent-question previews are raw text cut at 160 chars at ingest and were redacted after the cut (BUG-012's lesson, missed again). A lock timeout on the digest write raised out of the batch and lost the run. A provider that rejects `response_format` failed every family. Families past the attempt cap had no way back. Re-scrub and read-time redaction skipped `artifacts`. The new 024-table indexes were built inside the DDL transaction, blocking projection writes. The outcome badge used `in`, which accepts prototype keys.
+- **Fix**: A partial index on `telemetry_session_text (family_root_session_id) WHERE speaker = 'human'`; both 024-table indexes built `CONCURRENTLY` in an `autocommit_block`. Last activity is the later of `last_event_at` and the family's newest L1 unit. Previews at the cut length lose their trailing token run before redaction; paths and branches are structurally redacted before the prompt. Write failures (other than a dead connection) back the family off and the run continues. A 400/422 is retried once without the schema. `--retry-failed` on the backfill. Artifacts are structurally re-redacted. The run budget leaves room for a schema-rejected round. Own-key lookup for outcomes.
+- **Lesson**: A per-run query over "everything not yet done" is a full scan once most of the corpus can never be done — give the never-eligible a one-lookup exit. Any field cut raw before storage needs the cut-token rule, wherever it is read. In a batch that spends money, one item's failure must cost that item, not the batch.
+- **Triggered by**: ce-code-review S3 round 1 (performance, correctness, security, reliability, data-migrations, kieran-typescript lenses; run sequentially).
+- **Tags**: telemetry, digests, performance, redaction, reliability, migrations, llm
+- **Issue**: none
+
+### BUG-016: Collapsed legacy subjects, PascalCase pairs and a strip-then-measure cut leaked; search coverage was corpus-wide and blind to unprojected text
+- **Date**: 2026-10-04
+- **Commit**: c92cc443 (`feat/transcripts-team-search`)
+- **File(s)**: `src/neura/server/api_telemetry.py`, `src/neura/telemetry/payload_redaction.py`, `src/neura/telemetry/redacted_cut.py`, `src/neura/db/repositories/telemetry_session_text_repo.py`, `src/neura/workbench/workbench_mcp.py`, `frontend/src/app/(dashboard)/transcripts/_components/{family-search-results,session-search-panel}.tsx`
+- **Root cause**: Context was again lost before redaction. Legacy subjects were whitespace-collapsed at ingest, so a 64-hex token pasted on its own line reached the store mid-line, where the contextual hex rule keeps it. Pair detection matched only lower-case `name`/`value`, so AWS `Name`/`Value`, `ParameterKey`/`ParameterValue` and `secretKey`/`secretValue` went through, and an SSM name like `/prod/db/password` was not read as `password`. The tail scan stripped a block before testing it against the cap, so a cut block with one leading newline looked uncut and kept a clipped token prefix. Embedded-JSON decode let `RecursionError` escape. Coverage was a single corpus-wide count of stale-rule sessions: it missed never-projected, failed, mid-rebuild sessions and text past each watermark, and a `scope=mine` search reported other users' backlog. Ranking scored every match before LIMIT, with no bound on concurrent searches over a shared 10-connection pool.
+- **Fix**: Subjects lose every standalone 64-hex run at read time. Pairs match case-insensitively, with a shared prefix, a path name's last segment, and a secret-named `<prefix>Value`. Structured `Authorization` values lose short credentials. The tail cut is decided before stripping. JSON recursion falls back to text, and the ingest preview degrades to a marker. `SearchCoverage` counts stale and pending sessions in the search's own scope (cached per filter set), and `indexed_through` reports the watermark. Ranked candidates are capped (`capped`), and both searches share a semaphore under one request deadline. On the UI side, a failed later page keeps its results and gets an inline Retry, Retry on page 1 fetches once, and the in-session count says "so far" while a page is loading.
+- **Lesson**: Stored text may already have lost the structure a rule depends on, so read-time redaction of legacy rows must assume the weakest shape. Match structural signals (key case, prefixes, path names) the way real tools emit them, not the way our fixtures spell them. A coverage claim must be scoped to the same filters as the results it qualifies, and it must count every way text can be missing, not only the one we just introduced.
+- **Triggered by**: ce-code-review S2 round 5 (security, ce-learnings-researcher, correctness, reliability, data-migrations, adversarial, performance, api-contract, julik-frontend-races, kieran-python, maintainability, testing, project-standards).
+- **Tags**: telemetry, redaction, security, search, transcripts, d2, scan-status, performance, frontend
+- **Issue**: none
+
+### BUG-015: Box-drawn tables, flattened JSON and glued tail blocks still leaked; search said "complete" over unscanned text
+- **Date**: 2026-10-04
+- **Commit**: a2bc686a (`feat/transcripts-team-search`)
+- **File(s)**: `src/neura/telemetry/redaction.py`, `src/neura/telemetry/payload_redaction.py`, `src/neura/telemetry/redacted_cut.py`, `src/neura/db/repositories/telemetry_session_text_repo.py`, `src/neura/server/api_telemetry.py`, `src/neura/telemetry/chat_network.py`, `src/neura/workbench/workbench_mcp.py`, `frontend/src/app/(dashboard)/transcripts/_components/{session-search-panel,family-search-results}.tsx`
+- **Root cause**: Three more places where context was lost before redaction. The table rule split cells only on ASCII `|`, so `railway variables` / `infisical secrets` box tables (short secrets, under the entropy floor) went through whole. Summary mode and the ingest preview `json.dumps`-ed a tool input before redacting it, and Codex `arguments` arrive as a JSON string, so `{"name": "DB_PASSWORD", "value": …}` lost the pairing key-aware redaction needs. The tail scan joined text blocks with a space before redacting, so a 64-hex token alone in its block landed mid-line, where the context-dependent hex rule keeps it; Codex `payload.content` arrays came back as raw JSON text. Separately, both searches said `complete` when they had not read everything: in-session at its batch / time bound with a resume cursor, cross-session while sessions waited for re-projection under a new rule version. The tsquery probe ran in the same round trip as the ranking, so `-wip` ranked the whole corpus until the timeout. Summary pages redacted an 8 KiB lookahead per clipped field, the same text several times.
+- **Fix**: Box verticals are cell separators and border rows are delimiters (rows under a rule are only headers at a table's start; wrapped values are redacted to their end). Embedded JSON strings are decoded and walked with their key, and `redact_json_preview` gives summaries and the ingest preview a bounded key-aware form. The tail lateral returns capped text blocks; each is redacted alone and joined with `"\n\n"`, with the deadline checked between rows. `scan="partial"` (plus `stale_sessions`) is a distinct, typed value the API, MCP and UI treat as incomplete. The probe runs first and rejects queries with no indexable term. Redaction is memoised per event, the lookahead is 2.5 KiB, and a token straddling the window is read to its end.
+- **Lesson**: "Redact before you flatten" also covers serialising (json.dumps, string_agg): judge every value with its key and its block boundary before turning it into one string. A search status is a claim about coverage. Any path that stops early or skips rows (cursor, batch cap, stale rows) must say so, and only a full read may say `complete`.
+- **Triggered by**: ce-code-review S2 round 4 (security, adversarial, correctness, reliability, performance, api-contract, testing, kieran-python, agent-native).
+- **Tags**: telemetry, redaction, security, search, transcripts, d2, scan-status, performance
+- **Issue**: none
+
+### BUG-014: /transcripts search window pinned by a re-click, stale pages across facet changes, a failed /team shown as one person
+- **Date**: 2026-10-04
+- **Commit**: 3e276079 (`feat/transcripts-team-search`)
+- **File(s)**: `frontend/src/app/(dashboard)/transcripts/page.tsx`, `frontend/src/app/(dashboard)/transcripts/_components/{family-search-results,session-facets}.tsx`, `frontend/src/app/(dashboard)/transcripts/_components/speaker-labels.ts`
+- **Root cause**: UI state was compared by value where it needed explicit intent. Re-clicking the active 30d pill minted a fresh timestamp, which read as a new pick and pinned search to 30 days. The family results page accumulator was not keyed to the request, so changing a facet could append page 2 of the old query to page 1 of the new one. A failed `/team` lookup fell back to a one-person list labelled "Everyone". The Filters badge counted list-only toggles that do nothing in search mode.
+- **Fix**: The search window is an explicit "default" or "picked" choice, reset by Clear filters, and picks compare windows rather than timestamps. The page accumulator is keyed on the first page's request. A `/team` failure shows a retryable notice in the Person facet. Filters (N) and `isNarrowed` count a window only when one is set and skip inert toggles. One `SPEAKER_LABELS` record feeds both the cards and the facet.
+- **Lesson**: Store user intent as intent ("picked") rather than inferring it from a derived value such as a timestamp. Key any client-side page accumulator to the exact request it belongs to. A failed lookup must look like a failure, never like a smaller real answer.
+- **Triggered by**: ce-code-review S2 round 3.
+- **Tags**: frontend, transcripts, search, state, pagination, error-states
+- **Issue**: none
+
+### BUG-013: Transcript redaction still lost to a diff prefix, structured headers, a raw-text cursor and raw-cut previews
+- **Date**: 2026-10-04
+- **Commit**: 1c9f93ea (`feat/transcripts-team-search`)
+- **File(s)**: `src/neura/server/api_telemetry.py`, `src/neura/db/repositories/telemetry_session_text_repo.py`, `src/neura/telemetry/payload_redaction.py`, `src/neura/telemetry/redacted_cut.py`, `src/neura/workbench/workbench_mcp.py`
+- **Root cause**: Same class as BUG-012, with context destroyed before redaction in new places. The summary diff preview glued `-` onto each removed line before redacting, and the assignment rule's name lookbehind rejects a name right after `-`, so an old `.env` value came back in clear. The in-session tail still filtered on raw text with `ILIKE`, so its resume cursor (and its redaction work) moved only when the raw text matched, which made the cursor an oracle for a guessed secret prefix. The payload walker judged a value only by its own key, so `{"Authorization": "Token …"}`, `{"name": "DB_PASSWORD", "value": …}` and maps under `api_keys` reached teammates whole. An oversized event's preview was cut raw at ingest. Up to 10 tail batches each got a fresh 5 s statement timeout.
+- **Fix**: Each edit side is redacted before it is split and prefixed. The tail is paged by `seq` in fixed batches with no text predicate and matched only on redacted text, under one monotonic deadline that returns a resume cursor. The walker treats header-named keys (and HAR / env `name`/`value` pairs) as header lines or named assignments, and dict children inherit a secret-named parent. The ingest preview is redacted before its cut, and at read time a cut preview loses its trailing token. A single `redact_head` helper now owns redact-then-cut.
+- **Lesson**: Any prefix, sibling key or parent key that carries the "this is a secret" signal has to reach the redactor along with the value. A search cursor is part of the response, so it must not depend on raw text either: progress has to be a function of position, never of a match.
+- **Triggered by**: ce-code-review of S2, round 2 (correctness, security, adversarial, reliability, kieran-python).
+- **Tags**: telemetry, redaction, security, search, transcripts, d2, oracle
+- **Issue**: none
+
+### BUG-012: Team-readable transcript reads leaked secrets through search hits, summaries, dict keys and stale L1 rows
+- **Date**: 2026-10-04
+- **Commit**: c4bdaf5b (`feat/transcripts-team-search`)
+- **File(s)**: `src/neura/db/repositories/telemetry_session_text_repo.py`, `src/neura/server/api_telemetry.py`, `src/neura/telemetry/payload_redaction.py`, `src/neura/telemetry/redaction.py`, `src/neura/telemetry/chat_network.py`, `src/neura/workbench/workbench_mcp.py`
+- **Root cause**: Every leak was redaction applied after something that destroys context. In-session tail search matched raw text by `ILIKE` and still returned a row when the needle sat inside redacted text, so any teammate could confirm a guessed token prefix one character at a time. Summary payloads and session subjects were cut (500 / 180 chars) before the redactor saw them, so a token straddling the cut was too short for its pattern. The payload walker redacted each string without its dict key (`{"password": x}`) and skipped `STRUCTURAL_KEYS` values entirely. L1 reads never checked `rule_version`, so rows written under r3 were served team-wide until re-projection. Redactor v4 lost `-b` / `--cookie` on backslash-continued curl lines. Read-time redaction ran on the event loop.
+- **Fix**: Tail rows count only when the needle survives redaction, batches continue past dropped rows and a resume cursor keeps paging honest; summaries and previews redact a bounded lookahead before the cut, and stored cut subjects lose their last word; `redact_named_value` judges a value by its key, structural values keep shaped-secret rules; L1 reads join the state's `rule_version` and a stale watermark reads as unprojected; curl continuations are one logical line and `--cookie` counts anywhere; event / memory redaction runs in a thread and full-payload pages are clamped.
+- **Lesson**: Redact first, then cut, window, match or summarise — never the other way round. A search over raw text is an oracle unless a hit is defined on the redacted text. Structured data needs its key as redaction context.
+- **Triggered by**: ce-code-review of S2 (security, adversarial, correctness, performance, reliability).
+- **Tags**: telemetry, redaction, security, search, transcripts, d2
+- **Issue**: none
+
+### BUG-011: Prompts typed while Claude was busy never reached L1, and the L1 keep/drop SQL was not fingerprinted
+- **Date**: 2026-10-03
+- **Commit**: c4bdaf5b (`feat/transcripts-team-search`); fixed independently on `feat/transcripts-session-text` in e873428a (merged here: the agent-driven gate on queued prompts is the parent's; EXTRACTION_VERSION 7)
+- **File(s)**: `src/neura/telemetry/session_text.py`, `src/neura/telemetry/session_text_derivation.py`
+- **Root cause**: Claude Code stores a prompt typed during a running turn only as an `attachment` line (`attachment.type = queued_command`, `origin.kind = human`); no `user` line exists. `TEXT_EVENT_TYPES` left out `attachment`, so the follow-up instructions of long orchestration sessions were missing from search. Separately, the SQL prefilter (`_EVENTS_SQL`) and the copy / child-kind rules lived in the derivation module, which `extraction_fingerprint()` does not hash, so editing them changed what new sessions stored without a version bump.
+- **Fix**: `attachment` joins `TEXT_EVENT_TYPES`; the prefilter keeps only `queued_command` attachments and `_queued_prompt` emits a `human` unit for `commandMode = prompt` with a human (or, in older versions, absent) origin, dropping `peer` `<agent-message>` and task notifications. The prefilter (`TEXT_EVENT_FILTER_SQL`), `CODEX_COPY_TYPES` and `CHILD_KINDS` moved into `session_text.py`, under the fingerprint. `EXTRACTION_VERSION` 3.
+- **Lesson**: Before deciding which transcript line types carry human text, grep real transcripts for every line type the daemon uploads, not just `user`/`assistant`. A rule-version pin only guards what it hashes: keep every keep/drop rule, SQL included, in the fingerprinted module.
+- **Triggered by**: ce-code-review round 3 (correctness: "queued_command attachments never reach L1"; testing/maintainability: "RULE_VERSION fingerprint does not cover the SQL prefilter").
+- **Tags**: telemetry, session-text, claude-code, extraction, rule-version
+- **Issue**: none
+
+### BUG-010: L1 projection transactions and the hourly budget were unbounded
+- **Date**: 2026-10-03
+- **Commit**: 0440fd44, then c4bdaf5b (`feat/transcripts-team-search`); fixed independently on `feat/transcripts-session-text` in e873428a (merged here, this branch's `deferred` count kept)
+- **File(s)**: `src/neura/telemetry/session_text_derivation.py`
+- **Root cause**: The first projection wrote a whole session in one transaction, holding the FK `FOR KEY SHARE` lock ingest's `FOR UPDATE` waits on (fixed in 0440fd44 with one bounded transaction per page). Round 3 found two leftovers: the wall-clock budget was checked only between 50-session batches, so one batch (a stale-rule sweep, or first enablement over full histories) could run past arq's 1800 s timeout and lose `put_state` / `refresh_family_roots`; and every page recounted `count(*)` / `sum(redaction_hits)` over all the session's rows inside that bounded transaction, quadratic across pages.
+- **Fix**: `run_incremental` passes a deadline into `project_session_batch` / `_project_one`, checked before each session and each page; a stopped pass keeps `INCOMPLETE_ERROR` (resumable) and is reported as `partial` (fresh work) or `tail_deferred` (tail). `FINALIZE_RESERVE_SECONDS` pins the arq slack. Counts are recomputed only on the final page (and zeroed on reset). Unit rows are a `UnitRow` NamedTuple whose fields generate the column list and placeholders.
+- **Lesson**: A budget checked at batch boundaries is not a budget; check it at the smallest unit of work that can be resumed. Never aggregate over a growing set inside a per-page transaction.
+- **Triggered by**: ce-code-review rounds 1 and 3 (reliability, kieran-python).
+- **Tags**: telemetry, session-text, postgres, locking, arq, budget
+- **Issue**: none
+
+### BUG-009: Workflow-harness briefs were dropped from L1
+- **Date**: 2026-10-03
+- **Commit**: 0440fd44
+- **File(s)**: `src/neura/telemetry/session_text.py`
+- **Root cause**: A workflow harness relays a script's brief as a user line starting `[Workflow harness`, in root and child transcripts. In a root session the human-prompt rule classed it as non-human and dropped it, so the task a workflow agent was given was not searchable.
+- **Fix**: `is_workflow_brief` keeps it as `parent_agent` in any session, for Claude and Codex.
+- **Lesson**: Text that is neither the human nor the assistant still has a speaker; decide attribution per envelope, not by "human or drop".
+- **Triggered by**: ce-code-review round 1.
+- **Tags**: telemetry, session-text, workflows, extraction
+- **Issue**: none
+
+### BUG-008: L1 redaction let credentials through in several common shapes
+- **Date**: 2026-10-03
+- **Commit**: 0440fd44, 0e24aa80, then c4bdaf5b on `feat/transcripts-team-search` (REDACTION_VERSION 4); fixed independently on `feat/transcripts-session-text` in e873428a, whose later rounds (a768e681 xoxc/xoxd and upper-case BEARER, bbd73ba1 / e3e34a94 IPv6, joined-URL and socket-path hosts, e44a60b5 whole-word hash words) were merged in at REDACTION_VERSION 9
+- **File(s)**: `src/neura/telemetry/redaction.py`
+- **Root cause**: Each rule was written for the canonical shape only. Round 1: URL userinfo stopped at the first `@`, letters-only / unquoted env values and placeholder prefixes (`my-…`, `$…`) were exempt. Round 2: hosts followed by punctuation, `*_KEY` / `PWD` / hyphenated names. Round 3: markdown labels (`**Password:** x`, where the unquoted value `**` matched the `\*+` placeholder), markdown table cells and seed-user tables, subscript assignments (`os.environ["X_SECRET"] = …`), plural names (`DB_CREDENTIALS`, `API_KEYS`), a bare 64-hex token pasted as a prompt, token-only URL userinfo (`https://<40hex>@github.com`), Daytona / Stripe webhook / Google OAuth / Infisical token shapes. Over-redaction: curl's `-b` cookie rule fired on `git checkout -b`. Performance: `_CALL_RE` / `_SUBSCRIPT_RE` (`(?:.*\))?[)\]…]*$`) were quadratic on runs of closers, and the timing test used an absolute 0.2 s bound that failed under coverage.
+- **Fix**: Optional emphasis around the name and after the separator; a closing `]` after the name's quote; plural and spaced (`API key`) names as weak names with a count / pagination guard (`max_tokens`, `nextPageTokens`); a line-based table pass (row and header-column forms) requiring credential-shaped values; standalone hex redacted when alone on its line or in a short unit unless a hash word is near or it is a `sha256sum` listing; a token-only userinfo rule; new provider patterns; `-b` only on a line that runs `curl` (bisect over precomputed positions), unquoted values stop at whitespace; a linear `_is_call_or_subscript` helper; timing tests assert a doubling ratio.
+- **Lesson**: Probe each redaction rule with how the text is actually written by agents (markdown bold, tables, code subscripts, plural env names, a bare paste), not just the canonical `NAME=value`. A placeholder exemption is a bypass if its pattern can match decoration. Assert linear time as a scaling ratio, never as a wall-clock bound.
+- **Triggered by**: ce-code-review rounds 1-3 (security, adversarial, performance, testing, learnings-researcher citing the 2026-07-30 transcript audit).
+- **Tags**: telemetry, redaction, security, regex, performance, session-text
+- **Issue**: none
 
 ### BUG-007: Resumed/forked Claude copies with a rewritten sessionId still double-counted
 - **Date**: 2026-09-25

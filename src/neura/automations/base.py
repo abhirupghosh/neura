@@ -18,9 +18,11 @@ union; failures trigger the two-strike retry path documented in spec
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import TYPE_CHECKING, ClassVar, Literal
+from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
+
+from neura.llm.models import BACKGROUND_MODEL, is_supported_model
 
 if TYPE_CHECKING:
     from neura.automations.types import Brief, RunContext
@@ -30,17 +32,19 @@ class ModelConfig(BaseModel):
     """Per-automation model selection and decoding parameters.
 
     Mirrors the ``automations.model_config`` JSONB column shape and the
-    project spec §Default model contract. Defaults to DeepSeek-V4-Pro —
-    the same entry the chat picker uses for cost-sensitive workloads
-    (``src/neura/server/api_chats.py`` ``SLACK_DEFAULT_CHAT_MODEL``).
+    project spec §Default model contract. Defaults to GPT-6 Luna
+    (``neura.llm.models.BACKGROUND_MODEL``) — the catalog's background model,
+    served through the Vercel AI Gateway. ``model_id`` and ``fallback_model``
+    must be catalog ids; stored rows naming a retired model are normalized by
+    :func:`effective_model_config` at read time.
     """
 
     # Avoid colliding with Pydantic's protected ``model_`` namespace —
     # this *is* the model_config column, not Pydantic's config slot.
     model_config = ConfigDict(protected_namespaces=())
 
-    provider: str = "deepseek"
-    model_id: str = "deepseek/deepseek-v4-pro"
+    provider: str = "openai"
+    model_id: str = BACKGROUND_MODEL
     reasoning_effort: Literal["low", "medium", "high"] | None = "medium"
     max_output_tokens: int = 4096
     fallback_model: str | None = None
@@ -61,8 +65,29 @@ class ToolGrants(BaseModel):
 
 
 def default_model_config() -> ModelConfig:
-    """Return the org-wide default ``ModelConfig`` (DeepSeek-V4-Pro)."""
+    """Return the org-wide default ``ModelConfig`` (GPT-6 Luna)."""
     return ModelConfig()
+
+
+def effective_model_config(raw: Any) -> dict[str, Any]:
+    """Normalize a stored ``automations.model_config`` blob against the model catalog.
+
+    A ``model_id`` that is no longer in the catalog (DeepSeek V4 Pro and the other
+    pre-gateway OpenRouter ids) falls back to the default model, with the matching
+    ``provider``; a retired ``fallback_model`` is dropped. Every other field —
+    including a per-automation catalog override — is kept as stored, and a blob
+    with no ``model_id`` is left for :class:`ModelConfig` defaults to fill.
+    """
+    config = dict(raw) if isinstance(raw, dict) else {}
+    model_id = config.get("model_id")
+    if model_id is not None and not is_supported_model(model_id):
+        default = ModelConfig()
+        config["model_id"] = default.model_id
+        config["provider"] = default.provider
+    fallback = config.get("fallback_model")
+    if fallback is not None and not is_supported_model(fallback):
+        config["fallback_model"] = None
+    return config
 
 
 def default_tool_grants() -> ToolGrants:

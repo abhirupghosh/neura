@@ -5,14 +5,27 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
+import pytest
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 from starlette.middleware.base import BaseHTTPMiddleware
 
-from neura.agents.openrouter_chat import DoneEvent
+from neura.agents.gateway_chat import DoneEvent
 from neura.db.models.user import User
+from neura.llm.models import LUNA, SOL
 from neura.server import api_chats
-from neura.server.api_auth import api_auth_dependency
+from neura.server.api_auth import api_auth_dependency, get_rate_limiter
+
+
+@pytest.fixture(autouse=True)
+def _reset_rate_limiter():
+    """These routes share the module-level 100/60s limiter with every other API test file.
+
+    Reset it around each test so this file's request volume can't 429 a later file.
+    """
+    get_rate_limiter().reset()
+    yield
+    get_rate_limiter().reset()
 
 
 class FakeRepo:
@@ -144,7 +157,7 @@ class FakeUsageRepo:
         assert kwargs["group_by"] == "model"
         return [
             {
-                "bucket": "openai/gpt-5.5",
+                "bucket": SOL,
                 "prompt_tokens": 10,
                 "completion_tokens": 5,
                 "reasoning_tokens": 2,
@@ -272,7 +285,7 @@ def test_project_viewer_cannot_send_message(monkeypatch) -> None:
             pass
 
         async def run_chat_turn(self, **_: Any):
-            yield DoneEvent(message_id="m1", model="openai/gpt-5.5")
+            yield DoneEvent(message_id="m1", model=SOL)
 
     monkeypatch.setattr(api_chats, "ChatAgent", FakeChatAgent)
     response = client.post("/api/chats/1/messages", json={"message": "hello"})
@@ -295,10 +308,10 @@ def test_chat_defaults_returns_backend_defaults() -> None:
 def test_chat_defaults_returns_sticky_preferences() -> None:
     user_repo = FakeUserRepo(
         {
-            "default_model": "openai/gpt-5.5",
+            "default_model": LUNA,
             "reasoning_by_model": {
                 "anthropic/claude-sonnet-4.5": "medium",
-                "openai/gpt-5.5": "high",
+                LUNA: "high",
             },
         }
     )
@@ -308,8 +321,26 @@ def test_chat_defaults_returns_sticky_preferences() -> None:
 
     assert response.status_code == 200
     assert response.json() == {
-        "default_model": "openai/gpt-5.5",
+        "default_model": LUNA,
         "default_reasoning_effort": "high",
+    }
+
+
+def test_chat_defaults_falls_back_when_saved_model_is_retired() -> None:
+    user_repo = FakeUserRepo(
+        {
+            "default_model": "z-ai/glm-4.7:nitro",
+            "reasoning_by_model": {"z-ai/glm-4.7:nitro": "low"},
+        }
+    )
+    client = _client(FakeRepo(), user_repo)
+
+    response = client.get("/api/chats/defaults")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "default_model": SOL,
+        "default_reasoning_effort": "medium",
     }
 
 
@@ -333,7 +364,7 @@ def test_user_usage_summary_endpoint() -> None:
     assert response.status_code == 200
     assert response.json() == [
         {
-            "bucket": "openai/gpt-5.5",
+            "bucket": SOL,
             "prompt_tokens": 10,
             "completion_tokens": 5,
             "reasoning_tokens": 2,
@@ -525,7 +556,7 @@ def test_send_message_persists_selected_model_reasoning(monkeypatch) -> None:
     user_repo = FakeUserRepo(
         {
             "default_model": "anthropic/claude-sonnet-4.5",
-            "reasoning_by_model": {"anthropic/claude-sonnet-4.5": "medium"},
+            "reasoning_by_model": {"anthropic/claude-sonnet-4.5": "medium", LUNA: "low"},
         }
     )
     client = _client(repo, user_repo)
@@ -546,21 +577,19 @@ def test_send_message_persists_selected_model_reasoning(monkeypatch) -> None:
         f"/api/chats/{created['id']}/messages",
         json={
             "message": "Compare the risks",
-            "model": "openai/gpt-5.5",
+            "model": SOL,
             "reasoning_effort": "high",
         },
     )
 
     assert response.status_code == 200
     assert "event: done" in response.text
-    assert calls[0]["model"] == "openai/gpt-5.5"
+    assert calls[0]["model"] == SOL
     assert calls[0]["reasoning_effort"] == "high"
+    # Retired models are pruned from the saved per-model efforts on write-back.
     assert user_repo.saved == {
-        "default_model": "openai/gpt-5.5",
-        "reasoning_by_model": {
-            "anthropic/claude-sonnet-4.5": "medium",
-            "openai/gpt-5.5": "high",
-        },
+        "default_model": SOL,
+        "reasoning_by_model": {LUNA: "low", SOL: "high"},
     }
 
 
@@ -568,8 +597,8 @@ def test_send_message_uses_sticky_model_reasoning(monkeypatch) -> None:
     repo = FakeRepo()
     user_repo = FakeUserRepo(
         {
-            "default_model": "openai/gpt-5.4-mini",
-            "reasoning_by_model": {"openai/gpt-5.4-mini": "low"},
+            "default_model": LUNA,
+            "reasoning_by_model": {LUNA: "low"},
         }
     )
     client = _client(repo, user_repo)
@@ -592,9 +621,75 @@ def test_send_message_uses_sticky_model_reasoning(monkeypatch) -> None:
     )
 
     assert response.status_code == 200
-    assert calls[0]["model"] == "openai/gpt-5.4-mini"
+    assert calls[0]["model"] == LUNA
     assert calls[0]["reasoning_effort"] == "low"
     assert user_repo.saved is None
+
+
+def _capture_agent(monkeypatch) -> list[dict[str, Any]]:
+    calls: list[dict[str, Any]] = []
+
+    class FakeChatAgent:
+        def __init__(self, **_: Any) -> None:
+            pass
+
+        async def run_chat_turn(self, **kwargs: Any):
+            calls.append(kwargs)
+            yield DoneEvent(message_id="m1", model=kwargs["model"])
+
+    monkeypatch.setattr(api_chats, "ChatAgent", FakeChatAgent)
+    return calls
+
+
+def test_send_message_retired_saved_model_falls_back_to_default(monkeypatch) -> None:
+    user_repo = FakeUserRepo(
+        {
+            "default_model": "deepseek/deepseek-v4-pro",
+            "reasoning_by_model": {"deepseek/deepseek-v4-pro": "high"},
+        }
+    )
+    client = _client(FakeRepo(), user_repo)
+    created = client.post("/api/chats", json={"title": "Plan"}).json()
+    calls = _capture_agent(monkeypatch)
+
+    response = client.post(f"/api/chats/{created['id']}/messages", json={"message": "hi"})
+
+    assert response.status_code == 200
+    assert calls[0]["model"] == api_chats.DEFAULT_CHAT_MODEL
+    assert calls[0]["reasoning_effort"] == "medium"
+    assert user_repo.saved is None
+
+
+@pytest.mark.parametrize("model", ["openai/gpt-5.5", "z-ai/glm-4.7:nitro", "openai/gpt-6-sol"])
+def test_send_message_rejects_model_outside_catalog(monkeypatch, model: str) -> None:
+    user_repo = FakeUserRepo()
+    client = _client(FakeRepo(), user_repo)
+    created = client.post("/api/chats", json={"title": "Plan"}).json()
+    calls = _capture_agent(monkeypatch)
+
+    response = client.post(
+        f"/api/chats/{created['id']}/messages",
+        json={"message": "hi", "model": model},
+    )
+
+    assert response.status_code == 422
+    assert "Unsupported model" in response.text
+    assert calls == []
+    assert user_repo.saved is None
+
+
+def test_send_message_rejects_unknown_reasoning_effort(monkeypatch) -> None:
+    client = _client(FakeRepo(), FakeUserRepo())
+    created = client.post("/api/chats", json={"title": "Plan"}).json()
+    calls = _capture_agent(monkeypatch)
+
+    response = client.post(
+        f"/api/chats/{created['id']}/messages",
+        json={"message": "hi", "model": SOL, "reasoning_effort": "max"},
+    )
+
+    assert response.status_code == 422
+    assert calls == []
 
 
 def test_send_message_continues_when_pref_load_fails(monkeypatch) -> None:
@@ -645,13 +740,13 @@ def test_send_message_continues_when_pref_save_fails(monkeypatch) -> None:
         f"/api/chats/{created['id']}/messages",
         json={
             "message": "Use selected model",
-            "model": "openai/gpt-5.5",
+            "model": SOL,
             "reasoning_effort": "high",
         },
     )
 
     assert response.status_code == 200
-    assert calls[0]["model"] == "openai/gpt-5.5"
+    assert calls[0]["model"] == SOL
     assert calls[0]["reasoning_effort"] == "high"
 
 

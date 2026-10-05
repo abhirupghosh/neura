@@ -430,3 +430,39 @@ def test_display_subject_hides_stored_system_prompt() -> None:
 def test_input_tag_outside_delegation_is_kept() -> None:
     text = "Fix the XML parser: <input>hello</input> should preserve whitespace."
     assert subject_preview_from_text(text) == text
+
+
+def test_subject_preview_redacts_before_the_cut() -> None:
+    """A token straddling the 180-char cut is redacted whole, not clipped and kept."""
+    from neura.telemetry.chat_network import SUBJECT_PREVIEW_CHARS
+
+    hex64 = "a1b2c3d4" * 8
+    text = "rotate it " + "w " * 75 + "new api token " + hex64 + " then redeploy"
+    assert text.index(hex64) < SUBJECT_PREVIEW_CHARS < text.index(hex64) + len(hex64)
+    subject = subject_preview_from_text(text)
+    assert subject is not None
+    assert len(subject) <= SUBJECT_PREVIEW_CHARS
+    assert hex64[:12] not in subject
+    assert "api token [REDAC" in subject  # the marker itself may be cut
+
+
+def test_trim_cut_subject_drops_the_last_word_only_at_the_cut() -> None:
+    from neura.telemetry.chat_network import SUBJECT_PREVIEW_CHARS, trim_cut_subject
+
+    assert trim_cut_subject("short subject") == "short subject"
+    assert trim_cut_subject(None) is None
+    long = ("word " * 40)[: SUBJECT_PREVIEW_CHARS - 10] + " deadbeef12"
+    assert trim_cut_subject(long).endswith("…")
+    assert "deadbeef12" not in trim_cut_subject(long)
+
+
+def test_trim_cut_subject_without_a_space_drops_the_token_run() -> None:
+    """A spaceless subject cut at the length (a URL, a JWT) loses its run too."""
+    from neura.telemetry.chat_network import SUBJECT_PREVIEW_CHARS, trim_cut_subject
+
+    blob = ("eyJhbGciOiJIUzI1NiJ9" * 20)[:SUBJECT_PREVIEW_CHARS]
+    assert trim_cut_subject(blob) is None
+    url = ("https://x.example/?token=" + "Ab3" * 100)[:SUBJECT_PREVIEW_CHARS]
+    trimmed = trim_cut_subject(url)
+    assert trimmed == "https://x.example/?…"
+    assert "Ab3" not in trimmed

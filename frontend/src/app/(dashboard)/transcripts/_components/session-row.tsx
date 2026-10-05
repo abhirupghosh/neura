@@ -22,7 +22,7 @@ import { formatRelative } from "@/lib/format-relative";
 import { cn } from "@/lib/utils";
 
 import { kindLabel, sessionHref, toolBadgeClass } from "./session-chrome";
-import { sessionRepoLabel, stripHarnessPrefix } from "./session-title";
+import { sessionDisplayTitle, sessionRepoLabel } from "./session-title";
 
 const OUTCOME_LABEL: Record<TelemetrySessionOutcome, string> = {
   active: "Active",
@@ -152,6 +152,12 @@ export interface SessionRowProps {
   /** Provided only when the row owns children worth disclosing. */
   onToggleChildren?: () => void;
   expanded?: boolean;
+  /**
+   * Name whose session this is. Set by team-scoped lists, where rows from
+   * several people interleave; a child row inherits its parent's owner and
+   * never needs it.
+   */
+  showOwner?: boolean;
 }
 
 export function SessionRow({
@@ -160,8 +166,9 @@ export function SessionRow({
   parent,
   onToggleChildren,
   expanded = false,
+  showOwner = false,
 }: SessionRowProps) {
-  const { title, harness } = stripHarnessPrefix(session.first_prompt_preview);
+  const { title, harness, fromDigest, prompt } = sessionDisplayTitle(session);
   const repoLabel = sessionRepoLabel(session);
   const duration = formatDuration(session.duration_sec);
   const lastEventAt = session.last_event_at ? new Date(session.last_event_at) : null;
@@ -181,7 +188,13 @@ export function SessionRow({
   // line is included only when this row actually renders it — a child that
   // inherited its parent's repo would otherwise advertise a label it never
   // showed.
-  const titleTooltip = [title || "(no prompt captured)", showRepo ? repoLabel : null, shortId]
+  const titleTooltip = [
+    title || "(no prompt captured)",
+    // Under a digest title, what the person actually typed.
+    fromDigest && prompt ? `Prompt: ${prompt}` : null,
+    showRepo ? repoLabel : null,
+    shortId,
+  ]
     .filter(Boolean)
     .join("\n");
 
@@ -190,6 +203,16 @@ export function SessionRow({
   // present tokens, so no combination of null duration / turn_count /
   // last_event_at can leave one leading or dangling.
   const metaTokens: { key: string; node: ReactNode }[] = [];
+  if (showOwner && session.owner_name) {
+    metaTokens.push({
+      key: "owner",
+      node: (
+        <span className="font-medium text-foreground/80" data-testid="session-row-owner">
+          {session.owner_name}
+        </span>
+      ),
+    });
+  }
   if (lastEventAt) {
     metaTokens.push({
       key: "when",

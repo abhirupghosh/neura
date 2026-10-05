@@ -7,7 +7,11 @@ from collections.abc import AsyncIterator, Iterable
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING
 
-from neura.db.connection import looks_like_select, translate_placeholders
+from neura.db.connection import (
+    PoolNotConnectedError,
+    looks_like_select,
+    translate_placeholders,
+)
 
 if TYPE_CHECKING:
     from neura.db.connection import DatabasePool
@@ -43,7 +47,7 @@ class BaseRepository:
         this method adds it. The PK column is assumed to be named ``id``.
         """
         if not self._db.pool:
-            raise RuntimeError("Database pool not connected")
+            raise PoolNotConnectedError
         pg_query = translate_placeholders(query, len(args))
         return await self._db.fetchval_postgres(pg_query + " RETURNING id", *args)
 
@@ -53,7 +57,7 @@ class BaseRepository:
     ) -> AsyncIterator[tuple[object, object]]:
         """Yield (conn, cursor-like object) inside a transaction."""
         if not self._db.pool:
-            raise RuntimeError("Database pool not connected")
+            raise PoolNotConnectedError
         async with self._db.pool.acquire() as conn:
             tx = conn.transaction()
             await tx.start()

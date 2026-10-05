@@ -109,7 +109,7 @@ class TestTokenTrackerRedis:
         assert total.prompt_tokens == 100
 
 
-class TestExtractOpenRouterUsage:
+class TestExtractUsage:
     def test_full_usage(self) -> None:
         response = {
             "usage": {
@@ -118,19 +118,19 @@ class TestExtractOpenRouterUsage:
                 "total_tokens": 300,
             }
         }
-        usage = TokenTracker.extract_openrouter_usage(response)
+        usage = TokenTracker.extract_usage(response)
         assert usage.prompt_tokens == 200
         assert usage.completion_tokens == 100
         assert usage.total_tokens == 300
 
     def test_missing_usage(self) -> None:
-        usage = TokenTracker.extract_openrouter_usage({})
+        usage = TokenTracker.extract_usage({})
         assert usage.prompt_tokens == 0
         assert usage.total_tokens == 0
 
     def test_partial_usage(self) -> None:
         response = {"usage": {"prompt_tokens": 50}}
-        usage = TokenTracker.extract_openrouter_usage(response)
+        usage = TokenTracker.extract_usage(response)
         assert usage.prompt_tokens == 50
         assert usage.completion_tokens == 0
         assert usage.total_tokens == 50

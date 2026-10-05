@@ -31,7 +31,11 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { formatRelative } from "@/lib/format-relative";
 import { cn } from "@/lib/utils";
-import type { TelemetrySession, TelemetrySessionTree } from "@/lib/api/telemetry";
+import type {
+  TelemetrySession,
+  TelemetrySessionRepoRef,
+  TelemetrySessionTree,
+} from "@/lib/api/telemetry";
 
 import { isSentinelDate } from "../../_components/event-stream";
 import { sessionHref, toolBadgeClass } from "../../_components/session-chrome";
@@ -55,6 +59,39 @@ export function formatRepoOrCwd(session: TelemetrySession): string {
     return session.cwd.length > 80 ? "…" + session.cwd.slice(session.cwd.length - 79) : session.cwd;
   }
   return "(no repo context)";
+}
+
+/** How many "also touched" names the bar spells out before it counts the rest. */
+const MAX_ALSO_TOUCHED = 2;
+
+function repoRefLabel(ref: TelemetrySessionRepoRef): string {
+  return ref.repo_owner ? `${ref.repo_owner}/${ref.repo_name}` : ref.repo_name;
+}
+
+/**
+ * `also touched neura-frontend, UI +1` — the other repositories a session
+ * worked in (path prefixes, and jev's secondary repositories). Names only, no
+ * owner: the bar is one line and the owner is in the tooltip.
+ */
+export function formatAlsoTouched(refs: readonly TelemetrySessionRepoRef[]): string | null {
+  if (refs.length === 0) return null;
+  const shown = refs.slice(0, MAX_ALSO_TOUCHED).map((ref) => ref.repo_name);
+  const rest = refs.length - shown.length;
+  return `also touched ${shown.join(", ")}${rest > 0 ? ` +${rest}` : ""}`;
+}
+
+function alsoTouchedTitle(refs: readonly TelemetrySessionRepoRef[]): string {
+  return refs
+    .map((ref) => {
+      const how =
+        ref.source === "jev"
+          ? `inferred from the transcript${
+              ref.confidence != null ? `, p=${ref.confidence.toFixed(2)}` : ""
+            }`
+          : "files under it";
+      return `${repoRefLabel(ref)} (${how})`;
+    })
+    .join("\n");
 }
 
 /** `1h 12m`, `12m`, `41s`. Null when either end is missing or a sentinel. */
@@ -305,6 +342,13 @@ export function SessionHeader({
   const started =
     startedAt && !isSentinelDate(startedAt) ? formatRelative(new Date(startedAt)) : null;
   const duration = formatDuration(startedAt, current?.last_event_at);
+  // Transcripts are team-readable, so a reader can be in someone else's
+  // session. `/sessions/{id}` resolves the owner's name; `/tree` does not.
+  const ownerName = session?.owner_name ?? current?.owner_name ?? null;
+  // Filled by `/sessions/{id}` only (not `/tree`), like the owner's name.
+  const alsoTouched = session?.also_touched ?? current?.also_touched ?? [];
+  const alsoTouchedLabel = formatAlsoTouched(alsoTouched);
+  const repoInferred = (session?.repo_source ?? current?.repo_source) === "jev";
 
   return (
     <header
@@ -376,11 +420,36 @@ export function SessionHeader({
                 <span
                   className="min-w-0 truncate font-medium text-foreground"
                   data-testid="conversation-header-repo"
-                  title={repoLabel}
+                  title={
+                    repoInferred
+                      ? `${repoLabel} — inferred from the transcript (no path or git evidence)`
+                      : repoLabel
+                  }
                 >
                   {repoLabel}
                 </span>
+                {/*
+                  A model's reading, not an observation: say so, quietly. Hidden
+                  below `sm` with the other secondary identity details.
+                */}
+                {repoInferred ? (
+                  <span
+                    className="hidden text-[10px] text-muted-foreground/70 sm:inline"
+                    data-testid="conversation-header-repo-inferred"
+                  >
+                    inferred
+                  </span>
+                ) : null}
               </>
+            ) : null}
+            {alsoTouchedLabel ? (
+              <span
+                className="hidden min-w-0 truncate sm:inline"
+                data-testid="conversation-header-also-touched"
+                title={alsoTouchedTitle(alsoTouched)}
+              >
+                {alsoTouchedLabel}
+              </span>
             ) : null}
             {current?.branch ? (
               <span
@@ -399,6 +468,15 @@ export function SessionHeader({
               >
                 {current.tool}
               </Badge>
+            ) : null}
+            {/* Hidden below `sm` with started / duration: same budget. */}
+            {ownerName ? (
+              <>
+                <Separator className="hidden sm:inline" />
+                <span className="hidden sm:inline" data-testid="conversation-header-owner">
+                  {ownerName}
+                </span>
+              </>
             ) : null}
             {/*
               Below `sm` the bar is ~390px wide and every item in it is

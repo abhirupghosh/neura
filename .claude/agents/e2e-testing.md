@@ -15,7 +15,7 @@ You are the E2E and integration testing specialist for the Neura platform. You w
 
 - **pytest** with `pytest-asyncio` (auto mode)
 - **FastAPI TestClient** for HTTP endpoint testing
-- **respx** for mocking external HTTP calls (GitHub API, OpenRouter, etc.)
+- **respx** for mocking external HTTP calls (GitHub API, Vercel AI Gateway, etc.)
 - **AsyncMock** for mocking async service calls
 - **pytest markers**: `e2e` for tests requiring external deps
 

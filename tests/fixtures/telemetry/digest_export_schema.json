@@ -1,0 +1,480 @@
+{
+  "DigestArtifacts": {
+    "description": "What the family produced, from the fact tables (never from the model).",
+    "properties": {
+      "branches": {
+        "items": {
+          "type": "string"
+        },
+        "title": "Branches",
+        "type": "array"
+      },
+      "commits": {
+        "items": {
+          "$ref": "#/components/schemas/DigestCommit"
+        },
+        "title": "Commits",
+        "type": "array"
+      },
+      "files_touched": {
+        "items": {
+          "type": "string"
+        },
+        "title": "Files Touched",
+        "type": "array"
+      },
+      "prs": {
+        "items": {
+          "$ref": "#/components/schemas/DigestPullRequest"
+        },
+        "title": "Prs",
+        "type": "array"
+      },
+      "repos": {
+        "items": {
+          "type": "string"
+        },
+        "title": "Repos",
+        "type": "array"
+      }
+    },
+    "title": "DigestArtifacts",
+    "type": "object"
+  },
+  "DigestCommit": {
+    "properties": {
+      "branch": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Branch"
+      },
+      "repo": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Repo"
+      },
+      "sha": {
+        "title": "Sha",
+        "type": "string"
+      }
+    },
+    "required": [
+      "sha"
+    ],
+    "title": "DigestCommit",
+    "type": "object"
+  },
+  "DigestDeadEnd": {
+    "properties": {
+      "tried": {
+        "title": "Tried",
+        "type": "string"
+      },
+      "why_failed": {
+        "default": "",
+        "title": "Why Failed",
+        "type": "string"
+      }
+    },
+    "required": [
+      "tried"
+    ],
+    "title": "DigestDeadEnd",
+    "type": "object"
+  },
+  "DigestDecision": {
+    "properties": {
+      "alternatives_rejected": {
+        "items": {
+          "type": "string"
+        },
+        "title": "Alternatives Rejected",
+        "type": "array"
+      },
+      "what": {
+        "title": "What",
+        "type": "string"
+      },
+      "why": {
+        "default": "",
+        "title": "Why",
+        "type": "string"
+      }
+    },
+    "required": [
+      "what"
+    ],
+    "title": "DigestDecision",
+    "type": "object"
+  },
+  "DigestExportBody": {
+    "description": "One family's digest, redacted (telemetry migration 025).",
+    "properties": {
+      "artifacts": {
+        "$ref": "#/components/schemas/DigestArtifacts"
+      },
+      "branch": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Branch"
+      },
+      "dead_ends": {
+        "items": {
+          "$ref": "#/components/schemas/DigestDeadEnd"
+        },
+        "title": "Dead Ends",
+        "type": "array"
+      },
+      "decisions": {
+        "items": {
+          "$ref": "#/components/schemas/DigestDecision"
+        },
+        "title": "Decisions",
+        "type": "array"
+      },
+      "family_last_activity_at": {
+        "anyOf": [
+          {
+            "format": "date-time",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Family Last Activity At"
+      },
+      "family_started_at": {
+        "anyOf": [
+          {
+            "format": "date-time",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Family Started At"
+      },
+      "follow_ups": {
+        "items": {
+          "type": "string"
+        },
+        "title": "Follow Ups",
+        "type": "array"
+      },
+      "generated_at": {
+        "format": "date-time",
+        "title": "Generated At",
+        "type": "string"
+      },
+      "goal": {
+        "default": "",
+        "title": "Goal",
+        "type": "string"
+      },
+      "gotchas": {
+        "items": {
+          "$ref": "#/components/schemas/DigestGotcha"
+        },
+        "title": "Gotchas",
+        "type": "array"
+      },
+      "model": {
+        "title": "Model",
+        "type": "string"
+      },
+      "outcome": {
+        "description": "One of: shipped, partial, abandoned, exploratory, unknown.",
+        "title": "Outcome",
+        "type": "string"
+      },
+      "owner": {
+        "$ref": "#/components/schemas/DigestExportOwner"
+      },
+      "prompt_version": {
+        "title": "Prompt Version",
+        "type": "string"
+      },
+      "repo": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Repo"
+      },
+      "repo_name": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Repo Name"
+      },
+      "repo_owner": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Repo Owner"
+      },
+      "source_sessions": {
+        "default": 0,
+        "title": "Source Sessions",
+        "type": "integer"
+      },
+      "source_watermark": {
+        "anyOf": [
+          {
+            "format": "date-time",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Source Watermark"
+      },
+      "summary_md": {
+        "default": "",
+        "title": "Summary Md",
+        "type": "string"
+      },
+      "title": {
+        "title": "Title",
+        "type": "string"
+      },
+      "tool": {
+        "title": "Tool",
+        "type": "string"
+      }
+    },
+    "required": [
+      "title",
+      "outcome",
+      "owner",
+      "tool",
+      "model",
+      "prompt_version",
+      "generated_at"
+    ],
+    "title": "DigestExportBody",
+    "type": "object"
+  },
+  "DigestExportItem": {
+    "description": "A change to one family: its digest (``kind='digest'``) or its deletion (``'deleted'``).",
+    "properties": {
+      "changed_at": {
+        "format": "date-time",
+        "title": "Changed At",
+        "type": "string"
+      },
+      "cursor": {
+        "title": "Cursor",
+        "type": "string"
+      },
+      "digest": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/DigestExportBody"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "family_root_session_id": {
+        "title": "Family Root Session Id",
+        "type": "string"
+      },
+      "kind": {
+        "enum": [
+          "digest",
+          "deleted"
+        ],
+        "title": "Kind",
+        "type": "string"
+      },
+      "url": {
+        "title": "Url",
+        "type": "string"
+      }
+    },
+    "required": [
+      "kind",
+      "family_root_session_id",
+      "changed_at",
+      "cursor",
+      "url"
+    ],
+    "title": "DigestExportItem",
+    "type": "object"
+  },
+  "DigestExportOwner": {
+    "description": "Who ran the family's root session. ``name`` / ``email`` are ``None`` for an unknown id.",
+    "properties": {
+      "email": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Email"
+      },
+      "name": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Name"
+      },
+      "user_id": {
+        "title": "User Id",
+        "type": "string"
+      }
+    },
+    "required": [
+      "user_id"
+    ],
+    "title": "DigestExportOwner",
+    "type": "object"
+  },
+  "DigestExportResponse": {
+    "properties": {
+      "has_more": {
+        "title": "Has More",
+        "type": "boolean"
+      },
+      "horizon": {
+        "format": "date-time",
+        "title": "Horizon",
+        "type": "string"
+      },
+      "items": {
+        "items": {
+          "$ref": "#/components/schemas/DigestExportItem"
+        },
+        "title": "Items",
+        "type": "array"
+      },
+      "next_cursor": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Next Cursor"
+      },
+      "rewind_cursor": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Rewind Cursor"
+      }
+    },
+    "required": [
+      "items",
+      "next_cursor",
+      "rewind_cursor",
+      "has_more",
+      "horizon"
+    ],
+    "title": "DigestExportResponse",
+    "type": "object"
+  },
+  "DigestGotcha": {
+    "properties": {
+      "cause": {
+        "default": "",
+        "title": "Cause",
+        "type": "string"
+      },
+      "fix": {
+        "default": "",
+        "title": "Fix",
+        "type": "string"
+      },
+      "symptom": {
+        "title": "Symptom",
+        "type": "string"
+      }
+    },
+    "required": [
+      "symptom"
+    ],
+    "title": "DigestGotcha",
+    "type": "object"
+  },
+  "DigestPullRequest": {
+    "properties": {
+      "confidence": {
+        "default": "",
+        "title": "Confidence",
+        "type": "string"
+      },
+      "number": {
+        "title": "Number",
+        "type": "integer"
+      },
+      "repo": {
+        "title": "Repo",
+        "type": "string"
+      },
+      "url": {
+        "title": "Url",
+        "type": "string"
+      }
+    },
+    "required": [
+      "repo",
+      "number",
+      "url"
+    ],
+    "title": "DigestPullRequest",
+    "type": "object"
+  }
+}

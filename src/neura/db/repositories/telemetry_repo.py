@@ -36,7 +36,7 @@ import contextlib
 import json
 import re
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any
 
 import structlog
@@ -57,10 +57,17 @@ from neura.telemetry.git_context import (
     GitContextRoot,
     attribute_from_contexts,
 )
+from neura.telemetry.repo_catalog import (
+    canonical_name_sql,
+    canonicalize,
+    is_canonical_sql,
+    matches_repo_sql,
+)
 from neura.telemetry.repo_derivation import (
     REPO_SOURCE_CWD,
     REPO_SOURCE_FILE_PATHS,
     REPO_SOURCE_GIT_CONTEXT,
+    REPO_SOURCE_JEV,
     derive_repo_from_cwd,
     repo_source_rank,
     repo_source_rank_sql,
@@ -125,7 +132,13 @@ def sync_primary_session_repo_sql(placeholder: str) -> tuple[str, str]:
         "ON CONFLICT (session_id, repo_name) DO UPDATE SET "
         "  role = 'primary', "
         "  repo_owner = EXCLUDED.repo_owner, "
-        "  source = EXCLUDED.source"
+        "  source = EXCLUDED.source "
+        # A ``jev`` session never claims a row deterministic evidence wrote
+        # (say an ``extra``/``path_prefix`` for the repo jev picked). Relabelled
+        # ``jev``, the next re-inference would delete it; flipped to
+        # ``primary``, the DELETE above would drop it once jev moves elsewhere.
+        f"WHERE NOT (EXCLUDED.source = '{REPO_SOURCE_JEV}' "
+        f"  AND telemetry_session_repos.source IS DISTINCT FROM '{REPO_SOURCE_JEV}')"
     )
     return delete_sql, upsert_sql
 
@@ -261,20 +274,6 @@ _TOOL_NAME_SQL = (
     "))"
 )
 
-_MESSAGE_EVENT_TYPES = ("user_message", "assistant_message")
-
-# Preview ILIKE is all-time. Body scan used to be 14 days and still timed
-# out on JSONB extraction from ``telemetry_events``. Session-first join
-# plus a statement timeout lets us cover ~90 days without hanging MCP.
-MESSAGE_SEARCH_BODY_DAYS = 90
-MESSAGE_SEARCH_BODY_TIMEOUT_MS = 20_000
-MESSAGE_SEARCH_BODY_DAYS_MAX = 365
-
-# In-session search scans one session, and ``(session_id, seq)`` leads
-# the events index, so it gets a tighter budget than the cross-session
-# body scan above.
-SESSION_SEARCH_TIMEOUT_MS = 5_000
-
 # Rewind lineage (Project 031). The read is keyset-friendly on
 # ``(session_id, seq)`` but every row detoasts its JSONB payload to
 # project ``uuid`` / ``parentUuid``, so it is budgeted like a scan
@@ -283,41 +282,6 @@ SESSION_SEARCH_TIMEOUT_MS = 5_000
 # instead of hanging.
 LINEAGE_TIMEOUT_MS = 4_000
 LINEAGE_MAX_ROWS = 25_000
-
-# Pulls only the spoken/written message body — never tool names, paths, or
-# raw JSON keys — so cross-session search stays "messages only".
-_MESSAGE_TEXT_LATERAL = """
-LEFT JOIN LATERAL (
-  SELECT COALESCE(
-    NULLIF(e.payload->>'text', ''),
-    CASE
-      WHEN jsonb_typeof(e.payload->'message'->'content') = 'string'
-      THEN NULLIF(e.payload#>>'{message,content}', '')
-    END,
-    NULLIF(e.payload#>>'{payload,text}', ''),
-    NULLIF(e.payload#>>'{payload,message}', ''),
-    NULLIF(e.payload#>>'{payload,content}', ''),
-    CASE
-      WHEN jsonb_typeof(e.payload->'content') = 'string'
-      THEN NULLIF(e.payload->>'content', '')
-    END,
-    (
-      SELECT string_agg(block->>'text', ' ')
-      FROM jsonb_array_elements(
-        CASE
-          WHEN jsonb_typeof(e.payload->'message'->'content') = 'array'
-            THEN e.payload->'message'->'content'
-          WHEN jsonb_typeof(e.payload->'content') = 'array'
-            THEN e.payload->'content'
-          ELSE '[]'::jsonb
-        END
-      ) AS block
-      WHERE COALESCE(block->>'text', '') <> ''
-        AND COALESCE(block->>'type', 'text') = 'text'
-    )
-  ) AS message_text
-) msg ON TRUE
-"""
 
 
 def _is_query_canceled(exc: BaseException) -> bool:
@@ -334,115 +298,6 @@ def _is_query_canceled(exc: BaseException) -> bool:
             return True
         cur = cur.__cause__ or cur.__context__
     return False
-
-
-@dataclass
-class MessageSearchResult:
-    """Rows plus whether the event-body scan finished."""
-
-    rows: list[dict]
-    body_scan: str  # "complete" | "timed_out" | "skipped"
-
-
-@dataclass
-class SessionSearchResult:
-    """In-session search hits plus whether the scan finished."""
-
-    rows: list[dict]
-    scan: str  # "complete" | "timed_out" | "skipped"
-
-
-def unpack_message_search(found: MessageSearchResult | list[dict]) -> MessageSearchResult:
-    """Accept the dataclass or a bare list (tests still mock a list)."""
-    if isinstance(found, MessageSearchResult):
-        return found
-    return MessageSearchResult(rows=found, body_scan="complete")
-
-
-def _ilike_contains_pattern(query: str) -> str:
-    """Turn a user query into an ESCAPE-'\\\\' ILIKE '%query%' pattern."""
-    escaped = query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-    return f"%{escaped}%"
-
-
-def message_snippet(text: str, query: str, *, radius: int = 80) -> str:
-    """Collapse whitespace and clip a window around the first case-insensitive hit."""
-    collapsed = " ".join(text.split())
-    if not collapsed:
-        return ""
-    needle = " ".join(query.split())
-    idx = collapsed.lower().find(needle.lower())
-    if idx < 0:
-        return collapsed[: radius * 2] + ("…" if len(collapsed) > radius * 2 else "")
-    start = max(0, idx - radius)
-    end = min(len(collapsed), idx + len(needle) + radius)
-    snippet = collapsed[start:end]
-    if start > 0:
-        snippet = "…" + snippet
-    if end < len(collapsed):
-        snippet = snippet + "…"
-    return snippet
-
-
-# In-session snippet window, applied in SQL via ``substring`` so the
-# untruncated payload never crosses the wire: ``_LEAD`` characters of
-# context before the match, ``_WIDTH`` characters total.
-_SESSION_SNIPPET_LEAD = 120
-_SESSION_SNIPPET_WIDTH = 320
-
-
-def _utf16_len(text: str) -> int:
-    """Length of ``text`` in UTF-16 code units.
-
-    The offset contract with the reader is defined in UTF-16 code units,
-    NOT Python code points, because the only consumer is JavaScript
-    ``String.prototype.slice`` — and JS strings are indexed in UTF-16.
-    The two agree for the BMP and diverge by one unit per astral
-    character (emoji, which Claude transcripts carry routinely). A
-    Python code-point offset of 14 into ``"🎉🎉🎉🎉🎉 result: foobar"``
-    lands the client's slice five units early, mid-word.
-    """
-    return len(text.encode("utf-16-le")) // 2
-
-
-def _session_snippet(raw: str, query: str, *, match_pos: int) -> tuple[str, int, int]:
-    """Collapse a SQL-clipped payload window and locate the needle in it.
-
-    Returns ``(snippet, offset, match_length)``. Unlike
-    :func:`message_snippet` this does not re-search the full text —
-    Postgres already clipped around the first match, so all we do is
-    normalise whitespace, mark the clip with ellipses, and report where
-    the needle landed. ``offset`` is ``-1`` when the clip lost the match
-    (it straddled the window edge).
-
-    Both ``offset`` and ``match_length`` are in UTF-16 code units (see
-    :func:`_utf16_len`), and ``match_length`` measures the WHITESPACE-
-    COLLAPSED needle rather than the raw query: the snippet is collapsed
-    before the search, so a query of ``"foo  bar"`` matches the 7-char
-    run ``"foo bar"``. Returning the raw query's length would make the
-    client's highlight over-run the match by one character per collapsed
-    whitespace run.
-    """
-    collapsed = " ".join(raw.split())
-    needle = " ".join(query.split())
-    if not collapsed:
-        return "", -1, _utf16_len(needle)
-    # ``substring(... from greatest(1, match_pos - LEAD) ...)``: the
-    # left edge moved only when ``match_pos - LEAD`` exceeded 1. A
-    # full-width window most likely has more text after it.
-    snippet = collapsed
-    if match_pos > _SESSION_SNIPPET_LEAD + 1:
-        snippet = "…" + snippet
-    if len(raw) >= _SESSION_SNIPPET_WIDTH:
-        snippet = snippet + "…"
-    # Case-insensitive search via ``re`` rather than ``snippet.lower()``:
-    # ``str.lower`` is not length-preserving for every character (U+0130
-    # lowercases to two code points), which would shift the offset it is
-    # supposed to be reporting.
-    found = re.search(re.escape(needle), snippet, re.IGNORECASE) if needle else None
-    if found is None:
-        return snippet, -1, _utf16_len(needle)
-    return snippet, _utf16_len(snippet[: found.start()]), _utf16_len(needle)
 
 
 _TOOL_CLASS_NAMES: dict[str, tuple[str, ...]] = {
@@ -611,6 +466,10 @@ def _tool_class_clause(tool_class: str) -> tuple[str, list[Any]]:
 # ---------------------------------------------------------------------------
 
 _UNDEFINED_TABLE_SQLSTATE = "42P01"
+_UNDEFINED_COLUMN_SQLSTATE = "42703"
+# "Also touched": rows read, and catalog repositories shown, per session.
+_SESSION_REPOS_SCAN = 60
+_SESSION_REPOS_SHOWN = 20
 # Scan this many raw events when fact tables are empty. Touches are
 # capped separately at the caller ``limit`` (default 8000). Keep this
 # small: a 12k JSONB scan stalled the API and the frontend proxy
@@ -643,7 +502,7 @@ def _is_undefined_table(exc: BaseException) -> bool:
 # per-session rollup and a subagent child count without ambiguity. Every
 # predicate the callers append must therefore be ``s.``-qualified.
 _SESSION_SUMMARY_COLUMNS = (
-    "s.id, s.tool, s.external_session_id, s.started_at, s.last_event_at, "
+    "s.id, s.user_id, s.tool, s.external_session_id, s.started_at, s.last_event_at, "
     "s.cwd, s.repo_owner, s.repo_name, s.branch, s.kind, s.nick, "
     "s.parent_external_id, s.first_prompt_preview, s.github_issue"
 )
@@ -670,6 +529,55 @@ _HAS_ERRORS_CLAUSE = (
 )
 
 
+def repo_key_clause(
+    alias: str, repo_key: str, *, with_extras: bool = True
+) -> tuple[str, list[Any]]:
+    """Session ``alias`` is in the repository facet ``repo_key``, and its args.
+
+    In it means: its own repository or a ``telemetry_session_repos`` row
+    (any role, any source) names that repository. A key that is a catalog
+    repository (:mod:`neura.telemetry.repo_catalog`) matches every spelling
+    telemetry uses for it — aliases, worktree containers — so the list
+    agrees with the facet that offered the key. Any other key (a link from
+    before the catalog) matches its stored spelling exactly.
+    """
+    ref = canonicalize(None, repo_key)
+    if ref is None:
+        own, own_args = f"{alias}.repo_name = %s", [repo_key]
+        extra = (
+            f"{alias}.id IN (SELECT session_id FROM telemetry_session_repos WHERE repo_name = %s)"
+        )
+        extra_args: list[Any] = [repo_key]
+    else:
+        own, own_args = matches_repo_sql(f"{alias}.repo_name", ref), []
+        extra = (
+            f"{alias}.id IN (SELECT rk.session_id FROM telemetry_session_repos rk "
+            f"WHERE {matches_repo_sql('rk.repo_name', ref)})"
+        )
+        extra_args = []
+    if not with_extras:
+        return own, own_args
+    return f"({own} OR {extra})", [*own_args, *extra_args]
+
+
+def unattributed_clause(alias: str) -> str:
+    """Session ``alias`` belongs to the "unattributed" (``__none__``) facet.
+
+    No repository, or one the catalog does not list (``workspace``, a
+    scratch directory): the facets show neither as a repository.
+    """
+    return f"NOT {is_canonical_sql(f'{alias}.repo_name')}"
+
+
+#: A workflow run (``kind = 'workflow_run'``) is a workflow script's run
+#: record — a Claude ``wf_<id>`` journal, a Grok workflow state — not a
+#: conversation anyone had, so it is never a top-level row of the rolled-up
+#: list. Its parent probe is deliberately *not* narrowed the same way: the
+#: agents a run spawned fold under it and stay out of the top level with it.
+#: "Show subagent runs" (``roll_up_children=False``) lists all of them.
+_NOT_WORKFLOW_RUN = "s.kind IS DISTINCT FROM 'workflow_run'"
+
+
 def _roll_up_children_clause(
     *,
     repo_name: str | None = None,
@@ -682,6 +590,9 @@ def _roll_up_children_clause(
     with_facts: bool = True,
 ) -> tuple[str, list[Any]]:
     """Keep only rows the list should show at top level, plus their args.
+
+    Workflow runs never are (:data:`_NOT_WORKFLOW_RUN`); the rest of this
+    docstring is about everything else.
 
     "Top level" is not simply "has no parent". A child must stay in the
     list whenever its parent would *not* itself be listed — otherwise the
@@ -733,29 +644,26 @@ def _roll_up_children_clause(
     args: list[Any] = ["memory:%"]
     if repo_key_sql is not None:
         # Same two shapes the bound branch below emits, chosen per row by
-        # whether the counted key is the ``__none__`` bucket.
+        # whether the counted key is the ``__none__`` bucket. The key is a
+        # catalog name (or NULL), so the parent's names are compared as
+        # catalog names too.
+        own = f"{canonical_name_sql('p.repo_name')} = {repo_key_sql}"
         in_repo = (
-            "(p.repo_name = {key} OR p.id IN ("
-            "SELECT session_id FROM telemetry_session_repos WHERE repo_name = {key}))"
+            f"({own} OR EXISTS (SELECT 1 FROM telemetry_session_repos pr "
+            f"WHERE pr.session_id = p.id "
+            f"AND {canonical_name_sql('pr.repo_name')} = {repo_key_sql}))"
             if with_extras
-            else "p.repo_name = {key}"
-        ).format(key=repo_key_sql)
+            else own
+        )
         parts.append(
-            f"(CASE WHEN {repo_key_sql} IS NULL THEN p.repo_name IS NULL ELSE {in_repo} END)"
+            f"(CASE WHEN {repo_key_sql} IS NULL THEN {unattributed_clause('p')} ELSE {in_repo} END)"
         )
     elif repo_name_is_null:
-        parts.append("p.repo_name IS NULL")
+        parts.append(unattributed_clause("p"))
     elif repo_name is not None:
-        if with_extras:
-            parts.append(
-                "(p.repo_name = %s OR p.id IN ("
-                "SELECT session_id FROM telemetry_session_repos WHERE repo_name = %s"
-                "))"
-            )
-            args.extend([repo_name, repo_name])
-        else:
-            parts.append("p.repo_name = %s")
-            args.append(repo_name)
+        clause, clause_args = repo_key_clause("p", repo_name, with_extras=with_extras)
+        parts.append(clause)
+        args.extend(clause_args)
     if since is not None:
         parts.append("p.last_event_at >= %s")
         args.append(since)
@@ -769,8 +677,8 @@ def _roll_up_children_clause(
     if has_issue_ref:
         parts.append("p.github_issue IS NOT NULL")
     clause = (
-        "(s.parent_external_id IS NULL OR NOT EXISTS ("
-        "SELECT 1 FROM telemetry_sessions p WHERE " + " AND ".join(parts) + "))"
+        f"({_NOT_WORKFLOW_RUN} AND (s.parent_external_id IS NULL OR NOT EXISTS ("
+        "SELECT 1 FROM telemetry_sessions p WHERE " + " AND ".join(parts) + ")))"
     )
     return clause, args
 
@@ -1219,6 +1127,56 @@ class TelemetrySessionRepository(BaseRepository):
         )
         return _decode_session_row(rows[0]) if rows else None
 
+    async def list_session_repos(self, session_id: str) -> list[dict]:
+        """Every ``telemetry_session_repos`` row of a session except its own repo.
+
+        The "also touched" list of the session header: ``extra`` rows (a path
+        prefix the session worked under) and ``secondary`` rows (the jev
+        repository attribution, telemetry migration 028, with its
+        ``confidence``). The session's own ``repo_name`` is left out — it is
+        the header's repository already. Deterministic rows sort before
+        ``jev`` ones, then by confidence. Only catalog repositories are listed
+        (:mod:`neura.telemetry.repo_catalog`), each once under its catalog
+        name: a row under another spelling of the session's own repository,
+        or naming no repository at all (``can``, ``workspace``), is left out.
+        A database without migration 011 / 028 yields ``[]``.
+        """
+        sql = (
+            "SELECT r.repo_owner, r.repo_name, r.role, r.source, {confidence} AS confidence, "
+            "       s.repo_name AS own_name "
+            "FROM telemetry_session_repos r JOIN telemetry_sessions s ON s.id = r.session_id "
+            "WHERE r.session_id = %s AND r.role <> 'primary' "
+            "  AND r.repo_name IS DISTINCT FROM s.repo_name "
+            "ORDER BY (r.source = %s), {confidence} DESC NULLS LAST, r.repo_name "
+            f"LIMIT {_SESSION_REPOS_SCAN}"
+        )
+        try:
+            rows = await self._execute(
+                sql.format(confidence="r.confidence"), (session_id, REPO_SOURCE_JEV)
+            )
+        except Exception as exc:
+            if _is_undefined_table(exc):
+                return []
+            if getattr(exc, "sqlstate", None) != _UNDEFINED_COLUMN_SQLSTATE:
+                raise
+            # Migration 011 without 028: no confidence column, no jev rows.
+            rows = await self._execute(
+                sql.format(confidence="NULL::real"), (session_id, REPO_SOURCE_JEV)
+            )
+        out: list[dict] = []
+        seen: set[str] = set()
+        for row in rows:
+            ref = canonicalize(row.get("repo_owner"), row["repo_name"])
+            own = canonicalize(None, row.get("own_name"))
+            if ref is None or ref.key in seen or (own is not None and own.key == ref.key):
+                continue
+            seen.add(ref.key)
+            item = {k: v for k, v in dict(row).items() if k != "own_name"}
+            item["repo_owner"] = row.get("repo_owner") or ref.owner
+            item["repo_name"] = ref.name
+            out.append(item)
+        return out[:_SESSION_REPOS_SHOWN]
+
     async def get_for_user(self, *, session_id: str, user_id: str) -> dict | None:
         """Authorization-scoped fetch — only returns the row if it belongs to *user_id*."""
         rows = await self._execute(
@@ -1271,6 +1229,38 @@ class TelemetrySessionRepository(BaseRepository):
             if not _is_undefined_table(exc):
                 raise
             rows = await self._execute(sql(with_facts=False), args)
+        return [_decode_session_row(r) for r in rows]
+
+    async def list_summaries_by_ids(self, session_ids: list[str]) -> list[dict]:
+        """Summary rows (plus rollup, child count and hostname) for these ids.
+
+        Unordered and unscoped: the caller already decided these sessions
+        are readable (cross-session search hands over the family roots and
+        matched sessions of one result page). Degrades to the bare row when
+        ``telemetry_fact_sessions`` is absent, like :meth:`list_children`.
+        """
+        ids = sorted({sid for sid in session_ids if sid})
+        if not ids:
+            return []
+
+        def sql(*, with_facts: bool) -> str:
+            columns = f"{_SESSION_SUMMARY_COLUMNS}, d.hostname AS hostname"
+            joins = _CHILD_COUNT_LATERAL
+            if with_facts:
+                columns = f"{columns}, {_SESSION_FACT_COLUMNS}"
+                joins = _FACT_SESSIONS_JOIN + _CHILD_COUNT_LATERAL
+            return (
+                f"SELECT {columns}, c.child_count FROM {self.TABLE} s{joins} "
+                "LEFT JOIN telemetry_devices d ON d.id = s.device_id AND d.user_id = s.user_id "
+                "WHERE s.id = ANY(%s::text[]::uuid[])"
+            )
+
+        try:
+            rows = await self._execute(sql(with_facts=True), (ids,))
+        except Exception as exc:
+            if not _is_undefined_table(exc):
+                raise
+            rows = await self._execute(sql(with_facts=False), (ids,))
         return [_decode_session_row(r) for r in rows]
 
     async def list_file_hotspots(
@@ -1352,12 +1342,12 @@ class TelemetrySessionRepository(BaseRepository):
             clauses.append(f"{alias}.session_id = %s")
             args.append(session_id)
         if repo_name is not None:
+            own, own_args = repo_key_clause("ts", repo_name, with_extras=False)
             clauses.append(
                 f"({alias}.session_id IN ("
-                "SELECT id FROM telemetry_sessions WHERE user_id = %s "
-                "AND repo_name = %s))"
+                f"SELECT ts.id FROM telemetry_sessions ts WHERE ts.user_id = %s AND {own}))"
             )
-            args.extend([user_id, repo_name])
+            args.extend([user_id, *own_args])
         return " AND ".join(clauses), args
 
     async def _space_from_knowledge_touch(
@@ -1455,8 +1445,9 @@ class TelemetrySessionRepository(BaseRepository):
             clauses.append("e.session_id = %s")
             args.append(session_id)
         if repo_name is not None:
-            clauses.append("s.repo_name = %s")
-            args.append(repo_name)
+            own, own_args = repo_key_clause("s", repo_name, with_extras=False)
+            clauses.append(own)
+            args.extend(own_args)
         scan_cap = min(max(limit, 400), _SPACE_EVENT_SCAN_CAP)
         args.append(scan_cap)
         try:
@@ -1627,7 +1618,7 @@ class TelemetrySessionRepository(BaseRepository):
     async def list_for_user(
         self,
         *,
-        user_id: str,
+        user_id: str | None,
         tool: str | None = None,
         repo_name: str | None = None,
         repo_name_is_null: bool = False,
@@ -1672,23 +1663,28 @@ class TelemetrySessionRepository(BaseRepository):
         * ``has_errors=True`` — hook blocks, tool denials or a detected
           stuck loop.
         * ``has_issue_ref=True`` — only sessions with a GitHub issue ref.
+
+        ``user_id=None`` lists the whole team's sessions (transcripts are
+        team-readable, D2); a value narrows to that owner. The roll-up
+        probe stays per-owner either way — a parent is always its child's
+        own user's session.
         """
 
         def build(*, with_facts: bool) -> tuple[str, tuple[Any, ...]]:
-            clauses = ["s.user_id = %s", "s.external_session_id NOT LIKE %s"]
-            args: list[Any] = [user_id, "memory:%"]
+            clauses = ["s.external_session_id NOT LIKE %s"]
+            args: list[Any] = ["memory:%"]
+            if user_id is not None:
+                clauses.insert(0, "s.user_id = %s")
+                args.insert(0, user_id)
             if tool is not None:
                 clauses.append("s.tool = %s")
                 args.append(tool)
             if repo_name_is_null:
-                clauses.append("s.repo_name IS NULL")
+                clauses.append(unattributed_clause("s"))
             elif repo_name is not None:
-                clauses.append(
-                    "(s.repo_name = %s OR s.id IN ("
-                    "SELECT session_id FROM telemetry_session_repos WHERE repo_name = %s"
-                    "))"
-                )
-                args.extend([repo_name, repo_name])
+                clause, clause_args = repo_key_clause("s", repo_name)
+                clauses.append(clause)
+                args.extend(clause_args)
             if roll_up_children:
                 # Mirrors every other facet onto the parent probe, so a
                 # child is rolled up only when its parent would itself be
@@ -1770,7 +1766,7 @@ class TelemetrySessionRepository(BaseRepository):
     async def _list_for_user_scalar(
         self,
         *,
-        user_id: str,
+        user_id: str | None,
         tool: str | None,
         repo_name: str,
         before_last_event_at: datetime | None,
@@ -1795,12 +1791,12 @@ class TelemetrySessionRepository(BaseRepository):
         """
 
         def build(*, with_facts: bool) -> tuple[str, tuple[Any, ...]]:
-            clauses = [
-                "s.user_id = %s",
-                "s.repo_name = %s",
-                "s.external_session_id NOT LIKE %s",
-            ]
-            args: list[Any] = [user_id, repo_name, "memory:%"]
+            own, own_args = repo_key_clause("s", repo_name, with_extras=False)
+            clauses = [own, "s.external_session_id NOT LIKE %s"]
+            args: list[Any] = [*own_args, "memory:%"]
+            if user_id is not None:
+                clauses.insert(0, "s.user_id = %s")
+                args.insert(0, user_id)
             if tool is not None:
                 clauses.append("s.tool = %s")
                 args.append(tool)
@@ -1849,7 +1845,7 @@ class TelemetrySessionRepository(BaseRepository):
             rows = await self._execute(sql, args)
         return [_decode_session_row(r) for r in rows]
 
-    async def list_repos_for_user(self, *, user_id: str) -> list[dict]:
+    async def list_repos_for_user(self, *, user_id: str | None) -> list[dict]:
         """Return a per-repo rollup of the user's sessions (NEURA-656).
 
         One row per ``repo_name`` with the session count, most recent
@@ -1875,7 +1871,9 @@ class TelemetrySessionRepository(BaseRepository):
         sits above. ``session_count`` is every session in the repo;
         ``root_session_count`` counts only the rows a rolled-up list
         actually renders — the same ``parent_external_id IS NULL OR NOT
-        EXISTS(parent)`` predicate ``list_for_user`` applies. Without it
+        EXISTS(parent)`` predicate ``list_for_user`` applies, workflow runs
+        excluded with it (Claude ``wf_`` journals carry no repository and
+        would otherwise inflate "Unattributed"). Without it
         a repo whose newest fifteen sessions are subagent runs under one
         parent advertised "705 sessions" above a list that could never
         reach 705 rows. ``memory:`` sessions are excluded from both, as
@@ -1893,78 +1891,79 @@ class TelemetrySessionRepository(BaseRepository):
         everywhere, so the rail printed "Unattributed 0" over a list that
         then rendered fifteen rows. One predicate, two call sites: see
         ``repo_key_sql`` on :func:`_roll_up_children_clause`.
+
+        ``user_id=None`` rolls up the whole team's sessions (the team scope
+        of ``GET /sessions``); a value narrows to that owner.
         """
+        owner_sql = "ss.user_id = %s AND " if user_id is not None else ""
+        owner_args: tuple[Any, ...] = (user_id,) if user_id is not None else ()
         # No facets — an unfiltered rollup asks only "was this parent
         # ingested, and is it not a memory row" — except the repo, which is
         # mirrored per row because each union half counts a different key.
-        primary_root_expr, is_root_args = _roll_up_children_clause(repo_key_sql="s.repo_name")
-        extras_root_expr, _ = _roll_up_children_clause(repo_key_sql="r.repo_name")
-        extras_sql = (
-            "SELECT repo_key, COUNT(*)::int AS session_count, "
-            "       COUNT(*) FILTER (WHERE is_root)::int AS root_session_count, "
-            "       MAX(last_event_at) AS last_event_at, "
-            "       ARRAY_AGG(DISTINCT tool) AS tools, "
-            "       BOOL_OR(is_primary) AS is_primary "
-            "FROM ("
-            "  SELECT COALESCE(s.repo_name, '__none__') AS repo_key, "
-            "         s.last_event_at, s.tool, s.id, TRUE AS is_primary, "
-            f"         {primary_root_expr} AS is_root "
-            f"  FROM {self.TABLE} s "
-            "  WHERE s.user_id = %s AND s.external_session_id NOT LIKE %s "
-            "  UNION "
-            "  SELECT r.repo_name AS repo_key, s.last_event_at, s.tool, s.id, "
-            "         FALSE AS is_primary, "
-            f"         {extras_root_expr} AS is_root "
+        # The key is computed once per row (the catalog name, NULL for the
+        # ``__none__`` bucket) in the inner query; the probe reads it as
+        # ``s.repo_key``, and ``s`` there is the keyed row.
+        root_expr, root_args = _roll_up_children_clause(repo_key_sql="s.repo_key")
+        primary_half = (
+            f"  SELECT {canonical_name_sql('ss.repo_name')} AS repo_key, ss.last_event_at, "
+            "         ss.tool, ss.id, ss.user_id, ss.parent_external_id, ss.kind, "
+            "         TRUE AS is_primary "
+            f"  FROM {self.TABLE} ss "
+            f"  WHERE {owner_sql}ss.external_session_id NOT LIKE %s "
+        )
+        extras_half = (
+            f"  SELECT {canonical_name_sql('r.repo_name')} AS repo_key, ss.last_event_at, "
+            "         ss.tool, ss.id, ss.user_id, ss.parent_external_id, ss.kind, "
+            "         FALSE AS is_primary "
             "  FROM telemetry_session_repos r "
-            f"  JOIN {self.TABLE} s ON s.id = r.session_id "
-            "  WHERE s.user_id = %s AND s.external_session_id NOT LIKE %s "
-            "    AND r.role = 'extra'"
-            ") x "
-            "GROUP BY repo_key "
-            "ORDER BY MAX(last_event_at) DESC NULLS LAST"
+            f"  JOIN {self.TABLE} ss ON ss.id = r.session_id "
+            f"  WHERE {owner_sql}ss.external_session_id NOT LIKE %s "
+            # Every non-primary row — ``extra`` (a path prefix) and
+            # ``secondary`` (jev) alike — so a multi-repo session counts
+            # under each repo it worked in; a row naming no catalog
+            # repository counts nowhere (the session is counted by its own
+            # repo already). Not the session's own repo again: UNION would
+            # keep both when ``is_primary`` differs.
+            "    AND r.role <> 'primary' "
+            f"    AND {is_canonical_sql('r.repo_name')} "
+            f"    AND {canonical_name_sql('r.repo_name')} "
+            f"        IS DISTINCT FROM {canonical_name_sql('ss.repo_name')} "
         )
-        # Placeholders are numbered in textual order, so each half
-        # contributes its own copy of the probe's args before its WHERE.
-        extras_args = (
-            *is_root_args,
-            user_id,
-            "memory:%",
-            *is_root_args,
-            user_id,
-            "memory:%",
-        )
+
+        def rollup(halves: str) -> str:
+            return (
+                "SELECT COALESCE(repo_key, '__none__') AS repo_key, "
+                "       COUNT(*)::int AS session_count, "
+                "       COUNT(*) FILTER (WHERE is_root)::int AS root_session_count, "
+                "       MAX(last_event_at) AS last_event_at, "
+                "       ARRAY_AGG(DISTINCT tool) AS tools, "
+                "       BOOL_OR(is_primary) AS is_primary "
+                "FROM ("
+                "  SELECT s.repo_key, s.last_event_at, s.tool, s.is_primary, "
+                f"         {root_expr} AS is_root "
+                f"  FROM ({halves}) s"
+                ") x "
+                "GROUP BY 1 "
+                "ORDER BY MAX(last_event_at) DESC NULLS LAST"
+            )
+
         try:
-            rows = await self._execute(extras_sql, extras_args)
+            rows = await self._execute(
+                rollup(f"{primary_half} UNION {extras_half}"),
+                # Placeholders bind in textual order: the probe in the
+                # select list comes before the halves in the FROM.
+                (*root_args, *owner_args, "memory:%", *owner_args, "memory:%"),
+            )
         except Exception as exc:
             if not _is_undefined_table(exc):
                 raise
             # No ``telemetry_session_repos`` table → no extras exist, so
-            # every key in this fallback is a primary ``repo_name`` and the
-            # repo mirror must not reference the missing table either.
-            # Same two-level shape as the extras query rather than a
-            # ``FILTER`` over the correlated probe directly: ``is_root`` is
-            # projected once per row in the inner SELECT, then aggregated
-            # as a plain boolean column.
-            is_root_expr, is_root_args = _roll_up_children_clause(
-                repo_key_sql="s.repo_name", with_extras=False
+            # every key in this fallback is a session's own repository and
+            # the repo mirror must not reference the missing table either.
+            root_expr, root_args = _roll_up_children_clause(
+                repo_key_sql="s.repo_key", with_extras=False
             )
-            rows = await self._execute(
-                "SELECT repo_key, COUNT(*)::int AS session_count, "
-                "       COUNT(*) FILTER (WHERE is_root)::int AS root_session_count, "
-                "       MAX(last_event_at) AS last_event_at, "
-                "       ARRAY_AGG(DISTINCT tool) AS tools, "
-                "       TRUE AS is_primary "
-                "FROM ("
-                "  SELECT COALESCE(s.repo_name, '__none__') AS repo_key, "
-                "         s.last_event_at, s.tool, "
-                f"         {is_root_expr} AS is_root "
-                f"  FROM {self.TABLE} s "
-                "  WHERE s.user_id = %s AND s.external_session_id NOT LIKE %s"
-                ") x "
-                "GROUP BY repo_key "
-                "ORDER BY MAX(last_event_at) DESC NULLS LAST",
-                (*is_root_args, user_id, "memory:%"),
-            )
+            rows = await self._execute(rollup(primary_half), (*root_args, *owner_args, "memory:%"))
         return [dict(r) for r in rows]
 
 
@@ -2075,6 +2074,11 @@ class TelemetryEventRepository(BaseRepository):
             await self._execute("TRUNCATE telemetry_fact_knowledge_touch CASCADE")
         with contextlib.suppress(Exception):
             await self._execute("TRUNCATE telemetry_session_repos CASCADE")
+        # Migration 029's audit rows name sessions by id with no foreign key,
+        # so the cascade above does not reach them; they are meaningless once
+        # the sessions are gone.
+        with contextlib.suppress(Exception):
+            await self._execute("TRUNCATE telemetry_session_kind_corrections")
 
     async def insert_batch(self, events: list[EventInput]) -> BatchResult:
         """Insert a batch and return ``BatchResult``.
@@ -2331,10 +2335,30 @@ class TelemetryEventRepository(BaseRepository):
                 # ``/home/dev/code`` batch would leave ``cwd_heuristic`` on
                 # the row and lock out the ``file_paths`` fallback below.
                 incoming_rank = repo_source_rank(incoming_source) if repo_name else 0
+                # A launch-directory guess that names no catalog repository
+                # (``workspace``) is exactly what jev's answer replaced: it
+                # makes no claim on a jev row (the job would only re-infer
+                # it), nor on a catalog ``file_paths`` row — the touched
+                # path that replaced jev's answer, which the guess would
+                # otherwise take back on the next batch. Git's own answers
+                # still win, catalog or not.
+                if (
+                    incoming_rank
+                    and incoming_source == REPO_SOURCE_CWD
+                    and canonicalize(None, repo_name) is None
+                    and (
+                        session_source == REPO_SOURCE_JEV
+                        or (
+                            session_source == REPO_SOURCE_FILE_PATHS
+                            and canonicalize(session_owner, session_repo) is not None
+                        )
+                    )
+                ):
+                    incoming_rank = 0
                 effective_branch = branch_value or derived_branch
                 # Every SET expression reads the pre-update row, so the rank
                 # comparison is the same one for all three repo columns and
-                # they move together. ``o`` is the pre-update ``repo_name``,
+                # they move together. ``o`` is the pre-update name and source,
                 # returned so the fan-out row is only re-synced on a change.
                 #
                 # Cast every bound text value. Catchup batches often have
@@ -2356,11 +2380,12 @@ class TelemetryEventRepository(BaseRepository):
                     "  repo_source = CASE "
                     f"    WHEN %s::int > {_REPO_SOURCE_RANK_SQL} THEN %s::text "
                     "    ELSE repo_source END "
-                    "FROM (SELECT repo_name AS old_repo_name "
+                    "FROM (SELECT repo_name AS old_repo_name, repo_source AS old_repo_source "
                     "      FROM telemetry_sessions WHERE id = %s) o "
                     "WHERE telemetry_sessions.id = %s "
                     "RETURNING telemetry_sessions.repo_name, telemetry_sessions.repo_owner, "
-                    "          telemetry_sessions.repo_source, o.old_repo_name",
+                    "          telemetry_sessions.repo_source, o.old_repo_name, "
+                    "          o.old_repo_source",
                     (
                         cwd_value,
                         incoming_rank,
@@ -2377,7 +2402,17 @@ class TelemetryEventRepository(BaseRepository):
                     ),
                 )
                 enriched = await cur.fetchone()
-                if enriched and enriched["repo_name"] != enriched["old_repo_name"]:
+                # Evidence confirming jev's own repo (X -> X) is still a
+                # change: the ``primary`` row must lose its ``jev`` source, or
+                # the next re-inference drops it, and facts jev never stamped
+                # need the now-deterministic name.
+                if enriched and (
+                    enriched["repo_name"] != enriched["old_repo_name"]
+                    or (
+                        enriched.get("old_repo_source") == REPO_SOURCE_JEV
+                        and enriched.get("repo_source") != REPO_SOURCE_JEV
+                    )
+                ):
                     await _sync_primary_session_repo_on_cursor(cur, session_id)
                     if (
                         has_prior_events
@@ -2444,6 +2479,7 @@ class TelemetryEventRepository(BaseRepository):
             # ------------------------------------------------------------
             derived_facts: list[FactEvent] = []
             derivation_failures = 0
+            stamp_repo: str | None = None
             if inserted_rows:
                 key_to_event_id = {row["idempotency_key"]: row["id"] for row in inserted_rows}
                 accepted_events = [ev for ev in new_events if ev.idempotency_key in key_to_event_id]
@@ -2467,9 +2503,14 @@ class TelemetryEventRepository(BaseRepository):
                 verified_identities = {
                     (r.repo_owner, r.repo_name) for r in git_context_roots if r.repo_name
                 }
-                replaceable_slot = session_repo is None or (
-                    session_source == REPO_SOURCE_FILE_PATHS
-                    and (session_owner, session_repo) not in verified_identities
+                # A ``jev`` reading is replaceable by any evidence at all.
+                replaceable_slot = (
+                    session_repo is None
+                    or session_source == REPO_SOURCE_JEV
+                    or (
+                        session_source == REPO_SOURCE_FILE_PATHS
+                        and (session_owner, session_repo) not in verified_identities
+                    )
                 )
                 if (
                     replaceable_slot
@@ -2498,8 +2539,12 @@ class TelemetryEventRepository(BaseRepository):
                             "WHERE id = %s "
                             f"  AND {repo_source_rank(REPO_SOURCE_FILE_PATHS) + 1} "
                             f"      > {_REPO_SOURCE_RANK_SQL} "
-                            "  AND (repo_owner, repo_name) "
-                            "      IS DISTINCT FROM (%s::text, %s::text)",
+                            # A ``jev`` reading of the same repo is still
+                            # replaced: git just verified it, so it becomes
+                            # evidence and the facts get stamped.
+                            "  AND ((repo_owner, repo_name) "
+                            "      IS DISTINCT FROM (%s::text, %s::text) "
+                            "    OR repo_source = %s::text)",
                             (
                                 touched_match.repo_owner,
                                 touched_match.repo_name,
@@ -2507,23 +2552,33 @@ class TelemetryEventRepository(BaseRepository):
                                 session_id,
                                 touched_match.repo_owner,
                                 touched_match.repo_name,
+                                REPO_SOURCE_JEV,
                             ),
                         )
                         if cur.rowcount:
                             replaced = session_repo is not None
                             session_repo = touched_match.repo_name
+                            session_source = REPO_SOURCE_FILE_PATHS
                             await _sync_primary_session_repo_on_cursor(cur, session_id)
                             if replaced or has_prior_events:
                                 await _restamp_prior_facts_on_cursor(
                                     cur, session_id=session_id, repo_name=touched_match.repo_name
                                 )
 
-                if session_repo is None:
+                if session_repo is None or session_source == REPO_SOURCE_JEV:
                     fp_owner, fp_name = self._repo_from_touched_paths(
                         accepted_events,
                         provider=session_provider,
                         cwd=session_cwd,
                     )
+                    # Same rule as the cwd guess above: a touched-path name
+                    # outside the catalog does not displace a jev answer.
+                    if (
+                        fp_name
+                        and session_source == REPO_SOURCE_JEV
+                        and canonicalize(fp_owner, fp_name) is None
+                    ):
+                        fp_name = None
                     if fp_name:
                         await cur.execute(
                             "UPDATE telemetry_sessions SET "
@@ -2536,21 +2591,37 @@ class TelemetryEventRepository(BaseRepository):
                             # Re-checked under the row lock rather than
                             # trusted from the local variable: a concurrent
                             # batch may have landed a real cwd in between.
-                            f"WHERE id = %s AND repo_name IS NULL "
+                            # Empty, or a ``jev`` reading — the only stored
+                            # value ranked below ``file_paths``.
+                            f"WHERE id = %s AND (repo_name IS NULL OR repo_source = %s) "
                             f"  AND {repo_source_rank(REPO_SOURCE_FILE_PATHS)} "
                             f"      > {_REPO_SOURCE_RANK_SQL}",
-                            (fp_owner, fp_name, REPO_SOURCE_FILE_PATHS, session_id),
+                            (
+                                fp_owner,
+                                fp_name,
+                                REPO_SOURCE_FILE_PATHS,
+                                session_id,
+                                REPO_SOURCE_JEV,
+                            ),
                         )
                         if cur.rowcount:
                             session_repo = fp_name
+                            session_source = REPO_SOURCE_FILE_PATHS
                             await _sync_primary_session_repo_on_cursor(cur, session_id)
+
+                # A ``jev`` reading is never copied onto facts or touches: the
+                # job re-infers it (or clears it) without restamping them, and
+                # a touch namespaced with jev's guess would read back as
+                # evidence for that guess. Replacing it later is then just the
+                # NULL-replacement case above.
+                stamp_repo = None if session_source == REPO_SOURCE_JEV else session_repo
 
                 derived_facts, derivation_failures = await self._derive_and_insert_fact_events(
                     cur,
                     session_id=session_id,
                     user_id=session_user_id,
                     provider=session_provider,
-                    repo_name=session_repo,
+                    repo_name=stamp_repo,
                     branch=session_branch,
                     accepted_events=accepted_events,
                     key_to_event_id=key_to_event_id,
@@ -2563,7 +2634,7 @@ class TelemetryEventRepository(BaseRepository):
                     session_id=session_id,
                     user_id=session_user_id,
                     provider=session_provider,
-                    repo_name=session_repo,
+                    repo_name=stamp_repo,
                     cwd=session_cwd,
                     accepted_events=accepted_events,
                     key_to_event_id=key_to_event_id,
@@ -2583,7 +2654,7 @@ class TelemetryEventRepository(BaseRepository):
                     session_id=session_id,
                     user_id=session_user_id,
                     provider=session_provider,
-                    repo_name=session_repo,
+                    repo_name=stamp_repo,
                     branch=session_branch,
                     started_at=session_started_at,
                     derived_facts=derived_facts,
@@ -2921,12 +2992,21 @@ class TelemetryEventRepository(BaseRepository):
                     "ON CONFLICT (session_id, repo_name) DO UPDATE SET "
                     "  role = CASE "
                     "    WHEN telemetry_session_repos.role = 'primary' THEN 'primary' "
+                    "    WHEN telemetry_session_repos.source = %s THEN 'extra' "
                     "    ELSE telemetry_session_repos.role END, "
                     "  repo_owner = CASE "
                     "    WHEN telemetry_session_repos.repo_owner <> '' "
                     "    THEN telemetry_session_repos.repo_owner "
-                    "    ELSE EXCLUDED.repo_owner END",
-                    (session_id, key[0], repo),
+                    "    ELSE EXCLUDED.repo_owner END, "
+                    # A ``jev`` secondary is the model's reading of a repo
+                    # this path now proves: the observation takes the row.
+                    # (A ``jev`` primary stays the session's own row; the
+                    # rank arbitration on ``telemetry_sessions`` replaces it.)
+                    "  source = CASE "
+                    "    WHEN telemetry_session_repos.source = %s "
+                    "     AND telemetry_session_repos.role <> 'primary' THEN EXCLUDED.source "
+                    "    ELSE telemetry_session_repos.source END",
+                    (session_id, key[0], repo, REPO_SOURCE_JEV, REPO_SOURCE_JEV),
                 )
             except Exception:
                 await cur.execute("ROLLBACK TO SAVEPOINT telemetry_session_repo_extra")
@@ -3526,232 +3606,3 @@ class TelemetryEventRepository(BaseRepository):
             )
             await cur.execute(query, args)
             return await cur.fetchall()
-
-    async def search_messages_for_user(
-        self,
-        *,
-        user_id: str,
-        query: str,
-        before_last_event_at: datetime | None = None,
-        before_id: str | None = None,
-        since: datetime | None = None,
-        limit: int = 50,
-        body_scan_timeout_ms: int = MESSAGE_SEARCH_BODY_TIMEOUT_MS,
-    ) -> MessageSearchResult:
-        """Find sessions whose user/assistant messages contain ``query``.
-
-        One row per matching session (the first matching message by
-        ``seq``), newest session activity first. Tool calls and system
-        prompts are out of scope — only ``user_message`` /
-        ``assistant_message`` text bodies are searched.
-
-        Fast path: ``telemetry_sessions.first_prompt_preview ILIKE``
-        (all-time). Event-body scan runs when ``since`` is set AND the
-        preview path returned fewer than ``limit`` rows. The body scan
-        starts from ``telemetry_sessions`` (indexed by user + recency)
-        so it does not seq-scan the events hypertable. A statement
-        timeout aborts a slow scan and returns preview hits rather
-        than hanging the MCP tool.
-        """
-        needle = query.strip()
-        if len(needle) < 2:
-            return MessageSearchResult(rows=[], body_scan="skipped")
-
-        pattern = _ilike_contains_pattern(needle)
-        preview_clauses = [
-            "s.user_id = %s",
-            "s.external_session_id NOT LIKE %s",
-            "s.first_prompt_preview ILIKE %s ESCAPE '\\'",
-        ]
-        preview_args: list[Any] = [user_id, "memory:%", pattern]
-        if before_last_event_at is not None and before_id is not None:
-            preview_clauses.append("(s.last_event_at, s.id) < (%s, %s)")
-            preview_args.extend([before_last_event_at, before_id])
-        preview_args.append(limit)
-        preview_rows = await self._execute(
-            "SELECT s.id, s.tool, s.external_session_id, s.started_at, "
-            "s.last_event_at, s.cwd, s.repo_owner, s.repo_name, s.branch, "
-            "s.kind, s.nick, s.parent_external_id, s.first_prompt_preview, "
-            "d.hostname AS hostname, "
-            "NULL::uuid AS event_id, 0 AS seq, 'user_message' AS event_type, "
-            "s.started_at AS occurred_at, s.first_prompt_preview AS message_text, "
-            "1 AS match_count "
-            "FROM telemetry_sessions s "
-            "LEFT JOIN telemetry_devices d "
-            "  ON d.id = s.device_id AND d.user_id = s.user_id "
-            f"WHERE {' AND '.join(preview_clauses)} "
-            "ORDER BY s.last_event_at DESC NULLS LAST, s.id DESC "
-            "LIMIT %s",
-            tuple(preview_args),
-        )
-
-        event_rows: list[Any] = []
-        body_scan = "skipped"
-        if since is not None and len(preview_rows) < limit:
-            body_scan = "complete"
-            type_placeholders = ", ".join(["%s"] * len(_MESSAGE_EVENT_TYPES))
-            event_clauses = [
-                "s.user_id = %s",
-                "s.external_session_id NOT LIKE %s",
-                f"e.type IN ({type_placeholders})",
-                "msg.message_text ILIKE %s ESCAPE '\\'",
-                "s.last_event_at >= %s",
-                "e.occurred_at >= %s",
-            ]
-            event_args: list[Any] = [
-                user_id,
-                "memory:%",
-                *_MESSAGE_EVENT_TYPES,
-                pattern,
-                since,
-                since,
-            ]
-            if preview_rows:
-                id_placeholders = ", ".join(["%s"] * len(preview_rows))
-                event_clauses.append(f"s.id NOT IN ({id_placeholders})")
-                event_args.extend(str(r["id"]) for r in preview_rows)
-            if before_last_event_at is not None and before_id is not None:
-                event_clauses.append("(s.last_event_at, s.id) < (%s, %s)")
-                event_args.extend([before_last_event_at, before_id])
-            event_args.append(limit)
-            # Session-first: ``ix_telemetry_sessions_user_last_event`` then
-            # ``ix_telemetry_events_session_seq``. Do not scan events first.
-            event_sql = (
-                "SELECT * FROM ("
-                "SELECT DISTINCT ON (s.id) "
-                "s.id, s.tool, s.external_session_id, s.started_at, "
-                "s.last_event_at, s.cwd, s.repo_owner, s.repo_name, s.branch, "
-                "s.kind, s.nick, s.parent_external_id, s.first_prompt_preview, "
-                "d.hostname AS hostname, "
-                "e.id AS event_id, e.seq, e.type AS event_type, e.occurred_at, "
-                "msg.message_text, "
-                "COUNT(*) OVER (PARTITION BY s.id) AS match_count "
-                "FROM telemetry_sessions s "
-                "JOIN telemetry_events e ON e.session_id = s.id "
-                "LEFT JOIN telemetry_devices d "
-                "  ON d.id = s.device_id AND d.user_id = s.user_id "
-                f"{_MESSAGE_TEXT_LATERAL} "
-                f"WHERE {' AND '.join(event_clauses)} "
-                "ORDER BY s.id, e.seq ASC"
-                ") hits ORDER BY last_event_at DESC NULLS LAST, id DESC LIMIT %s"
-            )
-            try:
-                event_rows = await self._execute_timed(
-                    event_sql,
-                    tuple(event_args),
-                    timeout_ms=body_scan_timeout_ms,
-                )
-            except Exception as exc:
-                if not _is_query_canceled(exc):
-                    raise
-                logger.warning(
-                    "telemetry.search.body_scan_timeout",
-                    user_id=user_id,
-                    timeout_ms=body_scan_timeout_ms,
-                )
-                body_scan = "timed_out"
-                event_rows = []
-
-        merged: dict[str, dict] = {}
-        for raw in [*preview_rows, *event_rows]:
-            row = dict(raw)
-            sid = str(row["id"])
-            existing = merged.get(sid)
-            if existing is None or int(row.get("seq") or 0) > int(existing.get("seq") or 0):
-                merged[sid] = row
-        rows = sorted(
-            merged.values(),
-            key=lambda r: (
-                r.get("last_event_at") is not None,
-                r.get("last_event_at") or datetime.min.replace(tzinfo=UTC),
-                str(r["id"]),
-            ),
-            reverse=True,
-        )[:limit]
-        out: list[dict] = []
-        for raw in rows:
-            row = dict(raw)
-            text = row.pop("message_text", "") or ""
-            row["id"] = str(row["id"])
-            row["event_id"] = str(row["event_id"]) if row.get("event_id") else None
-            row["snippet"] = message_snippet(str(text), needle)
-            row["match_count"] = int(row.get("match_count") or 1)
-            out.append(row)
-        return MessageSearchResult(rows=out, body_scan=body_scan)
-
-    async def search_in_session(
-        self,
-        *,
-        session_id: str,
-        query: str,
-        after_seq: int = -1,
-        limit: int = 50,
-        timeout_ms: int = SESSION_SEARCH_TIMEOUT_MS,
-    ) -> SessionSearchResult:
-        """Find events in one session whose serialized payload contains ``query``.
-
-        Matches the *whole* serialized payload — JSON keys included —
-        which is deliberately identical to what the reader's client-side
-        Cmd-F does today over ``JSON.stringify(payload)``. The only
-        difference is that this runs over the untruncated payload
-        instead of the 500-char server-side summary the reader fetches,
-        so a match past that cutoff is findable at all.
-
-        Keyset-paginated on ``seq`` (``after_seq``), ``seq ASC``, so a
-        session with more matches than ``limit`` can be walked. The scan
-        is statement-timeout-bounded exactly like the cross-session body
-        scan; a cancel returns ``scan="timed_out"`` with no rows rather
-        than raising.
-
-        Scoping is the caller's job: this takes a ``session_id`` it
-        trusts, so the route must do its own 404-if-not-owned check
-        first.
-        """
-        needle = query.strip()
-        if len(needle) < 2:
-            return SessionSearchResult(rows=[], scan="skipped")
-
-        lowered = needle.lower()
-        pattern = _ilike_contains_pattern(needle)
-        sql = (
-            "SELECT id, seq, type, occurred_at, "
-            "position(lower(%s) in lower(payload::text)) AS match_pos, "
-            "substring(payload::text from "
-            f"greatest(1, position(lower(%s) in lower(payload::text)) - {_SESSION_SNIPPET_LEAD}) "
-            f"for {_SESSION_SNIPPET_WIDTH}) AS snippet "
-            f"FROM {self.TABLE} "
-            "WHERE session_id = %s AND seq > %s AND payload::text ILIKE %s ESCAPE '\\' "
-            "ORDER BY seq ASC LIMIT %s"
-        )
-        try:
-            raw_rows = await self._execute_timed(
-                sql,
-                (lowered, lowered, session_id, after_seq, pattern, limit),
-                timeout_ms=timeout_ms,
-            )
-        except Exception as exc:
-            if not _is_query_canceled(exc):
-                raise
-            logger.warning(
-                "telemetry.search.session_scan_timeout",
-                session_id=session_id,
-                timeout_ms=timeout_ms,
-            )
-            return SessionSearchResult(rows=[], scan="timed_out")
-
-        out: list[dict] = []
-        for raw in raw_rows:
-            row = dict(raw)
-            match_pos = int(row.pop("match_pos", 0) or 0)
-            snippet, offset, match_length = _session_snippet(
-                str(row.pop("snippet", "") or ""),
-                needle,
-                match_pos=match_pos,
-            )
-            row["id"] = str(row["id"])
-            row["seq"] = int(row["seq"])
-            row["snippet"] = snippet
-            row["snippet_offset"] = offset
-            row["match_length"] = match_length
-            out.append(row)
-        return SessionSearchResult(rows=out, scan="complete")

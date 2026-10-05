@@ -309,13 +309,14 @@ async def test_sessions_rollup_hour_to_day(
     """Two hourly buckets in one day should roll up to one daily row."""
     user_id = f"itest-user-{uuid.uuid4().hex[:8]}"
     try:
-        sid = await _seed_session(pool, user_id=user_id, repo_name="repo-A")
+        # A catalog repository: the repo dimension projects the catalog name.
+        sid = await _seed_session(pool, user_id=user_id, repo_name="repobox")
         # Two events in distinct hours of the same day.
         await _seed_event(
             pool,
             session_id=sid,
             user_id=user_id,
-            repo_name="repo-A",
+            repo_name="repobox",
             occurred_at=datetime(2026, 5, 29, 10, 0, tzinfo=UTC),
             event_type="user_message",
         )
@@ -323,7 +324,7 @@ async def test_sessions_rollup_hour_to_day(
             pool,
             session_id=sid,
             user_id=user_id,
-            repo_name="repo-A",
+            repo_name="repobox",
             occurred_at=datetime(2026, 5, 29, 11, 0, tzinfo=UTC),
             event_type="user_message",
         )
@@ -346,7 +347,7 @@ async def test_sessions_rollup_hour_to_day(
         assert len(rows) == 1
         assert rows[0]["sessions"] == 2
         assert rows[0]["user_id"] == user_id
-        assert rows[0]["repo_name"] == "repo-A"
+        assert rows[0]["repo_name"] == "repobox"
     finally:
         await _cleanup_user(pool, user_id)
 
@@ -629,6 +630,76 @@ async def test_org_scope_returns_every_user(
     finally:
         await _cleanup_user(pool, a_user)
         await _cleanup_user(pool, b_user)
+
+
+@_requires_dsn
+@pytest.mark.asyncio
+async def test_catalog_repo_filter_counts_every_spelling(
+    pool: asyncpg.Pool,
+    repo: TelemetryAggregateRepository,
+) -> None:
+    """Review finding: ``/repos`` offers the catalog name, facts keep ingest's spelling.
+
+    ``platform`` must count facts stamped ``neura-worktrees`` / ``pepper``;
+    a key outside the catalog stays an exact match.
+    """
+    user_id = f"itest-catalog-{uuid.uuid4().hex[:8]}"
+    t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
+    try:
+        for name in ("platform", "neura-worktrees", "pepper", "workspace"):
+            sid = await _seed_session(pool, user_id=user_id, repo_name=name)
+            await _seed_event(
+                pool,
+                session_id=sid,
+                user_id=user_id,
+                repo_name=name,
+                occurred_at=t0,
+                event_type="user_message",
+            )
+        await _refresh_all(pool)
+
+        async def sessions(key: str) -> int:
+            rows, _ = await repo.query(
+                kind="sessions",
+                bucket="hour",
+                from_=t0,
+                to=t0 + timedelta(hours=1),
+                user_id=user_id,
+                repo_name=key,
+                group_by="none",
+                limit=100,
+            )
+            return sum(int(r["sessions"]) for r in rows)
+
+        assert await sessions("platform") == 3
+        assert await sessions("workspace") == 1
+
+        # Review finding: the repo dimension uses the same catalog key as the
+        # filter — one ``platform`` series, and ``workspace`` is unattributed.
+        rows, _ = await repo.query(
+            kind="sessions",
+            bucket="hour",
+            from_=t0,
+            to=t0 + timedelta(hours=1),
+            user_id=user_id,
+            repo_name=None,
+            group_by="repo",
+            limit=100,
+        )
+        assert {r["repo_name"]: int(r["sessions"]) for r in rows} == {"platform": 3, None: 1}
+        rows, _ = await repo.query(
+            kind="sessions",
+            bucket="hour",
+            from_=t0,
+            to=t0 + timedelta(hours=1),
+            user_id=user_id,
+            repo_name="platform",
+            group_by=None,
+            limit=100,
+        )
+        assert [(r["repo_name"], int(r["sessions"])) for r in rows] == [("platform", 3)]
+    finally:
+        await _cleanup_user(pool, user_id)
 
 
 @_requires_dsn

@@ -1,4 +1,11 @@
-"""OpenRouter chat client for Neura chat conversations."""
+"""Streaming chat completions for Neura conversations over the Vercel AI Gateway.
+
+Turns one gateway Chat Completions stream into Neura's typed chat events
+(``message.created`` / ``message.delta`` / ``tool.start`` / ``done`` / ``error``)
+and owns the short non-streaming title summary. The client, request options and
+error normalization live in :mod:`neura.llm.gateway`; the model catalog in
+:mod:`neura.llm.models`.
+"""
 
 from __future__ import annotations
 
@@ -8,15 +15,18 @@ from typing import Annotated, Any, Literal
 from uuid import uuid4
 
 import openai
-from openai import AsyncOpenAI
 from pydantic import BaseModel, Field
 
 from neura.config import get_settings
+from neura.llm.gateway import error_detail, gateway_client, request_options
+from neura.llm.models import (
+    BACKGROUND_MODEL,
+    ReasoningEffort,
+    resolve_model,
+    resolve_reasoning_effort,
+)
 from neura.llm_usage import LLMUsage
 
-OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
-
-type ReasoningEffort = Literal["low", "medium", "high"]
 ERROR_TYPE = Literal[
     "bad_request",
     "context_length_exceeded",
@@ -96,111 +106,51 @@ class _ToolCallBuffer(BaseModel):
     emitted: bool = False
 
 
-def _client(api_key: str | None = None) -> AsyncOpenAI:
-    key = api_key if api_key is not None else get_settings().OPENROUTER_API_KEY
-    return AsyncOpenAI(api_key=key or "missing-openrouter-api-key", base_url=OPENROUTER_BASE_URL)
+def _error_type(exc: openai.APIError, status: int | None, kind: str, code: str) -> ERROR_TYPE:
+    """Map a gateway failure to Neura's chat error vocabulary.
 
-
-# OpenRouter provider pins: *prefer* a model on one specific host. These
-# slugs are chosen for the cost/latency/quant profile of the pinned provider,
-# so it is routed first via `order: [provider]` — but `allow_fallbacks: True`
-# lets OpenRouter route elsewhere when the preferred host is unavailable or
-# rate-limited upstream. (A hard `only` pin with no fallback took Slack down
-# with a 429 when google-vertex's shared GLM-4.7 pool was rate-limited.) The
-# model id includes its `:nitro` throughput-sort suffix; the pin narrows the
-# preferred provider only. Verified live on OpenRouter (2026-05-28): GLM 4.7
-# serves from google-vertex and gpt-oss-120b from groq, both with reasoning
-# and tool-calling support.
-PROVIDER_PINS: dict[str, str] = {
-    "z-ai/glm-4.7:nitro": "google-vertex",
-    "openai/gpt-oss-120b:nitro": "groq",
-}
-
-
-def _reasoning_body(model: str, reasoning_effort: ReasoningEffort) -> dict[str, Any]:
-    if model.startswith(("anthropic/", "~anthropic/")):
-        budgets: dict[ReasoningEffort, int] = {"low": 2048, "medium": 8192, "high": 32768}
-        return {
-            "thinking": {
-                "type": "enabled",
-                "budget_tokens": budgets[reasoning_effort],
-            }
-        }
-    # gpt-oss-120b honours graded effort natively (low/medium/high map to real
-    # reasoning-token budgets). GLM 4.7 accepts the same field but treats
-    # reasoning as on/off rather than graded — effort still toggles thinking,
-    # it just does not scale it. Both are encoded identically here.
-    return {"reasoning": {"effort": reasoning_effort}}
-
-
-def _extra_body(model: str, reasoning_effort: ReasoningEffort) -> dict[str, Any]:
-    """Build the OpenRouter ``extra_body``: reasoning encoding plus any pin."""
-    body = _reasoning_body(model, reasoning_effort)
-    provider = PROVIDER_PINS.get(model)
-    if provider:
-        body["provider"] = {"order": [provider], "allow_fallbacks": True}
-    return body
-
-
-def _error_code(exc: openai.APIError) -> str:
-    code = getattr(exc, "code", None)
-    if isinstance(code, str):
-        return code
-    body = getattr(exc, "body", None)
-    if isinstance(body, dict):
-        raw_error = body.get("error")
-        if isinstance(raw_error, dict) and isinstance(raw_error.get("code"), str):
-            return raw_error["code"]
-        if isinstance(body.get("code"), str):
-            return body["code"]
-    return ""
-
-
-def _error_message(exc: BaseException) -> str:
-    message = getattr(exc, "message", None)
-    if isinstance(message, str) and message:
-        return message
-    return str(exc)
+    The gateway's ``error.type`` (``authentication_error``, ``rate_limit_exceeded``,
+    ``model_not_found``, ``no_providers_available``, ...) wins over the status code
+    because the gateway reuses 400 for routing failures.
+    """
+    marker = f"{kind} {code}".lower()
+    if isinstance(exc, openai.APITimeoutError) or status == 408:
+        return "request_timeout"
+    if isinstance(exc, openai.RateLimitError) or "rate_limit" in marker:
+        return "rate_limit_exceeded"
+    if "context_length" in marker:
+        return "context_length_exceeded"
+    if "content_filter" in marker:
+        return "content_filter"
+    if "insufficient" in marker or status == 402:
+        return "insufficient_credits"
+    if "no_providers_available" in marker or "failed_dependency" in marker:
+        return "model_unavailable"
+    if isinstance(exc, openai.AuthenticationError) or "authentication" in marker:
+        return "invalid_credentials"
+    if isinstance(exc, openai.PermissionDeniedError) or kind == "forbidden":
+        return "forbidden"
+    if isinstance(exc, openai.NotFoundError) or "model_not_found" in marker:
+        return "model_not_found"
+    if status == 500:
+        return "internal_server_error"
+    if status == 502:
+        return "bad_gateway"
+    if status in (503, 424):
+        return "model_unavailable"
+    if status == 504:
+        return "gateway_timeout"
+    if isinstance(exc, openai.APIConnectionError) and status is None:
+        return "bad_gateway"
+    return "bad_request"
 
 
 def _map_api_error(exc: openai.APIError) -> ErrorEvent:
-    status = getattr(exc, "status_code", None)
-    message = _error_message(exc)
-    code = _error_code(exc)
-    lower_message = message.lower()
-
-    if isinstance(exc, openai.RateLimitError):
-        error_type: ERROR_TYPE = "rate_limit_exceeded"
-    elif isinstance(exc, openai.BadRequestError) and (
-        code == "context_length_exceeded" or "context length" in lower_message
-    ):
+    detail = error_detail(exc)
+    error_type = _error_type(exc, detail.status, detail.type, detail.code)
+    if error_type == "bad_request" and "context length" in detail.message.lower():
         error_type = "context_length_exceeded"
-    elif isinstance(exc, openai.BadRequestError) and code == "content_filter":
-        error_type = "content_filter"
-    elif isinstance(exc, openai.AuthenticationError):
-        error_type = "invalid_credentials"
-    elif isinstance(exc, openai.PermissionDeniedError):
-        error_type = "forbidden"
-    elif isinstance(exc, openai.NotFoundError):
-        error_type = "model_not_found"
-    elif isinstance(exc, openai.APITimeoutError):
-        error_type = "request_timeout"
-    elif status == 402:
-        error_type = "insufficient_credits"
-    elif status == 408:
-        error_type = "request_timeout"
-    elif status == 500:
-        error_type = "internal_server_error"
-    elif status == 502:
-        error_type = "bad_gateway"
-    elif status == 503:
-        error_type = "model_unavailable"
-    elif status == 504:
-        error_type = "gateway_timeout"
-    else:
-        error_type = "bad_request"
-
-    return ErrorEvent(error_type=error_type, message=message, http_status=status)
+    return ErrorEvent(error_type=error_type, message=detail.message, http_status=detail.status)
 
 
 def _tool_arguments_json(raw_arguments: str) -> dict[str, Any]:
@@ -231,7 +181,11 @@ async def stream_completion(
     reasoning_effort: ReasoningEffort = "medium",
     max_tool_calls: int | None = None,
 ) -> AsyncIterator[ChatEvent]:
-    """Stream a single OpenRouter chat completion as typed chat events."""
+    """Stream a single gateway chat completion as typed chat events.
+
+    ``model`` must already be a catalog id (callers resolve stored preferences);
+    ``reasoning_effort`` is clamped to what the model accepts.
+    """
     message_id = str(uuid4())
     created = False
     tool_call_count = 0
@@ -250,19 +204,22 @@ async def stream_completion(
             "model": model,
             "messages": messages,
             "stream": True,
-            "extra_body": _extra_body(model, reasoning_effort),
+            **request_options(
+                reasoning_effort=resolve_reasoning_effort(model, reasoning_effort),
+                stream=True,
+            ),
         }
         if tools is not None:
             create_kwargs["tools"] = tools
 
-        stream = await _client().chat.completions.create(**create_kwargs)
+        stream = await gateway_client().chat.completions.create(**create_kwargs)
         async for chunk in stream:
             if not created:
                 created = True
                 yield MessageCreatedEvent(message_id=message_id)
 
             response_model = getattr(chunk, "model", None) or response_model
-            usage = LLMUsage.from_openrouter_response(chunk)
+            usage = LLMUsage.from_response(chunk, requested_model=model)
             if usage is not None:
                 last_usage = usage
 
@@ -320,14 +277,14 @@ async def stream_completion(
             elif finish_reason == "length":
                 yield ErrorEvent(
                     error_type="context_length_exceeded",
-                    message="OpenRouter response was truncated before completion",
+                    message="The model response was truncated before completion",
                     http_status=None,
                 )
                 return
             elif finish_reason == "content_filter":
                 yield ErrorEvent(
                     error_type="content_filter",
-                    message="OpenRouter response was blocked by the content filter",
+                    message="The model response was blocked by the content filter",
                     http_status=None,
                 )
                 return
@@ -352,11 +309,10 @@ async def summarize_title_with_usage(
 ) -> tuple[str, LLMUsage | None]:
     """Summarize the first user message and return provider usage when available."""
     fallback = first_user_message[:60]
-    settings = get_settings()
-    title_model = model or settings.chat_title_model
+    title_model = resolve_model(model or get_settings().chat_title_model, BACKGROUND_MODEL)
 
     try:
-        response = await _client().chat.completions.create(
+        response = await gateway_client().chat.completions.create(
             model=title_model,
             messages=[
                 {
@@ -369,11 +325,12 @@ async def summarize_title_with_usage(
                 {"role": "user", "content": first_user_message[:2000]},
             ],
             stream=False,
+            **request_options(reasoning_effort="low"),
         )
     except openai.APIError:
         return fallback, None
 
-    usage = LLMUsage.from_openrouter_response(response)
+    usage = LLMUsage.from_response(response, requested_model=title_model)
     return _extract_text(response) or fallback, usage
 
 

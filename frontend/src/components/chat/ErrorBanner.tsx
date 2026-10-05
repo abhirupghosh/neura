@@ -3,8 +3,9 @@
 const ERROR_COPY: Record<string, string> = {
   context_length_exceeded: "The conversation is too long. Trim the message or start a fresh chat.",
   rate_limit_exceeded: "The model is rate limited. Wait briefly and retry.",
-  invalid_credentials: "OpenRouter credentials are missing or invalid.",
-  insufficient_credits: "OpenRouter credits are exhausted.",
+  invalid_credentials: "The AI Gateway credentials are missing or invalid.",
+  insufficient_credits: "AI Gateway credits are exhausted.",
+  model_not_found: "The selected model is not available. Pick another model and retry.",
   model_unavailable: "The selected model is temporarily unavailable.",
   tool_budget_exceeded: "The tool-call budget was exceeded.",
 };

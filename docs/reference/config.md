@@ -9,7 +9,7 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-23'
-last_updated: '2026-05-23'
+last_updated: '2026-10-04'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-06-23'
 review_cadence: 90d
@@ -45,6 +45,13 @@ metadata_quality:
   inferred_from: []
   review_required_fields: []
 changelog:
+- date: '2026-10-04'
+  author: vercel-gateway-gpt6
+  change_type: updated
+  summary: OpenRouter settings replaced by AI_GATEWAY_API_KEY and the GPT-6 Luna model settings; zero data retention is always on (ADR-0029).
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-05-23'
   author: docs-overhaul-reference-author
   change_type: updated
@@ -86,7 +93,7 @@ Set on `prod` only — `dev` and `staging` import from `prod`.
 | Setting | Type | Purpose |
 |---|---|---|
 | `GITHUB_WEBHOOK_SECRET` | str (required) | HMAC for `/webhook/github`. |
-| `OPENROUTER_API_KEY` | str | LLM provider key. |
+| `AI_GATEWAY_API_KEY` | str | Vercel AI Gateway key — every LLM call ([ADR-0029](../decisions/0029-vercel-ai-gateway-gpt6.md)). |
 | `SLACK_BOT_TOKEN` | str | Slack bot token. |
 | `SLACK_SIGNING_SECRET` | str | Slack request signing. |
 
@@ -120,8 +127,11 @@ Set on `prod` only — `dev` and `staging` import from `prod`.
 |---|---|---|
 | `ANTHROPIC_API_KEY` | `""` | Anthropic API. |
 | `OPENAI_API_KEY` | `""` | OpenAI direct (rare; prefer Codex MCP). |
-| `OPENROUTER_API_KEY` | `""` | OpenRouter (multi-model proxy). |
-| `DEFAULT_AGENT_MODEL` | `"minimax/minimax-m2.5"` | Default chat model. |
+| `AI_GATEWAY_API_KEY` | `""` | Vercel AI Gateway (chat, Slack, titles, to-do capture, sales extraction, jev). |
+| `chat_title_model` | `"openai/gpt-6-luna"` | Chat title summaries. Chat/Slack defaults are fixed in `neura.llm.models` (`openai/gpt-6.1-sol`). |
+| `chat_max_tool_calls` | `25` | Per-turn tool-call budget. |
+| `TODO_CAPTURE_MODEL` | `"openai/gpt-6-luna"` | Slack to-do extraction model. |
+| `SALES_EXTRACT_MODEL` | `"openai/gpt-6-luna"` | Sales field extraction model (was `SALES_KIMI_MODEL`). |
 | `CLAUDE_CLI_PATH` | `"claude"` | Path to `claude` CLI binary. |
 
 ## Codex / Devin

@@ -9,7 +9,7 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-23'
-last_updated: '2026-05-23'
+last_updated: '2026-10-04'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-08-21'
 review_cadence: 90d
@@ -42,6 +42,13 @@ metadata_quality:
   inferred_from: []
   review_required_fields: []
 changelog:
+- date: '2026-10-04'
+  author: vercel-gateway-gpt6
+  change_type: updated
+  summary: Duration-outlier guidance now refers to the Vercel AI Gateway (ADR-0029).
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-05-23'
   author: docs-overhaul-scaffolder
   change_type: created
@@ -164,8 +171,9 @@ happened. Langfuse observations are nested spans built by
 3. **Read each tool call** — MCP tool calls land as spans with
    `name = "mcp.<server>.<tool>"`. Errors land in `output` as
    `{"error": "..."}`.
-4. **Check duration outliers.** A 30s+ generation is usually OpenRouter
-   queueing or a model rate-limit retry. A 10s+ tool call is usually
+4. **Check duration outliers.** A 30s+ generation is usually a high
+   reasoning effort on GPT-6.1 Sol, or a gateway provider retry (the
+   generation's `provider_metadata.gateway.routing` lists each attempt). A 10s+ tool call is usually
    the design-system Postgres warming up.
 
 ## Cause: chat-feedback score interpretation

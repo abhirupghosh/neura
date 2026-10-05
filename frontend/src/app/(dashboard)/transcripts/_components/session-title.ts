@@ -58,6 +58,31 @@ export function stripHarnessPrefix(preview: string | null | undefined): SessionT
   return { title, harness: true };
 }
 
+export interface SessionDisplayTitle extends SessionTitle {
+  /** True when the title is the family digest's, not the first prompt. */
+  fromDigest: boolean;
+  /** The (harness-stripped) first prompt, for a tooltip under a digest title. */
+  prompt: string;
+}
+
+/**
+ * The title a session row shows: the family digest's title when the session
+ * is a digested family root, else its first prompt without the harness frame.
+ * A digest title is written for exactly this purpose ("what did this family
+ * do"); the prompt is kept alongside for the tooltip, since it is what the
+ * person actually typed.
+ */
+export function sessionDisplayTitle(
+  row: Pick<TelemetrySessionListRow, "digest_title" | "first_prompt_preview">,
+): SessionDisplayTitle {
+  const stripped = stripHarnessPrefix(row.first_prompt_preview);
+  const digest = row.digest_title?.trim();
+  if (digest) {
+    return { title: digest, harness: false, fromDigest: true, prompt: stripped.title };
+  }
+  return { ...stripped, fromDigest: false, prompt: stripped.title };
+}
+
 type RepoLabelRow = Pick<
   TelemetrySessionListRow,
   "repo_matched" | "repo_full_name" | "repo_owner" | "repo_name" | "branch" | "cwd"

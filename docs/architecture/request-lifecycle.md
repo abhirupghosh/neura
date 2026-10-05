@@ -9,7 +9,7 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-23'
-last_updated: '2026-05-23'
+last_updated: '2026-10-04'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-06-23'
 review_cadence: 90d
@@ -49,6 +49,13 @@ metadata_quality:
   inferred_from: []
   review_required_fields: []
 changelog:
+- date: '2026-10-04'
+  author: vercel-gateway-gpt6
+  change_type: updated
+  summary: Chat turn now calls gateway.chat_completion on the Vercel AI Gateway (ADR-0029).
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-05-23'
   author: docs-overhaul-architecture-author
   change_type: updated
@@ -122,7 +129,7 @@ client
 [ ChatAgent.run ]            assembles system prompt + tools
   │   ├─ memory.load        (chat/repo/user scope per memory-architecture)
   │   ├─ tool_budget        (LRU evict to fit context per tool-budget)
-  │   ├─ openrouter.chat    (or other backend per agent-backends)
+  │   ├─ gateway.chat_completion (Vercel AI Gateway, GPT-6 Sol/Luna per agent-backends)
   │   ├─ tool calls         (MCP tools per mcp-transport)
   │   └─ langfuse.trace     (per observability)
   │

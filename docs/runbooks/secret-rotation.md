@@ -9,11 +9,11 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-23'
-last_updated: '2026-05-23'
+last_updated: '2026-10-04'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-08-21'
 review_cadence: 90d
-human_summary: Runbook for rotating Infisical-managed secrets (API_AUTH_TOKEN, OPENROUTER_API_KEY, GITHUB_WEBHOOK_SECRET, third-party API keys) and propagating to Railway + reseeding affected services with zero-downtime overlap windows.
+human_summary: Runbook for rotating Infisical-managed secrets (API_AUTH_TOKEN, AI_GATEWAY_API_KEY, GITHUB_WEBHOOK_SECRET, third-party API keys) and propagating to Railway + reseeding affected services with zero-downtime overlap windows.
 machine_summary: Secret rotation runbook covering scheduled (yearly) and emergency (compromise) flavors, Infisical-as-source-of-truth pattern, dual-write overlap windows for tokens with active sessions, Railway propagation via infisical-railway-sync, and per-token recovery branches.
 source_of_truth: markdown_frontmatter
 generated_from: null
@@ -43,6 +43,13 @@ metadata_quality:
   inferred_from: []
   review_required_fields: []
 changelog:
+- date: '2026-10-04'
+  author: vercel-gateway-gpt6
+  change_type: updated
+  summary: OPENROUTER_API_KEY replaced by AI_GATEWAY_API_KEY (ADR-0029).
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-05-23'
   author: docs-overhaul-scaffolder
   change_type: created
@@ -77,7 +84,7 @@ or more Railway services. The canonical pattern is:
 5. Delete the old value from both Infisical and the upstream provider.
 
 **In scope:** `API_AUTH_TOKEN` (shared bearer for hosted MCP servers),
-per-user Neura API tokens, `OPENROUTER_API_KEY`, `GITHUB_WEBHOOK_SECRET`,
+per-user Neura API tokens, `AI_GATEWAY_API_KEY`, `GITHUB_WEBHOOK_SECRET`,
 `LINEAR_WEBHOOK_SECRET`, `SLACK_SIGNING_SECRET`, `SLACK_BOT_TOKEN`,
 `SENTRY_AUTH_TOKEN`, `LANGFUSE_PUBLIC_KEY` + `LANGFUSE_SECRET_KEY`,
 `R2_ACCESS_KEY_ID` + `R2_SECRET_ACCESS_KEY`, `GREPTILE_API_KEY`,
@@ -146,8 +153,9 @@ done
 
 1. **Mint a new secret at the upstream provider.**
    * `API_AUTH_TOKEN`: `openssl rand -hex 32`.
-   * `OPENROUTER_API_KEY`: <https://openrouter.ai/keys>, click
-     "Create key", name it `neura-prod-<date>`.
+   * `AI_GATEWAY_API_KEY`: Vercel dashboard → AI Gateway → API Keys →
+     "Create key", name it `neura-prod-<date>`. The same key also serves
+     jev (`telemetry/jev.py`), so one rotation covers both.
    * `GITHUB_WEBHOOK_SECRET`: `openssl rand -hex 32`, then update
      GitHub App → Settings → Webhooks → "Webhook secret".
    * `SLACK_SIGNING_SECRET` / `SLACK_BOT_TOKEN`: Slack App → Install
@@ -189,14 +197,16 @@ done
 6. **Revoke the old value at the upstream provider.** Wait at least
    5 minutes after redeploy so in-flight requests using the old
    token's cached client finish. Then delete the old key in
-   OpenRouter/Cloudflare/GitHub/Slack.
+   Vercel AI Gateway/Cloudflare/GitHub/Slack.
 7. **Smoke-test.** Run the appropriate verification:
    * `API_AUTH_TOKEN`: `curl -fsS -H "Authorization: Bearer
      $API_AUTH_TOKEN" https://api.neura.abhirupghosh.com/mcp/agent-workbench/ready`
    * `GITHUB_WEBHOOK_SECRET`: send a test webhook from the GitHub App
      settings and confirm a non-401 in `neura-api` logs.
-   * `OPENROUTER_API_KEY`: send a deterministic chat message through
-     the frontend; confirm a successful completion in Langfuse.
+   * `AI_GATEWAY_API_KEY`: send a deterministic chat message through
+     the frontend; confirm a successful `neura.gateway.chat_completion`
+     generation in Langfuse and a new `vercel-ai-gateway` row in
+     `llm_usage_events`.
 
 ## Cause: emergency rotation (compromise)
 
@@ -222,7 +232,8 @@ during rotation is lower than the cost of continued exposure.
    * GitHub: GitHub App → Advanced → Recent deliveries → look for
      anomalous IPs.
    * Cloudflare R2: Cloudflare audit log → filter by API token.
-   * OpenRouter: <https://openrouter.ai/activity> for the rotated key.
+   * Vercel AI Gateway: dashboard → AI Gateway → Usage / Generations,
+     filtered by the rotated key name.
 5. **File a SEV-1 postmortem** under `docs/projects/` with timeline,
    blast radius, and remediation. Add an entry to the bug journal
    (`/log-bug`) so future agents see the root cause.

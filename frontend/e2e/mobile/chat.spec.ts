@@ -209,8 +209,8 @@ test.describe("mobile chat (NEURA-504)", () => {
       ).toHaveCount(0);
     }
 
-    // 8. Switch model to GPT-5.4 (visible in both compact + full views).
-    await page.getByRole("button", { name: /GPT-5\.4(?! Mini)/ }).first().click();
+    // 8. Switch model to GPT-6 Luna (the non-default; visible in both compact + full views).
+    await page.getByRole("button", { name: /GPT-6 Luna/ }).first().click();
 
     // Picker should close on selection — wait for the surface to detach.
     if (isPhone) {

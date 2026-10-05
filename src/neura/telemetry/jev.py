@@ -96,13 +96,14 @@ class JevError(RuntimeError):
         return cls(
             "jev transient" if transient else "jev request rejected",
             status=resp.status_code,
-            error_type=_error_type(resp),
-            request_id=_request_id(resp),
+            error_type=response_error_type(resp),
+            request_id=response_request_id(resp),
             transient=transient,
         )
 
 
-def _error_type(resp: httpx.Response) -> str | None:
+def response_error_type(resp: httpx.Response) -> str | None:
+    """The error body's ``type`` / ``code`` if allowlisted, ``"other"`` if not, else ``None``."""
     try:
         data = resp.json()
     except ValueError:
@@ -119,7 +120,8 @@ def _error_type(resp: httpx.Response) -> str | None:
     return "other" if any(candidates) else None
 
 
-def _request_id(resp: httpx.Response) -> str | None:
+def response_request_id(resp: httpx.Response) -> str | None:
+    """The first well-formed request-id header of ``resp``."""
     for h in REQUEST_ID_HEADERS:
         v = resp.headers.get(h)
         if v and _SAFE_ID.match(v):
@@ -157,6 +159,12 @@ class JevResult:
     input_tokens: int = 0
     provider: str | None = None
     raw_usage: dict[str, Any] = field(default_factory=dict)
+    #: The gateway's request id header (``x-request-id`` / ``x-vercel-id``), when well formed.
+    request_id: str | None = None
+    #: ``usage.outputTokens``: the gateway reports the answer's size, but jev bills input only.
+    output_tokens: int = 0
+    #: What the gateway billed, in USD (``providerMetadata.gateway.cost``), when it says.
+    cost_usd: float | None = None
 
     def probability(self, name: str) -> float | None:
         a = self.answers.get(name) or {}
@@ -235,7 +243,7 @@ class JevClient:
         )
 
     def _parse(self, resp: httpx.Response) -> JevResult:
-        rid = _request_id(resp)
+        rid = response_request_id(resp)
         try:
             data = resp.json()
         except ValueError:
@@ -252,7 +260,26 @@ class JevClient:
         usage = data.get("usage") or {}
         tokens = int(usage.get("inputTokens") or 0)
         self.tokens_used += tokens
-        return JevResult(data.get("answers") or {}, tokens, provider, usage)
+        return JevResult(
+            data.get("answers") or {},
+            tokens,
+            provider,
+            usage,
+            request_id=rid,
+            output_tokens=int(usage.get("outputTokens") or 0),
+            cost_usd=_gateway_cost(data),
+        )
+
+
+def _gateway_cost(data: Mapping[str, Any]) -> float | None:
+    """``providerMetadata.gateway.cost`` (a decimal string, USD) as a float, if present."""
+    gateway = (data.get("providerMetadata") or {}).get("gateway") or {}
+    raw = gateway.get("cost") if isinstance(gateway, Mapping) else None
+    try:
+        cost = float(raw) if raw is not None else None
+    except (TypeError, ValueError):
+        return None
+    return cost if cost is not None and cost >= 0 else None
 
 
 def client_from_settings(settings: Any) -> JevClient | None:

@@ -248,3 +248,94 @@ describe("SessionHeader view toggle", () => {
     expect(graph?.getAttribute("href")).toBe("/transcripts/agents/session-1/graph");
   });
 });
+
+describe("SessionHeader owner", () => {
+  it("names whose session this is, from the session row", async () => {
+    await act(async () => {
+      root.render(
+        <SessionHeader
+          session={session("session-1", { owner_name: "Jordan" })}
+          sessionId="session-1"
+          tree={tree(1)}
+          view="conversation"
+        />,
+      );
+    });
+    expect(
+      container.querySelector("[data-testid='conversation-header-owner']")?.textContent,
+    ).toBe("Jordan");
+  });
+
+  it("renders nothing when the owner is unresolved", async () => {
+    await mount(0);
+    expect(container.querySelector("[data-testid='conversation-header-owner']")).toBeNull();
+  });
+});
+
+describe("SessionHeader repository attribution", () => {
+  async function mountSession(overrides: Partial<TelemetrySession>): Promise<void> {
+    await act(async () => {
+      root.render(
+        <SessionHeader
+          session={session("session-1", overrides)}
+          sessionId="session-1"
+          tree={undefined}
+          view="conversation"
+        />,
+      );
+    });
+  }
+
+  it("names the other repositories a session touched, two then a count", async () => {
+    await mountSession({
+      also_touched: [
+        {
+          repo_owner: null,
+          repo_name: "neura-frontend",
+          role: "extra",
+          source: "path_prefix",
+          confidence: null,
+        },
+        {
+          repo_owner: "abhirupghosh",
+          repo_name: "UI",
+          role: "secondary",
+          source: "jev",
+          confidence: 0.81,
+        },
+        {
+          repo_owner: "abhirupghosh",
+          repo_name: "repobox",
+          role: "secondary",
+          source: "jev",
+          confidence: 0.77,
+        },
+      ],
+    });
+
+    const node = container.querySelector("[data-testid='conversation-header-also-touched']");
+    expect(node?.textContent).toBe("also touched neura-frontend, UI +1");
+    const title = node?.getAttribute("title") ?? "";
+    expect(title).toContain("neura-frontend (files under it)");
+    expect(title).toContain("abhirupghosh/UI (inferred from the transcript, p=0.81)");
+    expect(title).toContain("abhirupghosh/repobox");
+  });
+
+  it("marks a repository jev inferred and says nothing for observed ones", async () => {
+    await mountSession({ repo_source: "jev" });
+    expect(
+      container.querySelector("[data-testid='conversation-header-repo-inferred']")?.textContent,
+    ).toBe("inferred");
+    expect(
+      container.querySelector("[data-testid='conversation-header-repo']")?.getAttribute("title"),
+    ).toContain("inferred from the transcript");
+
+    await mountSession({ repo_source: "git_remote" });
+    expect(
+      container.querySelector("[data-testid='conversation-header-repo-inferred']"),
+    ).toBeNull();
+    expect(
+      container.querySelector("[data-testid='conversation-header-also-touched']"),
+    ).toBeNull();
+  });
+});

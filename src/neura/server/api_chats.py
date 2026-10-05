@@ -9,10 +9,20 @@ from typing import Annotated, Any, Literal
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from neura.agents.chat_agent import ChatAgent
 from neura.brainstorm import extract_grounding_metadata
+from neura.llm.models import (
+    CHAT_MODELS,
+    DEFAULT_CHAT_MODEL,
+    DEFAULT_REASONING_EFFORT,
+    ReasoningEffort,
+    is_supported_model,
+    model_and_effort_from_prefs,
+    resolve_reasoning_effort,
+    stored_reasoning_by_model,
+)
 from neura.observability.langfuse import (
     feedback_score_id,
     feedback_value_to_score,
@@ -21,9 +31,6 @@ from neura.observability.langfuse import (
 from neura.server.api_auth import api_auth_dependency, rate_limit_dependency
 from neura.server.dependencies import require_project_role_for_request
 
-DEFAULT_CHAT_MODEL = "anthropic/claude-sonnet-4.6"
-SLACK_DEFAULT_CHAT_MODEL = "z-ai/glm-4.7:nitro"
-DEFAULT_REASONING_EFFORT = "medium"
 log = structlog.get_logger(__name__)
 
 chat_router = APIRouter(
@@ -104,13 +111,21 @@ class AttachmentRequest(BaseModel):
 class ConversationMessageRequest(BaseModel):
     message: str
     model: str | None = None
-    reasoning_effort: str | None = None
+    reasoning_effort: ReasoningEffort | None = None
     attachments: list[AttachmentRequest] | None = None
+
+    @field_validator("model")
+    @classmethod
+    def _model_in_catalog(cls, value: str | None) -> str | None:
+        if value is not None and not is_supported_model(value):
+            supported = ", ".join(CHAT_MODELS)
+            raise ValueError(f"Unsupported model {value!r}; supported models: {supported}")
+        return value
 
 
 class ChatDefaultsResponse(BaseModel):
     default_model: str
-    default_reasoning_effort: str
+    default_reasoning_effort: ReasoningEffort
 
 
 class UsageSummaryResponse(BaseModel):
@@ -158,7 +173,13 @@ async def _resolve_model_reasoning(
     request: Request,
     user_id: str,
     body: ConversationMessageRequest,
-) -> tuple[str, str]:
+) -> tuple[str, ReasoningEffort]:
+    """Pick the model + effort for a turn: request body, then saved prefs, then defaults.
+
+    The body is already validated against the catalog. Saved prefs naming a retired
+    model fall back to :data:`DEFAULT_CHAT_MODEL`; when the turn writes prefs back,
+    entries for retired models are pruned.
+    """
     repo = _user_repo(request)
     prefs: dict[str, Any] = {}
     if repo:
@@ -166,14 +187,18 @@ async def _resolve_model_reasoning(
             prefs = await repo.get_model_reasoning_prefs(user_id)
         except Exception:
             log.warning("chat.model_reasoning_prefs_load_failed", user_id=user_id, exc_info=True)
-    reasoning_by_model = prefs.get("reasoning_by_model", {})
-    if not isinstance(reasoning_by_model, dict):
-        reasoning_by_model = {}
+    if not isinstance(prefs, dict):
+        prefs = {}
+    reasoning_by_model = stored_reasoning_by_model(prefs)
+    saved_model, saved_effort = model_and_effort_from_prefs(prefs, DEFAULT_CHAT_MODEL)
 
-    model = body.model or prefs.get("default_model") or DEFAULT_CHAT_MODEL
-    reasoning_effort = (
-        body.reasoning_effort or reasoning_by_model.get(model) or DEFAULT_REASONING_EFFORT
-    )
+    model = body.model or saved_model
+    if body.reasoning_effort is not None:
+        reasoning_effort = resolve_reasoning_effort(model, body.reasoning_effort)
+    elif model == saved_model:
+        reasoning_effort = saved_effort
+    else:
+        reasoning_effort = reasoning_by_model.get(model, DEFAULT_REASONING_EFFORT)
 
     if repo and (body.model is not None or body.reasoning_effort is not None):
         reasoning_by_model[model] = reasoning_effort
@@ -189,7 +214,7 @@ async def _resolve_model_reasoning(
         except Exception:
             log.warning("chat.model_reasoning_prefs_save_failed", user_id=user_id, exc_info=True)
 
-    return str(model), str(reasoning_effort)
+    return model, reasoning_effort
 
 
 async def _require_access(request: Request, conversation_id: int) -> dict:
@@ -314,8 +339,8 @@ async def list_conversations(
 
 @chat_router.get("/defaults", response_model=ChatDefaultsResponse)
 async def get_chat_defaults(request: Request) -> ChatDefaultsResponse:
-    model = DEFAULT_CHAT_MODEL
-    reasoning_effort = DEFAULT_REASONING_EFFORT
+    model: str = DEFAULT_CHAT_MODEL
+    reasoning_effort: ReasoningEffort = DEFAULT_REASONING_EFFORT
     repo = _user_repo(request)
     user_id = _user_id(request)
     if repo:
@@ -324,13 +349,9 @@ async def get_chat_defaults(request: Request) -> ChatDefaultsResponse:
         except Exception:
             log.warning("chat.model_reasoning_prefs_load_failed", user_id=user_id, exc_info=True)
         else:
-            saved_model = prefs.get("default_model")
-            reasoning_by_model = prefs.get("reasoning_by_model", {})
-            if not isinstance(reasoning_by_model, dict):
-                reasoning_by_model = {}
-            if saved_model:
-                model = str(saved_model)
-                reasoning_effort = str(reasoning_by_model.get(model) or DEFAULT_REASONING_EFFORT)
+            # A saved model outside the catalog (e.g. a retired OpenRouter id) falls
+            # back to the default here, so the picker never shows a dead selection.
+            model, reasoning_effort = model_and_effort_from_prefs(prefs, DEFAULT_CHAT_MODEL)
 
     return ChatDefaultsResponse(
         default_model=model,

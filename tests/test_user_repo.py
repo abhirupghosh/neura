@@ -192,8 +192,8 @@ class TestUserRepositoryModelReasoningPrefs:
         db._rows = [
             {
                 "model_reasoning_prefs": (
-                    '{"default_model":"openai/gpt-5.5",'
-                    '"reasoning_by_model":{"openai/gpt-5.5":"high"}}'
+                    '{"default_model":"openai/gpt-6.1-sol",'
+                    '"reasoning_by_model":{"openai/gpt-6.1-sol":"high"}}'
                 )
             }
         ]
@@ -202,13 +202,13 @@ class TestUserRepositoryModelReasoningPrefs:
         await repo.set_model_reasoning_prefs(
             "user-123",
             {
-                "default_model": "anthropic/claude-sonnet-4.5",
-                "reasoning_by_model": {"anthropic/claude-sonnet-4.5": "medium"},
+                "default_model": "openai/gpt-6-luna",
+                "reasoning_by_model": {"openai/gpt-6-luna": "medium"},
             },
         )
 
-        assert prefs["default_model"] == "openai/gpt-5.5"
-        assert prefs["reasoning_by_model"]["openai/gpt-5.5"] == "high"
+        assert prefs["default_model"] == "openai/gpt-6.1-sol"
+        assert prefs["reasoning_by_model"]["openai/gpt-6.1-sol"] == "high"
         assert "UPDATE users SET model_reasoning_prefs = %s" in db.last_query
         assert db.last_args[1] == "user-123"
 
@@ -260,3 +260,58 @@ class TestUserRepositorySearchActive:
         await repo.search_active("   ")
 
         assert db.last_args == ("", "%%", "%%", 20)
+
+
+class TestUserRepositoryProfiles:
+    """Display-only reads that label transcript owners for the whole team."""
+
+    _SECRET_COLUMNS = ("password_hash", "api_token", "SELECT *")
+
+    def _assert_display_only(self, query: str) -> None:
+        for column in self._SECRET_COLUMNS:
+            assert column not in query
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("ids", [[], ["", None]])
+    async def test_list_profiles_without_ids_skips_the_db(
+        self, repo: UserRepository, db: FakeDatabasePool, ids: list
+    ) -> None:
+        assert await repo.list_profiles(ids) == []
+        assert db.calls == []
+
+    @pytest.mark.asyncio
+    async def test_list_profiles_dedupes_and_sorts_ids(
+        self, repo: UserRepository, db: FakeDatabasePool
+    ) -> None:
+        db.queue([{"id": "user-1", "name": "A", "email": "a@x.ai"}])
+        rows = await repo.list_profiles(["user-2", "user-1", "", "user-2"])
+        assert rows == [{"id": "user-1", "name": "A", "email": "a@x.ai"}]
+        (query, args) = db.calls[0]
+        assert args == (["user-1", "user-2"],)
+        assert "id = ANY(%s)" in query
+        # Active or not: a deactivated colleague's sessions still need a name.
+        assert "is_active" not in query
+        self._assert_display_only(query)
+
+    @pytest.mark.asyncio
+    async def test_list_active_profiles_filters_and_orders(
+        self, repo: UserRepository, db: FakeDatabasePool
+    ) -> None:
+        await repo.list_active_profiles()
+        (query, args) = db.calls[0]
+        assert "SELECT id, name, email FROM users" in query
+        assert "is_active = TRUE" in query
+        assert query.rstrip().endswith("ORDER BY name, email")
+        assert args == ()
+        self._assert_display_only(query)
+
+    @pytest.mark.asyncio
+    async def test_list_all_profiles_includes_inactive_users(
+        self, repo: UserRepository, db: FakeDatabasePool
+    ) -> None:
+        await repo.list_all_profiles()
+        (query, _) = db.calls[0]
+        assert "SELECT id, name, email, is_active FROM users" in query
+        assert "WHERE" not in query
+        assert query.rstrip().endswith("ORDER BY name, email")
+        self._assert_display_only(query)

@@ -65,6 +65,14 @@ from neura.db.repositories.telemetry_repo import (
     TelemetrySessionRepository,
     _decode_event_row,
     _roll_up_children_clause,
+    unattributed_clause,
+)
+from neura.telemetry.chat_network import session_identity_from_payloads
+from neura.telemetry.repo_catalog import (
+    canonical_name_sql,
+    canonicalize,
+    is_canonical_sql,
+    matches_repo_sql,
 )
 
 
@@ -1037,7 +1045,15 @@ class TestSessionListRollUpAgainstPostgres:
             tool="claude",
             external_session_id="c-other",
             last_event_at=t0,
-            identity={"parent_external_id": "p1", "repo_name": "worktrees"},
+            identity={"parent_external_id": "p1", "repo_name": "neura-frontend"},
+        )
+        # …a child in a directory that is no catalog repository (unattributed)…
+        await sessions.upsert(
+            user_id=user_id,
+            tool="claude",
+            external_session_id="c-junk",
+            last_event_at=t0,
+            identity={"parent_external_id": "p1", "repo_name": "workspace"},
         )
         # …and a child with no recoverable repo at all.
         await sessions.upsert(
@@ -1050,16 +1066,125 @@ class TestSessionListRollUpAgainstPostgres:
 
         rollup = {r["repo_key"]: r for r in await sessions.list_repos_for_user(user_id=user_id)}
         in_other = await sessions.list_for_user(
-            user_id=user_id, repo_name="worktrees", roll_up_children=True
+            user_id=user_id, repo_name="neura-frontend", roll_up_children=True
         )
         unattributed = await sessions.list_for_user(
             user_id=user_id, repo_name_is_null=True, roll_up_children=True
         )
 
-        assert rollup["worktrees"]["root_session_count"] == len(in_other) == 1
-        assert rollup["__none__"]["root_session_count"] == len(unattributed) == 1
+        assert rollup["neura-frontend"]["root_session_count"] == len(in_other) == 1
+        assert rollup["__none__"]["root_session_count"] == len(unattributed) == 2
+        assert "workspace" not in rollup
         # …while the parent's own repo still folds its in-repo children away.
         assert rollup["neura"]["root_session_count"] == 1
+
+
+@requires_db
+class TestWorkflowRunKindAgainstPostgres:
+    """Claude ``wf_<id>`` runs: ingest upgrades them, the human list leaves them out."""
+
+    _JOURNAL = (
+        {"type": "launched"},
+        {"type": "started", "key": "v2:59f1", "agentId": "acaefc5d3f2b4404d"},
+        {"type": "result", "key": "v2:59f1", "agentId": "acaefc5d3f2b4404d", "result": "ok"},
+    )
+
+    @pytest_asyncio.fixture(autouse=True)
+    async def _fact_table(self, pool: asyncpg.Pool) -> AsyncIterator[None]:
+        async with _fact_sessions_stub(pool):
+            yield
+
+    async def test_ingest_upgrades_a_stored_human_root_and_never_downgrades(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        _devices, sessions, _events = repos
+        user_id = await _seed_user(pool)
+        t0 = datetime(2026, 10, 5, 9, 0, tzinfo=UTC)
+        # What the previous release stored for a journal batch.
+        legacy = {"kind": "human_root"}
+        await sessions.upsert(
+            user_id=user_id,
+            tool="claude",
+            external_session_id="wf_1",
+            last_event_at=t0,
+            identity=legacy,
+        )
+        # The next journal batch, classified by this release.
+        row = await sessions.upsert(
+            user_id=user_id,
+            tool="claude",
+            external_session_id="wf_1",
+            last_event_at=t0 + timedelta(minutes=1),
+            identity=session_identity_from_payloads(
+                list(self._JOURNAL), atomic_id="wf_1", tool="claude"
+            ),
+        )
+        assert row["kind"] == "workflow_run"
+        # A release still writing the old classification cannot lower it.
+        row = await sessions.upsert(
+            user_id=user_id,
+            tool="claude",
+            external_session_id="wf_1",
+            last_event_at=t0 + timedelta(minutes=2),
+            identity=legacy,
+        )
+        assert row["kind"] == "workflow_run"
+
+    async def test_rolled_up_list_and_repo_counts_leave_workflow_runs_out(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        _devices, sessions, _events = repos
+        user_id = await _seed_user(pool)
+        t0 = datetime(2026, 10, 5, 9, 0, tzinfo=UTC)
+
+        async def upsert(ext: str, **identity: str) -> None:
+            await sessions.upsert(
+                user_id=user_id,
+                tool=identity.pop("tool", "claude"),
+                external_session_id=ext,
+                last_event_at=t0,
+                identity=identity,
+            )
+
+        # A person's session with no repository (the "unattributed" bucket) ...
+        await upsert("bed5f243-bc78-4ac4-81eb-f9514597b3eb", kind="human_root")
+        # ... the workflow run it launched, which names no parent and no repo ...
+        await upsert("wf_1", kind="workflow_run")
+        # ... a Grok workflow agent that names the run as its parent ...
+        await upsert("g-agent", kind="workflow_agent", parent_external_id="wf_g", tool="grok")
+        await upsert("wf_g", kind="workflow_run", tool="grok")
+        # ... and an orphaned human-root row nothing else claims.
+        await upsert("orphan", kind="human_root", parent_external_id="never-ingested")
+
+        rolled = await sessions.list_for_user(user_id=user_id, roll_up_children=True)
+        assert sorted(r["external_session_id"] for r in rolled) == [
+            "bed5f243-bc78-4ac4-81eb-f9514597b3eb",
+            "orphan",
+        ]
+        unattributed = await sessions.list_for_user(
+            user_id=user_id, repo_name_is_null=True, roll_up_children=True
+        )
+        assert len(unattributed) == 2
+
+        rollup = {r["repo_key"]: r for r in await sessions.list_repos_for_user(user_id=user_id)}
+        assert rollup["__none__"]["root_session_count"] == len(unattributed) == 2
+        assert rollup["__none__"]["session_count"] == 5
+
+        # "Show subagent runs" still lists every one of them.
+        everything = await sessions.list_for_user(user_id=user_id)
+        assert len(everything) == 5
 
 
 @requires_db
@@ -1124,6 +1249,7 @@ class TestSessionListAndPaginate:
         )
         expected = {
             "id",
+            "user_id",
             "tool",
             "external_session_id",
             "started_at",
@@ -1231,6 +1357,96 @@ class TestSessionRepoRollups:
         assert rows[0]["tools"] == ["claude"]
         assert rows[1]["session_count"] == 1
         assert rows[1]["tools"] == ["codex"]
+
+
+@requires_db
+class TestTeamScopeAgainstPostgres:
+    """``user_id=None`` reads every owner's sessions (D2 team scope)."""
+
+    async def _two_owners(
+        self, pool: asyncpg.Pool, sessions: TelemetrySessionRepository
+    ) -> tuple[str, str, dict, dict]:
+        alice = await _seed_user(pool)
+        bob = await _seed_user(pool)
+        t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
+        a = await sessions.upsert(
+            user_id=alice, tool="claude", external_session_id="a-root", last_event_at=t0
+        )
+        b = await sessions.upsert(
+            user_id=bob,
+            tool="claude",
+            external_session_id="b-root",
+            last_event_at=t0 - timedelta(minutes=1),
+        )
+        # Bob's subagent: rolled up under Bob's root, never under Alice's.
+        await sessions.upsert(
+            user_id=bob,
+            tool="claude",
+            external_session_id="b-child",
+            last_event_at=t0 - timedelta(minutes=2),
+            identity={"parent_external_id": "b-root", "kind": "spawned_subagent"},
+        )
+        return alice, bob, a, b
+
+    async def test_list_for_user_none_lists_everyone(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        _devices, sessions, _events = repos
+        alice, bob, _a, _b = await self._two_owners(pool, sessions)
+
+        team = await sessions.list_for_user(user_id=None, view="summary", roll_up_children=True)
+        assert [r["external_session_id"] for r in team] == ["a-root", "b-root"]
+        assert {r["user_id"] for r in team} == {alice, bob}
+
+        flat = await sessions.list_for_user(user_id=None)
+        assert len(flat) == 3
+        only_bob = await sessions.list_for_user(user_id=bob)
+        assert {r["external_session_id"] for r in only_bob} == {"b-root", "b-child"}
+
+    async def test_list_repos_for_user_none_rolls_up_everyone(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        _devices, sessions, _events = repos
+        await self._two_owners(pool, sessions)
+
+        rows = await sessions.list_repos_for_user(user_id=None)
+
+        assert [row["repo_key"] for row in rows] == ["__none__"]
+        assert rows[0]["session_count"] == 3
+        assert rows[0]["root_session_count"] == 2
+
+    async def test_list_summaries_by_ids(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        _devices, sessions, _events = repos
+        alice, bob, a, b = await self._two_owners(pool, sessions)
+
+        rows = await sessions.list_summaries_by_ids([str(a["id"]), str(b["id"])])
+
+        by_id = {str(r["id"]): r for r in rows}
+        assert by_id[str(a["id"])]["user_id"] == alice
+        assert by_id[str(b["id"])]["user_id"] == bob
+        assert by_id[str(b["id"])]["child_count"] == 1
+        assert "hostname" in by_id[str(a["id"])]
+        assert await sessions.list_summaries_by_ids([]) == []
 
 
 # ---------------------------------------------------------------------------
@@ -1670,6 +1886,342 @@ class TestEventBatchInsert:
             "cwd_heuristic",
         )
         assert [r["repo_name"] for r in primary] == ["project-b"]
+
+    async def test_jev_attribution_yields_to_a_cwd(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        """``jev`` is the lowest rung: the first deterministic answer replaces it."""
+        _devices, sessions, events_repo = repos
+        user_id = await _seed_user(pool)
+        session = await sessions.upsert(user_id=user_id, tool="claude", external_session_id="s-j")
+        sid = str(session["id"])
+        async with pool.acquire() as conn:
+            await conn.execute(
+                "UPDATE telemetry_sessions SET repo_owner = 'abhirupghosh', "
+                "repo_name = 'guessed', repo_source = 'jev' WHERE id = $1::uuid",
+                sid,
+            )
+            await conn.execute(
+                "INSERT INTO telemetry_session_repos "
+                "(session_id, repo_owner, repo_name, role, source, confidence) "
+                "VALUES ($1::uuid, 'abhirupghosh', 'guessed', 'primary', 'jev', 0.7)",
+                sid,
+            )
+        await events_repo.insert_batch(
+            [_ev(sid, "k-j-0", payload={"cwd": "/home/abhirup/code/repobox"})]
+        )
+        async with pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "SELECT repo_owner, repo_name, repo_source FROM telemetry_sessions "
+                "WHERE id = $1::uuid",
+                sid,
+            )
+            fan = await conn.fetch(
+                "SELECT repo_name, role, source FROM telemetry_session_repos "
+                "WHERE session_id = $1::uuid",
+                sid,
+            )
+        assert tuple(row) == (None, "repobox", "cwd_heuristic")
+        assert [tuple(r) for r in fan] == [("repobox", "primary", "cwd_heuristic")]
+
+    async def test_a_non_catalog_cwd_does_not_displace_jev(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        """A launch directory naming no catalog repository is what jev replaced.
+
+        Letting it back in would undo the answer on every resumed batch; the
+        cwd itself is still recorded.
+        """
+        _devices, sessions, events_repo = repos
+        user_id = await _seed_user(pool)
+        session = await sessions.upsert(user_id=user_id, tool="claude", external_session_id="s-jn")
+        sid = str(session["id"])
+        async with pool.acquire() as conn:
+            await conn.execute(
+                "UPDATE telemetry_sessions SET repo_owner = 'abhirupghosh', "
+                "repo_name = 'repobox', repo_source = 'jev' WHERE id = $1::uuid",
+                sid,
+            )
+        await events_repo.insert_batch(
+            [_ev(sid, "k-jn-0", payload={"cwd": "/home/abhirup/code/real-repo"})]
+        )
+        async with pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "SELECT repo_owner, repo_name, repo_source, cwd FROM telemetry_sessions "
+                "WHERE id = $1::uuid",
+                sid,
+            )
+        assert tuple(row) == ("abhirupghosh", "repobox", "jev", "/home/abhirup/code/real-repo")
+
+    async def test_a_non_catalog_touched_path_does_not_displace_jev(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        """Review finding: a touched path outside the catalog is no better than jev's answer.
+
+        Letting it in would make the session a slot again, and jev would
+        re-infer it on every pass.
+        """
+        _devices, sessions, events_repo = repos
+        user_id = await _seed_user(pool)
+        session = await sessions.upsert(user_id=user_id, tool="claude", external_session_id="s-jt")
+        sid = str(session["id"])
+        async with pool.acquire() as conn:
+            await conn.execute(
+                "UPDATE telemetry_sessions SET repo_owner = 'abhirupghosh', "
+                "repo_name = 'repobox', repo_source = 'jev' WHERE id = $1::uuid",
+                sid,
+            )
+        touch = {
+            "cwd": "/home/dev/code",
+            "type": "assistant",
+            "message": {
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "name": "Read",
+                        "input": {"file_path": "/home/dev/code/scratch-dir/app.py"},
+                    }
+                ]
+            },
+        }
+        await events_repo.insert_batch([_ev(sid, "k-jt-1", type="tool_call", payload=touch)])
+        async with pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "SELECT repo_owner, repo_name, repo_source FROM telemetry_sessions "
+                "WHERE id = $1::uuid",
+                sid,
+            )
+        assert tuple(row) == ("abhirupghosh", "repobox", "jev")
+
+    async def test_a_non_catalog_cwd_does_not_take_back_a_catalog_touched_path(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        """Review finding: jev replaced ``worksheets``, a touched path replaced jev.
+
+        The next batch from the same launch directory must not restore
+        ``worksheets`` (a slot again, so jev would be paid to replace it on
+        every resume).
+        """
+        _devices, sessions, events_repo = repos
+        user_id = await _seed_user(pool)
+        session = await sessions.upsert(user_id=user_id, tool="claude", external_session_id="s-jw")
+        sid = str(session["id"])
+        async with pool.acquire() as conn:
+            await conn.execute(
+                "UPDATE telemetry_sessions SET repo_owner = 'abhirupghosh', "
+                "repo_name = 'repobox', repo_source = 'jev' WHERE id = $1::uuid",
+                sid,
+            )
+        cwd = "/home/dev/code/worksheets/x"
+        touch = {
+            "cwd": cwd,
+            "type": "assistant",
+            "message": {
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "name": "Read",
+                        "input": {"file_path": "/home/dev/code/neura/src/app.py"},
+                    }
+                ]
+            },
+        }
+
+        async def state() -> tuple[tuple, list[tuple]]:
+            async with pool.acquire() as conn:
+                row = await conn.fetchrow(
+                    "SELECT repo_name, repo_source FROM telemetry_sessions WHERE id = $1::uuid",
+                    sid,
+                )
+                primary = await conn.fetch(
+                    "SELECT repo_name, source FROM telemetry_session_repos "
+                    "WHERE session_id = $1::uuid AND role = 'primary'",
+                    sid,
+                )
+            return tuple(row), [tuple(r) for r in primary]
+
+        await events_repo.insert_batch([_ev(sid, "k-jw-1", type="tool_call", payload=touch)])
+        assert await state() == (
+            ("neura", "file_paths"),
+            [("neura", "file_paths")],
+        )
+
+        await events_repo.insert_batch([_ev(sid, "k-jw-2", payload={"cwd": cwd})])
+        assert await state() == (
+            ("neura", "file_paths"),
+            [("neura", "file_paths")],
+        )
+
+    async def test_jev_attribution_yields_to_touched_paths(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        """Even the ``file_paths`` fallback outranks a ``jev`` reading."""
+        _devices, sessions, events_repo = repos
+        user_id = await _seed_user(pool)
+        session = await sessions.upsert(user_id=user_id, tool="claude", external_session_id="s-jf")
+        sid = str(session["id"])
+        async with pool.acquire() as conn:
+            await conn.execute(
+                "UPDATE telemetry_sessions SET repo_name = 'guessed', repo_source = 'jev' "
+                "WHERE id = $1::uuid",
+                sid,
+            )
+        touch = {
+            "cwd": "/home/dev/code",
+            "type": "assistant",
+            "message": {
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "name": "Read",
+                        "input": {"file_path": "/home/dev/code/neura-frontend/app/page.tsx"},
+                    }
+                ]
+            },
+        }
+        await events_repo.insert_batch([_ev(sid, "k-jf-1", type="tool_call", payload=touch)])
+        async with pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "SELECT repo_name, repo_source FROM telemetry_sessions WHERE id = $1::uuid", sid
+            )
+        assert tuple(row) == ("neura-frontend", "file_paths")
+
+    async def test_jev_repo_is_never_stamped_onto_facts_or_touches(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        """A batch ingested after a jev fill: facts and touches carry no jev guess.
+
+        The job re-infers (or clears) its answer without restamping them, and a
+        touch namespaced with the guess would read back as evidence for it.
+        """
+        _devices, sessions, events_repo = repos
+        user_id = await _seed_user(pool)
+        session = await sessions.upsert(user_id=user_id, tool="claude", external_session_id="s-jn")
+        sid = str(session["id"])
+        async with pool.acquire() as conn:
+            await conn.execute(
+                "UPDATE telemetry_sessions SET repo_owner = 'abhirupghosh', "
+                "repo_name = 'guessed', repo_source = 'jev' WHERE id = $1::uuid",
+                sid,
+            )
+        # A relative path, no clone prefix: nothing deterministic to replace jev with.
+        stray = {
+            "type": "assistant",
+            "message": {
+                "content": [
+                    {"type": "tool_use", "name": "Read", "input": {"file_path": "src/app.py"}}
+                ]
+            },
+        }
+        await events_repo.insert_batch(
+            [
+                _ev(sid, "k-jn-0"),
+                _ev(sid, "k-jn-1", type="tool_call", payload=stray),
+            ]
+        )
+        async with pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "SELECT repo_name, repo_source FROM telemetry_sessions WHERE id = $1::uuid", sid
+            )
+            facts = await conn.fetch(
+                "SELECT repo_name FROM telemetry_fact_events WHERE session_id = $1::uuid", sid
+            )
+            shape = await conn.fetchval(
+                "SELECT repo_name FROM telemetry_fact_sessions WHERE session_id = $1::uuid", sid
+            )
+            namespaces = await conn.fetch(
+                "SELECT namespace FROM telemetry_fact_knowledge_touch WHERE session_id = $1::uuid",
+                sid,
+            )
+        assert tuple(row) == ("guessed", "jev")
+        assert facts and [r["repo_name"] for r in facts] == [None] * len(facts)
+        assert shape is None
+        assert namespaces and "guessed" not in {r["namespace"] for r in namespaces}
+
+    async def test_path_prefix_extra_takes_over_a_jev_secondary(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        """A repo jev said the session touched, now proven by a path: the row is the path's."""
+        _devices, sessions, events_repo = repos
+        user_id = await _seed_user(pool)
+        session = await sessions.upsert(user_id=user_id, tool="claude", external_session_id="s-jx")
+        sid = str(session["id"])
+        async with pool.acquire() as conn:
+            await conn.execute(
+                "INSERT INTO telemetry_session_repos "
+                "(session_id, repo_owner, repo_name, role, source, confidence) "
+                "VALUES ($1::uuid, '', 'neura-frontend', 'secondary', 'jev', 0.8)",
+                sid,
+            )
+        touch = {
+            "cwd": "/home/dev/code/platform",
+            "type": "assistant",
+            "message": {
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "name": "Read",
+                        "input": {"file_path": "/home/dev/code/neura-frontend/app/page.tsx"},
+                    }
+                ]
+            },
+        }
+        await events_repo.insert_batch([_ev(sid, "k-jx-1", type="tool_call", payload=touch)])
+        async with pool.acquire() as conn:
+            fan = {
+                r["repo_name"]: (r["role"], r["source"])
+                for r in await conn.fetch(
+                    "SELECT repo_name, role, source FROM telemetry_session_repos "
+                    "WHERE session_id = $1::uuid",
+                    sid,
+                )
+            }
+        assert fan == {
+            "platform": ("primary", "cwd_heuristic"),
+            "neura-frontend": ("extra", "path_prefix"),
+        }
 
     async def test_list_for_session_filters_by_tool_class(
         self,
@@ -2166,7 +2718,7 @@ class TestEventListPagination:
 
 
 # ---------------------------------------------------------------------------
-# In-session payload search — SQL shape + timeout contract (no DB)
+# Timed-read stub (no DB) — shared by the lineage SQL-shape tests below
 # ---------------------------------------------------------------------------
 
 
@@ -2299,180 +2851,6 @@ class TestFactSessionsStubMatchesTheMigratedTable:
             pass
 
         assert pool.executed == [_FACT_SESSIONS_STUB_SQL, _FACT_SESSIONS_DROP_SQL]
-
-
-class TestSearchInSessionSqlShape:
-    async def test_short_query_does_no_db_work(self) -> None:
-        repo = _StubSearchRepo()
-
-        found = await repo.search_in_session(session_id="s1", query=" a ")
-
-        assert found.rows == []
-        assert found.scan == "skipped"
-        assert repo.calls == []
-
-    async def test_sql_shape_and_argument_order(self) -> None:
-        repo = _StubSearchRepo(
-            rows=[
-                {
-                    "id": "evt-1",
-                    "seq": 7,
-                    "type": "tool_call",
-                    "occurred_at": datetime(2026, 5, 29, tzinfo=UTC),
-                    "match_pos": 3,
-                    "snippet": '{"cmd":  "bash -lc ls"}',
-                }
-            ]
-        )
-
-        found = await repo.search_in_session(
-            session_id="s1", query="Bash", after_seq=4, limit=25, timeout_ms=1234
-        )
-
-        assert found.scan == "complete"
-        sql, args, timeout_ms = repo.calls[0]
-        assert "FROM telemetry_events" in sql
-        assert "WHERE session_id = %s AND seq > %s" in sql
-        assert "payload::text ILIKE %s ESCAPE '\\'" in sql
-        assert "ORDER BY seq ASC LIMIT %s" in sql
-        assert sql.count("%s") == 6
-        # Lowered needle twice (position + substring offset), then the
-        # keyset + pattern + limit.
-        assert args == ("bash", "bash", "s1", 4, "%Bash%", 25)
-        assert timeout_ms == 1234
-
-    async def test_snippet_is_collapsed_and_offset_indexes_into_it(self) -> None:
-        repo = _StubSearchRepo(
-            rows=[
-                {
-                    "id": "evt-1",
-                    "seq": 7,
-                    "type": "tool_call",
-                    "occurred_at": None,
-                    "match_pos": 10,
-                    "snippet": '{"cmd":\n\n  "bash -lc ls"}',
-                }
-            ]
-        )
-
-        found = await repo.search_in_session(session_id="s1", query="bash")
-
-        row = found.rows[0]
-        assert row["snippet"] == '{"cmd": "bash -lc ls"}'
-        assert row["snippet_offset"] == row["snippet"].index("bash")
-        assert row["seq"] == 7
-        assert "match_pos" not in row
-
-    async def test_clipped_window_is_marked_with_ellipses(self) -> None:
-        # match_pos past the 120-char lead ⇒ left edge moved; a
-        # full-width window ⇒ more text after it.
-        raw = "x" * 200 + "bash" + "y" * 116
-        repo = _StubSearchRepo(
-            rows=[
-                {
-                    "id": "evt-1",
-                    "seq": 1,
-                    "type": "tool_call",
-                    "occurred_at": None,
-                    "match_pos": 500,
-                    "snippet": raw,
-                }
-            ]
-        )
-
-        found = await repo.search_in_session(session_id="s1", query="bash")
-
-        snippet = found.rows[0]["snippet"]
-        assert snippet.startswith("…")
-        assert snippet.endswith("…")
-        assert found.rows[0]["snippet_offset"] == snippet.index("bash")
-
-    async def test_offset_is_in_utf16_code_units_not_code_points(self) -> None:
-        # The sole consumer is JavaScript ``String.slice``, which indexes
-        # UTF-16. Each astral character before the match costs one extra
-        # code unit, so a Python code-point offset lands the highlight
-        # short — here five units short, mid-word.
-        repo = _StubSearchRepo(
-            rows=[
-                {
-                    "id": "evt-1",
-                    "seq": 3,
-                    "type": "assistant_message",
-                    "occurred_at": None,
-                    "match_pos": 1,
-                    "snippet": "🎉🎉🎉🎉🎉 result: foobar tail",
-                }
-            ]
-        )
-
-        found = await repo.search_in_session(session_id="s1", query="foobar")
-
-        row = found.rows[0]
-        snippet = row["snippet"]
-        # What JS would do with the reported offset/length.
-        units = snippet.encode("utf-16-le")
-        start = row["snippet_offset"] * 2
-        end = start + row["match_length"] * 2
-        assert units[start:end].decode("utf-16-le") == "foobar"
-        # ...and it is NOT the code-point index, which is what broke.
-        assert row["snippet_offset"] != snippet.index("foobar")
-
-    async def test_match_length_measures_the_collapsed_needle(self) -> None:
-        # The snippet is whitespace-collapsed before the search, so a
-        # query with a run of whitespace matches a SHORTER run than the
-        # raw query. Reporting the raw length over-runs the highlight.
-        repo = _StubSearchRepo(
-            rows=[
-                {
-                    "id": "evt-1",
-                    "seq": 4,
-                    "type": "assistant_message",
-                    "occurred_at": None,
-                    "match_pos": 1,
-                    "snippet": "foo bar baz",
-                }
-            ]
-        )
-
-        found = await repo.search_in_session(session_id="s1", query="foo  bar")
-
-        row = found.rows[0]
-        assert row["match_length"] == len("foo bar")
-        start = row["snippet_offset"]
-        assert row["snippet"][start : start + row["match_length"]] == "foo bar"
-
-    async def test_lost_match_reports_negative_offset_with_a_length(self) -> None:
-        repo = _StubSearchRepo(
-            rows=[
-                {
-                    "id": "evt-1",
-                    "seq": 5,
-                    "type": "assistant_message",
-                    "occurred_at": None,
-                    "match_pos": 1,
-                    "snippet": "nothing relevant here",
-                }
-            ]
-        )
-
-        found = await repo.search_in_session(session_id="s1", query="bash")
-
-        assert found.rows[0]["snippet_offset"] == -1
-        assert found.rows[0]["match_length"] == 4
-
-    async def test_canceled_scan_returns_timed_out_instead_of_raising(self) -> None:
-        repo = _StubSearchRepo(raises=_QueryCanceledError("canceling statement"))
-
-        found = await repo.search_in_session(session_id="s1", query="bash")
-
-        assert found.rows == []
-        assert found.scan == "timed_out"
-
-    async def test_non_cancel_error_still_propagates(self) -> None:
-        repo = _StubSearchRepo(raises=RuntimeError("boom"))
-
-        with pytest.raises(RuntimeError, match="boom"):
-            await repo.search_in_session(session_id="s1", query="bash")
 
 
 # ---------------------------------------------------------------------------
@@ -3008,7 +3386,7 @@ class TestSessionListSqlShape:
         retry = repo.calls[1][0]
         assert "telemetry_fact_sessions" not in retry
         # The extras UNION half of the repo predicate is intact.
-        assert "SELECT session_id FROM telemetry_session_repos WHERE repo_name = %s" in retry
+        assert "SELECT rk.session_id FROM telemetry_session_repos rk" in retry
 
     async def test_missing_session_repos_table_falls_back_to_scalar(self) -> None:
         repo = _StubSessionListRepo(missing_tables=("telemetry_session_repos",))
@@ -3020,21 +3398,25 @@ class TestSessionListSqlShape:
         assert rows == []
         scalar_sql, scalar_args = repo.calls[-1]
         assert "telemetry_session_repos" not in scalar_sql
-        assert "s.repo_name = %s" in scalar_sql
+        # A catalog key matches every spelling of the repository, inline.
+        assert matches_repo_sql("s.repo_name", canonicalize(None, "neura")) in scalar_sql
         assert "NOT EXISTS" in scalar_sql
         # Same projection as the primary path — the two must not drift.
         assert "LEFT JOIN telemetry_fact_sessions f ON f.session_id = s.id" in scalar_sql
         assert "AS child_count" in scalar_sql
-        # The roll-up probe now carries args of its own: the ``memory:``
-        # exclusion and, on this path, the extras-free repo predicate.
-        assert scalar_args == (
-            "u1",
-            "neura",
-            "memory:%",
-            "memory:%",
-            "neura",
-            5,
-        )
+        # The roll-up probe carries the ``memory:`` exclusion; the catalog
+        # repo predicate binds nothing.
+        assert scalar_args == ("u1", "memory:%", "memory:%", 5)
+
+    async def test_a_non_catalog_key_matches_its_spelling_exactly(self) -> None:
+        """A key from before the catalog (an old link) still filters literally."""
+        repo = _StubSessionListRepo(missing_tables=("telemetry_session_repos",))
+
+        await repo.list_for_user(user_id="u1", repo_name="workspace", limit=5)
+
+        scalar_sql, scalar_args = repo.calls[-1]
+        assert "s.repo_name = %s" in scalar_sql
+        assert scalar_args == ("u1", "workspace", "memory:%", 5)
 
     async def test_scalar_fallback_still_applies_has_errors(self) -> None:
         """``telemetry_session_repos`` missing says nothing about the fact table.
@@ -3076,15 +3458,9 @@ class TestRepoRollupCounts:
         assert "s.parent_external_id IS NULL OR NOT EXISTS (" in sql
         # ``memory:`` rows are excluded here exactly as ``list_for_user``
         # has always excluded them, on both halves of the UNION.
-        assert sql.count("s.external_session_id NOT LIKE %s") == 2
-        assert args == (
-            "memory:%",
-            "u1",
-            "memory:%",
-            "memory:%",
-            "u1",
-            "memory:%",
-        )
+        assert sql.count("ss.external_session_id NOT LIKE %s") == 2
+        # The probe (in the select list) binds first, then each half.
+        assert args == ("memory:%", "u1", "memory:%", "u1", "memory:%")
 
     async def test_root_probe_is_mirrored_onto_the_counted_repo(self) -> None:
         """Each half must count roots *for its own key*, not globally.
@@ -3100,23 +3476,22 @@ class TestRepoRollupCounts:
         await repo.list_repos_for_user(user_id="u1")
 
         sql = repo.calls[0][0]
-        # Primary half counts by ``s.repo_name``; extras half by
-        # ``r.repo_name``. Each mirrors its own key onto the probe, with
-        # the ``__none__`` bucket spelled as a NULL-to-NULL match.
+        # Primary half keys by the session's own repository, the extras
+        # half by the fan-out row's — both as catalog names (NULL for the
+        # ``__none__`` bucket). The probe mirrors the row's key onto the
+        # parent, with ``__none__`` as "the parent has no catalog repo".
+        assert f"{canonical_name_sql('ss.repo_name')} AS repo_key" in sql
+        assert f"{canonical_name_sql('r.repo_name')} AS repo_key" in sql
         assert (
-            "CASE WHEN s.repo_name IS NULL THEN p.repo_name IS NULL "
-            "ELSE (p.repo_name = s.repo_name OR p.id IN ("
-            "SELECT session_id FROM telemetry_session_repos "
-            "WHERE repo_name = s.repo_name)) END"
+            f"CASE WHEN s.repo_key IS NULL THEN {unattributed_clause('p')} "
+            f"ELSE ({canonical_name_sql('p.repo_name')} = s.repo_key OR EXISTS ("
+            "SELECT 1 FROM telemetry_session_repos pr WHERE pr.session_id = p.id "
+            f"AND {canonical_name_sql('pr.repo_name')} = s.repo_key)) END"
         ) in sql
-        assert (
-            "CASE WHEN r.repo_name IS NULL THEN p.repo_name IS NULL "
-            "ELSE (p.repo_name = r.repo_name OR p.id IN ("
-            "SELECT session_id FROM telemetry_session_repos "
-            "WHERE repo_name = r.repo_name)) END"
-        ) in sql
+        # A fan-out row naming no catalog repository counts nowhere.
+        assert f"AND {is_canonical_sql('r.repo_name')}" in sql
         # The mirror is an expression, not a bound literal: no extra args.
-        assert repo.calls[0][1] == ("memory:%", "u1", "memory:%", "memory:%", "u1", "memory:%")
+        assert repo.calls[0][1] == ("memory:%", "u1", "memory:%", "u1", "memory:%")
 
     async def test_rollup_fallback_also_carries_the_root_count(self) -> None:
         repo = _StubSessionListRepo(missing_tables=("telemetry_session_repos",))
@@ -3130,8 +3505,8 @@ class TestRepoRollupCounts:
         # reference — otherwise the fallback's counts and the list's rows
         # would disagree for the same reason the main query's did.
         assert (
-            "CASE WHEN s.repo_name IS NULL THEN p.repo_name IS NULL "
-            "ELSE p.repo_name = s.repo_name END"
+            f"CASE WHEN s.repo_key IS NULL THEN {unattributed_clause('p')} "
+            f"ELSE {canonical_name_sql('p.repo_name')} = s.repo_key END"
         ) in sql
         assert args == ("memory:%", "u1", "memory:%")
 

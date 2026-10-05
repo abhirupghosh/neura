@@ -19,3 +19,6 @@ frontend/
 auth-server/
 logs/
 tmp/
+
+# Never bake a local .env into the image (secrets come from Infisical/Railway)
+.env

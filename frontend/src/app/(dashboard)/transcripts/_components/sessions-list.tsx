@@ -18,6 +18,7 @@ import {
   type SessionListResponse,
   type TelemetrySessionListRow,
   type TelemetryTool,
+  type TranscriptScope,
 } from "@/lib/api/telemetry";
 import { cn } from "@/lib/utils";
 
@@ -43,6 +44,13 @@ const INSTALL_DOC_URL =
 const INLINE_CHILD_CAP = 5;
 
 interface SessionsListProps {
+  /**
+   * `team` lists every teammate's sessions and labels each row with its
+   * owner. Omitted keeps the caller's own sessions.
+   */
+  scope?: TranscriptScope;
+  /** Only this teammate's sessions (with `scope="team"`). */
+  userId?: string;
   /**
    * Controlled tool filter. When provided the list stops rendering its own
    * filter pills and follows the caller — `/transcripts` owns Tool in its
@@ -76,6 +84,8 @@ interface SessionsListProps {
 }
 
 export function SessionsList({
+  scope,
+  userId,
   tool,
   repoKey,
   emptyHeading,
@@ -102,6 +112,8 @@ export function SessionsList({
   // wrap this in its own `key`, which made the bug invisible rather than
   // absent; the component's own guard has to be the correct one.
   const filterKey = [
+    scope ?? "mine",
+    userId ?? "anyone",
     repoKey ?? "all",
     toolFilter || "all",
     since ?? "all",
@@ -138,6 +150,8 @@ export function SessionsList({
 
       <SessionsListBody
         key={filterKey}
+        scope={scope}
+        userId={userId}
         toolFilter={toolFilter}
         repoKey={repoKey}
         emptyHeading={emptyHeading}
@@ -154,6 +168,8 @@ export function SessionsList({
 }
 
 function SessionsListBody({
+  scope,
+  userId,
   toolFilter,
   repoKey,
   emptyHeading,
@@ -165,6 +181,8 @@ function SessionsListBody({
   groupByDate,
   renderEmpty,
 }: {
+  scope?: TranscriptScope;
+  userId?: string;
   toolFilter: TelemetryTool | "";
   repoKey?: string;
   emptyHeading?: string;
@@ -183,6 +201,8 @@ function SessionsListBody({
   );
 
   const { data, error, isLoading, mutate: retrySessions } = useTelemetrySessions({
+    scope,
+    userId,
     tool: toolFilter || undefined,
     cursor: activeCursor,
     limit: 50,
@@ -256,6 +276,7 @@ function SessionsListBody({
                     key={s.id}
                     session={s}
                     showParentChip={Boolean(showSubagentRuns && s.parent_external_id)}
+                    showOwner={scope === "team"}
                   />
                 ))}
               </div>
@@ -286,9 +307,11 @@ function SessionsListBody({
 function SessionRowWithChildren({
   session,
   showParentChip,
+  showOwner = false,
 }: {
   session: TelemetrySessionListRow;
   showParentChip: boolean;
+  showOwner?: boolean;
 }) {
   const [expanded, setExpanded] = useState(false);
   return (
@@ -309,6 +332,7 @@ function SessionRowWithChildren({
           session={session}
           expanded={expanded}
           onToggleChildren={() => setExpanded((prev) => !prev)}
+          showOwner={showOwner}
         />
         {expanded && <SubagentChildren sessionId={session.id} parent={session} />}
       </div>

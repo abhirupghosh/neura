@@ -52,7 +52,8 @@ services:
     ports:
       - "${DOCKER_BACKEND_PORT:-7892}:7892"
     env_file:
-      - .env
+      - path: .env
+        required: false
     environment:
       PORT: 7892
       DATABASE_URL: postgresql+asyncpg://neura:neura-dev@postgres:5432/neura
@@ -81,7 +82,8 @@ services:
       dockerfile: Dockerfile
     restart: on-failure
     env_file:
-      - .env
+      - path: .env
+        required: false
     environment:
       PORT: 8001
       DATABASE_URL: postgresql+asyncpg://neura:neura-dev@postgres:5432/neura
