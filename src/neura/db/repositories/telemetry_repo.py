@@ -2317,12 +2317,21 @@ class TelemetryEventRepository(BaseRepository):
                 # A launch-directory guess that names no catalog repository
                 # (``workspace``) is exactly what jev's answer replaced: it
                 # makes no claim on a jev row (the job would only re-infer
-                # it). Git's own answers still win, catalog or not.
+                # it), nor on a catalog ``file_paths`` row — the touched
+                # path that replaced jev's answer, which the guess would
+                # otherwise take back on the next batch. Git's own answers
+                # still win, catalog or not.
                 if (
                     incoming_rank
                     and incoming_source == REPO_SOURCE_CWD
-                    and session_source == REPO_SOURCE_JEV
                     and canonicalize(None, repo_name) is None
+                    and (
+                        session_source == REPO_SOURCE_JEV
+                        or (
+                            session_source == REPO_SOURCE_FILE_PATHS
+                            and canonicalize(session_owner, session_repo) is not None
+                        )
+                    )
                 ):
                     incoming_rank = 0
                 effective_branch = branch_value or derived_branch

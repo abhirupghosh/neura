@@ -1856,6 +1856,117 @@ class TestEventBatchInsert:
             )
         assert tuple(row) == ("abhirupghosh", "repobox", "jev", "/home/abhirup/code/real-repo")
 
+    async def test_a_non_catalog_touched_path_does_not_displace_jev(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        """Review finding: a touched path outside the catalog is no better than jev's answer.
+
+        Letting it in would make the session a slot again, and jev would
+        re-infer it on every pass.
+        """
+        _devices, sessions, events_repo = repos
+        user_id = await _seed_user(pool)
+        session = await sessions.upsert(user_id=user_id, tool="claude", external_session_id="s-jt")
+        sid = str(session["id"])
+        async with pool.acquire() as conn:
+            await conn.execute(
+                "UPDATE telemetry_sessions SET repo_owner = 'abhirupghosh', "
+                "repo_name = 'repobox', repo_source = 'jev' WHERE id = $1::uuid",
+                sid,
+            )
+        touch = {
+            "cwd": "/home/dev/code",
+            "type": "assistant",
+            "message": {
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "name": "Read",
+                        "input": {"file_path": "/home/dev/code/scratch-dir/app.py"},
+                    }
+                ]
+            },
+        }
+        await events_repo.insert_batch([_ev(sid, "k-jt-1", type="tool_call", payload=touch)])
+        async with pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "SELECT repo_owner, repo_name, repo_source FROM telemetry_sessions "
+                "WHERE id = $1::uuid",
+                sid,
+            )
+        assert tuple(row) == ("abhirupghosh", "repobox", "jev")
+
+    async def test_a_non_catalog_cwd_does_not_take_back_a_catalog_touched_path(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        """Review finding: jev replaced ``worksheets``, a touched path replaced jev.
+
+        The next batch from the same launch directory must not restore
+        ``worksheets`` (a slot again, so jev would be paid to replace it on
+        every resume).
+        """
+        _devices, sessions, events_repo = repos
+        user_id = await _seed_user(pool)
+        session = await sessions.upsert(user_id=user_id, tool="claude", external_session_id="s-jw")
+        sid = str(session["id"])
+        async with pool.acquire() as conn:
+            await conn.execute(
+                "UPDATE telemetry_sessions SET repo_owner = 'abhirupghosh', "
+                "repo_name = 'repobox', repo_source = 'jev' WHERE id = $1::uuid",
+                sid,
+            )
+        cwd = "/home/dev/code/worksheets/x"
+        touch = {
+            "cwd": cwd,
+            "type": "assistant",
+            "message": {
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "name": "Read",
+                        "input": {"file_path": "/home/dev/code/neura/src/app.py"},
+                    }
+                ]
+            },
+        }
+
+        async def state() -> tuple[tuple, list[tuple]]:
+            async with pool.acquire() as conn:
+                row = await conn.fetchrow(
+                    "SELECT repo_name, repo_source FROM telemetry_sessions WHERE id = $1::uuid",
+                    sid,
+                )
+                primary = await conn.fetch(
+                    "SELECT repo_name, source FROM telemetry_session_repos "
+                    "WHERE session_id = $1::uuid AND role = 'primary'",
+                    sid,
+                )
+            return tuple(row), [tuple(r) for r in primary]
+
+        await events_repo.insert_batch([_ev(sid, "k-jw-1", type="tool_call", payload=touch)])
+        assert await state() == (
+            ("neura", "file_paths"),
+            [("neura", "file_paths")],
+        )
+
+        await events_repo.insert_batch([_ev(sid, "k-jw-2", payload={"cwd": cwd})])
+        assert await state() == (
+            ("neura", "file_paths"),
+            [("neura", "file_paths")],
+        )
+
     async def test_jev_attribution_yields_to_touched_paths(
         self,
         pool: asyncpg.Pool,

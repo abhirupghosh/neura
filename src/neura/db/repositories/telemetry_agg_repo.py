@@ -42,7 +42,7 @@ from typing import Any, Literal
 
 from neura.db.repositories.base import BaseRepository
 from neura.db.repositories.telemetry_repo import _is_query_canceled
-from neura.telemetry.repo_catalog import canonicalize, matches_repo_sql
+from neura.telemetry.repo_catalog import canonical_name_sql, canonicalize, matches_repo_sql
 
 # Ceiling for the two vendor-drift scans on ``/health``.
 #
@@ -297,10 +297,17 @@ class TelemetryAggregateRepository(BaseRepository):
         # users" so the semantics stay honest.
         metric_select = ", ".join(f"SUM({m}) AS {m}" for m in spec.metrics)
 
+        # The repo dimension is the catalog repository, as the repo filter
+        # below and the ``/repos`` facet read it: every spelling facts carry
+        # (``pepper``, ``neura-worktrees``) is one series, and a name
+        # outside the catalog (``workspace``) is unattributed (NULL), the
+        # ``__none__`` bucket of ``/repos``.
+        dim_exprs = {"repo_name": canonical_name_sql("repo_name")}
+
         # SELECT list.
         select_parts: list[str] = [
             f"time_bucket({interval}, bucket) AS bucket",
-            *projected_dims,
+            *(f"{dim_exprs[d]} AS {d}" if d in dim_exprs else d for d in projected_dims),
             metric_select,
         ]
 
@@ -309,7 +316,7 @@ class TelemetryAggregateRepository(BaseRepository):
         # to just the bucket).
         group_by_parts: list[str] = [
             f"time_bucket({interval}, bucket)",
-            *projected_dims,
+            *(dim_exprs.get(d, d) for d in projected_dims),
         ]
 
         # WHERE clause — time range + optional user + optional repo.

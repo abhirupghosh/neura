@@ -1842,8 +1842,10 @@ repository**: every spelling of one (`pepper`, `neura-worktrees`) counts
 under its catalog name, and a session whose repository is not in the catalog
 (or none) is "unattributed" (`__none__`); a fan-out row naming no catalog
 repository counts nowhere. A `?repo_key=` outside the catalog (an old link)
-still matches its stored spelling. The `/agg/*` repo filter follows the same
-rule over `telemetry_fact_events.repo_name`. "Also touched" lists catalog
+still matches its stored spelling. The `/agg/*` repo filter and repo
+dimension (`group_by=repo` or the default) follow the same rule over
+`telemetry_fact_events.repo_name`; a name outside the catalog is `null` there,
+the unattributed row. "Also touched" lists catalog
 repositories only, once each. `GET /sessions/{id}` returns
 `repo_source` and `also_touched` (non-primary repos with role, source and
 confidence); the session header shows "also touched …" and marks a `jev` repo
@@ -1957,10 +1959,9 @@ mapping in the readers and the job.
   left to ingest (`raced`). A spelling one of the host's git roots carries (an
   old clone whose remote is still `abhirupghosh/pepper`) is left as git spells
   it: ingest and the git-context sweep would write it straight back.
-- After normalizing, refresh the continuous aggregates over
-  `telemetry_fact_events` if the `/agg/*` per-repository breakdown must show
-  the catalog spelling at once (the repo filter already matches every
-  spelling): `CALL refresh_continuous_aggregate('<agg>', NULL, NULL)`.
+- The `/agg/*` repo filter and per-repository breakdown read every spelling
+  as its catalog repository, so normalizing needs no continuous-aggregate
+  refresh for them.
 
 ## Related
 
