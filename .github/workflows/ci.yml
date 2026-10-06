@@ -17,7 +17,8 @@ env:
 jobs:
   code-telemetry:
     name: Code telemetry daemon
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    # Sub-minute (~13 s); pure-Go deps (modernc sqlite), so arm64 is safe.
+    runs-on: blacksmith-2vcpu-ubuntu-2404-arm
     defaults:
       run:
         working-directory: daemons/code-telemetry
@@ -43,7 +44,8 @@ jobs:
 
   lint:
     name: Lint
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    # Sub-minute (~12 s); every uv.lock package ships an aarch64 wheel.
+    runs-on: blacksmith-2vcpu-ubuntu-2404-arm
     steps:
       - uses: actions/checkout@v4
 
@@ -71,7 +73,8 @@ jobs:
 
   docs:
     name: Docs
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    # Sub-minute (~13 s); same uv environment as Lint.
+    runs-on: blacksmith-2vcpu-ubuntu-2404-arm
     steps:
       - uses: actions/checkout@v4
 
@@ -96,7 +99,9 @@ jobs:
 
   test:
     name: Test
-    runs-on: blacksmith-8vcpu-ubuntu-2404
+    # Measured 30d: ~1 busy core avg (p95 2.5 at peak), ~3 GB memory peak.
+    # x64, not arm: gitnexus pulls native tree-sitter / ladybugdb addons.
+    runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 20
     services:
       # Blacksmith runners are ephemeral, so default 6379/5432 ports are free
@@ -174,7 +179,8 @@ jobs:
 
   frontend-a11y:
     name: Frontend Accessibility
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    # Measured 30d: 1.9-2.0 busy cores avg, ~1.6 GB memory peak.
+    runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -221,7 +227,8 @@ jobs:
 
   auth-server:
     name: Auth Server Unit Tests
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    # Sub-minute (~10 s); pure-JS dependencies on Bun.
+    runs-on: blacksmith-2vcpu-ubuntu-2404-arm
     timeout-minutes: 10
     # The auth-server is a standalone Bun service with its own lockfile, so it
     # needs its own job rather than a step on frontend-a11y. Its suite covers
@@ -251,6 +258,7 @@ jobs:
 
   mobile-e2e:
     name: Mobile E2E
+    # Stays on 4 vCPU: measured 30d 2.1-2.3 busy cores avg (CPU-bound Chromium).
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 25
     # Mirrors the structure of `frontend-a11y`. Runs on every CI invocation
@@ -298,7 +306,8 @@ jobs:
 
   gitnexus-impact:
     name: GitNexus Impact Analysis
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    # Measured 30d: ~1 busy core avg, ~3 GB memory peak; x64 for native addons.
+    runs-on: blacksmith-2vcpu-ubuntu-2404
     if: github.event_name == 'pull_request'
     steps:
       - uses: actions/checkout@v4
@@ -334,7 +343,8 @@ jobs:
 
   docker-build:
     name: Docker Build
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    # Measured 30d: ~1.5 busy cores avg, ~1.5 GB memory peak; x64 matches the deploy image.
+    runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 20
     # Merge-to-main only. The production image build is NOT exercised by the
     # other jobs (they run pytest, not `docker build`), so a Dockerfile/context
