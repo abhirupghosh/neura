@@ -35,6 +35,15 @@ from neura.deployment_plane.models import (
     ReleasePage,
     ReleaseRecord,
 )
+from neura.deployment_plane.provenance import (
+    AssessmentPage,
+    AssessmentRecord,
+    DeploymentProvenanceRepository,
+    EvaluationInput,
+    RegistrationInput,
+    RegistrationPage,
+    RegistrationRecord,
+)
 from neura.server.api_auth import get_rate_limiter
 
 _bearer = HTTPBearer(auto_error=False)
@@ -134,6 +143,60 @@ deployment_plane_router = APIRouter(
     tags=["deployment-plane"],
     route_class=PlaneRoute,
 )
+
+
+@deployment_plane_router.post("/registrations", response_model=RegistrationRecord)
+async def register_definition(
+    project_id: str, actor: Actor, repo: Repo, value: RegistrationInput
+) -> RegistrationRecord:
+    return await DeploymentProvenanceRepository(repo._db).register_definition(
+        project_id, actor, value
+    )
+
+
+@deployment_plane_router.get("/registrations", response_model=RegistrationPage)
+async def registrations(
+    project_id: str,
+    actor: Actor,
+    repo: Repo,
+    limit: Limit = 50,
+    before: Before = None,
+    known_at: AwareDatetime | None = None,
+) -> RegistrationPage:
+    return await DeploymentProvenanceRepository(repo._db).list_registrations(
+        project_id, actor, limit=limit, before=before, known_at=known_at
+    )
+
+
+@deployment_plane_router.post("/releases/{release_id}/assessments", response_model=AssessmentRecord)
+async def assess_release(
+    project_id: str, actor: Actor, repo: Repo, release_id: UUID, value: EvaluationInput
+) -> AssessmentRecord:
+    return await DeploymentProvenanceRepository(repo._db).assess_release(
+        project_id, actor, release_id, value
+    )
+
+
+@deployment_plane_router.get("/assessments", response_model=AssessmentPage)
+async def assessments(
+    project_id: str,
+    actor: Actor,
+    repo: Repo,
+    release_id: UUID | None = None,
+    limit: Limit = 50,
+    before: Before = None,
+    known_at: AwareDatetime | None = None,
+    as_of: AwareDatetime | None = None,
+) -> AssessmentPage:
+    return await DeploymentProvenanceRepository(repo._db).list_assessments(
+        project_id,
+        actor,
+        release_id=release_id,
+        limit=limit,
+        before=before,
+        known_at=known_at,
+        as_of=as_of,
+    )
 
 
 @deployment_plane_router.get("/snapshot", response_model=PlaneSnapshot)

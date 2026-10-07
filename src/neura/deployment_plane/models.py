@@ -22,6 +22,7 @@ from pydantic import (
 Identifier = Annotated[str, Field(min_length=1, max_length=128, pattern=r"^[a-zA-Z0-9_.:-]+$")]
 RepositoryName = Annotated[str, Field(max_length=201, pattern=r"^[a-z0-9_.-]+/[a-z0-9_.-]+$")]
 CommitSHA = Annotated[str, Field(pattern=r"^[0-9a-f]{40}$")]
+Digest = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 Environment = Literal["preview", "preprod", "production"]
 Verdict = Literal["pass", "fail", "unknown", "insufficient", "conflicting"]
 ObservationKind = Literal[
@@ -131,6 +132,11 @@ class DeploymentPayload(PlaneModel):
     provider_service_id: UUID | None = None
     status: Literal["queued", "building", "deploying", "success", "failed", "removed", "unknown"]
     reported_commit_sha: CommitSHA | None = None
+    reported_repository: RepositoryName | None = None
+    reported_ref: Identifier | None = None
+    provider_created_at: AwareDatetime | None = None
+    provider_updated_at: AwareDatetime | None = None
+    provider_status_updated_at: AwareDatetime | None = None
     url: SafeURL | None = None
 
 
@@ -178,10 +184,20 @@ class CanaryStep(PlaneModel):
     error_code: Identifier | None = None
 
 
+class CanaryRuntimeVersion(PlaneModel):
+    repository: RepositoryName
+    service: Identifier
+    observed_commit_sha: CommitSHA
+    request_correlation: Identifier
+
+
 class CanaryPayload(PlaneModel):
     kind: Literal["canary"] = "canary"
     journey: Literal["sign_in_feed_fixture_read"] = "sign_in_feed_fixture_read"
     run_id: Identifier
+    definition_version: Identifier | None = None
+    definition_digest: Digest | None = None
+    runtime_versions: tuple[CanaryRuntimeVersion, ...] = Field(default=(), max_length=100)
     verdict: Verdict
     steps: tuple[CanaryStep, ...] = Field(max_length=3)
     fixture_reference: Identifier
@@ -190,6 +206,12 @@ class CanaryPayload(PlaneModel):
 
     @model_validator(mode="after")
     def unique_steps(self) -> CanaryPayload:
+        if (self.definition_version is None) != (self.definition_digest is None):
+            raise ValueError("Definition version and digest must appear together")
+        if len({item.service for item in self.runtime_versions}) != len(self.runtime_versions):
+            raise ValueError("Duplicate runtime service")
+        if any(item.request_correlation != self.run_id for item in self.runtime_versions):
+            raise ValueError("Runtime proof must come from the same authenticated run")
         if len({step.step for step in self.steps}) != len(self.steps):
             raise ValueError("Duplicate canary step")
         if self.verdict == "pass" and (
@@ -228,6 +250,28 @@ class ApprovalPayload(PlaneModel):
     effective: bool | None = None
     used: bool | None = None
     run_id: Identifier | None = None
+    tenant_id: UUID | None = None
+    runtime_cohort: Identifier | None = None
+    observed_commit_sha: CommitSHA | None = None
+    tenant_name: str | None = Field(default=None, min_length=1, max_length=128)
+    runtime_cohort_name: str | None = Field(default=None, min_length=1, max_length=128)
+
+    @model_validator(mode="after")
+    def single_phase(self) -> ApprovalPayload:
+        phases = (self.configured, self.effective, self.used)
+        if sum(value is not None for value in phases) != 1:
+            raise ValueError("Exactly one approval phase per receipt")
+        if (self.tenant_id is None) != (self.runtime_cohort is None):
+            raise ValueError("Tenant and cohort must appear together")
+        if (
+            self.tenant_id is not None
+            and (self.effective is not None or self.used is not None)
+            and self.observed_commit_sha is None
+        ):
+            raise ValueError("Scoped effective/used facts need observed runtime SHA")
+        if (self.used is None) != (self.run_id is None):
+            raise ValueError("Only usage facts bind an actual run")
+        return self
 
 
 class RuleResult(PlaneModel):
@@ -240,12 +284,34 @@ class RuleResult(PlaneModel):
 class ShadowPayload(PlaneModel):
     kind: Literal["shadow"] = "shadow"
     policy_id: Identifier
+    policy_version: Identifier | None = None
+    policy_digest: Digest | None = None
+    policy_registration_id: UUID | None = None
+    assessment_id: UUID | None = None
+    input_digest: Digest | None = None
+    evaluated_at: AwareDatetime | None = None
+    known_at: AwareDatetime | None = None
     verdict: Verdict
     rules: tuple[RuleResult, ...] = Field(max_length=100)
     shadow_only: Literal[True] = True
 
     @model_validator(mode="after")
     def supported_pass(self) -> ShadowPayload:
+        provenance = (
+            self.policy_version,
+            self.policy_digest,
+            self.policy_registration_id,
+            self.assessment_id,
+            self.input_digest,
+            self.evaluated_at,
+            self.known_at,
+        )
+        if any(value is not None for value in provenance) and any(
+            value is None for value in provenance
+        ):
+            raise ValueError("Policy provenance must be complete")
+        if self.evaluated_at and self.known_at and self.known_at > self.evaluated_at:
+            raise ValueError("Knowledge boundary cannot follow evaluation")
         if self.verdict == "pass" and (
             not self.rules or any(r.verdict != "pass" or not r.evidence_ids for r in self.rules)
         ):
@@ -287,6 +353,9 @@ class ObservationInput(PlaneModel):
         reported = getattr(self.payload, "reported_commit_sha", None)
         if reported and self.target and reported != self.target.commit_sha:
             raise ValueError("Provider receipt commit does not match candidate target")
+        reported_repository = getattr(self.payload, "reported_repository", None)
+        if reported_repository and self.target and reported_repository != self.target.repository:
+            raise ValueError("Provider receipt repository does not match candidate target")
         return self
 
 
@@ -316,10 +385,18 @@ class DependencyRequirement(PlaneModel):
 
 
 class CanaryConfig(PlaneModel):
-    schedule_enabled: Literal[False] = False
+    schedule_enabled: bool = False
     identity_reference: Identifier | None = None
     fixture_reference: Identifier | None = None
     cadence_seconds: int | None = Field(default=None, ge=60, le=86400)
+
+    @model_validator(mode="after")
+    def activation_configuration(self) -> CanaryConfig:
+        if self.schedule_enabled and not all(
+            (self.identity_reference, self.fixture_reference, self.cadence_seconds)
+        ):
+            raise ValueError("Scheduling needs explicit identity, fixture and cadence")
+        return self
 
 
 class DeploymentPlaneConfig(PlaneModel):

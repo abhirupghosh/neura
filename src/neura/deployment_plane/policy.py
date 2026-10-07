@@ -17,6 +17,7 @@ from uuid import UUID
 from pydantic import AwareDatetime, Field, ValidationError, model_validator
 
 from neura.deployment_plane.models import (
+    Digest,
     Environment,
     EvidenceTarget,
     Identifier,
@@ -63,6 +64,7 @@ class RuntimeRule(PlaneModel):
 class CanaryRule(PlaneModel):
     source: EvidenceSource
     definition_version: Identifier
+    definition_digest: Digest
     identity_reference: Identifier
     fixture_reference: Identifier
     runtime_services: tuple[Identifier, ...] = Field(min_length=1, max_length=100)
@@ -663,7 +665,8 @@ def _canary_rule(
     versioned = [
         r
         for r in selected
-        if getattr(r.receipt.payload, "definition_version", None) == config.definition_version
+        if r.receipt.payload.definition_version == config.definition_version
+        and r.receipt.payload.definition_digest == config.definition_digest
     ]
     if not versioned:
         return _rule(

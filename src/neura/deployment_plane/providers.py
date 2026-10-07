@@ -264,6 +264,11 @@ def _railway_receipt(
         provider_environment_id=binding.railway_environment_id,
         provider_service_id=binding.railway_service_id,
         reported_commit_sha=_sha(meta.get("commitHash")),
+        reported_repository=_repository(meta.get("repo")),
+        reported_ref=_identifier(meta.get("branch")),
+        provider_created_at=_time(node.get("createdAt")),
+        provider_updated_at=_time(node.get("updatedAt")),
+        provider_status_updated_at=_time(node.get("statusUpdatedAt")),
         url=_url(node.get("url")),
     )
     return _receipt(payload, observed, _repository(meta.get("repo")))

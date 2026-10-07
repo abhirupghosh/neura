@@ -81,10 +81,21 @@ or a consumer treating deployment success as readiness. See the complete
    forwarded role/email headers. An operator-verified `auth_user_id` link is required
    when the signed auth ID differs from the users primary key.
 3. For 503, inspect main DB connectivity/migration head through normal deployment
-   operations. Expected: a connected main pool and migration 080. Do not migrate a
+   operations. Expected: a connected main pool and migration 081. Do not migrate a
    production database under this runbook; obtain the normal deployment approval.
 
 ### Empty, stale or conflicting evidence
+
+Keep every collection/canary gate off until activation is separately approved.
+The existing `deployment_evidence` automation requires process, project and
+operator opt-ins; canaries additionally require the process canary flag, matching
+immutable definition, isolated identity/fixture, cadence and approved HTTPS topology.
+Production schedules remain disabled. Preview has no canary definitions.
+
+Use `/registrations` to inspect source/policy/canary provenance and `/assessments`
+to inspect aggregate historical shadow decisions. These are separate from service
+receipts; `would_allow` does not mean ready or authorize promotion. Assessment reads
+support `known_at` ingestion and `as_of` evaluation bounds with keyset pagination.
 
 1. Read project `/deployment-plane/config` and `/snapshot`. Expected: disabled or
    unbound projects return empty data and unknown readiness/coverage, not green.

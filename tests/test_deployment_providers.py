@@ -81,6 +81,11 @@ async def test_railway_paginates_old_creation_and_discards_raw_metadata():
         assert receipt.observed_at == TIME
         assert receipt.payload.status == "success"
         assert receipt.repository == "acme/api" and receipt.payload.reported_commit_sha == SHA
+        assert receipt.payload.reported_repository == "acme/api"
+        assert receipt.payload.reported_ref == "main"
+        assert receipt.payload.provider_created_at == datetime(2026, 8, 1, tzinfo=UTC)
+        assert receipt.payload.provider_updated_at == TIME
+        assert receipt.payload.provider_status_updated_at == TIME
         assert "do-not-retain" not in repr(batch) and "plans" not in repr(batch)
         assert len(requests) == 2
     finally:

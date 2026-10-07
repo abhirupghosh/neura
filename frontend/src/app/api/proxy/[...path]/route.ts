@@ -41,8 +41,7 @@ const API_AUTH_TOKEN = process.env.API_AUTH_TOKEN || "";
 // shared bearer (the backend's MCP clients included) can mint an identity for
 // any user id. Set PROXY_IDENTITY_SIGNING_KEY here and on the backend
 // together — the backend reads the same variable.
-const PROXY_IDENTITY_SIGNING_KEY =
-  process.env.PROXY_IDENTITY_SIGNING_KEY || "";
+const PROXY_IDENTITY_SIGNING_KEY = process.env.PROXY_IDENTITY_SIGNING_KEY || "";
 const BACKEND_MEASUREMENT_HEADERS = [
   "x-neura-row-count",
   "x-neura-serialized-bytes",
@@ -65,7 +64,12 @@ const PROXY_BACKEND_ROUTE_HEADER = "x-neura-proxy-backend-route";
 // slash proactively for known POST-only collection endpoints to avoid the
 // round-trip. Extend this list if other routes exhibit the same pattern.
 const TRAILING_SLASH_POSTS = new Set(["/api/projects"]);
-const BACKEND_PROXY_PATHS = new Set(["entities", "meetings", "onboarding", "prs"]);
+const BACKEND_PROXY_PATHS = new Set([
+  "entities",
+  "meetings",
+  "onboarding",
+  "prs",
+]);
 
 /**
  * HMAC-sign the user ID so the backend can verify the proxy is the source.
@@ -105,9 +109,12 @@ function oauthRedirectAllowedOrigins(req: NextRequest): string[] {
   }
   const requestUrl = new URL(req.url);
   const forwardedHost =
-    req.headers.get("x-forwarded-host") || req.headers.get("host") || requestUrl.host;
+    req.headers.get("x-forwarded-host") ||
+    req.headers.get("host") ||
+    requestUrl.host;
   const forwardedProto =
-    req.headers.get("x-forwarded-proto") || requestUrl.protocol.replace(":", "");
+    req.headers.get("x-forwarded-proto") ||
+    requestUrl.protocol.replace(":", "");
   const requestOrigin = originFromUrl(`${forwardedProto}://${forwardedHost}`);
   if (requestOrigin) origins.add(requestOrigin);
   return [...origins];
@@ -116,7 +123,11 @@ function oauthRedirectAllowedOrigins(req: NextRequest): string[] {
 function classifyBackendRoute(baseUrl: string): "local" | "private" | "public" {
   try {
     const hostname = new URL(baseUrl).hostname;
-    if (hostname === "localhost" || hostname === "127.0.0.1" || hostname === "::1") {
+    if (
+      hostname === "localhost" ||
+      hostname === "127.0.0.1" ||
+      hostname === "::1"
+    ) {
       return "local";
     }
     if (hostname.endsWith(".railway.internal")) {
@@ -130,10 +141,11 @@ function classifyBackendRoute(baseUrl: string): "local" | "private" | "public" {
 
 function buildProxyResponseHeaders(
   backendRes: Response,
-  proxyBackendRoute: string
+  proxyBackendRoute: string,
 ): Headers {
   const headers = new Headers({
-    "Content-Type": backendRes.headers.get("content-type") || "application/json",
+    "Content-Type":
+      backendRes.headers.get("content-type") || "application/json",
     [PROXY_BACKEND_ROUTE_HEADER]: proxyBackendRoute,
   });
   for (const name of BACKEND_MEASUREMENT_HEADERS) {
@@ -153,7 +165,12 @@ function buildProxyResponseHeaders(
 
 /** GET /api/proxy/evidence/{id}/media — bytes, not JSON. */
 function isEvidenceMediaPath(path: string[]): boolean {
-  return path.length === 3 && path[0] === "evidence" && path[2] === "media" && Boolean(path[1]);
+  return (
+    path.length === 3 &&
+    path[0] === "evidence" &&
+    path[2] === "media" &&
+    Boolean(path[1])
+  );
 }
 
 const MEDIA_SESSION_TTL_MS = 15_000;
@@ -180,7 +197,7 @@ function mediaSessionCacheKey(req: NextRequest): string {
 
 async function getSessionForProxy(
   req: NextRequest,
-  path: string[]
+  path: string[],
 ): Promise<AuthSession | null> {
   if (!isEvidenceMediaPath(path)) {
     return getSession(req.headers);
@@ -197,7 +214,10 @@ async function getSessionForProxy(
       const oldest = mediaSessionCache.keys().next().value;
       if (oldest) mediaSessionCache.delete(oldest);
     }
-    mediaSessionCache.set(cacheKey, { session, expiresAt: now + MEDIA_SESSION_TTL_MS });
+    mediaSessionCache.set(cacheKey, {
+      session,
+      expiresAt: now + MEDIA_SESSION_TTL_MS,
+    });
   }
   return session;
 }
@@ -211,13 +231,16 @@ function isBinaryMediaContentType(contentType: string | null): boolean {
  * Evidence media (and any video/image response) must be piped, not
  * ``text()``-decoded — UTF-8 would corrupt JPEG/MP4/WebM bytes.
  */
-function shouldStreamBinaryBody(path: string[], contentType: string | null): boolean {
+function shouldStreamBinaryBody(
+  path: string[],
+  contentType: string | null,
+): boolean {
   return isEvidenceMediaPath(path) || isBinaryMediaContentType(contentType);
 }
 
 function buildMediaResponseHeaders(
   backendRes: Response,
-  proxyBackendRoute: string
+  proxyBackendRoute: string,
 ): Headers {
   const headers = new Headers({
     [PROXY_BACKEND_ROUTE_HEADER]: proxyBackendRoute,
@@ -250,9 +273,21 @@ function buildMediaResponseHeaders(
 
 async function handler(
   req: NextRequest,
-  { params }: { params: Promise<{ path: string[] }> }
+  { params }: { params: Promise<{ path: string[] }> },
 ): Promise<NextResponse> {
   const { path } = await params;
+  const deploymentPlane =
+    path[0] === "projects" && path[2] === "deployment-plane";
+  if (
+    deploymentPlane &&
+    (!PROXY_IDENTITY_SIGNING_KEY ||
+      PROXY_IDENTITY_SIGNING_KEY === API_AUTH_TOKEN)
+  ) {
+    return NextResponse.json(
+      { detail: "Dedicated proxy identity signing key required" },
+      { status: 503 },
+    );
+  }
   const proxyPrefix = "/api/proxy";
   // The reverse-link helper `GET /api/proxy/linear/{identifier}/prs` lives on
   // the admin-orchestration router (prefix `/api`), so it ends up at
@@ -291,17 +326,23 @@ async function handler(
   const url = new URL(backendPath, backendBaseUrl);
   const requestUrl = new URL(req.url);
   const forwardedHost =
-    req.headers.get("x-forwarded-host") || req.headers.get("host") || requestUrl.host;
+    req.headers.get("x-forwarded-host") ||
+    req.headers.get("host") ||
+    requestUrl.host;
   const forwardedProto =
-    req.headers.get("x-forwarded-proto") || requestUrl.protocol.replace(":", "");
+    req.headers.get("x-forwarded-proto") ||
+    requestUrl.protocol.replace(":", "");
 
   // Forward query string
   req.nextUrl.searchParams.forEach((value, key) => {
     url.searchParams.set(key, value);
   });
 
-  const incomingContentType = req.headers.get("content-type") || "application/json";
-  const isMultipart = incomingContentType.toLowerCase().startsWith("multipart/");
+  const incomingContentType =
+    req.headers.get("content-type") || "application/json";
+  const isMultipart = incomingContentType
+    .toLowerCase()
+    .startsWith("multipart/");
   const headers: Record<string, string> = {
     "Content-Type": incomingContentType,
   };
@@ -340,7 +381,10 @@ async function handler(
   if (!session && !isOAuthCallback) {
     return NextResponse.json(
       { error: "Unauthorized" },
-      { status: 401, headers: { [PROXY_BACKEND_ROUTE_HEADER]: proxyBackendRoute } },
+      {
+        status: 401,
+        headers: { [PROXY_BACKEND_ROUTE_HEADER]: proxyBackendRoute },
+      },
     );
   }
 
@@ -383,7 +427,11 @@ async function handler(
 
     // Pass backend redirects through to the browser (OAuth hops).
     // Validate the Location origin to prevent open redirects.
-    if (isOAuthRedirectHop && backendRes.status >= 300 && backendRes.status < 400) {
+    if (
+      isOAuthRedirectHop &&
+      backendRes.status >= 300 &&
+      backendRes.status < 400
+    ) {
       const location = backendRes.headers.get("location");
       const parsedOrigin = originFromUrl(location);
       const allowedOrigins = oauthRedirectAllowedOrigins(req);
@@ -392,7 +440,10 @@ async function handler(
       }
       // Origin not in allowlist — return an explicit error instead of
       // falling through to a broken 302 with no Location header.
-      return NextResponse.json({ error: "Redirect origin not allowed" }, { status: 403 });
+      return NextResponse.json(
+        { error: "Redirect origin not allowed" },
+        { status: 403 },
+      );
     }
 
     // For SSE streams, pipe through directly
@@ -434,7 +485,10 @@ async function handler(
     console.error("[proxy] Backend request failed:", err);
     return NextResponse.json(
       { error: "Backend unavailable" },
-      { status: 502, headers: { [PROXY_BACKEND_ROUTE_HEADER]: proxyBackendRoute } }
+      {
+        status: 502,
+        headers: { [PROXY_BACKEND_ROUTE_HEADER]: proxyBackendRoute },
+      },
     );
   }
 }

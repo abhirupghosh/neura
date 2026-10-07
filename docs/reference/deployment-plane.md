@@ -112,7 +112,7 @@ All timestamps are timezone-aware; original observed time is retained.
 | `ProducerIdentity` | `producer_id: Identifier`, `trust: operator_reported\|provider_authenticated\|runtime_probe\|derived`, `actor_user_id: str` (1–36) |
 | `ServiceBinding` | `service: Identifier`, `environment: Environment`, `repository: RepositoryName`, `railway_project_id: UUID?`, `railway_environment_id: UUID?`, `railway_service_id: UUID?`, `readiness_url: SafeURL?`, `version_url: SafeURL?` |
 | `DependencyRequirement` | `dependency_id: Identifier`, `category: database\|saas\|runtime\|infrastructure`, `required: bool=True`, `expected_version: Identifier?`, `endpoint: SafeURL?` |
-| `CanaryConfig` | `schedule_enabled: Literal[False]=False`, `identity_reference: Identifier?`, `fixture_reference: Identifier?`, `cadence_seconds: int?` (60–86400) |
+| `CanaryConfig` | `schedule_enabled: bool=False`, `identity_reference: Identifier?`, `fixture_reference: Identifier?`, `cadence_seconds: int?` (60–86400); enabled configurations require all three references/cadence |
 | `DeploymentPlaneConfig` | `schema_version: Literal[1]=1`, `collection_enabled: bool=False`, `services: tuple[ServiceBinding,...]=()` (≤100), `dependencies: tuple[DependencyRequirement,...]=()` (≤100), `canary: CanaryConfig=CanaryConfig()`, `observation_retention_days: int=90` (30–3650), `freshness_seconds: int=900` (60–86400), `network_timeout_seconds: int=10` (1–30) |
 | `ReleaseRecord` | `id: UUID`, `project_id: str`, `name: Identifier`, `manifest_hash: str`, `manifest: ReleaseManifest`, `created_by: str`, `created_at: AwareDatetime` |
 | `ObservationRecord` | `id: UUID`, `project_id: str`, `receipt: ObservationInput`, `producer: ProducerIdentity`, `idempotency_key: str`, `content_hash: str`, `ingested_at: AwareDatetime`, `expires_at: AwareDatetime` |
@@ -265,27 +265,78 @@ production gate. Do not infer external dependency completeness from service succ
    exact receipt IDs in `RuleResult`. This trust is a server-code boundary, not a
    claim accepted over HTTP. Never upgrade an operator receipt's trust after storage.
 4. Canary module emits `CanaryPayload` only for controlled fixtures/read-only steps.
-   Config currently **rejects enabled schedules**, even if cadence/references exist.
+   Schedule configuration defaults false; enabling requires identity, fixture and cadence.
    Dependency module consumes explicit `DependencyRequirement` inventory and emits
    observed receipts with known provenance; lack of inventory/receipt is unknown.
-5. Only the final integrator may wire `bootstrap.py`, queue/cron hooks and global
-   settings if needed. Gate collection on both
-   `app.state.deployment_plane_settings.COLLECTION_ENABLED` and the project's
-   `DeploymentPlaneConfig.collection_enabled`; both default false. No registration
-   hook currently starts collectors. Keep production schedules disabled until the
-   approved identity, fixture, cadence and thresholds exist. Any future change to
-   `CanaryConfig.schedule_enabled` must explicitly preserve that approval gate.
+5. The registered `deployment_evidence` v1 automation reuses the existing runner,
+   tick and queue; there is no separate scheduler. Collection requires independent
+   process `DEPLOYMENT_PLANE_COLLECTION_ENABLED`, project `collection_enabled`,
+   and automation input `operator_enabled` gates. All default false. Canary additionally
+   requires process `DEPLOYMENT_PLANE_CANARY_ENABLED`, schedule configuration and an
+   immutable canary registration whose identity/fixture match that configuration.
+   Only preprod/production definitions are valid; preview remains CI/deployment-only.
+   A project/environment/service advisory lock and stored-definition cadence prevent
+   overlap. No automation, credential or production schedule is activated by this change.
 6. Keep network timeouts ≤project `network_timeout_seconds`, restrict endpoint
    hosts/DNS/redirects, load credentials only from Infisical/injected environment,
    and never read provider variable values or persist provider payloads/logs.
 7. Foundation does not authorize external state changes. UI work must preserve
    semantic design tokens, mobile, accessibility and light/dark behavior separately.
 
-## Verification and limitations
+## Durable definitions and aggregate assessment contract
+
+`DeploymentProvenanceRepository` extends the project-scoped repository with
+immutable `source`, `canary`, `dependency`, `approval`, and `policy` registrations.
+Registration identity is `(project, kind, key, version)` plus canonical definition
+digest; replay is idempotent, changed content conflicts. Main migration 081 creates
+registrations and assessments with append-only triggers and composite scope FKs.
+
+- `POST /registrations`: `RegistrationInput(kind,key,version,name,definition)`;
+  owner/admin plus membership; returns 201 `RegistrationRecord`.
+- `GET /registrations`: member; bounded `limit`, `before`, `known_at`; returns
+  `RegistrationPage(items,next_before)`.
+- `POST /releases/{release_id}/assessments`: `EvaluationInput(registration_id,
+  evaluated_at?,known_at?)`; immutable policy registration required; returns 201
+  `AssessmentRecord`. Omitted knowledge time defaults to evaluation time.
+- `GET /assessments`: member; optional `release_id`, `known_at`, `as_of` evaluation
+  bound, bounded `limit`/`before`; returns `AssessmentPage(items,next_before)`.
+
+Aggregate rows preserve policy identity/version/digest/source, manifest digest,
+evaluation and knowledge times, input evidence IDs/digest and every target decision.
+They are not collapsed to a service. Separate derived `ShadowPayload` receipts
+reference aggregate/registration identities and include only same-target rule IDs.
+Shadow provenance fields are all-or-none, with `known_at <= evaluated_at`.
+
+Canary payloads add paired `definition_version`/`definition_digest` and
+`runtime_versions` (up to 100): exact repository/service/full observed SHA and
+`request_correlation == run_id`. Duplicated services are rejected. Policy matches
+immutable definitions and checks required same-run service proofs. A passing
+journey without definition/runtime proof cannot establish runtime acceptance.
+
+Approval payloads represent exactly one configured/effective/used phase. Optional
+`tenant_id`/`runtime_cohort` are paired; scoped effective/used facts require
+`observed_commit_sha`, and `run_id` appears iff used is recorded. Human-readable
+`tenant_name`/`runtime_cohort_name` and registered source names do not change scope
+or trust. Unscoped facts do not establish tenant/runtime propagation.
+
+Railway receipts retain only allowlisted normalized `reported_repository`,
+`reported_ref`, `provider_created_at`, `provider_updated_at`,
+`provider_status_updated_at`, existing status/binding/full-SHA and safe URL fields.
+Raw `meta`, author/message, plans, logs and provider manifests are not retained.
+Original provider timestamps remain separate from ingestion and collection time.
+Credentials resolve only through exact project integration bindings: GitHub App
+installations, or an injected Railway environment reference plus explicit token
+kind. No global personal-token fallback exists.
+
+The dashboard validates and pages aggregate assessments separately from target
+evidence. `would_allow` is historical advisory policy output, never readiness or
+deployment permission. Source labels preserve exact source and producer IDs.
+
+## Verification evidence
 
 `tests/test_deployment_plane_models.py` validates strict shapes/identity/URL boundaries.
 `tests/test_deployment_plane_db.py` creates disposable local schemas, runs real
-080 DDL and repository/API calls, then drops only those schemas. It refuses remote
+080/081 DDL and repository/API calls, then drops only those schemas. It refuses remote
 DSNs; enable with `DEPLOYMENT_PLANE_TEST_DSN`. Tests cover parallel retries,
 conflict/transition history, membership/IDOR, shadow-reference binding, timestamps,
 pagination, config history, revoked tokens, disabled defaults and migration rollback.

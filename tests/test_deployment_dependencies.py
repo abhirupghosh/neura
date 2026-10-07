@@ -6,9 +6,9 @@ from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
 import pytest
-from pydantic import ValidationError, model_validator
+from pydantic import ValidationError
 
-import neura.deployment_plane.dependencies as dependencies
+import tests.test_deployment_plane_db as foundation
 from neura.db.repositories.deployment_plane_repo import (
     DeploymentPlaneRepository,
     PlaneAccessDeniedError,
@@ -16,7 +16,6 @@ from neura.db.repositories.deployment_plane_repo import (
 )
 from neura.deployment_plane.dependencies import (
     ApprovalConfiguredReceipt,
-    ApprovalContractUnavailableError,
     ApprovalEffectiveReceipt,
     ApprovalRequirement,
     ApprovalUsedReceipt,
@@ -34,13 +33,11 @@ from neura.deployment_plane.dependencies import (
 )
 from neura.deployment_plane.models import (
     ApprovalPayload,
-    CommitSHA,
     ConfigRecord,
     DependencyRequirement,
     DeploymentPayload,
     DeploymentPlaneConfig,
     EvidenceTarget,
-    Identifier,
     ObservationInput,
     ObservationPage,
     ObservationRecord,
@@ -51,7 +48,7 @@ from neura.deployment_plane.models import (
 )
 from tests.test_deployment_plane_db import release_input
 
-pytest_plugins = ("tests.test_deployment_plane_db",)
+db = foundation.db
 
 NOW = datetime.now(UTC) - timedelta(seconds=10)
 PROJECT = "dependency-project"
@@ -93,42 +90,11 @@ SCHEMA = DependencySpec(
 GATE = ApprovalRequirement(gate_id="ticket-approval", identity=IDENTITY, sources=(SOURCE,))
 
 
-class ProposedApprovalPayload(ApprovalPayload):
-    """Test-only proposed shared schema; not persisted or substituted in production."""
-
-    tenant_id: UUID | None = None
-    runtime_cohort: Identifier | None = None
-    observed_commit_sha: CommitSHA | None = None
-
-    @model_validator(mode="after")
-    def one_phase(self):
-        fields = (self.configured, self.effective, self.used)
-        if sum(value is not None for value in fields) > 1:
-            raise ValueError("Only one approval phase per observation")
-        if (self.tenant_id is None) != (self.runtime_cohort is None):
-            raise ValueError("Tenant and cohort must appear together")
-        if self.tenant_id is not None:
-            if sum(value is not None for value in fields) != 1:
-                raise ValueError("Scoped approval must have one phase")
-            if (
-                self.effective is not None or self.used is not None
-            ) and self.observed_commit_sha is None:
-                raise ValueError("Effective and used phases need observed runtime SHA")
-        if (self.used is None) != (self.run_id is None):
-            raise ValueError("Usage must bind an actual run")
-        return self
-
-
-@pytest.fixture(autouse=True)
-def proposed_contract(monkeypatch):
-    monkeypatch.setattr(dependencies, "ApprovalPayload", ProposedApprovalPayload)
-
-
-def test_actual_foundation_contract_fails_closed_and_legacy_receipts_stay_unknown(monkeypatch):
-    monkeypatch.setattr(dependencies, "ApprovalPayload", ApprovalPayload)
+def test_serialized_contract_keeps_legacy_scope_unknown():
     receipt = ApprovalConfiguredReceipt(**envelope(), configured=True)
-    with pytest.raises(ApprovalContractUnavailableError):
-        normalize_approval(GATE, SOURCE, receipt, actor_user_id="actor")
+    normalized = normalize_approval(GATE, SOURCE, receipt, actor_user_id="actor")
+    restored = ObservationInput.model_validate_json(normalized.receipt.model_dump_json())
+    assert restored.payload.tenant_id == TENANT
     legacy = record(
         type(
             "Normalized",
@@ -140,7 +106,7 @@ def test_actual_foundation_contract_fails_closed_and_legacy_receipts_stay_unknow
                     source_id=SOURCE.source_id,
                     source_event_id="legacy",
                     observed_at=NOW,
-                    payload=ApprovalPayload(gate_id=GATE.gate_id, configured=True, effective=True),
+                    payload=ApprovalPayload(gate_id=GATE.gate_id, configured=True),
                 ),
                 producer=ProducerIdentity(
                     producer_id=SOURCE.producer_id, trust=SOURCE.trust, actor_user_id="actor"
@@ -175,7 +141,7 @@ def test_proposed_shared_schema_rejects_ambiguous_phases_and_unbound_usage():
         dict(used=True),
     ]:
         with pytest.raises(ValidationError):
-            ProposedApprovalPayload(gate_id=GATE.gate_id, **changes)
+            ApprovalPayload(gate_id=GATE.gate_id, **changes)
 
 
 def config(*specs):

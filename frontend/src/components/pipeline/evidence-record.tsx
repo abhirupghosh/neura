@@ -1,5 +1,7 @@
 "use client";
 
+import { createContext, useContext } from "react";
+
 import type { ReactNode } from "react";
 import {
   booleanLabel,
@@ -12,6 +14,8 @@ import {
 } from "@/lib/pipeline";
 import type { ObservationRecord } from "@/lib/pipeline-types";
 import { cn } from "@/lib/utils";
+
+export const EvidenceSourceNames = createContext<Record<string, string>>({});
 
 export function StateBadge({
   state,
@@ -88,6 +92,7 @@ export function EvidenceRecord({
   options: EvidenceOptions;
   onEvidence?: (id: string) => void;
 }) {
+  const sourceNames = useContext(EvidenceSourceNames);
   const payload = row.receipt.payload;
   const target = row.receipt.target;
   const related = records.filter(
@@ -136,6 +141,21 @@ export function EvidenceRecord({
             <>
               <Field label="Railway deployment">{payload.deployment_id}</Field>
               <Field label="Reported deployment status">{payload.status}</Field>
+              <Field label="Reported repository / ref">
+                {payload.reported_repository ?? "Unknown"} /{" "}
+                {payload.reported_ref ?? "Unknown"}
+              </Field>
+              <Field label="Provider created">
+                <EvidenceTime value={payload.provider_created_at ?? ""} />
+              </Field>
+              <Field label="Provider updated">
+                <EvidenceTime value={payload.provider_updated_at ?? ""} />
+              </Field>
+              <Field label="Provider status updated">
+                <EvidenceTime
+                  value={payload.provider_status_updated_at ?? ""}
+                />
+              </Field>
               <Field label="Provider-reported commit">
                 <Commit value={payload.reported_commit_sha} />
               </Field>
@@ -176,6 +196,22 @@ export function EvidenceRecord({
                 Sign in → Feed/tickets → fixture read
               </Field>
               <Field label="Run">{payload.run_id}</Field>
+              <Field label="Journey definition">
+                {payload.definition_version ?? "Unversioned"}
+              </Field>
+              <Field label="Definition digest">
+                {payload.definition_digest ?? "Unproven"}
+              </Field>
+              {(payload.runtime_versions ?? []).map((version) => (
+                <Field
+                  key={version.service}
+                  label={`Authenticated runtime · ${version.service}`}
+                >
+                  {version.repository}{" "}
+                  <Commit value={version.observed_commit_sha} />
+                  Run {version.request_correlation}
+                </Field>
+              ))}
               <Field label="Identity reference">
                 {payload.identity_reference}
               </Field>
@@ -218,6 +254,17 @@ export function EvidenceRecord({
           {payload.kind === "approval" && (
             <>
               <Field label="Approval gate">{payload.gate_id}</Field>
+              <Field label="Tenant">
+                {payload.tenant_name ?? payload.tenant_id ?? "Unscoped"}
+              </Field>
+              <Field label="Runtime cohort">
+                {payload.runtime_cohort_name ??
+                  payload.runtime_cohort ??
+                  "Unscoped"}
+              </Field>
+              <Field label="Observed runtime commit">
+                <Commit value={payload.observed_commit_sha ?? null} />
+              </Field>
               <Field label="Configured">
                 {booleanLabel(payload.configured)}
               </Field>
@@ -241,6 +288,18 @@ export function EvidenceRecord({
           {payload.kind === "shadow" && (
             <>
               <Field label="Policy">{payload.policy_id}</Field>
+              <Field label="Policy version">
+                {payload.policy_version ?? "Unversioned"}
+              </Field>
+              <Field label="Policy digest">
+                {payload.policy_digest ?? "Unproven"}
+              </Field>
+              <Field label="Aggregate assessment">
+                {payload.assessment_id ?? "Not linked"}
+              </Field>
+              <Field label="Input digest">
+                {payload.input_digest ?? "Unproven"}
+              </Field>
               <Field label="Advisory verdict">{payload.verdict}</Field>
             </>
           )}
@@ -292,13 +351,14 @@ export function EvidenceRecord({
           <p className="text-xs text-muted-foreground">
             Configured does not prove effective; effective does not prove used.
             Each value belongs to this observation, not to another run or time.
-            Tenant/runtime cohort is not present in this receipt contract.
+            Unscoped receipts do not establish tenant/runtime cohort
+            propagation.
           </p>
         )}
         {payload.kind === "canary" && (
           <p className="text-xs text-muted-foreground">
-            Journey result only. This receipt does not establish same-journey
-            runtime commit correlation or aggregate production health.
+            Same-run runtime proof is shown only when present. This receipt is
+            not aggregate production health.
           </p>
         )}
         {link && (
@@ -320,6 +380,17 @@ export function EvidenceRecord({
         <dl className="grid gap-4 border-t border-border pt-4 sm:grid-cols-2 lg:grid-cols-3">
           <Field label="Observation ID">{row.id}</Field>
           <Field label="Source / event">
+            {sourceNames[
+              `${row.receipt.source_id}:${row.producer.producer_id}`
+            ] && (
+              <span className="block">
+                {
+                  sourceNames[
+                    `${row.receipt.source_id}:${row.producer.producer_id}`
+                  ]
+                }
+              </span>
+            )}
             {row.receipt.source_id} / {row.receipt.source_event_id}
           </Field>
           <Field label="Producer / trust">

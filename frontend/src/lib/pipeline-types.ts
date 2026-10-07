@@ -1,15 +1,45 @@
 export type PlaneEnvironment = "preview" | "preprod" | "production";
+
+export interface SourceNameRecord {
+  id: string;
+  project_id: string;
+  registration: {
+    kind: string;
+    name: string;
+    definition: { source_id?: string; producer_id?: string };
+  };
+}
+
+export interface AggregateAssessmentRecord {
+  id: string;
+  project_id: string;
+  release_id: string;
+  registration_id: string;
+  ingested_at: string;
+  assessment: {
+    posture: "advisory";
+    release_id: string;
+    project_id: string;
+    manifest_hash: string;
+    environment: PlaneEnvironment | null;
+    evaluated_at: string;
+    known_at: string;
+    decision: "would_allow" | "would_block" | "insufficient_evidence";
+    input_digest: string;
+    input_evidence_ids: string[];
+    policy: {
+      policy_id: string;
+      version: string;
+      digest: string;
+      source_reference: string;
+    };
+    services: { target: EvidenceTarget; decision: string }[];
+  };
+}
 export type PlaneVerdict =
-  | "pass"
-  | "fail"
-  | "unknown"
-  | "insufficient"
-  | "conflicting";
+  "pass" | "fail" | "unknown" | "insufficient" | "conflicting";
 export type PlaneTrust =
-  | "operator_reported"
-  | "provider_authenticated"
-  | "runtime_probe"
-  | "derived";
+  "operator_reported" | "provider_authenticated" | "runtime_probe" | "derived";
 
 export interface RepositoryCommit {
   repository: string;
@@ -74,6 +104,11 @@ export type ObservationPayload =
         | "removed"
         | "unknown";
       reported_commit_sha: string | null;
+      reported_repository?: string | null;
+      reported_ref?: string | null;
+      provider_created_at?: string | null;
+      provider_updated_at?: string | null;
+      provider_status_updated_at?: string | null;
       url: string | null;
     }
   | {
@@ -109,6 +144,14 @@ export type ObservationPayload =
       journey: "sign_in_feed_fixture_read";
       run_id: string;
       verdict: PlaneVerdict;
+      definition_version?: string | null;
+      definition_digest?: string | null;
+      runtime_versions?: {
+        repository: string;
+        service: string;
+        observed_commit_sha: string;
+        request_correlation: string;
+      }[];
       steps: CanaryStep[];
       fixture_reference: string;
       identity_reference: string;
@@ -131,6 +174,11 @@ export type ObservationPayload =
   | {
       kind: "approval";
       gate_id: string;
+      tenant_id?: string | null;
+      tenant_name?: string | null;
+      runtime_cohort?: string | null;
+      runtime_cohort_name?: string | null;
+      observed_commit_sha?: string | null;
       configured: boolean | null;
       effective: boolean | null;
       used: boolean | null;
@@ -139,6 +187,13 @@ export type ObservationPayload =
   | {
       kind: "shadow";
       policy_id: string;
+      policy_version?: string | null;
+      policy_digest?: string | null;
+      policy_registration_id?: string | null;
+      assessment_id?: string | null;
+      input_digest?: string | null;
+      evaluated_at?: string | null;
+      known_at?: string | null;
       verdict: PlaneVerdict;
       rules: RuleResult[];
       shadow_only: true;
@@ -185,7 +240,7 @@ export interface DeploymentPlaneConfig {
   services: ServiceBinding[];
   dependencies: DependencyRequirement[];
   canary: {
-    schedule_enabled: false;
+    schedule_enabled: boolean;
     identity_reference: string | null;
     fixture_reference: string | null;
     cadence_seconds: number | null;

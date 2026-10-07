@@ -1,11 +1,13 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from uuid import uuid4
 
 import pytest
 from pydantic import ValidationError
 
 from neura.deployment_plane.models import (
+    CanaryConfig,
     CIPayload,
     DeploymentPlaneConfig,
     ObservationInput,
@@ -125,3 +127,46 @@ def test_missing_evidence_cannot_form_a_passing_shadow_or_unfinished_ci():
         CIPayload(run_id="run-1", workflow="checks", status="in_progress", conclusion="success")
     with pytest.raises(ValidationError):
         ShadowPayload(policy_id="candidate", verdict="pass", rules=())
+
+
+def test_opt_in_canary_config_serializes_but_defaults_off():
+    config = CanaryConfig(
+        schedule_enabled=True,
+        identity_reference="isolated",
+        fixture_reference="fixture",
+        cadence_seconds=60,
+    )
+    assert CanaryConfig.model_validate_json(config.model_dump_json()).schedule_enabled
+    assert not CanaryConfig().schedule_enabled
+
+
+def test_shadow_provenance_is_all_or_none_and_temporally_consistent():
+    value = dict(
+        policy_id="safety",
+        verdict="insufficient",
+        rules=(),
+        policy_version="v1",
+        policy_digest="a" * 64,
+        policy_registration_id=uuid4(),
+        assessment_id=uuid4(),
+        input_digest="b" * 64,
+        evaluated_at=datetime.now(UTC),
+        known_at=datetime.now(UTC) - timedelta(seconds=1),
+    )
+    model = ShadowPayload.model_validate(value)
+    assert ShadowPayload.model_validate_json(model.model_dump_json()) == model
+    for key in (
+        "policy_version",
+        "policy_digest",
+        "policy_registration_id",
+        "assessment_id",
+        "input_digest",
+        "evaluated_at",
+        "known_at",
+    ):
+        with pytest.raises(ValidationError):
+            ShadowPayload.model_validate({k: v for k, v in value.items() if k != key})
+    with pytest.raises(ValidationError):
+        ShadowPayload.model_validate(
+            value | {"known_at": value["evaluated_at"] + timedelta(seconds=1)}
+        )

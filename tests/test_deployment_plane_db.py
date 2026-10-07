@@ -32,11 +32,21 @@ from neura.db.repositories.deployment_plane_repo import (
 )
 from neura.deployment_plane.api import deployment_plane_router
 from neura.deployment_plane.models import (
+    ApprovalPayload,
+    CanaryPayload,
+    CanaryRuntimeVersion,
+    CanaryStep,
     DeploymentPlaneConfig,
     ObservationInput,
     ProducerIdentity,
     ReleaseInput,
     ReleaseManifest,
+)
+from neura.deployment_plane.policy import PolicyDefinition
+from neura.deployment_plane.provenance import (
+    DeploymentProvenanceRepository,
+    EvaluationInput,
+    RegistrationInput,
 )
 from neura.server.api_auth import get_rate_limiter
 
@@ -136,6 +146,9 @@ async def db() -> AsyncIterator[DatabasePool]:
         def upgrade(conn):
             with Operations.context(MigrationContext.configure(conn)):
                 migration.upgrade()
+                importlib.import_module(
+                    "neura.db.migrations.versions.081_deployment_provenance"
+                ).upgrade()
 
         async with engine.begin() as conn:
             await conn.run_sync(upgrade)
@@ -432,6 +445,11 @@ async def test_migration_downgrade_reupgrade_and_expired_only_retention(db):
         from unittest.mock import patch
 
         with patch.object(migration, "op", Recorder):
+            provenance = importlib.import_module(
+                "neura.db.migrations.versions.081_deployment_provenance"
+            )
+            with patch.object(provenance, "op", Recorder):
+                provenance.downgrade()
             migration.downgrade()
         async with conn.transaction():
             for statement in statements:
@@ -440,7 +458,208 @@ async def test_migration_downgrade_reupgrade_and_expired_only_retention(db):
         statements.clear()
         with patch.object(migration, "op", Recorder):
             migration.upgrade()
+            with patch.object(provenance, "op", Recorder):
+                provenance.upgrade()
         async with conn.transaction():
             for statement in statements:
                 await conn.execute(statement)
         assert await conn.fetchval("SELECT to_regclass('deployment_plane_releases')") is not None
+
+
+def policy_input(project=PROJECT):
+    return RegistrationInput(
+        kind="policy",
+        key="safety",
+        version="v1",
+        name="Release safety",
+        definition=PolicyDefinition.model_validate(
+            {
+                "policy_id": "safety",
+                "version": "v1",
+                "source_reference": "operator-policy-v1",
+                "project_id": project,
+                "environment": "preview",
+                "freshness_seconds": 300,
+                "services": [
+                    {
+                        "service": service,
+                        "repository": "acme/api",
+                        "github_checks": {
+                            "source": {"source_id": "github", "producer_id": "collector-github"},
+                            "workflows": ["tests"],
+                        },
+                        "github_statuses": {
+                            "source": {
+                                "source_id": "github-statuses",
+                                "producer_id": "collector-github-statuses",
+                            },
+                            "workflows": ["github.combined-status"],
+                        },
+                        "railway_source": {
+                            "source_id": "railway",
+                            "producer_id": "collector-railway",
+                        },
+                    }
+                    for service in ("api", "worker")
+                ],
+            }
+        ),
+    )
+
+
+async def test_durable_aggregate_and_separate_target_shadows(db):
+    repo = DeploymentProvenanceRepository(db)
+    value = release_input().model_dump(mode="json")
+    value["manifest"]["services"][0]["environment"] = "preview"
+    value["manifest"]["services"].append({**value["manifest"]["services"][0], "service": "worker"})
+    release = await repo.create_release(PROJECT, OWNER, ReleaseInput.model_validate(value))
+    registration = await repo.register_definition(PROJECT, OWNER, policy_input())
+    assert registration == await repo.register_definition(PROJECT, OWNER, policy_input())
+    with pytest.raises(ReceiptConflictError):
+        await repo.register_definition(
+            PROJECT, OWNER, policy_input().model_copy(update={"name": "Changed"})
+        )
+    # Persist actual authenticated provider receipts, not subclasses or model mocks.
+    from tests.test_deployment_policy import preview_evidence
+
+    now = datetime.now(UTC)
+    for target in release.manifest.services:
+        for record in preview_evidence(release):
+            await repo.append_observation(
+                PROJECT,
+                OWNER,
+                record.receipt.model_copy(
+                    update={
+                        "target": target,
+                        "observed_at": now,
+                        "payload": record.receipt.payload.model_copy(
+                            update={"reported_commit_sha": target.commit_sha}
+                        )
+                        if record.receipt.payload.kind in ("ci", "deployment")
+                        else record.receipt.payload,
+                    }
+                ),
+                producer=record.producer.model_copy(update={"actor_user_id": OWNER}),
+            )
+    evaluated = datetime.now(UTC)
+    request = EvaluationInput(
+        registration_id=registration.id, evaluated_at=evaluated, known_at=evaluated
+    )
+    stored = await repo.assess_release(PROJECT, OWNER, release.id, request)
+    assert stored.assessment.decision == "would_allow"
+    assert len(stored.assessment.services) == 2
+    assert stored == await repo.assess_release(PROJECT, OWNER, release.id, request)
+    assert (await repo.list_assessments(PROJECT, OWNER)).items == (stored,)
+    assert not (await repo.list_assessments(PROJECT, OWNER, as_of=now)).items
+    history = (await repo.list_observations(PROJECT, OWNER, release_id=release.id)).items
+    shadows = [r for r in history if r.receipt.payload.kind == "shadow"]
+    assert len(shadows) == 2
+    for shadow in shadows:
+        assert shadow.receipt.payload.assessment_id == stored.id
+        assert shadow.receipt.payload.policy_digest == registration.registration.definition.digest()
+        assert shadow.receipt.payload.verdict == "pass"
+        assert all(
+            any(r.id == eid and r.receipt.target == shadow.receipt.target for r in history)
+            for rule in shadow.receipt.payload.rules
+            for eid in rule.evidence_ids
+        )
+    with pytest.raises(PlaneNotFoundError):
+        await repo.get_registration("project-b", OWNER, registration.id)
+    with pytest.raises(PlaneAccessDeniedError):
+        await repo.register_definition(PROJECT, "member", policy_input())
+    with pytest.raises(Exception, match="immutable"):
+        await db.execute(
+            "UPDATE deployment_plane_registrations SET digest=%s WHERE id=%s",
+            ("f" * 64, registration.id),
+        )
+    with pytest.raises(Exception, match="immutable"):
+        await db.execute("DELETE FROM deployment_plane_assessments WHERE id=%s", (stored.id,))
+
+
+async def test_registration_assessment_api_auth_and_pagination(client):
+    body = policy_input().model_dump(mode="json")
+    assert (
+        await client.post(path() + "/registrations", headers=auth("viewer"), json=body)
+    ).status_code == 404
+    response = await client.post(path() + "/registrations", headers=auth(), json=body)
+    assert response.status_code == 200, response.text
+    identity = response.json()["id"]
+    assert (
+        await client.get(path() + "/registrations", headers=auth("outsider"))
+    ).status_code == 404
+    assert (
+        await client.get(path() + "/registrations?limit=201", headers=auth())
+    ).status_code == 422
+    release = (
+        await client.post(
+            path() + "/releases", headers=auth(), json=release_input().model_dump(mode="json")
+        )
+    ).json()
+    response = await client.post(
+        path() + f"/releases/{release['id']}/assessments",
+        headers=auth(),
+        json={"registration_id": identity},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["assessment"]["decision"] == "insufficient_evidence"
+    page = await client.get(path() + "/assessments", headers=auth("viewer"))
+    assert page.status_code == 200 and len(page.json()["items"]) == 1
+    wrong = policy_input("project-b").model_dump(mode="json")
+    assert (
+        await client.post(path() + "/registrations", headers=auth(), json=wrong)
+    ).status_code == 422
+
+
+async def test_real_canary_approval_api_sql_roundtrip(client):
+    release = (
+        await client.post(
+            path() + "/releases", headers=auth(), json=release_input().model_dump(mode="json")
+        )
+    ).json()
+    run = str(uuid4())
+    payloads = [
+        CanaryPayload(
+            run_id=run,
+            verdict="pass",
+            definition_version="v1",
+            definition_digest="d" * 64,
+            identity_reference="isolated",
+            fixture_reference="fixture",
+            steps=tuple(
+                CanaryStep(step=s, verdict="pass")
+                for s in ("sign_in", "feed_tickets", "fixture_ticket")
+            ),
+            runtime_versions=(
+                CanaryRuntimeVersion(
+                    repository="acme/api",
+                    service="api",
+                    observed_commit_sha="a" * 40,
+                    request_correlation=run,
+                ),
+            ),
+        ),
+        ApprovalPayload(
+            gate_id="approval",
+            tenant_id=uuid4(),
+            runtime_cohort="preprod-api",
+            observed_commit_sha="a" * 40,
+            effective=True,
+            tenant_name="Flow Testing",
+            runtime_cohort_name="Preprod API",
+        ),
+    ]
+    for payload in payloads:
+        receipt_body = {
+            "release_id": release["id"],
+            "target": release["manifest"]["services"][0],
+            "source_id": "operator",
+            "source_event_id": str(uuid4()),
+            "observed_at": datetime.now(UTC).isoformat(),
+            "payload": payload.model_dump(mode="json"),
+        }
+        response = await client.post(path() + "/observations", headers=auth(), json=receipt_body)
+        assert response.status_code == 201, response.text
+        assert response.json()["receipt"]["payload"] == payload.model_dump(mode="json")
+        assert response.json()["producer"]["trust"] == "operator_reported"
+    history = (await client.get(path() + "/observations", headers=auth())).json()["items"]
+    assert {r["receipt"]["payload"]["kind"] for r in history} == {"approval", "canary"}

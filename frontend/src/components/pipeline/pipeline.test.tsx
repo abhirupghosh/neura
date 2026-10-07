@@ -122,7 +122,9 @@ function installAPI(
       ? snapshot
       : path.endsWith("/releases")
         ? { items: releases, next_before: null }
-        : { items: rows, next_before: next };
+        : path.endsWith("/assessments") || path.endsWith("/registrations")
+          ? { items: [], next_before: null }
+          : { items: rows, next_before: next };
     return new Response(JSON.stringify(data));
   });
   vi.stubGlobal("fetch", fetcher);
@@ -332,7 +334,7 @@ describe("deployment evidence UI", () => {
     expect(container.textContent).toContain("provider authenticated");
     expect(container.textContent).toContain("Ingested");
     expect(container.textContent).toContain(
-      "Tenant/runtime cohort is not present",
+      "Unscoped receipts do not establish tenant/runtime cohort propagation",
     );
   });
   it("renders shadow reasons and loaded evidence navigation without raw JSON", async () => {

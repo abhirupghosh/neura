@@ -136,15 +136,18 @@ async def invoke(definition, runtime, **kwargs):
 
 
 @pytest.mark.asyncio
-async def test_full_journey_is_not_candidate_pass_without_persisted_version_links():
+async def test_full_journey_persists_same_run_runtime_links():
     definition = CanaryDefinition.model_validate(definition_data())
     runtime = ControlledRuntime(definition)
     result = await invoke(definition, runtime)
     assert runtime.steps == ["sign_in", "feed_tickets", "fixture_ticket"]
     assert result.journey_verdict == "pass"
     assert result.version_verdict == "pass"
-    assert result.receipts[-1].payload.verdict == "unknown"
-    assert result.reason_code == "version_link_contract_missing"
+    assert result.receipts[-1].payload.verdict == "pass"
+    assert result.reason_code == "journey_verified"
+    payload = result.receipts[-1].payload
+    assert payload.definition_digest == definition.digest()
+    assert all(item.request_correlation == payload.run_id for item in payload.runtime_versions)
     assert len(result.receipts) == 4
     assert "private-user" not in result.model_dump_json()
     assert "private-password" not in result.model_dump_json()

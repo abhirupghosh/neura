@@ -1,9 +1,8 @@
 """Opt-in isolated read journey. No scheduler, provider SHA fallback or business writes.
 
 Definitions are versioned operator configuration, never credentials. Python Playwright
-and Chromium are optional operator-provisioned dependencies. The stock foundation
-cannot persist journey/version links, so successful journeys still persist UNKNOWN
-candidate verdicts until the integrator extends CanaryPayload (see CanaryResult).
+and Chromium are optional operator-provisioned dependencies. Journey success requires
+authenticated same-run runtime identity for every explicitly required service.
 """
 
 from __future__ import annotations
@@ -27,6 +26,7 @@ from pydantic import AwareDatetime, Field, model_validator
 
 from neura.deployment_plane.models import (
     CanaryPayload,
+    CanaryRuntimeVersion,
     CanaryStep,
     CommitSHA,
     ConfigRecord,
@@ -636,6 +636,8 @@ async def run_canary(
                     observed_at=datetime.now(UTC),
                     payload=CanaryPayload(
                         run_id=str(run_id),
+                        definition_version=definition.definition_version,
+                        definition_digest=definition.digest(),
                         verdict="unknown",
                         steps=(),
                         identity_reference=definition.identity_reference,
@@ -759,15 +761,19 @@ async def run_canary(
     ):
         version = "pass"
     verdict: Verdict = (
-        "fail" if journey == "fail" else ("conflicting" if version == "conflicting" else "unknown")
+        "fail"
+        if journey == "fail"
+        else (
+            "pass"
+            if journey == version == "pass"
+            else ("conflicting" if version == "conflicting" else "unknown")
+        )
     )
     if journey == "pass":
         reason = (
             "runtime_version_conflicting"
             if version == "conflicting"
-            else (
-                "version_link_contract_missing" if version == "pass" else "runtime_version_unknown"
-            )
+            else ("journey_verified" if version == "pass" else "runtime_version_unknown")
         )
     source_id = f"canary:v1:{definition.digest()}"
     receipts = [
@@ -795,6 +801,18 @@ async def run_canary(
             observed_at=datetime.now(UTC),
             payload=CanaryPayload(
                 run_id=str(run_id),
+                definition_version=definition.definition_version,
+                definition_digest=definition.digest(),
+                runtime_versions=tuple(
+                    CanaryRuntimeVersion(
+                        repository=source.target.repository,
+                        service=source.target.service,
+                        observed_commit_sha=source.target.commit_sha,
+                        request_correlation=str(run_id),
+                    )
+                    for source in definition.versions
+                    if version == "pass"
+                ),
                 verdict=verdict,
                 steps=tuple(steps),
                 identity_reference=definition.identity_reference,

@@ -168,10 +168,6 @@ class NormalizedReceipt(PlaneModel):
     producer: ProducerIdentity
 
 
-class ApprovalContractUnavailableError(ValueError):
-    """Shared payload cannot yet retain approval identity without information loss."""
-
-
 def approval_gate_configured(raw: str | None, tenant_id: UUID) -> bool:
     """Interpret only APPROVAL_GATE_ENABLED_ORG_IDS; never read/change the environment."""
     if not isinstance(tenant_id, UUID):
@@ -291,13 +287,6 @@ def normalize_approval(
         or receipt.observed_commit_sha != receipt.identity.target.commit_sha
     ):
         raise ValueError("Approval effectiveness/usage requires exact observed runtime identity")
-    if (
-        not {"tenant_id", "runtime_cohort", "observed_commit_sha"}
-        <= ApprovalPayload.model_fields.keys()
-    ):
-        raise ApprovalContractUnavailableError(
-            "ApprovalPayload needs explicit tenant/cohort/runtime SHA fields"
-        )
     values = {
         "gate_id": requirement.gate_id,
         "tenant_id": receipt.identity.tenant_id,

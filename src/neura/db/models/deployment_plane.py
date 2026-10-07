@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
+from typing import TYPE_CHECKING
 from uuid import UUID
 
 from neura.deployment_plane.models import (
@@ -14,6 +15,37 @@ from neura.deployment_plane.models import (
     ReleaseManifest,
     TrustLevel,
 )
+
+if TYPE_CHECKING:
+    from neura.deployment_plane.policy import PolicyAssessment
+    from neura.deployment_plane.provenance import RegistrationInput
+
+
+@dataclass(frozen=True)
+class DeploymentRegistration:
+    seq: int
+    id: UUID
+    project_id: str
+    kind: str
+    registration_key: str
+    version: str
+    registration: RegistrationInput
+    digest: str
+    created_by: str
+    ingested_at: datetime
+
+
+@dataclass(frozen=True)
+class DeploymentAssessment:
+    seq: int
+    id: UUID
+    project_id: str
+    release_id: UUID
+    registration_id: UUID
+    assessment: PolicyAssessment
+    digest: str
+    created_by: str
+    ingested_at: datetime
 
 
 @dataclass(frozen=True)

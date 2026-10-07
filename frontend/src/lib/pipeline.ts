@@ -1,4 +1,6 @@
 import type {
+  AggregateAssessmentRecord,
+  SourceNameRecord,
   EvidenceTarget,
   LedgerPage,
   ObservationPayload,
@@ -62,8 +64,18 @@ function payloadShape(payload: Record<string, unknown>): void {
   const boolean = (key: string) => {
     if (payload[key] !== null && typeof payload[key] !== "boolean") invalid();
   };
+  const optionalText = (...keys: string[]) => {
+    for (const key of keys) if (payload[key] != null) text(key);
+  };
   switch (payload.kind) {
     case "deployment":
+      optionalText(
+        "reported_repository",
+        "reported_ref",
+        "provider_created_at",
+        "provider_updated_at",
+        "provider_status_updated_at",
+      );
       text("deployment_id");
       text("reported_commit_sha", true);
       text("url", true);
@@ -104,6 +116,29 @@ function payloadShape(payload: Record<string, unknown>): void {
       text("run_id");
       text("identity_reference");
       text("fixture_reference");
+      for (const key of ["definition_version", "definition_digest"]) {
+        if (payload[key] !== undefined && payload[key] !== null) text(key);
+      }
+      if (payload.runtime_versions !== undefined) {
+        if (
+          !Array.isArray(payload.runtime_versions) ||
+          payload.runtime_versions.length > 100
+        )
+          invalid();
+        const services = new Set();
+        for (const version of payload.runtime_versions) {
+          if (
+            !isObject(version) ||
+            typeof version.service !== "string" ||
+            typeof version.repository !== "string" ||
+            !fullSHA.test(String(version.observed_commit_sha)) ||
+            version.request_correlation !== payload.run_id ||
+            services.has(version.service)
+          )
+            invalid();
+          services.add(version.service);
+        }
+      }
       choice("verdict", [
         "pass",
         "fail",
@@ -144,6 +179,15 @@ function payloadShape(payload: Record<string, unknown>): void {
       break;
     case "approval":
       text("gate_id");
+      for (const key of [
+        "tenant_id",
+        "tenant_name",
+        "runtime_cohort",
+        "runtime_cohort_name",
+        "observed_commit_sha",
+      ]) {
+        if (payload[key] !== undefined && payload[key] !== null) text(key);
+      }
       text("run_id", true);
       boolean("configured");
       boolean("effective");
@@ -151,6 +195,17 @@ function payloadShape(payload: Record<string, unknown>): void {
       break;
     case "shadow":
       text("policy_id");
+      for (const key of [
+        "policy_version",
+        "policy_digest",
+        "policy_registration_id",
+        "assessment_id",
+        "input_digest",
+        "evaluated_at",
+        "known_at",
+      ]) {
+        if (payload[key] !== undefined && payload[key] !== null) text(key);
+      }
       choice("verdict", [
         "pass",
         "fail",
@@ -308,8 +363,9 @@ async function readLedger(
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 15000);
   try {
+    const suffix = queryString(query, paged);
     const response = await fetch(
-      `/api/proxy/projects/${encodeURIComponent(project)}/deployment-plane${path}${queryString(query, paged)}`,
+      `/api/proxy/projects/${encodeURIComponent(project)}/deployment-plane${path}${path.includes("?") ? `&${suffix.slice(1)}` : suffix}`,
       {
         method: "GET",
         credentials: "same-origin",
@@ -410,6 +466,123 @@ export async function getPlaneSnapshot(
   data.releases.items.forEach((item) => releaseShape(item, project));
   data.observations.items.forEach((item) => observationShape(item, project));
   return data as unknown as PlaneSnapshot;
+}
+
+export async function getPlaneAssessments(
+  project: string,
+  release: ReleaseRecord,
+  query: PlaneQuery,
+): Promise<LedgerPage<AggregateAssessmentRecord>> {
+  const data = await readLedger(
+    project,
+    `/assessments?release_id=${encodeURIComponent(release.id)}`,
+    query,
+    true,
+  );
+  pageShape(data);
+  for (const row of data.items) {
+    if (
+      !isObject(row) ||
+      typeof row.id !== "string" ||
+      row.project_id !== project ||
+      row.release_id !== release.id ||
+      typeof row.registration_id !== "string" ||
+      !Number.isFinite(Date.parse(String(row.ingested_at)))
+    )
+      invalid();
+    const result = row.assessment;
+    if (
+      !isObject(result) ||
+      result.posture !== "advisory" ||
+      result.release_id !== release.id ||
+      result.project_id !== project ||
+      result.manifest_hash !== release.manifest_hash ||
+      !["would_allow", "would_block", "insufficient_evidence"].includes(
+        String(result.decision),
+      ) ||
+      !isObject(result.policy) ||
+      typeof result.policy.policy_id !== "string" ||
+      typeof result.policy.version !== "string" ||
+      !/^[a-f0-9]{64}$/.test(String(result.policy.digest)) ||
+      typeof result.policy.source_reference !== "string" ||
+      !/^[a-f0-9]{64}$/.test(String(result.input_digest)) ||
+      !Array.isArray(result.input_evidence_ids) ||
+      result.input_evidence_ids.length > 10000 ||
+      result.input_evidence_ids.some((id) => typeof id !== "string") ||
+      !Number.isFinite(Date.parse(String(result.evaluated_at))) ||
+      !Number.isFinite(Date.parse(String(result.known_at))) ||
+      !Array.isArray(result.services) ||
+      result.services.length > 100 ||
+      result.services.some(
+        (service) =>
+          !isObject(service) ||
+          !isObject(service.target) ||
+          !["would_allow", "would_block", "insufficient_evidence"].includes(
+            String(service.decision),
+          ) ||
+          !release.manifest.services.some((target) =>
+            sameTarget(target, service.target as unknown as EvidenceTarget),
+          ),
+      )
+    )
+      invalid();
+    if (
+      query.known_at &&
+      (Date.parse(String(row.ingested_at)) > Date.parse(query.known_at) ||
+        Date.parse(String(result.known_at)) > Date.parse(query.known_at))
+    )
+      invalid();
+    if (
+      query.as_of &&
+      Date.parse(String(result.evaluated_at)) > Date.parse(query.as_of)
+    )
+      invalid();
+    if (
+      Date.parse(String(result.known_at)) >
+      Date.parse(String(result.evaluated_at))
+    )
+      invalid();
+  }
+  if (
+    query.before !== undefined &&
+    data.next_before !== null &&
+    data.next_before >= query.before
+  )
+    invalid();
+  return data as unknown as LedgerPage<AggregateAssessmentRecord>;
+}
+
+export async function getPlaneSourceNames(
+  project: string,
+  query: PlaneQuery,
+): Promise<LedgerPage<SourceNameRecord>> {
+  const data = await readLedger(project, "/registrations", query, true);
+  pageShape(data);
+  for (const row of data.items) {
+    if (
+      !isObject(row) ||
+      typeof row.id !== "string" ||
+      row.project_id !== project ||
+      !isObject(row.registration) ||
+      typeof row.registration.kind !== "string" ||
+      typeof row.registration.name !== "string" ||
+      !isObject(row.registration.definition)
+    )
+      invalid();
+    if (
+      row.registration.kind === "source" &&
+      (typeof row.registration.definition.source_id !== "string" ||
+        typeof row.registration.definition.producer_id !== "string")
+    )
+      invalid();
+  }
+  if (
+    query.before !== undefined &&
+    data.next_before !== null &&
+    data.next_before >= query.before
+  )
+    invalid();
+  return data as unknown as LedgerPage<SourceNameRecord>;
 }
 export async function getPlaneReleases(
   project: string,
@@ -685,6 +858,23 @@ export function evidenceState(
       return state(
         "insufficient",
         "Shadow references are missing, stale, untrusted, or outside this exact target.",
+      );
+  }
+  if (payload.kind === "canary" && payload.verdict === "pass") {
+    const proof =
+      payload.definition_version &&
+      payload.definition_digest &&
+      payload.runtime_versions?.some(
+        (version) =>
+          version.repository === row.receipt.target?.repository &&
+          version.service === row.receipt.target?.service &&
+          version.observed_commit_sha === row.receipt.target?.commit_sha &&
+          version.request_correlation === payload.run_id,
+      );
+    if (!proof)
+      return state(
+        "insufficient",
+        "Passing journey lacks immutable definition and authenticated same-run runtime proof for this target.",
       );
   }
   if (

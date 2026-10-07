@@ -3,30 +3,27 @@ from __future__ import annotations
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from itertools import permutations
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 import pytest
 
 from neura.deployment_plane.models import (
     ApprovalPayload,
     CanaryPayload,
+    CanaryRuntimeVersion,
     CanaryStep,
     CIPayload,
-    CommitSHA,
     DependencyPayload,
     DeploymentPayload,
     EvidenceTarget,
     FeaturePayload,
-    Identifier,
     ObservationInput,
     ObservationRecord,
-    PlaneModel,
     ProducerIdentity,
     ProviderSyncPayload,
     ReleaseManifest,
     ReleaseRecord,
     RepositoryCommit,
-    RepositoryName,
     RuntimeVersionPayload,
 )
 from neura.deployment_plane.policy import PolicyAssessment, PolicyDefinition, evaluate_release
@@ -226,6 +223,7 @@ def runtime_case(release, policy):
     service["canary"] = {
         "source": {"source_id": "canary", "producer_id": "collector-canary"},
         "definition_version": "v1",
+        "definition_digest": "d" * 64,
         "identity_reference": "synthetic-identity",
         "fixture_reference": "isolated-ticket",
         "runtime_services": ["api"],
@@ -613,20 +611,6 @@ def test_feature_pass_does_not_prove_read_journey(runtime_case):
     assert rule(result, "canary").verdict == "insufficient"
 
 
-# Prospective shared-contract fixtures ONLY. These are not accepted/persisted by
-# the foundation JSON schema. Integrator must replace with real serialized models.
-class ProposedRuntimeProof(PlaneModel):
-    repository: RepositoryName
-    service: Identifier
-    observed_commit_sha: CommitSHA
-    request_correlation: Identifier
-
-
-class ProposedCanaryReceipt(CanaryPayload):
-    definition_version: Identifier | None = None
-    runtime_versions: tuple[ProposedRuntimeProof, ...] = ()
-
-
 def proposed_canary(
     release,
     *,
@@ -642,9 +626,10 @@ def proposed_canary(
 ):
     run_id = run_id or f"run-{seconds}"
     target = release.manifest.services[0]
-    payload = ProposedCanaryReceipt(
+    payload = CanaryPayload(
         run_id=run_id,
         definition_version=definition,
+        definition_digest="d" * 64 if definition else None,
         verdict=verdict,
         identity_reference=identity,
         fixture_reference="isolated-ticket",
@@ -653,7 +638,7 @@ def proposed_canary(
             for step in ("sign_in", "feed_tickets", "fixture_ticket")
         ),
         runtime_versions=(
-            ProposedRuntimeProof(
+            CanaryRuntimeVersion(
                 repository=target.repository,
                 service=target.service,
                 observed_commit_sha=sha or target.commit_sha,
@@ -712,6 +697,10 @@ def test_proposed_deployment_success_but_feed_journey_fails(runtime_case):
 )
 def test_proposed_canary_matrix(runtime_case, kwargs, reason):
     release, policy = runtime_case
+    if "correlation" in kwargs:
+        with pytest.raises(ValueError, match="same authenticated run"):
+            proposed_canary(release, **kwargs)
+        return
     result = assess(
         release,
         preview_evidence(release) + [runtime_record(release), proposed_canary(release, **kwargs)],
@@ -834,12 +823,6 @@ def test_both_ci_resource_sources_cannot_alias_one_sync_feed(release, policy):
     assert assess(release, preview_evidence(release), policy).decision == "insufficient_evidence"
 
 
-class ProposedApprovalReceipt(ApprovalPayload):
-    tenant_id: UUID | None = None
-    runtime_cohort: Identifier | None = None
-    observed_commit_sha: CommitSHA | None = None
-
-
 def scoped_gate_policy(policy):
     tenant = uuid4()
     policy["services"][0]["approval"] = {
@@ -860,7 +843,7 @@ def test_proposed_approval_identity_separate_phases_and_optional_usage(runtime_c
     observations = proposed_evidence(release) + [
         record(
             release,
-            ProposedApprovalReceipt(
+            ApprovalPayload(
                 gate_id="gate",
                 tenant_id=tenant,
                 runtime_cohort="cohort",
@@ -870,7 +853,7 @@ def test_proposed_approval_identity_separate_phases_and_optional_usage(runtime_c
         ),
         record(
             release,
-            ProposedApprovalReceipt(
+            ApprovalPayload(
                 gate_id="gate",
                 tenant_id=tenant,
                 runtime_cohort="cohort",
@@ -891,7 +874,7 @@ def test_proposed_approval_identity_separate_phases_and_optional_usage(runtime_c
 def test_proposed_approval_does_not_cross_identity_or_phase_boundaries(runtime_case, change):
     release, policy = runtime_case
     tenant = scoped_gate_policy(policy)
-    payload = ProposedApprovalReceipt(
+    payload = ApprovalPayload(
         gate_id="gate",
         tenant_id=tenant,
         runtime_cohort="cohort",
@@ -905,6 +888,10 @@ def test_proposed_approval_does_not_cross_identity_or_phase_boundaries(runtime_c
         "multi_phase": {"configured": True},
         "legacy": {"tenant_id": None, "runtime_cohort": None},
     }[change]
+    if change == "multi_phase":
+        with pytest.raises(ValueError, match="one approval phase"):
+            record(release, payload.model_copy(update=updates), trust="runtime_probe")
+        return
     receipt = record(release, payload.model_copy(update=updates), trust="runtime_probe")
     result = assess(release, [receipt], policy)
     assert rule(result, "approval.effective").verdict != "pass"

@@ -6,6 +6,8 @@ import {
   getPlaneSnapshot,
   getPlaneHistory,
   getPlaneReleases,
+  getPlaneAssessments,
+  getPlaneSourceNames,
   projectEnvironments,
   releaseRuntimeAssessment,
 } from "./pipeline";
@@ -84,6 +86,160 @@ const options = {
   freshnessSeconds: 900,
   complete: true,
 };
+
+describe("durable aggregate and same-run contracts", () => {
+  const stored = {
+    id: "assessment-1",
+    project_id: "p1",
+    release_id: release.id,
+    registration_id: "registration-1",
+    ingested_at: "2026-10-07T19:59:01Z",
+    assessment: {
+      posture: "advisory",
+      release_id: release.id,
+      project_id: "p1",
+      manifest_hash: release.manifest_hash,
+      environment: "production",
+      evaluated_at: "2026-10-07T19:59:00Z",
+      known_at: "2026-10-07T19:59:00Z",
+      decision: "would_allow",
+      input_digest: "b".repeat(64),
+      input_evidence_ids: ["receipt-1"],
+      policy: {
+        policy_id: "safety",
+        version: "v1",
+        digest: "a".repeat(64),
+        source_reference: "approved-config",
+      },
+      services: [{ target, decision: "would_allow" }],
+    },
+  };
+  it("reads bounded project/release/temporal assessment pages and preserves cursor", async () => {
+    const fetcher = vi.fn(async (path: string, options: RequestInit) => {
+      const url = new URL(path, "https://neura.example");
+      expect(options.method).toBe("GET");
+      expect(url.searchParams.get("release_id")).toBe(release.id);
+      expect(url.searchParams.get("before")).toBe("100");
+      expect(url.searchParams.get("limit")).toBe("50");
+      expect(url.searchParams.get("known_at")).toBe(
+        new Date(now).toISOString(),
+      );
+      return new Response(JSON.stringify({ items: [stored], next_before: 50 }));
+    });
+    vi.stubGlobal("fetch", fetcher);
+    expect(
+      (
+        await getPlaneAssessments("p1", release, {
+          before: 100,
+          known_at: new Date(now).toISOString(),
+        })
+      ).items[0].assessment.decision,
+    ).toBe("would_allow");
+  });
+  it("rejects out-of-target, future and wrong-project aggregates", async () => {
+    for (const value of [
+      { ...stored, project_id: "other" },
+      {
+        ...stored,
+        assessment: { ...stored.assessment, manifest_hash: "other" },
+      },
+      {
+        ...stored,
+        assessment: {
+          ...stored.assessment,
+          services: [
+            {
+              target: { ...target, commit_sha: "b".repeat(40) },
+              decision: "would_allow",
+            },
+          ],
+        },
+      },
+      {
+        ...stored,
+        assessment: {
+          ...stored.assessment,
+          evaluated_at: "2027-01-01T00:00:00Z",
+        },
+      },
+    ]) {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(
+          async () =>
+            new Response(JSON.stringify({ items: [value], next_before: null })),
+        ),
+      );
+      await expect(
+        getPlaneAssessments("p1", release, {
+          as_of: new Date(now).toISOString(),
+        }),
+      ).rejects.toThrow("Invalid ledger");
+    }
+  });
+  it("loads actual project-bound source labels without accepting another project", async () => {
+    const row = {
+      id: "source-1",
+      project_id: "p1",
+      registration: {
+        kind: "source",
+        name: "GitHub CI",
+        definition: { source_id: "github", producer_id: "github-app" },
+      },
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(JSON.stringify({ items: [row], next_before: null })),
+      ),
+    );
+    expect(
+      (await getPlaneSourceNames("p1", {})).items[0].registration.name,
+    ).toBe("GitHub CI");
+    await expect(getPlaneSourceNames("other", {})).rejects.toThrow(
+      "Invalid ledger",
+    );
+  });
+  it("keeps passing journeys insufficient without exact same-run target proof", () => {
+    const payload: Extract<ObservationPayload, { kind: "canary" }> = {
+      kind: "canary",
+      journey: "sign_in_feed_fixture_read",
+      run_id: "run-1",
+      verdict: "pass",
+      read_only: true,
+      identity_reference: "isolated",
+      fixture_reference: "fixture",
+      steps: ["sign_in", "feed_tickets", "fixture_ticket"].map((step) => ({
+        step: step as "sign_in" | "feed_tickets" | "fixture_ticket",
+        verdict: "pass",
+        duration_ms: null,
+        error_code: null,
+      })),
+      definition_version: "v1",
+      definition_digest: "d".repeat(64),
+    };
+    const row = observation(payload, {
+      producer: {
+        producer_id: "canary",
+        trust: "runtime_probe",
+        actor_user_id: "u1",
+      },
+    });
+    expect(evidenceState([row], "canary", options).state).toBe("insufficient");
+    payload.runtime_versions = [
+      {
+        repository: target.repository,
+        service: target.service,
+        observed_commit_sha: target.commit_sha,
+        request_correlation: "another-run",
+      },
+    ];
+    expect(evidenceState([row], "canary", options).state).toBe("insufficient");
+    payload.runtime_versions[0].request_correlation = payload.run_id;
+    expect(evidenceState([row], "canary", options).state).toBe("observed");
+  });
+});
 
 describe("exact immutable evidence", () => {
   it("never joins by latest branch, short SHA, other project/release/environment/service/repository", () => {
@@ -386,29 +542,27 @@ describe("GET-only scoped ledger client", () => {
     const row = observation();
     vi.stubGlobal(
       "fetch",
-      vi
-        .fn()
-        .mockResolvedValue(
-          new Response(
-            JSON.stringify({
-              items: [
-                {
-                  ...row,
-                  receipt: {
-                    ...row.receipt,
-                    payload: {
-                      kind: "shadow",
-                      policy_id: "p",
-                      verdict: "pass",
-                      rules: [null],
-                    },
+      vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            items: [
+              {
+                ...row,
+                receipt: {
+                  ...row.receipt,
+                  payload: {
+                    kind: "shadow",
+                    policy_id: "p",
+                    verdict: "pass",
+                    rules: [null],
                   },
                 },
-              ],
-              next_before: null,
-            }),
-          ),
+              },
+            ],
+            next_before: null,
+          }),
         ),
+      ),
     );
     await expect(getPlaneHistory("p1", release.id, {})).rejects.toThrow(
       "Invalid ledger",
