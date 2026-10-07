@@ -20,6 +20,7 @@ import socket
 import stat
 import subprocess
 import sys
+from collections import OrderedDict
 from collections.abc import Callable, Iterator, Mapping, MutableSet
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -53,6 +54,7 @@ _UUID = r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}"
 _ROLLOUT = re.compile(rf"rollout-\d{{4}}-\d{{2}}-\d{{2}}T\d{{2}}-\d{{2}}-\d{{2}}-({_UUID})\.jsonl")
 _ROOTS = {"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME", "grok": "GROK_HOME"}
 _SCAN_LIMIT = 10000
+_CACHE_LIMIT = 1024
 _logger = logging.getLogger(__name__)
 _CODEX_CONTEXT_KEYS = {
     "turn_id",
@@ -112,6 +114,68 @@ class NativeSession:
     home: Path = field(repr=False)
     root: Path = field(repr=False)
     path: str = field(repr=False)
+
+
+@dataclass(frozen=True, repr=False)
+class _CaptureEntry:
+    inventory: dict[str, tuple[int, ...]]
+    cwd: Path
+    commit_sha: str
+    witness: str
+    fingerprint: str
+    hostname: str
+
+
+class CaptureCache:
+    """Bounded, caller-owned acknowledged signatures; no artifacts or credentials."""
+
+    def __init__(self) -> None:
+        self._entries: OrderedDict[NativeSession, _CaptureEntry] = OrderedDict()
+
+    def _remember(self, session: NativeSession, entry: _CaptureEntry) -> None:
+        self._entries[session] = entry
+        self._entries.move_to_end(session)
+        while len(self._entries) > _CACHE_LIMIT:
+            self._entries.popitem(last=False)
+
+
+def _cache_inventory(session: NativeSession) -> dict[str, tuple[int, ...]]:
+    inventory = _inventory(session)
+    try:
+        # Include admission directories: moving a tree with intact files is a change too.
+        for directory in (session.home, session.root, *(session.root / session.path).parents):
+            if not directory.is_relative_to(session.home):
+                continue
+            _safe_directory(directory)
+            with _directory(directory) as descriptor:
+                inventory[str(directory) + "/"] = _signature(os.fstat(descriptor))
+        return inventory
+    except OSError:
+        raise SnapshotError("unsafe_path") from None
+
+
+def _repository_signature(paths: tuple[Path, ...]) -> str:
+    """Bounded stat-only guard for reuse of a Git witness within this poll."""
+    digest = hashlib.sha256()
+    budget = [0]
+
+    def visit(root: Path, relative: str = "") -> None:
+        with _directory(root, relative) as descriptor:
+            digest.update(repr((str(root), relative, _signature(os.fstat(descriptor)))).encode())
+        for name, info in _children(root, relative, budget):
+            child = f"{relative}/{name}" if relative else name
+            digest.update(repr((child, _signature(info))).encode())
+            if stat.S_ISDIR(info.st_mode):
+                visit(root, child)
+
+    try:
+        for root in paths:
+            _safe_directory(root)
+            if not any(root != other and root.is_relative_to(other) for other in paths):
+                visit(root)
+        return digest.hexdigest()
+    except (OSError, RecursionError):
+        raise SnapshotError("unstable_capture") from None
 
 
 def _report(provider: str, error: SnapshotError, callback: Callable[[CaptureGap], None] | None):
@@ -768,7 +832,12 @@ def _dependencies(session: NativeSession, files: tuple[NativeArtifact, ...]) -> 
             raise SnapshotError("incomplete_snapshot")
 
 
-def capture_one(session: NativeSession, *, retries: int = 3) -> SessionSnapshot:
+def capture_one(
+    session: NativeSession,
+    *,
+    retries: int = 3,
+    _on_stable: Callable[[_CaptureEntry], None] | None = None,
+) -> SessionSnapshot:
     """Capture an immutable stable file set, retrying bounded concurrent writes.
 
     Native Git SHA wins when present and verified. Otherwise the exact current
@@ -784,6 +853,7 @@ def capture_one(session: NativeSession, *, retries: int = 3) -> SessionSnapshot:
         try:
             # Locate Git using a metadata bootstrap, then reread ALL captured bytes
             # inside the Git witness bracket. Bootstrap bytes never enter the snapshot.
+            admission = _cache_inventory(session) if _on_stable else None
             _inventory(session)
             seed = _metadata(session, _capture_artifact(session, session.path)[0])
             cwd, version, native, gaps = seed
@@ -843,11 +913,32 @@ def capture_one(session: NativeSession, *, retries: int = 3) -> SessionSnapshot:
                 source_hostname=socket.gethostname(),
                 source_active=0 <= (datetime.now(UTC) - captured_at).total_seconds() < 300,
             )
-            return validate_snapshot(snapshot)
+            snapshot = validate_snapshot(snapshot)
+            if _on_stable and admission is not None and admission == _cache_inventory(session):
+                _on_stable(
+                    _CaptureEntry(
+                        admission,
+                        cwd,
+                        binding.commit_sha,
+                        witness,
+                        capture_fingerprint(snapshot),
+                        snapshot.source_hostname,
+                    )
+                )
+            return snapshot
         except SnapshotError as error:
             if error.code != "unstable_capture":
                 raise
-        except (ValidationError, ValueError, TypeError, KeyError, StopIteration, OverflowError):
+        except (
+            ValidationError,
+            ValueError,
+            TypeError,
+            KeyError,
+            IndexError,
+            AttributeError,
+            StopIteration,
+            OverflowError,
+        ):
             raise SnapshotError("unsupported_schema") from None
     raise SnapshotError("unstable_capture")
 
@@ -866,6 +957,7 @@ def capture_all(
     provider_roots: Mapping[str, Path] | None = None,
     on_gap: Callable[[CaptureGap], None] | None = None,
     seen: MutableSet[str] | None = None,
+    cache: CaptureCache | None = None,
 ) -> Iterator[SessionSnapshot]:
     """Automatically capture all qualifying existing stores; fail one, not the poll.
 
@@ -875,14 +967,87 @@ def capture_all(
     Missing/unsupported/unsafe/unstable sessions report safe gaps, never partials.
     """
     emitted: set[str] = set()
+    visited: set[NativeSession] = set()
+    complete = True
+    witnesses: dict[tuple[Path, str], tuple[str, tuple[Path, ...], str]] = {}
+
+    def discovery_gap(gap: CaptureGap) -> None:
+        nonlocal complete
+        if (gap.provider, gap.code) != ("devin", "hosted_unavailable"):
+            complete = False
+        if on_gap:
+            on_gap(gap)
+        elif gap.provider == "devin":
+            _logger.info("Native capture unavailable: provider=devin code=hosted_unavailable")
+        else:
+            _logger.warning("Native session omitted: provider=%s code=%s", gap.provider, gap.code)
+
     for session in discover_native_sessions(
-        home=home, provider_roots=provider_roots, on_gap=on_gap
+        home=home, provider_roots=provider_roots, on_gap=discovery_gap
     ):
+        visited.add(session)
         try:
-            snapshot = capture_one(session)
+            entry = cache._entries.get(session) if cache else None
+            if (
+                entry
+                and seen is not None
+                and entry.fingerprint in seen
+                and entry.hostname == socket.gethostname()
+            ):
+                try:
+                    before = _cache_inventory(session)
+                    if before == entry.inventory:
+                        _safe_directory(entry.cwd)
+                        key = (entry.cwd, entry.commit_sha)
+                        probe = witnesses.get(key)
+                        if probe is None or probe[2] != _repository_signature(probe[1]):
+                            paths = tuple(
+                                dict.fromkeys(
+                                    Path(path)
+                                    for path in _git(
+                                        entry.cwd,
+                                        "rev-parse",
+                                        "--path-format=absolute",
+                                        "--show-toplevel",
+                                        "--git-dir",
+                                        "--git-common-dir",
+                                    ).splitlines()
+                                )
+                            )
+                            if not paths:
+                                raise SnapshotError("git_failed")
+                            signature = _repository_signature(paths)
+                            witness = _binding(entry.cwd, {"commit_hash": entry.commit_sha})[1]
+                            if signature != _repository_signature(paths):
+                                raise SnapshotError("unstable_capture")
+                            probe = (witness, paths, signature)
+                            witnesses[key] = probe
+                        if entry.witness == probe[0] and before == _cache_inventory(session):
+                            cache._entries.move_to_end(session)
+                            continue
+                except SnapshotError:
+                    witnesses.clear()
+            if cache:
+                cache._entries.pop(session, None)
+            stable: list[_CaptureEntry] = []
+            snapshot = (
+                capture_one(session, _on_stable=stable.append) if cache else capture_one(session)
+            )
+            witnesses.clear()
             fingerprint = capture_fingerprint(snapshot)
             if fingerprint not in emitted and (seen is None or fingerprint not in seen):
                 emitted.add(fingerprint)
                 yield snapshot
+                # Uploads can change local state; never reuse witnesses across a yield.
+                witnesses.clear()
+            if cache and stable and seen is not None and fingerprint in seen:
+                cache._remember(session, stable[0])
         except SnapshotError as error:
+            if cache:
+                cache._entries.pop(session, None)
             _report(session.provider, error, on_gap)
+    # This is deliberately after exhaustion, not in finally: capped polls are partial scans.
+    if cache and complete:
+        for session in list(cache._entries):
+            if session not in visited:
+                del cache._entries[session]

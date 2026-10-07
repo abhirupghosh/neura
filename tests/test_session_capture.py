@@ -10,10 +10,11 @@ import subprocess
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
-from neura.sessions import capture
+from neura.sessions import capture, cli
 from neura.sessions.capture import (
     CaptureGap,
     NativeSession,
@@ -757,3 +758,427 @@ def test_unsafe_project_directory_does_not_block_other_valid_sessions(store: Sto
     snapshots = store.snapshots(on_gap=gaps.append)
     assert [snapshot.external_session_id for snapshot in snapshots] == [SID]
     assert any(g.provider == "claude" and g.code == "unsafe_path" for g in gaps)
+
+
+@pytest.mark.parametrize("malformed", ["codex", "grok"])
+@pytest.mark.parametrize("watch", [False, True])
+def test_malformed_metadata_is_safe_gap_not_poll_starvation(
+    store: Store, monkeypatch: pytest.MonkeyPatch, malformed: str, watch: bool, capsys
+) -> None:
+    if malformed == "codex":
+        codex(store).write_bytes(b"\n")
+        valid = grok(store)
+    else:
+        summary = grok(store)
+        for path in summary.parent.iterdir():
+            target = summary.parent.parent / OTHER / path.name
+            target.parent.mkdir(exist_ok=True)
+            target.write_bytes(path.read_bytes().replace(SID.encode(), OTHER.encode()))
+        valid = summary.parent.parent / OTHER / "summary.json"
+        value = json.loads(summary.read_bytes())
+        value["info"] = None
+        summary.write_text(json.dumps(value))
+    bad = next(s for s in store.sessions() if s.provider == malformed)
+    with pytest.raises(SnapshotError) as error:
+        capture_one(bad)
+    assert error.value.code == "unsupported_schema"
+    gaps = []
+    assert [s.provider for s in store.snapshots(on_gap=gaps.append)] == ["grok"]
+    assert [g.code for g in gaps if g.provider == malformed] == ["unsupported_schema"]
+    monkeypatch.setenv("HOME", str(store.home))
+    api, seen, cache = Mock(), set(), capture.CaptureCache()
+    assert cli._poll(api, seen, watch=watch, cache=cache) == {
+        "uploaded": 1,
+        "skipped": 1,
+        "failed": 0,
+    }
+    updates = valid.with_name("updates.jsonl")
+    updates.write_bytes(
+        updates.read_bytes().replace(
+            b"synthetic native conversation", b"synthetic next conversation"
+        )
+    )
+    assert cli._poll(api, seen, watch=watch, cache=cache) == {
+        "uploaded": 1,
+        "skipped": 1,
+        "failed": 0,
+    }
+    assert cli._poll(api, seen, watch=watch, cache=cache) == {
+        "uploaded": 0,
+        "skipped": 1,
+        "failed": 0,
+    }
+    assert api.upload_snapshot.call_count == 2
+    output = capsys.readouterr()
+    assert ("unsupported_schema" in output.err) is not watch
+    assert str(store.home) not in output.err and "AttributeError" not in output.err
+
+
+def test_acknowledged_history_characterization(store: Store, monkeypatch) -> None:
+    import time
+
+    claude(store, message={"role": "user", "content": "synthetic conversation " * 2400})
+    claude(store, sid=OTHER, message={"role": "user", "content": "synthetic history " * 3000})
+    read = Mock(wraps=capture.read_native_artifact)
+    binding = Mock(wraps=capture._binding)
+    process = Mock(wraps=capture.subprocess.run)
+    monkeypatch.setattr(capture, "read_native_artifact", read)
+    monkeypatch.setattr(capture, "_binding", binding)
+    monkeypatch.setattr(capture.subprocess, "run", process)
+    cache = capture.CaptureCache()
+    seen = set()
+    for snapshot in capture_all(
+        home=store.home, provider_roots=store.roots, seen=seen, cache=cache, on_gap=lambda _: None
+    ):
+        seen.add(capture_fingerprint(snapshot))
+    read.reset_mock()
+    binding.reset_mock()
+    process.reset_mock()
+    start, cpu = time.perf_counter(), time.process_time()
+    assert store.snapshots(seen=seen, cache=cache, on_gap=lambda _: None) == []
+    wall, cpu = time.perf_counter() - start, time.process_time() - cpu
+    print(
+        f"cached unchanged: reads={read.call_count} witnesses={binding.call_count} "
+        f"git_processes={process.call_count} wall={wall:.6f}s cpu={cpu:.6f}s"
+    )
+    assert read.call_count == 0 and binding.call_count == 1 and process.call_count == 6
+
+
+def acknowledge(store: Store, cache, seen: set[str]) -> list[SessionSnapshot]:
+    snapshots = []
+    for snapshot in capture_all(
+        home=store.home, provider_roots=store.roots, seen=seen, cache=cache, on_gap=lambda _: None
+    ):
+        snapshots.append(snapshot)
+        seen.add(capture_fingerprint(snapshot))
+    return snapshots
+
+
+@pytest.mark.parametrize("provider", ["claude", "codex", "grok"])
+def test_cache_requires_acknowledgement_and_retains_exact_bytes(
+    store: Store, monkeypatch, provider
+):
+    primary = {"claude": claude, "codex": codex, "grok": grok}[provider](store)
+    cache, seen = capture.CaptureCache(), set()
+    unacknowledged = store.snapshots(cache=cache, seen=seen, on_gap=lambda _: None)
+    assert len(unacknowledged) == 1 and not cache._entries
+    uploaded = acknowledge(store, cache, seen)
+    assert uploaded == unacknowledged
+    artifact = next(
+        a
+        for a in uploaded[0].artifacts
+        if a.path == primary.relative_to(store.roots[provider]).as_posix()
+    )
+    assert base64.b64decode(artifact.data_base64) == primary.read_bytes()
+    assert len(cache._entries) == 1
+    read = Mock(wraps=capture._capture_artifact)
+    monkeypatch.setattr(capture, "_capture_artifact", read)
+    assert store.snapshots(cache=cache, seen=seen, on_gap=lambda _: None) == []
+    assert read.call_count == 0
+    seen.clear()
+    assert len(store.snapshots(cache=cache, seen=seen, on_gap=lambda _: None)) == 1
+    assert read.call_count > 0 and not cache._entries
+
+
+@pytest.mark.parametrize("change", ["inode", "mtime", "ctime", "content", "source", "root"])
+def test_cache_invalidates_native_changes(store: Store, monkeypatch, change):
+    primary = claude(store)
+    cache, seen = capture.CaptureCache(), set()
+    acknowledge(store, cache, seen)
+    info = primary.stat()
+    if change == "inode":
+        replacement = primary.with_suffix(".new")
+        replacement.write_bytes(primary.read_bytes())
+        os.utime(replacement, ns=(info.st_atime_ns, info.st_mtime_ns))
+        replacement.replace(primary)
+        assert primary.stat().st_ino != info.st_ino
+    elif change == "mtime":
+        os.utime(primary, ns=(info.st_atime_ns, info.st_mtime_ns + 1_000_000_000))
+    elif change == "ctime":
+        primary.chmod(0o600 if info.st_mode & 0o777 != 0o600 else 0o640)
+        assert primary.stat().st_mtime_ns == info.st_mtime_ns
+        assert primary.stat().st_ctime_ns != info.st_ctime_ns
+    elif change == "root":
+        relocated = store.home / ".relocated-claude"
+        primary.parents[2].rename(relocated)
+        store.roots["claude"] = relocated
+    elif change == "source":
+        other = store.home / "other-repo"
+        git(store.home, "clone", "--no-hardlinks", str(store.repo), str(other))
+        git(other, "remote", "set-url", "origin", REMOTE)
+        store.repo = other
+        claude(store)
+    else:
+        claude(store, message={"role": "user", "content": "changed synthetic conversation"})
+        os.utime(primary, ns=(info.st_atime_ns, info.st_mtime_ns))
+    read = Mock(wraps=capture.read_native_artifact)
+    monkeypatch.setattr(capture, "read_native_artifact", read)
+    snapshots = acknowledge(store, cache, seen)
+    assert read.call_count > 0
+    assert len(snapshots) == (1 if change in {"content", "source"} else 0)
+    assert len(cache._entries) == 1
+    if snapshots:
+        assert base64.b64decode(snapshots[0].artifacts[0].data_base64) == primary.read_bytes()
+    read.reset_mock()
+    assert acknowledge(store, cache, seen) == [] and read.call_count == 0
+
+
+@pytest.mark.parametrize("change", ["head", "branch", "dirty", "remote", "repository"])
+def test_cache_invalidates_git_changes(store: Store, monkeypatch, change):
+    claude(store)
+    cache, seen = capture.CaptureCache(), set()
+    acknowledge(store, cache, seen)
+    if change == "head":
+        git(store.repo, "commit", "--allow-empty", "-m", "synthetic next HEAD")
+    elif change == "branch":
+        git(store.repo, "checkout", "-b", "synthetic-branch")
+    elif change == "dirty":
+        (store.repo / "committed.txt").write_text("synthetic dirty change")
+    elif change == "remote":
+        git(store.repo, "remote", "set-url", "origin", "https://github.com/example/other.git")
+    else:
+        (store.repo / ".git").rename(store.repo / ".git-hidden")
+        git(store.repo, "init", "--initial-branch=main")
+        git(store.repo, "remote", "add", "origin", REMOTE)
+        git(store.repo, "add", "committed.txt")
+        git(store.repo, "commit", "-m", "synthetic replacement repository")
+    read = Mock(wraps=capture.read_native_artifact)
+    monkeypatch.setattr(capture, "read_native_artifact", read)
+    snapshots = acknowledge(store, cache, seen)
+    assert read.call_count > 0 and len(snapshots) == (0 if change == "branch" else 1)
+    if snapshots:
+        assert snapshots[0].git.commit_sha == git(store.repo, "rev-parse", "HEAD")
+        assert snapshots[0].git.dirty == (change in {"dirty", "repository"})
+    read.reset_mock()
+    assert acknowledge(store, cache, seen) == [] and read.call_count == 0
+
+
+@pytest.mark.parametrize("change", ["add", "modify", "remove", "replace", "directory"])
+def test_cache_invalidates_complete_dependency_inventory(store: Store, monkeypatch, change):
+    primary = claude(store)
+    prefix = primary.relative_to(store.roots["claude"]).as_posix().removesuffix(".jsonl")
+    dependency = write(
+        store.roots["claude"],
+        prefix + "/subagents/agent-a.jsonl",
+        [
+            {
+                "type": "assistant",
+                "sessionId": SID,
+                "message": {"role": "assistant", "content": "synthetic subagent"},
+            }
+        ],
+    )
+    cache, seen = capture.CaptureCache(), set()
+    acknowledge(store, cache, seen)
+    if change == "add":
+        write(
+            store.roots["claude"], prefix + "/subagents/agent-b.meta.json", {"agentType": "Explore"}
+        )
+    elif change == "modify":
+        dependency.write_bytes(
+            dependency.read_bytes().replace(b"synthetic subagent", b"changed subagent")
+        )
+    elif change == "remove":
+        dependency.unlink()
+    elif change == "replace":
+        temporary = dependency.with_suffix(".new")
+        temporary.write_bytes(dependency.read_bytes())
+        temporary.replace(dependency)
+    else:
+        info = dependency.parent.stat()
+        os.utime(dependency.parent, ns=(info.st_atime_ns, info.st_mtime_ns + 1_000_000_000))
+    read = Mock(wraps=capture.read_native_artifact)
+    monkeypatch.setattr(capture, "read_native_artifact", read)
+    gaps = []
+    snapshots = store.snapshots(cache=cache, seen=seen, on_gap=gaps.append)
+    assert read.call_count > 0
+    if change == "add":
+        assert snapshots == [] and any(g.code == "missing_dependency" for g in gaps)
+        assert not cache._entries
+    else:
+        assert len(snapshots) == (1 if change in {"modify", "remove"} else 0)
+
+
+@pytest.mark.parametrize(
+    "unsafe",
+    ["file_symlink", "parent_symlink", "root_symlink", "hardlink", "outside_home", "secret"],
+)
+def test_acknowledged_cache_still_rejects_unsafe_native_state(store: Store, unsafe):
+    primary = claude(store)
+    cache, seen = capture.CaptureCache(), set()
+    acknowledge(store, cache, seen)
+    if unsafe == "file_symlink":
+        target = store.home / "native.jsonl"
+        primary.rename(target)
+        primary.symlink_to(target)
+    elif unsafe in {"parent_symlink", "root_symlink"}:
+        original = primary.parent if unsafe == "parent_symlink" else store.roots["claude"]
+        target = store.home / "moved-native"
+        original.rename(target)
+        original.symlink_to(target, target_is_directory=True)
+    elif unsafe == "hardlink":
+        os.link(primary, store.home / "duplicate.jsonl")
+    elif unsafe == "outside_home":
+        target = store.home.parent / "outside-native"
+        store.roots["claude"].rename(target)
+        store.roots["claude"] = target
+    else:
+        claude(
+            store,
+            message={"role": "user", "content": "Authorization: Bearer synthetic-secret-value"},
+        )
+    gaps = []
+    assert store.snapshots(cache=cache, seen=seen, on_gap=gaps.append) == []
+    assert any(g.provider == "claude" and g.code != "hosted_unavailable" for g in gaps)
+
+
+def test_cache_upload_failure_retries_and_watch_cache_is_local(store: Store, monkeypatch):
+    claude(store)
+    monkeypatch.setenv("HOME", str(store.home))
+    monkeypatch.setattr(cli, "MAX_UPLOAD_ATTEMPTS", 1)
+    api, cache, seen = Mock(), capture.CaptureCache(), set()
+    api.upload_snapshot.side_effect = cli.SessionClientError("retryable_request")
+    assert cli._poll(api, seen, watch=True, cache=cache) == {
+        "uploaded": 0,
+        "skipped": 0,
+        "failed": 1,
+    }
+    assert not seen and not cache._entries
+    api.upload_snapshot.side_effect = None
+    assert cli._poll(api, seen, watch=True, cache=cache) == {
+        "uploaded": 1,
+        "skipped": 0,
+        "failed": 0,
+    }
+    assert seen and cache._entries
+    read = Mock(wraps=capture.read_native_artifact)
+    monkeypatch.setattr(capture, "read_native_artifact", read)
+    assert cli._poll(api, seen, watch=True, cache=cache) == {
+        "uploaded": 0,
+        "skipped": 0,
+        "failed": 0,
+    }
+    assert read.call_count == 0 and api.upload_snapshot.call_count == 2
+    poll = Mock(return_value={"uploaded": 0, "skipped": 0, "failed": 0})
+    monkeypatch.setattr(cli, "_poll", poll)
+    monkeypatch.setattr(
+        cli.time, "sleep", Mock(side_effect=[None, KeyboardInterrupt, KeyboardInterrupt])
+    )
+    args = cli.argparse.Namespace(sessions_command="sync", watch=True, interval=30)
+    for _ in range(2):
+        with pytest.raises(KeyboardInterrupt):
+            cli._sync(api, args)
+    first, repeated, independent = [c.kwargs["cache"] for c in poll.call_args_list]
+    assert first is repeated and first is not independent
+
+
+def test_cache_eviction_and_only_complete_scan_prunes_vanished(store: Store, monkeypatch):
+    primary, vanished = claude(store), claude(store, sid=OTHER)
+    cache, seen = capture.CaptureCache(), set()
+    acknowledge(store, cache, seen)
+    assert len(cache._entries) == 2
+    vanished.unlink()
+    claude(store, sid=CHECKPOINT)
+    snapshots = capture_all(
+        home=store.home, provider_roots=store.roots, seen=seen, cache=cache, on_gap=lambda _: None
+    )
+    next(snapshots)
+    snapshots.close()
+    assert any(s.external_session_id == OTHER for s in cache._entries)
+    acknowledge(store, cache, seen)
+    assert len(cache._entries) == 2 and all(s.external_session_id != OTHER for s in cache._entries)
+    primary.unlink()
+    monkeypatch.setattr(capture, "_SCAN_LIMIT", 1)
+    assert acknowledge(store, cache, seen) == []
+    assert len(cache._entries) == 2  # An incomplete discovery must not prune unseen sessions.
+    monkeypatch.setattr(capture, "_SCAN_LIMIT", 10000)
+    acknowledge(store, cache, seen)
+    assert len(cache._entries) == 1
+    monkeypatch.setattr(capture, "_CACHE_LIMIT", 1)
+    claude(store)
+    acknowledge(store, cache, seen)
+    assert len(cache._entries) == 1
+
+
+def test_uncertain_cached_witness_falls_back_to_stable_capture(store: Store, monkeypatch):
+    claude(store)
+    cache, seen = capture.CaptureCache(), set()
+    acknowledge(store, cache, seen)
+    binding = capture._binding
+    calls = 0
+
+    def uncertain(cwd, native):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise SnapshotError("git_failed")
+        return binding(cwd, native)
+
+    monkeypatch.setattr(capture, "_binding", uncertain)
+    read = Mock(wraps=capture.read_native_artifact)
+    monkeypatch.setattr(capture, "read_native_artifact", read)
+    assert acknowledge(store, cache, seen) == []
+    assert read.call_count > 0 and len(cache._entries) == 1
+
+
+def test_cache_reprobes_git_when_repository_changes_between_hits(store: Store, monkeypatch):
+    claude(store)
+    claude(store, sid=OTHER)
+    cache, seen = capture.CaptureCache(), set()
+    acknowledge(store, cache, seen)
+    signature = capture._repository_signature
+    calls = 0
+
+    def changed(paths):
+        nonlocal calls
+        calls += 1
+        result = signature(paths)
+        if calls == 2:
+            (store.repo / "committed.txt").write_text("synthetic concurrent dirty state")
+        return result
+
+    monkeypatch.setattr(capture, "_repository_signature", changed)
+    snapshots = acknowledge(store, cache, seen)
+    assert len(snapshots) == 1 and snapshots[0].external_session_id == OTHER
+    assert snapshots[0].git.dirty is True
+
+
+def test_uncertain_large_repository_guard_falls_back_without_gap(store: Store, monkeypatch):
+    claude(store)
+    cache, seen = capture.CaptureCache(), set()
+    acknowledge(store, cache, seen)
+    for n in range(25):
+        (store.repo / f"ignored-{n}").write_text("synthetic stat guard boundary")
+    monkeypatch.setattr(capture, "_SCAN_LIMIT", 20)
+    signature = Mock(wraps=capture._repository_signature)
+    read = Mock(wraps=capture.read_native_artifact)
+    monkeypatch.setattr(capture, "_repository_signature", signature)
+    monkeypatch.setattr(capture, "read_native_artifact", read)
+    snapshots = acknowledge(store, cache, seen)
+    assert len(snapshots) == 1 and snapshots[0].git.dirty
+    assert read.call_count > 0 and signature.call_count > 0
+
+
+def test_cache_identity_includes_home_and_session_path(store: Store, monkeypatch):
+    codex(store)
+    cache, seen = capture.CaptureCache(), set()
+    acknowledge(store, cache, seen)
+    codex(store, archived=True)
+    capture_artifact = Mock(wraps=capture._capture_artifact)
+    monkeypatch.setattr(capture, "_capture_artifact", capture_artifact)
+    snapshots = acknowledge(store, cache, seen)
+    assert len(snapshots) == 1 and snapshots[0].artifacts[0].path.startswith("archived_sessions/")
+    assert capture_artifact.call_count > 0 and len(cache._entries) == 2
+    home = store.home / "isolated"
+    home.mkdir()
+    assert list(capture_all(home=home, seen=seen, cache=cache, on_gap=lambda _: None)) == []
+    assert not cache._entries
+
+
+def test_cache_invalidates_source_host_metadata(store: Store, monkeypatch):
+    claude(store)
+    cache, seen = capture.CaptureCache(), set()
+    acknowledge(store, cache, seen)
+    monkeypatch.setattr(capture.socket, "gethostname", lambda: "synthetic-new-source")
+    snapshots = acknowledge(store, cache, seen)
+    assert len(snapshots) == 1 and snapshots[0].source_hostname == "synthetic-new-source"

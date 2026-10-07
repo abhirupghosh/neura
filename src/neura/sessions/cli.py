@@ -247,7 +247,9 @@ def _upload(client: SessionClient, snapshot: SessionSnapshot) -> None:
             time.sleep(2**attempt)
 
 
-def _poll(client: SessionClient, seen: set[str], *, watch: bool) -> dict[str, int]:
+def _poll(
+    client: SessionClient, seen: set[str], *, watch: bool, cache: Any = None
+) -> dict[str, int]:
     capture = _capability("neura.sessions.capture", "capture_all")
     fingerprint = _capability("neura.sessions.capture", "capture_fingerprint")
     counters = {"uploaded": 0, "skipped": 0, "failed": 0}
@@ -274,7 +276,8 @@ def _poll(client: SessionClient, seen: set[str], *, watch: bool) -> dict[str, in
 
     staged = set(seen)
     try:
-        snapshots = iter(capture(on_gap=on_gap, seen=staged))
+        options = {"cache": cache} if cache is not None else {}
+        snapshots = iter(capture(on_gap=on_gap, seen=staged, **options))
         for _ in range(MAX_CAPTURES_PER_POLL):
             try:
                 snapshot = next(snapshots)
@@ -321,8 +324,9 @@ def _sync(client: SessionClient, args: argparse.Namespace) -> int:
     if args.sessions_command == "sync" and not 1 <= args.interval <= 3600:
         raise SessionClientError("invalid_arguments")
     seen: set[str] = set()
+    cache = _capability("neura.sessions.capture", "CaptureCache")() if watch else None
     while True:
-        counters = _poll(client, seen, watch=watch)
+        counters = _poll(client, seen, watch=watch, cache=cache)
         print(json.dumps(counters, separators=(",", ":")), flush=True)
         if not watch:
             return 1 if counters["failed"] else 0
