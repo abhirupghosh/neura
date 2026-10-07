@@ -1,0 +1,755 @@
+"""Disposable transport/CLI contract fixtures; NOT real provider compatibility evidence."""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import hashlib
+import io
+import json
+import logging
+import sys
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime
+from pathlib import Path
+from types import ModuleType, SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+from uuid import UUID
+
+import httpx
+import pytest
+
+from neura.sessions import cli, client, workbench_client
+from neura.sessions.models import (
+    GitBinding,
+    LaunchPlan,
+    NativeArtifact,
+    SessionRecord,
+    SessionSnapshot,
+)
+from neura.sessions.security import SnapshotError, validate_snapshot
+
+SID = "11111111-1111-4111-8111-111111111111"
+RID = "22222222-2222-4222-8222-222222222222"
+OWNER = "33333333-3333-4333-8333-333333333333"
+HOSTED_ID = "a" * 32
+FIXTURE_TOKEN = "fixture-personal-token"
+
+
+def parser() -> argparse.ArgumentParser:
+    root = argparse.ArgumentParser()
+    commands = root.add_subparsers(dest="command", required=True)
+    cli.register_sessions_parser(commands)
+    workbench_client.register_workbench_parser(commands)
+    workbench_client.register_mcp_parser(commands)
+    return root
+
+
+@pytest.fixture
+def snapshot(tmp_path: Path) -> SessionSnapshot:
+    native = tmp_path / "fixture.jsonl"
+    native.write_text(
+        json.dumps(
+            {
+                "type": "user",
+                "sessionId": SID,
+                "message": {"role": "user", "content": "Disposable transport fixture."},
+            }
+        )
+        + "\n"
+    )
+    data = native.read_bytes()
+    return SessionSnapshot(
+        provider="claude",
+        external_session_id=SID,
+        provider_version="2.1.293",
+        captured_at=datetime(2026, 10, 7, tzinfo=UTC),
+        git=GitBinding(
+            repo_url="https://github.com/example/fixture.git",
+            commit_sha="b" * 40,
+            branch="fixture",
+            dirty=True,
+            source_cwd=str(tmp_path),
+        ),
+        complete=True,
+        gaps=("Uncommitted edits omitted.",),
+        source_hostname="fixture-host",
+        source_active=False,
+        artifacts=(
+            NativeArtifact(
+                path=f"projects/-fixture/{SID}.jsonl",
+                data_base64=base64.b64encode(data).decode(),
+                sha256=hashlib.sha256(data).hexdigest(),
+            ),
+        ),
+    )
+
+
+def record_for(snapshot: SessionSnapshot) -> SessionRecord:
+    # Deliberately NOT the foundation hash: server identity is owner-bound.
+    return SessionRecord(
+        id=UUID(RID),
+        owner_user_id=UUID(OWNER),
+        snapshot_id=client.owned_snapshot_id(UUID(OWNER), snapshot),
+        metadata=snapshot.metadata(),
+        created_at=datetime(2026, 10, 7, tzinfo=UTC),
+    )
+
+
+def response_for(record: SessionRecord, **fields: object) -> dict:
+    return {
+        "record": record.model_dump(mode="json"),
+        "provenance": {
+            "source_owner_user_id": str(record.owner_user_id),
+            "source_record_id": str(record.id),
+            "source_session_id": record.metadata.external_session_id,
+            "snapshot_id": record.snapshot_id,
+            "captured_at": record.metadata.captured_at.isoformat(),
+            "stored_at": record.created_at.isoformat(),
+            "source_hostname": record.metadata.source_hostname,
+        },
+        **fields,
+    }
+
+
+@pytest.fixture
+def provider_module(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
+    module = ModuleType("neura.sessions.providers")
+    module.validate_provider_snapshot = Mock(side_effect=validate_snapshot)
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    return module
+
+
+@pytest.fixture(autouse=True)
+def own_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("NEURA_API_TOKEN", FIXTURE_TOKEN)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://api.example.com",
+        "https://user:password@api.example.com",
+        "https://api.example.com?token=fixture",
+        "https://api.example.com#fragment",
+        "https://api.example.com/api",
+        "https://api.example.com\\@other.example.com",
+        "https://api.example.com\n",
+        "https://api.example.com:99999",
+        "https://api.%65xample.com",
+        "file:///fixture",
+    ],
+)
+def test_invalid_origins_never_disclose_url(url: str) -> None:
+    with pytest.raises(client.SessionClientError) as caught:
+        client.validate_api_url(url, allow_loopback_http=True)
+    assert caught.value.code == "invalid_api_url"
+    assert url not in str(caught.value)
+
+
+@pytest.mark.parametrize("host", ["localhost", "127.0.0.1", "[::1]"])
+def test_http_requires_explicit_loopback_override(host: str) -> None:
+    url = f"http://{host}:7892"
+    with pytest.raises(client.SessionClientError):
+        client.validate_api_url(url)
+    assert client.validate_api_url(url, allow_loopback_http=True) == url
+
+
+def test_missing_token_does_not_use_shared_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("NEURA_API_TOKEN")
+    monkeypatch.setenv("API_AUTH_TOKEN", "shared-fixture")
+    with pytest.raises(client.SessionClientError, match="own personal"):
+        client.SessionClient()
+
+
+def test_verified_tls_no_proxies_or_redirects(monkeypatch: pytest.MonkeyPatch) -> None:
+    constructor = Mock()
+    monkeypatch.setattr(client.httpx, "Client", constructor)
+    with client.SessionClient():
+        pass
+    options = constructor.call_args.kwargs
+    assert options["verify"] is True
+    assert options["trust_env"] is False
+    assert options["follow_redirects"] is False
+    assert options["headers"]["Authorization"] == f"Bearer {FIXTURE_TOKEN}"
+    assert options["headers"]["Accept-Encoding"] == "identity"
+
+
+def test_list_preserves_pagination_and_metadata_only(snapshot: SessionSnapshot) -> None:
+    requests = []
+    record = record_for(snapshot)
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(
+            200, json={"sessions": [record.model_dump(mode="json")], "next_cursor": "next"}
+        )
+
+    with client.SessionClient(transport=httpx.MockTransport(respond)) as api:
+        page = api.list_sessions(provider="claude", text="fixture", cursor="previous")
+    assert page == {"sessions": [record], "next_cursor": "next"}
+    assert requests[0].url.path == "/api/employee/sessions"
+    assert requests[0].url.params["cursor"] == "previous"
+    assert requests[0].headers["Authorization"] == f"Bearer {FIXTURE_TOKEN}"
+    assert "artifacts" not in record.model_dump_json()
+
+
+@pytest.mark.parametrize("status", [301, 302, 307, 401, 403, 404, 422, 503])
+def test_remote_errors_and_redirects_do_not_log_body(
+    status: int, caplog: pytest.LogCaptureFixture
+) -> None:
+    requests = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(
+            status, text="secret-native-fixture", headers={"Location": "https://other.example.com"}
+        )
+
+    with (
+        client.SessionClient(transport=httpx.MockTransport(respond)) as api,
+        pytest.raises(client.SessionClientError) as caught,
+    ):
+        api.list_sessions()
+    assert len(requests) == 1
+    assert "secret-native-fixture" not in str(caught.value) + caplog.text
+    assert FIXTURE_TOKEN not in str(caught.value) + caplog.text
+
+
+@pytest.mark.parametrize("payload", [b'{"sessions":[],"sessions":[]}', b'{"x":NaN}', b"not-json"])
+def test_invalid_json_is_rejected_without_payload(payload: bytes) -> None:
+    with (
+        client.SessionClient(
+            transport=httpx.MockTransport(lambda _: httpx.Response(200, content=payload))
+        ) as api,
+        pytest.raises(client.SessionClientError) as caught,
+    ):
+        api.list_sessions()
+    assert caught.value.code == "invalid_response"
+    assert payload.decode() not in str(caught.value)
+
+
+class OversizeStream(httpx.SyncByteStream):
+    def __iter__(self):
+        yield b"x" * (64 * 1024)
+        yield b"x" * (64 * 1024)
+
+
+def test_stream_bound_without_content_length(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(client, "MAX_RESPONSE_BYTES", 70 * 1024)
+    with (
+        client.SessionClient(
+            transport=httpx.MockTransport(lambda _: httpx.Response(200, stream=OversizeStream()))
+        ) as api,
+        pytest.raises(client.SessionClientError) as caught,
+    ):
+        api.list_sessions()
+    assert caught.value.code == "response_too_large"
+
+
+def test_declared_response_bound() -> None:
+    headers = {"Content-Length": str(client.MAX_RESPONSE_BYTES + 1)}
+    with (
+        client.SessionClient(
+            transport=httpx.MockTransport(lambda _: httpx.Response(200, headers=headers))
+        ) as api,
+        pytest.raises(client.SessionClientError) as caught,
+    ):
+        api.list_sessions()
+    assert caught.value.code == "response_too_large"
+
+
+def test_canonical_upload_pull_and_prepare(
+    snapshot: SessionSnapshot, provider_module: ModuleType
+) -> None:
+    record = record_for(snapshot)
+    requests = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if request.url.path.endswith("/snapshots"):
+            assert json.loads(request.content) == snapshot.model_dump(mode="json")
+            body = record.model_dump(mode="json")
+        elif request.url.path.endswith("/pull"):
+            assert request.content == b""
+            body = response_for(record, snapshot=snapshot.model_dump(mode="json"))
+        elif request.url.path.endswith("/prepare"):
+            body = response_for(
+                record,
+                mode="fork",
+                launch_plan=None,
+                requires_local_confirmation=True,
+                requires_recipient_authorization=False,
+            )
+        else:
+            body = record.model_dump(mode="json")
+        return httpx.Response(200, json=body)
+
+    with client.SessionClient(transport=httpx.MockTransport(respond)) as api:
+        assert api.upload_snapshot(snapshot) == record
+        assert api.show_session(RID) == record
+        assert api.pull_snapshot(record) == snapshot
+        api.prepare_continuation(record)
+    assert [(r.method, r.url.path) for r in requests] == [
+        ("POST", "/api/employee/sessions/snapshots"),
+        ("GET", f"/api/employee/sessions/{RID}"),
+        ("POST", f"/api/employee/sessions/{RID}/pull"),
+        ("POST", f"/api/employee/sessions/{RID}/prepare"),
+    ]
+    assert provider_module.validate_provider_snapshot.call_count == 2
+
+
+def test_corrupt_pull_rejected_before_local_import(
+    snapshot: SessionSnapshot, provider_module: ModuleType
+) -> None:
+    record = record_for(snapshot)
+    payload = response_for(record, snapshot=snapshot.model_dump(mode="json"))
+    payload["snapshot"]["artifacts"][0]["sha256"] = "f" * 64
+    with (
+        client.SessionClient(
+            transport=httpx.MockTransport(lambda _: httpx.Response(200, json=payload))
+        ) as api,
+        pytest.raises(SnapshotError, match="integrity"),
+    ):
+        api.pull_snapshot(record)
+
+
+def test_pull_owner_provenance_mismatch(snapshot: SessionSnapshot) -> None:
+    record = record_for(snapshot)
+    payload = response_for(record, snapshot=snapshot.model_dump(mode="json"))
+    payload["provenance"]["source_owner_user_id"] = RID
+    with (
+        client.SessionClient(
+            transport=httpx.MockTransport(lambda _: httpx.Response(200, json=payload))
+        ) as api,
+        pytest.raises(SnapshotError, match="integrity"),
+    ):
+        api.pull_snapshot(record)
+
+
+@pytest.mark.parametrize(
+    "command", ["list", "show", "pull", "continue", "publish", "backfill", "sync"]
+)
+def test_sessions_parser_contract(command: str) -> None:
+    argv = ["sessions", command]
+    if command in {"show", "pull", "continue"}:
+        argv.append(RID)
+    args = parser().parse_args(argv)
+    assert args.sessions_command == command
+    assert callable(cli.run_sessions_command)
+    assert callable(workbench_client.run_workbench_command)
+
+
+def test_continue_confirmation_before_writes_or_subprocess(
+    snapshot: SessionSnapshot, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    api = Mock()
+    api.__enter__ = Mock(return_value=api)
+    api.__exit__ = Mock(return_value=None)
+    api.show_session.return_value = record_for(snapshot)
+    api.pull_snapshot.return_value = snapshot
+    monkeypatch.setattr(cli, "SessionClient", Mock(return_value=api))
+    monkeypatch.setattr(sys, "stdin", io.StringIO())
+    prepare = Mock()
+    launch = Mock()
+    monkeypatch.setattr(cli, "_prepare_local", prepare)
+    monkeypatch.setattr(cli, "_launch", launch)
+    assert cli.run_sessions_command(parser().parse_args(["sessions", "continue", RID])) == 1
+    prepare.assert_not_called()
+    launch.assert_not_called()
+    api.prepare_continuation.assert_not_called()
+    output = capsys.readouterr()
+    assert "untrusted" in output.err and "default-home login does not apply" in output.err
+    assert "Disposable transport fixture" not in output.out + output.err
+
+
+def test_pull_does_not_launch(snapshot: SessionSnapshot, monkeypatch: pytest.MonkeyPatch) -> None:
+    api = Mock()
+    api.__enter__ = Mock(return_value=api)
+    api.__exit__ = Mock(return_value=None)
+    api.show_session.return_value = record_for(snapshot)
+    api.pull_snapshot.return_value = snapshot
+    monkeypatch.setattr(cli, "SessionClient", Mock(return_value=api))
+    monkeypatch.setattr(
+        cli,
+        "_prepare_local",
+        Mock(
+            return_value=SimpleNamespace(
+                mode="fork",
+                cwd="/fixture",
+                env={},
+                argv=(),
+            )
+        ),
+    )
+    launch = Mock()
+    monkeypatch.setattr(cli, "_launch", launch)
+    assert cli.run_sessions_command(parser().parse_args(["sessions", "pull", RID])) == 0
+    launch.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "provider,argv,env_name",
+    [
+        ("claude", ("claude", "--resume", SID, "--fork-session"), "CLAUDE_CONFIG_DIR"),
+        ("codex", ("codex", "fork", SID), "CODEX_HOME"),
+        ("grok", ("grok", "--resume", SID, "--fork-session"), "GROK_HOME"),
+    ],
+)
+def test_only_contract_native_fork_argv_launches_with_local_environment(
+    snapshot: SessionSnapshot,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    provider: str,
+    argv: tuple[str, ...],
+    env_name: str,
+) -> None:
+    snapshot = snapshot.model_copy(update={"provider": provider})
+    plan = LaunchPlan(
+        argv=argv,
+        cwd=str(tmp_path),
+        env={env_name: str(tmp_path / "native")},
+        mode="fork",
+        warnings=("Untrusted history.",),
+        source_session_id=SID,
+    )
+    launch = Mock(return_value=SimpleNamespace(returncode=0))
+    monkeypatch.setattr(cli.subprocess, "run", launch)
+    check_version = Mock()
+    monkeypatch.setattr(cli, "_check_provider_version", check_version)
+    monkeypatch.setenv("OPENAI_API_KEY", "disposable-env-value")
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    assert cli._launch(snapshot, plan, confirmed=True) == 0
+    assert launch.call_args.args == (argv,)
+    env = launch.call_args.kwargs["env"]
+    assert env[env_name] == str(tmp_path / "native")
+    assert not ({"NEURA_API_TOKEN", "OPENAI_API_KEY", "GIT_CONFIG_COUNT"} & env.keys())
+    assert launch.call_args.kwargs["shell"] is False
+    check_version.assert_called_once_with(provider, env)
+
+
+def test_exact_git_binding_and_new_native_home(
+    snapshot: SessionSnapshot,
+    provider_module: ModuleType,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace = tmp_path / "new-worktree"
+    root = tmp_path / "new-native"
+    args = argparse.Namespace(repo=tmp_path, workspace=workspace, native_root=root)
+    worktree = Mock(return_value=workspace)
+    monkeypatch.setattr(cli, "prepare_worktree", worktree)
+    provider_module.import_native_snapshot = Mock(
+        return_value=LaunchPlan(
+            argv=("claude", "--resume", SID, "--fork-session"),
+            cwd=str(workspace),
+            env={"CLAUDE_CONFIG_DIR": str(root)},
+            mode="fork",
+            warnings=("Untrusted history.",),
+            source_session_id=SID,
+        )
+    )
+    assert cli._prepare_local(snapshot, args).mode == "fork"
+    worktree.assert_called_once_with(tmp_path, workspace, snapshot.git)
+    provider_module.import_native_snapshot.assert_called_once_with(
+        snapshot, provider_home=root, workspace=workspace
+    )
+
+
+def test_existing_and_symlink_native_destinations_rejected(tmp_path: Path) -> None:
+    with pytest.raises(SnapshotError):
+        cli._native_destination(tmp_path)
+    link = tmp_path / "link"
+    link.symlink_to(tmp_path, target_is_directory=True)
+    with pytest.raises(SnapshotError):
+        cli._native_destination(link / "new-home")
+
+
+def test_devin_uses_confirmed_provider_helper_and_empty_hosted_plan(
+    snapshot: SessionSnapshot,
+    provider_module: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture,
+) -> None:
+    snapshot = snapshot.model_copy(
+        update={"provider": "devin", "external_session_id": HOSTED_ID, "git": None, "artifacts": ()}
+    )
+    plan = LaunchPlan(
+        argv=(),
+        cwd="",
+        env={},
+        mode="same_hosted",
+        warnings=("SAME-HOSTED-SESSION",),
+        source_session_id=HOSTED_ID,
+    )
+    provider_module.devin_continuation_argv = Mock(
+        return_value=("devin", "--cloud", "-r", HOSTED_ID)
+    )
+    launch = Mock(return_value=SimpleNamespace(returncode=0))
+    monkeypatch.setattr(cli.subprocess, "run", launch)
+    cli._warn(snapshot)
+    assert "SAME-HOSTED-SESSION" in capsys.readouterr().err
+    with pytest.raises(client.SessionClientError, match="confirmation"):
+        cli._launch(snapshot, plan)
+    launch.assert_not_called()
+    assert cli._launch(snapshot, plan, confirmed=True) == 0
+    provider_module.devin_continuation_argv.assert_called_once_with(HOSTED_ID, confirmed=True)
+    assert launch.call_args.kwargs["cwd"] is None
+
+
+def test_failed_upload_fingerprint_is_not_suppressed(
+    snapshot: SessionSnapshot, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    module = ModuleType("neura.sessions.capture")
+    module.capture_all = Mock(return_value=[snapshot])
+    module.capture_fingerprint = Mock(return_value="d" * 64)
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    api = Mock()
+    api.upload_snapshot.side_effect = client.SessionClientError("request_failed")
+    seen = set()
+    assert cli._poll(api, seen, watch=True)["failed"] == 1
+    assert seen == set()
+    api.upload_snapshot.side_effect = None
+    assert cli._poll(api, seen, watch=True)["uploaded"] == 1
+    assert seen == {"d" * 64}
+    assert cli._poll(api, seen, watch=True)["skipped"] == 1
+
+
+def test_retry_is_bounded(snapshot: SessionSnapshot, monkeypatch: pytest.MonkeyPatch) -> None:
+    api = Mock()
+    api.upload_snapshot.side_effect = client.SessionClientError("retryable_request")
+    delay = Mock()
+    monkeypatch.setattr(cli.time, "sleep", delay)
+    with pytest.raises(client.SessionClientError):
+        cli._upload(api, snapshot)
+    assert api.upload_snapshot.call_count == 3
+    assert [call.args for call in delay.call_args_list] == [(1,), (2,)]
+
+
+def test_sync_watch_emits_one_counter_object_per_poll(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    counters = {"uploaded": 1, "skipped": 2, "failed": 0}
+    monkeypatch.setattr(cli, "_poll", Mock(return_value=counters))
+    monkeypatch.setattr(cli.time, "sleep", Mock(side_effect=KeyboardInterrupt))
+    with pytest.raises(KeyboardInterrupt):
+        cli._sync(Mock(), parser().parse_args(["sessions", "sync", "--watch"]))
+    lines = capsys.readouterr().out.splitlines()
+    assert len(lines) == 1 and json.loads(lines[0]) == counters
+    assert all(type(value) is int and value >= 0 for value in json.loads(lines[0]).values())
+
+
+@pytest.mark.parametrize("value", ["[]", "null", "invalid", '"text"'])
+def test_workbench_arguments_must_be_json_object(value: str) -> None:
+    with pytest.raises(client.SessionClientError):
+        workbench_client.parse_tool_arguments(value)
+
+
+@pytest.mark.parametrize(
+    "name", ["context", "memory", "claims", "evidence", "sessions", "future_tool"]
+)
+def test_workbench_cli_calls_full_advertised_surface(
+    name: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    from mcp import types
+
+    tool = types.Tool(name=name, input_schema={"type": "object"})
+    remote = SimpleNamespace(
+        list_tools=AsyncMock(return_value=types.ListToolsResult(tools=[tool])),
+        call_tool=AsyncMock(
+            return_value=types.CallToolResult(
+                content=[types.TextContent(type="text", text="fixture result")]
+            )
+        ),
+    )
+
+    @asynccontextmanager
+    async def connection(*_: object, **__: object):
+        yield remote
+
+    monkeypatch.setattr(workbench_client, "workbench_session", connection)
+    args = parser().parse_args(["workbench", "call", name, "--args", '{"query":"fixture"}'])
+    assert workbench_client.run_workbench_command(args) == 0
+    remote.call_tool.assert_awaited_once_with(name, {"query": "fixture"})
+    assert "fixture result" in capsys.readouterr().out
+
+
+async def test_workbench_paginates_all_existing_tools() -> None:
+    from mcp import types
+
+    first = types.Tool(name="memory", input_schema={"type": "object"})
+    second = types.Tool(name="evidence", input_schema={"type": "object"})
+    remote = SimpleNamespace(
+        list_tools=AsyncMock(
+            side_effect=[
+                types.ListToolsResult(tools=[first], next_cursor="next"),
+                types.ListToolsResult(tools=[second]),
+            ]
+        )
+    )
+    assert await workbench_client.discover_tools(remote) == [first, second]
+    assert remote.list_tools.call_args_list[1].kwargs["params"].cursor == "next"
+
+
+def test_mcp_parser_and_transport_logs_are_suppressed() -> None:
+    assert parser().parse_args(["mcp"]).command == "mcp"
+    logger = logging.getLogger("mcp.fixture")
+    original = logger.disabled
+    with client.quiet_transport_logs():
+        assert logger.disabled
+    assert logger.disabled == original
+
+
+def test_version_preflight_is_bounded_and_uses_pure_provider_validator(
+    provider_module: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    provider_module.validate_provider_cli_version = Mock(return_value="2.1.293")
+    process = Mock(stdout=io.BytesIO(b"2.1.293 (Claude Code)\n"))
+    process.__enter__ = Mock(return_value=process)
+    process.__exit__ = Mock(return_value=None)
+    process.wait.return_value = 0
+    process.poll.return_value = 0
+    popen = Mock(return_value=process)
+    timer = Mock()
+    monkeypatch.setattr(cli.subprocess, "Popen", popen)
+    monkeypatch.setattr(cli.threading, "Timer", timer)
+    env = {"HOME": "/fixture", "PATH": "/fixture/bin"}
+    cli._check_provider_version("claude", env)
+    provider_module.validate_provider_cli_version.assert_called_once_with(
+        "claude", "2.1.293 (Claude Code)\n"
+    )
+    assert popen.call_args.args == (("claude", "--version"),)
+    assert popen.call_args.kwargs["env"] == env
+    assert popen.call_args.kwargs["stderr"] == cli.subprocess.DEVNULL
+    assert timer.call_args.args[0] == 10.0
+    timer.return_value.cancel.assert_called_once()
+    process.stdout = io.BytesIO(b"x" * 2048)
+    with pytest.raises(SnapshotError, match="schema"):
+        cli._check_provider_version("claude", env)
+    assert process.stdout.tell() == 1025
+
+
+async def test_official_mcp_transport_has_only_own_bearer_and_verified_origin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import httpx2
+    import mcp
+    import mcp.client.streamable_http
+
+    http = Mock()
+    http.__aenter__ = AsyncMock(return_value=http)
+    http.__aexit__ = AsyncMock(return_value=False)
+    http_constructor = Mock(return_value=http)
+    rpc = Mock(initialize=AsyncMock())
+    rpc.__aenter__ = AsyncMock(return_value=rpc)
+    rpc.__aexit__ = AsyncMock(return_value=False)
+    rpc_constructor = Mock(return_value=rpc)
+    transport_calls = []
+
+    @asynccontextmanager
+    async def transport(url: str, *, http_client: object):
+        transport_calls.append((url, http_client))
+        yield ("read-fixture", "write-fixture")
+
+    monkeypatch.setattr(httpx2, "AsyncClient", http_constructor)
+    monkeypatch.setattr(mcp, "ClientSession", rpc_constructor)
+    monkeypatch.setattr(mcp.client.streamable_http, "streamable_http_client", transport)
+    async with workbench_client.workbench_session("https://fixture.example.com") as session:
+        assert session is rpc
+    assert transport_calls == [("https://fixture.example.com/mcp/agent-workbench/", http)]
+    options = http_constructor.call_args.kwargs
+    assert options["headers"] == {"Authorization": f"Bearer {FIXTURE_TOKEN}"}
+    assert options["verify"] and not options["follow_redirects"] and not options["trust_env"]
+    rpc.initialize.assert_awaited_once()
+
+
+async def test_stdio_forwards_full_tools_without_local_execution(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import mcp.server.lowlevel
+    import mcp.server.stdio
+    from mcp import types
+
+    advertised = types.ListToolsResult(
+        tools=[types.Tool(name="evidence", input_schema={"type": "object"})]
+    )
+    result = types.CallToolResult(content=[types.TextContent(type="text", text="fixture")])
+    remote = SimpleNamespace(
+        list_tools=AsyncMock(return_value=advertised), call_tool=AsyncMock(return_value=result)
+    )
+
+    @asynccontextmanager
+    async def connection(*_: object, **__: object):
+        yield remote
+
+    @asynccontextmanager
+    async def stdio():
+        yield ("read-fixture", "write-fixture")
+
+    handlers = {}
+
+    async def serve(*_: object):
+        assert await handlers["on_list_tools"](None, None) == advertised
+        assert (
+            await handlers["on_call_tool"](
+                None, types.CallToolRequestParams(name="evidence", arguments={})
+            )
+            == result
+        )
+
+    def make_server(*_: object, **kwargs: object):
+        handlers.update(kwargs)
+        return SimpleNamespace(run=serve, create_initialization_options=lambda: None)
+
+    monkeypatch.setattr(workbench_client, "workbench_session", connection)
+    monkeypatch.setattr(mcp.server.stdio, "stdio_server", stdio)
+    monkeypatch.setattr(mcp.server.lowlevel, "Server", make_server)
+    local_launch = Mock()
+    monkeypatch.setattr(cli.subprocess, "run", local_launch)
+    assert await workbench_client._run_mcp(parser().parse_args(["mcp"])) == 0
+    remote.call_tool.assert_awaited_once_with("evidence", {})
+    local_launch.assert_not_called()
+
+
+def test_devin_prepare_accepts_server_auth_requirement_not_remote_local_plan(
+    snapshot: SessionSnapshot,
+) -> None:
+    snapshot = snapshot.model_copy(
+        update={"provider": "devin", "external_session_id": HOSTED_ID, "git": None, "artifacts": ()}
+    )
+    record = record_for(snapshot)
+    plan = LaunchPlan(
+        argv=(),
+        cwd="",
+        env={},
+        mode="same_hosted",
+        warnings=("SAME-HOSTED-SESSION",),
+        source_session_id=HOSTED_ID,
+    )
+    payload = response_for(
+        record,
+        mode="same_hosted",
+        launch_plan=plan.model_dump(mode="json"),
+        requires_local_confirmation=False,
+        requires_recipient_authorization=True,
+    )
+    with client.SessionClient(
+        transport=httpx.MockTransport(lambda _: httpx.Response(200, json=payload))
+    ) as api:
+        api.prepare_continuation(record)
+
+
+def test_owner_hash_binds_native_bytes_and_owner(snapshot: SessionSnapshot) -> None:
+    original = client.owned_snapshot_id(UUID(OWNER), snapshot)
+    assert original != client.owned_snapshot_id(UUID(RID), snapshot)
+    changed = snapshot.model_copy(
+        update={
+            "artifacts": (
+                snapshot.artifacts[0].model_copy(
+                    update={"data_base64": base64.b64encode(b"changed\n").decode()}
+                ),
+            )
+        }
+    )
+    assert original != client.owned_snapshot_id(UUID(OWNER), changed)
