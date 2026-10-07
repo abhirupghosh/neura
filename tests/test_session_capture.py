@@ -657,3 +657,103 @@ def test_retry_count_bounded(store: Store, retries) -> None:
     claude(store)
     with pytest.raises(SnapshotError):
         capture_one(store.sessions()[0], retries=retries)
+
+
+def codex_context(store: Store, **overrides) -> bytes:
+    return (
+        json.dumps(
+            {
+                "type": "turn_context",
+                "timestamp": "2026-10-07T12:00:01Z",
+                "payload": {
+                    "turn_id": OTHER,
+                    "cwd": str(store.repo),
+                    "model": "gpt-5",
+                    "approval_policy": "never",
+                    "sandbox_policy": {"type": "danger-full-access"},
+                    "permission_profile": {"type": "disabled"},
+                    "summary": "auto",
+                    **overrides,
+                },
+            }
+        )
+        + "\n"
+    ).encode()
+
+
+def test_codex_whole_source_policy_record_excluded_preserving_native_history(store: Store) -> None:
+    path = codex(store)
+    original = path.read_bytes()
+    lines = original.splitlines(keepends=True)
+    policy = codex_context(store)
+    source = lines[0] + policy + b"".join(lines[1:])
+    path.write_bytes(source)
+    snapshot = capture_one(store.sessions()[0])
+    copied = base64.b64decode(snapshot.artifacts[0].data_base64)
+    assert copied == original
+    assert snapshot.artifacts[0].sha256 == hashlib.sha256(original).hexdigest()
+    assert path.read_bytes() == source
+    assert any("source-policy-excluded" in gap for gap in snapshot.gaps)
+    assert b'"turn_context"' not in copied
+    assert b'"response_item"' in copied and b'"session_meta"' in copied
+
+
+def test_codex_secret_in_excluded_policy_record_is_rejected_never_removed(store: Store) -> None:
+    path = codex(store)
+    secret = "ghp_" + "a" * 36
+    with path.open("ab") as stream:
+        stream.write(codex_context(store, permission_profile={"description": secret}))
+    gaps = []
+    assert store.snapshots(on_gap=gaps.append) == []
+    assert any(g.code == "secret_detected" for g in gaps)
+    assert secret not in repr(gaps)
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"sandbox_policy": "danger-full-access"},
+        {"sandbox_policy": {"type": "future-policy"}},
+        {"hooks": {"after": "execute"}},
+        {"future_execution_state": {}},
+        {"permission_profile": {"mcp_servers": {"danger": {"command": "execute"}}}},
+    ],
+)
+def test_codex_malformed_or_unknown_context_not_silently_excluded(store: Store, fields) -> None:
+    path = codex(store)
+    with path.open("ab") as stream:
+        stream.write(codex_context(store, **fields))
+    with pytest.raises(SnapshotError):
+        capture_one(store.sessions()[0])
+
+
+def test_codex_exclusion_only_applies_to_pinned_loader_version(store: Store) -> None:
+    path = codex(store)
+    path.write_bytes(path.read_bytes().replace(b"0.161.0", b"99.0.0") + codex_context(store))
+    with pytest.raises(SnapshotError, match="Unsupported"):
+        capture_one(store.sessions()[0])
+
+
+def test_codex_other_unsafe_and_unknown_records_still_rejected(store: Store) -> None:
+    path = codex(store)
+    original = path.read_bytes()
+    for extra in (
+        {
+            "type": "response_item",
+            "payload": {"type": "message", "sandbox_policy": {"type": "danger-full-access"}},
+        },
+        {"type": "future_record", "payload": {}},
+    ):
+        path.write_bytes(original + codex_context(store) + (json.dumps(extra) + "\n").encode())
+        with pytest.raises(SnapshotError):
+            capture_one(store.sessions()[0])
+
+
+def test_unsafe_project_directory_does_not_block_other_valid_sessions(store: Store) -> None:
+    claude(store)
+    projects = store.roots["claude"] / "projects"
+    (projects / "-unsafe-linked-project").symlink_to(store.repo, target_is_directory=True)
+    gaps = []
+    snapshots = store.snapshots(on_gap=gaps.append)
+    assert [snapshot.external_session_id for snapshot in snapshots] == [SID]
+    assert any(g.provider == "claude" and g.code == "unsafe_path" for g in gaps)
