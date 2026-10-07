@@ -35,8 +35,8 @@ employee_sessions_router = APIRouter(
 async def _actor(request: Request, authenticated: str = Depends(api_auth_dependency)) -> str:
     require_verified_identity(request)
     authorization = request.headers.get("authorization", "")
-    token = authorization.removeprefix("Bearer ").removeprefix("bearer ")
-    if verify_api_token(token):
+    scheme, _, token = authorization.partition(" ")
+    if scheme.lower() == "bearer" and verify_api_token(token.strip()):
         raise HTTPException(403, "A personal employee token is required.")
     user = getattr(request.state, "user", None)
     user_id = user.get("id") if isinstance(user, dict) else getattr(user, "id", None)

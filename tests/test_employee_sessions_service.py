@@ -1,0 +1,342 @@
+"""Disposable native fixtures; no provider processes, network or production reads."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+from datetime import UTC, datetime
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+from uuid import UUID, uuid4
+
+import pytest
+from cryptography.fernet import Fernet
+from fastapi.encoders import jsonable_encoder
+
+from neura.server.mcp_auth import SCOPE_KEY_AUTH, current_scope_var
+from neura.sessions.models import GitBinding, NativeArtifact, SessionRecord, SessionSnapshot
+from neura.sessions.repository import EmployeeSessionAccessDeniedError
+from neura.sessions.security import SnapshotError, decrypt_snapshot, encrypt_snapshot
+from neura.sessions.service import EmployeeSessionService, SessionServiceError, _owned_snapshot_id
+
+OWNER = "11111111-1111-4111-8111-111111111111"
+RECIPIENT = "22222222-2222-4222-8222-222222222222"
+SID = "33333333-3333-4333-8333-333333333333"
+NOW = datetime(2026, 10, 7, tzinfo=UTC)
+
+
+def native_snapshot(*, content: str = "synthetic conversation", complete: bool = True):
+    data = (
+        json.dumps(
+            {
+                "type": "user",
+                "sessionId": SID,
+                "message": {"role": "user", "content": content},
+            }
+        )
+        + "\n"
+    ).encode()
+    return SessionSnapshot(
+        provider="claude",
+        external_session_id=SID,
+        provider_version="synthetic-v1",
+        captured_at=NOW,
+        complete=complete,
+        source_hostname="synthetic-host",
+        source_active=True,
+        git=GitBinding(
+            repo_url="https://github.com/example/sample.git",
+            commit_sha="a" * 40,
+            source_cwd="/synthetic/sample",
+            dirty=True,
+        ),
+        artifacts=[
+            NativeArtifact(
+                path=f"projects/-synthetic-sample/{SID}.jsonl",
+                data_base64=base64.b64encode(data).decode("ascii"),
+                sha256=hashlib.sha256(data).hexdigest(),
+            )
+        ],
+    )
+
+
+def record(snapshot: SessionSnapshot, owner: str = OWNER) -> SessionRecord:
+    return SessionRecord(
+        id=uuid4(),
+        owner_user_id=owner,
+        snapshot_id=_owned_snapshot_id(UUID(owner), snapshot),
+        metadata=snapshot.metadata(),
+        created_at=NOW,
+    )
+
+
+@pytest.fixture
+def service():
+    repo = AsyncMock()
+    repo.is_verified_employee.return_value = True
+    user_repo = AsyncMock()
+    user_repo.get_by_id.return_value = SimpleNamespace(
+        id=OWNER,
+        is_active=True,
+        role="member",
+        agent_slot=None,
+        auth_user_id=None,
+    )
+    return EmployeeSessionService(repo, user_repo, Fernet.generate_key().decode("ascii"))
+
+
+@pytest.fixture(autouse=True)
+def employee_scope():
+    token = current_scope_var.set({SCOPE_KEY_AUTH: {"kind": "user", "user_id": OWNER}})
+    yield
+    current_scope_var.reset(token)
+
+
+async def test_upload_encrypted_with_authenticated_owner_and_no_native_metadata(service):
+    snapshot = native_snapshot()
+    expected = record(snapshot)
+    service.repo.store.return_value = expected
+    assert await service.upload(OWNER, snapshot) == expected
+    args, kwargs = service.repo.store.call_args
+    assert args == (OWNER,)
+    assert kwargs["snapshot_id"] == expected.snapshot_id
+    assert kwargs["repository_identity"] == "github.com/example/sample"
+    assert decrypt_snapshot(kwargs["ciphertext"], key=service.encryption_key) == snapshot
+    assert b"synthetic conversation" not in kwargs["ciphertext"]
+    assert "artifacts" not in kwargs["metadata"].model_dump()
+    assert "data_base64" not in json.dumps(jsonable_encoder(expected))
+
+
+async def test_owner_bound_idempotency_and_full_snapshot_hash(service):
+    stored = {}
+
+    async def store(actor, **kwargs):
+        key = actor, kwargs["snapshot_id"]
+        if key not in stored:
+            stored[key] = SessionRecord(
+                id=uuid4(),
+                owner_user_id=actor,
+                snapshot_id=key[1],
+                metadata=kwargs["metadata"],
+                created_at=NOW,
+            )
+        return stored[key]
+
+    service.repo.store.side_effect = store
+    snapshot = native_snapshot()
+    first = await service.upload(OWNER, snapshot)
+    assert await service.upload(OWNER, snapshot) == first
+    assert (
+        await service.upload(OWNER, native_snapshot(content="different native bytes"))
+    ).id != first.id
+    current_scope_var.set({SCOPE_KEY_AUTH: {"kind": "user", "user_id": RECIPIENT}})
+    other = await service.upload(RECIPIENT, snapshot)
+    assert other.owner_user_id == UUID(RECIPIENT)
+    assert other.snapshot_id != first.snapshot_id and other.id != first.id
+    assert len(stored) == 3
+
+
+@pytest.mark.parametrize(
+    "scope",
+    [
+        None,
+        {},
+        {SCOPE_KEY_AUTH: {"kind": "shared"}},
+        {SCOPE_KEY_AUTH: {"kind": "user", "user_id": RECIPIENT}},
+        {SCOPE_KEY_AUTH: {"kind": "user", "user_id": OWNER, "identity_link_unverified": True}},
+    ],
+)
+async def test_denies_unauthenticated_shared_unverified_or_forged_actor(service, scope):
+    current_scope_var.set(scope)
+    with pytest.raises(SessionServiceError) as exc:
+        await service.upload(OWNER, native_snapshot())
+    assert exc.value.code == "employee_required"
+    service.repo.store.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "user",
+    [
+        None,
+        {"is_active": False},
+        {"is_active": True, "role": "agent"},
+        {"is_active": True, "agent_slot": "service"},
+        {"is_active": True, "deleted_at": NOW},
+    ],
+)
+async def test_rechecks_current_user_including_deleted_and_agent(service, user):
+    service.user_repo.get_by_id.return_value = user
+    with pytest.raises(SessionServiceError, match="verified active employee"):
+        await service.list_sessions(OWNER)
+    service.repo.list_records.assert_not_called()
+
+
+async def test_noncompany_employee_and_midtransaction_revocation_deny(service):
+    service.repo.is_verified_employee.return_value = False
+    with pytest.raises(SessionServiceError):
+        await service.get_session(OWNER, str(uuid4()))
+    service.repo.is_verified_employee.return_value = True
+    service.repo.store.side_effect = EmployeeSessionAccessDeniedError
+    with pytest.raises(SessionServiceError):
+        await service.upload(OWNER, native_snapshot())
+
+
+@pytest.mark.parametrize("key", ["", "invalid"])
+async def test_key_missing_or_invalid_fails_closed_even_with_environment_key(
+    service, monkeypatch, key
+):
+    monkeypatch.setenv("SESSION_STATE_ENCRYPTION_KEY", Fernet.generate_key().decode("ascii"))
+    service.encryption_key = key
+    with pytest.raises(SnapshotError) as exc:
+        await service.upload(OWNER, native_snapshot())
+    assert exc.value.code == "encryption_unavailable"
+    service.repo.store.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "mutation,code",
+    [
+        ({"complete": False}, "incomplete_snapshot"),
+        ({"schema_version": 2}, "invalid_snapshot"),
+        ({"artifacts": []}, "incomplete_snapshot"),
+        ({"owner_user_id": OWNER}, "invalid_snapshot"),
+    ],
+)
+async def test_server_revalidates_untrusted_snapshot_envelope(service, mutation, code):
+    payload = native_snapshot().model_dump(mode="json") | mutation
+    with pytest.raises(SnapshotError) as exc:
+        await service.upload(OWNER, payload)
+    assert exc.value.code == code
+    service.repo.store.assert_not_called()
+
+
+async def test_credentials_rejected_not_redacted_and_error_safe(service):
+    # Synthetic detector fixture, not a real credential.
+    marker = "ghp_" + "X" * 36
+    with pytest.raises(SnapshotError) as exc:
+        await service.upload(OWNER, native_snapshot(content=marker))
+    assert exc.value.code == "secret_detected" and marker not in str(exc.value)
+    service.repo.store.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "change,code",
+    [
+        ({"path": "../auth.json"}, "unsafe_path"),
+        ({"path": "projects/-synthetic-sample/auth.json"}, "unsafe_path"),
+        ({"sha256": "0" * 64}, "integrity_mismatch"),
+    ],
+)
+async def test_path_and_artifact_integrity_revalidated_on_server(service, change, code):
+    payload = native_snapshot().model_dump(mode="json")
+    payload["artifacts"][0].update(change)
+    with pytest.raises(SnapshotError) as exc:
+        await service.upload(OWNER, payload)
+    assert exc.value.code == code
+    service.repo.store.assert_not_called()
+
+
+async def test_provider_adapter_runs_and_cannot_transform_native_state(service):
+    snapshot = native_snapshot()
+    service.provider_validator = lambda value: value.model_copy(update={"source_active": False})
+    with pytest.raises(SnapshotError, match="Invalid session snapshot"):
+        await service.upload(OWNER, snapshot)
+    service.repo.store.assert_not_called()
+
+
+async def test_pull_other_employee_snapshot_preserves_native_bytes_and_provenance(service):
+    snapshot = native_snapshot()
+    source = record(snapshot, RECIPIENT)
+    service.repo.access_snapshot.return_value = (
+        source,
+        encrypt_snapshot(snapshot, key=service.encryption_key),
+    )
+    pulled = await service.pull(OWNER, str(source.id))
+    assert pulled["snapshot"] == snapshot
+    assert pulled["record"] == source
+    assert pulled["provenance"]["source_owner_user_id"] == RECIPIENT
+    assert pulled["provenance"]["source_session_id"] == SID
+    assert service.repo.access_snapshot.call_args.kwargs["action"] == "pull"
+    assert (
+        jsonable_encoder(pulled)["snapshot"]["artifacts"][0]["sha256"]
+        == snapshot.artifacts[0].sha256
+    )
+
+
+async def test_corrupt_ciphertext_and_record_provenance_fail_closed(service):
+    snapshot = native_snapshot()
+    source = record(snapshot)
+    service.repo.access_snapshot.return_value = (source, b"invalid-ciphertext")
+    with pytest.raises(SnapshotError) as exc:
+        await service.pull(OWNER, str(source.id))
+    assert exc.value.code == "invalid_ciphertext"
+    service.repo.access_snapshot.return_value = (
+        source.model_copy(update={"snapshot_id": "0" * 64}),
+        encrypt_snapshot(snapshot, key=service.encryption_key),
+    )
+    with pytest.raises(SessionServiceError) as exc:
+        await service.pull(OWNER, str(source.id))
+    assert exc.value.code == "integrity_mismatch"
+
+
+@pytest.mark.parametrize("hosted", [False, True])
+async def test_prepare_never_executes_and_clearly_labels_native_or_same_hosted(service, hosted):
+    snapshot = native_snapshot()
+    if hosted:
+        snapshot = snapshot.model_copy(update={"provider": "devin", "git": None, "artifacts": ()})
+    source = record(snapshot)
+    service.repo.access_snapshot.return_value = (
+        source,
+        encrypt_snapshot(snapshot, key=service.encryption_key),
+    )
+    plan = await service.prepare(OWNER, str(source.id))
+    assert "snapshot" not in plan and "data_base64" not in json.dumps(jsonable_encoder(plan))
+    assert plan["mode"] == ("same_hosted" if hosted else "fork")
+    assert plan["requires_local_confirmation"] is not hosted
+    assert plan["requires_recipient_authorization"] is hosted
+    assert service.repo.access_snapshot.call_args.kwargs["action"] == "prepare"
+    if hosted:
+        assert plan["launch_plan"].argv == () and plan["launch_plan"].env == {}
+        assert "SAME-HOSTED-SESSION" in plan["warnings"][0]
+    else:
+        assert plan["launch_plan"] is None
+
+
+async def test_bounded_discovery_metadata_filters_and_keyset_cursor(service):
+    source = record(native_snapshot())
+    service.repo.list_records.return_value = [source]
+    result = await service.list_sessions(
+        OWNER,
+        repository="git@github.com:example/sample.git",
+        provider="claude",
+        owner_user_id=RECIPIENT,
+        text="synthetic",
+        limit=1,
+    )
+    assert result["sessions"] == [source] and result["next_cursor"]
+    assert "artifacts" not in json.dumps(jsonable_encoder(result))
+    kwargs = service.repo.list_records.call_args.kwargs
+    assert kwargs["repository_identity"] == "github.com/example/sample"
+    assert kwargs["owner_user_id"] == RECIPIENT
+    await service.list_sessions(OWNER, limit=1, cursor=result["next_cursor"])
+    assert service.repo.list_records.call_args.kwargs["before"] == (NOW, source.id)
+
+
+@pytest.mark.parametrize(
+    "filters",
+    [
+        {"limit": 0},
+        {"limit": 101},
+        {"limit": True},
+        {"provider": "unknown"},
+        {"text": "x" * 257},
+        {"owner_user_id": "forged"},
+        {"cursor": "not-base64"},
+    ],
+)
+async def test_invalid_discovery_filters_are_safe(service, filters):
+    with pytest.raises(SessionServiceError) as exc:
+        await service.list_sessions(OWNER, **filters)
+    assert exc.value.code == "invalid_filters"
+    service.repo.list_records.assert_not_called()

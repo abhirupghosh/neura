@@ -28,6 +28,7 @@ def upgrade() -> None:
             repository_identity TEXT,
             metadata JSONB NOT NULL CHECK (
                 jsonb_typeof(metadata) = 'object' AND NOT metadata ? 'artifacts'
+                AND metadata ? 'complete' AND metadata ? 'schema_version'
                 AND metadata->'complete' = 'true'::jsonb
                 AND metadata->'schema_version' = '1'::jsonb
             ),
