@@ -27,6 +27,7 @@ from neura.sessions.client import (
 )
 
 MAX_ARGUMENT_BYTES = 64 * 1024
+MAX_NATIVE_ARGUMENT_BYTES = 6 * 1024 * 1024
 MAX_TOOL_PAGES = 100
 
 
@@ -119,9 +120,15 @@ async def discover_tools(session: Any) -> list[Any]:
     raise SessionClientError("invalid_response")
 
 
-def parse_tool_arguments(value: str) -> dict[str, Any]:
+def parse_tool_arguments(value: str, *, tool_name: str | None = None) -> dict[str, Any]:
     try:
-        if len(value.encode("utf-8")) > MAX_ARGUMENT_BYTES:
+        # The native wire envelope accommodates base64 for the 4 MiB decoded snapshot.
+        limit = (
+            MAX_NATIVE_ARGUMENT_BYTES
+            if tool_name == "publish_native_snapshot"
+            else MAX_ARGUMENT_BYTES
+        )
+        if len(value.encode("utf-8")) > limit:
             raise ValueError
         result = json.loads(value)
         if not isinstance(result, dict):
@@ -132,7 +139,11 @@ def parse_tool_arguments(value: str) -> dict[str, Any]:
 
 
 async def _run_workbench(args: argparse.Namespace) -> int:
-    arguments = parse_tool_arguments(args.args) if args.workbench_command == "call" else None
+    arguments = (
+        parse_tool_arguments(args.args, tool_name=args.tool)
+        if args.workbench_command == "call"
+        else None
+    )
     async with workbench_session(
         args.api_url, allow_loopback_http=args.allow_loopback_http
     ) as session:
@@ -181,7 +192,7 @@ async def _run_mcp(args: argparse.Namespace) -> int:
         async def call_tool(_: Any, params: Any) -> Any:
             try:
                 arguments = params.arguments or {}
-                parse_tool_arguments(json.dumps(arguments, allow_nan=False))
+                parse_tool_arguments(json.dumps(arguments, allow_nan=False), tool_name=params.name)
                 tools = await discover_tools(remote)
                 if params.name not in {tool.name for tool in tools}:
                     raise SessionClientError("unknown_tool")
@@ -195,7 +206,13 @@ async def _run_mcp(args: argparse.Namespace) -> int:
                 content=[types.TextContent(type="text", text="Workbench tool call failed.")],
             )
 
-        server = Server("neura-workbench-bridge", on_list_tools=list_tools, on_call_tool=call_tool)
+        initialized = remote.initialize_result
+        server = Server(
+            "neura-workbench-bridge",
+            instructions=initialized.instructions if initialized is not None else None,
+            on_list_tools=list_tools,
+            on_call_tool=call_tool,
+        )
         async with stdio_server() as (read, write):
             await server.run(read, write, server.create_initialization_options())
     return 0

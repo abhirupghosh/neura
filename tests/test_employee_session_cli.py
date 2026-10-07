@@ -16,6 +16,7 @@ from types import ModuleType, SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 from uuid import UUID
 
+import anyio
 import httpx
 import pytest
 
@@ -545,6 +546,227 @@ def test_workbench_arguments_must_be_json_object(value: str) -> None:
         workbench_client.parse_tool_arguments(value)
 
 
+@pytest.fixture
+def large_native_arguments(snapshot: SessionSnapshot) -> dict:
+    from neura.sessions.providers import validate_provider_snapshot
+
+    rows = [
+        {
+            "type": role,
+            "uuid": str(UUID(int=index + 1)),
+            "parentUuid": None if index == 0 else str(UUID(int=index)),
+            "sessionId": SID,
+            "cwd": snapshot.git.source_cwd,
+            "version": "2.1.293",
+            "timestamp": "2026-10-07T19:00:00Z",
+            "message": {
+                "role": role,
+                "content": (
+                    "Synthetic history. " * 4000
+                    if role == "user"
+                    else [{"type": "text", "text": "Synthetic response."}]
+                ),
+            },
+        }
+        for index, role in enumerate(("user", "assistant"))
+    ]
+    data = ("\n".join(json.dumps(row) for row in rows) + "\n").encode()
+    native = snapshot.model_copy(
+        update={
+            "artifacts": (
+                NativeArtifact(
+                    path=snapshot.artifacts[0].path,
+                    data_base64=base64.b64encode(data).decode(),
+                    sha256=hashlib.sha256(data).hexdigest(),
+                ),
+            )
+        }
+    )
+    arguments = {"snapshot": validate_provider_snapshot(native).model_dump(mode="json")}
+    assert 64 * 1024 < len(json.dumps(arguments).encode()) < 6 * 1024 * 1024
+    return arguments
+
+
+@pytest.mark.parametrize("name", [None, "publish_native_snapshot"])
+@pytest.mark.parametrize("extra", [0, 1])
+def test_workbench_argument_wire_boundary(name: str | None, extra: int) -> None:
+    limit = (6 * 1024 * 1024) if name == "publish_native_snapshot" else (64 * 1024)
+    arguments = {"text": "x" * (limit - len(json.dumps({"text": ""})) + extra)}
+    value = json.dumps(arguments)
+    assert len(value.encode("utf-8")) == limit + extra
+    if extra:
+        with pytest.raises(client.SessionClientError, match="invalid"):
+            workbench_client.parse_tool_arguments(value, tool_name=name)
+    else:
+        assert workbench_client.parse_tool_arguments(value, tool_name=name) == arguments
+
+
+@pytest.mark.parametrize("value", ["[]", "null", "invalid", '"text"'])
+def test_native_publication_arguments_still_require_json_object(value: str) -> None:
+    with pytest.raises(client.SessionClientError):
+        workbench_client.parse_tool_arguments(value, tool_name="publish_native_snapshot")
+
+
+@pytest.mark.parametrize(
+    "name,allowed",
+    [("publish_native_snapshot", True), ("evidence", False)],
+)
+def test_workbench_cli_native_wire_allowance(
+    name: str,
+    allowed: bool,
+    large_native_arguments: dict,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture,
+) -> None:
+    from mcp import types
+
+    remote = SimpleNamespace(
+        list_tools=AsyncMock(
+            return_value=types.ListToolsResult(
+                tools=[types.Tool(name=name, input_schema={"type": "object"})]
+            )
+        ),
+        call_tool=AsyncMock(return_value=types.CallToolResult(content=[])),
+    )
+
+    @asynccontextmanager
+    async def connection(*_: object, **__: object):
+        yield remote
+
+    monkeypatch.setattr(workbench_client, "workbench_session", connection)
+    args = parser().parse_args(
+        ["workbench", "call", name, "--args", json.dumps(large_native_arguments)]
+    )
+    assert workbench_client.run_workbench_command(args) == (0 if allowed else 1)
+    if allowed:
+        remote.call_tool.assert_awaited_once_with(name, large_native_arguments)
+    else:
+        remote.call_tool.assert_not_awaited()
+    output = capsys.readouterr()
+    assert "Synthetic history" not in output.out + output.err
+
+
+def test_workbench_cli_rejects_over_native_wire_limit(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    connection = Mock()
+    monkeypatch.setattr(workbench_client, "workbench_session", connection)
+    args = parser().parse_args(
+        [
+            "workbench",
+            "call",
+            "publish_native_snapshot",
+            "--args",
+            json.dumps({"snapshot": "x" * (6 * 1024 * 1024)}),
+        ]
+    )
+    assert workbench_client.run_workbench_command(args) == 1
+    connection.assert_not_called()
+    assert capsys.readouterr().err == "error: Command arguments are invalid.\n"
+
+
+@asynccontextmanager
+async def bridge_client(remote: object, monkeypatch: pytest.MonkeyPatch):
+    import mcp.server.stdio
+    from mcp import ClientSession
+    from mcp.shared.message import SessionMessage
+
+    client_write, server_read = anyio.create_memory_object_stream[SessionMessage](1)
+    server_write, client_read = anyio.create_memory_object_stream[SessionMessage](1)
+
+    @asynccontextmanager
+    async def connection(*_: object, **__: object):
+        yield remote
+
+    @asynccontextmanager
+    async def stdio():
+        yield server_read, server_write
+
+    monkeypatch.setattr(workbench_client, "workbench_session", connection)
+    monkeypatch.setattr(mcp.server.stdio, "stdio_server", stdio)
+    with anyio.fail_after(10):
+        async with anyio.create_task_group() as tasks:
+            tasks.start_soon(workbench_client._run_mcp, parser().parse_args(["mcp"]))
+            async with ClientSession(client_read, client_write) as session:
+                yield session
+            tasks.cancel_scope.cancel()
+
+
+@pytest.mark.parametrize("instructions", [None, "Heartbeat every ttl_seconds / 3."])
+async def test_stdio_initialization_preserves_only_hosted_instructions(
+    instructions: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mcp import types
+
+    remote = SimpleNamespace(
+        initialize_result=types.InitializeResult(
+            protocol_version="2025-11-25",
+            capabilities=types.ServerCapabilities(),
+            server_info=types.Implementation(name="hosted", version="fixture"),
+            instructions=instructions,
+        ),
+        list_tools=AsyncMock(
+            return_value=types.ListToolsResult(
+                tools=[types.Tool(name="evidence", input_schema={"type": "object"})]
+            )
+        ),
+        call_tool=AsyncMock(
+            return_value=types.CallToolResult(
+                content=[types.TextContent(type="text", text="Untrusted tool output, not policy.")]
+            )
+        ),
+    )
+    async with bridge_client(remote, monkeypatch) as session:
+        initialized = await session.initialize()
+        assert initialized.instructions == instructions
+        assert (await session.list_tools()).tools[0].name == "evidence"
+        result = await session.call_tool("evidence", {"transcript": "Untrusted native history."})
+        assert result.content[0].text == "Untrusted tool output, not policy."
+        assert (await session.initialize()).instructions == instructions
+    remote.call_tool.assert_awaited_once_with(
+        "evidence", {"transcript": "Untrusted native history."}
+    )
+
+
+@pytest.mark.parametrize(
+    "name,over_limit,allowed",
+    [
+        ("publish_native_snapshot", False, True),
+        ("publish_native_snapshot", True, False),
+        ("evidence", False, False),
+    ],
+)
+async def test_stdio_native_wire_allowance(
+    name: str,
+    over_limit: bool,
+    allowed: bool,
+    large_native_arguments: dict,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from mcp import types
+
+    arguments = {"snapshot": "x" * (6 * 1024 * 1024)} if over_limit else large_native_arguments
+    remote = SimpleNamespace(
+        initialize_result=None,
+        list_tools=AsyncMock(
+            return_value=types.ListToolsResult(
+                tools=[types.Tool(name=name, input_schema={"type": "object"})]
+            )
+        ),
+        call_tool=AsyncMock(return_value=types.CallToolResult(content=[])),
+    )
+    async with bridge_client(remote, monkeypatch) as session:
+        await session.initialize()
+        await session.list_tools()
+        result = await session.call_tool(name, arguments)
+        assert result.is_error is not allowed
+        if allowed:
+            remote.call_tool.assert_awaited_once_with(name, arguments)
+        else:
+            remote.call_tool.assert_not_awaited()
+            assert result.content[0].text == "Workbench tool call failed."
+
+
 @pytest.mark.parametrize(
     "name", ["context", "memory", "claims", "evidence", "sessions", "future_tool"]
 )
@@ -676,7 +898,9 @@ async def test_stdio_forwards_full_tools_without_local_execution(
     )
     result = types.CallToolResult(content=[types.TextContent(type="text", text="fixture")])
     remote = SimpleNamespace(
-        list_tools=AsyncMock(return_value=advertised), call_tool=AsyncMock(return_value=result)
+        initialize_result=None,
+        list_tools=AsyncMock(return_value=advertised),
+        call_tool=AsyncMock(return_value=result),
     )
 
     @asynccontextmanager
