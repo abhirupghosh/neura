@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
+import threading
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -200,3 +203,115 @@ async def test_rest_scope_bound_to_authenticated_actor_and_restored_after_error(
         assert current_scope() is original
     finally:
         current_scope_var.reset(token)
+
+
+def test_upload_openapi_resolves_every_local_reference(service, monkeypatch):
+    document = client(service, monkeypatch).app.openapi()
+    schema = document["paths"][BASE + "/snapshots"]["post"]["requestBody"]["content"][
+        "application/json"
+    ]["schema"]
+
+    def resolve(value):
+        if isinstance(value, dict):
+            if "$ref" in value:
+                reference = value["$ref"]
+                assert reference.startswith("#/")
+                target = document
+                for token in reference[2:].split("/"):
+                    target = target[token.replace("~1", "/").replace("~0", "~")]
+                resolve(target)
+            for item in value.values():
+                resolve(item)
+        elif isinstance(value, list):
+            for item in value:
+                resolve(item)
+
+    resolve(schema)
+    assert {"provider", "external_session_id", "artifacts"} <= set(schema["required"])
+
+
+def body_request(app, body):
+    sent = False
+
+    async def receive():
+        nonlocal sent
+        assert not sent
+        sent = True
+        return {"type": "http.request", "body": body, "more_body": False}
+
+    return Request(
+        {
+            "type": "http",
+            "method": "POST",
+            "path": BASE + "/snapshots",
+            "app": app,
+            "headers": [(b"content-type", b"application/json")],
+        },
+        receive,
+    )
+
+
+async def test_streamed_body_json_decoded_off_loop_with_duplicate_rejection(monkeypatch):
+    loop_thread = threading.get_ident()
+    loads = json.loads
+    calls = 0
+
+    def checked(*args, **kwargs):
+        nonlocal calls
+        assert threading.get_ident() != loop_thread
+        calls += 1
+        return loads(*args, **kwargs)
+
+    monkeypatch.setattr(api.json, "loads", checked)
+    app = FastAPI()
+    assert await api._snapshot_body(body_request(app, b'{"artifacts": []}')) == {"artifacts": []}
+    for body in (
+        b'{"provider": "claude", "provider": "codex"}',
+        b'{"git": {"dirty": true, "dirty": false}}',
+    ):
+        with pytest.raises(api.HTTPException) as error:
+            await api._snapshot_body(body_request(app, body))
+        assert error.value.status_code == 422
+        assert error.value.detail == "Invalid session snapshot JSON."
+    assert calls == 3
+
+
+async def test_body_decode_limits_and_cancelled_worker_backpressure(monkeypatch):
+    started = threading.Event()
+    release = threading.Event()
+    calls = 0
+    lock = threading.Lock()
+    loads = json.loads
+
+    def blocked(*args, **kwargs):
+        nonlocal calls
+        with lock:
+            calls += 1
+            if calls == 2:
+                started.set()
+        assert release.wait(2)
+        return loads(*args, **kwargs)
+
+    monkeypatch.setattr(api.json, "loads", blocked)
+    app = FastAPI()
+    tasks = [asyncio.create_task(api._snapshot_body(body_request(app, b"{}"))) for _ in range(2)]
+    try:
+        assert await asyncio.to_thread(started.wait, 1)
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        queued = asyncio.create_task(api._snapshot_body(body_request(app, b"{}")))
+        tasks.append(queued)
+        await asyncio.sleep(0.05)
+        assert calls == 2 and not queued.done()
+        monkeypatch.setattr(api, "MAX_REQUEST_BYTES", 1)
+        with pytest.raises(api.HTTPException) as error:
+            await api._snapshot_body(body_request(app, b"{}"))
+        assert error.value.status_code == 413
+        assert calls == 2
+        release.set()
+        assert await queued == {}
+        assert calls == 3
+    finally:
+        release.set()
+        await asyncio.gather(*tasks, return_exceptions=True)

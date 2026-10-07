@@ -7,10 +7,12 @@ user auth scope; raw actor IDs are not authorization. No provider is launched he
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import json
 from collections.abc import Callable, Mapping
+from contextvars import copy_context
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
@@ -42,6 +44,25 @@ _WARNING = (
     "Use your own provider account. Never overwrite an existing checkout or provider state.",
     "Repository files are not included. Use Git at the recorded exact commit.",
 )
+
+
+async def _run_snapshot_work[T](operation: Callable[[], T], limiter: asyncio.Semaphore) -> T:
+    await limiter.acquire()
+    try:
+        worker = asyncio.get_running_loop().run_in_executor(None, copy_context().run, operation)
+    except BaseException:
+        limiter.release()
+        raise
+
+    def completed(future: asyncio.Future[T]) -> None:
+        limiter.release()
+        # A cancelled request no longer awaits errors from its still-running worker.
+        if not future.cancelled():
+            future.exception()
+
+    worker.add_done_callback(completed)
+    # The worker, not the request, owns the permit until its thread finishes.
+    return await asyncio.shield(worker)
 
 
 class SessionServiceError(ValueError):
@@ -117,6 +138,7 @@ class EmployeeSessionService:
         self.encryption_key = encryption_key or ""
         self.employee_domain = employee_domain.strip().lower()
         self.provider_validator = provider_validator
+        self._snapshot_workers = asyncio.Semaphore(2)
 
     async def _require_employee(self, actor_user_id: str) -> UUID:
         actor = _uuid(actor_user_id)
@@ -149,22 +171,34 @@ class EmployeeSessionService:
             raise SnapshotError("invalid_snapshot")
         return value
 
+    def _prepare_upload(
+        self,
+        actor: UUID,
+        snapshot: SessionSnapshot | Mapping[str, Any],
+    ) -> dict[str, Any]:
+        value = self._validate(snapshot)
+        ciphertext = encrypt_snapshot(value, key=self.encryption_key)
+        repository = canonical_repo_identity(value.git.repo_url) if value.git else None
+        return {
+            "snapshot_id": _owned_snapshot_id(actor, value),
+            "metadata": value.metadata(),
+            "repository_identity": repository,
+            "ciphertext": ciphertext,
+        }
+
     async def upload(
         self,
         actor_user_id: str,
         snapshot: SessionSnapshot | Mapping[str, Any],
     ) -> SessionRecord:
         actor = await self._require_employee(actor_user_id)
-        value = self._validate(snapshot)
-        ciphertext = encrypt_snapshot(value, key=self.encryption_key)
-        repository = canonical_repo_identity(value.git.repo_url) if value.git else None
+        prepared = await _run_snapshot_work(
+            lambda: self._prepare_upload(actor, snapshot), self._snapshot_workers
+        )
         try:
             return await self.repo.store(
                 str(actor),
-                snapshot_id=_owned_snapshot_id(actor, value),
-                metadata=value.metadata(),
-                repository_identity=repository,
-                ciphertext=ciphertext,
+                **prepared,
                 domain=self.employee_domain,
             )
         except EmployeeSessionAccessDeniedError:
@@ -230,13 +264,19 @@ class EmployeeSessionService:
         if stored is None:
             raise SessionServiceError("not_found")
         record, ciphertext = stored
+        snapshot = await _run_snapshot_work(
+            lambda: self._validate_stored(record, ciphertext), self._snapshot_workers
+        )
+        return record, snapshot
+
+    def _validate_stored(self, record: SessionRecord, ciphertext: bytes) -> SessionSnapshot:
         snapshot = self._validate(decrypt_snapshot(ciphertext, key=self.encryption_key))
         if (
             snapshot.metadata() != record.metadata
             or _owned_snapshot_id(record.owner_user_id, snapshot) != record.snapshot_id
         ):
             raise SessionServiceError("integrity_mismatch")
-        return record, snapshot
+        return snapshot
 
     @staticmethod
     def _provenance(record: SessionRecord) -> dict[str, Any]:

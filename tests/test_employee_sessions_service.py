@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import json
+import threading
+import time
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -15,6 +18,7 @@ from cryptography.fernet import Fernet
 from fastapi.encoders import jsonable_encoder
 
 from neura.server.mcp_auth import SCOPE_KEY_AUTH, current_scope_var
+from neura.sessions import service as service_module
 from neura.sessions.models import GitBinding, NativeArtifact, SessionRecord, SessionSnapshot
 from neura.sessions.repository import EmployeeSessionAccessDeniedError
 from neura.sessions.security import SnapshotError, decrypt_snapshot, encrypt_snapshot
@@ -91,6 +95,252 @@ def employee_scope():
     token = current_scope_var.set({SCOPE_KEY_AUTH: {"kind": "user", "user_id": OWNER}})
     yield
     current_scope_var.reset(token)
+
+
+@pytest.mark.parametrize("action", ["upload", "pull", "prepare"])
+async def test_complete_snapshot_cpu_pipeline_off_loop_and_db_on_loop(service, monkeypatch, action):
+    snapshot = native_snapshot()
+    expected = record(snapshot)
+    ciphertext = encrypt_snapshot(snapshot, key=service.encryption_key)
+    loop_thread = threading.get_ident()
+    calls = []
+
+    def worker_only(name, operation):
+        def checked(*args, **kwargs):
+            assert threading.get_ident() != loop_thread, name
+            calls.append(name)
+            return operation(*args, **kwargs)
+
+        return checked
+
+    for name in [
+        "validate_snapshot",
+        "encrypt_snapshot",
+        "decrypt_snapshot",
+        "canonical_repo_identity",
+        "_owned_snapshot_id",
+    ]:
+        monkeypatch.setattr(service_module, name, worker_only(name, getattr(service_module, name)))
+    service.provider_validator = worker_only("provider", service.provider_validator)
+
+    async def on_loop(*args, **kwargs):
+        assert threading.get_ident() == loop_thread
+        assert asyncio.get_running_loop()
+        assert current_scope_var.get()[SCOPE_KEY_AUTH]["user_id"] == OWNER
+        return expected if action == "upload" else (expected, ciphertext)
+
+    service.repo.store.side_effect = on_loop
+    service.repo.access_snapshot.side_effect = on_loop
+    original_auth = service._require_employee
+
+    async def auth(actor):
+        assert threading.get_ident() == loop_thread
+        return await original_auth(actor)
+
+    monkeypatch.setattr(service, "_require_employee", auth)
+    if action == "upload":
+        assert await service.upload(OWNER, snapshot) == expected
+        assert set(calls) == {
+            "validate_snapshot",
+            "provider",
+            "encrypt_snapshot",
+            "canonical_repo_identity",
+            "_owned_snapshot_id",
+        }
+    else:
+        assert (await getattr(service, action)(OWNER, str(expected.id)))["record"] == expected
+        assert set(calls) == {
+            "validate_snapshot",
+            "provider",
+            "decrypt_snapshot",
+            "_owned_snapshot_id",
+        }
+
+
+async def test_snapshot_workers_bound_concurrency(service):
+    lock = threading.Lock()
+    active = peak = 0
+
+    def provider(value):
+        nonlocal active, peak
+        with lock:
+            active += 1
+            peak = max(peak, active)
+        try:
+            time.sleep(0.08)
+            return value
+        finally:
+            with lock:
+                active -= 1
+
+    service.provider_validator = provider
+    snapshot = native_snapshot()
+    expected = record(snapshot)
+    service.repo.store.return_value = expected
+    service.repo.access_snapshot.return_value = (
+        expected,
+        encrypt_snapshot(snapshot, key=service.encryption_key),
+    )
+    await asyncio.gather(
+        service.upload(OWNER, snapshot),
+        service.pull(OWNER, str(expected.id)),
+        service.prepare(OWNER, str(expected.id)),
+        service.upload(OWNER, snapshot),
+        service.pull(OWNER, str(expected.id)),
+    )
+    assert peak == 2
+    assert active == 0
+
+
+async def test_cancelled_requests_hold_permits_until_threads_finish(service):
+    loop = asyncio.get_running_loop()
+    unhandled = []
+    previous_handler = loop.get_exception_handler()
+    loop.set_exception_handler(lambda loop, context: unhandled.append(context))
+    release = threading.Event()
+    started = threading.Event()
+    lock = threading.Lock()
+    calls = 0
+
+    def provider(value):
+        nonlocal calls
+        with lock:
+            calls += 1
+            if calls == 2:
+                started.set()
+        if not release.wait(2):
+            raise AssertionError("Synthetic worker was not released")
+        raise SnapshotError("invalid_snapshot")
+
+    service.provider_validator = provider
+    tasks = [asyncio.create_task(service.upload(OWNER, native_snapshot())) for _ in range(2)]
+    try:
+        assert await asyncio.to_thread(started.wait, 1)
+        for task in tasks:
+            task.cancel()
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+        assert all(isinstance(result, asyncio.CancelledError) for result in results)
+        queued = asyncio.create_task(service.upload(OWNER, native_snapshot()))
+        tasks.append(queued)
+        await asyncio.sleep(0.05)
+        assert calls == 2 and not queued.done()
+        service.repo.store.assert_not_called()
+        release.set()
+        with pytest.raises(SnapshotError, match="Invalid"):
+            await queued
+        assert calls == 3
+        await asyncio.sleep(0)
+        assert not unhandled
+    finally:
+        release.set()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        loop.set_exception_handler(previous_handler)
+
+
+async def test_queued_cancelled_request_never_starts_cpu_work(service):
+    release = threading.Event()
+    started = threading.Event()
+    calls = 0
+    lock = threading.Lock()
+
+    def provider(value):
+        nonlocal calls
+        with lock:
+            calls += 1
+            if calls == 2:
+                started.set()
+        assert release.wait(2)
+        return value
+
+    service.provider_validator = provider
+    tasks = [asyncio.create_task(service.upload(OWNER, native_snapshot())) for _ in range(2)]
+    try:
+        assert await asyncio.to_thread(started.wait, 1)
+        queued = asyncio.create_task(service.upload(OWNER, native_snapshot()))
+        tasks.append(queued)
+        await asyncio.sleep(0)
+        queued.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await queued
+        release.set()
+        await asyncio.gather(*tasks[:2])
+        assert calls == 2
+    finally:
+        release.set()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+@pytest.mark.parametrize("action", ["upload", "pull", "prepare"])
+async def test_near_file_limit_snapshot_keeps_heartbeat_and_discovery_responsive(service, action):
+    from neura.sessions.providers import validate_provider_snapshot
+
+    snapshot = native_snapshot(content="synthetic " * 100_000)
+    rows = [
+        {
+            "type": role,
+            "sessionId": SID,
+            "uuid": str(UUID(int=index + 1)),
+            "parentUuid": None if index == 0 else str(UUID(int=index)),
+            "cwd": snapshot.git.source_cwd,
+            "version": "2.1.293",
+            "timestamp": NOW.isoformat(),
+            "isSidechain": False,
+            "userType": "external",
+            "message": {"role": role, "content": "synthetic " * 100_000}
+            if role == "user"
+            else {
+                "role": "assistant",
+                "id": "msg_synthetic",
+                "type": "message",
+                "model": "claude-sonnet-4-6",
+                "stop_reason": "end_turn",
+                "stop_sequence": None,
+                "usage": {"input_tokens": 12, "output_tokens": 8},
+                "content": [{"type": "text", "text": "Synthetic assistant history."}],
+            },
+        }
+        for index, role in enumerate(("user", "assistant"))
+    ]
+    data = b"".join((json.dumps(row) + "\n").encode() for row in rows)
+    assert 1_000_000 < len(data) < 1024 * 1024
+    snapshot = snapshot.model_copy(
+        update={
+            "provider_version": "2.1.293",
+            "artifacts": (
+                NativeArtifact(
+                    path=snapshot.artifacts[0].path,
+                    data_base64=base64.b64encode(data).decode("ascii"),
+                    sha256=hashlib.sha256(data).hexdigest(),
+                ),
+            ),
+        }
+    )
+    service.provider_validator = validate_provider_snapshot
+    expected = record(snapshot)
+    service.repo.store.return_value = expected
+    service.repo.list_records.return_value = []
+    if action != "upload":
+        service.repo.access_snapshot.return_value = (
+            expected,
+            encrypt_snapshot(snapshot, key=service.encryption_key),
+        )
+    loop = asyncio.get_running_loop()
+    delays = []
+    task = asyncio.create_task(
+        service.upload(OWNER, snapshot)
+        if action == "upload"
+        else getattr(service, action)(OWNER, str(expected.id))
+    )
+    try:
+        while not task.done():
+            start = loop.time()
+            await asyncio.sleep(0.01)
+            assert (await service.list_sessions(OWNER))["sessions"] == []
+            delays.append(loop.time() - start)
+        await task
+        assert max(delays) < 0.5
+    finally:
+        await asyncio.gather(task, return_exceptions=True)
 
 
 async def test_upload_encrypted_with_authenticated_owner_and_no_native_metadata(service):

@@ -6,6 +6,7 @@ prepare never return native bytes. REST and MCP use employee_sessions_service.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -21,7 +22,7 @@ from neura.server.api_auth import (
 from neura.server.mcp_auth import SCOPE_KEY_AUTH, current_scope_var
 from neura.sessions.models import SessionRecord, SessionSnapshot
 from neura.sessions.security import SnapshotError
-from neura.sessions.service import EmployeeSessionService, SessionServiceError
+from neura.sessions.service import EmployeeSessionService, SessionServiceError, _run_snapshot_work
 
 MAX_REQUEST_BYTES = 6 * 1024 * 1024
 
@@ -87,6 +88,16 @@ def _object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return result
 
 
+def _decode_snapshot_body(body: bytearray) -> dict[str, Any]:
+    try:
+        raw = json.loads(body, object_pairs_hook=_object)
+        if not isinstance(raw, dict):
+            raise ValueError
+        return raw
+    except (ValueError, UnicodeError, RecursionError):
+        raise HTTPException(422, "Invalid session snapshot JSON.") from None
+
+
 async def _snapshot_body(request: Request) -> dict[str, Any]:
     content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
     if content_type != "application/json":
@@ -108,13 +119,30 @@ async def _snapshot_body(request: Request) -> dict[str, Any]:
         if len(body) + len(chunk) > MAX_REQUEST_BYTES:
             raise HTTPException(413, "Session snapshot body is too large.")
         body.extend(chunk)
-    try:
-        raw = json.loads(body, object_pairs_hook=_object)
-        if not isinstance(raw, dict):
-            raise ValueError
-        return raw
-    except (ValueError, UnicodeError, RecursionError):
-        raise HTTPException(422, "Invalid session snapshot JSON.") from None
+    limiter = getattr(request.app.state, "employee_session_body_workers", None)
+    if limiter is None:
+        limiter = asyncio.Semaphore(2)
+        request.app.state.employee_session_body_workers = limiter
+    return await _run_snapshot_work(lambda: _decode_snapshot_body(body), limiter)
+
+
+def _snapshot_schema() -> dict[str, Any]:
+    schema = SessionSnapshot.model_json_schema()
+    definitions = schema.pop("$defs", {})
+
+    def inline(value: Any) -> Any:
+        if isinstance(value, dict):
+            if "$ref" in value:
+                definition = definitions[value["$ref"].removeprefix("#/$defs/")]
+                return inline(
+                    definition | {key: item for key, item in value.items() if key != "$ref"}
+                )
+            return {key: inline(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [inline(item) for item in value]
+        return value
+
+    return inline(schema)
 
 
 @employee_sessions_router.post(
@@ -124,7 +152,7 @@ async def _snapshot_body(request: Request) -> dict[str, Any]:
         "requestBody": {
             "required": True,
             "content": {
-                "application/json": {"schema": SessionSnapshot.model_json_schema()},
+                "application/json": {"schema": _snapshot_schema()},
             },
         }
     },
