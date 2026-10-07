@@ -1,0 +1,110 @@
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime, timedelta, timezone
+from uuid import uuid4
+
+import pytest
+from pydantic import ValidationError
+
+from neura.sessions.models import (
+    GitBinding,
+    LaunchPlan,
+    SessionRecord,
+    SessionSnapshot,
+)
+
+
+def metadata(provider: str = "claude") -> dict:
+    return {
+        "provider": provider,
+        "external_session_id": "11111111-1111-4111-8111-111111111111",
+        "provider_version": "synthetic-v1",
+        "captured_at": datetime(2026, 10, 7, tzinfo=UTC),
+        "git": GitBinding(
+            repo_url="https://github.com/example/sample.git",
+            commit_sha="a" * 40,
+            dirty=True,
+            source_cwd="/source/sample",
+        ),
+        "complete": True,
+        "source_hostname": "synthetic-host",
+        "source_active": False,
+    }
+
+
+def test_wire_round_trip_and_artifact_free_list_record() -> None:
+    snapshot = SessionSnapshot(**metadata(), artifacts=[])
+    record = SessionRecord(
+        id=uuid4(),
+        owner_user_id=uuid4(),
+        snapshot_id="b" * 64,
+        metadata=snapshot.metadata(),
+        created_at=datetime(2026, 10, 7, tzinfo=UTC),
+    )
+    dumped = record.model_dump_json()
+    assert "artifacts" not in dumped and "data_base64" not in dumped
+    assert SessionRecord.model_validate_json(dumped) == record
+    assert json.loads(snapshot.model_dump_json())["artifacts"] == []
+
+
+@pytest.mark.parametrize(
+    "timestamp",
+    [
+        datetime(2026, 10, 7),
+        datetime(2026, 10, 7, tzinfo=timezone(timedelta(hours=2))),
+    ],
+)
+def test_capture_requires_aware_utc(timestamp: datetime) -> None:
+    values = metadata()
+    values["captured_at"] = timestamp
+    with pytest.raises(ValidationError):
+        SessionSnapshot(**values, artifacts=[])
+
+
+def test_git_is_optional_only_for_hosted_devin() -> None:
+    values = metadata()
+    values["git"] = None
+    with pytest.raises(ValidationError):
+        SessionSnapshot(**values, artifacts=[])
+    values["provider"] = "devin"
+    assert SessionSnapshot(**values, artifacts=[]).git is None
+
+
+def test_extra_fields_and_truthy_string_flags_rejected() -> None:
+    with pytest.raises(ValidationError):
+        SessionSnapshot(**metadata(), artifacts=[], credentials="synthetic")
+    values = metadata()
+    values["complete"] = "true"
+    with pytest.raises(ValidationError):
+        SessionSnapshot(**values, artifacts=[])
+
+
+def test_fork_launch_does_not_accept_permission_flags() -> None:
+    sid = metadata()["external_session_id"]
+    values = dict(
+        cwd="/recipient/new",
+        mode="fork",
+        warnings=["Untrusted native history; confirm locally."],
+        source_session_id=sid,
+    )
+    assert LaunchPlan(argv=["claude", "--resume", sid, "--fork-session"], **values)
+    assert LaunchPlan(argv=["codex", "fork", sid], **values)
+    assert LaunchPlan(argv=["grok", "--resume", sid, "--fork-session"], **values)
+    with pytest.raises(ValidationError):
+        LaunchPlan(argv=["claude", "--resume", sid, "--dangerously-skip-permissions"], **values)
+    with pytest.raises(ValidationError):
+        LaunchPlan(argv=["codex", "fork", sid], env={"API_KEY": "synthetic"}, **values)
+
+
+def test_hosted_launch_has_no_local_command() -> None:
+    plan = LaunchPlan(
+        argv=[],
+        cwd="",
+        mode="same_hosted",
+        source_session_id="synthetic-hosted-session",
+        warnings=["SAME-HOSTED-SESSION: changes affect the original; authorize as recipient."],
+    )
+    assert plan.mode == "same_hosted"
+    with pytest.raises(ValidationError):
+        LaunchPlan(**{**plan.model_dump(), "argv": ["devin", "resume"]})

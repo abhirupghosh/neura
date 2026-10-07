@@ -1,0 +1,305 @@
+---
+doc_id: projects.034-employee-native-session-handoff
+title: '034 — Employee Native Session Handoff'
+section: projects
+type: spec
+doc_kind: project_spec
+status: in-progress
+sync_mode: manual
+owners:
+- team: platform
+created_at: '2026-10-07'
+last_updated: '2026-10-07'
+last_reviewed_at: '2026-10-07'
+review_due_at: '2027-01-05'
+review_cadence: 90d
+human_summary: 'Continue actual colleague coding history in an independent native fork, or explicitly continue the same authorized hosted Devin session.'
+machine_summary: 'Bounded version-one session wire contracts, provider allowlists, credential rejection, encrypted-state primitives, immutable provenance and detached exact-SHA worktree preparation; integrations remain parent-owned.'
+source_of_truth: markdown_frontmatter
+generated_from: null
+audiences:
+- engineer
+- agent
+systems:
+- employee-cli
+- native-session-handoff
+related_docs:
+  implements: []
+  depends_on: []
+  governed_by: []
+  verified_by: []
+  supersedes: []
+  superseded_by: []
+  related_to: []
+disclosure_group: reference
+source_paths:
+  md: docs/projects/034-employee-native-session-handoff/spec.md
+metadata_quality:
+  state: needs_human_review
+  inferred_from:
+  - assigned employee native-session handoff contract
+  review_required_fields:
+  - owners
+  - related_docs
+changelog:
+- date: '2026-10-07'
+  author: devin
+  change_type: created
+  summary: Define native-session wire contracts, safe artifact admission and local preparation boundaries.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+---
+
+# 034 — Employee Native Session Handoff
+
+## Problem
+
+Telemetry text and summary prompts do not preserve native session history. Employees need
+actual provider continuation without inheriting a colleague’s credentials, permissions,
+machine configuration or dirty workspace files. Telemetry parsers are not proof of resumability.
+
+## Goal
+
+Every verified **active** Neura employee can pull another employee’s validated session and
+deliberately continue with their **own provider account** on macOS/Linux: an independent
+native-history fork for Claude Code, Codex CLI or Grok Build, or explicitly labeled
+**SAME-HOSTED-SESSION** continuation for Devin using recipient authorization.
+
+## Non-goals
+
+- Summaries/new prompts pretending to be forks, cross-provider conversion, Windows or auto-launch.
+- Arbitrary remote cloning; source credentials, auth files, hooks, MCP/policy configuration,
+  file-history/workspace backups or dirty-file synchronization.
+- Live shared takeover except explicitly labeled Devin mode; overwriting recipient files/checkouts.
+- New context/memory products. The CLI includes sessions **and existing context, memory,
+  claims and evidence through the existing workbench MCP**.
+- Real provider operations, infrastructure provisioning, deployment or production-session reads
+  during this implementation/verification.
+
+## Scope
+
+| Layer | What lands | Source paths |
+|---|---|---|
+| API | Shared version-one wire contracts, artifact-free list metadata | `src/neura/sessions/models.py` |
+| Backend | Bounded integrity/schema/security admission and authenticated encryption primitives | `src/neura/sessions/security.py` |
+| Frontend | No frontend change here; CLI warning and local confirmation belong to integration | Parent CLI workstream |
+| Data | Immutable snapshots in **main app Postgres**, raw-SQL `BaseRepository`, Alembic migrations; never telemetry DB | Parent repository/migration workstream |
+| Ops | Dedicated Infisical `SESSION_STATE_ENCRYPTION_KEY`; fail closed | Parent service/deployment integration |
+| Local | New detached exact-SHA worktree from existing caller-supplied repository | `src/neura/sessions/workspace.py` |
+
+This foundation does not register routes, authorize employees, audit, schedule automatic capture,
+restore native files, obtain Devin authorization or execute providers. These remain exit criteria.
+
+### Complete wire contracts
+
+Models forbid extra fields, hide validation inputs in error text and are frozen. Tuple fields
+serialize as JSON arrays. `LaunchPlan.env` remains a dictionary: do not mutate plans; revalidate
+at execution. Artifact bytes are hidden from representations, but present in explicit snapshot
+exports. Never log snapshots or raw Pydantic `.errors()`; use safe `SnapshotError` boundaries.
+
+| Model | Exact fields |
+|---|---|
+| `NativeArtifact` | `path: str`, `data_base64: str`, `sha256: lower-case 64-hex str` |
+| `GitBinding` | `repo_url: str`, `commit_sha: lower-case exact 40/64-hex str`, `branch: str\|null = null`, `dirty: bool`, `source_cwd: str` |
+| `SnapshotMetadata` | `provider: claude\|codex\|grok\|devin`, `external_session_id: str`, `provider_version: str`, `captured_at: aware UTC datetime`, `git: GitBinding\|null = null`, `complete: bool`, `gaps: str[] = []`, `schema_version: 1 = 1`, `source_hostname: str`, `source_active: bool` |
+| `SessionSnapshot` | All `SnapshotMetadata` fields plus required `artifacts: NativeArtifact[]` |
+| `SessionRecord` | `id: UUID`, `owner_user_id: UUID`, `snapshot_id: lower-case 64-hex str`, `metadata: SnapshotMetadata`, `created_at: aware UTC datetime` |
+| `LaunchPlan` | `argv: str[]`, `cwd: str`, `env: object = {}`, `mode: fork\|same_hosted`, `warnings: nonempty str[]`, `source_session_id: str` |
+
+Git may be absent **only for Devin**. Flags are strict JSON booleans. Timestamps require zero
+UTC offset; naive/local timestamps fail. Session IDs are ASCII letters/digits/`_`/`-`, at most
+128 characters. Repository identities accept credential-free HTTPS, `ssh://git@host/path` or
+`git@host:path`, normalize host case and `.git`, and preserve path case. Passwords, HTTPS
+userinfo, queries/fragments, local/file URLs, ports and traversal fail; no remote is fetched.
+
+`external_session_id`/`source_session_id` identifies the **logical provider conversation**.
+`snapshot_id` is SHA-256 of sorted canonical JSON metadata plus a sorted `{path, sha256}`
+artifact manifest. File hashes bind the unchanged native bytes. Different capture timestamps
+or provenance yield different immutable snapshot identities. Server assigns record/owner IDs,
+never trusts upload ownership, and appends captures without rewriting source snapshots.
+
+### Exact path/format allowlist
+
+Paths are relative to the **provider home**, not the worktree or Neura root, shared by Python,
+Go, HTTP and MCP. Portable paths use ASCII letters/digits, `_`, `.`, `-`, `%`, `/`: no absolute
+paths, empty segments, `.`, `..`, backslashes or controls. `<uuid>` is lower-case UUID syntax;
+path IDs must match the snapshot ID. Project/CWD encodings are opaque directory segments,
+**never URL-decoded**. No whole-directory archives are accepted.
+
+| Home | Allowed files and minimum native shapes |
+|---|---|
+| Claude `~/.claude` | `projects/<project>/<uuid>.jsonl`; `projects/<project>/<uuid>/subagents/agent-<id>.jsonl` and adjacent `agent-<id>.meta.json` (`agentType: str`); `projects/<project>/<uuid>/tool-results/<id>.txt`. Transcript tags: `user`, `assistant`, `system`, `summary`, `progress`, `queue-operation`; message rows require `message: object`, any `sessionId` must match. Recognized `tool-results/<id>.txt` references require included files. Summary/compaction records stay inside native transcripts. |
+| Codex `~/.codex` | `sessions/YYYY/MM/DD/rollout-YYYY-MM-DDTHH-MM-SS-<uuid>.jsonl` or `archived_sessions/rollout-YYYY-MM-DDTHH-MM-SS-<uuid>.jsonl`. First row `session_meta`, matching `payload.id`; tags `session_meta`, `response_item`, `event_msg`, `turn_context`, `compacted`; every payload is an object. Native compactions stay in the rollout. |
+| Grok `~/.grok` | `sessions/<encoded-cwd>/<uuid>/summary.json`, `updates.jsonl`, `chat_history.jsonl` (all required); optional `compaction_checkpoints/<checkpoint-uuid>.json` in the same session. Summary: matching `info.id`, `chat_format_version: 1`. Updates: disk `{timestamp, method, params}` envelopes with `method: session/update\|_x.ai/session/update`, matching `params.sessionId`, tagged `params.update.sessionUpdate`. Checkpoints: `schema_version: 1`, matching `checkpoint_id`, `compacted_history: array`; referenced files must exist. |
+| Devin | **No native artifacts**. Empty `artifacts` identifies hosted continuation, not a fork or a source-auth export. |
+
+Grok supported update tags are exactly `user_message_chunk`, `agent_message_chunk`,
+`agent_thought_chunk`, `tool_call`, `tool_call_update`, `plan`, `usage_update`,
+`current_mode_update`, `available_commands_update`, `compaction_checkpoint`,
+`auto_compact_started`, `auto_compact_completed`, `auto_compact_failed`. Chat-format-one tags
+are `system`, `user`, `assistant`, `tool_result`, `backend_tool_call`, `reasoning`.
+Unknown variants, legacy raw updates and legacy chat-format zero fail closed.
+
+Excluded: auth/settings/config, plugins/hooks/MCP/policies, `.git`, `file-history`, backups,
+terminal recordings, caches/downloads and workspace files. Grok `plan.json`,
+`rewind_points.jsonl`, `signals.json`, `feedback.jsonl`, `subagents/` are outside this
+foundation’s allowlist; dependent sessions require a verified adapter extension or rejection.
+
+**Generic admission is not deep provider completeness.** `provider_version` is provenance,
+not automatic version certification. Adapters verify supported installed versions, native
+parent/child chains, compaction ancestry/inner schemas, attachments, externalized outputs,
+auxiliary dependencies, referenced-file membership and safe restore. Metadata or an
+allowlisted filename alone is not proof. Reject missing dependencies/unsupported formats;
+do not advertise a summary/new prompt or an incomplete snapshot as a full native fork.
+
+### Capture, storage and access
+
+- Every employee machine automatically captures state, not per-session opt-in. Backfill only
+  while original native state exists and validates. Active captures are stable timestamped
+  snapshots: adapters compare the **whole file set** before/after and retry/reject changes.
+- `read_native_artifact` uses no-follow descriptors, single-link regular files, bounded reads
+  and before/after size/mtime/ctime. This is per-file stability, not multi-file atomicity.
+- `validate_snapshot` runs **again server-side**, revalidates unchecked model copies and checks
+  SHA-256, base64, duplicates, UTF-8/JSON/JSONL, trailing newline, paths, minimum schemas,
+  dependencies and credentials. Reject rather than redact: redaction changes native state.
+  Duplicate JSON keys, non-finite numbers, excessive nesting and unsafe policy/backup data fail.
+- Limits: **32 files**, **1 MiB/file**, **4 MiB decoded total**, bounded metadata/path fields.
+  Integration also caps encoded HTTP/daemon requests **before parsing** (base64 expands size)
+  and implements equivalent Go checks. Credential detection is conservative, not proof that
+  arbitrary strings cannot contain unknown secrets; provider allowlisting remains mandatory.
+- `complete: false` fails. `gaps` explains safe omissions, never missing necessary native state.
+  Preserve native chat/tool output/code snippets, not arbitrary workspace/file-history blobs.
+- Nonempty structured hooks/MCP/environment/profile/backup fields and unsafe policies fail.
+  Only inert safe strings `default`, `plan`, `read-only`, `on-request`, `untrusted` are admitted;
+  they are not permission grants or recipient flags. Recipient configuration governs execution.
+- Dirty state is metadata only. Exact committed SHA **cannot reproduce uncommitted edits**;
+  recipients must see that warning. No dirty file content is transferred.
+- Store native state encrypted in **main app Postgres**, raw-SQL `BaseRepository` and Alembic,
+  never telemetry DB. Repository/worktree files stay **only in Git**.
+- Fernet authenticated encryption uses only the dedicated Infisical
+  `SESSION_STATE_ENCRYPTION_KEY`, URL-safe base64 of 32 random bytes (44 characters).
+  Missing/invalid key fails closed; no fallback key or plaintext. Explicit key injection is
+  for configuration/tests, not source-provider keys. Rotation/retention are service responsibilities.
+- Upload, pull and continuation preparation resolve a real verified active employee;
+  shared/service tokens and unverified/inactive users fail. Any verified active employee may
+  pull another employee’s valid snapshot. Audit actor, owner, provider, snapshot/record identity,
+  timestamp and outcome, **never native bytes, rejected input or secret-bearing error text**.
+  `SnapshotError(code)` exposes only constant catalog `code`/`message`.
+
+### Workspace and launch
+
+`prepare_worktree` takes an existing local repo root, a **new absolute destination** and
+verified binding. It compares credential-free origin identity, requires the exact existing
+commit, reserves the destination exclusively, and uses argv-only
+`git worktree add --detach -- <destination> <sha>`. No clone/fetch or branch reuse. It disables
+hooks/fsmonitor/recursive submodules/network protocols, removes inherited Git override
+variables, rejects configured checkout filters and verifies resulting HEAD. Caller owns
+nonsymlink parent directories and serializes preparation; hostile concurrent local filesystem
+writers are outside this trust boundary. Failure after reservation leaves the incomplete new
+directory/worktree for explicit cleanup; never auto-delete recipient state.
+
+A dirty recipient repo is safe because a **separate** worktree leaves its branch/files untouched.
+Source `dirty: true` needs a launch warning, not uncommitted content. Restore adapters never
+overwrite recipient sessions, files or checkouts, import source auth/config, or auto-launch.
+
+Plans are data, not execution or authorization. Display warnings and **require local
+confirmation** before launch/open. Native argv are exactly:
+`['claude','--resume',id,'--fork-session']`, `['codex','fork',id]`,
+`['grok','--resume',id,'--fork-session']`; adapters verify installed command/version semantics.
+Only absolute isolated-state-directory overrides `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GROK_HOME`
+are permitted, never credentials or permission-bypass flags. Own-provider account setup must
+not be silently copied from the source or assumed to follow a home-directory override.
+
+```json
+{"argv":["claude","--resume","11111111-1111-4111-8111-111111111111","--fork-session"],"cwd":"/recipient/new-worktree","env":{},"mode":"fork","warnings":["Untrusted native history. Confirm locally using your own account."],"source_session_id":"11111111-1111-4111-8111-111111111111"}
+```
+
+Devin has **no invented local resume command**. The service/CLI verifies recipient authorization
+and returns the actual hosted reference; changes affect the original session, not a fork:
+
+```json
+{"argv":[],"cwd":"","env":{},"mode":"same_hosted","warnings":["SAME-HOSTED-SESSION: changes affect the original. Authorize as recipient and confirm locally."],"source_session_id":"synthetic-hosted-session"}
+```
+
+### Public Python APIs and JSON
+
+```python
+SessionSnapshot.metadata(self) -> SnapshotMetadata
+validate_snapshot(snapshot: SessionSnapshot | Mapping[str, Any]) -> SessionSnapshot
+snapshot_id(snapshot: SessionSnapshot) -> str
+encrypt_snapshot(snapshot: SessionSnapshot, *, key: str | None = None) -> bytes
+decrypt_snapshot(ciphertext: bytes, *, key: str | None = None) -> SessionSnapshot
+read_native_artifact(root: Path, path: str) -> NativeArtifact
+validate_git_binding(binding: GitBinding) -> None
+canonical_repo_identity(repo_url: str) -> str
+prepare_worktree(local_repo: Path, destination: Path, binding: GitBinding) -> Path
+SnapshotError(code: str)  # .code and .message, safe constant messages only
+```
+
+Use `model_json_schema()` for JSON Schema, `model_validate_json()` and `model_dump_json()` for
+wire conversion. A valid synthetic metadata-only snapshot is:
+
+```json
+{"provider":"devin","external_session_id":"synthetic-hosted-session","provider_version":"hosted-v1","captured_at":"2026-10-07T19:00:00Z","git":null,"artifacts":[],"complete":true,"gaps":[],"schema_version":1,"source_hostname":"synthetic-host","source_active":false}
+```
+
+List records contain **no artifacts**; the hash below is illustrative, not a computed claim:
+
+```json
+{"id":"22222222-2222-4222-8222-222222222222","owner_user_id":"33333333-3333-4333-8333-333333333333","snapshot_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","metadata":{"provider":"devin","external_session_id":"synthetic-hosted-session","provider_version":"hosted-v1","captured_at":"2026-10-07T19:00:00Z","git":null,"complete":true,"gaps":[],"schema_version":1,"source_hostname":"synthetic-host","source_active":false},"created_at":"2026-10-07T19:01:00Z"}
+```
+
+Native snapshots additionally supply GitBinding and artifacts, each exactly
+`{"path":"<allowlisted-relative-path>","data_base64":"<native-bytes-base64>","sha256":"<computed-lower-case-hash>"}`.
+Angle-bracket placeholders are explanatory, **not valid fixture hashes/state**.
+
+## CONSTITUTION-equivalent checklist
+
+| Principle | How this project honors it |
+|---|---|
+| Async-first | Contracts are I/O-free; async integrations offload blocking filesystem/subprocess preparation. |
+| Tenant isolation | Employee identity/owner resolved server-side; shared/service tokens are not users. |
+| Observability | Audit identities/snapshot metadata only; safe constant errors, no native bytes. |
+| Reversibility | New fork directories/worktrees, immutable snapshots, no overwrite/auto-launch; explicit hosted exception. |
+
+## Tests / verification
+
+| Gate | How |
+|---|---|
+| Unit | Synthetic fixtures in `tests/test_session_models.py`, `tests/test_session_security.py`, `tests/test_session_workspace.py`: wire metadata/UTC/flags, fork/hosted launch, integrity/paths/schema/secrets/policies/limits, Grok checkpoints, encryption, no-follow reads, exact detached SHA, dirty isolation, no overwrite, hooks/filters. **Written but NOT RUN by foundation worker**, per instruction. |
+| Static | Assigned-file Ruff/format/compilation, docs checker, GitNexus `detect_changes`; actual outcomes reported separately, never assumed. |
+| Integration | Parent owns authoritative verification after integrated PR: identity/audit/storage enforcement and full native adapter dependencies/restore. |
+| E2E | No real provider operations, production-session reads, provision/deploy in this implementation; synthetic disposable native state/local repos only. |
+
+## Exit criteria
+
+- Complete validated native forks with supported dependencies; unsupported/incomplete state rejected.
+- Automatic employee capture and verified active employee-only pull/preparation, safely audited.
+- Dedicated-key encryption; repository files only in Git, immutable provenance and integrity.
+- Fresh exact-SHA workspace, own-account restore, visible dirty warnings and local launch consent.
+- Recipient-authorized Devin **SAME-HOSTED-SESSION**, never mislabeled as an independent fork.
+- Existing workbench context/memory/claims/evidence available alongside sessions in CLI.
+- Parent integrations and authoritative verification completed; static foundation checks alone are not shipment.
+
+## Open questions
+
+User-settled product/security decisions are not reopened. Integration must verify provider
+versions and full auxiliary/child dependencies before widening coverage. Rotation/retention
+are operational work, never a plaintext escape hatch. Remains in-progress until exit criteria pass.
+
+## References
+
+- [Official Grok session guide](https://docs.x.ai/build/features/sessions): native resume/fork,
+  persisted layout and authoritative updates.
+- [Pinned Grok source](https://github.com/xai-org/grok-build/tree/2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8):
+  `crates/codegen/xai-grok-shell/src/session/storage/mod.rs` (`SessionUpdateEnvelope`),
+  `session/persistence.rs` (`Summary`, chat-format version), `session/compaction.rs` (checkpoint path),
+  `extensions/notification.rs` (checkpoint shapes),
+  `crates/codegen/xai-grok-shared/src/session/info.rs` (`Info`),
+  `crates/codegen/xai-grok-sampling-types/src/conversation.rs` (`ConversationItem`).
+- Daemon `daemons/code-telemetry/internal/sources/sources.go` and `internal/parser/parser.go`,
+  commit `6465b3606d37cf80a52a48424ba728b7877dac32`: path/event context, **not native completeness proof**.
+- `src/neura/telemetry/redaction.py`: rejection predicate, never native-state redaction.
+- `docs/projects/000-template/spec.md`, `docs/projects/CLAUDE.md`: required template/router.
+- [Parent workflow](https://app.devin.ai/sessions/af5e1356760b4ba9910fe7a7adb6d9e1).
