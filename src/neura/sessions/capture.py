@@ -760,11 +760,12 @@ def _dependencies(session: NativeSession, files: tuple[NativeArtifact, ...]) -> 
                 raise SnapshotError("missing_dependency")
     elif session.provider == "grok":
         summary = _rows(next(a for a in files if a.path == session.path))[0]
+        chat = next((a for a in files if a.path.endswith("/chat_history.jsonl")), None)
+        if chat is None:
+            raise SnapshotError("missing_dependency")
         expected = summary.get("num_chat_messages")
-        if expected is not None:
-            chat = next((a for a in files if a.path.endswith("/chat_history.jsonl")), None)
-            if type(expected) is not int or chat is None or expected != len(_rows(chat)):
-                raise SnapshotError("incomplete_snapshot")
+        if expected is not None and (type(expected) is not int or expected != len(_rows(chat))):
+            raise SnapshotError("incomplete_snapshot")
 
 
 def capture_one(session: NativeSession, *, retries: int = 3) -> SessionSnapshot:

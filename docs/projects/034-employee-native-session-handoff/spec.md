@@ -88,8 +88,10 @@ native-history fork for Claude Code, Codex CLI or Grok Build, or explicitly labe
 | Ops | Dedicated Infisical `SESSION_STATE_ENCRYPTION_KEY`; fail closed | Parent service/deployment integration |
 | Local | New detached exact-SHA worktree from existing caller-supplied repository | `src/neura/sessions/workspace.py` |
 
-This foundation does not register routes, authorize employees, audit, schedule automatic capture,
-restore native files, obtain Devin authorization or execute providers. These remain exit criteria.
+The implementation registers employee REST routes and workbench MCP tools, encrypts immutable
+snapshots, audits cross-employee pulls, captures local native state automatically, restores exact
+Git state, and prepares provider-specific continuation. Launch remains an explicit local action;
+the server and MCP tools never execute a provider.
 
 ### Complete wire contracts
 
@@ -267,7 +269,7 @@ Angle-bracket placeholders are explanatory, **not valid fixture hashes/state**.
 
 | Gate | How |
 |---|---|
-| Unit | Synthetic fixtures in `tests/test_session_models.py`, `tests/test_session_security.py`, `tests/test_session_workspace.py`: wire metadata/UTC/flags, fork/hosted launch, integrity/paths/schema/secrets/policies/limits, Grok checkpoints, encryption, no-follow reads, exact detached SHA, dirty isolation, no overwrite, hooks/filters. **Written but NOT RUN by foundation worker**, per instruction. |
+| Unit | Synthetic fixtures cover wire metadata/UTC/flags, fork/hosted launch, integrity/paths/schema/secrets/policies/limits, Grok checkpoints, encryption, no-follow reads, exact detached SHA, dirty isolation, no overwrite, hooks/filters, capture/backfill, provider adapters, CLI, MCP and daemon supervision. |
 | Static | Assigned-file Ruff/format/compilation, docs checker, GitNexus `detect_changes`; actual outcomes reported separately, never assumed. |
 | Integration | Parent owns authoritative verification after integrated PR: identity/audit/storage enforcement and full native adapter dependencies/restore. |
 | E2E | No real provider operations, production-session reads, provision/deploy in this implementation; synthetic disposable native state/local repos only. |

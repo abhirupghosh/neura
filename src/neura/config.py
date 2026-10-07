@@ -355,6 +355,8 @@ class Settings(BaseSettings):
     CODEX_API_KEY: str = ""
     CODEX_TOKEN_ENCRYPTION_KEY: str = ""  # Fernet key for encrypting ChatGPT JWTs
 
+    SESSION_STATE_ENCRYPTION_KEY: str = ""
+
     # Devin
     DEVIN_TOKEN_ENCRYPTION_KEY: str = ""  # Fernet key for encrypting Devin API keys
 

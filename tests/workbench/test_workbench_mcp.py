@@ -79,6 +79,11 @@ def test_tool_surface_is_24(mcp: Any) -> None:
             "get_artifact",
             "search_transcripts",
             "get_session_digest",
+            "list_native_sessions",
+            "get_native_session",
+            "publish_native_snapshot",
+            "pull_native_session",
+            "prepare_native_session",
         ]
     )
 
@@ -98,6 +103,8 @@ def test_tools_use_spec_annotations(mcp: Any) -> None:
         "get_artifact",
         "search_transcripts",
         "get_session_digest",
+        "list_native_sessions",
+        "get_native_session",
     }
     for name, tool in tools.items():
         ann = tool.annotations

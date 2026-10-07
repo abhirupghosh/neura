@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from neura.sessions import workspace
 from neura.sessions.models import GitBinding
 from neura.sessions.security import SnapshotError
 from neura.sessions.workspace import prepare_worktree
@@ -17,6 +18,25 @@ def git(repo: Path, *args: str) -> str:
         text=True,
         check=True,
     ).stdout.strip()
+
+
+def test_git_process_ignores_external_configuration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", "/untrusted/config")
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "0")
+    monkeypatch.setenv("GIT_WORK_TREE", "/untrusted/worktree")
+    captured: dict = {}
+
+    def run(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess:
+        captured.update(kwargs)
+        return subprocess.CompletedProcess(argv, 0, "synthetic", "")
+
+    monkeypatch.setattr(workspace.subprocess, "run", run)
+    assert workspace._git(tmp_path, "rev-parse", "HEAD") == "synthetic"
+    assert captured["env"]["GIT_CONFIG_GLOBAL"] == "/dev/null"
+    assert captured["env"]["GIT_CONFIG_NOSYSTEM"] == "1"
+    assert "GIT_WORK_TREE" not in captured["env"]
 
 
 @pytest.fixture

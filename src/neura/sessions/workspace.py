@@ -27,7 +27,14 @@ def _absolute_path(path: Path, *, must_exist: bool) -> Path:
 
 def _git(repo: Path, *args: str, allowed_codes: tuple[int, ...] = (0,)) -> str:
     environment = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
-    environment.update({"GIT_TERMINAL_PROMPT": "0", "GIT_NO_LAZY_FETCH": "1"})
+    environment.update(
+        {
+            "GIT_TERMINAL_PROMPT": "0",
+            "GIT_NO_LAZY_FETCH": "1",
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": "/dev/null",
+        }
+    )
     try:
         result = subprocess.run(
             [
