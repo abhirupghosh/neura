@@ -1,0 +1,446 @@
+"""Isolated schemas on an explicitly selected local Postgres; never a remote DSN."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import hmac
+import importlib
+import os
+from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from urllib.parse import urlsplit
+from uuid import uuid4
+
+import asyncpg
+import pytest
+import pytest_asyncio
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
+from fastapi import FastAPI
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy.ext.asyncio import create_async_engine
+
+from neura.config import Settings
+from neura.db.connection import DatabasePool
+from neura.db.repositories.deployment_plane_repo import (
+    DeploymentPlaneRepository,
+    PlaneAccessDeniedError,
+    PlaneNotFoundError,
+    ReceiptConflictError,
+)
+from neura.deployment_plane.api import deployment_plane_router
+from neura.deployment_plane.models import (
+    DeploymentPlaneConfig,
+    ObservationInput,
+    ProducerIdentity,
+    ReleaseInput,
+    ReleaseManifest,
+)
+from neura.server.api_auth import get_rate_limiter
+
+DSN = os.environ.get("DEPLOYMENT_PLANE_TEST_DSN")
+pytestmark = pytest.mark.skipif(not DSN, reason="Set DEPLOYMENT_PLANE_TEST_DSN to local Postgres")
+OWNER = "owner"
+PROJECT = "project-a"
+
+
+def release_input(sha: str = "a" * 40) -> ReleaseInput:
+    return ReleaseInput(
+        name="candidate",
+        manifest=ReleaseManifest.model_validate(
+            {
+                "repositories": [{"repository": "acme/api", "commit_sha": sha}],
+                "services": [
+                    {
+                        "repository": "acme/api",
+                        "commit_sha": sha,
+                        "service": "api",
+                        "environment": "preprod",
+                    }
+                ],
+            }
+        ),
+    )
+
+
+def producer(actor: str = OWNER) -> ProducerIdentity:
+    return ProducerIdentity(
+        producer_id=f"operator:{actor}", trust="operator_reported", actor_user_id=actor
+    )
+
+
+def receipt(release, *, status="building", observed_at=None) -> ObservationInput:
+    return ObservationInput(
+        release_id=release.id,
+        target=release.manifest.services[0],
+        source_id="railway",
+        source_event_id="deploy-1",
+        observed_at=observed_at or datetime.now(UTC) - timedelta(seconds=2),
+        payload={
+            "kind": "deployment",
+            "deployment_id": "deploy-1",
+            "status": status,
+            "reported_commit_sha": "a" * 40,
+        },
+    )
+
+
+@pytest_asyncio.fixture
+async def db() -> AsyncIterator[DatabasePool]:
+    assert DSN
+    parsed = urlsplit(DSN)
+    if parsed.hostname not in {"localhost", "127.0.0.1", "::1"}:
+        pytest.fail("Deployment-plane tests refuse remote databases")
+    schema = "plane_test_" + uuid4().hex
+    plain = DSN.replace("postgresql+asyncpg://", "postgresql://", 1)
+    admin = await asyncpg.connect(plain)
+    await admin.execute(f'CREATE SCHEMA "{schema}"')
+    engine = create_async_engine(
+        plain.replace("postgresql://", "postgresql+asyncpg://", 1),
+        connect_args={"server_settings": {"search_path": schema}},
+    )
+    pool = DatabasePool()
+    try:
+        await admin.execute(f'SET search_path TO "{schema}"')
+        await admin.execute("""
+            CREATE TABLE projects (project_id varchar(36) PRIMARY KEY);
+            CREATE TABLE users (
+                id varchar(36) PRIMARY KEY, email text UNIQUE, name text DEFAULT 'Test',
+                password_hash text DEFAULT 'unused', api_token text UNIQUE,
+                role text DEFAULT 'viewer', agent_slot text, is_active boolean DEFAULT true,
+                auth_user_id text, created_at timestamp DEFAULT now(),
+                updated_at timestamp DEFAULT now());
+            CREATE TABLE user_api_tokens (
+                id UUID PRIMARY KEY, user_id varchar(36) REFERENCES users(id),
+                token_hash text UNIQUE, revoked_at timestamptz, last_used_at timestamptz);
+            CREATE TABLE project_members (
+                project_id varchar(36) REFERENCES projects(project_id),
+                user_id varchar(36) REFERENCES users(id), role text,
+                PRIMARY KEY(project_id,user_id));
+            INSERT INTO projects VALUES ('project-a'),('project-b');
+            INSERT INTO users (id,email,api_token,role) VALUES
+                ('owner','owner@example.test','owner-token','viewer'),
+                ('viewer','viewer@example.test','viewer-token','viewer'),
+                ('editor','editor@example.test','editor-token','viewer'),
+                ('admin','admin@example.test','admin-token','admin'),
+                ('outsider','outsider@example.test','outsider-token','admin');
+            INSERT INTO project_members VALUES
+                ('project-a','owner','owner'),('project-a','viewer','viewer'),
+                ('project-a','editor','editor'),('project-a','admin','viewer'),
+                ('project-b','owner','owner');
+        """)
+        migration = importlib.import_module("neura.db.migrations.versions.080_deployment_plane")
+
+        def upgrade(conn):
+            with Operations.context(MigrationContext.configure(conn)):
+                migration.upgrade()
+
+        async with engine.begin() as conn:
+            await conn.run_sync(upgrade)
+        pool._pool = await asyncpg.create_pool(
+            plain, min_size=1, max_size=5, server_settings={"search_path": schema}
+        )
+        yield pool
+    finally:
+        await pool.disconnect()
+        await engine.dispose()
+        await admin.execute(f'DROP SCHEMA "{schema}" CASCADE')
+        await admin.close()
+
+
+async def test_sql_identity_duplicates_conflicts_and_append_only(db):
+    repo = DeploymentPlaneRepository(db)
+    release = await repo.create_release(PROJECT, OWNER, release_input())
+    copies = await asyncio.gather(
+        *(repo.create_release(PROJECT, OWNER, release_input()) for _ in range(3))
+    )
+    assert all(item.id == release.id for item in copies)
+    obs = receipt(release)
+    copies = await asyncio.gather(
+        *(repo.append_observation(PROJECT, OWNER, obs, producer=producer()) for _ in range(3))
+    )
+    assert len({item.id for item in copies}) == 1
+    with pytest.raises(ReceiptConflictError):
+        await repo.append_observation(
+            PROJECT,
+            OWNER,
+            receipt(release, status="success", observed_at=obs.observed_at),
+            producer=producer(),
+        )
+    later = await repo.append_observation(
+        PROJECT,
+        OWNER,
+        receipt(release, status="success", observed_at=obs.observed_at + timedelta(seconds=1)),
+        producer=producer(),
+    )
+    assert later.id != copies[0].id
+    assert len((await repo.list_observations(PROJECT, OWNER)).items) == 2
+    for table in ("observations", "releases", "configs", "targets"):
+        if table == "configs":
+            await repo.append_config(PROJECT, OWNER, DeploymentPlaneConfig())
+        with pytest.raises(asyncpg.RaiseError, match="immutable"):
+            await db.execute(f"DELETE FROM deployment_plane_{table}")
+    with pytest.raises(asyncpg.RaiseError, match="immutable"):
+        await db.execute("UPDATE deployment_plane_observations SET trust = 'derived'")
+    assert await repo.prune_expired(PROJECT, OWNER) == 0
+
+
+async def test_sql_idor_membership_admin_and_exact_target(db):
+    repo = DeploymentPlaneRepository(db)
+    release = await repo.create_release(PROJECT, OWNER, release_input())
+    for actor in ("viewer", "editor", "outsider"):
+        with pytest.raises(PlaneAccessDeniedError):
+            await repo.create_release(PROJECT, actor, release_input("b" * 40))
+    await repo.append_config(PROJECT, "admin", DeploymentPlaneConfig())
+    assert (await repo.get_release(PROJECT, "viewer", release.id)).id == release.id
+    with pytest.raises(PlaneAccessDeniedError):
+        await repo.list_releases(PROJECT, "outsider")
+    with pytest.raises(PlaneNotFoundError):
+        await repo.get_release("project-b", OWNER, release.id)
+    with pytest.raises(PlaneNotFoundError):
+        await repo.append_observation("project-b", OWNER, receipt(release), producer=producer())
+    altered = receipt(release).model_dump()
+    altered["target"]["service"] = "other"
+    with pytest.raises(ValueError, match="exact release"):
+        await repo.append_observation(
+            PROJECT, OWNER, ObservationInput.model_validate(altered), producer=producer()
+        )
+    with pytest.raises(PlaneAccessDeniedError):
+        await repo.append_observation(PROJECT, OWNER, receipt(release), producer=producer("admin"))
+    await db.execute("UPDATE users SET is_active = FALSE WHERE id = 'owner'")
+    with pytest.raises(PlaneAccessDeniedError):
+        await repo.list_releases(PROJECT, OWNER)
+
+
+async def test_sql_temporal_reads_keyset_and_config_history(db):
+    repo = DeploymentPlaneRepository(db)
+    release = await repo.create_release(PROJECT, OWNER, release_input())
+    observed = datetime.now(UTC) - timedelta(days=2)
+    before_ingest = datetime.now(UTC) - timedelta(seconds=1)
+    one = await repo.append_observation(
+        PROJECT, OWNER, receipt(release, observed_at=observed), producer=producer()
+    )
+    two = await repo.append_observation(
+        PROJECT,
+        OWNER,
+        receipt(release, status="success", observed_at=observed + timedelta(days=1)),
+        producer=producer(),
+    )
+    assert not (await repo.list_observations(PROJECT, OWNER, known_at=before_ingest)).items
+    page = await repo.list_observations(PROJECT, OWNER, as_of=observed)
+    assert [o.id for o in page.items] == [one.id]
+    page = await repo.list_observations(PROJECT, OWNER, limit=1)
+    assert page.items[0].id == two.id and page.next_before
+    page = await repo.list_observations(PROJECT, OWNER, limit=1, before=page.next_before)
+    assert page.items[0].id == one.id and page.next_before is None
+    first = await repo.append_config(PROJECT, OWNER, DeploymentPlaneConfig(freshness_seconds=600))
+    await repo.append_config(PROJECT, OWNER, DeploymentPlaneConfig(freshness_seconds=1200))
+    assert (await repo.get_config(PROJECT, OWNER, known_at=first.ingested_at)).id == first.id
+    assert (await repo.get_config("project-b", OWNER)).config.collection_enabled is False
+    assert not (await repo.list_releases("project-b", OWNER)).items
+    assert one.receipt.observed_at == observed
+
+
+@pytest_asyncio.fixture
+async def client(db, monkeypatch):
+    settings = Settings(
+        _env_file=None,
+        GITHUB_WEBHOOK_SECRET="test",
+        API_AUTH_TOKEN="shared-token",
+        PROXY_IDENTITY_SIGNING_KEY="dedicated-key",
+    )
+    monkeypatch.setattr("neura.deployment_plane.api.get_settings", lambda: settings)
+    get_rate_limiter().reset()
+    app = FastAPI()
+    app.state.ctx = SimpleNamespace(db_pool=db)
+    app.include_router(deployment_plane_router)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as http:
+        yield http
+
+
+def auth(actor="owner"):
+    return {"Authorization": f"Bearer {actor}-token"}
+
+
+def path(project=PROJECT):
+    return f"/api/projects/{project}/deployment-plane"
+
+
+async def test_api_auth_idor_and_untrusted_receipts(client):
+    for headers in ({}, {"Authorization": "Bearer shared-token"}, auth("outsider")):
+        res = await client.get(path() + "/releases", headers=headers)
+        assert res.status_code in (401, 404)
+    signed = {
+        "Authorization": "Bearer shared-token",
+        "x-user-id": "owner",
+        "x-user-id-signature": hmac.new(b"dedicated-key", b"owner", "sha256").hexdigest(),
+    }
+    assert (await client.get(path() + "/config", headers=signed)).status_code == 200
+    signed["x-user-id-signature"] = hmac.new(b"shared-token", b"owner", "sha256").hexdigest()
+    assert (await client.get(path() + "/config", headers=signed)).status_code == 401
+    res = await client.post(
+        path() + "/releases", headers=auth(), json=release_input().model_dump(mode="json")
+    )
+    assert res.status_code == 201, res.text
+    release = res.json()
+    assert (
+        await client.get(path("project-b") + "/releases/" + release["id"], headers=auth())
+    ).status_code == 404
+    assert (
+        await client.post(
+            path() + "/releases",
+            headers=auth("editor"),
+            json=release_input("b" * 40).model_dump(mode="json"),
+        )
+    ).status_code == 404
+    body = {
+        "release_id": release["id"],
+        "target": release["manifest"]["services"][0],
+        "source_id": "railway",
+        "source_event_id": "deploy-1",
+        "observed_at": datetime.now(UTC).isoformat(),
+        "payload": {"kind": "deployment", "deployment_id": "deploy-1", "status": "success"},
+    }
+    res = await client.post(path() + "/observations", headers=auth(), json=body)
+    assert res.status_code == 201, res.text
+    assert res.json()["producer"]["trust"] == "operator_reported"
+    assert (
+        await client.post(
+            path() + "/observations",
+            headers=auth(),
+            json=body | {"trust": "provider_authenticated"},
+        )
+    ).status_code == 422
+    res = await client.get(path() + "/releases/" + release["id"], headers=auth())
+    assert res.json()["readiness"] == "unknown"
+    assert (await client.get(path() + "/observations?limit=101", headers=auth())).status_code == 422
+    assert (
+        await client.put(path() + "/config", headers=auth(), content=b"x" * 65537)
+    ).status_code == 413
+
+
+async def test_api_revoked_tokens_and_role_headers_cannot_elevate(client, db):
+    await db.execute(
+        "INSERT INTO user_api_tokens (id,user_id,token_hash,revoked_at) "
+        "VALUES (%s,'owner',%s,now())",
+        (uuid4(), hashlib.sha256(b"owner-token").hexdigest()),
+    )
+    assert (await client.get(path() + "/config", headers=auth())).status_code == 401
+    assert (
+        await client.put(
+            path() + "/config", headers=auth("viewer") | {"x-user-role": "admin"}, json={}
+        )
+    ).status_code == 404
+
+
+async def test_empty_snapshot_is_unknown_and_shared_key_fallback_is_rejected(client, monkeypatch):
+    res = await client.get(path("project-b") + "/snapshot", headers=auth())
+    assert res.status_code == 200, res.text
+    assert res.json()["releases"]["items"] == []
+    assert res.json()["observations"]["items"] == []
+    assert res.json()["readiness"] == "unknown"
+    assert res.json()["dependency_coverage"] == "unknown"
+    settings = Settings(
+        _env_file=None,
+        GITHUB_WEBHOOK_SECRET="test",
+        API_AUTH_TOKEN="shared-token",
+        PROXY_IDENTITY_SIGNING_KEY="shared-token",
+    )
+    monkeypatch.setattr("neura.deployment_plane.api.get_settings", lambda: settings)
+    headers = {
+        "Authorization": "Bearer shared-token",
+        "x-user-id": "owner",
+        "x-user-id-signature": hmac.new(b"shared-token", b"owner", "sha256").hexdigest(),
+    }
+    assert (await client.get(path() + "/config", headers=headers)).status_code == 401
+
+
+async def test_shadow_references_and_sql_fk_are_exactly_project_bound(db):
+    repo = DeploymentPlaneRepository(db)
+    release_a = await repo.create_release(PROJECT, OWNER, release_input())
+    release_b = await repo.create_release("project-b", OWNER, release_input())
+    other = await repo.append_observation(
+        "project-b", OWNER, receipt(release_b), producer=producer()
+    )
+    shadow = ObservationInput(
+        release_id=release_a.id,
+        target=release_a.manifest.services[0],
+        source_id="policy",
+        source_event_id="rule-1",
+        observed_at=datetime.now(UTC),
+        payload={
+            "kind": "shadow",
+            "policy_id": "candidate",
+            "verdict": "insufficient",
+            "rules": [
+                {
+                    "rule_id": "ci",
+                    "verdict": "insufficient",
+                    "reason_code": "missing",
+                    "evidence_ids": [other.id],
+                }
+            ],
+        },
+    )
+    with pytest.raises(ValueError, match="exact release target"):
+        await repo.append_observation(PROJECT, OWNER, shadow, producer=producer())
+    with pytest.raises(asyncpg.ForeignKeyViolationError):
+        await db.execute(
+            "INSERT INTO deployment_plane_targets "
+            "(project_id,release_id,repository,commit_sha,environment,service) "
+            "VALUES ('project-b',%s,'acme/api',%s,'preprod','api')",
+            (release_a.id, "a" * 40),
+        )
+    with pytest.raises(asyncpg.CheckViolationError):
+        await db.execute(
+            "INSERT INTO deployment_plane_targets "
+            "(project_id,release_id,repository,commit_sha,environment,service) "
+            "VALUES ('project-a',%s,'acme/api','abc123','preprod','other')",
+            (release_a.id,),
+        )
+
+
+async def test_migration_downgrade_reupgrade_and_expired_only_retention(db):
+    repo = DeploymentPlaneRepository(db)
+    release = await repo.create_release(PROJECT, OWNER, release_input())
+    original = await repo.append_observation(PROJECT, OWNER, receipt(release), producer=producer())
+    await db.execute(
+        "INSERT INTO deployment_plane_observations "
+        "(id,project_id,release_id,repository,commit_sha,environment,service,kind,source_id,"
+        "source_event_id,producer_id,trust,actor_user_id,observed_at,ingested_at,expires_at,"
+        "payload,idempotency_key,content_hash) "
+        "SELECT %s,project_id,release_id,repository,commit_sha,"
+        "environment,service,kind,source_id,source_event_id,producer_id,trust,actor_user_id,"
+        "now()-interval '100 days',now()-interval '100 days',now()-interval '10 days',"
+        "payload,%s,content_hash FROM deployment_plane_observations WHERE id = %s",
+        (uuid4(), "f" * 64, original.id),
+    )
+    assert len((await repo.list_observations(PROJECT, OWNER)).items) == 1
+    assert await repo.prune_expired(PROJECT, OWNER) == 1
+    assert len((await repo.list_observations(PROJECT, OWNER)).items) == 1
+    migration = importlib.import_module("neura.db.migrations.versions.080_deployment_plane")
+    async with db.pool.acquire() as conn:
+
+        class Recorder:
+            @staticmethod
+            def execute(query):
+                statements.append(str(query))
+
+        statements = []
+        from unittest.mock import patch
+
+        with patch.object(migration, "op", Recorder):
+            migration.downgrade()
+        async with conn.transaction():
+            for statement in statements:
+                await conn.execute(statement)
+        assert await conn.fetchval("SELECT to_regclass('deployment_plane_releases')") is None
+        statements.clear()
+        with patch.object(migration, "op", Recorder):
+            migration.upgrade()
+        async with conn.transaction():
+            for statement in statements:
+                await conn.execute(statement)
+        assert await conn.fetchval("SELECT to_regclass('deployment_plane_releases')") is not None
