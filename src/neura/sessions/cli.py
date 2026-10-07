@@ -253,12 +253,13 @@ def _poll(client: SessionClient, seen: set[str], *, watch: bool) -> dict[str, in
     counters = {"uploaded": 0, "skipped": 0, "failed": 0}
 
     def on_gap(gap: Any) -> None:
-        counters["skipped"] += 1
+        provider = getattr(gap, "provider", "unknown")
+        code = getattr(gap, "code", "capture_gap")
+        if (provider, code) != ("devin", "hosted_unavailable"):
+            counters["skipped"] += 1
         if not watch:
             from neura.telemetry.redaction import redact
 
-            provider = getattr(gap, "provider", "unknown")
-            code = getattr(gap, "code", "capture_gap")
             if provider not in {"claude", "codex", "grok", "devin"}:
                 provider = "unknown"
             if (
