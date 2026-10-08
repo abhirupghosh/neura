@@ -50,10 +50,21 @@ changelog:
 
 Main application DB, advisory read surfaces and local evidence writes only. This
 procedure authorizes **no** deployment, promotion, rollback, production migration,
-feature mutation, human-account canary or business write. No collector/cron is
-registered. `DEPLOYMENT_PLANE_COLLECTION_ENABLED=false`, project collection false,
+feature mutation, human-account canary or business write. `deployment_evidence` is
+registered in the existing automation runner; no active schedule is installed.
+`DEPLOYMENT_PLANE_COLLECTION_ENABLED=false`, project collection false,
 and canary schedules false are the defaults. Production identity, isolated fixture,
 cadence and thresholds still require approval; references alone do not enable runs.
+`DEPLOYMENT_PLANE_EXECUTION_GRANTS` is an empty-default, typed process allowlist,
+not an owner-editable binding. Before credential access or network execution it
+must bind the exact project, stored actor and action: canary registration plus the
+complete definition and digest (identity, fixture, credential references, origins
+and topology); GitHub integration ID/config digest, repository, account and exact
+installation; Railway integration ID/config digest, exact partition and token
+reference/kind. Policy automation also needs a registration-bound grant. Grant
+definitions contain references only, never secret values. Changed bindings or
+definitions require fresh operator approval; all existing process/project gates
+still apply. Direct trusted in-process collectors remain separate from automation.
 
 ## Alert / signal
 

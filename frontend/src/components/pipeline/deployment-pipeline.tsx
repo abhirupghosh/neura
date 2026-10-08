@@ -192,6 +192,7 @@ export function DeploymentPipeline({ projectId }: { projectId: string }) {
     now: clock,
     freshnessSeconds: config?.freshness_seconds ?? 900,
     complete: history.complete,
+    assessments: assessments.rows,
   };
   const targets =
     release?.manifest.services.filter(

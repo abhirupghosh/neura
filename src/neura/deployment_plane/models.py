@@ -177,6 +177,10 @@ class RuntimeVersionPayload(PlaneModel):
     duration_ms: int | None = Field(default=None, ge=0, le=120000)
 
 
+def runtime_http_failed(payload: RuntimeVersionPayload) -> bool:
+    return payload.http_status is not None and not 200 <= payload.http_status < 300
+
+
 class CanaryStep(PlaneModel):
     step: Literal["sign_in", "feed_tickets", "fixture_ticket"]
     verdict: Verdict

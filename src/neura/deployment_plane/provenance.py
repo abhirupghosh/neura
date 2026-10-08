@@ -9,6 +9,7 @@ from uuid import UUID, uuid4
 
 from pydantic import AwareDatetime, Field, model_validator
 
+from neura.db.repositories.base import _AsyncpgCursorAdapter
 from neura.db.repositories.deployment_plane_repo import (
     DeploymentPlaneRepository,
     PlaneNotFoundError,
@@ -27,6 +28,7 @@ from neura.deployment_plane.models import (
     Digest,
     Identifier,
     ObservationInput,
+    ObservationRecord,
     PlaneModel,
     ProducerIdentity,
     RuleResult,
@@ -114,6 +116,12 @@ class EvaluationInput(PlaneModel):
     registration_id: UUID
     evaluated_at: AwareDatetime | None = None
     known_at: AwareDatetime | None = None
+
+    @model_validator(mode="after")
+    def ordered_boundaries(self) -> EvaluationInput:
+        if self.evaluated_at and self.known_at and self.known_at > self.evaluated_at:
+            raise ValueError("Knowledge boundary cannot exceed evaluation time")
+        return self
 
 
 def _registration(row: dict) -> RegistrationRecord:
@@ -219,6 +227,8 @@ class DeploymentProvenanceRepository(DeploymentPlaneRepository):
         await self.authorize(project_id, actor, write=True)
         evaluated = _time(value.evaluated_at)
         known = _time(value.known_at or evaluated)
+        if known > evaluated:
+            raise ValueError("Knowledge boundary cannot exceed evaluation time")
         if max(evaluated, known) > datetime.now(UTC):
             raise ValueError("Cannot assess future evidence")
         registration = await self.get_registration(
@@ -259,6 +269,23 @@ class DeploymentProvenanceRepository(DeploymentPlaneRepository):
         if len(content.encode()) > 900000:
             raise ValueError("Assessment exceeds storage budget")
         digest = hashlib.sha256(content.encode()).hexdigest()
+        async with self._transaction() as (_, cursor):
+            transaction = _TransactionalProvenanceRepository(self._db, cursor)
+            return await transaction._persist_assessment(
+                project_id, actor, release_id, registration, result, observations, digest
+            )
+
+    async def _persist_assessment(
+        self,
+        project_id: str,
+        actor: str,
+        release_id: UUID,
+        registration: RegistrationRecord,
+        result: PolicyAssessment,
+        observations: list[ObservationRecord],
+        digest: str,
+    ) -> AssessmentRecord:
+        evaluated, known = result.evaluated_at, result.known_at
         rows = await self._execute(
             "INSERT INTO deployment_plane_assessments "
             "(id,project_id,release_id,registration_id,assessment,digest,created_by) "
@@ -366,3 +393,15 @@ class DeploymentProvenanceRepository(DeploymentPlaneRepository):
             items=tuple(_assessment(row) for row in rows[:limit]),
             next_before=rows[limit - 1]["seq"] if len(rows) > limit else None,
         )
+
+
+class _TransactionalProvenanceRepository(DeploymentProvenanceRepository):
+    """Reuse receipt validation/idempotency on the aggregate's SQL transaction."""
+
+    def __init__(self, db, cursor: _AsyncpgCursorAdapter):
+        super().__init__(db)
+        self._cursor = cursor
+
+    async def _execute(self, query: str, args: tuple = ()) -> list[dict]:
+        await self._cursor.execute(query, args)
+        return await self._cursor.fetchall()

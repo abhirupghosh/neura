@@ -87,6 +87,225 @@ const options = {
   complete: true,
 };
 
+function runtimeObservation(
+  endpoint = "https://api.example.com/version",
+  sha: string | null = target.commit_sha,
+  status: number | null = 200,
+  secondsAgo = 1,
+): ObservationRecord {
+  const time = new Date(now - secondsAgo * 1000).toISOString();
+  const row = observation(
+    {
+      kind: "runtime_version",
+      endpoint,
+      readiness: "ready",
+      observed_commit_sha: sha,
+      http_status: status,
+      duration_ms: 10,
+    },
+    {
+      id: `${endpoint}-${secondsAgo}`,
+      ingested_at: time,
+      producer: {
+        producer_id: "probe",
+        trust: "runtime_probe",
+        actor_user_id: "u1",
+      },
+    },
+  );
+  return {
+    ...row,
+    receipt: { ...row.receipt, source_id: "runtime", observed_at: time },
+  };
+}
+
+describe("runtime failure and endpoint partition regressions", () => {
+  afterEach(() => vi.unstubAllGlobals());
+  it.each(["503", "mismatch", "disagreement", "matching", "non-http"])(
+    "keeps %s semantics after strict ledger parsing",
+    async (scenario) => {
+      const rows =
+        scenario === "disagreement"
+          ? [
+              runtimeObservation(),
+              runtimeObservation(
+                "https://worker.example.com/version",
+                "b".repeat(40),
+                200,
+                2,
+              ),
+            ]
+          : [
+              runtimeObservation(
+                undefined,
+                scenario === "mismatch" ? "b".repeat(40) : target.commit_sha,
+                scenario === "503" ? 503 : scenario === "non-http" ? null : 200,
+              ),
+            ];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(
+          async () =>
+            new Response(JSON.stringify({ items: rows, next_before: null })),
+        ),
+      );
+      const parsed = (await getPlaneHistory("p1", release.id, {})).items;
+      expect(parsed).toHaveLength(rows.length);
+      const summary = releaseRuntimeAssessment(
+        release,
+        "production",
+        parsed,
+        options,
+      );
+      if (scenario === "503")
+        expect(summary.label).toBe("Not-ready runtime response observed");
+      else if (scenario === "mismatch" || scenario === "disagreement")
+        expect(summary.state).toBe("conflicting");
+      else
+        expect(summary.label).toBe("Ready responses · exact commits observed");
+    },
+  );
+  it.each([100, 199, 300, 401, 503, 599])(
+    "never projects HTTP %i as ready",
+    (status) => {
+      const row = runtimeObservation(undefined, target.commit_sha, status);
+      const summary = releaseRuntimeAssessment(
+        release,
+        "production",
+        [row],
+        options,
+      );
+      expect(summary.label).toBe("Not-ready runtime response observed");
+      expect(evidenceState([row], "runtime_version", options).reason).toContain(
+        "HTTP",
+      );
+    },
+  );
+  it.each([200, 204, 299, null])(
+    "preserves supported HTTP/non-HTTP readiness %s",
+    (status) => {
+      const row = runtimeObservation(undefined, target.commit_sha, status);
+      expect(
+        releaseRuntimeAssessment(release, "production", [row], options).label,
+      ).toBe("Ready responses · exact commits observed");
+    },
+  );
+  it("retains fresh unequal-timestamp endpoint disagreements in either input order", () => {
+    const rows = [
+      runtimeObservation(),
+      runtimeObservation(
+        "https://worker.example.com/version",
+        "b".repeat(40),
+        200,
+        2,
+      ),
+    ];
+    for (const ordered of [rows, [...rows].reverse()]) {
+      expect(evidenceState(ordered, "runtime_version", options)).toMatchObject({
+        state: "conflicting",
+        records: expect.arrayContaining(rows),
+      });
+      expect(
+        releaseRuntimeAssessment(release, "production", ordered, options).state,
+      ).toBe("conflicting");
+    }
+  });
+  it("does not treat different matching endpoints as same-time conflicting facts", () => {
+    const rows = [
+      runtimeObservation(),
+      runtimeObservation("https://worker.example.com/version"),
+    ];
+    expect(evidenceState(rows, "runtime_version", options)).toMatchObject({
+      state: "observed",
+      records: expect.arrayContaining(rows),
+    });
+  });
+  it("does not supersede another source at the same endpoint", () => {
+    const older = runtimeObservation(undefined, "b".repeat(40), 200, 2);
+    older.receipt.source_id = "runtime-other";
+    expect(
+      evidenceState([runtimeObservation(), older], "runtime_version", options)
+        .state,
+    ).toBe("conflicting");
+  });
+  it("supersedes older facts only within the same endpoint/source partition", () => {
+    const older = runtimeObservation(undefined, "b".repeat(40), 200, 2);
+    expect(
+      evidenceState([older, runtimeObservation()], "runtime_version", options)
+        .state,
+    ).toBe("observed");
+  });
+  it.each(["stale", "future", "late", "expired", "untrusted"])(
+    "excludes %s rows from active conflicts",
+    (kind) => {
+      const other = runtimeObservation(
+        "https://worker.example.com/version",
+        "b".repeat(40),
+        200,
+        kind === "stale" ? 1000 : 2,
+      );
+      if (kind === "future")
+        other.receipt.observed_at = new Date(now + 1000).toISOString();
+      if (kind === "late")
+        other.ingested_at = new Date(now + 1000).toISOString();
+      if (kind === "expired") other.expires_at = new Date(now).toISOString();
+      if (kind === "untrusted") other.producer.trust = "operator_reported";
+      expect(
+        releaseRuntimeAssessment(
+          release,
+          "production",
+          [runtimeObservation(), other],
+          options,
+        ).label,
+      ).toBe("Ready responses · exact commits observed");
+    },
+  );
+  it("uses historical visibility before same-endpoint supersession", () => {
+    const older = runtimeObservation(undefined, "b".repeat(40), 200, 2);
+    const newer = runtimeObservation();
+    expect(
+      evidenceState([older, newer], "runtime_version", {
+        ...options,
+        asOf: now - 1500,
+      }).state,
+    ).toBe("conflicting");
+  });
+  it("retains an explicit HTTP failure at a fresh different endpoint", () => {
+    const older = runtimeObservation(
+      "https://worker.example.com/version",
+      target.commit_sha,
+      503,
+      2,
+    );
+    expect(
+      releaseRuntimeAssessment(
+        release,
+        "production",
+        [runtimeObservation(), older],
+        options,
+      ).label,
+    ).toBe("Not-ready runtime response observed");
+    expect(
+      evidenceState([runtimeObservation(), older], "runtime_version", options)
+        .label,
+    ).toBe("Runtime HTTP failure");
+  });
+  it("never manufactures ready acceptance from an entirely stale or untrusted set", () => {
+    expect(
+      evidenceState(
+        [runtimeObservation(undefined, "b".repeat(40), 200, 1000)],
+        "runtime_version",
+        options,
+      ).state,
+    ).toBe("stale");
+    const row = runtimeObservation();
+    row.producer.trust = "operator_reported";
+    expect(evidenceState([row], "runtime_version", options).state).toBe(
+      "insufficient",
+    );
+  });
+});
+
 describe("durable aggregate and same-run contracts", () => {
   const stored = {
     id: "assessment-1",
@@ -114,6 +333,94 @@ describe("durable aggregate and same-run contracts", () => {
       services: [{ target, decision: "would_allow" }],
     },
   };
+  it("preserves parent insufficiency instead of allowing a passing target shadow", async () => {
+    const parent = {
+      ...stored,
+      assessment: { ...stored.assessment, decision: "insufficient_evidence" },
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify({
+              items: [parent],
+              next_before: null,
+            }),
+          ),
+      ),
+    );
+    const assessments = (await getPlaneAssessments("p1", release, {})).items;
+    const row = observation(
+      {
+        kind: "shadow",
+        policy_id: "safety",
+        policy_version: "v1",
+        policy_digest: stored.assessment.policy.digest,
+        policy_registration_id: stored.registration_id,
+        assessment_id: stored.id,
+        input_digest: stored.assessment.input_digest,
+        evaluated_at: stored.assessment.evaluated_at,
+        known_at: stored.assessment.known_at,
+        verdict: "pass",
+        shadow_only: true,
+        rules: [
+          {
+            rule_id: "ci",
+            verdict: "pass",
+            reason_code: "ci_passed",
+            evidence_ids: ["o1"],
+          },
+        ],
+      },
+      {
+        id: "shadow1",
+        producer: {
+          producer_id: "policy",
+          trust: "derived",
+          actor_user_id: "u1",
+        },
+      },
+    );
+    expect(
+      evidenceState([row, observation()], "shadow", { ...options, assessments })
+        .state,
+    ).toBe("insufficient");
+    expect(evidenceState([row, observation()], "shadow", options).state).toBe(
+      "insufficient",
+    );
+    assessments[0].assessment.decision = "would_allow";
+    expect(
+      evidenceState([row, observation()], "shadow", { ...options, assessments })
+        .state,
+    ).toBe("observed");
+    for (const invalid of [
+      { ...assessments[0], project_id: "other" },
+      { ...assessments[0], registration_id: "other" },
+      { ...assessments[0], ingested_at: "2030-01-01T00:00:00Z" },
+      {
+        ...assessments[0],
+        assessment: {
+          ...assessments[0].assessment,
+          input_digest: "c".repeat(64),
+        },
+      },
+      {
+        ...assessments[0],
+        assessment: {
+          ...assessments[0].assessment,
+          services: [{ target, decision: "insufficient_evidence" }],
+        },
+      },
+    ]) {
+      expect(
+        evidenceState([row, observation()], "shadow", {
+          ...options,
+          assessments: [invalid],
+        }).state,
+      ).toBe("insufficient");
+    }
+  });
   it("reads bounded project/release/temporal assessment pages and preserves cursor", async () => {
     const fetcher = vi.fn(async (path: string, options: RequestInit) => {
       const url = new URL(path, "https://neura.example");

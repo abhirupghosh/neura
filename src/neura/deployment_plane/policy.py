@@ -28,6 +28,7 @@ from neura.deployment_plane.models import (
     SafeURL,
     Verdict,
     canonical_json,
+    runtime_http_failed,
 )
 
 Decision = Literal["would_allow", "would_block", "insufficient_evidence"]
@@ -449,6 +450,14 @@ def _runtime_rule(
             "conflicting",
             "runtime_rollout_disagreement",
             "Runtime responses disagree on the active full commit.",
+            checked,
+        )
+    if any(runtime_http_failed(payload) for payload in payloads):
+        return _rule(
+            "runtime",
+            "fail",
+            "runtime_http_failure",
+            "Runtime HTTP response is not successful.",
             checked,
         )
     if any(payload.readiness == "not_ready" for payload in payloads):
@@ -1065,7 +1074,7 @@ def evaluate_release(
         }
         requirements = {s.service: s for s in parsed.services}
         valid_binding = (
-            release_valid
+            release.manifest.digest() == release.manifest_hash
             and parsed.project_id == release.project_id
             and targets.keys() == requirements.keys()
             and all(
@@ -1102,6 +1111,15 @@ def evaluate_release(
                 )
                 for config in sorted(parsed.services, key=lambda s: s.service)
             )
+    services = tuple(
+        service.model_copy(
+            update={
+                "rules": tuple(rules) + service.rules,
+                "decision": _decision(rules + list(service.rules)),
+            }
+        )
+        for service in services
+    )
     all_rules = rules + [rule for service in services for rule in service.rules]
     provenance = (
         None

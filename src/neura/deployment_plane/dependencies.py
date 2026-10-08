@@ -34,6 +34,7 @@ from neura.deployment_plane.models import (
     RuntimeVersionPayload,
     SafeURL,
     canonical_json,
+    runtime_http_failed,
 )
 
 ProjectID = Annotated[str, Field(min_length=1, max_length=36)]
@@ -439,7 +440,7 @@ def _combine(states: Sequence[EvidenceState]) -> EvidenceState:
 def _dependency_signature(row: ObservationRecord) -> object:
     payload = row.receipt.payload
     if isinstance(payload, RuntimeVersionPayload):
-        http_ready = payload.http_status is not None and 200 <= payload.http_status < 300
+        http_ready = payload.http_status is not None and not runtime_http_failed(payload)
         return [payload.readiness, payload.observed_commit_sha, http_ready]
     assert isinstance(payload, DependencyPayload)
     return [payload.availability, payload.observed_version, payload.version_source]
@@ -484,7 +485,7 @@ def _dependency_source_state(
         passed = (
             payload.readiness == "ready"
             and payload.observed_commit_sha == spec.identity.target.commit_sha
-            and 200 <= payload.http_status < 300
+            and not runtime_http_failed(payload)
         )
         return EvidenceState(
             verdict="pass" if passed else "fail",

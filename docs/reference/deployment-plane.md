@@ -274,6 +274,13 @@ production gate. Do not infer external dependency completeness from service succ
    and automation input `operator_enabled` gates. All default false. Canary additionally
    requires process `DEPLOYMENT_PLANE_CANARY_ENABLED`, schedule configuration and an
    immutable canary registration whose identity/fixture match that configuration.
+   Execution additionally requires `DEPLOYMENT_PLANE_EXECUTION_GRANTS`, an empty-default
+   typed process allowlist binding project, stored actor and action. Canary grants
+   pin registration and the complete definition/digest, including identity, fixture,
+   credential references, origins and topology. Provider grants pin integration
+   ID/config digest; GitHub pins account, installation and repository; Railway pins
+   the exact partition and credential reference/kind. Owner bindings and input opt-ins
+   cannot grant credential access. Policy automation requires a registration-bound grant.
    Only preprod/production definitions are valid; preview remains CI/deployment-only.
    A project/environment/service advisory lock and stored-definition cadence prevent
    overlap. No automation, credential or production schedule is activated by this change.

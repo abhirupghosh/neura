@@ -25,6 +25,7 @@ export interface EvidenceOptions {
   now: number;
   freshnessSeconds: number;
   complete: boolean;
+  assessments?: AggregateAssessmentRecord[];
 }
 export interface EvidenceState {
   state: "observed" | "unknown" | "stale" | "conflicting" | "insufficient";
@@ -726,6 +727,7 @@ export function payloadSummary(payload: ObservationPayload): string {
     case "ci":
       return `CI ${payload.status === "completed" ? payload.conclusion : payload.status}`;
     case "runtime_version":
+      if (runtimeHttpFailed(payload)) return "Runtime HTTP failure";
       return payload.observed_commit_sha
         ? `Runtime ${payload.readiness} · version observed`
         : `Runtime ${payload.readiness} · version unknown`;
@@ -747,11 +749,189 @@ export function booleanLabel(value: boolean | null | undefined): string {
   return value === true ? "Yes" : value === false ? "No" : "Unknown";
 }
 
+function runtimeHttpFailed(
+  payload: Extract<ObservationPayload, { kind: "runtime_version" }>,
+): boolean {
+  return (
+    payload.http_status != null &&
+    (payload.http_status < 200 || payload.http_status >= 300)
+  );
+}
+
+function runtimeEvidenceState(
+  rows: ObservationRecord[],
+  options: EvidenceOptions,
+): EvidenceState {
+  const candidates = rows
+    .filter(
+      (row) =>
+        row.receipt.payload.kind === "runtime_version" && visible(row, options),
+    )
+    .sort(
+      (a, b) =>
+        Date.parse(b.receipt.observed_at) - Date.parse(a.receipt.observed_at) ||
+        a.id.localeCompare(b.id),
+    );
+  const partitions = new Map<string, ObservationRecord[]>();
+  for (const row of candidates) {
+    const payload = row.receipt.payload;
+    if (payload.kind !== "runtime_version") continue;
+    const target = row.receipt.target;
+    const key = JSON.stringify([
+      row.project_id,
+      row.receipt.release_id,
+      target?.repository,
+      target?.commit_sha,
+      target?.service,
+      target?.environment,
+      row.receipt.source_id,
+      row.producer.producer_id,
+      payload.endpoint,
+    ]);
+    const latest = partitions.get(key);
+    if (!latest) partitions.set(key, [row]);
+    else if (
+      Date.parse(row.receipt.observed_at) ===
+      Date.parse(latest[0].receipt.observed_at)
+    )
+      latest.push(row);
+  }
+  const latest = [...partitions.values()].flat();
+  const fresh = latest.filter(
+    (row) =>
+      options.asOf - Date.parse(row.receipt.observed_at) <=
+      options.freshnessSeconds * 1000,
+  );
+  const active = fresh.filter(
+    (row) => authoritative(row) && row.receipt.release_id && row.receipt.target,
+  );
+  const state = (
+    value: EvidenceState["state"],
+    reason: string,
+  ): EvidenceState => ({
+    state: value,
+    label:
+      value !== "observed"
+        ? `${value} runtime evidence`
+        : active.length
+          ? payloadSummary(active[0].receipt.payload)
+          : "Unknown",
+    reason,
+    records: active.length ? active : latest,
+  });
+  if (!latest.length)
+    return state(
+      "unknown",
+      "No retained runtime observation for this exact release and service.",
+    );
+  if (!fresh.length)
+    return state(
+      "stale",
+      "Historical fact only; outside the project's freshness window at the selected time.",
+    );
+  if (!active.length)
+    return state(
+      "insufficient",
+      "Runtime evidence is untrusted or unbound to a candidate.",
+    );
+  const versions = new Set(
+    active.flatMap((row) => {
+      const payload = row.receipt.payload;
+      return payload.kind === "runtime_version" && payload.observed_commit_sha
+        ? [payload.observed_commit_sha]
+        : [];
+    }),
+  );
+  if (versions.size > 1)
+    return state(
+      "conflicting",
+      "Fresh runtime endpoints disagree on the active full commit.",
+    );
+  for (const tied of partitions.values()) {
+    const current = tied.filter((row) => active.includes(row));
+    if (
+      new Set(current.map((row) => JSON.stringify(row.receipt.payload))).size >
+      1
+    )
+      return state(
+        "conflicting",
+        "Different runtime facts were observed at the same endpoint and time. No winner is inferred.",
+      );
+  }
+  if (
+    active.some(
+      (row) =>
+        row.receipt.payload.kind === "runtime_version" &&
+        row.receipt.payload.observed_commit_sha &&
+        row.receipt.payload.observed_commit_sha !==
+          row.receipt.target?.commit_sha,
+    )
+  )
+    return state(
+      "conflicting",
+      "Observed runtime commit differs from this release's exact commit.",
+    );
+  if (!options.complete)
+    return state(
+      "insufficient",
+      "Only part of this ledger is loaded. Load older evidence before assessing completeness.",
+    );
+  if (
+    active.some(
+      (row) =>
+        row.receipt.payload.kind === "runtime_version" &&
+        runtimeHttpFailed(row.receipt.payload),
+    )
+  )
+    return {
+      ...state(
+        "observed",
+        "Explicit runtime HTTP failure; a ready body cannot establish readiness.",
+      ),
+      label: "Runtime HTTP failure",
+    };
+  if (
+    active.some(
+      (row) =>
+        row.receipt.payload.kind === "runtime_version" &&
+        row.receipt.payload.readiness === "not_ready",
+    )
+  )
+    return {
+      ...state("observed", "Runtime explicitly reports not ready."),
+      label: "Runtime not ready",
+    };
+  if (
+    active.some(
+      (row) =>
+        row.receipt.payload.kind === "runtime_version" &&
+        !row.receipt.payload.observed_commit_sha,
+    )
+  )
+    return state(
+      "insufficient",
+      "Readiness does not establish runtime version acceptance.",
+    );
+  if (
+    active.some(
+      (row) =>
+        row.receipt.payload.kind === "runtime_version" &&
+        row.receipt.payload.readiness === "unknown",
+    )
+  )
+    return state("unknown", "The source reports an unknown runtime state.");
+  return state(
+    "observed",
+    "Observed runtime facts only; no deployment or promotion is authorized.",
+  );
+}
+
 export function evidenceState(
   rows: ObservationRecord[],
   kind: ObservationPayload["kind"],
   options: EvidenceOptions,
 ): EvidenceState {
+  if (kind === "runtime_version") return runtimeEvidenceState(rows, options);
   const candidates = rows
     .filter((row) => row.receipt.payload.kind === kind && visible(row, options))
     .sort(
@@ -785,15 +965,6 @@ export function evidenceState(
     return state(
       "conflicting",
       "Different facts were observed at the same time. No winner is inferred.",
-    );
-  if (
-    payload.kind === "runtime_version" &&
-    payload.observed_commit_sha &&
-    payload.observed_commit_sha !== row.receipt.target?.commit_sha
-  )
-    return state(
-      "conflicting",
-      "Observed runtime commit differs from this release's exact commit.",
     );
   if (
     (payload.kind === "shadow" || payload.kind === "canary") &&
@@ -832,6 +1003,34 @@ export function evidenceState(
       "Provider-reported commit is absent or does not match this exact release target.",
     );
   if (payload.kind === "shadow" && payload.verdict === "pass") {
+    if (payload.assessment_id) {
+      const parent = options.assessments?.find(
+        (assessment) => assessment.id === payload.assessment_id,
+      );
+      if (
+        !parent ||
+        parent.project_id !== row.project_id ||
+        parent.release_id !== row.receipt.release_id ||
+        parent.registration_id !== payload.policy_registration_id ||
+        parent.assessment.decision !== "would_allow" ||
+        parent.assessment.input_digest !== payload.input_digest ||
+        parent.assessment.policy.digest !== payload.policy_digest ||
+        Date.parse(parent.assessment.evaluated_at) !==
+          Date.parse(payload.evaluated_at!) ||
+        Date.parse(parent.assessment.known_at) !==
+          Date.parse(payload.known_at!) ||
+        Date.parse(parent.ingested_at) > options.knownAt ||
+        !parent.assessment.services.some(
+          (service) =>
+            sameTarget(service.target, row.receipt.target) &&
+            service.decision === "would_allow",
+        )
+      )
+        return state(
+          "insufficient",
+          "The aggregate assessment is missing or does not allow this target.",
+        );
+    }
     const valid =
       payload.rules.length > 0 &&
       payload.rules.every(
@@ -885,13 +1084,7 @@ export function evidenceState(
       payload.verdict as "unknown" | "insufficient",
       "The source has not established a passing or failing assessment.",
     );
-  if (payload.kind === "runtime_version" && !payload.observed_commit_sha)
-    return state(
-      "insufficient",
-      "Readiness does not establish runtime version acceptance.",
-    );
   if (
-    (payload.kind === "runtime_version" && payload.readiness === "unknown") ||
     (payload.kind === "deployment" && payload.status === "unknown") ||
     (payload.kind === "ci" &&
       (payload.status === "unknown" ||
@@ -952,7 +1145,8 @@ export function releaseRuntimeAssessment(
   const notReady = observations.some(
     (row) =>
       row.receipt.payload.kind === "runtime_version" &&
-      row.receipt.payload.readiness === "not_ready",
+      (row.receipt.payload.readiness === "not_ready" ||
+        runtimeHttpFailed(row.receipt.payload)),
   );
   return {
     state: "observed",

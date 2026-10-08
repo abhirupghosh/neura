@@ -34,6 +34,41 @@ TARGET = EvidenceTarget(
 )
 
 
+def test_incomplete_history_cannot_allow_any_target(release, policy):
+    result = evaluate_release(
+        release, preview_evidence(release), policy, evaluated_at=NOW, evidence_complete=False
+    )
+    assert result.decision == "insufficient_evidence"
+    assert result.services
+    assert all(service.decision != "would_allow" for service in result.services)
+    assert all(
+        any(rule.reason_code == "history_incomplete" for rule in service.rules)
+        for service in result.services
+    )
+
+
+@pytest.mark.parametrize("global_failure", ["limit", "conflict", "manifest", "release_knowledge"])
+def test_global_input_rules_propagate_to_every_target(release, policy, global_failure):
+    records = preview_evidence(release)
+    if global_failure == "limit":
+        records *= 2501
+    elif global_failure == "conflict":
+        records.append(records[0].model_copy(update={"content_hash": "different"}))
+    elif global_failure == "manifest":
+        release = release.model_copy(update={"manifest_hash": "b" * 64})
+    else:
+        release = release.model_copy(update={"created_at": NOW + timedelta(seconds=1)})
+    result = evaluate_release(release, records, policy, evaluated_at=NOW, evidence_complete=True)
+    assert result.decision == "insufficient_evidence"
+    assert result.rules
+    if global_failure == "manifest":
+        assert result.services == ()
+    else:
+        assert result.services
+    assert all(service.decision != "would_allow" for service in result.services)
+    assert all(set(result.rules).issubset(service.rules) for service in result.services)
+
+
 @pytest.fixture
 def release():
     manifest = ReleaseManifest(
@@ -670,6 +705,32 @@ def test_proposed_candidate_window_meets_all_explicit_requirements(runtime_case)
     assert rule(result, "canary").sample_count == 2
     assert rule(result, "canary").consecutive_failures == 0
     assert tuple(item.model_dump_json() for item in observations) == original
+
+
+@pytest.mark.parametrize("status", [100, 199, 200, 204, 299, 300, 401, 503, 599, None])
+def test_explicit_runtime_http_failure_cannot_allow_candidate(runtime_case, status):
+    release, policy = runtime_case
+    observations = proposed_evidence(release)
+    index = next(
+        i for i, r in enumerate(observations) if r.receipt.payload.kind == "runtime_version"
+    )
+    observations[index] = observations[index].model_copy(
+        update={
+            "receipt": observations[index].receipt.model_copy(
+                update={
+                    "payload": observations[index].receipt.payload.model_copy(
+                        update={"http_status": status}
+                    )
+                }
+            )
+        }
+    )
+    result = assess(release, observations, policy)
+    passing = status is None or 200 <= status < 300
+    assert rule(result, "runtime").verdict == ("pass" if passing else "fail")
+    assert result.decision == ("would_allow" if passing else "would_block")
+    if not passing:
+        assert rule(result, "runtime").reason_code == "runtime_http_failure"
 
 
 def test_proposed_deployment_success_but_feed_journey_fails(runtime_case):

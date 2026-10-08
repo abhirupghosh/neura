@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
-import re
 from datetime import UTC, datetime
 from typing import ClassVar, Literal
 from uuid import UUID
@@ -18,15 +18,23 @@ from neura.db.repositories.automation_run_repo import AutomationRunRepository
 from neura.db.repositories.github_app_installations_repo import GitHubAppInstallationsRepo
 from neura.db.repositories.project_integration_repo import ProjectIntegrationRepository
 from neura.deployment_plane.canary import CanaryDefinition, collect_canary
-from neura.deployment_plane.models import EvidenceTarget, PlaneModel
+from neura.deployment_plane.models import EvidenceTarget, PlaneModel, ServiceBinding, canonical_json
 from neura.deployment_plane.provenance import DeploymentProvenanceRepository, EvaluationInput
 from neura.deployment_plane.providers import (
     GitHubEvidenceClient,
     PollContext,
+    ProviderBatch,
     RailwayEvidenceClient,
+    railway_source_id,
     reconcile_release_target,
 )
-from neura.deployment_plane.settings import DeploymentPlaneSettings
+from neura.deployment_plane.settings import (
+    CanaryExecutionGrant,
+    DeploymentPlaneSettings,
+    GitHubExecutionGrant,
+    PolicyExecutionGrant,
+    RailwayExecutionGrant,
+)
 from neura.github.app_auth import get_installation_token
 
 
@@ -50,8 +58,46 @@ def _config(row: dict) -> dict:
     return json.loads(value) if isinstance(value, str) else value
 
 
-async def provider_clients(db, project_id: str, target: EvidenceTarget):
-    """Only project-bound injected credentials; never a global-token fallback."""
+def integration_config_digest(row: dict) -> str:
+    return hashlib.sha256(canonical_json(_config(row)).encode()).hexdigest()
+
+
+class _GrantedRailwayClient(RailwayEvidenceClient):
+    def __init__(self, *, grant: RailwayExecutionGrant, token: str):
+        super().__init__(token=token, token_kind=grant.token_kind)
+        self._binding = grant.binding
+
+    async def collect(self, binding: ServiceBinding, **kwargs) -> ProviderBatch:
+        if binding != self._binding:
+            return ProviderBatch(
+                "railway",
+                railway_source_id(binding),
+                (),
+                "unavailable",
+                0,
+                "execution_grant_mismatch",
+            )
+        return await super().collect(binding, **kwargs)
+
+
+async def provider_clients(
+    db,
+    project_id: str,
+    target: EvidenceTarget,
+    *,
+    actor_user_id: str | None = None,
+    settings: DeploymentPlaneSettings | None = None,
+    bindings: tuple[ServiceBinding, ...] = (),
+):
+    """Operator-owned process grants authorize credential access, not owner bindings."""
+    settings = settings or DeploymentPlaneSettings()
+    grants = [
+        g
+        for g in settings.EXECUTION_GRANTS
+        if g.project_id == project_id
+        and g.actor_user_id == actor_user_id
+        and g.action == "providers"
+    ]
     integrations = ProjectIntegrationRepository(db)
     github = railway = None
     rows = await integrations.list_by_type(project_id, "github")
@@ -62,13 +108,27 @@ async def provider_clients(db, project_id: str, target: EvidenceTarget):
         and _config(row).get("repo_full_name", "").lower() == target.repository
     ]
     if len(matches) == 1:
-        installations = GitHubAppInstallationsRepo(db)
-        installation = await installations.find_by_account_login(target.repository.split("/")[0])
-        if installation:
-            # Minting installation credentials reuses the existing App auth boundary,
-            # not an arbitrary global personal token.
-            token = await get_installation_token(int(installation["installation_id"]))
-            github = GitHubEvidenceClient(token=token)
+        row = matches[0]
+        approved = [
+            g
+            for g in grants
+            if isinstance(g, GitHubExecutionGrant)
+            and g.integration_id == str(row.get("id"))
+            and g.config_digest == integration_config_digest(row)
+            and g.repository == target.repository
+        ]
+        if len(approved) == 1:
+            grant = approved[0]
+            installation = await GitHubAppInstallationsRepo(db).get(grant.installation_id)
+            if (
+                installation
+                and installation.get("installation_id") == grant.installation_id
+                and isinstance(installation.get("account_login"), str)
+                and installation["account_login"].lower() == grant.account_login.lower()
+                and not installation.get("suspended_at")
+            ):
+                token = await get_installation_token(grant.installation_id)
+                github = GitHubEvidenceClient(token=token)
     rows = await integrations.list_by_type(project_id, "railway")
     matches = [
         row
@@ -79,14 +139,30 @@ async def provider_clients(db, project_id: str, target: EvidenceTarget):
         and _config(row).get("repository") == target.repository
     ]
     if len(matches) == 1:
-        config = _config(matches[0])
-        env_name = config.get("credential_env", "")
-        # Injected by Infisical. The DB holds only an operator-owned reference.
-        if isinstance(env_name, str) and re.fullmatch(r"[A-Z][A-Z0-9_]{0,127}", env_name):
-            token = os.environ.get(env_name, "")
-            kind = config.get("token_kind")
-            if token and kind in ("account", "workspace", "project"):
-                railway = RailwayEvidenceClient(token=token, token_kind=kind)
+        row = matches[0]
+        config = _config(row)
+        exact_bindings = [
+            b
+            for b in bindings
+            if b.repository == target.repository
+            and b.service == target.service
+            and b.environment == target.environment
+        ]
+        approved = [
+            g
+            for g in grants
+            if isinstance(g, RailwayExecutionGrant)
+            and g.integration_id == str(row.get("id"))
+            and g.config_digest == integration_config_digest(row)
+            and exact_bindings == [g.binding]
+            and g.credential_env == config.get("credential_env")
+            and g.token_kind == config.get("token_kind")
+        ]
+        if len(approved) == 1:
+            grant = approved[0]
+            token = os.environ.get(grant.credential_env, "")
+            if token:
+                railway = _GrantedRailwayClient(grant=grant, token=token)
     return integrations, github, railway
 
 
@@ -128,6 +204,18 @@ class DeploymentEvidence(AutomationKind):
             definition = registration.registration.definition
             if not isinstance(definition, CanaryDefinition):
                 raise ValueError("Canary definition required")
+            approved = [
+                g
+                for g in settings.EXECUTION_GRANTS
+                if isinstance(g, CanaryExecutionGrant)
+                and g.project_id == inputs.project_id
+                and g.actor_user_id == actor
+                and g.registration_id == inputs.registration_id
+                and g.definition_digest == definition.digest()
+                and g.definition == definition
+            ]
+            if len(approved) != 1:
+                return Brief(blocks=[DeploymentEvidenceBlock(availability="disabled")])
             cadence = config.canary.cadence_seconds
             if cadence is None:
                 raise ValueError("Approved cadence required")
@@ -168,6 +256,16 @@ class DeploymentEvidence(AutomationKind):
         elif inputs.action == "policy":
             if inputs.registration_id is None:
                 raise ValueError("Immutable policy registration required")
+            approved = [
+                g
+                for g in settings.EXECUTION_GRANTS
+                if isinstance(g, PolicyExecutionGrant)
+                and g.project_id == inputs.project_id
+                and g.actor_user_id == actor
+                and g.registration_id == inputs.registration_id
+            ]
+            if len(approved) != 1:
+                return Brief(blocks=[DeploymentEvidenceBlock(availability="disabled")])
             await repo.assess_release(
                 inputs.project_id,
                 actor,
@@ -182,8 +280,15 @@ class DeploymentEvidence(AutomationKind):
             github = railway = None
             try:
                 integrations, github, railway = await provider_clients(
-                    ctx.db_pool, inputs.project_id, inputs.target
+                    ctx.db_pool,
+                    inputs.project_id,
+                    inputs.target,
+                    actor_user_id=actor,
+                    settings=settings,
+                    bindings=config.services,
                 )
+                if github is None and railway is None:
+                    return Brief(blocks=[DeploymentEvidenceBlock(availability="disabled")])
                 await reconcile_release_target(
                     repo,
                     integrations,

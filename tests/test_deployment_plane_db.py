@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import hmac
 import importlib
+import json
 import os
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
@@ -608,6 +609,294 @@ async def test_registration_assessment_api_auth_and_pagination(client):
     assert (
         await client.post(path() + "/registrations", headers=auth(), json=wrong)
     ).status_code == 422
+
+
+@pytest.mark.parametrize("status", [200, 503, None])
+async def test_persisted_runtime_http_failure_cannot_allow_shadow(db, status):
+    from neura.deployment_plane.dependencies import (
+        DependencySpec,
+        RegisteredSource,
+        RuntimeIdentity,
+        ServiceReadinessReceipt,
+        normalize_dependency,
+    )
+    from neura.deployment_plane.models import DependencyRequirement
+    from tests.test_deployment_policy import NOW, proposed_evidence, runtime_case
+
+    repo = DeploymentProvenanceRepository(db)
+    release_value = release_input().model_dump(mode="json")
+    release_value["manifest"]["services"][0]["environment"] = "preprod"
+    release = await repo.create_release(PROJECT, OWNER, ReleaseInput.model_validate(release_value))
+    _, definition = runtime_case.__wrapped__(
+        release, policy_input().definition.model_dump(mode="json")
+    )
+    definition["project_id"] = PROJECT
+    definition["services"][0]["repository"] = release.manifest.services[0].repository
+    definition["services"] = definition["services"][:1]
+    definition["services"][0]["canary"].update(bake_seconds=0, minimum_runs=1)
+    registration = await repo.register_definition(
+        PROJECT,
+        OWNER,
+        RegistrationInput(
+            kind="policy",
+            key=definition["policy_id"],
+            version="v1",
+            name="Runtime HTTP safety",
+            definition=PolicyDefinition.model_validate(definition),
+        ),
+    )
+    # Preserve normalized runtime status through SQL persistence and policy evaluation.
+    now = datetime.now(UTC)
+    target = release.manifest.services[0]
+    source = RegisteredSource(
+        project_id=PROJECT,
+        source_id="runtime",
+        producer_id="collector-runtime",
+        trust="runtime_probe",
+        identity=RuntimeIdentity(target=target, cohort="blue"),
+        registered_at=release.created_at,
+    )
+    spec = DependencySpec(
+        kind="service_readiness",
+        identity=source.identity,
+        sources=(source,),
+        requirement=DependencyRequirement(
+            dependency_id="runtime-http",
+            category="runtime",
+            endpoint="https://api.example.com/version",
+        ),
+    )
+    normalized = normalize_dependency(
+        spec,
+        source,
+        ServiceReadinessReceipt(
+            project_id=PROJECT,
+            release_id=release.id,
+            source_id="runtime",
+            source_event_id="runtime-http",
+            observed_at=now,
+            identity=source.identity,
+            endpoint="https://api.example.com/version",
+            readiness="ready",
+            observed_commit_sha=target.commit_sha,
+            http_status=status,
+        ),
+        actor_user_id=OWNER,
+    )
+    for evidence in proposed_evidence(release):
+        if evidence.receipt.payload.kind == "runtime_version":
+            receipt, producer = normalized.receipt, normalized.producer
+        else:
+            payload = evidence.receipt.payload
+            if payload.kind in ("ci", "deployment"):
+                payload = payload.model_copy(update={"reported_commit_sha": target.commit_sha})
+            if payload.kind == "canary":
+                payload = payload.model_copy(
+                    update={
+                        "runtime_versions": tuple(
+                            v.model_copy(
+                                update={
+                                    "repository": target.repository,
+                                    "observed_commit_sha": target.commit_sha,
+                                }
+                            )
+                            for v in payload.runtime_versions
+                        )
+                    }
+                )
+            receipt = evidence.receipt.model_copy(
+                update={
+                    "target": target,
+                    "observed_at": now - (NOW - evidence.receipt.observed_at),
+                    "payload": payload,
+                }
+            )
+            producer = evidence.producer.model_copy(update={"actor_user_id": OWNER})
+        await repo.append_observation(PROJECT, OWNER, receipt, producer=producer)
+    evaluated = datetime.now(UTC)
+    stored = await repo.assess_release(
+        PROJECT,
+        OWNER,
+        release.id,
+        EvaluationInput(
+            registration_id=registration.id,
+            evaluated_at=evaluated,
+            known_at=evaluated,
+        ),
+    )
+    passing = status != 503
+    assert stored.assessment.decision == ("would_allow" if passing else "would_block")
+    runtime_rule = next(r for r in stored.assessment.services[0].rules if r.rule_id == "runtime")
+    assert runtime_rule.verdict == ("pass" if passing else "fail")
+    history = (await repo.list_observations(PROJECT, OWNER, release_id=release.id)).items
+    shadow = next(r.receipt.payload for r in history if r.receipt.payload.kind == "shadow")
+    assert shadow.verdict == ("pass" if passing else "fail")
+    assert (
+        next(
+            r for r in history if r.receipt.payload.kind == "runtime_version"
+        ).receipt.payload.http_status
+        == status
+    )
+
+
+async def assessment_case(db):
+    repo = DeploymentProvenanceRepository(db)
+    value = release_input().model_dump(mode="json")
+    value["manifest"]["services"][0]["environment"] = "preview"
+    value["manifest"]["services"].append({**value["manifest"]["services"][0], "service": "worker"})
+    release = await repo.create_release(PROJECT, OWNER, ReleaseInput.model_validate(value))
+    registration = await repo.register_definition(PROJECT, OWNER, policy_input())
+    evaluated = datetime.now(UTC)
+    request = EvaluationInput(
+        registration_id=registration.id, evaluated_at=evaluated, known_at=evaluated
+    )
+    return repo, release, registration, request
+
+
+async def test_assessment_rejects_temporal_order_before_any_write(client, db):
+    repo, release, registration, request = await assessment_case(db)
+    response = await client.post(
+        path() + f"/releases/{release.id}/assessments",
+        headers=auth(),
+        json={
+            "registration_id": str(registration.id),
+            "evaluated_at": (request.evaluated_at - timedelta(seconds=1)).isoformat(),
+            "known_at": request.known_at.isoformat(),
+        },
+    )
+    assert response.status_code == 422, response.text
+    assert (await db.execute("SELECT count(*) AS n FROM deployment_plane_assessments"))[0]["n"] == 0
+    assert (await db.execute("SELECT count(*) AS n FROM deployment_plane_observations"))[0][
+        "n"
+    ] == 0
+    with pytest.raises(ValueError, match="Knowledge boundary"):
+        await repo.assess_release(
+            PROJECT,
+            OWNER,
+            release.id,
+            request.model_copy(
+                update={"evaluated_at": request.evaluated_at - timedelta(seconds=1)}
+            ),
+        )
+    assert (await db.execute("SELECT count(*) AS n FROM deployment_plane_assessments"))[0]["n"] == 0
+
+
+@pytest.mark.parametrize("preexisting", [False, True])
+async def test_assessment_and_shadows_are_atomic_even_on_dedup(db, preexisting, monkeypatch):
+    import hashlib
+
+    from neura.deployment_plane.models import canonical_json
+    from neura.deployment_plane.policy import evaluate_release
+
+    repo, release, registration, request = await assessment_case(db)
+    appended = []
+    original_append = DeploymentProvenanceRepository.append_observation
+
+    async def append(self, *args, **kwargs):
+        record = await original_append(self, *args, **kwargs)
+        appended.append(record.receipt.target.service)
+        return record
+
+    monkeypatch.setattr(DeploymentProvenanceRepository, "append_observation", append)
+    existing_id = uuid4()
+    if preexisting:
+        result = evaluate_release(
+            release,
+            (),
+            registration.registration.definition,
+            evaluated_at=request.evaluated_at,
+            known_at=request.known_at,
+            evidence_complete=True,
+        )
+        content = canonical_json(
+            {"registration_id": str(registration.id), "assessment": result.model_dump(mode="json")}
+        )
+        await db.execute(
+            "INSERT INTO deployment_plane_assessments "
+            "(id,project_id,release_id,registration_id,assessment,digest,created_by) "
+            "VALUES (%s,%s,%s,%s,%s::jsonb,%s,%s)",
+            (
+                existing_id,
+                PROJECT,
+                release.id,
+                registration.id,
+                result.model_dump_json(),
+                hashlib.sha256(content.encode()).hexdigest(),
+                OWNER,
+            ),
+        )
+    await db.execute(
+        "CREATE FUNCTION reject_worker_shadow() RETURNS trigger LANGUAGE plpgsql AS $$ "
+        "BEGIN IF NEW.kind='shadow' AND NEW.service='worker' THEN "
+        "RAISE EXCEPTION 'controlled shadow failure'; END IF; RETURN NEW; END; $$"
+    )
+    await db.execute(
+        "CREATE TRIGGER reject_worker_shadow BEFORE INSERT ON deployment_plane_observations "
+        "FOR EACH ROW EXECUTE FUNCTION reject_worker_shadow()"
+    )
+    with pytest.raises(Exception, match="controlled shadow failure"):
+        await repo.assess_release(PROJECT, OWNER, release.id, request)
+    assert appended == ["api"]
+    assert (await db.execute("SELECT count(*) AS n FROM deployment_plane_assessments"))[0][
+        "n"
+    ] == int(preexisting)
+    assert (
+        await db.execute(
+            "SELECT count(*) AS n FROM deployment_plane_observations WHERE kind='shadow'"
+        )
+    )[0]["n"] == 0
+    await db.execute("DROP TRIGGER reject_worker_shadow ON deployment_plane_observations")
+    stored = await repo.assess_release(PROJECT, OWNER, release.id, request)
+    if preexisting:
+        assert stored.id == existing_id
+    assert await repo.assess_release(PROJECT, OWNER, release.id, request) == stored
+    assert (await db.execute("SELECT count(*) AS n FROM deployment_plane_assessments"))[0]["n"] == 1
+    assert (
+        await db.execute(
+            "SELECT count(*) AS n FROM deployment_plane_observations WHERE kind='shadow'"
+        )
+    )[0]["n"] == 2
+
+
+async def test_saturated_history_never_persists_passing_target_shadow(db, monkeypatch):
+    from neura.deployment_plane.models import ObservationPage
+    from tests.test_deployment_policy import preview_evidence
+
+    repo, release, registration, request = await assessment_case(db)
+    now = datetime.now(UTC)
+    for target in release.manifest.services:
+        for record in preview_evidence(release):
+            await repo.append_observation(
+                PROJECT,
+                OWNER,
+                record.receipt.model_copy(update={"target": target, "observed_at": now}),
+                producer=record.producer.model_copy(update={"actor_user_id": OWNER}),
+            )
+    evaluated = datetime.now(UTC)
+    request = EvaluationInput(
+        registration_id=registration.id, evaluated_at=evaluated, known_at=evaluated
+    )
+    history = (await repo.list_observations(PROJECT, OWNER, release_id=release.id)).items
+    calls = 0
+
+    async def saturated(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return ObservationPage(items=history if calls == 1 else (), next_before=1000 - calls)
+
+    monkeypatch.setattr(repo, "list_observations", saturated)
+    stored = await repo.assess_release(PROJECT, OWNER, release.id, request)
+    assert calls == 100
+    assert stored.assessment.decision == "insufficient_evidence"
+    assert all(s.decision != "would_allow" for s in stored.assessment.services)
+    shadows = await db.execute(
+        "SELECT payload FROM deployment_plane_observations WHERE kind='shadow'"
+    )
+    assert len(shadows) == 2
+    for row in shadows:
+        payload = json.loads(row["payload"]) if isinstance(row["payload"], str) else row["payload"]
+        assert payload["verdict"] == "insufficient"
+        assert any(rule["reason_code"] == "history_incomplete" for rule in payload["rules"])
 
 
 async def test_real_canary_approval_api_sql_roundtrip(client):

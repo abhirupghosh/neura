@@ -403,6 +403,29 @@ def test_deployment_success_is_not_service_readiness_or_runtime_acceptance():
         assert assess((ready,), (observation,)).verdict == verdict
 
 
+@pytest.mark.parametrize("status", [100, 199, 200, 204, 299, 300, 401, 503, 599, None])
+def test_dependency_runtime_explicit_http_failures_and_positive_controls(status):
+    spec = DependencySpec(
+        requirement=DependencyRequirement(
+            dependency_id="api", category="runtime", endpoint="https://api.example.com/ready"
+        ),
+        kind="service_readiness",
+        identity=IDENTITY,
+        sources=(SOURCE,),
+    )
+    receipt = ServiceReadinessReceipt(
+        **envelope(),
+        endpoint=spec.requirement.endpoint,
+        readiness="ready",
+        observed_commit_sha=TARGET.commit_sha,
+        http_status=status,
+    )
+    row = record(normalize_dependency(spec, SOURCE, receipt, actor_user_id="actor"))
+    assert row.receipt.payload.http_status == status
+    expected = "unknown" if status is None else "pass" if 200 <= status < 300 else "fail"
+    assert assess((spec,), (row,)).verdict == expected
+
+
 def test_manual_provenance_stays_unknown_and_cannot_assert_observed_revision():
     manual = SOURCE.model_copy(update={"trust": "operator_reported"})
     spec = SCHEMA.model_copy(update={"sources": (manual,)})
