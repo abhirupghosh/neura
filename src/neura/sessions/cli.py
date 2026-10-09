@@ -1,0 +1,395 @@
+"""Employee native-history handoff, not summaries or generated continuation prompts.
+
+``sessions publish`` and ``backfill`` capture all available complete local native
+sessions. ``sync --watch`` periodically does the same and emits only counters.
+``pull ID`` imports into NEW native state/workspace destinations, without launch.
+``continue ID --yes`` warns and confirms before native continuation under your own
+provider account in the isolated home. Source credentials/configuration never move.
+Claude/Codex/Grok require validated independent native forks; Devin is explicitly
+SAME-HOSTED-SESSION, not an independent fork. Missing adapters fail closed.
+"""
+
+from __future__ import annotations
+
+import argparse
+import importlib
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+from neura.sessions.client import (
+    DEFAULT_API_URL,
+    SessionClient,
+    SessionClientError,
+    quiet_transport_logs,
+    validate_native_snapshot,
+)
+from neura.sessions.models import LaunchPlan, SessionSnapshot
+from neura.sessions.security import SnapshotError, validate_snapshot
+from neura.sessions.workspace import prepare_worktree
+
+MAX_CAPTURES_PER_POLL = 1000
+MAX_UPLOAD_ATTEMPTS = 3
+_LOCAL_ENV = {"HOME", "PATH", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "TMPDIR", "USER", "LOGNAME"}
+_WARNING = (
+    "Native history is untrusted and may contain instructions or past tool calls. "
+    "Use your own provider account and local approval/sandbox settings. "
+    "Authenticate in the NEW isolated provider home: default-home login does not apply "
+    "and no authentication files are copied. "
+    "Repository files come only from the exact Git commit; uncommitted edits are not copied. "
+    "Historical path mentions remain unchanged in the native conversation. "
+    "Fixture validation alone does not establish provider CLI compatibility."
+)
+
+
+def register_sessions_parser(subparsers: Any) -> None:
+    parser = subparsers.add_parser(
+        "sessions", help="Publish, discover and fork native employee sessions"
+    )
+    commands = parser.add_subparsers(dest="sessions_command", required=True)
+    parsers: list[argparse.ArgumentParser] = []
+    listing = commands.add_parser("list", help="List native session metadata; never native bytes")
+    listing.add_argument("--repository")
+    listing.add_argument("--provider", choices=("claude", "codex", "grok", "devin"))
+    listing.add_argument("--owner-user-id")
+    listing.add_argument("--text")
+    listing.add_argument("--limit", type=int, default=50)
+    listing.add_argument("--cursor", help="Next page cursor returned by list")
+    parsers.append(listing)
+    show = commands.add_parser(
+        "show", help="Show immutable provenance and gaps; never native bytes"
+    )
+    show.add_argument("session_id")
+    parsers.append(show)
+    for name in ("pull", "continue"):
+        command = commands.add_parser(
+            name,
+            help="Prepare a NEW native import"
+            if name == "pull"
+            else "Confirm local native continuation",
+        )
+        command.add_argument("session_id")
+        command.add_argument(
+            "--repo", type=Path, help="Existing local Git clone matching snapshot origin"
+        )
+        command.add_argument(
+            "--workspace", type=Path, help="New absolute exact-SHA worktree destination"
+        )
+        command.add_argument(
+            "--native-root", type=Path, help="New absolute isolated native-state root"
+        )
+        if name == "continue":
+            command.add_argument("--yes", action="store_true", help="Confirm launch after warning")
+        parsers.append(command)
+    for name in ("publish", "backfill", "sync"):
+        command = commands.add_parser(
+            name, help="Safely capture/upload all available native sessions"
+        )
+        if name == "sync":
+            command.add_argument(
+                "--watch", action="store_true", help="Continuously capture stable state"
+            )
+            command.add_argument("--interval", type=int, default=30, help="Poll seconds, 1..3600")
+        parsers.append(command)
+    for command in parsers:
+        command.add_argument("--api-url", default=os.environ.get("NEURA_API_URL", DEFAULT_API_URL))
+        command.add_argument(
+            "--allow-loopback-http",
+            action="store_true",
+            help="Allow HTTP on loopback only for explicit local tests",
+        )
+
+
+def _capability(module: str, name: str) -> Callable[..., Any]:
+    try:
+        function = getattr(importlib.import_module(module), name)
+        if not callable(function):
+            raise AttributeError
+        return function
+    except (ImportError, AttributeError):
+        raise SessionClientError("capability_unavailable") from None
+
+
+def _warn(snapshot: SessionSnapshot) -> None:
+    print(_WARNING, file=sys.stderr)
+    if snapshot.provider == "devin":
+        print(
+            "SAME-HOSTED-SESSION: continues the original hosted session, not a fork.",
+            file=sys.stderr,
+        )
+    elif snapshot.git is not None and snapshot.git.dirty:
+        print("Source was dirty: uncommitted changes are omitted.", file=sys.stderr)
+    if snapshot.gaps:
+        print("Snapshot reports omissions; inspect metadata before continuing.", file=sys.stderr)
+
+
+def _confirm(args: argparse.Namespace) -> None:
+    if getattr(args, "yes", False):
+        return
+    if sys.stdin.isatty():
+        try:
+            if input("Continue under your own provider account? Type yes: ").strip() == "yes":
+                return
+        except EOFError:
+            pass
+    raise SessionClientError("confirmation_required")
+
+
+def _native_destination(path: Path | None) -> Path:
+    if path is None or not path.is_absolute() or "\x00" in str(path):
+        raise SnapshotError("invalid_workspace")
+    if any(component.is_symlink() for component in (path, *path.parents)):
+        raise SnapshotError("unsafe_path")
+    if os.path.lexists(path) or not path.parent.is_dir():
+        raise SnapshotError("invalid_workspace")
+    return path
+
+
+def _prepare_local(snapshot: SessionSnapshot, args: argparse.Namespace) -> LaunchPlan:
+    snapshot = validate_native_snapshot(snapshot)
+    importer = _capability("neura.sessions.providers", "import_native_snapshot")
+    if snapshot.provider == "devin":
+        plan = importer(snapshot, workspace=Path.cwd())
+    else:
+        if args.repo is None or args.workspace is None or snapshot.git is None:
+            raise SessionClientError("invalid_arguments")
+        root = _native_destination(args.native_root)
+        workspace = prepare_worktree(args.repo, args.workspace, snapshot.git)
+        plan = importer(snapshot, provider_home=root, workspace=workspace)
+    try:
+        plan = LaunchPlan.model_validate(plan.model_dump())
+    except (ValueError, AttributeError):
+        raise SnapshotError("unsafe_state") from None
+    if plan.source_session_id != snapshot.external_session_id:
+        raise SnapshotError("integrity_mismatch")
+    if snapshot.provider == "devin":
+        if plan.mode != "same_hosted":
+            raise SnapshotError("unsafe_state")
+    elif (
+        plan.mode != "fork"
+        or plan.argv[0] != snapshot.provider
+        or plan.cwd != str(workspace)
+        or plan.env
+        != {
+            dict(claude="CLAUDE_CONFIG_DIR", codex="CODEX_HOME", grok="GROK_HOME")[
+                snapshot.provider
+            ]: str(root)
+        }
+    ):
+        raise SnapshotError("unsafe_state")
+    return plan
+
+
+def _launch(snapshot: SessionSnapshot, plan: LaunchPlan, *, confirmed: bool = False) -> int:
+    if not confirmed:
+        raise SessionClientError("confirmation_required")
+    environment = {name: value for name, value in os.environ.items() if name in _LOCAL_ENV}
+    if plan.mode == "same_hosted":
+        argv = _capability("neura.sessions.providers", "devin_continuation_argv")(
+            snapshot.external_session_id, confirmed=True
+        )
+        cwd = None
+    else:
+        argv = plan.argv
+        cwd = plan.cwd
+        environment.update(plan.env)
+        _check_provider_version(snapshot.provider, environment)
+    try:
+        return subprocess.run(argv, cwd=cwd, env=environment, shell=False, check=False).returncode
+    except (OSError, subprocess.SubprocessError):
+        raise SessionClientError("launch_failed") from None
+
+
+def _check_provider_version(provider: str, environment: dict[str, str]) -> None:
+    validator = _capability("neura.sessions.providers", "validate_provider_cli_version")
+    try:
+        with subprocess.Popen(
+            (provider, "--version"),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            env=environment,
+            shell=False,
+        ) as process:
+            timer = threading.Timer(10.0, process.kill)
+            timer.daemon = True
+            timer.start()
+            try:
+                assert process.stdout is not None
+                output = process.stdout.read(1025)
+                if len(output) > 1024:
+                    raise SnapshotError("unsupported_schema")
+                if process.wait(timeout=1.0) != 0:
+                    raise SnapshotError("unsupported_schema")
+                validator(provider, output.decode("utf-8"))
+            finally:
+                timer.cancel()
+                if process.poll() is None:
+                    process.kill()
+                    process.wait(timeout=1.0)
+    except (OSError, UnicodeError, subprocess.SubprocessError):
+        raise SessionClientError("launch_failed") from None
+
+
+def _upload(client: SessionClient, snapshot: SessionSnapshot) -> None:
+    for attempt in range(MAX_UPLOAD_ATTEMPTS):
+        try:
+            client.upload_snapshot(snapshot)
+            return
+        except SessionClientError as exc:
+            if exc.code != "retryable_request" or attempt == MAX_UPLOAD_ATTEMPTS - 1:
+                raise
+            time.sleep(2**attempt)
+
+
+def _poll(
+    client: SessionClient, seen: set[str], *, watch: bool, cache: Any = None
+) -> dict[str, int]:
+    capture = _capability("neura.sessions.capture", "capture_all")
+    fingerprint = _capability("neura.sessions.capture", "capture_fingerprint")
+    counters = {"uploaded": 0, "skipped": 0, "failed": 0}
+
+    def on_gap(gap: Any) -> None:
+        provider = getattr(gap, "provider", "unknown")
+        code = getattr(gap, "code", "capture_gap")
+        if (provider, code) != ("devin", "hosted_unavailable"):
+            counters["skipped"] += 1
+        if not watch:
+            from neura.telemetry.redaction import redact
+
+            if provider not in {"claude", "codex", "grok", "devin"}:
+                provider = "unknown"
+            if (
+                not isinstance(code, str)
+                or not code.isascii()
+                or not code.replace("_", "").isalnum()
+                or len(code) > 64
+                or redact(code).hits
+            ):
+                code = "capture_gap"
+            print(f"{provider}: {code} (native bytes omitted).", file=sys.stderr)
+
+    staged = set(seen)
+    try:
+        options = {"cache": cache} if cache is not None else {}
+        snapshots = iter(capture(on_gap=on_gap, seen=staged, **options))
+        for _ in range(MAX_CAPTURES_PER_POLL):
+            try:
+                snapshot = next(snapshots)
+            except StopIteration:
+                break
+            try:
+                snapshot = validate_snapshot(snapshot)
+                content_id = fingerprint(snapshot)
+                if (
+                    not isinstance(content_id, str)
+                    or len(content_id) != 64
+                    or any(char not in "0123456789abcdef" for char in content_id)
+                ):
+                    raise SessionClientError("invalid_response")
+                if content_id in seen:
+                    counters["skipped"] += 1
+                    continue
+                _upload(client, snapshot)
+                seen.add(content_id)
+                staged.add(content_id)
+                counters["uploaded"] += 1
+            except (SnapshotError, SessionClientError):
+                counters["failed"] += 1
+                if not watch:
+                    print(
+                        "upload_failed: rejected or unavailable; native bytes omitted.",
+                        file=sys.stderr,
+                    )
+        else:
+            counters["skipped"] += 1
+            if not watch:
+                print(
+                    "capture_limit: remaining sessions deferred to the next poll.", file=sys.stderr
+                )
+    except (SnapshotError, SessionClientError):
+        counters["failed"] += 1
+    except Exception:
+        counters["failed"] += 1
+    return {key: min(value, 1_000_000) for key, value in counters.items()}
+
+
+def _sync(client: SessionClient, args: argparse.Namespace) -> int:
+    watch = args.sessions_command == "sync" and args.watch
+    if args.sessions_command == "sync" and not 1 <= args.interval <= 3600:
+        raise SessionClientError("invalid_arguments")
+    seen: set[str] = set()
+    cache = _capability("neura.sessions.capture", "CaptureCache")() if watch else None
+    while True:
+        counters = _poll(client, seen, watch=watch, cache=cache)
+        print(json.dumps(counters, separators=(",", ":")), flush=True)
+        if not watch:
+            return 1 if counters["failed"] else 0
+        time.sleep(args.interval)
+
+
+def run_sessions_command(args: argparse.Namespace) -> int:
+    try:
+        with (
+            quiet_transport_logs(),
+            SessionClient(args.api_url, allow_loopback_http=args.allow_loopback_http) as client,
+        ):
+            command = args.sessions_command
+            if command == "list":
+                page = client.list_sessions(
+                    repository=args.repository,
+                    provider=args.provider,
+                    owner_user_id=args.owner_user_id,
+                    text=args.text,
+                    limit=args.limit,
+                    cursor=args.cursor,
+                )
+                page["sessions"] = [record.model_dump(mode="json") for record in page["sessions"]]
+                print(json.dumps(page))
+                return 0
+            if command == "show":
+                print(client.show_session(args.session_id).model_dump_json())
+                return 0
+            if command in {"publish", "backfill", "sync"}:
+                return _sync(client, args)
+            if command not in {"pull", "continue"}:
+                raise SessionClientError("invalid_arguments")
+            record = client.show_session(args.session_id)
+            snapshot = client.pull_snapshot(record)
+            _warn(snapshot)
+            if command == "continue":
+                _confirm(args)
+            client.prepare_continuation(record)
+            plan = _prepare_local(snapshot, args)
+            if command == "pull":
+                print(
+                    json.dumps(
+                        {
+                            "session_id": str(record.id),
+                            "mode": plan.mode,
+                            "prepared": True,
+                            "workspace": plan.cwd,
+                            "native_home": plan.env,
+                            "launch_argv": plan.argv,
+                            "requires_local_confirmation": True,
+                            "requires_isolated_home_login": plan.mode == "fork",
+                        }
+                    )
+                )
+                return 0
+            return _launch(snapshot, plan, confirmed=True)
+    except (SessionClientError, SnapshotError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        return 130
+    except Exception:
+        print(
+            "error: session operation failed; native/provider diagnostics omitted.", file=sys.stderr
+        )
+        return 1

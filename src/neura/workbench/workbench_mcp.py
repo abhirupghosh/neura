@@ -1133,6 +1133,9 @@ def _build_mcp() -> MCPServer:
         version="0.1.0",
         instructions=_INSTRUCTIONS,
     )
+    from neura.sessions.mcp import register_employee_session_tools
+
+    register_employee_session_tools(mcp, _app_ctx)
 
     # ------------------------------------------------------------------
     # 1. claim_ticket

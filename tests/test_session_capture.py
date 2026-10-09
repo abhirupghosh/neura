@@ -1,0 +1,619 @@
+"""Disposable native-store fixtures only; never inspect an employee's home."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import os
+import subprocess
+from dataclasses import replace
+from datetime import UTC, datetime
+from pathlib import Path
+from unittest.mock import Mock
+
+import pytest
+
+from neura.sessions import capture, cli
+from neura.sessions.capture import (
+    CaptureGap,
+    capture_all,
+    capture_fingerprint,
+    capture_one,
+    discover_native_sessions,
+)
+from neura.sessions.models import MAX_ARTIFACT_BYTES
+from neura.sessions.security import SnapshotError
+from tests._session_capture_helpers import (
+    CHECKPOINT,
+    OTHER,
+    SID,
+    Store,
+    claude,
+    codex,
+    git,
+    grok,
+    write,
+)
+from tests._session_capture_helpers import store as capture_store
+
+store = capture_store
+
+
+def test_discover_all_providers_and_archived_rollouts_without_opt_in(store: Store) -> None:
+    claude(store)
+    codex(store, archived=True)
+    grok(store)
+    gaps: list[CaptureGap] = []
+    sessions = list(
+        discover_native_sessions(home=store.home, provider_roots=store.roots, on_gap=gaps.append)
+    )
+    assert {session.provider for session in sessions} == {"claude", "codex", "grok"}
+    assert next(s for s in sessions if s.provider == "codex").path.startswith("archived_sessions/")
+    assert [(gap.provider, gap.code) for gap in gaps] == [("devin", "hosted_unavailable")]
+
+
+def test_claude_preserves_exact_bytes_hashes_and_capture_time_sha(store: Store) -> None:
+    primary = claude(store)
+    original = primary.read_bytes()
+    snapshot = capture_one(store.sessions()[0])
+    assert base64.b64decode(snapshot.artifacts[0].data_base64) == original
+    assert snapshot.artifacts[0].sha256 == hashlib.sha256(original).hexdigest()
+    assert snapshot.external_session_id == SID and snapshot.provider_version == "2.1.293"
+    assert snapshot.git.commit_sha == store.sha and not snapshot.git.dirty
+    assert any("historical SHA unavailable" in gap for gap in snapshot.gaps)
+    assert snapshot.captured_at == datetime.fromtimestamp(primary.stat().st_mtime_ns / 1e9, UTC)
+
+
+def test_historical_native_sha_never_replaced_by_current_head(store: Store) -> None:
+    codex(store)
+    (store.repo / "committed.txt").write_text("newer committed state\n")
+    git(store.repo, "commit", "-am", "synthetic newer fixture")
+    current = git(store.repo, "rev-parse", "HEAD")
+    assert current != store.sha
+    snapshot = capture_one(store.sessions()[0])
+    assert snapshot.git.commit_sha == store.sha
+    assert any("Native SHA differs" in gap for gap in snapshot.gaps)
+    assert not any("historical SHA unavailable" in gap for gap in snapshot.gaps)
+
+
+def test_unavailable_historical_sha_is_omitted_not_fabricated(store: Store) -> None:
+    codex(store, commit="f" * 40)
+    with pytest.raises(SnapshotError) as error:
+        capture_one(store.sessions()[0])
+    assert error.value.code in {"missing_commit", "git_failed"}
+
+
+def test_claude_native_historical_sha_is_preserved_when_recorded(store: Store) -> None:
+    claude(store, gitCommit=store.sha)
+    snapshot = capture_one(store.sessions()[0])
+    assert snapshot.git.commit_sha == store.sha
+    assert not any("historical SHA unavailable" in gap for gap in snapshot.gaps)
+
+
+def test_grok_native_auxiliaries_and_checkpoint_preserved(store: Store) -> None:
+    grok(store, checkpoint=True)
+    snapshot = capture_one(store.sessions()[0])
+    assert len(snapshot.artifacts) == 4 and snapshot.provider == "grok"
+    assert {Path(a.path).name for a in snapshot.artifacts} == {
+        "summary.json",
+        "updates.jsonl",
+        "chat_history.jsonl",
+        f"{CHECKPOINT}.json",
+    }
+
+
+@pytest.mark.parametrize(
+    "missing", ["updates.jsonl", "chat_history.jsonl", f"compaction_checkpoints/{CHECKPOINT}.json"]
+)
+def test_grok_missing_native_dependency_omitted(store: Store, missing: str) -> None:
+    summary = grok(store, checkpoint=True)
+    (summary.parent / missing).unlink()
+    gaps = []
+    assert store.snapshots(on_gap=gaps.append) == []
+    assert any(g.code == "missing_dependency" for g in gaps)
+
+
+def test_grok_incomplete_chat_count_and_legacy_format_rejected(store: Store) -> None:
+    summary = grok(store)
+    data = json.loads(summary.read_bytes())
+    data["num_chat_messages"] = 2
+    summary.write_text(json.dumps(data))
+    with pytest.raises(SnapshotError, match="incomplete"):
+        capture_one(store.sessions()[0])
+    grok(store, format_version=0)
+    with pytest.raises(SnapshotError, match="Unsupported"):
+        capture_one(store.sessions()[0])
+
+
+def test_unknown_grok_auxiliary_is_not_read_or_shipped(store: Store) -> None:
+    summary = grok(store)
+    (summary.parent / "rewind_points").mkdir()
+    (summary.parent / "rewind_points" / "backup.txt").write_text("DO NOT TRANSFER WORKSPACE")
+    with pytest.raises(SnapshotError) as error:
+        capture_one(store.sessions()[0])
+    assert error.value.code == "missing_dependency"
+
+
+def test_claude_subagents_and_external_tool_results_are_complete(store: Store) -> None:
+    claude(
+        store,
+        agentId="abc123",
+        message={"role": "user", "content": "tool-results/toolu_sample.txt"},
+    )
+    prefix = f"projects/-synthetic-repo/{SID}"
+    root = store.roots["claude"]
+    write(
+        root,
+        f"{prefix}/subagents/agent-abc123.jsonl",
+        [
+            {
+                "type": "assistant",
+                "sessionId": SID,
+                "message": {"role": "assistant", "content": "synthetic"},
+            }
+        ],
+    )
+    write(root, f"{prefix}/subagents/agent-abc123.meta.json", {"agentType": "Explore"})
+    tool = root / prefix / "tool-results/toolu_sample.txt"
+    tool.parent.mkdir()
+    tool.write_text("synthetic native output\n")
+    assert len(capture_one(store.sessions()[0]).artifacts) == 4
+    tool.unlink()
+    with pytest.raises(SnapshotError) as error:
+        capture_one(store.sessions()[0])
+    assert error.value.code == "missing_dependency"
+
+
+def test_claude_missing_subagent_rejected(store: Store) -> None:
+    claude(store, agentId="missing123")
+    with pytest.raises(SnapshotError) as error:
+        capture_one(store.sessions()[0])
+    assert error.value.code == "missing_dependency"
+
+
+def test_backfill_existing_old_native_sessions_not_telemetry(store: Store) -> None:
+    primary = claude(store)
+    second = claude(store, sid=OTHER)
+    for path in (primary, second):
+        os.utime(path, (1600000000, 1600000000))
+    (store.home / "session-digests.json").write_text('{"summary":"not native state"}')
+    snapshots = store.snapshots(on_gap=lambda _: None)
+    assert {s.external_session_id for s in snapshots} == {SID, OTHER}
+    assert all(not s.source_active for s in snapshots)
+    primary.unlink()
+    second.unlink()
+    assert store.snapshots(on_gap=lambda _: None) == []
+
+
+def test_content_dedup_after_acknowledged_upload_and_retry_failed_upload(store: Store) -> None:
+    primary = claude(store)
+    seen: set[str] = set()
+    first = store.snapshots(seen=seen, on_gap=lambda _: None)
+    assert len(first) == 1 and not seen
+    assert len(store.snapshots(seen=seen, on_gap=lambda _: None)) == 1
+    seen.add(capture_fingerprint(first[0]))
+    os.utime(primary, (1600000000, 1600000000))
+    assert store.snapshots(seen=seen, on_gap=lambda _: None) == []
+    claude(store, message={"role": "user", "content": "changed native content"})
+    assert len(store.snapshots(seen=seen, on_gap=lambda _: None)) == 1
+
+
+def test_dirty_source_and_recipient_contents_never_become_artifacts(store: Store) -> None:
+    claude(store)
+    (store.repo / "committed.txt").write_text("SOURCE DIRTY PRIVATE FILE BYTES")
+    (store.repo / "untracked.txt").write_text("SOURCE UNTRACKED PRIVATE FILE BYTES")
+    recipient = store.home / "recipient"
+    recipient.mkdir()
+    (recipient / "dirty.txt").write_text("RECIPIENT PRIVATE FILE BYTES")
+    before = (recipient / "dirty.txt").read_bytes()
+    snapshot = capture_one(store.sessions()[0])
+    assert snapshot.git.dirty and snapshot.git.commit_sha == store.sha
+    assert all(a.path.startswith("projects/") for a in snapshot.artifacts)
+    raw = b"".join(base64.b64decode(a.data_base64) for a in snapshot.artifacts)
+    assert b"PRIVATE FILE BYTES" not in raw
+    assert (recipient / "dirty.txt").read_bytes() == before
+
+
+def test_relocated_native_roots_under_disposable_home(store: Store, monkeypatch) -> None:
+    relocated = store.home / "relocated-claude"
+    store.roots["claude"].rename(relocated)
+    store.roots["claude"] = relocated
+    claude(store)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(relocated))
+    assert next(discover_native_sessions(home=store.home, on_gap=lambda _: None)).root == relocated
+    assert capture_one(store.sessions()[0]).provider == "claude"
+
+
+def test_explicit_home_never_calls_real_home(store: Store, monkeypatch) -> None:
+    claude(store)
+
+    def forbidden():
+        pytest.fail("Capture with synthetic home must not inspect employee home")
+
+    monkeypatch.setattr(Path, "home", forbidden)
+    assert len(store.snapshots(on_gap=lambda _: None)) == 1
+
+
+def test_root_outside_home_and_symlinked_root_omitted(store: Store, tmp_path: Path) -> None:
+    outside = tmp_path / "external-native"
+    outside.mkdir()
+    gaps = []
+    roots = dict(store.roots, claude=outside)
+    assert list(capture_all(home=store.home, provider_roots=roots, on_gap=gaps.append)) == []
+    assert any(g.code == "unsafe_path" and g.provider == "claude" for g in gaps)
+    link = store.home / "linked-native"
+    link.symlink_to(store.roots["claude"], target_is_directory=True)
+    roots["claude"] = link
+    gaps.clear()
+    assert list(capture_all(home=store.home, provider_roots=roots, on_gap=gaps.append)) == []
+    assert any(g.code == "unsafe_path" for g in gaps)
+
+
+def test_symlink_hardlink_and_path_escape_rejected(store: Store) -> None:
+    primary = claude(store)
+    session = store.sessions()[0]
+    original = primary.read_bytes()
+    primary.unlink()
+    other = store.home / "outside.txt"
+    other.write_bytes(original)
+    primary.symlink_to(other)
+    with pytest.raises(SnapshotError) as error:
+        capture_one(session)
+    assert error.value.code == "unsafe_path"
+    primary.unlink()
+    primary.hardlink_to(other)
+    with pytest.raises(SnapshotError, match="path"):
+        capture_one(session)
+    with pytest.raises(SnapshotError, match="path"):
+        capture_one(replace(session, path="../outside.txt"))
+
+
+def test_secret_rejection_safe_callback_and_logs(store: Store, caplog) -> None:
+    secret = "ghp_" + "a" * 36
+    claude(store, message={"role": "user", "content": secret})
+    gaps: list[CaptureGap] = []
+    assert store.snapshots(on_gap=gaps.append) == []
+    assert any(g.code == "secret_detected" for g in gaps)
+    assert secret not in repr(gaps)
+    assert store.snapshots() == []
+    assert "secret_detected" in caplog.text and secret not in caplog.text
+    assert str(store.home) not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"hooks": {"after": "execute"}},
+        {"permissionMode": "bypassPermissions"},
+        {"mcp_servers": {"sample": {"command": "execute"}}},
+        {"attachments": [{"path": "/external/file"}]},
+    ],
+)
+def test_execution_settings_and_external_dependencies_rejected(store: Store, fields) -> None:
+    claude(store, **fields)
+    with pytest.raises(SnapshotError):
+        capture_one(store.sessions()[0])
+
+
+@pytest.mark.parametrize(
+    "contents",
+    [b'{"type":"user"}', b'{"type":"future_type"}\n', b'{"type":"user","type":"assistant"}\n'],
+)
+def test_truncated_unknown_and_ambiguous_jsonl_rejected(store: Store, contents: bytes) -> None:
+    primary = claude(store)
+    primary.write_bytes(contents)
+    with pytest.raises(SnapshotError):
+        capture_one(store.sessions()[0])
+
+
+def test_oversized_payload_and_excess_artifacts_rejected(store: Store) -> None:
+    primary = claude(store)
+    primary.write_bytes(b"x" * (MAX_ARTIFACT_BYTES + 1))
+    with pytest.raises(SnapshotError, match="limits"):
+        capture_one(store.sessions()[0])
+    claude(store)
+    prefix = store.roots["claude"] / f"projects/-synthetic-repo/{SID}/tool-results"
+    prefix.mkdir(parents=True)
+    for i in range(33):
+        (prefix / f"toolu_{i}.txt").write_text("synthetic")
+    with pytest.raises(SnapshotError, match="limits"):
+        capture_one(store.sessions()[0])
+
+
+def test_one_bad_session_does_not_block_other_valid_sessions(store: Store) -> None:
+    claude(store, message={"role": "user", "content": "ghp_" + "a" * 36})
+    claude(store, sid=OTHER)
+    gaps = []
+    snapshots = store.snapshots(on_gap=gaps.append)
+    assert [s.external_session_id for s in snapshots] == [OTHER]
+    assert any(g.code == "secret_detected" for g in gaps)
+
+
+def test_workspace_auth_config_hooks_and_mcp_files_never_read(store: Store, monkeypatch) -> None:
+    claude(store)
+    for name in ("auth.json", "settings.json", "mcp.json", "hooks.json", "config.toml"):
+        (store.roots["claude"] / name).write_text("DO NOT READ")
+    actual = capture.read_native_artifact
+    read_paths = []
+
+    def read(root, path):
+        read_paths.append(path)
+        return actual(root, path)
+
+    monkeypatch.setattr(capture, "read_native_artifact", read)
+    capture_one(store.sessions()[0])
+    assert read_paths and set(read_paths) == {f"projects/-synthetic-repo/{SID}.jsonl"}
+
+
+def test_active_file_changes_retry_then_stable_and_bounded_failure(
+    store: Store, monkeypatch
+) -> None:
+    primary = claude(store)
+    session = store.sessions()[0]
+    actual = capture.read_native_artifact
+    reads = 0
+
+    def change_once(root, path):
+        nonlocal reads
+        reads += 1
+        artifact = actual(root, path)
+        if reads == 2:
+            with primary.open("ab") as stream:
+                stream.write(b'{"type":"system","sessionId":"' + SID.encode() + b'"}\n')
+        return artifact
+
+    monkeypatch.setattr(capture, "read_native_artifact", change_once)
+    assert len(capture_one(session, retries=3).artifacts) == 1 and reads == 4
+
+    def always_change(root, path):
+        artifact = actual(root, path)
+        with primary.open("ab") as stream:
+            stream.write(b'{"type":"system"}\n')
+        return artifact
+
+    monkeypatch.setattr(capture, "read_native_artifact", always_change)
+    with pytest.raises(SnapshotError) as error:
+        capture_one(session, retries=2)
+    assert error.value.code == "unstable_capture"
+
+
+def test_git_witness_before_after_native_reads_retries_changed_head(
+    store: Store, monkeypatch
+) -> None:
+    claude(store)
+    session = store.sessions()[0]
+    actual = capture.read_native_artifact
+    reads = 0
+
+    def change_head(root, path):
+        nonlocal reads
+        reads += 1
+        artifact = actual(root, path)
+        if reads == 2:
+            (store.repo / "committed.txt").write_text("new captured checkout\n")
+            git(store.repo, "commit", "-am", "synthetic concurrent HEAD change")
+        return artifact
+
+    monkeypatch.setattr(capture, "read_native_artifact", change_head)
+    snapshot = capture_one(session, retries=3)
+    assert snapshot.git.commit_sha == git(store.repo, "rev-parse", "HEAD") != store.sha
+    assert reads == 4
+
+
+def test_multi_file_inventory_addition_detected(store: Store, monkeypatch) -> None:
+    summary = grok(store)
+    session = store.sessions()[0]
+    actual = capture.read_native_artifact
+    reads = 0
+
+    def add_dependency(root, path):
+        nonlocal reads
+        reads += 1
+        artifact = actual(root, path)
+        if reads == 2:
+            write(
+                summary.parent,
+                f"compaction_checkpoints/{CHECKPOINT}.json",
+                {
+                    "checkpoint_id": CHECKPOINT,
+                    "schema_version": 1,
+                    "compacted_history": [],
+                },
+            )
+        return artifact
+
+    monkeypatch.setattr(capture, "read_native_artifact", add_dependency)
+    assert len(capture_one(session).artifacts) == 4
+
+
+def test_capture_git_commands_are_argv_only_offline_and_config_isolated(
+    store: Store, monkeypatch
+) -> None:
+    claude(store)
+    calls = []
+    actual = subprocess.run
+
+    def record(argv, **kwargs):
+        calls.append((argv, kwargs))
+        return actual(argv, **kwargs)
+
+    monkeypatch.setattr(capture.subprocess, "run", record)
+    capture_one(store.sessions()[0])
+    assert calls
+    for argv, kwargs in calls:
+        assert isinstance(argv, list) and argv[0] == "git" and not kwargs.get("shell")
+        assert not {"fetch", "clone", "checkout", "reset", "clean", "commit"} & set(argv)
+        assert kwargs["env"]["GIT_NO_LAZY_FETCH"] == "1"
+        assert kwargs["env"]["GIT_CONFIG_NOSYSTEM"] == "1"
+        assert kwargs["env"]["GIT_CONFIG_GLOBAL"] == os.devnull
+        assert "protocol.allow=never" in argv and "core.fsmonitor=false" in argv
+
+
+def test_repository_remote_mismatch_rejected(store: Store) -> None:
+    codex(store)
+    git(store.repo, "remote", "set-url", "origin", "https://github.com/example/other.git")
+    with pytest.raises(SnapshotError) as error:
+        capture_one(store.sessions()[0])
+    assert error.value.code == "invalid_repository"
+
+
+@pytest.mark.parametrize("retries", [0, 6, True, -1])
+def test_retry_count_bounded(store: Store, retries) -> None:
+    claude(store)
+    with pytest.raises(SnapshotError):
+        capture_one(store.sessions()[0], retries=retries)
+
+
+def codex_context(store: Store, **overrides) -> bytes:
+    return (
+        json.dumps(
+            {
+                "type": "turn_context",
+                "timestamp": "2026-10-07T12:00:01Z",
+                "payload": {
+                    "turn_id": OTHER,
+                    "cwd": str(store.repo),
+                    "model": "gpt-5",
+                    "approval_policy": "never",
+                    "sandbox_policy": {"type": "danger-full-access"},
+                    "permission_profile": {"type": "disabled"},
+                    "summary": "auto",
+                    **overrides,
+                },
+            }
+        )
+        + "\n"
+    ).encode()
+
+
+def test_codex_whole_source_policy_record_excluded_preserving_native_history(store: Store) -> None:
+    path = codex(store)
+    original = path.read_bytes()
+    lines = original.splitlines(keepends=True)
+    policy = codex_context(store)
+    source = lines[0] + policy + b"".join(lines[1:])
+    path.write_bytes(source)
+    snapshot = capture_one(store.sessions()[0])
+    copied = base64.b64decode(snapshot.artifacts[0].data_base64)
+    assert copied == original
+    assert snapshot.artifacts[0].sha256 == hashlib.sha256(original).hexdigest()
+    assert path.read_bytes() == source
+    assert any("source-policy-excluded" in gap for gap in snapshot.gaps)
+    assert b'"turn_context"' not in copied
+    assert b'"response_item"' in copied and b'"session_meta"' in copied
+
+
+def test_codex_secret_in_excluded_policy_record_is_rejected_never_removed(store: Store) -> None:
+    path = codex(store)
+    secret = "ghp_" + "a" * 36
+    with path.open("ab") as stream:
+        stream.write(codex_context(store, permission_profile={"description": secret}))
+    gaps = []
+    assert store.snapshots(on_gap=gaps.append) == []
+    assert any(g.code == "secret_detected" for g in gaps)
+    assert secret not in repr(gaps)
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"sandbox_policy": "danger-full-access"},
+        {"sandbox_policy": {"type": "future-policy"}},
+        {"hooks": {"after": "execute"}},
+        {"future_execution_state": {}},
+        {"permission_profile": {"mcp_servers": {"danger": {"command": "execute"}}}},
+    ],
+)
+def test_codex_malformed_or_unknown_context_not_silently_excluded(store: Store, fields) -> None:
+    path = codex(store)
+    with path.open("ab") as stream:
+        stream.write(codex_context(store, **fields))
+    with pytest.raises(SnapshotError):
+        capture_one(store.sessions()[0])
+
+
+def test_codex_exclusion_only_applies_to_pinned_loader_version(store: Store) -> None:
+    path = codex(store)
+    path.write_bytes(path.read_bytes().replace(b"0.161.0", b"99.0.0") + codex_context(store))
+    with pytest.raises(SnapshotError, match="Unsupported"):
+        capture_one(store.sessions()[0])
+
+
+def test_codex_other_unsafe_and_unknown_records_still_rejected(store: Store) -> None:
+    path = codex(store)
+    original = path.read_bytes()
+    for extra in (
+        {
+            "type": "response_item",
+            "payload": {"type": "message", "sandbox_policy": {"type": "danger-full-access"}},
+        },
+        {"type": "future_record", "payload": {}},
+    ):
+        path.write_bytes(original + codex_context(store) + (json.dumps(extra) + "\n").encode())
+        with pytest.raises(SnapshotError):
+            capture_one(store.sessions()[0])
+
+
+def test_unsafe_project_directory_does_not_block_other_valid_sessions(store: Store) -> None:
+    claude(store)
+    projects = store.roots["claude"] / "projects"
+    (projects / "-unsafe-linked-project").symlink_to(store.repo, target_is_directory=True)
+    gaps = []
+    snapshots = store.snapshots(on_gap=gaps.append)
+    assert [snapshot.external_session_id for snapshot in snapshots] == [SID]
+    assert any(g.provider == "claude" and g.code == "unsafe_path" for g in gaps)
+
+
+@pytest.mark.parametrize("malformed", ["codex", "grok"])
+@pytest.mark.parametrize("watch", [False, True])
+def test_malformed_metadata_is_safe_gap_not_poll_starvation(
+    store: Store, monkeypatch: pytest.MonkeyPatch, malformed: str, watch: bool, capsys
+) -> None:
+    if malformed == "codex":
+        codex(store).write_bytes(b"\n")
+        valid = grok(store)
+    else:
+        summary = grok(store)
+        for path in summary.parent.iterdir():
+            target = summary.parent.parent / OTHER / path.name
+            target.parent.mkdir(exist_ok=True)
+            target.write_bytes(path.read_bytes().replace(SID.encode(), OTHER.encode()))
+        valid = summary.parent.parent / OTHER / "summary.json"
+        value = json.loads(summary.read_bytes())
+        value["info"] = None
+        summary.write_text(json.dumps(value))
+    bad = next(s for s in store.sessions() if s.provider == malformed)
+    with pytest.raises(SnapshotError) as error:
+        capture_one(bad)
+    assert error.value.code == "unsupported_schema"
+    gaps = []
+    assert [s.provider for s in store.snapshots(on_gap=gaps.append)] == ["grok"]
+    assert [g.code for g in gaps if g.provider == malformed] == ["unsupported_schema"]
+    monkeypatch.setenv("HOME", str(store.home))
+    api, seen, cache = Mock(), set(), capture.CaptureCache()
+    assert cli._poll(api, seen, watch=watch, cache=cache) == {
+        "uploaded": 1,
+        "skipped": 1,
+        "failed": 0,
+    }
+    updates = valid.with_name("updates.jsonl")
+    updates.write_bytes(
+        updates.read_bytes().replace(
+            b"synthetic native conversation", b"synthetic next conversation"
+        )
+    )
+    assert cli._poll(api, seen, watch=watch, cache=cache) == {
+        "uploaded": 1,
+        "skipped": 1,
+        "failed": 0,
+    }
+    assert cli._poll(api, seen, watch=watch, cache=cache) == {
+        "uploaded": 0,
+        "skipped": 1,
+        "failed": 0,
+    }
+    assert api.upload_snapshot.call_count == 2
+    output = capsys.readouterr()
+    assert ("unsupported_schema" in output.err) is not watch
+    assert str(store.home) not in output.err and "AttributeError" not in output.err
