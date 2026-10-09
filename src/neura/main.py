@@ -22,6 +22,8 @@ from neura.db.telemetry_pool import (
 from neura.db.telemetry_pool import (
     is_configured as telemetry_is_configured,
 )
+from neura.deployment_plane.api import deployment_plane_router
+from neura.deployment_plane.settings import DeploymentPlaneSettings
 from neura.documents.mcp import register_docs_mcp
 from neura.security_headers import SecurityHeadersMiddleware
 from neura.server.api import api_router
@@ -292,6 +294,8 @@ def create_app() -> FastAPI:
     application.include_router(github_router)
     application.include_router(repos_router)
     application.include_router(project_router)
+    application.include_router(deployment_plane_router)
+    application.state.deployment_plane_settings = DeploymentPlaneSettings()
     application.include_router(notion_router)
     application.include_router(project_members_router)
     application.include_router(agent_orchestrator_router)

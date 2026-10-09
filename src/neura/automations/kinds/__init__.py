@@ -8,6 +8,7 @@ side-effect ordering bug from a ``pkgutil.iter_modules`` walk.
 
 from __future__ import annotations
 
+from neura.automations.kinds import deployment_evidence as _deployment_evidence  # noqa: F401
 from neura.automations.kinds import github_ship_brief as _github_ship_brief  # noqa: F401
 from neura.automations.kinds import meeting_brief as _meeting_brief  # noqa: F401
 from neura.automations.kinds import notion_daily_digest as _notion_daily_digest  # noqa: F401
