@@ -84,6 +84,19 @@ Postgres is already provisioned per
 
 ## Alert / signal
 
+The API container runs main-DB migrations before Uvicorn and, when
+`TELEMETRY_DATABASE_URL` is set, telemetry migrations afterward. Either
+migration failure or timeout must stop startup; a healthy HTTP process is
+not proof that migrations succeeded. `NEURA_SKIP_ALEMBIC=1` and
+`NEURA_SKIP_DB_LIFESPAN=1` intentionally bypass both migration steps and
+must not be used to hide a failed production migration.
+
+Before publishing a migration change, verify that the main tree has one
+head with `uv run alembic -c src/neura/db/migrations/alembic.ini heads`.
+If independently merged branches introduce sibling heads, add a no-op
+merge revision rather than rewriting applied migrations. Validate upgrades
+from each branch on disposable local databases before an authorized deploy.
+
 A deploy is **triggered**, not paged. Reach for this runbook when:
 
 * A PR has merged to `main` and the merge author wants to ship the change.

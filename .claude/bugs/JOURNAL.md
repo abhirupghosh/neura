@@ -98,6 +98,16 @@ unattended client consumes:
 
 <!-- New entries go below this line. Keep newest at the top. -->
 
+### BUG-026: Competing Alembic heads and a subshell exit hid missing ledger tables
+- **Date**: 2026-10-07
+- **File(s)**: `Dockerfile`, `src/neura/db/migrations/versions/082_merge_native_sessions_deployment_plane.py`
+- **Root cause**: Independently merged native-session and deployment-plane revisions left two heads. `upgrade head` failed, but `exit 1` in a parenthesized error-handler subshell did not terminate the outer startup shell; Uvicorn still served health checks with the schema at revision 079.
+- **Fix**: A no-op merge revision joins both branches without rewriting them. Brace-group migration error handlers exit the outer shell before Uvicorn on main or telemetry failure.
+- **Lesson**: Enforce a single Alembic head and execute the actual container command with failing/timeout stubs. Validate both branch upgrade paths on disposable local databases; HTTP health alone does not prove schema readiness.
+- **Triggered by**: self-discovered during authenticated read-only ledger verification
+- **Tags**: alembic, migrations, shell, startup, fail-closed
+- **Issue**: Not supplied; tracked in the repair PR.
+
 ### BUG-025: The digest export's errors were distinguishable only by `detail` wording, a crafted cursor could rewind to one the server rejects, and its horizon SQL was untested in CI
 - **Date**: 2026-10-04
 - **Commit**: `fix(review): S4 round-4` (`feat/transcripts-digest-export`)
