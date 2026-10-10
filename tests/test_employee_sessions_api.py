@@ -86,15 +86,16 @@ def test_discovery_get_pull_prepare_shapes_and_service_subject(service, monkeypa
     http = client(service, monkeypatch)
     response = http.get(BASE, params={"provider": "devin", "owner_user_id": ACTOR, "limit": 2})
     assert response.status_code == 200 and "artifacts" not in response.text
+    # No Neura-Session-Wire header: a pre-version-two client, served wire 1.
     service.list_sessions.assert_awaited_once_with(
-        ACTOR, provider="devin", owner_user_id=ACTOR, limit=2
+        ACTOR, provider="devin", owner_user_id=ACTOR, limit=2, wire=1
     )
     assert http.get(BASE + "/" + ROW_ID).json()["id"] == ROW_ID
-    service.get_session.assert_awaited_once_with(ACTOR, ROW_ID)
+    service.get_session.assert_awaited_once_with(ACTOR, ROW_ID, wire=1)
     assert "snapshot" in http.post(BASE + "/" + ROW_ID + "/pull").json()
-    service.pull.assert_awaited_once_with(ACTOR, ROW_ID)
+    service.pull.assert_awaited_once_with(ACTOR, ROW_ID, wire=1)
     assert http.post(BASE + "/" + ROW_ID + "/prepare").json()["mode"] == "same_hosted"
-    service.prepare.assert_awaited_once_with(ACTOR, ROW_ID)
+    service.prepare.assert_awaited_once_with(ACTOR, ROW_ID, wire=1)
 
 
 @pytest.mark.parametrize(

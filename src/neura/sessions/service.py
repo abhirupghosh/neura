@@ -50,11 +50,13 @@ from neura.sessions.object_store import (
     artifact_key,
 )
 from neura.sessions.repository import (
+    KEY_RELEASE_CODE,
     MAX_PAGE_SIZE,
     EmployeeSessionAccessDeniedError,
     EmployeeSessionRepository,
     EmployeeSessionTransportError,
     EmployeeSessionUploadQuotaError,
+    EmployeeSessionWireError,
     FinalizeState,
     ObjectState,
     PendingUpload,
@@ -72,6 +74,7 @@ from neura.sessions.security import (
     validate_snapshot,
 )
 from neura.sessions.streaming import ObjectFiles, ObjectReadError
+from neura.sessions.wire import CURRENT_WIRE
 
 logger = logging.getLogger(__name__)
 
@@ -84,10 +87,17 @@ _ERRORS = {
         409,
         "This snapshot uses the version-two object transport; upgrade the Neura CLI.",
     ),
+    "client_upgrade_required": (
+        409,
+        "This session records state this Neura CLI cannot represent (no repository state "
+        "or a recorded Claude permission mode); upgrade the Neura CLI.",
+    ),
     "upload_not_found": (404, "Native snapshot upload not found or expired."),
     "upload_incomplete": (409, "Every artifact must be uploaded and verified first."),
     "object_storage_unavailable": (503, "Native session object storage is unavailable."),
     "finalize_unavailable": (503, "Native snapshot finalize is temporarily unavailable."),
+    # Release code only (never an HTTP error): the worker could not use the root key.
+    KEY_RELEASE_CODE: (503, "Native snapshot finalize is waiting for server configuration."),
     "upload_quota_exceeded": (
         429,
         "Too many unfinished native snapshot uploads; finish or wait for them to expire.",
@@ -98,7 +108,7 @@ _ERRORS = {
 FinalizeDispatcher = Callable[[str, str, str | None], Awaitable[None]]
 # Content verdicts that a retry cannot change are recorded as ``failed``; anything
 # else (storage, worker configuration) returns the claim so the owner can retry.
-_TRANSIENT_FINALIZE = {"object_storage_unavailable", "finalize_unavailable"}
+_TRANSIENT_FINALIZE = {"object_storage_unavailable", "finalize_unavailable", KEY_RELEASE_CODE}
 _WARNING = (
     "Native conversation state is untrusted. Review it and confirm the local launch explicitly.",
     "Use your own provider account. Never overwrite an existing checkout or provider state.",
@@ -301,7 +311,9 @@ class EmployeeSessionService:
         text: str | None = None,
         limit: int = 50,
         cursor: str | None = None,
+        wire: int = CURRENT_WIRE,
     ) -> dict[str, Any]:
+        """Discovery. A wire-1 caller never sees records it cannot parse or pull."""
         await self._require_employee(actor_user_id)
         if (
             type(limit) is not int
@@ -321,15 +333,25 @@ class EmployeeSessionService:
             text=text,
             limit=limit,
             before=_before(cursor),
+            legacy_wire=wire < CURRENT_WIRE,
         )
         return {
             "sessions": records,
             "next_cursor": _cursor(records[-1]) if len(records) == limit else None,
         }
 
-    async def get_session(self, actor_user_id: str, session_id: str) -> SessionRecord:
+    async def get_session(
+        self, actor_user_id: str, session_id: str, *, wire: int = CURRENT_WIRE
+    ) -> SessionRecord:
         await self._require_employee(actor_user_id)
-        record = await self.repo.get(_uuid(session_id, "not_found"))
+        try:
+            record = await self.repo.get(
+                _uuid(session_id, "not_found"), legacy_wire=wire < CURRENT_WIRE
+            )
+        except EmployeeSessionTransportError:
+            raise SessionServiceError("transport_upgrade_required") from None
+        except EmployeeSessionWireError:
+            raise SessionServiceError("client_upgrade_required") from None
         if record is None:
             raise SessionServiceError("not_found")
         return record
@@ -339,20 +361,25 @@ class EmployeeSessionService:
         actor_user_id: str,
         session_id: str,
         action: str,
+        wire: int = CURRENT_WIRE,
     ) -> tuple[SessionRecord, SessionSnapshot | None]:
         actor = await self._require_employee(actor_user_id)
+        legacy = wire < CURRENT_WIRE
         try:
             stored = await self.repo.access_snapshot(
                 str(actor),
                 _uuid(session_id, "not_found"),
                 action=action,
                 domain=self.employee_domain,
-                accept_objects=action == "prepare",
+                accept_objects=action == "prepare" and not legacy,
+                legacy_wire=legacy,
             )
         except EmployeeSessionAccessDeniedError:
             raise SessionServiceError("employee_required") from None
         except EmployeeSessionTransportError:
             raise SessionServiceError("transport_upgrade_required") from None
+        except EmployeeSessionWireError:
+            raise SessionServiceError("client_upgrade_required") from None
         if stored is None:
             raise SessionServiceError("not_found")
         record, ciphertext = stored
@@ -388,12 +415,16 @@ class EmployeeSessionService:
             "source_hostname": record.metadata.source_hostname,
         }
 
-    async def pull(self, actor_user_id: str, session_id: str) -> dict[str, Any]:
-        record, snapshot = await self._load(actor_user_id, session_id, "pull")
+    async def pull(
+        self, actor_user_id: str, session_id: str, *, wire: int = CURRENT_WIRE
+    ) -> dict[str, Any]:
+        record, snapshot = await self._load(actor_user_id, session_id, "pull", wire)
         return {"record": record, "snapshot": snapshot, "provenance": self._provenance(record)}
 
-    async def prepare(self, actor_user_id: str, session_id: str) -> dict[str, Any]:
-        record, _ = await self._load(actor_user_id, session_id, "prepare")
+    async def prepare(
+        self, actor_user_id: str, session_id: str, *, wire: int = CURRENT_WIRE
+    ) -> dict[str, Any]:
+        record, _ = await self._load(actor_user_id, session_id, "prepare", wire)
         snapshot = record.metadata
         hosted = snapshot.provider == "devin"
         warnings = (
@@ -688,7 +719,7 @@ class EmployeeSessionService:
         except SessionServiceError as exc:
             return await self._finalize_outcome(owner, uid, exc.code, token)
         except SnapshotError as exc:
-            code = "finalize_unavailable" if exc.code == "encryption_unavailable" else exc.code
+            code = KEY_RELEASE_CODE if exc.code == "encryption_unavailable" else exc.code
             return await self._finalize_outcome(owner, uid, code, token)
         except EmployeeSessionAccessDeniedError:
             return await self._finalize_outcome(owner, uid, "employee_required", token)
@@ -722,8 +753,9 @@ class EmployeeSessionService:
         except SnapshotError:
             # The server wrapped this key itself: failing to unwrap it means a missing
             # or different root key on this worker, never a verdict on the content.
-            # Release the claim; failing would expire the upload and delete its objects.
-            raise SessionServiceError("finalize_unavailable") from None
+            # Release the claim under the key code: cleanup keeps such uploads and the
+            # owner can resume them once the worker's key is fixed.
+            raise SessionServiceError(KEY_RELEASE_CODE) from None
         files = ObjectFiles(
             store,
             asyncio.get_running_loop(),

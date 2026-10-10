@@ -47,6 +47,13 @@ metadata_quality:
 changelog:
 - date: '2026-10-10'
   author: claude
+  change_type: updated
+  summary: Uploads released for a worker root-key problem (encryption_unavailable) are kept by cleanup and resumable.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-10-10'
+  author: claude
   change_type: created
   summary: Cleanup jobs, async finalize operations and the R2 lifecycle backstop (documented, not applied).
   content_changed: true
@@ -96,9 +103,13 @@ only). SEV-1 only if objects of finalized snapshots are missing (pulls fail
 1. **Find stuck claims.** On the main DB:
    `SELECT status, finalize_error, count(*) FROM employee_session_uploads WHERE expires_at > now() GROUP BY 1, 2;`
    Expect only a handful of `finalizing` rows younger than 30 minutes.
-2. **Worker configuration.** `pending` rows with `finalize_error = 'finalize_unavailable'`
-   mean the worker lacks `SESSION_STATE_ENCRYPTION_KEY` (same value as the API) or the
-   enqueue failed (Redis). `object_storage_unavailable` means the worker lacks R2
+2. **Worker configuration.** `pending` rows with `finalize_error = 'encryption_unavailable'`
+   mean the worker cannot use `SESSION_STATE_ENCRYPTION_KEY` (missing, invalid, or a
+   different value from the API's: compare the `key_fingerprint` of the
+   `native_session.readiness.*` startup events). Cleanup never reclaims these uploads
+   while no snapshot has the same identity, and the owner's next sync resumes them even
+   after expiry. `finalize_unavailable` means the enqueue failed (Redis) or an
+   unexpected worker error. `object_storage_unavailable` means the worker lacks R2
    credentials or R2 is failing. Fix the worker variables in Infisical (see
    `infisical-railway-sync.md`); clients re-request automatically.
 3. **Worker down.** A `finalizing` claim older than 30 minutes is re-claimed by the
@@ -154,3 +165,4 @@ never native bytes, presigned URLs or data keys.
 ## Changelog
 
 - 2026-10-10 — claude — created with the cleanup jobs and async finalize.
+- 2026-10-10 — claude — key-released uploads (`encryption_unavailable`) are kept by cleanup and resumable; release order lives in native-session-v2-release.md.

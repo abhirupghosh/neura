@@ -154,13 +154,21 @@ def _parse_listed(item: ListedObject) -> StoredArtifact | None:
     return StoredArtifact(key=parsed, storage_key=item.key, last_modified=item.last_modified)
 
 
+def object_store_configured(settings: Any) -> bool:
+    """Whether the R2 settings version two needs are present (no network call)."""
+    return all(
+        str(getattr(settings, name, "") or "")
+        for name in ("R2_ENDPOINT_URL", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY")
+    )
+
+
 def build_native_object_store(settings: Any) -> NativeObjectStore | None:
     """Reuse the existing R2 credentials; absent configuration disables version two."""
+    if not object_store_configured(settings):
+        return None
     endpoint = str(getattr(settings, "R2_ENDPOINT_URL", "") or "")
     access = str(getattr(settings, "R2_ACCESS_KEY_ID", "") or "")
     secret = str(getattr(settings, "R2_SECRET_ACCESS_KEY", "") or "")
-    if not (endpoint and access and secret):
-        return None
     bucket = str(
         getattr(settings, "SESSION_STATE_BUCKET", "")
         or getattr(settings, "R2_BUCKET", "neura-agent-workbench")

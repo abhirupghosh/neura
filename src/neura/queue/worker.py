@@ -265,6 +265,24 @@ async def _on_startup(ctx: dict[str, Any]) -> None:
             logger.info("Worker DB repos initialised")
         except Exception:
             logger.warning("Worker DB repos unavailable", exc_info=True)
+    _report_native_session_readiness(settings, ctx)
+
+
+def _report_native_session_readiness(settings: Any, ctx: dict[str, Any]) -> None:
+    """The worker does not run the API bootstrap: finalize and cleanup jobs read the
+    key and R2 settings from this process's own environment via get_settings(). Check
+    them here, once, so a key missing from the worker service is an error event and a
+    /health component at startup, not a surprise inside the first finalize job.
+    Never raises: a worker must not crash-loop on this.
+    """
+    try:
+        from neura.sessions.readiness import report_native_session_readiness
+
+        report_native_session_readiness(
+            settings, process="worker", database_ready=ctx.get("db_pool") is not None
+        )
+    except Exception:
+        logger.warning("native_session.readiness.unavailable", exc_info=True)
 
 
 async def _on_shutdown(ctx: dict[str, Any]) -> None:

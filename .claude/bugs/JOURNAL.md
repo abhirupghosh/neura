@@ -98,6 +98,17 @@ unattended client consumes:
 
 <!-- New entries go below this line. Keep newest at the top. -->
 
+### BUG-028: Records with new optional fields broke deployed v1 CLIs, and a missing worker key would have let cleanup delete verified uploads
+- **Date**: 2026-10-10
+- **Commit**: feat/native-session-compat-readiness (stacked on 516edd76)
+- **File(s)**: `src/neura/sessions/wire.py`, `src/neura/sessions/repository.py`, `src/neura/sessions/service.py`, `src/neura/server/api_employee_sessions.py`, `src/neura/sessions/mcp.py`, `src/neura/sessions/client.py`, `src/neura/sessions/readiness.py`
+- **Root cause**: (1) `workspace`/`permission_mode` were "omitted when unset" so stored identities stayed stable, but the server still sent them whenever set, and the CLI deployed at 25a76608 forbids unknown fields and requires a Git binding: one such record in a list page failed the old CLI's whole listing; the new CLI met an old server's missing `/v2` route as "session unavailable". (2) A worker without the root key released finalize claims with the generic `finalize_unavailable`, which cleanup treats like any expired upload, so fully verified ciphertext would be deleted after 25 h; nothing reported the missing key until the first finalize job.
+- **Fix**: `Neura-Session-Wire: 2` request header from the new CLI and MCP bridge; wire-1 listings filter in SQL on one shared field list (`WIRE2_METADATA_FIELDS`), by-ID reads answer 409 `client_upgrade_required`/`transport_upgrade_required` before any audit row, a boundary guard refuses anything that slips through; every employee-session response is stamped so the new CLI reports `server_upgrade_required`. Key failures release with `encryption_unavailable`, which cleanup keeps (until the same snapshot exists elsewhere) and the owner can resume past expiry. Non-fatal startup readiness (one error event + `/health` component) on API and worker.
+- **Lesson**: "Omitted when unset" protects stored identities, not old readers: any new optional wire field needs negotiation (or a capability probe) before the server may send it, plus a frozen copy of the deployed client's models as a test oracle. A SQL guard written as `NOT (a AND col = 'x')` silently drops every row where `col` is NULL; use `IS NOT DISTINCT FROM` (the real-Postgres integration test caught this, the in-memory fake did not).
+- **Triggered by**: Coordinator review of #444 (wire compatibility / deploy order, worker readiness for finalize).
+- **Tags**: wire-compat, pydantic, extra-forbid, deploy-order, sql-null, cleanup, readiness, native-sessions
+- **Issue**: none (draft PR abhirupghosh/neura#444)
+
 ### BUG-027: No-repo classification swallowed Git refusals, and a trailing default could hide a recorded bypass mode
 - **Date**: 2026-10-10
 - **Commit**: a4cacb2f

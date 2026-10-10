@@ -493,3 +493,131 @@ async def test_cleanup_selects_only_unreferenced_expired_uploads(server):
     assert {row["id"] for row in remaining} == {winner, in_grace, live}
     snapshots = await server.pool.execute("SELECT upload_id FROM employee_session_snapshots")
     assert [row["upload_id"] for row in snapshots] == [winner]
+
+
+# ---------------------------------------------------------------------------
+# Wire negotiation (neura.sessions.wire) and key-released uploads, against real SQL
+# ---------------------------------------------------------------------------
+
+
+async def test_wire1_discovery_and_by_id_reads_exclude_what_old_clis_cannot_parse(server):
+    from neura.sessions.models import NoWorkspace
+    from neura.sessions.repository import (
+        EmployeeSessionRepository,
+        EmployeeSessionTransportError,
+        EmployeeSessionWireError,
+    )
+
+    repo = EmployeeSessionRepository(server.pool)
+    owner, other = server.actors
+    base = snapshot().metadata()
+    variants = {
+        "legacy": base,
+        "no_repo": base.model_copy(
+            update={
+                "git": None,
+                "workspace": NoWorkspace(
+                    kind="none", reason="cwd_missing", source_cwd="/synthetic/repository"
+                ),
+            }
+        ),
+        "bypass": base.model_copy(update={"permission_mode": "bypassPermissions"}),
+    }
+    stored = {}
+    for index, (name, metadata) in enumerate(variants.items()):
+        stored[name] = await repo.store(
+            owner,
+            snapshot_id=str(index) * 64,
+            metadata=metadata,
+            repository_identity=None,
+            ciphertext=b"synthetic-ciphertext",
+            domain="abhirupghosh.com",
+        )
+    upload_id = await _upload(repo, owner, "9" * 64)
+    await _verify_all(repo, owner, upload_id)
+    await repo.request_finalize(owner, upload_id, domain="abhirupghosh.com")
+    stored["objects"] = await repo.finalize_upload(owner, upload_id, domain="abhirupghosh.com")
+
+    every = await repo.list_records(limit=10)
+    assert {record.id for record in every} == {record.id for record in stored.values()}
+    legacy = await repo.list_records(limit=10, legacy_wire=True)
+    assert [record.id for record in legacy] == [stored["legacy"].id]
+    # Filtered in SQL: a one-row wire-1 page is the legacy row, not an empty page.
+    assert [r.id for r in await repo.list_records(limit=1, legacy_wire=True)] == [
+        stored["legacy"].id
+    ]
+
+    assert await repo.get(stored["legacy"].id, legacy_wire=True) == stored["legacy"]
+    for name, error in (
+        ("no_repo", EmployeeSessionWireError),
+        ("bypass", EmployeeSessionWireError),
+        ("objects", EmployeeSessionTransportError),
+    ):
+        assert await repo.get(stored[name].id) == stored[name]
+        with pytest.raises(error):
+            await repo.get(stored[name].id, legacy_wire=True)
+        for action in ("pull", "prepare"):
+            with pytest.raises(error):
+                await repo.access_snapshot(
+                    other,
+                    stored[name].id,
+                    action=action,
+                    domain="abhirupghosh.com",
+                    accept_objects=True,
+                    legacy_wire=True,
+                )
+    audit = await server.pool.execute(
+        "SELECT action FROM employee_session_audit WHERE actor_user_id = %s", (other,)
+    )
+    assert audit == []  # refused before any audit row
+
+
+async def test_key_released_upload_is_kept_and_resumable_until_superseded(server):
+    from neura.sessions.cleanup import clean_abandoned_uploads
+    from neura.sessions.object_store import NativeObjectStore, artifact_key
+    from neura.sessions.repository import KEY_RELEASE_CODE, EmployeeSessionRepository
+    from tests.test_native_session_cleanup import MemoryS3
+
+    repo = EmployeeSessionRepository(server.pool)
+    owner = server.actors[0]
+    held = await _upload(repo, owner, "7" * 64)
+    other_reason = await _upload(repo, owner, "8" * 64)
+    for upload_id, code in ((held, KEY_RELEASE_CODE), (other_reason, "finalize_unavailable")):
+        await _verify_all(repo, owner, upload_id)
+        claim = await repo.request_finalize(owner, upload_id, domain="abhirupghosh.com")
+        await repo.release_finalize(owner, upload_id, code, claim=claim.claim)
+        await server.pool.execute(
+            "UPDATE employee_session_uploads SET expires_at = CURRENT_TIMESTAMP - "
+            "interval '48 hours' WHERE id = %s",
+            (upload_id,),
+        )
+    s3 = MemoryS3()
+    for upload_id in (held, other_reason):
+        s3.put(artifact_key(owner, upload_id, 0))
+    report = await clean_abandoned_uploads(repo, NativeObjectStore(s3))  # type: ignore[arg-type]
+    # Only the upload released for an unrelated reason is reclaimed.
+    assert report.uploads_removed == 1
+    assert set(s3.objects) == {artifact_key(owner, held, 0)}
+
+    # Once the worker key is fixed the owner's next sync resumes it, even past expiry.
+    assert await repo.find_finalizing_upload(owner, "7" * 64) == held
+    status = await repo.finalize_status(owner, held, domain="abhirupghosh.com")
+    assert (status.status, status.error) == ("pending", KEY_RELEASE_CODE)
+    claim = await repo.request_finalize(owner, held, domain="abhirupghosh.com")
+    assert claim.dispatch is True
+    assert (await repo.load_finalizing(owner, held, claim=claim.claim)) is not None
+    await repo.release_finalize(owner, held, KEY_RELEASE_CODE, claim=claim.claim)
+    await server.pool.execute(
+        "UPDATE employee_session_uploads SET expires_at = CURRENT_TIMESTAMP - "
+        "interval '48 hours' WHERE id = %s",
+        (held,),
+    )
+
+    # Superseded: the same snapshot finalized under another upload. Now nothing can
+    # ever read the held upload's objects, so cleanup reclaims them.
+    winner = await _upload(repo, owner, "7" * 64)
+    await _verify_all(repo, owner, winner)
+    await repo.request_finalize(owner, winner, domain="abhirupghosh.com")
+    assert await repo.finalize_upload(owner, winner, domain="abhirupghosh.com") is not None
+    report = await clean_abandoned_uploads(repo, NativeObjectStore(s3))  # type: ignore[arg-type]
+    assert report.uploads_removed == 1 and s3.objects == {}

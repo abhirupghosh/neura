@@ -44,6 +44,20 @@ def employee_scope():
     current_scope_var.reset(token)
 
 
+@pytest.fixture
+def wire2_scope():
+    """An MCP request from a client that sends ``Neura-Session-Wire: 2``."""
+    token = current_scope_var.set(
+        {
+            "type": "http",
+            "headers": [(b"neura-session-wire", b"2")],
+            SCOPE_KEY_AUTH: {"kind": "user", "user_id": ACTOR, "email": "employee@abhirupghosh.com"},
+        }
+    )
+    yield
+    current_scope_var.reset(token)
+
+
 @pytest.mark.parametrize("name", TOOLS)
 async def test_employee_tool_delegates_actor_not_caller_supplied_identity(
     surface, employee_scope, name
@@ -131,7 +145,7 @@ def _no_repository_record():
     )
 
 
-async def test_records_are_labeled_no_repository_state_and_permission_mode(surface, employee_scope):
+async def test_records_are_labeled_no_repository_state_and_permission_mode(surface, wire2_scope):
     """Founder decisions 1 and 2: MCP callers see both labels beside the metadata."""
     mcp, service = surface
     record = _no_repository_record()

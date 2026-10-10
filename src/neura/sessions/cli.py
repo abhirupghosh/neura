@@ -381,8 +381,15 @@ def _poll(
                 seen.add(content_id)
                 staged.add(content_id)
                 counters["uploaded"] += 1
-            except (SnapshotError, SessionClientError):
+            except (SnapshotError, SessionClientError) as exc:
                 counters["failed"] += 1
+                if getattr(exc, "code", None) == "server_upgrade_required":
+                    # Every remaining upload would fail the same way: say why once
+                    # (a constant message), and let a watcher retry next poll.
+                    if not watch:
+                        raise
+                    print(f"error: {exc}", file=sys.stderr)
+                    break
                 if not watch:
                     print(
                         "upload_failed: rejected or unavailable; native bytes omitted.",
@@ -394,7 +401,9 @@ def _poll(
                 print(
                     "capture_limit: remaining sessions deferred to the next poll.", file=sys.stderr
                 )
-    except (SnapshotError, SessionClientError):
+    except (SnapshotError, SessionClientError) as exc:
+        if getattr(exc, "code", None) == "server_upgrade_required" and not watch:
+            raise
         counters["failed"] += 1
     except Exception:
         counters["failed"] += 1

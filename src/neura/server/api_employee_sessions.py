@@ -2,6 +2,11 @@
 
 Native bodies are streamed and bounded BEFORE JSON/base64 parsing. Discovery and
 prepare never return native bytes. REST and MCP use employee_sessions_service.
+
+Wire negotiation (``neura.sessions.wire``): version-one routes serve a client that
+does not send ``Neura-Session-Wire: 2`` only records it can parse, and every response
+from these routes carries the header so a newer client can tell this server from one
+that predates the ``/v2`` routes.
 """
 
 from __future__ import annotations
@@ -11,9 +16,11 @@ import json
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
+from fastapi.routing import APIRoute
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from neura.server.api_auth import (
     api_auth_dependency,
@@ -25,14 +32,45 @@ from neura.server.mcp_auth import SCOPE_KEY_AUTH, current_scope_var
 from neura.sessions.models import SessionRecord, SessionSnapshot
 from neura.sessions.security import SnapshotError
 from neura.sessions.service import EmployeeSessionService, SessionServiceError, _run_snapshot_work
+from neura.sessions.wire import CURRENT_WIRE, WIRE_HEADER, legacy_representable, negotiate
 
 MAX_REQUEST_BYTES = 6 * 1024 * 1024
+
+
+class _WireRoute(APIRoute):
+    """Stamp the server's wire version on every response, errors included.
+
+    Dependencies (auth, rate limit) and handlers run inside the route handler, so their
+    HTTPExceptions are stamped too. A 404 WITHOUT the header therefore means "no such
+    route" (a server that predates ``/v2``), never "no such session".
+    """
+
+    def get_route_handler(self) -> Callable[[Request], Awaitable[Response]]:
+        handler = super().get_route_handler()
+
+        async def stamped(request: Request) -> Response:
+            try:
+                response = await handler(request)
+            except StarletteHTTPException as exc:
+                exc.headers = {**(exc.headers or {}), WIRE_HEADER: str(CURRENT_WIRE)}
+                raise
+            response.headers[WIRE_HEADER] = str(CURRENT_WIRE)
+            return response
+
+        return stamped
+
 
 employee_sessions_router = APIRouter(
     prefix="/api/employee/sessions",
     tags=["employee-sessions"],
     dependencies=[Depends(rate_limit_dependency)],
+    route_class=_WireRoute,
 )
+
+
+def _wire(request: Request) -> int:
+    """Wire spoken with this client; no header means a pre-version-two CLI."""
+    return negotiate(request.headers.getlist(WIRE_HEADER))
 
 
 async def _actor(request: Request, authenticated: str = Depends(api_auth_dependency)) -> str:
@@ -59,11 +97,16 @@ def _service(request: Request) -> EmployeeSessionService:
 async def _invoke(
     actor: str,
     operation: Callable[[], Awaitable[Any]],
+    wire: int = CURRENT_WIRE,
 ) -> Any:
     # This scope is created only after personal bearer auth; never from headers/body IDs.
     scope_token = current_scope_var.set({SCOPE_KEY_AUTH: {"kind": "user", "user_id": actor}})
     try:
-        return await operation()
+        result = await operation()
+        if wire < CURRENT_WIRE and not legacy_representable(result):
+            # Final guard: never hand a wire-1 client a field it cannot parse.
+            raise SessionServiceError("client_upgrade_required")
+        return result
     except SessionServiceError as exc:
         raise HTTPException(exc.status_code, {"code": exc.code, "message": exc.message}) from None
     except SnapshotError as exc:
@@ -162,7 +205,7 @@ def _snapshot_schema() -> dict[str, Any]:
 async def upload_snapshot(request: Request, actor: str = Depends(_actor)) -> Any:
     service = _service(request)
     raw = await _snapshot_body(request)
-    return await _invoke(actor, lambda: service.upload(actor, raw))
+    return await _invoke(actor, lambda: service.upload(actor, raw), _wire(request))
 
 
 @employee_sessions_router.get("")
@@ -177,31 +220,36 @@ async def list_sessions(request: Request, actor: str = Depends(_actor)) -> Any:
         except ValueError:
             raise HTTPException(422, "Invalid session page size.") from None
     service = _service(request)
-    return await _invoke(actor, lambda: service.list_sessions(actor, **filters))
+    wire = _wire(request)
+    return await _invoke(actor, lambda: service.list_sessions(actor, **filters, wire=wire), wire)
 
 
 @employee_sessions_router.get("/{session_id}", response_model=SessionRecord)
 async def get_session(request: Request, session_id: str, actor: str = Depends(_actor)) -> Any:
     service = _service(request)
-    return await _invoke(actor, lambda: service.get_session(actor, session_id))
+    wire = _wire(request)
+    return await _invoke(actor, lambda: service.get_session(actor, session_id, wire=wire), wire)
 
 
 @employee_sessions_router.post("/{session_id}/pull")
 async def pull_session(request: Request, session_id: str, actor: str = Depends(_actor)) -> Any:
     service = _service(request)
-    return await _invoke(actor, lambda: service.pull(actor, session_id))
+    wire = _wire(request)
+    return await _invoke(actor, lambda: service.pull(actor, session_id, wire=wire), wire)
 
 
 @employee_sessions_router.post("/{session_id}/prepare")
 async def prepare_session(request: Request, session_id: str, actor: str = Depends(_actor)) -> Any:
     service = _service(request)
-    return await _invoke(actor, lambda: service.prepare(actor, session_id))
+    wire = _wire(request)
+    return await _invoke(actor, lambda: service.prepare(actor, session_id, wire=wire), wire)
 
 
 # ----------------------------------------------------------------------------
 # Version-two object transport. Native bytes never cross these endpoints: the
 # CLI PUTs/GETs client-side-encrypted artifacts through short-lived presigned
-# URLs and the server verifies every artifact hash before finalizing.
+# URLs and the server verifies every artifact hash before finalizing. Only
+# wire-2 clients know these routes, so they always serve full wire-2 records.
 # ----------------------------------------------------------------------------
 
 MAX_MANIFEST_BYTES = 4 * 1024 * 1024
