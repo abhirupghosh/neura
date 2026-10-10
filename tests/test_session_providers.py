@@ -26,6 +26,7 @@ import pytest
 from neura.sessions import providers
 from neura.sessions.models import GitBinding, NativeArtifact, SessionSnapshot
 from neura.sessions.providers import (
+    ProviderSessionCheck,
     devin_continuation_argv,
     devin_hosted_target,
     import_native_snapshot,
@@ -504,7 +505,7 @@ def test_envelope_rejected_before_restoration(
         )
         value = value.model_copy(update={"artifacts": (native,)})
     elif issue == "version":
-        value = value.model_copy(update={"provider_version": "999.0.0"})
+        value = value.model_copy(update={"provider_version": "not-a-version"})
     else:
         value = value.model_copy(update={"complete": False})
     target = tmp_path / "should-not-exist"
@@ -513,10 +514,119 @@ def test_envelope_rejected_before_restoration(
     assert not target.exists()
 
 
+CLAUDE_TREE = f"projects/-source-colleague-repo/{SID}"
+AGENT = "a1b2c3d4e5f6a7b8c"
+
+
+def claude_subagent_rows(binding: GitBinding) -> list[dict[str, Any]]:
+    rows = claude_rows(binding)
+    for row in rows:
+        row["agentId"] = AGENT
+        row["isSidechain"] = True
+    return rows
+
+
+def claude_multifile(binding: GitBinding) -> SessionSnapshot:
+    """Synthetic shape of a real multi-file Claude session (no real content)."""
+    rows = claude_rows(binding)
+    rows[1]["message"]["content"] = [
+        {"type": "thinking", "thinking": "synthetic", "signature": "sig"},
+        {"type": "tool_use", "id": "toolu_a", "name": "Agent", "input": {"prompt": "x"}},
+        {"type": "tool_use", "id": "toolu_b", "name": "mcp__synthetic__fetch", "input": {}},
+    ]
+    rows += [
+        {
+            "type": "user",
+            "uuid": str(UUID(int=3)),
+            "parentUuid": str(UUID(int=2)),
+            "sessionId": SID,
+            "cwd": "/source/colleague/repo/subdirectory",
+            "version": "2.1.300",
+            "timestamp": TS,
+            "message": {
+                "role": "user",
+                "content": [
+                    {"type": "tool_result", "tool_use_id": "toolu_a", "content": "done"},
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": "toolu_b",
+                        "content": [{"type": "text", "text": "<persisted-output>preview"}],
+                    },
+                    {
+                        "type": "image",
+                        "source": {"type": "base64", "media_type": "image/png", "data": "AAAA"},
+                    },
+                ],
+            },
+        },
+        {
+            "type": "attachment",
+            "uuid": str(UUID(int=4)),
+            "parentUuid": str(UUID(int=3)),
+            "sessionId": SID,
+            "timestamp": TS,
+            "attachment": {"type": "date"},
+        },
+        {"type": "file-history-snapshot", "messageId": "m", "snapshot": {"trackedFileBackups": {}}},
+        {"type": "last-prompt", "sessionId": SID, "lastPrompt": "synthetic"},
+        {"type": "pr-link", "sessionId": SID, "prNumber": 1, "timestamp": TS},
+        {"type": "a-future-record", "sessionId": SID},
+    ]
+    files = {
+        f"{CLAUDE_TREE}.jsonl": jsonl(rows),
+        f"{CLAUDE_TREE}/subagents/agent-{AGENT}.jsonl": jsonl(claude_subagent_rows(binding)),
+        f"{CLAUDE_TREE}/subagents/agent-{AGENT}.meta.json": b'{"agentType":"Explore"}',
+        f"{CLAUDE_TREE}/tool-results/toolu_b.txt": b"synthetic externalized \xff output",
+        f"{CLAUDE_TREE}/tool-results/toolu_c.json": b'[{"type":"text","text":"synthetic"}]',
+    }
+    value = snapshot("claude", binding)
+    return value.model_copy(
+        update={
+            "provider_version": "2.1.300",
+            "artifacts": tuple(artifact(path, data) for path, data in files.items()),
+        }
+    )
+
+
+def with_file(value: SessionSnapshot, path: str, data: bytes | None) -> SessionSnapshot:
+    artifacts = [native for native in value.artifacts if native.path != path]
+    if data is not None:
+        artifacts.append(artifact(path, data))
+    return value.model_copy(update={"artifacts": tuple(artifacts)})
+
+
+def test_claude_multifile_session_validates_and_restores_same_layout(
+    repository: tuple[Path, GitBinding], tmp_path: Path
+) -> None:
+    repo, binding = repository
+    value = claude_multifile(binding)
+    assert validate_provider_snapshot(value) == value
+    destination = tmp_path / "multifile-home"
+    plan = import_native_snapshot(value, repo, destination)
+    assert plan.argv == ("claude", "--resume", SID, "--fork-session")
+    assert plan.env == {"CLAUDE_CONFIG_DIR": str(destination)}
+    for native in value.artifacts:
+        assert (destination / native.path).read_bytes() == base64.b64decode(native.data_base64)
+    assert any("2.1.293 or newer" in warning and "2.1" in warning for warning in plan.warnings)
+
+
 @pytest.mark.parametrize(
-    "issue", ["lineage", "session", "cwd", "agent", "tool", "external", "summary"]
+    "issue",
+    [
+        "lineage",
+        "session",
+        "cwd",
+        "sidechain",
+        "main_agent",
+        "version",
+        "no_assistant",
+        "tool_input",
+        "image_url",
+        "relocated",
+        "timestamp",
+    ],
 )
-def test_claude_actual_chain_and_dependencies_validated(
+def test_claude_main_transcript_records_validated(
     issue: str, repository: tuple[Path, GitBinding]
 ) -> None:
     _, binding = repository
@@ -526,26 +636,90 @@ def test_claude_actual_chain_and_dependencies_validated(
     elif issue == "session":
         rows[1]["sessionId"] = str(UUID(int=100))
     elif issue == "cwd":
-        rows[1]["cwd"] = "/unrelated"
-    elif issue == "agent":
+        rows[0]["cwd"] = "/unrelated"
+    elif issue == "sidechain":
         rows[1]["isSidechain"] = True
-    elif issue == "tool":
-        rows[1]["message"]["content"] = [
-            {
-                "type": "tool_use",
-                "id": "call",
-                "name": "Read",
-                "input": {"file_path": "example.txt"},
-            }
+    elif issue == "main_agent":
+        rows[1]["agentId"] = AGENT
+    elif issue == "version":
+        for row in rows:
+            row["version"] = "2.1.300"
+    elif issue == "no_assistant":
+        rows = rows[:1]
+    elif issue == "tool_input":
+        rows[1]["message"]["content"] = [{"type": "tool_use", "id": "t", "name": "X", "input": 1}]
+    elif issue == "image_url":
+        rows[0]["message"]["content"] = [
+            {"type": "image", "source": {"type": "url", "url": "https://example.test/a.png"}}
         ]
-    elif issue == "external":
-        rows[1]["message"]["content"][0]["text"] = (
-            "<persisted-output>missing.txt</persisted-output>"
-        )
+    elif issue == "relocated":
+        rows.append({"type": "relocated", "sessionId": SID, "relocatedCwd": "/elsewhere"})
     else:
-        rows[1]["isCompactSummary"] = True
+        rows[1]["timestamp"] = "yesterday"
     with pytest.raises(SnapshotError):
         validate_provider_snapshot(replace_rows(snapshot("claude", binding), rows))
+
+
+@pytest.mark.parametrize(
+    "issue", ["role", "not_sidechain", "agent_mismatch", "timestamp", "session", "truncated"]
+)
+def test_claude_subagent_transcripts_get_the_same_record_validation(
+    issue: str, repository: tuple[Path, GitBinding]
+) -> None:
+    _, binding = repository
+    rows = claude_subagent_rows(binding)
+    if issue == "role":
+        rows[1]["message"]["role"] = "user"
+    elif issue == "not_sidechain":
+        rows[1]["isSidechain"] = False
+    elif issue == "agent_mismatch":
+        rows[1]["agentId"] = "other"
+    elif issue == "timestamp":
+        rows[1]["timestamp"] = "yesterday"
+    elif issue == "session":
+        rows[1]["sessionId"] = str(UUID(int=100))
+    data = jsonl(rows)[:-1] if issue == "truncated" else jsonl(rows)
+    value = with_file(
+        claude_multifile(binding), f"{CLAUDE_TREE}/subagents/agent-{AGENT}.jsonl", data
+    )
+    with pytest.raises(SnapshotError):
+        validate_provider_snapshot(value)
+
+
+@pytest.mark.parametrize(
+    "path,data",
+    [
+        (f"{CLAUDE_TREE}/subagents/agent-{AGENT}.jsonl", None),  # orphan meta.json
+        (f"{CLAUDE_TREE}/custom-title.json", b'{"customTitle":"x"}'),
+        (f"{CLAUDE_TREE}/workflows/scripts/run.js", b"x"),
+        (f"{CLAUDE_TREE}/subagents/workflows/wf/agent-x.jsonl", b"{}\n"),
+        (f"projects/-other-project/{SID}/tool-results/toolu_x.txt", b"x"),
+        (f"{CLAUDE_TREE}/../escape.txt", b"x"),
+    ],
+)
+def test_claude_sibling_paths_stay_strict(
+    path: str, data: bytes | None, repository: tuple[Path, GitBinding], tmp_path: Path
+) -> None:
+    repo, binding = repository
+    value = with_file(claude_multifile(binding), path, data)
+    target = tmp_path / "never-created"
+    with pytest.raises(SnapshotError):
+        import_native_snapshot(value, repo, target)
+    assert not target.exists()
+
+
+def test_streaming_provider_check_bounds_memory_to_one_record(
+    repository: tuple[Path, GitBinding],
+) -> None:
+    _, binding = repository
+    value = claude_multifile(binding)
+    files = {native.path: base64.b64decode(native.data_base64) for native in value.artifacts}
+    check = ProviderSessionCheck(value.metadata(), tuple(files))
+    for path, data in files.items():
+        for offset in range(0, len(data), 3):
+            check.feed(path, data[offset : offset + 3])
+        check.end(path)
+    check.finish()
 
 
 @pytest.mark.parametrize(
@@ -667,17 +841,73 @@ def test_devin_is_same_hosted_never_fake_native_fork(tmp_path: Path) -> None:
     "provider,output,version",
     [
         ("claude", "2.1.293 (Claude Code)\n", "2.1.293"),
+        ("claude", "2.3.0 (Claude Code)\n", "2.3.0"),
         ("codex", "codex-cli 0.161.0\n", "0.161.0"),
+        ("codex", "codex-cli 1.0.0\n", "1.0.0"),
         ("grok", "grok 1.0.45\n", "1.0.45"),
+        ("grok", "grok 1.2.0\n", "1.2.0"),
     ],
 )
-def test_installed_executable_version_must_be_exact(
-    provider: str, output: str, version: str
-) -> None:
+def test_installed_executable_version_meets_floor(provider: str, output: str, version: str) -> None:
     assert validate_provider_cli_version(provider, output) == version
-    for unsafe in ("", output.replace(version, "999.0.0"), output.rstrip() + "-alpha.1", "x" * 129):
-        with pytest.raises(SnapshotError):
+    for unsafe in ("", output.rstrip() + "-alpha.1", "x" * 129):
+        with pytest.raises(SnapshotError) as error:
             validate_provider_cli_version(provider, unsafe)
+        assert error.value.code == "unsupported_schema"
+
+
+@pytest.mark.parametrize(
+    "provider,older",
+    [
+        ("claude", "2.1.292 (Claude Code)"),
+        ("codex", "codex-cli 0.160.9"),
+        ("grok", "grok 1.0.44"),
+    ],
+)
+def test_installed_executable_below_floor_fails_honestly(provider: str, older: str) -> None:
+    with pytest.raises(SnapshotError) as error:
+        validate_provider_cli_version(provider, older)
+    assert error.value.code == "provider_version_unsupported"
+    assert "upgrade" in error.value.message
+
+
+@pytest.mark.parametrize(
+    "provider,output,source,ok",
+    [
+        ("claude", "2.1.293 (Claude Code)", "2.1.400", True),  # same major.minor
+        ("claude", "2.1.293 (Claude Code)", "2.2.0", False),
+        ("claude", "3.0.0 (Claude Code)", "2.9.9", True),
+        ("codex", "codex-cli 0.161.0", "0.153.4", True),
+        ("codex", "codex-cli 0.161.0", "0.170.0-alpha.2", False),
+        ("grok", "grok 1.0.45", "grok-chat-format-1", True),
+        ("grok", "grok 1.0.45", "1.1.0", False),
+    ],
+)
+def test_installed_executable_must_reach_source_major_minor(
+    provider: str, output: str, source: str, ok: bool
+) -> None:
+    if ok:
+        assert validate_provider_cli_version(provider, output, source)
+    else:
+        with pytest.raises(SnapshotError) as error:
+            validate_provider_cli_version(provider, output, source)
+        assert error.value.code == "provider_version_unsupported"
+    with pytest.raises(SnapshotError):
+        validate_provider_cli_version(provider, output, "not-a-version")
+
+
+@pytest.mark.parametrize("version", ["2.1.0", "2.1.293", "2.9.1", "3.0.0-beta.1"])
+def test_capture_admits_any_well_formed_recorded_version(
+    version: str, repository: tuple[Path, GitBinding]
+) -> None:
+    _, binding = repository
+    rows = claude_rows(binding)
+    for row in rows:
+        row["version"] = version
+    value = replace_rows(snapshot("claude", binding), rows).model_copy(
+        update={"provider_version": version}
+    )
+    assert validate_provider_snapshot(value).provider_version == version
 
 
 def test_platform_rejected_before_materialization(

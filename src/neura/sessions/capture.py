@@ -23,7 +23,7 @@ import subprocess
 import sys
 import tempfile
 from collections import OrderedDict
-from collections.abc import Callable, Iterator, Mapping, MutableSet
+from collections.abc import Callable, Iterable, Iterator, Mapping, MutableSet
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -44,13 +44,20 @@ from neura.sessions.models import (
     SnapshotManifest,
 )
 from neura.sessions.security import (
+    _CLAUDE,
+    _CODEX,
+    _GROK,
+    CHUNK_BYTES,
+    MAX_RECORD_BYTES,
     DiskFiles,
+    LineSplitter,
     SnapshotError,
     _load_json,
+    _portable_path,
     _scan_native,
     canonical_repo_identity,
+    iter_chunks,
     manifest_of,
-    read_native_artifact,
     validate_git_binding,
     validate_manifest,
     validate_snapshot,
@@ -60,6 +67,17 @@ NativeProvider = Literal["claude", "codex", "grok"]
 _UUID = r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}"
 _ROLLOUT = re.compile(rf"rollout-\d{{4}}-\d{{2}}-\d{{2}}T\d{{2}}-\d{{2}}-\d{{2}}-({_UUID})\.jsonl")
 _ROOTS = {"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME", "grok": "GROK_HOME"}
+# Claude session sidecars that `claude --resume` does not need and that are never
+# read or shipped: the custom title (the transcript keeps its own title records),
+# workflow run records and scripts, workflow agent transcripts and UI outline state.
+_CLAUDE_OMITTED = re.compile(
+    r"custom-title\.json|workflows|subagents/workflows|"
+    r"subagents/agent-[A-Za-z0-9_-]+\.prefix\.json"
+)
+_CLAUDE_OMITTED_GAP = (
+    "Claude sidecars not needed for resume were not read: custom title, workflow run "
+    "records/scripts and workflow agent transcripts."
+)
 _SCAN_LIMIT = 10000
 _CACHE_LIMIT = 1024
 _logger = logging.getLogger(__name__)
@@ -145,14 +163,6 @@ class SpooledSnapshot:
 def new_spool(parent: Path | None = None) -> Path:
     """Private (0700) spool directory for native bytes in transit."""
     return Path(tempfile.mkdtemp(prefix="neura-native-", dir=parent))
-
-
-def _spool_write(root: Path, path: str, data: bytes) -> None:
-    target = root / path
-    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(descriptor, "wb") as stream:
-        stream.write(data)
 
 
 class CaptureCache:
@@ -381,7 +391,10 @@ def _signature(info: os.stat_result) -> tuple[int, ...]:
     )
 
 
-def _inventory(session: NativeSession) -> dict[str, tuple[int, ...]]:
+def _inventory(
+    session: NativeSession, omitted: list[str] | None = None
+) -> dict[str, tuple[int, ...]]:
+    """Signatures of every file to capture; ``omitted`` collects skipped Claude sidecars."""
     root = _root(session.home, session.root)
     path = session.path
     if session.provider not in _ROOTS or not re.fullmatch(_UUID, session.external_session_id):
@@ -432,6 +445,13 @@ def _inventory(session: NativeSession) -> dict[str, tuple[int, ...]]:
                         raise SnapshotError("payload_too_large")
             for name in names:
                 child = relative + "/" + name
+                if session.provider == "claude" and _CLAUDE_OMITTED.fullmatch(
+                    child[len(tree) + 1 :]
+                ):
+                    # Never opened or followed, whatever its file type.
+                    if omitted is not None:
+                        omitted.append(child)
+                    continue
                 info = os.stat(name, dir_fd=descriptor, follow_symlinks=False)
                 if stat.S_ISDIR(info.st_mode):
                     permitted = (
@@ -447,7 +467,7 @@ def _inventory(session: NativeSession) -> dict[str, tuple[int, ...]]:
                     allowed = (
                         re.fullmatch(
                             r"(?:subagents/agent-[A-Za-z0-9_-]+(?:\.jsonl|\.meta\.json)|"
-                            r"tool-results/[A-Za-z0-9_-]+\.txt)",
+                            r"tool-results/[A-Za-z0-9_-]+\.(?:txt|json))",
                             suffix,
                         )
                         if session.provider == "claude"
@@ -487,72 +507,134 @@ def _inventory(session: NativeSession) -> dict[str, tuple[int, ...]]:
         raise SnapshotError("unsafe_path") from None
 
 
-def _rows(path: str, data: bytes) -> list[dict[str, Any]]:
+def _iter_rows(path: str, chunks: Iterable[bytes]) -> Iterator[Any]:
+    """Stream parsed rows of one native file: JSONL line by line, JSON documents whole.
+
+    Lenient JSON (security re-parses strictly later); bounded by MAX_RECORD_BYTES.
+    """
     try:
-        return (
-            [json.loads(line) for line in data.splitlines() if line.strip()]
-            if (path.endswith(".jsonl"))
-            else [json.loads(data)]
-        )
-    except (ValueError, UnicodeError, RecursionError):
+        if path.endswith(".jsonl"):
+            lines = LineSplitter()
+            for chunk in chunks:
+                for line in lines.feed(chunk):
+                    if line.strip():
+                        yield json.loads(line)
+            return
+        document = bytearray()
+        for chunk in chunks:
+            document += chunk
+            if len(document) > MAX_RECORD_BYTES:
+                raise SnapshotError("payload_too_large")
+        yield json.loads(document)
+    except (ValueError, UnicodeError, RecursionError) as error:
+        if isinstance(error, SnapshotError):
+            raise
         raise SnapshotError("unsupported_schema") from None
 
 
-def _capture_artifact(session: NativeSession, path: str) -> tuple[bytes, bool]:
-    if session.provider != "codex":
-        artifact = read_native_artifact(session.root, path)
-        return base64.b64decode(artifact.data_base64), False
-    if path != session.path:
+def _native_chunks(session: NativeSession, path: str) -> Iterator[bytes]:
+    """Read one allowlisted native file via no-follow descriptors, CHUNK_BYTES at a time.
+
+    Single-link regular files only; the full stat signature must be unchanged after
+    the last chunk (a partially consumed reader proves nothing about stability).
+    """
+    _portable_path(path)
+    if not (_CLAUDE.fullmatch(path) or _CODEX.fullmatch(path) or _GROK.fullmatch(path)):
         raise SnapshotError("unsafe_path")
     try:
-        with _directory(session.root, path.rsplit("/", 1)[0]) as descriptor:
+        with _directory(session.root, path.rsplit("/", 1)[0]) as directory:
             fd = os.open(
                 path.rsplit("/", 1)[1],
                 os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
-                dir_fd=descriptor,
+                dir_fd=directory,
             )
-            try:
-                before = os.fstat(fd)
-                if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1:
-                    raise SnapshotError("unsafe_path")
-                if before.st_size > MAX_ARTIFACT_BYTES:
-                    raise SnapshotError("payload_too_large")
-                chunks = []
-                size = 0
-                while chunk := os.read(fd, min(65536, MAX_ARTIFACT_BYTES + 1 - size)):
-                    chunks.append(chunk)
+    except OSError:
+        raise SnapshotError("unsafe_path") from None
+    try:
+        before = os.fstat(fd)
+        if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1:
+            raise SnapshotError("unsafe_path")
+        if before.st_size > MAX_ARTIFACT_BYTES:
+            raise SnapshotError("payload_too_large")
+        size = 0
+        while chunk := os.read(fd, CHUNK_BYTES):
+            size += len(chunk)
+            if size > MAX_ARTIFACT_BYTES:
+                raise SnapshotError("payload_too_large")
+            yield chunk
+        if _signature(before) != _signature(os.fstat(fd)):
+            raise SnapshotError("unstable_capture")
+    except OSError:
+        raise SnapshotError("unsafe_path") from None
+    finally:
+        os.close(fd)
+
+
+def _codex_line(line: bytes, version: str | None) -> tuple[bool, str | None]:
+    """Admit one Codex rollout line; returns (retain, cli_version seen so far)."""
+    if not line.strip():
+        return True, version
+    line.decode("utf-8")
+    row = _load_json(line)
+    if not isinstance(row, dict):
+        raise SnapshotError("unsupported_schema")
+    if row.get("type") == "session_meta":
+        version = row.get("payload", {}).get("cli_version")
+    if row.get("type") == "turn_context":
+        # Any recorded CLI version: the record is omitted whole after its known keys
+        # are type-checked and every value is structurally scanned.
+        if not isinstance(version, str) or not version:
+            raise SnapshotError("unsupported_schema")
+        _codex_context(row)
+        return False, version
+    _scan_native(row)
+    return True, version
+
+
+def _capture_artifact(session: NativeSession, path: str, spool: Path) -> tuple[str, int, bool]:
+    """Stream one native file into the private spool, hashing as it goes.
+
+    Returns (sha256, size, excluded). Never holds a whole file: Claude and Grok bytes
+    are copied unchanged chunk by chunk; Codex rollouts are split into lines (each at
+    most MAX_RECORD_BYTES) so whole source-policy records can be omitted.
+    """
+    if session.provider == "codex" and path != session.path:
+        raise SnapshotError("unsafe_path")
+    target = spool / path
+    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    digest = hashlib.sha256()
+    size = 0
+    excluded = False
+    last = b""
+    try:
+        with os.fdopen(descriptor, "wb") as stream:
+            if session.provider != "codex":
+                for chunk in _native_chunks(session, path):
+                    stream.write(chunk)
+                    digest.update(chunk)
                     size += len(chunk)
-                    if size > MAX_ARTIFACT_BYTES:
-                        raise SnapshotError("payload_too_large")
-                if _signature(before) != _signature(os.fstat(fd)):
-                    raise SnapshotError("unstable_capture")
-                data = b"".join(chunks)
-            finally:
-                os.close(fd)
-        data.decode("utf-8")
-        if not data.endswith(b"\n"):
-            raise SnapshotError("incomplete_snapshot")
-        retained = []
-        excluded = False
-        version = None
-        for line in data.splitlines(keepends=True):
-            if not line.strip():
-                retained.append(line)
-                continue
-            row = _load_json(line)
-            if not isinstance(row, dict):
-                raise SnapshotError("unsupported_schema")
-            if row.get("type") == "session_meta":
-                version = row.get("payload", {}).get("cli_version")
-            if row.get("type") == "turn_context":
-                if version != "0.161.0":
-                    raise SnapshotError("unsupported_schema")
-                _codex_context(row)
-                excluded = True
+                    last = chunk[-1:]
             else:
-                _scan_native(row)
-                retained.append(line)
-        return b"".join(retained), excluded
+                lines = LineSplitter()
+                version: str | None = None
+                for chunk in _native_chunks(session, path):
+                    last = chunk[-1:]
+                    for line in lines.feed(chunk):
+                        retain, version = _codex_line(line, version)
+                        if retain:
+                            stream.write(line + b"\n")
+                            digest.update(line + b"\n")
+                            size += len(line) + 1
+                        else:
+                            excluded = True
+                if lines.partial:
+                    raise SnapshotError("incomplete_snapshot")
+        # A JSONL file mid-append ends without its newline; the caller re-inventories
+        # to tell a concurrent write (retry) from a truncated native file.
+        if path.endswith(".jsonl") and last != b"\n":
+            raise SnapshotError("incomplete_snapshot")
+        return digest.hexdigest(), size, excluded
     except SnapshotError:
         raise
     except OSError:
@@ -561,45 +643,68 @@ def _capture_artifact(session: NativeSession, path: str) -> tuple[bytes, bool]:
         raise SnapshotError("unsupported_schema") from None
 
 
-def _metadata(session: NativeSession, primary: bytes):
-    rows = _rows(session.path, primary)
+def _metadata(session: NativeSession, chunks: Iterable[bytes]):
     gaps = list(_OMISSIONS)
-    if session.provider == "claude":
-        cwds = {row["cwd"] for row in rows if isinstance(row.get("cwd"), str)}
-        versions = [row["version"] for row in rows if isinstance(row.get("version"), str)]
-        if len(cwds) != 1 or not versions:
-            raise SnapshotError("unsupported_schema")
-        cwd = next(iter(cwds))
-        version = versions[-1]
-        native_git = {}
-        branches = [row["gitBranch"] for row in rows if isinstance(row.get("gitBranch"), str)]
-        commits = [row["gitCommit"] for row in rows if isinstance(row.get("gitCommit"), str)]
-        if branches:
-            native_git["branch"] = branches[-1]
-        if commits:
-            native_git["commit_hash"] = commits[-1]
-    elif session.provider == "codex":
-        if rows[0].get("type") != "session_meta":
-            raise SnapshotError("unsupported_schema")
-        payload = rows[0].get("payload", {})
-        cwd, version = payload.get("cwd"), payload.get("cli_version")
-        native_git = payload.get("git") or {}
-    else:
-        summary = rows[0]
-        cwd = summary.get("info", {}).get("cwd")
-        version = "grok-chat-format-1"
-        gaps.append("Grok executable version is not recorded; verify compatibility locally.")
-        if summary.get("pending_cwd_switch_reminder"):
-            raise SnapshotError("incomplete_snapshot")
-        native_git = {
-            "commit_hash": summary.get("head_commit"),
-            "branch": summary.get("head_branch"),
-        }
-        remotes = summary.get("git_remotes", [])
-        if remotes:
-            if not isinstance(remotes, list) or any(not isinstance(r, str) for r in remotes):
+    rows = _iter_rows(session.path, chunks)
+    try:
+        if session.provider == "claude":
+            # The launch directory is the first recorded cwd (Claude names the project
+            # directory after it); later rows may follow `cd` into other directories.
+            cwd = version = branch = commit = None
+            for row in rows:
+                if not isinstance(row, dict):
+                    raise SnapshotError("unsupported_schema")
+                if cwd is None and isinstance(row.get("cwd"), str):
+                    cwd = row["cwd"]
+                if isinstance(row.get("version"), str):
+                    version = row["version"]
+                if isinstance(row.get("gitBranch"), str):
+                    branch = row["gitBranch"]
+                if isinstance(row.get("gitCommit"), str):
+                    commit = row["gitCommit"]
+            if cwd is None or version is None:
                 raise SnapshotError("unsupported_schema")
-            native_git["repository_url"] = remotes[0]
+            native_git = {}
+            if branch is not None:
+                native_git["branch"] = branch
+            if commit is not None:
+                native_git["commit_hash"] = commit
+        else:
+            first = next(rows, None)
+            if not isinstance(first, dict):
+                raise SnapshotError("unsupported_schema")
+            if session.provider == "codex":
+                if first.get("type") != "session_meta":
+                    raise SnapshotError("unsupported_schema")
+                payload = first.get("payload", {})
+                cwd, version = payload.get("cwd"), payload.get("cli_version")
+                native_git = payload.get("git") or {}
+            else:
+                summary = first
+                cwd = summary.get("info", {}).get("cwd")
+                version = "grok-chat-format-1"
+                gaps.append(
+                    "Grok executable version is not recorded; verify compatibility locally."
+                )
+                if summary.get("pending_cwd_switch_reminder"):
+                    raise SnapshotError("incomplete_snapshot")
+                native_git = {
+                    "commit_hash": summary.get("head_commit"),
+                    "branch": summary.get("head_branch"),
+                }
+                remotes = summary.get("git_remotes", [])
+                if remotes:
+                    if not isinstance(remotes, list) or any(
+                        not isinstance(r, str) for r in remotes
+                    ):
+                        raise SnapshotError("unsupported_schema")
+                    native_git["repository_url"] = remotes[0]
+    finally:
+        # Close the row stream (and any native descriptor) when stopping early.
+        rows.close()
+        close = getattr(chunks, "close", None)
+        if callable(close):
+            close()
     if not isinstance(cwd, str) or not isinstance(version, str) or not version:
         raise SnapshotError("unsupported_schema")
     if not isinstance(native_git, dict):
@@ -679,10 +784,21 @@ def _binding(cwd: Path, native: dict[str, Any]) -> tuple[GitBinding, str]:
 
 def _dependencies(session: NativeSession, files: Mapping[str, bytes]) -> None:
     paths = set(files)
+    if session.provider == "claude":
+        # Claude records use keys (attachment, agentName, worktreePath) that the
+        # generic walk below treats as Codex/Grok dependencies. The provider validator
+        # owns Claude dependency semantics; capture only checks the file set.
+        for path in paths:
+            if (
+                path.endswith(".meta.json")
+                and path.removesuffix(".meta.json") + ".jsonl" not in paths
+            ):
+                raise SnapshotError("missing_dependency")
+        return
     for path in files:
         if path.endswith(".txt"):
             continue
-        for row in _rows(path, files[path]):
+        for row in _iter_rows(path, iter_chunks(files, path)):
             stack = [row]
             while stack:
                 value = stack.pop()
@@ -713,28 +829,16 @@ def _dependencies(session: NativeSession, files: Mapping[str, bytes]) -> None:
                             "file",
                         }:
                             raise SnapshotError("unsupported_schema")
-                        if key in {"agentId", "agent_id"} and item and session.provider == "claude":
-                            prefix = session.path.removesuffix(".jsonl")
-                            if not isinstance(item, str) or (
-                                f"{prefix}/subagents/agent-{item}.jsonl" not in paths
-                            ):
-                                raise SnapshotError("missing_dependency")
                         stack.append(item)
-    if session.provider == "claude":
-        for path in paths:
-            if (
-                path.endswith(".meta.json")
-                and path.removesuffix(".meta.json") + ".jsonl" not in paths
-            ):
-                raise SnapshotError("missing_dependency")
-    elif session.provider == "grok":
-        summary = _rows(session.path, files[session.path])[0]
+    if session.provider == "grok":
+        summary = next(_iter_rows(session.path, iter_chunks(files, session.path)))
         chat = next((path for path in files if path.endswith("/chat_history.jsonl")), None)
         if chat is None:
             raise SnapshotError("missing_dependency")
         expected = summary.get("num_chat_messages")
         if expected is not None and (
-            type(expected) is not int or expected != len(_rows(chat, files[chat]))
+            type(expected) is not int
+            or expected != sum(1 for _ in _iter_rows(chat, iter_chunks(files, chat)))
         ):
             raise SnapshotError("incomplete_snapshot")
 
@@ -775,27 +879,20 @@ def capture_spooled(
             # inside the Git witness bracket. Bootstrap bytes never enter the snapshot.
             admission = _cache_inventory(session) if _on_stable else None
             _inventory(session)
-            seed = _metadata(session, _capture_artifact(session, session.path)[0])
+            seed = _metadata(session, _native_chunks(session, session.path))
             refs: list[ArtifactRef] = []
             excluded_any = False
             cwd, version, native, gaps = seed
             binding, witness = _binding(cwd, native)
-            before = _inventory(session)
+            omitted: list[str] = []
+            before = _inventory(session, omitted)
             try:
                 for path in sorted(before):
                     if path.endswith("/"):
                         continue
-                    data, excluded = _capture_artifact(session, path)
+                    sha256, size, excluded = _capture_artifact(session, path, spool)
                     excluded_any = excluded_any or excluded
-                    _spool_write(spool, path, data)
-                    refs.append(
-                        ArtifactRef(
-                            path=path,
-                            sha256=hashlib.sha256(data).hexdigest(),
-                            size_bytes=len(data),
-                        )
-                    )
-                    del data
+                    refs.append(ArtifactRef(path=path, sha256=sha256, size_bytes=size))
                 files = DiskFiles(spool, tuple(ref.path for ref in refs))
             except SnapshotError as error:
                 if error.code in {"incomplete_snapshot", "unsafe_path"}:
@@ -808,8 +905,10 @@ def capture_spooled(
                     if after != before:
                         raise SnapshotError("unstable_capture") from None
                 raise
-            if seed != _metadata(session, files[session.path]):
+            if seed != _metadata(session, files.chunks(session.path)):
                 raise SnapshotError("unstable_capture")
+            if omitted:
+                gaps.append(_CLAUDE_OMITTED_GAP)
             if excluded_any:
                 gaps.append(
                     "source-policy-excluded: Whole Codex turn_context records omitted; "

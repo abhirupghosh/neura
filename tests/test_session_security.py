@@ -11,6 +11,9 @@ from cryptography.fernet import Fernet
 
 from neura.sessions.models import GitBinding, NativeArtifact, SessionSnapshot
 from neura.sessions.security import (
+    MAX_RECORD_BYTES,
+    LineSplitter,
+    NativeSessionCheck,
     SnapshotError,
     canonical_repo_identity,
     decrypt_snapshot,
@@ -157,15 +160,89 @@ def test_unsafe_permission_configuration_rejected(extra: dict) -> None:
         validate_snapshot(native_snapshot(artifacts=[bad]))
 
 
-def test_truncated_jsonl_unknown_record_and_oversized_file_rejected() -> None:
+def test_truncated_jsonl_dangerous_or_malformed_record_and_oversized_file_rejected() -> None:
     for data in (
         b'{"type":"user"}',
-        b'{"type":"new_future_record"}\n',
+        b'{"type":"worktree-state"}\n',
+        b'{"type":"relocated"}\n',
+        b'{"type":"Not A Tag"}\n',
         b"x" * (1024 * 1024 + 1),
         b'{"type":"user","type":"assistant"}\n',
     ):
         with pytest.raises(SnapshotError):
             validate_snapshot(native_snapshot(artifacts=[artifact(CLAUDE_PATH, data)]))
+
+
+def test_unknown_well_formed_record_type_is_carried_but_still_scanned() -> None:
+    carried = b'{"type":"new-future-record","sessionId":"' + SID.encode() + b'"}\n'
+    assert validate_snapshot(native_snapshot(artifacts=[artifact(CLAUDE_PATH, carried)]))
+    unsafe = b'{"type":"new-future-record","hooks":{"after":"run"}}\n'
+    with pytest.raises(SnapshotError) as error:
+        validate_snapshot(native_snapshot(artifacts=[artifact(CLAUDE_PATH, unsafe)]))
+    assert error.value.code == "unsafe_state"
+
+
+TREE = f"projects/-synthetic-sample/{SID}"
+USER = {"type": "user", "sessionId": SID, "message": {"role": "user", "content": "x"}}
+MAIN = artifact(CLAUDE_PATH, (json.dumps(USER) + "\n").encode())
+
+
+@pytest.mark.parametrize(
+    "path,data,code",
+    [
+        (f"{TREE}/tool-results/toolu_x.json", b'{"no_type": 1}', "unsupported_schema"),
+        (f"{TREE}/tool-results/toolu_x.json", b'[{"type":"text","env":{"A":"1"}}]', "unsafe_state"),
+        (f"{TREE}/tool-results/toolu_x.bin", b"x", "unsafe_path"),
+        (f"{TREE}/subagents/agent-a1.meta.json", b'{"agentType":"Explore"}', "missing_dependency"),
+        (
+            f"{TREE}/subagents/agent-a1.jsonl",
+            b'{"type":"system","agentId":"b2"}\n',
+            "unsupported_schema",
+        ),
+        (f"{TREE}/workflows/wf.json", b"{}", "unsafe_path"),
+        (f"projects/-other/{SID}/tool-results/toolu_x.txt", b"x", "unsafe_path"),
+    ],
+)
+def test_claude_sibling_content_rules(path: str, data: bytes, code: str) -> None:
+    with pytest.raises(SnapshotError) as error:
+        validate_snapshot(native_snapshot(artifacts=[MAIN, artifact(path, data)]))
+    assert error.value.code == code
+
+
+def test_claude_tool_result_text_is_opaque_and_json_blocks_are_admitted() -> None:
+    value = native_snapshot(
+        artifacts=[
+            MAIN,
+            artifact(f"{TREE}/tool-results/toolu_a.txt", b"\xff\xfe not utf-8"),
+            artifact(f"{TREE}/tool-results/toolu_b.json", b'[{"type":"text","text":"x"}]'),
+        ]
+    )
+    assert validate_snapshot(value) == value
+
+
+def test_streaming_check_is_chunking_invariant_and_caps_one_record() -> None:
+    rows = b"".join((json.dumps({**USER, "n": n}) + "\n").encode() for n in range(50))
+    value = native_snapshot(artifacts=[artifact(CLAUDE_PATH, rows)])
+    for size in (1, 7, len(rows)):
+        check = NativeSessionCheck(value.metadata(), (CLAUDE_PATH,))
+        for offset in range(0, len(rows), size):
+            check.feed(CLAUDE_PATH, rows[offset : offset + size])
+        check.end(CLAUDE_PATH)
+        check.finish()
+    splitter = LineSplitter(limit=8)
+    assert splitter.feed(b"abc\nde") == [b"abc"] and splitter.partial
+    with pytest.raises(SnapshotError) as error:
+        splitter.feed(b"fghijkl")
+    assert error.value.code == "payload_too_large"
+    check = NativeSessionCheck(value.metadata(), (CLAUDE_PATH,))
+    with pytest.raises(SnapshotError) as error:
+        check.feed(CLAUDE_PATH, b"x" * (MAX_RECORD_BYTES + 1))
+    assert error.value.code == "payload_too_large"
+    check = NativeSessionCheck(value.metadata(), (CLAUDE_PATH,))
+    check.feed(CLAUDE_PATH, rows[:-1])
+    with pytest.raises(SnapshotError) as error:
+        check.end(CLAUDE_PATH)
+    assert error.value.code == "incomplete_snapshot"
 
 
 def test_codex_native_meta_id_required() -> None:

@@ -40,10 +40,10 @@ def test_acknowledged_history_characterization(store: Store, monkeypatch) -> Non
 
     claude(store, message={"role": "user", "content": "synthetic conversation " * 2400})
     claude(store, sid=OTHER, message={"role": "user", "content": "synthetic history " * 3000})
-    read = Mock(wraps=capture.read_native_artifact)
+    read = Mock(wraps=capture._native_chunks)
     binding = Mock(wraps=capture._binding)
     process = Mock(wraps=capture.subprocess.run)
-    monkeypatch.setattr(capture, "read_native_artifact", read)
+    monkeypatch.setattr(capture, "_native_chunks", read)
     monkeypatch.setattr(capture, "_binding", binding)
     monkeypatch.setattr(capture.subprocess, "run", process)
     cache = capture.CaptureCache()
@@ -132,8 +132,8 @@ def test_cache_invalidates_native_changes(store: Store, monkeypatch, change):
     else:
         claude(store, message={"role": "user", "content": "changed synthetic conversation"})
         os.utime(primary, ns=(info.st_atime_ns, info.st_mtime_ns))
-    read = Mock(wraps=capture.read_native_artifact)
-    monkeypatch.setattr(capture, "read_native_artifact", read)
+    read = Mock(wraps=capture._native_chunks)
+    monkeypatch.setattr(capture, "_native_chunks", read)
     snapshots = acknowledge(store, cache, seen)
     assert read.call_count > 0
     assert len(snapshots) == (1 if change in {"content", "source"} else 0)
@@ -163,8 +163,8 @@ def test_cache_invalidates_git_changes(store: Store, monkeypatch, change):
         git(store.repo, "remote", "add", "origin", REMOTE)
         git(store.repo, "add", "committed.txt")
         git(store.repo, "commit", "-m", "synthetic replacement repository")
-    read = Mock(wraps=capture.read_native_artifact)
-    monkeypatch.setattr(capture, "read_native_artifact", read)
+    read = Mock(wraps=capture._native_chunks)
+    monkeypatch.setattr(capture, "_native_chunks", read)
     snapshots = acknowledge(store, cache, seen)
     assert read.call_count > 0 and len(snapshots) == (0 if change == "branch" else 1)
     if snapshots:
@@ -208,8 +208,8 @@ def test_cache_invalidates_complete_dependency_inventory(store: Store, monkeypat
     else:
         info = dependency.parent.stat()
         os.utime(dependency.parent, ns=(info.st_atime_ns, info.st_mtime_ns + 1_000_000_000))
-    read = Mock(wraps=capture.read_native_artifact)
-    monkeypatch.setattr(capture, "read_native_artifact", read)
+    read = Mock(wraps=capture._native_chunks)
+    monkeypatch.setattr(capture, "_native_chunks", read)
     gaps = []
     snapshots = store.snapshots(cache=cache, seen=seen, on_gap=gaps.append)
     assert read.call_count > 0
@@ -271,8 +271,8 @@ def test_cache_upload_failure_retries_and_watch_cache_is_local(store: Store, mon
         "failed": 0,
     }
     assert seen and cache._entries
-    read = Mock(wraps=capture.read_native_artifact)
-    monkeypatch.setattr(capture, "read_native_artifact", read)
+    read = Mock(wraps=capture._native_chunks)
+    monkeypatch.setattr(capture, "_native_chunks", read)
     assert cli._poll(api, seen, watch=True, cache=cache) == {
         "uploaded": 0,
         "skipped": 0,
@@ -335,8 +335,8 @@ def test_uncertain_cached_witness_falls_back_to_stable_capture(store: Store, mon
         return binding(cwd, native)
 
     monkeypatch.setattr(capture, "_binding", uncertain)
-    read = Mock(wraps=capture.read_native_artifact)
-    monkeypatch.setattr(capture, "read_native_artifact", read)
+    read = Mock(wraps=capture._native_chunks)
+    monkeypatch.setattr(capture, "_native_chunks", read)
     assert acknowledge(store, cache, seen) == []
     assert read.call_count > 0 and len(cache._entries) == 1
 
@@ -371,9 +371,9 @@ def test_uncertain_large_repository_guard_falls_back_without_gap(store: Store, m
         (store.repo / f"ignored-{n}").write_text("synthetic stat guard boundary")
     monkeypatch.setattr(capture, "_SCAN_LIMIT", 20)
     signature = Mock(wraps=capture._repository_signature)
-    read = Mock(wraps=capture.read_native_artifact)
+    read = Mock(wraps=capture._native_chunks)
     monkeypatch.setattr(capture, "_repository_signature", signature)
-    monkeypatch.setattr(capture, "read_native_artifact", read)
+    monkeypatch.setattr(capture, "_native_chunks", read)
     snapshots = acknowledge(store, cache, seen)
     assert len(snapshots) == 1 and snapshots[0].git.dirty
     assert read.call_count > 0 and signature.call_count > 0
@@ -420,7 +420,7 @@ def test_oversized_guard_once_per_poll_retains_full_capture_and_recovers(store: 
     original_seen = set(seen)
     expected = {s.external_session_id: s.artifacts for s in baseline}
     signature = Mock(wraps=capture._repository_signature)
-    read = Mock(wraps=capture.read_native_artifact)
+    read = Mock(wraps=capture._native_chunks)
     full_capture = capture.capture_spooled
     captured = []
 
@@ -430,7 +430,7 @@ def test_oversized_guard_once_per_poll_retains_full_capture_and_recovers(store: 
         return snapshot
 
     monkeypatch.setattr(capture, "_repository_signature", signature)
-    monkeypatch.setattr(capture, "read_native_artifact", read)
+    monkeypatch.setattr(capture, "_native_chunks", read)
     monkeypatch.setattr(capture, "capture_spooled", full)
     monkeypatch.setenv("HOME", str(store.home))
     api = Mock()
@@ -479,9 +479,9 @@ def test_oversized_guard_survives_yields_without_acknowledging_failed_upload(
     original_seen = set(seen)
     claude(store, sid=OTHER, message={"role": "user", "content": "synthetic changed history"})
     signature = Mock(side_effect=SnapshotError("payload_too_large"))
-    read = Mock(wraps=capture.read_native_artifact)
+    read = Mock(wraps=capture._native_chunks)
     monkeypatch.setattr(capture, "_repository_signature", signature)
-    monkeypatch.setattr(capture, "read_native_artifact", read)
+    monkeypatch.setattr(capture, "_native_chunks", read)
     monkeypatch.setenv("HOME", str(store.home))
     monkeypatch.setattr(cli, "MAX_UPLOAD_ATTEMPTS", 1)
     api = Mock()
@@ -527,9 +527,9 @@ def test_other_guard_failures_are_not_memoized(store: Store, monkeypatch, code):
     cache, seen = capture.CaptureCache(), set()
     acknowledge(store, cache, seen)
     signature = Mock(side_effect=SnapshotError(code))
-    read = Mock(wraps=capture.read_native_artifact)
+    read = Mock(wraps=capture._native_chunks)
     monkeypatch.setattr(capture, "_repository_signature", signature)
-    monkeypatch.setattr(capture, "read_native_artifact", read)
+    monkeypatch.setattr(capture, "_native_chunks", read)
     gaps = []
     assert store.snapshots(cache=cache, seen=seen, on_gap=gaps.append) == []
     assert signature.call_count == 2 and read.call_count == 4
@@ -556,9 +556,9 @@ def test_oversized_guard_does_not_disqualify_other_repositories(store: Store, mo
         return signature(paths)
 
     probe = Mock(side_effect=guard)
-    read = Mock(wraps=capture.read_native_artifact)
+    read = Mock(wraps=capture._native_chunks)
     monkeypatch.setattr(capture, "_repository_signature", probe)
-    monkeypatch.setattr(capture, "read_native_artifact", read)
+    monkeypatch.setattr(capture, "_native_chunks", read)
     assert acknowledge(store, cache, seen) == []
     paths = [c.args[0] for c in probe.call_args_list]
     assert sum(store.repo in p for p in paths) == 1
@@ -639,9 +639,9 @@ def test_cache_invalidates_external_git_metadata_between_hits(store: Store, monk
                 )
         return signature(paths)
 
-    read = Mock(wraps=capture.read_native_artifact)
+    read = Mock(wraps=capture._native_chunks)
     monkeypatch.setattr(capture, "_repository_signature", changed)
-    monkeypatch.setattr(capture, "read_native_artifact", read)
+    monkeypatch.setattr(capture, "_native_chunks", read)
     snapshots = acknowledge(store, cache, seen)
     assert len(probes) == 5 and all(metadata in p for p in probes)
     assert read.call_count == 2 and len(snapshots) == 1

@@ -135,12 +135,9 @@ def test_unknown_grok_auxiliary_is_not_read_or_shipped(store: Store) -> None:
     assert error.value.code == "missing_dependency"
 
 
-def test_claude_subagents_and_external_tool_results_are_complete(store: Store) -> None:
-    claude(
-        store,
-        agentId="abc123",
-        message={"role": "user", "content": "tool-results/toolu_sample.txt"},
-    )
+def claude_tree(store: Store) -> tuple[Path, str]:
+    """Synthetic multi-file Claude session: subagent transcript+meta, tool results."""
+    claude(store)
     prefix = f"projects/-synthetic-repo/{SID}"
     root = store.roots["claude"]
     write(
@@ -150,26 +147,85 @@ def test_claude_subagents_and_external_tool_results_are_complete(store: Store) -
             {
                 "type": "assistant",
                 "sessionId": SID,
-                "message": {"role": "assistant", "content": "synthetic"},
+                "agentId": "abc123",
+                "isSidechain": True,
+                "message": {"role": "assistant", "content": [{"type": "text", "text": "x"}]},
             }
         ],
     )
     write(root, f"{prefix}/subagents/agent-abc123.meta.json", {"agentType": "Explore"})
-    tool = root / prefix / "tool-results/toolu_sample.txt"
-    tool.parent.mkdir()
-    tool.write_text("synthetic native output\n")
+    (root / prefix / "tool-results").mkdir()
+    (root / prefix / "tool-results/toolu_sample.txt").write_bytes(b"synthetic \xff output\n")
+    write(root, f"{prefix}/tool-results/toolu_blocks.json", [{"type": "text", "text": "x"}])
+    return root, prefix
+
+
+def test_claude_subagents_and_tool_results_captured_with_relative_layout(store: Store) -> None:
+    root, prefix = claude_tree(store)
+    snapshot = capture_one(store.sessions()[0])
+    restored = {a.path: base64.b64decode(a.data_base64) for a in snapshot.artifacts}
+    assert set(restored) == {
+        f"{prefix}.jsonl",
+        f"{prefix}/subagents/agent-abc123.jsonl",
+        f"{prefix}/subagents/agent-abc123.meta.json",
+        f"{prefix}/tool-results/toolu_sample.txt",
+        f"{prefix}/tool-results/toolu_blocks.json",
+    }
+    # Opaque tool output (not even UTF-8) travels byte-for-byte.
+    assert restored[f"{prefix}/tool-results/toolu_sample.txt"] == b"synthetic \xff output\n"
+    assert all(restored[path] == (root / path).read_bytes() for path in restored)
+
+
+def test_claude_resume_irrelevant_sidecars_omitted_with_gap_never_read(
+    store: Store, monkeypatch
+) -> None:
+    root, prefix = claude_tree(store)
+    write(root, f"{prefix}/custom-title.json", {"customTitle": "synthetic"})
+    write(root, f"{prefix}/workflows/wf_synthetic.json", {"runId": "synthetic"})
+    (root / prefix / "workflows/scripts").mkdir()
+    (root / prefix / "workflows/scripts/run.js").write_text("DO NOT READ")
+    write(root, f"{prefix}/subagents/workflows/wf_x/agent-w1.jsonl", [{"type": "user"}])
+    write(root, f"{prefix}/subagents/agent-abc123.prefix.json", {"v": 1})
+    read_paths: list[str] = []
+    actual = capture._native_chunks
+
+    def read(session, path):
+        read_paths.append(path)
+        return actual(session, path)
+
+    monkeypatch.setattr(capture, "_native_chunks", read)
+    snapshot = capture_one(store.sessions()[0])
+    assert len(snapshot.artifacts) == 5
+    assert not any(
+        "workflows" in path or "title" in path or "prefix" in path for path in read_paths
+    )
+    assert any("workflow" in gap for gap in snapshot.gaps)
+
+
+def test_claude_dangling_references_are_source_equivalent_not_forced(store: Store) -> None:
+    root, prefix = claude_tree(store)
+    (root / prefix / "tool-results/toolu_sample.txt").unlink()
+    claude(
+        store,
+        message={"role": "user", "content": "<persisted-output>tool-results/toolu_gone.txt"},
+    )
     assert len(capture_one(store.sessions()[0]).artifacts) == 4
-    tool.unlink()
-    with pytest.raises(SnapshotError) as error:
-        capture_one(store.sessions()[0])
-    assert error.value.code == "missing_dependency"
 
 
-def test_claude_missing_subagent_rejected(store: Store) -> None:
-    claude(store, agentId="missing123")
+@pytest.mark.parametrize("issue", ["orphan_meta", "unknown_dir", "unknown_file", "symlink"])
+def test_claude_sibling_set_stays_strict(store: Store, issue: str) -> None:
+    root, prefix = claude_tree(store)
+    if issue == "orphan_meta":
+        write(root, f"{prefix}/subagents/agent-gone.meta.json", {"agentType": "Explore"})
+    elif issue == "unknown_dir":
+        write(root, f"{prefix}/file-history/backup.json", {"x": 1})
+    elif issue == "unknown_file":
+        (root / prefix / "tool-results/output.bin").write_bytes(b"x")
+    else:
+        (root / prefix / "subagents/agent-link.jsonl").symlink_to(root / f"{prefix}.jsonl")
     with pytest.raises(SnapshotError) as error:
         capture_one(store.sessions()[0])
-    assert error.value.code == "missing_dependency"
+    assert error.value.code in {"missing_dependency", "unsafe_path"}
 
 
 def test_backfill_existing_old_native_sessions_not_telemetry(store: Store) -> None:
@@ -287,7 +343,7 @@ def test_rejection_safe_callback_and_logs(store: Store, caplog) -> None:
         {"hooks": {"after": "execute"}},
         {"permissionMode": "bypassPermissions"},
         {"mcp_servers": {"sample": {"command": "execute"}}},
-        {"attachments": [{"path": "/external/file"}]},
+        {"type": "worktree-state"},
     ],
 )
 def test_execution_settings_and_external_dependencies_rejected(store: Store, fields) -> None:
@@ -361,14 +417,14 @@ def test_workspace_auth_config_hooks_and_mcp_files_never_read(store: Store, monk
     claude(store)
     for name in ("auth.json", "settings.json", "mcp.json", "hooks.json", "config.toml"):
         (store.roots["claude"] / name).write_text("DO NOT READ")
-    actual = capture.read_native_artifact
+    actual = capture._native_chunks
     read_paths = []
 
-    def read(root, path):
+    def read(session, path):
         read_paths.append(path)
-        return actual(root, path)
+        return actual(session, path)
 
-    monkeypatch.setattr(capture, "read_native_artifact", read)
+    monkeypatch.setattr(capture, "_native_chunks", read)
     capture_one(store.sessions()[0])
     assert read_paths and set(read_paths) == {f"projects/-synthetic-repo/{SID}.jsonl"}
 
@@ -378,28 +434,28 @@ def test_active_file_changes_retry_then_stable_and_bounded_failure(
 ) -> None:
     primary = claude(store)
     session = store.sessions()[0]
-    actual = capture.read_native_artifact
+    actual = capture._native_chunks
     reads = 0
 
-    def change_once(root, path):
+    def change_once(session, path):
         nonlocal reads
         reads += 1
-        artifact = actual(root, path)
+        artifact = list(actual(session, path))
         if reads == 2:
             with primary.open("ab") as stream:
                 stream.write(b'{"type":"system","sessionId":"' + SID.encode() + b'"}\n')
-        return artifact
+        return iter(artifact)
 
-    monkeypatch.setattr(capture, "read_native_artifact", change_once)
+    monkeypatch.setattr(capture, "_native_chunks", change_once)
     assert len(capture_one(session, retries=3).artifacts) == 1 and reads == 4
 
-    def always_change(root, path):
-        artifact = actual(root, path)
+    def always_change(session, path):
+        artifact = list(actual(session, path))
         with primary.open("ab") as stream:
             stream.write(b'{"type":"system"}\n')
-        return artifact
+        return iter(artifact)
 
-    monkeypatch.setattr(capture, "read_native_artifact", always_change)
+    monkeypatch.setattr(capture, "_native_chunks", always_change)
     with pytest.raises(SnapshotError) as error:
         capture_one(session, retries=2)
     assert error.value.code == "unstable_capture"
@@ -410,19 +466,19 @@ def test_git_witness_before_after_native_reads_retries_changed_head(
 ) -> None:
     claude(store)
     session = store.sessions()[0]
-    actual = capture.read_native_artifact
+    actual = capture._native_chunks
     reads = 0
 
-    def change_head(root, path):
+    def change_head(session, path):
         nonlocal reads
         reads += 1
-        artifact = actual(root, path)
+        artifact = list(actual(session, path))
         if reads == 2:
             (store.repo / "committed.txt").write_text("new captured checkout\n")
             git(store.repo, "commit", "-am", "synthetic concurrent HEAD change")
-        return artifact
+        return iter(artifact)
 
-    monkeypatch.setattr(capture, "read_native_artifact", change_head)
+    monkeypatch.setattr(capture, "_native_chunks", change_head)
     snapshot = capture_one(session, retries=3)
     assert snapshot.git.commit_sha == git(store.repo, "rev-parse", "HEAD") != store.sha
     assert reads == 4
@@ -431,13 +487,13 @@ def test_git_witness_before_after_native_reads_retries_changed_head(
 def test_multi_file_inventory_addition_detected(store: Store, monkeypatch) -> None:
     summary = grok(store)
     session = store.sessions()[0]
-    actual = capture.read_native_artifact
+    actual = capture._native_chunks
     reads = 0
 
-    def add_dependency(root, path):
+    def add_dependency(session, path):
         nonlocal reads
         reads += 1
-        artifact = actual(root, path)
+        artifact = list(actual(session, path))
         if reads == 2:
             write(
                 summary.parent,
@@ -448,9 +504,9 @@ def test_multi_file_inventory_addition_detected(store: Store, monkeypatch) -> No
                     "compacted_history": [],
                 },
             )
-        return artifact
+        return iter(artifact)
 
-    monkeypatch.setattr(capture, "read_native_artifact", add_dependency)
+    monkeypatch.setattr(capture, "_native_chunks", add_dependency)
     assert len(capture_one(session).artifacts) == 4
 
 
@@ -573,22 +629,28 @@ def test_codex_malformed_or_unknown_context_not_silently_excluded(store: Store, 
         capture_one(store.sessions()[0])
 
 
-def test_codex_exclusion_only_applies_to_pinned_loader_version(store: Store) -> None:
+def test_codex_exclusion_accepts_any_recorded_cli_version(store: Store) -> None:
     path = codex(store)
-    path.write_bytes(path.read_bytes().replace(b"0.161.0", b"99.0.0") + codex_context(store))
-    with pytest.raises(SnapshotError, match="Unsupported"):
-        capture_one(store.sessions()[0])
+    path.write_bytes(path.read_bytes().replace(b"0.161.0", b"0.170.2") + codex_context(store))
+    snapshot = capture_one(store.sessions()[0])
+    assert snapshot.provider_version == "0.170.2"
+    assert b"turn_context" not in base64.b64decode(snapshot.artifacts[0].data_base64)
 
 
-def test_codex_other_unsafe_and_unknown_records_still_rejected(store: Store) -> None:
+def test_codex_unknown_records_carried_but_unsafe_and_dangerous_rejected(store: Store) -> None:
     path = codex(store)
     original = path.read_bytes()
+    future = (json.dumps({"type": "future_record", "payload": {"note": "x"}}) + "\n").encode()
+    path.write_bytes(original + future)
+    copied = base64.b64decode(capture_one(store.sessions()[0]).artifacts[0].data_base64)
+    assert copied == original + future
     for extra in (
         {
             "type": "response_item",
             "payload": {"type": "message", "sandbox_policy": {"type": "danger-full-access"}},
         },
-        {"type": "future_record", "payload": {}},
+        {"type": "world_state", "payload": {"state": {}}},
+        {"type": "response_item", "payload": {"attachments": [{"path": "/external/file"}]}},
     ):
         path.write_bytes(original + codex_context(store) + (json.dumps(extra) + "\n").encode())
         with pytest.raises(SnapshotError):
@@ -657,3 +719,48 @@ def test_malformed_metadata_is_safe_gap_not_poll_starvation(
     output = capsys.readouterr()
     assert ("unsupported_schema" in output.err) is not watch
     assert str(store.home) not in output.err and "AttributeError" not in output.err
+
+
+def test_capture_and_validation_stream_large_artifacts_in_bounded_memory(store: Store) -> None:
+    """A ~24 MiB transcript never becomes resident: peak Python allocation stays far
+    below the file size across capture (copy+hash), security and provider validation.
+    Measured with a 62 MiB artifact: peak RSS 404 MiB (Claude) / 306 MiB (Codex)
+    before streaming, 47 / 44 MiB after (interpreter + imports alone is ~41 MiB).
+    """
+    import tracemalloc
+    from uuid import UUID
+
+    from neura.sessions.providers import validate_provider_files
+
+    path = store.roots["claude"] / f"projects/-synthetic-repo/{SID}.jsonl"
+    path.parent.mkdir(parents=True)
+    text = "synthetic " * 400
+    with path.open("w") as out:
+        index, parent = 0, None
+        while out.tell() < 24 * 1024 * 1024:
+            role = "user" if index % 2 == 0 else "assistant"
+            uid = str(UUID(int=index + 1))
+            content = text if role == "user" else [{"type": "text", "text": text}]
+            row = {
+                "type": role,
+                "uuid": uid,
+                "parentUuid": parent,
+                "sessionId": SID,
+                "cwd": str(store.repo),
+                "version": "2.1.293",
+                "timestamp": "2026-10-07T12:00:00Z",
+                "message": {"role": role, "content": content},
+            }
+            out.write(json.dumps(row) + "\n")
+            index, parent = index + 1, uid
+    session = store.sessions()[0]
+    tracemalloc.start()
+    try:
+        with capture.capture_spooled(session) as spooled:
+            validate_provider_files(spooled.manifest, spooled.files)
+            size = spooled.manifest.artifacts[0].size_bytes
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert size > 24 * 1024 * 1024
+    assert peak < 12 * 1024 * 1024, peak

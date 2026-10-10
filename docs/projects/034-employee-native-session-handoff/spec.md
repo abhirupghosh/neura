@@ -45,6 +45,13 @@ changelog:
 - date: '2026-10-10'
   author: claude
   change_type: updated
+  summary: 'Claude multi-file sessions (subagents, tool-results) end to end; unknown record tags carried with known-dangerous ones rejected; exact version pins replaced by recipient floors plus source major.minor; streaming record-by-record validation with a 16 MiB per-record cap.'
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-10-10'
+  author: claude
+  change_type: updated
   summary: 'Backfill unblock: caps 2048 files / 64 MiB / 512 MiB, version-two object transport with client-side envelope encryption, Codex unknown turn_context keys accepted, content secret scanning removed.'
   content_changed: true
   reviewers: []
@@ -230,8 +237,8 @@ path IDs must match the snapshot ID. Project/CWD encodings are opaque directory 
 
 | Home | Allowed files and minimum native shapes |
 |---|---|
-| Claude `~/.claude` | `projects/<project>/<uuid>.jsonl`; `projects/<project>/<uuid>/subagents/agent-<id>.jsonl` and adjacent `agent-<id>.meta.json` (`agentType: str`); `projects/<project>/<uuid>/tool-results/<id>.txt`. Transcript tags: `user`, `assistant`, `system`, `summary`, `progress`, `queue-operation`; message rows require `message: object`, any `sessionId` must match. Recognized `tool-results/<id>.txt` references require included files. Summary/compaction records stay inside native transcripts. |
-| Codex `~/.codex` | `sessions/YYYY/MM/DD/rollout-YYYY-MM-DDTHH-MM-SS-<uuid>.jsonl` or `archived_sessions/rollout-YYYY-MM-DDTHH-MM-SS-<uuid>.jsonl`. First row `session_meta`, matching `payload.id`; tags `session_meta`, `response_item`, `event_msg`, `turn_context`, `compacted`; every payload is an object. Native compactions stay in the rollout. |
+| Claude `~/.claude` | `projects/<project>/<uuid>.jsonl` plus exactly two sibling directories under the same project and session: `<uuid>/subagents/agent-<id>.jsonl` with optional adjacent `agent-<id>.meta.json` (`agentType: str`; a meta file needs its transcript), and `<uuid>/tool-results/<id>.txt` (opaque bytes, never parsed) or `<id>.json` (strict JSON content blocks, structurally scanned). Every subagent transcript gets the main transcript's per-record checks: well-formed type tag, matching `sessionId`, UUID-shaped `uuid`/`parentUuid`, parseable timestamps, `message` with matching role and structural content blocks (inline base64 media only), `isSidechain` true exactly in subagent files and `agentId` matching the file. Main-transcript parents must all be present; the first recorded `cwd` is the bound `source_cwd` and `provider_version` must be a recorded version. Unknown well-formed record tags are carried; `worktree-state` and `relocated` (rebind the session's directory) fail closed. Previewed tool output whose file the source already lost is not forced to resolve. Summary/compaction records stay inside native transcripts. |
+| Codex `~/.codex` | `sessions/YYYY/MM/DD/rollout-YYYY-MM-DDTHH-MM-SS-<uuid>.jsonl` or `archived_sessions/rollout-YYYY-MM-DDTHH-MM-SS-<uuid>.jsonl`. First row `session_meta`, matching `payload.id`; every payload is an object. Unknown well-formed record tags are carried after the structural scan; source-policy records `turn_context` (omitted whole at capture) and `world_state` (approved command prefixes, permissions) fail closed if present. Native compactions stay in the rollout. |
 | Grok `~/.grok` | `sessions/<encoded-cwd>/<uuid>/summary.json`, `updates.jsonl`, `chat_history.jsonl` (all required); optional `compaction_checkpoints/<checkpoint-uuid>.json` in the same session. Summary: matching `info.id`, `chat_format_version: 1`. Updates: disk `{timestamp, method, params}` envelopes with `method: session/update\|_x.ai/session/update`, matching `params.sessionId`, tagged `params.update.sessionUpdate`. Checkpoints: `schema_version: 1`, matching `checkpoint_id`, `compacted_history: array`; referenced files must exist. |
 | Devin | **No native artifacts**. Empty `artifacts` identifies hosted continuation, not a fork or a source-auth export. |
 
@@ -243,12 +250,18 @@ are `system`, `user`, `assistant`, `tool_result`, `backend_tool_call`, `reasonin
 Unknown variants, legacy raw updates and legacy chat-format zero fail closed.
 
 Excluded: auth/settings/config, plugins/hooks/MCP/policies, `.git`, `file-history`, backups,
-terminal recordings, caches/downloads and workspace files. Grok `plan.json`,
+terminal recordings, caches/downloads and workspace files. Claude session sidecars that
+`--resume` does not need are never read and are reported as a gap: `custom-title.json`,
+`workflows/` (run records and scripts), `subagents/workflows/` and `subagents/*.prefix.json`.
+Any other entry under `<uuid>/` rejects the session. Grok `plan.json`,
 `rewind_points.jsonl`, `signals.json`, `feedback.jsonl`, `subagents/` are outside this
 foundation’s allowlist; dependent sessions require a verified adapter extension or rejection.
 
 **Generic admission is not deep provider completeness.** `provider_version` is provenance,
-not automatic version certification. Adapters verify supported installed versions, native
+not automatic version certification: capture admits any well-formed recorded version whose
+records validate. At launch the recipient's installed CLI must be at least the provider floor
+(Claude 2.1.293, Codex 0.161.0, Grok 1.0.45) and at least the source version's major.minor;
+otherwise it fails with `provider_version_unsupported`, never a transcript replay. Adapters verify supported installed versions, native
 parent/child chains, compaction ancestry/inner schemas, attachments, externalized outputs,
 auxiliary dependencies, referenced-file membership and safe restore. Metadata or an
 allowlisted filename alone is not proof. Reject missing dependencies/unsupported formats;
@@ -274,6 +287,11 @@ do not advertise a summary/new prompt or an incomplete snapshot as a full native
 - Limits: **2048 files**, **64 MiB/file**, **512 MiB decoded total**, bounded metadata/path
   fields. Inline (version-one) bodies stay capped at 6 MiB **before parsing**; larger state
   uses the version-two object transport. The daemon's Go checks need the same caps.
+- Validation streams: capture copies each native file to the private spool in 1 MiB chunks
+  while hashing, and every validator (`NativeSessionCheck`, `ProviderSessionCheck`) consumes
+  files chunk by chunk and JSONL record by record. One record (JSONL line or JSON sidecar
+  document) is capped at 16 MiB; no whole artifact is held in memory (62 MiB artifact: peak
+  RSS 404/306 MiB for Claude/Codex before, 47/44 MiB after).
 - Codex `turn_context` records (omitted whole from uploads as source policy) **accept unknown
   keys**: known keys keep their type checks and every value, including unknown ones, still
   passes the structural unsafe-state scan (hooks, MCP, environment, execution policy, backups).

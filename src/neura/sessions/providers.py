@@ -1,8 +1,11 @@
 """Prepare native history; never launch or impersonate the source account.
 
-The allowlist is intentionally narrow: root, self-contained histories in the pinned
-provider formats below. Agent trees, compaction archives and externalized state fail
-closed. This is conversation portability, not VM/execution-state restoration.
+Admission is structural, not version-pinned: any recorded provider version whose
+records pass schema validation is accepted and kept as provenance. Claude sessions
+carry their subagent transcripts and externalized tool results; Codex and Grok remain
+root, self-contained histories. The recipient's installed CLI must meet a per-provider
+floor and be at least the source's major.minor. This is conversation portability,
+not VM/execution-state restoration.
 
 References: Claude Code CLI --resume/--fork-session and Agent SDK sessions.py;
 OpenAI codex rust-v0.161.0 rollout/protocol and tui/session_resume; xai grok-build
@@ -17,7 +20,7 @@ import os
 import re
 import stat
 import sys
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import suppress
 from datetime import datetime
 from pathlib import Path
@@ -28,24 +31,26 @@ from uuid import UUID, uuid4
 
 from neura.sessions.models import LaunchPlan, SessionSnapshot, SnapshotManifest, SnapshotMetadata
 from neura.sessions.security import (
+    _CODEX_UNSAFE_TYPES,
+    NativeSessionCheck,
     SnapshotError,
     canonical_repo_identity,
+    iter_chunks,
     manifest_of,
     validate_manifest,
     validate_snapshot,
 )
 from neura.sessions.workspace import _absolute_path, _git
 
-SUPPORTED_PROVIDER_VERSIONS = MappingProxyType(
-    {
-        "claude": frozenset({"2.1.293"}),
-        "codex": frozenset({"0.161.0"}),
-        "grok": frozenset({"1.0.45", "grok-chat-format-1"}),
-    }
-)
 _ENV = {"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME", "grok": "GROK_HOME"}
-SUPPORTED_PROVIDER_CLI_VERSIONS = MappingProxyType(
+# Recipient-side floors (the former exact pins). Capture accepts any recorded version.
+MINIMUM_PROVIDER_CLI_VERSIONS = MappingProxyType(
     {"claude": "2.1.293", "codex": "0.161.0", "grok": "1.0.45"}
+)
+# Grok records a chat-format label, not an executable version.
+_GROK_FORMAT = "grok-chat-format-1"
+_SOURCE_VERSION = re.compile(
+    r"([0-9]{1,6})\.([0-9]{1,6})\.([0-9]{1,6})(?:[-+][0-9A-Za-z.-]{1,40})?"
 )
 _HOSTED_ID = re.compile(r"(?:devin-)?[a-f0-9]{32}")
 _WARNING = (
@@ -88,11 +93,31 @@ def devin_continuation_argv(value: str, *, confirmed: bool = False) -> tuple[str
     return ("devin", "--cloud", "-r", target)
 
 
-def validate_provider_cli_version(provider: str, output: str) -> str:
+def source_version_floor(provider: str, version: str) -> tuple[int, int] | None:
+    """Major.minor a recipient CLI must reach for a recorded source version.
+
+    Returns None when the source recorded no executable version (Grok's chat-format
+    label). Malformed versions fail closed; any well-formed version is admitted.
+    """
+    if not isinstance(version, str) or len(version) > 64:
+        raise SnapshotError("unsupported_schema")
+    if provider == "grok" and version == _GROK_FORMAT:
+        return None
+    matched = _SOURCE_VERSION.fullmatch(version)
+    if not matched:
+        raise SnapshotError("unsupported_schema")
+    return int(matched[1]), int(matched[2])
+
+
+def validate_provider_cli_version(
+    provider: str, output: str, source_version: str | None = None
+) -> str:
     """Validate bounded --version stdout supplied by the consent-gated recipient launcher.
 
-    Capture's Grok format label is not an executable-version claim. This helper
-    never runs a CLI; the launcher must check the installed executable before use.
+    The installed release must be at least the provider floor and, when the snapshot's
+    recorded ``source_version`` is given, at least that version's major.minor. Older
+    CLIs fail with ``provider_version_unsupported``; nothing falls back to replay.
+    This helper never runs a CLI; the launcher must check the installed executable.
     """
     patterns = {
         "claude": r"([0-9]+\.[0-9]+\.[0-9]+) \(Claude Code\)",
@@ -107,14 +132,17 @@ def validate_provider_cli_version(provider: str, output: str) -> str:
     ):
         raise SnapshotError("unsupported_schema")
     matched = re.fullmatch(patterns[provider], output.strip())
-    if not matched or matched[1] != SUPPORTED_PROVIDER_CLI_VERSIONS[provider]:
+    if not matched:
         raise SnapshotError("unsupported_schema")
+    installed = tuple(int(part) for part in matched[1].split("."))
+    floor = tuple(int(part) for part in MINIMUM_PROVIDER_CLI_VERSIONS[provider].split("."))
+    if installed < floor:
+        raise SnapshotError("provider_version_unsupported")
+    if source_version is not None:
+        required = source_version_floor(provider, source_version)
+        if required is not None and installed[:2] < required:
+            raise SnapshotError("provider_version_unsupported")
     return matched[1]
-
-
-def _rows(data: bytes) -> list[dict[str, Any]]:
-    # Foundation already checks JSON, duplicate keys, newline, bounds and secrets.
-    return [json.loads(line) for line in data.splitlines() if line.strip()]
 
 
 def _uuid(value: object) -> str:
@@ -198,127 +226,267 @@ def _no_dependencies(value: object) -> None:
         raise SnapshotError("missing_dependency")
 
 
-def _claude(snapshot: SnapshotMetadata, files: Mapping[str, bytes]) -> None:
-    sid = snapshot.external_session_id
-    if len(files) != 1:
+_CLAUDE_SIBLING = re.compile(
+    r"(?:subagents/agent-([A-Za-z0-9_-]+)\.(jsonl|meta\.json)|tool-results/[A-Za-z0-9_-]+\.(?:txt|json))"
+)
+
+
+def _claude_block(block: object, role: str) -> None:
+    """Structural content-block check; recorded tool calls are history, never executed."""
+    if not isinstance(block, dict) or not isinstance(block.get("type"), str):
         raise SnapshotError("unsupported_schema")
-    path, data = next(iter(files.items()))
-    if not path.endswith(f"/{sid}.jsonl"):
-        raise SnapshotError("missing_dependency")
-    seen: set[str] = set()
-    pending: set[str] = set()
-    calls: set[str] = set()
-    previous: str | None = None
-    messages = 0
-    for row in _rows(data):
-        _no_dependencies(row)
-        _timestamp(row.get("timestamp"))
-        if row.get("type") not in {"user", "assistant"}:
+    kind = block["type"]
+    if kind == "text":
+        if not isinstance(block.get("text"), str):
             raise SnapshotError("unsupported_schema")
-        uid = _uuid(row.get("uuid"))
-        if uid in seen or "parentUuid" not in row or row["parentUuid"] != previous:
-            raise SnapshotError("incomplete_snapshot")
+    elif kind == "tool_use":
+        call = block.get("id")
         if (
-            row.get("sessionId") != sid
-            or row.get("version") != snapshot.provider_version
-            or row.get("cwd") != snapshot.git.source_cwd
-            or row.get("isSidechain") not in (None, False)
-            or row.get("isCompactSummary") not in (None, False)
-            or row.get("agentId") is not None
+            role != "assistant"
+            or not isinstance(call, str)
+            or not call
+            or not isinstance(block.get("name"), str)
+            or not isinstance(block.get("input"), dict)
         ):
             raise SnapshotError("unsupported_schema")
+    elif kind == "tool_result":
+        if role != "user" or not isinstance(block.get("tool_use_id"), str):
+            raise SnapshotError("unsupported_schema")
+        result = block.get("content")
+        if isinstance(result, list):
+            for item in result:
+                _claude_block(item, "tool_result")
+        elif result is not None and not isinstance(result, str):
+            raise SnapshotError("unsupported_schema")
+    elif kind == "thinking" and (role != "assistant" or not isinstance(block.get("thinking"), str)):
+        raise SnapshotError("unsupported_schema")
+    source = block.get("source")
+    if isinstance(source, dict) and source.get("type") not in (None, "base64", "text"):
+        # Only inline media travels; URL/file references point outside the snapshot.
+        raise SnapshotError("missing_dependency")
+
+
+class _ClaudeTranscript:
+    """Running state of one Claude transcript (main or subagent) during streaming."""
+
+    __slots__ = ("agent", "cwds", "versions", "users", "assistants", "uuids", "parents")
+
+    def __init__(self, agent: str | None) -> None:
+        self.agent = agent
+        self.cwds: list[str] = []
+        self.versions: set[str] = set()
+        self.users = 0
+        self.assistants = 0
+        # Lineage is only resolved inside the main transcript (see _claude_row).
+        self.uuids: set[str] = set()
+        self.parents: set[str] = set()
+
+
+class ProviderSessionCheck(NativeSessionCheck):
+    """Streaming deep provider validation layered on security admission.
+
+    Same protocol as NativeSessionCheck: construct with metadata and the full path
+    list, ``feed(path, chunk)``/``end(path)`` per file (any chunking; JSONL files are
+    validated record by record and never held whole), then ``finish()``. ``record``
+    is the per-record entry point a line-oriented adapter can drive directly.
+
+    Claude: the main transcript plus <sid>/subagents/ and <sid>/tool-results/; every
+    subagent transcript gets the main transcript's per-record checks. Codex and Grok
+    stay single, self-contained histories. Unknown record types are carried once
+    security scanned them; known-dangerous ones fail closed.
+    """
+
+    def __init__(self, metadata: SnapshotMetadata, paths: Iterable[str]) -> None:
+        super().__init__(metadata, paths)
+        self._claude: dict[str, _ClaudeTranscript] = {}
+        self._main: str | None = None
+        self._pending: set[str] = set()
+        self._calls: set[str] = set()
+        self._messages = 0
+        self._grok_summary: dict[str, Any] | None = None
+        self._grok_counts = {"updates": 0, "chat": 0, "user": 0, "assistant": 0}
+        self._guard(self._admit_provider)
+
+    @staticmethod
+    def _guard(function: Callable[..., None], *args: Any) -> None:
+        try:
+            function(*args)
+        except SnapshotError:
+            raise
+        except (KeyError, TypeError, ValueError, AttributeError, IndexError, RecursionError):
+            raise SnapshotError("unsupported_schema") from None
+
+    def record(self, path: str, row: Any, index: int) -> None:
+        super().record(path, row, index)
+        self._guard(self._provider_record, path, row, index)
+
+    def end_file(self, path: str) -> None:
+        super().end_file(path)
+        self._guard(self._provider_end_file, path)
+
+    def finish(self) -> None:
+        super().finish()
+        self._guard(self._provider_finish)
+
+    # -- admission of the path set -------------------------------------------------
+    def _admit_provider(self) -> None:
+        value = self.metadata
+        # Any well-formed recorded version is admitted as provenance; compatibility
+        # is enforced against the recipient's installed CLI at launch.
+        source_version_floor(value.provider, value.provider_version)
+        _uuid(self.sid)
+        if value.git is None:
+            raise SnapshotError("invalid_snapshot")
+        if value.provider == "claude":
+            mains = [
+                path
+                for path in self.paths
+                if path.count("/") == 2 and path.endswith(f"/{self.sid}.jsonl")
+            ]
+            if len(mains) != 1:
+                raise SnapshotError("missing_dependency")
+            self._main = mains[0]
+            tree = self._main.removesuffix(".jsonl") + "/"
+            self._claude[self._main] = _ClaudeTranscript(None)
+            for path in self.paths:
+                if path == self._main:
+                    continue
+                sibling = (
+                    _CLAUDE_SIBLING.fullmatch(path[len(tree) :]) if path.startswith(tree) else None
+                )
+                if not sibling:
+                    raise SnapshotError("unsafe_path")
+                if sibling[2] == "jsonl":
+                    self._claude[path] = _ClaudeTranscript(sibling[1])
+        elif value.provider == "codex":
+            if len(self.paths) != 1:
+                raise SnapshotError("unsupported_schema")
+        else:
+            prefix = self._grok_prefix
+            if set(self.paths) != {
+                f"{prefix}/{name}"
+                for name in ("summary.json", "updates.jsonl", "chat_history.jsonl")
+            }:
+                raise SnapshotError("unsupported_schema")
+            if str(prefix).split("/")[1] != quote(value.git.source_cwd, safe="-_.~"):
+                raise SnapshotError("unsupported_schema")
+
+    # -- per record --------------------------------------------------------------------
+    def _provider_record(self, path: str, row: dict[str, Any], index: int) -> None:
+        provider = self.metadata.provider
+        if provider == "claude":
+            transcript = self._claude.get(path)
+            if transcript is not None:
+                self._claude_row(transcript, row)
+        elif provider == "codex":
+            self._codex_row(row, index)
+        elif path.endswith("/summary.json"):
+            self._grok_summary_doc(row)
+        elif path.endswith("/updates.jsonl"):
+            self._grok_update(row)
+        else:
+            self._grok_chat(row)
+
+    def _claude_row(self, transcript: _ClaudeTranscript, row: dict[str, Any]) -> None:
+        """Per-record validation shared by the main and every subagent transcript.
+
+        Unknown metadata record types are carried (security scanned them);
+        conversation records keep strict structural checks. Claude transcripts are
+        not one linear chain (sidechains, retries, compaction), so lineage is checked
+        for presence, not order: resume walks parentUuid from the leaf, so every main
+        transcript parent must exist in the file. Subagent transcripts may start from
+        a parent context outside their file, and compaction's logicalParentUuid may
+        point at records the compaction already dropped.
+        """
+        sid, agent = self.sid, transcript.agent
+        kind = row["type"]
+        if row.get("sessionId", sid) != sid:
+            raise SnapshotError("unsupported_schema")
+        for key in ("uuid", "parentUuid", "logicalParentUuid"):
+            if row.get(key) is not None:
+                _uuid(row[key])
+        if agent is None:
+            if row.get("uuid") is not None:
+                transcript.uuids.add(row["uuid"])
+            if row.get("parentUuid") is not None:
+                transcript.parents.add(row["parentUuid"])
+        if "timestamp" in row:
+            _timestamp(row["timestamp"])
+        version = row.get("version")
+        if version is not None:
+            source_version_floor("claude", version)
+            transcript.versions.add(version)
+        cwd = row.get("cwd")
+        if cwd is not None:
+            if not isinstance(cwd, str) or not cwd.startswith("/"):
+                raise SnapshotError("unsupported_schema")
+            if cwd not in transcript.cwds:
+                transcript.cwds.append(cwd)
+        if agent is None:
+            if row.get("agentId") is not None:
+                raise SnapshotError("unsupported_schema")
+        elif row.get("agentId", agent) != agent:
+            raise SnapshotError("unsupported_schema")
+        if kind not in {"user", "assistant"}:
+            return
+        _timestamp(row.get("timestamp"))
+        # Sidechain conversation records live in subagent transcripts, and only there.
+        if (row.get("isSidechain") is True) != (agent is not None):
+            raise SnapshotError("unsupported_schema")
         message = row.get("message")
-        if not isinstance(message, dict) or message.get("role") != row["type"]:
+        if not isinstance(message, dict) or message.get("role") != kind:
             raise SnapshotError("unsupported_schema")
         content = message.get("content")
         if isinstance(content, str):
-            if row["type"] != "user":
+            if kind != "user":
                 raise SnapshotError("unsupported_schema")
-        elif isinstance(content, list) and content:
+        elif isinstance(content, list):
             for block in content:
-                if not isinstance(block, dict):
-                    raise SnapshotError("unsupported_schema")
-                kind = block.get("type")
-                if kind == "text" and isinstance(block.get("text"), str):
-                    continue
-                if kind == "tool_use" and row["type"] == "assistant":
-                    call = block.get("id")
-                    if (
-                        block.get("name") not in {"Read", "Bash", "Grep", "Glob", "Edit", "Write"}
-                        or not isinstance(block.get("input"), dict)
-                        or not isinstance(call, str)
-                        or not call
-                        or call in calls
-                    ):
-                        raise SnapshotError("unsupported_schema")
-                    calls.add(call)
-                    pending.add(call)
-                elif kind == "tool_result" and row["type"] == "user":
-                    call = block.get("tool_use_id")
-                    if not isinstance(call, str) or call not in pending:
-                        raise SnapshotError("incomplete_snapshot")
-                    result = block.get("content")
-                    if not isinstance(result, str):
-                        _text_blocks(result, {"text"})
-                    pending.remove(call)
-                elif kind == "thinking" and row["type"] == "assistant":
-                    if not isinstance(block.get("thinking"), str) or not isinstance(
-                        block.get("signature"), str
-                    ):
-                        raise SnapshotError("unsupported_schema")
-                else:
-                    raise SnapshotError("unsupported_schema")
+                _claude_block(block, kind)
         else:
             raise SnapshotError("unsupported_schema")
-        seen.add(uid)
-        previous = uid
-        messages += 1
-    if messages < 2 or pending:
-        raise SnapshotError("incomplete_snapshot")
+        if kind == "user":
+            transcript.users += 1
+        else:
+            transcript.assistants += 1
 
-
-def _codex(snapshot: SnapshotMetadata, files: Mapping[str, bytes]) -> None:
-    if len(files) != 1:
-        raise SnapshotError("unsupported_schema")
-    rows = _rows(next(iter(files.values())))
-    meta = rows[0]["payload"]
-    _timestamp(meta.get("timestamp"))
-    if (
-        meta.get("cli_version") != snapshot.provider_version
-        or meta.get("cwd") != snapshot.git.source_cwd
-        or meta.get("source") != "cli"
-        or meta.get("session_id") != snapshot.external_session_id
-        or not isinstance(meta.get("timestamp"), str)
-        or not isinstance(meta.get("originator"), str)
-        or meta.get("history_mode") not in (None, "legacy")
-    ):
-        raise SnapshotError("unsupported_schema")
-    pending: set[str] = set()
-    calls: set[str] = set()
-    messages = 0
-    for index, row in enumerate(rows):
+    def _codex_row(self, row: dict[str, Any], index: int) -> None:
+        snapshot = self.metadata
         _no_dependencies(row)
         _timestamp(row.get("timestamp"))
         kind, payload = row["type"], row["payload"]
+        if index == 0:
+            meta = payload
+            _timestamp(meta.get("timestamp"))
+            if (
+                meta.get("cli_version") != snapshot.provider_version
+                or meta.get("cwd") != snapshot.git.source_cwd
+                or meta.get("source") != "cli"
+                or meta.get("session_id") != snapshot.external_session_id
+                or not isinstance(meta.get("timestamp"), str)
+                or not isinstance(meta.get("originator"), str)
+                or meta.get("history_mode") not in (None, "legacy")
+            ):
+                raise SnapshotError("unsupported_schema")
         if kind == "session_meta":
             if index != 0:
                 raise SnapshotError("unsupported_schema")
-            if meta.get("forked_from_id") is not None:
-                _uuid(meta["forked_from_id"])
-            continue
+            if payload.get("forked_from_id") is not None:
+                _uuid(payload["forked_from_id"])
+            return
         if kind == "response_item":
             item = payload.get("type")
             if item == "message":
                 if payload.get("role") not in {"user", "assistant", "system", "developer"}:
                     raise SnapshotError("unsupported_schema")
                 _text_blocks(payload.get("content"), {"input_text", "output_text"})
-                messages += 1
+                self._messages += 1
             elif item == "function_call":
                 call = payload.get("call_id")
                 if (
                     not isinstance(call, str)
                     or not call
-                    or call in calls
+                    or call in self._calls
                     or payload.get("name") not in {"exec_command", "write_stdin", "apply_patch"}
                     or not isinstance(payload.get("arguments"), str)
                 ):
@@ -330,15 +498,15 @@ def _codex(snapshot: SnapshotMetadata, files: Mapping[str, bytes]) -> None:
                     raise SnapshotError("unsupported_schema") from None
                 if not isinstance(arguments, dict):
                     raise SnapshotError("unsupported_schema")
-                calls.add(call)
-                pending.add(call)
+                self._calls.add(call)
+                self._pending.add(call)
             elif item == "function_call_output":
                 call = payload.get("call_id")
-                if not isinstance(call, str) or call not in pending:
+                if not isinstance(call, str) or call not in self._pending:
                     raise SnapshotError("incomplete_snapshot")
                 if not isinstance(payload.get("output"), str):
                     raise SnapshotError("unsupported_schema")
-                pending.remove(call)
+                self._pending.remove(call)
             elif item == "reasoning":
                 if not isinstance(payload.get("summary"), list):
                     raise SnapshotError("unsupported_schema")
@@ -368,48 +536,37 @@ def _codex(snapshot: SnapshotMetadata, files: Mapping[str, bytes]) -> None:
                 raise SnapshotError("unsupported_schema")
             if payload.get("images") or payload.get("local_images"):
                 raise SnapshotError("missing_dependency")
-        else:
+        elif kind in _CODEX_UNSAFE_TYPES:
             # Capture excludes whole turn_context policy rows with an explicit gap;
-            # retained rows must stay natively parseable, never partially stripped.
+            # retained policy rows are never partially stripped or carried.
+            raise SnapshotError("unsafe_state")
+        # Any other record type is carried unchanged: security already admitted its
+        # tag and structurally scanned it, and _no_dependencies checked it above.
+
+    def _grok_summary_doc(self, summary: dict[str, Any]) -> None:
+        cwd = self.metadata.git.source_cwd
+        if summary["info"].get("cwd") != cwd:
             raise SnapshotError("unsupported_schema")
-    if messages < 2 or pending:
-        raise SnapshotError("incomplete_snapshot")
+        if summary.get("parent_session_id") or summary.get("session_kind") not in (None, "new"):
+            raise SnapshotError("unsupported_schema")
+        if (
+            not isinstance(summary.get("session_summary"), str)
+            or not isinstance(summary.get("current_model_id"), str)
+            or not isinstance(summary.get("created_at"), str)
+            or not isinstance(summary.get("updated_at"), str)
+            or summary.get("cwd_generation", 0) != 0
+            or summary.get("cwd_switch_bookkeeping_generation", 0) != 0
+        ):
+            raise SnapshotError("unsupported_schema")
+        _no_dependencies(summary)
+        _timestamp(summary.get("created_at"))
+        _timestamp(summary.get("updated_at"))
+        self._grok_summary = {
+            "num_chat_messages": summary.get("num_chat_messages"),
+            "num_messages": summary.get("num_messages"),
+        }
 
-
-def _grok(snapshot: SnapshotMetadata, files: Mapping[str, bytes]) -> None:
-    prefix = next(path.rsplit("/", 1)[0] for path in files if path.endswith("summary.json"))
-    if set(files) != {
-        f"{prefix}/{name}" for name in ("summary.json", "updates.jsonl", "chat_history.jsonl")
-    }:
-        raise SnapshotError("unsupported_schema")
-    if prefix.split("/")[1] != quote(snapshot.git.source_cwd, safe="-_.~"):
-        raise SnapshotError("unsupported_schema")
-    summary = json.loads(files[f"{prefix}/summary.json"])
-    if summary["info"].get("cwd") != snapshot.git.source_cwd:
-        raise SnapshotError("unsupported_schema")
-    if summary.get("parent_session_id") or summary.get("session_kind") not in (None, "new"):
-        raise SnapshotError("unsupported_schema")
-    if (
-        not isinstance(summary.get("session_summary"), str)
-        or not isinstance(summary.get("current_model_id"), str)
-        or not isinstance(summary.get("created_at"), str)
-        or not isinstance(summary.get("updated_at"), str)
-        or summary.get("cwd_generation", 0) != 0
-        or summary.get("cwd_switch_bookkeeping_generation", 0) != 0
-    ):
-        raise SnapshotError("unsupported_schema")
-    _no_dependencies(summary)
-    _timestamp(summary.get("created_at"))
-    _timestamp(summary.get("updated_at"))
-    updates = _rows(files[f"{prefix}/updates.jsonl"])
-    chat = _rows(files[f"{prefix}/chat_history.jsonl"])
-    if type(summary.get("num_chat_messages")) is not int or summary["num_chat_messages"] != len(
-        chat
-    ):
-        raise SnapshotError("incomplete_snapshot")
-    if type(summary.get("num_messages")) is not int or summary["num_messages"] != len(updates):
-        raise SnapshotError("incomplete_snapshot")
-    for row in updates:
+    def _grok_update(self, row: dict[str, Any]) -> None:
         _no_dependencies(row)
         update = row["params"]["update"]
         if update.get("sessionUpdate") not in {"user_message_chunk", "agent_message_chunk"}:
@@ -421,7 +578,9 @@ def _grok(snapshot: SnapshotMetadata, files: Mapping[str, bytes]) -> None:
             or not isinstance(content.get("text"), str)
         ):
             raise SnapshotError("unsupported_schema")
-    for row in chat:
+        self._grok_counts["updates"] += 1
+
+    def _grok_chat(self, row: dict[str, Any]) -> None:
         _no_dependencies(row)
         if row["type"] == "user":
             _text_blocks(row.get("content"), {"text"})
@@ -430,10 +589,47 @@ def _grok(snapshot: SnapshotMetadata, files: Mapping[str, bytes]) -> None:
                 raise SnapshotError("unsupported_schema")
         else:
             raise SnapshotError("unsupported_schema")
-    if not any(row["type"] == "user" for row in chat) or not any(
-        row["type"] == "assistant" for row in chat
-    ):
-        raise SnapshotError("incomplete_snapshot")
+        self._grok_counts["chat"] += 1
+        if row["type"] in {"user", "assistant"}:
+            self._grok_counts[row["type"]] += 1
+
+    # -- per file / whole session --------------------------------------------------
+    def _provider_end_file(self, path: str) -> None:
+        transcript = self._claude.get(path)
+        if transcript is not None and transcript.agent is None:
+            if transcript.parents - transcript.uuids:
+                raise SnapshotError("incomplete_snapshot")
+            if not transcript.users or not transcript.assistants:
+                raise SnapshotError("incomplete_snapshot")
+
+    def _provider_finish(self) -> None:
+        provider = self.metadata.provider
+        if provider == "claude":
+            main = self._claude[str(self._main)]
+            # Capture binds the session's launch directory (first recorded cwd) and
+            # the newest recorded CLI version; both must be what the transcript says.
+            if not main.cwds or main.cwds[0] != self.metadata.git.source_cwd:
+                raise SnapshotError("unsupported_schema")
+            if self.metadata.provider_version not in main.versions:
+                raise SnapshotError("unsupported_schema")
+        elif provider == "codex":
+            if self._messages < 2 or self._pending:
+                raise SnapshotError("incomplete_snapshot")
+        else:
+            summary = self._grok_summary or {}
+            counts = self._grok_counts
+            if (
+                type(summary.get("num_chat_messages")) is not int
+                or summary["num_chat_messages"] != counts["chat"]
+            ):
+                raise SnapshotError("incomplete_snapshot")
+            if (
+                type(summary.get("num_messages")) is not int
+                or summary["num_messages"] != counts["updates"]
+            ):
+                raise SnapshotError("incomplete_snapshot")
+            if not counts["user"] or not counts["assistant"]:
+                raise SnapshotError("incomplete_snapshot")
 
 
 class _Overlay(Mapping[str, bytes]):
@@ -454,6 +650,12 @@ class _Overlay(Mapping[str, bytes]):
         if path in self._extra:
             return self._extra[path]
         return self._files[self._sources[path]]
+
+    def chunks(self, path: str) -> Iterator[bytes]:
+        if path in self._extra:
+            yield self._extra[path]
+        else:
+            yield from iter_chunks(self._files, self._sources[path])
 
     def __iter__(self) -> Iterator[str]:
         yield from (path for path in self._sources if path not in self._extra)
@@ -490,36 +692,36 @@ def _grok_local_files(
     return _Overlay(files, rename=rename, extra={f"{prefix}/summary.json": generated})
 
 
+def _version_warning(provider: str, source_version: str) -> str:
+    floor = MINIMUM_PROVIDER_CLI_VERSIONS[provider]
+    required = source_version_floor(provider, source_version)
+    if required is None:
+        return f"Launch requires installed {provider} {floor} or newer."
+    return (
+        f"Launch requires installed {provider} {floor} or newer and at least "
+        f"{required[0]}.{required[1]} (source recorded {source_version})."
+    )
+
+
 def validate_provider_snapshot(snapshot: SessionSnapshot | Mapping[str, Any]) -> SessionSnapshot:
     """Deep, non-mutating format/dependency validation for capture and both trust boundaries."""
-    value = validate_snapshot(snapshot)
-    files = {artifact.path: base64.b64decode(artifact.data_base64) for artifact in value.artifacts}
-    _validate_provider(value, files)
+    value = validate_snapshot(snapshot, checker=ProviderSessionCheck)
+    if value.provider == "devin":
+        devin_hosted_target(value.external_session_id)
     return value
 
 
 def validate_provider_files(
     manifest: SnapshotManifest | Mapping[str, Any], files: Mapping[str, bytes]
 ) -> SnapshotManifest:
-    """Version-two equivalent of validate_provider_snapshot over lazy, disk-backed files."""
-    value = validate_manifest(manifest, files)
-    _validate_provider(value, files)
-    return value
+    """Version-two equivalent of validate_provider_snapshot over lazy, disk-backed files.
 
-
-def _validate_provider(value: SnapshotMetadata, files: Mapping[str, bytes]) -> None:
+    One streaming pass per file (security + provider), never a whole file in memory.
+    """
+    value = validate_manifest(manifest, files, checker=ProviderSessionCheck)
     if value.provider == "devin":
         devin_hosted_target(value.external_session_id)
-        return
-    if value.provider_version not in SUPPORTED_PROVIDER_VERSIONS[value.provider]:
-        raise SnapshotError("unsupported_schema")
-    _uuid(value.external_session_id)
-    try:
-        {"claude": _claude, "codex": _codex, "grok": _grok}[value.provider](value, files)
-    except (KeyError, TypeError, ValueError, AttributeError, RecursionError) as error:
-        if isinstance(error, SnapshotError):
-            raise
-        raise SnapshotError("unsupported_schema") from None
+    return value
 
 
 def _directory(path: Path, *, create: bool = False) -> int:
@@ -549,7 +751,7 @@ def _restore(destination: Path, files: Mapping[str, bytes]) -> None:
         root = os.open(
             destination.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent
         )
-        for path, data in files.items():
+        for path in files:
             directory = os.dup(root)
             try:
                 parts = path.split("/")
@@ -568,7 +770,8 @@ def _restore(destination: Path, files: Mapping[str, bytes]) -> None:
                     dir_fd=directory,
                 )
                 with os.fdopen(file, "wb") as stream:
-                    stream.write(data)
+                    for chunk in iter_chunks(files, path):
+                        stream.write(chunk)
                     stream.flush()
                     os.fsync(stream.fileno())
             finally:
@@ -654,8 +857,7 @@ def import_native_files(
         warnings = [
             _WARNING,
             "Only native history is restored, not machine state. Use your own provider account.",
-            f"Verify installed {value.provider} version "
-            f"{SUPPORTED_PROVIDER_CLI_VERSIONS[value.provider]} before launch.",
+            _version_warning(value.provider, value.provider_version),
         ]
         if value.git.dirty:
             warnings.append(
