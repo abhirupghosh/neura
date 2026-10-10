@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from typing import Annotated, Any
-from uuid import UUID
 
 from fastapi.encoders import jsonable_encoder
 from mcp.server.mcpserver import MCPServer
@@ -12,6 +11,7 @@ from mcp.types import ToolAnnotations
 from pydantic import Field
 
 from neura.server.mcp_auth import MCPToolError, authorize_write_or_raise
+from neura.sessions.models import employee_user_id
 from neura.sessions.security import SnapshotError
 from neura.sessions.service import SessionServiceError
 
@@ -21,8 +21,8 @@ def register_employee_session_tools(mcp: MCPServer, context: Callable[[], Any]) 
         try:
             auth = authorize_write_or_raise()
             try:
-                actor = str(UUID(str(auth.get("user_id"))))
-            except (ValueError, TypeError, AttributeError):
+                actor = employee_user_id(auth.get("user_id"))
+            except ValueError:
                 raise SessionServiceError("employee_required") from None
             service = getattr(context(), "employee_sessions_service", None)
             if service is None:

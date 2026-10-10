@@ -53,6 +53,27 @@ changelog:
 
 # 034 — Employee Native Session Handoff
 
+## Resolving a transcript link
+
+`neura sessions resolve https://neura.abhirupghosh.com/transcripts/<telemetry-session-uuid>`
+uses the recipient's personal token to read transcript metadata, then lists native
+snapshots matching the exact owner, provider and provider session ID. It returns
+metadata only: the transcript UUID is not assumed to be a native snapshot UUID.
+Select a returned record's `id` for `sessions show`, `pull` or `continue`.
+
+Resolution reports matching metadata, including completeness; it does not validate or
+download native bytes. Pull/continuation validation still rejects incomplete native state.
+
+`pull` and `continue` also accept a transcript URL when exactly one snapshot
+matches. Multiple matches require explicit snapshot selection; no match requires
+safe native-state backfill by the owner, never digest/transcript replay. Only the
+official HTTPS transcript origin is accepted, with no credentials, query or fragment.
+The CLI never fetches the supplied URL or sends the personal token to its host.
+
+Skill sync and machine provisioning are separate. Check the managed executable at
+`~/.local/share/code-telemetry/neura-cli/bin/neura` if it is absent from PATH; install
+the approved hash-pinned offline bundle only on a separate explicit install request.
+
 ## Problem
 
 Telemetry text and summary prompts do not preserve native session history. Employees need
@@ -106,7 +127,7 @@ exports. Never log snapshots or raw Pydantic `.errors()`; use safe `SnapshotErro
 | `GitBinding` | `repo_url: str`, `commit_sha: lower-case exact 40/64-hex str`, `branch: str\|null = null`, `dirty: bool`, `source_cwd: str` |
 | `SnapshotMetadata` | `provider: claude\|codex\|grok\|devin`, `external_session_id: str`, `provider_version: str`, `captured_at: aware UTC datetime`, `git: GitBinding\|null = null`, `complete: bool`, `gaps: str[] = []`, `schema_version: 1 = 1`, `source_hostname: str`, `source_active: bool` |
 | `SessionSnapshot` | All `SnapshotMetadata` fields plus required `artifacts: NativeArtifact[]` |
-| `SessionRecord` | `id: UUID`, `owner_user_id: UUID`, `snapshot_id: lower-case 64-hex str`, `metadata: SnapshotMetadata`, `created_at: aware UTC datetime` |
+| `SessionRecord` | `id: UUID`, `owner_user_id: opaque Neura user ID`, `snapshot_id: lower-case 64-hex str`, `metadata: SnapshotMetadata`, `created_at: aware UTC datetime` |
 | `LaunchPlan` | `argv: str[]`, `cwd: str`, `env: object = {}`, `mode: fork\|same_hosted`, `warnings: nonempty str[]`, `source_session_id: str` |
 
 Git may be absent **only for Devin**. Flags are strict JSON booleans. Timestamps require zero
@@ -114,6 +135,14 @@ UTC offset; naive/local timestamps fail. Session IDs are ASCII letters/digits/`_
 128 characters. Repository identities accept credential-free HTTPS, `ssh://git@host/path` or
 `git@host:path`, normalize host case and `.git`, and preserve path case. Passwords, HTTPS
 userinfo, queries/fragments, local/file URLs, ports and traversal fail; no remote is fetched.
+
+Employee actor/owner IDs follow `users.id` (`VARCHAR(36)`): 1–36 ASCII letters/digits/`_`/`-`,
+preserved exactly, including case. UUID-shaped legacy IDs remain valid; Better Auth IDs must
+not be parsed or normalized as UUIDs. Authenticated actor matching, active/non-agent checks,
+and employee-domain verification apply unchanged. Native record IDs and cursor IDs remain UUIDs.
+
+Migration `082_merge_sessions_plane` joins the independently merged native-session and
+deployment-provenance branches, restoring one main-DB `head` without additional schema changes.
 
 `external_session_id`/`source_session_id` identifies the **logical provider conversation**.
 `snapshot_id` is SHA-256 of sorted canonical JSON metadata plus a sorted `{path, sha256}`

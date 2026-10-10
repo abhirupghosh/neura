@@ -32,9 +32,237 @@ from neura.sessions.security import SnapshotError, validate_snapshot
 
 SID = "11111111-1111-4111-8111-111111111111"
 RID = "22222222-2222-4222-8222-222222222222"
-OWNER = "33333333-3333-4333-8333-333333333333"
+OWNER = "NativeOwner_AbC0123456789xyz"
 HOSTED_ID = "a" * 32
 FIXTURE_TOKEN = "fixture-personal-token"
+
+
+@pytest.mark.parametrize("owner", ["33333333-3333-4333-8333-333333333333", OWNER])
+def test_transcript_url_resolves_owner_bound_native_metadata_only(snapshot, owner):
+    record = record_for(snapshot).model_copy(update={"owner_user_id": owner})
+    calls = []
+
+    def serve(request):
+        calls.append(request)
+        if request.url.path == f"/api/telemetry/sessions/{SID}":
+            return httpx.Response(
+                200,
+                json={"id": SID, "user_id": owner, "tool": "claude", "external_session_id": SID},
+            )
+        assert request.url.path == client.SESSION_PATH
+        assert request.url.params["owner_user_id"] == owner
+        assert request.url.params["provider"] == "claude"
+        assert request.url.params["text"] == SID
+        return httpx.Response(
+            200, json={"sessions": [record.model_dump(mode="json")], "next_cursor": None}
+        )
+
+    with client.SessionClient(transport=httpx.MockTransport(serve)) as connection:
+        assert connection.resolve_reference(f"https://neura.abhirupghosh.com/transcripts/{SID}") == [
+            record
+        ]
+    assert len(calls) == 2
+    assert all(r.method == "GET" and r.url.host == "api.neura.abhirupghosh.com" for r in calls)
+
+
+@pytest.mark.parametrize("owner", [None, 123, "", "a" * 37, "owner/id", "ñ", "owner\n"])
+def test_invalid_transcript_owner_rejected_before_native_listing(owner):
+    serve = Mock(
+        return_value=httpx.Response(
+            200, json={"id": SID, "user_id": owner, "tool": "claude", "external_session_id": SID}
+        )
+    )
+    with (
+        client.SessionClient(transport=httpx.MockTransport(serve)) as connection,
+        pytest.raises(client.SessionClientError) as exc,
+    ):
+        connection.resolve_reference(f"https://neura.abhirupghosh.com/transcripts/{SID}")
+    assert exc.value.code == "invalid_response"
+    assert serve.call_count == 1
+
+
+@pytest.mark.parametrize("owner", [123, "", "a" * 37, "owner/id", "ñ", "owner\n"])
+def test_invalid_owner_filter_rejected_before_network(owner):
+    serve = Mock()
+    with (
+        client.SessionClient(transport=httpx.MockTransport(serve)) as connection,
+        pytest.raises(client.SessionClientError) as exc,
+    ):
+        connection.list_sessions(owner_user_id=owner)
+    assert exc.value.code == "invalid_arguments"
+    serve.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "reference",
+    [
+        f"https://evil.invalid/transcripts/{SID}",
+        f"https://neura.abhirupghosh.com@evil.invalid/transcripts/{SID}",
+        f"http://neura.abhirupghosh.com/transcripts/{SID}",
+        f"https://neura.abhirupghosh.com/transcripts/{SID}?token=private",
+        f"https://neura.abhirupghosh.com/transcripts/{SID}#branch",
+        f"https://neura.abhirupghosh.com:8443/transcripts/{SID}",
+        "https://neura.abhirupghosh.com/transcripts/not-a-uuid",
+    ],
+)
+def test_untrusted_transcript_reference_is_rejected_before_network(reference):
+    serve = Mock()
+    with (
+        client.SessionClient(transport=httpx.MockTransport(serve)) as connection,
+        pytest.raises(client.SessionClientError),
+    ):
+        connection.resolve_reference(reference)
+    serve.assert_not_called()
+
+
+def test_transcript_without_native_state_never_falls_back_to_replay():
+    def serve(request):
+        if request.url.path.startswith("/api/telemetry/"):
+            return httpx.Response(
+                200,
+                json={"id": SID, "user_id": OWNER, "tool": "claude", "external_session_id": SID},
+            )
+        return httpx.Response(200, json={"sessions": [], "next_cursor": None})
+
+    with (
+        client.SessionClient(transport=httpx.MockTransport(serve)) as connection,
+        pytest.raises(client.SessionClientError, match="No native snapshot"),
+    ):
+        connection.resolve_reference(f"https://neura.abhirupghosh.com/transcripts/{SID}")
+
+
+def test_transcript_discovery_visits_all_pages_and_preserves_choices(snapshot):
+    record = record_for(snapshot)
+    other = record.model_copy(update={"id": UUID(SID)})
+    calls = []
+
+    def serve(request):
+        calls.append(request)
+        if request.url.path.startswith("/api/telemetry/"):
+            return httpx.Response(
+                200,
+                json={"id": SID, "user_id": OWNER, "tool": "claude", "external_session_id": SID},
+            )
+        if "cursor" not in request.url.params:
+            return httpx.Response(
+                200, json={"sessions": [record.model_dump(mode="json")], "next_cursor": "next"}
+            )
+        assert request.url.params["cursor"] == "next"
+        return httpx.Response(
+            200, json={"sessions": [other.model_dump(mode="json")], "next_cursor": None}
+        )
+
+    with client.SessionClient(transport=httpx.MockTransport(serve)) as connection:
+        assert connection.resolve_reference(f"https://neura.abhirupghosh.com/transcripts/{SID}") == [
+            record,
+            other,
+        ]
+    assert len(calls) == 3
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("owner", SID),
+        ("provider", "codex"),
+        ("external_session_id", SID + "-suffix"),
+    ],
+)
+def test_transcript_resolution_ignores_nonmatching_snapshot_metadata(snapshot, field, value):
+    record = record_for(snapshot)
+    if field == "owner":
+        record = record.model_copy(update={"owner_user_id": value})
+    else:
+        record = record.model_copy(
+            update={"metadata": record.metadata.model_copy(update={field: value})}
+        )
+
+    def serve(request):
+        if request.url.path.startswith("/api/telemetry/"):
+            return httpx.Response(
+                200,
+                json={"id": SID, "user_id": OWNER, "tool": "claude", "external_session_id": SID},
+            )
+        return httpx.Response(
+            200, json={"sessions": [record.model_dump(mode="json")], "next_cursor": None}
+        )
+
+    with (
+        client.SessionClient(transport=httpx.MockTransport(serve)) as connection,
+        pytest.raises(client.SessionClientError, match="No native snapshot"),
+    ):
+        connection.resolve_reference(f"https://neura.abhirupghosh.com/transcripts/{SID}")
+
+
+@pytest.mark.parametrize("cycling", [True, False])
+def test_transcript_pagination_failures_do_not_return_partial_choices(cycling):
+    native_requests = 0
+
+    def serve(request):
+        nonlocal native_requests
+        if request.url.path.startswith("/api/telemetry/"):
+            return httpx.Response(
+                200,
+                json={"id": SID, "user_id": OWNER, "tool": "claude", "external_session_id": SID},
+            )
+        native_requests += 1
+        return httpx.Response(
+            200,
+            json={"sessions": [], "next_cursor": "cycle" if cycling else f"page-{native_requests}"},
+        )
+
+    with (
+        client.SessionClient(transport=httpx.MockTransport(serve)) as connection,
+        pytest.raises(client.SessionClientError) as caught,
+    ):
+        connection.resolve_reference(f"https://neura.abhirupghosh.com/transcripts/{SID}")
+    assert caught.value.code == ("invalid_response" if cycling else "resolution_incomplete")
+    assert native_requests == (2 if cycling else 100)
+
+
+def test_cli_ambiguous_transcript_never_pulls_or_prepares(snapshot, monkeypatch, capsys):
+    connection = Mock()
+    record = record_for(snapshot)
+    connection.resolve_reference.return_value = [
+        record,
+        record.model_copy(update={"id": UUID(SID)}),
+    ]
+    connection.__enter__ = Mock(return_value=connection)
+    connection.__exit__ = Mock(return_value=False)
+    monkeypatch.setattr(cli, "SessionClient", Mock(return_value=connection))
+    args = parser().parse_args(
+        [
+            "sessions",
+            "continue",
+            f"https://neura.abhirupghosh.com/transcripts/{SID}",
+            "--repo",
+            "/fixture",
+            "--workspace",
+            "/fixture-new",
+            "--native-root",
+            "/fixture-native",
+        ]
+    )
+    assert cli.run_sessions_command(args) == 1
+    assert "Multiple native snapshots match" in capsys.readouterr().err
+    connection.pull_snapshot.assert_not_called()
+    connection.prepare_continuation.assert_not_called()
+
+
+def test_cli_resolve_prints_only_metadata(snapshot, monkeypatch, capsys):
+    record = record_for(snapshot)
+    connection = Mock()
+    connection.resolve_reference.return_value = [record]
+    connection.__enter__ = Mock(return_value=connection)
+    connection.__exit__ = Mock(return_value=False)
+    monkeypatch.setattr(cli, "SessionClient", Mock(return_value=connection))
+    args = parser().parse_args(
+        ["sessions", "resolve", f"https://neura.abhirupghosh.com/transcripts/{SID}"]
+    )
+    assert cli.run_sessions_command(args) == 0
+    assert json.loads(capsys.readouterr().out) == {"sessions": [record.model_dump(mode="json")]}
+    connection.pull_snapshot.assert_not_called()
+    connection.prepare_continuation.assert_not_called()
 
 
 def parser() -> argparse.ArgumentParser:
@@ -90,8 +318,8 @@ def record_for(snapshot: SessionSnapshot) -> SessionRecord:
     # Deliberately NOT the foundation hash: server identity is owner-bound.
     return SessionRecord(
         id=UUID(RID),
-        owner_user_id=UUID(OWNER),
-        snapshot_id=client.owned_snapshot_id(UUID(OWNER), snapshot),
+        owner_user_id=OWNER,
+        snapshot_id=client.owned_snapshot_id(OWNER, snapshot),
         metadata=snapshot.metadata(),
         created_at=datetime(2026, 10, 7, tzinfo=UTC),
     )
@@ -965,7 +1193,7 @@ def test_devin_prepare_accepts_server_auth_requirement_not_remote_local_plan(
 
 
 def test_owner_hash_binds_native_bytes_and_owner(snapshot: SessionSnapshot) -> None:
-    original = client.owned_snapshot_id(UUID(OWNER), snapshot)
+    original = client.owned_snapshot_id(OWNER, snapshot)
     assert original != client.owned_snapshot_id(UUID(RID), snapshot)
     changed = snapshot.model_copy(
         update={
@@ -976,4 +1204,4 @@ def test_owner_hash_binds_native_bytes_and_owner(snapshot: SessionSnapshot) -> N
             )
         }
     )
-    assert original != client.owned_snapshot_id(UUID(OWNER), changed)
+    assert original != client.owned_snapshot_id(OWNER, changed)

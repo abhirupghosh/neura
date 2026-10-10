@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal
 from uuid import UUID
@@ -17,6 +18,14 @@ Provider = Literal["claude", "codex", "grok", "devin"]
 Sha256 = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
 SessionId = Annotated[str, Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")]
 ShortText = Annotated[str, Field(min_length=1, max_length=512)]
+
+
+def employee_user_id(value: object) -> str:
+    if isinstance(value, UUID):
+        value = str(value)
+    if not isinstance(value, str) or re.fullmatch(r"[A-Za-z0-9_-]{1,36}", value) is None:
+        raise ValueError("Invalid employee identity")
+    return value
 
 
 class WireModel(BaseModel):
@@ -83,10 +92,15 @@ class SessionRecord(WireModel):
     """Server-assigned identity and immutable snapshot provenance for list responses."""
 
     id: UUID
-    owner_user_id: UUID
+    owner_user_id: str = Field(min_length=1, max_length=36, pattern=r"^[A-Za-z0-9_-]+$")
     snapshot_id: Sha256
     metadata: SnapshotMetadata
     created_at: datetime
+
+    @field_validator("owner_user_id", mode="before")
+    @classmethod
+    def _owner_user_id(cls, value: object) -> str:
+        return employee_user_id(value)
 
     @field_validator("created_at")
     @classmethod

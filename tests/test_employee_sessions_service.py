@@ -69,7 +69,7 @@ def record(snapshot: SessionSnapshot, owner: str = OWNER) -> SessionRecord:
     return SessionRecord(
         id=uuid4(),
         owner_user_id=owner,
-        snapshot_id=_owned_snapshot_id(UUID(owner), snapshot),
+        snapshot_id=_owned_snapshot_id(owner, snapshot),
         metadata=snapshot.metadata(),
         created_at=NOW,
     )
@@ -95,6 +95,65 @@ def employee_scope():
     token = current_scope_var.set({SCOPE_KEY_AUTH: {"kind": "user", "user_id": OWNER}})
     yield
     current_scope_var.reset(token)
+
+
+@pytest.mark.parametrize("action", ["upload", "list_sessions", "get_session", "pull", "prepare"])
+async def test_opaque_employee_identity_preserves_authorization_and_owner(service, action):
+    actor, owner = "NativeRecipient_AbC0123456789", "NativeOwner_ZyX9876543210"
+    snapshot = native_snapshot()
+    source = record(snapshot, owner)
+    service.repo.store.return_value = record(snapshot, actor)
+    service.repo.get.return_value = source
+    service.repo.list_records.return_value = [source]
+    service.repo.access_snapshot.return_value = (
+        source,
+        encrypt_snapshot(snapshot, key=service.encryption_key),
+    )
+    token = current_scope_var.set({SCOPE_KEY_AUTH: {"kind": "user", "user_id": actor}})
+    try:
+        if action == "upload":
+            result = await service.upload(actor, snapshot)
+            assert result.owner_user_id == actor
+            assert service.repo.store.call_args.args[0] == actor
+        elif action == "list_sessions":
+            result = await service.list_sessions(actor, owner_user_id=owner)
+            assert result["sessions"] == [source]
+            assert service.repo.list_records.call_args.kwargs["owner_user_id"] == owner
+        elif action == "get_session":
+            assert await service.get_session(actor, str(source.id)) == source
+        else:
+            result = await getattr(service, action)(actor, str(source.id))
+            assert result["record"].owner_user_id == owner
+            assert result["provenance"]["source_owner_user_id"] == owner
+            assert service.repo.access_snapshot.call_args.args[0] == actor
+        service.user_repo.get_by_id.assert_awaited_once_with(actor)
+        service.repo.is_verified_employee.assert_awaited_once_with(actor, "abhirupghosh.com")
+    finally:
+        current_scope_var.reset(token)
+
+
+@pytest.mark.parametrize(
+    "auth",
+    [
+        {"kind": "shared", "user_id": "NativeRecipient_AbC0123456789"},
+        {"kind": "user", "user_id": "nativerecipient_AbC0123456789"},
+        {
+            "kind": "user",
+            "user_id": "NativeRecipient_AbC0123456789",
+            "identity_link_unverified": True,
+        },
+    ],
+)
+async def test_opaque_actor_requires_exact_verified_personal_scope(service, auth):
+    token = current_scope_var.set({SCOPE_KEY_AUTH: auth})
+    try:
+        with pytest.raises(SessionServiceError) as exc:
+            await service.upload("NativeRecipient_AbC0123456789", native_snapshot())
+        assert exc.value.code == "employee_required"
+        service.user_repo.get_by_id.assert_not_awaited()
+        service.repo.store.assert_not_awaited()
+    finally:
+        current_scope_var.reset(token)
 
 
 @pytest.mark.parametrize("action", ["upload", "pull", "prepare"])
@@ -382,7 +441,7 @@ async def test_owner_bound_idempotency_and_full_snapshot_hash(service):
     ).id != first.id
     current_scope_var.set({SCOPE_KEY_AUTH: {"kind": "user", "user_id": RECIPIENT}})
     other = await service.upload(RECIPIENT, snapshot)
-    assert other.owner_user_id == UUID(RECIPIENT)
+    assert other.owner_user_id == RECIPIENT
     assert other.snapshot_id != first.snapshot_id and other.id != first.id
     assert len(stored) == 3
 
@@ -581,7 +640,7 @@ async def test_bounded_discovery_metadata_filters_and_keyset_cursor(service):
         {"limit": True},
         {"provider": "unknown"},
         {"text": "x" * 257},
-        {"owner_user_id": "forged"},
+        {"owner_user_id": "invalid/id"},
         {"cursor": "not-base64"},
     ],
 )

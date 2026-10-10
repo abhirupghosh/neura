@@ -21,7 +21,7 @@ from uuid import UUID
 
 import httpx
 
-from neura.sessions.models import LaunchPlan, SessionRecord, SessionSnapshot
+from neura.sessions.models import LaunchPlan, SessionRecord, SessionSnapshot, employee_user_id
 from neura.sessions.security import (
     SnapshotError,
     validate_git_binding,
@@ -48,6 +48,14 @@ _ERRORS = {
     "invalid_arguments": "Command arguments are invalid.",
     "workbench_failed": "Workbench request failed; no remote diagnostics were displayed.",
     "unknown_tool": "The named tool was not advertised by the existing workbench.",
+    "invalid_reference": "Use a native snapshot UUID or a credential-free Neura transcript URL.",
+    "no_native_snapshot": (
+        "No native snapshot matches this transcript; ask its owner to safely backfill native state."
+    ),
+    "ambiguous_reference": (
+        "Multiple native snapshots match; select a snapshot UUID before continuing."
+    ),
+    "resolution_incomplete": "Native snapshot discovery exceeded its bounded page limit.",
 }
 
 
@@ -176,7 +184,7 @@ def validate_native_snapshot(payload: Any) -> SessionSnapshot:
     return snapshot
 
 
-def owned_snapshot_id(owner: UUID, snapshot: SessionSnapshot) -> str:
+def owned_snapshot_id(owner: str | UUID, snapshot: SessionSnapshot) -> str:
     """Match the server's owner-bound canonical wire identity, not the foundation hash."""
     payload = snapshot.model_dump(mode="json")
     payload["artifacts"] = sorted(payload["artifacts"], key=lambda artifact: artifact["path"])
@@ -222,7 +230,12 @@ class SessionClient:
     def _request(
         self, method: str, path: str, *, body: Any = None, params: dict[str, Any] | None = None
     ) -> Any:
-        if not re.fullmatch(r"/api/employee/sessions(?:/[A-Za-z0-9_-]+)*", path):
+        native_path = re.fullmatch(r"/api/employee/sessions(?:/[A-Za-z0-9_-]+)*", path)
+        transcript_path = method == "GET" and re.fullmatch(
+            r"/api/telemetry/sessions/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}",
+            path,
+        )
+        if not native_path and not transcript_path:
             raise SessionClientError("invalid_arguments")
         url = self.api_url + path
         if params:
@@ -266,6 +279,67 @@ class SessionClient:
         except (ValueError, UnicodeError, RecursionError):
             raise SessionClientError("invalid_response") from None
 
+    def resolve_reference(self, reference: str) -> list[SessionRecord]:
+        """Resolve metadata only, without fetching the supplied URL or any native bytes."""
+        if isinstance(reference, str) and "://" not in reference:
+            return [self.show_session(reference)]
+        try:
+            if not isinstance(reference, str) or len(reference) > 2048:
+                raise ValueError
+            parts = urlsplit(reference)
+            if (
+                parts.scheme != "https"
+                or parts.netloc != "neura.abhirupghosh.com"
+                or parts.query
+                or parts.fragment
+                or any(ord(c) <= 32 or ord(c) >= 127 for c in reference)
+            ):
+                raise ValueError
+            match = re.fullmatch(r"/transcripts/([a-fA-F0-9-]{36})/?", parts.path)
+            if match is None:
+                raise ValueError
+            transcript_id = session_uuid(match[1])
+        except (ValueError, TypeError):
+            raise SessionClientError("invalid_reference") from None
+        source = self._request("GET", f"/api/telemetry/sessions/{transcript_id}")
+        if not isinstance(source, dict) or source.get("id") != transcript_id:
+            raise SessionClientError("invalid_response")
+        try:
+            owner = employee_user_id(source.get("user_id"))
+        except ValueError:
+            raise SessionClientError("invalid_response") from None
+        provider, external_id = source.get("tool"), source.get("external_session_id")
+        if (
+            not isinstance(provider, str)
+            or provider not in {"claude", "codex", "grok", "devin"}
+            or not isinstance(external_id, str)
+            or not 1 <= len(external_id) <= 255
+        ):
+            raise SessionClientError("invalid_response")
+        records: list[SessionRecord] = []
+        cursor: str | None = None
+        seen: set[str] = set()
+        for _ in range(100):
+            page = self.list_sessions(
+                provider=provider, owner_user_id=owner, text=external_id, limit=100, cursor=cursor
+            )
+            records.extend(
+                record
+                for record in page["sessions"]
+                if str(record.owner_user_id) == owner
+                and record.metadata.provider == provider
+                and record.metadata.external_session_id == external_id
+            )
+            cursor = page["next_cursor"]
+            if not cursor:
+                if not records:
+                    raise SessionClientError("no_native_snapshot")
+                return records
+            if cursor in seen:
+                raise SessionClientError("invalid_response")
+            seen.add(cursor)
+        raise SessionClientError("resolution_incomplete")
+
     def list_sessions(
         self,
         *,
@@ -284,13 +358,17 @@ class SessionClient:
             or (cursor is not None and (not isinstance(cursor, str) or len(cursor) > 256))
         ):
             raise SessionClientError("invalid_arguments")
+        try:
+            owner = employee_user_id(owner_user_id) if owner_user_id is not None else None
+        except ValueError:
+            raise SessionClientError("invalid_arguments") from None
         payload = self._request(
             "GET",
             SESSION_PATH,
             params={
                 "repository": repository,
                 "provider": provider,
-                "owner_user_id": session_uuid(owner_user_id) if owner_user_id is not None else None,
+                "owner_user_id": owner,
                 "text": text,
                 "limit": limit,
                 "cursor": cursor,

@@ -19,7 +19,7 @@ from uuid import UUID
 
 from neura.db.repositories.user_repo import UserRepository
 from neura.server.mcp_auth import SCOPE_KEY_AUTH, current_scope
-from neura.sessions.models import LaunchPlan, SessionRecord, SessionSnapshot
+from neura.sessions.models import LaunchPlan, SessionRecord, SessionSnapshot, employee_user_id
 from neura.sessions.repository import (
     MAX_PAGE_SIZE,
     EmployeeSessionAccessDeniedError,
@@ -83,7 +83,14 @@ def _value(user: object, key: str) -> Any:
     return user.get(key) if isinstance(user, dict) else getattr(user, key, None)
 
 
-def _owned_snapshot_id(owner: UUID, snapshot: SessionSnapshot) -> str:
+def _employee_id(value: object, code: str = "employee_required") -> str:
+    try:
+        return employee_user_id(value)
+    except ValueError:
+        raise SessionServiceError(code) from None
+
+
+def _owned_snapshot_id(owner: str, snapshot: SessionSnapshot) -> str:
     """Bind the complete canonical native snapshot to the source owner, including data."""
     payload = snapshot.model_dump(mode="json")
     payload["artifacts"] = sorted(payload["artifacts"], key=lambda artifact: artifact["path"])
@@ -140,14 +147,14 @@ class EmployeeSessionService:
         self.provider_validator = provider_validator
         self._snapshot_workers = asyncio.Semaphore(2)
 
-    async def _require_employee(self, actor_user_id: str) -> UUID:
-        actor = _uuid(actor_user_id)
+    async def _require_employee(self, actor_user_id: str) -> str:
+        actor = _employee_id(actor_user_id)
         scope = current_scope()
         auth = scope.get(SCOPE_KEY_AUTH) if isinstance(scope, dict) else None
         if (
             not isinstance(auth, dict)
             or auth.get("kind") != "user"
-            or _uuid(auth.get("user_id")) != actor
+            or _employee_id(auth.get("user_id")) != actor
             or auth.get("identity_link_unverified") is True
         ):
             raise SessionServiceError("employee_required")
@@ -173,7 +180,7 @@ class EmployeeSessionService:
 
     def _prepare_upload(
         self,
-        actor: UUID,
+        actor: str,
         snapshot: SessionSnapshot | Mapping[str, Any],
     ) -> dict[str, Any]:
         value = self._validate(snapshot)
@@ -224,7 +231,9 @@ class EmployeeSessionService:
         ):
             raise SessionServiceError("invalid_filters")
         repository_id = canonical_repo_identity(repository) if repository is not None else None
-        owner = str(_uuid(owner_user_id, "invalid_filters")) if owner_user_id is not None else None
+        owner = (
+            _employee_id(owner_user_id, "invalid_filters") if owner_user_id is not None else None
+        )
         records = await self.repo.list_records(
             repository_identity=repository_id,
             provider=provider,

@@ -12,7 +12,7 @@ from neura.sessions.security import SnapshotError
 from neura.sessions.service import SessionServiceError
 from neura.workbench import workbench_mcp
 
-ACTOR = "11111111-1111-4111-8111-111111111111"
+ACTOR = "NativeEmployee_AbC0123456789"
 TOOLS = {
     "list_native_sessions": ("list_sessions", {}),
     "get_native_session": ("get_session", {"session_id": "record-id"}),

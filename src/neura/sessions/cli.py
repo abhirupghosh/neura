@@ -67,6 +67,11 @@ def register_sessions_parser(subparsers: Any) -> None:
     )
     show.add_argument("session_id")
     parsers.append(show)
+    resolve = commands.add_parser(
+        "resolve", help="Resolve a transcript URL to native snapshot metadata"
+    )
+    resolve.add_argument("reference")
+    parsers.append(resolve)
     for name in ("pull", "continue"):
         command = commands.add_parser(
             name,
@@ -340,6 +345,12 @@ def run_sessions_command(args: argparse.Namespace) -> int:
             SessionClient(args.api_url, allow_loopback_http=args.allow_loopback_http) as client,
         ):
             command = args.sessions_command
+            if command == "resolve":
+                records = client.resolve_reference(args.reference)
+                print(
+                    json.dumps({"sessions": [record.model_dump(mode="json") for record in records]})
+                )
+                return 0
             if command == "list":
                 page = client.list_sessions(
                     repository=args.repository,
@@ -359,7 +370,13 @@ def run_sessions_command(args: argparse.Namespace) -> int:
                 return _sync(client, args)
             if command not in {"pull", "continue"}:
                 raise SessionClientError("invalid_arguments")
-            record = client.show_session(args.session_id)
+            if "://" in args.session_id:
+                records = client.resolve_reference(args.session_id)
+                if len(records) != 1:
+                    raise SessionClientError("ambiguous_reference")
+                record = records[0]
+            else:
+                record = client.show_session(args.session_id)
             snapshot = client.pull_snapshot(record)
             _warn(snapshot)
             if command == "continue":

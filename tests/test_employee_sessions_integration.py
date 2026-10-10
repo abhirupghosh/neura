@@ -108,7 +108,7 @@ async def server(monkeypatch):
         ssl="disable",
     )
     await pool.connect()
-    actors = [str(uuid4()), str(uuid4())]
+    actors = ["NativeOwner_" + uuid4().hex[:20], "NativeRecipient_" + uuid4().hex[:20]]
     tokens = ["synthetic-native-" + uuid4().hex for _ in actors]
     token_repo = UserApiTokenRepository(pool)
     monkeypatch.setattr(api_auth, "_get_api_auth_token", lambda: "synthetic-shared-token")
