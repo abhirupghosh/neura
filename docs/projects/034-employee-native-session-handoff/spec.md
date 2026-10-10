@@ -45,6 +45,13 @@ changelog:
 - date: '2026-10-10'
   author: claude
   change_type: updated
+  summary: 'Carried Claude skill/command tool grants are summarized into metadata.tool_grants (bounded, normalized, secret-looking patterns omitted), recomputed and required at both trust boundaries and labeled TOOL GRANTS on every surface; a no-repository capture whose exact native content an earlier Git-bound snapshot already holds is skipped as already_captured_with_repository, while grown history uploads as workspace none.'
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-10-10'
+  author: claude
+  change_type: updated
   summary: 'Founder decisions: sessions without a usable Git repository upload with workspace none and continue in an empty private scratch directory labeled NO REPOSITORY STATE; Claude permission modes (and skill tool grants) are carried as recorded, bound into metadata and shown before launch; Codex policy records (turn_context, thread_settings_applied, world_state) and newer record kinds are carried and overridden at launch by explicit recipient policy flags (verified against openai/codex rust-v0.161.0); paginated Codex history admitted; subagent rollouts admitted with their inherited prefix; symlinked recorded cwds resolved for Git probes.'
   content_changed: true
   reviewers: []
@@ -164,13 +171,14 @@ exports. Never log snapshots or raw Pydantic `.errors()`; use safe `SnapshotErro
 | `NativeArtifact` | `path: str`, `data_base64: str`, `sha256: lower-case 64-hex str` |
 | `GitBinding` | `repo_url: str`, `commit_sha: lower-case exact 40/64-hex str`, `branch: str\|null = null`, `dirty: bool`, `source_cwd: str` |
 | `NoWorkspace` | `kind: "none"`, `reason: cwd_missing\|not_a_repository\|no_commits`, `source_cwd: str` |
-| `SnapshotMetadata` | `provider: claude\|codex\|grok\|devin`, `external_session_id: str`, `provider_version: str`, `captured_at: aware UTC datetime`, `git: GitBinding\|null = null`, `workspace: NoWorkspace` (omitted when unset), `permission_mode: str` (Claude only, omitted when unset), `complete: bool`, `gaps: str[] = []`, `schema_version: 1 = 1`, `source_hostname: str`, `source_active: bool` |
+| `ToolGrants` | `tools: str[]` (1–16, sorted, distinct, normalized), `truncated: bool` |
+| `SnapshotMetadata` | `provider: claude\|codex\|grok\|devin`, `external_session_id: str`, `provider_version: str`, `captured_at: aware UTC datetime`, `git: GitBinding\|null = null`, `workspace: NoWorkspace` (omitted when unset), `permission_mode: str` (Claude only, omitted when unset), `tool_grants: ToolGrants` (Claude only, omitted when unset), `complete: bool`, `gaps: str[] = []`, `schema_version: 1 = 1`, `source_hostname: str`, `source_active: bool` |
 | `SessionSnapshot` | All `SnapshotMetadata` fields plus required `artifacts: NativeArtifact[]` |
 | `SessionRecord` | `id: UUID`, `owner_user_id: opaque Neura user ID`, `snapshot_id: lower-case 64-hex str`, `metadata: SnapshotMetadata`, `created_at: aware UTC datetime` |
 | `LaunchPlan` | `argv: str[]`, `cwd: str`, `env: object = {}`, `mode: fork\|same_hosted`, `warnings: nonempty str[]`, `source_session_id: str` |
 
 A native (Claude/Codex/Grok) snapshot has exactly one of `git` or `workspace`; Devin has
-neither requirement. `workspace` and `permission_mode` are omitted from every dump when unset,
+neither requirement. `workspace`, `permission_mode` and `tool_grants` are omitted from every dump when unset,
 so snapshot identities stored before they existed are unchanged (pinned by a golden test).
 Older CLIs reject records that carry them (`extra="forbid"`, Git required), so the server and
 the CLI that writes these fields ship together. A recorded cwd (`git.source_cwd` or
@@ -422,6 +430,27 @@ do not advertise a summary/new prompt or an incomplete snapshot as a full native
   (an earlier `bypassPermissions` cannot hide behind a trailing `default`); a session that only
   recorded `default`/`plan` stays unbound, so its identity is unchanged. `show`, `resolve`, `list`, `pull` output, MCP records and the interactive
   confirmation prompt all show `PERMISSION MODE: ... '<mode>'` before launch.
+- **Carried tool grants are surfaced the same way.** A recipient resuming the session may
+  inherit the skill/command grants too, so every `allowedTools` entry admission carries, in
+  any Claude file of the snapshot (main transcript, subagent transcripts, sidecar documents),
+  is summarized into `tool_grants`. The summary is computed during the same streaming
+  security pass (`models.ToolGrantCollector`, fed by the scan exactly where `_carried`
+  admits a grant): each entry is normalized (`normalize_tool_grant`) to the tool name as
+  recorded plus its pattern only when the pattern is at most 64 printable ASCII characters
+  with no token-shaped run (24+ of `[A-Za-z0-9_+=-]`) and no credential word (token, secret,
+  password, api key, bearer, authorization, credential, private key, cookie, signature);
+  otherwise the pattern is shown as `<omitted>`, and an entry with no recognizable tool name
+  as `<unrecognized grant>`. The 16 lexicographically smallest distinct entries are kept,
+  with `truncated` set when more exist, so the result depends only on the set of grants,
+  never on file or record order. Metadata is stored unencrypted for listing, which is why
+  nothing beyond names and short, non-secret-looking patterns enters it. Capture binds the
+  summary; the client before upload and the server at finalize (and on the inline path)
+  recompute it with `ProviderSessionCheck` and require exactly it: undeclared grants fail
+  `unsafe_state`, a different summary `unsupported_schema`. The normalization lives with the
+  wire models, not a shared secret detector, so a client and server of the same contract
+  always agree. A session with no grant keeps `tool_grants` unset and its identity unchanged.
+  Every surface shows `TOOL GRANTS: ...` (bounded to one 512-character warning) right after
+  the permission mode.
 - **Codex policy is carried but never inherited.** openai/codex rust-v0.161.0 restores the
   approval policy, approvals reviewer and active permission profile from the newest
   `turn_context`/`thread_settings_applied` on fork and resume unless the request carries an
@@ -465,7 +494,32 @@ binding keeps the transcript's own path. Pull/continue never create a worktree f
 session: they create a fresh, empty, private (0700) scratch directory, `--scratch-dir <new
 path>` or a new directory under `~/.neura/native-scratch`, and refuse `--repo`/`--workspace`
 (`no_repository_state`). Restore re-checks that the directory is real, recipient-owned,
-private and empty. CLI warnings, `show`/`resolve`/`list`/`pull` output, MCP records and the
+private and empty.
+
+**A checkout deleted after a Git-bound capture.** A watching capture keeps its acknowledged
+record (above), but a later `backfill`/`publish` run (or a restarted watcher) has no memory
+and would classify the same native files as `workspace: none`, uploading a second,
+binding-less snapshot of the same session. Before uploading any no-repository capture, the
+CLI lists metadata for the same provider and `external_session_id` and recomputes, locally,
+each Git-bound record's owner-bound identity from that record's own metadata plus this
+capture's artifacts (version two binds path, SHA-256 and size; version one, for rows under
+the 6 MiB inline cap, the bytes). Only a record whose `snapshot_id` is reproduced, i.e. one
+that stored byte-identical native files, matches; the capture is then skipped with the
+non-error reason `already_captured_with_repository`, acknowledged like an upload (so a
+watcher stops re-checking it), and the Git-bound snapshot stays authoritative. The lookup is
+metadata-only (no pull, no write, no native bytes sent); a failed or unbounded lookup fails
+that session for this run rather than risk the duplicate. The CLI has no self-identity
+endpoint, so the match is not filtered by owner; it is bound to the record's own owner
+through the identity hash.
+
+If the native session grew after the Git-bound capture, the new snapshot uploads as
+`workspace: none`. Inheriting the earlier binding was rejected: the new turns ran in a
+checkout nobody observed, which may have moved to other commits before it was deleted, and
+the locked rule is never to present an unobserved commit as proven historical state. Both
+snapshots then exist; `resolve` lists both (only the newer one labeled `NO REPOSITORY
+STATE`), and a transcript URL is ambiguous, so `pull`/`continue` require choosing a snapshot
+UUID: the Git-bound one for the exact-commit worktree, or the newer one for the full history
+in an empty scratch directory. CLI warnings, `show`/`resolve`/`list`/`pull` output, MCP records and the
 launch plan's first warning say `NO REPOSITORY STATE: ...; none of the original files are
 present`. Sessions with a valid Git binding keep the exact-commit fresh-worktree restore.
 

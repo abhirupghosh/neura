@@ -98,6 +98,16 @@ unattended client consumes:
 
 <!-- New entries go below this line. Keep newest at the top. -->
 
+### BUG-028: A deleted checkout made backfill re-upload a Git-bound session without its binding
+- **Date**: 2026-10-10
+- **File(s)**: `src/neura/sessions/{client,cli}.py`, `tests/test_session_capture_cache.py`, `docs/projects/034-employee-native-session-handoff/spec.md`
+- **Root cause**: BUG-027's guard (keep an acknowledged Git-bound record when only its checkout disappeared) lives in the in-memory watch cache. `backfill`/`publish` (and a restarted watcher) start with no memory, so the same native files were classified as `workspace: none`, got a different snapshot identity, and uploaded as a second snapshot of the same session that had lost its binding.
+- **Fix**: Before uploading any no-repository capture, list metadata for the same provider and external session ID and recompute each Git-bound record's owner-bound identity from that record's metadata plus this capture's artifacts (v2 path/sha256/size, v1 bytes under the inline cap). A reproduced `snapshot_id` proves byte-identical content: skip as `already_captured_with_repository` and acknowledge it. Grown history still uploads as `workspace: none` (never under the earlier binding). A failed or unbounded lookup fails the session instead of risking the duplicate.
+- **Lesson**: A dedupe that only exists in a process cache is not a dedupe for one-shot commands; prove "already stored" against the server's identity, recomputed locally, so no new endpoint and no trust in loose metadata are needed.
+- **Triggered by**: Deferred review item on abhirupghosh/neura#444: "Duplicate upload when a checkout is deleted".
+- **Tags**: sessions, capture, backfill, dedupe, identity, git
+- **Issue**: No linked issue (review feedback on abhirupghosh/neura#444)
+
 ### BUG-027: No-repo classification swallowed Git refusals, and a trailing default could hide a recorded bypass mode
 - **Date**: 2026-10-10
 - **Commit**: a4cacb2f
