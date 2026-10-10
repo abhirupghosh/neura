@@ -25,6 +25,7 @@ from neura.sessions.capture import (
 )
 from neura.sessions.models import SessionRecord, SessionSnapshot
 from neura.sessions.security import SnapshotError, manifest_of, owned_manifest_id
+from neura.sessions.wire import CURRENT_WIRE, WIRE_HEADER
 from tests._session_capture_helpers import (
     CHECKPOINT,
     OTHER,
@@ -735,9 +736,12 @@ def _record(snapshot: SessionSnapshot, transport: str, number: int) -> SessionRe
 class _Server:
     """Metadata-only fake of the employee sessions list and transcript lookup."""
 
-    def __init__(self, records: list[SessionRecord]) -> None:
+    def __init__(self, records: list[SessionRecord], *, wire: bool = True) -> None:
         self.records = records
         self.lists = 0
+        # A wire-2 server stamps every employee-session response; False models the
+        # server deployed before wire negotiation.
+        self.wire = wire
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         assert request.method == "GET", "the lookup never writes"
@@ -747,6 +751,8 @@ class _Server:
                 json={"id": SID, "user_id": OWNER, "tool": "claude", "external_session_id": SID},
             )
         assert request.url.path == session_client.SESSION_PATH
+        # The lookup is a new-CLI call: it always negotiates wire 2.
+        assert request.headers.get_list(WIRE_HEADER) == [str(CURRENT_WIRE)]
         self.lists += 1
         text = request.url.params["text"]
         matches = [
@@ -755,7 +761,8 @@ class _Server:
             if record.metadata.provider == request.url.params["provider"]
             and text in record.metadata.model_dump_json()
         ]
-        return httpx.Response(200, json={"sessions": matches, "next_cursor": None})
+        headers = {WIRE_HEADER: str(CURRENT_WIRE)} if self.wire else {}
+        return httpx.Response(200, json={"sessions": matches, "next_cursor": None}, headers=headers)
 
 
 @pytest.fixture
@@ -894,4 +901,27 @@ def test_failed_lookup_fails_the_session_instead_of_uploading_a_duplicate(
         return httpx.Response(503)
 
     assert poll(unavailable, watch=False)["failed"] == 1
+    assert poll.uploaded == []
+
+
+def test_lookup_against_a_pre_wire_server_reports_server_upgrade_required(
+    store: Store, poll, capsys: pytest.CaptureFixture
+) -> None:
+    """A server without wire negotiation cannot take a no-repository upload at all, so
+    the lookup says so once instead of comparing against records it may have filtered."""
+    claude(store)
+    (first,) = store.snapshots(on_gap=lambda _: None)
+    shutil.rmtree(store.repo)
+    server = _Server([_record(first, "v2", 1)], wire=False)
+    with pytest.raises(session_client.SessionClientError) as raised:
+        poll(server, watch=False)
+    assert raised.value.code == "server_upgrade_required"
+    assert poll.uploaded == []
+    # A watcher reports the constant message once and retries on the next poll.
+    assert poll(server, watch=True, cache=capture.CaptureCache()) == {
+        "uploaded": 0,
+        "skipped": 0,
+        "failed": 1,
+    }
+    assert "server has not been upgraded" in capsys.readouterr().err
     assert poll.uploaded == []

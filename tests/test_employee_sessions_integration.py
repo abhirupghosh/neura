@@ -501,7 +501,7 @@ async def test_cleanup_selects_only_unreferenced_expired_uploads(server):
 
 
 async def test_wire1_discovery_and_by_id_reads_exclude_what_old_clis_cannot_parse(server):
-    from neura.sessions.models import NoWorkspace
+    from neura.sessions.models import NoWorkspace, ToolGrants
     from neura.sessions.repository import (
         EmployeeSessionRepository,
         EmployeeSessionTransportError,
@@ -522,6 +522,9 @@ async def test_wire1_discovery_and_by_id_reads_exclude_what_old_clis_cannot_pars
             }
         ),
         "bypass": base.model_copy(update={"permission_mode": "bypassPermissions"}),
+        "grants": base.model_copy(
+            update={"tool_grants": ToolGrants(tools=("Bash(git status)",), truncated=False)}
+        ),
     }
     stored = {}
     for index, (name, metadata) in enumerate(variants.items()):
@@ -551,6 +554,7 @@ async def test_wire1_discovery_and_by_id_reads_exclude_what_old_clis_cannot_pars
     for name, error in (
         ("no_repo", EmployeeSessionWireError),
         ("bypass", EmployeeSessionWireError),
+        ("grants", EmployeeSessionWireError),
         ("objects", EmployeeSessionTransportError),
     ):
         assert await repo.get(stored[name].id) == stored[name]

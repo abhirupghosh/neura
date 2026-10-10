@@ -82,12 +82,13 @@ before any employee uploads:
 
 The v2 CLI and its workbench MCP bridge send `Neura-Session-Wire: 2` on every request.
 A request without it is a v1 client: version-one routes then list only inline records
-without `workspace`/`permission_mode` (filtered in SQL), and answer a by-ID read of
+without `workspace`/`permission_mode`/`tool_grants` (filtered in SQL), and answer a by-ID read of
 anything else with HTTP 409 `client_upgrade_required` (new fields) or
 `transport_upgrade_required` (object-stored rows), before any audit row. Every
 employee-session response carries `Neura-Session-Wire: 2`, so the v2 CLI reports
 `server_upgrade_required` ("The Neura server has not been upgraded ...") on an old
-server's unstamped `/v2` 404 instead of "session unavailable". The field list is one
+server's unstamped `/v2` 404 (and on an unstamped reply to the backfill dedupe lookup)
+instead of "session unavailable". The field list is one
 constant, `neura.sessions.wire.WIRE2_METADATA_FIELDS`.
 
 | CLI \ server | Old server | New server |

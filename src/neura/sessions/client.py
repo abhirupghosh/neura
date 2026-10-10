@@ -374,8 +374,17 @@ class SessionClient:
         self._objects.close()
 
     def _request(
-        self, method: str, path: str, *, body: Any = None, params: dict[str, Any] | None = None
+        self,
+        method: str,
+        path: str,
+        *,
+        body: Any = None,
+        params: dict[str, Any] | None = None,
+        require_wire: bool = False,
     ) -> Any:
+        """``require_wire``: the caller only makes sense against a server that speaks
+        the current wire (it answers on every route with the wire header); a success
+        response without that header is ``server_upgrade_required``."""
         native_path = re.fullmatch(r"/api/employee/sessions(?:/[A-Za-z0-9_-]+)*", path)
         transcript_path = method == "GET" and re.fullmatch(
             r"/api/telemetry/sessions/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}",
@@ -409,6 +418,8 @@ class SessionClient:
                     raise SessionClientError("retryable_request")
                 if not 200 <= response.status_code < 300:
                     raise SessionClientError("request_failed")
+                if require_wire and WIRE_HEADER not in response.headers:
+                    raise SessionClientError("server_upgrade_required")
                 if response.headers.get("content-encoding", "identity") != "identity":
                     raise SessionClientError("invalid_response")
                 length = response.headers.get("content-length")
@@ -563,11 +574,15 @@ class SessionClient:
         cursor: str | None = None
         cursors: set[str] = set()
         for _ in range(MAX_REPOSITORY_LOOKUP_PAGES):
+            # A new-CLI call: the no-repository upload it guards needs a wire-2 server,
+            # so a server that does not answer with the wire header is reported as
+            # server_upgrade_required here, before any upload is attempted.
             page = self.list_sessions(
                 provider=manifest.provider,
                 text=manifest.external_session_id,
                 limit=100,
                 cursor=cursor,
+                require_wire=True,
             )
             for record in page["sessions"]:
                 metadata = record.metadata
@@ -596,6 +611,7 @@ class SessionClient:
         text: str | None = None,
         limit: int = 50,
         cursor: str | None = None,
+        require_wire: bool = False,
     ) -> dict[str, Any]:
         if (
             type(limit) is not int
@@ -620,6 +636,7 @@ class SessionClient:
                 "limit": limit,
                 "cursor": cursor,
             },
+            require_wire=require_wire,
         )
         try:
             records = payload["sessions"]

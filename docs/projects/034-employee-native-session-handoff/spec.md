@@ -192,8 +192,8 @@ exports. Never log snapshots or raw Pydantic `.errors()`; use safe `SnapshotErro
 | `LaunchPlan` | `argv: str[]`, `cwd: str`, `env: object = {}`, `mode: fork\|same_hosted`, `warnings: nonempty str[]`, `source_session_id: str` |
 
 A native (Claude/Codex/Grok) snapshot has exactly one of `git` or `workspace`; Devin has
-neither requirement. `workspace`, `permission_mode` and `tool_grants` are omitted from every dump when unset,
-so snapshot identities stored before they existed are unchanged (pinned by a golden test).
+neither requirement. `workspace`, `permission_mode` and `tool_grants` are omitted from every
+dump when unset, so snapshot identities stored before they existed are unchanged (pinned by a golden test).
 Older CLIs reject records that carry them (`extra="forbid"`, Git required), so the server
 never sends them to a client that did not negotiate wire 2 (see *Wire negotiation*). A recorded cwd (`git.source_cwd` or
 `workspace.source_cwd`) is absolute, never `/`, and has no `.`/`..` segment, since Claude path
@@ -294,7 +294,7 @@ tools remain inline (version one). Deploy the server before shipping the new CLI
 
 **Wire negotiation (2026-10-10).** The CLI built before version two (`25a76608`,
 installed on employee machines) forbids unknown fields and requires a Git binding, so
-it cannot parse `workspace` or `permission_mode`. The new CLI and its workbench MCP
+it cannot parse `workspace`, `permission_mode` or `tool_grants`. The new CLI and its workbench MCP
 bridge send `Neura-Session-Wire: 2` on every request; a request without it is wire 1.
 For wire 1, the server lists only inline records with none of the wire-2 metadata
 fields (`neura.sessions.wire.WIRE2_METADATA_FIELDS`, filtered in SQL so pages and
@@ -304,7 +304,9 @@ cursors stay exact) and answers a by-ID read, pull or prepare of anything else w
 hide state the recipient inherits. MCP results for wire 1 carry no `labels`. Every
 employee-session REST response carries `Neura-Session-Wire: 2`, so the new CLI turns
 an old server's unstamped `/v2` 404 into `server_upgrade_required` instead of "not
-found". Release order and rollback: `docs/runbooks/native-session-v2-release.md`.
+found"; the backfill dedupe lookup (a metadata list before a no-repository upload)
+also requires the stamp on its success response and reports `server_upgrade_required`
+without it, since such a server cannot take that upload anyway. Release order and rollback: `docs/runbooks/native-session-v2-release.md`.
 
 Neither side holds a whole snapshot (or a whole artifact) in memory: capture spools native
 files to a private local directory in 1 MiB chunks, validation parses one record at a time,

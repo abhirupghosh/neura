@@ -40,6 +40,7 @@ from neura.sessions.models import (
     NoWorkspace,
     SessionRecord,
     SessionSnapshot,
+    ToolGrants,
 )
 from neura.sessions.repository import (
     EmployeeSessionTransportError,
@@ -308,6 +309,12 @@ def test_legacy_representable_walks_payloads(server: SimpleNamespace) -> None:
     assert not legacy_representable({"sessions": [legacy, no_repo]})
     assert not legacy_representable({"record": server.records.bypass, "provenance": {}})
     assert not legacy_representable(snapshot(permission_mode="bypassPermissions"))
+    grants = ToolGrants(tools=("Skill(review)",), truncated=False)
+    assert not legacy_representable(
+        legacy.model_copy(
+            update={"metadata": legacy.metadata.model_copy(update={"tool_grants": grants})}
+        )
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -516,8 +523,12 @@ def test_new_cli_backfill_against_old_server_stops_with_the_reason(monkeypatch, 
     import sys
     from types import ModuleType
 
+    def captured() -> SimpleNamespace:
+        # Git-bound captures: the no-repository dedupe lookup never runs for them.
+        return SimpleNamespace(workspace=None, provider="claude")
+
     module = ModuleType("neura.sessions.capture")
-    module.capture_all = Mock(return_value=iter([object(), object()]))
+    module.capture_all = Mock(return_value=iter([captured(), captured()]))
     module.capture_fingerprint = Mock(side_effect=["d" * 64, "e" * 64])
     monkeypatch.setitem(sys.modules, module.__name__, module)
     api_client = Mock()
@@ -526,8 +537,9 @@ def test_new_cli_backfill_against_old_server_stops_with_the_reason(monkeypatch, 
         cli._poll(api_client, set(), watch=False)
     assert caught.value.code == "server_upgrade_required"
     assert api_client.upload_snapshot.call_count == 1  # no point trying the rest
+    api_client.find_repository_capture.assert_not_called()
     # A watching daemon keeps running (the server may be upgraded later) and says why.
-    module.capture_all = Mock(return_value=iter([object(), object()]))
+    module.capture_all = Mock(return_value=iter([captured(), captured()]))
     module.capture_fingerprint = Mock(side_effect=["d" * 64, "e" * 64])
     counters = cli._poll(api_client, set(), watch=True)
     assert counters["failed"] == 1
