@@ -98,6 +98,17 @@ unattended client consumes:
 
 <!-- New entries go below this line. Keep newest at the top. -->
 
+### BUG-027: No-repo classification swallowed Git refusals, and a trailing default could hide a recorded bypass mode
+- **Date**: 2026-10-10
+- **Commit**: a4cacb2f
+- **File(s)**: `src/neura/sessions/{capture,security,providers,models,cli}.py`, `tests/test_session_{capture,capture_cache,providers,security,models}.py`, `tests/test_employee_session_cli.py`
+- **Root cause**: The first cut of the founder's "no usable Git binding uploads as workspace none" mapped every failure of `git rev-parse --show-toplevel` (Git missing, a timeout, dubious ownership) to `not_a_repository`, so real repositories could upload without their binding. The bound Claude `permission_mode` was only the newest recorded value, and a null binding was accepted whenever that newest value was default/plan, so an earlier `bypassPermissions` could hide behind a trailing `default`; binding default/plan also changed the identity of sessions already uploaded. Crafted snapshots could set the recorded cwd to `/` (or with `..`), making Claude path containment a no-op, and `allowedTools` was carried at any position. Codex rollouts with copied (fork/subagent) `session_meta` rows were rejected, and argument mistakes surfaced only after the audited pull and the confirmation prompt.
+- **Fix**: Classify only Git's own untranslated "not a git repository" (LC_ALL=C) as not_a_repository; everything else stays `git_failed`. Bind `permission_mode` only when the main transcript recorded a mode beyond default/plan, and then require it to equal the newest one. Validate recorded cwds (absolute, not `/`, no `.`/`..`). Carry only exact `permissionMode`, and `allowedTools` only in `command_permissions` attachments or Skill results. Later `session_meta` rows are inert copies, as in Codex. `exclude_if` instead of a wrap serializer keeps the OpenAPI schema typed, with a golden identity test against c6cd6ad7. Destination arguments are checked before any pull; an empty scratch directory created for a failed restore is removed. A watching capture keeps an acknowledged Git-bound record when only the checkout disappeared.
+- **Lesson**: When a decision turns a failure into an allowed state, classify on the provider's explicit answer, never on "any error", and make the shown value a binding the trust boundary re-checks over the whole history, not just the last record.
+- **Triggered by**: Two independent reviewer subagents (correctness and security) on the native-session founder-decision commit: "_no_repository turns every Git failure into not_a_repository" and "legacy null binding hides bypassPermissions".
+- **Tags**: sessions, capture, git, permissions, codex, claude, trust-boundary
+- **Issue**: No linked issue (review feedback on abhirupghosh/neura#444)
+
 ### BUG-026: Competing Alembic heads and a subshell exit hid missing ledger tables
 - **Date**: 2026-10-07
 - **File(s)**: `Dockerfile`, `src/neura/db/migrations/versions/082_merge_native_sessions_deployment_plane.py`
