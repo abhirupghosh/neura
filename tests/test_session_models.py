@@ -9,10 +9,15 @@ from pydantic import ValidationError
 
 from neura.sessions.models import (
     CODEX_RECIPIENT_POLICY,
+    MAX_TOOL_GRANTS,
+    UNRECOGNIZED_TOOL_GRANT,
     GitBinding,
     LaunchPlan,
     SessionRecord,
     SessionSnapshot,
+    ToolGrantCollector,
+    ToolGrants,
+    normalize_tool_grant,
 )
 
 
@@ -206,4 +211,95 @@ def test_identities_of_records_without_new_fields_match_the_previous_release() -
 def test_serialization_schema_keeps_typed_metadata() -> None:
     schema = SessionRecord.model_json_schema(mode="serialization")
     properties = schema["$defs"]["SnapshotMetadata"]["properties"]
-    assert {"git", "workspace", "permission_mode", "provider"} <= set(properties)
+    assert {"git", "workspace", "permission_mode", "tool_grants", "provider"} <= set(properties)
+
+
+# ---------------------------------------------------------------------------
+# Carried tool grants: normalized, bounded, order-independent, identity-neutral
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("raw", "shown"),
+    [
+        ("Read", "Read"),
+        ("  Bash(git:*) ", "Bash(git:*)"),
+        ("mcp__server__tool", "mcp__server__tool"),
+        ("Bash(npm run test:*)", "Bash(npm run test:*)"),
+        ("Bash(curl -H 'Authorization: Bearer x')", "Bash(<omitted>)"),
+        ("Bash(export API_KEY=1)", "Bash(<omitted>)"),
+        ("Bash(echo sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAA)", "Bash(<omitted>)"),
+        ("Bash(" + "a b " * 20 + ")", "Bash(<omitted>)"),
+        ("Bash(line\nbreak)", "Bash(<omitted>)"),
+        ("Bash(caf\u00e9)", "Bash(<omitted>)"),
+        ("not a tool name", UNRECOGNIZED_TOOL_GRANT),
+        ("", UNRECOGNIZED_TOOL_GRANT),
+        ("x" * 200, UNRECOGNIZED_TOOL_GRANT),
+    ],
+)
+def test_tool_grant_normalization_keeps_names_and_drops_secret_looking_patterns(
+    raw: str, shown: str
+) -> None:
+    assert normalize_tool_grant(raw) == shown
+    # Every normalized entry is accepted by the wire grammar.
+    assert ToolGrants(tools=(shown,), truncated=False).tools == (shown,)
+
+
+def test_tool_grant_summary_is_bounded_and_order_independent() -> None:
+    raw = [f"Tool{index:02d}" for index in range(MAX_TOOL_GRANTS + 5)] * 2
+    forward, backward = ToolGrantCollector(), ToolGrantCollector()
+    for tool in raw:
+        forward.add(tool)
+    for tool in reversed(raw):
+        backward.add(tool)
+    assert forward.result() == backward.result()
+    result = forward.result()
+    assert result is not None and result.truncated
+    assert result.tools == tuple(sorted(set(raw)))[:MAX_TOOL_GRANTS]
+    exact = ToolGrantCollector()
+    for tool in raw[:MAX_TOOL_GRANTS]:
+        exact.add(tool)
+    assert exact.result() == ToolGrants(tools=tuple(raw[:MAX_TOOL_GRANTS]), truncated=False)
+    assert ToolGrantCollector().result() is None
+
+
+@pytest.mark.parametrize("tools", [("Read", "Bash"), ("Read", "Read"), ()])
+def test_tool_grants_must_be_canonical(tools: tuple[str, ...]) -> None:
+    with pytest.raises(ValidationError):
+        ToolGrants(tools=tools, truncated=False)
+
+
+def test_tool_grants_label_fits_a_launch_warning_and_sits_after_permission_mode() -> None:
+    longest = "T" * 96 + "(" + "p" * 64 + ")"
+    tools = tuple(sorted(f"{index:x}{longest[2:]}" for index in range(16, 32)))
+    grants = ToolGrants(tools=tools, truncated=True)
+    value = SessionSnapshot(
+        **metadata(), permission_mode="bypassPermissions", tool_grants=grants, artifacts=[]
+    )
+    labels = value.metadata().handoff_labels()
+    assert labels[0].startswith("PERMISSION MODE:") and labels[1].startswith("TOOL GRANTS:")
+    assert len(labels[1]) <= 512 and "(and more; see metadata.tool_grants)" in labels[1]
+    LaunchPlan(
+        argv=("claude", "--resume", value.external_session_id, "--fork-session"),
+        cwd="/recipient/worktree",
+        mode="fork",
+        warnings=labels,
+        source_session_id=value.external_session_id,
+    )
+    short = SessionSnapshot(
+        **metadata(), tool_grants=ToolGrants(tools=("Read",), truncated=False), artifacts=[]
+    )
+    assert short.metadata().handoff_labels() == (
+        "TOOL GRANTS: the source's Claude history records skill/command tool grants a "
+        "resumed session may inherit: Read.",
+    )
+
+
+def test_tool_grants_are_claude_only_and_omitted_when_unset() -> None:
+    grants = ToolGrants(tools=("Read",), truncated=False)
+    with pytest.raises(ValidationError):
+        SessionSnapshot(**metadata("codex"), tool_grants=grants, artifacts=[])
+    plain = SessionSnapshot(**metadata(), artifacts=[])
+    assert plain.tool_grants is None
+    assert "tool_grants" not in plain.model_dump() and "tool_grants" not in plain.model_dump_json()
+    assert plain.metadata().handoff_labels() == ()

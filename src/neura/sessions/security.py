@@ -36,6 +36,7 @@ from neura.sessions.models import (
     SessionSnapshot,
     SnapshotManifest,
     SnapshotMetadata,
+    ToolGrantCollector,
 )
 
 # Streaming bounds: one JSONL record (line) or JSON sidecar document, and the read
@@ -240,17 +241,30 @@ def _carried(
     return False
 
 
-def _scan_native(value: Any, depth: int = 0, *, provider: str | None = None) -> None:
-    """Structural unsafe-state scan; ``provider`` selects carried permission state."""
+def _scan_native(
+    value: Any,
+    depth: int = 0,
+    *,
+    provider: str | None = None,
+    grants: ToolGrantCollector | None = None,
+) -> None:
+    """Structural unsafe-state scan; ``provider`` selects carried permission state.
+
+    ``grants`` collects every Claude ``allowedTools`` entry exactly where admission
+    carries one, so the recipient-facing summary can never miss an admitted grant.
+    """
     if depth > 48:
         raise SnapshotError("unsupported_schema")
     if isinstance(value, dict):
         for key, item in value.items():
             normalized = re.sub(r"[^a-z]", "", key.lower())
             if _carried(key, normalized, item, value, provider):
+                if key == "allowedTools" and grants is not None:
+                    for tool in item:
+                        grants.add(tool)
                 # Carried permission state is still scanned for embedded unsafe state.
                 if not isinstance(item, str):
-                    _scan_native(item, depth + 1, provider=provider)
+                    _scan_native(item, depth + 1, provider=provider, grants=grants)
                 continue
             if normalized in _UNSAFE_KEYS and item not in (None, {}, [], "", False):
                 raise SnapshotError("unsafe_state")
@@ -261,10 +275,10 @@ def _scan_native(value: Any, depth: int = 0, *, provider: str | None = None) -> 
             ):
                 raise SnapshotError("unsafe_state")
             if not isinstance(item, str):
-                _scan_native(item, depth + 1, provider=provider)
+                _scan_native(item, depth + 1, provider=provider, grants=grants)
     elif isinstance(value, list):
         for item in value:
-            _scan_native(item, depth + 1, provider=provider)
+            _scan_native(item, depth + 1, provider=provider, grants=grants)
 
 
 def _json(data: bytes, jsonl: bool, provider: str | None = None) -> list[dict[str, Any]]:
@@ -312,12 +326,12 @@ def _record_type(row: dict[str, Any], unsafe: frozenset[str]) -> str:
     return kind
 
 
-def _claude_tool_result_value(value: Any) -> None:
+def _claude_tool_result_value(value: Any, grants: ToolGrantCollector | None = None) -> None:
     """MCP content blocks persisted as ``tool-results/<id>.json``: strict JSON, scanned."""
     blocks = value if isinstance(value, list) else [value]
     if any(not isinstance(item, dict) or not isinstance(item.get("type"), str) for item in blocks):
         raise SnapshotError("unsupported_schema")
-    _scan_native(value, provider="claude")
+    _scan_native(value, provider="claude", grants=grants)
 
 
 def _claude_tool_result(path: str, data: bytes) -> None:
@@ -341,7 +355,12 @@ def _parse_document(data: bytes | bytearray) -> Any:
         raise SnapshotError("unsupported_schema") from None
 
 
-def parse_native_record(line: bytes | bytearray, provider: str | None = None) -> dict[str, Any]:
+def parse_native_record(
+    line: bytes | bytearray,
+    provider: str | None = None,
+    *,
+    grants: ToolGrantCollector | None = None,
+) -> dict[str, Any]:
     """Parse ONE JSONL line (without its newline) into a structurally scanned record.
 
     Strict JSON (no duplicate keys or non-finite numbers), object-valued, at most
@@ -353,7 +372,7 @@ def parse_native_record(line: bytes | bytearray, provider: str | None = None) ->
     value = _parse_document(line)
     if not isinstance(value, dict):
         raise SnapshotError("unsupported_schema")
-    _scan_native(value, provider=provider)
+    _scan_native(value, provider=provider, grants=grants)
     return value
 
 
@@ -436,6 +455,9 @@ class NativeSessionCheck:
         self._checkpoint_refs: list[tuple[Any, Any]] = []
         self._grok_prefix: str | None = None
         self._agents: dict[str, str | None] = {}
+        # Every admitted Claude tool grant, summarized order-independently (see
+        # models.ToolGrantCollector); the provider check binds it to the metadata.
+        self.tool_grants = ToolGrantCollector() if metadata.provider == "claude" else None
         self._admit_paths()
 
     # -- path-level admission (no bytes needed) -----------------------------------
@@ -519,7 +541,8 @@ class NativeSessionCheck:
         assert state.lines is not None
         for line in state.lines.feed(chunk):
             if line.strip():
-                self.record(path, parse_native_record(line, self.metadata.provider), state.records)
+                record = parse_native_record(line, self.metadata.provider, grants=self.tool_grants)
+                self.record(path, record, state.records)
                 state.records += 1
 
     def feed_line(self, path: str, line: bytes) -> None:
@@ -539,11 +562,11 @@ class NativeSessionCheck:
             value = _parse_document(state.buffer)
             state.buffer = bytearray()
             if "/tool-results/" in path:
-                _claude_tool_result_value(value)
+                _claude_tool_result_value(value, self.tool_grants)
             else:
                 if not isinstance(value, dict):
                     raise SnapshotError("unsupported_schema")
-                _scan_native(value, provider=self.metadata.provider)
+                _scan_native(value, provider=self.metadata.provider, grants=self.tool_grants)
             self.record(path, value, 0)
         self.end_file(path)
 
@@ -687,7 +710,8 @@ def _check_metadata(value: SnapshotMetadata) -> None:
     if not value.complete:
         raise SnapshotError("incomplete_snapshot")
     # permission_mode is the recorded Claude mode shown to recipients, pattern-checked
-    # by the model and bound to the transcript by the provider check.
+    # by the model and bound to the transcript by the provider check (as is
+    # tool_grants, whose normalized entries the model grammar already bounds).
     _scan_native(value.model_dump(mode="json", exclude={"permission_mode"}))
     if value.git:
         validate_git_binding(value.git)

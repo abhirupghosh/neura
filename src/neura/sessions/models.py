@@ -31,6 +31,7 @@ NoRepositoryReason = Literal["cwd_missing", "not_a_repository", "no_commits"]
 # auto, dontAsk, ...): any well-formed token, carried as-is (founder decision).
 PermissionMode = Annotated[str, Field(max_length=64, pattern=r"^[A-Za-z][A-Za-z0-9_-]*$")]
 NO_REPOSITORY_LABEL = "NO REPOSITORY STATE"
+TOOL_GRANTS_LABEL = "TOOL GRANTS"
 # Claude modes the earlier admission accepted unbound; a session recording only these
 # keeps ``permission_mode`` unset (and its stored identity unchanged).
 LEGACY_PERMISSION_MODES = frozenset({"default", "plan"})
@@ -50,6 +51,88 @@ CODEX_RECIPIENT_POLICY = (
     "-c",
     'approvals_reviewer="user"',
 )
+
+
+# Carried Claude skill/slash-command tool grants (``allowedTools``), summarized for
+# recipients. The summary is a pure function of the admitted grants, recomputed by the
+# client at capture and by the server at finalize, so it lives with the wire contract
+# (one definition, versioned with it) instead of a shared secret detector whose rules
+# could drift between a client and a server release.
+MAX_TOOL_GRANTS = 16
+_GRANT_NAME_CHARS = 96
+_GRANT_PATTERN_CHARS = 64
+UNRECOGNIZED_TOOL_GRANT = "<unrecognized grant>"
+OMITTED_GRANT_PATTERN = "<omitted>"
+_RAW_GRANT = re.compile(rf"([A-Za-z0-9_.*:-]{{1,{_GRANT_NAME_CHARS}}})(?:\((.*)\))?", re.DOTALL)
+ToolGrant = Annotated[
+    str,
+    Field(
+        max_length=_GRANT_NAME_CHARS + _GRANT_PATTERN_CHARS + 2,
+        pattern=(
+            rf"^(?:{UNRECOGNIZED_TOOL_GRANT}|[A-Za-z0-9_.*:-]{{1,{_GRANT_NAME_CHARS}}}"
+            rf"(?:\([\x20-\x7e]{{0,{_GRANT_PATTERN_CHARS}}}\))?)$"
+        ),
+    ),
+]
+# A grant pattern is shown only when it cannot plausibly carry a credential: a long
+# token-shaped run or a credential word replaces it with OMITTED_GRANT_PATTERN.
+_SECRET_RUN = re.compile(r"[A-Za-z0-9_+=-]{24,}")
+_SECRET_WORD = re.compile(
+    r"token|secret|passw|pwd|api[_-]?key|bearer|authori[sz]ation|credential|"
+    r"private[_-]?key|cookie|signature",
+    re.IGNORECASE,
+)
+
+
+def normalize_tool_grant(raw: str) -> str:
+    """One recorded ``allowedTools`` entry as shown to recipients: the tool name as
+    recorded, plus its pattern when the pattern is short printable ASCII and not
+    secret-looking. Anything else keeps the tool name with the pattern omitted;
+    an entry with no recognizable tool name is shown as UNRECOGNIZED_TOOL_GRANT."""
+    match = _RAW_GRANT.fullmatch(raw.strip())
+    if match is None:
+        return UNRECOGNIZED_TOOL_GRANT
+    name, pattern = match[1], match[2]
+    if pattern is None:
+        return name
+    if (
+        len(pattern) > _GRANT_PATTERN_CHARS
+        or not pattern.isascii()
+        or not pattern.isprintable()
+        or _SECRET_RUN.search(pattern)
+        or _SECRET_WORD.search(pattern)
+    ):
+        return f"{name}({OMITTED_GRANT_PATTERN})"
+    return f"{name}({pattern})"
+
+
+class ToolGrantCollector:
+    """Bounded, order-independent summary of every admitted grant in a snapshot.
+
+    Keeps the MAX_TOOL_GRANTS lexicographically smallest distinct normalized entries
+    and whether any more existed, so the result depends only on the set of grants,
+    never on file or record order, and memory stays bounded for hostile input.
+    """
+
+    __slots__ = ("_kept", "_truncated")
+
+    def __init__(self) -> None:
+        self._kept: set[str] = set()
+        self._truncated = False
+
+    def add(self, raw: str) -> None:
+        entry = normalize_tool_grant(raw)
+        if entry in self._kept:
+            return
+        self._kept.add(entry)
+        if len(self._kept) > MAX_TOOL_GRANTS:
+            self._kept.remove(max(self._kept))
+            self._truncated = True
+
+    def result(self) -> ToolGrants | None:
+        if not self._kept:
+            return None
+        return ToolGrants(tools=tuple(sorted(self._kept)), truncated=self._truncated)
 
 
 def _unset(value: object) -> bool:
@@ -96,6 +179,25 @@ class NoWorkspace(WireModel):
     source_cwd: str = Field(min_length=1, max_length=1024)
 
 
+class ToolGrants(WireModel):
+    """Claude skill/slash-command tool grants the source's transcripts record.
+
+    A recipient resuming the session may inherit them (founder decision, 2026-10-10,
+    carries them as recorded). ``tools`` is sorted, distinct and normalized
+    (normalize_tool_grant); ``truncated`` says more distinct grants were recorded.
+    """
+
+    tools: tuple[ToolGrant, ...] = Field(min_length=1, max_length=MAX_TOOL_GRANTS)
+    truncated: bool = Field(strict=True)
+
+    @field_validator("tools")
+    @classmethod
+    def _canonical(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        if list(value) != sorted(set(value)):
+            raise ValueError("tool grants must be sorted and distinct")
+        return value
+
+
 class SnapshotMetadata(WireModel):
     provider: Provider
     external_session_id: SessionId
@@ -107,6 +209,9 @@ class SnapshotMetadata(WireModel):
     # any recorded mode is not default/plan. A recipient resuming the session may run
     # with it (founder decision, 2026-10-10).
     permission_mode: PermissionMode | None = Field(default=None, exclude_if=_unset)
+    # Claude only: bounded summary of carried skill/command tool grants, bound when
+    # any transcript records one (unset otherwise, so identities are unchanged).
+    tool_grants: ToolGrants | None = Field(default=None, exclude_if=_unset)
     complete: bool = Field(strict=True)
     gaps: tuple[ShortText, ...] = Field(default=(), max_length=32)
     schema_version: Literal[1] = 1
@@ -132,12 +237,18 @@ class SnapshotMetadata(WireModel):
     @model_validator(mode="after")
     def _git_required(self) -> SnapshotMetadata:
         if self.provider == "devin":
-            if self.workspace is not None or self.permission_mode is not None:
+            if (
+                self.workspace is not None
+                or self.permission_mode is not None
+                or self.tool_grants is not None
+            ):
                 raise ValueError("hosted snapshots carry no native workspace state")
         elif (self.git is None) == (self.workspace is None):
             raise ValueError("native snapshots require a Git binding or an explicit no-repository")
         if self.permission_mode is not None and self.provider != "claude":
             raise ValueError("only Claude records a permission mode")
+        if self.tool_grants is not None and self.provider != "claude":
+            raise ValueError("only Claude records tool grants")
         return self
 
     @property
@@ -164,7 +275,30 @@ class SnapshotMetadata(WireModel):
                 f"'{self.permission_mode}'; a resumed session may run with it or with "
                 "another mode its history recorded."
             )
+        if self.tool_grants is not None:
+            labels.append(_tool_grants_label(self.tool_grants))
         return tuple(labels)
+
+
+def _tool_grants_label(grants: ToolGrants) -> str:
+    """Bounded to a launch-plan warning (512 characters) whatever the grants are."""
+    head = (
+        f"{TOOL_GRANTS_LABEL}: the source's Claude history records skill/command tool "
+        "grants a resumed session may inherit: "
+    )
+    budget = 512 - len(head) - 48
+    shown: list[str] = []
+    for tool in grants.tools:
+        if len(", ".join([*shown, tool])) > budget:
+            break
+        shown.append(tool)
+    hidden = len(grants.tools) - len(shown)
+    tail = ""
+    if grants.truncated:
+        tail = " (and more; see metadata.tool_grants)"
+    elif hidden:
+        tail = f" (and {hidden} more; see metadata.tool_grants)"
+    return head + ", ".join(shown) + tail + "."
 
 
 class SessionSnapshot(SnapshotMetadata):

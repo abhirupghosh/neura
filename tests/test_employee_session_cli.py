@@ -1225,6 +1225,7 @@ def no_repo(snapshot: SessionSnapshot) -> SessionSnapshot:
     payload["git"] = None
     payload["workspace"] = {"kind": "none", "reason": "not_a_repository", "source_cwd": "/src"}
     payload["permission_mode"] = "bypassPermissions"
+    payload["tool_grants"] = {"tools": ["Bash(git:*)", "Read"], "truncated": False}
     return SessionSnapshot.model_validate(payload)
 
 
@@ -1347,6 +1348,8 @@ def test_show_and_pull_label_no_repository_state_and_permission_mode(
     assert shown["metadata"]["workspace"]["kind"] == "none"
     assert shown["labels"][0].startswith("NO REPOSITORY STATE:")
     assert "'bypassPermissions'" in shown["labels"][1]
+    assert shown["labels"][2].startswith("TOOL GRANTS:") and "Bash(git:*)" in shown["labels"][2]
+    assert shown["metadata"]["tool_grants"]["tools"] == ["Bash(git:*)", "Read"]
     monkeypatch.setattr(
         cli, "_prepare_local", Mock(return_value=_no_repo_plan(Path("/s"), Path("/n")))
     )
@@ -1356,6 +1359,7 @@ def test_show_and_pull_label_no_repository_state_and_permission_mode(
     assert pulled["repository_state"] == "none"
     assert pulled["labels"] == shown["labels"]
     assert "NO REPOSITORY STATE" in output.err and "bypassPermissions" in output.err
+    assert "TOOL GRANTS" in output.err
 
 
 def test_confirmation_prompt_shows_the_recorded_permission_mode(
@@ -1367,6 +1371,9 @@ def test_confirmation_prompt_shows_the_recorded_permission_mode(
     cli._confirm(argparse.Namespace(yes=False), no_repo)
     assert "PERMISSION MODE" in prompts[0] and "'bypassPermissions'" in prompts[0]
     assert "NO REPOSITORY STATE" in prompts[0]
+    # Carried tool grants sit right after the permission mode, before the question.
+    assert prompts[0].index("PERMISSION MODE") < prompts[0].index("TOOL GRANTS: ")
+    assert "Bash(git:*), Read" in prompts[0]
     assert prompts[0].rstrip().endswith("Type yes:")
 
 

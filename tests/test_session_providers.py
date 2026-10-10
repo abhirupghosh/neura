@@ -30,6 +30,7 @@ from neura.sessions.models import (
     NativeArtifact,
     NoWorkspace,
     SessionSnapshot,
+    ToolGrants,
 )
 from neura.sessions.providers import (
     ProviderSessionCheck,
@@ -1342,7 +1343,10 @@ def test_any_recorded_claude_permission_mode_is_carried_and_shown(
         }
     )
     value = replace_rows(snapshot("claude", binding), rows).model_copy(
-        update={"permission_mode": modes[-1]}
+        update={
+            "permission_mode": modes[-1],
+            "tool_grants": ToolGrants(tools=("Bash(git:*)",), truncated=False),
+        }
     )
     assert validate_provider_snapshot(value) == value
     assert f"'{modes[-1]}'" in value.metadata().handoff_labels()[0]
@@ -1444,3 +1448,120 @@ def test_an_earlier_unusual_mode_cannot_hide_behind_a_trailing_default(
     bound = value.model_copy(update={"permission_mode": "default"})
     assert validate_provider_snapshot(bound) == bound
     assert "another mode its history recorded" in bound.metadata().handoff_labels()[0]
+
+
+# ---------------------------------------------------------------------------
+# Carried skill/command tool grants are summarized, bound and shown
+# ---------------------------------------------------------------------------
+
+
+def _grant_rows(binding: GitBinding) -> list[dict[str, Any]]:
+    rows = claude_rows(binding)
+    rows.append(
+        {
+            "type": "attachment",
+            "sessionId": SID,
+            "attachment": {
+                "type": "command_permissions",
+                "allowedTools": ["Read", "Bash(git:*)", "Read", " Edit "],
+            },
+        }
+    )
+    rows.append(
+        {
+            "type": "user",
+            "uuid": str(UUID(int=50)),
+            "parentUuid": str(UUID(int=2)),
+            "sessionId": SID,
+            "timestamp": TS,
+            "message": {"role": "user", "content": "skill ran"},
+            "toolUseResult": {
+                "success": True,
+                "commandName": "deploy",
+                "allowedTools": ["Bash(curl -H 'Authorization: x':*)", "mcp__deploy__run"],
+            },
+        }
+    )
+    return rows
+
+
+_GRANTS = ToolGrants(
+    tools=("Bash(<omitted>)", "Bash(git:*)", "Edit", "Read", "mcp__deploy__run"),
+    truncated=False,
+)
+
+
+def test_carried_tool_grants_are_bound_from_every_admitted_position(
+    repository: tuple[Path, GitBinding], tmp_path: Path
+) -> None:
+    repo, binding = repository
+    value = replace_rows(snapshot("claude", binding), _grant_rows(binding))
+    bound = value.model_copy(update={"tool_grants": _GRANTS})
+    assert validate_provider_snapshot(bound) == bound
+    plan = import_native_snapshot(bound, repo, tmp_path / "home")
+    label = next(warning for warning in plan.warnings if warning.startswith("TOOL GRANTS:"))
+    assert "Bash(git:*)" in label and "mcp__deploy__run" in label
+    # The pattern carrying a credential word never reaches metadata or labels.
+    assert (
+        "Authorization" not in bound.metadata().model_dump_json() and "Authorization" not in label
+    )
+
+
+def test_tool_grants_in_subagent_transcripts_are_bound_too(
+    repository: tuple[Path, GitBinding],
+) -> None:
+    _, binding = repository
+    rows = claude_subagent_rows(binding)
+    rows.append(
+        {
+            "type": "attachment",
+            "sessionId": SID,
+            "agentId": AGENT,
+            "attachment": {"type": "command_permissions", "allowedTools": ["WebFetch"]},
+        }
+    )
+    value = with_file(
+        claude_multifile(binding), f"{CLAUDE_TREE}/subagents/agent-{AGENT}.jsonl", jsonl(rows)
+    )
+    with pytest.raises(SnapshotError) as caught:
+        validate_provider_snapshot(value)
+    assert caught.value.code == "unsafe_state"
+    grants = ToolGrants(tools=("WebFetch",), truncated=False)
+    bound = value.model_copy(update={"tool_grants": grants})
+    assert validate_provider_snapshot(bound) == bound
+
+
+@pytest.mark.parametrize(
+    ("declared", "code"),
+    [
+        (None, "unsafe_state"),
+        (ToolGrants(tools=("Read",), truncated=False), "unsupported_schema"),
+        (_GRANTS.model_copy(update={"truncated": True}), "unsupported_schema"),
+    ],
+)
+def test_declared_tool_grants_must_be_exactly_the_recomputed_summary(
+    declared: ToolGrants | None, code: str, repository: tuple[Path, GitBinding]
+) -> None:
+    _, binding = repository
+    value = replace_rows(snapshot("claude", binding), _grant_rows(binding))
+    with pytest.raises(SnapshotError) as caught:
+        validate_provider_snapshot(value.model_copy(update={"tool_grants": declared}))
+    assert caught.value.code == code
+
+
+def test_tool_grants_cannot_be_declared_without_recorded_grants(
+    repository: tuple[Path, GitBinding],
+) -> None:
+    _, binding = repository
+    value = snapshot("claude", binding).model_copy(update={"tool_grants": _GRANTS})
+    with pytest.raises(SnapshotError) as caught:
+        validate_provider_snapshot(value)
+    assert caught.value.code == "unsupported_schema"
+
+
+def test_tool_grants_are_claude_only(repository: tuple[Path, GitBinding]) -> None:
+    _, binding = repository
+    payload = snapshot("codex", binding).model_dump() | {"tool_grants": _GRANTS.model_dump()}
+    with pytest.raises(SnapshotError) as caught:
+        validate_provider_snapshot(payload)
+    assert caught.value.code == "invalid_snapshot"

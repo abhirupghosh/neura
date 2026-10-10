@@ -792,6 +792,15 @@ class ProviderSessionCheck(NativeSessionCheck):
                     raise SnapshotError("unsafe_state")
             elif bound != main.permission_mode:
                 raise SnapshotError("unsupported_schema")
+            # Every admitted skill/command tool grant, in any carried file, must be
+            # declared, and the declared summary must be exactly the recomputed one.
+            assert self.tool_grants is not None
+            grants = self.tool_grants.result()
+            if self.metadata.tool_grants is None:
+                if grants is not None:
+                    raise SnapshotError("unsafe_state")
+            elif self.metadata.tool_grants != grants:
+                raise SnapshotError("unsupported_schema")
             if self.metadata.provider_version not in main.versions:
                 raise SnapshotError("unsupported_schema")
             # Binding an older recorded version would lower the recipient's floor.
