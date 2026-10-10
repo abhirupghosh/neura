@@ -909,3 +909,71 @@ def test_capture_and_validation_stream_large_artifacts_in_bounded_memory(store: 
         tracemalloc.stop()
     assert size > 24 * 1024 * 1024
     assert peak < 12 * 1024 * 1024, peak
+
+
+@pytest.mark.parametrize(
+    "stderr",
+    [
+        "fatal: detected dubious ownership in repository at '/x'",
+        "fatal: unable to access '.git/config': Permission denied",
+    ],
+)
+def test_git_refusals_are_failures_not_no_repository(
+    store: Store, monkeypatch: pytest.MonkeyPatch, stderr: str
+) -> None:
+    claude(store)
+    real = capture._git_run
+
+    def refusing(cwd, *args):
+        if args[:2] == ("rev-parse", "--show-toplevel"):
+            return subprocess.CompletedProcess(args, 128, "", stderr)
+        return real(cwd, *args)
+
+    monkeypatch.setattr(capture, "_git_run", refusing)
+    with pytest.raises(SnapshotError) as caught:
+        capture_one(store.sessions()[0])
+    assert caught.value.code == "git_failed"
+
+
+def test_missing_git_executable_is_a_failure_not_no_repository(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    claude(store)
+    monkeypatch.setenv("PATH", "")
+    with pytest.raises(SnapshotError) as caught:
+        capture_one(store.sessions()[0])
+    assert caught.value.code == "git_failed"
+
+
+def test_localized_git_still_classifies_a_plain_directory(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    claude(store)
+    plain = store.home / "plain"
+    plain.mkdir()
+    _relocate_cwd(store, plain)
+    monkeypatch.setenv("LC_ALL", "de_DE.UTF-8")
+    monkeypatch.setenv("LANGUAGE", "de")
+    snapshot = capture_one(store.sessions()[0])
+    assert snapshot.workspace is not None and snapshot.workspace.reason == "not_a_repository"
+
+
+@pytest.mark.parametrize(
+    ("modes", "bound"),
+    [
+        (["default"], None),
+        (["plan", "default"], None),
+        (["bypassPermissions", "default"], "default"),
+        (["default", "acceptEdits"], "acceptEdits"),
+    ],
+)
+def test_permission_mode_is_bound_only_when_history_left_default_and_plan(
+    store: Store, modes: list[str], bound: str | None
+) -> None:
+    """Sessions recording only default/plan keep the identity they were uploaded with."""
+    path = claude(store, permissionMode=modes[0])
+    with path.open("ab") as stream:
+        for mode in modes[1:]:
+            row = {"type": "permission-mode", "permissionMode": mode, "sessionId": SID}
+            stream.write((json.dumps(row) + "\n").encode())
+    assert capture_one(store.sessions()[0]).permission_mode == bound

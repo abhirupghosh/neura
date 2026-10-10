@@ -33,6 +33,7 @@ from typing import Any, Literal
 from pydantic import ValidationError
 
 from neura.sessions.models import (
+    LEGACY_PERMISSION_MODES,
     MAX_ARTIFACT_BYTES,
     MAX_ARTIFACTS,
     MAX_SNAPSHOT_BYTES,
@@ -190,6 +191,11 @@ def _cache_inventory(session: NativeSession) -> dict[str, tuple[int, ...]]:
         return inventory
     except OSError:
         raise SnapshotError("unsafe_path") from None
+
+
+def _files_only(inventory: Mapping[str, tuple[int, ...]]) -> dict[str, tuple[int, ...]]:
+    """Native file signatures without the admission directories' own signatures."""
+    return {path: signature for path, signature in inventory.items() if not path.endswith("/")}
 
 
 def _repository_signature(paths: tuple[Path, ...]) -> str:
@@ -614,6 +620,7 @@ def _version_key(version: str) -> tuple[int, ...]:
 def _metadata(session: NativeSession, chunks: Iterable[bytes]):
     gaps = list(_OMISSIONS)
     permission_mode: str | None = None
+    unusual_mode = False
     rows = _iter_rows(session.path, chunks)
     try:
         if session.provider == "claude":
@@ -628,6 +635,7 @@ def _metadata(session: NativeSession, chunks: Iterable[bytes]):
                 if isinstance(row.get("permissionMode"), str):
                     # The newest recorded permission mode, shown to every recipient.
                     permission_mode = row["permissionMode"]
+                    unusual_mode = unusual_mode or permission_mode not in LEGACY_PERMISSION_MODES
                 if isinstance(row.get("version"), str) and (
                     version is None or _version_key(row["version"]) >= _version_key(version)
                 ):
@@ -685,10 +693,19 @@ def _metadata(session: NativeSession, chunks: Iterable[bytes]):
         raise SnapshotError("unsupported_schema")
     if not isinstance(native_git, dict):
         raise SnapshotError("unsupported_schema")
-    return Path(cwd), version, native_git, gaps, permission_mode
+    # Bound only when the history recorded a mode beyond default/plan, so sessions that
+    # were already uploaded keep their identity (founder decision, 2026-10-10).
+    return Path(cwd), version, native_git, gaps, permission_mode if unusual_mode else None
 
 
 def _git(cwd: Path, *args: str, allowed_codes: tuple[int, ...] = (0,)) -> str:
+    result = _git_run(cwd, *args)
+    if result.returncode not in allowed_codes:
+        raise SnapshotError("git_failed")
+    return result.stdout.strip()
+
+
+def _git_run(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env.update(
         {
@@ -697,10 +714,13 @@ def _git(cwd: Path, *args: str, allowed_codes: tuple[int, ...] = (0,)) -> str:
             "GIT_OPTIONAL_LOCKS": "0",
             "GIT_CONFIG_NOSYSTEM": "1",
             "GIT_CONFIG_GLOBAL": os.devnull,
+            # Untranslated diagnostics: _no_repository classifies Git's own message.
+            "LC_ALL": "C",
+            "LANGUAGE": "C",
         }
     )
     try:
-        result = subprocess.run(
+        return subprocess.run(
             [
                 "git",
                 "-c",
@@ -721,9 +741,6 @@ def _git(cwd: Path, *args: str, allowed_codes: tuple[int, ...] = (0,)) -> str:
             check=False,
             timeout=15,
         )
-        if result.returncode not in allowed_codes:
-            raise SnapshotError("git_failed")
-        return result.stdout.strip()
     except (OSError, subprocess.SubprocessError, UnicodeError):
         raise SnapshotError("git_failed") from None
 
@@ -733,8 +750,10 @@ def _no_repository(cwd: Path) -> str | None:
 
     Founder decision (2026-10-10): a recorded cwd that no longer exists, is not inside
     a Git work tree, or is a repository without any commit uploads with
-    ``workspace: none`` instead of failing. Every other Git failure (no origin,
-    credential-bearing or local remote, missing native commit) still rejects.
+    ``workspace: none`` instead of failing. Every other Git failure (Git missing or
+    timing out, a repository Git refuses such as dubious ownership, no origin,
+    credential-bearing or local remote, missing native commit) still rejects: only
+    Git's own "not a git repository" answer classifies as not_a_repository.
     """
     try:
         info = os.stat(cwd)
@@ -744,10 +763,11 @@ def _no_repository(cwd: Path) -> str | None:
         raise SnapshotError("git_failed") from None
     if not stat.S_ISDIR(info.st_mode):
         return "cwd_missing"
-    try:
-        _git(cwd, "rev-parse", "--show-toplevel")
-    except SnapshotError:
-        return "not_a_repository"
+    toplevel = _git_run(cwd, "rev-parse", "--show-toplevel")
+    if toplevel.returncode != 0:
+        if toplevel.returncode == 128 and "not a git repository" in toplevel.stderr.lower():
+            return "not_a_repository"
+        raise SnapshotError("git_failed")
     if not _git(cwd, "rev-parse", "--verify", "--quiet", "HEAD", allowed_codes=(0, 1)):
         return "no_commits"
     return None
@@ -1097,6 +1117,15 @@ def capture_all(
                         ):
                             cache._entries.move_to_end(session)
                             continue
+                    elif _files_only(before) == _files_only(entry.inventory) and not (
+                        os.path.lexists(entry.cwd)
+                    ):
+                        # Unchanged native files already acknowledged with their exact Git
+                        # binding; the checkout was deleted since (which also touches its
+                        # parent directories). Re-uploading the same bytes as a
+                        # no-repository copy would only lose the binding.
+                        cache._entries.move_to_end(session)
+                        continue
                     elif before == entry.inventory:
                         _safe_directory(entry.cwd)
                         key = (entry.cwd, entry.commit_sha)

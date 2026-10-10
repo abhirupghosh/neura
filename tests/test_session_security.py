@@ -167,8 +167,25 @@ def test_unsafe_permission_configuration_rejected(extra: dict) -> None:
     [
         ("claude", {"permissionMode": "bypassPermissions"}, True),
         ("claude", {"permissionMode": "dontAsk"}, True),
-        ("claude", {"attachment": {"allowedTools": ["Bash(git:*)", "Read"]}}, True),
-        ("claude", {"attachment": {"allowedTools": [{"tool": "Bash"}]}}, False),
+        (
+            "claude",
+            {"attachment": {"type": "command_permissions", "allowedTools": ["Bash(git:*)"]}},
+            True,
+        ),
+        (
+            "claude",
+            {"toolUseResult": {"commandName": "s", "success": True, "allowedTools": ["Read"]}},
+            True,
+        ),
+        ("claude", {"attachment": {"allowedTools": ["Bash(*)"]}}, False),
+        ("claude", {"x": {"allowedTools": ["Bash(*)"]}}, False),
+        (
+            "claude",
+            {"attachment": {"type": "command_permissions", "allowedTools": [{"t": "Bash"}]}},
+            False,
+        ),
+        ("claude", {"permission_mode": "bypassPermissions"}, False),
+        ("claude", {"PERMISSION_MODE": "bypassPermissions"}, False),
         ("claude", {"sandbox_policy": {"type": "danger-full-access"}}, False),
         ("codex", {"payload": {"approval_policy": "never"}}, True),
         ("codex", {"payload": {"sandbox_policy": {"type": "danger-full-access"}}}, True),

@@ -147,3 +147,63 @@ def test_no_repository_workspace_replaces_git_for_native_providers() -> None:
     ):
         with pytest.raises(ValidationError):
             SessionSnapshot(**(values | bad), artifacts=[])
+
+
+def test_identities_of_records_without_new_fields_match_the_previous_release() -> None:
+    """Golden values computed with the parent commit (c6cd6ad7) for the same snapshot."""
+    import base64
+    import hashlib
+
+    from neura.sessions.capture import capture_fingerprint
+    from neura.sessions.security import manifest_of, owned_manifest_id, snapshot_id
+    from neura.sessions.service import _owned_snapshot_id
+
+    sid = "44444444-4444-4444-8444-444444444444"
+    data = (
+        ('{"type":"user","sessionId":"SID","message":{"role":"user","content":"golden"}}\n')
+        .replace("SID", sid)
+        .encode()
+    )
+    snapshot = SessionSnapshot(
+        provider="claude",
+        external_session_id=sid,
+        provider_version="2.1.293",
+        captured_at=datetime(2026, 10, 1, tzinfo=UTC),
+        git={
+            "repo_url": "https://github.com/example/golden.git",
+            "commit_sha": "c" * 40,
+            "branch": "main",
+            "dirty": False,
+            "source_cwd": "/golden/repo",
+        },
+        complete=True,
+        gaps=("golden gap",),
+        source_hostname="golden-host",
+        source_active=False,
+        artifacts=[
+            {
+                "path": f"projects/-golden-repo/{sid}.jsonl",
+                "data_base64": base64.b64encode(data).decode(),
+                "sha256": hashlib.sha256(data).hexdigest(),
+            }
+        ],
+    )
+    manifest = manifest_of(snapshot)
+    assert owned_manifest_id("GoldenOwner", manifest) == (
+        "68d52b3213cc59404e842bac489959e76691bf0045bcf2a4f813cf9e6561504b"
+    )
+    assert snapshot_id(snapshot) == (
+        "6f7ac6089f8fdc2a6fc8a617fa13786fc342ebe17294f493550856fae7c4f186"
+    )
+    assert _owned_snapshot_id("GoldenOwner", snapshot) == (
+        "f32029cfadb7f94907f6306dc0c2416234e9acf9b835499889bb1674a01794b4"
+    )
+    assert capture_fingerprint(manifest) == (
+        "dc7358447828e263214daea69adb982382411fc5a23f4b2e81b38e823c30ed1a"
+    )
+
+
+def test_serialization_schema_keeps_typed_metadata() -> None:
+    schema = SessionRecord.model_json_schema(mode="serialization")
+    properties = schema["$defs"]["SnapshotMetadata"]["properties"]
+    assert {"git", "workspace", "permission_mode", "provider"} <= set(properties)

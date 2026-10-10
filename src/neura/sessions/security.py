@@ -81,10 +81,11 @@ _POLICY_KEYS = {"permissionmode", "approvalpolicy", "sandboxpolicy", "sandboxmod
 _SAFE_POLICIES = {"default", "plan", "on-request", "untrusted", "read-only"}
 # Claude permission state is carried as recorded (founder decision, 2026-10-10): a
 # recipient resuming the session may run with the source's permission mode, which every
-# surface shows before launch. Admitted only in well-formed shapes: a mode token, and
-# the tool allow-list a slash command or skill granted (``command_permissions``).
+# surface shows before launch. Admitted only in well-formed shapes under Claude's exact
+# key names: a ``permissionMode`` token, and the ``allowedTools`` list a slash command
+# or skill granted, only where Claude records it (a ``command_permissions`` attachment or
+# a Skill tool result carrying ``commandName``). Other spellings and positions still fail.
 _PERMISSION_MODE = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,63}")
-_CLAUDE_CARRIED_KEYS = frozenset({"permissionmode", "allowedtools"})
 # Codex policy records (turn_context, thread_settings_applied, world_state) are carried
 # as recorded (founder decision, 2026-10-10) and enforced at launch instead: the fork
 # argv passes explicit recipient sandbox/approval flags, which Codex 0.161 ranks above
@@ -160,14 +161,29 @@ def _portable_path(path: str) -> None:
         raise SnapshotError("unsafe_path")
 
 
+def validate_recorded_cwd(path: str) -> None:
+    """A recorded source cwd is the root Claude path containment is measured from.
+
+    Absolute, no control characters, not the filesystem root and no ``.``/``..``
+    segment, so a crafted snapshot cannot widen containment to the whole filesystem.
+    """
+    if (
+        not isinstance(path, str)
+        or not path.startswith("/")
+        or path.rstrip("/") == ""
+        or any(ord(char) < 32 for char in path)
+        or any(part in {".", ".."} for part in path.split("/"))
+    ):
+        raise SnapshotError("invalid_snapshot")
+
+
 def validate_git_binding(binding: GitBinding) -> None:
     """Check metadata only; no URL is ever fetched or passed to Git."""
     canonical_repo_identity(binding.repo_url)
     for value in (binding.source_cwd, binding.branch):
         if value is not None and any(ord(char) < 32 for char in value):
             raise SnapshotError("invalid_snapshot")
-    if not binding.source_cwd.startswith("/"):
-        raise SnapshotError("invalid_snapshot")
+    validate_recorded_cwd(binding.source_cwd)
 
 
 def canonical_repo_identity(repo_url: str) -> str:
@@ -205,17 +221,23 @@ def canonical_repo_identity(repo_url: str) -> str:
     return host.lower() + "/" + path.removesuffix(".git")
 
 
-def _carried(normalized: str, item: Any, provider: str | None) -> bool:
+def _carried(
+    key: str, normalized: str, item: Any, container: dict[str, Any], provider: str | None
+) -> bool:
     """Provider permission state carried as recorded instead of rejected (see above)."""
     if provider == "codex":
         return normalized in _CODEX_CARRIED_KEYS
-    if provider != "claude" or normalized not in _CLAUDE_CARRIED_KEYS:
+    if provider != "claude":
         return False
-    if normalized == "permissionmode":
+    if key == "permissionMode":
         return isinstance(item, str) and _PERMISSION_MODE.fullmatch(item) is not None
-    return isinstance(item, list) and all(
-        isinstance(tool, str) and 0 < len(tool) <= 1024 for tool in item
-    )
+    if key == "allowedTools" and (
+        container.get("type") == "command_permissions" or "commandName" in container
+    ):
+        return isinstance(item, list) and all(
+            isinstance(tool, str) and 0 < len(tool) <= 1024 for tool in item
+        )
+    return False
 
 
 def _scan_native(value: Any, depth: int = 0, *, provider: str | None = None) -> None:
@@ -225,7 +247,7 @@ def _scan_native(value: Any, depth: int = 0, *, provider: str | None = None) -> 
     if isinstance(value, dict):
         for key, item in value.items():
             normalized = re.sub(r"[^a-z]", "", key.lower())
-            if _carried(normalized, item, provider):
+            if _carried(key, normalized, item, value, provider):
                 # Carried permission state is still scanned for embedded unsafe state.
                 if not isinstance(item, str):
                     _scan_native(item, depth + 1, provider=provider)
@@ -670,9 +692,7 @@ def _check_metadata(value: SnapshotMetadata) -> None:
     if value.git:
         validate_git_binding(value.git)
     if value.workspace is not None:
-        cwd = value.workspace.source_cwd
-        if not cwd.startswith("/") or any(ord(char) < 32 for char in cwd):
-            raise SnapshotError("invalid_snapshot")
+        validate_recorded_cwd(value.workspace.source_cwd)
 
 
 def validate_snapshot(

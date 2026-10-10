@@ -15,6 +15,7 @@ SAME-HOSTED-SESSION, not an independent fork. Missing adapters fail closed.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import importlib
 import json
 import os
@@ -186,6 +187,18 @@ def _native_destination(path: Path | None) -> Path:
     return path
 
 
+def _check_arguments(metadata: Any, args: argparse.Namespace) -> None:
+    """Refuse a wrong destination combination before any audited pull or confirmation."""
+    scratch = getattr(args, "scratch_dir", None)
+    if metadata.provider == "devin":
+        return
+    if metadata.workspace is not None:
+        if args.repo is not None or args.workspace is not None:
+            raise SessionClientError("no_repository_state")
+    elif args.repo is None or args.workspace is None or scratch is not None:
+        raise SessionClientError("invalid_arguments")
+
+
 def _prepare_local(snapshot: Any, args: argparse.Namespace) -> LaunchPlan:
     if isinstance(snapshot, SessionSnapshot):
         snapshot = validate_native_snapshot(snapshot)
@@ -204,20 +217,22 @@ def _prepare_local(snapshot: Any, args: argparse.Namespace) -> LaunchPlan:
             return importer(manifest, files, **options)
 
         snapshot = manifest
-    scratch = getattr(args, "scratch_dir", None)
+    _check_arguments(snapshot, args)
     if snapshot.provider == "devin":
         plan = restore(workspace=Path.cwd())
     elif snapshot.workspace is not None:
         # No repository state: never a worktree, only a NEW empty private directory.
-        if args.repo is not None or args.workspace is not None:
-            raise SessionClientError("no_repository_state")
         root = _native_destination(args.native_root)
-        workspace = prepare_scratch_directory(scratch)
-        plan = restore(provider_home=root, workspace=workspace)
+        workspace = prepare_scratch_directory(getattr(args, "scratch_dir", None))
+        try:
+            plan = restore(provider_home=root, workspace=workspace)
+        except BaseException:
+            # Only the directory this command just created, and only while empty.
+            with contextlib.suppress(OSError):
+                os.rmdir(workspace)
+            raise
     else:
-        if args.repo is None or args.workspace is None or snapshot.git is None:
-            raise SessionClientError("invalid_arguments")
-        if scratch is not None:
+        if snapshot.git is None:
             raise SessionClientError("invalid_arguments")
         root = _native_destination(args.native_root)
         workspace = prepare_worktree(args.repo, args.workspace, snapshot.git)
@@ -437,6 +452,7 @@ def run_sessions_command(args: argparse.Namespace) -> int:
                 record = records[0]
             else:
                 record = client.show_session(args.session_id)
+            _check_arguments(record.metadata, args)
             snapshot = client.pull_snapshot(record)
             try:
                 _warn(snapshot)

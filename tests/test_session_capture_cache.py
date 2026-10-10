@@ -658,3 +658,45 @@ def test_cache_invalidates_external_git_metadata_between_hits(store: Store, monk
     assert refreshed[0].artifacts == baseline[0].artifacts
     read.reset_mock()
     assert acknowledge(store, cache, seen) == [] and read.call_count == 0
+
+
+def _move_claude_cwd(store: Store, cwd: Path) -> None:
+    for path in store.roots["claude"].rglob("*.jsonl"):
+        path.write_bytes(path.read_bytes().replace(str(store.repo).encode(), str(cwd).encode()))
+
+
+def test_no_repository_session_cache_hit_reads_nothing(store: Store, monkeypatch) -> None:
+    claude(store)
+    _move_claude_cwd(store, store.home / "deleted-long-ago")
+    cache, seen = capture.CaptureCache(), set()
+    first = acknowledge(store, cache, seen)
+    assert len(first) == 1 and first[0].workspace is not None
+    copy = Mock(wraps=capture._capture_artifact)
+    monkeypatch.setattr(capture, "_capture_artifact", copy)
+    assert acknowledge(store, cache, seen) == []
+    copy.assert_not_called()
+    # The classification is the witness: a repository appearing there recaptures.
+    (store.home / "deleted-long-ago").mkdir()
+    git(store.home / "deleted-long-ago", "init")
+    again = acknowledge(store, cache, seen)
+    assert copy.call_count == 1
+    assert [snapshot.workspace.reason for snapshot in again] == ["no_commits"]
+
+
+def test_deleting_an_acknowledged_checkout_does_not_reupload_without_its_binding(
+    store: Store,
+) -> None:
+    claude(store)
+    cache, seen = capture.CaptureCache(), set()
+    first = acknowledge(store, cache, seen)
+    assert len(first) == 1 and first[0].git is not None
+    import shutil
+
+    shutil.rmtree(store.repo)
+    assert acknowledge(store, cache, seen) == []
+    # New native content is a new capture, honestly labeled with no repository state.
+    path = next(store.roots["claude"].rglob("*.jsonl"))
+    with path.open("ab") as stream:
+        stream.write(b'{"type":"summary","summary":"later","sessionId":"%s"}\n' % SID.encode())
+    later = acknowledge(store, cache, seen)
+    assert [snapshot.workspace.reason for snapshot in later] == ["cwd_missing"]

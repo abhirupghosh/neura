@@ -1399,12 +1399,48 @@ def test_malformed_permission_state_still_fails_closed(
     _, binding = repository
     rows = claude_rows(binding)
     rows.append(row)
-    with pytest.raises(SnapshotError):
+    with pytest.raises(SnapshotError) as caught:
         validate_provider_snapshot(replace_rows(snapshot("claude", binding), rows))
+    assert caught.value.code in {"unsafe_state", "unsupported_schema"}
 
 
 def test_permission_mode_is_claude_only(repository: tuple[Path, GitBinding]) -> None:
     _, binding = repository
     payload = snapshot("codex", binding).model_dump() | {"permission_mode": "bypassPermissions"}
-    with pytest.raises(SnapshotError):
+    with pytest.raises(SnapshotError) as caught:
         validate_provider_snapshot(payload)
+    assert caught.value.code == "invalid_snapshot"
+
+
+@pytest.mark.parametrize("cwd", ["/", "//", "/home/alice/../bob", "/home/./alice"])
+def test_recorded_cwd_cannot_widen_containment(
+    cwd: str, repository: tuple[Path, GitBinding]
+) -> None:
+    """A crafted root or traversal would make containment a no-op for rewinds."""
+    _, binding = repository
+    rows = claude_rows(binding)
+    for row in rows:
+        row["cwd"] = cwd
+    for value in (
+        no_repository(replace_rows(snapshot("claude", binding), rows)).model_dump(),
+        replace_rows(snapshot("claude", binding), rows).model_dump(),
+    ):
+        location = "workspace" if value.get("workspace") else "git"
+        value[location]["source_cwd"] = cwd
+        with pytest.raises(SnapshotError) as caught:
+            validate_provider_snapshot(value)
+        assert caught.value.code == "invalid_snapshot"
+
+
+def test_an_earlier_unusual_mode_cannot_hide_behind_a_trailing_default(
+    repository: tuple[Path, GitBinding],
+) -> None:
+    _, binding = repository
+    rows = _with_permission(binding, "bypassPermissions", "default")
+    value = replace_rows(snapshot("claude", binding), rows)
+    with pytest.raises(SnapshotError) as caught:
+        validate_provider_snapshot(value)
+    assert caught.value.code == "unsafe_state"
+    bound = value.model_copy(update={"permission_mode": "default"})
+    assert validate_provider_snapshot(bound) == bound
+    assert "another mode its history recorded" in bound.metadata().handoff_labels()[0]

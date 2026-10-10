@@ -171,8 +171,11 @@ exports. Never log snapshots or raw Pydantic `.errors()`; use safe `SnapshotErro
 
 A native (Claude/Codex/Grok) snapshot has exactly one of `git` or `workspace`; Devin has
 neither requirement. `workspace` and `permission_mode` are omitted from every dump when unset,
-so snapshot identities stored before they existed are unchanged and older readers still parse
-those records. Flags are strict JSON booleans. Timestamps require zero
+so snapshot identities stored before they existed are unchanged (pinned by a golden test).
+Older CLIs reject records that carry them (`extra="forbid"`, Git required), so the server and
+the CLI that writes these fields ship together. A recorded cwd (`git.source_cwd` or
+`workspace.source_cwd`) is absolute, never `/`, and has no `.`/`..` segment, since Claude path
+containment is measured from it. Flags are strict JSON booleans. Timestamps require zero
 UTC offset; naive/local timestamps fail. Session IDs are ASCII letters/digits/`_`/`-`, at most
 128 characters. Repository identities accept credential-free HTTPS, `ssh://git@host/path` or
 `git@host:path`, normalize host case and `.git`, and preserve path case. Passwords, HTTPS
@@ -410,13 +413,14 @@ do not advertise a summary/new prompt or an incomplete snapshot as a full native
 - **Claude permission modes are carried as-is.** `permissionMode` on `permission-mode` and
   `user` records and `mode` records upload with any well-formed token (`default`, `plan`,
   `acceptEdits`, `bypassPermissions`, `auto`, `dontAsk`, ...), as do skill/slash-command tool
-  grants (`command_permissions` attachments and Skill results with a string-list
-  `allowedTools`). Resume restores whatever Claude restores; nothing forces a safe mode. **A
+  grants: a string-list `allowedTools` only inside a `command_permissions` attachment or a
+  Skill result carrying `commandName`. Other key spellings and positions still fail. Resume restores whatever Claude restores; nothing forces a safe mode. **A
   recipient resuming such a session may run with the source's recorded permission mode.** This
   supersedes the earlier "recipient configuration governs execution" wording for Claude
-  permission mode. Capture binds the newest recorded mode into `permission_mode`; client and
-  server re-check it against the transcript (a snapshot without it may only have recorded
-  `default`/`plan`). `show`, `resolve`, `list`, `pull` output, MCP records and the interactive
+  permission mode. When the main transcript records any mode beyond `default`/`plan`, capture
+  binds its newest mode into `permission_mode`, and client and server require exactly that
+  (an earlier `bypassPermissions` cannot hide behind a trailing `default`); a session that only
+  recorded `default`/`plan` stays unbound, so its identity is unchanged. `show`, `resolve`, `list`, `pull` output, MCP records and the interactive
   confirmation prompt all show `PERMISSION MODE: ... '<mode>'` before launch.
 - **Codex policy is carried but never inherited.** openai/codex rust-v0.161.0 restores the
   approval policy, approvals reviewer and active permission profile from the newest
@@ -430,7 +434,11 @@ do not advertise a summary/new prompt or an incomplete snapshot as a full native
   offset, and flags are the documented precedence. Approved command prefixes are never in the
   rollout as policy (`world_state.permissions` is a model-visible comparison snapshot; "allow
   always" persists to `rules/*.rules`, which is never transferred), and the isolated
-  `CODEX_HOME` holds only the rollout and a generated `config.toml`.
+  `CODEX_HOME` holds only the rollout and a generated `config.toml`. The override covers the
+  prepared command only: a plain `codex resume` in that home would restore the source's
+  settings, and the launch plan says so. Later `session_meta` rows (copied fork or inherited
+  subagent history) are inert copies, as in Codex, and `local_shell_call` pairs with its
+  `function_call_output`.
 
 ### Workspace and launch
 
@@ -447,7 +455,11 @@ directory/worktree for explicit cleanup; never auto-delete recipient state.
 **No repository state (founder decision, 2026-10-10).** A session whose recorded cwd no
 longer exists, is not inside a Git work tree, or is a repository without a commit uploads with
 `workspace: {"kind":"none","reason":...,"source_cwd":...}` instead of failing. Any other Git
-failure (no `origin`, credential-bearing or local remote, missing native commit) still rejects.
+failure (Git missing or timing out, a repository Git refuses such as dubious ownership, no
+`origin`, credential-bearing or local remote, missing native commit) still rejects: only Git's
+own untranslated "not a git repository" answer classifies as `not_a_repository`. A watching
+capture whose acknowledged, unchanged native files lose their checkout keeps the Git-bound
+record instead of re-uploading the same bytes without a binding.
 A recorded cwd reached through a symlink is resolved for capture's read-only Git probes; the
 binding keeps the transcript's own path. Pull/continue never create a worktree for such a
 session: they create a fresh, empty, private (0700) scratch directory, `--scratch-dir <new

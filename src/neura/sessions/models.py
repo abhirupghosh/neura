@@ -7,15 +7,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import (
-    BaseModel,
-    ConfigDict,
-    Field,
-    SerializerFunctionWrapHandler,
-    field_validator,
-    model_serializer,
-    model_validator,
-)
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 # Founder-set transfer caps (Claude p95 is ~382 files / 150 MiB, max file p95 ~19.5 MiB).
 MAX_ARTIFACT_BYTES = 64 * 1024 * 1024
@@ -39,6 +31,9 @@ NoRepositoryReason = Literal["cwd_missing", "not_a_repository", "no_commits"]
 # auto, dontAsk, ...): any well-formed token, carried as-is (founder decision).
 PermissionMode = Annotated[str, Field(max_length=64, pattern=r"^[A-Za-z][A-Za-z0-9_-]*$")]
 NO_REPOSITORY_LABEL = "NO REPOSITORY STATE"
+# Claude modes the earlier admission accepted unbound; a session recording only these
+# keeps ``permission_mode`` unset (and its stored identity unchanged).
+LEGACY_PERMISSION_MODES = frozenset({"default", "plan"})
 # Recipient policy every Codex fork launches with (founder decision, 2026-10-10). Codex
 # rollouts carry the source's approval policy, approvals reviewer and permission
 # profile (turn_context / thread_settings_applied); openai/codex rust-v0.161.0 restores
@@ -55,9 +50,12 @@ CODEX_RECIPIENT_POLICY = (
     "-c",
     'approvals_reviewer="user"',
 )
-# Optional metadata fields added after records were already stored. Omitted from every
-# dump when unset so stored identities (snapshot hashes) and older readers are unchanged.
-_OPTIONAL_METADATA = ("workspace", "permission_mode")
+
+
+def _unset(value: object) -> bool:
+    """Optional metadata added after records were stored is omitted from every dump
+    when unset, so stored identities (snapshot hashes) are unchanged."""
+    return value is None
 
 
 def employee_user_id(value: object) -> str:
@@ -104,10 +102,11 @@ class SnapshotMetadata(WireModel):
     provider_version: ShortText
     captured_at: datetime
     git: GitBinding | None = None
-    workspace: NoWorkspace | None = None
-    # Claude only: the newest permission mode the transcript records. A recipient
-    # resuming the session may run with it (founder decision, 2026-10-10).
-    permission_mode: PermissionMode | None = None
+    workspace: NoWorkspace | None = Field(default=None, exclude_if=_unset)
+    # Claude only: the newest permission mode the main transcript records, bound when
+    # any recorded mode is not default/plan. A recipient resuming the session may run
+    # with it (founder decision, 2026-10-10).
+    permission_mode: PermissionMode | None = Field(default=None, exclude_if=_unset)
     complete: bool = Field(strict=True)
     gaps: tuple[ShortText, ...] = Field(default=(), max_length=32)
     schema_version: Literal[1] = 1
@@ -141,14 +140,6 @@ class SnapshotMetadata(WireModel):
             raise ValueError("only Claude records a permission mode")
         return self
 
-    @model_serializer(mode="wrap")
-    def _omit_unset_optional(self, handler: SerializerFunctionWrapHandler) -> dict[str, object]:
-        data = handler(self)
-        for key in _OPTIONAL_METADATA:
-            if key in data and data[key] is None:
-                del data[key]
-        return data
-
     @property
     def recorded_cwd(self) -> str | None:
         """The session's recorded launch directory, with or without a Git binding."""
@@ -169,8 +160,9 @@ class SnapshotMetadata(WireModel):
             )
         if self.permission_mode is not None:
             labels.append(
-                f"PERMISSION MODE: the source recorded Claude permission mode "
-                f"'{self.permission_mode}'; a resumed session may run with it."
+                f"PERMISSION MODE: the source's newest recorded Claude permission mode is "
+                f"'{self.permission_mode}'; a resumed session may run with it or with "
+                "another mode its history recorded."
             )
         return tuple(labels)
 

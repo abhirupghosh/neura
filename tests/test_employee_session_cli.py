@@ -587,7 +587,8 @@ def test_continue_confirmation_before_writes_or_subprocess(
     launch = Mock()
     monkeypatch.setattr(cli, "_prepare_local", prepare)
     monkeypatch.setattr(cli, "_launch", launch)
-    assert cli.run_sessions_command(parser().parse_args(["sessions", "continue", RID])) == 1
+    argv = ["sessions", "continue", RID, "--repo", "/fixture/repo", "--workspace", "/fixture/new"]
+    assert cli.run_sessions_command(parser().parse_args(argv)) == 1
     prepare.assert_not_called()
     launch.assert_not_called()
     api.prepare_continuation.assert_not_called()
@@ -617,7 +618,8 @@ def test_pull_does_not_launch(snapshot: SessionSnapshot, monkeypatch: pytest.Mon
     )
     launch = Mock()
     monkeypatch.setattr(cli, "_launch", launch)
-    assert cli.run_sessions_command(parser().parse_args(["sessions", "pull", RID])) == 0
+    argv = ["sessions", "pull", RID, "--repo", "/fixture/repo", "--workspace", "/fixture/new"]
+    assert cli.run_sessions_command(parser().parse_args(argv)) == 0
     launch.assert_not_called()
 
 
@@ -1371,3 +1373,48 @@ def test_confirmation_prompt_shows_the_recorded_permission_mode(
 def test_pull_and_continue_accept_a_scratch_dir_flag() -> None:
     args = parser().parse_args(["sessions", "continue", RID, "--scratch-dir", "/new/scratch"])
     assert args.scratch_dir == Path("/new/scratch")
+
+
+@pytest.mark.parametrize(
+    ("no_repository", "argv", "code"),
+    [
+        (True, ["--repo", "/r"], "no_repository_state"),
+        (False, [], "invalid_arguments"),
+        (False, ["--repo", "/r", "--workspace", "/w", "--scratch-dir", "/s"], "invalid_arguments"),
+    ],
+)
+def test_wrong_destination_arguments_fail_before_pull_confirmation_or_audit(
+    snapshot: SessionSnapshot,
+    no_repo: SessionSnapshot,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture,
+    no_repository: bool,
+    argv: list[str],
+    code: str,
+) -> None:
+    api = Mock()
+    api.__enter__ = Mock(return_value=api)
+    api.__exit__ = Mock(return_value=None)
+    api.show_session.return_value = record_for(no_repo if no_repository else snapshot)
+    monkeypatch.setattr(cli, "SessionClient", Mock(return_value=api))
+    confirm = Mock()
+    monkeypatch.setattr(cli, "_confirm", confirm)
+    args = parser().parse_args(["sessions", "continue", RID, "--yes", *argv])
+    assert cli.run_sessions_command(args) == 1
+    api.pull_snapshot.assert_not_called()
+    api.prepare_continuation.assert_not_called()
+    confirm.assert_not_called()
+    assert client.SessionClientError(code).args[0] in capsys.readouterr().err
+
+
+def test_failed_restore_removes_only_the_scratch_directory_it_created(
+    no_repo: SessionSnapshot, provider_module: ModuleType, tmp_path: Path
+) -> None:
+    scratch = tmp_path / "scratch"
+    provider_module.import_native_snapshot = Mock(side_effect=SnapshotError("unsafe_path"))
+    args = argparse.Namespace(
+        repo=None, workspace=None, native_root=tmp_path / "n", scratch_dir=scratch
+    )
+    with pytest.raises(SnapshotError):
+        cli._prepare_local(no_repo, args)
+    assert not scratch.exists()

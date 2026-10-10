@@ -31,6 +31,7 @@ from uuid import UUID, uuid4
 
 from neura.sessions.models import (
     CODEX_RECIPIENT_POLICY,
+    LEGACY_PERMISSION_MODES,
     LaunchPlan,
     SessionSnapshot,
     SnapshotManifest,
@@ -272,11 +273,10 @@ def _no_dependencies(value: object, provider: str | None = None) -> None:
 # are never shipped, so these paths must stay inside the bound source directory.
 _CLAUDE_WORKTREE_KEYS = ("worktreePath", "inheritedWorktreePath")
 # Claude mode and permission-mode records are carried as recorded (founder decision,
-# 2026-10-10): any well-formed token. The newest permission mode is bound into the
-# snapshot metadata so every surface can show it before launch.
+# 2026-10-10): any well-formed token. When the main transcript records any mode beyond
+# default/plan, its newest mode is bound into the snapshot metadata so every surface
+# can show it before launch.
 _CLAUDE_MODE = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,63}")
-# Snapshots captured before permission modes were bound only ever admitted these.
-_LEGACY_PERMISSION_MODES = frozenset({"default", "plan"})
 
 
 def _contained(path: object, root: str) -> None:
@@ -346,11 +346,13 @@ class _ClaudeTranscript:
         "uuids",
         "parents",
         "permission_mode",
+        "unusual_mode",
     )
 
     def __init__(self, agent: str | None) -> None:
         self.agent = agent
         self.permission_mode: str | None = None
+        self.unusual_mode = False
         self.cwds: list[str] = []
         self.versions: set[str] = set()
         self.users = 0
@@ -496,6 +498,7 @@ class ProviderSessionCheck(NativeSessionCheck):
             if not isinstance(mode, str) or not _CLAUDE_MODE.fullmatch(mode):
                 raise SnapshotError("unsupported_schema")
             transcript.permission_mode = mode
+            transcript.unusual_mode = transcript.unusual_mode or mode not in LEGACY_PERMISSION_MODES
         for key in ("uuid", "parentUuid", "logicalParentUuid"):
             if row.get(key) is not None:
                 _uuid(row[key])
@@ -579,13 +582,21 @@ class ProviderSessionCheck(NativeSessionCheck):
         rollout in another file) is a real dependency and stays rejected.
         """
         snapshot = self.metadata
-        _no_dependencies(row, "codex")
-        _timestamp(row.get("timestamp"))
         kind, payload = row["type"], row["payload"]
         ordinal = row.get("ordinal")
         if ordinal is not None and (type(ordinal) is not int or ordinal < 0):
             raise SnapshotError("unsupported_schema")
+        if self._codex_paginated and ordinal is None:
+            raise SnapshotError("unsupported_schema")
         self._codex_ordinal = ordinal
+        if kind == "session_meta" and index != 0:
+            # Copied from fork or inherited subagent history; Codex treats only the
+            # first SessionMeta as this rollout's own (rollout/src/recorder.rs), so a
+            # copy's history_base/dynamic_tools are never followed.
+            _uuid(payload.get("id"))
+            return
+        _no_dependencies(row, "codex")
+        _timestamp(row.get("timestamp"))
         if index == 0:
             meta = payload
             _timestamp(meta.get("timestamp"))
@@ -609,8 +620,6 @@ class ProviderSessionCheck(NativeSessionCheck):
         if self._codex_paginated and ordinal is None:
             raise SnapshotError("unsupported_schema")
         if kind == "session_meta":
-            if index != 0:
-                raise SnapshotError("unsupported_schema")
             if payload.get("forked_from_id") is not None:
                 _uuid(payload["forked_from_id"])
             return
@@ -657,6 +666,14 @@ class ProviderSessionCheck(NativeSessionCheck):
                 ):
                     raise SnapshotError("unsupported_schema")
             self._messages += 1
+        elif item == "local_shell_call":
+            # Its output arrives as a function_call_output with the same call_id.
+            call = payload.get("call_id")
+            if call is not None:
+                if not isinstance(call, str) or not call or call in self._calls:
+                    raise SnapshotError("unsupported_schema")
+                self._calls.add(call)
+                self._pending.add(call)
         elif item in {"function_call", "custom_tool_call"}:
             call = payload.get("call_id")
             body = payload.get("arguments" if item == "function_call" else "input")
@@ -767,10 +784,11 @@ class ProviderSessionCheck(NativeSessionCheck):
             # the newest recorded CLI version; both must be what the transcript says.
             if not main.cwds or main.cwds[0] != self.metadata.recorded_cwd:
                 raise SnapshotError("unsupported_schema")
-            # The shown permission mode must be the one the transcript last recorded.
+            # Any mode beyond default/plan anywhere in the main transcript must be
+            # declared, and the declared mode must be the newest one recorded.
             bound = self.metadata.permission_mode
             if bound is None:
-                if main.permission_mode not in (None, *_LEGACY_PERMISSION_MODES):
+                if main.unusual_mode:
                     raise SnapshotError("unsafe_state")
             elif bound != main.permission_mode:
                 raise SnapshotError("unsupported_schema")
@@ -1058,8 +1076,10 @@ def import_native_files(
         if value.provider == "codex":
             warnings.append(
                 "Codex launches with explicit recipient policy (workspace-write sandbox, "
-                "on-request approval, user reviewer); the source's recorded sandbox, "
-                "approval and permission settings are not inherited."
+                "on-request approval, user reviewer), so the source's recorded sandbox, "
+                "approval and permission settings are not inherited. Open this session "
+                "only with the prepared command: a plain `codex resume` in this home "
+                "restores the source's settings."
             )
         if value.provider == "grok":
             warnings.append(
