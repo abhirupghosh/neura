@@ -58,8 +58,11 @@ def wrap_data_key(data_key: bytes, *, key: str | None = None) -> bytes:
 
 
 def unwrap_data_key(wrapped: bytes, *, key: str | None = None) -> bytes:
+    # A missing/invalid root key is a configuration error (encryption_unavailable),
+    # never a verdict on the stored ciphertext.
+    cipher = _cipher(key)
     try:
-        data_key = _cipher(key).decrypt(bytes(wrapped))
+        data_key = cipher.decrypt(bytes(wrapped))
     except (InvalidToken, TypeError, ValueError):
         raise SnapshotError("invalid_ciphertext") from None
     if len(data_key) != DATA_KEY_BYTES:

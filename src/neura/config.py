@@ -359,6 +359,12 @@ class Settings(BaseSettings):
     # Optional dedicated bucket for version-two native-session ciphertext objects;
     # empty reuses R2_BUCKET under the employee-sessions/ prefix.
     SESSION_STATE_BUCKET: str = ""
+    # Kill switch for the worker cron jobs that delete abandoned/orphaned objects under
+    # employee-sessions/ (never objects referenced by a snapshot row).
+    SESSION_OBJECT_CLEANUP_ENABLED: bool = True
+    # Version-two finalize runs as an arq worker job (the worker then needs
+    # SESSION_STATE_ENCRYPTION_KEY and R2 credentials); False finishes it in-request.
+    SESSION_FINALIZE_ASYNC: bool = True
 
     # Devin
     DEVIN_TOKEN_ENCRYPTION_KEY: str = ""  # Fernet key for encrypting Devin API keys

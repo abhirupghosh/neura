@@ -39,6 +39,7 @@ from neura.sessions.models import (
 from neura.sessions.repository import (
     EmployeeSessionRepository,
     EmployeeSessionTransportError,
+    FinalizeState,
     ObjectState,
     PendingUpload,
 )
@@ -322,6 +323,9 @@ class FakeRepo:
         self.uploads: dict[UUID, dict[str, Any]] = {}
         self.records: dict[UUID, tuple[SessionRecord, Any]] = {}
         self.audit: list[tuple[str, str]] = []
+        self.expired: list[UUID] = []
+        self.released: list[tuple[UUID, str]] = []
+        self.claims: list[UUID] = []
 
     async def is_verified_employee(self, actor: str, domain: str) -> bool:
         return True
@@ -368,7 +372,7 @@ class FakeRepo:
 
     async def finalize_upload(self, actor, upload_id, *, domain):
         row = self.uploads.get(upload_id)
-        if row is None or row["owner"] != actor:
+        if row is None or row["owner"] != actor or row["status"] != "finalizing":
             return None
         if len(row["verified"]) != len(row["artifacts"]):
             raise EmployeeSessionTransportError
@@ -382,6 +386,7 @@ class FakeRepo:
         state = ObjectState(upload_id, actor, row["wrapped"], row["artifacts"])
         self.records[record.id] = (record, state)
         row["status"] = "finalized"
+        row["session"] = record.id
         self.audit.append(("upload", actor))
         return record
 
@@ -397,6 +402,70 @@ class FakeRepo:
     async def object_state(self, actor, session_id, *, domain):
         found = self.records.get(session_id)
         return found[1] if found and isinstance(found[1], ObjectState) else None
+
+    # -- async finalize state (mirrors repository.request_finalize & co.) ------
+
+    def _state(self, upload_id, *, dispatch=False):
+        row = self.uploads[upload_id]
+        record = self.records[row["session"]][0] if row.get("session") else None
+        return FinalizeState(upload_id, row["status"], record, row.get("error"), dispatch)
+
+    async def request_finalize(self, actor, upload_id, *, domain):
+        row = self.uploads.get(upload_id)
+        if row is None or row["owner"] != actor:
+            return None
+        if row["status"] in {"finalized", "failed"}:
+            return self._state(upload_id)
+        if row["status"] == "finalizing" and not row.get("lease_free"):
+            return self._state(upload_id)
+        if len(row["verified"]) != len(row["artifacts"]):
+            raise EmployeeSessionTransportError
+        row.update(status="finalizing", error=None, lease_free=False)
+        self.claims.append(upload_id)
+        return self._state(upload_id, dispatch=True)
+
+    async def finalize_status(self, actor, upload_id, *, domain):
+        row = self.uploads.get(upload_id)
+        if row is None or row["owner"] != actor:
+            return None
+        return self._state(upload_id)
+
+    async def find_finalizing_upload(self, owner, snapshot_id):
+        for upload_id, row in self.uploads.items():
+            if (row["owner"], row["snapshot_id"], row["status"]) == (
+                owner,
+                snapshot_id,
+                "finalizing",
+            ):
+                return upload_id
+        return None
+
+    async def load_finalizing(self, owner, upload_id):
+        row = self.uploads.get(upload_id)
+        if row is None or row["owner"] != owner or row["status"] != "finalizing":
+            return None
+        return PendingUpload(
+            id=upload_id,
+            owner_user_id=owner,
+            snapshot_id=row["snapshot_id"],
+            metadata=row["metadata"],
+            repository_identity=None,
+            artifacts=row["artifacts"],
+            wrapped_data_key=row["wrapped"],
+            verified=frozenset(row["verified"]),
+        )
+
+    async def release_finalize(self, owner, upload_id, code):
+        row = self.uploads[upload_id]
+        if row["status"] == "finalizing":
+            row.update(status="pending", error=code)
+            self.released.append((upload_id, code))
+
+    async def fail_finalize(self, owner, upload_id, code):
+        row = self.uploads[upload_id]
+        if row["status"] in {"pending", "finalizing"}:
+            row.update(status="failed", error=code)
+            self.expired.append(upload_id)
 
 
 @pytest.fixture
@@ -457,7 +526,9 @@ def http_bridge(service: EmployeeSessionService, actor: str, tamper: dict | None
             if parts[:2] == ["v2", "uploads"] and parts[-1] == "complete":
                 return encode(call(service.complete_artifact(actor, parts[2], int(parts[4]))))
             if parts[:2] == ["v2", "uploads"] and parts[-1] == "finalize":
-                return encode(call(service.finalize_upload(actor, parts[2])))
+                if request.method == "GET":
+                    return encode(call(service.finalize_status(actor, parts[2])))
+                return encode(call(service.request_finalize(actor, parts[2])))
             if parts[0] == "v2" and parts[-1] == "pull":
                 return encode(call(service.pull_objects(actor, parts[1])))
             if parts[0] == "v2" and parts[-1] == "download":
@@ -557,7 +628,7 @@ async def test_finalize_requires_every_artifact_verified(service) -> None:
         manifest = manifest_for({PRIMARY: primary_bytes(), tool_result(0): b"x"})
         started = await service.begin_upload(OWNER, manifest.model_dump(mode="json"))
         with pytest.raises(SessionServiceError) as caught:
-            await service.finalize_upload(OWNER, started["upload_id"])
+            await service.request_finalize(OWNER, started["upload_id"])
         assert caught.value.code == "upload_incomplete"
         with pytest.raises(SessionServiceError) as caught:
             await service.complete_artifact(OWNER, started["upload_id"], 0)
@@ -578,7 +649,8 @@ async def test_uploads_are_owner_scoped(service) -> None:
         for operation in (
             service.presign_artifact_upload(OTHER, started["upload_id"], 0),
             service.complete_artifact(OTHER, started["upload_id"], 0),
-            service.finalize_upload(OTHER, started["upload_id"]),
+            service.request_finalize(OTHER, started["upload_id"]),
+            service.finalize_status(OTHER, started["upload_id"]),
         ):
             with pytest.raises(SessionServiceError) as caught:
                 await operation
@@ -654,7 +726,17 @@ def test_object_url_rejects_plain_http_and_credentials() -> None:
 def test_repository_upload_queries_filter_by_owner() -> None:
     import inspect
 
-    for method in ("get_upload", "mark_artifact_verified", "finalize_upload"):
+    for method in (
+        "get_upload",
+        "mark_artifact_verified",
+        "finalize_upload",
+        "request_finalize",
+        "finalize_status",
+        "load_finalizing",
+        "release_finalize",
+        "fail_finalize",
+        "find_finalizing_upload",
+    ):
         source = inspect.getsource(getattr(EmployeeSessionRepository, method))
         assert "owner_user_id = %s" in source, method
 

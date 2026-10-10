@@ -53,6 +53,12 @@ DEFAULT_API_URL = "https://api.neura.abhirupghosh.com"
 MAX_RESPONSE_BYTES = 6 * 1024 * 1024
 MAX_OBJECT_ATTEMPTS = 3
 SESSION_PATH = "/api/employee/sessions"
+# Finalize runs server-side as a job; the CLI polls with bounded backoff until an
+# overall deadline sized to the snapshot (512 MiB -> about 13.5 minutes).
+FINALIZE_BASE_DEADLINE_SECONDS = 300.0
+FINALIZE_SECONDS_PER_MIB = 1.0
+FINALIZE_MAX_POLL_SECONDS = 15.0
+FINALIZE_MAX_REQUESTS = 3
 _ERRORS = {
     "invalid_api_url": "Use a credential-free HTTPS API origin without a path or query.",
     "missing_personal_token": "Set NEURA_API_TOKEN to your own personal Neura API token.",
@@ -77,7 +83,16 @@ _ERRORS = {
         "Multiple native snapshots match; select a snapshot UUID before continuing."
     ),
     "resolution_incomplete": "Native snapshot discovery exceeded its bounded page limit.",
+    "finalize_timeout": (
+        "Neura is still verifying the upload; run the command again later to resume."
+    ),
 }
+
+
+def finalize_deadline_seconds(total_bytes: int) -> float:
+    return FINALIZE_BASE_DEADLINE_SECONDS + FINALIZE_SECONDS_PER_MIB * max(0, total_bytes) / (
+        1024 * 1024
+    )
 
 
 class SessionClientError(ValueError):
@@ -545,8 +560,20 @@ class SessionClient:
                 record = _record(payload["record"])
                 self._check_object_record(record, manifest)
                 return record
-            if status != "pending":
+            if status == "finalizing":
+                resumed = session_uuid(payload["upload_id"])
+            elif status != "pending":
                 raise ValueError
+            else:
+                resumed = None
+        except (KeyError, TypeError, ValueError, AttributeError):
+            raise SessionClientError("invalid_response") from None
+        total = sum(ref.size_bytes for ref in manifest.artifacts)
+        if resumed is not None:
+            record = self._finalize(resumed, total)
+            self._check_object_record(record, manifest)
+            return record
+        try:
             upload_id = session_uuid(payload["upload_id"])
             data_key = decode_data_key(payload["data_key"])
             artifacts = payload["artifacts"]
@@ -595,9 +622,46 @@ class SessionClient:
                     raise SessionClientError("invalid_response")
 
             self._retrying(send)
-        record = _record(self._request("POST", f"{SESSION_PATH}/v2/uploads/{upload_id}/finalize"))
+        record = self._finalize(upload_id, total)
         self._check_object_record(record, manifest)
         return record
+
+    def _finalize(self, upload_id: str, total_bytes: int) -> SessionRecord:
+        """Request finalize and poll its status; safe to repeat (server-side idempotent)."""
+        path = f"{SESSION_PATH}/v2/uploads/{upload_id}/finalize"
+        deadline = time.monotonic() + finalize_deadline_seconds(total_bytes)
+        payload = self._retrying(lambda: self._request("POST", path))
+        requests, delay = 1, 1.0
+        while True:
+            try:
+                status = payload["status"]
+                if payload["upload_id"] != upload_id:
+                    raise ValueError
+                if status == "finalized":
+                    return _record(payload["record"])
+                if status == "failed":
+                    code = payload["code"]
+                    if isinstance(code, str) and SnapshotError(code).code == code:
+                        raise SnapshotError(code)
+                    raise SessionClientError("request_failed")
+                if status not in {"pending", "finalizing"}:
+                    raise ValueError
+            except (KeyError, TypeError, ValueError, AttributeError) as exc:
+                if isinstance(exc, SnapshotError | SessionClientError):
+                    raise
+                raise SessionClientError("invalid_response") from None
+            if time.monotonic() + delay > deadline:
+                raise SessionClientError("finalize_timeout")
+            time.sleep(delay)
+            delay = min(delay * 2, FINALIZE_MAX_POLL_SECONDS)
+            if status == "pending":
+                # A transient server-side failure released the claim: ask again (bounded).
+                requests += 1
+                if requests > FINALIZE_MAX_REQUESTS:
+                    raise SessionClientError("retryable_request")
+                payload = self._retrying(lambda: self._request("POST", path))
+            else:
+                payload = self._retrying(lambda: self._request("GET", path))
 
     def pull_snapshot(self, record: SessionRecord, *, spool_parent: Path | None = None) -> Any:
         """Return a validated SessionSnapshot (inline rows) or SpooledSnapshot (objects)."""

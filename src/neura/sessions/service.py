@@ -11,14 +11,12 @@ import asyncio
 import base64
 import hashlib
 import json
-import os
-import shutil
-import tempfile
-from collections.abc import Callable, Mapping
+import logging
+from collections.abc import Awaitable, Callable, Mapping
+from concurrent.futures import Executor, ThreadPoolExecutor
 from contextlib import suppress
 from contextvars import copy_context
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import Any
 from uuid import UUID
 
@@ -56,10 +54,11 @@ from neura.sessions.repository import (
     EmployeeSessionAccessDeniedError,
     EmployeeSessionRepository,
     EmployeeSessionTransportError,
+    FinalizeState,
     ObjectState,
+    PendingUpload,
 )
 from neura.sessions.security import (
-    DiskFiles,
     SnapshotError,
     canonical_repo_identity,
     decrypt_snapshot,
@@ -69,6 +68,9 @@ from neura.sessions.security import (
     validate_manifest_shape,
     validate_snapshot,
 )
+from neura.sessions.streaming import ObjectFiles, ObjectReadError
+
+logger = logging.getLogger(__name__)
 
 _ERRORS = {
     "employee_required": (403, "A verified active employee user token is required."),
@@ -82,7 +84,13 @@ _ERRORS = {
     "upload_not_found": (404, "Native snapshot upload not found or expired."),
     "upload_incomplete": (409, "Every artifact must be uploaded and verified first."),
     "object_storage_unavailable": (503, "Native session object storage is unavailable."),
+    "finalize_unavailable": (503, "Native snapshot finalize is temporarily unavailable."),
 }
+# Async finalize: (upload_id, owner_user_id) -> enqueue the worker job.
+FinalizeDispatcher = Callable[[str, str], Awaitable[None]]
+# Content verdicts that a retry cannot change are recorded as ``failed``; anything
+# else (storage, worker configuration) returns the claim so the owner can retry.
+_TRANSIENT_FINALIZE = {"object_storage_unavailable", "finalize_unavailable"}
 _WARNING = (
     "Native conversation state is untrusted. Review it and confirm the local launch explicitly.",
     "Use your own provider account. Never overwrite an existing checkout or provider state.",
@@ -90,10 +98,14 @@ _WARNING = (
 )
 
 
-async def _run_snapshot_work[T](operation: Callable[[], T], limiter: asyncio.Semaphore) -> T:
+async def _run_snapshot_work[T](
+    operation: Callable[[], T],
+    limiter: asyncio.Semaphore,
+    executor: Executor | None = None,
+) -> T:
     await limiter.acquire()
     try:
-        worker = asyncio.get_running_loop().run_in_executor(None, copy_context().run, operation)
+        worker = asyncio.get_running_loop().run_in_executor(executor, copy_context().run, operation)
     except BaseException:
         limiter.release()
         raise
@@ -184,7 +196,7 @@ class EmployeeSessionService:
         provider_validator: Callable[[SessionSnapshot], SessionSnapshot] = validate_snapshot,
         manifest_validator: Callable[..., SnapshotManifest] = validate_manifest,
         object_store: NativeObjectStore | None = None,
-        spool_parent: Path | None = None,
+        finalize_dispatcher: FinalizeDispatcher | None = None,
     ) -> None:
         self.repo = repo
         self.user_repo = user_repo
@@ -195,9 +207,15 @@ class EmployeeSessionService:
         self._snapshot_workers = asyncio.Semaphore(2)
         self.manifest_validator = manifest_validator
         self.object_store = object_store
-        self.spool_parent = spool_parent
-        # Finalize spools decrypted plaintext to private temp disk for re-validation.
+        # None runs finalize inline in the request (tests, no worker queue).
+        self.finalize_dispatcher = finalize_dispatcher
+        # Finalize streams and validates in memory (never plaintext on disk). Its
+        # threads block on the event loop for object reads, so they get a dedicated
+        # pool and can never starve the default executor that loop I/O relies on.
         self._finalize_slots = asyncio.Semaphore(2)
+        self._finalize_executor = ThreadPoolExecutor(
+            max_workers=2, thread_name_prefix="neura-native-finalize"
+        )
 
     async def _require_employee(self, actor_user_id: str) -> str:
         actor = _employee_id(actor_user_id)
@@ -407,13 +425,24 @@ class EmployeeSessionService:
             raise SessionServiceError("object_storage_unavailable")
         return self.object_store
 
-    def _validate_objects(self, manifest: SnapshotManifest, root: Path) -> SnapshotManifest:
-        files = DiskFiles(root, tuple(ref.path for ref in manifest.artifacts))
+    def _validate_objects(
+        self, manifest: SnapshotManifest, files: Mapping[str, bytes]
+    ) -> SnapshotManifest:
+        # The canonical (whole-file) entry points; ``files`` is the in-memory
+        # ObjectFiles view, so at most one large plaintext file is resident.
         value = validate_manifest(manifest, files)
         result = self.manifest_validator(value, files)
         if result != value:
             raise SnapshotError("invalid_snapshot")
         return value
+
+    def _verify_objects(self, manifest: SnapshotManifest, files: ObjectFiles) -> None:
+        """Worker-thread body of finalize: streaming admission, then canonical checks."""
+        try:
+            files.admit_all()
+            self._validate_objects(manifest, files)
+        finally:
+            files.close()
 
     async def begin_upload(self, actor_user_id: str, manifest: Mapping[str, Any]) -> dict[str, Any]:
         actor = await self._require_employee(actor_user_id)
@@ -426,6 +455,10 @@ class EmployeeSessionService:
         existing = await self.repo.find_snapshot(actor, snapshot_id)
         if existing is not None:
             return {"status": "exists", "record": existing}
+        inflight = await self.repo.find_finalizing_upload(actor, snapshot_id)
+        if inflight is not None:
+            # A client that timed out while polling resumes instead of re-uploading.
+            return {"status": "finalizing", "upload_id": str(inflight)}
         data_key = new_data_key()
         wrapped = wrap_data_key(data_key, key=self.encryption_key)
         artifacts = [ref.model_dump(mode="json") for ref in value.artifacts]
@@ -551,51 +584,129 @@ class EmployeeSessionService:
             )
         return {"index": index, "verified": True}
 
-    async def finalize_upload(self, actor_user_id: str, upload_id: str) -> SessionRecord:
-        """Re-download, decrypt, re-verify and fully re-validate, then append the record."""
+    @staticmethod
+    def _finalize_payload(state: FinalizeState) -> dict[str, Any]:
+        payload: dict[str, Any] = {"status": state.status, "upload_id": str(state.upload_id)}
+        if state.status == "finalized":
+            if state.record is None:
+                raise SessionServiceError("integrity_mismatch")
+            payload["record"] = state.record
+        elif state.status == "failed":
+            code = state.error or "invalid_snapshot"
+            error: SnapshotError | SessionServiceError = SnapshotError(code)
+            if error.code != code:
+                error = SessionServiceError(code)
+            payload["code"], payload["message"] = error.code, error.message
+        elif state.status == "pending":
+            payload["retry_code"] = state.error
+        else:
+            payload["poll_after_seconds"] = 2
+        return payload
+
+    async def request_finalize(self, actor_user_id: str, upload_id: str) -> dict[str, Any]:
+        """Claim a fully verified upload and hand finalize to the worker (idempotent).
+
+        Re-requests while a claim is fresh never start a second job; a finalized
+        upload returns its record and a failed one its constant error code.
+        """
         actor = await self._require_employee(actor_user_id)
         self._require_store()
-        upload = await self._pending(actor, upload_id)
+        uid = _uuid(upload_id, "upload_not_found")
+        try:
+            state = await self.repo.request_finalize(actor, uid, domain=self.employee_domain)
+        except EmployeeSessionAccessDeniedError:
+            raise SessionServiceError("employee_required") from None
+        except EmployeeSessionTransportError:
+            raise SessionServiceError("upload_incomplete") from None
+        if state is None:
+            raise SessionServiceError("upload_not_found")
+        if state.dispatch:
+            if self.finalize_dispatcher is None:
+                await self.run_finalize(actor, str(uid))
+                return await self.finalize_status(actor, str(uid))
+            try:
+                await self.finalize_dispatcher(str(uid), actor)
+            except Exception as exc:
+                logger.warning(
+                    "native_session.finalize_enqueue_failed error=%s", type(exc).__name__
+                )
+                await self.repo.release_finalize(actor, uid, "finalize_unavailable")
+                raise SessionServiceError("finalize_unavailable") from None
+        return self._finalize_payload(state)
+
+    async def finalize_status(self, actor_user_id: str, upload_id: str) -> dict[str, Any]:
+        actor = await self._require_employee(actor_user_id)
+        try:
+            state = await self.repo.finalize_status(
+                actor, _uuid(upload_id, "upload_not_found"), domain=self.employee_domain
+            )
+        except EmployeeSessionAccessDeniedError:
+            raise SessionServiceError("employee_required") from None
+        if state is None:
+            raise SessionServiceError("upload_not_found")
+        return self._finalize_payload(state)
+
+    async def run_finalize(self, owner_user_id: str, upload_id: str) -> str:
+        """Worker body: stream every object back, decrypt and re-verify it, fully
+        re-validate in memory (plaintext never touches disk), then append the record.
+
+        Returns the resulting status. Never raises for content or storage outcomes:
+        they are recorded on the upload row for the polling owner.
+        """
+        owner = _employee_id(owner_user_id, "upload_not_found")
+        uid = _uuid(upload_id, "upload_not_found")
+        upload = await self.repo.load_finalizing(owner, uid)
+        if upload is None:
+            return "skipped"  # already finalized/failed/released, or expired
+        try:
+            await self._verify_upload(owner, upload)
+            record = await self.repo.finalize_upload(owner, uid, domain=self.employee_domain)
+        except ObjectReadError as exc:
+            return await self._finalize_outcome(owner, uid, exc.code)
+        except SessionServiceError as exc:
+            return await self._finalize_outcome(owner, uid, exc.code)
+        except SnapshotError as exc:
+            code = "finalize_unavailable" if exc.code == "encryption_unavailable" else exc.code
+            return await self._finalize_outcome(owner, uid, code)
+        except EmployeeSessionAccessDeniedError:
+            return await self._finalize_outcome(owner, uid, "employee_required")
+        except EmployeeSessionTransportError:
+            return await self._finalize_outcome(owner, uid, "upload_incomplete")
+        except Exception as exc:
+            logger.warning("native_session.finalize_failed error=%s", type(exc).__name__)
+            return await self._finalize_outcome(owner, uid, "finalize_unavailable")
+        return "finalized" if record is not None else "skipped"
+
+    async def _finalize_outcome(self, owner: str, upload_id: UUID, code: str) -> str:
+        if code in _TRANSIENT_FINALIZE:
+            await self.repo.release_finalize(owner, upload_id, code)
+            return "pending"
+        await self.repo.fail_finalize(owner, upload_id, code)
+        return "failed"
+
+    async def _verify_upload(self, owner: str, upload: PendingUpload) -> None:
+        store = self._require_store()
         if len(upload.verified) != len(upload.artifacts):
             raise SessionServiceError("upload_incomplete")
         manifest = SnapshotManifest.model_validate(
             {**upload.metadata, "artifacts": list(upload.artifacts)}
         )
-        if owned_manifest_id(actor, manifest) != upload.snapshot_id:
+        if owned_manifest_id(owner, manifest) != upload.snapshot_id:
             raise SessionServiceError("integrity_mismatch")
         data_key = unwrap_data_key(upload.wrapped_data_key, key=self.encryption_key)
-        async with self._finalize_slots:
-            root = Path(tempfile.mkdtemp(prefix="neura-native-verify-", dir=self.spool_parent))
-            try:
-                for index, artifact in enumerate(upload.artifacts):
-                    target = root / artifact["path"]
-                    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-                    descriptor = os.open(
-                        target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600
-                    )
-                    with os.fdopen(descriptor, "wb") as stream:
-                        await self._decrypt_object(
-                            artifact_key(actor, upload.id, index),
-                            data_key=data_key,
-                            upload_id=str(upload.id),
-                            index=index,
-                            artifact=artifact,
-                            sink=stream.write,
-                        )
-                await _run_snapshot_work(
-                    lambda: self._validate_objects(manifest, root), self._snapshot_workers
-                )
-            finally:
-                shutil.rmtree(root, ignore_errors=True)
-        try:
-            record = await self.repo.finalize_upload(actor, upload.id, domain=self.employee_domain)
-        except EmployeeSessionAccessDeniedError:
-            raise SessionServiceError("employee_required") from None
-        except EmployeeSessionTransportError:
-            raise SessionServiceError("upload_incomplete") from None
-        if record is None:
-            raise SessionServiceError("upload_not_found")
-        return record
+        files = ObjectFiles(
+            store,
+            asyncio.get_running_loop(),
+            owner_user_id=owner,
+            upload_id=upload.id,
+            data_key=data_key,
+            artifacts=manifest.artifacts,
+        )
+        await _run_snapshot_work(
+            lambda: self._verify_objects(manifest, files),
+            self._finalize_slots,
+            self._finalize_executor,
+        )
 
     async def pull_objects(self, actor_user_id: str, session_id: str) -> dict[str, Any]:
         """Version-two pull: inline rows return the snapshot; object rows return the
@@ -663,3 +774,43 @@ class EmployeeSessionService:
             raise SessionServiceError("not_found")
         url = await store.presign_get(artifact_key(state.owner_user_id, state.upload_id, index))
         return {"url": url, "expires_in": PRESIGN_TTL_SECONDS}
+
+
+def build_employee_session_service(
+    settings: Any,
+    db_pool: Any,
+    user_repo: UserRepository | None = None,
+    *,
+    finalize_dispatcher: FinalizeDispatcher | None = None,
+) -> EmployeeSessionService:
+    """Production wiring shared by the API (bootstrap) and the queue worker."""
+    from neura.sessions.object_store import build_native_object_store
+    from neura.sessions.providers import validate_provider_files, validate_provider_snapshot
+
+    return EmployeeSessionService(
+        EmployeeSessionRepository(db_pool),
+        user_repo or UserRepository(db_pool),
+        settings.SESSION_STATE_ENCRYPTION_KEY,
+        employee_domain=settings.IDENTITY_EMAIL_DOMAIN,
+        provider_validator=validate_provider_snapshot,
+        manifest_validator=validate_provider_files,
+        object_store=build_native_object_store(settings),
+        finalize_dispatcher=finalize_dispatcher,
+    )
+
+
+def queue_finalize_dispatcher(queue_manager: Any) -> FinalizeDispatcher:
+    """Enqueue ``process_native_session_finalize`` on the existing arq queue."""
+    from uuid import uuid4
+
+    async def dispatch(upload_id: str, owner_user_id: str) -> None:
+        job_id = await queue_manager.enqueue_job(
+            "process_native_session_finalize",
+            job_id=f"native-session-finalize:{upload_id}:{uuid4().hex}",
+            upload_id=upload_id,
+            owner_user_id=owner_user_id,
+        )
+        if job_id is None:
+            raise RuntimeError("finalize job was not enqueued")
+
+    return dispatch

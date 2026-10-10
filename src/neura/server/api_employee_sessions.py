@@ -12,6 +12,8 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import JSONResponse
 
 from neura.server.api_auth import (
     api_auth_dependency,
@@ -250,12 +252,25 @@ async def complete_object_upload(
     return await _invoke(actor, lambda: service.complete_artifact(actor, upload_id, position))
 
 
-@employee_sessions_router.post("/v2/uploads/{upload_id}/finalize", response_model=SessionRecord)
+@employee_sessions_router.post("/v2/uploads/{upload_id}/finalize")
 async def finalize_object_upload(
     request: Request, upload_id: str, actor: str = Depends(_actor)
 ) -> Any:
+    """Idempotent finalize request: 202 while the worker verifies, 200 with the outcome."""
     service = _service(request)
-    return await _invoke(actor, lambda: service.finalize_upload(actor, upload_id))
+    payload = await _invoke(actor, lambda: service.request_finalize(actor, upload_id))
+    return JSONResponse(
+        jsonable_encoder(payload), status_code=202 if payload["status"] == "finalizing" else 200
+    )
+
+
+@employee_sessions_router.get("/v2/uploads/{upload_id}/finalize")
+async def finalize_object_status(
+    request: Request, upload_id: str, actor: str = Depends(_actor)
+) -> Any:
+    """Owner-only finalize progress: pending, finalizing, finalized (+record) or failed."""
+    service = _service(request)
+    return await _invoke(actor, lambda: service.finalize_status(actor, upload_id))
 
 
 @employee_sessions_router.post("/v2/{session_id}/pull")

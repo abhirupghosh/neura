@@ -328,22 +328,22 @@ def create_app_context(settings: Settings) -> AppContext:
             user_repo = UserRepository(db_pool)
             user_api_token_repo = UserApiTokenRepository(db_pool)
 
-            from neura.sessions.object_store import build_native_object_store
-            from neura.sessions.providers import (
-                validate_provider_files,
-                validate_provider_snapshot,
+            from neura.sessions.service import (
+                build_employee_session_service,
+                queue_finalize_dispatcher,
             )
-            from neura.sessions.repository import EmployeeSessionRepository
-            from neura.sessions.service import EmployeeSessionService
 
-            employee_sessions_service = EmployeeSessionService(
-                EmployeeSessionRepository(db_pool),
+            # Version-two finalize runs in the arq worker; the kill switch falls
+            # back to finishing inside the request.
+            employee_sessions_service = build_employee_session_service(
+                settings,
+                db_pool,
                 user_repo,
-                settings.SESSION_STATE_ENCRYPTION_KEY,
-                employee_domain=settings.IDENTITY_EMAIL_DOMAIN,
-                provider_validator=validate_provider_snapshot,
-                manifest_validator=validate_provider_files,
-                object_store=build_native_object_store(settings),
+                finalize_dispatcher=(
+                    queue_finalize_dispatcher(queue_manager)
+                    if settings.SESSION_FINALIZE_ASYNC
+                    else None
+                ),
             )
 
             project_repo = ProjectRepository(db_pool)
