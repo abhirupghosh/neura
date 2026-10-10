@@ -59,6 +59,8 @@ from neura.sessions.repository import (
     PendingUpload,
 )
 from neura.sessions.security import (
+    CheckFactory,
+    NativeSessionCheck,
     SnapshotError,
     canonical_repo_identity,
     decrypt_snapshot,
@@ -194,7 +196,7 @@ class EmployeeSessionService:
         *,
         employee_domain: str = "abhirupghosh.com",
         provider_validator: Callable[[SessionSnapshot], SessionSnapshot] = validate_snapshot,
-        manifest_validator: Callable[..., SnapshotManifest] = validate_manifest,
+        manifest_checker: CheckFactory = NativeSessionCheck,
         object_store: NativeObjectStore | None = None,
         finalize_dispatcher: FinalizeDispatcher | None = None,
     ) -> None:
@@ -205,7 +207,9 @@ class EmployeeSessionService:
         self.employee_domain = employee_domain.strip().lower()
         self.provider_validator = provider_validator
         self._snapshot_workers = asyncio.Semaphore(2)
-        self.manifest_validator = manifest_validator
+        # Streaming per-record validator for version-two finalize; production wires
+        # providers.ProviderSessionCheck (security + provider depth in one pass).
+        self.manifest_checker = manifest_checker
         self.object_store = object_store
         # None runs finalize inline in the request (tests, no worker queue).
         self.finalize_dispatcher = finalize_dispatcher
@@ -425,23 +429,16 @@ class EmployeeSessionService:
             raise SessionServiceError("object_storage_unavailable")
         return self.object_store
 
-    def _validate_objects(
-        self, manifest: SnapshotManifest, files: Mapping[str, bytes]
-    ) -> SnapshotManifest:
-        # The canonical (whole-file) entry points; ``files`` is the in-memory
-        # ObjectFiles view, so at most one large plaintext file is resident.
-        value = validate_manifest(manifest, files)
-        result = self.manifest_validator(value, files)
-        if result != value:
-            raise SnapshotError("invalid_snapshot")
-        return value
-
     def _verify_objects(self, manifest: SnapshotManifest, files: ObjectFiles) -> None:
-        """Worker-thread body of finalize: streaming admission, then canonical checks."""
+        """Worker-thread body of finalize: one streaming pass per object.
+
+        The canonical entry point hashes every decrypted chunk and feeds it to the
+        streaming checker record by record; nothing holds a whole artifact.
+        """
         try:
-            files.admit_all()
-            self._validate_objects(manifest, files)
+            validate_manifest(manifest, files, checker=self.manifest_checker)
         finally:
+            # Closes any object stream a failing validator left open, on this thread.
             files.close()
 
     async def begin_upload(self, actor_user_id: str, manifest: Mapping[str, Any]) -> dict[str, Any]:
@@ -785,7 +782,7 @@ def build_employee_session_service(
 ) -> EmployeeSessionService:
     """Production wiring shared by the API (bootstrap) and the queue worker."""
     from neura.sessions.object_store import build_native_object_store
-    from neura.sessions.providers import validate_provider_files, validate_provider_snapshot
+    from neura.sessions.providers import ProviderSessionCheck, validate_provider_snapshot
 
     return EmployeeSessionService(
         EmployeeSessionRepository(db_pool),
@@ -793,7 +790,7 @@ def build_employee_session_service(
         settings.SESSION_STATE_ENCRYPTION_KEY,
         employee_domain=settings.IDENTITY_EMAIL_DOMAIN,
         provider_validator=validate_provider_snapshot,
-        manifest_validator=validate_provider_files,
+        manifest_checker=ProviderSessionCheck,
         object_store=build_native_object_store(settings),
         finalize_dispatcher=finalize_dispatcher,
     )

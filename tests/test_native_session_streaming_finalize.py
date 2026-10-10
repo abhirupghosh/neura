@@ -1,8 +1,9 @@
 """Streaming, asynchronous finalize of version-two native snapshots.
 
-Plaintext never touches disk, the streaming pass is bounded, the canonical validators
-still decide, storage trouble is never mistaken for bad content, and finalize is an
-idempotent claim + job + poll. Synthetic fixtures only; in-memory repository/store.
+Plaintext never touches disk, each object is streamed once through the canonical
+streaming validator with bounded memory, storage trouble is never mistaken for bad
+content, and finalize is an idempotent claim + job + poll. Synthetic fixtures only;
+in-memory repository/store.
 """
 
 from __future__ import annotations
@@ -28,12 +29,17 @@ from neura.queue.jobs.native_session_finalize import (
 )
 from neura.server.mcp_auth import current_scope_var
 from neura.sessions import client as client_module
-from neura.sessions import envelope, streaming
+from neura.sessions import envelope
 from neura.sessions.object_store import artifact_key
 from neura.sessions.repository import FINALIZE_LEASE_SECONDS
-from neura.sessions.security import SnapshotError, _json, validate_manifest
+from neura.sessions.security import (
+    MAX_RECORD_BYTES,
+    NativeSessionCheck,
+    SnapshotError,
+    validate_manifest,
+)
 from neura.sessions.service import EmployeeSessionService, SessionServiceError
-from neura.sessions.streaming import ObjectFiles, RecordStream
+from neura.sessions.streaming import ObjectFiles
 from tests.test_native_session_object_transport import (
     OWNER,
     PRIMARY,
@@ -56,16 +62,21 @@ class CountingStore(FakeStore):
         super().__init__()
         self.reads: list[str] = []
         self.fail_on_read: int | None = None  # 1-based read number that raises
+        self.fail_after_pieces: int | None = None  # raise after this many pieces
 
     async def iter_object(self, key: str):
         self.reads.append(key)
         if self.fail_on_read is not None and len(self.reads) == self.fail_on_read:
             raise ConnectionError("synthetic storage outage")
+        count = 0
         async for piece in super().iter_object(key):
+            if self.fail_after_pieces is not None and count == self.fail_after_pieces:
+                raise ConnectionError("synthetic storage outage mid-object")
+            count += 1
             yield piece
 
 
-def make_service(*, manifest_validator=validate_manifest, dispatcher=None):
+def make_service(*, manifest_checker=NativeSessionCheck, dispatcher=None):
     users = AsyncMock()
     users.get_by_id.side_effect = lambda user_id: SimpleNamespace(
         id=user_id, is_active=True, role="member", agent_slot=None, deleted_at=None
@@ -75,7 +86,7 @@ def make_service(*, manifest_validator=validate_manifest, dispatcher=None):
         users,
         Fernet.generate_key().decode("ascii"),
         object_store=CountingStore(),  # type: ignore[arg-type]
-        manifest_validator=manifest_validator,
+        manifest_checker=manifest_checker,
         finalize_dispatcher=dispatcher,
     )
 
@@ -125,103 +136,13 @@ async def staged(service: EmployeeSessionService, files: dict[str, bytes]) -> st
 
 
 # ---------------------------------------------------------------------------
-# RecordStream: streaming adapter over the existing per-record validator
-# ---------------------------------------------------------------------------
-
-PARITY_CASES = {
-    "valid": b'{"a":1}\n{"b":[1,2]}\n',
-    "blank_lines": b'\n{"a":1}\n\n  \n{"b":2}\n',
-    "crlf": b'{"a":1}\r\n{"b":2}\r\n',
-    "unicode_separator_splits": '{"a":1} {"b":2}\n'.encode(),
-    "missing_final_newline": b'{"a":1}\n{"b":2}',
-    "empty": b"",
-    "only_blank": b"\n\n",
-    "not_object": b"[1]\n",
-    "bad_json": b'{"a":\n',
-    "duplicate_key": b'{"a":1,"a":2}\n',
-    "non_finite": b'{"a":NaN}\n',
-    "deep_nesting": b'{"a":' + b"[" * 5000 + b"]" * 5000 + b"}\n",
-    "unsafe_state": b'{"hooks":{"x":1}}\n',
-    "invalid_utf8": b'{"a":"\xff"}\n',
-    "utf8_split_across_chunks": '{"a":"é漢字"}\n'.encode(),
-}
-
-
-def _canonical_code(data: bytes, jsonl: bool) -> str | None:
-    try:
-        _json(data, jsonl)
-    except SnapshotError as exc:
-        return exc.code
-    return None
-
-
-def _stream_code(data: bytes, path: str, step: int) -> str | None:
-    stream = RecordStream(path)
-    try:
-        for start in range(0, len(data), step):
-            stream.feed(data[start : start + step])
-        stream.finish()
-    except SnapshotError as exc:
-        return exc.code
-    return None
-
-
-@pytest.mark.parametrize("name", sorted(PARITY_CASES))
-@pytest.mark.parametrize("step", [1, 3, 7, 1 << 20])
-def test_record_stream_matches_whole_file_jsonl_verdict(name: str, step: int) -> None:
-    data = PARITY_CASES[name]
-    assert _stream_code(data, "sessions/x.jsonl", step) == _canonical_code(data, True)
-
-
-@pytest.mark.parametrize(
-    "data", [b'{"agentType":"x"}', b"[1]", b'{"a":1,"a":2}', b"{", b'{"env":{"A":"1"}}']
-)
-def test_record_stream_matches_whole_file_json_document_verdict(data: bytes) -> None:
-    assert _stream_code(data, "a/b.meta.json", 2) == _canonical_code(data, False)
-
-
-def test_record_stream_text_checks_utf8_only() -> None:
-    assert _stream_code("plain text é".encode(), "a/b.txt", 1) is None
-    assert _stream_code(b"\xc3", "a/b.txt", 1) == "unsupported_schema"
-
-
-def test_record_cap_rejects_oversized_line_without_buffering_it(monkeypatch) -> None:
-    monkeypatch.setattr(streaming, "MAX_RECORD_BYTES", MIB)
-    stream = RecordStream("sessions/x.jsonl")
-    tracemalloc.start()
-    with pytest.raises(SnapshotError) as caught:
-        for _ in range(64):  # 64 MiB with no newline
-            stream.feed(b"x" * (256 * 1024))
-    _, peak = tracemalloc.get_traced_memory()
-    tracemalloc.stop()
-    assert caught.value.code == "payload_too_large"
-    assert peak < 4 * MIB
-
-
-def test_streaming_pass_memory_is_independent_of_file_size() -> None:
-    row = (json.dumps({"type": "summary", "summary": "x" * 2000}) + "\n").encode()
-    data = row * ((32 * MIB) // len(row))
-    tracemalloc.start()
-    stream = RecordStream("sessions/x.jsonl")
-    for start in range(0, len(data), envelope.CHUNK_BYTES):
-        stream.feed(data[start : start + envelope.CHUNK_BYTES])
-    stream.finish()
-    _, peak = tracemalloc.get_traced_memory()
-    tracemalloc.stop()
-    assert peak < 4 * MIB, peak
-
-
-# ---------------------------------------------------------------------------
-# ObjectFiles: lazy, verified, in-memory mapping for the canonical validators
+# ObjectFiles: stream-only, verified view for the canonical streaming validator
 # ---------------------------------------------------------------------------
 
 
-async def test_object_files_membership_and_iteration_never_download() -> None:
-    service = make_service()
-    files = {PRIMARY: primary_bytes(), tool_result(0): b"result"}
-    upload_id = await staged(service, files)
+def object_view(service: EmployeeSessionService, upload_id: str, files: dict[str, bytes]):
     upload = service.repo.uploads[UUID(upload_id)]  # type: ignore[attr-defined]
-    view = ObjectFiles(
+    return ObjectFiles(
         service.object_store,
         asyncio.get_running_loop(),
         owner_user_id=OWNER,
@@ -229,17 +150,63 @@ async def test_object_files_membership_and_iteration_never_download() -> None:
         data_key=envelope.unwrap_data_key(upload["wrapped"], key=service.encryption_key),
         artifacts=manifest_for(files).artifacts,
     )
+
+
+async def test_object_files_membership_and_iteration_never_download() -> None:
+    service = make_service()
+    files = {PRIMARY: primary_bytes(), tool_result(0): b"result"}
+    upload_id = await staged(service, files)
+    view = object_view(service, upload_id, files)
     assert PRIMARY in view and "projects/other.jsonl" not in view and 5 not in view
     assert list(view) == list(files) and len(view) == 2
     assert service.object_store.reads == []  # type: ignore[union-attr]
-    data = await asyncio.get_running_loop().run_in_executor(None, view.__getitem__, PRIMARY)
+    data = await asyncio.get_running_loop().run_in_executor(
+        None, lambda: b"".join(view.chunks(PRIMARY))
+    )
     assert data == files[PRIMARY]
+    with pytest.raises(KeyError):
+        view.chunks("projects/other.jsonl")
     with pytest.raises(KeyError):
         view["projects/other.jsonl"]
 
 
+async def test_object_files_refuse_whole_file_reads() -> None:
+    service = make_service()
+    files = {PRIMARY: primary_bytes()}
+    upload_id = await staged(service, files)
+    view = object_view(service, upload_id, files)
+    with pytest.raises(NotImplementedError):
+        view[PRIMARY]
+    assert service.object_store.reads == []  # type: ignore[union-attr]
+
+
+async def test_object_files_close_releases_an_abandoned_stream() -> None:
+    service = make_service()
+    files = {PRIMARY: big_primary(3 * MIB)}
+    upload_id = await staged(service, files)
+    view = object_view(service, upload_id, files)
+    closed: list[bool] = []
+    real_iter = service.object_store.iter_object  # type: ignore[union-attr]
+
+    async def tracking(key: str):
+        try:
+            async for piece in real_iter(key):
+                yield piece
+        finally:
+            closed.append(True)
+
+    service.object_store.iter_object = tracking  # type: ignore[union-attr,method-assign]
+
+    def consume_one_then_close() -> None:
+        next(iter(view.chunks(PRIMARY)))
+        view.close()
+
+    await asyncio.get_running_loop().run_in_executor(None, consume_one_then_close)
+    assert closed == [True]
+
+
 # ---------------------------------------------------------------------------
-# Finalize: in memory, bounded, canonical, fail-closed, classified outcomes
+# Finalize: in memory, one streaming pass, canonical, fail-closed, classified
 # ---------------------------------------------------------------------------
 
 
@@ -268,43 +235,88 @@ async def test_finalize_never_writes_plaintext_to_disk(monkeypatch) -> None:
     assert writes == []
 
 
-async def test_finalize_downloads_each_object_a_bounded_number_of_times() -> None:
+async def test_finalize_downloads_each_object_exactly_once() -> None:
     service = make_service()
-    large = big_primary(18 * MIB)  # above the small-file pin budget
-    files = {PRIMARY: large, tool_result(0): b"small", tool_result(1): b"also small"}
+    files = {
+        PRIMARY: big_primary(18 * MIB),
+        tool_result(0): b"small",
+        tool_result(1): b"also small",
+    }
     upload_id = await staged(service, files)
     result = await service.request_finalize(OWNER, upload_id)
     assert result["status"] == "finalized"
     reads = service.object_store.reads  # type: ignore[union-attr]
-    primary_key = artifact_key(OWNER, upload_id, 0)
-    # Streaming pass + whole-file reads by the canonical validators (not cached).
-    assert reads.count(primary_key) <= 3
-    # Small files are pinned after the streaming pass: one download each.
-    for index in (1, 2):
-        assert reads.count(artifact_key(OWNER, upload_id, index)) == 1
+    assert sorted(reads) == sorted(artifact_key(OWNER, upload_id, i) for i in range(3))
 
 
-async def test_canonical_validator_receives_verified_in_memory_files() -> None:
-    seen: dict[str, bytes] = {}
+async def test_finalize_memory_is_independent_of_artifact_size() -> None:
+    peaks = []
+    for size in (8 * MIB, 32 * MIB):
+        service = make_service()
+        upload_id = await staged(service, {PRIMARY: big_primary(size)})
+        tracemalloc.start()
+        try:
+            result = await service.request_finalize(OWNER, upload_id)
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        assert result["status"] == "finalized"
+        peaks.append(peak)
+    # One ciphertext piece, one decrypted chunk and one record: a few MiB at most,
+    # and a 4x larger artifact must not raise the peak materially.
+    assert max(peaks) < 8 * MIB, peaks
+    assert peaks[1] < peaks[0] + 2 * MIB, peaks
 
-    def spy(manifest, files):
-        assert not isinstance(files, dict)  # the lazy streamed view, not a disk spool
-        seen.update({path: files[path] for path in files})
-        return validate_manifest(manifest, files)
 
-    service = make_service(manifest_validator=spy)
+async def test_finalize_streams_verified_plaintext_through_the_checker() -> None:
+    fed: dict[str, bytearray] = {}
+
+    class Spy(NativeSessionCheck):
+        def feed(self, path, chunk):
+            fed.setdefault(path, bytearray()).extend(chunk)
+            super().feed(path, chunk)
+
+    service = make_service(manifest_checker=Spy)
     files = {PRIMARY: primary_bytes(), tool_result(0): b"x"}
     upload_id = await staged(service, files)
     assert (await service.request_finalize(OWNER, upload_id))["status"] == "finalized"
-    assert seen == files
+    assert {path: bytes(data) for path, data in fed.items()} == files
 
 
-async def test_storage_outage_inside_canonical_validation_is_transient_not_content() -> None:
+async def test_checker_that_is_not_a_security_check_is_refused() -> None:
+    class Bypass:
+        def __init__(self, metadata, paths) -> None:
+            pass
+
+    service = make_service(manifest_checker=Bypass)
+    upload_id = await staged(service, {PRIMARY: primary_bytes()})
+    result = await service.request_finalize(OWNER, upload_id)
+    assert (result["status"], result["code"]) == ("failed", "invalid_snapshot")
+
+
+def test_production_wiring_uses_the_provider_streaming_check() -> None:
+    from neura.sessions.providers import ProviderSessionCheck
+    from neura.sessions.service import build_employee_session_service
+
+    settings = SimpleNamespace(SESSION_STATE_ENCRYPTION_KEY="", IDENTITY_EMAIL_DOMAIN="abhirupghosh.com")
+    service = build_employee_session_service(settings, db_pool=None, user_repo=AsyncMock())
+    assert service.manifest_checker is ProviderSessionCheck
+
+
+async def test_oversized_record_is_rejected_by_finalize() -> None:
     service = make_service()
-    files = {PRIMARY: big_primary(18 * MIB)}
+    huge = b'{"type":"summary","summary":"' + b"x" * MAX_RECORD_BYTES + b'"}\n'
+    upload_id = await staged(service, {PRIMARY: primary_bytes() + huge})
+    result = await service.request_finalize(OWNER, upload_id)
+    assert (result["status"], result["code"]) == ("failed", "payload_too_large")
+
+
+@pytest.mark.parametrize("fail_on_read", [1, 2])
+async def test_storage_outage_is_transient_not_content(fail_on_read: int) -> None:
+    service = make_service()
+    files = {PRIMARY: big_primary(2 * MIB), tool_result(0): b"x"}
     upload_id = await staged(service, files)
-    # Read 1 is the streaming pass; read 2 is the canonical validator's whole-file read.
-    service.object_store.fail_on_read = 2  # type: ignore[union-attr]
+    service.object_store.fail_on_read = fail_on_read  # type: ignore[union-attr]
     result = await service.request_finalize(OWNER, upload_id)
     assert result == {
         "status": "pending",
@@ -318,6 +330,15 @@ async def test_storage_outage_inside_canonical_validation_is_transient_not_conte
     # The owner simply asks again once storage recovers.
     service.object_store.fail_on_read = None  # type: ignore[union-attr]
     assert (await service.request_finalize(OWNER, upload_id))["status"] == "finalized"
+
+
+async def test_storage_outage_mid_object_is_transient_not_content() -> None:
+    service = make_service()
+    upload_id = await staged(service, {PRIMARY: big_primary(2 * MIB)})
+    service.object_store.fail_after_pieces = 3  # type: ignore[union-attr]
+    result = await service.request_finalize(OWNER, upload_id)
+    assert (result["status"], result["retry_code"]) == ("pending", "object_storage_unavailable")
+    assert service.repo.expired == []  # type: ignore[attr-defined]
 
 
 async def test_object_replaced_after_complete_fails_closed_and_is_retired() -> None:

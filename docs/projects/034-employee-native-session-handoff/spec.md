@@ -45,6 +45,13 @@ changelog:
 - date: '2026-10-10'
   author: claude
   change_type: updated
+  summary: 'Finalize streams each object once through the shared ProviderSessionCheck (no second whole-file pass); one 16 MiB per-record constant for capture, client and server; finalize peak 8 MiB above baseline for a 62 MiB artifact.'
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-10-10'
+  author: claude
+  change_type: updated
   summary: 'Server hardening: streaming in-memory finalize (no plaintext on disk), asynchronous finalize via the arq worker with client polling, abandoned/orphan object cleanup jobs, R2 lifecycle backstop caveat, migration 084.'
   content_changed: true
   reviewers: []
@@ -239,36 +246,31 @@ always pulls through `/v2/<id>/pull`, which serves both row kinds. Devin metadat
 snapshots stay on the inline path. The MCP `publish_native_snapshot`/`pull_native_session`
 tools remain inline (version one). Deploy the server before shipping the new CLI.
 
-Neither side holds a whole snapshot in memory: capture spools native files to a private local
-directory (one file resident at a time; JSON validation parses one file at a time), uploads and
-downloads stream 1 MiB chunks, and the server decrypts and hashes streams chunk by chunk.
+Neither side holds a whole snapshot (or a whole artifact) in memory: capture spools native
+files to a private local directory in 1 MiB chunks, validation parses one record at a time,
+uploads and downloads stream 1 MiB chunks, and the server decrypts, hashes and validates
+streams chunk by chunk.
 
-**Finalize (server, no plaintext on disk).** Two passes over object storage, in memory:
+**Finalize (server, no plaintext on disk).** One streaming pass per object, in memory
+(`sessions/streaming.py`): each ciphertext object is streamed from R2 exactly once,
+decrypted chunk by chunk (authenticated AES-256-GCM, fails closed), and handed to the
+canonical `validate_manifest` entry point with the streaming `ProviderSessionCheck`
+(security admission plus provider depth, the same checker the CLI runs at capture and
+before upload). `validate_manifest` hashes and length-checks every chunk and feeds it
+to the checker, which validates JSONL record by record and keeps only per-session state
+(Claude lineage, pending tool calls, Codex first-row `session_meta`, Grok counts); the
+decryptor also verifies length and plaintext SHA-256 at the end of each object. The
+object view refuses whole-file reads. A single record (JSONL line or whole `.json`
+document) over **16 MiB** (`security.MAX_RECORD_BYTES`, one constant shared by capture,
+client validation and finalize) is refused as `payload_too_large` before it is buffered.
+Peak is one ciphertext piece, one decrypted chunk and one record: measured on a
+synthetic Claude transcript, finalize peak RSS above baseline is 8 MiB for both a 48 MiB
+and a 62 MiB artifact (tracemalloc peak 6.9 / 7.5 MiB), down from 99 / 127 MiB with the
+earlier two-pass design over the streaming validators and 208 / 272 MiB with the
+whole-file validators. Two finalizes run per process.
 
-1. *Streaming admission* (`sessions/streaming.py`): each object is streamed from R2,
-   decrypted chunk by chunk (AES-256-GCM, fails closed), length- and SHA-256-verified, and
-   fed to a thin adapter that splits JSONL on `\n` and hands each record to the existing
-   per-record validator (`security._json`: strict UTF-8, duplicate keys, non-finite
-   numbers, nesting, object type, structural unsafe-state scan). Peak is one 1 MiB piece,
-   one chunk and one record (measured about 2 MiB for a 48 MiB transcript). A single record
-   (JSONL line or whole `.json` document) over **16 MiB** is refused as
-   `payload_too_large` before it is buffered; this is the only verdict the streaming pass
-   adds, and the CLI/daemon do not yet enforce it client-side.
-2. *Canonical validation*: the unchanged `validate_manifest` and provider
-   `validate_provider_files` entry points run over a lazy mapping that streams, decrypts
-   and re-verifies one file per access. These validators take whole files and keep
-   cross-row state (Claude `parentUuid` chains and pending tool calls, Codex first-row
-   `session_meta`, Grok message counts against `summary.json`) and have no per-record
-   entry point, so this pass genuinely holds one whole file: at most 64 MiB of plaintext
-   (plus a transient copy while assembling it) and the validators' own parse objects
-   (measured about 3x the file for JSONL), never on disk. Files totalling 16 MiB or less
-   are pinned after pass 1; larger ones are re-downloaded per validator access (at most
-   about five times for multi-file sessions; the most recent file is reused). Two
-   finalizes run per process. Once validators expose per-record state machines, pass 2
-   can be dropped and finalize becomes chunk + record bounded.
-
-Object storage failures inside either pass are reported as storage errors (never as a
-content verdict), so a transient outage never marks an upload `failed`.
+Object storage failures (including mid-object) are reported as storage errors (never as
+a content verdict), so a transient outage never marks an upload `failed`.
 
 **Object lifecycle.** Pending uploads expire after 24 hours. Worker jobs (see
 `docs/runbooks/native-session-object-cleanup.md`) reclaim objects nobody will read:
@@ -357,7 +359,8 @@ do not advertise a summary/new prompt or an incomplete snapshot as a full native
   while hashing, and every validator (`NativeSessionCheck`, `ProviderSessionCheck`) consumes
   files chunk by chunk and JSONL record by record. One record (JSONL line or JSON sidecar
   document) is capped at 16 MiB; no whole artifact is held in memory (62 MiB artifact: peak
-  RSS 404/306 MiB for Claude/Codex before, 47/44 MiB after).
+  RSS 404/306 MiB for Claude/Codex before, 47/44 MiB after). Server finalize runs the same
+  checker over the same constant (`security.MAX_RECORD_BYTES`).
 - Codex `turn_context` records (omitted whole from uploads as source policy) **accept unknown
   keys**: known keys keep their type checks and every value, including unknown ones, still
   passes the structural unsafe-state scan (hooks, MCP, environment, execution policy, backups).

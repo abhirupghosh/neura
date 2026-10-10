@@ -377,6 +377,24 @@ def test_oversized_payload_and_excess_artifacts_rejected(store: Store) -> None:
         capture_one(store.sessions()[0])
 
 
+@pytest.mark.parametrize("provider", ["claude", "codex"])
+def test_capture_enforces_the_shared_per_record_cap(store: Store, provider: str) -> None:
+    """One record over 16 MiB is refused at capture, the same cap finalize applies."""
+    from neura.sessions import security, streaming
+
+    assert capture.MAX_RECORD_BYTES is security.MAX_RECORD_BYTES == 16 * 1024 * 1024
+    assert not hasattr(streaming, "MAX_RECORD_BYTES")  # the server has no second copy
+    primary = claude(store) if provider == "claude" else codex(store)
+    huge = {"type": "summary" if provider == "claude" else "event_msg", "payload": {}}
+    huge["summary"] = "x" * security.MAX_RECORD_BYTES
+    with primary.open("ab") as out:
+        out.write((json.dumps(huge) + "\n").encode())
+    session = next(s for s in store.sessions() if s.provider == provider)
+    with pytest.raises(SnapshotError) as caught:
+        capture_one(session)
+    assert caught.value.code == "payload_too_large"
+
+
 def test_one_bad_session_does_not_block_other_valid_sessions(store: Store) -> None:
     claude(store, message={"role": "user", "content": "x", "hooks": {"after": "execute"}})
     claude(store, sid=OTHER)

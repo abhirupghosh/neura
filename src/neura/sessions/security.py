@@ -612,6 +612,9 @@ def _check_files(
     if set(files) != seen:
         raise SnapshotError("integrity_mismatch")
     check = (checker or NativeSessionCheck)(value, tuple(seen))
+    if not isinstance(check, NativeSessionCheck):
+        # A deeper checker extends security admission; it can never replace it.
+        raise SnapshotError("invalid_snapshot")
     for path, sha256, declared in listed:
         digest = hashlib.sha256()
         size = 0
