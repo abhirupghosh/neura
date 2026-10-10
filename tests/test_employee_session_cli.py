@@ -627,7 +627,7 @@ def test_pull_does_not_launch(snapshot: SessionSnapshot, monkeypatch: pytest.Mon
     "provider,argv,env_name",
     [
         ("claude", ("claude", "--resume", SID, "--fork-session"), "CLAUDE_CONFIG_DIR"),
-        ("codex", ("codex", "fork", *CODEX_RECIPIENT_POLICY, SID), "CODEX_HOME"),
+        ("codex", ("<native>/bin/codex", "fork", *CODEX_RECIPIENT_POLICY, SID), "CODEX_HOME"),
         ("grok", ("grok", "--resume", SID, "--fork-session"), "GROK_HOME"),
     ],
 )
@@ -640,6 +640,7 @@ def test_only_contract_native_fork_argv_launches_with_local_environment(
     env_name: str,
 ) -> None:
     snapshot = snapshot.model_copy(update={"provider": provider})
+    argv = tuple(part.replace("<native>", str(tmp_path / "native")) for part in argv)
     plan = LaunchPlan(
         argv=argv,
         cwd=str(tmp_path),
@@ -661,7 +662,10 @@ def test_only_contract_native_fork_argv_launches_with_local_environment(
     assert not ({"NEURA_API_TOKEN", "OPENAI_API_KEY", "GIT_CONFIG_COUNT"} & env.keys())
     assert launch.call_args.kwargs["shell"] is False
     # The recipient check also enforces the source's recorded major.minor.
-    check_version.assert_called_once_with(provider, env, snapshot.provider_version)
+    # Codex is version-checked through its launcher, the executable the plan runs.
+    check_version.assert_called_once_with(
+        provider, env, snapshot.provider_version, executable=argv[0]
+    )
 
 
 def test_exact_git_binding_and_new_native_home(
@@ -690,6 +694,36 @@ def test_exact_git_binding_and_new_native_home(
     provider_module.import_native_snapshot.assert_called_once_with(
         snapshot, provider_home=root, workspace=workspace
     )
+
+
+def test_codex_plan_must_run_through_the_new_homes_launcher(
+    snapshot: SessionSnapshot,
+    provider_module: ModuleType,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    snapshot = snapshot.model_copy(update={"provider": "codex"})
+    monkeypatch.setattr(cli, "validate_native_snapshot", lambda value: value)
+    workspace = tmp_path / "new-worktree"
+    root = tmp_path / "new-native"
+    args = argparse.Namespace(repo=tmp_path, workspace=workspace, native_root=root)
+    monkeypatch.setattr(cli, "prepare_worktree", Mock(return_value=workspace))
+
+    def plan(home: Path) -> LaunchPlan:
+        return LaunchPlan(
+            argv=(f"{home}/bin/codex", "fork", *CODEX_RECIPIENT_POLICY, SID),
+            cwd=str(workspace),
+            env={"CODEX_HOME": str(home)},
+            mode="fork",
+            warnings=("Untrusted history.",),
+            source_session_id=SID,
+        )
+
+    provider_module.import_native_snapshot = Mock(return_value=plan(root))
+    assert cli._prepare_local(snapshot, args).argv[0] == f"{root}/bin/codex"
+    provider_module.import_native_snapshot = Mock(return_value=plan(tmp_path / "elsewhere"))
+    with pytest.raises(SnapshotError):
+        cli._prepare_local(snapshot, args)
 
 
 def test_existing_and_symlink_native_destinations_rejected(tmp_path: Path) -> None:

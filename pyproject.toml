@@ -21,6 +21,8 @@ dependencies = [
     "alembic>=1.14.0",
     "sqlalchemy>=2.0.0",
     "cryptography>=41.0",
+    # Codex compresses cold rollouts to .jsonl.zst; native-session capture streams them.
+    "zstandard>=0.25.0",
     "bcrypt>=5.0.0",
     "PyJWT[crypto]>=2.8.0",
     "openai>=1.50.0",

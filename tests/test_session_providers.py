@@ -336,7 +336,7 @@ def test_second_host_native_restore_preserves_history_source_and_git(
     assert plan.mode == "fork"
     assert plan.cwd == str(repo)
     expected = (
-        ("codex", "fork", *CODEX_RECIPIENT_POLICY, SID)
+        (f"{destination}/bin/codex", "fork", *CODEX_RECIPIENT_POLICY, SID)
         if provider == "codex"
         else (provider, "--resume", SID, "--fork-session")
     )
@@ -372,11 +372,13 @@ def test_second_host_native_restore_preserves_history_source_and_git(
     if provider == "grok":
         assert any("original path mentions" in warning for warning in plan.warnings)
     assert stat.S_IMODE(destination.stat().st_mode) == 0o700
+    launcher = destination / "bin" / "codex"
     assert all(
         stat.S_IMODE(file.stat().st_mode) == 0o600
         for file in destination.rglob("*")
-        if file.is_file()
+        if file.is_file() and file != launcher
     )
+    assert launcher.exists() is (provider == "codex")
     assert value.model_dump_json() == before and snapshot_id(value) == fingerprint
     assert all(Path(path).read_bytes() == data for path, data in source_files.items())
     assert git(repo, "rev-parse", "HEAD") == binding.commit_sha
@@ -444,7 +446,8 @@ def test_codex_source_policy_records_carried_and_overridden_at_launch(
     assert validate_provider_snapshot(value) == value
     destination = tmp_path / "codex-home"
     plan = import_native_snapshot(value, repo, destination)
-    assert plan.argv == ("codex", "fork", *CODEX_RECIPIENT_POLICY, SID)
+    launcher = destination / "bin" / "codex"
+    assert plan.argv == (str(launcher), "fork", *CODEX_RECIPIENT_POLICY, SID)
     assert plan.argv[2:8] == (
         "--sandbox",
         "workspace-write",
@@ -453,22 +456,50 @@ def test_codex_source_policy_records_carried_and_overridden_at_launch(
         "-c",
         'approvals_reviewer="user"',
     )
-    assert any("not inherited" in warning for warning in plan.warnings)
+    assert any("recipient policy" in w and "bin/codex" in w for w in plan.warnings)
     restored = (destination / value.artifacts[0].path).read_bytes()
     assert restored == base64.b64decode(value.artifacts[0].data_base64)
-    # Nothing but the rollout and the generated cwd choice is written: no rules/,
-    # no source config, so approved command prefixes never become exec policy.
+    # Nothing but the rollout, the generated cwd choice and the recipient-policy
+    # launcher is written: no rules/, no source config, so approved command prefixes
+    # never become exec policy.
     assert sorted(
         str(path.relative_to(destination)) for path in destination.rglob("*") if path.is_file()
-    ) == sorted(["config.toml", value.artifacts[0].path])
+    ) == sorted(["bin/codex", "config.toml", value.artifacts[0].path])
+    assert stat.S_IMODE(launcher.stat().st_mode) == 0o500
+    assert b"approval_policy" not in (destination / "config.toml").read_bytes()
+    # The printed plan runs as is through the launcher, which pins this home and
+    # hands the real codex exactly one copy of the recipient policy.
+    real = tmp_path / "real-bin"
+    real.mkdir()
+    (real / "codex").write_text('#!/bin/sh\nprintf "%s\\n" "$CODEX_HOME" "$@"\n')
+    (real / "codex").chmod(0o700)
+    result = subprocess.run(
+        plan.argv,
+        cwd=plan.cwd,
+        env={"PATH": f"{real}:/usr/bin:/bin", "CODEX_HOME": "/source/home"},
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=True,
+    )
+    assert result.stdout.splitlines() == [str(destination), "fork", *CODEX_RECIPIENT_POLICY, SID]
 
 
 @pytest.mark.parametrize(
     "argv",
     [
-        ["codex", "fork", SID],
-        ["codex", "fork", "--sandbox", "danger-full-access", "--ask-for-approval", "never", SID],
-        ["codex", "fork", "--dangerously-bypass-approvals-and-sandbox", SID],
+        ["/recipient/native/bin/codex", "fork", SID],
+        [
+            "/recipient/native/bin/codex",
+            "fork",
+            "--sandbox",
+            "danger-full-access",
+            "--ask-for-approval",
+            "never",
+            SID,
+        ],
+        ["/recipient/native/bin/codex", "fork", "--dangerously-bypass-approvals-and-sandbox", SID],
+        ["codex", "fork", *CODEX_RECIPIENT_POLICY, SID],
     ],
 )
 def test_codex_launch_plan_requires_the_recipient_policy_flags(argv: list[str]) -> None:

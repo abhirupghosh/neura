@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from datetime import UTC, datetime, timedelta
+from pathlib import PurePosixPath
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -50,6 +51,27 @@ CODEX_RECIPIENT_POLICY = (
     "-c",
     'approvals_reviewer="user"',
 )
+# Recipient-policy launcher generated inside every isolated CODEX_HOME (relative path).
+# It pins CODEX_HOME, always injects CODEX_RECIPIENT_POLICY into `resume`/`fork`, and
+# refuses any option that could override or bypass it; the launch plan runs through it.
+CODEX_LAUNCHER = "bin/codex"
+
+
+def codex_launcher_path(codex_home: str) -> str:
+    """Absolute launcher path for an isolated CODEX_HOME.
+
+    The home must be an absolute, already-normalized directory other than ``/``, so the
+    launcher can never resolve to a system executable such as ``/bin/codex``.
+    """
+    home = PurePosixPath(codex_home)
+    if (
+        not home.is_absolute()
+        or str(home) != codex_home
+        or len(home.parts) < 2
+        or any(part in {".", ".."} or any(ord(c) < 32 for c in part) for part in home.parts)
+    ):
+        raise ValueError("isolated CODEX_HOME must be a normalized absolute directory")
+    return f"{codex_home}/{CODEX_LAUNCHER}"
 
 
 def _unset(value: object) -> bool:
@@ -230,18 +252,28 @@ class LaunchPlan(WireModel):
             if self.argv or self.cwd or self.env:
                 raise ValueError("hosted continuation does not launch a local command")
             return self
-        if not self.argv or self.argv[0] not in {"claude", "codex", "grok"}:
+        if not self.argv:
             raise ValueError("unsupported launch executable")
-        executable = self.argv[0]
-        expected = {
-            "claude": ("claude", "--resume", self.source_session_id, "--fork-session"),
-            "codex": ("codex", "fork", *CODEX_RECIPIENT_POLICY, self.source_session_id),
-            "grok": ("grok", "--resume", self.source_session_id, "--fork-session"),
-        }
-        if self.argv != expected[executable]:
-            raise ValueError("launch plan must use the provider's explicit continuation form")
         if any("\x00" in value or not value.startswith("/") for value in self.env.values()):
             raise ValueError("native state directories must be absolute local paths")
+        codex_home = self.env.get("CODEX_HOME")
+        expected = {
+            "claude": ("claude", "--resume", self.source_session_id, "--fork-session"),
+            # Codex launches only through the isolated home's recipient-policy launcher.
+            "codex": (
+                (codex_launcher_path(codex_home), "fork")
+                + CODEX_RECIPIENT_POLICY
+                + (self.source_session_id,)
+                if codex_home
+                else None
+            ),
+            "grok": ("grok", "--resume", self.source_session_id, "--fork-session"),
+        }
+        executable = next(
+            (name for name, argv in expected.items() if argv and self.argv[0] == argv[0]), None
+        )
+        if executable is None or self.argv != expected[executable]:
+            raise ValueError("launch plan must use the provider's explicit continuation form")
         if not self.cwd.startswith("/") or "\x00" in self.cwd:
             raise ValueError("launch cwd must be an absolute local path")
         return self
