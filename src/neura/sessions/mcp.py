@@ -11,9 +11,23 @@ from mcp.types import ToolAnnotations
 from pydantic import Field
 
 from neura.server.mcp_auth import MCPToolError, authorize_write_or_raise
-from neura.sessions.models import employee_user_id
+from neura.sessions.models import SessionRecord, employee_user_id
 from neura.sessions.security import SnapshotError
 from neura.sessions.service import SessionServiceError
+
+
+def _labelled(value: Any) -> Any:
+    """Add human labels (NO REPOSITORY STATE, recorded permission mode) beside records."""
+    if isinstance(value, SessionRecord):
+        return {**jsonable_encoder(value), "labels": list(value.metadata.handoff_labels())}
+    if isinstance(value, dict):
+        result = dict(value)
+        if isinstance(result.get("sessions"), list):
+            result["sessions"] = [_labelled(item) for item in result["sessions"]]
+        if isinstance(result.get("record"), SessionRecord):
+            result["labels"] = list(result["record"].metadata.handoff_labels())
+        return result
+    return value
 
 
 def register_employee_session_tools(mcp: MCPServer, context: Callable[[], Any]) -> None:
@@ -32,7 +46,8 @@ def register_employee_session_tools(mcp: MCPServer, context: Callable[[], Any]) 
                         "message": "Session storage is unavailable.",
                     }
                 }
-            return jsonable_encoder(await getattr(service, method)(actor, *args, **kwargs))
+            result = await getattr(service, method)(actor, *args, **kwargs)
+            return jsonable_encoder(_labelled(result))
         except MCPToolError as exc:
             return exc.to_response()
         except (SessionServiceError, SnapshotError) as exc:

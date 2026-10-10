@@ -7,7 +7,15 @@ from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 
 # Founder-set transfer caps (Claude p95 is ~382 files / 150 MiB, max file p95 ~19.5 MiB).
 MAX_ARTIFACT_BYTES = 64 * 1024 * 1024
@@ -23,6 +31,33 @@ Provider = Literal["claude", "codex", "grok", "devin"]
 Sha256 = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
 SessionId = Annotated[str, Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")]
 ShortText = Annotated[str, Field(min_length=1, max_length=512)]
+# Why a native session has no usable Git binding (founder decision, 2026-10-10): its
+# recorded cwd no longer exists, is not inside a Git work tree, or is a repository
+# without any commit. Such sessions upload with ``workspace`` instead of ``git``.
+NoRepositoryReason = Literal["cwd_missing", "not_a_repository", "no_commits"]
+# A Claude permission mode as recorded (default, plan, acceptEdits, bypassPermissions,
+# auto, dontAsk, ...): any well-formed token, carried as-is (founder decision).
+PermissionMode = Annotated[str, Field(max_length=64, pattern=r"^[A-Za-z][A-Za-z0-9_-]*$")]
+NO_REPOSITORY_LABEL = "NO REPOSITORY STATE"
+# Recipient policy every Codex fork launches with (founder decision, 2026-10-10). Codex
+# rollouts carry the source's approval policy, approvals reviewer and permission
+# profile (turn_context / thread_settings_applied); openai/codex rust-v0.161.0 restores
+# them on fork unless the request carries an explicit override
+# (app-server thread_processor.rs restore_approval_policy / has_permission_override),
+# and those restored values outrank config.toml. Explicit argv flags are the override.
+# Approved command prefixes are never in the rollout (they live in rules/*.rules,
+# which is never transferred).
+CODEX_RECIPIENT_POLICY = (
+    "--sandbox",
+    "workspace-write",
+    "--ask-for-approval",
+    "on-request",
+    "-c",
+    'approvals_reviewer="user"',
+)
+# Optional metadata fields added after records were already stored. Omitted from every
+# dump when unset so stored identities (snapshot hashes) and older readers are unchanged.
+_OPTIONAL_METADATA = ("workspace", "permission_mode")
 
 
 def employee_user_id(value: object) -> str:
@@ -51,12 +86,28 @@ class GitBinding(WireModel):
     source_cwd: str = Field(min_length=1, max_length=1024)
 
 
+class NoWorkspace(WireModel):
+    """The source session had no usable Git binding; nothing about its files transfers.
+
+    Continuation launches in a fresh, empty, private scratch directory, never a
+    worktree, and every surface labels it NO REPOSITORY STATE.
+    """
+
+    kind: Literal["none"]
+    reason: NoRepositoryReason
+    source_cwd: str = Field(min_length=1, max_length=1024)
+
+
 class SnapshotMetadata(WireModel):
     provider: Provider
     external_session_id: SessionId
     provider_version: ShortText
     captured_at: datetime
     git: GitBinding | None = None
+    workspace: NoWorkspace | None = None
+    # Claude only: the newest permission mode the transcript records. A recipient
+    # resuming the session may run with it (founder decision, 2026-10-10).
+    permission_mode: PermissionMode | None = None
     complete: bool = Field(strict=True)
     gaps: tuple[ShortText, ...] = Field(default=(), max_length=32)
     schema_version: Literal[1] = 1
@@ -81,9 +132,47 @@ class SnapshotMetadata(WireModel):
 
     @model_validator(mode="after")
     def _git_required(self) -> SnapshotMetadata:
-        if self.provider != "devin" and self.git is None:
-            raise ValueError("native snapshots require Git binding")
+        if self.provider == "devin":
+            if self.workspace is not None or self.permission_mode is not None:
+                raise ValueError("hosted snapshots carry no native workspace state")
+        elif (self.git is None) == (self.workspace is None):
+            raise ValueError("native snapshots require a Git binding or an explicit no-repository")
+        if self.permission_mode is not None and self.provider != "claude":
+            raise ValueError("only Claude records a permission mode")
         return self
+
+    @model_serializer(mode="wrap")
+    def _omit_unset_optional(self, handler: SerializerFunctionWrapHandler) -> dict[str, object]:
+        data = handler(self)
+        for key in _OPTIONAL_METADATA:
+            if key in data and data[key] is None:
+                del data[key]
+        return data
+
+    @property
+    def recorded_cwd(self) -> str | None:
+        """The session's recorded launch directory, with or without a Git binding."""
+        if self.git is not None:
+            return self.git.source_cwd
+        if self.workspace is not None:
+            return self.workspace.source_cwd
+        return None
+
+    def handoff_labels(self) -> tuple[str, ...]:
+        """Human-facing labels every surface shows before a continuation."""
+        labels: list[str] = []
+        if self.workspace is not None:
+            labels.append(
+                f"{NO_REPOSITORY_LABEL}: the source session had no usable Git repository "
+                f"({self.workspace.reason}); continuation starts in an empty scratch "
+                "directory and none of the original files are present."
+            )
+        if self.permission_mode is not None:
+            labels.append(
+                f"PERMISSION MODE: the source recorded Claude permission mode "
+                f"'{self.permission_mode}'; a resumed session may run with it."
+            )
+        return tuple(labels)
 
 
 class SessionSnapshot(SnapshotMetadata):
@@ -154,7 +243,7 @@ class LaunchPlan(WireModel):
         executable = self.argv[0]
         expected = {
             "claude": ("claude", "--resume", self.source_session_id, "--fork-session"),
-            "codex": ("codex", "fork", self.source_session_id),
+            "codex": ("codex", "fork", *CODEX_RECIPIENT_POLICY, self.source_session_id),
             "grok": ("grok", "--resume", self.source_session_id, "--fork-session"),
         }
         if self.argv != expected[executable]:

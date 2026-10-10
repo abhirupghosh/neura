@@ -79,6 +79,18 @@ _UNSAFE_KEYS = {
 }
 _POLICY_KEYS = {"permissionmode", "approvalpolicy", "sandboxpolicy", "sandboxmode"}
 _SAFE_POLICIES = {"default", "plan", "on-request", "untrusted", "read-only"}
+# Claude permission state is carried as recorded (founder decision, 2026-10-10): a
+# recipient resuming the session may run with the source's permission mode, which every
+# surface shows before launch. Admitted only in well-formed shapes: a mode token, and
+# the tool allow-list a slash command or skill granted (``command_permissions``).
+_PERMISSION_MODE = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,63}")
+_CLAUDE_CARRIED_KEYS = frozenset({"permissionmode", "allowedtools"})
+# Codex policy records (turn_context, thread_settings_applied, world_state) are carried
+# as recorded (founder decision, 2026-10-10) and enforced at launch instead: the fork
+# argv passes explicit recipient sandbox/approval flags, which Codex 0.161 ranks above
+# any policy it would restore from the rollout (see providers.CODEX_RECIPIENT_POLICY).
+# Their values are still structurally scanned for hooks/MCP/env/backup state.
+_CODEX_CARRIED_KEYS = frozenset(_POLICY_KEYS)
 # Record type tags. Unknown tags are carried through (providers add metadata records
 # between releases) as long as every record still passes the structural _scan_native
 # safety scan; only the known-dangerous tags below reject the session.
@@ -86,9 +98,9 @@ _RECORD_TYPE = re.compile(r"[a-z][a-z0-9_-]{0,63}")
 # Claude records that rebind the resumed session to another working directory, which
 # would bypass the recipient's fresh exact-SHA worktree.
 _CLAUDE_UNSAFE_TYPES = frozenset({"worktree-state", "relocated"})
-# Codex source-policy records: turn_context is omitted whole at capture; world_state
-# carries approved command prefixes, permissions and collaboration settings.
-_CODEX_UNSAFE_TYPES = frozenset({"turn_context", "world_state"})
+# No Codex record type is rejected wholesale: source-policy records (turn_context,
+# world_state, thread_settings_applied) are carried and overridden at launch.
+_CODEX_UNSAFE_TYPES: frozenset[str] = frozenset()
 _GROK_UPDATES = {
     "user_message_chunk",
     "agent_message_chunk",
@@ -193,12 +205,31 @@ def canonical_repo_identity(repo_url: str) -> str:
     return host.lower() + "/" + path.removesuffix(".git")
 
 
-def _scan_native(value: Any, depth: int = 0) -> None:
+def _carried(normalized: str, item: Any, provider: str | None) -> bool:
+    """Provider permission state carried as recorded instead of rejected (see above)."""
+    if provider == "codex":
+        return normalized in _CODEX_CARRIED_KEYS
+    if provider != "claude" or normalized not in _CLAUDE_CARRIED_KEYS:
+        return False
+    if normalized == "permissionmode":
+        return isinstance(item, str) and _PERMISSION_MODE.fullmatch(item) is not None
+    return isinstance(item, list) and all(
+        isinstance(tool, str) and 0 < len(tool) <= 1024 for tool in item
+    )
+
+
+def _scan_native(value: Any, depth: int = 0, *, provider: str | None = None) -> None:
+    """Structural unsafe-state scan; ``provider`` selects carried permission state."""
     if depth > 48:
         raise SnapshotError("unsupported_schema")
     if isinstance(value, dict):
         for key, item in value.items():
             normalized = re.sub(r"[^a-z]", "", key.lower())
+            if _carried(normalized, item, provider):
+                # Carried permission state is still scanned for embedded unsafe state.
+                if not isinstance(item, str):
+                    _scan_native(item, depth + 1, provider=provider)
+                continue
             if normalized in _UNSAFE_KEYS and item not in (None, {}, [], "", False):
                 raise SnapshotError("unsafe_state")
             if (
@@ -208,13 +239,13 @@ def _scan_native(value: Any, depth: int = 0) -> None:
             ):
                 raise SnapshotError("unsafe_state")
             if not isinstance(item, str):
-                _scan_native(item, depth + 1)
+                _scan_native(item, depth + 1, provider=provider)
     elif isinstance(value, list):
         for item in value:
-            _scan_native(item, depth + 1)
+            _scan_native(item, depth + 1, provider=provider)
 
 
-def _json(data: bytes, jsonl: bool) -> list[dict[str, Any]]:
+def _json(data: bytes, jsonl: bool, provider: str | None = None) -> list[dict[str, Any]]:
     try:
         text = data.decode("utf-8")
         if jsonl and not text.endswith("\n"):
@@ -227,7 +258,7 @@ def _json(data: bytes, jsonl: bool) -> list[dict[str, Any]]:
         if not values or any(not isinstance(value, dict) for value in values):
             raise SnapshotError("unsupported_schema")
         for value in values:
-            _scan_native(value)
+            _scan_native(value, provider=provider)
         return values
     except SnapshotError:
         raise
@@ -264,7 +295,7 @@ def _claude_tool_result_value(value: Any) -> None:
     blocks = value if isinstance(value, list) else [value]
     if any(not isinstance(item, dict) or not isinstance(item.get("type"), str) for item in blocks):
         raise SnapshotError("unsupported_schema")
-    _scan_native(value)
+    _scan_native(value, provider="claude")
 
 
 def _claude_tool_result(path: str, data: bytes) -> None:
@@ -288,19 +319,19 @@ def _parse_document(data: bytes | bytearray) -> Any:
         raise SnapshotError("unsupported_schema") from None
 
 
-def parse_native_record(line: bytes | bytearray) -> dict[str, Any]:
+def parse_native_record(line: bytes | bytearray, provider: str | None = None) -> dict[str, Any]:
     """Parse ONE JSONL line (without its newline) into a structurally scanned record.
 
     Strict JSON (no duplicate keys or non-finite numbers), object-valued, at most
-    MAX_RECORD_BYTES, and passed through the unsafe-state scan. Content is not
-    secret-scanned.
+    MAX_RECORD_BYTES, and passed through the unsafe-state scan for ``provider``.
+    Content is not secret-scanned.
     """
     if len(line) > MAX_RECORD_BYTES:
         raise SnapshotError("payload_too_large")
     value = _parse_document(line)
     if not isinstance(value, dict):
         raise SnapshotError("unsupported_schema")
-    _scan_native(value)
+    _scan_native(value, provider=provider)
     return value
 
 
@@ -466,7 +497,7 @@ class NativeSessionCheck:
         assert state.lines is not None
         for line in state.lines.feed(chunk):
             if line.strip():
-                self.record(path, parse_native_record(line), state.records)
+                self.record(path, parse_native_record(line, self.metadata.provider), state.records)
                 state.records += 1
 
     def feed_line(self, path: str, line: bytes) -> None:
@@ -490,7 +521,7 @@ class NativeSessionCheck:
             else:
                 if not isinstance(value, dict):
                     raise SnapshotError("unsupported_schema")
-                _scan_native(value)
+                _scan_native(value, provider=self.metadata.provider)
             self.record(path, value, 0)
         self.end_file(path)
 
@@ -633,9 +664,15 @@ def _check_files(
 def _check_metadata(value: SnapshotMetadata) -> None:
     if not value.complete:
         raise SnapshotError("incomplete_snapshot")
-    _scan_native(value.model_dump(mode="json"))
+    # permission_mode is the recorded Claude mode shown to recipients, pattern-checked
+    # by the model and bound to the transcript by the provider check.
+    _scan_native(value.model_dump(mode="json", exclude={"permission_mode"}))
     if value.git:
         validate_git_binding(value.git)
+    if value.workspace is not None:
+        cwd = value.workspace.source_cwd
+        if not cwd.startswith("/") or any(ord(char) < 32 for char in cwd):
+            raise SnapshotError("invalid_snapshot")
 
 
 def validate_snapshot(
@@ -892,7 +929,9 @@ def read_native_artifact(root: Path, path: str) -> NativeArtifact:
             if "/tool-results/" in path and _CLAUDE.fullmatch(path):
                 _claude_tool_result(path, data)
             else:
-                _json(data, path.endswith(".jsonl"))
+                provider = "claude" if _CLAUDE.fullmatch(path) else None
+                provider = provider or ("codex" if _CODEX.fullmatch(path) else "grok")
+                _json(data, path.endswith(".jsonl"), provider)
         except UnicodeError:
             raise SnapshotError("unsupported_schema") from None
         return NativeArtifact(

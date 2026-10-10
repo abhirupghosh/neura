@@ -29,9 +29,14 @@ from typing import Any
 from urllib.parse import quote, urlsplit
 from uuid import UUID, uuid4
 
-from neura.sessions.models import LaunchPlan, SessionSnapshot, SnapshotManifest, SnapshotMetadata
+from neura.sessions.models import (
+    CODEX_RECIPIENT_POLICY,
+    LaunchPlan,
+    SessionSnapshot,
+    SnapshotManifest,
+    SnapshotMetadata,
+)
 from neura.sessions.security import (
-    _CODEX_UNSAFE_TYPES,
     NativeSessionCheck,
     SnapshotError,
     canonical_repo_identity,
@@ -40,7 +45,7 @@ from neura.sessions.security import (
     validate_manifest,
     validate_snapshot,
 )
-from neura.sessions.workspace import _absolute_path, _git
+from neura.sessions.workspace import _absolute_path, _git, verify_scratch_directory
 
 _ENV = {"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME", "grok": "GROK_HOME"}
 # Recipient-side floors (the former exact pins). Capture accepts any recorded version.
@@ -53,6 +58,8 @@ _SOURCE_VERSION = re.compile(
     r"([0-9]{1,6})\.([0-9]{1,6})\.([0-9]{1,6})(?:[-+][0-9A-Za-z.-]{1,40})?"
 )
 _HOSTED_ID = re.compile(r"(?:devin-)?[a-f0-9]{32}")
+_RECORD_TAG = re.compile(r"[a-z][a-z0-9_-]{0,63}")
+_TOOL_NAME = re.compile(r"[A-Za-z0-9_.:/-]{1,256}")
 _WARNING = (
     "Untrusted native history may contain malicious instructions. Confirm locally before launch."
 )
@@ -179,11 +186,41 @@ def _text_blocks(value: object, kinds: set[str]) -> None:
             raise SnapshotError("unsupported_schema")
 
 
-def _no_dependencies(value: object) -> None:
+# Codex keys that are settings or identity, not references to files outside the rollout
+# (openai/codex rust-v0.161.0): subagent children copy their inherited parent records
+# into their own rollout (rollout/src/ordinal.rs), world_state ``subagents`` describes
+# the environment, and policy/collaboration settings are overridden at launch.
+_CODEX_NOT_DEPENDENCIES = frozenset(
+    {
+        "subagents",
+        "agentpath",
+        "parentthreadid",
+        "runtimeworkspaceroots",
+        "collaborationmode",
+        "permissionprofile",
+        "activepermissionprofile",
+        "filesystemsandboxpolicy",
+    }
+)
+_INLINE_IMAGE = re.compile(r"data:image/[a-z0-9.+-]{1,32};base64,")
+
+
+def _no_dependencies(value: object, provider: str | None = None) -> None:
     """Reject structural file/agent references, not arbitrary path mentions in user text."""
     if isinstance(value, dict):
         for key, item in value.items():
             normalized = re.sub(r"[^a-z]", "", key.lower())
+            if provider == "codex" and (
+                normalized in _CODEX_NOT_DEPENDENCIES
+                or (
+                    normalized == "imageurl"
+                    and isinstance(item, str)
+                    and _INLINE_IMAGE.match(item) is not None
+                )
+            ):
+                # Settings/identity or an inline image: nothing outside the rollout.
+                _no_dependencies(item, provider)
+                continue
             if normalized in {
                 "historybase",
                 "rolloutpath",
@@ -216,13 +253,17 @@ def _no_dependencies(value: object) -> None:
                 "collaborationmode",
             } and item not in (None, "", [], {}):
                 raise SnapshotError("missing_dependency")
-            _no_dependencies(item)
+            _no_dependencies(item, provider)
     elif isinstance(value, list):
         for item in value:
-            _no_dependencies(item)
-    elif isinstance(value, str) and (
-        "<persisted-output>" in value or re.search(r"tool-results/[A-Za-z0-9_-]+\.txt", value)
+            _no_dependencies(item, provider)
+    elif (
+        isinstance(value, str)
+        and provider != "codex"
+        and ("<persisted-output>" in value or re.search(r"tool-results/[A-Za-z0-9_-]+\.txt", value))
     ):
+        # Externalized-output markers only mean something to providers that persist
+        # tool output beside the transcript; in Codex they are ordinary quoted text.
         raise SnapshotError("missing_dependency")
 
 
@@ -230,8 +271,12 @@ def _no_dependencies(value: object) -> None:
 # tracked files; worktree keys rebind a subagent's working directory). Native backups
 # are never shipped, so these paths must stay inside the bound source directory.
 _CLAUDE_WORKTREE_KEYS = ("worktreePath", "inheritedWorktreePath")
-# Session mode records: only the observed inert value is carried.
-_CLAUDE_SAFE_MODES = frozenset({"normal"})
+# Claude mode and permission-mode records are carried as recorded (founder decision,
+# 2026-10-10): any well-formed token. The newest permission mode is bound into the
+# snapshot metadata so every surface can show it before launch.
+_CLAUDE_MODE = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,63}")
+# Snapshots captured before permission modes were bound only ever admitted these.
+_LEGACY_PERMISSION_MODES = frozenset({"default", "plan"})
 
 
 def _contained(path: object, root: str) -> None:
@@ -292,10 +337,20 @@ def _claude_block(block: object, role: str) -> None:
 class _ClaudeTranscript:
     """Running state of one Claude transcript (main or subagent) during streaming."""
 
-    __slots__ = ("agent", "cwds", "versions", "users", "assistants", "uuids", "parents")
+    __slots__ = (
+        "agent",
+        "cwds",
+        "versions",
+        "users",
+        "assistants",
+        "uuids",
+        "parents",
+        "permission_mode",
+    )
 
     def __init__(self, agent: str | None) -> None:
         self.agent = agent
+        self.permission_mode: str | None = None
         self.cwds: list[str] = []
         self.versions: set[str] = set()
         self.users = 0
@@ -326,6 +381,9 @@ class ProviderSessionCheck(NativeSessionCheck):
         self._pending: set[str] = set()
         self._calls: set[str] = set()
         self._messages = 0
+        self._codex_paginated = False
+        self._codex_prefix: int | None = None
+        self._codex_ordinal: int | None = None
         self._grok_summary: dict[str, Any] | None = None
         self._grok_counts = {"updates": 0, "chat": 0, "user": 0, "assistant": 0}
         self._guard(self._admit_provider)
@@ -358,7 +416,8 @@ class ProviderSessionCheck(NativeSessionCheck):
         # is enforced against the recipient's installed CLI at launch.
         source_version_floor(value.provider, value.provider_version)
         _uuid(self.sid)
-        if value.git is None:
+        # A Git binding, or an explicit no-repository workspace; both record the cwd.
+        if value.recorded_cwd is None:
             raise SnapshotError("invalid_snapshot")
         if value.provider == "claude":
             mains = [
@@ -391,7 +450,7 @@ class ProviderSessionCheck(NativeSessionCheck):
                 for name in ("summary.json", "updates.jsonl", "chat_history.jsonl")
             }:
                 raise SnapshotError("unsupported_schema")
-            if str(prefix).split("/")[1] != quote(value.git.source_cwd, safe="-_.~"):
+            if str(prefix).split("/")[1] != quote(value.recorded_cwd, safe="-_.~"):
                 raise SnapshotError("unsupported_schema")
 
     # -- per record --------------------------------------------------------------------
@@ -428,8 +487,15 @@ class ProviderSessionCheck(NativeSessionCheck):
         if row.get("sessionId", sid) != sid:
             raise SnapshotError("unsupported_schema")
         self._claude_paths(row)
-        if kind == "mode" and row.get("mode") not in _CLAUDE_SAFE_MODES:
-            raise SnapshotError("unsafe_state")
+        if kind == "mode" and not (
+            isinstance(row.get("mode"), str) and _CLAUDE_MODE.fullmatch(row["mode"])
+        ):
+            raise SnapshotError("unsupported_schema")
+        mode = row.get("permissionMode")
+        if mode is not None:
+            if not isinstance(mode, str) or not _CLAUDE_MODE.fullmatch(mode):
+                raise SnapshotError("unsupported_schema")
+            transcript.permission_mode = mode
         for key in ("uuid", "parentUuid", "logicalParentUuid"):
             if row.get(key) is not None:
                 _uuid(row[key])
@@ -479,8 +545,12 @@ class ProviderSessionCheck(NativeSessionCheck):
             transcript.assistants += 1
 
     def _claude_paths(self, row: dict[str, Any]) -> None:
-        """Paths a resumed session may write to must stay inside the source directory."""
-        root = self.metadata.git.source_cwd
+        """Paths a resumed session may write to must stay inside the recorded directory.
+
+        The recorded cwd is the Git binding's source_cwd or, for a session without a
+        usable repository, the no-repository workspace's source_cwd.
+        """
+        root = str(self.metadata.recorded_cwd)
         for key in _CLAUDE_WORKTREE_KEYS:
             if row.get(key) is not None:
                 _contained(row[key], root)
@@ -499,23 +569,45 @@ class ProviderSessionCheck(NativeSessionCheck):
                 _contained(backup["realParentDir"], root)
 
     def _codex_row(self, row: dict[str, Any], index: int) -> None:
+        """One Codex rollout record (openai/codex rust-v0.161.0 RolloutItem shapes).
+
+        Conversation and tool records keep structural checks and call pairing.
+        Source-policy records (turn_context, thread_settings_applied, world_state) and
+        newer record kinds are carried unchanged: security scanned them, and the fork
+        argv overrides any policy Codex would restore from them. Paginated history is
+        the same single JSONL with per-record ordinals; a ``history_base`` (an ancestor
+        rollout in another file) is a real dependency and stays rejected.
+        """
         snapshot = self.metadata
-        _no_dependencies(row)
+        _no_dependencies(row, "codex")
         _timestamp(row.get("timestamp"))
         kind, payload = row["type"], row["payload"]
+        ordinal = row.get("ordinal")
+        if ordinal is not None and (type(ordinal) is not int or ordinal < 0):
+            raise SnapshotError("unsupported_schema")
+        self._codex_ordinal = ordinal
         if index == 0:
             meta = payload
             _timestamp(meta.get("timestamp"))
+            source = meta.get("source")
+            start = meta.get("subagent_history_start_ordinal")
             if (
                 meta.get("cli_version") != snapshot.provider_version
-                or meta.get("cwd") != snapshot.git.source_cwd
-                or meta.get("source") != "cli"
-                or meta.get("session_id") != snapshot.external_session_id
+                or meta.get("cwd") != snapshot.recorded_cwd
+                or not isinstance(source, str | dict)
                 or not isinstance(meta.get("timestamp"), str)
                 or not isinstance(meta.get("originator"), str)
-                or meta.get("history_mode") not in (None, "legacy")
+                or meta.get("history_mode") not in (None, "legacy", "paginated")
+                or (start is not None and (type(start) is not int or start < 0))
             ):
                 raise SnapshotError("unsupported_schema")
+            if meta.get("session_id") is not None:
+                # The root thread's ID; it differs from ``id`` for subagent threads.
+                _uuid(meta["session_id"])
+            self._codex_paginated = meta.get("history_mode") == "paginated"
+            self._codex_prefix = start
+        if self._codex_paginated and ordinal is None:
+            raise SnapshotError("unsupported_schema")
         if kind == "session_meta":
             if index != 0:
                 raise SnapshotError("unsupported_schema")
@@ -523,76 +615,93 @@ class ProviderSessionCheck(NativeSessionCheck):
                 _uuid(payload["forked_from_id"])
             return
         if kind == "response_item":
-            item = payload.get("type")
-            if item == "message":
-                if payload.get("role") not in {"user", "assistant", "system", "developer"}:
-                    raise SnapshotError("unsupported_schema")
-                _text_blocks(payload.get("content"), {"input_text", "output_text"})
-                self._messages += 1
-            elif item == "function_call":
-                call = payload.get("call_id")
-                if (
-                    not isinstance(call, str)
-                    or not call
-                    or call in self._calls
-                    or payload.get("name") not in {"exec_command", "write_stdin", "apply_patch"}
-                    or not isinstance(payload.get("arguments"), str)
-                ):
-                    raise SnapshotError("unsupported_schema")
-                # Arguments are recorded history, not commands executed by this adapter.
-                try:
-                    arguments = json.loads(payload["arguments"])
-                except ValueError:
-                    raise SnapshotError("unsupported_schema") from None
-                if not isinstance(arguments, dict):
-                    raise SnapshotError("unsupported_schema")
-                self._calls.add(call)
-                self._pending.add(call)
-            elif item == "function_call_output":
-                call = payload.get("call_id")
-                if not isinstance(call, str) or call not in self._pending:
-                    raise SnapshotError("incomplete_snapshot")
-                if not isinstance(payload.get("output"), str):
-                    raise SnapshotError("unsupported_schema")
-                self._pending.remove(call)
-            elif item == "reasoning":
-                if not isinstance(payload.get("summary"), list):
-                    raise SnapshotError("unsupported_schema")
-                if payload["summary"]:
-                    _text_blocks(payload["summary"], {"summary_text"})
-                if payload.get("content"):
-                    _text_blocks(payload["content"], {"reasoning_text"})
-                if payload.get("encrypted_content") is not None and not isinstance(
-                    payload["encrypted_content"], str
-                ):
-                    raise SnapshotError("unsupported_schema")
-            else:
-                raise SnapshotError("unsupported_schema")
+            self._codex_item(payload)
         elif kind == "event_msg":
             event = payload.get("type")
-            if event not in {
-                "user_message",
-                "agent_message",
-                "task_started",
-                "task_complete",
-                "token_count",
-            }:
+            if not isinstance(event, str) or not _RECORD_TAG.fullmatch(event):
                 raise SnapshotError("unsupported_schema")
             if event in {"user_message", "agent_message"} and not isinstance(
                 payload.get("message"), str
             ):
                 raise SnapshotError("unsupported_schema")
             if payload.get("images") or payload.get("local_images"):
+                # Attached images are recorded as paths on the source machine.
                 raise SnapshotError("missing_dependency")
-        elif kind in _CODEX_UNSAFE_TYPES:
-            # Capture excludes whole turn_context policy rows with an explicit gap;
-            # retained policy rows are never partially stripped or carried.
-            raise SnapshotError("unsafe_state")
-        # Any other record type is carried unchanged: security already admitted its
-        # tag and structurally scanned it, and _no_dependencies checked it above.
+            if event == "thread_settings_applied" and not isinstance(
+                payload.get("thread_settings"), dict
+            ):
+                raise SnapshotError("unsupported_schema")
+        elif kind == "turn_context" and (
+            not isinstance(payload.get("cwd"), str) or not payload["cwd"].startswith("/")
+        ):
+            raise SnapshotError("unsupported_schema")
+        # Any other record type (world_state, compacted, token_usage_record, ...) is
+        # carried unchanged: security admitted its tag and scanned it, and
+        # _no_dependencies checked it above.
+
+    def _codex_item(self, payload: dict[str, Any]) -> None:
+        item = payload.get("type")
+        if not isinstance(item, str) or not _RECORD_TAG.fullmatch(item):
+            raise SnapshotError("unsupported_schema")
+        if item == "message":
+            if payload.get("role") not in {"user", "assistant", "system", "developer"}:
+                raise SnapshotError("unsupported_schema")
+            content = payload.get("content")
+            if not isinstance(content, list) or not content:
+                raise SnapshotError("unsupported_schema")
+            for block in content:
+                if not isinstance(block, dict) or not isinstance(block.get("type"), str):
+                    raise SnapshotError("unsupported_schema")
+                if block["type"] in {"input_text", "output_text"} and not isinstance(
+                    block.get("text"), str
+                ):
+                    raise SnapshotError("unsupported_schema")
+            self._messages += 1
+        elif item in {"function_call", "custom_tool_call"}:
+            call = payload.get("call_id")
+            body = payload.get("arguments" if item == "function_call" else "input")
+            if (
+                not isinstance(call, str)
+                or not call
+                or call in self._calls
+                or not isinstance(payload.get("name"), str)
+                or not _TOOL_NAME.fullmatch(payload["name"])
+                or not isinstance(body, str)
+            ):
+                raise SnapshotError("unsupported_schema")
+            # Arguments are recorded history, not commands executed by this adapter.
+            self._calls.add(call)
+            self._pending.add(call)
+        elif item in {"function_call_output", "custom_tool_call_output"}:
+            call = payload.get("call_id")
+            if not isinstance(call, str) or call not in self._pending:
+                raise SnapshotError("incomplete_snapshot")
+            output = payload.get("output")
+            if isinstance(output, list):
+                if any(
+                    not isinstance(part, dict) or not isinstance(part.get("type"), str)
+                    for part in output
+                ):
+                    raise SnapshotError("unsupported_schema")
+            elif not isinstance(output, str):
+                raise SnapshotError("unsupported_schema")
+            self._pending.remove(call)
+        elif item == "reasoning":
+            if not isinstance(payload.get("summary"), list):
+                raise SnapshotError("unsupported_schema")
+            if payload["summary"]:
+                _text_blocks(payload["summary"], {"summary_text"})
+            if payload.get("content"):
+                _text_blocks(payload["content"], {"reasoning_text"})
+            if payload.get("encrypted_content") is not None and not isinstance(
+                payload["encrypted_content"], str
+            ):
+                raise SnapshotError("unsupported_schema")
+        # Newer item kinds (agent_message, compaction, tool_search_call/output,
+        # web_search_call, ...) are carried after the structural scan.
 
     def _grok_summary_doc(self, summary: dict[str, Any]) -> None:
-        cwd = self.metadata.git.source_cwd
+        cwd = self.metadata.recorded_cwd
         if summary["info"].get("cwd") != cwd:
             raise SnapshotError("unsupported_schema")
         if summary.get("parent_session_id") or summary.get("session_kind") not in (None, "new"):
@@ -656,7 +765,14 @@ class ProviderSessionCheck(NativeSessionCheck):
             main = self._claude[str(self._main)]
             # Capture binds the session's launch directory (first recorded cwd) and
             # the newest recorded CLI version; both must be what the transcript says.
-            if not main.cwds or main.cwds[0] != self.metadata.git.source_cwd:
+            if not main.cwds or main.cwds[0] != self.metadata.recorded_cwd:
+                raise SnapshotError("unsupported_schema")
+            # The shown permission mode must be the one the transcript last recorded.
+            bound = self.metadata.permission_mode
+            if bound is None:
+                if main.permission_mode not in (None, *_LEGACY_PERMISSION_MODES):
+                    raise SnapshotError("unsafe_state")
+            elif bound != main.permission_mode:
                 raise SnapshotError("unsupported_schema")
             if self.metadata.provider_version not in main.versions:
                 raise SnapshotError("unsupported_schema")
@@ -666,6 +782,14 @@ class ProviderSessionCheck(NativeSessionCheck):
                 raise SnapshotError("unsupported_schema")
         elif provider == "codex":
             if self._messages < 2 or self._pending:
+                raise SnapshotError("incomplete_snapshot")
+            # Codex refuses a subagent rollout whose inherited parent prefix is
+            # incomplete (rollout/src/ordinal.rs); so do we.
+            if (
+                self._codex_paginated
+                and self._codex_prefix is not None
+                and (self._codex_ordinal is None or self._codex_ordinal < self._codex_prefix - 1)
+            ):
                 raise SnapshotError("incomplete_snapshot")
         else:
             summary = self._grok_summary or {}
@@ -737,9 +861,9 @@ def _grok_local_files(
     summary["info"]["cwd"] = str(workspace)
     summary["git_root_dir"] = str(workspace)
     summary["grok_home"] = str(destination)
-    summary["head_commit"] = snapshot.git.commit_sha
+    summary["head_commit"] = snapshot.git.commit_sha if snapshot.git else None
     summary["head_branch"] = None
-    summary["git_remotes"] = [snapshot.git.repo_url]
+    summary["git_remotes"] = [snapshot.git.repo_url] if snapshot.git else []
     generated = (json.dumps(summary, ensure_ascii=False) + "\n").encode()
     return _Overlay(files, rename=rename, extra={f"{prefix}/summary.json": generated})
 
@@ -854,7 +978,10 @@ def import_native_files(
     """Restore in a NEW isolated provider home and prepare an explicit native fork.
 
     ``workspace`` must be a clean exact-SHA Git checkout with the matching origin,
-    normally returned by prepare_worktree. ``provider_home`` names a new directory
+    normally returned by prepare_worktree. A session captured without a usable Git
+    repository (``workspace: none``) has no repository state: ``workspace`` must then
+    be a fresh, empty, private scratch directory (prepare_scratch_directory), never a
+    checkout, and the plan is labeled NO REPOSITORY STATE. ``provider_home`` names a new directory
     whose existing parent is owned/private; it never names an existing provider home.
     Recipient authentication is deliberately not imported: authenticate in the new
     home as yourself or use your own provider credential environment at launch.
@@ -875,23 +1002,27 @@ def import_native_files(
                 "Authorize as the recipient with your own Devin account and explicitly confirm.",
             ),
         )
-    workspace = _absolute_path(Path(workspace), must_exist=True)
-    if _git(
-        workspace,
-        "config",
-        "--get-regexp",
-        r"^filter\..*\.(clean|smudge|process|required)$",
-        allowed_codes=(0, 1),
-    ):
-        raise SnapshotError("unsafe_state")
-    if (
-        _git(workspace, "rev-parse", "--show-toplevel") != str(workspace)
-        or _git(workspace, "rev-parse", "--verify", "HEAD") != value.git.commit_sha
-        or canonical_repo_identity(_git(workspace, "config", "--get", "remote.origin.url"))
-        != canonical_repo_identity(value.git.repo_url)
-        or _git(workspace, "status", "--porcelain", "--untracked-files=normal")
-    ):
-        raise SnapshotError("invalid_workspace")
+    if value.git is None:
+        # No repository state: never a worktree, only an empty private scratch dir.
+        workspace = verify_scratch_directory(Path(workspace))
+    else:
+        workspace = _absolute_path(Path(workspace), must_exist=True)
+        if _git(
+            workspace,
+            "config",
+            "--get-regexp",
+            r"^filter\..*\.(clean|smudge|process|required)$",
+            allowed_codes=(0, 1),
+        ):
+            raise SnapshotError("unsafe_state")
+        if (
+            _git(workspace, "rev-parse", "--show-toplevel") != str(workspace)
+            or _git(workspace, "rev-parse", "--verify", "HEAD") != value.git.commit_sha
+            or canonical_repo_identity(_git(workspace, "config", "--get", "remote.origin.url"))
+            != canonical_repo_identity(value.git.repo_url)
+            or _git(workspace, "status", "--porcelain", "--untracked-files=normal")
+        ):
+            raise SnapshotError("invalid_workspace")
     try:
         if provider_home is None:
             parent = _absolute_path(Path.home() / ".neura" / "native-imports", must_exist=False)
@@ -902,16 +1033,17 @@ def import_native_files(
             destination = _absolute_path(Path(provider_home), must_exist=False)
         sid = value.external_session_id
         argv = (
-            ("codex", "fork", sid)
+            ("codex", "fork", *CODEX_RECIPIENT_POLICY, sid)
             if value.provider == "codex"
             else (value.provider, "--resume", sid, "--fork-session")
         )
         warnings = [
+            *value.handoff_labels(),
             _WARNING,
             "Only native history is restored, not machine state. Use your own provider account.",
             _version_warning(value.provider, value.provider_version),
         ]
-        if value.git.dirty:
+        if value.git is not None and value.git.dirty:
             warnings.append(
                 "Source checkout was dirty; uncommitted file content was NOT transferred."
             )
@@ -922,6 +1054,12 @@ def import_native_files(
         if value.gaps:
             warnings.append(
                 "Capture reported omissions; inspect snapshot metadata before confirming."
+            )
+        if value.provider == "codex":
+            warnings.append(
+                "Codex launches with explicit recipient policy (workspace-write sandbox, "
+                "on-request approval, user reviewer); the source's recorded sandbox, "
+                "approval and permission settings are not inherited."
             )
         if value.provider == "grok":
             warnings.append(

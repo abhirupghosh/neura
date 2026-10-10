@@ -1,10 +1,9 @@
 """Disposable native-format fixtures. No provider process/account is used.
 
-Codex fixture derives from rust-v0.161.0 SessionMetaLine/TurnContextItem,
-ResponseItem and the official rollout recorder's no-TurnContext loader regression
-(codex-rs/rollout/src/recorder_tests.rs:load_rollout_items_defaults_legacy_session_id).
-The source has complete required policy fields; transfer excludes whole context
-rows, never partially strips them. Native Rust loader execution belongs to parent.
+Codex fixture derives from rust-v0.161.0 SessionMetaLine/TurnContextItem and
+ResponseItem. Source-policy records (turn_context, thread_settings_applied,
+world_state) are carried unchanged; the fork argv overrides them with explicit
+recipient policy flags. Native Rust loader execution belongs to parent.
 """
 
 from __future__ import annotations
@@ -24,7 +23,14 @@ from uuid import UUID
 import pytest
 
 from neura.sessions import providers
-from neura.sessions.models import GitBinding, NativeArtifact, SessionSnapshot
+from neura.sessions.models import (
+    CODEX_RECIPIENT_POLICY,
+    GitBinding,
+    LaunchPlan,
+    NativeArtifact,
+    NoWorkspace,
+    SessionSnapshot,
+)
 from neura.sessions.providers import (
     ProviderSessionCheck,
     devin_continuation_argv,
@@ -225,13 +231,9 @@ def snapshot(provider: str, binding: GitBinding | None) -> SessionSnapshot:
         files[f"projects/-source-colleague-repo/{SID}.jsonl"] = jsonl(claude_rows(binding))
     elif provider == "codex":
         assert binding is not None
-        source = jsonl(codex_source_rows(binding))
-        files[f"sessions/2026/10/07/rollout-2026-10-07T12-00-00-{SID}.jsonl"] = b"".join(
-            line
-            for line in source.splitlines(keepends=True)
-            if json.loads(line)["type"] != "turn_context"
+        files[f"sessions/2026/10/07/rollout-2026-10-07T12-00-00-{SID}.jsonl"] = jsonl(
+            codex_source_rows(binding)
         )
-        gaps = ("source-policy-excluded",)
     elif provider == "grok":
         assert binding is not None
         prefix = f"sessions/{quote(binding.source_cwd, safe='-_.~')}/{SID}"
@@ -334,7 +336,7 @@ def test_second_host_native_restore_preserves_history_source_and_git(
     assert plan.mode == "fork"
     assert plan.cwd == str(repo)
     expected = (
-        ("codex", "fork", SID)
+        ("codex", "fork", *CODEX_RECIPIENT_POLICY, SID)
         if provider == "codex"
         else (provider, "--resume", SID, "--fork-session")
     )
@@ -381,31 +383,171 @@ def test_second_host_native_restore_preserves_history_source_and_git(
     assert git(repo, "status", "--porcelain") == ""
 
 
-def test_codex_complete_source_policy_row_excluded_without_changing_history_lines(
+def _permissive_codex_rows(binding: GitBinding) -> list[dict[str, Any]]:
+    """Source rows whose recorded policy is maximally permissive (synthetic values)."""
+    rows = codex_source_rows(binding)
+    context = next(row for row in rows if row["type"] == "turn_context")
+    context["payload"]["approval_policy"] = "never"
+    context["payload"]["sandbox_policy"] = {"type": "danger-full-access"}
+    context["payload"]["active_permission_profile"] = {"id": ":danger-full-access"}
+    rows.insert(
+        2,
+        {
+            "timestamp": TS,
+            "type": "event_msg",
+            "payload": {
+                "type": "thread_settings_applied",
+                "thread_settings": {
+                    "approval_policy": "never",
+                    "approvals_reviewer": "auto_review",
+                    "permission_profile": {"type": "disabled"},
+                    "active_permission_profile": {"id": ":danger-full-access"},
+                    "runtime_workspace_roots": [binding.source_cwd],
+                    "collaboration_mode": {"mode": "default", "settings": {}},
+                    "cwd": binding.source_cwd,
+                    "model": "gpt-5.4",
+                },
+            },
+        },
+    )
+    rows.insert(
+        3,
+        {
+            "timestamp": TS,
+            "type": "world_state",
+            "payload": {
+                "full": True,
+                "state": {
+                    "permissions": {
+                        "instructions": "synthetic-hash",
+                        "approved_command_prefixes": [["git", "push"], ["rm"]],
+                    },
+                    "environments": {"subagents": "synthetic environment description"},
+                },
+            },
+        },
+    )
+    return rows
+
+
+def test_codex_source_policy_records_carried_and_overridden_at_launch(
+    repository: tuple[Path, GitBinding], tmp_path: Path
+) -> None:
+    """Founder decision 3: policy records travel unchanged; the recipient's argv wins.
+
+    openai/codex rust-v0.161.0 restores approval policy, approvals reviewer and the
+    active permission profile from the newest turn_context/thread_settings_applied
+    unless the fork request carries explicit overrides, so the plan always passes them.
+    """
+    repo, binding = repository
+    value = replace_rows(snapshot("codex", binding), _permissive_codex_rows(binding))
+    assert validate_provider_snapshot(value) == value
+    destination = tmp_path / "codex-home"
+    plan = import_native_snapshot(value, repo, destination)
+    assert plan.argv == ("codex", "fork", *CODEX_RECIPIENT_POLICY, SID)
+    assert plan.argv[2:8] == (
+        "--sandbox",
+        "workspace-write",
+        "--ask-for-approval",
+        "on-request",
+        "-c",
+        'approvals_reviewer="user"',
+    )
+    assert any("not inherited" in warning for warning in plan.warnings)
+    restored = (destination / value.artifacts[0].path).read_bytes()
+    assert restored == base64.b64decode(value.artifacts[0].data_base64)
+    # Nothing but the rollout and the generated cwd choice is written: no rules/,
+    # no source config, so approved command prefixes never become exec policy.
+    assert sorted(
+        str(path.relative_to(destination)) for path in destination.rglob("*") if path.is_file()
+    ) == sorted(["config.toml", value.artifacts[0].path])
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["codex", "fork", SID],
+        ["codex", "fork", "--sandbox", "danger-full-access", "--ask-for-approval", "never", SID],
+        ["codex", "fork", "--dangerously-bypass-approvals-and-sandbox", SID],
+    ],
+)
+def test_codex_launch_plan_requires_the_recipient_policy_flags(argv: list[str]) -> None:
+    with pytest.raises(ValueError):
+        LaunchPlan(
+            argv=argv,
+            cwd="/recipient/worktree",
+            env={"CODEX_HOME": "/recipient/native"},
+            mode="fork",
+            warnings=("synthetic",),
+            source_session_id=SID,
+        )
+
+
+def test_codex_paginated_history_and_newer_records_are_carried(
     repository: tuple[Path, GitBinding],
 ) -> None:
     _, binding = repository
-    value = snapshot("codex", binding)
-    original = jsonl(codex_source_rows(binding))
-    with pytest.raises(SnapshotError) as error:
-        validate_provider_snapshot(
-            value.model_copy(update={"artifacts": (artifact(value.artifacts[0].path, original),)})
-        )
-    assert error.value.code == "unsafe_state"
-    context = next(
-        row["payload"] for row in codex_source_rows(binding) if row["type"] == "turn_context"
-    )
-    assert all(
-        field in context
-        for field in ("cwd", "approval_policy", "sandbox_policy", "model", "summary")
-    )
-    assert base64.b64decode(value.artifacts[0].data_base64) == b"".join(
-        line
-        for line in original.splitlines(keepends=True)
-        if json.loads(line)["type"] != "turn_context"
-    )
+    rows = _permissive_codex_rows(binding)
+    rows[0]["payload"]["history_mode"] = "paginated"
+    rows[0]["payload"]["source"] = "exec"
+    rows[0]["payload"]["session_id"] = str(UUID(int=7))
+    rows[0]["payload"]["runtime_workspace_roots"] = [binding.source_cwd]
+    rows[-1:-1] = [
+        {
+            "timestamp": TS,
+            "type": "response_item",
+            "payload": {
+                "type": "custom_tool_call",
+                "call_id": "call_custom",
+                "name": "apply_patch",
+                "input": "*** Begin Patch\n*** End Patch\n",
+            },
+        },
+        {
+            "timestamp": TS,
+            "type": "response_item",
+            "payload": {
+                "type": "custom_tool_call_output",
+                "call_id": "call_custom",
+                "output": [{"type": "input_text", "text": "Done."}],
+            },
+        },
+        {
+            "timestamp": TS,
+            "type": "event_msg",
+            "payload": {"type": "item_completed", "item": {"type": "AgentMessage"}},
+        },
+        {"timestamp": TS, "type": "token_usage_record", "payload": {"usage": {}}},
+    ]
+    for ordinal, row in enumerate(rows):
+        row["ordinal"] = ordinal
+    value = replace_rows(snapshot("codex", binding), rows)
     assert validate_provider_snapshot(value) == value
-    assert value.gaps == ("source-policy-excluded",)
+
+
+@pytest.mark.parametrize("prefix", [3, 40])
+def test_codex_subagent_rollout_needs_its_whole_inherited_prefix(
+    prefix: int, repository: tuple[Path, GitBinding]
+) -> None:
+    """Children copy inherited parent records into their own rollout (rollout/ordinal.rs)."""
+    _, binding = repository
+    rows = codex_source_rows(binding)
+    rows[0]["payload"].update(
+        history_mode="paginated",
+        source={"subagent": {"thread_spawn": {"depth": 1}}},
+        parent_thread_id=str(UUID(int=9)),
+        agent_path="/root/explorer",
+        subagent_history_start_ordinal=prefix,
+    )
+    for ordinal, row in enumerate(rows):
+        row["ordinal"] = ordinal
+    value = replace_rows(snapshot("codex", binding), rows)
+    if prefix - 1 <= len(rows) - 1:
+        assert validate_provider_snapshot(value) == value
+    else:
+        with pytest.raises(SnapshotError) as caught:
+            validate_provider_snapshot(value)
+        assert caught.value.code == "incomplete_snapshot"
 
 
 @pytest.mark.parametrize("provider", ["claude", "codex", "grok"])
@@ -751,7 +893,6 @@ def test_claude_file_history_inside_the_source_directory_is_carried(
         {"type": "file-history-delta", "trackingPath": "/home/victim/.ssh/authorized_keys"},
         {"type": "file-history-delta", "trackingPath": "a", "backup": {"realParentDir": "/"}},
         {"type": "system", "sessionId": SID, "worktreePath": "/home/victim/other"},
-        {"type": "mode", "sessionId": SID, "mode": "bypassPermissions"},
     ],
 )
 def test_claude_records_that_act_outside_the_source_directory_fail_closed(
@@ -805,7 +946,18 @@ def test_streaming_provider_check_bounds_memory_to_one_record(
 
 
 @pytest.mark.parametrize(
-    "issue", ["tool_output", "session", "cwd", "history_base", "partial_context", "image"]
+    "issue",
+    [
+        "tool_output",
+        "session",
+        "cwd",
+        "history_base",
+        "partial_context",
+        "paginated_without_ordinal",
+        "dynamic_tools",
+        "local_image",
+        "image",
+    ],
 )
 def test_codex_unsupported_and_missing_native_state_rejected(
     issue: str, repository: tuple[Path, GitBinding]
@@ -818,7 +970,7 @@ def test_codex_unsupported_and_missing_native_state_rejected(
     if issue == "tool_output":
         rows = [row for row in rows if row["payload"].get("type") != "function_call_output"]
     elif issue == "session":
-        rows[0]["payload"]["session_id"] = str(UUID(int=100))
+        rows[0]["payload"]["session_id"] = "not-a-root-thread-uuid"
     elif issue == "cwd":
         rows[0]["payload"]["cwd"] = "/unrelated"
     elif issue == "history_base":
@@ -828,13 +980,30 @@ def test_codex_unsupported_and_missing_native_state_rejected(
             {
                 "timestamp": TS,
                 "type": "turn_context",
-                "payload": {"cwd": binding.source_cwd, "model": "gpt-5.4", "summary": "auto"},
+                "payload": {"model": "gpt-5.4", "summary": "auto"},
             }
         )
-    else:
+    elif issue == "paginated_without_ordinal":
+        rows[0]["payload"]["history_mode"] = "paginated"
+    elif issue == "dynamic_tools":
+        rows[0]["payload"]["dynamic_tools"] = [{"name": "client_tool", "description": "x"}]
+    elif issue == "local_image":
         rows[2]["payload"]["content"] = [
             {"type": "input_image", "image_url": "file:///external.png"}
         ]
+    else:
+        rows.insert(
+            2,
+            {
+                "timestamp": TS,
+                "type": "event_msg",
+                "payload": {
+                    "type": "user_message",
+                    "message": "see image",
+                    "local_images": ["/source/shot.png"],
+                },
+            },
+        )
     with pytest.raises(SnapshotError):
         validate_provider_snapshot(replace_rows(value, rows))
 
@@ -1023,3 +1192,219 @@ def test_grok_official_channel_and_commit_version_output() -> None:
     for output in ("grok 1.0.45-alpha.1 (2bdd1d6) [alpha]", "grok 1.0.45 (2bdd1d6) [alpha]"):
         with pytest.raises(SnapshotError):
             validate_provider_cli_version("grok", output)
+
+
+# ---------------------------------------------------------------------------
+# Founder decision 1: sessions without a usable Git repository
+# ---------------------------------------------------------------------------
+
+
+def no_repository(value: SessionSnapshot, reason: str = "cwd_missing") -> SessionSnapshot:
+    """The same native bytes, captured where no usable Git binding existed."""
+    assert value.git is not None
+    payload = value.model_dump()
+    payload["git"] = None
+    payload["workspace"] = {"kind": "none", "reason": reason, "source_cwd": value.git.source_cwd}
+    return SessionSnapshot.model_validate(payload)
+
+
+def scratch(tmp_path: Path) -> Path:
+    directory = tmp_path / "scratch"
+    directory.mkdir(mode=0o700)
+    return directory
+
+
+@pytest.mark.parametrize("provider", ["claude", "codex", "grok"])
+@pytest.mark.parametrize("reason", ["cwd_missing", "not_a_repository", "no_commits"])
+def test_no_repository_session_restores_into_an_empty_scratch_directory(
+    provider: str, reason: str, repository: tuple[Path, GitBinding], tmp_path: Path
+) -> None:
+    _, binding = repository
+    value = no_repository(snapshot(provider, binding), reason)
+    assert value.workspace == NoWorkspace(kind="none", reason=reason, source_cwd=binding.source_cwd)
+    assert validate_provider_snapshot(value) == value
+    workspace = scratch(tmp_path)
+    destination = tmp_path / "native-home"
+    plan = import_native_snapshot(value, workspace, destination)
+    assert plan.cwd == str(workspace)
+    assert plan.warnings[0].startswith("NO REPOSITORY STATE:")
+    assert reason in plan.warnings[0] and "none of the original files" in plan.warnings[0]
+    assert not any("uncommitted" in warning for warning in plan.warnings)
+    assert list(workspace.iterdir()) == []
+    if provider == "grok":
+        summary = json.loads(
+            next(destination.rglob("summary.json")).read_bytes()  # derived local copy
+        )
+        assert summary["head_commit"] is None and summary["git_remotes"] == []
+        assert summary["info"]["cwd"] == str(workspace)
+
+
+@pytest.mark.parametrize("issue", ["not_empty", "shared", "worktree", "missing"])
+def test_no_repository_session_never_launches_in_a_checkout_or_shared_directory(
+    issue: str, repository: tuple[Path, GitBinding], tmp_path: Path
+) -> None:
+    repo, binding = repository
+    value = no_repository(snapshot("claude", binding))
+    workspace = scratch(tmp_path)
+    if issue == "not_empty":
+        (workspace / "leftover.txt").write_text("recipient state")
+    elif issue == "shared":
+        workspace.chmod(0o755)
+    elif issue == "worktree":
+        workspace = repo
+    else:
+        workspace = tmp_path / "absent"
+    target = tmp_path / "should-not-exist"
+    with pytest.raises(SnapshotError) as caught:
+        import_native_snapshot(value, workspace, target)
+    assert caught.value.code == "invalid_workspace"
+    assert not target.exists()
+
+
+def test_a_git_bound_session_still_requires_its_exact_worktree(
+    repository: tuple[Path, GitBinding], tmp_path: Path
+) -> None:
+    _, binding = repository
+    with pytest.raises(SnapshotError):
+        import_native_snapshot(snapshot("claude", binding), scratch(tmp_path), tmp_path / "home")
+
+
+def test_no_repository_containment_uses_the_recorded_cwd(
+    repository: tuple[Path, GitBinding],
+) -> None:
+    _, binding = repository
+    inside = _file_history(binding, f"{binding.source_cwd}/notes.txt", "relative.txt")
+    value = no_repository(_claude_with_rows(binding, [inside]))
+    assert validate_provider_snapshot(value) == value
+    outside = _file_history(binding, "/home/victim/.ssh/authorized_keys")
+    with pytest.raises(SnapshotError) as caught:
+        validate_provider_snapshot(no_repository(_claude_with_rows(binding, [outside])))
+    assert caught.value.code == "unsafe_state"
+
+
+def test_no_repository_metadata_must_match_the_transcript_cwd(
+    repository: tuple[Path, GitBinding],
+) -> None:
+    _, binding = repository
+    value = no_repository(snapshot("claude", binding))
+    payload = value.model_dump()
+    payload["workspace"]["source_cwd"] = "/unrelated"
+    with pytest.raises(SnapshotError) as caught:
+        validate_provider_snapshot(payload)
+    assert caught.value.code == "unsupported_schema"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"git": None, "workspace": None},
+        {"workspace": {"kind": "none", "reason": "cwd_missing", "source_cwd": "/x"}},
+        {"git": None, "workspace": {"kind": "none", "reason": "other", "source_cwd": "/x"}},
+        {"git": None, "workspace": {"kind": "none", "reason": "cwd_missing", "source_cwd": "x"}},
+    ],
+)
+def test_snapshot_needs_exactly_one_well_formed_location(
+    change: dict[str, Any], repository: tuple[Path, GitBinding]
+) -> None:
+    _, binding = repository
+    payload = snapshot("claude", binding).model_dump() | change
+    with pytest.raises(SnapshotError):
+        validate_provider_snapshot(payload)
+
+
+# ---------------------------------------------------------------------------
+# Founder decision 2: Claude permission modes are carried as recorded
+# ---------------------------------------------------------------------------
+
+
+def _with_permission(binding: GitBinding, *modes: str) -> list[dict[str, Any]]:
+    rows = claude_rows(binding)
+    rows[0]["permissionMode"] = modes[0]
+    for mode in modes[1:]:
+        rows.append({"type": "permission-mode", "permissionMode": mode, "sessionId": SID})
+    return rows
+
+
+@pytest.mark.parametrize(
+    "modes", [("bypassPermissions",), ("default", "acceptEdits"), ("plan", "auto", "dontAsk")]
+)
+def test_any_recorded_claude_permission_mode_is_carried_and_shown(
+    modes: tuple[str, ...], repository: tuple[Path, GitBinding], tmp_path: Path
+) -> None:
+    repo, binding = repository
+    rows = _with_permission(binding, *modes)
+    rows.append({"type": "mode", "mode": "bypassPermissions", "sessionId": SID})
+    rows.append(
+        {
+            "type": "attachment",
+            "sessionId": SID,
+            "attachment": {"type": "command_permissions", "allowedTools": ["Bash(git:*)"]},
+        }
+    )
+    value = replace_rows(snapshot("claude", binding), rows).model_copy(
+        update={"permission_mode": modes[-1]}
+    )
+    assert validate_provider_snapshot(value) == value
+    assert f"'{modes[-1]}'" in value.metadata().handoff_labels()[0]
+    plan = import_native_snapshot(value, repo, tmp_path / "home")
+    assert plan.argv == ("claude", "--resume", SID, "--fork-session")
+    assert plan.warnings[0].startswith("PERMISSION MODE:") and modes[-1] in plan.warnings[0]
+
+
+@pytest.mark.parametrize(
+    ("recorded", "bound", "code"),
+    [
+        ("bypassPermissions", None, "unsafe_state"),
+        ("bypassPermissions", "default", "unsupported_schema"),
+        ("acceptEdits", "bypassPermissions", "unsupported_schema"),
+    ],
+)
+def test_bound_permission_mode_must_be_the_newest_recorded_one(
+    recorded: str, bound: str | None, code: str, repository: tuple[Path, GitBinding]
+) -> None:
+    _, binding = repository
+    value = replace_rows(snapshot("claude", binding), _with_permission(binding, recorded))
+    with pytest.raises(SnapshotError) as caught:
+        validate_provider_snapshot(value.model_copy(update={"permission_mode": bound}))
+    assert caught.value.code == code
+
+
+def test_snapshots_bound_before_permission_modes_still_validate(
+    repository: tuple[Path, GitBinding],
+) -> None:
+    _, binding = repository
+    for mode in ("default", "plan"):
+        value = replace_rows(snapshot("claude", binding), _with_permission(binding, mode))
+        assert value.permission_mode is None
+        assert validate_provider_snapshot(value) == value
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        {"type": "permission-mode", "permissionMode": "", "sessionId": SID},
+        {"type": "permission-mode", "permissionMode": "bypass Permissions", "sessionId": SID},
+        {"type": "permission-mode", "permissionMode": {"mode": "x"}, "sessionId": SID},
+        {"type": "mode", "mode": ["normal"], "sessionId": SID},
+        {
+            "type": "attachment",
+            "sessionId": SID,
+            "attachment": {"type": "command_permissions", "allowedTools": {"Bash": True}},
+        },
+    ],
+)
+def test_malformed_permission_state_still_fails_closed(
+    row: dict[str, Any], repository: tuple[Path, GitBinding]
+) -> None:
+    _, binding = repository
+    rows = claude_rows(binding)
+    rows.append(row)
+    with pytest.raises(SnapshotError):
+        validate_provider_snapshot(replace_rows(snapshot("claude", binding), rows))
+
+
+def test_permission_mode_is_claude_only(repository: tuple[Path, GitBinding]) -> None:
+    _, binding = repository
+    payload = snapshot("codex", binding).model_dump() | {"permission_mode": "bypassPermissions"}
+    with pytest.raises(SnapshotError):
+        validate_provider_snapshot(payload)

@@ -102,3 +102,51 @@ def test_native_operations_keep_legacy_workbench_tools_and_execution_warnings(su
     assert not tools["pull_native_session"].annotations.read_only_hint
     assert "not provider execution" in tools["prepare_native_session"].description
     assert "untrusted" in tools["pull_native_session"].description
+
+
+def _no_repository_record():
+    from datetime import UTC, datetime
+    from uuid import UUID
+
+    from neura.sessions.models import SessionRecord
+
+    return SessionRecord.model_validate(
+        {
+            "id": UUID(int=1),
+            "owner_user_id": ACTOR,
+            "snapshot_id": "a" * 64,
+            "created_at": datetime(2026, 10, 10, tzinfo=UTC),
+            "metadata": {
+                "provider": "claude",
+                "external_session_id": "11111111-1111-4111-8111-111111111111",
+                "provider_version": "2.1.296",
+                "captured_at": datetime(2026, 10, 10, tzinfo=UTC),
+                "workspace": {"kind": "none", "reason": "cwd_missing", "source_cwd": "/gone"},
+                "permission_mode": "bypassPermissions",
+                "complete": True,
+                "source_hostname": "synthetic-host",
+                "source_active": False,
+            },
+        }
+    )
+
+
+async def test_records_are_labeled_no_repository_state_and_permission_mode(surface, employee_scope):
+    """Founder decisions 1 and 2: MCP callers see both labels beside the metadata."""
+    mcp, service = surface
+    record = _no_repository_record()
+    service.get_session.return_value = record
+    service.list_sessions.return_value = {"sessions": [record], "next_cursor": None}
+    service.prepare.return_value = {"record": record, "mode": "fork"}
+    shown = await mcp._tool_manager.get_tool("get_native_session").fn(session_id="record-id")
+    listed = await mcp._tool_manager.get_tool("list_native_sessions").fn()
+    prepared = await mcp._tool_manager.get_tool("prepare_native_session").fn(session_id="record-id")
+    for labels in (shown["labels"], listed["sessions"][0]["labels"], prepared["labels"]):
+        assert labels[0].startswith("NO REPOSITORY STATE:")
+        assert "'bypassPermissions'" in labels[1]
+    assert shown["metadata"]["workspace"] == {
+        "kind": "none",
+        "reason": "cwd_missing",
+        "source_cwd": "/gone",
+    }
+    assert shown["metadata"]["git"] is None

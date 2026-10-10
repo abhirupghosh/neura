@@ -3,6 +3,9 @@
 ``sessions publish`` and ``backfill`` capture all available complete local native
 sessions. ``sync --watch`` periodically does the same and emits only counters.
 ``pull ID`` imports into NEW native state/workspace destinations, without launch.
+Sessions captured without a usable Git repository carry no repository state: they
+restore into a NEW empty private scratch directory (``--scratch-dir`` or a default
+under ~/.neura/native-scratch), never a worktree, labeled NO REPOSITORY STATE.
 ``continue ID --yes`` warns and confirms before native continuation under your own
 provider account in the isolated home. Source credentials/configuration never move.
 Claude/Codex/Grok require validated independent native forks; Devin is explicitly
@@ -33,7 +36,7 @@ from neura.sessions.client import (
 )
 from neura.sessions.models import LaunchPlan, SessionSnapshot
 from neura.sessions.security import SnapshotError, validate_snapshot
-from neura.sessions.workspace import prepare_worktree
+from neura.sessions.workspace import prepare_scratch_directory, prepare_worktree
 
 MAX_CAPTURES_PER_POLL = 1000
 MAX_UPLOAD_ATTEMPTS = 3
@@ -90,6 +93,11 @@ def register_sessions_parser(subparsers: Any) -> None:
         command.add_argument(
             "--native-root", type=Path, help="New absolute isolated native-state root"
         )
+        command.add_argument(
+            "--scratch-dir",
+            type=Path,
+            help="New absolute empty directory for a session with NO REPOSITORY STATE",
+        )
         if name == "continue":
             command.add_argument("--yes", action="store_true", help="Confirm launch after warning")
         parsers.append(command)
@@ -127,8 +135,20 @@ def _metadata(snapshot: Any) -> Any:
     return getattr(snapshot, "manifest", snapshot)
 
 
+def _labels(metadata: Any) -> list[str]:
+    labels = getattr(metadata, "handoff_labels", None)
+    return list(labels()) if callable(labels) else []
+
+
+def _record_json(record: Any) -> dict[str, Any]:
+    """Record metadata plus the human labels (NO REPOSITORY STATE, permission mode)."""
+    return {**record.model_dump(mode="json"), "labels": _labels(record.metadata)}
+
+
 def _warn(snapshot: Any) -> None:
     snapshot = _metadata(snapshot)
+    for label in _labels(snapshot):
+        print(label, file=sys.stderr)
     print(_WARNING, file=sys.stderr)
     if snapshot.provider == "devin":
         print(
@@ -141,12 +161,15 @@ def _warn(snapshot: Any) -> None:
         print("Snapshot reports omissions; inspect metadata before continuing.", file=sys.stderr)
 
 
-def _confirm(args: argparse.Namespace) -> None:
+def _confirm(args: argparse.Namespace, snapshot: Any = None) -> None:
     if getattr(args, "yes", False):
         return
     if sys.stdin.isatty():
+        labels = _labels(_metadata(snapshot)) if snapshot is not None else []
+        prompt = "".join(f"{label}\n" for label in labels)
+        prompt += "Continue under your own provider account? Type yes: "
         try:
-            if input("Continue under your own provider account? Type yes: ").strip() == "yes":
+            if input(prompt).strip() == "yes":
                 return
         except EOFError:
             pass
@@ -181,10 +204,20 @@ def _prepare_local(snapshot: Any, args: argparse.Namespace) -> LaunchPlan:
             return importer(manifest, files, **options)
 
         snapshot = manifest
+    scratch = getattr(args, "scratch_dir", None)
     if snapshot.provider == "devin":
         plan = restore(workspace=Path.cwd())
+    elif snapshot.workspace is not None:
+        # No repository state: never a worktree, only a NEW empty private directory.
+        if args.repo is not None or args.workspace is not None:
+            raise SessionClientError("no_repository_state")
+        root = _native_destination(args.native_root)
+        workspace = prepare_scratch_directory(scratch)
+        plan = restore(provider_home=root, workspace=workspace)
     else:
         if args.repo is None or args.workspace is None or snapshot.git is None:
+            raise SessionClientError("invalid_arguments")
+        if scratch is not None:
             raise SessionClientError("invalid_arguments")
         root = _native_destination(args.native_root)
         workspace = prepare_worktree(args.repo, args.workspace, snapshot.git)
@@ -376,9 +409,7 @@ def run_sessions_command(args: argparse.Namespace) -> int:
             command = args.sessions_command
             if command == "resolve":
                 records = client.resolve_reference(args.reference)
-                print(
-                    json.dumps({"sessions": [record.model_dump(mode="json") for record in records]})
-                )
+                print(json.dumps({"sessions": [_record_json(record) for record in records]}))
                 return 0
             if command == "list":
                 page = client.list_sessions(
@@ -389,11 +420,11 @@ def run_sessions_command(args: argparse.Namespace) -> int:
                     limit=args.limit,
                     cursor=args.cursor,
                 )
-                page["sessions"] = [record.model_dump(mode="json") for record in page["sessions"]]
+                page["sessions"] = [_record_json(record) for record in page["sessions"]]
                 print(json.dumps(page))
                 return 0
             if command == "show":
-                print(client.show_session(args.session_id).model_dump_json())
+                print(json.dumps(_record_json(client.show_session(args.session_id))))
                 return 0
             if command in {"publish", "backfill", "sync"}:
                 return _sync(client, args)
@@ -410,7 +441,7 @@ def run_sessions_command(args: argparse.Namespace) -> int:
             try:
                 _warn(snapshot)
                 if command == "continue":
-                    _confirm(args)
+                    _confirm(args, snapshot)
                 client.prepare_continuation(record)
                 plan = _prepare_local(snapshot, args)
             finally:
@@ -426,6 +457,12 @@ def run_sessions_command(args: argparse.Namespace) -> int:
                             "mode": plan.mode,
                             "prepared": True,
                             "workspace": plan.cwd,
+                            "repository_state": (
+                                "none" if _metadata(snapshot).workspace is not None else "git"
+                            )
+                            if plan.mode == "fork"
+                            else None,
+                            "labels": _labels(_metadata(snapshot)),
                             "native_home": plan.env,
                             "launch_argv": plan.argv,
                             "requires_local_confirmation": True,

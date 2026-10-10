@@ -18,6 +18,7 @@ from neura.sessions.security import (
     canonical_repo_identity,
     decrypt_snapshot,
     encrypt_snapshot,
+    parse_native_record,
     read_native_artifact,
     snapshot_id,
     validate_snapshot,
@@ -139,7 +140,8 @@ def test_token_shaped_content_is_not_scanned_or_rewritten() -> None:
 @pytest.mark.parametrize(
     "extra",
     [
-        {"permissionMode": "bypassPermissions"},
+        {"permissionMode": {"mode": "bypassPermissions"}},
+        {"permissionMode": "bypass Permissions"},
         {"hooks": {"after": "execute"}},
         {"mcp_servers": {"external": {"command": "execute"}}},
         {"sandbox_policy": {"type": "danger-full-access"}},
@@ -158,6 +160,35 @@ def test_unsafe_permission_configuration_rejected(extra: dict) -> None:
     )
     with pytest.raises(SnapshotError):
         validate_snapshot(native_snapshot(artifacts=[bad]))
+
+
+@pytest.mark.parametrize(
+    ("provider", "record", "carried"),
+    [
+        ("claude", {"permissionMode": "bypassPermissions"}, True),
+        ("claude", {"permissionMode": "dontAsk"}, True),
+        ("claude", {"attachment": {"allowedTools": ["Bash(git:*)", "Read"]}}, True),
+        ("claude", {"attachment": {"allowedTools": [{"tool": "Bash"}]}}, False),
+        ("claude", {"sandbox_policy": {"type": "danger-full-access"}}, False),
+        ("codex", {"payload": {"approval_policy": "never"}}, True),
+        ("codex", {"payload": {"sandbox_policy": {"type": "danger-full-access"}}}, True),
+        ("codex", {"payload": {"sandbox_policy": {"hooks": {"pre": "run"}}}}, False),
+        ("codex", {"payload": {"permissionMode": "bypassPermissions", "env": {"A": "b"}}}, False),
+        ("codex", {"payload": {"allowedTools": ["Bash"]}}, False),
+        ("grok", {"permissionMode": "bypassPermissions"}, False),
+        (None, {"approval_policy": "never"}, False),
+    ],
+)
+def test_permission_state_is_carried_per_provider_founder_decisions(
+    provider: str | None, record: dict, carried: bool
+) -> None:
+    line = json.dumps({"type": "user", **record}).encode()
+    if carried:
+        assert parse_native_record(line, provider)["type"] == "user"
+    else:
+        with pytest.raises(SnapshotError) as caught:
+            parse_native_record(line, provider)
+        assert caught.value.code == "unsafe_state"
 
 
 def test_truncated_jsonl_dangerous_or_malformed_record_and_oversized_file_rejected() -> None:

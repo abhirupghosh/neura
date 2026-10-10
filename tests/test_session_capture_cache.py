@@ -327,12 +327,12 @@ def test_uncertain_cached_witness_falls_back_to_stable_capture(store: Store, mon
     binding = capture._binding
     calls = 0
 
-    def uncertain(cwd, native):
+    def uncertain(cwd, native, **options):
         nonlocal calls
         calls += 1
         if calls == 1:
             raise SnapshotError("git_failed")
-        return binding(cwd, native)
+        return binding(cwd, native, **options)
 
     monkeypatch.setattr(capture, "_binding", uncertain)
     read = Mock(wraps=capture._native_chunks)

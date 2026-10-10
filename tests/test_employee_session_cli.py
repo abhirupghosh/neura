@@ -22,6 +22,7 @@ import pytest
 
 from neura.sessions import cli, client, workbench_client
 from neura.sessions.models import (
+    CODEX_RECIPIENT_POLICY,
     GitBinding,
     LaunchPlan,
     NativeArtifact,
@@ -260,7 +261,9 @@ def test_cli_resolve_prints_only_metadata(snapshot, monkeypatch, capsys):
         ["sessions", "resolve", f"https://neura.abhirupghosh.com/transcripts/{SID}"]
     )
     assert cli.run_sessions_command(args) == 0
-    assert json.loads(capsys.readouterr().out) == {"sessions": [record.model_dump(mode="json")]}
+    assert json.loads(capsys.readouterr().out) == {
+        "sessions": [{**record.model_dump(mode="json"), "labels": []}]
+    }
     connection.pull_snapshot.assert_not_called()
     connection.prepare_continuation.assert_not_called()
 
@@ -345,6 +348,7 @@ def response_for(record: SessionRecord, **fields: object) -> dict:
 def provider_module(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
     module = ModuleType("neura.sessions.providers")
     module.validate_provider_snapshot = Mock(side_effect=validate_snapshot)
+    module.import_native_snapshot = Mock(side_effect=AssertionError("restore not expected"))
     monkeypatch.setitem(sys.modules, module.__name__, module)
     return module
 
@@ -621,7 +625,7 @@ def test_pull_does_not_launch(snapshot: SessionSnapshot, monkeypatch: pytest.Mon
     "provider,argv,env_name",
     [
         ("claude", ("claude", "--resume", SID, "--fork-session"), "CLAUDE_CONFIG_DIR"),
-        ("codex", ("codex", "fork", SID), "CODEX_HOME"),
+        ("codex", ("codex", "fork", *CODEX_RECIPIENT_POLICY, SID), "CODEX_HOME"),
         ("grok", ("grok", "--resume", SID, "--fork-session"), "GROK_HOME"),
     ],
 )
@@ -1206,3 +1210,164 @@ def test_owner_hash_binds_native_bytes_and_owner(snapshot: SessionSnapshot) -> N
         }
     )
     assert original != client.owned_snapshot_id(OWNER, changed)
+
+
+# ---------------------------------------------------------------------------
+# Founder decisions 1 and 2: no repository state, recorded permission mode
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def no_repo(snapshot: SessionSnapshot) -> SessionSnapshot:
+    payload = snapshot.model_dump()
+    payload["git"] = None
+    payload["workspace"] = {"kind": "none", "reason": "not_a_repository", "source_cwd": "/src"}
+    payload["permission_mode"] = "bypassPermissions"
+    return SessionSnapshot.model_validate(payload)
+
+
+def _no_repo_plan(workspace: Path, root: Path) -> LaunchPlan:
+    return LaunchPlan(
+        argv=("claude", "--resume", SID, "--fork-session"),
+        cwd=str(workspace),
+        env={"CLAUDE_CONFIG_DIR": str(root)},
+        mode="fork",
+        warnings=("Untrusted history.",),
+        source_session_id=SID,
+    )
+
+
+def test_no_repository_session_prepares_a_scratch_directory_not_a_worktree(
+    no_repo: SessionSnapshot,
+    provider_module: ModuleType,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scratch = tmp_path / "scratch"
+    root = tmp_path / "new-native"
+    args = argparse.Namespace(repo=None, workspace=None, native_root=root, scratch_dir=scratch)
+    worktree = Mock()
+    monkeypatch.setattr(cli, "prepare_worktree", worktree)
+    provider_module.import_native_snapshot = Mock(return_value=_no_repo_plan(scratch, root))
+    assert cli._prepare_local(no_repo, args).cwd == str(scratch)
+    worktree.assert_not_called()
+    assert scratch.is_dir() and list(scratch.iterdir()) == []
+    assert (scratch.stat().st_mode & 0o777) == 0o700
+    provider_module.import_native_snapshot.assert_called_once_with(
+        no_repo, provider_home=root, workspace=scratch
+    )
+
+
+def test_no_repository_session_default_scratch_is_private_and_fresh(
+    no_repo: SessionSnapshot,
+    provider_module: ModuleType,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    (tmp_path / "home").mkdir(mode=0o700)
+    root = tmp_path / "new-native"
+    seen: list[Path] = []
+
+    def restore(snapshot, *, provider_home, workspace):
+        seen.append(workspace)
+        return _no_repo_plan(workspace, provider_home)
+
+    provider_module.import_native_snapshot = Mock(side_effect=restore)
+    for _ in range(2):
+        args = argparse.Namespace(repo=None, workspace=None, native_root=root, scratch_dir=None)
+        cli._prepare_local(no_repo, args)
+        root = tmp_path / "another-native"
+    assert len(set(seen)) == 2
+    assert all(path.parent == tmp_path / "home" / ".neura" / "native-scratch" for path in seen)
+
+
+@pytest.mark.parametrize(
+    ("repo", "workspace", "code"),
+    [(Path("/r"), None, "no_repository_state"), (None, Path("/w"), "no_repository_state")],
+)
+def test_no_repository_session_refuses_repository_arguments(
+    no_repo: SessionSnapshot,
+    provider_module: ModuleType,
+    tmp_path: Path,
+    repo,
+    workspace,
+    code: str,
+) -> None:
+    args = argparse.Namespace(
+        repo=repo, workspace=workspace, native_root=tmp_path / "n", scratch_dir=None
+    )
+    with pytest.raises(client.SessionClientError) as caught:
+        cli._prepare_local(no_repo, args)
+    assert caught.value.code == code
+
+
+def test_scratch_dir_is_refused_for_a_git_bound_session(
+    snapshot: SessionSnapshot, provider_module: ModuleType, tmp_path: Path
+) -> None:
+    args = argparse.Namespace(
+        repo=tmp_path, workspace=tmp_path / "w", native_root=tmp_path / "n", scratch_dir=tmp_path
+    )
+    with pytest.raises(client.SessionClientError) as caught:
+        cli._prepare_local(snapshot, args)
+    assert caught.value.code == "invalid_arguments"
+
+
+@pytest.mark.parametrize("existing", ["directory", "file"])
+def test_explicit_scratch_dir_must_be_new(
+    existing: str, no_repo: SessionSnapshot, provider_module: ModuleType, tmp_path: Path
+) -> None:
+    scratch = tmp_path / "taken"
+    if existing == "directory":
+        scratch.mkdir(mode=0o700)
+    else:
+        scratch.write_text("recipient state")
+    args = argparse.Namespace(
+        repo=None, workspace=None, native_root=tmp_path / "n", scratch_dir=scratch
+    )
+    with pytest.raises(SnapshotError) as caught:
+        cli._prepare_local(no_repo, args)
+    assert caught.value.code == "invalid_workspace"
+
+
+def test_show_and_pull_label_no_repository_state_and_permission_mode(
+    no_repo: SessionSnapshot, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    record = record_for(no_repo)
+    api = Mock()
+    api.__enter__ = Mock(return_value=api)
+    api.__exit__ = Mock(return_value=None)
+    api.show_session.return_value = record
+    api.pull_snapshot.return_value = no_repo
+    monkeypatch.setattr(cli, "SessionClient", Mock(return_value=api))
+    assert cli.run_sessions_command(parser().parse_args(["sessions", "show", RID])) == 0
+    shown = json.loads(capsys.readouterr().out)
+    assert shown["metadata"]["workspace"]["kind"] == "none"
+    assert shown["labels"][0].startswith("NO REPOSITORY STATE:")
+    assert "'bypassPermissions'" in shown["labels"][1]
+    monkeypatch.setattr(
+        cli, "_prepare_local", Mock(return_value=_no_repo_plan(Path("/s"), Path("/n")))
+    )
+    assert cli.run_sessions_command(parser().parse_args(["sessions", "pull", RID])) == 0
+    output = capsys.readouterr()
+    pulled = json.loads(output.out)
+    assert pulled["repository_state"] == "none"
+    assert pulled["labels"] == shown["labels"]
+    assert "NO REPOSITORY STATE" in output.err and "bypassPermissions" in output.err
+
+
+def test_confirmation_prompt_shows_the_recorded_permission_mode(
+    no_repo: SessionSnapshot, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    prompts: list[str] = []
+    monkeypatch.setattr(sys, "stdin", Mock(isatty=Mock(return_value=True)))
+    monkeypatch.setattr("builtins.input", lambda prompt: prompts.append(prompt) or "yes")
+    cli._confirm(argparse.Namespace(yes=False), no_repo)
+    assert "PERMISSION MODE" in prompts[0] and "'bypassPermissions'" in prompts[0]
+    assert "NO REPOSITORY STATE" in prompts[0]
+    assert prompts[0].rstrip().endswith("Type yes:")
+
+
+def test_pull_and_continue_accept_a_scratch_dir_flag() -> None:
+    args = parser().parse_args(["sessions", "continue", RID, "--scratch-dir", "/new/scratch"])
+    assert args.scratch_dir == Path("/new/scratch")

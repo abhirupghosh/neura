@@ -595,3 +595,61 @@ def test_client_gives_up_at_the_deadline_without_reuploading(tmp_path: Path, mon
     ):
         api.upload_snapshot(spooled)
     assert puts and not [line for line in seen if line.startswith("PUT")]
+
+
+async def test_no_repository_session_with_recorded_permission_mode_finalizes() -> None:
+    """Founder decisions 1 and 2 through the server's own streaming provider check."""
+    from neura.sessions.models import SnapshotManifest
+    from neura.sessions.providers import ProviderSessionCheck
+
+    def row(index: int, role: str) -> dict[str, Any]:
+        return {
+            "type": role,
+            "uuid": str(UUID(int=index + 1)),
+            "parentUuid": None if index == 0 else str(UUID(int=index)),
+            "sessionId": SID,
+            "cwd": "/synthetic/gone",
+            "version": "2.1.293",
+            "timestamp": "2026-10-07T12:00:00Z",
+            "isSidechain": False,
+            "permissionMode": "bypassPermissions",
+            "message": {"role": role, "content": [{"type": "text", "text": "synthetic"}]},
+        }
+
+    data = b"".join(
+        (json.dumps(row(i, r)) + "\n").encode() for i, r in enumerate(["user", "assistant"])
+    )
+    base = manifest_for({PRIMARY: data}).model_dump(mode="json")
+    base.update(
+        git=None,
+        workspace={"kind": "none", "reason": "cwd_missing", "source_cwd": "/synthetic/gone"},
+        permission_mode="bypassPermissions",
+    )
+    manifest = SnapshotManifest.model_validate(base)
+    service = make_service(manifest_checker=ProviderSessionCheck)
+    started = await service.begin_upload(OWNER, manifest.model_dump(mode="json"))
+    upload_id, key = started["upload_id"], envelope.decode_data_key(started["data_key"])
+    service.object_store.objects[artifact_key(OWNER, upload_id, 0)] = b"".join(  # type: ignore[union-attr]
+        envelope.encrypt_stream(
+            io.BytesIO(data), len(data), data_key=key, upload_id=upload_id, index=0, path=PRIMARY
+        )
+    )
+    await service.complete_artifact(OWNER, upload_id, 0)
+    result = await service.request_finalize(OWNER, upload_id)
+    assert result["status"] == "finalized"
+    record = result["record"]
+    assert record.metadata.workspace is not None and record.metadata.git is None
+    assert record.metadata.permission_mode == "bypassPermissions"
+    # A metadata lie about the recorded mode is a content verdict, not a transient one.
+    base["permission_mode"] = "default"
+    service = make_service(manifest_checker=ProviderSessionCheck)
+    started = await service.begin_upload(OWNER, base)
+    upload_id, key = started["upload_id"], envelope.decode_data_key(started["data_key"])
+    service.object_store.objects[artifact_key(OWNER, upload_id, 0)] = b"".join(  # type: ignore[union-attr]
+        envelope.encrypt_stream(
+            io.BytesIO(data), len(data), data_key=key, upload_id=upload_id, index=0, path=PRIMARY
+        )
+    )
+    await service.complete_artifact(OWNER, upload_id, 0)
+    failed = await service.request_finalize(OWNER, upload_id)
+    assert (failed["status"], failed["code"]) == ("failed", "unsupported_schema")

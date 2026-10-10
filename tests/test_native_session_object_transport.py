@@ -26,7 +26,6 @@ from neura.server.mcp_auth import SCOPE_KEY_AUTH, current_scope_var
 from neura.sessions import client as client_module
 from neura.sessions import envelope
 from neura.sessions.capture import SpooledSnapshot
-from neura.sessions.capture_policy import _codex_context
 from neura.sessions.models import (
     MAX_ARTIFACT_BYTES,
     MAX_ARTIFACTS,
@@ -49,6 +48,7 @@ from neura.sessions.security import (
     DiskFiles,
     SnapshotError,
     owned_manifest_id,
+    parse_native_record,
     validate_manifest,
     validate_manifest_shape,
 )
@@ -177,7 +177,7 @@ def test_disk_files_hash_mismatch_is_integrity_error(tmp_path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Codex unknown turn_context keys
+# Codex turn_context records are carried; policy is enforced at launch
 # ---------------------------------------------------------------------------
 
 
@@ -192,23 +192,30 @@ def context(**payload: Any) -> dict[str, Any]:
     return {"type": "turn_context", "timestamp": "2026-10-07T12:00:00Z", "payload": base | payload}
 
 
-def test_codex_unknown_keys_accepted_including_token_shaped_values() -> None:
-    _codex_context(context(future_field={"note": "ghp_" + "a" * 36}, other_new=3))
-    row = context()
+def codex_record(row: dict[str, Any]) -> dict[str, Any]:
+    return parse_native_record(json.dumps(row).encode(), "codex")
+
+
+def test_codex_unknown_keys_and_source_policy_values_are_carried() -> None:
+    row = context(future_field={"note": "ghp_" + "a" * 36}, other_new=3)
     row["future_row_field"] = "anything"
-    _codex_context(row)
+    assert codex_record(row) == row
 
 
-def test_codex_known_key_types_still_validated() -> None:
+def test_codex_policy_values_carried_only_for_codex() -> None:
     with pytest.raises(SnapshotError) as caught:
-        _codex_context(context(realtime_active="yes"))
-    assert caught.value.code == "unsupported_schema"
-
-
-def test_codex_unknown_key_values_still_structurally_scanned() -> None:
-    with pytest.raises(SnapshotError) as caught:
-        _codex_context(context(future_field={"mcp_servers": {"x": {"command": "run"}}}))
+        parse_native_record(json.dumps(context()).encode(), "grok")
     assert caught.value.code == "unsafe_state"
+
+
+def test_codex_carried_values_still_structurally_scanned() -> None:
+    for row in (
+        context(future_field={"mcp_servers": {"x": {"command": "run"}}}),
+        context(sandbox_policy={"type": "workspace-write", "hooks": {"pre": "run"}}),
+    ):
+        with pytest.raises(SnapshotError) as caught:
+            codex_record(row)
+        assert caught.value.code == "unsafe_state"
 
 
 # ---------------------------------------------------------------------------

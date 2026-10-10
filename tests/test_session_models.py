@@ -8,6 +8,7 @@ import pytest
 from pydantic import ValidationError
 
 from neura.sessions.models import (
+    CODEX_RECIPIENT_POLICY,
     GitBinding,
     LaunchPlan,
     SessionRecord,
@@ -89,12 +90,18 @@ def test_fork_launch_does_not_accept_permission_flags() -> None:
         source_session_id=sid,
     )
     assert LaunchPlan(argv=["claude", "--resume", sid, "--fork-session"], **values)
-    assert LaunchPlan(argv=["codex", "fork", sid], **values)
+    assert LaunchPlan(argv=["codex", "fork", *CODEX_RECIPIENT_POLICY, sid], **values)
+    with pytest.raises(ValidationError):
+        LaunchPlan(argv=["codex", "fork", sid], **values)
     assert LaunchPlan(argv=["grok", "--resume", sid, "--fork-session"], **values)
     with pytest.raises(ValidationError):
         LaunchPlan(argv=["claude", "--resume", sid, "--dangerously-skip-permissions"], **values)
     with pytest.raises(ValidationError):
-        LaunchPlan(argv=["codex", "fork", sid], env={"API_KEY": "synthetic"}, **values)
+        LaunchPlan(
+            argv=["codex", "fork", *CODEX_RECIPIENT_POLICY, sid],
+            env={"API_KEY": "synthetic"},
+            **values,
+        )
 
 
 def test_hosted_launch_has_no_local_command() -> None:
@@ -108,3 +115,35 @@ def test_hosted_launch_has_no_local_command() -> None:
     assert plan.mode == "same_hosted"
     with pytest.raises(ValidationError):
         LaunchPlan(**{**plan.model_dump(), "argv": ["devin", "resume"]})
+
+
+def test_optional_metadata_is_omitted_when_unset_so_stored_identities_hold() -> None:
+    """Records stored before ``workspace``/``permission_mode`` existed hash identically."""
+    value = SessionSnapshot(**metadata(), artifacts=[])
+    dumped = value.model_dump(mode="json")
+    assert "workspace" not in dumped and "permission_mode" not in dumped
+    assert "workspace" not in value.model_dump_json()
+    assert SessionSnapshot.model_validate(dumped) == value
+
+
+def test_no_repository_workspace_replaces_git_for_native_providers() -> None:
+    values = metadata() | {
+        "git": None,
+        "workspace": {"kind": "none", "reason": "no_commits", "source_cwd": "/src"},
+        "permission_mode": "acceptEdits",
+    }
+    value = SessionSnapshot(**values, artifacts=[])
+    assert value.recorded_cwd == "/src"
+    assert value.model_dump(mode="json")["workspace"]["reason"] == "no_commits"
+    labels = value.handoff_labels()
+    assert labels[0].startswith("NO REPOSITORY STATE:") and "no_commits" in labels[0]
+    assert "'acceptEdits'" in labels[1]
+    for bad in (
+        {"workspace": None},
+        {"git": metadata()["git"]},
+        {"provider": "codex"},
+        {"permission_mode": "bypass permissions"},
+        {"workspace": {"kind": "none", "reason": "elsewhere", "source_cwd": "/src"}},
+    ):
+        with pytest.raises(ValidationError):
+            SessionSnapshot(**(values | bad), artifacts=[])

@@ -341,7 +341,7 @@ def test_rejection_safe_callback_and_logs(store: Store, caplog) -> None:
     "fields",
     [
         {"hooks": {"after": "execute"}},
-        {"permissionMode": "bypassPermissions"},
+        {"permissionMode": {"mode": "bypassPermissions"}},
         {"mcp_servers": {"sample": {"command": "execute"}}},
         {"type": "worktree-state"},
     ],
@@ -597,26 +597,50 @@ def codex_context(store: Store, **overrides) -> bytes:
     ).encode()
 
 
-def test_codex_whole_source_policy_record_excluded_preserving_native_history(store: Store) -> None:
+def codex_policy_rows(store: Store) -> bytes:
+    """Source-policy records as Codex 0.161 writes them (synthetic, permissive values)."""
+    rows = [
+        {
+            "type": "event_msg",
+            "timestamp": "2026-10-07T12:00:01Z",
+            "payload": {
+                "type": "thread_settings_applied",
+                "thread_settings": {
+                    "approval_policy": "never",
+                    "approvals_reviewer": "auto_review",
+                    "active_permission_profile": {"id": ":danger-full-access"},
+                    "cwd": str(store.repo),
+                },
+            },
+        },
+        {
+            "type": "world_state",
+            "timestamp": "2026-10-07T12:00:01Z",
+            "payload": {
+                "full": True,
+                "state": {"permissions": {"approved_command_prefixes": [["git", "push"]]}},
+            },
+        },
+    ]
+    return b"".join((json.dumps(row) + "\n").encode() for row in rows)
+
+
+def test_codex_source_policy_records_are_carried_byte_for_byte(store: Store) -> None:
+    """Founder decision 3: carried in the upload, overridden by the recipient's argv."""
     path = codex(store)
-    original = path.read_bytes()
-    lines = original.splitlines(keepends=True)
-    policy = codex_context(store)
-    source = lines[0] + policy + b"".join(lines[1:])
+    lines = path.read_bytes().splitlines(keepends=True)
+    source = lines[0] + codex_context(store) + codex_policy_rows(store) + b"".join(lines[1:])
     path.write_bytes(source)
     snapshot = capture_one(store.sessions()[0])
     copied = base64.b64decode(snapshot.artifacts[0].data_base64)
-    assert copied == original
-    assert snapshot.artifacts[0].sha256 == hashlib.sha256(original).hexdigest()
-    assert path.read_bytes() == source
-    assert any("source-policy-excluded" in gap for gap in snapshot.gaps)
-    assert b'"turn_context"' not in copied
-    assert b'"response_item"' in copied and b'"session_meta"' in copied
+    assert copied == source
+    assert snapshot.artifacts[0].sha256 == hashlib.sha256(source).hexdigest()
+    assert not any("source-policy-excluded" in gap for gap in snapshot.gaps)
+    for record in (b'"turn_context"', b'"world_state"', b'"thread_settings_applied"'):
+        assert record in copied
 
 
-def test_codex_unknown_context_key_with_token_is_accepted_and_record_excluded(
-    store: Store,
-) -> None:
+def test_codex_unknown_context_key_with_token_is_carried_unscanned(store: Store) -> None:
     path = codex(store)
     token = "ghp_" + "a" * 36  # Disposable shaped fixture, never a real credential.
     with path.open("ab") as stream:
@@ -625,8 +649,7 @@ def test_codex_unknown_context_key_with_token_is_accepted_and_record_excluded(
     snapshots = store.snapshots(on_gap=gaps.append)
     assert [s.external_session_id for s in snapshots] == [SID]
     copied = base64.b64decode(snapshots[0].artifacts[0].data_base64)
-    # The whole turn_context record is omitted (source policy), so its values never upload.
-    assert b'"turn_context"' not in copied and token.encode() not in copied
+    assert b'"turn_context"' in copied and token.encode() in copied
     assert not any(g.code in {"secret_detected", "unsupported_schema"} for g in gaps)
 
 
@@ -640,28 +663,37 @@ def test_codex_unknown_context_key_still_scanned_for_unsafe_state(store: Store) 
 
 
 @pytest.mark.parametrize(
-    "fields",
+    ("fields", "carried"),
     [
-        {"sandbox_policy": "danger-full-access"},
-        {"sandbox_policy": {"type": "future-policy"}},
-        {"hooks": {"after": "execute"}},
-        {"permission_profile": {"mcp_servers": {"danger": {"command": "execute"}}}},
+        ({"sandbox_policy": "danger-full-access"}, True),
+        ({"sandbox_policy": {"type": "future-policy"}}, True),
+        ({"hooks": {"after": "execute"}}, False),
+        ({"permission_profile": {"mcp_servers": {"danger": {"command": "execute"}}}}, False),
+        ({"sandbox_policy": {"type": "workspace-write", "env": {"TOKEN": "x"}}}, False),
     ],
 )
-def test_codex_malformed_or_unknown_context_not_silently_excluded(store: Store, fields) -> None:
+def test_codex_policy_values_carried_but_embedded_unsafe_state_rejected(
+    store: Store, fields, carried: bool
+) -> None:
     path = codex(store)
     with path.open("ab") as stream:
         stream.write(codex_context(store, **fields))
-    with pytest.raises(SnapshotError):
-        capture_one(store.sessions()[0])
+    if carried:
+        assert b"turn_context" in base64.b64decode(
+            capture_one(store.sessions()[0]).artifacts[0].data_base64
+        )
+    else:
+        with pytest.raises(SnapshotError) as caught:
+            capture_one(store.sessions()[0])
+        assert caught.value.code == "unsafe_state"
 
 
-def test_codex_exclusion_accepts_any_recorded_cli_version(store: Store) -> None:
+def test_codex_carries_policy_records_for_any_recorded_cli_version(store: Store) -> None:
     path = codex(store)
     path.write_bytes(path.read_bytes().replace(b"0.161.0", b"0.170.2") + codex_context(store))
     snapshot = capture_one(store.sessions()[0])
     assert snapshot.provider_version == "0.170.2"
-    assert b"turn_context" not in base64.b64decode(snapshot.artifacts[0].data_base64)
+    assert b"turn_context" in base64.b64decode(snapshot.artifacts[0].data_base64)
 
 
 def test_codex_unknown_records_carried_but_unsafe_and_dangerous_rejected(store: Store) -> None:
@@ -672,16 +704,102 @@ def test_codex_unknown_records_carried_but_unsafe_and_dangerous_rejected(store: 
     copied = base64.b64decode(capture_one(store.sessions()[0]).artifacts[0].data_base64)
     assert copied == original + future
     for extra in (
-        {
-            "type": "response_item",
-            "payload": {"type": "message", "sandbox_policy": {"type": "danger-full-access"}},
-        },
-        {"type": "world_state", "payload": {"state": {}}},
-        {"type": "response_item", "payload": {"attachments": [{"path": "/external/file"}]}},
+        {"type": "response_item", "payload": {"type": "message", "hooks": {"pre": "run"}}},
+        {"type": "world_state", "payload": {"state": {"mcp_servers": {"x": {"command": "r"}}}}},
     ):
-        path.write_bytes(original + codex_context(store) + (json.dumps(extra) + "\n").encode())
-        with pytest.raises(SnapshotError):
+        path.write_bytes(original + (json.dumps(extra) + "\n").encode())
+        with pytest.raises(SnapshotError) as caught:
             capture_one(store.sessions()[0])
+        assert caught.value.code == "unsafe_state"
+
+
+def test_claude_permission_mode_is_captured_and_bound(store: Store) -> None:
+    """Founder decision 2: any recorded mode is carried and shown, never rewritten."""
+    path = claude(store, permissionMode="bypassPermissions")
+    with path.open("ab") as stream:
+        stream.write(
+            (
+                json.dumps({"type": "permission-mode", "permissionMode": "auto", "sessionId": SID})
+                + "\n"
+            ).encode()
+        )
+    snapshot = capture_one(store.sessions()[0])
+    assert snapshot.permission_mode == "auto"
+    assert base64.b64decode(snapshot.artifacts[0].data_base64) == path.read_bytes()
+
+
+# ---------------------------------------------------------------------------
+# Founder decision 1: no usable Git repository
+# ---------------------------------------------------------------------------
+
+
+def _relocate_cwd(store: Store, cwd: Path) -> None:
+    for path in store.roots["claude"].rglob("*.jsonl"):
+        path.write_bytes(path.read_bytes().replace(str(store.repo).encode(), str(cwd).encode()))
+
+
+@pytest.mark.parametrize("reason", ["cwd_missing", "not_a_repository", "no_commits"])
+def test_session_without_a_usable_repository_uploads_as_workspace_none(
+    store: Store, reason: str
+) -> None:
+    claude(store)
+    cwd = store.home / "elsewhere"
+    if reason == "not_a_repository":
+        cwd.mkdir()
+    elif reason == "no_commits":
+        cwd.mkdir()
+        git(cwd, "init")
+    _relocate_cwd(store, cwd)
+    snapshot = capture_one(store.sessions()[0])
+    assert snapshot.git is None
+    assert snapshot.workspace is not None
+    assert (snapshot.workspace.kind, snapshot.workspace.reason) == ("none", reason)
+    assert snapshot.workspace.source_cwd == str(cwd)
+    assert any("no repository state is transferred" in gap for gap in snapshot.gaps)
+    assert not any("Native historical SHA" in gap for gap in snapshot.gaps)
+
+
+def test_other_git_failures_still_reject(store: Store) -> None:
+    claude(store)
+    git(store.repo, "remote", "remove", "origin")
+    with pytest.raises(SnapshotError) as caught:
+        capture_one(store.sessions()[0])
+    assert caught.value.code == "git_failed"
+
+
+def test_symlinked_cwd_binds_the_real_repository_and_keeps_the_recorded_path(
+    store: Store,
+) -> None:
+    claude(store)
+    link = store.home / "linked-checkout"
+    link.symlink_to(store.repo, target_is_directory=True)
+    _relocate_cwd(store, link)
+    snapshot = capture_one(store.sessions()[0])
+    assert snapshot.git is not None
+    assert snapshot.git.source_cwd == str(link)
+    assert snapshot.git.commit_sha == store.sha
+
+
+def test_repository_created_mid_capture_is_unstable_not_mislabeled(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    claude(store)
+    cwd = store.home / "plain"
+    cwd.mkdir()
+    _relocate_cwd(store, cwd)
+    original = capture._locate
+    calls = []
+
+    def racing(path: Path, native: dict) -> tuple:
+        calls.append(path)
+        if len(calls) == 2:
+            git(cwd, "init")
+        return original(path, native)
+
+    monkeypatch.setattr(capture, "_locate", racing)
+    with pytest.raises(SnapshotError) as caught:
+        capture_one(store.sessions()[0], retries=1)
+    assert caught.value.code == "unstable_capture"
 
 
 def test_unsafe_project_directory_does_not_block_other_valid_sessions(store: Store) -> None:

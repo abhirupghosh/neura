@@ -32,7 +32,6 @@ from typing import Any, Literal
 
 from pydantic import ValidationError
 
-from neura.sessions.capture_policy import _codex_context
 from neura.sessions.models import (
     MAX_ARTIFACT_BYTES,
     MAX_ARTIFACTS,
@@ -40,6 +39,7 @@ from neura.sessions.models import (
     ArtifactRef,
     GitBinding,
     NativeArtifact,
+    NoWorkspace,
     SessionSnapshot,
     SnapshotManifest,
 )
@@ -52,9 +52,7 @@ from neura.sessions.security import (
     DiskFiles,
     LineSplitter,
     SnapshotError,
-    _load_json,
     _portable_path,
-    _scan_native,
     canonical_repo_identity,
     iter_chunks,
     manifest_of,
@@ -112,7 +110,8 @@ class NativeSession:
 class _CaptureEntry:
     inventory: dict[str, tuple[int, ...]]
     cwd: Path
-    commit_sha: str
+    # None for a session captured without a usable Git repository.
+    commit_sha: str | None
     witness: str
     fingerprint: str
     hostname: str
@@ -570,33 +569,13 @@ def _native_chunks(session: NativeSession, path: str) -> Iterator[bytes]:
         os.close(fd)
 
 
-def _codex_line(line: bytes, version: str | None) -> tuple[bool, str | None]:
-    """Admit one Codex rollout line; returns (retain, cli_version seen so far)."""
-    if not line.strip():
-        return True, version
-    line.decode("utf-8")
-    row = _load_json(line)
-    if not isinstance(row, dict):
-        raise SnapshotError("unsupported_schema")
-    if row.get("type") == "session_meta":
-        version = row.get("payload", {}).get("cli_version")
-    if row.get("type") == "turn_context":
-        # Any recorded CLI version: the record is omitted whole after its known keys
-        # are type-checked and every value is structurally scanned.
-        if not isinstance(version, str) or not version:
-            raise SnapshotError("unsupported_schema")
-        _codex_context(row)
-        return False, version
-    _scan_native(row)
-    return True, version
+def _capture_artifact(session: NativeSession, path: str, spool: Path) -> tuple[str, int]:
+    """Stream one native file into the private spool unchanged, hashing as it goes.
 
-
-def _capture_artifact(session: NativeSession, path: str, spool: Path) -> tuple[str, int, bool]:
-    """Stream one native file into the private spool, hashing as it goes.
-
-    Returns (sha256, size, excluded). Never holds a whole file: Claude and Grok bytes
-    are copied unchanged chunk by chunk; Codex rollouts are split into lines (each at
-    most MAX_RECORD_BYTES) so whole source-policy records can be omitted.
+    Returns (sha256, size). Never holds a whole file. Every provider's bytes are copied
+    unchanged chunk by chunk: Codex policy records (turn_context, world_state,
+    thread_settings_applied) travel too and are neutralized at launch, where the
+    recipient's explicit policy flags override them (founder decision, 2026-10-10).
     """
     if session.provider == "codex" and path != session.path:
         raise SnapshotError("unsafe_path")
@@ -605,36 +584,19 @@ def _capture_artifact(session: NativeSession, path: str, spool: Path) -> tuple[s
     descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     digest = hashlib.sha256()
     size = 0
-    excluded = False
     last = b""
     try:
         with os.fdopen(descriptor, "wb") as stream:
-            if session.provider != "codex":
-                for chunk in _native_chunks(session, path):
-                    stream.write(chunk)
-                    digest.update(chunk)
-                    size += len(chunk)
-                    last = chunk[-1:]
-            else:
-                lines = LineSplitter()
-                version: str | None = None
-                for chunk in _native_chunks(session, path):
-                    last = chunk[-1:]
-                    for line in lines.feed(chunk):
-                        retain, version = _codex_line(line, version)
-                        if retain:
-                            stream.write(line + b"\n")
-                            digest.update(line + b"\n")
-                            size += len(line) + 1
-                        else:
-                            excluded = True
-                if lines.partial:
-                    raise SnapshotError("incomplete_snapshot")
+            for chunk in _native_chunks(session, path):
+                stream.write(chunk)
+                digest.update(chunk)
+                size += len(chunk)
+                last = chunk[-1:]
         # A JSONL file mid-append ends without its newline; the caller re-inventories
         # to tell a concurrent write (retry) from a truncated native file.
         if path.endswith(".jsonl") and last != b"\n":
             raise SnapshotError("incomplete_snapshot")
-        return digest.hexdigest(), size, excluded
+        return digest.hexdigest(), size
     except SnapshotError:
         raise
     except OSError:
@@ -651,6 +613,7 @@ def _version_key(version: str) -> tuple[int, ...]:
 
 def _metadata(session: NativeSession, chunks: Iterable[bytes]):
     gaps = list(_OMISSIONS)
+    permission_mode: str | None = None
     rows = _iter_rows(session.path, chunks)
     try:
         if session.provider == "claude":
@@ -662,6 +625,9 @@ def _metadata(session: NativeSession, chunks: Iterable[bytes]):
                     raise SnapshotError("unsupported_schema")
                 if cwd is None and isinstance(row.get("cwd"), str):
                     cwd = row["cwd"]
+                if isinstance(row.get("permissionMode"), str):
+                    # The newest recorded permission mode, shown to every recipient.
+                    permission_mode = row["permissionMode"]
                 if isinstance(row.get("version"), str) and (
                     version is None or _version_key(row["version"]) >= _version_key(version)
                 ):
@@ -719,7 +685,7 @@ def _metadata(session: NativeSession, chunks: Iterable[bytes]):
         raise SnapshotError("unsupported_schema")
     if not isinstance(native_git, dict):
         raise SnapshotError("unsupported_schema")
-    return Path(cwd), version, native_git, gaps
+    return Path(cwd), version, native_git, gaps, permission_mode
 
 
 def _git(cwd: Path, *args: str, allowed_codes: tuple[int, ...] = (0,)) -> str:
@@ -762,7 +728,67 @@ def _git(cwd: Path, *args: str, allowed_codes: tuple[int, ...] = (0,)) -> str:
         raise SnapshotError("git_failed") from None
 
 
-def _binding(cwd: Path, native: dict[str, Any]) -> tuple[GitBinding, str]:
+def _no_repository(cwd: Path) -> str | None:
+    """Why ``cwd`` has no usable Git binding, or None when Git must bind it.
+
+    Founder decision (2026-10-10): a recorded cwd that no longer exists, is not inside
+    a Git work tree, or is a repository without any commit uploads with
+    ``workspace: none`` instead of failing. Every other Git failure (no origin,
+    credential-bearing or local remote, missing native commit) still rejects.
+    """
+    try:
+        info = os.stat(cwd)
+    except (FileNotFoundError, NotADirectoryError):
+        return "cwd_missing"
+    except OSError:
+        raise SnapshotError("git_failed") from None
+    if not stat.S_ISDIR(info.st_mode):
+        return "cwd_missing"
+    try:
+        _git(cwd, "rev-parse", "--show-toplevel")
+    except SnapshotError:
+        return "not_a_repository"
+    if not _git(cwd, "rev-parse", "--verify", "--quiet", "HEAD", allowed_codes=(0, 1)):
+        return "no_commits"
+    return None
+
+
+_NO_REPOSITORY_GAP = (
+    "No usable Git repository at capture ({reason}); no repository state is transferred "
+    "and continuation starts in an empty scratch directory."
+)
+
+
+def _real_cwd(cwd: Path) -> Path:
+    """Resolve the recorded cwd for capture's read-only Git probes.
+
+    The recorded cwd must be absolute, without ``..`` or control characters. Symlinks
+    along it (a symlinked checkout or parent directory) are resolved, so Git runs on
+    the real directory with no symlink component; the binding keeps the transcript's
+    own recorded path. Symlinks inside native stores are still refused elsewhere.
+    """
+    if not cwd.is_absolute() or ".." in cwd.parts or any(ord(c) < 32 for c in str(cwd)):
+        raise SnapshotError("unsafe_path")
+    return _safe_directory(Path(os.path.realpath(cwd)))
+
+
+def _locate(cwd: Path, native: dict[str, Any]) -> tuple[GitBinding | NoWorkspace, str]:
+    """Git binding for the recorded ``cwd``, or the explicit no-repository workspace.
+
+    Returns the location (recording the transcript's cwd) and a race-check witness.
+    """
+    real = _real_cwd(cwd)
+    reason = _no_repository(real)
+    if reason is not None:
+        workspace = NoWorkspace(kind="none", reason=reason, source_cwd=str(cwd))
+        witness = hashlib.sha256(json.dumps(["none", reason, str(real)]).encode()).hexdigest()
+        return workspace, witness
+    return _binding(real, native, recorded=cwd)
+
+
+def _binding(
+    cwd: Path, native: dict[str, Any], *, recorded: Path | None = None
+) -> tuple[GitBinding, str]:
     _safe_directory(cwd)
     head = _git(cwd, "rev-parse", "--verify", "HEAD")
     remote = _git(cwd, "remote", "get-url", "origin")
@@ -783,7 +809,7 @@ def _binding(cwd: Path, native: dict[str, Any]) -> tuple[GitBinding, str]:
         repo_url=remote,
         commit_sha=commit,
         branch=native.get("branch") or branch or None,
-        source_cwd=str(cwd),
+        source_cwd=str(recorded if recorded is not None else cwd),
         dirty=bool(status),
     )
     validate_git_binding(binding)
@@ -794,6 +820,11 @@ def _binding(cwd: Path, native: dict[str, Any]) -> tuple[GitBinding, str]:
 
 def _dependencies(session: NativeSession, files: Mapping[str, bytes]) -> None:
     paths = set(files)
+    if session.provider == "codex":
+        # Codex records carry environment descriptions (world_state subagents, inline
+        # image blocks, collaboration settings) that the generic walk below would
+        # misread; the provider validator owns Codex dependency semantics.
+        return
     if session.provider == "claude":
         # Claude records use keys (attachment, agentName, worktreePath) that the
         # generic walk below treats as Codex/Grok dependencies. The provider validator
@@ -891,17 +922,18 @@ def capture_spooled(
             _inventory(session)
             seed = _metadata(session, _native_chunks(session, session.path))
             refs: list[ArtifactRef] = []
-            excluded_any = False
-            cwd, version, native, gaps = seed
-            binding, witness = _binding(cwd, native)
+            cwd, version, native, gaps, permission_mode = seed
+            gaps = list(gaps)
+            real = _real_cwd(cwd)
+            location, witness = _locate(cwd, native)
+            binding = location if isinstance(location, GitBinding) else None
             omitted: list[str] = []
             before = _inventory(session, omitted)
             try:
                 for path in sorted(before):
                     if path.endswith("/"):
                         continue
-                    sha256, size, excluded = _capture_artifact(session, path, spool)
-                    excluded_any = excluded_any or excluded
+                    sha256, size = _capture_artifact(session, path, spool)
                     refs.append(ArtifactRef(path=path, sha256=sha256, size_bytes=size))
                 files = DiskFiles(spool, tuple(ref.path for ref in refs))
             except SnapshotError as error:
@@ -919,22 +951,19 @@ def capture_spooled(
                 raise SnapshotError("unstable_capture")
             if omitted:
                 gaps.append(_CLAUDE_OMITTED_GAP)
-            if excluded_any:
-                gaps.append(
-                    "source-policy-excluded: Whole Codex turn_context records omitted; "
-                    "conversation/tool record bytes unchanged. Recipient policy applies."
-                )
-            if not native.get("commit_hash"):
+            if binding is None:
+                gaps.append(_NO_REPOSITORY_GAP.format(reason=location.reason))
+            elif not native.get("commit_hash"):
                 gaps.append(
                     "Native historical SHA unavailable; Git SHA is the exact capture-time checkout."
                 )
-            elif _git(cwd, "rev-parse", "--verify", "HEAD") != binding.commit_sha:
+            elif _git(real, "rev-parse", "--verify", "HEAD") != binding.commit_sha:
                 gaps.append(
                     "Native SHA differs from checkout; dirty metadata is capture-time, "
                     "not historical."
                 )
             _dependencies(session, files)
-            if before != _inventory(session) or witness != _binding(cwd, native)[1]:
+            if before != _inventory(session) or witness != _locate(cwd, native)[1]:
                 raise SnapshotError("unstable_capture")
             latest = max(
                 signature[5] for path, signature in before.items() if not path.endswith("/")
@@ -945,6 +974,8 @@ def capture_spooled(
                 external_session_id=session.external_session_id,
                 provider_version=version,
                 git=binding,
+                workspace=None if binding is not None else location,
+                permission_mode=permission_mode if session.provider == "claude" else None,
                 artifacts=tuple(refs),
                 captured_at=captured_at,
                 complete=True,
@@ -959,8 +990,8 @@ def capture_spooled(
                 _on_stable(
                     _CaptureEntry(
                         admission,
-                        cwd,
-                        binding.commit_sha,
+                        real,
+                        binding.commit_sha if binding is not None else None,
                         witness,
                         capture_fingerprint(snapshot),
                         manifest.source_hostname,
@@ -1059,7 +1090,14 @@ def capture_all(
             ):
                 try:
                     before = _cache_inventory(session)
-                    if before == entry.inventory:
+                    if before == entry.inventory and entry.commit_sha is None:
+                        # No repository state: the witness is the classification itself.
+                        if _locate(entry.cwd, {})[1] == entry.witness and before == (
+                            _cache_inventory(session)
+                        ):
+                            cache._entries.move_to_end(session)
+                            continue
+                    elif before == entry.inventory:
                         _safe_directory(entry.cwd)
                         key = (entry.cwd, entry.commit_sha)
                         probe = witnesses.get(key)

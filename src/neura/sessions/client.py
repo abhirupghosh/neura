@@ -83,6 +83,10 @@ _ERRORS = {
         "Multiple native snapshots match; select a snapshot UUID before continuing."
     ),
     "resolution_incomplete": "Native snapshot discovery exceeded its bounded page limit.",
+    "no_repository_state": (
+        "This session has no repository state; omit --repo/--workspace "
+        "(use --scratch-dir to choose the new empty directory)."
+    ),
     "finalize_timeout": (
         "Neura is still verifying the upload; run the command again later to resume."
     ),
