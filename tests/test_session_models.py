@@ -89,17 +89,32 @@ def test_fork_launch_does_not_accept_permission_flags() -> None:
         warnings=["Untrusted native history; confirm locally."],
         source_session_id=sid,
     )
+    home = {"CODEX_HOME": "/recipient/native"}
+    launcher = "/recipient/native/bin/codex"
     assert LaunchPlan(argv=["claude", "--resume", sid, "--fork-session"], **values)
-    assert LaunchPlan(argv=["codex", "fork", *CODEX_RECIPIENT_POLICY, sid], **values)
-    with pytest.raises(ValidationError):
-        LaunchPlan(argv=["codex", "fork", sid], **values)
+    assert LaunchPlan(argv=[launcher, "fork", *CODEX_RECIPIENT_POLICY, sid], env=home, **values)
+    for argv, env in (
+        ([launcher, "fork", sid], home),
+        # Codex runs only through the isolated home's launcher, never a bare `codex`.
+        (["codex", "fork", *CODEX_RECIPIENT_POLICY, sid], home),
+        ([launcher, "fork", *CODEX_RECIPIENT_POLICY, sid], {}),
+        (["/other/bin/codex", "fork", *CODEX_RECIPIENT_POLICY, sid], home),
+        # A launcher path must never collapse onto a system executable such as /bin/codex.
+        (["/bin/codex", "fork", *CODEX_RECIPIENT_POLICY, sid], {"CODEX_HOME": "/"}),
+        (
+            ["/a/../bin/codex", "fork", *CODEX_RECIPIENT_POLICY, sid],
+            {"CODEX_HOME": "/a/.."},
+        ),
+    ):
+        with pytest.raises(ValidationError):
+            LaunchPlan(argv=argv, env=env, **values)
     assert LaunchPlan(argv=["grok", "--resume", sid, "--fork-session"], **values)
     with pytest.raises(ValidationError):
         LaunchPlan(argv=["claude", "--resume", sid, "--dangerously-skip-permissions"], **values)
     with pytest.raises(ValidationError):
         LaunchPlan(
-            argv=["codex", "fork", *CODEX_RECIPIENT_POLICY, sid],
-            env={"API_KEY": "synthetic"},
+            argv=[launcher, "fork", *CODEX_RECIPIENT_POLICY, sid],
+            env={**home, "API_KEY": "synthetic"},
             **values,
         )
 

@@ -35,7 +35,7 @@ from neura.sessions.client import (
     validate_native_files,
     validate_native_snapshot,
 )
-from neura.sessions.models import LaunchPlan, SessionSnapshot
+from neura.sessions.models import LaunchPlan, SessionSnapshot, codex_launcher_path
 from neura.sessions.security import SnapshotError, validate_snapshot
 from neura.sessions.workspace import prepare_scratch_directory, prepare_worktree
 
@@ -248,7 +248,8 @@ def _prepare_local(snapshot: Any, args: argparse.Namespace) -> LaunchPlan:
             raise SnapshotError("unsafe_state")
     elif (
         plan.mode != "fork"
-        or plan.argv[0] != snapshot.provider
+        or plan.argv[0]
+        != (codex_launcher_path(str(root)) if snapshot.provider == "codex" else snapshot.provider)
         or plan.cwd != str(workspace)
         or plan.env
         != {
@@ -275,7 +276,10 @@ def _launch(snapshot: Any, plan: LaunchPlan, *, confirmed: bool = False) -> int:
         argv = plan.argv
         cwd = plan.cwd
         environment.update(plan.env)
-        _check_provider_version(snapshot.provider, environment, snapshot.provider_version)
+        # Codex is checked through its launcher: the same executable the plan runs.
+        _check_provider_version(
+            snapshot.provider, environment, snapshot.provider_version, executable=argv[0]
+        )
     try:
         return subprocess.run(argv, cwd=cwd, env=environment, shell=False, check=False).returncode
     except (OSError, subprocess.SubprocessError):
@@ -283,13 +287,17 @@ def _launch(snapshot: Any, plan: LaunchPlan, *, confirmed: bool = False) -> int:
 
 
 def _check_provider_version(
-    provider: str, environment: dict[str, str], source_version: str | None = None
+    provider: str,
+    environment: dict[str, str],
+    source_version: str | None = None,
+    *,
+    executable: str | None = None,
 ) -> None:
     """Installed CLI must meet the provider floor and the source's major.minor."""
     validator = _capability("neura.sessions.providers", "validate_provider_cli_version")
     try:
         with subprocess.Popen(
-            (provider, "--version"),
+            (executable or provider, "--version"),
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             env=environment,
