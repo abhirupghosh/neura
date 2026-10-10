@@ -45,6 +45,13 @@ changelog:
 - date: '2026-10-10'
   author: claude
   change_type: updated
+  summary: 'Wire negotiation (Neura-Session-Wire) keeps pre-version-two CLIs on records they parse; startup readiness signal for the finalize root key and object storage; uploads released for a worker key problem are kept and resumable.'
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-10-10'
+  author: claude
+  change_type: updated
   summary: 'Founder decisions: sessions without a usable Git repository upload with workspace none and continue in an empty private scratch directory labeled NO REPOSITORY STATE; Claude permission modes (and skill tool grants) are carried as recorded, bound into metadata and shown before launch; Codex policy records (turn_context, thread_settings_applied, world_state) and newer record kinds are carried and overridden at launch by explicit recipient policy flags (verified against openai/codex rust-v0.161.0); paginated Codex history admitted; subagent rollouts admitted with their inherited prefix; symlinked recorded cwds resolved for Git probes.'
   content_changed: true
   reviewers: []
@@ -172,8 +179,8 @@ exports. Never log snapshots or raw Pydantic `.errors()`; use safe `SnapshotErro
 A native (Claude/Codex/Grok) snapshot has exactly one of `git` or `workspace`; Devin has
 neither requirement. `workspace` and `permission_mode` are omitted from every dump when unset,
 so snapshot identities stored before they existed are unchanged (pinned by a golden test).
-Older CLIs reject records that carry them (`extra="forbid"`, Git required), so the server and
-the CLI that writes these fields ship together. A recorded cwd (`git.source_cwd` or
+Older CLIs reject records that carry them (`extra="forbid"`, Git required), so the server
+never sends them to a client that did not negotiate wire 2 (see *Wire negotiation*). A recorded cwd (`git.source_cwd` or
 `workspace.source_cwd`) is absolute, never `/`, and has no `.`/`..` segment, since Claude path
 containment is measured from it. Flags are strict JSON booleans. Timestamps require zero
 UTC offset; naive/local timestamps fail. Session IDs are ASCII letters/digits/`_`/`-`, at most
@@ -269,6 +276,20 @@ returns a partial snapshot. The new CLI always uploads through version two (one 
 always pulls through `/v2/<id>/pull`, which serves both row kinds. Devin metadata-only
 snapshots stay on the inline path. The MCP `publish_native_snapshot`/`pull_native_session`
 tools remain inline (version one). Deploy the server before shipping the new CLI.
+
+**Wire negotiation (2026-10-10).** The CLI built before version two (`25a76608`,
+installed on employee machines) forbids unknown fields and requires a Git binding, so
+it cannot parse `workspace` or `permission_mode`. The new CLI and its workbench MCP
+bridge send `Neura-Session-Wire: 2` on every request; a request without it is wire 1.
+For wire 1, the server lists only inline records with none of the wire-2 metadata
+fields (`neura.sessions.wire.WIRE2_METADATA_FIELDS`, filtered in SQL so pages and
+cursors stay exact) and answers a by-ID read, pull or prepare of anything else with
+409 `client_upgrade_required` (wire-2 fields) or `transport_upgrade_required`
+(object rows), before any audit row; it never sends a stripped record, which would
+hide state the recipient inherits. MCP results for wire 1 carry no `labels`. Every
+employee-session REST response carries `Neura-Session-Wire: 2`, so the new CLI turns
+an old server's unstamped `/v2` 404 into `server_upgrade_required` instead of "not
+found". Release order and rollback: `docs/runbooks/native-session-v2-release.md`.
 
 Neither side holds a whole snapshot (or a whole artifact) in memory: capture spools native
 files to a private local directory in 1 MiB chunks, validation parses one record at a time,

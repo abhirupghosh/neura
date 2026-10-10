@@ -68,6 +68,13 @@ changelog:
   content_changed: true
   reviewers: []
   related_pr: null
+- date: '2026-10-10'
+  author: claude
+  change_type: updated
+  summary: Added the native session version-two release runbook.
+  content_changed: true
+  reviewers: []
+  related_pr: null
 ---
 
 # Runbooks — How-To Procedures
@@ -86,6 +93,7 @@ Neura's operational runbooks. Each follows the 4-section template (Scope / Alert
 | [production-rollback.md](production-rollback.md) | A deploy degraded production and you need to revert (Railway redeploy / git revert / point-in-time restore). |
 | [migration-rollback.md](migration-rollback.md) | An Alembic migration failed mid-apply, or you need to undo a destructive schema change. |
 | [greptile-review-loop.md](greptile-review-loop.md) | You just pushed a PR and need to drive Greptile to >= 4/5 before tagging a human reviewer. |
+| [native-session-v2-release.md](native-session-v2-release.md) | You're releasing (or rolling back) the native-session version-two transport: migrations 083/084, API then worker, readiness, CLI bundle, installer, backfill. |
 
 ### Infrastructure and secrets
 
