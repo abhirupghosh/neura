@@ -40,6 +40,7 @@ from neura.sessions.repository import (
     EmployeeSessionRepository,
     EmployeeSessionTransportError,
     EmployeeSessionUploadQuotaError,
+    EmployeeSessionWireError,
     FinalizeState,
     ObjectState,
     PendingUpload,
@@ -53,6 +54,7 @@ from neura.sessions.security import (
     validate_manifest_shape,
 )
 from neura.sessions.service import EmployeeSessionService, SessionServiceError
+from neura.sessions.wire import LEGACY_WIRE, legacy_compatible
 
 OWNER = "Owner_AbC0123456789"
 OTHER = "Recipient_ZyX987654"
@@ -412,12 +414,19 @@ class FakeRepo:
         self.audit.append(("upload", actor))
         return record
 
-    async def access_snapshot(self, actor, session_id, *, action, domain, accept_objects=False):
+    async def access_snapshot(
+        self, actor, session_id, *, action, domain, accept_objects=False, legacy_wire=False
+    ):
         if session_id not in self.records:
             return None
         record, state = self.records[session_id]
         if isinstance(state, ObjectState) and not accept_objects and action == "pull":
             raise EmployeeSessionTransportError
+        if legacy_wire:  # mirrors repository._require_legacy_wire, before any audit row
+            if isinstance(state, ObjectState):
+                raise EmployeeSessionTransportError
+            if not legacy_compatible(record.metadata):
+                raise EmployeeSessionWireError
         self.audit.append((action, actor))
         return record, state
 
@@ -769,6 +778,13 @@ async def test_v1_pull_of_object_snapshot_requires_upgrade_without_audit(
         assert service.repo.audit == audit_before  # type: ignore[attr-defined]
         prepared = await service.prepare(OTHER, str(record.id))
         assert prepared["mode"] == "fork"
+        audit_after_prepare = list(service.repo.audit)  # type: ignore[attr-defined]
+        # A pre-version-two client cannot pull an object row, so it cannot prepare one
+        # either: the same explicit code, still before any audit row.
+        with pytest.raises(SessionServiceError) as caught:
+            await service.prepare(OTHER, str(record.id), wire=LEGACY_WIRE)
+        assert caught.value.code == "transport_upgrade_required"
+        assert service.repo.audit == audit_after_prepare  # type: ignore[attr-defined]
     finally:
         current_scope_var.reset(token)
 

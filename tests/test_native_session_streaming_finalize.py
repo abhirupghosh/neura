@@ -380,7 +380,8 @@ async def test_missing_worker_key_releases_instead_of_failing() -> None:
     upload_id = await staged(service, {PRIMARY: primary_bytes()})
     service.encryption_key = ""
     result = await service.request_finalize(OWNER, upload_id)
-    assert result["status"] == "pending" and result["retry_code"] == "finalize_unavailable"
+    # The key code (not finalize_unavailable) keeps cleanup away from the objects.
+    assert result["status"] == "pending" and result["retry_code"] == "encryption_unavailable"
 
 
 async def test_wrong_worker_key_releases_instead_of_failing() -> None:
@@ -388,7 +389,7 @@ async def test_wrong_worker_key_releases_instead_of_failing() -> None:
     upload_id = await staged(service, {PRIMARY: primary_bytes()})
     service.encryption_key = Fernet.generate_key().decode("ascii")  # valid, but not ours
     result = await service.request_finalize(OWNER, upload_id)
-    assert result["status"] == "pending" and result["retry_code"] == "finalize_unavailable"
+    assert result["status"] == "pending" and result["retry_code"] == "encryption_unavailable"
     assert service.repo.expired == []  # type: ignore[attr-defined]
 
 

@@ -107,6 +107,9 @@ class AppContext:
     # Per-user Codex credential store (kept for `neura codex connect`)
     user_codex_auth_repo: Any | None = None
     employee_sessions_service: Any | None = None
+    # Startup readiness of native-session finalize/cleanup (key + object storage);
+    # surfaced on /health as a component, never fatal (neura.sessions.readiness).
+    native_session_readiness: Any | None = None
 
     # To-do layer (project 016) — Slack @mention capture + brief
     todo_repo: Any | None = None
@@ -532,6 +535,15 @@ def create_app_context(settings: Settings) -> AppContext:
         except Exception:
             logger.warning("bootstrap.repos_failed", exc_info=True)
 
+    native_session_readiness = None
+    if _db_configured:
+        from neura.sessions.readiness import report_native_session_readiness
+
+        # Never raises: a missing key logs one error event, the API still starts.
+        native_session_readiness = report_native_session_readiness(
+            settings, process="api", database_ready=employee_sessions_service is not None
+        )
+
     # S3 / MinIO blob storage (optional)
     if settings.s3_enabled:
         from neura.storage.s3 import S3Storage
@@ -617,6 +629,7 @@ def create_app_context(settings: Settings) -> AppContext:
         user_codex_auth_repo=user_codex_auth_repo,
         memory_mcp_credentials_repo=memory_mcp_credentials_repo,
         employee_sessions_service=employee_sessions_service,
+        native_session_readiness=native_session_readiness,
         user_identity_link_repo=user_identity_link_repo,
         gitnexus_snapshot_repo=gitnexus_snapshot_repo,
         github_pr_repo=github_pr_repo,

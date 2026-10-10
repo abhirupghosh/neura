@@ -1116,7 +1116,10 @@ async def test_official_mcp_transport_has_only_own_bearer_and_verified_origin(
         assert session is rpc
     assert transport_calls == [("https://fixture.example.com/mcp/agent-workbench/", http)]
     options = http_constructor.call_args.kwargs
-    assert options["headers"] == {"Authorization": f"Bearer {FIXTURE_TOKEN}"}
+    assert options["headers"] == {
+        "Authorization": f"Bearer {FIXTURE_TOKEN}",
+        "Neura-Session-Wire": "2",
+    }
     assert options["verify"] and not options["follow_redirects"] and not options["trust_env"]
     rpc.initialize.assert_awaited_once()
 

@@ -12,6 +12,7 @@ from uuid import UUID
 
 from neura.db.repositories.base import BaseRepository
 from neura.sessions.models import SessionRecord, SnapshotMetadata
+from neura.sessions.wire import WIRE2_METADATA_FIELDS, legacy_compatible
 
 _COLUMNS = "id, owner_user_id, snapshot_id, metadata, created_at"
 MAX_PAGE_SIZE = 100
@@ -36,6 +37,31 @@ class EmployeeSessionUploadQuotaError(Exception):
 
 class EmployeeSessionTransportError(Exception):
     """A version-one caller asked for bytes of an object-stored (version-two) snapshot."""
+
+
+class EmployeeSessionWireError(Exception):
+    """A wire-1 client addressed a record it cannot parse (see ``neura.sessions.wire``)."""
+
+
+# Finalize code of an upload whose claim was released because the worker could not use
+# the root key (missing, invalid or different from the API's). Its fully verified
+# objects are never reclaimed while no snapshot holds the same identity, and the owner
+# may resume it even after expiry once the key is fixed: nothing about the bytes is wrong.
+KEY_RELEASE_CODE = "encryption_unavailable"
+# IS NOT DISTINCT FROM, not "=": a NULL finalize_error must make this FALSE, never NULL
+# (NOT NULL would silently drop every unrelated row from a cleanup batch).
+_KEY_RELEASED_ROW = (
+    f"(status = 'pending' AND finalize_error IS NOT DISTINCT FROM '{KEY_RELEASE_CODE}')"
+)
+_KEY_RELEASED = (
+    f"(u.status = 'pending' AND u.finalize_error IS NOT DISTINCT FROM '{KEY_RELEASE_CODE}')"
+)
+# Wire-1 discovery: rows a pre-version-two CLI can parse and pull: inline transport and
+# none of the wire-2 metadata fields (one shared list, ``wire.WIRE2_METADATA_FIELDS``;
+# the names are code constants, never input).
+_LEGACY_WIRE_ROWS = " AND ".join(
+    ["transport = 1", *(f"metadata->>'{field}' IS NULL" for field in WIRE2_METADATA_FIELDS)]
+)
 
 
 @dataclass(frozen=True, repr=False)
@@ -92,6 +118,12 @@ class AbandonedUpload:
 # row references the upload. Snapshot rows are never deleted (immutability trigger),
 # so once referenced an upload's objects are kept forever.
 _UNREFERENCED = "NOT EXISTS (SELECT 1 FROM employee_session_snapshots s WHERE s.upload_id = u.id)"
+# Cleanup never takes an upload released for a worker key problem unless the same
+# snapshot already exists under another upload (then nothing can ever read its objects).
+_NOT_KEY_HELD = (
+    f"NOT ({_KEY_RELEASED} AND NOT EXISTS (SELECT 1 FROM employee_session_snapshots s2 "
+    "WHERE s2.owner_user_id = u.owner_user_id AND s2.snapshot_id = u.snapshot_id))"
+)
 
 
 class UploadCleanupBatch:
@@ -128,6 +160,13 @@ def _record(row: dict) -> SessionRecord:
         metadata=SnapshotMetadata.model_validate(metadata),
         created_at=row["created_at"],
     )
+
+
+def _require_legacy_wire(record: SessionRecord, row: dict) -> None:
+    if row.get("transport", 1) == 2:
+        raise EmployeeSessionTransportError
+    if not legacy_compatible(record.metadata):
+        raise EmployeeSessionWireError
 
 
 def _claim_fence(claim: datetime | None) -> tuple[str, tuple[Any, ...]]:
@@ -203,12 +242,19 @@ class EmployeeSessionRepository(BaseRepository):
             await self._audit(cursor, "upload", actor_user_id, record)
         return record
 
-    async def get(self, session_id: UUID) -> SessionRecord | None:
+    async def get(self, session_id: UUID, *, legacy_wire: bool = False) -> SessionRecord | None:
+        """Metadata by ID. A wire-1 caller gets EmployeeSessionTransportError for an
+        object-stored row and EmployeeSessionWireError for one it cannot parse."""
         rows = await self._execute(
-            f"SELECT {_COLUMNS} FROM employee_session_snapshots WHERE id = %s",
+            f"SELECT {_COLUMNS}, transport FROM employee_session_snapshots WHERE id = %s",
             (session_id,),
         )
-        return _record(rows[0]) if rows else None
+        if not rows:
+            return None
+        record = _record(rows[0])
+        if legacy_wire:
+            _require_legacy_wire(record, rows[0])
+        return record
 
     async def access_snapshot(
         self,
@@ -218,9 +264,12 @@ class EmployeeSessionRepository(BaseRepository):
         action: str,
         domain: str,
         accept_objects: bool = False,
+        legacy_wire: bool = False,
     ) -> tuple[SessionRecord, bytes | ObjectState] | None:
-        """Audited access. Version-one callers (``accept_objects=False``) get
-        EmployeeSessionTransportError for object-stored rows BEFORE any audit row."""
+        """Audited access. Version-one pulls (``accept_objects=False``) get
+        EmployeeSessionTransportError for object-stored rows BEFORE any audit row; a
+        wire-1 client gets it for any object row, and EmployeeSessionWireError for a
+        record it cannot parse, also before any audit row."""
         if action not in {"pull", "prepare"}:
             raise ValueError("Unsupported session access action")
         async with self._transaction() as (_, cursor):
@@ -238,6 +287,8 @@ class EmployeeSessionRepository(BaseRepository):
             object_stored = row.get("transport", 1) == 2
             if object_stored and not accept_objects and action == "pull":
                 raise EmployeeSessionTransportError
+            if legacy_wire:
+                _require_legacy_wire(record, row)
             await self._audit(cursor, action, actor_user_id, record)
             if object_stored:
                 stored: bytes | ObjectState = ObjectState(
@@ -296,7 +347,8 @@ class EmployeeSessionRepository(BaseRepository):
         """
         rows = await self._execute(
             "SELECT u.id FROM employee_session_uploads u WHERE u.owner_user_id = %s "
-            "AND u.snapshot_id = %s AND u.expires_at > CURRENT_TIMESTAMP "
+            "AND u.snapshot_id = %s "
+            f"AND (u.expires_at > CURRENT_TIMESTAMP OR {_KEY_RELEASED}) "
             "AND (u.status = 'finalizing' OR (u.status = 'pending' "
             "AND jsonb_array_length(u.artifact_manifest) = (SELECT count(*) "
             "FROM employee_session_upload_artifacts a WHERE a.upload_id = u.id))) "
@@ -437,7 +489,7 @@ class EmployeeSessionRepository(BaseRepository):
             await self._check_actor(cursor, actor_user_id, domain)
             await cursor.execute(
                 "SELECT id, status, session_id, finalize_error, artifact_manifest, "
-                "expires_at > CURRENT_TIMESTAMP AS live, "
+                f"(expires_at > CURRENT_TIMESTAMP OR {_KEY_RELEASED_ROW}) AS live, "
                 "(finalize_requested_at IS NULL OR finalize_requested_at < "
                 "CURRENT_TIMESTAMP - make_interval(secs => %s)) AS lease_free "
                 "FROM employee_session_uploads WHERE id = %s AND owner_user_id = %s FOR UPDATE",
@@ -485,7 +537,8 @@ class EmployeeSessionRepository(BaseRepository):
             await self._check_actor(cursor, actor_user_id, domain)
             await cursor.execute(
                 "SELECT id, status, session_id, finalize_error, "
-                "expires_at > CURRENT_TIMESTAMP AS live FROM employee_session_uploads "
+                f"(expires_at > CURRENT_TIMESTAMP OR {_KEY_RELEASED_ROW}) AS live "
+                "FROM employee_session_uploads "
                 "WHERE id = %s AND owner_user_id = %s",
                 (upload_id, actor_user_id),
             )
@@ -648,7 +701,7 @@ class EmployeeSessionRepository(BaseRepository):
             await cursor.execute(
                 "SELECT u.id, u.owner_user_id, u.status FROM employee_session_uploads u "
                 "WHERE u.expires_at < CURRENT_TIMESTAMP - make_interval(secs => %s) "
-                f"AND NOT (u.id = ANY(%s::uuid[])) AND {_UNREFERENCED} "
+                f"AND NOT (u.id = ANY(%s::uuid[])) AND {_UNREFERENCED} AND {_NOT_KEY_HELD} "
                 "ORDER BY u.expires_at, u.id LIMIT %s FOR UPDATE OF u SKIP LOCKED",
                 (grace_seconds, [UUID(str(item)) for item in exclude], limit),
             )
@@ -685,10 +738,13 @@ class EmployeeSessionRepository(BaseRepository):
         text: str | None = None,
         limit: int = 50,
         before: tuple[datetime, UUID] | None = None,
+        legacy_wire: bool = False,
     ) -> list[SessionRecord]:
         if type(limit) is not int or not 1 <= limit <= MAX_PAGE_SIZE:
             raise ValueError("Invalid session page size")
-        predicates: list[str] = []
+        # Filtered in SQL, not after the query, so a wire-1 page still fills to
+        # ``limit`` and its keyset cursor stays exact.
+        predicates: list[str] = [_LEGACY_WIRE_ROWS] if legacy_wire else []
         args: list[object] = []
         for column, value in (
             ("repository_identity", repository_identity),

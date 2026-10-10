@@ -888,6 +888,11 @@ def _cipher(key: str | None) -> Fernet:
         raise SnapshotError("encryption_unavailable") from None
 
 
+def require_encryption_key(key: str) -> None:
+    """Raise ``encryption_unavailable`` unless ``key`` is a usable root key (readiness)."""
+    _cipher(key)
+
+
 def encrypt_snapshot(snapshot: SessionSnapshot, *, key: str | None = None) -> bytes:
     cipher = _cipher(key)
     return cipher.encrypt(validate_snapshot(snapshot).model_dump_json().encode("utf-8"))

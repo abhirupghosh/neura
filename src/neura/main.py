@@ -597,7 +597,13 @@ def create_app() -> FastAPI:
 
     @application.get("/health")
     async def health() -> dict:
-        return {"status": "ok"}
+        # Liveness stays 200/"ok" whatever a component reports: native-session
+        # readiness is informational, never a reason to restart the API.
+        body: dict = {"status": "ok"}
+        readiness = getattr(ctx, "native_session_readiness", None)
+        if readiness is not None:
+            body["components"] = {"native_sessions": readiness.health()}
+        return body
 
     # NEURA-539: install a lifespan that explicitly invokes every on_event
     # handler registered above. FastAPI silently ignores on_event handlers

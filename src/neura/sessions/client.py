@@ -48,6 +48,7 @@ from neura.sessions.security import (
     validate_manifest_shape,
     validate_snapshot,
 )
+from neura.sessions.wire import CURRENT_WIRE, WIRE_HEADER
 
 DEFAULT_API_URL = "https://api.neura.abhirupghosh.com"
 MAX_RESPONSE_BYTES = 6 * 1024 * 1024
@@ -89,6 +90,10 @@ _ERRORS = {
     ),
     "finalize_timeout": (
         "Neura is still verifying the upload; run the command again later to resume."
+    ),
+    "server_upgrade_required": (
+        "The Neura server has not been upgraded for this CLI's native-session protocol "
+        "(version-two routes are missing); retry after the server deploy."
     ),
 }
 
@@ -343,7 +348,13 @@ class SessionClient:
         self.api_url = validate_api_url(api_url, allow_loopback_http=allow_loopback_http)
         self._objects = _ObjectTransport(object_transport or transport, allow_loopback_http)
         self._http = httpx.Client(
-            headers={"Authorization": f"Bearer {personal_token()}", "Accept-Encoding": "identity"},
+            headers={
+                "Authorization": f"Bearer {personal_token()}",
+                "Accept-Encoding": "identity",
+                # Wire negotiation: without it the server withholds what a
+                # pre-version-two CLI cannot parse (neura.sessions.wire).
+                WIRE_HEADER: str(CURRENT_WIRE),
+            },
             timeout=30.0,
             verify=True,
             follow_redirects=False,
@@ -378,6 +389,14 @@ class SessionClient:
                 quiet_transport_logs(),
                 self._http.stream(method, url, json=body) as response,
             ):
+                if (
+                    response.status_code in {404, 405}
+                    and path.startswith(SESSION_PATH + "/v2/")
+                    and WIRE_HEADER not in response.headers
+                ):
+                    # Every route of a wire-2 server stamps the header, so an
+                    # unstamped 404 on a /v2 path is a server without those routes.
+                    raise SessionClientError("server_upgrade_required")
                 if response.status_code in {401, 403}:
                     raise SessionClientError("not_authorized")
                 if response.status_code == 404:

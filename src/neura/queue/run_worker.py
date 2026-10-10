@@ -13,6 +13,7 @@ Usage (PM2 / CLI):
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import threading
@@ -25,6 +26,20 @@ from neura.config import get_settings
 from neura.queue.worker import WorkerSettings
 
 
+def _health_body() -> bytes:
+    """Always ``status: ok`` (liveness); components are informational only."""
+    body: dict[str, object] = {"status": "ok"}
+    try:
+        from neura.sessions.readiness import reported_readiness
+
+        readiness = reported_readiness("worker")
+        if readiness is not None:
+            body["components"] = {"native_sessions": readiness.health()}
+    except Exception:
+        pass
+    return json.dumps(body, separators=(",", ":")).encode("utf-8")
+
+
 class _HealthHandler(BaseHTTPRequestHandler):
     """Minimal HTTP handler that responds 200 on /health for Railway."""
 
@@ -33,7 +48,7 @@ class _HealthHandler(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
-            self.wfile.write(b'{"status":"ok"}')
+            self.wfile.write(_health_body())
         else:
             self.send_response(404)
             self.end_headers()
