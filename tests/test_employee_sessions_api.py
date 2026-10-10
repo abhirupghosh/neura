@@ -322,7 +322,7 @@ V2_ROUTES = [
     ("/v2/uploads", "begin_upload"),
     (f"/v2/uploads/{UPLOAD_ID}/artifacts/0/presign", "presign_artifact_upload"),
     (f"/v2/uploads/{UPLOAD_ID}/artifacts/0/complete", "complete_artifact"),
-    (f"/v2/uploads/{UPLOAD_ID}/finalize", "finalize_upload"),
+    (f"/v2/uploads/{UPLOAD_ID}/finalize", "request_finalize"),
     (f"/v2/{ROW_ID}/pull", "pull_objects"),
     (f"/v2/{ROW_ID}/artifacts/0/download", "presign_artifact_download"),
 ]
@@ -349,11 +349,36 @@ def test_object_transport_routes_reject_unverified_identity(service, monkeypatch
 @pytest.mark.parametrize("route,method", V2_ROUTES)
 def test_object_transport_routes_pass_authenticated_actor(service, monkeypatch, route, method):
     getattr(service, method).return_value = {"ok": True}
-    if method == "finalize_upload":
-        service.finalize_upload.return_value = record()
+    if method == "request_finalize":
+        service.request_finalize.return_value = {
+            "status": "finalized",
+            "upload_id": UPLOAD_ID,
+            "record": record(),
+        }
     response = client(service, monkeypatch).post(BASE + route, json={})
     assert response.status_code == 200
     assert getattr(service, method).call_args.args[0] == ACTOR
+
+
+def test_finalize_returns_202_while_finalizing_and_status_is_get(service, monkeypatch):
+    http = client(service, monkeypatch)
+    service.request_finalize.return_value = {"status": "finalizing", "upload_id": UPLOAD_ID}
+    response = http.post(BASE + f"/v2/uploads/{UPLOAD_ID}/finalize")
+    assert response.status_code == 202
+    assert response.json() == {"status": "finalizing", "upload_id": UPLOAD_ID}
+    service.finalize_status.return_value = {"status": "failed", "upload_id": UPLOAD_ID}
+    polled = http.get(BASE + f"/v2/uploads/{UPLOAD_ID}/finalize")
+    assert polled.status_code == 200 and polled.json()["status"] == "failed"
+    assert service.finalize_status.call_args.args == (ACTOR, UPLOAD_ID)
+
+
+def test_finalize_status_rejects_shared_token(service, monkeypatch):
+    response = client(service, monkeypatch, authenticated="shared-fixture").get(
+        BASE + f"/v2/uploads/{UPLOAD_ID}/finalize",
+        headers={"Authorization": "Bearer shared-fixture", "X-User-Id": ACTOR},
+    )
+    assert response.status_code == 403
+    service.finalize_status.assert_not_called()
 
 
 def test_object_artifact_index_must_be_decimal(service, monkeypatch):

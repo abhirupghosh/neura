@@ -1,0 +1,527 @@
+"""Streaming, asynchronous finalize of version-two native snapshots.
+
+Plaintext never touches disk, the streaming pass is bounded, the canonical validators
+still decide, storage trouble is never mistaken for bad content, and finalize is an
+idempotent claim + job + poll. Synthetic fixtures only; in-memory repository/store.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import builtins
+import io
+import json
+import os
+import tracemalloc
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock
+from uuid import UUID
+
+import pytest
+from cryptography.fernet import Fernet
+
+from neura.queue.jobs.native_session_finalize import (
+    FINALIZE_JOB_TIMEOUT_SEC,
+    process_native_session_finalize,
+)
+from neura.server.mcp_auth import current_scope_var
+from neura.sessions import client as client_module
+from neura.sessions import envelope, streaming
+from neura.sessions.object_store import artifact_key
+from neura.sessions.repository import FINALIZE_LEASE_SECONDS
+from neura.sessions.security import SnapshotError, _json, validate_manifest
+from neura.sessions.service import EmployeeSessionService, SessionServiceError
+from neura.sessions.streaming import ObjectFiles, RecordStream
+from tests.test_native_session_object_transport import (
+    OWNER,
+    PRIMARY,
+    SID,
+    FakeRepo,
+    FakeStore,
+    as_actor,
+    http_bridge,
+    manifest_for,
+    primary_bytes,
+    spool,
+    tool_result,
+)
+
+MIB = 1024 * 1024
+
+
+class CountingStore(FakeStore):
+    def __init__(self) -> None:
+        super().__init__()
+        self.reads: list[str] = []
+        self.fail_on_read: int | None = None  # 1-based read number that raises
+
+    async def iter_object(self, key: str):
+        self.reads.append(key)
+        if self.fail_on_read is not None and len(self.reads) == self.fail_on_read:
+            raise ConnectionError("synthetic storage outage")
+        async for piece in super().iter_object(key):
+            yield piece
+
+
+def make_service(*, manifest_validator=validate_manifest, dispatcher=None):
+    users = AsyncMock()
+    users.get_by_id.side_effect = lambda user_id: SimpleNamespace(
+        id=user_id, is_active=True, role="member", agent_slot=None, deleted_at=None
+    )
+    return EmployeeSessionService(
+        FakeRepo(),  # type: ignore[arg-type]
+        users,
+        Fernet.generate_key().decode("ascii"),
+        object_store=CountingStore(),  # type: ignore[arg-type]
+        manifest_validator=manifest_validator,
+        finalize_dispatcher=dispatcher,
+    )
+
+
+@pytest.fixture(autouse=True)
+def client_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("NEURA_API_TOKEN", "personal-fixture-token")
+    # Synthetic fixtures are not real provider versions/shapes; keep foundation checks only.
+    import neura.sessions.providers as providers
+
+    monkeypatch.setattr(providers, "validate_provider_files", lambda m, f: validate_manifest(m, f))
+
+
+@pytest.fixture(autouse=True)
+def owner_scope():
+    token = as_actor(OWNER)
+    yield
+    current_scope_var.reset(token)
+
+
+def big_primary(target_bytes: int) -> bytes:
+    """A valid synthetic Claude transcript of roughly ``target_bytes``."""
+    filler = (json.dumps({"type": "summary", "summary": "s" * 4000}) + "\n").encode()
+    return primary_bytes() + filler * max(1, target_bytes // len(filler))
+
+
+async def staged(service: EmployeeSessionService, files: dict[str, bytes]) -> str:
+    """begin_upload, store each client-encrypted object, complete each artifact."""
+    manifest = manifest_for(files)
+    started = await service.begin_upload(OWNER, manifest.model_dump(mode="json"))
+    upload_id, key = started["upload_id"], envelope.decode_data_key(started["data_key"])
+    for index, ref in enumerate(manifest.artifacts):
+        data = files[ref.path]
+        service.object_store.objects[artifact_key(OWNER, upload_id, index)] = b"".join(  # type: ignore[union-attr]
+            envelope.encrypt_stream(
+                io.BytesIO(data),
+                len(data),
+                data_key=key,
+                upload_id=upload_id,
+                index=index,
+                path=ref.path,
+            )
+        )
+        await service.complete_artifact(OWNER, upload_id, index)
+    service.object_store.reads.clear()  # type: ignore[union-attr]
+    return upload_id
+
+
+# ---------------------------------------------------------------------------
+# RecordStream: streaming adapter over the existing per-record validator
+# ---------------------------------------------------------------------------
+
+PARITY_CASES = {
+    "valid": b'{"a":1}\n{"b":[1,2]}\n',
+    "blank_lines": b'\n{"a":1}\n\n  \n{"b":2}\n',
+    "crlf": b'{"a":1}\r\n{"b":2}\r\n',
+    "unicode_separator_splits": '{"a":1} {"b":2}\n'.encode(),
+    "missing_final_newline": b'{"a":1}\n{"b":2}',
+    "empty": b"",
+    "only_blank": b"\n\n",
+    "not_object": b"[1]\n",
+    "bad_json": b'{"a":\n',
+    "duplicate_key": b'{"a":1,"a":2}\n',
+    "non_finite": b'{"a":NaN}\n',
+    "deep_nesting": b'{"a":' + b"[" * 5000 + b"]" * 5000 + b"}\n",
+    "unsafe_state": b'{"hooks":{"x":1}}\n',
+    "invalid_utf8": b'{"a":"\xff"}\n',
+    "utf8_split_across_chunks": '{"a":"é漢字"}\n'.encode(),
+}
+
+
+def _canonical_code(data: bytes, jsonl: bool) -> str | None:
+    try:
+        _json(data, jsonl)
+    except SnapshotError as exc:
+        return exc.code
+    return None
+
+
+def _stream_code(data: bytes, path: str, step: int) -> str | None:
+    stream = RecordStream(path)
+    try:
+        for start in range(0, len(data), step):
+            stream.feed(data[start : start + step])
+        stream.finish()
+    except SnapshotError as exc:
+        return exc.code
+    return None
+
+
+@pytest.mark.parametrize("name", sorted(PARITY_CASES))
+@pytest.mark.parametrize("step", [1, 3, 7, 1 << 20])
+def test_record_stream_matches_whole_file_jsonl_verdict(name: str, step: int) -> None:
+    data = PARITY_CASES[name]
+    assert _stream_code(data, "sessions/x.jsonl", step) == _canonical_code(data, True)
+
+
+@pytest.mark.parametrize(
+    "data", [b'{"agentType":"x"}', b"[1]", b'{"a":1,"a":2}', b"{", b'{"env":{"A":"1"}}']
+)
+def test_record_stream_matches_whole_file_json_document_verdict(data: bytes) -> None:
+    assert _stream_code(data, "a/b.meta.json", 2) == _canonical_code(data, False)
+
+
+def test_record_stream_text_checks_utf8_only() -> None:
+    assert _stream_code("plain text é".encode(), "a/b.txt", 1) is None
+    assert _stream_code(b"\xc3", "a/b.txt", 1) == "unsupported_schema"
+
+
+def test_record_cap_rejects_oversized_line_without_buffering_it(monkeypatch) -> None:
+    monkeypatch.setattr(streaming, "MAX_RECORD_BYTES", MIB)
+    stream = RecordStream("sessions/x.jsonl")
+    tracemalloc.start()
+    with pytest.raises(SnapshotError) as caught:
+        for _ in range(64):  # 64 MiB with no newline
+            stream.feed(b"x" * (256 * 1024))
+    _, peak = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+    assert caught.value.code == "payload_too_large"
+    assert peak < 4 * MIB
+
+
+def test_streaming_pass_memory_is_independent_of_file_size() -> None:
+    row = (json.dumps({"type": "summary", "summary": "x" * 2000}) + "\n").encode()
+    data = row * ((32 * MIB) // len(row))
+    tracemalloc.start()
+    stream = RecordStream("sessions/x.jsonl")
+    for start in range(0, len(data), envelope.CHUNK_BYTES):
+        stream.feed(data[start : start + envelope.CHUNK_BYTES])
+    stream.finish()
+    _, peak = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+    assert peak < 4 * MIB, peak
+
+
+# ---------------------------------------------------------------------------
+# ObjectFiles: lazy, verified, in-memory mapping for the canonical validators
+# ---------------------------------------------------------------------------
+
+
+async def test_object_files_membership_and_iteration_never_download() -> None:
+    service = make_service()
+    files = {PRIMARY: primary_bytes(), tool_result(0): b"result"}
+    upload_id = await staged(service, files)
+    upload = service.repo.uploads[UUID(upload_id)]  # type: ignore[attr-defined]
+    view = ObjectFiles(
+        service.object_store,
+        asyncio.get_running_loop(),
+        owner_user_id=OWNER,
+        upload_id=UUID(upload_id),
+        data_key=envelope.unwrap_data_key(upload["wrapped"], key=service.encryption_key),
+        artifacts=manifest_for(files).artifacts,
+    )
+    assert PRIMARY in view and "projects/other.jsonl" not in view and 5 not in view
+    assert list(view) == list(files) and len(view) == 2
+    assert service.object_store.reads == []  # type: ignore[union-attr]
+    data = await asyncio.get_running_loop().run_in_executor(None, view.__getitem__, PRIMARY)
+    assert data == files[PRIMARY]
+    with pytest.raises(KeyError):
+        view["projects/other.jsonl"]
+
+
+# ---------------------------------------------------------------------------
+# Finalize: in memory, bounded, canonical, fail-closed, classified outcomes
+# ---------------------------------------------------------------------------
+
+
+async def test_finalize_never_writes_plaintext_to_disk(monkeypatch) -> None:
+    service = make_service()
+    files = {PRIMARY: big_primary(3 * MIB), tool_result(0): b"tool output"}
+    upload_id = await staged(service, files)
+    writes: list[Any] = []
+    real_os_open, real_open = os.open, builtins.open
+
+    def guarded_os_open(path, flags, *args, **kwargs):
+        if flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT):
+            writes.append(path)
+        return real_os_open(path, flags, *args, **kwargs)
+
+    def guarded_open(file, mode="r", *args, **kwargs):
+        if any(flag in mode for flag in "wax+"):
+            writes.append(file)
+        return real_open(file, mode, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", guarded_os_open)
+    monkeypatch.setattr(builtins, "open", guarded_open)
+    monkeypatch.setattr("tempfile.mkdtemp", lambda *a, **k: pytest.fail("temp dir created"))
+    result = await service.request_finalize(OWNER, upload_id)
+    assert result["status"] == "finalized"
+    assert writes == []
+
+
+async def test_finalize_downloads_each_object_a_bounded_number_of_times() -> None:
+    service = make_service()
+    large = big_primary(18 * MIB)  # above the small-file pin budget
+    files = {PRIMARY: large, tool_result(0): b"small", tool_result(1): b"also small"}
+    upload_id = await staged(service, files)
+    result = await service.request_finalize(OWNER, upload_id)
+    assert result["status"] == "finalized"
+    reads = service.object_store.reads  # type: ignore[union-attr]
+    primary_key = artifact_key(OWNER, upload_id, 0)
+    # Streaming pass + whole-file reads by the canonical validators (not cached).
+    assert reads.count(primary_key) <= 3
+    # Small files are pinned after the streaming pass: one download each.
+    for index in (1, 2):
+        assert reads.count(artifact_key(OWNER, upload_id, index)) == 1
+
+
+async def test_canonical_validator_receives_verified_in_memory_files() -> None:
+    seen: dict[str, bytes] = {}
+
+    def spy(manifest, files):
+        assert not isinstance(files, dict)  # the lazy streamed view, not a disk spool
+        seen.update({path: files[path] for path in files})
+        return validate_manifest(manifest, files)
+
+    service = make_service(manifest_validator=spy)
+    files = {PRIMARY: primary_bytes(), tool_result(0): b"x"}
+    upload_id = await staged(service, files)
+    assert (await service.request_finalize(OWNER, upload_id))["status"] == "finalized"
+    assert seen == files
+
+
+async def test_storage_outage_inside_canonical_validation_is_transient_not_content() -> None:
+    service = make_service()
+    files = {PRIMARY: big_primary(18 * MIB)}
+    upload_id = await staged(service, files)
+    # Read 1 is the streaming pass; read 2 is the canonical validator's whole-file read.
+    service.object_store.fail_on_read = 2  # type: ignore[union-attr]
+    result = await service.request_finalize(OWNER, upload_id)
+    assert result == {
+        "status": "pending",
+        "upload_id": upload_id,
+        "retry_code": "object_storage_unavailable",
+    }
+    assert service.repo.released == [  # type: ignore[attr-defined]
+        (UUID(upload_id), "object_storage_unavailable")
+    ]
+    assert service.repo.expired == []  # type: ignore[attr-defined]
+    # The owner simply asks again once storage recovers.
+    service.object_store.fail_on_read = None  # type: ignore[union-attr]
+    assert (await service.request_finalize(OWNER, upload_id))["status"] == "finalized"
+
+
+async def test_object_replaced_after_complete_fails_closed_and_is_retired() -> None:
+    service = make_service()
+    upload_id = await staged(service, {PRIMARY: primary_bytes()})
+    key = artifact_key(OWNER, upload_id, 0)
+    blob = service.object_store.objects[key]  # type: ignore[union-attr]
+    service.object_store.objects[key] = blob[:-1] + bytes([blob[-1] ^ 1])  # type: ignore[union-attr]
+    result = await service.request_finalize(OWNER, upload_id)
+    assert result["status"] == "failed" and result["code"] == "integrity_mismatch"
+    assert service.repo.expired == [UUID(upload_id)]  # type: ignore[attr-defined]
+    assert not service.repo.records  # type: ignore[attr-defined]
+    # Idempotent: asking again reports the same verdict without another job.
+    again = await service.request_finalize(OWNER, upload_id)
+    assert again["code"] == "integrity_mismatch"
+    assert service.repo.claims == [UUID(upload_id)]  # type: ignore[attr-defined]
+
+
+async def test_invalid_content_is_rejected_by_finalize_and_retired() -> None:
+    service = make_service()
+    bad = b'{"type":"user","sessionId":"' + SID.encode() + b'","message":{},"hooks":{"a":1}}\n'
+    upload_id = await staged(service, {PRIMARY: bad})
+    result = await service.request_finalize(OWNER, upload_id)
+    assert (result["status"], result["code"]) == ("failed", "unsafe_state")
+    assert service.repo.expired == [UUID(upload_id)]  # type: ignore[attr-defined]
+
+
+async def test_missing_object_after_verification_fails_as_incomplete() -> None:
+    service = make_service()
+    upload_id = await staged(service, {PRIMARY: primary_bytes()})
+    service.object_store.objects.clear()  # type: ignore[union-attr]
+    result = await service.request_finalize(OWNER, upload_id)
+    assert (result["status"], result["code"]) == ("failed", "upload_incomplete")
+
+
+async def test_missing_worker_key_releases_instead_of_failing() -> None:
+    service = make_service()
+    upload_id = await staged(service, {PRIMARY: primary_bytes()})
+    service.encryption_key = ""
+    result = await service.request_finalize(OWNER, upload_id)
+    assert result["status"] == "pending" and result["retry_code"] == "finalize_unavailable"
+
+
+# ---------------------------------------------------------------------------
+# Async claim + job + poll
+# ---------------------------------------------------------------------------
+
+
+async def test_async_finalize_claims_once_dispatches_and_polls() -> None:
+    dispatched: list[tuple[str, str]] = []
+
+    async def dispatch(upload_id: str, owner: str) -> None:
+        dispatched.append((upload_id, owner))
+
+    service = make_service(dispatcher=dispatch)
+    upload_id = await staged(service, {PRIMARY: primary_bytes()})
+    first = await service.request_finalize(OWNER, upload_id)
+    assert first == {"status": "finalizing", "upload_id": upload_id, "poll_after_seconds": 2}
+    # A timed-out client asking again never starts a second job.
+    assert (await service.request_finalize(OWNER, upload_id))["status"] == "finalizing"
+    assert dispatched == [(upload_id, OWNER)]
+    assert (await service.finalize_status(OWNER, upload_id))["status"] == "finalizing"
+    # The worker job (arq entry point) does the work, outside any request scope.
+    token = current_scope_var.set({})
+    try:
+        ctx = {"employee_sessions_service": service}
+        assert await process_native_session_finalize(
+            ctx, upload_id=upload_id, owner_user_id=OWNER
+        ) == {"status": "finalized"}
+        # A duplicate delivery is a no-op.
+        assert await process_native_session_finalize(
+            ctx, upload_id=upload_id, owner_user_id=OWNER
+        ) == {"status": "skipped"}
+    finally:
+        current_scope_var.reset(token)
+    done = await service.finalize_status(OWNER, upload_id)
+    assert done["status"] == "finalized" and done["record"].snapshot_id
+    assert len(service.repo.records) == 1  # type: ignore[attr-defined]
+    # Re-uploading the same snapshot dedups without moving bytes.
+    manifest = manifest_for({PRIMARY: primary_bytes()}).model_dump(mode="json")
+    assert (await service.begin_upload(OWNER, manifest))["status"] == "exists"
+
+
+async def test_begin_upload_resumes_an_in_flight_finalize() -> None:
+    async def dispatch(upload_id: str, owner: str) -> None:
+        return None
+
+    service = make_service(dispatcher=dispatch)
+    files = {PRIMARY: primary_bytes()}
+    upload_id = await staged(service, files)
+    await service.request_finalize(OWNER, upload_id)
+    resumed = await service.begin_upload(OWNER, manifest_for(files).model_dump(mode="json"))
+    assert resumed == {"status": "finalizing", "upload_id": upload_id}
+
+
+async def test_enqueue_failure_releases_claim_and_reports_unavailable() -> None:
+    async def dispatch(upload_id: str, owner: str) -> None:
+        raise ConnectionError("redis down")
+
+    service = make_service(dispatcher=dispatch)
+    upload_id = await staged(service, {PRIMARY: primary_bytes()})
+    with pytest.raises(SessionServiceError) as caught:
+        await service.request_finalize(OWNER, upload_id)
+    assert caught.value.code == "finalize_unavailable" and caught.value.status_code == 503
+    assert (await service.finalize_status(OWNER, upload_id))["status"] == "pending"
+
+
+def test_job_timeout_equals_claim_lease() -> None:
+    assert FINALIZE_JOB_TIMEOUT_SEC == FINALIZE_LEASE_SECONDS
+
+
+def test_client_deadline_scales_with_snapshot_size() -> None:
+    small = client_module.finalize_deadline_seconds(0)
+    large = client_module.finalize_deadline_seconds(512 * MIB)
+    assert small == client_module.FINALIZE_BASE_DEADLINE_SECONDS
+    assert large == pytest.approx(small + 512)
+
+
+def test_client_polls_until_the_worker_finishes(tmp_path: Path, monkeypatch) -> None:
+    pending: list[tuple[str, str]] = []
+
+    async def dispatch(upload_id: str, owner: str) -> None:
+        pending.append((upload_id, owner))
+
+    service = make_service(dispatcher=dispatch)
+    transport, seen = http_bridge(service, OWNER)
+    polls = {"count": 0}
+
+    def fake_sleep(seconds: float) -> None:
+        assert seconds <= client_module.FINALIZE_MAX_POLL_SECONDS
+        polls["count"] += 1
+        if polls["count"] == 3 and pending:  # the worker finishes after a few polls
+            upload_id, owner = pending.pop()
+            asyncio.run(service.run_finalize(owner, upload_id))
+
+    monkeypatch.setattr(
+        client_module, "time", SimpleNamespace(sleep=fake_sleep, monotonic=lambda: 0.0)
+    )
+    files = {PRIMARY: primary_bytes(), tool_result(0): b"x"}
+    token = as_actor(OWNER)
+    try:
+        with (
+            spool(tmp_path, files) as spooled,
+            client_module.SessionClient(transport=transport) as api,
+        ):
+            record = api.upload_snapshot(spooled)
+    finally:
+        current_scope_var.reset(token)
+    assert record.owner_user_id == OWNER
+    finalize_calls = [line for line in seen if line.endswith("/finalize")]
+    assert finalize_calls[0].startswith("POST") and finalize_calls[-1].startswith("GET")
+    assert len([line for line in finalize_calls if line.startswith("POST")]) == 1
+
+
+def test_client_reports_failed_finalize_with_constant_code(tmp_path: Path, monkeypatch) -> None:
+    service = make_service()
+    monkeypatch.setattr(
+        client_module, "time", SimpleNamespace(sleep=lambda s: None, monotonic=lambda: 0.0)
+    )
+    bad = b'{"type":"user","sessionId":"' + SID.encode() + b'","message":{},"env":{"A":"1"}}\n'
+    transport, _ = http_bridge(service, OWNER)
+    with (
+        spool(tmp_path, {PRIMARY: bad}) as spooled,
+        client_module.SessionClient(transport=transport) as api,
+        pytest.raises(SnapshotError) as caught,
+    ):
+        # Local validation would refuse this; skip it to exercise the server verdict.
+        monkeypatch.setattr(client_module, "validate_native_files", lambda m, f: m)
+        api.upload_snapshot(spooled)
+    assert caught.value.code == "unsafe_state"
+
+
+def test_client_gives_up_at_the_deadline_without_reuploading(tmp_path: Path, monkeypatch) -> None:
+    async def dispatch(upload_id: str, owner: str) -> None:
+        return None  # the worker never runs
+
+    service = make_service(dispatcher=dispatch)
+    clock = {"now": 0.0}
+    monkeypatch.setattr(
+        client_module,
+        "time",
+        SimpleNamespace(
+            monotonic=lambda: clock["now"],
+            sleep=lambda s: clock.__setitem__("now", clock["now"] + s),
+        ),
+    )
+    transport, seen = http_bridge(service, OWNER)
+    files = {PRIMARY: primary_bytes()}
+    with (
+        spool(tmp_path, files) as spooled,
+        client_module.SessionClient(transport=transport) as api,
+        pytest.raises(client_module.SessionClientError) as caught,
+    ):
+        api.upload_snapshot(spooled)
+    assert caught.value.code == "finalize_timeout"
+    assert clock["now"] <= client_module.finalize_deadline_seconds(len(files[PRIMARY]))
+    puts = [line for line in seen if line.startswith("PUT")]
+    # Running again resumes polling the same upload: no bytes are uploaded again.
+    seen.clear()
+    clock["now"] = 0.0
+    with (
+        spool(tmp_path, files) as spooled,
+        client_module.SessionClient(transport=transport) as api,
+        pytest.raises(client_module.SessionClientError),
+    ):
+        api.upload_snapshot(spooled)
+    assert puts and not [line for line in seen if line.startswith("PUT")]

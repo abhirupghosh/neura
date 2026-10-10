@@ -45,6 +45,13 @@ changelog:
 - date: '2026-10-10'
   author: claude
   change_type: updated
+  summary: 'Server hardening: streaming in-memory finalize (no plaintext on disk), asynchronous finalize via the arq worker with client polling, abandoned/orphan object cleanup jobs, R2 lifecycle backstop caveat, migration 084.'
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-10-10'
+  author: claude
+  change_type: updated
   summary: 'Backfill unblock: caps 2048 files / 64 MiB / 512 MiB, version-two object transport with client-side envelope encryption, Codex unknown turn_context keys accepted, content secret scanning removed.'
   content_changed: true
   reviewers: []
@@ -152,6 +159,9 @@ Migration `082_merge_sessions_plane` joins the independently merged native-sessi
 deployment-provenance branches, restoring one main-DB `head` without additional schema changes.
 Migration `083_native_session_objects` (single parent `082_merge_sessions_plane`) adds the
 version-two object transport described below.
+Migration `084_native_session_finalize` (single parent `083_native_session_objects`) adds
+the asynchronous finalize states (`finalizing`, `failed`), the claim timestamp and a
+constant-code `finalize_error` to the mutable uploads table only.
 
 ### Version-two object transport (2026-10-10)
 
@@ -175,9 +185,21 @@ Flow, all under the same verified-employee personal-token authorization:
    whose signature covers the exact `Content-Length`; the CLI streams client-side ciphertext
    from its private spool file; `.../complete` makes the server stream the object back,
    decrypt and verify length and plaintext SHA-256. Mismatched objects are deleted.
-3. `.../v2/uploads/<id>/finalize` re-downloads, decrypts to a private (0700) temporary
-   directory, re-verifies every hash, re-runs full content/provider validation, then appends
-   the immutable record and its `upload` audit row in one transaction.
+3. `POST .../v2/uploads/<id>/finalize` is an idempotent claim: it returns `202
+   {"status":"finalizing"}` and enqueues the `process_native_session_finalize` arq job, or
+   `200` with the outcome (`finalized` + record, or `failed` + constant code). `GET` on the
+   same path polls. The job streams each object back, decrypts and re-verifies it,
+   re-runs full content/provider validation **in memory** (see *Finalize* below), then
+   appends the immutable record and its `upload` audit row in one transaction. Repeated
+   requests while a claim is fresh (30 minutes, the job timeout) never start a second
+   job; a stale claim is re-claimed. Content verdicts are recorded as `failed` (and the
+   upload expired so cleanup reclaims it); storage or worker-configuration trouble
+   releases the claim back to `pending` with `retry_code`, and the client asks again.
+   The CLI polls with backoff (1 s doubling to 15 s) until a deadline of
+   300 s + 1 s per MiB (512 MiB is about 13.5 minutes), at most 3 requests; on
+   `finalize_timeout` the next run's `v2/uploads` returns `{"status":"finalizing"}` for
+   the in-flight upload of the same snapshot, so the client resumes polling instead of
+   re-uploading. `SESSION_FINALIZE_ASYNC=false` finishes finalize inside the request.
 4. `POST .../v2/<record>/pull` is the audited pull: inline rows return the snapshot as before;
    object rows return the manifest and data key. `.../v2/<record>/artifacts/<i>/download`
    returns a 5-minute presigned GET; the CLI decrypts into a private spool, verifies every
@@ -213,6 +235,50 @@ tools remain inline (version one). Deploy the server before shipping the new CLI
 Neither side holds a whole snapshot in memory: capture spools native files to a private local
 directory (one file resident at a time; JSON validation parses one file at a time), uploads and
 downloads stream 1 MiB chunks, and the server decrypts and hashes streams chunk by chunk.
+
+**Finalize (server, no plaintext on disk).** Two passes over object storage, in memory:
+
+1. *Streaming admission* (`sessions/streaming.py`): each object is streamed from R2,
+   decrypted chunk by chunk (AES-256-GCM, fails closed), length- and SHA-256-verified, and
+   fed to a thin adapter that splits JSONL on `\n` and hands each record to the existing
+   per-record validator (`security._json`: strict UTF-8, duplicate keys, non-finite
+   numbers, nesting, object type, structural unsafe-state scan). Peak is one 1 MiB piece,
+   one chunk and one record (measured about 2 MiB for a 48 MiB transcript). A single record
+   (JSONL line or whole `.json` document) over **16 MiB** is refused as
+   `payload_too_large` before it is buffered; this is the only verdict the streaming pass
+   adds, and the CLI/daemon do not yet enforce it client-side.
+2. *Canonical validation*: the unchanged `validate_manifest` and provider
+   `validate_provider_files` entry points run over a lazy mapping that streams, decrypts
+   and re-verifies one file per access. These validators take whole files and keep
+   cross-row state (Claude `parentUuid` chains and pending tool calls, Codex first-row
+   `session_meta`, Grok message counts against `summary.json`) and have no per-record
+   entry point, so this pass genuinely holds one whole file: at most 64 MiB of plaintext
+   (plus a transient copy while assembling it) and the validators' own parse objects
+   (measured about 3x the file for JSONL), never on disk. Files totalling 16 MiB or less
+   are pinned after pass 1; larger ones are re-downloaded per validator access (at most
+   about five times for multi-file sessions; the most recent file is reused). Two
+   finalizes run per process. Once validators expose per-record state machines, pass 2
+   can be dropped and finalize becomes chunk + record bounded.
+
+Object storage failures inside either pass are reported as storage errors (never as a
+content verdict), so a transient outage never marks an upload `failed`.
+
+**Object lifecycle.** Pending uploads expire after 24 hours. Worker jobs (see
+`docs/runbooks/native-session-object-cleanup.md`) reclaim objects nobody will read:
+hourly, uploads expired more than 1 hour ago (longer than any presigned PUT) and
+referenced by no snapshot (abandoned, failed finalize, or a finalize that lost the
+duplicate-snapshot race) are taken with `FOR UPDATE SKIP LOCKED`, their exact upload
+prefix is listed and deleted, then the row; daily, objects older than 7 days whose upload
+ID has neither an upload row nor a snapshot reference are deleted, resuming from a Redis
+cursor. Only keys matching the exact `employee-sessions/<owner>/<uuid>/<NNNN>` grammar are
+ever deleted. Snapshot rows are immutable and cannot be deleted (trigger), so there is no
+snapshot-deletion path whose objects could leak; if retention is ever introduced, its
+upload rows become unreferenced and the same jobs reclaim the objects. An R2 lifecycle
+rule is a backstop only with care: pending and finalized objects share the prefix and R2
+rules filter by prefix and age only, so an age-based expiration on `employee-sessions/`
+would delete finalized snapshots. The safe rule today is aborting incomplete multipart
+uploads after 1 day; an expiry backstop needs a separate pending prefix first. No rule is
+applied to any bucket by this project.
 
 `external_session_id`/`source_session_id` identifies the **logical provider conversation**.
 `snapshot_id` is SHA-256 of sorted canonical JSON metadata plus a sorted `{path, sha256}`

@@ -9,7 +9,7 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-23'
-last_updated: '2026-06-16'
+last_updated: '2026-10-10'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-08-21'
 review_cadence: 90d
@@ -61,6 +61,13 @@ changelog:
   content_changed: true
   reviewers: []
   related_pr: '289'
+- date: '2026-10-10'
+  author: claude
+  change_type: updated
+  summary: Added the native session object cleanup and async finalize runbook.
+  content_changed: true
+  reviewers: []
+  related_pr: null
 ---
 
 # Runbooks — How-To Procedures
@@ -87,6 +94,7 @@ Neura's operational runbooks. Each follows the 4-section template (Scope / Alert
 | [infisical-railway-sync.md](infisical-railway-sync.md) | A Railway service is missing an env var, or you need to propagate an Infisical change. |
 | [secret-rotation.md](secret-rotation.md) | You're rotating an API token, webhook secret, or per-user Neura bearer (scheduled or emergency). |
 | [agent-workbench-r2-setup.md](agent-workbench-r2-setup.md) | You're provisioning or repairing the Cloudflare R2 + Infisical setup for Agent Workbench evidence uploads. |
+| [native-session-object-cleanup.md](native-session-object-cleanup.md) | Native session finalize is stuck, the `employee-sessions/` cleanup jobs report failures, or someone proposes an R2 lifecycle rule for that prefix. |
 | [railway-postgres-cutover.md](railway-postgres-cutover.md) | You're wiring or operating Neura's Postgres / pgvector deployment on Railway. |
 | [railway-private-networking.md](railway-private-networking.md) | You're switching server-side frontend-to-backend traffic to Railway private networking or measuring before/after latency. |
 | [unified-intelligence-activation.md](unified-intelligence-activation.md) | You're enabling or rolling back Neura intelligence, memory, source refresh, Slack controls, schedule adoption, or schedule handoff. |

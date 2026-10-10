@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+from collections.abc import AsyncIterator, Iterable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -13,6 +15,8 @@ from neura.sessions.models import SessionRecord, SnapshotMetadata
 
 _COLUMNS = "id, owner_user_id, snapshot_id, metadata, created_at"
 MAX_PAGE_SIZE = 100
+# A finalize claim older than this (the worker job timeout) may be claimed again.
+FINALIZE_LEASE_SECONDS = 30 * 60
 
 
 class EmployeeSessionAccessDeniedError(Exception):
@@ -43,6 +47,55 @@ class PendingUpload:
     artifacts: tuple[dict[str, Any], ...]
     wrapped_data_key: bytes
     verified: frozenset[int] = field(default_factory=frozenset)
+
+
+@dataclass(frozen=True)
+class FinalizeState:
+    """Owner-visible finalize progress of one upload.
+
+    ``dispatch`` is True only for the caller that just (re)claimed the upload and
+    must enqueue the finalize job; every other caller just reports progress.
+    """
+
+    upload_id: UUID
+    status: str  # pending | finalizing | finalized | failed
+    record: SessionRecord | None = None
+    error: str | None = None
+    dispatch: bool = False
+
+
+@dataclass(frozen=True)
+class AbandonedUpload:
+    """A pending upload past expiry (plus grace), or a finalized one no snapshot references."""
+
+    id: UUID
+    owner_user_id: str
+    status: str
+
+
+# Shared predicate: an upload's objects are garbage only when NO immutable snapshot
+# row references the upload. Snapshot rows are never deleted (immutability trigger),
+# so once referenced an upload's objects are kept forever.
+_UNREFERENCED = "NOT EXISTS (SELECT 1 FROM employee_session_snapshots s WHERE s.upload_id = u.id)"
+
+
+class UploadCleanupBatch:
+    """Row-locked (FOR UPDATE SKIP LOCKED) uploads inside one open transaction."""
+
+    def __init__(self, cursor: object, uploads: list[AbandonedUpload]) -> None:
+        self._cursor = cursor
+        self.uploads = uploads
+
+    async def remove(self, upload_id: UUID) -> bool:
+        """Delete one locked upload row (its verified-artifact rows cascade).
+
+        Re-checks the no-snapshot-reference predicate in the same statement.
+        """
+        await self._cursor.execute(  # type: ignore[attr-defined]
+            f"DELETE FROM employee_session_uploads u WHERE u.id = %s AND {_UNREFERENCED}",
+            (upload_id,),
+        )
+        return self._cursor.rowcount == 1  # type: ignore[attr-defined]
 
 
 def _json_value(value: Any) -> Any:
@@ -205,6 +258,16 @@ class EmployeeSessionRepository(BaseRepository):
         )
         return _record(rows[0]) if rows else None
 
+    async def find_finalizing_upload(self, owner_user_id: str, snapshot_id: str) -> UUID | None:
+        """An owner's live in-flight finalize of the same snapshot, if any (resume)."""
+        rows = await self._execute(
+            "SELECT id FROM employee_session_uploads WHERE owner_user_id = %s "
+            "AND snapshot_id = %s AND status = 'finalizing' "
+            "AND expires_at > CURRENT_TIMESTAMP ORDER BY created_at DESC LIMIT 1",
+            (owner_user_id, snapshot_id),
+        )
+        return rows[0]["id"] if rows else None
+
     async def create_upload(
         self,
         actor_user_id: str,
@@ -282,16 +345,150 @@ class EmployeeSessionRepository(BaseRepository):
                 (index, upload_id, actor_user_id),
             )
 
+    async def _finalize_state(
+        self, cursor: object, row: dict[str, Any], *, dispatch: bool = False
+    ) -> FinalizeState:
+        record = None
+        if row["status"] == "finalized" and row["session_id"] is not None:
+            await cursor.execute(  # type: ignore[attr-defined]
+                f"SELECT {_COLUMNS} FROM employee_session_snapshots WHERE id = %s",
+                (row["session_id"],),
+            )
+            found = await cursor.fetchone()  # type: ignore[attr-defined]
+            record = _record(found) if found else None
+        return FinalizeState(
+            upload_id=row["id"],
+            status=row["status"],
+            record=record,
+            error=row["finalize_error"],
+            dispatch=dispatch,
+        )
+
+    async def request_finalize(
+        self,
+        actor_user_id: str,
+        upload_id: UUID,
+        *,
+        domain: str,
+        lease_seconds: int = FINALIZE_LEASE_SECONDS,
+    ) -> FinalizeState | None:
+        """Idempotently claim an owner's fully verified upload for finalize.
+
+        Finalized/failed uploads report their outcome; a fresh ``finalizing`` claim is
+        left alone (no second job); a pending or stale claim is (re)claimed with
+        ``dispatch=True``. Missing, foreign and expired-unfinished uploads are None.
+        """
+        async with self._transaction() as (_, cursor):
+            await self._check_actor(cursor, actor_user_id, domain)
+            await cursor.execute(
+                "SELECT id, status, session_id, finalize_error, artifact_manifest, "
+                "expires_at > CURRENT_TIMESTAMP AS live, "
+                "(finalize_requested_at IS NULL OR finalize_requested_at < "
+                "CURRENT_TIMESTAMP - make_interval(secs => %s)) AS lease_free "
+                "FROM employee_session_uploads WHERE id = %s AND owner_user_id = %s FOR UPDATE",
+                (lease_seconds, upload_id, actor_user_id),
+            )
+            row = await cursor.fetchone()
+            if row is None:
+                return None
+            if row["status"] in {"finalized", "failed"}:
+                return await self._finalize_state(cursor, row)
+            if not row["live"]:
+                return None
+            if row["status"] == "finalizing" and not row["lease_free"]:
+                return await self._finalize_state(cursor, row)
+            await cursor.execute(
+                "SELECT count(*) AS verified FROM employee_session_upload_artifacts "
+                "WHERE upload_id = %s",
+                (upload_id,),
+            )
+            if (await cursor.fetchone())["verified"] != len(_json_value(row["artifact_manifest"])):
+                raise EmployeeSessionTransportError
+            await cursor.execute(
+                "UPDATE employee_session_uploads SET status = 'finalizing', "
+                "finalize_requested_at = CURRENT_TIMESTAMP, finalize_error = NULL "
+                "WHERE id = %s",
+                (upload_id,),
+            )
+            return await self._finalize_state(
+                cursor, {**row, "status": "finalizing", "finalize_error": None}, dispatch=True
+            )
+
+    async def finalize_status(
+        self, actor_user_id: str, upload_id: UUID, *, domain: str
+    ) -> FinalizeState | None:
+        """Owner-only progress read; another employee's upload ID reads as missing."""
+        async with self._transaction() as (_, cursor):
+            await self._check_actor(cursor, actor_user_id, domain)
+            await cursor.execute(
+                "SELECT id, status, session_id, finalize_error, "
+                "expires_at > CURRENT_TIMESTAMP AS live FROM employee_session_uploads "
+                "WHERE id = %s AND owner_user_id = %s",
+                (upload_id, actor_user_id),
+            )
+            row = await cursor.fetchone()
+            if row is None or (row["status"] not in {"finalized", "failed"} and not row["live"]):
+                return None
+            return await self._finalize_state(cursor, row)
+
+    async def load_finalizing(self, owner_user_id: str, upload_id: UUID) -> PendingUpload | None:
+        """Worker read of a claimed, unexpired upload (the claim already checked the actor)."""
+        async with self._transaction() as (_, cursor):
+            await cursor.execute(
+                "SELECT id, owner_user_id, snapshot_id, metadata, repository_identity, "
+                "artifact_manifest, wrapped_data_key FROM employee_session_uploads "
+                "WHERE id = %s AND owner_user_id = %s AND status = 'finalizing' "
+                "AND expires_at > CURRENT_TIMESTAMP",
+                (upload_id, owner_user_id),
+            )
+            row = await cursor.fetchone()
+            if row is None:
+                return None
+            await cursor.execute(
+                "SELECT artifact_index FROM employee_session_upload_artifacts WHERE upload_id = %s",
+                (upload_id,),
+            )
+            verified = frozenset(item["artifact_index"] for item in await cursor.fetchall())
+        return PendingUpload(
+            id=row["id"],
+            owner_user_id=row["owner_user_id"],
+            snapshot_id=row["snapshot_id"],
+            metadata=_json_value(row["metadata"]),
+            repository_identity=row["repository_identity"],
+            artifacts=tuple(_json_value(row["artifact_manifest"])),
+            wrapped_data_key=bytes(row["wrapped_data_key"]),
+            verified=verified,
+        )
+
+    async def release_finalize(self, owner_user_id: str, upload_id: UUID, code: str) -> None:
+        """Transient failure: return the claim so the owner's next request retries."""
+        await self._execute(
+            "UPDATE employee_session_uploads SET status = 'pending', "
+            "finalize_requested_at = NULL, finalize_error = %s "
+            "WHERE id = %s AND owner_user_id = %s AND status = 'finalizing'",
+            (code, upload_id, owner_user_id),
+        )
+
+    async def fail_finalize(self, owner_user_id: str, upload_id: UUID, code: str) -> None:
+        """Deterministic content failure: record it and expire now so cleanup reclaims
+        the objects after the grace period."""
+        await self._execute(
+            "UPDATE employee_session_uploads SET status = 'failed', finalize_error = %s, "
+            "expires_at = LEAST(expires_at, CURRENT_TIMESTAMP) "
+            "WHERE id = %s AND owner_user_id = %s AND status IN ('pending', 'finalizing')",
+            (code, upload_id, owner_user_id),
+        )
+
     async def finalize_upload(
         self, actor_user_id: str, upload_id: UUID, *, domain: str
     ) -> SessionRecord | None:
-        """Append the immutable snapshot row once every artifact was hash-verified."""
+        """Append the immutable snapshot row for a claimed, fully hash-verified upload."""
         async with self._transaction() as (_, cursor):
             await self._check_actor(cursor, actor_user_id, domain)
             await cursor.execute(
                 "SELECT id, snapshot_id, metadata, repository_identity, artifact_manifest, "
                 "wrapped_data_key FROM employee_session_uploads WHERE id = %s "
-                "AND owner_user_id = %s AND status = 'pending' "
+                "AND owner_user_id = %s AND status = 'finalizing' "
                 "AND expires_at > CURRENT_TIMESTAMP FOR UPDATE",
                 (upload_id, actor_user_id),
             )
@@ -333,12 +530,66 @@ class EmployeeSessionRepository(BaseRepository):
             )
             record = _record(await cursor.fetchone())
             await cursor.execute(
-                "UPDATE employee_session_uploads SET status = 'finalized', session_id = %s "
-                "WHERE id = %s",
+                "UPDATE employee_session_uploads SET status = 'finalized', session_id = %s, "
+                "finalize_error = NULL WHERE id = %s",
                 (record.id, upload_id),
             )
             await self._audit(cursor, "upload", actor_user_id, record)
         return record
+
+    @asynccontextmanager
+    async def abandoned_uploads(
+        self,
+        *,
+        grace_seconds: int,
+        limit: int,
+        exclude: Iterable[UUID] = (),
+    ) -> AsyncIterator[UploadCleanupBatch]:
+        """Lock a bounded batch of cleanup candidates for the life of the context.
+
+        Candidates expired more than ``grace_seconds`` ago (so no presigned PUT minted
+        before expiry can still land) AND are referenced by no snapshot: pending
+        uploads that were abandoned or failed finalize, and finalized uploads that
+        lost the duplicate-snapshot race. ``SKIP LOCKED`` makes concurrent runs take
+        disjoint batches; the lock is held while the caller deletes objects, and
+        ``remove`` deletes the row in the same transaction.
+        """
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise ValueError("Invalid cleanup batch size")
+        if type(grace_seconds) is not int or grace_seconds < 0:
+            raise ValueError("Invalid cleanup grace")
+        async with self._transaction() as (_, cursor):
+            await cursor.execute("SET LOCAL lock_timeout = '5s'")
+            await cursor.execute(
+                "SELECT u.id, u.owner_user_id, u.status FROM employee_session_uploads u "
+                "WHERE u.expires_at < CURRENT_TIMESTAMP - make_interval(secs => %s) "
+                f"AND NOT (u.id = ANY(%s::uuid[])) AND {_UNREFERENCED} "
+                "ORDER BY u.expires_at, u.id LIMIT %s FOR UPDATE OF u SKIP LOCKED",
+                (grace_seconds, [UUID(str(item)) for item in exclude], limit),
+            )
+            rows = await cursor.fetchall()
+            yield UploadCleanupBatch(
+                cursor,
+                [
+                    AbandonedUpload(
+                        id=row["id"], owner_user_id=row["owner_user_id"], status=row["status"]
+                    )
+                    for row in rows
+                ],
+            )
+
+    async def known_upload_ids(self, upload_ids: Iterable[UUID]) -> set[UUID]:
+        """IDs that still have an upload row OR are referenced by a snapshot row."""
+        ids = list({UUID(str(item)) for item in upload_ids})
+        if not ids:
+            return set()
+        rows = await self._execute(
+            "SELECT id AS upload_id FROM employee_session_uploads WHERE id = ANY(%s::uuid[]) "
+            "UNION SELECT upload_id FROM employee_session_snapshots "
+            "WHERE upload_id = ANY(%s::uuid[])",
+            (ids, ids),
+        )
+        return {UUID(str(row["upload_id"])) for row in rows}
 
     async def list_records(
         self,
