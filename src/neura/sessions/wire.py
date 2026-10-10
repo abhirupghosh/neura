@@ -2,16 +2,16 @@
 
 Wire 1 is what CLIs built before the version-two transport speak (the CLI deployed at
 25a76608): their models forbid unknown fields and require a Git binding for every
-native snapshot, so a record carrying ``workspace`` or ``permission_mode`` fails to
-parse, and they have no ``/v2`` routes.
+native snapshot, so a record carrying any wire-2 metadata field fails to parse, and
+they have no ``/v2`` routes.
 
-Wire 2 adds ``workspace`` (no repository state), ``permission_mode`` (Claude) and the
-object transport. A client that speaks it sends ``Neura-Session-Wire: 2`` on every
-request (REST and the workbench MCP bridge). A request without the header is wire 1:
-the server then never sends those fields. Records whose meaning depends on them, and
-object-stored rows a wire-1 client cannot pull, are left out of wire-1 listings and
-answered with an explicit upgrade code when addressed by ID, never as a silently
-misleading record.
+Wire 2 adds ``workspace`` (no repository state), ``permission_mode`` and
+``tool_grants`` (Claude) and the object transport. A client that speaks it sends
+``Neura-Session-Wire: 2`` on every request (REST and the workbench MCP bridge). A
+request without the header is wire 1: the server then never sends those fields.
+Records whose meaning depends on them, and object-stored rows a wire-1 client cannot
+pull, are left out of wire-1 listings and answered with an explicit upgrade code when
+addressed by ID, never as a silently misleading record.
 
 Every employee-session REST response from a wire-2 server carries the same header, so
 a wire-2 client can tell an old server's missing ``/v2`` route (a 404 without the
@@ -32,9 +32,9 @@ CURRENT_WIRE = 2
 # A record carrying any of them is never sent to a wire-1 client, not even stripped (a
 # stripped record would hide state the recipient inherits): wire-1 listings exclude it
 # in SQL (``repository._LEGACY_WIRE_ROWS``) and by-ID reads answer
-# ``client_upgrade_required``. A new optional metadata field (for example a Claude
-# ``tool_grants``) is added here and nowhere else.
-WIRE2_METADATA_FIELDS: tuple[str, ...] = ("workspace", "permission_mode")
+# ``client_upgrade_required``. A new optional metadata field is added here and nowhere
+# else (tests/test_native_session_wire_compat.py fails until it is).
+WIRE2_METADATA_FIELDS: tuple[str, ...] = ("workspace", "permission_mode", "tool_grants")
 
 
 def negotiate(values: Iterable[str]) -> int:

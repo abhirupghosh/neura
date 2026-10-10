@@ -27,7 +27,8 @@ _WIRE_AWARE = frozenset({"list_sessions", "get_session", "pull", "prepare"})
 
 
 def _labelled(value: Any) -> Any:
-    """Add human labels (NO REPOSITORY STATE, recorded permission mode) beside records."""
+    """Add human labels (NO REPOSITORY STATE, recorded permission mode, TOOL GRANTS)
+    beside records."""
     if isinstance(value, SessionRecord):
         return {**jsonable_encoder(value), "labels": list(value.metadata.handoff_labels())}
     if isinstance(value, dict):

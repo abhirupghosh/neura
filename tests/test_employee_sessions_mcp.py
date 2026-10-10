@@ -137,6 +137,7 @@ def _no_repository_record():
                 "captured_at": datetime(2026, 10, 10, tzinfo=UTC),
                 "workspace": {"kind": "none", "reason": "cwd_missing", "source_cwd": "/gone"},
                 "permission_mode": "bypassPermissions",
+                "tool_grants": {"tools": ["Bash(git:*)", "Read"], "truncated": False},
                 "complete": True,
                 "source_hostname": "synthetic-host",
                 "source_active": False,
@@ -158,6 +159,11 @@ async def test_records_are_labeled_no_repository_state_and_permission_mode(surfa
     for labels in (shown["labels"], listed["sessions"][0]["labels"], prepared["labels"]):
         assert labels[0].startswith("NO REPOSITORY STATE:")
         assert "'bypassPermissions'" in labels[1]
+        assert labels[2].startswith("TOOL GRANTS:") and "Bash(git:*), Read" in labels[2]
+    assert shown["metadata"]["tool_grants"] == {
+        "tools": ["Bash(git:*)", "Read"],
+        "truncated": False,
+    }
     assert shown["metadata"]["workspace"] == {
         "kind": "none",
         "reason": "cwd_missing",

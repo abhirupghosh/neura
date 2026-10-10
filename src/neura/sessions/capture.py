@@ -55,6 +55,7 @@ from neura.sessions.security import (
     MAX_RECORD_BYTES,
     DiskFiles,
     LineSplitter,
+    NativeSessionCheck,
     SnapshotError,
     _portable_path,
     canonical_repo_identity,
@@ -1111,7 +1112,24 @@ def capture_spooled(
                 source_hostname=socket.gethostname(),
                 source_active=0 <= (datetime.now(UTC) - captured_at).total_seconds() < 300,
             )
-            manifest = validate_manifest(manifest, files)
+            checks: list[NativeSessionCheck] = []
+
+            def recording(
+                metadata: Any, paths: tuple[str, ...], checks: list[NativeSessionCheck] = checks
+            ) -> NativeSessionCheck:
+                checks.append(NativeSessionCheck(metadata, paths))
+                return checks[-1]
+
+            manifest = validate_manifest(manifest, files, checker=recording)
+            # Carried skill/command tool grants, summarized during that same streaming
+            # pass; the provider check (client before upload, server at finalize)
+            # recomputes the summary and requires exactly this one.
+            collector = checks[-1].tool_grants
+            grants = collector.result() if collector is not None else None
+            if grants is not None:
+                manifest = SnapshotManifest.model_validate(
+                    {**manifest.model_dump(), "tool_grants": grants.model_dump()}
+                )
             snapshot = SpooledSnapshot(manifest, spool)
             spool = None
             if _on_stable and admission is not None and admission == _cache_inventory(session):

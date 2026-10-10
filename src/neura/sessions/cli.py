@@ -142,7 +142,8 @@ def _labels(metadata: Any) -> list[str]:
 
 
 def _record_json(record: Any) -> dict[str, Any]:
-    """Record metadata plus the human labels (NO REPOSITORY STATE, permission mode)."""
+    """Record metadata plus the human labels (NO REPOSITORY STATE, permission mode,
+    TOOL GRANTS)."""
     return {**record.model_dump(mode="json"), "labels": _labels(record.metadata)}
 
 
@@ -384,6 +385,22 @@ def _poll(
                     raise SessionClientError("invalid_response")
                 if content_id in seen:
                     counters["skipped"] += 1
+                    continue
+                if _metadata(snapshot).workspace is not None and (
+                    client.find_repository_capture(snapshot) is not None
+                ):
+                    # The checkout was deleted after a Git-bound capture of these exact
+                    # native files; that snapshot stays authoritative. Acknowledged like
+                    # an upload so a watching cache stops re-checking it.
+                    seen.add(content_id)
+                    staged.add(content_id)
+                    counters["skipped"] += 1
+                    if not watch:
+                        print(
+                            f"{snapshot.provider}: already_captured_with_repository "
+                            "(native bytes omitted).",
+                            file=sys.stderr,
+                        )
                     continue
                 _upload(client, snapshot)
                 seen.add(content_id)

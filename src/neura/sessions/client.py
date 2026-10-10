@@ -24,6 +24,7 @@ from urllib.parse import urlencode, urlsplit
 from uuid import UUID
 
 import httpx
+from pydantic import ValidationError
 
 from neura.sessions.envelope import (
     StreamDecryptor,
@@ -42,6 +43,7 @@ from neura.sessions.models import (
 from neura.sessions.security import (
     DiskFiles,
     SnapshotError,
+    manifest_of,
     owned_manifest_id,
     validate_git_binding,
     validate_manifest,
@@ -53,6 +55,8 @@ from neura.sessions.wire import CURRENT_WIRE, WIRE_HEADER
 DEFAULT_API_URL = "https://api.neura.abhirupghosh.com"
 MAX_RESPONSE_BYTES = 6 * 1024 * 1024
 MAX_OBJECT_ATTEMPTS = 3
+# Metadata pages read to find an earlier Git-bound capture of one native session.
+MAX_REPOSITORY_LOOKUP_PAGES = 20
 SESSION_PATH = "/api/employee/sessions"
 # Finalize runs server-side as a job; the CLI polls with bounded backoff until an
 # overall deadline sized to the snapshot (512 MiB -> about 13.5 minutes).
@@ -488,6 +492,99 @@ class SessionClient:
             if cursor in seen:
                 raise SessionClientError("invalid_response")
             seen.add(cursor)
+        raise SessionClientError("resolution_incomplete")
+
+    def find_repository_capture(self, snapshot: Any) -> SessionRecord | None:
+        """The Git-bound record that already holds exactly this no-repository capture.
+
+        Deleting a checkout after a Git-bound capture makes the next backfill classify
+        the same native files as ``workspace: none``; uploading them again would only
+        add a second snapshot that has lost the binding. A record matches only when
+        its owner-bound snapshot identity, recomputed locally from the record's own
+        metadata plus THIS capture's artifacts, reproduces the record's
+        ``snapshot_id``: it stored byte-identical native files (version two binds
+        path/sha256/size, version one the bytes themselves). Native content that
+        grew since is new history and never matches. Reads list metadata only:
+        never pulls, never writes, never sends native bytes.
+        """
+        if isinstance(snapshot, SessionSnapshot):
+            manifest: Any = manifest_of(snapshot)
+        else:
+            manifest = getattr(snapshot, "manifest", None)
+        if (
+            not isinstance(manifest, SnapshotManifest)
+            or manifest.workspace is None
+            or manifest.provider == "devin"
+        ):
+            return None
+        artifacts = manifest.model_dump()["artifacts"]
+        # Version-one rows were inline bodies under the 6 MiB request cap; their
+        # identity binds the bytes, read (once, lazily) only for that comparison.
+        inline_artifacts: list[list[dict[str, Any]]] = []
+
+        def inline_identity(record: SessionRecord) -> str | None:
+            if sum(ref.size_bytes for ref in manifest.artifacts) > MAX_RESPONSE_BYTES:
+                return None
+            if not inline_artifacts:
+                if isinstance(snapshot, SessionSnapshot):
+                    inline_artifacts.append(snapshot.model_dump()["artifacts"])
+                else:
+                    inline_artifacts.append(
+                        [
+                            {
+                                "path": ref.path,
+                                "data_base64": base64.b64encode(snapshot.files[ref.path]).decode(
+                                    "ascii"
+                                ),
+                                "sha256": ref.sha256,
+                            }
+                            for ref in manifest.artifacts
+                        ]
+                    )
+            try:
+                legacy = SessionSnapshot.model_validate(
+                    {**record.metadata.model_dump(), "artifacts": inline_artifacts[0]}
+                )
+            except ValidationError:
+                return None
+            return owned_snapshot_id(record.owner_user_id, legacy)
+
+        def holds(record: SessionRecord) -> bool:
+            try:
+                candidate = SnapshotManifest.model_validate(
+                    {**record.metadata.model_dump(), "artifacts": artifacts}
+                )
+            except ValidationError:
+                return False
+            if owned_manifest_id(record.owner_user_id, candidate) == record.snapshot_id:
+                return True
+            return inline_identity(record) == record.snapshot_id
+
+        cursor: str | None = None
+        cursors: set[str] = set()
+        for _ in range(MAX_REPOSITORY_LOOKUP_PAGES):
+            page = self.list_sessions(
+                provider=manifest.provider,
+                text=manifest.external_session_id,
+                limit=100,
+                cursor=cursor,
+            )
+            for record in page["sessions"]:
+                metadata = record.metadata
+                if (
+                    metadata.git is not None
+                    and metadata.provider == manifest.provider
+                    and metadata.external_session_id == manifest.external_session_id
+                    and holds(record)
+                ):
+                    return record
+            cursor = page["next_cursor"]
+            if not cursor:
+                return None
+            if cursor in cursors:
+                raise SessionClientError("invalid_response")
+            cursors.add(cursor)
+        # Unbounded history is not proof of absence; never risk the duplicate.
         raise SessionClientError("resolution_incomplete")
 
     def list_sessions(

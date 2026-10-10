@@ -79,7 +79,7 @@ async def workbench_session(
                 httpx2.AsyncClient(
                     # The wire header lets the server send this client the fields
                     # a pre-version-two client could not parse (no-repository
-                    # workspace, recorded Claude permission mode).
+                    # workspace, recorded Claude permission mode, tool grants).
                     headers={"Authorization": f"Bearer {token}", WIRE_HEADER: str(CURRENT_WIRE)},
                     verify=True,
                     follow_redirects=False,

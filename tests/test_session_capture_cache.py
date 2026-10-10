@@ -2,22 +2,29 @@
 
 from __future__ import annotations
 
+import argparse
 import base64
+import functools
 import os
+import shutil
 import time
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import Mock
+from uuid import UUID
 
+import httpx
 import pytest
 
 from neura.sessions import capture, cli
+from neura.sessions import client as session_client
 from neura.sessions.capture import (
     capture_all,
     capture_fingerprint,
 )
-from neura.sessions.models import SessionSnapshot
-from neura.sessions.security import SnapshotError
+from neura.sessions.models import SessionRecord, SessionSnapshot
+from neura.sessions.security import SnapshotError, manifest_of, owned_manifest_id
 from tests._session_capture_helpers import (
     CHECKPOINT,
     OTHER,
@@ -700,3 +707,191 @@ def test_deleting_an_acknowledged_checkout_does_not_reupload_without_its_binding
         stream.write(b'{"type":"summary","summary":"later","sessionId":"%s"}\n' % SID.encode())
     later = acknowledge(store, cache, seen)
     assert [snapshot.workspace.reason for snapshot in later] == ["cwd_missing"]
+
+
+# ---------------------------------------------------------------------------
+# A checkout deleted after a Git-bound capture never yields a duplicate upload
+# ---------------------------------------------------------------------------
+
+OWNER = "CheckoutOwner_0123"
+
+
+def _record(snapshot: SessionSnapshot, transport: str, number: int) -> SessionRecord:
+    """The server record a version-one (inline) or version-two upload would have stored."""
+    identity = (
+        session_client.owned_snapshot_id(OWNER, snapshot)
+        if transport == "v1"
+        else owned_manifest_id(OWNER, manifest_of(snapshot))
+    )
+    return SessionRecord(
+        id=UUID(int=number),
+        owner_user_id=OWNER,
+        snapshot_id=identity,
+        metadata=snapshot.metadata(),
+        created_at=datetime(2026, 10, 10, tzinfo=UTC),
+    )
+
+
+class _Server:
+    """Metadata-only fake of the employee sessions list and transcript lookup."""
+
+    def __init__(self, records: list[SessionRecord]) -> None:
+        self.records = records
+        self.lists = 0
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        assert request.method == "GET", "the lookup never writes"
+        if request.url.path == f"/api/telemetry/sessions/{SID}":
+            return httpx.Response(
+                200,
+                json={"id": SID, "user_id": OWNER, "tool": "claude", "external_session_id": SID},
+            )
+        assert request.url.path == session_client.SESSION_PATH
+        self.lists += 1
+        text = request.url.params["text"]
+        matches = [
+            record.model_dump(mode="json")
+            for record in self.records
+            if record.metadata.provider == request.url.params["provider"]
+            and text in record.metadata.model_dump_json()
+        ]
+        return httpx.Response(200, json={"sessions": matches, "next_cursor": None})
+
+
+@pytest.fixture
+def poll(store: Store, monkeypatch: pytest.MonkeyPatch):
+    """Run the real backfill poll over the disposable store with a fake server."""
+    monkeypatch.setenv("NEURA_API_TOKEN", "fixture-personal-token")
+    monkeypatch.setattr(
+        capture,
+        "capture_all",
+        functools.partial(capture_all, home=store.home, provider_roots=store.roots),
+    )
+    uploaded: list = []
+    # The spool is deleted when the poll advances; keep an inline copy of each upload.
+    monkeypatch.setattr(
+        cli, "_upload", lambda _client, snapshot: uploaded.append(snapshot.to_inline())
+    )
+
+    def run(server: _Server, seen: set[str] | None = None, **options) -> dict[str, int]:
+        transport = httpx.MockTransport(server)
+        with session_client.SessionClient(transport=transport) as api:
+            return cli._poll(api, set() if seen is None else seen, **options)
+
+    run.uploaded = uploaded
+    return run
+
+
+@pytest.mark.parametrize("transport", ["v1", "v2"])
+def test_backfill_after_checkout_deletion_keeps_the_git_bound_snapshot(
+    store: Store, poll, transport: str, capsys: pytest.CaptureFixture
+) -> None:
+    claude(store)
+    (first,) = store.snapshots(on_gap=lambda _: None)
+    assert first.git is not None
+    record = _record(first, transport, 1)
+    shutil.rmtree(store.repo)
+    # Without the lookup this capture would upload a second, binding-less snapshot.
+    (again,) = store.snapshots(on_gap=lambda _: None)
+    assert again.git is None and again.workspace.reason == "cwd_missing"
+    server = _Server([record])
+    assert poll(server, watch=False) == {"uploaded": 0, "skipped": 1, "failed": 0}
+    assert poll.uploaded == []
+    assert "claude: already_captured_with_repository" in capsys.readouterr().err
+    # Resolution finds exactly the Git-bound snapshot, so a transcript URL selects it.
+    with session_client.SessionClient(transport=httpx.MockTransport(server)) as api:
+        assert api.resolve_reference(f"https://neura.abhirupghosh.com/transcripts/{SID}") == [record]
+
+
+def test_grown_session_after_checkout_deletion_uploads_without_a_repository(
+    store: Store, poll, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    """New turns since the Git-bound capture are new history whose repository state was
+    never observed: they upload as workspace none, never under the earlier binding."""
+    path = claude(store)
+    (first,) = store.snapshots(on_gap=lambda _: None)
+    record = _record(first, "v2", 1)
+    shutil.rmtree(store.repo)
+    with path.open("ab") as stream:
+        stream.write(b'{"type":"summary","summary":"later","sessionId":"%s"}\n' % SID.encode())
+    server = _Server([record])
+    assert poll(server, watch=False)["uploaded"] == 1
+    (grown,) = poll.uploaded
+    assert grown.git is None and grown.workspace.reason == "cwd_missing"
+    # Both snapshots now exist: resolution lists both, labeled, and a transcript URL is
+    # ambiguous, so pull/continue demand an explicit snapshot choice.
+    server.records.append(_record(grown, "v2", 2))
+    with session_client.SessionClient(transport=httpx.MockTransport(server)) as api:
+        resolved = api.resolve_reference(f"https://neura.abhirupghosh.com/transcripts/{SID}")
+    assert [bool(item.metadata.git) for item in resolved] == [True, False]
+    assert resolved[1].metadata.handoff_labels()[0].startswith("NO REPOSITORY STATE:")
+    assert resolved[0].metadata.handoff_labels() == ()
+    monkeypatch.setattr(
+        cli,
+        "SessionClient",
+        lambda *_, **__: session_client.SessionClient(transport=httpx.MockTransport(server)),
+    )
+    root = argparse_root()
+    args = root.parse_args(["sessions", "pull", f"https://neura.abhirupghosh.com/transcripts/{SID}"])
+    assert cli.run_sessions_command(args) == 1
+    assert "Multiple native snapshots match" in capsys.readouterr().err
+
+
+def argparse_root() -> argparse.ArgumentParser:
+    root = argparse.ArgumentParser()
+    cli.register_sessions_parser(root.add_subparsers(dest="command", required=True))
+    return root
+
+
+def test_watch_acknowledges_the_skip_and_stops_looking_it_up(store: Store, poll) -> None:
+    claude(store)
+    (first,) = store.snapshots(on_gap=lambda _: None)
+    shutil.rmtree(store.repo)
+    server = _Server([_record(first, "v2", 1)])
+    cache, seen = capture.CaptureCache(), set()
+    assert poll(server, seen, watch=True, cache=cache)["skipped"] == 1
+    assert server.lists == 1 and len(seen) == 1
+    assert poll(server, seen, watch=True, cache=cache) == {"uploaded": 0, "skipped": 0, "failed": 0}
+    assert server.lists == 1 and poll.uploaded == []
+
+
+def test_only_a_git_bound_record_of_identical_native_content_counts(store: Store, poll) -> None:
+    claude(store)
+    (first,) = store.snapshots(on_gap=lambda _: None)
+    shutil.rmtree(store.repo)
+    (no_repo,) = store.snapshots(on_gap=lambda _: None)
+    other_bytes = first.model_copy(
+        update={"artifacts": (first.artifacts[0].model_copy(update={"sha256": "0" * 64}),)}
+    )
+    server = _Server(
+        [
+            # The same session already captured without a repository is not proof.
+            _record(no_repo, "v2", 1),
+            # A Git-bound record of different native bytes is earlier history.
+            _record(other_bytes, "v2", 2),
+            # A record whose identity does not bind these bytes for its owner.
+            _record(first, "v2", 3).model_copy(update={"snapshot_id": "f" * 64}),
+        ]
+    )
+    assert poll(server, watch=False)["uploaded"] == 1
+    assert poll.uploaded[0].workspace is not None
+
+
+def test_git_bound_capture_never_looks_anything_up(store: Store, poll) -> None:
+    claude(store)
+    server = _Server([])
+    assert poll(server, watch=False)["uploaded"] == 1
+    assert server.lists == 0
+
+
+def test_failed_lookup_fails_the_session_instead_of_uploading_a_duplicate(
+    store: Store, poll
+) -> None:
+    claude(store)
+    shutil.rmtree(store.repo)
+
+    def unavailable(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(503)
+
+    assert poll(unavailable, watch=False)["failed"] == 1
+    assert poll.uploaded == []

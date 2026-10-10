@@ -977,3 +977,61 @@ def test_permission_mode_is_bound_only_when_history_left_default_and_plan(
             row = {"type": "permission-mode", "permissionMode": mode, "sessionId": SID}
             stream.write((json.dumps(row) + "\n").encode())
     assert capture_one(store.sessions()[0]).permission_mode == bound
+
+
+def test_claude_tool_grants_are_captured_as_a_bound_summary(store: Store) -> None:
+    """Grants in any admitted position of any Claude file are summarized at capture."""
+    from neura.sessions.models import ToolGrants
+
+    root, prefix = claude_tree(store)
+    path = root / f"{prefix}.jsonl"
+    rows = [
+        {
+            "type": "attachment",
+            "sessionId": SID,
+            "attachment": {"type": "command_permissions", "allowedTools": ["Bash(git:*)"]},
+        },
+        {
+            "type": "progress",
+            "sessionId": SID,
+            "toolUseResult": {"commandName": "s", "allowedTools": ["Read", "Bash(git:*)"]},
+        },
+    ]
+    with path.open("ab") as stream:
+        for row in rows:
+            stream.write((json.dumps(row) + "\n").encode())
+    write(
+        root,
+        f"{prefix}/subagents/agent-abc123.jsonl",
+        [
+            {
+                "type": "assistant",
+                "sessionId": SID,
+                "agentId": "abc123",
+                "isSidechain": True,
+                "message": {"role": "assistant", "content": [{"type": "text", "text": "x"}]},
+            },
+            {
+                "type": "attachment",
+                "sessionId": SID,
+                "agentId": "abc123",
+                "attachment": {"type": "command_permissions", "allowedTools": ["WebFetch"]},
+            },
+        ],
+    )
+    snapshot = capture_one(store.sessions()[0])
+    assert snapshot.tool_grants == ToolGrants(
+        tools=("Bash(git:*)", "Read", "WebFetch"), truncated=False
+    )
+    # Native bytes are carried unchanged; only metadata gains the summary.
+    assert base64.b64decode(snapshot.artifacts[0].data_base64) == path.read_bytes()
+    assert any(label.startswith("TOOL GRANTS:") for label in snapshot.metadata().handoff_labels())
+
+
+def test_sessions_without_tool_grants_keep_their_identity(store: Store) -> None:
+    """No grant recorded: no tool_grants key anywhere, so no snapshot identity moves."""
+    claude_tree(store)
+    snapshot = capture_one(store.sessions()[0])
+    assert snapshot.tool_grants is None
+    assert "tool_grants" not in snapshot.model_dump_json()
+    assert "tool_grants" not in json.dumps(snapshot.metadata().model_dump(mode="json"))

@@ -89,8 +89,8 @@ _ERRORS = {
     ),
     "client_upgrade_required": (
         409,
-        "This session records state this Neura CLI cannot represent (no repository state "
-        "or a recorded Claude permission mode); upgrade the Neura CLI.",
+        "This session records state this Neura CLI cannot represent (no repository state, "
+        "a recorded Claude permission mode or carried tool grants); upgrade the Neura CLI.",
     ),
     "upload_not_found": (404, "Native snapshot upload not found or expired."),
     "upload_incomplete": (409, "Every artifact must be uploaded and verified first."),
