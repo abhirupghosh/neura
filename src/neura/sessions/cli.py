@@ -377,6 +377,22 @@ def _poll(
                 if content_id in seen:
                     counters["skipped"] += 1
                     continue
+                if _metadata(snapshot).workspace is not None and (
+                    client.find_repository_capture(snapshot) is not None
+                ):
+                    # The checkout was deleted after a Git-bound capture of these exact
+                    # native files; that snapshot stays authoritative. Acknowledged like
+                    # an upload so a watching cache stops re-checking it.
+                    seen.add(content_id)
+                    staged.add(content_id)
+                    counters["skipped"] += 1
+                    if not watch:
+                        print(
+                            f"{snapshot.provider}: already_captured_with_repository "
+                            "(native bytes omitted).",
+                            file=sys.stderr,
+                        )
+                    continue
                 _upload(client, snapshot)
                 seen.add(content_id)
                 staged.add(content_id)
