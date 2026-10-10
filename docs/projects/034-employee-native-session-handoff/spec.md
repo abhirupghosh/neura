@@ -9,7 +9,7 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-10-07'
-last_updated: '2026-10-07'
+last_updated: '2026-10-10'
 last_reviewed_at: '2026-10-07'
 review_due_at: '2027-01-05'
 review_cadence: 90d
@@ -42,6 +42,13 @@ metadata_quality:
   - owners
   - related_docs
 changelog:
+- date: '2026-10-10'
+  author: claude
+  change_type: updated
+  summary: 'Backfill unblock: caps 2048 files / 64 MiB / 512 MiB, version-two object transport with client-side envelope encryption, Codex unknown turn_context keys accepted, content secret scanning removed.'
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-10-07'
   author: devin
   change_type: created
@@ -143,6 +150,69 @@ and employee-domain verification apply unchanged. Native record IDs and cursor I
 
 Migration `082_merge_sessions_plane` joins the independently merged native-session and
 deployment-provenance branches, restoring one main-DB `head` without additional schema changes.
+Migration `083_native_session_objects` (single parent `082_merge_sessions_plane`) adds the
+version-two object transport described below.
+
+### Version-two object transport (2026-10-10)
+
+Measured on three employee machines, `neura sessions backfill` uploaded 0 of ~2,000 sessions
+(payload_too_large ~570, secret_detected ~325, unsupported_schema ~250). Claude p95 is 382 files
+/ 150 MiB (max file p95 19.5 MiB); Codex rollout p99 is 10.9 MiB. Inline base64 inside one 6 MiB
+JSON body cannot carry that, so large native bytes moved to object storage.
+
+| Model | Exact fields |
+|---|---|
+| `ArtifactRef` | `path: str`, `sha256: lower-case 64-hex str`, `size_bytes: int 0..64 MiB` |
+| `SnapshotManifest` | All `SnapshotMetadata` fields plus `artifacts: ArtifactRef[]` (at most 2048) |
+
+Flow, all under the same verified-employee personal-token authorization:
+
+1. `POST /api/employee/sessions/v2/uploads` with a manifest (no bytes). The server validates
+   bounds, paths and metadata, computes the owner-bound identity, and returns either
+   `{"status":"exists","record":...}` (dedup, no bytes move) or a pending upload: random v4
+   `upload_id`, the per-snapshot data key, and per-artifact exact ciphertext sizes.
+2. Per artifact: `.../v2/uploads/<id>/artifacts/<i>/presign` returns a 5-minute presigned PUT
+   whose signature covers the exact `Content-Length`; the CLI streams client-side ciphertext
+   from its private spool file; `.../complete` makes the server stream the object back,
+   decrypt and verify length and plaintext SHA-256. Mismatched objects are deleted.
+3. `.../v2/uploads/<id>/finalize` re-downloads, decrypts to a private (0700) temporary
+   directory, re-verifies every hash, re-runs full content/provider validation, then appends
+   the immutable record and its `upload` audit row in one transaction.
+4. `POST .../v2/<record>/pull` is the audited pull: inline rows return the snapshot as before;
+   object rows return the manifest and data key. `.../v2/<record>/artifacts/<i>/download`
+   returns a 5-minute presigned GET; the CLI decrypts into a private spool, verifies every
+   hash, validates, restores into the new isolated provider home, then deletes the spool.
+
+Objects are keyed `employee-sessions/<owner>/<upload-uuid>/<index>`: disjoint per owner,
+unguessable, no native path in the key. Pending uploads are owner-only (another employee's
+upload ID is indistinguishable from a missing one) and expire after 24 hours. Presigned URLs
+appear only in authorized response bodies and are never logged or printed by the CLI; the
+object HTTP client never carries the Neura token, follows no redirects and ignores proxies.
+
+**Encryption at rest.** Version one stores Fernet ciphertext of the whole snapshot in Postgres
+under `SESSION_STATE_ENCRYPTION_KEY`. Version two keeps that key as the root: the server mints
+a random 32-byte data key per upload and stores only its Fernet-wrapped form in Postgres. The
+CLI encrypts each artifact before upload with AES-256-GCM in 1 MiB chunks (STREAM
+construction: HKDF-SHA256 per-artifact subkey bound to upload ID, index and path; nonce is a
+random 7-byte prefix plus chunk counter plus final flag), so object storage only ever holds
+ciphertext and chunks cannot be reordered, truncated, extended or swapped between artifacts.
+Reading plaintext needs the bucket object AND the database row AND the Infisical root key.
+The data key travels over TLS only to the uploading owner and to verified employees on an
+audited pull, the same people already authorized to read the plaintext. Missing or invalid
+root key still fails closed.
+
+**Wire compatibility.** Version one stays: `POST /snapshots` (inline, 6 MiB body) and
+`POST /<id>/pull` keep working for inline rows, so already-deployed CLIs keep uploading small
+sessions and pulling inline snapshots. A version-one pull of an object-stored snapshot fails
+explicitly with HTTP 409 `transport_upgrade_required` and writes no audit row; it never
+returns a partial snapshot. The new CLI always uploads through version two (one code path) and
+always pulls through `/v2/<id>/pull`, which serves both row kinds. Devin metadata-only
+snapshots stay on the inline path. The MCP `publish_native_snapshot`/`pull_native_session`
+tools remain inline (version one). Deploy the server before shipping the new CLI.
+
+Neither side holds a whole snapshot in memory: capture spools native files to a private local
+directory (one file resident at a time; JSON validation parses one file at a time), uploads and
+downloads stream 1 MiB chunks, and the server decrypts and hashes streams chunk by chunk.
 
 `external_session_id`/`source_session_id` identifies the **logical provider conversation**.
 `snapshot_id` is SHA-256 of sorted canonical JSON metadata plus a sorted `{path, sha256}`
@@ -193,12 +263,20 @@ do not advertise a summary/new prompt or an incomplete snapshot as a full native
   and before/after size/mtime/ctime. This is per-file stability, not multi-file atomicity.
 - `validate_snapshot` runs **again server-side**, revalidates unchecked model copies and checks
   SHA-256, base64, duplicates, UTF-8/JSON/JSONL, trailing newline, paths, minimum schemas,
-  dependencies and credentials. Reject rather than redact: redaction changes native state.
+  and dependencies. Native bytes are never rewritten.
   Duplicate JSON keys, non-finite numbers, excessive nesting and unsafe policy/backup data fail.
-- Limits: **32 files**, **1 MiB/file**, **4 MiB decoded total**, bounded metadata/path fields.
-  Integration also caps encoded HTTP/daemon requests **before parsing** (base64 expands size)
-  and implements equivalent Go checks. Credential detection is conservative, not proof that
-  arbitrary strings cannot contain unknown secrets; provider allowlisting remains mandatory.
+- **Content is not secret-scanned** (founder decision, 2026-10-10). Transcripts and tool
+  results routinely quote token-shaped strings; scanning dropped ~325 sessions and redaction
+  would rewrite native state. Protection is encryption at rest plus verified-employee
+  authorization and audit. Provider credential/auth stores (Codex `auth.json`, Claude/Grok
+  credential and OAuth files, settings/config) are excluded **by path**: only the allowlisted
+  native files below are ever read. Symlink, hard-link and unsafe-path checks are unchanged.
+- Limits: **2048 files**, **64 MiB/file**, **512 MiB decoded total**, bounded metadata/path
+  fields. Inline (version-one) bodies stay capped at 6 MiB **before parsing**; larger state
+  uses the version-two object transport. The daemon's Go checks need the same caps.
+- Codex `turn_context` records (omitted whole from uploads as source policy) **accept unknown
+  keys**: known keys keep their type checks and every value, including unknown ones, still
+  passes the structural unsafe-state scan (hooks, MCP, environment, execution policy, backups).
 - `complete: false` fails. `gaps` explains safe omissions, never missing necessary native state.
   Preserve native chat/tool output/code snippets, not arbitrary workspace/file-history blobs.
 - Nonempty structured hooks/MCP/environment/profile/backup fields and unsafe policies fail.
@@ -206,8 +284,9 @@ do not advertise a summary/new prompt or an incomplete snapshot as a full native
   they are not permission grants or recipient flags. Recipient configuration governs execution.
 - Dirty state is metadata only. Exact committed SHA **cannot reproduce uncommitted edits**;
   recipients must see that warning. No dirty file content is transferred.
-- Store native state encrypted in **main app Postgres**, raw-SQL `BaseRepository` and Alembic,
-  never telemetry DB. Repository/worktree files stay **only in Git**.
+- Store native state encrypted: inline ciphertext or wrapped data keys and manifests in **main
+  app Postgres** (raw-SQL `BaseRepository`, Alembic, never telemetry DB); version-two artifact
+  ciphertext in object storage. Repository/worktree files stay **only in Git**.
 - Fernet authenticated encryption uses only the dedicated Infisical
   `SESSION_STATE_ENCRYPTION_KEY`, URL-safe base64 of 32 random bytes (44 characters).
   Missing/invalid key fails closed; no fallback key or plaintext. Explicit key injection is
@@ -331,6 +410,6 @@ are operational work, never a plaintext escape hatch. Remains in-progress until 
   `crates/codegen/xai-grok-sampling-types/src/conversation.rs` (`ConversationItem`).
 - Daemon `daemons/code-telemetry/internal/sources/sources.go` and `internal/parser/parser.go`,
   commit `6465b3606d37cf80a52a48424ba728b7877dac32`: path/event context, **not native completeness proof**.
-- `src/neura/telemetry/redaction.py`: rejection predicate, never native-state redaction.
+- `src/neura/telemetry/redaction.py`: no longer used for native-state admission (2026-10-10).
 - `docs/projects/000-template/spec.md`, `docs/projects/CLAUDE.md`: required template/router.
 - [Parent workflow](https://app.devin.ai/sessions/af5e1356760b4ba9910fe7a7adb6d9e1).

@@ -13,24 +13,45 @@ import json
 import logging
 import os
 import re
-from collections.abc import Iterator
-from contextlib import contextmanager
+import shutil
+import tempfile
+import time
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager, suppress
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode, urlsplit
 from uuid import UUID
 
 import httpx
 
-from neura.sessions.models import LaunchPlan, SessionRecord, SessionSnapshot, employee_user_id
+from neura.sessions.envelope import (
+    StreamDecryptor,
+    ciphertext_size,
+    decode_data_key,
+    encrypt_stream,
+)
+from neura.sessions.models import (
+    MAX_ARTIFACTS,
+    LaunchPlan,
+    SessionRecord,
+    SessionSnapshot,
+    SnapshotManifest,
+    employee_user_id,
+)
 from neura.sessions.security import (
+    DiskFiles,
     SnapshotError,
+    owned_manifest_id,
     validate_git_binding,
+    validate_manifest,
+    validate_manifest_shape,
     validate_snapshot,
 )
-from neura.telemetry.redaction import redact
 
 DEFAULT_API_URL = "https://api.neura.abhirupghosh.com"
 MAX_RESPONSE_BYTES = 6 * 1024 * 1024
+MAX_OBJECT_ATTEMPTS = 3
 SESSION_PATH = "/api/employee/sessions"
 _ERRORS = {
     "invalid_api_url": "Use a credential-free HTTPS API origin without a path or query.",
@@ -154,18 +175,6 @@ def _record(payload: Any) -> SessionRecord:
         record = SessionRecord.model_validate(payload)
         if record.metadata.git is not None:
             validate_git_binding(record.metadata.git)
-        for key, value in record.metadata.model_dump(mode="json").items():
-            if (
-                isinstance(value, str)
-                and redact(
-                    value,
-                    structural=key
-                    in {"external_session_id", "provider_version", "source_hostname"},
-                ).hits
-            ):
-                raise SnapshotError("secret_detected")
-        if any(redact(gap).hits for gap in record.metadata.gaps):
-            raise SnapshotError("secret_detected")
         return record
     except (ValueError, TypeError):
         raise SessionClientError("invalid_response") from None
@@ -201,6 +210,106 @@ def owned_snapshot_id(owner: str | UUID, snapshot: SessionSnapshot) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
+def _object_url(value: Any, *, allow_loopback_http: bool) -> str:
+    """Accept a presigned object URL without echoing it in any error."""
+    try:
+        if not isinstance(value, str) or len(value) > 8192:
+            raise ValueError
+        if any(ord(char) <= 32 or ord(char) >= 127 for char in value):
+            raise ValueError
+        parts = urlsplit(value)
+        if not parts.hostname or parts.username is not None or parts.password is not None:
+            raise ValueError
+        if parts.scheme == "https":
+            return value
+        if parts.scheme == "http" and allow_loopback_http:
+            host = parts.hostname
+            try:
+                loopback = ipaddress.ip_address(host).is_loopback
+            except ValueError:
+                loopback = host.lower() == "localhost"
+            if loopback:
+                return value
+        raise ValueError
+    except (ValueError, TypeError):
+        raise SessionClientError("invalid_response") from None
+
+
+def _spooled_type() -> Any:
+    try:
+        from neura.sessions.capture import SpooledSnapshot
+    except ImportError:
+        raise SessionClientError("capability_unavailable") from None
+    return SpooledSnapshot
+
+
+def validate_native_files(manifest: Any, files: Any) -> SnapshotManifest:
+    """Version-two counterpart of validate_native_snapshot over disk-backed files."""
+    try:
+        from neura.sessions.providers import validate_provider_files
+    except ImportError:
+        raise SessionClientError("capability_unavailable") from None
+    value = validate_manifest(manifest, files)
+    if validate_provider_files(value, files) != value:
+        raise SnapshotError("invalid_snapshot")
+    return value
+
+
+class _ObjectTransport:
+    """Second HTTP client for presigned object URLs: never carries the Neura token."""
+
+    def __init__(self, transport: httpx.BaseTransport | None, allow_loopback_http: bool) -> None:
+        self.allow_loopback_http = allow_loopback_http
+        self._http = httpx.Client(
+            headers={"Accept-Encoding": "identity"},
+            timeout=httpx.Timeout(60.0, connect=15.0),
+            verify=True,
+            follow_redirects=False,
+            trust_env=False,
+            transport=transport,
+        )
+
+    def close(self) -> None:
+        self._http.close()
+
+    def put(self, url: str, body: Iterator[bytes], *, length: int, content_type: str) -> None:
+        url = _object_url(url, allow_loopback_http=self.allow_loopback_http)
+        try:
+            with quiet_transport_logs():
+                response = self._http.put(
+                    url,
+                    content=body,
+                    headers={"Content-Type": content_type, "Content-Length": str(length)},
+                )
+        except (httpx.HTTPError, OSError):
+            raise SessionClientError("retryable_request") from None
+        if response.status_code == 429 or response.status_code >= 500:
+            raise SessionClientError("retryable_request")
+        if not 200 <= response.status_code < 300:
+            raise SessionClientError("request_failed")
+
+    def get(self, url: str, sink: Any, *, limit: int) -> None:
+        url = _object_url(url, allow_loopback_http=self.allow_loopback_http)
+        try:
+            with quiet_transport_logs(), self._http.stream("GET", url) as response:
+                if response.status_code == 429 or response.status_code >= 500:
+                    raise SessionClientError("retryable_request")
+                if not 200 <= response.status_code < 300:
+                    raise SessionClientError("request_failed")
+                if response.headers.get("content-encoding", "identity") != "identity":
+                    raise SessionClientError("invalid_response")
+                received = 0
+                for chunk in response.iter_bytes(chunk_size=256 * 1024):
+                    received += len(chunk)
+                    if received > limit:
+                        raise SessionClientError("response_too_large")
+                    sink(chunk)
+        except SessionClientError:
+            raise
+        except (httpx.HTTPError, OSError):
+            raise SessionClientError("retryable_request") from None
+
+
 class SessionClient:
     """One fixed authenticated origin with TLS, no proxies, no redirect following."""
 
@@ -210,8 +319,10 @@ class SessionClient:
         *,
         allow_loopback_http: bool = False,
         transport: httpx.BaseTransport | None = None,
+        object_transport: httpx.BaseTransport | None = None,
     ) -> None:
         self.api_url = validate_api_url(api_url, allow_loopback_http=allow_loopback_http)
+        self._objects = _ObjectTransport(object_transport or transport, allow_loopback_http)
         self._http = httpx.Client(
             headers={"Authorization": f"Bearer {personal_token()}", "Accept-Encoding": "identity"},
             timeout=30.0,
@@ -226,6 +337,7 @@ class SessionClient:
 
     def __exit__(self, *_: object) -> None:
         self._http.close()
+        self._objects.close()
 
     def _request(
         self, method: str, path: str, *, body: Any = None, params: dict[str, Any] | None = None
@@ -395,21 +507,188 @@ class SessionClient:
             raise SnapshotError("integrity_mismatch")
         return record
 
-    def pull_snapshot(self, record: SessionRecord) -> SessionSnapshot:
-        payload = self._request("POST", f"{SESSION_PATH}/{record.id}/pull")
-        self._bound_record(payload, record)
-        try:
-            snapshot = validate_native_snapshot(payload["snapshot"])
-        except (TypeError, KeyError):
-            raise SessionClientError("invalid_response") from None
+    def upload_snapshot(self, snapshot: Any) -> SessionRecord:
+        """Version-one inline upload for SessionSnapshot; version-two objects for spools."""
+        if isinstance(snapshot, SessionSnapshot | Mapping):
+            return self._upload_inline(snapshot)
+        if not isinstance(snapshot, _spooled_type()):
+            raise SessionClientError("invalid_arguments")
+        return self._upload_objects(snapshot)
+
+    def _check_object_record(self, record: SessionRecord, manifest: SnapshotManifest) -> None:
         if (
-            snapshot.metadata() != record.metadata
-            or owned_snapshot_id(record.owner_user_id, snapshot) != record.snapshot_id
+            record.metadata != manifest.metadata()
+            or owned_manifest_id(record.owner_user_id, manifest) != record.snapshot_id
         ):
             raise SnapshotError("integrity_mismatch")
-        return snapshot
 
-    def upload_snapshot(self, snapshot: SessionSnapshot) -> SessionRecord:
+    def _retrying(self, operation: Any) -> Any:
+        for attempt in range(MAX_OBJECT_ATTEMPTS):
+            try:
+                return operation()
+            except SessionClientError as exc:
+                if exc.code != "retryable_request" or attempt == MAX_OBJECT_ATTEMPTS - 1:
+                    raise
+                time.sleep(2**attempt)
+        raise SessionClientError("retryable_request")
+
+    def _upload_objects(self, spooled: Any) -> SessionRecord:
+        manifest = validate_native_files(spooled.manifest, spooled.files)
+        if manifest.provider == "devin":
+            raise SessionClientError("invalid_arguments")
+        payload = self._request(
+            "POST", SESSION_PATH + "/v2/uploads", body=manifest.model_dump(mode="json")
+        )
+        try:
+            status = payload["status"]
+            if status == "exists":
+                record = _record(payload["record"])
+                self._check_object_record(record, manifest)
+                return record
+            if status != "pending":
+                raise ValueError
+            upload_id = session_uuid(payload["upload_id"])
+            data_key = decode_data_key(payload["data_key"])
+            artifacts = payload["artifacts"]
+            if not isinstance(artifacts, list) or len(artifacts) != len(manifest.artifacts):
+                raise ValueError
+            for index, (entry, ref) in enumerate(zip(artifacts, manifest.artifacts, strict=True)):
+                if (
+                    entry.get("index") != index
+                    or entry.get("path") != ref.path
+                    or entry.get("sha256") != ref.sha256
+                    or entry.get("size_bytes") != ref.size_bytes
+                    or entry.get("ciphertext_bytes") != ciphertext_size(ref.size_bytes)
+                ):
+                    raise ValueError
+        except (KeyError, TypeError, ValueError, AttributeError):
+            raise SessionClientError("invalid_response") from None
+        base = f"{SESSION_PATH}/v2/uploads/{upload_id}/artifacts"
+        for index, ref in enumerate(manifest.artifacts):
+
+            def send(index: int = index, ref: Any = ref) -> None:
+                presign = self._request("POST", f"{base}/{index}/presign")
+                expected = ciphertext_size(ref.size_bytes)
+                try:
+                    url = presign["url"]
+                    content_type = presign["headers"]["Content-Type"]
+                    if presign["ciphertext_bytes"] != expected or content_type != (
+                        "application/octet-stream"
+                    ):
+                        raise ValueError
+                except (KeyError, TypeError, ValueError):
+                    raise SessionClientError("invalid_response") from None
+                source = spooled.files.path_of(ref.path)
+                descriptor = os.open(source, os.O_RDONLY | os.O_NOFOLLOW)
+                with os.fdopen(descriptor, "rb") as stream:
+                    body = encrypt_stream(
+                        stream,
+                        ref.size_bytes,
+                        data_key=data_key,
+                        upload_id=upload_id,
+                        index=index,
+                        path=ref.path,
+                    )
+                    self._objects.put(url, body, length=expected, content_type=content_type)
+                result = self._request("POST", f"{base}/{index}/complete")
+                if not isinstance(result, dict) or result.get("verified") is not True:
+                    raise SessionClientError("invalid_response")
+
+            self._retrying(send)
+        record = _record(self._request("POST", f"{SESSION_PATH}/v2/uploads/{upload_id}/finalize"))
+        self._check_object_record(record, manifest)
+        return record
+
+    def pull_snapshot(self, record: SessionRecord, *, spool_parent: Path | None = None) -> Any:
+        """Return a validated SessionSnapshot (inline rows) or SpooledSnapshot (objects)."""
+        payload = self._request("POST", f"{SESSION_PATH}/v2/{record.id}/pull")
+        self._bound_record(payload, record)
+        try:
+            transport = payload["transport"]
+        except (KeyError, TypeError):
+            raise SessionClientError("invalid_response") from None
+        if transport == 1:
+            try:
+                snapshot = validate_native_snapshot(payload["snapshot"])
+            except (TypeError, KeyError):
+                raise SessionClientError("invalid_response") from None
+            if (
+                snapshot.metadata() != record.metadata
+                or owned_snapshot_id(record.owner_user_id, snapshot) != record.snapshot_id
+            ):
+                raise SnapshotError("integrity_mismatch")
+            return snapshot
+        if transport != 2:
+            raise SessionClientError("invalid_response")
+        try:
+            artifacts = payload["artifacts"]
+            if not isinstance(artifacts, list) or len(artifacts) > MAX_ARTIFACTS:
+                raise ValueError
+            for index, entry in enumerate(artifacts):
+                if entry["index"] != index or entry["ciphertext_bytes"] != ciphertext_size(
+                    entry["size_bytes"]
+                ):
+                    raise ValueError
+            manifest = validate_manifest_shape(
+                {
+                    **record.metadata.model_dump(mode="json"),
+                    "artifacts": [
+                        {key: entry[key] for key in ("path", "sha256", "size_bytes")}
+                        for entry in artifacts
+                    ],
+                }
+            )
+            data_key = decode_data_key(payload["data_key"])
+            upload_id = session_uuid(payload["upload_id"])
+        except (KeyError, TypeError, ValueError):
+            raise SessionClientError("invalid_response") from None
+        if owned_manifest_id(record.owner_user_id, manifest) != record.snapshot_id:
+            raise SnapshotError("integrity_mismatch")
+        spooled_type = _spooled_type()
+        root = Path(tempfile.mkdtemp(prefix="neura-native-pull-", dir=spool_parent))
+        try:
+            for index, ref in enumerate(manifest.artifacts):
+                target = root / ref.path
+
+                def fetch(index: int = index, ref: Any = ref, target: Path = target) -> None:
+                    presign = self._request(
+                        "POST", f"{SESSION_PATH}/v2/{record.id}/artifacts/{index}/download"
+                    )
+                    try:
+                        url = presign["url"]
+                    except (KeyError, TypeError):
+                        raise SessionClientError("invalid_response") from None
+                    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                    with suppress(FileNotFoundError):
+                        target.unlink()
+                    descriptor = os.open(
+                        target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600
+                    )
+                    decryptor = StreamDecryptor(
+                        data_key=data_key,
+                        upload_id=upload_id,
+                        index=index,
+                        path=ref.path,
+                        plaintext_size=ref.size_bytes,
+                    )
+                    with os.fdopen(descriptor, "wb") as stream:
+
+                        def sink(piece: bytes) -> None:
+                            for chunk in decryptor.feed(piece):
+                                stream.write(chunk)
+
+                        self._objects.get(url, sink, limit=ciphertext_size(ref.size_bytes))
+                    decryptor.finish(ref.sha256)
+
+                self._retrying(fetch)
+            files = DiskFiles(root, tuple(ref.path for ref in manifest.artifacts))
+            validate_native_files(manifest, files)
+            return spooled_type(manifest, root)
+        except BaseException:
+            shutil.rmtree(root, ignore_errors=True)
+            raise
+
+    def _upload_inline(self, snapshot: Any) -> SessionRecord:
         snapshot = validate_native_snapshot(snapshot)
         payload = self._request(
             "POST", SESSION_PATH + "/snapshots", body=snapshot.model_dump(mode="json")

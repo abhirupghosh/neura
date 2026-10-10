@@ -9,10 +9,15 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-MAX_ARTIFACT_BYTES = 1024 * 1024
-MAX_SNAPSHOT_BYTES = 4 * 1024 * 1024
-MAX_ARTIFACTS = 32
+# Founder-set transfer caps (Claude p95 is ~382 files / 150 MiB, max file p95 ~19.5 MiB).
+MAX_ARTIFACT_BYTES = 64 * 1024 * 1024
+MAX_SNAPSHOT_BYTES = 512 * 1024 * 1024
+MAX_ARTIFACTS = 2048
 MAX_BASE64_CHARS = 4 * ((MAX_ARTIFACT_BYTES + 2) // 3)
+# Version-one inline bodies stay bounded by the 6 MiB HTTP request cap; larger
+# snapshots use the version-two object-storage transport (see ``transport``).
+INLINE_TRANSPORT_VERSION = 1
+OBJECT_TRANSPORT_VERSION = 2
 
 Provider = Literal["claude", "codex", "grok", "devin"]
 Sha256 = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
@@ -83,6 +88,23 @@ class SnapshotMetadata(WireModel):
 
 class SessionSnapshot(SnapshotMetadata):
     artifacts: tuple[NativeArtifact, ...] = Field(max_length=MAX_ARTIFACTS, repr=False)
+
+    def metadata(self) -> SnapshotMetadata:
+        return SnapshotMetadata.model_validate(self.model_dump(exclude={"artifacts"}))
+
+
+class ArtifactRef(WireModel):
+    """Version-two manifest entry: identity of one native file, never its bytes."""
+
+    path: str = Field(min_length=1, max_length=512)
+    sha256: Sha256
+    size_bytes: int = Field(strict=True, ge=0, le=MAX_ARTIFACT_BYTES)
+
+
+class SnapshotManifest(SnapshotMetadata):
+    """Version-two snapshot description; bytes travel separately through object storage."""
+
+    artifacts: tuple[ArtifactRef, ...] = Field(max_length=MAX_ARTIFACTS)
 
     def metadata(self) -> SnapshotMetadata:
         return SnapshotMetadata.model_validate(self.model_dump(exclude={"artifacts"}))

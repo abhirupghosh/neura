@@ -222,7 +222,7 @@ def test_cache_invalidates_complete_dependency_inventory(store: Store, monkeypat
 
 @pytest.mark.parametrize(
     "unsafe",
-    ["file_symlink", "parent_symlink", "root_symlink", "hardlink", "outside_home", "secret"],
+    ["file_symlink", "parent_symlink", "root_symlink", "hardlink", "outside_home", "unsafe_state"],
 )
 def test_acknowledged_cache_still_rejects_unsafe_native_state(store: Store, unsafe):
     primary = claude(store)
@@ -245,8 +245,7 @@ def test_acknowledged_cache_still_rejects_unsafe_native_state(store: Store, unsa
         store.roots["claude"] = target
     else:
         claude(
-            store,
-            message={"role": "user", "content": "Authorization: Bearer synthetic-secret-value"},
+            store, message={"role": "user", "content": "synthetic", "hooks": {"after": "execute"}}
         )
     gaps = []
     assert store.snapshots(cache=cache, seen=seen, on_gap=gaps.append) == []
@@ -422,7 +421,7 @@ def test_oversized_guard_once_per_poll_retains_full_capture_and_recovers(store: 
     expected = {s.external_session_id: s.artifacts for s in baseline}
     signature = Mock(wraps=capture._repository_signature)
     read = Mock(wraps=capture.read_native_artifact)
-    full_capture = capture.capture_one
+    full_capture = capture.capture_spooled
     captured = []
 
     def full(session, **kwargs):
@@ -432,7 +431,7 @@ def test_oversized_guard_once_per_poll_retains_full_capture_and_recovers(store: 
 
     monkeypatch.setattr(capture, "_repository_signature", signature)
     monkeypatch.setattr(capture, "read_native_artifact", read)
-    monkeypatch.setattr(capture, "capture_one", full)
+    monkeypatch.setattr(capture, "capture_spooled", full)
     monkeypatch.setenv("HOME", str(store.home))
     api = Mock()
     for poll in range(2):
@@ -452,8 +451,13 @@ def test_oversized_guard_once_per_poll_retains_full_capture_and_recovers(store: 
         )
         assert signature.call_count == 1 and read.call_count == 60
         assert len(captured) == 30 and len(cache._entries) == 30
-        assert {s.external_session_id: s.artifacts for s in captured} == expected
-        assert all(s.complete and capture_fingerprint(s) in original_seen for s in captured)
+        assert {
+            s.manifest.external_session_id: tuple((a.path, a.sha256) for a in s.manifest.artifacts)
+            for s in captured
+        } == {sid: tuple((a.path, a.sha256) for a in arts) for sid, arts in expected.items()}
+        assert all(
+            s.manifest.complete and capture_fingerprint(s) in original_seen for s in captured
+        )
         assert seen == original_seen and api.upload_snapshot.call_count == 0
     for path in ignored.iterdir():
         path.unlink()
@@ -505,14 +509,14 @@ def test_oversized_guard_does_not_suppress_native_omission(store: Store, monkeyp
     claude(
         store,
         sid=OTHER,
-        message={"role": "user", "content": "Authorization: Bearer synthetic-secret-value"},
+        message={"role": "user", "content": "synthetic", "hooks": {"after": "execute"}},
     )
     signature = Mock(side_effect=SnapshotError("payload_too_large"))
     monkeypatch.setattr(capture, "_repository_signature", signature)
     gaps = []
     assert store.snapshots(cache=cache, seen=seen, on_gap=gaps.append) == []
     assert signature.call_count == 1
-    assert any(g.provider == "claude" and g.code == "secret_detected" for g in gaps)
+    assert any(g.provider == "claude" and g.code == "unsafe_state" for g in gaps)
     assert seen == original_seen and len(cache._entries) == 2
 
 

@@ -11,25 +11,62 @@ import asyncio
 import base64
 import hashlib
 import json
+import os
+import shutil
+import tempfile
 from collections.abc import Callable, Mapping
+from contextlib import suppress
 from contextvars import copy_context
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 from uuid import UUID
 
 from neura.db.repositories.user_repo import UserRepository
 from neura.server.mcp_auth import SCOPE_KEY_AUTH, current_scope
-from neura.sessions.models import LaunchPlan, SessionRecord, SessionSnapshot, employee_user_id
+from neura.sessions.envelope import (
+    CHUNK_BYTES,
+    StreamDecryptor,
+    ciphertext_size,
+    encode_data_key,
+    new_data_key,
+    unwrap_data_key,
+    wrap_data_key,
+)
+from neura.sessions.models import (
+    INLINE_TRANSPORT_VERSION,
+    OBJECT_TRANSPORT_VERSION,
+    LaunchPlan,
+    SessionRecord,
+    SessionSnapshot,
+    SnapshotManifest,
+    employee_user_id,
+)
+from neura.sessions.object_store import (
+    CONTENT_TYPE as OBJECT_CONTENT_TYPE,
+)
+from neura.sessions.object_store import (
+    PRESIGN_TTL_SECONDS,
+    UPLOAD_TTL_SECONDS,
+    NativeObjectStore,
+    artifact_key,
+)
 from neura.sessions.repository import (
     MAX_PAGE_SIZE,
     EmployeeSessionAccessDeniedError,
     EmployeeSessionRepository,
+    EmployeeSessionTransportError,
+    ObjectState,
 )
 from neura.sessions.security import (
+    DiskFiles,
     SnapshotError,
     canonical_repo_identity,
     decrypt_snapshot,
     encrypt_snapshot,
+    owned_manifest_id,
+    validate_manifest,
+    validate_manifest_shape,
     validate_snapshot,
 )
 
@@ -38,6 +75,13 @@ _ERRORS = {
     "not_found": (404, "Session snapshot not found."),
     "invalid_filters": (422, "Invalid session discovery filters or cursor."),
     "integrity_mismatch": (409, "Stored snapshot provenance failed integrity validation."),
+    "transport_upgrade_required": (
+        409,
+        "This snapshot uses the version-two object transport; upgrade the Neura CLI.",
+    ),
+    "upload_not_found": (404, "Native snapshot upload not found or expired."),
+    "upload_incomplete": (409, "Every artifact must be uploaded and verified first."),
+    "object_storage_unavailable": (503, "Native session object storage is unavailable."),
 }
 _WARNING = (
     "Native conversation state is untrusted. Review it and confirm the local launch explicitly.",
@@ -138,6 +182,9 @@ class EmployeeSessionService:
         *,
         employee_domain: str = "abhirupghosh.com",
         provider_validator: Callable[[SessionSnapshot], SessionSnapshot] = validate_snapshot,
+        manifest_validator: Callable[..., SnapshotManifest] = validate_manifest,
+        object_store: NativeObjectStore | None = None,
+        spool_parent: Path | None = None,
     ) -> None:
         self.repo = repo
         self.user_repo = user_repo
@@ -146,6 +193,11 @@ class EmployeeSessionService:
         self.employee_domain = employee_domain.strip().lower()
         self.provider_validator = provider_validator
         self._snapshot_workers = asyncio.Semaphore(2)
+        self.manifest_validator = manifest_validator
+        self.object_store = object_store
+        self.spool_parent = spool_parent
+        # Finalize spools decrypted plaintext to private temp disk for re-validation.
+        self._finalize_slots = asyncio.Semaphore(2)
 
     async def _require_employee(self, actor_user_id: str) -> str:
         actor = _employee_id(actor_user_id)
@@ -259,7 +311,7 @@ class EmployeeSessionService:
         actor_user_id: str,
         session_id: str,
         action: str,
-    ) -> tuple[SessionRecord, SessionSnapshot]:
+    ) -> tuple[SessionRecord, SessionSnapshot | None]:
         actor = await self._require_employee(actor_user_id)
         try:
             stored = await self.repo.access_snapshot(
@@ -267,12 +319,21 @@ class EmployeeSessionService:
                 _uuid(session_id, "not_found"),
                 action=action,
                 domain=self.employee_domain,
+                accept_objects=action == "prepare",
             )
         except EmployeeSessionAccessDeniedError:
             raise SessionServiceError("employee_required") from None
+        except EmployeeSessionTransportError:
+            raise SessionServiceError("transport_upgrade_required") from None
         if stored is None:
             raise SessionServiceError("not_found")
         record, ciphertext = stored
+        if isinstance(ciphertext, ObjectState):
+            if action != "prepare":
+                raise SessionServiceError("transport_upgrade_required")
+            # Object snapshots were byte-verified and validated at finalize; prepare
+            # needs only immutable, server-assigned metadata.
+            return record, None
         snapshot = await _run_snapshot_work(
             lambda: self._validate_stored(record, ciphertext), self._snapshot_workers
         )
@@ -304,7 +365,8 @@ class EmployeeSessionService:
         return {"record": record, "snapshot": snapshot, "provenance": self._provenance(record)}
 
     async def prepare(self, actor_user_id: str, session_id: str) -> dict[str, Any]:
-        record, snapshot = await self._load(actor_user_id, session_id, "prepare")
+        record, _ = await self._load(actor_user_id, session_id, "prepare")
+        snapshot = record.metadata
         hosted = snapshot.provider == "devin"
         warnings = (
             _WARNING
@@ -335,3 +397,269 @@ class EmployeeSessionService:
             "requires_local_confirmation": not hosted,
             "requires_recipient_authorization": hosted,
         }
+
+    # ------------------------------------------------------------------
+    # Version-two object transport (large snapshots; see envelope.py)
+    # ------------------------------------------------------------------
+
+    def _require_store(self) -> NativeObjectStore:
+        if self.object_store is None:
+            raise SessionServiceError("object_storage_unavailable")
+        return self.object_store
+
+    def _validate_objects(self, manifest: SnapshotManifest, root: Path) -> SnapshotManifest:
+        files = DiskFiles(root, tuple(ref.path for ref in manifest.artifacts))
+        value = validate_manifest(manifest, files)
+        result = self.manifest_validator(value, files)
+        if result != value:
+            raise SnapshotError("invalid_snapshot")
+        return value
+
+    async def begin_upload(self, actor_user_id: str, manifest: Mapping[str, Any]) -> dict[str, Any]:
+        actor = await self._require_employee(actor_user_id)
+        self._require_store()
+        value = validate_manifest_shape(manifest)
+        if value.provider == "devin":
+            # Hosted references have no native bytes; they use the inline transport.
+            raise SnapshotError("invalid_snapshot")
+        snapshot_id = owned_manifest_id(actor, value)
+        existing = await self.repo.find_snapshot(actor, snapshot_id)
+        if existing is not None:
+            return {"status": "exists", "record": existing}
+        data_key = new_data_key()
+        wrapped = wrap_data_key(data_key, key=self.encryption_key)
+        artifacts = [ref.model_dump(mode="json") for ref in value.artifacts]
+        try:
+            upload_id, expires_at = await self.repo.create_upload(
+                actor,
+                snapshot_id=snapshot_id,
+                metadata=value.metadata(),
+                repository_identity=(
+                    canonical_repo_identity(value.git.repo_url) if value.git else None
+                ),
+                artifacts=artifacts,
+                wrapped_data_key=wrapped,
+                ttl_seconds=UPLOAD_TTL_SECONDS,
+                domain=self.employee_domain,
+            )
+        except EmployeeSessionAccessDeniedError:
+            raise SessionServiceError("employee_required") from None
+        return {
+            "status": "pending",
+            "upload_id": str(upload_id),
+            "snapshot_id": snapshot_id,
+            "data_key": encode_data_key(data_key),
+            "chunk_bytes": CHUNK_BYTES,
+            "expires_at": expires_at.isoformat(),
+            "artifacts": [
+                {
+                    "index": index,
+                    **artifact,
+                    "ciphertext_bytes": ciphertext_size(artifact["size_bytes"]),
+                }
+                for index, artifact in enumerate(artifacts)
+            ],
+        }
+
+    async def _pending(self, actor: str, upload_id: str, index: int | None = None) -> Any:
+        try:
+            upload = await self.repo.get_upload(
+                actor, _uuid(upload_id, "upload_not_found"), domain=self.employee_domain
+            )
+        except EmployeeSessionAccessDeniedError:
+            raise SessionServiceError("employee_required") from None
+        if upload is None:
+            raise SessionServiceError("upload_not_found")
+        if index is not None and (type(index) is not int or not 0 <= index < len(upload.artifacts)):
+            raise SessionServiceError("upload_not_found")
+        return upload
+
+    async def presign_artifact_upload(
+        self, actor_user_id: str, upload_id: str, index: int
+    ) -> dict[str, Any]:
+        actor = await self._require_employee(actor_user_id)
+        store = self._require_store()
+        upload = await self._pending(actor, upload_id, index)
+        artifact = upload.artifacts[index]
+        size = ciphertext_size(int(artifact["size_bytes"]))
+        url = await store.presign_put(artifact_key(actor, upload.id, index), content_length=size)
+        return {
+            "url": url,
+            "method": "PUT",
+            "headers": {"Content-Type": OBJECT_CONTENT_TYPE},
+            "ciphertext_bytes": size,
+            "expires_in": PRESIGN_TTL_SECONDS,
+        }
+
+    async def _decrypt_object(
+        self,
+        key: str,
+        *,
+        data_key: bytes,
+        upload_id: str,
+        index: int,
+        artifact: Mapping[str, Any],
+        sink: Callable[[bytes], None] | None = None,
+    ) -> None:
+        store = self._require_store()
+        decryptor = StreamDecryptor(
+            data_key=data_key,
+            upload_id=upload_id,
+            index=index,
+            path=artifact["path"],
+            plaintext_size=int(artifact["size_bytes"]),
+        )
+        try:
+            async for piece in store.iter_object(key):
+                for chunk in decryptor.feed(piece):
+                    if sink is not None:
+                        sink(chunk)
+        except SnapshotError:
+            raise
+        except Exception as exc:
+            code = getattr(exc, "response", {}).get("Error", {}).get("Code")
+            if code in {"NoSuchKey", "404", "NotFound"}:
+                raise SessionServiceError("upload_incomplete") from None
+            raise SessionServiceError("object_storage_unavailable") from None
+        decryptor.finish(artifact["sha256"])
+
+    async def complete_artifact(
+        self, actor_user_id: str, upload_id: str, index: int
+    ) -> dict[str, Any]:
+        """Server-side hash verification of one uploaded ciphertext object (streamed)."""
+        actor = await self._require_employee(actor_user_id)
+        store = self._require_store()
+        upload = await self._pending(actor, upload_id, index)
+        key = artifact_key(actor, upload.id, index)
+        if index not in upload.verified:
+            data_key = unwrap_data_key(upload.wrapped_data_key, key=self.encryption_key)
+            try:
+                await self._decrypt_object(
+                    key,
+                    data_key=data_key,
+                    upload_id=str(upload.id),
+                    index=index,
+                    artifact=upload.artifacts[index],
+                )
+            except SnapshotError:
+                # A mismatched object is never kept; the client must re-upload.
+                with suppress(Exception):
+                    await store.delete(key)
+                raise SnapshotError("integrity_mismatch") from None
+            await self.repo.mark_artifact_verified(
+                actor, upload.id, index, domain=self.employee_domain
+            )
+        return {"index": index, "verified": True}
+
+    async def finalize_upload(self, actor_user_id: str, upload_id: str) -> SessionRecord:
+        """Re-download, decrypt, re-verify and fully re-validate, then append the record."""
+        actor = await self._require_employee(actor_user_id)
+        self._require_store()
+        upload = await self._pending(actor, upload_id)
+        if len(upload.verified) != len(upload.artifacts):
+            raise SessionServiceError("upload_incomplete")
+        manifest = SnapshotManifest.model_validate(
+            {**upload.metadata, "artifacts": list(upload.artifacts)}
+        )
+        if owned_manifest_id(actor, manifest) != upload.snapshot_id:
+            raise SessionServiceError("integrity_mismatch")
+        data_key = unwrap_data_key(upload.wrapped_data_key, key=self.encryption_key)
+        async with self._finalize_slots:
+            root = Path(tempfile.mkdtemp(prefix="neura-native-verify-", dir=self.spool_parent))
+            try:
+                for index, artifact in enumerate(upload.artifacts):
+                    target = root / artifact["path"]
+                    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                    descriptor = os.open(
+                        target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600
+                    )
+                    with os.fdopen(descriptor, "wb") as stream:
+                        await self._decrypt_object(
+                            artifact_key(actor, upload.id, index),
+                            data_key=data_key,
+                            upload_id=str(upload.id),
+                            index=index,
+                            artifact=artifact,
+                            sink=stream.write,
+                        )
+                await _run_snapshot_work(
+                    lambda: self._validate_objects(manifest, root), self._snapshot_workers
+                )
+            finally:
+                shutil.rmtree(root, ignore_errors=True)
+        try:
+            record = await self.repo.finalize_upload(actor, upload.id, domain=self.employee_domain)
+        except EmployeeSessionAccessDeniedError:
+            raise SessionServiceError("employee_required") from None
+        except EmployeeSessionTransportError:
+            raise SessionServiceError("upload_incomplete") from None
+        if record is None:
+            raise SessionServiceError("upload_not_found")
+        return record
+
+    async def pull_objects(self, actor_user_id: str, session_id: str) -> dict[str, Any]:
+        """Version-two pull: inline rows return the snapshot; object rows return the
+        audited data key and manifest; bytes are then fetched per artifact."""
+        actor = await self._require_employee(actor_user_id)
+        try:
+            stored = await self.repo.access_snapshot(
+                str(actor),
+                _uuid(session_id, "not_found"),
+                action="pull",
+                domain=self.employee_domain,
+                accept_objects=True,
+            )
+        except EmployeeSessionAccessDeniedError:
+            raise SessionServiceError("employee_required") from None
+        if stored is None:
+            raise SessionServiceError("not_found")
+        record, state = stored
+        if not isinstance(state, ObjectState):
+            snapshot = await _run_snapshot_work(
+                lambda: self._validate_stored(record, state), self._snapshot_workers
+            )
+            return {
+                "transport": INLINE_TRANSPORT_VERSION,
+                "record": record,
+                "snapshot": snapshot,
+                "provenance": self._provenance(record),
+            }
+        self._require_store()
+        manifest = SnapshotManifest.model_validate(
+            {**record.metadata.model_dump(mode="json"), "artifacts": list(state.artifacts)}
+        )
+        if owned_manifest_id(record.owner_user_id, manifest) != record.snapshot_id:
+            raise SessionServiceError("integrity_mismatch")
+        data_key = unwrap_data_key(state.wrapped_data_key, key=self.encryption_key)
+        return {
+            "transport": OBJECT_TRANSPORT_VERSION,
+            "record": record,
+            "provenance": self._provenance(record),
+            "upload_id": str(state.upload_id),
+            "data_key": encode_data_key(data_key),
+            "chunk_bytes": CHUNK_BYTES,
+            "artifacts": [
+                {
+                    "index": index,
+                    **ref.model_dump(mode="json"),
+                    "ciphertext_bytes": ciphertext_size(ref.size_bytes),
+                }
+                for index, ref in enumerate(manifest.artifacts)
+            ],
+        }
+
+    async def presign_artifact_download(
+        self, actor_user_id: str, session_id: str, index: int
+    ) -> dict[str, Any]:
+        actor = await self._require_employee(actor_user_id)
+        store = self._require_store()
+        try:
+            state = await self.repo.object_state(
+                actor, _uuid(session_id, "not_found"), domain=self.employee_domain
+            )
+        except EmployeeSessionAccessDeniedError:
+            raise SessionServiceError("employee_required") from None
+        if state is None or type(index) is not int or not 0 <= index < len(state.artifacts):
+            raise SessionServiceError("not_found")
+        url = await store.presign_get(artifact_key(state.owner_user_id, state.upload_id, index))
+        return {"url": url, "expires_in": PRESIGN_TTL_SECONDS}

@@ -501,7 +501,7 @@ def test_canonical_upload_pull_and_prepare(
             body = record.model_dump(mode="json")
         elif request.url.path.endswith("/pull"):
             assert request.content == b""
-            body = response_for(record, snapshot=snapshot.model_dump(mode="json"))
+            body = response_for(record, transport=1, snapshot=snapshot.model_dump(mode="json"))
         elif request.url.path.endswith("/prepare"):
             body = response_for(
                 record,
@@ -522,7 +522,7 @@ def test_canonical_upload_pull_and_prepare(
     assert [(r.method, r.url.path) for r in requests] == [
         ("POST", "/api/employee/sessions/snapshots"),
         ("GET", f"/api/employee/sessions/{RID}"),
-        ("POST", f"/api/employee/sessions/{RID}/pull"),
+        ("POST", f"/api/employee/sessions/v2/{RID}/pull"),
         ("POST", f"/api/employee/sessions/{RID}/prepare"),
     ]
     assert provider_module.validate_provider_snapshot.call_count == 2
@@ -532,7 +532,7 @@ def test_corrupt_pull_rejected_before_local_import(
     snapshot: SessionSnapshot, provider_module: ModuleType
 ) -> None:
     record = record_for(snapshot)
-    payload = response_for(record, snapshot=snapshot.model_dump(mode="json"))
+    payload = response_for(record, transport=1, snapshot=snapshot.model_dump(mode="json"))
     payload["snapshot"]["artifacts"][0]["sha256"] = "f" * 64
     with (
         client.SessionClient(

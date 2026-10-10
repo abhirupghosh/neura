@@ -16,10 +16,12 @@ import json
 import logging
 import os
 import re
+import shutil
 import socket
 import stat
 import subprocess
 import sys
+import tempfile
 from collections import OrderedDict
 from collections.abc import Callable, Iterator, Mapping, MutableSet
 from contextlib import contextmanager
@@ -35,20 +37,24 @@ from neura.sessions.models import (
     MAX_ARTIFACT_BYTES,
     MAX_ARTIFACTS,
     MAX_SNAPSHOT_BYTES,
+    ArtifactRef,
     GitBinding,
     NativeArtifact,
     SessionSnapshot,
+    SnapshotManifest,
 )
 from neura.sessions.security import (
+    DiskFiles,
     SnapshotError,
     _load_json,
     _scan_native,
     canonical_repo_identity,
+    manifest_of,
     read_native_artifact,
     validate_git_binding,
+    validate_manifest,
     validate_snapshot,
 )
-from neura.telemetry.redaction import redact
 
 NativeProvider = Literal["claude", "codex", "grok"]
 _UUID = r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}"
@@ -92,6 +98,61 @@ class _CaptureEntry:
     witness: str
     fingerprint: str
     hostname: str
+
+
+class SpooledSnapshot:
+    """A captured snapshot whose native bytes live in a private local spool directory.
+
+    Only the manifest (paths, hashes, sizes) is in memory; ``files`` reads one file
+    on demand. Call ``close()`` (or use ``with``) to delete the spool.
+    """
+
+    def __init__(self, manifest: SnapshotManifest, root: Path, owned: bool = True) -> None:
+        self.manifest = manifest
+        self.root = root
+        self.files = DiskFiles(root, tuple(ref.path for ref in manifest.artifacts))
+        self._owned = owned
+
+    @property
+    def provider(self) -> str:
+        return self.manifest.provider
+
+    def to_inline(self) -> SessionSnapshot:
+        """Materialize a version-one inline snapshot (small sessions and tests only)."""
+        payload = self.manifest.model_dump(exclude={"artifacts"})
+        payload["artifacts"] = tuple(
+            NativeArtifact(
+                path=ref.path,
+                data_base64=base64.b64encode(self.files[ref.path]).decode("ascii"),
+                sha256=ref.sha256,
+            )
+            for ref in self.manifest.artifacts
+        )
+        return validate_snapshot(payload)
+
+    def close(self) -> None:
+        if self._owned:
+            shutil.rmtree(self.root, ignore_errors=True)
+            self._owned = False
+
+    def __enter__(self) -> SpooledSnapshot:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
+
+def new_spool(parent: Path | None = None) -> Path:
+    """Private (0700) spool directory for native bytes in transit."""
+    return Path(tempfile.mkdtemp(prefix="neura-native-", dir=parent))
+
+
+def _spool_write(root: Path, path: str, data: bytes) -> None:
+    target = root / path
+    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(descriptor, "wb") as stream:
+        stream.write(data)
 
 
 class CaptureCache:
@@ -426,21 +487,21 @@ def _inventory(session: NativeSession) -> dict[str, tuple[int, ...]]:
         raise SnapshotError("unsafe_path") from None
 
 
-def _rows(artifact: NativeArtifact) -> list[dict[str, Any]]:
-    data = base64.b64decode(artifact.data_base64, validate=True)
+def _rows(path: str, data: bytes) -> list[dict[str, Any]]:
     try:
         return (
             [json.loads(line) for line in data.splitlines() if line.strip()]
-            if (artifact.path.endswith(".jsonl"))
+            if (path.endswith(".jsonl"))
             else [json.loads(data)]
         )
     except (ValueError, UnicodeError, RecursionError):
         raise SnapshotError("unsupported_schema") from None
 
 
-def _capture_artifact(session: NativeSession, path: str) -> tuple[NativeArtifact, bool]:
+def _capture_artifact(session: NativeSession, path: str) -> tuple[bytes, bool]:
     if session.provider != "codex":
-        return read_native_artifact(session.root, path), False
+        artifact = read_native_artifact(session.root, path)
+        return base64.b64decode(artifact.data_base64), False
     if path != session.path:
         raise SnapshotError("unsafe_path")
     try:
@@ -468,9 +529,7 @@ def _capture_artifact(session: NativeSession, path: str) -> tuple[NativeArtifact
                 data = b"".join(chunks)
             finally:
                 os.close(fd)
-        text = data.decode("utf-8")
-        if redact(text, structural=True).hits:
-            raise SnapshotError("secret_detected")
+        data.decode("utf-8")
         if not data.endswith(b"\n"):
             raise SnapshotError("incomplete_snapshot")
         retained = []
@@ -493,12 +552,7 @@ def _capture_artifact(session: NativeSession, path: str) -> tuple[NativeArtifact
             else:
                 _scan_native(row)
                 retained.append(line)
-        result = b"".join(retained)
-        return NativeArtifact(
-            path=path,
-            data_base64=base64.b64encode(result).decode("ascii"),
-            sha256=hashlib.sha256(result).hexdigest(),
-        ), excluded
+        return b"".join(retained), excluded
     except SnapshotError:
         raise
     except OSError:
@@ -507,8 +561,8 @@ def _capture_artifact(session: NativeSession, path: str) -> tuple[NativeArtifact
         raise SnapshotError("unsupported_schema") from None
 
 
-def _metadata(session: NativeSession, primary: NativeArtifact):
-    rows = _rows(primary)
+def _metadata(session: NativeSession, primary: bytes):
+    rows = _rows(session.path, primary)
     gaps = list(_OMISSIONS)
     if session.provider == "claude":
         cwds = {row["cwd"] for row in rows if isinstance(row.get("cwd"), str)}
@@ -623,12 +677,12 @@ def _binding(cwd: Path, native: dict[str, Any]) -> tuple[GitBinding, str]:
     return binding, witness
 
 
-def _dependencies(session: NativeSession, files: tuple[NativeArtifact, ...]) -> None:
-    paths = {artifact.path for artifact in files}
-    for artifact in files:
-        if artifact.path.endswith(".txt"):
+def _dependencies(session: NativeSession, files: Mapping[str, bytes]) -> None:
+    paths = set(files)
+    for path in files:
+        if path.endswith(".txt"):
             continue
-        for row in _rows(artifact):
+        for row in _rows(path, files[path]):
             stack = [row]
             while stack:
                 value = stack.pop()
@@ -674,12 +728,14 @@ def _dependencies(session: NativeSession, files: tuple[NativeArtifact, ...]) -> 
             ):
                 raise SnapshotError("missing_dependency")
     elif session.provider == "grok":
-        summary = _rows(next(a for a in files if a.path == session.path))[0]
-        chat = next((a for a in files if a.path.endswith("/chat_history.jsonl")), None)
+        summary = _rows(session.path, files[session.path])[0]
+        chat = next((path for path in files if path.endswith("/chat_history.jsonl")), None)
         if chat is None:
             raise SnapshotError("missing_dependency")
         expected = summary.get("num_chat_messages")
-        if expected is not None and (type(expected) is not int or expected != len(_rows(chat))):
+        if expected is not None and (
+            type(expected) is not int or expected != len(_rows(chat, files[chat]))
+        ):
             raise SnapshotError("incomplete_snapshot")
 
 
@@ -689,6 +745,18 @@ def capture_one(
     retries: int = 3,
     _on_stable: Callable[[_CaptureEntry], None] | None = None,
 ) -> SessionSnapshot:
+    """Inline (version-one) capture; materializes bytes. Prefer capture_spooled."""
+    with capture_spooled(session, retries=retries, _on_stable=_on_stable) as spooled:
+        return spooled.to_inline()
+
+
+def capture_spooled(
+    session: NativeSession,
+    *,
+    retries: int = 3,
+    spool_parent: Path | None = None,
+    _on_stable: Callable[[_CaptureEntry], None] | None = None,
+) -> SpooledSnapshot:
     """Capture an immutable stable file set, retrying bounded concurrent writes.
 
     Native Git SHA wins when present and verified. Otherwise the exact current
@@ -701,22 +769,34 @@ def capture_one(
     if type(retries) is not int or not 1 <= retries <= 5:
         raise SnapshotError("invalid_snapshot")
     for _ in range(retries):
+        spool = new_spool(spool_parent)
         try:
             # Locate Git using a metadata bootstrap, then reread ALL captured bytes
             # inside the Git witness bracket. Bootstrap bytes never enter the snapshot.
             admission = _cache_inventory(session) if _on_stable else None
             _inventory(session)
             seed = _metadata(session, _capture_artifact(session, session.path)[0])
+            refs: list[ArtifactRef] = []
+            excluded_any = False
             cwd, version, native, gaps = seed
             binding, witness = _binding(cwd, native)
             before = _inventory(session)
             try:
-                captured = tuple(
-                    _capture_artifact(session, path)
-                    for path in sorted(before)
-                    if not path.endswith("/")
-                )
-                files = tuple(artifact for artifact, _ in captured)
+                for path in sorted(before):
+                    if path.endswith("/"):
+                        continue
+                    data, excluded = _capture_artifact(session, path)
+                    excluded_any = excluded_any or excluded
+                    _spool_write(spool, path, data)
+                    refs.append(
+                        ArtifactRef(
+                            path=path,
+                            sha256=hashlib.sha256(data).hexdigest(),
+                            size_bytes=len(data),
+                        )
+                    )
+                    del data
+                files = DiskFiles(spool, tuple(ref.path for ref in refs))
             except SnapshotError as error:
                 if error.code in {"incomplete_snapshot", "unsafe_path"}:
                     try:
@@ -728,10 +808,9 @@ def capture_one(
                     if after != before:
                         raise SnapshotError("unstable_capture") from None
                 raise
-            primary = next(artifact for artifact in files if artifact.path == session.path)
-            if seed != _metadata(session, primary):
+            if seed != _metadata(session, files[session.path]):
                 raise SnapshotError("unstable_capture")
-            if any(excluded for _, excluded in captured):
+            if excluded_any:
                 gaps.append(
                     "source-policy-excluded: Whole Codex turn_context records omitted; "
                     "conversation/tool record bytes unchanged. Recipient policy applies."
@@ -752,19 +831,21 @@ def capture_one(
                 signature[5] for path, signature in before.items() if not path.endswith("/")
             )
             captured_at = datetime.fromtimestamp(latest / 1e9, UTC)
-            snapshot = SessionSnapshot(
+            manifest = SnapshotManifest(
                 provider=session.provider,
                 external_session_id=session.external_session_id,
                 provider_version=version,
                 git=binding,
-                artifacts=files,
+                artifacts=tuple(refs),
                 captured_at=captured_at,
                 complete=True,
                 gaps=tuple(gaps),
                 source_hostname=socket.gethostname(),
                 source_active=0 <= (datetime.now(UTC) - captured_at).total_seconds() < 300,
             )
-            snapshot = validate_snapshot(snapshot)
+            manifest = validate_manifest(manifest, files)
+            snapshot = SpooledSnapshot(manifest, spool)
+            spool = None
             if _on_stable and admission is not None and admission == _cache_inventory(session):
                 _on_stable(
                     _CaptureEntry(
@@ -773,7 +854,7 @@ def capture_one(
                         binding.commit_sha,
                         witness,
                         capture_fingerprint(snapshot),
-                        snapshot.source_hostname,
+                        manifest.source_hostname,
                     )
                 )
             return snapshot
@@ -791,12 +872,20 @@ def capture_one(
             OverflowError,
         ):
             raise SnapshotError("unsupported_schema") from None
+        finally:
+            if spool is not None:
+                shutil.rmtree(spool, ignore_errors=True)
     raise SnapshotError("unstable_capture")
 
 
-def capture_fingerprint(snapshot: SessionSnapshot) -> str:
+def capture_fingerprint(snapshot: SessionSnapshot | SpooledSnapshot | SnapshotManifest) -> str:
     """Content dedup excludes timestamp/activity, never stores native bytes."""
-    value = validate_snapshot(snapshot)
+    if isinstance(snapshot, SpooledSnapshot):
+        value = snapshot.manifest
+    elif isinstance(snapshot, SnapshotManifest):
+        value = snapshot
+    else:
+        value = manifest_of(validate_snapshot(snapshot))
     metadata = value.metadata().model_dump(mode="json", exclude={"captured_at", "source_active"})
     metadata["artifacts"] = sorted((a.path, a.sha256) for a in value.artifacts)
     return hashlib.sha256(json.dumps(metadata, sort_keys=True).encode()).hexdigest()
@@ -809,13 +898,16 @@ def capture_all(
     on_gap: Callable[[CaptureGap], None] | None = None,
     seen: MutableSet[str] | None = None,
     cache: CaptureCache | None = None,
-) -> Iterator[SessionSnapshot]:
+    spooled: bool = False,
+) -> Iterator[SessionSnapshot | SpooledSnapshot]:
     """Automatically capture all qualifying existing stores; fail one, not the poll.
 
     Backfill is this same scan, not a reconstruction from summaries/digests.
     `seen` contains capture_fingerprint values for acknowledged uploads, populated
     by the caller only AFTER upload succeeds. Per-poll duplicates are suppressed.
     Missing/unsupported/unsafe/unstable sessions report safe gaps, never partials.
+    With ``spooled=True`` each yielded SpooledSnapshot keeps native bytes on disk and
+    is deleted when the consumer advances the iterator (upload before advancing).
     """
     emitted: set[str] = set()
     visited: set[NativeSession] = set()
@@ -892,16 +984,17 @@ def capture_all(
             if cache:
                 cache._entries.pop(session, None)
             stable: list[_CaptureEntry] = []
-            snapshot = (
-                capture_one(session, _on_stable=stable.append) if cache else capture_one(session)
-            )
-            witnesses.clear()
-            fingerprint = capture_fingerprint(snapshot)
-            if fingerprint not in emitted and (seen is None or fingerprint not in seen):
-                emitted.add(fingerprint)
-                yield snapshot
-                # Uploads can change local state; never reuse witnesses across a yield.
+            captured = capture_spooled(session, _on_stable=stable.append if cache else None)
+            try:
                 witnesses.clear()
+                fingerprint = capture_fingerprint(captured)
+                if fingerprint not in emitted and (seen is None or fingerprint not in seen):
+                    emitted.add(fingerprint)
+                    yield captured if spooled else captured.to_inline()
+                    # Uploads can change local state; never reuse witnesses across a yield.
+                    witnesses.clear()
+            finally:
+                captured.close()
             if cache and stable and seen is not None and fingerprint in seen:
                 cache._remember(session, stable[0])
         except SnapshotError as error:

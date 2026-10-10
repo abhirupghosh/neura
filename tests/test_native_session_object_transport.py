@@ -1,0 +1,670 @@
+"""Version-two native-session transport: caps, envelope crypto, streamed object
+upload/pull, server-side hash verification, owner isolation and inline compatibility.
+
+Synthetic fixtures only: no provider processes, network, object store or production reads.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import io
+import json
+import os
+from datetime import UTC, datetime
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock
+from uuid import UUID, uuid4
+
+import httpx
+import pytest
+from cryptography.fernet import Fernet
+
+from neura.server.mcp_auth import SCOPE_KEY_AUTH, current_scope_var
+from neura.sessions import client as client_module
+from neura.sessions import envelope
+from neura.sessions.capture import SpooledSnapshot
+from neura.sessions.capture_policy import _codex_context
+from neura.sessions.models import (
+    MAX_ARTIFACT_BYTES,
+    MAX_ARTIFACTS,
+    MAX_SNAPSHOT_BYTES,
+    ArtifactRef,
+    GitBinding,
+    SessionRecord,
+    SnapshotManifest,
+)
+from neura.sessions.repository import (
+    EmployeeSessionRepository,
+    EmployeeSessionTransportError,
+    ObjectState,
+    PendingUpload,
+)
+from neura.sessions.security import (
+    DiskFiles,
+    SnapshotError,
+    owned_manifest_id,
+    validate_manifest,
+    validate_manifest_shape,
+)
+from neura.sessions.service import EmployeeSessionService, SessionServiceError
+
+OWNER = "Owner_AbC0123456789"
+OTHER = "Recipient_ZyX987654"
+SID = "33333333-3333-4333-8333-333333333333"
+NOW = datetime(2026, 10, 7, tzinfo=UTC)
+PRIMARY = f"projects/-synthetic-sample/{SID}.jsonl"
+
+
+def tool_result(index: int) -> str:
+    return f"projects/-synthetic-sample/{SID}/tool-results/toolu_{index}.txt"
+
+
+def primary_bytes(content: str = "synthetic conversation") -> bytes:
+    row = {"type": "user", "sessionId": SID, "message": {"role": "user", "content": content}}
+    return (json.dumps(row) + "\n").encode()
+
+
+def manifest_for(files: dict[str, bytes]) -> SnapshotManifest:
+    return SnapshotManifest(
+        provider="claude",
+        external_session_id=SID,
+        provider_version="2.1.293",
+        captured_at=NOW,
+        complete=True,
+        source_hostname="synthetic-host",
+        source_active=False,
+        git=GitBinding(
+            repo_url="https://github.com/example/sample.git",
+            commit_sha="a" * 40,
+            source_cwd="/synthetic/sample",
+            dirty=False,
+        ),
+        artifacts=tuple(
+            ArtifactRef(path=path, sha256=hashlib.sha256(data).hexdigest(), size_bytes=len(data))
+            for path, data in files.items()
+        ),
+    )
+
+
+def spool(tmp_path: Path, files: dict[str, bytes]) -> SpooledSnapshot:
+    root = tmp_path / f"spool-{uuid4().hex}"
+    for path, data in files.items():
+        target = root / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+    return SpooledSnapshot(manifest_for(files), root)
+
+
+def refs(count: int, size: int = 1) -> list[dict[str, Any]]:
+    entries = [{"path": PRIMARY, "sha256": "a" * 64, "size_bytes": size}]
+    entries += [
+        {"path": tool_result(i), "sha256": "b" * 64, "size_bytes": size} for i in range(count - 1)
+    ]
+    return entries
+
+
+def manifest_payload(artifacts: list[dict[str, Any]]) -> dict[str, Any]:
+    base = manifest_for({PRIMARY: b"x"}).model_dump(mode="json")
+    return base | {"artifacts": artifacts}
+
+
+# ---------------------------------------------------------------------------
+# Caps: 2048 artifacts / 64 MiB per artifact / 512 MiB per snapshot (+1 over each)
+# ---------------------------------------------------------------------------
+
+
+def test_cap_constants_are_founder_values() -> None:
+    assert (MAX_ARTIFACTS, MAX_ARTIFACT_BYTES, MAX_SNAPSHOT_BYTES) == (
+        2048,
+        64 * 1024 * 1024,
+        512 * 1024 * 1024,
+    )
+
+
+def test_artifact_count_boundary() -> None:
+    assert len(validate_manifest_shape(manifest_payload(refs(MAX_ARTIFACTS))).artifacts) == 2048
+    with pytest.raises(SnapshotError) as caught:
+        validate_manifest_shape(manifest_payload(refs(MAX_ARTIFACTS + 1)))
+    assert caught.value.code == "invalid_snapshot"
+
+
+def test_artifact_size_boundary() -> None:
+    validate_manifest_shape(manifest_payload(refs(1, MAX_ARTIFACT_BYTES)))
+    with pytest.raises(SnapshotError):
+        validate_manifest_shape(manifest_payload(refs(1, MAX_ARTIFACT_BYTES + 1)))
+
+
+def test_snapshot_total_boundary() -> None:
+    exact = refs(8, MAX_ARTIFACT_BYTES)  # 8 x 64 MiB == 512 MiB
+    validate_manifest_shape(manifest_payload(exact))
+    over = exact + [{"path": tool_result(99), "sha256": "c" * 64, "size_bytes": 1}]
+    with pytest.raises(SnapshotError) as caught:
+        validate_manifest_shape(manifest_payload(over))
+    assert caught.value.code == "payload_too_large"
+
+
+def test_content_validation_at_count_cap_and_one_over(tmp_path: Path) -> None:
+    files = {PRIMARY: primary_bytes()}
+    files.update({tool_result(i): b"synthetic" for i in range(MAX_ARTIFACTS - 1)})
+    spooled = spool(tmp_path, files)
+    assert len(validate_manifest(spooled.manifest, spooled.files).artifacts) == MAX_ARTIFACTS
+    files[tool_result(MAX_ARTIFACTS)] = b"synthetic"
+    with pytest.raises(ValueError):  # the manifest model refuses 2049 entries
+        spool(tmp_path, files)
+
+
+def test_single_artifact_at_64_mib_accepted_and_one_byte_over_rejected(tmp_path: Path) -> None:
+    files = {PRIMARY: primary_bytes(), tool_result(0): b"a" * MAX_ARTIFACT_BYTES}
+    spooled = spool(tmp_path, files)
+    validate_manifest(spooled.manifest, spooled.files)
+    files[tool_result(0)] = b"a" * (MAX_ARTIFACT_BYTES + 1)
+    with pytest.raises(ValueError):
+        spool(tmp_path, files)  # manifest model refuses size > 64 MiB
+
+
+def test_disk_files_hash_mismatch_is_integrity_error(tmp_path: Path) -> None:
+    spooled = spool(tmp_path, {PRIMARY: primary_bytes()})
+    (spooled.root / PRIMARY).write_bytes(primary_bytes("tampered after capture"))
+    with pytest.raises(SnapshotError) as caught:
+        validate_manifest(spooled.manifest, spooled.files)
+    assert caught.value.code == "integrity_mismatch"
+
+
+# ---------------------------------------------------------------------------
+# Codex unknown turn_context keys
+# ---------------------------------------------------------------------------
+
+
+def context(**payload: Any) -> dict[str, Any]:
+    base = {
+        "cwd": "/synthetic/sample",
+        "model": "gpt-5",
+        "approval_policy": "never",
+        "sandbox_policy": {"type": "danger-full-access"},
+        "summary": "auto",
+    }
+    return {"type": "turn_context", "timestamp": "2026-10-07T12:00:00Z", "payload": base | payload}
+
+
+def test_codex_unknown_keys_accepted_including_token_shaped_values() -> None:
+    _codex_context(context(future_field={"note": "ghp_" + "a" * 36}, other_new=3))
+    row = context()
+    row["future_row_field"] = "anything"
+    _codex_context(row)
+
+
+def test_codex_known_key_types_still_validated() -> None:
+    with pytest.raises(SnapshotError) as caught:
+        _codex_context(context(realtime_active="yes"))
+    assert caught.value.code == "unsupported_schema"
+
+
+def test_codex_unknown_key_values_still_structurally_scanned() -> None:
+    with pytest.raises(SnapshotError) as caught:
+        _codex_context(context(future_field={"mcp_servers": {"x": {"command": "run"}}}))
+    assert caught.value.code == "unsafe_state"
+
+
+# ---------------------------------------------------------------------------
+# Envelope encryption
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("size", [0, 1, envelope.CHUNK_BYTES, envelope.CHUNK_BYTES * 2 + 7])
+def test_envelope_round_trip_and_exact_ciphertext_size(size: int) -> None:
+    key, data = envelope.new_data_key(), os.urandom(size)
+    sealed = b"".join(
+        envelope.encrypt_stream(
+            io.BytesIO(data), size, data_key=key, upload_id="u", index=3, path=PRIMARY
+        )
+    )
+    assert len(sealed) == envelope.ciphertext_size(size)
+    out = b"".join(
+        envelope.decrypt_chunks(
+            [sealed[i : i + 4093] for i in range(0, len(sealed), 4093)],
+            data_key=key,
+            upload_id="u",
+            index=3,
+            path=PRIMARY,
+            plaintext_size=size,
+            sha256=hashlib.sha256(data).hexdigest(),
+        )
+    )
+    assert out == data
+
+
+@pytest.mark.parametrize("change", ["flip", "truncate", "extend", "index", "path", "hash"])
+def test_envelope_rejects_tampering_reordering_and_hash_mismatch(change: str) -> None:
+    key, data = envelope.new_data_key(), os.urandom(envelope.CHUNK_BYTES + 10)
+    sealed = bytearray(
+        b"".join(
+            envelope.encrypt_stream(
+                io.BytesIO(data), len(data), data_key=key, upload_id="u", index=0, path=PRIMARY
+            )
+        )
+    )
+    options = {"index": 0, "path": PRIMARY, "sha256": hashlib.sha256(data).hexdigest()}
+    if change == "flip":
+        sealed[-5] ^= 1
+    elif change == "truncate":
+        del sealed[-20:]
+    elif change == "extend":
+        sealed += b"x"
+    elif change == "index":
+        options["index"] = 1
+    elif change == "path":
+        options["path"] = tool_result(0)
+    else:
+        options["sha256"] = "0" * 64
+    with pytest.raises(SnapshotError) as caught:
+        b"".join(
+            envelope.decrypt_chunks(
+                [bytes(sealed)],
+                data_key=key,
+                upload_id="u",
+                plaintext_size=len(data),
+                **options,
+            )
+        )
+    assert caught.value.code == "integrity_mismatch"
+
+
+def test_data_key_is_wrapped_under_session_state_key() -> None:
+    root, key = Fernet.generate_key().decode(), envelope.new_data_key()
+    wrapped = envelope.wrap_data_key(key, key=root)
+    assert key not in wrapped and envelope.unwrap_data_key(wrapped, key=root) == key
+    with pytest.raises(SnapshotError):
+        envelope.unwrap_data_key(wrapped, key=Fernet.generate_key().decode())
+    with pytest.raises(SnapshotError) as caught:
+        envelope.wrap_data_key(key, key="")
+    assert caught.value.code == "encryption_unavailable"
+
+
+# ---------------------------------------------------------------------------
+# Service + client end to end over in-memory repository/object store
+# ---------------------------------------------------------------------------
+
+
+class MissingObjectError(Exception):
+    response = {"Error": {"Code": "NoSuchKey"}}
+
+
+class FakeStore:
+    def __init__(self) -> None:
+        self.objects: dict[str, bytes] = {}
+        self.deleted: list[str] = []
+
+    async def presign_put(self, key: str, *, content_length: int) -> str:
+        return f"https://objects.example.test/put/{key}?len={content_length}"
+
+    async def presign_get(self, key: str) -> str:
+        return f"https://objects.example.test/get/{key}"
+
+    async def iter_object(self, key: str):
+        if key not in self.objects:
+            raise MissingObjectError
+        data = self.objects[key]
+        for start in range(0, len(data), 100_000):
+            yield data[start : start + 100_000]
+
+    async def delete(self, key: str) -> None:
+        self.deleted.append(key)
+        self.objects.pop(key, None)
+
+
+class FakeRepo:
+    """In-memory stand-in honoring the owner filter of the real SQL."""
+
+    def __init__(self) -> None:
+        self.uploads: dict[UUID, dict[str, Any]] = {}
+        self.records: dict[UUID, tuple[SessionRecord, Any]] = {}
+        self.audit: list[tuple[str, str]] = []
+
+    async def is_verified_employee(self, actor: str, domain: str) -> bool:
+        return True
+
+    async def find_snapshot(self, owner: str, snapshot_id: str):
+        for record, _ in self.records.values():
+            if record.owner_user_id == owner and record.snapshot_id == snapshot_id:
+                return record
+        return None
+
+    async def create_upload(self, actor, *, snapshot_id, metadata, repository_identity,
+                            artifacts, wrapped_data_key, ttl_seconds, domain):  # fmt: skip
+        upload_id = uuid4()
+        self.uploads[upload_id] = {
+            "owner": actor,
+            "snapshot_id": snapshot_id,
+            "metadata": metadata.model_dump(mode="json"),
+            "artifacts": tuple(artifacts),
+            "wrapped": wrapped_data_key,
+            "verified": set(),
+            "status": "pending",
+        }
+        return upload_id, NOW
+
+    async def get_upload(self, actor, upload_id, *, domain):
+        row = self.uploads.get(upload_id)
+        if row is None or row["owner"] != actor or row["status"] != "pending":
+            return None
+        return PendingUpload(
+            id=upload_id,
+            owner_user_id=row["owner"],
+            snapshot_id=row["snapshot_id"],
+            metadata=row["metadata"],
+            repository_identity=None,
+            artifacts=row["artifacts"],
+            wrapped_data_key=row["wrapped"],
+            verified=frozenset(row["verified"]),
+        )
+
+    async def mark_artifact_verified(self, actor, upload_id, index, *, domain):
+        row = self.uploads[upload_id]
+        assert row["owner"] == actor
+        row["verified"].add(index)
+
+    async def finalize_upload(self, actor, upload_id, *, domain):
+        row = self.uploads.get(upload_id)
+        if row is None or row["owner"] != actor:
+            return None
+        if len(row["verified"]) != len(row["artifacts"]):
+            raise EmployeeSessionTransportError
+        record = SessionRecord(
+            id=uuid4(),
+            owner_user_id=actor,
+            snapshot_id=row["snapshot_id"],
+            metadata=row["metadata"],
+            created_at=NOW,
+        )
+        state = ObjectState(upload_id, actor, row["wrapped"], row["artifacts"])
+        self.records[record.id] = (record, state)
+        row["status"] = "finalized"
+        self.audit.append(("upload", actor))
+        return record
+
+    async def access_snapshot(self, actor, session_id, *, action, domain, accept_objects=False):
+        if session_id not in self.records:
+            return None
+        record, state = self.records[session_id]
+        if isinstance(state, ObjectState) and not accept_objects and action == "pull":
+            raise EmployeeSessionTransportError
+        self.audit.append((action, actor))
+        return record, state
+
+    async def object_state(self, actor, session_id, *, domain):
+        found = self.records.get(session_id)
+        return found[1] if found and isinstance(found[1], ObjectState) else None
+
+
+@pytest.fixture
+def service() -> EmployeeSessionService:
+    users = AsyncMock()
+    users.get_by_id.side_effect = lambda user_id: SimpleNamespace(
+        id=user_id, is_active=True, role="member", agent_slot=None, deleted_at=None
+    )
+    return EmployeeSessionService(
+        FakeRepo(),  # type: ignore[arg-type]
+        users,
+        Fernet.generate_key().decode("ascii"),
+        object_store=FakeStore(),  # type: ignore[arg-type]
+    )
+
+
+def as_actor(actor: str):
+    return current_scope_var.set({SCOPE_KEY_AUTH: {"kind": "user", "user_id": actor}})
+
+
+def http_bridge(service: EmployeeSessionService, actor: str, tamper: dict | None = None):
+    """MockTransport speaking the version-two REST shape to the real service."""
+    store: FakeStore = service.object_store  # type: ignore[assignment]
+    seen: list[str] = []
+
+    def call(coro):
+        token = as_actor(actor)
+        try:
+            return asyncio.run(coro)
+        finally:
+            current_scope_var.reset(token)
+
+    def encode(value: Any) -> httpx.Response:
+        from fastapi.encoders import jsonable_encoder
+
+        return httpx.Response(200, json=jsonable_encoder(value))
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        seen.append(f"{request.method} {request.url.host}{path}")
+        if request.url.host == "objects.example.test":
+            assert "authorization" not in request.headers  # never the Neura token
+            key = path.split("/", 2)[2]
+            if request.method == "PUT":
+                body = request.read()
+                assert len(body) == int(request.url.params["len"])
+                store.objects[key] = (tamper or {}).get("put", lambda b: b)(body)
+                return httpx.Response(200)
+            return httpx.Response(
+                200, content=(tamper or {}).get("get", lambda b: b)(store.objects[key])
+            )
+        parts = path.removeprefix("/api/employee/sessions/").split("/")
+        try:
+            if parts == ["v2", "uploads"]:
+                return encode(call(service.begin_upload(actor, json.loads(request.content))))
+            if parts[:2] == ["v2", "uploads"] and parts[-1] == "presign":
+                return encode(call(service.presign_artifact_upload(actor, parts[2], int(parts[4]))))
+            if parts[:2] == ["v2", "uploads"] and parts[-1] == "complete":
+                return encode(call(service.complete_artifact(actor, parts[2], int(parts[4]))))
+            if parts[:2] == ["v2", "uploads"] and parts[-1] == "finalize":
+                return encode(call(service.finalize_upload(actor, parts[2])))
+            if parts[0] == "v2" and parts[-1] == "pull":
+                return encode(call(service.pull_objects(actor, parts[1])))
+            if parts[0] == "v2" and parts[-1] == "download":
+                return encode(
+                    call(service.presign_artifact_download(actor, parts[1], int(parts[3])))
+                )
+        except (SessionServiceError, SnapshotError) as exc:
+            status = getattr(exc, "status_code", 409 if exc.code == "integrity_mismatch" else 422)
+            return httpx.Response(status, json={"code": exc.code})
+        raise AssertionError(path)
+
+    return httpx.MockTransport(handler), seen
+
+
+@pytest.fixture(autouse=True)
+def token_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("NEURA_API_TOKEN", "personal-fixture-token")
+    # Synthetic fixtures are not real provider versions/shapes; keep foundation checks only.
+    import neura.sessions.providers as providers
+
+    monkeypatch.setattr(providers, "validate_provider_files", lambda m, f: validate_manifest(m, f))
+
+
+def big_files() -> dict[str, bytes]:
+    files = {PRIMARY: primary_bytes("token-shaped ghp_" + "a" * 36 + " stays intact")}
+    files[tool_result(0)] = os.urandom(envelope.CHUNK_BYTES * 3 + 11).hex().encode()
+    files[tool_result(1)] = b""
+    return files
+
+
+def test_streamed_upload_verify_finalize_and_pull_round_trip(service, tmp_path: Path) -> None:
+    files = big_files()
+    transport, seen = http_bridge(service, OWNER)
+    with spool(tmp_path, files) as spooled, client_module.SessionClient(transport=transport) as api:
+        record = api.upload_snapshot(spooled)
+    assert record.snapshot_id == owned_manifest_id(OWNER, manifest_for(files))
+    store: FakeStore = service.object_store  # type: ignore[assignment]
+    assert len(store.objects) == len(files)
+    assert all(
+        data not in blob for data in files.values() if data for blob in store.objects.values()
+    )
+    # Second upload of identical content dedups without moving bytes again.
+    transport, seen_again = http_bridge(service, OWNER)
+    with spool(tmp_path, files) as spooled, client_module.SessionClient(transport=transport) as api:
+        assert api.upload_snapshot(spooled) == record
+    assert not any("objects.example.test" in line for line in seen_again)
+    # Any verified employee may pull; bytes are decrypted to a private spool and verified.
+    transport, _ = http_bridge(service, OTHER)
+    with client_module.SessionClient(transport=transport) as api:
+        pulled = api.pull_snapshot(record, spool_parent=tmp_path)
+    with pulled:
+        assert {p: pulled.files[p] for p in pulled.files} == files
+    assert not pulled.root.exists()
+    assert ("pull", OTHER) in service.repo.audit  # type: ignore[attr-defined]
+
+
+def test_tampered_upload_is_rejected_by_server_and_object_deleted(service, tmp_path: Path) -> None:
+    def flip(body: bytes) -> bytes:
+        return body[:-1] + bytes([body[-1] ^ 1])
+
+    transport, _ = http_bridge(service, OWNER, tamper={"put": flip})
+    with (
+        spool(tmp_path, {PRIMARY: primary_bytes()}) as spooled,
+        client_module.SessionClient(transport=transport) as api,
+        pytest.raises(client_module.SessionClientError),
+    ):
+        api.upload_snapshot(spooled)
+    store: FakeStore = service.object_store  # type: ignore[assignment]
+    assert store.deleted and not store.objects
+    assert not service.repo.records  # type: ignore[attr-defined]
+
+
+def test_tampered_download_is_rejected_on_pull(service, tmp_path: Path) -> None:
+    files = {PRIMARY: primary_bytes()}
+    transport, _ = http_bridge(service, OWNER)
+    with spool(tmp_path, files) as spooled, client_module.SessionClient(transport=transport) as api:
+        record = api.upload_snapshot(spooled)
+
+    def swap(body: bytes) -> bytes:
+        return body[:-1] + bytes([body[-1] ^ 1])
+
+    transport, _ = http_bridge(service, OTHER, tamper={"get": swap})
+    pulls = tmp_path / "pulls"
+    pulls.mkdir()
+    with (
+        client_module.SessionClient(transport=transport) as api,
+        pytest.raises(SnapshotError) as caught,
+    ):
+        api.pull_snapshot(record, spool_parent=pulls)
+    assert caught.value.code == "integrity_mismatch"
+    assert list(pulls.iterdir()) == []  # failed pull leaves no plaintext behind
+
+
+async def test_finalize_requires_every_artifact_verified(service) -> None:
+    token = as_actor(OWNER)
+    try:
+        manifest = manifest_for({PRIMARY: primary_bytes(), tool_result(0): b"x"})
+        started = await service.begin_upload(OWNER, manifest.model_dump(mode="json"))
+        with pytest.raises(SessionServiceError) as caught:
+            await service.finalize_upload(OWNER, started["upload_id"])
+        assert caught.value.code == "upload_incomplete"
+        with pytest.raises(SessionServiceError) as caught:
+            await service.complete_artifact(OWNER, started["upload_id"], 0)
+        assert caught.value.code == "upload_incomplete"  # object never uploaded
+    finally:
+        current_scope_var.reset(token)
+
+
+async def test_uploads_are_owner_scoped(service) -> None:
+    token = as_actor(OWNER)
+    try:
+        manifest = manifest_for({PRIMARY: primary_bytes()})
+        started = await service.begin_upload(OWNER, manifest.model_dump(mode="json"))
+    finally:
+        current_scope_var.reset(token)
+    token = as_actor(OTHER)
+    try:
+        for operation in (
+            service.presign_artifact_upload(OTHER, started["upload_id"], 0),
+            service.complete_artifact(OTHER, started["upload_id"], 0),
+            service.finalize_upload(OTHER, started["upload_id"]),
+        ):
+            with pytest.raises(SessionServiceError) as caught:
+                await operation
+            assert caught.value.code == "upload_not_found"
+        # Scope must match the actor: a raw actor ID is not authorization.
+        with pytest.raises(SessionServiceError) as caught:
+            await service.begin_upload(OWNER, manifest.model_dump(mode="json"))
+        assert caught.value.code == "employee_required"
+    finally:
+        current_scope_var.reset(token)
+
+
+async def test_object_keys_are_owner_prefixed_and_unguessable(service) -> None:
+    token = as_actor(OWNER)
+    try:
+        manifest = manifest_for({PRIMARY: primary_bytes()})
+        started = await service.begin_upload(OWNER, manifest.model_dump(mode="json"))
+        signed = await service.presign_artifact_upload(OWNER, started["upload_id"], 0)
+    finally:
+        current_scope_var.reset(token)
+    assert f"employee-sessions/{OWNER}/{started['upload_id']}/0000" in signed["url"]
+    assert UUID(started["upload_id"]).version == 4
+    assert signed["expires_in"] <= 300
+    with pytest.raises(ValueError):
+        from neura.sessions.object_store import artifact_key
+
+        artifact_key("../other", started["upload_id"], 0)
+
+
+async def test_v1_pull_of_object_snapshot_requires_upgrade_without_audit(
+    service, tmp_path: Path
+) -> None:
+    files = {PRIMARY: primary_bytes()}
+    transport, _ = http_bridge(service, OWNER)
+    with spool(tmp_path, files) as spooled, client_module.SessionClient(transport=transport) as api:
+        record = await asyncio.to_thread(api.upload_snapshot, spooled)
+    audit_before = list(service.repo.audit)  # type: ignore[attr-defined]
+    token = as_actor(OTHER)
+    try:
+        with pytest.raises(SessionServiceError) as caught:
+            await service.pull(OTHER, str(record.id))
+        assert caught.value.code == "transport_upgrade_required"
+        assert caught.value.status_code == 409
+        assert service.repo.audit == audit_before  # type: ignore[attr-defined]
+        prepared = await service.prepare(OTHER, str(record.id))
+        assert prepared["mode"] == "fork"
+    finally:
+        current_scope_var.reset(token)
+
+
+def test_presigned_urls_never_reach_logs_or_errors(service, tmp_path, caplog, capsys) -> None:
+    transport, _ = http_bridge(service, OWNER)
+    with (
+        spool(tmp_path, {PRIMARY: primary_bytes()}) as spooled,
+        client_module.SessionClient(transport=transport) as api,
+    ):
+        api.upload_snapshot(spooled)
+    output = caplog.text + "".join(capsys.readouterr())
+    assert "objects.example.test" not in output
+
+
+def test_object_url_rejects_plain_http_and_credentials() -> None:
+    for url in (
+        "http://objects.example.test/k",
+        "https://user:pw@objects.example.test/k",
+        "ftp://objects.example.test/k",
+    ):
+        with pytest.raises(client_module.SessionClientError) as caught:
+            client_module._object_url(url, allow_loopback_http=False)
+        assert url not in str(caught.value)
+
+
+def test_repository_upload_queries_filter_by_owner() -> None:
+    import inspect
+
+    for method in ("get_upload", "mark_artifact_verified", "finalize_upload"):
+        source = inspect.getsource(getattr(EmployeeSessionRepository, method))
+        assert "owner_user_id = %s" in source, method
+
+
+def test_disk_files_refuses_unlisted_and_symlinked_paths(tmp_path: Path) -> None:
+    (tmp_path / "projects").mkdir()
+    (tmp_path / "secret.txt").write_text("outside")
+    (tmp_path / "projects" / "link.jsonl").symlink_to(tmp_path / "secret.txt")
+    files = DiskFiles(tmp_path, ("projects/link.jsonl",))
+    with pytest.raises(KeyError):
+        files["../secret.txt"]
+    with pytest.raises(OSError):
+        files["projects/link.jsonl"]

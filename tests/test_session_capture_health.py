@@ -114,10 +114,13 @@ def test_real_local_upload_and_acknowledged_repeat_are_healthy(
     native: Path, watch: bool, capsys: pytest.CaptureFixture[str]
 ) -> None:
     api = Mock(spec=SessionClient)
+    uploads = []
+    # Version-two capture deletes each spool after upload; materialize during the call.
+    api.upload_snapshot.side_effect = lambda spooled: uploads.append(spooled.to_inline())
     seen: set[str] = set()
     assert cli._poll(api, seen, watch=watch) == {"uploaded": 1, "skipped": 0, "failed": 0}
     api.upload_snapshot.assert_called_once()
-    snapshot = api.upload_snapshot.call_args.args[0]
+    snapshot = uploads[0]
     assert snapshot.provider == "claude" and snapshot.external_session_id == SID
     assert snapshot.git.commit_sha == git(Path(snapshot.git.source_cwd), "rev-parse", "HEAD")
     assert snapshot.git.repo_url == REMOTE and not snapshot.git.dirty
@@ -216,7 +219,9 @@ def test_real_empty_sync_preserves_three_counter_stdout_contract(
 def test_only_exact_hosted_capability_notice_is_excluded(
     provider: str, code: str, skipped: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def capture_gap(*, on_gap: Callable[[capture.CaptureGap], None], seen: set[str]):
+    def capture_gap(
+        *, on_gap: Callable[[capture.CaptureGap], None], seen: set[str], spooled: bool = False
+    ):
         on_gap(capture.CaptureGap(provider, code, "Synthetic classification fixture."))
         return iter(())
 

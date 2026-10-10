@@ -115,8 +115,9 @@ def test_integrity_duplicate_paths_incomplete_schema_and_count() -> None:
             validate_snapshot(snapshot.model_copy(update=updates))
 
 
-def test_secret_rejected_not_redacted_or_disclosed() -> None:
-    secret = "ghp_" + "a" * 36  # Disposable shaped detector fixture, never a real token.
+def test_token_shaped_content_is_not_scanned_or_rewritten() -> None:
+    # Founder decision 2026-10-10: content is not secret-scanned; bytes stay native.
+    secret = "ghp_" + "a" * 36  # Disposable shaped fixture, never a real token.
     bad = json_artifact(
         CLAUDE_PATH,
         {
@@ -126,11 +127,10 @@ def test_secret_rejected_not_redacted_or_disclosed() -> None:
         },
         jsonl=True,
     )
-    with pytest.raises(SnapshotError) as caught:
-        validate_snapshot(native_snapshot(artifacts=[bad]))
-    assert caught.value.code == "secret_detected"
-    assert secret not in str(caught.value) and secret not in repr(caught.value)
-    assert caught.value.__cause__ is None
+    snapshot = native_snapshot(artifacts=[bad])
+    validated = validate_snapshot(snapshot)
+    assert validated.artifacts[0].data_base64 == bad.data_base64
+    assert secret.encode() in base64.b64decode(validated.artifacts[0].data_base64)
 
 
 @pytest.mark.parametrize(

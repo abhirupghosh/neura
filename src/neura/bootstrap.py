@@ -328,7 +328,11 @@ def create_app_context(settings: Settings) -> AppContext:
             user_repo = UserRepository(db_pool)
             user_api_token_repo = UserApiTokenRepository(db_pool)
 
-            from neura.sessions.providers import validate_provider_snapshot
+            from neura.sessions.object_store import build_native_object_store
+            from neura.sessions.providers import (
+                validate_provider_files,
+                validate_provider_snapshot,
+            )
             from neura.sessions.repository import EmployeeSessionRepository
             from neura.sessions.service import EmployeeSessionService
 
@@ -338,6 +342,8 @@ def create_app_context(settings: Settings) -> AppContext:
                 settings.SESSION_STATE_ENCRYPTION_KEY,
                 employee_domain=settings.IDENTITY_EMAIL_DOMAIN,
                 provider_validator=validate_provider_snapshot,
+                manifest_validator=validate_provider_files,
+                object_store=build_native_object_store(settings),
             )
 
             project_repo = ProjectRepository(db_pool)

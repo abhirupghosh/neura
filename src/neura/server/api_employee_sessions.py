@@ -194,3 +194,84 @@ async def pull_session(request: Request, session_id: str, actor: str = Depends(_
 async def prepare_session(request: Request, session_id: str, actor: str = Depends(_actor)) -> Any:
     service = _service(request)
     return await _invoke(actor, lambda: service.prepare(actor, session_id))
+
+
+# ----------------------------------------------------------------------------
+# Version-two object transport. Native bytes never cross these endpoints: the
+# CLI PUTs/GETs client-side-encrypted artifacts through short-lived presigned
+# URLs and the server verifies every artifact hash before finalizing.
+# ----------------------------------------------------------------------------
+
+MAX_MANIFEST_BYTES = 4 * 1024 * 1024
+
+
+async def _manifest_body(request: Request) -> dict[str, Any]:
+    content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    if content_type != "application/json":
+        raise HTTPException(415, "Session manifests require application/json.")
+    if request.headers.get("content-encoding", "identity").lower() != "identity":
+        raise HTTPException(415, "Encoded session manifest bodies are not supported.")
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > MAX_MANIFEST_BYTES:
+            raise HTTPException(413, "Session manifest body is too large.")
+        body.extend(chunk)
+    return _decode_snapshot_body(body)
+
+
+def _index(value: str) -> int:
+    if not value.isdecimal() or len(value) > 4:
+        raise HTTPException(404, "Artifact not found.")
+    return int(value)
+
+
+@employee_sessions_router.post("/v2/uploads")
+async def begin_object_upload(request: Request, actor: str = Depends(_actor)) -> Any:
+    service = _service(request)
+    raw = await _manifest_body(request)
+    return await _invoke(actor, lambda: service.begin_upload(actor, raw))
+
+
+@employee_sessions_router.post("/v2/uploads/{upload_id}/artifacts/{index}/presign")
+async def presign_object_upload(
+    request: Request, upload_id: str, index: str, actor: str = Depends(_actor)
+) -> Any:
+    service = _service(request)
+    position = _index(index)
+    return await _invoke(actor, lambda: service.presign_artifact_upload(actor, upload_id, position))
+
+
+@employee_sessions_router.post("/v2/uploads/{upload_id}/artifacts/{index}/complete")
+async def complete_object_upload(
+    request: Request, upload_id: str, index: str, actor: str = Depends(_actor)
+) -> Any:
+    service = _service(request)
+    position = _index(index)
+    return await _invoke(actor, lambda: service.complete_artifact(actor, upload_id, position))
+
+
+@employee_sessions_router.post("/v2/uploads/{upload_id}/finalize", response_model=SessionRecord)
+async def finalize_object_upload(
+    request: Request, upload_id: str, actor: str = Depends(_actor)
+) -> Any:
+    service = _service(request)
+    return await _invoke(actor, lambda: service.finalize_upload(actor, upload_id))
+
+
+@employee_sessions_router.post("/v2/{session_id}/pull")
+async def pull_session_objects(
+    request: Request, session_id: str, actor: str = Depends(_actor)
+) -> Any:
+    service = _service(request)
+    return await _invoke(actor, lambda: service.pull_objects(actor, session_id))
+
+
+@employee_sessions_router.post("/v2/{session_id}/artifacts/{index}/download")
+async def presign_object_download(
+    request: Request, session_id: str, index: str, actor: str = Depends(_actor)
+) -> Any:
+    service = _service(request)
+    position = _index(index)
+    return await _invoke(
+        actor, lambda: service.presign_artifact_download(actor, session_id, position)
+    )

@@ -1,4 +1,11 @@
-"""Pinned Codex source-policy admission, including scanning excluded records."""
+"""Pinned Codex source-policy admission, including scanning excluded records.
+
+Unknown keys are ACCEPTED (founder decision, 2026-10-10): Codex adds turn_context
+fields between releases and rejecting them omitted whole sessions as
+``unsupported_schema``. Known keys keep their type checks, and every value,
+including unknown ones, still passes the structural ``_scan_native`` safety scan
+(hooks/MCP/env/execution policy/backups). The record itself is never uploaded.
+"""
 
 from __future__ import annotations
 
@@ -6,6 +13,7 @@ from typing import Any
 
 from neura.sessions.security import SnapshotError, _scan_native
 
+# Known turn_context keys (documentation; unknown keys are accepted and scanned).
 _CODEX_CONTEXT_KEYS = {
     "turn_id",
     "root_turn_id",
@@ -48,13 +56,7 @@ def _codex_context(row: dict[str, Any]) -> None:
     # openai/codex 979011409d, rollout/src/recorder.rs load_rollout_items:
     # independent SessionMeta + ResponseItem history loads without TurnContext.
     payload = row.get("payload")
-    if (
-        not isinstance(payload, dict)
-        or not isinstance(row.get("timestamp"), str)
-        or set(row) - {"type", "timestamp", "payload"}
-    ):
-        raise SnapshotError("unsupported_schema")
-    if set(payload) - _CODEX_CONTEXT_KEYS:
+    if not isinstance(payload, dict) or not isinstance(row.get("timestamp"), str):
         raise SnapshotError("unsupported_schema")
     if (
         not isinstance(payload.get("cwd"), str)
@@ -70,13 +72,6 @@ def _codex_context(row: dict[str, Any]) -> None:
         raise SnapshotError("unsupported_schema")
     sandbox = payload["sandbox_policy"]
     sandbox_type = sandbox["type"]
-    allowed = {"type"}
-    if sandbox_type != "danger-full-access":
-        allowed.add("network_access")
-    if sandbox_type == "workspace-write":
-        allowed.update({"writable_roots", "exclude_tmpdir_env_var", "exclude_slash_tmp"})
-    if set(sandbox) - allowed:
-        raise SnapshotError("unsupported_schema")
     for key in ("exclude_tmpdir_env_var", "exclude_slash_tmp"):
         if key in sandbox and type(sandbox[key]) is not bool:
             raise SnapshotError("unsupported_schema")
@@ -106,28 +101,24 @@ def _codex_context(row: dict[str, Any]) -> None:
             "external",
         }:
             raise SnapshotError("unsupported_schema")
-        keys = {"type"}
-        if profile["type"] != "disabled":
-            keys.add("network")
-            if profile.get("network") not in {"enabled", "restricted"}:
-                raise SnapshotError("unsupported_schema")
+        if profile["type"] != "disabled" and profile.get("network") not in {
+            "enabled",
+            "restricted",
+        }:
+            raise SnapshotError("unsupported_schema")
         if profile["type"] == "managed":
-            keys.add("file_system")
             system = profile.get("file_system")
             if not isinstance(system, dict) or system.get("type") not in {
                 "restricted",
                 "unrestricted",
             }:
                 raise SnapshotError("unsupported_schema")
-            system_keys = {"type"}
             if system["type"] == "restricted":
-                system_keys.update({"entries", "glob_scan_max_depth"})
                 if not isinstance(system.get("entries"), list):
                     raise SnapshotError("unsupported_schema")
                 for entry in system["entries"]:
                     if (
                         not isinstance(entry, dict)
-                        or set(entry) - {"path", "access", "missing_path_behavior"}
                         or not isinstance(entry.get("path"), (str, dict))
                         or entry.get("access") not in {"read", "write", "deny"}
                         or entry.get("missing_path_behavior") not in {None, "skip"}
@@ -136,10 +127,6 @@ def _codex_context(row: dict[str, Any]) -> None:
                 depth = system.get("glob_scan_max_depth")
                 if depth is not None and (type(depth) is not int or depth <= 0):
                     raise SnapshotError("unsupported_schema")
-            if set(system) - system_keys:
-                raise SnapshotError("unsupported_schema")
-        if set(profile) - keys:
-            raise SnapshotError("unsupported_schema")
     for key in (
         "active_permission_profile",
         "network",
@@ -154,7 +141,9 @@ def _codex_context(row: dict[str, Any]) -> None:
     ):
         raise SnapshotError("unsupported_schema")
     for key, value in payload.items():
-        # Scan even excluded policy contents for secrets/unsafe embedded dependencies.
+        # Scan even excluded policy contents and UNKNOWN keys for unsafe embedded state.
         # Exempt only these OUTER policy names, not hooks/config/auth or nested policies.
         _scan_native(value if key in _CODEX_EXCLUDED_POLICIES else {key: value})
-    _scan_native({"timestamp": row.get("timestamp")})
+    for key, value in row.items():
+        if key != "payload":
+            _scan_native({key: value})

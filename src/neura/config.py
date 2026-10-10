@@ -356,6 +356,9 @@ class Settings(BaseSettings):
     CODEX_TOKEN_ENCRYPTION_KEY: str = ""  # Fernet key for encrypting ChatGPT JWTs
 
     SESSION_STATE_ENCRYPTION_KEY: str = ""
+    # Optional dedicated bucket for version-two native-session ciphertext objects;
+    # empty reuses R2_BUCKET under the employee-sessions/ prefix.
+    SESSION_STATE_BUCKET: str = ""
 
     # Devin
     DEVIN_TOKEN_ENCRYPTION_KEY: str = ""  # Fernet key for encrypting Devin API keys

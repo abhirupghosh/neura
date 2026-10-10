@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 
 import aioboto3
@@ -234,6 +235,44 @@ class S3Storage:
                 ExpiresIn=expires_in,
                 HttpMethod="PUT",
             )
+
+    async def presign_put_exact(
+        self,
+        storage_key: str,
+        expires_in: int,
+        *,
+        content_length: int,
+        content_type: str = "application/octet-stream",
+    ) -> str:
+        """Mint a PUT URL whose signature covers an exact ``Content-Length``.
+
+        Unlike :meth:`presign_put`, the signed length means the store rejects any
+        body of a different size, which bounds what a leaked URL can write.
+        """
+        if content_length < 0:
+            raise ValueError("content_length must be >= 0")
+        async with self._client() as s3:
+            return await s3.generate_presigned_url(
+                "put_object",
+                Params={
+                    "Bucket": self._bucket,
+                    "Key": storage_key,
+                    "ContentType": content_type,
+                    "ContentLength": int(content_length),
+                },
+                ExpiresIn=expires_in,
+                HttpMethod="PUT",
+            )
+
+    async def iter_object(
+        self, storage_key: str, *, chunk_size: int = 1024 * 1024
+    ) -> AsyncIterator[bytes]:
+        """Stream an object's bytes without buffering the whole body."""
+        async with self._client() as s3:
+            response = await s3.get_object(Bucket=self._bucket, Key=storage_key)
+            async with response["Body"] as stream:
+                while chunk := await stream.read(chunk_size):
+                    yield chunk
 
     async def presign_post(
         self,

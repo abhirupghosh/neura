@@ -28,6 +28,7 @@ from neura.sessions.client import (
     SessionClient,
     SessionClientError,
     quiet_transport_logs,
+    validate_native_files,
     validate_native_snapshot,
 )
 from neura.sessions.models import LaunchPlan, SessionSnapshot
@@ -121,7 +122,13 @@ def _capability(module: str, name: str) -> Callable[..., Any]:
         raise SessionClientError("capability_unavailable") from None
 
 
-def _warn(snapshot: SessionSnapshot) -> None:
+def _metadata(snapshot: Any) -> Any:
+    """Inline snapshots carry metadata directly; spooled (version-two) ones in .manifest."""
+    return getattr(snapshot, "manifest", snapshot)
+
+
+def _warn(snapshot: Any) -> None:
+    snapshot = _metadata(snapshot)
     print(_WARNING, file=sys.stderr)
     if snapshot.provider == "devin":
         print(
@@ -156,17 +163,32 @@ def _native_destination(path: Path | None) -> Path:
     return path
 
 
-def _prepare_local(snapshot: SessionSnapshot, args: argparse.Namespace) -> LaunchPlan:
-    snapshot = validate_native_snapshot(snapshot)
-    importer = _capability("neura.sessions.providers", "import_native_snapshot")
+def _prepare_local(snapshot: Any, args: argparse.Namespace) -> LaunchPlan:
+    if isinstance(snapshot, SessionSnapshot):
+        snapshot = validate_native_snapshot(snapshot)
+        importer = _capability("neura.sessions.providers", "import_native_snapshot")
+
+        def restore(**options: Any) -> Any:
+            return importer(snapshot, **options)
+
+    else:
+        files = snapshot.files
+        validate_native_files(snapshot.manifest, files)
+        importer = _capability("neura.sessions.providers", "import_native_files")
+        manifest = snapshot.manifest
+
+        def restore(**options: Any) -> Any:
+            return importer(manifest, files, **options)
+
+        snapshot = manifest
     if snapshot.provider == "devin":
-        plan = importer(snapshot, workspace=Path.cwd())
+        plan = restore(workspace=Path.cwd())
     else:
         if args.repo is None or args.workspace is None or snapshot.git is None:
             raise SessionClientError("invalid_arguments")
         root = _native_destination(args.native_root)
         workspace = prepare_worktree(args.repo, args.workspace, snapshot.git)
-        plan = importer(snapshot, provider_home=root, workspace=workspace)
+        plan = restore(provider_home=root, workspace=workspace)
     try:
         plan = LaunchPlan.model_validate(plan.model_dump())
     except (ValueError, AttributeError):
@@ -191,7 +213,8 @@ def _prepare_local(snapshot: SessionSnapshot, args: argparse.Namespace) -> Launc
     return plan
 
 
-def _launch(snapshot: SessionSnapshot, plan: LaunchPlan, *, confirmed: bool = False) -> int:
+def _launch(snapshot: Any, plan: LaunchPlan, *, confirmed: bool = False) -> int:
+    snapshot = _metadata(snapshot)
     if not confirmed:
         raise SessionClientError("confirmation_required")
     environment = {name: value for name, value in os.environ.items() if name in _LOCAL_ENV}
@@ -241,7 +264,7 @@ def _check_provider_version(provider: str, environment: dict[str, str]) -> None:
         raise SessionClientError("launch_failed") from None
 
 
-def _upload(client: SessionClient, snapshot: SessionSnapshot) -> None:
+def _upload(client: SessionClient, snapshot: Any) -> None:
     for attempt in range(MAX_UPLOAD_ATTEMPTS):
         try:
             client.upload_snapshot(snapshot)
@@ -282,14 +305,17 @@ def _poll(
     staged = set(seen)
     try:
         options = {"cache": cache} if cache is not None else {}
-        snapshots = iter(capture(on_gap=on_gap, seen=staged, **options))
+        # Version-two capture keeps native bytes in a private local spool; each spool
+        # is deleted when the iterator advances, so upload happens before next().
+        snapshots = iter(capture(on_gap=on_gap, seen=staged, spooled=True, **options))
         for _ in range(MAX_CAPTURES_PER_POLL):
             try:
                 snapshot = next(snapshots)
             except StopIteration:
                 break
             try:
-                snapshot = validate_snapshot(snapshot)
+                if isinstance(snapshot, SessionSnapshot):
+                    snapshot = validate_snapshot(snapshot)
                 content_id = fingerprint(snapshot)
                 if (
                     not isinstance(content_id, str)
@@ -378,11 +404,17 @@ def run_sessions_command(args: argparse.Namespace) -> int:
             else:
                 record = client.show_session(args.session_id)
             snapshot = client.pull_snapshot(record)
-            _warn(snapshot)
-            if command == "continue":
-                _confirm(args)
-            client.prepare_continuation(record)
-            plan = _prepare_local(snapshot, args)
+            try:
+                _warn(snapshot)
+                if command == "continue":
+                    _confirm(args)
+                client.prepare_continuation(record)
+                plan = _prepare_local(snapshot, args)
+            finally:
+                # Restored native files were copied into the new isolated home.
+                close = getattr(snapshot, "close", None)
+                if callable(close):
+                    close()
             if command == "pull":
                 print(
                     json.dumps(

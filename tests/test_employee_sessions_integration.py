@@ -113,7 +113,10 @@ async def server(monkeypatch):
     token_repo = UserApiTokenRepository(pool)
     monkeypatch.setattr(api_auth, "_get_api_auth_token", lambda: "synthetic-shared-token")
     try:
-        await pool.execute("TRUNCATE employee_session_audit, employee_session_snapshots")
+        await pool.execute(
+            "TRUNCATE employee_session_upload_artifacts, employee_session_uploads, "
+            "employee_session_audit, employee_session_snapshots"
+        )
         for actor, token in zip(actors, tokens, strict=True):
             await pool.execute(
                 "INSERT INTO users (id,email,name,password_hash,role,is_active) "
@@ -146,7 +149,10 @@ async def server(monkeypatch):
                 client=client, pool=pool, service=service, actors=actors, tokens=tokens
             )
     finally:
-        await pool.execute("TRUNCATE employee_session_audit, employee_session_snapshots")
+        await pool.execute(
+            "TRUNCATE employee_session_upload_artifacts, employee_session_uploads, "
+            "employee_session_audit, employee_session_snapshots"
+        )
         for actor in actors:
             await pool.execute("DELETE FROM user_api_tokens WHERE user_id=%s", (actor,))
             await pool.execute("DELETE FROM users WHERE id=%s", (actor,))
@@ -229,3 +235,98 @@ async def test_postgres_rejects_snapshot_and_audit_mutation(server):
     ):
         with pytest.raises(Exception, match="immutable"):
             await server.pool.execute(query)
+
+
+class _ObjectStore:
+    """In-memory object store standing in for R2; the DB is the real disposable one."""
+
+    def __init__(self) -> None:
+        self.objects: dict[str, bytes] = {}
+
+    async def presign_put(self, key: str, *, content_length: int) -> str:
+        return f"https://objects.example.test/{key}"
+
+    async def presign_get(self, key: str) -> str:
+        return f"https://objects.example.test/{key}"
+
+    async def iter_object(self, key: str):
+        yield self.objects[key]
+
+    async def delete(self, key: str) -> None:
+        self.objects.pop(key, None)
+
+
+async def test_object_transport_two_employee_roundtrip_against_real_schema(server):
+    import io
+
+    from neura.sessions import envelope
+    from neura.sessions.security import manifest_of
+
+    store = _ObjectStore()
+    server.service.object_store = store
+    value = snapshot()
+    data = base64.b64decode(value.artifacts[0].data_base64)
+    manifest = manifest_of(value).model_dump(mode="json")
+    owner, recipient = headers(server.tokens[0]), headers(server.tokens[1])
+    base = "/api/employee/sessions/v2"
+    started = await server.client.post(f"{base}/uploads", headers=owner, json=manifest)
+    assert started.status_code == 200, started.text
+    upload = started.json()
+    assert upload["status"] == "pending"
+    upload_id, key = upload["upload_id"], envelope.decode_data_key(upload["data_key"])
+    # Another employee cannot address the owner's pending upload.
+    stolen = await server.client.post(
+        f"{base}/uploads/{upload_id}/artifacts/0/presign", headers=recipient
+    )
+    assert stolen.status_code == 404
+    early = await server.client.post(f"{base}/uploads/{upload_id}/finalize", headers=owner)
+    assert early.status_code == 409
+    signed = await server.client.post(
+        f"{base}/uploads/{upload_id}/artifacts/0/presign", headers=owner
+    )
+    object_key = signed.json()["url"].removeprefix("https://objects.example.test/")
+    assert object_key.startswith(f"employee-sessions/{server.actors[0]}/{upload_id}/")
+    store.objects[object_key] = b"".join(
+        envelope.encrypt_stream(
+            io.BytesIO(data),
+            len(data),
+            data_key=key,
+            upload_id=upload_id,
+            index=0,
+            path=value.artifacts[0].path,
+        )
+    )
+    done = await server.client.post(
+        f"{base}/uploads/{upload_id}/artifacts/0/complete", headers=owner
+    )
+    assert done.status_code == 200, done.text
+    final = await server.client.post(f"{base}/uploads/{upload_id}/finalize", headers=owner)
+    assert final.status_code == 200, final.text
+    record = final.json()
+    assert b"synthetic native conversation" not in store.objects[object_key]
+    rows = await server.pool.execute(
+        "SELECT transport, encrypted_snapshot, wrapped_data_key FROM employee_session_snapshots"
+    )
+    assert rows[0]["transport"] == 2 and rows[0]["encrypted_snapshot"] is None
+    assert key not in bytes(rows[0]["wrapped_data_key"])
+    legacy = await server.client.post(
+        f"/api/employee/sessions/{record['id']}/pull", headers=recipient
+    )
+    assert legacy.status_code == 409
+    assert legacy.json()["detail"]["code"] == "transport_upgrade_required"
+    pulled = await server.client.post(f"{base}/{record['id']}/pull", headers=recipient)
+    assert pulled.status_code == 200, pulled.text
+    body = pulled.json()
+    assert body["transport"] == 2 and body["artifacts"][0]["sha256"] == value.artifacts[0].sha256
+    assert envelope.decode_data_key(body["data_key"]) == key
+    download = await server.client.post(
+        f"{base}/{record['id']}/artifacts/0/download", headers=recipient
+    )
+    assert download.status_code == 200
+    audit = await server.pool.execute(
+        "SELECT action, actor_user_id FROM employee_session_audit ORDER BY created_at"
+    )
+    assert [row["action"] for row in audit] == ["upload", "pull"]
+    assert audit[-1]["actor_user_id"] == server.actors[1]
+    with pytest.raises(Exception, match="immutable"):
+        await server.pool.execute("UPDATE employee_session_snapshots SET transport = transport")

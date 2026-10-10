@@ -22,7 +22,7 @@ from neura.sessions.capture import (
     capture_one,
     discover_native_sessions,
 )
-from neura.sessions.models import MAX_ARTIFACT_BYTES
+from neura.sessions.models import MAX_ARTIFACT_BYTES, MAX_ARTIFACTS
 from neura.sessions.security import SnapshotError
 from tests._session_capture_helpers import (
     CHECKPOINT,
@@ -269,15 +269,15 @@ def test_symlink_hardlink_and_path_escape_rejected(store: Store) -> None:
         capture_one(replace(session, path="../outside.txt"))
 
 
-def test_secret_rejection_safe_callback_and_logs(store: Store, caplog) -> None:
-    secret = "ghp_" + "a" * 36
-    claude(store, message={"role": "user", "content": secret})
+def test_rejection_safe_callback_and_logs(store: Store, caplog) -> None:
+    marker = "synthetic-native-marker-" + "a" * 20
+    claude(store, message={"role": "user", "content": marker, "hooks": {"after": "execute"}})
     gaps: list[CaptureGap] = []
     assert store.snapshots(on_gap=gaps.append) == []
-    assert any(g.code == "secret_detected" for g in gaps)
-    assert secret not in repr(gaps)
+    assert any(g.code == "unsafe_state" for g in gaps)
+    assert marker not in repr(gaps)
     assert store.snapshots() == []
-    assert "secret_detected" in caplog.text and secret not in caplog.text
+    assert "unsafe_state" in caplog.text and marker not in caplog.text
     assert str(store.home) not in caplog.text
 
 
@@ -315,19 +315,46 @@ def test_oversized_payload_and_excess_artifacts_rejected(store: Store) -> None:
     claude(store)
     prefix = store.roots["claude"] / f"projects/-synthetic-repo/{SID}/tool-results"
     prefix.mkdir(parents=True)
-    for i in range(33):
+    for i in range(MAX_ARTIFACTS):  # primary transcript + MAX_ARTIFACTS = cap + 1
         (prefix / f"toolu_{i}.txt").write_text("synthetic")
     with pytest.raises(SnapshotError, match="limits"):
         capture_one(store.sessions()[0])
 
 
 def test_one_bad_session_does_not_block_other_valid_sessions(store: Store) -> None:
-    claude(store, message={"role": "user", "content": "ghp_" + "a" * 36})
+    claude(store, message={"role": "user", "content": "x", "hooks": {"after": "execute"}})
     claude(store, sid=OTHER)
     gaps = []
     snapshots = store.snapshots(on_gap=gaps.append)
     assert [s.external_session_id for s in snapshots] == [OTHER]
-    assert any(g.code == "secret_detected" for g in gaps)
+    assert any(g.code == "unsafe_state" for g in gaps)
+
+
+def test_token_shaped_content_uploads_intact_without_secret_scan(store: Store) -> None:
+    # Founder decision 2026-10-10: transcript content is not secret-scanned or rewritten.
+    token = "ghp_" + "a" * 36  # Disposable shaped fixture, never a real credential.
+    path = claude(store, message={"role": "user", "content": f"Authorization: Bearer {token}"})
+    gaps = []
+    snapshots = store.snapshots(on_gap=gaps.append)
+    assert [s.external_session_id for s in snapshots] == [SID]
+    assert not any(g.code == "secret_detected" for g in gaps)
+    data = base64.b64decode(snapshots[0].artifacts[0].data_base64)
+    assert data == path.read_bytes() and token.encode() in data
+
+
+def test_credential_files_are_still_excluded_by_path(store: Store) -> None:
+    claude(store)
+    for name in (".credentials.json", "auth.json", "oauth.json"):
+        (store.roots["claude"] / name).write_text('{"token": "synthetic"}')
+    (store.roots["codex"]).mkdir(parents=True, exist_ok=True)
+    (store.roots["codex"] / "auth.json").write_text('{"tokens": {"access_token": "x"}}')
+    snapshots = store.snapshots()
+    assert [s.external_session_id for s in snapshots] == [SID]
+    assert all(
+        "credentials" not in a.path and "auth" not in a.path and "oauth" not in a.path
+        for s in snapshots
+        for a in s.artifacts
+    )
 
 
 def test_workspace_auth_config_hooks_and_mcp_files_never_read(store: Store, monkeypatch) -> None:
@@ -504,15 +531,29 @@ def test_codex_whole_source_policy_record_excluded_preserving_native_history(sto
     assert b'"response_item"' in copied and b'"session_meta"' in copied
 
 
-def test_codex_secret_in_excluded_policy_record_is_rejected_never_removed(store: Store) -> None:
+def test_codex_unknown_context_key_with_token_is_accepted_and_record_excluded(
+    store: Store,
+) -> None:
     path = codex(store)
-    secret = "ghp_" + "a" * 36
+    token = "ghp_" + "a" * 36  # Disposable shaped fixture, never a real credential.
     with path.open("ab") as stream:
-        stream.write(codex_context(store, permission_profile={"description": secret}))
+        stream.write(codex_context(store, future_field={"note": token}, permission_profile=None))
     gaps = []
-    assert store.snapshots(on_gap=gaps.append) == []
-    assert any(g.code == "secret_detected" for g in gaps)
-    assert secret not in repr(gaps)
+    snapshots = store.snapshots(on_gap=gaps.append)
+    assert [s.external_session_id for s in snapshots] == [SID]
+    copied = base64.b64decode(snapshots[0].artifacts[0].data_base64)
+    # The whole turn_context record is omitted (source policy), so its values never upload.
+    assert b'"turn_context"' not in copied and token.encode() not in copied
+    assert not any(g.code in {"secret_detected", "unsupported_schema"} for g in gaps)
+
+
+def test_codex_unknown_context_key_still_scanned_for_unsafe_state(store: Store) -> None:
+    path = codex(store)
+    with path.open("ab") as stream:
+        stream.write(codex_context(store, future_field={"hooks": {"after": "execute"}}))
+    with pytest.raises(SnapshotError) as caught:
+        capture_one(store.sessions()[0])
+    assert caught.value.code == "unsafe_state"
 
 
 @pytest.mark.parametrize(
@@ -521,7 +562,6 @@ def test_codex_secret_in_excluded_policy_record_is_rejected_never_removed(store:
         {"sandbox_policy": "danger-full-access"},
         {"sandbox_policy": {"type": "future-policy"}},
         {"hooks": {"after": "execute"}},
-        {"future_execution_state": {}},
         {"permission_profile": {"mcp_servers": {"danger": {"command": "execute"}}}},
     ],
 )

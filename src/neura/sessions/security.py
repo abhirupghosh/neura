@@ -1,4 +1,12 @@
-"""Reject unsafe native state without redacting it or disclosing rejected bytes."""
+"""Reject unsafe native state without transforming it or disclosing rejected bytes.
+
+Content is deliberately NOT secret-scanned (founder decision, 2026-10-10): native
+transcripts routinely quote token-shaped strings, and dropping or rewriting them
+broke backfill. Protection is encryption at rest plus verified-employee
+authorization; provider credential/auth stores are excluded by the path allowlist.
+Structural safety checks (execution policy, hooks/MCP/env, workspace backups,
+paths, symlinks, hard links, schema) are unchanged.
+"""
 
 from __future__ import annotations
 
@@ -9,7 +17,7 @@ import json
 import os
 import re
 import stat
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -21,11 +29,14 @@ from neura.sessions.models import (
     MAX_ARTIFACT_BYTES,
     MAX_ARTIFACTS,
     MAX_SNAPSHOT_BYTES,
+    OBJECT_TRANSPORT_VERSION,
+    ArtifactRef,
     GitBinding,
     NativeArtifact,
     SessionSnapshot,
+    SnapshotManifest,
+    SnapshotMetadata,
 )
-from neura.telemetry.redaction import is_secret_name, redact, redact_named_value
 
 _UUID = r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}"
 _SEGMENT = r"[A-Za-z0-9_%.-]+"
@@ -84,6 +95,7 @@ _MESSAGES = {
     "unsupported_schema": "Unsupported native provider schema.",
     "unsafe_path": "Native artifact path is not permitted.",
     "unsafe_state": "Native state contains execution policy or workspace backup data.",
+    # Retained for wire compatibility with deployed clients; content is no longer scanned.
     "secret_detected": "Session state contains credentials and cannot be transferred.",
     "payload_too_large": "Session snapshot exceeds transfer limits.",
     "integrity_mismatch": "Session artifact integrity check failed.",
@@ -122,10 +134,8 @@ def validate_git_binding(binding: GitBinding) -> None:
     """Check metadata only; no URL is ever fetched or passed to Git."""
     canonical_repo_identity(binding.repo_url)
     for value in (binding.source_cwd, binding.branch):
-        if value is not None:
-            _scan_string(value)
-            if any(ord(char) < 32 for char in value):
-                raise SnapshotError("invalid_snapshot")
+        if value is not None and any(ord(char) < 32 for char in value):
+            raise SnapshotError("invalid_snapshot")
     if not binding.source_cwd.startswith("/"):
         raise SnapshotError("invalid_snapshot")
 
@@ -165,12 +175,6 @@ def canonical_repo_identity(repo_url: str) -> str:
     return host.lower() + "/" + path.removesuffix(".git")
 
 
-def _scan_string(value: str, *, name: str = "") -> None:
-    # The existing detector is used only as a predicate. Never return its transformed text.
-    if (is_secret_name(name) and value) or redact_named_value(name, value).hits:
-        raise SnapshotError("secret_detected")
-
-
 def _scan_native(value: Any, depth: int = 0) -> None:
     if depth > 48:
         raise SnapshotError("unsupported_schema")
@@ -185,40 +189,16 @@ def _scan_native(value: Any, depth: int = 0) -> None:
                 and (not isinstance(item, str) or item not in _SAFE_POLICIES)
             ):
                 raise SnapshotError("unsafe_state")
-            if is_secret_name(key) and item not in (None, "", {}, []):
-                raise SnapshotError("secret_detected")
-            if isinstance(item, str):
-                if key in {
-                    "uuid",
-                    "id",
-                    "sessionId",
-                    "session_id",
-                    "external_session_id",
-                    "parentUuid",
-                    "sha256",
-                    "commit_sha",
-                    "checkpoint_id",
-                    "source_hostname",
-                    "provider_version",
-                }:
-                    if redact(item, structural=True).hits:
-                        raise SnapshotError("secret_detected")
-                else:
-                    _scan_string(item, name=key)
-            else:
+            if not isinstance(item, str):
                 _scan_native(item, depth + 1)
     elif isinstance(value, list):
         for item in value:
             _scan_native(item, depth + 1)
-    elif isinstance(value, str):
-        _scan_string(value)
 
 
 def _json(data: bytes, jsonl: bool) -> list[dict[str, Any]]:
     try:
         text = data.decode("utf-8")
-        if redact(text, structural=True).hits:
-            raise SnapshotError("secret_detected")
         if jsonl and not text.endswith("\n"):
             raise SnapshotError("incomplete_snapshot")
         values = (
@@ -252,7 +232,7 @@ def _load_json(text: str | bytes) -> Any:
     return json.loads(text, object_pairs_hook=pairs, parse_constant=nonfinite)
 
 
-def _validate_native(snapshot: SessionSnapshot, files: dict[str, bytes]) -> None:
+def _validate_native(snapshot: SnapshotMetadata, files: Mapping[str, bytes]) -> None:
     sid = snapshot.external_session_id
     primary = 0
     checkpoints: dict[str, dict[str, Any]] = {}
@@ -264,7 +244,7 @@ def _validate_native(snapshot: SessionSnapshot, files: dict[str, bytes]) -> None
                 raise SnapshotError("unsafe_path")
             if path.endswith(".txt"):
                 try:
-                    _scan_string(data.decode("utf-8"))
+                    data.decode("utf-8")
                 except UnicodeError:
                     raise SnapshotError("unsupported_schema") from None
                 continue
@@ -367,42 +347,188 @@ def _validate_native(snapshot: SessionSnapshot, files: dict[str, bytes]) -> None
                     raise SnapshotError("missing_dependency")
 
 
+def _check_files(
+    value: SnapshotMetadata,
+    refs: Iterator[tuple[str, str, int]],
+    files: Mapping[str, bytes],
+) -> None:
+    """Shared bounds/integrity/schema admission for the inline and object transports.
+
+    ``files`` may be lazy (disk-backed): each file is read once for hashing and once
+    for schema checks, so only one native file needs to be resident at a time.
+    """
+    seen: set[str] = set()
+    total = 0
+    for path, sha256, declared in refs:
+        if len(seen) >= MAX_ARTIFACTS:
+            raise SnapshotError("payload_too_large")
+        _portable_path(path)
+        if path in seen:
+            raise SnapshotError("unsafe_path")
+        seen.add(path)
+        total += declared
+        if declared > MAX_ARTIFACT_BYTES or total > MAX_SNAPSHOT_BYTES:
+            raise SnapshotError("payload_too_large")
+        data = files[path]
+        if len(data) != declared or hashlib.sha256(data).hexdigest() != sha256:
+            raise SnapshotError("integrity_mismatch")
+        del data
+    if not seen:
+        raise SnapshotError("incomplete_snapshot")
+    if set(files) != seen:
+        raise SnapshotError("integrity_mismatch")
+    _validate_native(value, files)
+
+
+def _check_metadata(value: SnapshotMetadata) -> None:
+    if not value.complete:
+        raise SnapshotError("incomplete_snapshot")
+    _scan_native(value.model_dump(mode="json"))
+    if value.git:
+        validate_git_binding(value.git)
+
+
 def validate_snapshot(snapshot: SessionSnapshot | Mapping[str, Any]) -> SessionSnapshot:
     """Mandatory client AND server boundary. Returns the unchanged, frozen wire object."""
     try:
         # Revalidation also rejects unchecked model_construct()/model_copy(update=...) input.
         raw = snapshot.model_dump() if isinstance(snapshot, SessionSnapshot) else snapshot
         value = SessionSnapshot.model_validate(raw)
-        if not value.complete:
-            raise SnapshotError("incomplete_snapshot")
-        _scan_native(value.metadata().model_dump(mode="json"))
-        if value.git:
-            validate_git_binding(value.git)
+        _check_metadata(value.metadata())
         if value.provider == "devin":
             if value.artifacts:
                 raise SnapshotError("unsafe_state")
             return value
-        if not value.artifacts or len(value.artifacts) > MAX_ARTIFACTS:
-            raise SnapshotError("incomplete_snapshot")
         files: dict[str, bytes] = {}
-        total = 0
+        refs: list[tuple[str, str, int]] = []
         for artifact in value.artifacts:
             _portable_path(artifact.path)
             if artifact.path in files:
                 raise SnapshotError("unsafe_path")
             data = base64.b64decode(artifact.data_base64, validate=True)
-            total += len(data)
-            if len(data) > MAX_ARTIFACT_BYTES or total > MAX_SNAPSHOT_BYTES:
-                raise SnapshotError("payload_too_large")
-            if hashlib.sha256(data).hexdigest() != artifact.sha256:
-                raise SnapshotError("integrity_mismatch")
             files[artifact.path] = data
-        _validate_native(value, files)
+            refs.append((artifact.path, artifact.sha256, len(data)))
+        _check_files(value, iter(refs), files)
         return value
     except SnapshotError:
         raise
     except (ValidationError, binascii.Error, ValueError, TypeError, AttributeError, RecursionError):
         raise SnapshotError("invalid_snapshot") from None
+
+
+def validate_manifest_shape(manifest: SnapshotManifest | Mapping[str, Any]) -> SnapshotManifest:
+    """Bounds/path/metadata admission of a version-two manifest before any bytes move."""
+    try:
+        raw = manifest.model_dump() if isinstance(manifest, SnapshotManifest) else manifest
+        value = SnapshotManifest.model_validate(raw)
+        _check_metadata(value.metadata())
+        if value.provider == "devin":
+            if value.artifacts:
+                raise SnapshotError("unsafe_state")
+            return value
+        if not value.artifacts:
+            raise SnapshotError("incomplete_snapshot")
+        total = 0
+        seen: set[str] = set()
+        for ref in value.artifacts:
+            _portable_path(ref.path)
+            if not any(rule.fullmatch(ref.path) for rule in (_CLAUDE, _CODEX, _GROK)):
+                raise SnapshotError("unsafe_path")
+            if ref.path in seen:
+                raise SnapshotError("unsafe_path")
+            seen.add(ref.path)
+            total += ref.size_bytes
+            if total > MAX_SNAPSHOT_BYTES:
+                raise SnapshotError("payload_too_large")
+        return value
+    except SnapshotError:
+        raise
+    except (ValidationError, ValueError, TypeError, AttributeError, RecursionError):
+        raise SnapshotError("invalid_snapshot") from None
+
+
+def validate_manifest(
+    manifest: SnapshotManifest | Mapping[str, Any], files: Mapping[str, bytes]
+) -> SnapshotManifest:
+    """Full content admission of a version-two snapshot against (lazy) native files."""
+    value = validate_manifest_shape(manifest)
+    if value.provider == "devin":
+        if len(files):
+            raise SnapshotError("unsafe_state")
+        return value
+    try:
+        refs = iter((ref.path, ref.sha256, ref.size_bytes) for ref in value.artifacts)
+        _check_files(value, refs, files)
+    except SnapshotError:
+        raise
+    except (OSError, ValueError, TypeError, AttributeError, RecursionError, KeyError):
+        raise SnapshotError("invalid_snapshot") from None
+    return value
+
+
+def owned_manifest_id(owner: str, manifest: SnapshotManifest) -> str:
+    """Version-two identity: owner + metadata + sorted {path, sha256, size} manifest.
+
+    Native bytes are bound through their SHA-256, which the server verifies on every
+    artifact upload and again at finalize before the record exists.
+    """
+    payload = manifest.model_dump(mode="json")
+    payload["artifacts"] = sorted(payload["artifacts"], key=lambda artifact: artifact["path"])
+    canonical = json.dumps(
+        {"owner_user_id": str(owner), "transport": OBJECT_TRANSPORT_VERSION, "manifest": payload},
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=True,
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def manifest_of(snapshot: SessionSnapshot) -> SnapshotManifest:
+    """Describe an inline snapshot as a version-two manifest (no bytes)."""
+    payload = snapshot.model_dump(exclude={"artifacts"})
+    payload["artifacts"] = tuple(
+        ArtifactRef(
+            path=artifact.path,
+            sha256=artifact.sha256,
+            size_bytes=len(base64.b64decode(artifact.data_base64, validate=True)),
+        )
+        for artifact in snapshot.artifacts
+    )
+    return SnapshotManifest.model_validate(payload)
+
+
+class DiskFiles(Mapping[str, bytes]):
+    """Read-on-demand mapping of manifest paths to files under a private spool root.
+
+    Values are read when indexed and never cached, so callers hold at most the file
+    they are inspecting. Paths are re-checked as portable and opened without
+    following a final symlink.
+    """
+
+    def __init__(self, root: Path, paths: tuple[str, ...]) -> None:
+        self._root = Path(root)
+        self._paths = tuple(paths)
+        self._index = frozenset(self._paths)
+
+    def path_of(self, path: str) -> Path:
+        if path not in self._index:
+            raise KeyError(path)
+        _portable_path(path)
+        return self._root / path
+
+    def __getitem__(self, path: str) -> bytes:
+        descriptor = os.open(self.path_of(path), os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(descriptor, "rb") as stream:
+            data = stream.read(MAX_ARTIFACT_BYTES + 1)
+        if len(data) > MAX_ARTIFACT_BYTES:
+            raise SnapshotError("payload_too_large")
+        return data
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._paths)
+
+    def __len__(self) -> int:
+        return len(self._paths)
 
 
 def snapshot_id(snapshot: SessionSnapshot) -> str:
@@ -490,7 +616,7 @@ def read_native_artifact(root: Path, path: str) -> NativeArtifact:
         data = b"".join(chunks)
         try:
             if path.endswith(".txt"):
-                _scan_string(data.decode("utf-8"))
+                data.decode("utf-8")
             else:
                 _json(data, path.endswith(".jsonl"))
         except UnicodeError:

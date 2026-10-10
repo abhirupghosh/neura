@@ -17,7 +17,7 @@ import os
 import re
 import stat
 import sys
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from contextlib import suppress
 from datetime import datetime
 from pathlib import Path
@@ -26,8 +26,14 @@ from typing import Any
 from urllib.parse import quote, urlsplit
 from uuid import UUID, uuid4
 
-from neura.sessions.models import LaunchPlan, SessionSnapshot
-from neura.sessions.security import SnapshotError, canonical_repo_identity, validate_snapshot
+from neura.sessions.models import LaunchPlan, SessionSnapshot, SnapshotManifest, SnapshotMetadata
+from neura.sessions.security import (
+    SnapshotError,
+    canonical_repo_identity,
+    manifest_of,
+    validate_manifest,
+    validate_snapshot,
+)
 from neura.sessions.workspace import _absolute_path, _git
 
 SUPPORTED_PROVIDER_VERSIONS = MappingProxyType(
@@ -192,7 +198,7 @@ def _no_dependencies(value: object) -> None:
         raise SnapshotError("missing_dependency")
 
 
-def _claude(snapshot: SessionSnapshot, files: dict[str, bytes]) -> None:
+def _claude(snapshot: SnapshotMetadata, files: Mapping[str, bytes]) -> None:
     sid = snapshot.external_session_id
     if len(files) != 1:
         raise SnapshotError("unsupported_schema")
@@ -271,7 +277,7 @@ def _claude(snapshot: SessionSnapshot, files: dict[str, bytes]) -> None:
         raise SnapshotError("incomplete_snapshot")
 
 
-def _codex(snapshot: SessionSnapshot, files: dict[str, bytes]) -> None:
+def _codex(snapshot: SnapshotMetadata, files: Mapping[str, bytes]) -> None:
     if len(files) != 1:
         raise SnapshotError("unsupported_schema")
     rows = _rows(next(iter(files.values())))
@@ -370,7 +376,7 @@ def _codex(snapshot: SessionSnapshot, files: dict[str, bytes]) -> None:
         raise SnapshotError("incomplete_snapshot")
 
 
-def _grok(snapshot: SessionSnapshot, files: dict[str, bytes]) -> None:
+def _grok(snapshot: SnapshotMetadata, files: Mapping[str, bytes]) -> None:
     prefix = next(path.rsplit("/", 1)[0] for path in files if path.endswith("summary.json"))
     if set(files) != {
         f"{prefix}/{name}" for name in ("summary.json", "updates.jsonl", "chat_history.jsonl")
@@ -430,9 +436,36 @@ def _grok(snapshot: SessionSnapshot, files: dict[str, bytes]) -> None:
         raise SnapshotError("incomplete_snapshot")
 
 
+class _Overlay(Mapping[str, bytes]):
+    """Lazy view: renamed native files plus generated local files, read one at a time."""
+
+    def __init__(
+        self,
+        files: Mapping[str, bytes],
+        *,
+        rename: Mapping[str, str] | None = None,
+        extra: Mapping[str, bytes] | None = None,
+    ) -> None:
+        self._files = files
+        self._sources = {(rename or {}).get(path, path): path for path in files}
+        self._extra = dict(extra or {})
+
+    def __getitem__(self, path: str) -> bytes:
+        if path in self._extra:
+            return self._extra[path]
+        return self._files[self._sources[path]]
+
+    def __iter__(self) -> Iterator[str]:
+        yield from (path for path in self._sources if path not in self._extra)
+        yield from self._extra
+
+    def __len__(self) -> int:
+        return len(set(self._sources) | set(self._extra))
+
+
 def _grok_local_files(
-    files: dict[str, bytes], snapshot: SessionSnapshot, workspace: Path, destination: Path
-) -> dict[str, bytes]:
+    files: Mapping[str, bytes], snapshot: SnapshotMetadata, workspace: Path, destination: Path
+) -> Mapping[str, bytes]:
     """Derive only documented local storage/runtime metadata, never transcript text or IDs.
 
     Grok's resolve_local_session() selects the encoded cwd bucket; load_session()
@@ -444,35 +477,49 @@ def _grok_local_files(
         # Hashed cwd buckets need provider .cwd sidecars, outside this supported shape.
         raise SnapshotError("unsupported_schema")
     prefix = f"sessions/{encoded}/{snapshot.external_session_id}"
-    local = {f"{prefix}/{path.rsplit('/', 1)[1]}": data for path, data in files.items()}
-    summary = json.loads(local[f"{prefix}/summary.json"])
+    rename = {path: f"{prefix}/{path.rsplit('/', 1)[1]}" for path in files}
+    source = next(path for path, local in rename.items() if local == f"{prefix}/summary.json")
+    summary = json.loads(files[source])
     summary["info"]["cwd"] = str(workspace)
     summary["git_root_dir"] = str(workspace)
     summary["grok_home"] = str(destination)
     summary["head_commit"] = snapshot.git.commit_sha
     summary["head_branch"] = None
     summary["git_remotes"] = [snapshot.git.repo_url]
-    local[f"{prefix}/summary.json"] = (json.dumps(summary, ensure_ascii=False) + "\n").encode()
-    return local
+    generated = (json.dumps(summary, ensure_ascii=False) + "\n").encode()
+    return _Overlay(files, rename=rename, extra={f"{prefix}/summary.json": generated})
 
 
 def validate_provider_snapshot(snapshot: SessionSnapshot | Mapping[str, Any]) -> SessionSnapshot:
     """Deep, non-mutating format/dependency validation for capture and both trust boundaries."""
     value = validate_snapshot(snapshot)
+    files = {artifact.path: base64.b64decode(artifact.data_base64) for artifact in value.artifacts}
+    _validate_provider(value, files)
+    return value
+
+
+def validate_provider_files(
+    manifest: SnapshotManifest | Mapping[str, Any], files: Mapping[str, bytes]
+) -> SnapshotManifest:
+    """Version-two equivalent of validate_provider_snapshot over lazy, disk-backed files."""
+    value = validate_manifest(manifest, files)
+    _validate_provider(value, files)
+    return value
+
+
+def _validate_provider(value: SnapshotMetadata, files: Mapping[str, bytes]) -> None:
     if value.provider == "devin":
         devin_hosted_target(value.external_session_id)
-        return value
+        return
     if value.provider_version not in SUPPORTED_PROVIDER_VERSIONS[value.provider]:
         raise SnapshotError("unsupported_schema")
     _uuid(value.external_session_id)
-    files = {artifact.path: base64.b64decode(artifact.data_base64) for artifact in value.artifacts}
     try:
         {"claude": _claude, "codex": _codex, "grok": _grok}[value.provider](value, files)
     except (KeyError, TypeError, ValueError, AttributeError, RecursionError) as error:
         if isinstance(error, SnapshotError):
             raise
         raise SnapshotError("unsupported_schema") from None
-    return value
 
 
 def _directory(path: Path, *, create: bool = False) -> int:
@@ -491,7 +538,7 @@ def _directory(path: Path, *, create: bool = False) -> int:
         raise
 
 
-def _restore(destination: Path, files: dict[str, bytes]) -> None:
+def _restore(destination: Path, files: Mapping[str, bytes]) -> None:
     parent = _directory(destination.parent)
     root: int | None = None
     try:
@@ -537,6 +584,18 @@ def import_native_snapshot(
     workspace: Path,
     provider_home: Path | None = None,
 ) -> LaunchPlan:
+    """Inline (version-one) entry point; see import_native_files."""
+    value = validate_provider_snapshot(snapshot)
+    files = {artifact.path: base64.b64decode(artifact.data_base64) for artifact in value.artifacts}
+    return import_native_files(manifest_of(value), files, workspace, provider_home)
+
+
+def import_native_files(
+    manifest: SnapshotManifest | Mapping[str, Any],
+    files: Mapping[str, bytes],
+    workspace: Path,
+    provider_home: Path | None = None,
+) -> LaunchPlan:
     """Restore in a NEW isolated provider home and prepare an explicit native fork.
 
     ``workspace`` must be a clean exact-SHA Git checkout with the matching origin,
@@ -548,7 +607,7 @@ def import_native_snapshot(
     """
     if sys.platform not in {"linux", "darwin"}:
         raise SnapshotError("unsupported_platform")
-    value = validate_provider_snapshot(snapshot)
+    value = validate_provider_files(manifest, files)
     if value.provider == "devin":
         return LaunchPlan(
             argv=(),
@@ -627,12 +686,9 @@ def import_native_snapshot(
             warnings=tuple(warnings),
             source_session_id=sid,
         )
-        files = {
-            artifact.path: base64.b64decode(artifact.data_base64) for artifact in value.artifacts
-        }
         if value.provider == "codex":
             # Native documented cwd choice, generated here, never source configuration.
-            files["config.toml"] = b'[tui]\nresume_cwd = "current"\n'
+            files = _Overlay(files, extra={"config.toml": b'[tui]\nresume_cwd = "current"\n'})
         elif value.provider == "grok":
             files = _grok_local_files(files, value, workspace, destination)
         _restore(destination, files)

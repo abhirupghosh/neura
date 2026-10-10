@@ -315,3 +315,67 @@ async def test_body_decode_limits_and_cancelled_worker_backpressure(monkeypatch)
     finally:
         release.set()
         await asyncio.gather(*tasks, return_exceptions=True)
+
+
+UPLOAD_ID = "33333333-3333-4333-8333-333333333333"
+V2_ROUTES = [
+    ("/v2/uploads", "begin_upload"),
+    (f"/v2/uploads/{UPLOAD_ID}/artifacts/0/presign", "presign_artifact_upload"),
+    (f"/v2/uploads/{UPLOAD_ID}/artifacts/0/complete", "complete_artifact"),
+    (f"/v2/uploads/{UPLOAD_ID}/finalize", "finalize_upload"),
+    (f"/v2/{ROW_ID}/pull", "pull_objects"),
+    (f"/v2/{ROW_ID}/artifacts/0/download", "presign_artifact_download"),
+]
+
+
+@pytest.mark.parametrize("route,method", V2_ROUTES)
+def test_object_transport_routes_reject_shared_token(service, monkeypatch, route, method):
+    response = client(service, monkeypatch, authenticated="shared-fixture").post(
+        BASE + route,
+        json={},
+        headers={"Authorization": "Bearer shared-fixture", "X-User-Id": ACTOR},
+    )
+    assert response.status_code == 403
+    getattr(service, method).assert_not_called()
+
+
+@pytest.mark.parametrize("route,method", V2_ROUTES)
+def test_object_transport_routes_reject_unverified_identity(service, monkeypatch, route, method):
+    response = client(service, monkeypatch, unverified=True).post(BASE + route, json={})
+    assert response.status_code in {401, 403}
+    getattr(service, method).assert_not_called()
+
+
+@pytest.mark.parametrize("route,method", V2_ROUTES)
+def test_object_transport_routes_pass_authenticated_actor(service, monkeypatch, route, method):
+    getattr(service, method).return_value = {"ok": True}
+    if method == "finalize_upload":
+        service.finalize_upload.return_value = record()
+    response = client(service, monkeypatch).post(BASE + route, json={})
+    assert response.status_code == 200
+    assert getattr(service, method).call_args.args[0] == ACTOR
+
+
+def test_object_artifact_index_must_be_decimal(service, monkeypatch):
+    http = client(service, monkeypatch)
+    for bad in ("-1", "x", "99999"):
+        response = http.post(BASE + f"/v2/{ROW_ID}/artifacts/{bad}/download")
+        assert response.status_code in {404, 422}
+    service.presign_artifact_download.assert_not_called()
+
+
+def test_v1_pull_of_object_snapshot_is_explicit_409(service, monkeypatch):
+    service.pull.side_effect = SessionServiceError("transport_upgrade_required")
+    response = client(service, monkeypatch).post(BASE + f"/{ROW_ID}/pull")
+    assert response.status_code == 409
+    assert response.json()["detail"]["code"] == "transport_upgrade_required"
+
+
+def test_manifest_body_is_bounded(service, monkeypatch):
+    response = client(service, monkeypatch).post(
+        BASE + "/v2/uploads",
+        content=b"{" + b" " * (api.MAX_MANIFEST_BYTES + 1) + b"}",
+        headers={"Content-Type": "application/json"},
+    )
+    assert response.status_code == 413
+    service.begin_upload.assert_not_called()
