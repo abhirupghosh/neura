@@ -1258,5 +1258,11 @@ def import_native_files(
             files = _grok_local_files(files, value, workspace, destination)
         _restore(destination, files, executables)
         return plan
+    except SnapshotError:
+        raise
+    except ValueError:
+        # A destination the launch plan cannot express (for example a CODEX_HOME so
+        # long that its launcher path exceeds the plan's argument bound).
+        raise SnapshotError("invalid_workspace") from None
     except OSError:
         raise SnapshotError("unsafe_path") from None

@@ -106,9 +106,10 @@ only). SEV-1 only if objects of finalized snapshots are missing (pulls fail
 2. **Worker configuration.** `pending` rows with `finalize_error = 'encryption_unavailable'`
    mean the worker cannot use `SESSION_STATE_ENCRYPTION_KEY` (missing, invalid, or a
    different value from the API's: compare the `key_fingerprint` of the
-   `native_session.readiness.*` startup events). Cleanup never reclaims these uploads
-   while no snapshot has the same identity, and the owner's next sync resumes them even
-   after expiry. `finalize_unavailable` means the enqueue failed (Redis) or an
+   `native_session.readiness.*` startup events). For 14 days after their expiry,
+   cleanup does not reclaim these uploads while no snapshot has the same identity, and
+   the owner's next sync resumes them even though expired; after that they are ordinary
+   abandoned uploads. `finalize_unavailable` means the enqueue failed (Redis) or an
    unexpected worker error. `object_storage_unavailable` means the worker lacks R2
    credentials or R2 is failing. Fix the worker variables in Infisical (see
    `infisical-railway-sync.md`); clients re-request automatically.

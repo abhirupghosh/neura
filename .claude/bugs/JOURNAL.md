@@ -98,6 +98,16 @@ unattended client consumes:
 
 <!-- New entries go below this line. Keep newest at the top. -->
 
+### BUG-030: Merged native-session branches could stall a session's uploads, pin storage, or hide a high-risk tool grant
+- **Date**: 2026-10-10
+- **File(s)**: `src/neura/sessions/{client,cli,capture,models,providers,repository,service,wire}.py`, `tests/test_session_capture_cache.py`, `tests/test_native_session_streaming_finalize.py`, `tests/test_employee_sessions_integration.py`, `tests/test_session_models.py`, `tests/test_session_capture_zstd.py`, `tests/test_codex_launcher.py`, `tests/test_session_providers.py`
+- **Root cause**: Three branches built in parallel were each correct alone. Together: (1) the BUG-029 dedupe lookup read every record of a session on every new no-repository capture and failed the session for good past 2000 records; (2) key holds (BUG-028) had no age bound, a resumed hold lost its protection on the next routine release, and a hold the API's own key could not unwrap was resumed forever; (3) the tool-grant summary kept the 16 lexicographically smallest grants, so `*`-prefixed padding hid `Bash(...)`, and key-shaped grant NAMES reached plaintext metadata; (4) `capture.py` imported `zstandard` at module top, so a bundle missing the wheel crash-looped the watcher with no counters line; (5) a long CODEX_HOME made the launcher argv exceed the plan bound and raised a raw ValidationError; (6) a missing real `codex` behind the launcher read as `unsupported_schema`.
+- **Fix**: Lookup requires the wire stamp, stops at the newest no-repository record and uploads past 20 pages; key holds end 14 days after expiry, a resumed hold gets a fresh upload TTL, and `begin_upload` drops a hold its key cannot unwrap; grants are retained and labeled by risk tier (built-in high-risk, then MCP/wildcard/unrecognized, then the rest) and key-shaped names become `<unrecognized grant>`; lazy `zstandard` import (missing_dependency gap) and capability lookup inside the poll's try; plan ValueError maps to `invalid_workspace`; launcher refusal maps to `launch_failed`.
+- **Lesson**: When parallel branches meet, review the seams, not the branches: a lookup cost that is fine for one capture is a stall for a session that captures every poll, and a retention exemption needs both an age bound and a check that the condition it waits for can still happen. A bounded summary of attacker-influenced input must rank by risk, never by an order the attacker controls.
+- **Triggered by**: Round-two correctness, security and reliability reviews of abhirupghosh/neura#444 (merged diff 516edd76..HEAD).
+- **Tags**: sessions, merge, dedupe, cleanup, key-hold, tool-grants, zstd, launcher
+- **Issue**: No linked issue (review feedback on draft PR abhirupghosh/neura#444)
+
 ### BUG-029: A deleted checkout made backfill re-upload a Git-bound session without its binding
 - **Date**: 2026-10-10
 - **File(s)**: `src/neura/sessions/{client,cli}.py`, `tests/test_session_capture_cache.py`, `docs/projects/034-employee-native-session-handoff/spec.md`

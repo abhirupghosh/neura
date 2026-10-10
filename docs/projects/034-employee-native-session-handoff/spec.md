@@ -45,6 +45,13 @@ changelog:
 - date: '2026-10-10'
   author: claude
   change_type: updated
+  summary: 'Round-two review fixes: the no-repository dedupe lookup requires a wire-2 server, stops at the session''s newest no-repository record and uploads past its page bound; key holds last at most 14 days past expiry, a resumed one gets a fresh TTL, and a hold the API key cannot unwrap is dropped; tool-grant summaries keep high-risk grants first and drop key-shaped names; zstandard is imported lazily; an over-long CODEX_HOME is a constant error.'
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-10-10'
+  author: claude
+  change_type: updated
   summary: 'Carried Claude skill/command tool grants are summarized into metadata.tool_grants (bounded, normalized, secret-looking patterns omitted), recomputed and required at both trust boundaries and labeled TOOL GRANTS on every surface; a no-repository capture whose exact native content an earlier Git-bound snapshot already holds is skipped as already_captured_with_repository, while grown history uploads as workspace none.'
   content_changed: true
   reviewers: []
@@ -252,6 +259,12 @@ Flow, all under the same verified-employee personal-token authorization:
    the upload expired so cleanup reclaims it); storage or worker-configuration trouble
    (including a worker whose root key cannot unwrap the server-wrapped data key)
    releases the claim back to `pending` with `retry_code`, and the client asks again.
+   A release for a worker key problem (`encryption_unavailable`) is a key hold: cleanup
+   keeps the upload, and the owner can resume it past expiry, for up to 14 days after
+   expiry (then it is an ordinary abandoned upload). A resumed key-held upload gets a fresh
+   24 h TTL. Before resuming one, the API checks that its own root key unwraps the data key;
+   if not (the keys were aligned to the worker's value), no key ever will, so the hold is
+   dropped (expired, reclaimable) and a fresh upload starts.
    The CLI polls with backoff (1 s doubling to 15 s) until a deadline of
    300 s + 1 s per MiB (512 MiB is about 13.5 minutes), at most 3 requests; on
    `finalize_timeout` the next run's `v2/uploads` returns `{"status":"finalizing"}` for
@@ -499,10 +512,14 @@ do not advertise a summary/new prompt or an incomplete snapshot as a full native
   recorded plus its pattern only when the pattern is at most 64 printable ASCII characters
   with no token-shaped run (24+ of `[A-Za-z0-9_+=-]`) and no credential word (token, secret,
   password, api key, bearer, authorization, credential, private key, cookie, signature);
-  otherwise the pattern is shown as `<omitted>`, and an entry with no recognizable tool name
-  as `<unrecognized grant>`. The 16 lexicographically smallest distinct entries are kept,
-  with `truncated` set when more exist, so the result depends only on the set of grants,
-  never on file or record order. Metadata is stored unencrypted for listing, which is why
+  otherwise the pattern is shown as `<omitted>`, and an entry with no recognizable tool name,
+  or a name with a key-shaped segment (20+ mixed letters and digits), as
+  `<unrecognized grant>`. The 16 most important distinct entries are kept (first `Bash`,
+  `Edit`, `MultiEdit`, `NotebookEdit`, `Write`, `WebFetch`, `WebSearch`; then `mcp__*`,
+  wildcard and unrecognized entries; then the rest; text breaks ties), with `truncated` set when more
+  exist, so the result depends only on the set of grants, never on file or record order,
+  and padding a transcript with harmless grants cannot hide a high-risk one. The label
+  lists high-risk grants first. Metadata is stored unencrypted for listing, which is why
   nothing beyond names and short, non-secret-looking patterns enters it. Capture binds the
   summary; the client before upload and the server at finalize (and on the inline path)
   recompute it with `ProviderSessionCheck` and require exactly it: undeclared grants fail
@@ -599,8 +616,12 @@ the 6 MiB inline cap, the bytes). Only a record whose `snapshot_id` is reproduce
 that stored byte-identical native files, matches; the capture is then skipped with the
 non-error reason `already_captured_with_repository`, acknowledged like an upload (so a
 watcher stops re-checking it), and the Git-bound snapshot stays authoritative. The lookup is
-metadata-only (no pull, no write, no native bytes sent); a failed or unbounded lookup fails
-that session for this run rather than risk the duplicate. The CLI has no self-identity
+metadata-only (no pull, no write, no native bytes sent); a failed lookup fails that session
+for this run rather than risk the duplicate. Records list newest first, so the lookup stops
+at the session's first no-repository record (native history only grows, so nothing older can
+hold these bytes; an active no-repository session therefore costs one page per new capture)
+and after 20 pages of 100, where it uploads: a labeled possible duplicate beats a session
+that can never upload again. The CLI has no self-identity
 endpoint, so the match is not filtered by owner; it is bound to the record's own owner
 through the identity hash.
 

@@ -313,6 +313,10 @@ def _check_provider_version(
                 if len(output) > 1024:
                     raise SnapshotError("unsupported_schema")
                 if process.wait(timeout=1.0) != 0:
+                    if executable is not None and executable != provider:
+                        # The Codex launcher refuses (exit 2) when no real codex is on
+                        # PATH: a launch problem, not an unsupported provider version.
+                        raise SessionClientError("launch_failed")
                     raise SnapshotError("unsupported_schema")
                 validator(provider, output.decode("utf-8"), source_version)
             finally:
@@ -338,8 +342,6 @@ def _upload(client: SessionClient, snapshot: Any) -> None:
 def _poll(
     client: SessionClient, seen: set[str], *, watch: bool, cache: Any = None
 ) -> dict[str, int]:
-    capture = _capability("neura.sessions.capture", "capture_all")
-    fingerprint = _capability("neura.sessions.capture", "capture_fingerprint")
     counters = {"uploaded": 0, "skipped": 0, "failed": 0}
 
     def on_gap(gap: Any) -> None:
@@ -364,6 +366,10 @@ def _poll(
 
     staged = set(seen)
     try:
+        # Inside the try: a broken install is one counted failure and the counters
+        # line still prints, so a supervising daemon sees it instead of a crash loop.
+        capture = _capability("neura.sessions.capture", "capture_all")
+        fingerprint = _capability("neura.sessions.capture", "capture_fingerprint")
         options = {"cache": cache} if cache is not None else {}
         # Version-two capture keeps native bytes in a private local spool; each spool
         # is deleted when the iterator advances, so upload happens before next().

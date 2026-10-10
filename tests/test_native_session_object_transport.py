@@ -475,6 +475,20 @@ class FakeRepo:
                 return upload_id
         return None
 
+    async def key_hold(self, owner, upload_id):
+        row = self.uploads.get(upload_id)
+        if row is None or row["owner"] != owner:
+            return None
+        if row["status"] == "pending" and row.get("error") == "encryption_unavailable":
+            return row["wrapped"]
+        return None
+
+    async def drop_key_hold(self, owner, upload_id):
+        row = self.uploads[upload_id]
+        if row["owner"] == owner and await self.key_hold(owner, upload_id) is not None:
+            # Expired and no longer key-held: never resumed again.
+            row.update(error="finalize_unavailable", status="expired")
+
     async def load_finalizing(self, owner, upload_id, *, claim=None):
         row = self.uploads.get(upload_id)
         if row is None or row["owner"] != owner or row["status"] != "finalizing":
@@ -824,6 +838,8 @@ def test_repository_upload_queries_filter_by_owner() -> None:
         "release_finalize",
         "fail_finalize",
         "find_finalizing_upload",
+        "key_hold",
+        "drop_key_hold",
     ):
         source = inspect.getsource(getattr(EmployeeSessionRepository, method))
         assert "owner_user_id = %s" in source, method

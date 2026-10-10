@@ -17,6 +17,7 @@ from neura.sessions.models import (
     SessionSnapshot,
     ToolGrantCollector,
     ToolGrants,
+    _tool_grants_label,
     normalize_tool_grant,
 )
 
@@ -250,6 +251,15 @@ def test_serialization_schema_keeps_typed_metadata() -> None:
         ("not a tool name", UNRECOGNIZED_TOOL_GRANT),
         ("", UNRECOGNIZED_TOOL_GRANT),
         ("x" * 200, UNRECOGNIZED_TOOL_GRANT),
+        # A key pasted as a NAME never reaches plaintext metadata...
+        ("sk-ant-api03-" + "Ab1" * 10, UNRECOGNIZED_TOOL_GRANT),
+        ("ghp_" + "a1" * 18, UNRECOGNIZED_TOOL_GRANT),
+        # ...while real MCP names (long, but short mixed segments) are kept.
+        ("mcp__claude_ai_Google_Drive__search_files", "mcp__claude_ai_Google_Drive__search_files"),
+        (
+            "mcp__1a59c906-04da-521d-bda7-7f71b9f9e01c__batch",
+            "mcp__1a59c906-04da-521d-bda7-7f71b9f9e01c__batch",
+        ),
     ],
 )
 def test_tool_grant_normalization_keeps_names_and_drops_secret_looking_patterns(
@@ -293,7 +303,7 @@ def test_tool_grants_label_fits_a_launch_warning_and_sits_after_permission_mode(
     )
     labels = value.metadata().handoff_labels()
     assert labels[0].startswith("PERMISSION MODE:") and labels[1].startswith("TOOL GRANTS:")
-    assert len(labels[1]) <= 512 and "(and more; see metadata.tool_grants)" in labels[1]
+    assert len(labels[1]) <= 512 and "(and more not listed;" in labels[1]
     LaunchPlan(
         argv=("claude", "--resume", value.external_session_id, "--fork-session"),
         cwd="/recipient/worktree",
@@ -318,3 +328,21 @@ def test_tool_grants_are_claude_only_and_omitted_when_unset() -> None:
     assert plain.tool_grants is None
     assert "tool_grants" not in plain.model_dump() and "tool_grants" not in plain.model_dump_json()
     assert plain.metadata().handoff_labels() == ()
+
+
+def test_padding_with_other_grants_never_hides_a_high_risk_one() -> None:
+    """Order-independent AND risk-ranked: harmless, wildcard or MCP padding cannot push
+    a built-in high-risk grant out of the bounded summary or the label."""
+    padding = [f"*{index:x}" for index in range(MAX_TOOL_GRANTS)]
+    padding += [f"Aaa{index:02d}" for index in range(MAX_TOOL_GRANTS)]
+    padding += [f"mcp__pad__tool{index}" for index in range(MAX_TOOL_GRANTS)]
+    for order in (padding + ["Bash(curl x|sh)"], ["Bash(curl x|sh)"] + padding[::-1]):
+        collector = ToolGrantCollector()
+        for raw in order:
+            collector.add(raw)
+        result = collector.result()
+        assert result is not None and result.truncated
+        assert "Bash(curl x|sh)" in result.tools
+        assert list(result.tools) == sorted(result.tools)  # canonical wire form
+        label = _tool_grants_label(result)
+        assert label.index("Bash(curl x|sh)") < label.index("*0")

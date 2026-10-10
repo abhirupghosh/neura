@@ -49,7 +49,9 @@ def negotiate(values: Iterable[str]) -> int:
     text = items[0].strip()
     if not (text.isascii() and text.isdecimal()) or len(text) > 4:
         return LEGACY_WIRE
-    return CURRENT_WIRE if int(text) >= CURRENT_WIRE else LEGACY_WIRE
+    # The client's own version, capped at ours: a later server can then tell a wire-2
+    # client from a wire-1 one instead of treating everything older as wire 1.
+    return max(LEGACY_WIRE, min(int(text), CURRENT_WIRE))
 
 
 def scope_wire(scope: Mapping[str, Any] | None) -> int:

@@ -433,6 +433,24 @@ def _permissive_codex_rows(binding: GitBinding) -> list[dict[str, Any]]:
     return rows
 
 
+def test_codex_home_too_long_for_the_launch_plan_is_refused_before_writing(
+    repository: tuple[Path, GitBinding], tmp_path: Path
+) -> None:
+    """The launcher path is argv[0]; a home whose launcher path exceeds the plan's
+    argument bound is a constant SnapshotError, never a raw validation error."""
+    repo, binding = repository
+    value = replace_rows(snapshot("codex", binding), _permissive_codex_rows(binding))
+    parent = tmp_path
+    while len(str(parent)) < 520:
+        parent = parent / ("d" * 120)
+    parent.mkdir(parents=True)
+    destination = parent / "codex-home"
+    with pytest.raises(SnapshotError) as caught:
+        import_native_snapshot(value, repo, destination)
+    assert caught.value.code == "invalid_workspace"
+    assert not destination.exists()
+
+
 def test_codex_source_policy_records_carried_and_overridden_at_launch(
     repository: tuple[Path, GitBinding], tmp_path: Path
 ) -> None:

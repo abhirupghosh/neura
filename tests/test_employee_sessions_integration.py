@@ -603,12 +603,24 @@ async def test_key_released_upload_is_kept_and_resumable_until_superseded(server
     assert report.uploads_removed == 1
     assert set(s3.objects) == {artifact_key(owner, held, 0)}
 
+    # Only the owner sees the hold (and its wrapped key, for the API's unwrap check).
+    assert await repo.key_hold(owner, held) is not None
+    assert await repo.key_hold(server.actors[1], held) is None
+    assert await repo.key_hold(owner, other_reason) is None
     # Once the worker key is fixed the owner's next sync resumes it, even past expiry.
     assert await repo.find_finalizing_upload(owner, "7" * 64) == held
     status = await repo.finalize_status(owner, held, domain="abhirupghosh.com")
     assert (status.status, status.error) == ("pending", KEY_RELEASE_CODE)
     claim = await repo.request_finalize(owner, held, domain="abhirupghosh.com")
     assert claim.dispatch is True
+    # The resumed claim gets a fresh upload TTL, not just the lease: one routine
+    # release afterwards must not leave it moments from cleanup.
+    fresh = await server.pool.execute(
+        "SELECT expires_at > CURRENT_TIMESTAMP + interval '23 hours' AS fresh "
+        "FROM employee_session_uploads WHERE id = %s",
+        (held,),
+    )
+    assert fresh[0]["fresh"] is True
     assert (await repo.load_finalizing(owner, held, claim=claim.claim)) is not None
     await repo.release_finalize(owner, held, KEY_RELEASE_CODE, claim=claim.claim)
     await server.pool.execute(
@@ -623,5 +635,66 @@ async def test_key_released_upload_is_kept_and_resumable_until_superseded(server
     await _verify_all(repo, owner, winner)
     await repo.request_finalize(owner, winner, domain="abhirupghosh.com")
     assert await repo.finalize_upload(owner, winner, domain="abhirupghosh.com") is not None
+    report = await clean_abandoned_uploads(repo, NativeObjectStore(s3))  # type: ignore[arg-type]
+    assert report.uploads_removed == 1 and s3.objects == {}
+
+
+async def test_key_released_upload_is_reclaimed_once_the_hold_lapses(server):
+    """An outage, or a key that is never fixed, cannot pin storage forever."""
+    from neura.sessions.cleanup import clean_abandoned_uploads
+    from neura.sessions.object_store import NativeObjectStore, artifact_key
+    from neura.sessions.repository import (
+        KEY_HOLD_DAYS,
+        KEY_RELEASE_CODE,
+        EmployeeSessionRepository,
+    )
+    from tests.test_native_session_cleanup import MemoryS3
+
+    repo = EmployeeSessionRepository(server.pool)
+    owner = server.actors[0]
+    lapsed = await _upload(repo, owner, "6" * 64)
+    await _verify_all(repo, owner, lapsed)
+    claim = await repo.request_finalize(owner, lapsed, domain="abhirupghosh.com")
+    await repo.release_finalize(owner, lapsed, KEY_RELEASE_CODE, claim=claim.claim)
+    await server.pool.execute(
+        "UPDATE employee_session_uploads SET expires_at = CURRENT_TIMESTAMP - "
+        "make_interval(days => %s, hours => 1) WHERE id = %s",
+        (KEY_HOLD_DAYS, lapsed),
+    )
+    # No longer resumable...
+    assert await repo.find_finalizing_upload(owner, "6" * 64) is None
+    # ...and cleanup takes it like any abandoned upload.
+    s3 = MemoryS3()
+    s3.put(artifact_key(owner, lapsed, 0))
+    report = await clean_abandoned_uploads(repo, NativeObjectStore(s3))  # type: ignore[arg-type]
+    assert report.uploads_removed == 1 and s3.objects == {}
+
+
+async def test_dropped_key_hold_is_never_resumed_and_is_reclaimed(server):
+    """A hold no current key can satisfy is released: not resumable, cleaned up."""
+    from neura.sessions.cleanup import clean_abandoned_uploads
+    from neura.sessions.object_store import NativeObjectStore, artifact_key
+    from neura.sessions.repository import KEY_RELEASE_CODE, EmployeeSessionRepository
+    from tests.test_native_session_cleanup import MemoryS3
+
+    repo = EmployeeSessionRepository(server.pool)
+    owner = server.actors[0]
+    upload_id = await _upload(repo, owner, "5" * 64)
+    await _verify_all(repo, owner, upload_id)
+    claim = await repo.request_finalize(owner, upload_id, domain="abhirupghosh.com")
+    await repo.release_finalize(owner, upload_id, KEY_RELEASE_CODE, claim=claim.claim)
+    assert await repo.find_finalizing_upload(owner, "5" * 64) == upload_id
+    await repo.drop_key_hold(server.actors[1], upload_id)  # another owner: no effect
+    assert await repo.key_hold(owner, upload_id) is not None
+    await repo.drop_key_hold(owner, upload_id)
+    assert await repo.key_hold(owner, upload_id) is None
+    assert await repo.find_finalizing_upload(owner, "5" * 64) is None
+    await server.pool.execute(
+        "UPDATE employee_session_uploads SET expires_at = CURRENT_TIMESTAMP - "
+        "interval '48 hours' WHERE id = %s",
+        (upload_id,),
+    )
+    s3 = MemoryS3()
+    s3.put(artifact_key(owner, upload_id, 0))
     report = await clean_abandoned_uploads(repo, NativeObjectStore(s3))  # type: ignore[arg-type]
     assert report.uploads_removed == 1 and s3.objects == {}

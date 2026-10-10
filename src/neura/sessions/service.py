@@ -490,6 +490,12 @@ class EmployeeSessionService:
         if existing is not None:
             return {"status": "exists", "record": existing}
         inflight = await self.repo.find_finalizing_upload(actor, snapshot_id)
+        if inflight is not None and not await self._key_hold_satisfiable(actor, inflight):
+            # Held for a key problem, but this API's key cannot unwrap it either (the
+            # keys were aligned to the worker's value): no key will ever finalize it,
+            # so release it to cleanup and start a fresh upload.
+            await self.repo.drop_key_hold(actor, inflight)
+            inflight = None
         if inflight is not None:
             # A client that timed out while polling resumes instead of re-uploading.
             return {"status": "finalizing", "upload_id": str(inflight)}
@@ -729,6 +735,18 @@ class EmployeeSessionService:
             logger.warning("native_session.finalize_failed error=%s", type(exc).__name__)
             return await self._finalize_outcome(owner, uid, "finalize_unavailable", token)
         return "finalized" if record is not None else "skipped"
+
+    async def _key_hold_satisfiable(self, owner: str, upload_id: UUID) -> bool:
+        """False only for a key-held upload whose wrapped data key this API's root key
+        cannot unwrap. A missing API key proves nothing (and blocks new uploads too)."""
+        wrapped = await self.repo.key_hold(owner, upload_id)
+        if wrapped is None:
+            return True
+        try:
+            unwrap_data_key(wrapped, key=self.encryption_key)
+        except SnapshotError as exc:
+            return exc.code == "encryption_unavailable"
+        return True
 
     async def _finalize_outcome(
         self, owner: str, upload_id: UUID, code: str, claim: datetime | None

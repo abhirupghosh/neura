@@ -393,6 +393,28 @@ async def test_wrong_worker_key_releases_instead_of_failing() -> None:
     assert service.repo.expired == []  # type: ignore[attr-defined]
 
 
+@pytest.mark.parametrize("api_key", ["original", "worker"])
+async def test_key_held_upload_resumes_only_if_the_api_key_can_unwrap_it(api_key: str) -> None:
+    """Fixing the worker resumes the held upload; aligning the API to the worker's key
+    instead means nothing can ever unwrap it, so it is released and a fresh upload
+    starts (it is never resumed forever)."""
+    service = make_service()
+    files = {PRIMARY: primary_bytes()}
+    original = service.encryption_key
+    upload_id = await staged(service, files)
+    worker = Fernet.generate_key().decode("ascii")
+    service.encryption_key = worker
+    held = await service.request_finalize(OWNER, upload_id)
+    assert held["retry_code"] == "encryption_unavailable"
+    service.encryption_key = original if api_key == "original" else worker
+    resumed = await service.begin_upload(OWNER, manifest_for(files).model_dump(mode="json"))
+    if api_key == "original":
+        assert resumed == {"status": "finalizing", "upload_id": upload_id}
+    else:
+        assert resumed["status"] == "pending" and resumed["upload_id"] != upload_id
+        assert service.repo.uploads[UUID(upload_id)]["error"] == "finalize_unavailable"  # type: ignore[attr-defined]
+
+
 async def test_stale_job_cannot_release_or_finalize_a_newer_claim() -> None:
     dispatched: list[str | None] = []
 

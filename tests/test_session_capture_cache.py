@@ -925,3 +925,53 @@ def test_lookup_against_a_pre_wire_server_reports_server_upgrade_required(
     }
     assert "server has not been upgraded" in capsys.readouterr().err
     assert poll.uploaded == []
+
+
+def _paged(pages: list[list[SessionRecord]], calls: list[int]):
+    """A wire-2 list endpoint serving ``pages`` newest first, with cursors."""
+
+    def serve(request: httpx.Request) -> httpx.Response:
+        index = int(request.url.params.get("cursor") or 0)
+        calls.append(index)
+        cursor = str(index + 1) if index + 1 < len(pages) else None
+        return httpx.Response(
+            200,
+            json={
+                "sessions": [record.model_dump(mode="json") for record in pages[index]],
+                "next_cursor": cursor,
+            },
+            headers={WIRE_HEADER: str(CURRENT_WIRE)},
+        )
+
+    return serve
+
+
+def test_lookup_stops_at_the_sessions_newest_no_repository_record(store: Store, poll) -> None:
+    """An active no-repository session uploads a record per new capture; the lookup
+    must not read its whole history every time (one page, then upload)."""
+    path = claude(store)
+    (first,) = store.snapshots(on_gap=lambda _: None)
+    git_bound = _record(first, "v2", 1)
+    shutil.rmtree(store.repo)
+    with path.open("ab") as stream:
+        stream.write(b'{"type":"summary","summary":"later","sessionId":"%s"}\n' % SID.encode())
+    (earlier,) = store.snapshots(on_gap=lambda _: None)
+    with path.open("ab") as stream:
+        stream.write(b'{"type":"summary","summary":"latest","sessionId":"%s"}\n' % SID.encode())
+    no_repo = _record(earlier, "v2", 2)
+    calls: list[int] = []
+    pages = [[no_repo]] + [[git_bound]] * 5
+    assert poll(_paged(pages, calls), watch=False)["uploaded"] == 1
+    assert calls == [0]
+
+
+def test_lookup_past_its_page_bound_uploads_instead_of_blocking(store: Store, poll) -> None:
+    """A long Git-bound history must not stop a no-repository session uploading forever."""
+    claude(store)
+    (first,) = store.snapshots(on_gap=lambda _: None)
+    unrelated = _record(first, "v2", 1).model_copy(update={"snapshot_id": "e" * 64})
+    shutil.rmtree(store.repo)
+    calls: list[int] = []
+    pages = [[unrelated]] * (session_client.MAX_REPOSITORY_LOOKUP_PAGES + 5)
+    assert poll(_paged(pages, calls), watch=False) == {"uploaded": 1, "skipped": 0, "failed": 0}
+    assert len(calls) == session_client.MAX_REPOSITORY_LOOKUP_PAGES

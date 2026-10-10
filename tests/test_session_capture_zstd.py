@@ -286,3 +286,37 @@ def test_backfill_spools_compressed_rollouts_without_gaps(store: Store) -> None:
         (ref,) = spooled.manifest.artifacts
         assert spooled.files[ref.path] == original
     assert [gap.code for gap in gaps] == ["hosted_unavailable"]
+
+
+def test_missing_zstandard_costs_only_compressed_rollouts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The compiled wheel is imported lazily: without it a compressed rollout is one
+    missing_dependency gap, and capture (and the CLI) still import and run."""
+    import subprocess
+    import sys
+
+    probe = (
+        "import sys; sys.modules['zstandard'] = None; "
+        "import neura.sessions.capture, neura.sessions.cli; print('ok')"
+    )
+    result = subprocess.run(
+        [sys.executable, "-I", "-c", probe], capture_output=True, text=True, timeout=60
+    )
+    assert result.stdout.strip() == "ok", result.stderr[-500:]
+    monkeypatch.setitem(sys.modules, "zstandard", None)
+    with pytest.raises(SnapshotError) as caught:
+        list(capture._zstd_chunks([zstandard.ZstdCompressor().compress(b"{}\n")]))
+    assert caught.value.code == "missing_dependency"
+
+
+def test_broken_capture_install_is_a_counted_failure_not_a_crash(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A watcher whose capture module cannot load still prints its counters line."""
+    import sys
+    from types import ModuleType
+    from unittest.mock import Mock
+
+    from neura.sessions import cli
+
+    monkeypatch.setitem(sys.modules, "neura.sessions.capture", ModuleType("broken"))
+    assert cli._poll(Mock(), set(), watch=True) == {"uploaded": 0, "skipped": 0, "failed": 1}

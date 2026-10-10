@@ -516,7 +516,9 @@ class SessionClient:
         ``snapshot_id``: it stored byte-identical native files (version two binds
         path/sha256/size, version one the bytes themselves). Native content that
         grew since is new history and never matches. Reads list metadata only:
-        never pulls, never writes, never sends native bytes.
+        never pulls, never writes, never sends native bytes. Stops at the first
+        no-repository record of the session (newest first) and after
+        MAX_REPOSITORY_LOOKUP_PAGES pages, uploading rather than blocking.
         """
         if isinstance(snapshot, SessionSnapshot):
             manifest: Any = manifest_of(snapshot)
@@ -587,11 +589,17 @@ class SessionClient:
             for record in page["sessions"]:
                 metadata = record.metadata
                 if (
-                    metadata.git is not None
-                    and metadata.provider == manifest.provider
-                    and metadata.external_session_id == manifest.external_session_id
-                    and holds(record)
+                    metadata.provider != manifest.provider
+                    or metadata.external_session_id != manifest.external_session_id
                 ):
+                    continue
+                if metadata.workspace is not None:
+                    # Newest first: this session already uploaded without a repository
+                    # after any Git-bound capture listed below it, and native history
+                    # only grows, so no older record can hold these bytes. Stopping here
+                    # keeps an active no-repository session's lookup to one page.
+                    return None
+                if metadata.git is not None and holds(record):
                     return record
             cursor = page["next_cursor"]
             if not cursor:
@@ -599,8 +607,10 @@ class SessionClient:
             if cursor in cursors:
                 raise SessionClientError("invalid_response")
             cursors.add(cursor)
-        # Unbounded history is not proof of absence; never risk the duplicate.
-        raise SessionClientError("resolution_incomplete")
+        # The newest Git-bound records come first, and only the latest can hold these
+        # bytes; past the bound, a possible duplicate (labeled, never under a binding)
+        # beats never uploading this session again.
+        return None
 
     def list_sessions(
         self,

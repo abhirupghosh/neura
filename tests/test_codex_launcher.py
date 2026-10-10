@@ -165,3 +165,15 @@ def test_launcher_never_resolves_to_itself(launcher: Path, tmp_path: Path) -> No
 def test_launcher_is_owner_read_execute_only(launcher: Path) -> None:
     assert stat.S_IMODE(launcher.stat().st_mode) == 0o500
     assert os.access(launcher, os.X_OK)
+
+
+def test_missing_real_codex_is_a_launch_failure_not_a_version_verdict(launcher: Path) -> None:
+    """The version check runs through the launcher; when no real codex is on PATH the
+    launcher refuses, which must read as launch_failed, not unsupported_schema."""
+    from neura.sessions import cli
+    from neura.sessions.client import SessionClientError
+
+    env = {"PATH": str(launcher.parent), "HOME": home_of(launcher)}
+    with pytest.raises(SessionClientError) as caught:
+        cli._check_provider_version("codex", env, None, executable=str(launcher))
+    assert caught.value.code == "launch_failed"

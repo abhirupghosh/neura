@@ -257,7 +257,9 @@ Roll back the latest stage first. No stage deletes snapshot rows (they are immut
 - **R2. Finalize misbehaving.** Set `SESSION_FINALIZE_ASYNC=false` on `neura-api` and
   redeploy: finalize then completes inside the request. Uploads released with
   `encryption_unavailable` are kept and resume on the owner's next sync once the key is
-  fixed, even after their 24 h expiry.
+  fixed, even after their 24 h expiry (for up to 14 days past it). Fix the **worker** to
+  the API's key: an upload whose data key the API's own key cannot unwrap is released
+  and re-uploaded instead of resumed.
 - **R3. Cleanup suspected of over-deleting (SEV-1).** Set
   `SESSION_OBJECT_CLEANUP_ENABLED=false` on `neura-worker` and redeploy. Do this
   **before** any migration downgrade.
@@ -282,9 +284,11 @@ Roll back the latest stage first. No stage deletes snapshot rows (they are immut
 
 ### Reclaiming uploads held for a key problem that will never be fixed
 
-Key-held uploads are kept until the owner resumes them or the same snapshot finalizes
-under another upload. To release ones nobody will resume (after the key is fixed and
-owners have synced), mark them reclaimable; the hourly cleanup then takes them:
+Key-held uploads are kept until the owner resumes them, the same snapshot finalizes
+under another upload, or 14 days pass after their expiry (then cleanup reclaims them
+like any abandoned upload, so nothing is pinned forever). To release ones nobody will
+resume sooner (after the key is fixed and owners have synced), mark them reclaimable;
+the hourly cleanup then takes them:
 
 ```sql
 UPDATE employee_session_uploads SET finalize_error = 'finalize_unavailable'

@@ -12,6 +12,7 @@ from uuid import UUID
 
 from neura.db.repositories.base import BaseRepository
 from neura.sessions.models import SessionRecord, SnapshotMetadata
+from neura.sessions.object_store import UPLOAD_TTL_SECONDS
 from neura.sessions.wire import WIRE2_METADATA_FIELDS, legacy_compatible
 
 _COLUMNS = "id, owner_user_id, snapshot_id, metadata, created_at"
@@ -44,17 +45,24 @@ class EmployeeSessionWireError(Exception):
 
 
 # Finalize code of an upload whose claim was released because the worker could not use
-# the root key (missing, invalid or different from the API's). Its fully verified
-# objects are never reclaimed while no snapshot holds the same identity, and the owner
-# may resume it even after expiry once the key is fixed: nothing about the bytes is wrong.
+# the root key (missing, invalid or different from the API's). For KEY_HOLD_DAYS after
+# its expiry its fully verified objects are not reclaimed while no snapshot holds the
+# same identity, and the owner may resume it once the key is fixed: nothing about the
+# bytes is wrong. After that it is an ordinary abandoned upload, so an outage (or a key
+# that is never fixed) cannot pin storage forever; uploads superseded by grown history
+# are never resumed and age out the same way.
 KEY_RELEASE_CODE = "encryption_unavailable"
+KEY_HOLD_DAYS = 14
 # IS NOT DISTINCT FROM, not "=": a NULL finalize_error must make this FALSE, never NULL
-# (NOT NULL would silently drop every unrelated row from a cleanup batch).
+# (NOT NULL would silently drop every unrelated row from a cleanup batch). All values
+# are code constants, never input.
 _KEY_RELEASED_ROW = (
-    f"(status = 'pending' AND finalize_error IS NOT DISTINCT FROM '{KEY_RELEASE_CODE}')"
+    f"(status = 'pending' AND finalize_error IS NOT DISTINCT FROM '{KEY_RELEASE_CODE}' "
+    f"AND expires_at > CURRENT_TIMESTAMP - interval '{KEY_HOLD_DAYS} days')"
 )
 _KEY_RELEASED = (
-    f"(u.status = 'pending' AND u.finalize_error IS NOT DISTINCT FROM '{KEY_RELEASE_CODE}')"
+    f"(u.status = 'pending' AND u.finalize_error IS NOT DISTINCT FROM '{KEY_RELEASE_CODE}' "
+    f"AND u.expires_at > CURRENT_TIMESTAMP - interval '{KEY_HOLD_DAYS} days')"
 )
 # Wire-1 discovery: rows a pre-version-two CLI can parse and pull: inline transport and
 # none of the wire-2 metadata fields (one shared list, ``wire.WIRE2_METADATA_FIELDS``;
@@ -357,6 +365,25 @@ class EmployeeSessionRepository(BaseRepository):
         )
         return rows[0]["id"] if rows else None
 
+    async def key_hold(self, owner_user_id: str, upload_id: UUID) -> bytes | None:
+        """The wrapped data key of an owner's upload held for a key problem, else None."""
+        rows = await self._execute(
+            "SELECT wrapped_data_key FROM employee_session_uploads "
+            f"WHERE id = %s AND owner_user_id = %s AND {_KEY_RELEASED_ROW}",
+            (upload_id, owner_user_id),
+        )
+        return bytes(rows[0]["wrapped_data_key"]) if rows else None
+
+    async def drop_key_hold(self, owner_user_id: str, upload_id: UUID) -> None:
+        """End a key hold that no current key can ever satisfy: the upload becomes an
+        expired, ordinary abandoned upload (never resumed; cleanup reclaims it)."""
+        await self._execute(
+            "UPDATE employee_session_uploads SET finalize_error = 'finalize_unavailable', "
+            "expires_at = LEAST(expires_at, CURRENT_TIMESTAMP) "
+            f"WHERE id = %s AND owner_user_id = %s AND {_KEY_RELEASED_ROW}",
+            (upload_id, owner_user_id),
+        )
+
     async def create_upload(
         self,
         actor_user_id: str,
@@ -512,14 +539,20 @@ class EmployeeSessionRepository(BaseRepository):
             if (await cursor.fetchone())["verified"] != len(_json_value(row["artifact_manifest"])):
                 raise EmployeeSessionTransportError
             # The claim outlives its lease on the row: a finalize claimed near the
-            # upload TTL must not do all its work and then find the row expired.
+            # upload TTL must not do all its work and then find the row expired. A
+            # key-held upload resumed (possibly past expiry) gets a fresh upload TTL:
+            # the claim clears its key marker, so one routine release (enqueue or
+            # storage blip) must not leave it moments from cleanup. SET expressions
+            # read the row as it was before this update.
             await cursor.execute(
                 "UPDATE employee_session_uploads SET status = 'finalizing', "
                 "finalize_requested_at = clock_timestamp(), finalize_error = NULL, "
                 "expires_at = GREATEST(expires_at, "
-                "CURRENT_TIMESTAMP + make_interval(secs => %s)) "
+                "CURRENT_TIMESTAMP + make_interval(secs => %s), "
+                f"CASE WHEN {_KEY_RELEASED_ROW} "
+                "THEN CURRENT_TIMESTAMP + make_interval(secs => %s) END) "
                 "WHERE id = %s RETURNING finalize_requested_at",
-                (lease_seconds, upload_id),
+                (lease_seconds, UPLOAD_TTL_SECONDS, upload_id),
             )
             claim = (await cursor.fetchone())["finalize_requested_at"]
             return await self._finalize_state(

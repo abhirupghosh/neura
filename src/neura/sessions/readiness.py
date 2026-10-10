@@ -25,7 +25,13 @@ import structlog
 from neura.sessions.object_store import object_store_configured
 from neura.sessions.security import SnapshotError, require_encryption_key
 
-logger = structlog.get_logger(__name__)
+
+def _logger() -> Any:
+    """A fresh proxy per report (once per process start): a module-level structlog
+    logger is cached on first use (logging_config), so it would keep whatever
+    processors were configured when anything first logged through it."""
+    return structlog.get_logger(__name__)
+
 
 _FINGERPRINT_SALT = b"neura-native-session-root-key-fingerprint\x00"
 _REPORTED: dict[str, NativeSessionReadiness] = {}
@@ -100,7 +106,7 @@ def report_native_session_readiness(
             settings, process=process, database_ready=database_ready
         )
     except Exception as exc:
-        logger.error(
+        _logger().error(
             "native_session.readiness.check_failed", process=process, error=type(exc).__name__
         )
         return None
@@ -120,9 +126,9 @@ def report_native_session_readiness(
         "cleanup_enabled": readiness.cleanup_enabled,
     }
     if readiness.problems:
-        logger.error("native_session.readiness.degraded", **fields)
+        _logger().error("native_session.readiness.degraded", **fields)
     else:
-        logger.info("native_session.readiness.ok", **fields)
+        _logger().info("native_session.readiness.ok", **fields)
     return readiness
 
 

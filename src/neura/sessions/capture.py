@@ -32,7 +32,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
-import zstandard
 from pydantic import ValidationError
 
 from neura.sessions.models import (
@@ -618,6 +617,12 @@ def _zstd_chunks(compressed: Iterable[bytes]) -> Iterator[bytes]:
     a truncated final frame, trailing bytes that are not a frame, an empty file or an
     oversized window fail closed. Chunks never exceed CHUNK_BYTES.
     """
+    # Imported here, not at module top: a CLI install missing the compiled wheel then
+    # loses only compressed Codex rollouts (one gap each), never all capture.
+    try:
+        import zstandard
+    except ImportError:
+        raise SnapshotError("missing_dependency") from None
     context = zstandard.ZstdDecompressor(max_window_size=_ZSTD_MAX_WINDOW)
     decoder = None
     frames = consumed = produced = 0

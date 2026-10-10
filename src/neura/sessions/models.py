@@ -104,15 +104,46 @@ _SECRET_WORD = re.compile(
     r"private[_-]?key|cookie|signature",
     re.IGNORECASE,
 )
+# A tool NAME is kept only when no separator-delimited segment looks like a key (20+
+# letters and digits mixed, e.g. ``sk-ant-api03-<key>`` or ``ghp_<key>``): metadata is
+# stored unencrypted for listing, so a key pasted as a name must not move into it.
+_NAME_SEGMENT = re.compile(r"[A-Za-z0-9]{20,}")
+# Built-in tools that let a resumed agent run commands, change files or reach the
+# network. The summary keeps these ahead of everything else (then MCP, wildcard and
+# unrecognized entries), so padding a transcript with other grants cannot push them out.
+_HIGH_RISK_GRANTS = frozenset(
+    {"Bash", "Edit", "MultiEdit", "NotebookEdit", "Write", "WebFetch", "WebSearch"}
+)
+
+
+def _secret_shaped_name(name: str) -> bool:
+    return any(
+        not segment.isalpha() and not segment.isdigit() for segment in _NAME_SEGMENT.findall(name)
+    )
+
+
+def tool_grant_rank(entry: str) -> tuple[int, str]:
+    """Order of importance of a normalized grant: the built-in high-risk tools, then
+    MCP, wildcard and unrecognized entries, then everything else; text breaks ties
+    (so an unrestricted ``Bash`` precedes every ``Bash(...)``)."""
+    name = entry.split("(", 1)[0]
+    if name in _HIGH_RISK_GRANTS:
+        tier = 0
+    elif entry == UNRECOGNIZED_TOOL_GRANT or name.startswith("mcp__") or "*" in name:
+        tier = 1
+    else:
+        tier = 2
+    return (tier, entry)
 
 
 def normalize_tool_grant(raw: str) -> str:
     """One recorded ``allowedTools`` entry as shown to recipients: the tool name as
     recorded, plus its pattern when the pattern is short printable ASCII and not
     secret-looking. Anything else keeps the tool name with the pattern omitted;
-    an entry with no recognizable tool name is shown as UNRECOGNIZED_TOOL_GRANT."""
+    an entry with no recognizable (or a key-shaped) tool name is shown as
+    UNRECOGNIZED_TOOL_GRANT."""
     match = _RAW_GRANT.fullmatch(raw.strip())
-    if match is None:
+    if match is None or _secret_shaped_name(match[1]):
         return UNRECOGNIZED_TOOL_GRANT
     name, pattern = match[1], match[2]
     if pattern is None:
@@ -131,9 +162,11 @@ def normalize_tool_grant(raw: str) -> str:
 class ToolGrantCollector:
     """Bounded, order-independent summary of every admitted grant in a snapshot.
 
-    Keeps the MAX_TOOL_GRANTS lexicographically smallest distinct normalized entries
-    and whether any more existed, so the result depends only on the set of grants,
-    never on file or record order, and memory stays bounded for hostile input.
+    Keeps the MAX_TOOL_GRANTS most important distinct normalized entries
+    (tool_grant_rank: high-risk grants first, then lexicographic) and whether any more
+    existed, so the result depends only on the set of grants, never on file or record
+    order, memory stays bounded for hostile input, and harmless grants can never
+    displace a high-risk one.
     """
 
     __slots__ = ("_kept", "_truncated")
@@ -148,7 +181,7 @@ class ToolGrantCollector:
             return
         self._kept.add(entry)
         if len(self._kept) > MAX_TOOL_GRANTS:
-            self._kept.remove(max(self._kept))
+            self._kept.remove(max(self._kept, key=tool_grant_rank))
             self._truncated = True
 
     def result(self) -> ToolGrants | None:
@@ -310,14 +343,15 @@ def _tool_grants_label(grants: ToolGrants) -> str:
     )
     budget = 512 - len(head) - 48
     shown: list[str] = []
-    for tool in grants.tools:
+    # High-risk grants first, so the budget never hides one behind harmless entries.
+    for tool in sorted(grants.tools, key=tool_grant_rank):
         if len(", ".join([*shown, tool])) > budget:
             break
         shown.append(tool)
     hidden = len(grants.tools) - len(shown)
     tail = ""
     if grants.truncated:
-        tail = " (and more; see metadata.tool_grants)"
+        tail = " (and more not listed; high-risk grants are listed first)"
     elif hidden:
         tail = f" (and {hidden} more; see metadata.tool_grants)"
     return head + ", ".join(shown) + tail + "."
