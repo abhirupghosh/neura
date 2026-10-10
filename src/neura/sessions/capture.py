@@ -6,6 +6,8 @@ Consumers must surface CaptureGap outcomes and persist uploads only after the
 service's employee authorization/encryption boundary. This module writes nothing.
 Devin hosted sessions cannot be discovered from these local stores; registration
 and SAME-HOSTED-SESSION authorization belong to the hosted integration.
+Codex rollouts that Codex compressed to ``.jsonl.zst`` are captured as their
+decompressed JSONL under the canonical ``.jsonl`` path (bounded streaming decode).
 """
 
 from __future__ import annotations
@@ -30,6 +32,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
+import zstandard
 from pydantic import ValidationError
 
 from neura.sessions.models import (
@@ -65,6 +68,26 @@ from neura.sessions.security import (
 NativeProvider = Literal["claude", "codex", "grok"]
 _UUID = r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}"
 _ROLLOUT = re.compile(rf"rollout-\d{{4}}-\d{{2}}-\d{{2}}T\d{{2}}-\d{{2}}-\d{{2}}-({_UUID})\.jsonl")
+# Codex compresses rollouts that have been cold for 7 days to a sibling `<name>.jsonl.zst`
+# and deletes the plain file (openai/codex rust-v0.161.0 rollout/src/compression.rs:
+# MIN_ROLLOUT_AGE, compress_rollout_if_cold_blocking). It reads either representation
+# transparently and prefers the plain file when both exist (should_skip_compressed_sibling,
+# existing_rollout_with_metadata_sync); appends materialize the plain file back. The two
+# are one logical rollout whose canonical bytes are the decompressed JSONL.
+_ZSTD_SUFFIX = ".zst"
+# Compressed input is fed to the decoder this many bytes at a time. A zstd block needs at
+# least 4 input bytes (3-byte header + 1 RLE byte) and regenerates at most 128 KiB, so one
+# call yields at most ~(64 / 4 + 1) * 128 KiB, about 2 MiB: a zip bomb can never make a
+# single call allocate more than that, however large its declared output.
+_ZSTD_SLICE = 64
+# Window cap for the decoder's allocation. Codex compresses at level 3 (window <= 2 MiB);
+# every non-ultra level stays within 8 MiB. Larger windows fail closed as unsupported.
+_ZSTD_MAX_WINDOW = 1 << 24
+# Decompressed:compressed ratio above which the input is treated as a zip bomb. Level-3
+# JSONL rollouts measure roughly 5-15:1; only degenerate input approaches 1000:1. The
+# first MiB of output is exempt so tiny, highly repetitive rollouts are not refused.
+_ZSTD_MAX_RATIO = 1000
+_ZSTD_RATIO_FLOOR = 1024 * 1024
 _ROOTS = {"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME", "grok": "GROK_HOME"}
 # Claude session sidecars that `claude --resume` does not need and that are never
 # read or shipped: the custom title (the transcript keeps its own title records),
@@ -104,7 +127,11 @@ class NativeSession:
     external_session_id: str
     home: Path = field(repr=False)
     root: Path = field(repr=False)
+    # Canonical artifact path: always the plain `.jsonl` name for Codex rollouts.
     path: str = field(repr=False)
+    # Codex only: the file on disk is `<path>.zst`; capture streams its decompressed
+    # JSONL, so the artifact (path, bytes, SHA-256) equals the uncompressed rollout.
+    compressed: bool = field(default=False, repr=False)
 
 
 @dataclass(frozen=True, repr=False)
@@ -331,11 +358,25 @@ def _discover(
                     continue
                 stores.extend(directories(month))
         for store in stores:
-            for name, _ in children(store):
-                match = _ROLLOUT.fullmatch(name)
+            listing = children(store)
+            names = {name for name, _ in listing}
+            for name, _ in listing:
+                plain = name.removesuffix(_ZSTD_SUFFIX)
+                match = _ROLLOUT.fullmatch(plain)
+                if match and plain != name and plain in names:
+                    # Mid-transition (Codex compressing or materializing): the plain
+                    # file wins, exactly as Codex resolves it. One logical rollout.
+                    continue
                 if match:
-                    yield NativeSession(provider, match[1], home, root, f"{store}/{name}")
-                elif name.endswith(".jsonl"):
+                    yield NativeSession(
+                        provider,
+                        match[1],
+                        home,
+                        root,
+                        f"{store}/{plain}",
+                        compressed=plain != name,
+                    )
+                elif plain.endswith(".jsonl"):
                     _report(provider, SnapshotError("unsupported_schema"), on_gap)
     else:
         for workspace in directories("sessions"):
@@ -486,12 +527,24 @@ def _inventory(
                         raise SnapshotError("missing_dependency")
                     record(child, info)
 
+    if session.compressed and session.provider != "codex":
+        raise SnapshotError("unsupported_schema")
     try:
         if session.provider != "grok":
+            name = path.rsplit("/", 1)[1]
             with _directory(root, path.rsplit("/", 1)[0]) as descriptor:
-                record(
-                    path, os.stat(path.rsplit("/", 1)[1], dir_fd=descriptor, follow_symlinks=False)
-                )
+                if session.compressed:
+                    # Recorded under the canonical plain path; the signature is the
+                    # compressed file's. A plain sibling appearing means Codex is
+                    # materializing it: the plain file is now the rollout.
+                    try:
+                        os.stat(name, dir_fd=descriptor, follow_symlinks=False)
+                    except FileNotFoundError:
+                        pass
+                    else:
+                        raise SnapshotError("unstable_capture")
+                    name += _ZSTD_SUFFIX
+                record(path, os.stat(name, dir_fd=descriptor, follow_symlinks=False))
         if tree:
             with _directory(root, tree.rsplit("/", 1)[0]) as descriptor:
                 try:
@@ -542,10 +595,65 @@ def _native_chunks(session: NativeSession, path: str) -> Iterator[bytes]:
 
     Single-link regular files only; the full stat signature must be unchanged after
     the last chunk (a partially consumed reader proves nothing about stability).
+    A compressed Codex rollout yields its decompressed JSONL (see _zstd_chunks).
     """
     _portable_path(path)
     if not (_CLAUDE.fullmatch(path) or _CODEX.fullmatch(path) or _GROK.fullmatch(path)):
         raise SnapshotError("unsafe_path")
+    if session.compressed:
+        if session.provider != "codex" or path != session.path:
+            raise SnapshotError("unsafe_path")
+        yield from _zstd_chunks(_file_chunks(session, path + _ZSTD_SUFFIX))
+    else:
+        yield from _file_chunks(session, path)
+
+
+def _zstd_chunks(compressed: Iterable[bytes]) -> Iterator[bytes]:
+    """Stream-decompress zstd frames with hard output bounds (never a whole file).
+
+    Output is capped at MAX_ARTIFACT_BYTES and at _ZSTD_MAX_RATIO times the compressed
+    bytes consumed so far, checked after every bounded decoder call, so a zip bomb is
+    refused after at most ~2 MiB of excess output. Concatenated frames are accepted;
+    a truncated final frame, trailing bytes that are not a frame, an empty file or an
+    oversized window fail closed. Chunks never exceed CHUNK_BYTES.
+    """
+    context = zstandard.ZstdDecompressor(max_window_size=_ZSTD_MAX_WINDOW)
+    decoder = None
+    frames = consumed = produced = 0
+    try:
+        for chunk in compressed:
+            view = memoryview(chunk)
+            for offset in range(0, len(view), _ZSTD_SLICE):
+                data: bytes | memoryview = view[offset : offset + _ZSTD_SLICE]
+                consumed += len(data)
+                while data:
+                    if decoder is None:
+                        decoder = context.decompressobj()
+                    output = decoder.decompress(data)
+                    data = b""
+                    if decoder.eof:
+                        # Bytes past this frame's end start the next frame.
+                        data = decoder.unused_data
+                        decoder = None
+                        frames += 1
+                    if not output:
+                        continue
+                    produced += len(output)
+                    if produced > MAX_ARTIFACT_BYTES or produced > max(
+                        _ZSTD_RATIO_FLOOR, consumed * _ZSTD_MAX_RATIO
+                    ):
+                        raise SnapshotError("payload_too_large")
+                    for start in range(0, len(output), CHUNK_BYTES):
+                        yield output[start : start + CHUNK_BYTES]
+    except zstandard.ZstdError:
+        raise SnapshotError("unsupported_schema") from None
+    if decoder is not None or frames == 0:
+        # Truncated final frame, or no frame at all.
+        raise SnapshotError("unsupported_schema")
+
+
+def _file_chunks(session: NativeSession, path: str) -> Iterator[bytes]:
+    """Raw bytes of one native file (no-follow, single-link, stable signature)."""
     try:
         with _directory(session.root, path.rsplit("/", 1)[0]) as directory:
             fd = os.open(
