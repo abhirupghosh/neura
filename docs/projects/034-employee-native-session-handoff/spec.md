@@ -45,6 +45,13 @@ changelog:
 - date: '2026-10-10'
   author: claude
   change_type: updated
+  summary: 'Compressed Codex rollouts (`.jsonl.zst`, written after 7 cold days) are discovered and captured as their decompressed JSONL under the canonical `.jsonl` path (bounded streaming zstd, zip-bomb ratio and size caps, plain sibling wins, identity unchanged by compression); `zstandard==0.25.0` added to the app and the employee CLI lock. Codex launches only through a generated recipient-policy launcher at `<CODEX_HOME>/bin/codex`; a fork records recipient settings at creation, so later resumes of the fork keep them (verified against openai/codex rust-v0.161.0).'
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-10-10'
+  author: claude
+  change_type: updated
   summary: 'Founder decisions: sessions without a usable Git repository upload with workspace none and continue in an empty private scratch directory labeled NO REPOSITORY STATE; Claude permission modes (and skill tool grants) are carried as recorded, bound into metadata and shown before launch; Codex policy records (turn_context, thread_settings_applied, world_state) and newer record kinds are carried and overridden at launch by explicit recipient policy flags (verified against openai/codex rust-v0.161.0); paginated Codex history admitted; subagent rollouts admitted with their inherited prefix; symlinked recorded cwds resolved for Git probes.'
   content_changed: true
   reviewers: []
@@ -330,7 +337,7 @@ path IDs must match the snapshot ID. Project/CWD encodings are opaque directory 
 | Home | Allowed files and minimum native shapes |
 |---|---|
 | Claude `~/.claude` | `projects/<project>/<uuid>.jsonl` plus exactly two sibling directories under the same project and session: `<uuid>/subagents/agent-<id>.jsonl` with optional adjacent `agent-<id>.meta.json` (`agentType: str`; a meta file needs its transcript), and `<uuid>/tool-results/<id>.txt` (opaque bytes, never parsed) or `<id>.json` (strict JSON content blocks, structurally scanned). Every subagent transcript gets the main transcript's per-record checks: well-formed type tag, matching `sessionId`, UUID-shaped `uuid`/`parentUuid`, parseable timestamps, `message` with matching role and structural content blocks (inline base64 media only), `isSidechain` true exactly in subagent files and `agentId` matching the file. Main-transcript parents must all be present; the first recorded `cwd` is the bound `source_cwd` and `provider_version` must be the newest recorded version (by major.minor; capture binds the newest, not the last). Unknown well-formed record tags are carried; `worktree-state` and `relocated` (rebind the session's directory) fail closed. Paths a resumed session may act on must stay inside the recorded cwd (`git.source_cwd`, or `workspace.source_cwd` for a session without repository state; relative, or absolute under it, never `~` or `..`), else `unsafe_state`: `file-history-snapshot` tracked paths and `file-history-delta` `trackingPath`/`realParentDir` (rewind restores or deletes them; backups are never shipped), and `worktreePath`/`inheritedWorktreePath` on records and subagent `.meta.json`. `mode` records and `permissionMode` (on `permission-mode` and `user` records) are carried with any well-formed token (founder decision, see *Permission and policy state*); `permission_mode` must equal the newest recorded value. Previewed tool output whose file the source already lost is not forced to resolve. Summary/compaction records stay inside native transcripts. |
-| Codex `~/.codex` | `sessions/YYYY/MM/DD/rollout-YYYY-MM-DDTHH-MM-SS-<uuid>.jsonl` or `archived_sessions/rollout-YYYY-MM-DDTHH-MM-SS-<uuid>.jsonl`, copied byte for byte. First row `session_meta`, matching `payload.id`, `cwd` equal to the recorded cwd, `session_id` (the root thread ID) a UUID, any `source` (`cli`, `vscode`, `exec`, subagent objects), `history_mode` `legacy` or `paginated`; every payload is an object. Paginated history is the same single JSONL with an integer `ordinal` on every record; a subagent rollout must contain its inherited prefix (final ordinal at least `subagent_history_start_ordinal - 1`, as Codex itself requires). Source-policy records `turn_context`, `event_msg/thread_settings_applied` and `world_state`, and newer kinds (`custom_tool_call`, `item_completed`, `token_usage_record`, `compacted`, ...) are carried after the structural scan and enforced at launch (see *Permission and policy state*). Real dependencies still fail closed: `history_base` (an ancestor rollout in another file), `dynamic_tools` (tools served by the source's client), attachments, local image paths, MCP resource origins. Native compactions stay in the rollout. |
+| Codex `~/.codex` | `sessions/YYYY/MM/DD/rollout-YYYY-MM-DDTHH-MM-SS-<uuid>.jsonl` or `archived_sessions/rollout-YYYY-MM-DDTHH-MM-SS-<uuid>.jsonl`, copied byte for byte. A rollout Codex compressed to `<same name>.jsonl.zst` is the same artifact: it is captured as its decompressed JSONL under the `.jsonl` path (see *Compressed Codex rollouts*). First row `session_meta`, matching `payload.id`, `cwd` equal to the recorded cwd, `session_id` (the root thread ID) a UUID, any `source` (`cli`, `vscode`, `exec`, subagent objects), `history_mode` `legacy` or `paginated`; every payload is an object. Paginated history is the same single JSONL with an integer `ordinal` on every record; a subagent rollout must contain its inherited prefix (final ordinal at least `subagent_history_start_ordinal - 1`, as Codex itself requires). Source-policy records `turn_context`, `event_msg/thread_settings_applied` and `world_state`, and newer kinds (`custom_tool_call`, `item_completed`, `token_usage_record`, `compacted`, ...) are carried after the structural scan and enforced at launch (see *Permission and policy state*). Real dependencies still fail closed: `history_base` (an ancestor rollout in another file), `dynamic_tools` (tools served by the source's client), attachments, local image paths, MCP resource origins. Native compactions stay in the rollout. |
 | Grok `~/.grok` | `sessions/<encoded-cwd>/<uuid>/summary.json`, `updates.jsonl`, `chat_history.jsonl` (all required); optional `compaction_checkpoints/<checkpoint-uuid>.json` in the same session. Summary: matching `info.id`, `chat_format_version: 1`. Updates: disk `{timestamp, method, params}` envelopes with `method: session/update\|_x.ai/session/update`, matching `params.sessionId`, tagged `params.update.sessionUpdate`. Checkpoints: `schema_version: 1`, matching `checkpoint_id`, `compacted_history: array`; referenced files must exist. |
 | Devin | **No native artifacts**. Empty `artifacts` identifies hosted continuation, not a fork or a source-auth export. |
 
@@ -385,6 +392,36 @@ do not advertise a summary/new prompt or an incomplete snapshot as a full native
   document) is capped at 16 MiB; no whole artifact is held in memory (62 MiB artifact: peak
   RSS 404/306 MiB for Claude/Codex before, 47/44 MiB after). Server finalize runs the same
   checker over the same constant (`security.MAX_RECORD_BYTES`).
+- **Compressed Codex rollouts.** openai/codex rust-v0.161.0 compresses rollouts whose
+  mtime is at least 7 days old to a sibling `<name>.jsonl.zst` (zstd level 3, mtime and
+  permissions preserved, plain file removed) in both `sessions/` and `archived_sessions/`;
+  the startup pass is behind the `local_thread_store_compression` feature, and the
+  app-server `rollout/compress` request runs it ungated (`rollout/src/compression.rs`
+  `compress_rollout_if_cold_blocking`, `MIN_ROLLOUT_AGE`; `core/src/thread_manager.rs`;
+  `app-server/src/request_processors/rollout.rs`). Codex treats the two files as one logical
+  rollout: lookup by ID, resume and fork read either form transparently, the plain file
+  wins when both exist, paginated byte offsets address the decompressed JSONL, and
+  appending materializes the plain file again (`RolloutFile::from_path`,
+  `should_skip_compressed_sibling`, `open_rollout_line_reader`, `seekable_reader.rs`,
+  `materialize_rollout_for_append`; `exec/tests/suite/resume.rs` resumes from a
+  `.jsonl.zst`-only home). Capture therefore discovers `.jsonl.zst` with the same
+  no-follow, single-link and path rules, skips a `.zst` whose plain sibling exists, and
+  uploads the **decompressed JSONL under the canonical `.jsonl` path**: the recipient
+  restores the form Codex prefers and needs no zstd, the server's checks are unchanged,
+  and because compression preserves the bytes and the mtime (`captured_at`), a session
+  captured before and after compression has the same artifact hash, capture fingerprint
+  and `snapshot_id`, so it is never uploaded twice. Decompression streams with hard
+  bounds: compressed input is fed 64 bytes per decoder call (at most about 2 MiB out per
+  call), output is capped at 64 MiB and at 1000 times the compressed bytes read (after
+  the first MiB), the decoder window at 16 MiB; truncated frames (including a cut that
+  ends on a record boundary), trailing bytes, empty files and oversized windows fail as
+  `unsupported_schema`, bombs as `payload_too_large`. The decompressed JSONL then passes
+  the same streaming `NativeSessionCheck`/`ProviderSessionCheck` as any rollout. The
+  employee CLI depends on `zstandard==0.25.0` (cp312 wheels for manylinux x86_64 and
+  macOS arm64); `employee-cli/requirements.lock` is regenerated with
+  `uv pip compile employee-cli/pyproject.toml --generate-hashes --no-header --no-annotate
+  --python-version 3.12 -c <current pins>`, so the release owner must approve the new
+  bundle digest.
 - Codex records, including `turn_context`, **accept unknown keys**: every value still passes
   the structural unsafe-state scan (hooks, MCP, environment, execution policy, backups).
 - `complete: false` fails. `gaps` explains safe omissions, never missing necessary native state.
@@ -429,16 +466,48 @@ do not advertise a summary/new prompt or an incomplete snapshot as a full native
   `restore_approval_policy`, `has_permission_override`; `persisted_resume_settings.rs`), and
   those restored values outrank `config.toml` (`core/src/config/mod.rs`). So the records travel
   unchanged and every Codex fork launches with explicit recipient policy:
-  `codex fork --sandbox workspace-write --ask-for-approval on-request -c approvals_reviewer="user" <id>`.
+  `<CODEX_HOME>/bin/codex fork --sandbox workspace-write --ask-for-approval on-request -c approvals_reviewer="user" <id>`.
   Stripping the records was rejected: paginated rollouts are addressed by ordinal and byte
   offset, and flags are the documented precedence. Approved command prefixes are never in the
   rollout as policy (`world_state.permissions` is a model-visible comparison snapshot; "allow
   always" persists to `rules/*.rules`, which is never transferred), and the isolated
-  `CODEX_HOME` holds only the rollout and a generated `config.toml`. The override covers the
-  prepared command only: a plain `codex resume` in that home would restore the source's
-  settings, and the launch plan says so. Later `session_meta` rows (copied fork or inherited
-  subagent history) are inert copies, as in Codex, and `local_shell_call` pairs with its
-  `function_call_output`.
+  `CODEX_HOME` holds only the rollout, a generated `config.toml` (`[tui] resume_cwd`) and the
+  launcher. Later `session_meta` rows (copied fork or inherited subagent history) are inert
+  copies, as in Codex, and `local_shell_call` pairs with its `function_call_output`.
+- **Recipient-policy launcher (2026-10-10).** Verified alternatives, rust-v0.161.0:
+  a policy in the home's `config.toml` is **not** honored over restored values (restored
+  approval policy and reviewer become typesafe overrides above every config layer; a
+  restored permission-profile ID is selected ahead of `default_permissions`,
+  `core/src/config/mod.rs`), so it is not written. Enforcing `requirements.toml` is read
+  only from system, MDM and cloud layers, never `CODEX_HOME` (`config/src/loader/mod.rs`).
+  `codex fork` takes only a session UUID (`cli/src/main.rs` `ForkCommand`), resolved inside
+  `CODEX_HOME`, and a paginated fork references its source by `history_base`, so the source
+  rollout cannot be kept outside the home. What does hold: a fork persists
+  `thread_settings_applied` with its effective settings at creation, before any turn ("so
+  a cold resume cannot observe inherited settings as the latest value",
+  `core/src/session/mod.rs` `InitialHistory::Forked`), and a resume checkpoints the same
+  way. So import writes a POSIX `sh` launcher at `<CODEX_HOME>/bin/codex` (mode 0500)
+  that pins `CODEX_HOME`, resolves the real `codex` from `PATH` (skipping its own
+  directory, refusing to re-enter itself), always injects the recipient flags into
+  `resume` and `fork`, accepts only the exact recipient values for policy options (so the
+  printed plan runs as is), `--last`, `--all`, `--include-non-interactive`,
+  `--no-alt-screen`, `--search`, `-m/--model`, positional IDs and prompts (anything after
+  `--`), and passes `login`, `logout`, `help` and `--version` through; every other option
+  (other policy values, `--yolo`/`--dangerously-bypass-*`, `--approve-for-me`, `-c`,
+  `--profile`, `--remote`, `--cd`, `--add-dir`, feature toggles) and every other
+  subcommand (`exec`, `app-server`, `sandbox`, ...) is refused with exit 2. The launch plan
+  runs and prints the launcher path; the provider version check runs through it.
+  **Guaranteed:** the prepared continuation, and every `resume`/`fork` started through
+  `<CODEX_HOME>/bin/codex`, of any thread in that home (the fork, the imported source or
+  a picker choice), runs with workspace-write sandbox, on-request approval and the user
+  reviewer; the fork records those settings when it starts, so a later plain `codex
+  resume <fork-id>` from any client also restores the recipient policy unless the
+  recipient changes it inside the session. **Not guaranteed:** another `codex` executable
+  pointed at this home (`CODEX_HOME=<home> codex resume <source-id>`, `codex fork
+  <source-id>` without flags, or a picker choice of the source) restores the source's
+  recorded settings; a fork that crashes before Codex persists its first record; and
+  anything the recipient deliberately approves or changes inside a session. The launch
+  plan warning states this.
 
 ### Workspace and launch
 
@@ -476,9 +545,11 @@ overwrite recipient sessions, files or checkouts, import source auth/config, or 
 Plans are data, not execution or authorization. Display warnings and **require local
 confirmation** before launch/open. Native argv are exactly:
 `['claude','--resume',id,'--fork-session']`,
-`['codex','fork','--sandbox','workspace-write','--ask-for-approval','on-request','-c','approvals_reviewer="user"',id]`,
+`['<CODEX_HOME>/bin/codex','fork','--sandbox','workspace-write','--ask-for-approval','on-request','-c','approvals_reviewer="user"',id]`
+(the generated launcher of the plan's own normalized, non-root `CODEX_HOME`),
 `['grok','--resume',id,'--fork-session']`; adapters verify installed command/version semantics.
-The Codex flags are the recipient policy described above; any other Codex argv is refused.
+The Codex flags are the recipient policy described above; any other Codex argv, including a
+bare `codex`, is refused.
 Only absolute isolated-state-directory overrides `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GROK_HOME`
 are permitted, never credentials or permission-bypass flags. Own-provider account setup must
 not be silently copied from the source or assumed to follow a home-directory override.
