@@ -17,12 +17,11 @@ import pytest
 from neura.sessions import capture, cli
 from neura.sessions.capture import (
     CaptureGap,
-    capture_all,
-    capture_fingerprint,
     capture_one,
     discover_native_sessions,
 )
 from neura.sessions.models import MAX_ARTIFACT_BYTES
+from neura.sessions.publication import NativePublisher
 from neura.sessions.security import SnapshotError
 from tests._session_capture_helpers import (
     CHECKPOINT,
@@ -186,17 +185,16 @@ def test_backfill_existing_old_native_sessions_not_telemetry(store: Store) -> No
     assert store.snapshots(on_gap=lambda _: None) == []
 
 
-def test_content_dedup_after_acknowledged_upload_and_retry_failed_upload(store: Store) -> None:
+def test_content_dedup_after_acknowledged_upload(store: Store) -> None:
     primary = claude(store)
-    seen: set[str] = set()
-    first = store.snapshots(seen=seen, on_gap=lambda _: None)
-    assert len(first) == 1 and not seen
-    assert len(store.snapshots(seen=seen, on_gap=lambda _: None)) == 1
-    seen.add(capture_fingerprint(first[0]))
+    state = capture._NativeCapture(home=store.home, provider_roots=store.roots)
+    first = store.snapshots(capture_state=state, on_gap=lambda _: None)
+    assert len(first) == 1
+    assert store.snapshots(capture_state=state, on_gap=lambda _: None) == []
     os.utime(primary, (1600000000, 1600000000))
-    assert store.snapshots(seen=seen, on_gap=lambda _: None) == []
+    assert store.snapshots(capture_state=state, on_gap=lambda _: None) == []
     claude(store, message={"role": "user", "content": "changed native content"})
-    assert len(store.snapshots(seen=seen, on_gap=lambda _: None)) == 1
+    assert len(store.snapshots(capture_state=state, on_gap=lambda _: None)) == 1
 
 
 def test_dirty_source_and_recipient_contents_never_become_artifacts(store: Store) -> None:
@@ -240,13 +238,15 @@ def test_root_outside_home_and_symlinked_root_omitted(store: Store, tmp_path: Pa
     outside.mkdir()
     gaps = []
     roots = dict(store.roots, claude=outside)
-    assert list(capture_all(home=store.home, provider_roots=roots, on_gap=gaps.append)) == []
+    state = capture._NativeCapture(home=store.home, provider_roots=roots)
+    assert store.snapshots(capture_state=state, on_gap=gaps.append) == []
     assert any(g.code == "unsafe_path" and g.provider == "claude" for g in gaps)
     link = store.home / "linked-native"
     link.symlink_to(store.roots["claude"], target_is_directory=True)
     roots["claude"] = link
     gaps.clear()
-    assert list(capture_all(home=store.home, provider_roots=roots, on_gap=gaps.append)) == []
+    state = capture._NativeCapture(home=store.home, provider_roots=roots)
+    assert store.snapshots(capture_state=state, on_gap=gaps.append) == []
     assert any(g.code == "unsafe_path" for g in gaps)
 
 
@@ -590,9 +590,19 @@ def test_malformed_metadata_is_safe_gap_not_poll_starvation(
     gaps = []
     assert [s.provider for s in store.snapshots(on_gap=gaps.append)] == ["grok"]
     assert [g.code for g in gaps if g.provider == malformed] == ["unsupported_schema"]
-    monkeypatch.setenv("HOME", str(store.home))
-    api, seen, cache = Mock(), set(), capture.CaptureCache()
-    assert cli._poll(api, seen, watch=watch, cache=cache) == {
+    api = Mock()
+    publisher = NativePublisher(
+        api,
+        reuse_signatures=watch,
+        home=store.home,
+        provider_roots=store.roots,
+        retry_sleep=lambda _: None,
+    )
+
+    def render_notice(notice):
+        cli._render_publication_notice(notice, watch=watch)
+
+    assert publisher.poll(on_notice=render_notice) == {
         "uploaded": 1,
         "skipped": 1,
         "failed": 0,
@@ -603,12 +613,12 @@ def test_malformed_metadata_is_safe_gap_not_poll_starvation(
             b"synthetic native conversation", b"synthetic next conversation"
         )
     )
-    assert cli._poll(api, seen, watch=watch, cache=cache) == {
+    assert publisher.poll(on_notice=render_notice) == {
         "uploaded": 1,
         "skipped": 1,
         "failed": 0,
     }
-    assert cli._poll(api, seen, watch=watch, cache=cache) == {
+    assert publisher.poll(on_notice=render_notice) == {
         "uploaded": 0,
         "skipped": 1,
         "failed": 0,

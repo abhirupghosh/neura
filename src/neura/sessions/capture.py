@@ -21,7 +21,7 @@ import stat
 import subprocess
 import sys
 from collections import OrderedDict
-from collections.abc import Callable, Iterator, Mapping, MutableSet
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -94,8 +94,8 @@ class _CaptureEntry:
     hostname: str
 
 
-class CaptureCache:
-    """Bounded, caller-owned acknowledged signatures; no artifacts or credentials."""
+class _CaptureCache:
+    """Bounded acknowledged signatures; no artifacts or credentials."""
 
     def __init__(self) -> None:
         self._entries: OrderedDict[NativeSession, _CaptureEntry] = OrderedDict()
@@ -802,114 +802,178 @@ def capture_fingerprint(snapshot: SessionSnapshot) -> str:
     return hashlib.sha256(json.dumps(metadata, sort_keys=True).encode()).hexdigest()
 
 
-def capture_all(
-    *,
-    home: Path | None = None,
-    provider_roots: Mapping[str, Path] | None = None,
-    on_gap: Callable[[CaptureGap], None] | None = None,
-    seen: MutableSet[str] | None = None,
-    cache: CaptureCache | None = None,
-) -> Iterator[SessionSnapshot]:
-    """Automatically capture all qualifying existing stores; fail one, not the poll.
+@dataclass(frozen=True, repr=False)
+class _CaptureOffer:
+    snapshot: SessionSnapshot
+    fingerprint: str
+    session: NativeSession
+    stable: _CaptureEntry | None
 
-    Backfill is this same scan, not a reconstruction from summaries/digests.
-    `seen` contains capture_fingerprint values for acknowledged uploads, populated
-    by the caller only AFTER upload succeeds. Per-poll duplicates are suppressed.
-    Missing/unsupported/unsafe/unstable sessions report safe gaps, never partials.
-    """
-    emitted: set[str] = set()
-    visited: set[NativeSession] = set()
-    complete = True
-    witnesses: dict[tuple[Path, str], tuple[str, tuple[Path, ...], str]] = {}
-    oversized: set[tuple[Path, ...]] = set()
 
-    def repository_guard(paths: tuple[Path, ...]) -> str:
-        if paths in oversized:
-            raise SnapshotError("payload_too_large")
+class _CaptureScan:
+    def __init__(
+        self,
+        offers: Iterator[_CaptureOffer],
+        acknowledged: set[str],
+    ) -> None:
+        self._offers = offers
+        self._acknowledged = acknowledged
+        self._current: _CaptureOffer | None = None
+        self._closed = False
+        self._exhausted = False
+
+    def _next_offer(self) -> _CaptureOffer | None:
+        if self._closed:
+            raise RuntimeError("capture scan is closed")
+        if self._current is not None:
+            raise RuntimeError("capture offer must be resolved before advancing")
+        if self._exhausted:
+            return None
         try:
-            return _repository_signature(paths)
-        except SnapshotError as error:
-            if error.code == "payload_too_large":
-                oversized.add(paths)
-            raise
+            offer = next(self._offers)
+        except StopIteration:
+            self._exhausted = True
+            return None
+        self._current = offer
+        return offer
 
-    def discovery_gap(gap: CaptureGap) -> None:
-        nonlocal complete
-        if (gap.provider, gap.code) != ("devin", "hosted_unavailable"):
-            complete = False
-        if on_gap:
-            on_gap(gap)
-        elif gap.provider == "devin":
-            _logger.info("Native capture unavailable: provider=devin code=hosted_unavailable")
-        else:
-            _logger.warning("Native session omitted: provider=%s code=%s", gap.provider, gap.code)
+    def _acknowledge(self, offer: _CaptureOffer) -> None:
+        self._resolve(offer)
+        self._acknowledged.add(offer.fingerprint)
 
-    for session in discover_native_sessions(
-        home=home, provider_roots=provider_roots, on_gap=discovery_gap
-    ):
-        visited.add(session)
-        try:
-            entry = cache._entries.get(session) if cache else None
-            if (
-                entry
-                and seen is not None
-                and entry.fingerprint in seen
-                and entry.hostname == socket.gethostname()
-            ):
-                try:
-                    before = _cache_inventory(session)
-                    if before == entry.inventory:
-                        _safe_directory(entry.cwd)
-                        key = (entry.cwd, entry.commit_sha)
-                        probe = witnesses.get(key)
-                        if probe is None or probe[2] != repository_guard(probe[1]):
-                            paths = tuple(
-                                dict.fromkeys(
-                                    Path(path)
-                                    for path in _git(
-                                        entry.cwd,
-                                        "rev-parse",
-                                        "--path-format=absolute",
-                                        "--show-toplevel",
-                                        "--git-dir",
-                                        "--git-common-dir",
-                                    ).splitlines()
+    def _abandon(self, offer: _CaptureOffer) -> None:
+        self._resolve(offer)
+
+    def _resolve(self, offer: _CaptureOffer) -> None:
+        if self._closed or self._current is not offer:
+            raise RuntimeError("capture offer does not belong to the active scan")
+        self._current = None
+
+    def close(self) -> None:
+        if not self._closed:
+            self._current = None
+            self._closed = True
+            self._offers.close()
+
+
+class _NativeCapture:
+    def __init__(
+        self,
+        *,
+        reuse_signatures: bool = False,
+        home: Path | None = None,
+        provider_roots: Mapping[str, Path] | None = None,
+    ) -> None:
+        self._home = home
+        self._provider_roots = provider_roots
+        self._acknowledged: set[str] = set()
+        self._cache = _CaptureCache() if reuse_signatures else None
+
+    def _scan(self, *, on_gap: Callable[[CaptureGap], None] | None = None) -> _CaptureScan:
+        return _CaptureScan(self._iter_offers(on_gap=on_gap), self._acknowledged)
+
+    def _iter_offers(
+        self, *, on_gap: Callable[[CaptureGap], None] | None
+    ) -> Iterator[_CaptureOffer]:
+        emitted: set[str] = set()
+        visited: set[NativeSession] = set()
+        complete = True
+        witnesses: dict[tuple[Path, str], tuple[str, tuple[Path, ...], str]] = {}
+        oversized: set[tuple[Path, ...]] = set()
+        cache = self._cache
+
+        def repository_guard(paths: tuple[Path, ...]) -> str:
+            if paths in oversized:
+                raise SnapshotError("payload_too_large")
+            try:
+                return _repository_signature(paths)
+            except SnapshotError as error:
+                if error.code == "payload_too_large":
+                    oversized.add(paths)
+                raise
+
+        def discovery_gap(gap: CaptureGap) -> None:
+            nonlocal complete
+            if (gap.provider, gap.code) != ("devin", "hosted_unavailable"):
+                complete = False
+            if on_gap:
+                on_gap(gap)
+            elif gap.provider == "devin":
+                _logger.info("Native capture unavailable: provider=devin code=hosted_unavailable")
+            else:
+                _logger.warning(
+                    "Native session omitted: provider=%s code=%s", gap.provider, gap.code
+                )
+
+        for session in discover_native_sessions(
+            home=self._home, provider_roots=self._provider_roots, on_gap=discovery_gap
+        ):
+            visited.add(session)
+            try:
+                entry = cache._entries.get(session) if cache else None
+                if (
+                    entry
+                    and entry.fingerprint in self._acknowledged
+                    and entry.hostname == socket.gethostname()
+                ):
+                    try:
+                        before = _cache_inventory(session)
+                        if before == entry.inventory:
+                            _safe_directory(entry.cwd)
+                            key = (entry.cwd, entry.commit_sha)
+                            probe = witnesses.get(key)
+                            if probe is None or probe[2] != repository_guard(probe[1]):
+                                paths = tuple(
+                                    dict.fromkeys(
+                                        Path(path)
+                                        for path in _git(
+                                            entry.cwd,
+                                            "rev-parse",
+                                            "--path-format=absolute",
+                                            "--show-toplevel",
+                                            "--git-dir",
+                                            "--git-common-dir",
+                                        ).splitlines()
+                                    )
                                 )
-                            )
-                            if not paths:
-                                raise SnapshotError("git_failed")
-                            signature = repository_guard(paths)
-                            witness = _binding(entry.cwd, {"commit_hash": entry.commit_sha})[1]
-                            if signature != repository_guard(paths):
-                                raise SnapshotError("unstable_capture")
-                            probe = (witness, paths, signature)
-                            witnesses[key] = probe
-                        if entry.witness == probe[0] and before == _cache_inventory(session):
-                            cache._entries.move_to_end(session)
-                            continue
-                except SnapshotError:
-                    witnesses.clear()
-            if cache:
-                cache._entries.pop(session, None)
-            stable: list[_CaptureEntry] = []
-            snapshot = (
-                capture_one(session, _on_stable=stable.append) if cache else capture_one(session)
-            )
-            witnesses.clear()
-            fingerprint = capture_fingerprint(snapshot)
-            if fingerprint not in emitted and (seen is None or fingerprint not in seen):
-                emitted.add(fingerprint)
-                yield snapshot
-                # Uploads can change local state; never reuse witnesses across a yield.
+                                if not paths:
+                                    raise SnapshotError("git_failed")
+                                signature = repository_guard(paths)
+                                witness = _binding(entry.cwd, {"commit_hash": entry.commit_sha})[1]
+                                if signature != repository_guard(paths):
+                                    raise SnapshotError("unstable_capture")
+                                probe = (witness, paths, signature)
+                                witnesses[key] = probe
+                            if entry.witness == probe[0] and before == _cache_inventory(session):
+                                cache._entries.move_to_end(session)
+                                continue
+                    except SnapshotError:
+                        witnesses.clear()
+                if cache:
+                    cache._entries.pop(session, None)
+                stable: list[_CaptureEntry] = []
+                snapshot = (
+                    capture_one(session, _on_stable=stable.append)
+                    if cache
+                    else capture_one(session)
+                )
                 witnesses.clear()
-            if cache and stable and seen is not None and fingerprint in seen:
-                cache._remember(session, stable[0])
-        except SnapshotError as error:
-            if cache:
-                cache._entries.pop(session, None)
-            _report(session.provider, error, on_gap)
-    # This is deliberately after exhaustion, not in finally: capped polls are partial scans.
-    if cache and complete:
-        for session in list(cache._entries):
-            if session not in visited:
-                del cache._entries[session]
+                fingerprint = capture_fingerprint(snapshot)
+                if fingerprint not in emitted and fingerprint not in self._acknowledged:
+                    emitted.add(fingerprint)
+                    yield _CaptureOffer(
+                        snapshot, fingerprint, session, stable[0] if stable else None
+                    )
+                    # Uploads can change local state; never reuse witnesses across an offer.
+                    witnesses.clear()
+                if cache and stable and fingerprint in self._acknowledged:
+                    cache._remember(session, stable[0])
+            except SnapshotError as error:
+                if cache:
+                    cache._entries.pop(session, None)
+                _report(session.provider, error, on_gap)
+        # Deliberately after natural exhaustion: caps and closed scans are partial.
+        if cache and complete:
+            for session in list(cache._entries):
+                if session not in visited:
+                    del cache._entries[session]

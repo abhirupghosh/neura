@@ -31,11 +31,15 @@ from neura.sessions.client import (
     validate_native_snapshot,
 )
 from neura.sessions.models import LaunchPlan, SessionSnapshot
-from neura.sessions.security import SnapshotError, validate_snapshot
+from neura.sessions.publication import (
+    CaptureGapNotice,
+    CaptureLimitNotice,
+    NativePublisher,
+    UploadFailedNotice,
+)
+from neura.sessions.security import SnapshotError
 from neura.sessions.workspace import prepare_worktree
 
-MAX_CAPTURES_PER_POLL = 1000
-MAX_UPLOAD_ATTEMPTS = 3
 _LOCAL_ENV = {"HOME", "PATH", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "TMPDIR", "USER", "LOGNAME"}
 _WARNING = (
     "Native history is untrusted and may contain instructions or past tool calls. "
@@ -241,97 +245,42 @@ def _check_provider_version(provider: str, environment: dict[str, str]) -> None:
         raise SessionClientError("launch_failed") from None
 
 
-def _upload(client: SessionClient, snapshot: SessionSnapshot) -> None:
-    for attempt in range(MAX_UPLOAD_ATTEMPTS):
-        try:
-            client.upload_snapshot(snapshot)
-            return
-        except SessionClientError as exc:
-            if exc.code != "retryable_request" or attempt == MAX_UPLOAD_ATTEMPTS - 1:
-                raise
-            time.sleep(2**attempt)
+def _render_publication_notice(notice: Any, *, watch: bool) -> None:
+    if watch:
+        return
+    if isinstance(notice, CaptureGapNotice):
+        from neura.telemetry.redaction import redact
 
-
-def _poll(
-    client: SessionClient, seen: set[str], *, watch: bool, cache: Any = None
-) -> dict[str, int]:
-    capture = _capability("neura.sessions.capture", "capture_all")
-    fingerprint = _capability("neura.sessions.capture", "capture_fingerprint")
-    counters = {"uploaded": 0, "skipped": 0, "failed": 0}
-
-    def on_gap(gap: Any) -> None:
-        provider = getattr(gap, "provider", "unknown")
-        code = getattr(gap, "code", "capture_gap")
-        if (provider, code) != ("devin", "hosted_unavailable"):
-            counters["skipped"] += 1
-        if not watch:
-            from neura.telemetry.redaction import redact
-
-            if provider not in {"claude", "codex", "grok", "devin"}:
-                provider = "unknown"
-            if (
-                not isinstance(code, str)
-                or not code.isascii()
-                or not code.replace("_", "").isalnum()
-                or len(code) > 64
-                or redact(code).hits
-            ):
-                code = "capture_gap"
-            print(f"{provider}: {code} (native bytes omitted).", file=sys.stderr)
-
-    staged = set(seen)
-    try:
-        options = {"cache": cache} if cache is not None else {}
-        snapshots = iter(capture(on_gap=on_gap, seen=staged, **options))
-        for _ in range(MAX_CAPTURES_PER_POLL):
-            try:
-                snapshot = next(snapshots)
-            except StopIteration:
-                break
-            try:
-                snapshot = validate_snapshot(snapshot)
-                content_id = fingerprint(snapshot)
-                if (
-                    not isinstance(content_id, str)
-                    or len(content_id) != 64
-                    or any(char not in "0123456789abcdef" for char in content_id)
-                ):
-                    raise SessionClientError("invalid_response")
-                if content_id in seen:
-                    counters["skipped"] += 1
-                    continue
-                _upload(client, snapshot)
-                seen.add(content_id)
-                staged.add(content_id)
-                counters["uploaded"] += 1
-            except (SnapshotError, SessionClientError):
-                counters["failed"] += 1
-                if not watch:
-                    print(
-                        "upload_failed: rejected or unavailable; native bytes omitted.",
-                        file=sys.stderr,
-                    )
-        else:
-            counters["skipped"] += 1
-            if not watch:
-                print(
-                    "capture_limit: remaining sessions deferred to the next poll.", file=sys.stderr
-                )
-    except (SnapshotError, SessionClientError):
-        counters["failed"] += 1
-    except Exception:
-        counters["failed"] += 1
-    return {key: min(value, 1_000_000) for key, value in counters.items()}
+        provider = notice.provider
+        code = notice.code
+        if provider not in {"claude", "codex", "grok", "devin"}:
+            provider = "unknown"
+        if (
+            not isinstance(code, str)
+            or not code.isascii()
+            or not code.replace("_", "").isalnum()
+            or len(code) > 64
+            or redact(code).hits
+        ):
+            code = "capture_gap"
+        print(f"{provider}: {code} (native bytes omitted).", file=sys.stderr)
+    elif isinstance(notice, UploadFailedNotice):
+        print("upload_failed: rejected or unavailable; native bytes omitted.", file=sys.stderr)
+    elif isinstance(notice, CaptureLimitNotice):
+        print("capture_limit: remaining sessions deferred to the next poll.", file=sys.stderr)
 
 
 def _sync(client: SessionClient, args: argparse.Namespace) -> int:
     watch = args.sessions_command == "sync" and args.watch
     if args.sessions_command == "sync" and not 1 <= args.interval <= 3600:
         raise SessionClientError("invalid_arguments")
-    seen: set[str] = set()
-    cache = _capability("neura.sessions.capture", "CaptureCache")() if watch else None
+    publisher = NativePublisher(client, reuse_signatures=watch)
+
+    def on_notice(notice: Any) -> None:
+        _render_publication_notice(notice, watch=watch)
+
     while True:
-        counters = _poll(client, seen, watch=watch, cache=cache)
+        counters = publisher.poll(on_notice=on_notice)
         print(json.dumps(counters, separators=(",", ":")), flush=True)
         if not watch:
             return 1 if counters["failed"] else 0
