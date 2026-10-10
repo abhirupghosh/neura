@@ -227,14 +227,17 @@ def _launch(snapshot: Any, plan: LaunchPlan, *, confirmed: bool = False) -> int:
         argv = plan.argv
         cwd = plan.cwd
         environment.update(plan.env)
-        _check_provider_version(snapshot.provider, environment)
+        _check_provider_version(snapshot.provider, environment, snapshot.provider_version)
     try:
         return subprocess.run(argv, cwd=cwd, env=environment, shell=False, check=False).returncode
     except (OSError, subprocess.SubprocessError):
         raise SessionClientError("launch_failed") from None
 
 
-def _check_provider_version(provider: str, environment: dict[str, str]) -> None:
+def _check_provider_version(
+    provider: str, environment: dict[str, str], source_version: str | None = None
+) -> None:
+    """Installed CLI must meet the provider floor and the source's major.minor."""
     validator = _capability("neura.sessions.providers", "validate_provider_cli_version")
     try:
         with subprocess.Popen(
@@ -254,7 +257,7 @@ def _check_provider_version(provider: str, environment: dict[str, str]) -> None:
                     raise SnapshotError("unsupported_schema")
                 if process.wait(timeout=1.0) != 0:
                     raise SnapshotError("unsupported_schema")
-                validator(provider, output.decode("utf-8"))
+                validator(provider, output.decode("utf-8"), source_version)
             finally:
                 timer.cancel()
                 if process.poll() is None:

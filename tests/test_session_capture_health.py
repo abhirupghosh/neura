@@ -139,9 +139,10 @@ def test_real_local_upload_and_acknowledged_repeat_are_healthy(
 def test_rejected_local_capture_remains_an_unhealthy_omission(
     native: Path, watch: bool, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    row = json.loads(native.read_text())
-    row["agentId"] = "missing123"
-    native.write_text(json.dumps(row) + "\n")
+    # A subagent metadata sidecar without its transcript is a missing dependency.
+    orphan = native.with_suffix("") / "subagents" / "agent-missing123.meta.json"
+    orphan.parent.mkdir(parents=True)
+    orphan.write_text(json.dumps({"agentType": "Explore"}))
     api = Mock(spec=SessionClient)
     seen: set[str] = set()
     assert cli._poll(api, seen, watch=watch) == {"uploaded": 0, "skipped": 1, "failed": 0}

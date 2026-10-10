@@ -654,7 +654,8 @@ def test_only_contract_native_fork_argv_launches_with_local_environment(
     assert env[env_name] == str(tmp_path / "native")
     assert not ({"NEURA_API_TOKEN", "OPENAI_API_KEY", "GIT_CONFIG_COUNT"} & env.keys())
     assert launch.call_args.kwargs["shell"] is False
-    check_version.assert_called_once_with(provider, env)
+    # The recipient check also enforces the source's recorded major.minor.
+    check_version.assert_called_once_with(provider, env, snapshot.provider_version)
 
 
 def test_exact_git_binding_and_new_native_home(
@@ -1065,9 +1066,9 @@ def test_version_preflight_is_bounded_and_uses_pure_provider_validator(
     monkeypatch.setattr(cli.subprocess, "Popen", popen)
     monkeypatch.setattr(cli.threading, "Timer", timer)
     env = {"HOME": "/fixture", "PATH": "/fixture/bin"}
-    cli._check_provider_version("claude", env)
+    cli._check_provider_version("claude", env, "2.1.300")
     provider_module.validate_provider_cli_version.assert_called_once_with(
-        "claude", "2.1.293 (Claude Code)\n"
+        "claude", "2.1.293 (Claude Code)\n", "2.1.300"
     )
     assert popen.call_args.args == (("claude", "--version"),)
     assert popen.call_args.kwargs["env"] == env
