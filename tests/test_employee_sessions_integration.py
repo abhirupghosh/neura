@@ -319,6 +319,11 @@ async def test_object_transport_two_employee_roundtrip_against_real_schema(serve
     )
     assert legacy.status_code == 409
     assert legacy.json()["detail"]["code"] == "transport_upgrade_required"
+    # A ciphertext download needs the actor's own recent audited pull first.
+    early = await server.client.post(
+        f"{base}/{record['id']}/artifacts/0/download", headers=recipient
+    )
+    assert early.status_code == 404
     pulled = await server.client.post(f"{base}/{record['id']}/pull", headers=recipient)
     assert pulled.status_code == 200, pulled.text
     body = pulled.json()
@@ -375,6 +380,7 @@ async def test_finalize_claim_is_idempotent_and_owner_scoped(server):
     upload_id = await _upload(repo, owner, "1" * 64, artifacts=2)
     with pytest.raises(EmployeeSessionTransportError):
         await repo.request_finalize(owner, upload_id, domain="abhirupghosh.com")
+    assert await repo.find_finalizing_upload(owner, "1" * 64) is None  # not fully verified
     await _verify_all(repo, owner, upload_id, 2)
     assert await repo.request_finalize(other, upload_id, domain="abhirupghosh.com") is None
     claimed = await repo.request_finalize(owner, upload_id, domain="abhirupghosh.com")
@@ -383,10 +389,41 @@ async def test_finalize_claim_is_idempotent_and_owner_scoped(server):
     assert (again.status, again.dispatch) == ("finalizing", False)  # no second job
     stale = await repo.request_finalize(owner, upload_id, domain="abhirupghosh.com", lease_seconds=0)
     assert stale.dispatch is True  # a lapsed lease is re-claimable
+    assert claimed.claim is not None and stale.claim is not None
+    assert stale.claim != claimed.claim and again.claim is None
+    # Fencing: the first claim's job can no longer read, release, fail or finalize.
+    assert await repo.load_finalizing(owner, upload_id, claim=claimed.claim) is None
+    await repo.release_finalize(owner, upload_id, "object_storage_unavailable", claim=claimed.claim)
+    await repo.fail_finalize(owner, upload_id, "unsafe_state", claim=claimed.claim)
+    assert (
+        await repo.finalize_upload(owner, upload_id, domain="abhirupghosh.com", claim=claimed.claim)
+        is None
+    )
+    assert (await repo.finalize_status(owner, upload_id, domain="abhirupghosh.com")).status == (
+        "finalizing"
+    )
+    assert (await repo.load_finalizing(owner, upload_id, claim=stale.claim)) is not None
+    # A claim near the upload TTL keeps the row alive for at least the lease.
+    await server.pool.execute(
+        "UPDATE employee_session_uploads SET expires_at = CURRENT_TIMESTAMP + "
+        "interval '1 minute', finalize_requested_at = CURRENT_TIMESTAMP - interval '1 hour' "
+        "WHERE id = %s",
+        (upload_id,),
+    )
+    reclaimed = await repo.request_finalize(owner, upload_id, domain="abhirupghosh.com")
+    assert reclaimed.dispatch is True
+    rows = await server.pool.execute(
+        "SELECT expires_at > CURRENT_TIMESTAMP + interval '29 minutes' AS kept "
+        "FROM employee_session_uploads WHERE id = %s",
+        (upload_id,),
+    )
+    assert rows[0]["kept"] is True
     assert await repo.find_finalizing_upload(owner, "1" * 64) == upload_id
     assert (await repo.load_finalizing(owner, upload_id)).verified == frozenset({0, 1})
     assert await repo.load_finalizing(other, upload_id) is None
     await repo.release_finalize(owner, upload_id, "object_storage_unavailable")
+    # A released, fully verified upload resumes with finalize, never a re-upload.
+    assert await repo.find_finalizing_upload(owner, "1" * 64) == upload_id
     status = await repo.finalize_status(owner, upload_id, domain="abhirupghosh.com")
     assert (status.status, status.error) == ("pending", "object_storage_unavailable")
     assert await repo.finalize_status(other, upload_id, domain="abhirupghosh.com") is None

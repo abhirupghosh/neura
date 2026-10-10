@@ -45,7 +45,7 @@ changelog:
 - date: '2026-10-10'
   author: claude
   change_type: updated
-  summary: 'Finalize streams each object once through the shared ProviderSessionCheck (no second whole-file pass); one 16 MiB per-record constant for capture, client and server; finalize peak 8 MiB above baseline for a 62 MiB artifact.'
+  summary: 'Finalize streams each object once through the shared ProviderSessionCheck (no second whole-file pass); one 16 MiB per-record constant for capture, client and server; finalize peak 8 MiB above baseline for a 62 MiB artifact. Review fixes: finalize claim fencing token, claim extends expiry, wrong worker key releases instead of failing, released fully verified uploads resume, download presign bound to a recent audited pull, 16 live uploads per owner, Claude file-history/worktree paths contained to source_cwd, newest recorded Claude version bound.'
   content_changed: true
   reviewers: []
   related_pr: null
@@ -206,17 +206,24 @@ Flow, all under the same verified-employee personal-token authorization:
    re-runs full content/provider validation **in memory** (see *Finalize* below), then
    appends the immutable record and its `upload` audit row in one transaction. Repeated
    requests while a claim is fresh (30 minutes, the job timeout) never start a second
-   job; a stale claim is re-claimed. Content verdicts are recorded as `failed` (and the
-   upload expired so cleanup reclaims it); storage or worker-configuration trouble
+   job; a stale claim is re-claimed. Each claim's `finalize_requested_at` is a fencing
+   token carried by its job: every job write (release, fail, finalize) is bound to it, so
+   a job that outlived its lease cannot touch a newer claim. A claim also extends the
+   upload's expiry to at least the lease. Content verdicts are recorded as `failed` (and
+   the upload expired so cleanup reclaims it); storage or worker-configuration trouble
+   (including a worker whose root key cannot unwrap the server-wrapped data key)
    releases the claim back to `pending` with `retry_code`, and the client asks again.
    The CLI polls with backoff (1 s doubling to 15 s) until a deadline of
    300 s + 1 s per MiB (512 MiB is about 13.5 minutes), at most 3 requests; on
    `finalize_timeout` the next run's `v2/uploads` returns `{"status":"finalizing"}` for
-   the in-flight upload of the same snapshot, so the client resumes polling instead of
-   re-uploading. `SESSION_FINALIZE_ASYNC=false` finishes finalize inside the request.
+   the in-flight (or released, fully verified) upload of the same snapshot, so the client
+   resumes with a finalize request instead of re-uploading. One owner holds at most 16
+   live (pending or finalizing) uploads; more return 429 `upload_quota_exceeded`. `SESSION_FINALIZE_ASYNC=false` finishes finalize inside the request.
 4. `POST .../v2/<record>/pull` is the audited pull: inline rows return the snapshot as before;
    object rows return the manifest and data key. `.../v2/<record>/artifacts/<i>/download`
-   returns a 5-minute presigned GET; the CLI decrypts into a private spool, verifies every
+   returns a 5-minute presigned GET, only to an actor with their own audited `pull` of
+   that record in the last hour (so every ciphertext download is covered by a recent
+   audit row); the CLI decrypts into a private spool, verifies every
    hash, validates, restores into the new isolated provider home, then deletes the spool.
 
 Objects are keyed `employee-sessions/<owner>/<upload-uuid>/<index>`: disjoint per owner,
@@ -305,7 +312,7 @@ path IDs must match the snapshot ID. Project/CWD encodings are opaque directory 
 
 | Home | Allowed files and minimum native shapes |
 |---|---|
-| Claude `~/.claude` | `projects/<project>/<uuid>.jsonl` plus exactly two sibling directories under the same project and session: `<uuid>/subagents/agent-<id>.jsonl` with optional adjacent `agent-<id>.meta.json` (`agentType: str`; a meta file needs its transcript), and `<uuid>/tool-results/<id>.txt` (opaque bytes, never parsed) or `<id>.json` (strict JSON content blocks, structurally scanned). Every subagent transcript gets the main transcript's per-record checks: well-formed type tag, matching `sessionId`, UUID-shaped `uuid`/`parentUuid`, parseable timestamps, `message` with matching role and structural content blocks (inline base64 media only), `isSidechain` true exactly in subagent files and `agentId` matching the file. Main-transcript parents must all be present; the first recorded `cwd` is the bound `source_cwd` and `provider_version` must be a recorded version. Unknown well-formed record tags are carried; `worktree-state` and `relocated` (rebind the session's directory) fail closed. Previewed tool output whose file the source already lost is not forced to resolve. Summary/compaction records stay inside native transcripts. |
+| Claude `~/.claude` | `projects/<project>/<uuid>.jsonl` plus exactly two sibling directories under the same project and session: `<uuid>/subagents/agent-<id>.jsonl` with optional adjacent `agent-<id>.meta.json` (`agentType: str`; a meta file needs its transcript), and `<uuid>/tool-results/<id>.txt` (opaque bytes, never parsed) or `<id>.json` (strict JSON content blocks, structurally scanned). Every subagent transcript gets the main transcript's per-record checks: well-formed type tag, matching `sessionId`, UUID-shaped `uuid`/`parentUuid`, parseable timestamps, `message` with matching role and structural content blocks (inline base64 media only), `isSidechain` true exactly in subagent files and `agentId` matching the file. Main-transcript parents must all be present; the first recorded `cwd` is the bound `source_cwd` and `provider_version` must be the newest recorded version (by major.minor; capture binds the newest, not the last). Unknown well-formed record tags are carried; `worktree-state` and `relocated` (rebind the session's directory) fail closed. Paths a resumed session may act on must stay inside `source_cwd` (relative, or absolute under it, never `~` or `..`), else `unsafe_state`: `file-history-snapshot` tracked paths and `file-history-delta` `trackingPath`/`realParentDir` (rewind restores or deletes them; backups are never shipped), and `worktreePath`/`inheritedWorktreePath` on records and subagent `.meta.json`. `mode` records are carried only with the observed value `normal`. Previewed tool output whose file the source already lost is not forced to resolve. Summary/compaction records stay inside native transcripts. |
 | Codex `~/.codex` | `sessions/YYYY/MM/DD/rollout-YYYY-MM-DDTHH-MM-SS-<uuid>.jsonl` or `archived_sessions/rollout-YYYY-MM-DDTHH-MM-SS-<uuid>.jsonl`. First row `session_meta`, matching `payload.id`; every payload is an object. Unknown well-formed record tags are carried after the structural scan; source-policy records `turn_context` (omitted whole at capture) and `world_state` (approved command prefixes, permissions) fail closed if present. Native compactions stay in the rollout. |
 | Grok `~/.grok` | `sessions/<encoded-cwd>/<uuid>/summary.json`, `updates.jsonl`, `chat_history.jsonl` (all required); optional `compaction_checkpoints/<checkpoint-uuid>.json` in the same session. Summary: matching `info.id`, `chat_format_version: 1`. Updates: disk `{timestamp, method, params}` envelopes with `method: session/update\|_x.ai/session/update`, matching `params.sessionId`, tagged `params.update.sessionUpdate`. Checkpoints: `schema_version: 1`, matching `checkpoint_id`, `compacted_history: array`; referenced files must exist. |
 | Devin | **No native artifacts**. Empty `artifacts` identifies hosted continuation, not a fork or a source-auth export. |

@@ -14,6 +14,7 @@ import io
 import json
 import os
 import tracemalloc
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -382,6 +383,38 @@ async def test_missing_worker_key_releases_instead_of_failing() -> None:
     assert result["status"] == "pending" and result["retry_code"] == "finalize_unavailable"
 
 
+async def test_wrong_worker_key_releases_instead_of_failing() -> None:
+    service = make_service()
+    upload_id = await staged(service, {PRIMARY: primary_bytes()})
+    service.encryption_key = Fernet.generate_key().decode("ascii")  # valid, but not ours
+    result = await service.request_finalize(OWNER, upload_id)
+    assert result["status"] == "pending" and result["retry_code"] == "finalize_unavailable"
+    assert service.repo.expired == []  # type: ignore[attr-defined]
+
+
+async def test_stale_job_cannot_release_or_finalize_a_newer_claim() -> None:
+    dispatched: list[str | None] = []
+
+    async def dispatch(upload_id: str, owner: str, claim: str | None) -> None:
+        dispatched.append(claim)
+
+    service = make_service(dispatcher=dispatch)
+    upload_id = await staged(service, {PRIMARY: primary_bytes()})
+    await service.request_finalize(OWNER, upload_id)
+    row = service.repo.uploads[UUID(upload_id)]  # type: ignore[attr-defined]
+    row["lease_free"] = True  # the first claim's lease lapsed
+    await service.request_finalize(OWNER, upload_id)
+    stale, fresh = dispatched
+    assert stale != fresh
+    # The stale job's transient outcome must not hand the fresh claim back.
+    await service.repo.release_finalize(  # type: ignore[attr-defined]
+        OWNER, UUID(upload_id), "object_storage_unavailable", claim=datetime.fromisoformat(stale)
+    )
+    assert row["status"] == "finalizing"
+    assert await service.run_finalize(OWNER, upload_id, claim=stale) == "skipped"
+    assert await service.run_finalize(OWNER, upload_id, claim=fresh) == "finalized"
+
+
 # ---------------------------------------------------------------------------
 # Async claim + job + poll
 # ---------------------------------------------------------------------------
@@ -390,8 +423,8 @@ async def test_missing_worker_key_releases_instead_of_failing() -> None:
 async def test_async_finalize_claims_once_dispatches_and_polls() -> None:
     dispatched: list[tuple[str, str]] = []
 
-    async def dispatch(upload_id: str, owner: str) -> None:
-        dispatched.append((upload_id, owner))
+    async def dispatch(upload_id: str, owner: str, claim: str | None) -> None:
+        dispatched.append((upload_id, owner, claim))
 
     service = make_service(dispatcher=dispatch)
     upload_id = await staged(service, {PRIMARY: primary_bytes()})
@@ -399,18 +432,24 @@ async def test_async_finalize_claims_once_dispatches_and_polls() -> None:
     assert first == {"status": "finalizing", "upload_id": upload_id, "poll_after_seconds": 2}
     # A timed-out client asking again never starts a second job.
     assert (await service.request_finalize(OWNER, upload_id))["status"] == "finalizing"
-    assert dispatched == [(upload_id, OWNER)]
+    assert [entry[:2] for entry in dispatched] == [(upload_id, OWNER)]
+    claim = dispatched[0][2]
+    assert isinstance(claim, str)
     assert (await service.finalize_status(OWNER, upload_id))["status"] == "finalizing"
     # The worker job (arq entry point) does the work, outside any request scope.
     token = current_scope_var.set({})
     try:
         ctx = {"employee_sessions_service": service}
+        # A job carrying another claim's token can never act on this claim.
         assert await process_native_session_finalize(
-            ctx, upload_id=upload_id, owner_user_id=OWNER
+            ctx, upload_id=upload_id, owner_user_id=OWNER, claim="2026-10-07T00:00:00+00:00"
+        ) == {"status": "skipped"}
+        assert await process_native_session_finalize(
+            ctx, upload_id=upload_id, owner_user_id=OWNER, claim=claim
         ) == {"status": "finalized"}
         # A duplicate delivery is a no-op.
         assert await process_native_session_finalize(
-            ctx, upload_id=upload_id, owner_user_id=OWNER
+            ctx, upload_id=upload_id, owner_user_id=OWNER, claim=claim
         ) == {"status": "skipped"}
     finally:
         current_scope_var.reset(token)
@@ -423,7 +462,7 @@ async def test_async_finalize_claims_once_dispatches_and_polls() -> None:
 
 
 async def test_begin_upload_resumes_an_in_flight_finalize() -> None:
-    async def dispatch(upload_id: str, owner: str) -> None:
+    async def dispatch(upload_id: str, owner: str, claim: str | None) -> None:
         return None
 
     service = make_service(dispatcher=dispatch)
@@ -434,8 +473,18 @@ async def test_begin_upload_resumes_an_in_flight_finalize() -> None:
     assert resumed == {"status": "finalizing", "upload_id": upload_id}
 
 
+async def test_begin_upload_resumes_a_released_fully_verified_upload() -> None:
+    service = make_service()
+    files = {PRIMARY: primary_bytes()}
+    upload_id = await staged(service, files)
+    service.object_store.fail_on_read = 1  # type: ignore[union-attr]
+    assert (await service.request_finalize(OWNER, upload_id))["status"] == "pending"
+    resumed = await service.begin_upload(OWNER, manifest_for(files).model_dump(mode="json"))
+    assert resumed == {"status": "finalizing", "upload_id": upload_id}  # no re-upload
+
+
 async def test_enqueue_failure_releases_claim_and_reports_unavailable() -> None:
-    async def dispatch(upload_id: str, owner: str) -> None:
+    async def dispatch(upload_id: str, owner: str, claim: str | None) -> None:
         raise ConnectionError("redis down")
 
     service = make_service(dispatcher=dispatch)
@@ -460,8 +509,8 @@ def test_client_deadline_scales_with_snapshot_size() -> None:
 def test_client_polls_until_the_worker_finishes(tmp_path: Path, monkeypatch) -> None:
     pending: list[tuple[str, str]] = []
 
-    async def dispatch(upload_id: str, owner: str) -> None:
-        pending.append((upload_id, owner))
+    async def dispatch(upload_id: str, owner: str, claim: str | None) -> None:
+        pending.append((upload_id, owner, claim))
 
     service = make_service(dispatcher=dispatch)
     transport, seen = http_bridge(service, OWNER)
@@ -471,8 +520,8 @@ def test_client_polls_until_the_worker_finishes(tmp_path: Path, monkeypatch) -> 
         assert seconds <= client_module.FINALIZE_MAX_POLL_SECONDS
         polls["count"] += 1
         if polls["count"] == 3 and pending:  # the worker finishes after a few polls
-            upload_id, owner = pending.pop()
-            asyncio.run(service.run_finalize(owner, upload_id))
+            upload_id, owner, claim = pending.pop()
+            asyncio.run(service.run_finalize(owner, upload_id, claim=claim))
 
     monkeypatch.setattr(
         client_module, "time", SimpleNamespace(sleep=fake_sleep, monotonic=lambda: 0.0)
@@ -512,7 +561,7 @@ def test_client_reports_failed_finalize_with_constant_code(tmp_path: Path, monke
 
 
 def test_client_gives_up_at_the_deadline_without_reuploading(tmp_path: Path, monkeypatch) -> None:
-    async def dispatch(upload_id: str, owner: str) -> None:
+    async def dispatch(upload_id: str, owner: str, claim: str | None) -> None:
         return None  # the worker never runs
 
     service = make_service(dispatcher=dispatch)

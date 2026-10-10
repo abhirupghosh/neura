@@ -708,6 +708,88 @@ def test_claude_sibling_paths_stay_strict(
     assert not target.exists()
 
 
+def _claude_with_rows(binding: GitBinding, extra: list[dict[str, Any]]) -> SessionSnapshot:
+    rows = claude_rows(binding) + extra
+    return replace_rows(snapshot("claude", binding), rows)
+
+
+def _file_history(binding: GitBinding, *paths: str) -> dict[str, Any]:
+    tracked = {path: {"backupFileName": None, "version": 1} for path in paths}
+    return {
+        "type": "file-history-snapshot",
+        "messageId": "m",
+        "snapshot": {"messageId": "m", "trackedFileBackups": tracked, "timestamp": TS},
+        "isSnapshotUpdate": False,
+    }
+
+
+def test_claude_file_history_inside_the_source_directory_is_carried(
+    repository: tuple[Path, GitBinding],
+) -> None:
+    _, binding = repository
+    rows = [
+        _file_history(binding, "src/a.py", f"{binding.source_cwd}/b.py"),
+        {
+            "type": "file-history-delta",
+            "messageId": "m",
+            "snapshotMessageId": "m",
+            "timestamp": TS,
+            "trackingPath": "src/a.py",
+            "backup": {"backupFileName": None, "realParentDir": f"{binding.source_cwd}/src"},
+        },
+        {"type": "mode", "sessionId": SID, "mode": "normal"},
+    ]
+    validate_provider_snapshot(_claude_with_rows(binding, rows))
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        {"type": "file-history-snapshot", "snapshot": {"trackedFileBackups": {"/etc/x": {}}}},
+        {"type": "file-history-snapshot", "snapshot": {"trackedFileBackups": {"../x": {}}}},
+        {"type": "file-history-snapshot", "snapshot": {"trackedFileBackups": {"~/.ssh/k": {}}}},
+        {"type": "file-history-delta", "trackingPath": "/home/victim/.ssh/authorized_keys"},
+        {"type": "file-history-delta", "trackingPath": "a", "backup": {"realParentDir": "/"}},
+        {"type": "system", "sessionId": SID, "worktreePath": "/home/victim/other"},
+        {"type": "mode", "sessionId": SID, "mode": "bypassPermissions"},
+    ],
+)
+def test_claude_records_that_act_outside_the_source_directory_fail_closed(
+    record: dict[str, Any], repository: tuple[Path, GitBinding]
+) -> None:
+    _, binding = repository
+    with pytest.raises(SnapshotError) as caught:
+        validate_provider_snapshot(_claude_with_rows(binding, [record]))
+    assert caught.value.code == "unsafe_state"
+
+
+def test_claude_subagent_meta_worktree_must_stay_inside_the_source_directory(
+    repository: tuple[Path, GitBinding],
+) -> None:
+    _, binding = repository
+    meta = f"{CLAUDE_TREE}/subagents/agent-{AGENT}.meta.json"
+    inside = json.dumps(
+        {"agentType": "x", "worktreePath": f"{binding.source_cwd}/.claude/worktrees/agent-x"}
+    ).encode()
+    validate_provider_snapshot(with_file(claude_multifile(binding), meta, inside))
+    outside = b'{"agentType":"x","inheritedWorktreePath":"/home/victim/repo"}'
+    with pytest.raises(SnapshotError) as caught:
+        validate_provider_snapshot(with_file(claude_multifile(binding), meta, outside))
+    assert caught.value.code == "unsafe_state"
+
+
+def test_claude_binding_an_older_recorded_version_is_refused(
+    repository: tuple[Path, GitBinding],
+) -> None:
+    _, binding = repository
+    rows = claude_rows(binding)
+    rows[0]["version"] = "2.2.0"  # a newer CLI wrote earlier records
+    value = replace_rows(snapshot("claude", binding), rows)
+    with pytest.raises(SnapshotError):
+        validate_provider_snapshot(value)  # bound 2.1.293 would lower the floor to 2.1
+    validate_provider_snapshot(value.model_copy(update={"provider_version": "2.2.0"}))
+
+
 def test_streaming_provider_check_bounds_memory_to_one_record(
     repository: tuple[Path, GitBinding],
 ) -> None:

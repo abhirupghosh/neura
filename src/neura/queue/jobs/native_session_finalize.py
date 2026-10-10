@@ -25,7 +25,7 @@ FINALIZE_JOB_TIMEOUT_SEC = 30 * 60  # equals repository.FINALIZE_LEASE_SECONDS
 
 
 async def process_native_session_finalize(
-    ctx: dict[str, Any], *, upload_id: str, owner_user_id: str
+    ctx: dict[str, Any], *, upload_id: str, owner_user_id: str, claim: str | None = None
 ) -> dict[str, Any]:
     service = ctx.get("employee_sessions_service")
     if service is None:
@@ -38,6 +38,7 @@ async def process_native_session_finalize(
 
         service = build_employee_session_service(get_settings(), db_pool)
         ctx["employee_sessions_service"] = service
-    status = await service.run_finalize(owner_user_id, upload_id)
+    # ``claim`` fences every write to the claim that enqueued this job.
+    status = await service.run_finalize(owner_user_id, upload_id, claim=claim)
     logger.info("native_session.finalize.done", status=status)
     return {"status": status}

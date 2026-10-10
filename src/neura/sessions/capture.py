@@ -643,6 +643,12 @@ def _capture_artifact(session: NativeSession, path: str, spool: Path) -> tuple[s
         raise SnapshotError("unsupported_schema") from None
 
 
+def _version_key(version: str) -> tuple[int, ...]:
+    """Numeric x.y.z ordering key; unparseable versions sort first (oldest)."""
+    matched = re.match(r"([0-9]{1,6})\.([0-9]{1,6})\.([0-9]{1,6})", version)
+    return tuple(int(part) for part in matched.groups()) if matched else ()
+
+
 def _metadata(session: NativeSession, chunks: Iterable[bytes]):
     gaps = list(_OMISSIONS)
     rows = _iter_rows(session.path, chunks)
@@ -656,7 +662,11 @@ def _metadata(session: NativeSession, chunks: Iterable[bytes]):
                     raise SnapshotError("unsupported_schema")
                 if cwd is None and isinstance(row.get("cwd"), str):
                     cwd = row["cwd"]
-                if isinstance(row.get("version"), str):
+                if isinstance(row.get("version"), str) and (
+                    version is None or _version_key(row["version"]) >= _version_key(version)
+                ):
+                    # The newest recorded CLI version, not merely the last one: a
+                    # session resumed with an older CLI keeps the newer floor.
                     version = row["version"]
                 if isinstance(row.get("gitBranch"), str):
                     branch = row["gitBranch"]

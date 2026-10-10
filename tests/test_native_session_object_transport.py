@@ -11,7 +11,7 @@ import hashlib
 import io
 import json
 import os
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -37,8 +37,10 @@ from neura.sessions.models import (
     SnapshotManifest,
 )
 from neura.sessions.repository import (
+    MAX_LIVE_UPLOADS_PER_OWNER,
     EmployeeSessionRepository,
     EmployeeSessionTransportError,
+    EmployeeSessionUploadQuotaError,
     FinalizeState,
     ObjectState,
     PendingUpload,
@@ -338,6 +340,12 @@ class FakeRepo:
 
     async def create_upload(self, actor, *, snapshot_id, metadata, repository_identity,
                             artifacts, wrapped_data_key, ttl_seconds, domain):  # fmt: skip
+        live = [
+            row for row in self.uploads.values()
+            if row["owner"] == actor and row["status"] in {"pending", "finalizing"}
+        ]  # fmt: skip
+        if len(live) >= MAX_LIVE_UPLOADS_PER_OWNER:
+            raise EmployeeSessionUploadQuotaError
         upload_id = uuid4()
         self.uploads[upload_id] = {
             "owner": actor,
@@ -370,9 +378,16 @@ class FakeRepo:
         assert row["owner"] == actor
         row["verified"].add(index)
 
-    async def finalize_upload(self, actor, upload_id, *, domain):
+    @staticmethod
+    def _fenced(row, claim) -> bool:
+        """Mirror of repository._claim_fence: a claimed write must present the token."""
+        return claim is not None and row.get("claim") != claim
+
+    async def finalize_upload(self, actor, upload_id, *, domain, claim=None):
         row = self.uploads.get(upload_id)
         if row is None or row["owner"] != actor or row["status"] != "finalizing":
+            return None
+        if self._fenced(row, claim):
             return None
         if len(row["verified"]) != len(row["artifacts"]):
             raise EmployeeSessionTransportError
@@ -400,6 +415,8 @@ class FakeRepo:
         return record, state
 
     async def object_state(self, actor, session_id, *, domain):
+        if ("pull", actor) not in self.audit:  # mirrors the recent-audited-pull binding
+            return None
         found = self.records.get(session_id)
         return found[1] if found and isinstance(found[1], ObjectState) else None
 
@@ -408,7 +425,8 @@ class FakeRepo:
     def _state(self, upload_id, *, dispatch=False):
         row = self.uploads[upload_id]
         record = self.records[row["session"]][0] if row.get("session") else None
-        return FinalizeState(upload_id, row["status"], record, row.get("error"), dispatch)
+        claim = row.get("claim") if dispatch else None
+        return FinalizeState(upload_id, row["status"], record, row.get("error"), dispatch, claim)
 
     async def request_finalize(self, actor, upload_id, *, domain):
         row = self.uploads.get(upload_id)
@@ -420,7 +438,9 @@ class FakeRepo:
             return self._state(upload_id)
         if len(row["verified"]) != len(row["artifacts"]):
             raise EmployeeSessionTransportError
-        row.update(status="finalizing", error=None, lease_free=False)
+        self.generation = getattr(self, "generation", 0) + 1
+        claim = datetime(2026, 10, 7, tzinfo=UTC) + timedelta(microseconds=self.generation)
+        row.update(status="finalizing", error=None, lease_free=False, claim=claim)
         self.claims.append(upload_id)
         return self._state(upload_id, dispatch=True)
 
@@ -432,17 +452,18 @@ class FakeRepo:
 
     async def find_finalizing_upload(self, owner, snapshot_id):
         for upload_id, row in self.uploads.items():
-            if (row["owner"], row["snapshot_id"], row["status"]) == (
-                owner,
-                snapshot_id,
-                "finalizing",
-            ):
+            if (row["owner"], row["snapshot_id"]) != (owner, snapshot_id):
+                continue
+            verified = len(row["verified"]) == len(row["artifacts"])
+            if row["status"] == "finalizing" or (row["status"] == "pending" and verified):
                 return upload_id
         return None
 
-    async def load_finalizing(self, owner, upload_id):
+    async def load_finalizing(self, owner, upload_id, *, claim=None):
         row = self.uploads.get(upload_id)
         if row is None or row["owner"] != owner or row["status"] != "finalizing":
+            return None
+        if self._fenced(row, claim):
             return None
         return PendingUpload(
             id=upload_id,
@@ -455,15 +476,16 @@ class FakeRepo:
             verified=frozenset(row["verified"]),
         )
 
-    async def release_finalize(self, owner, upload_id, code):
+    async def release_finalize(self, owner, upload_id, code, *, claim=None):
         row = self.uploads[upload_id]
-        if row["status"] == "finalizing":
+        if row["status"] == "finalizing" and not self._fenced(row, claim):
             row.update(status="pending", error=code)
             self.released.append((upload_id, code))
 
-    async def fail_finalize(self, owner, upload_id, code):
+    async def fail_finalize(self, owner, upload_id, code, *, claim=None):
         row = self.uploads[upload_id]
-        if row["status"] in {"pending", "finalizing"}:
+        allowed = {"finalizing"} if claim is not None else {"pending", "finalizing"}
+        if row["status"] in allowed and not self._fenced(row, claim):
             row.update(status="failed", error=code)
             self.expired.append(upload_id)
 
@@ -599,6 +621,49 @@ def test_tampered_upload_is_rejected_by_server_and_object_deleted(service, tmp_p
     store: FakeStore = service.object_store  # type: ignore[assignment]
     assert store.deleted and not store.objects
     assert not service.repo.records  # type: ignore[attr-defined]
+
+
+async def test_live_uploads_per_owner_are_capped(service) -> None:
+    token = as_actor(OWNER)
+    try:
+        for index in range(MAX_LIVE_UPLOADS_PER_OWNER + 1):
+            files = {PRIMARY: primary_bytes(f"conversation {index}")}
+            payload = manifest_for(files).model_dump(mode="json")
+            if index < MAX_LIVE_UPLOADS_PER_OWNER:
+                assert (await service.begin_upload(OWNER, payload))["status"] == "pending"
+            else:
+                with pytest.raises(SessionServiceError) as caught:
+                    await service.begin_upload(OWNER, payload)
+                assert (caught.value.code, caught.value.status_code) == (
+                    "upload_quota_exceeded",
+                    429,
+                )
+    finally:
+        current_scope_var.reset(token)
+
+
+async def test_download_presign_requires_the_actors_audited_pull(service) -> None:
+    files = {PRIMARY: primary_bytes()}
+    service.repo.records[uuid4()] = (  # type: ignore[attr-defined]
+        SessionRecord(
+            id=uuid4(),
+            owner_user_id=OWNER,
+            snapshot_id="a" * 64,
+            metadata=manifest_for(files).metadata(),
+            created_at=NOW,
+        ),
+        ObjectState(uuid4(), OWNER, b"wrapped", ({"path": PRIMARY},)),
+    )
+    session_id = next(iter(service.repo.records))  # type: ignore[attr-defined]
+    token = as_actor(OTHER)
+    try:
+        with pytest.raises(SessionServiceError) as caught:
+            await service.presign_artifact_download(OTHER, str(session_id), 0)
+        assert caught.value.code == "not_found"
+        service.repo.audit.append(("pull", OTHER))  # type: ignore[attr-defined]
+        assert (await service.presign_artifact_download(OTHER, str(session_id), 0))["url"]
+    finally:
+        current_scope_var.reset(token)
 
 
 def test_tampered_download_is_rejected_on_pull(service, tmp_path: Path) -> None:

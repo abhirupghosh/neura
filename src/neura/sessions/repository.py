@@ -17,10 +17,21 @@ _COLUMNS = "id, owner_user_id, snapshot_id, metadata, created_at"
 MAX_PAGE_SIZE = 100
 # A finalize claim older than this (the worker job timeout) may be claimed again.
 FINALIZE_LEASE_SECONDS = 30 * 60
+# A ciphertext download presign needs the actor's audited pull of the record this recent.
+DOWNLOAD_AFTER_PULL_SECONDS = 60 * 60
 
 
 class EmployeeSessionAccessDeniedError(Exception):
     """Current main-DB employee verification is absent."""
+
+
+# Live (pending or finalizing) uploads one owner may hold: each can take up to 512 MiB of
+# object writes through our credentials until it expires.
+MAX_LIVE_UPLOADS_PER_OWNER = 16
+
+
+class EmployeeSessionUploadQuotaError(Exception):
+    """The owner already holds the maximum number of live uploads."""
 
 
 class EmployeeSessionTransportError(Exception):
@@ -62,6 +73,10 @@ class FinalizeState:
     record: SessionRecord | None = None
     error: str | None = None
     dispatch: bool = False
+    # Fencing token of a fresh claim (its finalize_requested_at); only set with
+    # dispatch. Every write by the job that serves the claim must present it, so a
+    # stale job can never release, fail or finalize a newer claim.
+    claim: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -113,6 +128,13 @@ def _record(row: dict) -> SessionRecord:
         metadata=SnapshotMetadata.model_validate(metadata),
         created_at=row["created_at"],
     )
+
+
+def _claim_fence(claim: datetime | None) -> tuple[str, tuple[Any, ...]]:
+    """SQL suffix binding a finalize write to the claim (fencing token) it serves."""
+    if claim is None:
+        return "", ()
+    return " AND finalize_requested_at = %s", (claim,)
 
 
 class EmployeeSessionRepository(BaseRepository):
@@ -231,14 +253,22 @@ class EmployeeSessionRepository(BaseRepository):
     async def object_state(
         self, actor_user_id: str, session_id: UUID, *, domain: str
     ) -> ObjectState | None:
-        """Unaudited manifest lookup for per-artifact download presigns (no key material
-        is returned to callers by this path; the data key is only released by pull)."""
+        """Manifest lookup for per-artifact download presigns (no key material is
+        returned by this path; the data key is only released by pull).
+
+        Bound to the actor's own audited ``pull`` of the same record within
+        ``DOWNLOAD_AFTER_PULL_SECONDS``, so every ciphertext download is covered by a
+        recent audit row and a past pull is not a standing download grant.
+        """
         async with self._transaction() as (_, cursor):
             await self._check_actor(cursor, actor_user_id, domain)
             await cursor.execute(
-                "SELECT owner_user_id, upload_id, wrapped_data_key, artifact_manifest "
-                "FROM employee_session_snapshots WHERE id = %s AND transport = 2",
-                (session_id,),
+                "SELECT s.owner_user_id, s.upload_id, s.wrapped_data_key, s.artifact_manifest "
+                "FROM employee_session_snapshots s WHERE s.id = %s AND s.transport = 2 "
+                "AND EXISTS (SELECT 1 FROM employee_session_audit a WHERE a.session_id = s.id "
+                "AND a.actor_user_id = %s AND a.action = 'pull' "
+                "AND a.created_at > CURRENT_TIMESTAMP - make_interval(secs => %s))",
+                (session_id, actor_user_id, DOWNLOAD_AFTER_PULL_SECONDS),
             )
             row = await cursor.fetchone()
         if row is None:
@@ -259,11 +289,18 @@ class EmployeeSessionRepository(BaseRepository):
         return _record(rows[0]) if rows else None
 
     async def find_finalizing_upload(self, owner_user_id: str, snapshot_id: str) -> UUID | None:
-        """An owner's live in-flight finalize of the same snapshot, if any (resume)."""
+        """An owner's live upload of the same snapshot that only needs finalize (resume).
+
+        Either a finalize is in flight, or a transient failure released the claim of a
+        fully verified upload; both resume with a finalize request, never a re-upload.
+        """
         rows = await self._execute(
-            "SELECT id FROM employee_session_uploads WHERE owner_user_id = %s "
-            "AND snapshot_id = %s AND status = 'finalizing' "
-            "AND expires_at > CURRENT_TIMESTAMP ORDER BY created_at DESC LIMIT 1",
+            "SELECT u.id FROM employee_session_uploads u WHERE u.owner_user_id = %s "
+            "AND u.snapshot_id = %s AND u.expires_at > CURRENT_TIMESTAMP "
+            "AND (u.status = 'finalizing' OR (u.status = 'pending' "
+            "AND jsonb_array_length(u.artifact_manifest) = (SELECT count(*) "
+            "FROM employee_session_upload_artifacts a WHERE a.upload_id = u.id))) "
+            "ORDER BY u.created_at DESC LIMIT 1",
             (owner_user_id, snapshot_id),
         )
         return rows[0]["id"] if rows else None
@@ -282,6 +319,18 @@ class EmployeeSessionRepository(BaseRepository):
     ) -> tuple[UUID, datetime]:
         async with self._transaction() as (_, cursor):
             await self._check_actor(cursor, actor_user_id, domain)
+            # Serialize one owner's upload creation so the live-upload cap is exact.
+            await cursor.execute(
+                "SELECT pg_advisory_xact_lock(hashtext('employee_session_uploads:' || %s))",
+                (actor_user_id,),
+            )
+            await cursor.execute(
+                "SELECT count(*) AS live FROM employee_session_uploads WHERE owner_user_id = %s "
+                "AND status IN ('pending', 'finalizing') AND expires_at > CURRENT_TIMESTAMP",
+                (actor_user_id,),
+            )
+            if (await cursor.fetchone())["live"] >= MAX_LIVE_UPLOADS_PER_OWNER:
+                raise EmployeeSessionUploadQuotaError
             await cursor.execute(
                 "INSERT INTO employee_session_uploads "
                 "(owner_user_id, snapshot_id, repository_identity, metadata, artifact_manifest, "
@@ -346,7 +395,12 @@ class EmployeeSessionRepository(BaseRepository):
             )
 
     async def _finalize_state(
-        self, cursor: object, row: dict[str, Any], *, dispatch: bool = False
+        self,
+        cursor: object,
+        row: dict[str, Any],
+        *,
+        dispatch: bool = False,
+        claim: datetime | None = None,
     ) -> FinalizeState:
         record = None
         if row["status"] == "finalized" and row["session_id"] is not None:
@@ -362,6 +416,7 @@ class EmployeeSessionRepository(BaseRepository):
             record=record,
             error=row["finalize_error"],
             dispatch=dispatch,
+            claim=claim,
         )
 
     async def request_finalize(
@@ -404,14 +459,22 @@ class EmployeeSessionRepository(BaseRepository):
             )
             if (await cursor.fetchone())["verified"] != len(_json_value(row["artifact_manifest"])):
                 raise EmployeeSessionTransportError
+            # The claim outlives its lease on the row: a finalize claimed near the
+            # upload TTL must not do all its work and then find the row expired.
             await cursor.execute(
                 "UPDATE employee_session_uploads SET status = 'finalizing', "
-                "finalize_requested_at = CURRENT_TIMESTAMP, finalize_error = NULL "
-                "WHERE id = %s",
-                (upload_id,),
+                "finalize_requested_at = clock_timestamp(), finalize_error = NULL, "
+                "expires_at = GREATEST(expires_at, "
+                "CURRENT_TIMESTAMP + make_interval(secs => %s)) "
+                "WHERE id = %s RETURNING finalize_requested_at",
+                (lease_seconds, upload_id),
             )
+            claim = (await cursor.fetchone())["finalize_requested_at"]
             return await self._finalize_state(
-                cursor, {**row, "status": "finalizing", "finalize_error": None}, dispatch=True
+                cursor,
+                {**row, "status": "finalizing", "finalize_error": None},
+                dispatch=True,
+                claim=claim,
             )
 
     async def finalize_status(
@@ -431,15 +494,21 @@ class EmployeeSessionRepository(BaseRepository):
                 return None
             return await self._finalize_state(cursor, row)
 
-    async def load_finalizing(self, owner_user_id: str, upload_id: UUID) -> PendingUpload | None:
-        """Worker read of a claimed, unexpired upload (the claim already checked the actor)."""
+    async def load_finalizing(
+        self, owner_user_id: str, upload_id: UUID, *, claim: datetime | None = None
+    ) -> PendingUpload | None:
+        """Worker read of a claimed, unexpired upload (the claim already checked the actor).
+
+        With ``claim``, only the claim that enqueued this job qualifies.
+        """
+        fence, params = _claim_fence(claim)
         async with self._transaction() as (_, cursor):
             await cursor.execute(
                 "SELECT id, owner_user_id, snapshot_id, metadata, repository_identity, "
                 "artifact_manifest, wrapped_data_key FROM employee_session_uploads "
                 "WHERE id = %s AND owner_user_id = %s AND status = 'finalizing' "
-                "AND expires_at > CURRENT_TIMESTAMP",
-                (upload_id, owner_user_id),
+                "AND expires_at > CURRENT_TIMESTAMP" + fence,
+                (upload_id, owner_user_id, *params),
             )
             row = await cursor.fetchone()
             if row is None:
@@ -460,37 +529,53 @@ class EmployeeSessionRepository(BaseRepository):
             verified=verified,
         )
 
-    async def release_finalize(self, owner_user_id: str, upload_id: UUID, code: str) -> None:
+    async def release_finalize(
+        self, owner_user_id: str, upload_id: UUID, code: str, *, claim: datetime | None = None
+    ) -> None:
         """Transient failure: return the claim so the owner's next request retries."""
+        fence, params = _claim_fence(claim)
         await self._execute(
             "UPDATE employee_session_uploads SET status = 'pending', "
             "finalize_requested_at = NULL, finalize_error = %s "
-            "WHERE id = %s AND owner_user_id = %s AND status = 'finalizing'",
-            (code, upload_id, owner_user_id),
+            "WHERE id = %s AND owner_user_id = %s AND status = 'finalizing'" + fence,
+            (code, upload_id, owner_user_id, *params),
         )
 
-    async def fail_finalize(self, owner_user_id: str, upload_id: UUID, code: str) -> None:
+    async def fail_finalize(
+        self, owner_user_id: str, upload_id: UUID, code: str, *, claim: datetime | None = None
+    ) -> None:
         """Deterministic content failure: record it and expire now so cleanup reclaims
-        the objects after the grace period."""
+        the objects after the grace period. With ``claim``, only that claim may fail."""
+        if claim is None:
+            fence, params = " AND status IN ('pending', 'finalizing')", ()
+        else:
+            fence, params = _claim_fence(claim)
+            fence = " AND status = 'finalizing'" + fence
         await self._execute(
             "UPDATE employee_session_uploads SET status = 'failed', finalize_error = %s, "
             "expires_at = LEAST(expires_at, CURRENT_TIMESTAMP) "
-            "WHERE id = %s AND owner_user_id = %s AND status IN ('pending', 'finalizing')",
-            (code, upload_id, owner_user_id),
+            "WHERE id = %s AND owner_user_id = %s" + fence,
+            (code, upload_id, owner_user_id, *params),
         )
 
     async def finalize_upload(
-        self, actor_user_id: str, upload_id: UUID, *, domain: str
+        self,
+        actor_user_id: str,
+        upload_id: UUID,
+        *,
+        domain: str,
+        claim: datetime | None = None,
     ) -> SessionRecord | None:
         """Append the immutable snapshot row for a claimed, fully hash-verified upload."""
+        fence, params = _claim_fence(claim)
         async with self._transaction() as (_, cursor):
             await self._check_actor(cursor, actor_user_id, domain)
             await cursor.execute(
                 "SELECT id, snapshot_id, metadata, repository_identity, artifact_manifest, "
                 "wrapped_data_key FROM employee_session_uploads WHERE id = %s "
                 "AND owner_user_id = %s AND status = 'finalizing' "
-                "AND expires_at > CURRENT_TIMESTAMP FOR UPDATE",
-                (upload_id, actor_user_id),
+                "AND expires_at > CURRENT_TIMESTAMP" + fence + " FOR UPDATE",
+                (upload_id, actor_user_id, *params),
             )
             upload = await cursor.fetchone()
             if upload is None:

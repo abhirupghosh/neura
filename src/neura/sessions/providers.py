@@ -226,6 +226,29 @@ def _no_dependencies(value: object) -> None:
         raise SnapshotError("missing_dependency")
 
 
+# Claude records whose paths a resumed session may act on (rewind restores or deletes
+# tracked files; worktree keys rebind a subagent's working directory). Native backups
+# are never shipped, so these paths must stay inside the bound source directory.
+_CLAUDE_WORKTREE_KEYS = ("worktreePath", "inheritedWorktreePath")
+# Session mode records: only the observed inert value is carried.
+_CLAUDE_SAFE_MODES = frozenset({"normal"})
+
+
+def _contained(path: object, root: str) -> None:
+    """Fail closed unless ``path`` stays inside ``root`` (relative paths are under it)."""
+    if not isinstance(path, str) or not path or "\x00" in path or "\\" in path:
+        raise SnapshotError("unsafe_state")
+    if path.startswith("~"):
+        raise SnapshotError("unsafe_state")
+    base = root.rstrip("/")
+    if path.startswith("/"):
+        if path != base and not path.startswith(base + "/"):
+            raise SnapshotError("unsafe_state")
+        path = path[len(base) :]
+    if ".." in path.split("/"):
+        raise SnapshotError("unsafe_state")
+
+
 _CLAUDE_SIBLING = re.compile(
     r"(?:subagents/agent-([A-Za-z0-9_-]+)\.(jsonl|meta\.json)|tool-results/[A-Za-z0-9_-]+\.(?:txt|json))"
 )
@@ -378,6 +401,8 @@ class ProviderSessionCheck(NativeSessionCheck):
             transcript = self._claude.get(path)
             if transcript is not None:
                 self._claude_row(transcript, row)
+            elif path.endswith(".meta.json"):
+                self._claude_paths(row)
         elif provider == "codex":
             self._codex_row(row, index)
         elif path.endswith("/summary.json"):
@@ -402,6 +427,9 @@ class ProviderSessionCheck(NativeSessionCheck):
         kind = row["type"]
         if row.get("sessionId", sid) != sid:
             raise SnapshotError("unsupported_schema")
+        self._claude_paths(row)
+        if kind == "mode" and row.get("mode") not in _CLAUDE_SAFE_MODES:
+            raise SnapshotError("unsafe_state")
         for key in ("uuid", "parentUuid", "logicalParentUuid"):
             if row.get(key) is not None:
                 _uuid(row[key])
@@ -449,6 +477,26 @@ class ProviderSessionCheck(NativeSessionCheck):
             transcript.users += 1
         else:
             transcript.assistants += 1
+
+    def _claude_paths(self, row: dict[str, Any]) -> None:
+        """Paths a resumed session may write to must stay inside the source directory."""
+        root = self.metadata.git.source_cwd
+        for key in _CLAUDE_WORKTREE_KEYS:
+            if row.get(key) is not None:
+                _contained(row[key], root)
+        kind = row.get("type")
+        if kind == "file-history-snapshot":
+            snapshot = row.get("snapshot")
+            tracked = snapshot.get("trackedFileBackups") if isinstance(snapshot, dict) else None
+            if tracked is not None and not isinstance(tracked, dict):
+                raise SnapshotError("unsupported_schema")
+            for tracked_path in tracked or ():
+                _contained(tracked_path, root)
+        elif kind == "file-history-delta":
+            _contained(row.get("trackingPath"), root)
+            backup = row.get("backup")
+            if isinstance(backup, dict) and backup.get("realParentDir") is not None:
+                _contained(backup["realParentDir"], root)
 
     def _codex_row(self, row: dict[str, Any], index: int) -> None:
         snapshot = self.metadata
@@ -611,6 +659,10 @@ class ProviderSessionCheck(NativeSessionCheck):
             if not main.cwds or main.cwds[0] != self.metadata.git.source_cwd:
                 raise SnapshotError("unsupported_schema")
             if self.metadata.provider_version not in main.versions:
+                raise SnapshotError("unsupported_schema")
+            # Binding an older recorded version would lower the recipient's floor.
+            bound = source_version_floor("claude", self.metadata.provider_version)
+            if any(source_version_floor("claude", seen) > bound for seen in main.versions):
                 raise SnapshotError("unsupported_schema")
         elif provider == "codex":
             if self._messages < 2 or self._pending:

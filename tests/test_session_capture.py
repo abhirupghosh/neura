@@ -377,6 +377,15 @@ def test_oversized_payload_and_excess_artifacts_rejected(store: Store) -> None:
         capture_one(store.sessions()[0])
 
 
+def test_claude_capture_binds_the_newest_recorded_version(store: Store) -> None:
+    primary = claude(store, version="2.2.0")
+    older = json.loads(primary.read_text())
+    older.update(version="2.1.300", uuid=SID, parentUuid=OTHER)
+    with primary.open("a") as out:
+        out.write(json.dumps(older) + "\n")
+    assert capture_one(store.sessions()[0]).provider_version == "2.2.0"
+
+
 @pytest.mark.parametrize("provider", ["claude", "codex"])
 def test_capture_enforces_the_shared_per_record_cap(store: Store, provider: str) -> None:
     """One record over 16 MiB is refused at capture, the same cap finalize applies."""
