@@ -15,7 +15,6 @@ from neura.telemetry.repo_derivation import (
     REPO_SOURCE_FILE_PATHS,
     REPO_SOURCE_GIT_CONTEXT,
     REPO_SOURCE_JEV,
-    REPO_SOURCE_RANK_SQL,
     SESSION_REPO_RANK_SQL,
     is_slot,
     repo_source_rank,
@@ -603,16 +602,16 @@ _INLINE_ENRICH_SQL = (
     "UPDATE telemetry_sessions SET "
     "  cwd = COALESCE(cwd, %s::text), "
     "  repo_owner = CASE "
-    f"    WHEN %s::int > {REPO_SOURCE_RANK_SQL} THEN %s::text "
+    f"    WHEN %s::int > {SESSION_REPO_RANK_SQL} THEN %s::text "
     "    WHEN repo_name IS NOT DISTINCT FROM %s::text "
     "    THEN COALESCE(repo_owner, %s::text) "
     "    ELSE repo_owner END, "
     "  repo_name = CASE "
-    f"    WHEN %s::int > {REPO_SOURCE_RANK_SQL} THEN %s::text "
+    f"    WHEN %s::int > {SESSION_REPO_RANK_SQL} THEN %s::text "
     "    ELSE repo_name END, "
     "  branch = COALESCE(branch, %s::text), "
     "  repo_source = CASE "
-    f"    WHEN %s::int > {REPO_SOURCE_RANK_SQL} THEN %s::text "
+    f"    WHEN %s::int > {SESSION_REPO_RANK_SQL} THEN %s::text "
     "    ELSE repo_source END "
     "FROM (SELECT repo_name AS old_repo_name, repo_source AS old_repo_source "
     "      FROM telemetry_sessions WHERE id = %s) o "
@@ -730,7 +729,7 @@ async def promote_verified_touches(
         "  repo_source = %s::text "
         "WHERE id = %s "
         f"  AND {repo_source_rank(REPO_SOURCE_FILE_PATHS) + 1} "
-        f"      > {REPO_SOURCE_RANK_SQL} "
+        f"      > {SESSION_REPO_RANK_SQL} "
         "  AND ((repo_owner, repo_name) "
         "      IS DISTINCT FROM (%s::text, %s::text) "
         "    OR repo_source = %s::text)",
@@ -763,7 +762,7 @@ async def promote_touched_path_guess(
         "  repo_source = %s::text "
         f"WHERE id = %s AND (repo_name IS NULL OR repo_source = %s) "
         f"  AND {repo_source_rank(REPO_SOURCE_FILE_PATHS)} "
-        f"      > {REPO_SOURCE_RANK_SQL}",
+        f"      > {SESSION_REPO_RANK_SQL}",
         (owner, name, REPO_SOURCE_FILE_PATHS, session_id, REPO_SOURCE_JEV),
     )
     if not cur.rowcount:

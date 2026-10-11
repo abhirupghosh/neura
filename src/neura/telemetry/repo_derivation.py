@@ -228,10 +228,6 @@ def repo_source_rank_sql(column: str) -> str:
     return f"(CASE {column} {whens} ELSE 0 END)"
 
 
-REPO_SOURCE_RANK_SQL = repo_source_rank_sql("repo_source")
-REPO_SOURCE_RANK_SQL_QUALIFIED = repo_source_rank_sql("telemetry_sessions.repo_source")
-
-
 def session_repo_rank(repo_source: str | None, repo_name: str | None) -> int:
     """Rank an existing session attribution, including legacy and empty rows."""
     if not repo_name:
