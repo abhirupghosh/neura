@@ -1038,6 +1038,58 @@ class TestIngestPromotionRestampsFacts:
         assert result.candidates == 0
         assert result.completed_roots == 1
 
+    async def test_same_name_jev_promotion_restamps_earlier_facts(
+        self, pool: asyncpg.Pool, repos: _Repos
+    ) -> None:
+        user = _user()
+        cwd = "/home/dev/wt/feature-x"
+        sid = await _session(repos, user, "s-jev")
+        await repos.events.insert_batch([_ev(sid, "k0", {"cwd": cwd})])
+        stored = await repos.contexts.upsert_many(
+            user_id=user, hostname=HOST, entries=[_entry(cwd)]
+        )
+        await pool.execute(
+            "UPDATE telemetry_sessions SET repo_owner = 'abhirupghosh', "
+            "repo_name = 'neura-frontend', repo_source = 'jev' "
+            "WHERE id = $1::uuid",
+            sid,
+        )
+        await pool.execute(
+            "UPDATE telemetry_fact_events SET repo_name = 'stale-same-name' "
+            "WHERE session_id = $1::uuid",
+            sid,
+        )
+
+        await repos.events.insert_batch([_ev(sid, "k1", {"text": "hi"})])
+
+        assert await _attribution(pool, sid) == (
+            "abhirupghosh",
+            "neura-frontend",
+            "git_context",
+        )
+        assert (
+            await pool.fetchval(
+                "SELECT source FROM telemetry_session_repos "
+                "WHERE session_id = $1::uuid AND role = 'primary' "
+                "AND repo_name = 'neura-frontend'",
+                sid,
+            )
+            == "git_context"
+        )
+        assert (
+            await pool.fetchval(
+                "SELECT count(*) FROM telemetry_fact_events "
+                "WHERE session_id = $1::uuid AND repo_name IS DISTINCT FROM 'neura-frontend'",
+                sid,
+            )
+            == 0
+        )
+
+        settled = await repos.contexts.reattribute(
+            user_id=user, hostname=HOST, root_paths=stored.reattribute_roots
+        )
+        assert settled.candidates == 0
+
 
 @requires_db
 class TestIngestReplacesUnverifiedFilePaths:
@@ -1369,6 +1421,71 @@ class TestSweepCompareAndSwap:
         )
         assert (result.written, result.lost_rank) == (0, 1)
         assert await _attribution(pool, sid) == ("org", "sub", "git_context")
+        assert await _primary(pool, sid) == []
+        assert (
+            await pool.fetchval(
+                "SELECT count(*) FROM telemetry_fact_events WHERE session_id = $1::uuid", sid
+            )
+            == 0
+        )
+
+    async def test_fact_restamp_failure_rolls_back_the_sweep_row(
+        self, pool: asyncpg.Pool, repos: _Repos
+    ) -> None:
+        from neura.db.repositories.telemetry_git_context_repo import ReattributionResult
+
+        suffix = uuid.uuid4().hex
+        function = f"fail_sweep_fact_restamp_{suffix}"
+        trigger = f"fail_sweep_fact_restamp_{suffix}"
+        await pool.execute(
+            f"""
+            CREATE FUNCTION {function}() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+              IF NEW.repo_name = 'forced-name' THEN
+                RAISE EXCEPTION 'test sweep restamp failure';
+              END IF;
+              RETURN NEW;
+            END $$;
+            """
+        )
+        await pool.execute(
+            f"CREATE TRIGGER {trigger} BEFORE UPDATE OF repo_name ON telemetry_fact_events "
+            f"FOR EACH ROW EXECUTE FUNCTION {function}()"
+        )
+        try:
+            user = _user()
+            sid = await _session(repos, user, "s-restamp-failure")
+            await repos.events.insert_batch([_ev(sid, "k0", {"cwd": f"{ROOT}/app"})])
+            await _force(pool, sid, "old-owner", "old-name", "jev")
+            before = await _attribution(pool, sid)
+            primary_before = await _primary(pool, sid)
+            facts_before = await _facts(pool, sid)
+            result = ReattributionResult()
+
+            await repos.contexts._apply_chunk(
+                user_id=user,
+                chunk=[
+                    (
+                        sid,
+                        "abhirupghosh",
+                        "forced-name",
+                        None,
+                        "git_context",
+                        3,
+                        True,
+                        before,
+                    )
+                ],
+                result=result,
+            )
+
+            assert (result.written, result.failed) == (0, 1)
+            assert await _attribution(pool, sid) == before
+            assert await _primary(pool, sid) == primary_before
+            assert await _facts(pool, sid) == facts_before
+        finally:
+            await pool.execute(f"DROP TRIGGER IF EXISTS {trigger} ON telemetry_fact_events")
+            await pool.execute(f"DROP FUNCTION IF EXISTS {function}()")
 
 
 @requires_db

@@ -144,8 +144,8 @@ from urllib.parse import urlparse
 
 import asyncpg
 
-from neura.db.repositories.telemetry_repo import sync_primary_session_repo_sql
 from neura.telemetry.file_access import repo_from_payloads
+from neura.telemetry.repo_attribution_write import BackfillRepair, repair_backfill_session
 from neura.telemetry.repo_derivation import (
     REPO_SOURCE_CWD,
     REPO_SOURCE_FILE_PATHS,
@@ -294,29 +294,6 @@ LIMIT $2
 # Optimistic write: matches only if the row still holds exactly the
 # ``(owner, name, source)`` this run read. A concurrent ingest that changed
 # it in between wins, and this UPDATE matches zero rows.
-_APPLY_SQL = """
-UPDATE telemetry_sessions
-SET repo_owner  = $2::text,
-    repo_name   = $3::text,
-    repo_source = $4::text,
-    branch      = COALESCE(branch, $5::text)
-WHERE id = $1::uuid
-  AND repo_owner  IS NOT DISTINCT FROM $6::text
-  AND repo_name   IS NOT DISTINCT FROM $7::text
-  AND repo_source IS NOT DISTINCT FROM $8::text
-"""
-
-# Facts carry a de-normalised copy of the session's repo_name, and the
-# ``/agg/*`` analytics (and the CAGGs over them) filter on it.
-_SYNC_FACTS_SQL = """
-UPDATE telemetry_fact_events
-SET repo_name = $2::text
-WHERE session_id = $1::uuid
-  AND repo_name IS DISTINCT FROM $2::text
-"""
-
-_SYNC_PRIMARY_DELETE_SQL, _SYNC_PRIMARY_UPSERT_SQL = sync_primary_session_repo_sql("$1")
-
 _MIGRATION_016_SQL = """
 SELECT pg_get_constraintdef(oid)
 FROM pg_constraint
@@ -550,34 +527,6 @@ async def _backfill(
     started = time.monotonic()
     pending: list[tuple[asyncpg.Record, Decision]] = []
 
-    async def _write_one(row: asyncpg.Record, decision: Decision) -> tuple[bool, int]:
-        """One session, under its own savepoint. Returns (written, facts)."""
-        async with conn.transaction():
-            status = await conn.execute(
-                _APPLY_SQL,
-                decision.session_id,
-                decision.owner,
-                decision.repo,
-                decision.source,
-                decision.branch,
-                row["repo_owner"],
-                row["repo_name"],
-                row["repo_source"],
-            )
-            # ``UPDATE 0``: the row changed under us — ingest wins. Not an
-            # error, but never counted as written.
-            if status.rsplit(" ", 1)[-1] == "0":
-                return False, 0
-            await conn.execute(_SYNC_PRIMARY_DELETE_SQL, decision.session_id)
-            await conn.execute(_SYNC_PRIMARY_UPSERT_SQL, decision.session_id)
-            facts = 0
-            if sync_facts:
-                fact_status = await conn.execute(
-                    _SYNC_FACTS_SQL, decision.session_id, decision.repo
-                )
-                facts = int(fact_status.rsplit(" ", 1)[-1] or 0)
-            return True, facts
-
     async def _flush() -> None:
         nonlocal written, failed, raced, facts_restamped
         if not apply or not pending:
@@ -591,7 +540,20 @@ async def _backfill(
                     # (lock timeout, deadlock with ingest) rolls back only
                     # itself instead of aborting the whole batch.
                     try:
-                        ok, facts = await _write_one(row, decision)
+                        outcome = await repair_backfill_session(
+                            conn,
+                            BackfillRepair(
+                                session_id=decision.session_id,
+                                owner=decision.owner,
+                                name=decision.repo,
+                                source=decision.source,
+                                branch=decision.branch,
+                                old_owner=row["repo_owner"],
+                                old_name=row["repo_name"],
+                                old_source=row["repo_source"],
+                                sync_facts=sync_facts,
+                            ),
+                        )
                     except Exception:
                         batch_failed += 1
                         logger.warning(
@@ -600,9 +562,9 @@ async def _backfill(
                             exc_info=True,
                         )
                         continue
-                    if ok:
+                    if outcome.written:
                         batch_written += 1
-                        batch_facts += facts
+                        batch_facts += outcome.facts_restamped
                     else:
                         batch_raced += 1
         except Exception:

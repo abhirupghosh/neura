@@ -31,7 +31,7 @@ evidence). A catalog repository under another spelling
 (``neura-worktrees``) is a repository: :func:`run_normalize_steps` moves it
 onto the catalog name, no model call.
 
-**Writes — never over evidence** (:func:`apply_decision`, one short
+**Writes — never over evidence** (:func:`replace_family_inference`, one short
 transaction per family). The *slots* are the family's sessions lacking a
 repository as above (every deterministic catalog source outranks ``jev``,
 :data:`~neura.telemetry.repo_derivation.REPO_SOURCE_RANKS`): they get the
@@ -102,12 +102,19 @@ from typing import Any
 import asyncpg
 import structlog
 
-from neura.db.repositories.telemetry_repo import sync_primary_session_repo_sql
 from neura.telemetry import repo_attribution as ra
+from neura.telemetry import session_family_read
 from neura.telemetry.git_context import GitContextRoot, RootIndex
 from neura.telemetry.jev import JevClient, JevError, JevResult, safe_error
 from neura.telemetry.productivity_derivation import db_now, put_state
 from neura.telemetry.redaction import REDACTION_VERSION
+from neura.telemetry.repo_attribution_write import (
+    InferenceAudit,
+    SpellingCandidate,
+    fold_non_primary_alias,
+    normalize_session_spelling,
+    replace_family_inference,
+)
 from neura.telemetry.repo_catalog import (
     CatalogRepo,
     build_catalog,
@@ -116,25 +123,25 @@ from neura.telemetry.repo_catalog import (
     is_canonical_sql,
 )
 from neura.telemetry.repo_derivation import (
-    REPO_SOURCE_GIT_CONTEXT,
-    REPO_SOURCE_GIT_REMOTE,
     REPO_SOURCE_JEV,
     derive_repo_from_cwd,
     repo_locator_from_path,
+    root_named_sql,
+    slot_sql,
 )
 from neura.telemetry.session_digest import DigestUnit
-from neura.telemetry.session_digest_derivation import (
-    _bounded_read,
-    _load_units,
-    add_spend,
-    family_index_ready,
-    filter_caught_up,
-    spent_today,
-)
+from neura.telemetry.session_digest_derivation import add_spend, spent_today
 from neura.telemetry.session_digest_rules import (
     EXCLUDED_CLASSES,
     excluded_root_sql,
     has_human_sql,
+)
+from neura.telemetry.session_family_read import (
+    bounded_read as _bounded_read,
+)
+from neura.telemetry.session_family_read import (
+    family_index_ready,
+    filter_caught_up,
 )
 from neura.telemetry.session_text import RULE_VERSION
 from neura.telemetry.session_text_derivation import (
@@ -197,63 +204,6 @@ async def _release(conn: Any) -> None:
         await conn.execute("SELECT pg_advisory_unlock(hashtext($1))", LOCK_KEY)
     except Exception:
         logger.warning("repo_inference.unlock_failed", exc_info=True)
-
-
-# ---------------------------------------------------------------- slots
-
-#: Sources that verified the repository with git itself. A value from one of
-#: these is never replaced by jev, even when the catalog does not list it
-#: (the catalog is stale, not the evidence): it reads as "unattributed" until
-#: the repository is added to :data:`~neura.telemetry.repo_catalog.CATALOG`.
-GIT_VERIFIED_SOURCES = (REPO_SOURCE_GIT_REMOTE, REPO_SOURCE_GIT_CONTEXT)
-
-
-def root_named_sql(alias: str = "s") -> str:
-    """SQL: a git root stored for the session's host names its repository.
-
-    Ingest's ``verified_identities`` check, per row: such a value — a
-    ``git_context`` one, or a touched path git verified (stored as
-    ``file_paths``) — is git's own answer, and ingest and the git-context
-    sweep write git's spelling of it back whenever it differs.
-    """
-    return (
-        "EXISTS (SELECT 1 FROM telemetry_git_contexts g "
-        "JOIN telemetry_devices d ON d.user_id = g.user_id AND d.hostname = g.hostname "
-        f"WHERE d.id = {alias}.device_id AND d.user_id = {alias}.user_id "
-        f"AND g.repo_name = {alias}.repo_name "
-        f"AND g.repo_owner IS NOT DISTINCT FROM {alias}.repo_owner)"
-    )
-
-
-def slot_sql(alias: str = "s") -> str:
-    """SQL: the session's repository is jev's to fill (or replace).
-
-    Empty, jev's own, or a deterministic value that names no catalog
-    repository (``workspace``, ``worksheets``) and was not verified by git
-    (neither a git source nor named by one of the host's git roots).
-    :func:`is_slot` is the Python twin.
-    """
-    return (
-        f"({alias}.repo_name IS NULL OR {alias}.repo_source = '{REPO_SOURCE_JEV}' "
-        f"OR (NOT {is_canonical_sql(f'{alias}.repo_name')} "
-        f"AND {alias}.repo_source IS DISTINCT FROM '{REPO_SOURCE_GIT_REMOTE}' "
-        f"AND {alias}.repo_source IS DISTINCT FROM '{REPO_SOURCE_GIT_CONTEXT}' "
-        f"AND NOT {root_named_sql(alias)}))"
-    )
-
-
-def is_slot(repo_name: str | None, repo_source: str | None, *, root_named: bool = False) -> bool:
-    """Python twin of :func:`slot_sql` for a row already read.
-
-    ``root_named``: :func:`root_named_sql` for the row (read with it).
-    """
-    if repo_name is None or repo_source == REPO_SOURCE_JEV:
-        return True
-    return (
-        canonicalize(None, repo_name) is None
-        and repo_source not in GIT_VERIFIED_SOURCES
-        and not root_named
-    )
 
 
 # ---------------------------------------------------------------- candidates
@@ -472,8 +422,12 @@ async def _read_evidence(conn: Any, root_id: str) -> ra.FamilyEvidence | None:
         root_id,
     )
     total = int(span["units"] or 0)
-    units: list[DigestUnit]
-    units, unloaded, _ = await _load_units(conn, root_id, total)
+    window = await session_family_read.load_units(conn, root_id, total)
+    units = [
+        DigestUnit(u.session_id, u.seq, u.speaker, u.occurred_at, u.text, u.is_root)
+        for u in window.units
+    ]
+    unloaded = window.unloaded
 
     cwds: list[str] = []
     cwd_repos: list[ra.RepoRef] = []
@@ -653,143 +607,6 @@ async def prepare(
 # ---------------------------------------------------------------- writes
 
 
-_SLOTS_SQL = f"""
-SELECT s.id::text AS id, s.repo_owner, s.repo_name, s.repo_source,
-       {root_named_sql("s")} AS root_named
-FROM telemetry_session_text_state st
-JOIN telemetry_sessions s ON s.id = st.session_id
-WHERE st.family_root_session_id = $1::uuid
-  AND (s.id = $1::uuid OR {slot_sql("s")})
-ORDER BY s.id
-FOR UPDATE OF s
-"""
-
-_DROP_JEV_ROWS_SQL = f"""
-DELETE FROM telemetry_session_repos r
-USING telemetry_session_text_state st
-WHERE st.family_root_session_id = $1::uuid AND r.session_id = st.session_id
-  AND r.source = '{REPO_SOURCE_JEV}'
-"""
-
-_FILL_SQL = f"""
-UPDATE telemetry_sessions s
-SET repo_owner = $2, repo_name = $3, repo_source = '{REPO_SOURCE_JEV}'
-WHERE s.id = ANY($1::uuid[])
-  AND {slot_sql("s")}
-  AND (s.repo_owner, s.repo_name, s.repo_source)
-      IS DISTINCT FROM ($2::text, $3::text, '{REPO_SOURCE_JEV}'::text)
-"""
-
-# The replaced value's own ``primary`` fan-out row (``workspace``, from the
-# cwd heuristic) is kept as an ``extra`` record rather than deleted: it is
-# still what the evidence said, and the readers hide non-catalog names.
-_DEMOTE_REPLACED_SQL = f"""
-UPDATE telemetry_session_repos r SET role = 'extra'
-WHERE r.session_id = ANY($1::uuid[]) AND r.role = 'primary'
-  AND r.source IS DISTINCT FROM '{REPO_SOURCE_JEV}'
-  AND NOT {is_canonical_sql("r.repo_name")}
-"""
-
-_CLEAR_SQL = f"""
-UPDATE telemetry_sessions SET repo_owner = NULL, repo_name = NULL, repo_source = NULL
-WHERE id = ANY($1::uuid[]) AND repo_source = '{REPO_SOURCE_JEV}'
-"""
-
-
-def _same_repo_sql(left: str, right: str) -> str:
-    """SQL: two name columns name the same catalog repository.
-
-    Ingest stores a former name or a worktree container (``pepper``,
-    ``neura-worktrees``) as written while jev answers with the catalog
-    name, so fan-out de-duplication compares canonical names.
-    """
-    return f"{canonical_name_sql(left)} = {canonical_name_sql(right)}"
-
-
-_PRIMARY_ROWS_SQL = f"""
-INSERT INTO telemetry_session_repos
-  (session_id, repo_owner, repo_name, role, source, confidence, first_seen)
-SELECT s.id, coalesce(s.repo_owner, ''), s.repo_name, 'primary', '{REPO_SOURCE_JEV}', $2,
-       coalesce(s.started_at, CURRENT_TIMESTAMP)
-FROM telemetry_sessions s
-WHERE s.id = ANY($1::uuid[]) AND s.repo_source = '{REPO_SOURCE_JEV}'
-  AND NOT EXISTS (SELECT 1 FROM telemetry_session_repos r
-                  WHERE r.session_id = s.id AND {_same_repo_sql("r.repo_name", "s.repo_name")})
-ON CONFLICT (session_id, repo_name) DO NOTHING
-"""
-
-
-_SECONDARY_ROWS_SQL = f"""
-INSERT INTO telemetry_session_repos
-  (session_id, repo_owner, repo_name, role, source, confidence, first_seen)
-SELECT s.id, x.owner, x.name, 'secondary', '{REPO_SOURCE_JEV}', x.p,
-       coalesce(s.started_at, CURRENT_TIMESTAMP)
-FROM telemetry_sessions s
-CROSS JOIN unnest($2::text[], $3::text[], $4::real[]) AS x(owner, name, p)
-WHERE s.id = ANY($1::uuid[])
-  AND {canonical_name_sql("s.repo_name")} IS DISTINCT FROM {canonical_name_sql("x.name")}
-  AND NOT EXISTS (SELECT 1 FROM telemetry_session_repos r
-                  WHERE r.session_id = s.id AND {_same_repo_sql("r.repo_name", "x.name")})
-ON CONFLICT (session_id, repo_name) DO NOTHING
-"""
-
-_DIGEST_REPO_SQL = f"""
-UPDATE telemetry_session_digests d SET repo_owner = s.repo_owner, repo_name = s.repo_name
-FROM telemetry_sessions s
-WHERE d.family_root_session_id = $1::uuid AND s.id = d.family_root_session_id
-  -- A root with no repository can only mean jev's answer was cleared
-  -- (deterministic sources never write NULL), so the digest follows it.
-  AND (d.repo_name IS NULL OR s.repo_source = '{REPO_SOURCE_JEV}' OR s.repo_name IS NULL)
-  AND (d.repo_owner, d.repo_name) IS DISTINCT FROM (s.repo_owner, s.repo_name)
-"""
-
-_RECORD_SQL = """
-INSERT INTO telemetry_session_repo_inference AS i (
-  family_root_session_id, question_set_version, user_id, candidates, probabilities,
-  primary_owner, primary_name, primary_probability, secondaries, decision,
-  source_watermark, source_units, source_sessions, source_read_at,
-  input_chars, input_tokens, cost_usd, request_id, provider, applied_sessions,
-  inferred_at, attempts, last_error, last_attempt_at, next_attempt_at
-) VALUES (
-  $1::uuid, $2, $3, $4::jsonb, $5::jsonb, $6, $7, $8, $9::jsonb, $10::jsonb,
-  $11, $12, $13, $14, $15, $16, $17, $18, $19, $20,
-  clock_timestamp(), 0, NULL, clock_timestamp(), clock_timestamp()
-)
-ON CONFLICT (family_root_session_id, question_set_version) DO UPDATE SET
-  user_id = EXCLUDED.user_id, candidates = EXCLUDED.candidates,
-  probabilities = EXCLUDED.probabilities, primary_owner = EXCLUDED.primary_owner,
-  primary_name = EXCLUDED.primary_name, primary_probability = EXCLUDED.primary_probability,
-  secondaries = EXCLUDED.secondaries,
-  source_watermark = EXCLUDED.source_watermark, source_units = EXCLUDED.source_units,
-  source_sessions = EXCLUDED.source_sessions, source_read_at = EXCLUDED.source_read_at,
-  input_chars = EXCLUDED.input_chars, input_tokens = EXCLUDED.input_tokens,
-  cost_usd = EXCLUDED.cost_usd, request_id = EXCLUDED.request_id,
-  provider = EXCLUDED.provider, applied_sessions = EXCLUDED.applied_sessions,
-  inferred_at = EXCLUDED.inferred_at, attempts = 0, last_error = NULL,
-  -- The values jev replaced survive a re-inference (the slot then holds jev's
-  -- own answer, so a later answer has nothing new to record for it).
-  decision = EXCLUDED.decision || jsonb_build_object('replaced',
-    coalesce(i.decision -> 'replaced', '[]'::jsonb)
-    || coalesce(EXCLUDED.decision -> 'replaced', '[]'::jsonb)),
-  last_attempt_at = EXCLUDED.last_attempt_at, next_attempt_at = EXCLUDED.next_attempt_at
-"""
-
-
-def _owner(repo: CatalogRepo) -> str | None:
-    return repo.owner or None
-
-
-@dataclass
-class Applied:
-    #: Family sessions whose own repository is now jev's primary (or, with no
-    #: primary, whose earlier ``jev`` repository was cleared).
-    filled: int = 0
-    #: Fan-out rows written (primary + secondary).
-    rows: int = 0
-    #: Non-catalog deterministic values the primary replaced (audit).
-    replaced: list[dict[str, Any]] = field(default_factory=list)
-
-
 def _rowcount(status: str) -> int:
     try:
         return int(status.rsplit(" ", 1)[-1])
@@ -797,130 +614,8 @@ def _rowcount(status: str) -> int:
         return 0
 
 
-async def apply_decision(
-    conn: Any,
-    prepared: Prepared,
-    decision: ra.Decision,
-    result: JevResult | None,
-) -> Applied:
-    """Write one family's answer (see the module docstring, "Writes"). One transaction."""
-    ev = prepared.evidence
-    applied = Applied()
-    async with conn.transaction():
-        await bound_write_transaction(conn)
-        rows = await conn.fetch(_SLOTS_SQL, ev.root_id)
-        targets = [r["id"] for r in rows]
-        slots = [
-            r["id"]
-            for r in rows
-            if is_slot(r["repo_name"], r["repo_source"], root_named=r["root_named"])
-        ]
-        # Deterministic values that name no catalog repository: jev's primary
-        # replaces them, and the audit row keeps what they were.
-        replaceable = [
-            r
-            for r in rows
-            if r["id"] in slots
-            and r["repo_name"] is not None
-            and r["repo_source"] != REPO_SOURCE_JEV
-        ]
-        # Every member's earlier jev rows, not only the targets': a member that
-        # has since gained a deterministic repository is no longer a target,
-        # but the secondaries an earlier answer gave it must still go.
-        await conn.execute(_DROP_JEV_ROWS_SQL, ev.root_id)
-        primary = decision.primary
-        if slots and primary is not None:
-            await conn.execute(_FILL_SQL, slots, _owner(primary), primary.name)
-            # Every slot now holds the primary (the UPDATE skips those already did).
-            applied.filled = len(slots)
-            if replaceable:
-                await conn.execute(_DEMOTE_REPLACED_SQL, [r["id"] for r in replaceable])
-                applied.replaced = [
-                    {
-                        "session_id": r["id"],
-                        "repo_owner": r["repo_owner"],
-                        "repo_name": r["repo_name"],
-                        "repo_source": r["repo_source"],
-                    }
-                    for r in replaceable
-                ]
-            applied.rows += _rowcount(
-                await conn.execute(_PRIMARY_ROWS_SQL, slots, decision.primary_probability)
-            )
-        elif slots:
-            applied.filled += _rowcount(await conn.execute(_CLEAR_SQL, slots))
-        # Secondaries for every target; the primary too for a target whose own
-        # (deterministic) repository is another one — the statement skips any
-        # target already holding a row for the repository.
-        extra: list[tuple[CatalogRepo, float]] = list(decision.secondaries)
-        others = [t for t in targets if t not in slots]
-        if extra:
-            applied.rows += await _secondaries(conn, targets, extra)
-        if primary is not None and others:
-            applied.rows += await _secondaries(
-                conn, others, [(primary, decision.primary_probability or 0.0)]
-            )
-        await conn.execute(_DIGEST_REPO_SQL, ev.root_id)
-        await _record(conn, prepared, decision, result, applied)
-    return applied
-
-
-async def _secondaries(
-    conn: Any, sessions: Sequence[str], repos: Sequence[tuple[CatalogRepo, float]]
-) -> int:
-    status = await conn.execute(
-        _SECONDARY_ROWS_SQL,
-        list(sessions),
-        [repo.owner for repo, _ in repos],
-        [repo.name for repo, _ in repos],
-        [float(p) for _, p in repos],
-    )
-    return _rowcount(status)
-
-
 def _json(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, default=str)
-
-
-async def _record(
-    conn: Any,
-    prepared: Prepared,
-    decision: ra.Decision,
-    result: JevResult | None,
-    applied: Applied,
-) -> None:
-    ev = prepared.evidence
-    primary = decision.primary
-    record = decision.as_record()
-    record["replaced"] = applied.replaced
-    await conn.execute(
-        _RECORD_SQL,
-        ev.root_id,
-        ra.QUESTION_SET_KEY,
-        ev.user_id,
-        _json([c.as_dict() for c in prepared.candidates]),
-        _json(result.answers if result is not None else {}),
-        _owner(primary) if primary else None,
-        primary.name if primary else None,
-        decision.top_probability,
-        _json(
-            [
-                {"repo_owner": repo.owner, "repo_name": repo.name, "probability": round(p, 4)}
-                for repo, p in decision.secondaries
-            ]
-        ),
-        _json(record),
-        ev.source_watermark,
-        ev.source_units,
-        ev.session_count,
-        ev.read_at,
-        len(prepared.state.text),
-        result.input_tokens if result is not None else 0,
-        result.cost_usd if result is not None else None,
-        result.request_id if result is not None else None,
-        result.provider if result is not None else None,
-        applied.filled,
-    )
 
 
 async def record_failure(conn: Any, root_id: str, reason: str) -> None:
@@ -1017,10 +712,6 @@ async def run_upkeep(conn: Any) -> dict[str, Any]:
 
 # ---------------------------------------------------------------- normalize
 
-# Ingest's own statements (and the deterministic backfill's) that re-point a
-# session's ``primary`` fan-out row at its repository.
-_SYNC_PRIMARY_DELETE_SQL, _SYNC_PRIMARY_UPSERT_SQL = sync_primary_session_repo_sql("$1")
-
 #: Sessions one hourly run normalizes; the backfill's ``--normalize-only``
 #: loops until none is left.
 MAX_NORMALIZE_PER_RUN = 2000
@@ -1056,56 +747,12 @@ ORDER BY r.session_id, r.repo_name
 LIMIT $1
 """
 
-# Optimistic: matches only while the row still holds what was read, so a
-# concurrent ingest that moved the session wins. The owner is filled only
-# where none was observed (a fork's own owner is evidence too).
-_NORMALIZE_SESSION_SQL = """
-UPDATE telemetry_sessions
-SET repo_name = $2::text,
-    repo_owner = CASE WHEN coalesce(repo_owner, '') = '' THEN $3::text ELSE repo_owner END
-WHERE id = $1::uuid
-  AND repo_name = $4::text
-  AND repo_owner IS NOT DISTINCT FROM $5::text
-  AND repo_source IS NOT DISTINCT FROM $6::text
-"""
-
-_NORMALIZE_FACTS_SQL = """
-UPDATE telemetry_fact_events SET repo_name = $2::text
-WHERE session_id = $1::uuid AND repo_name IS DISTINCT FROM $2::text
-"""
-
-_NORMALIZE_DIGEST_SQL = """
-UPDATE telemetry_session_digests d SET repo_owner = s.repo_owner, repo_name = s.repo_name
-FROM telemetry_sessions s
-WHERE d.family_root_session_id = $1::uuid AND s.id = d.family_root_session_id
-  AND lower(d.repo_name) = lower($2::text)
-"""
-
 # A non-primary row under another spelling moves onto the catalog name —
 # unless the session already holds a row for it, which then stands for both.
 # A ``jev`` secondary there is the model's reading of a repository this row
 # observed, so the observation takes it over (ingest's ``path_prefix`` upsert
 # does the same): otherwise the drop below loses the evidence and the next
 # re-inference, which deletes every ``jev`` row, may not write it back.
-_NORMALIZE_ROW_COPY_SQL = f"""
-INSERT INTO telemetry_session_repos AS t
-  (session_id, repo_owner, repo_name, role, source, confidence, first_seen)
-SELECT r.session_id, CASE WHEN coalesce(r.repo_owner, '') = '' THEN $4::text
-                          ELSE r.repo_owner END,
-       $3::text, r.role, r.source, r.confidence, r.first_seen
-FROM telemetry_session_repos r
-WHERE r.session_id = $1::uuid AND r.repo_name = $2::text AND r.role <> 'primary'
-ON CONFLICT (session_id, repo_name) DO UPDATE SET
-  role = EXCLUDED.role, source = EXCLUDED.source, confidence = EXCLUDED.confidence,
-  repo_owner = CASE WHEN t.repo_owner <> '' THEN t.repo_owner ELSE EXCLUDED.repo_owner END
-WHERE t.source = '{REPO_SOURCE_JEV}' AND t.role <> 'primary'
-"""
-
-_NORMALIZE_ROW_DROP_SQL = """
-DELETE FROM telemetry_session_repos
-WHERE session_id = $1::uuid AND repo_name = $2::text AND role <> 'primary'
-"""
-
 _NONCANONICAL_SQL = f"""
 SELECT s.repo_name, count(*)::int AS n,
        (count(*) FILTER (WHERE {slot_sql("s")}))::int AS eligible
@@ -1161,40 +808,23 @@ async def _normalize_one(conn: Any, row: Any, result: NormalizeResult) -> None:
     ref = canonicalize(None, row["repo_name"])
     if ref is None or ref.name == row["repo_name"]:
         return
-    async with conn.transaction():  # a savepoint inside the batch
-        status = await conn.execute(
-            _NORMALIZE_SESSION_SQL,
-            row["id"],
-            ref.name,
-            ref.owner,
-            row["repo_name"],
-            row["repo_owner"],
-            row["repo_source"],
-        )
-        if _rowcount(status) == 0:
-            result.raced += 1
-            return
-        await conn.execute(_SYNC_PRIMARY_DELETE_SQL, row["id"])
-        await conn.execute(_SYNC_PRIMARY_UPSERT_SQL, row["id"])
-        try:
-            # Best effort, like ingest's re-stamp: stale facts never keep a
-            # session on its old spelling.
-            async with conn.transaction():
-                result.facts_restamped += _rowcount(
-                    await conn.execute(_NORMALIZE_FACTS_SQL, row["id"], ref.name)
-                )
-        except Exception as exc:
-            if is_connection_error(exc):
-                raise
-            logger.warning(
-                "repo_inference.normalize_facts_failed",
-                session=row["id"],
-                error=type(exc).__name__,
-            )
-        result.digests += _rowcount(
-            await conn.execute(_NORMALIZE_DIGEST_SQL, row["id"], row["repo_name"])
-        )
+    outcome = await normalize_session_spelling(
+        conn,
+        SpellingCandidate(
+            session_id=row["id"],
+            old_owner=row["repo_owner"],
+            old_name=row["repo_name"],
+            old_source=row["repo_source"],
+            new_owner=ref.owner,
+            new_name=ref.name,
+        ),
+    )
+    if not outcome.written:
+        result.raced += 1
+        return
     result.sessions += 1
+    result.facts_restamped += outcome.facts_restamped
+    result.digests += outcome.digests_updated
     result.renamed[f"{row['repo_name']} -> {ref.name}"] += 1
 
 
@@ -1229,19 +859,13 @@ async def _fold_rows(conn: Any, limit: int, result: NormalizeResult) -> None:
                 if ref is None:
                     continue
                 try:
-                    async with conn.transaction():
-                        await conn.execute(
-                            _NORMALIZE_ROW_COPY_SQL,
-                            r["session_id"],
-                            r["repo_name"],
-                            ref.name,
-                            ref.owner,
-                        )
-                        folded += _rowcount(
-                            await conn.execute(
-                                _NORMALIZE_ROW_DROP_SQL, r["session_id"], r["repo_name"]
-                            )
-                        )
+                    folded += await fold_non_primary_alias(
+                        conn,
+                        session_id=r["session_id"],
+                        old_name=r["repo_name"],
+                        new_name=ref.name,
+                        owner=ref.owner,
+                    )
                 except Exception as exc:
                     if is_connection_error(exc):
                         raise
@@ -1448,7 +1072,26 @@ async def _settle_success(
     await add_spend(conn, delta, calls=0, reserved_on=day, key=STATE_DAILY_SPEND)
     decision = ra.decide(answer.answers, item.candidates)
     try:
-        applied = await apply_decision(conn, item, decision, answer)
+        applied = await replace_family_inference(
+            conn,
+            decision,
+            InferenceAudit(
+                root_id=item.evidence.root_id,
+                question_set_version=ra.QUESTION_SET_KEY,
+                user_id=item.evidence.user_id,
+                candidates_json=_json([candidate.as_dict() for candidate in item.candidates]),
+                answers_json=_json(answer.answers),
+                source_watermark=item.evidence.source_watermark,
+                source_units=item.evidence.source_units,
+                source_sessions=item.evidence.session_count,
+                source_read_at=item.evidence.read_at,
+                input_chars=len(item.state.text),
+                input_tokens=answer.input_tokens,
+                cost_usd=answer.cost_usd,
+                request_id=answer.request_id,
+                provider=answer.provider,
+            ),
+        )
     except Exception as exc:
         if is_connection_error(exc):
             raise
@@ -1491,7 +1134,26 @@ async def _process_batch(
             # recorded as a "none" answer so the family waits for new text.
             result.no_candidates += 1
             if not ctx.dry_run:
-                await apply_decision(conn, item, ra.decide({}, []), None)
+                await replace_family_inference(
+                    conn,
+                    ra.decide({}, []),
+                    InferenceAudit(
+                        root_id=item.evidence.root_id,
+                        question_set_version=ra.QUESTION_SET_KEY,
+                        user_id=item.evidence.user_id,
+                        candidates_json=_json([]),
+                        answers_json=_json({}),
+                        source_watermark=item.evidence.source_watermark,
+                        source_units=item.evidence.source_units,
+                        source_sessions=item.evidence.session_count,
+                        source_read_at=item.evidence.read_at,
+                        input_chars=len(item.state.text),
+                        input_tokens=0,
+                        cost_usd=None,
+                        request_id=None,
+                        provider=None,
+                    ),
+                )
             continue
         prepared.append(item)
     if not prepared:
@@ -2109,7 +1771,6 @@ __all__ = [
     "STATE_LAST_RUN",
     "FamilyCandidate",
     "RunResult",
-    "apply_decision",
     "failure_kind",
     "list_candidates",
     "load_catalog",

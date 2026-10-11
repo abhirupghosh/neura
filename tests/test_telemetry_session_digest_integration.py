@@ -520,7 +520,9 @@ async def test_rescrub_and_orphans(conn: asyncpg.Connection) -> None:
 async def test_large_family_keeps_head_and_tail(
     conn: asyncpg.Connection, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(sdd, "MAX_FAMILY_UNITS", 4)
+    from neura.telemetry import session_family_read
+
+    monkeypatch.setattr(session_family_read, "MAX_FAMILY_UNITS", 4)
     seed = _Seeder(conn)
     root = await seed.session()
     start: datetime = m(0)
@@ -983,7 +985,7 @@ async def test_a_slow_candidate_query_ends_the_run_with_read_timeout(
         "WITH touched AS (", "WITH _slow AS MATERIALIZED (SELECT pg_sleep(2)), touched AS ("
     ).replace("WHERE NOT f.unsettled", "WHERE (SELECT count(*) FROM _slow) = 1 AND NOT f.unsettled")
     monkeypatch.setattr(sdd, "_CANDIDATES_SQL", slow)
-    monkeypatch.setattr(sdd, "READ_STATEMENT_TIMEOUT", "100ms")
+    monkeypatch.setattr(sdd.session_family_read, "READ_STATEMENT_TIMEOUT", "100ms")
     client = FakeClient()
 
     stats = await run(conn, client)

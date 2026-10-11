@@ -15,6 +15,7 @@ import json
 import os
 import uuid
 from collections.abc import AsyncIterator, Callable
+from dataclasses import replace
 from typing import Any
 
 import asyncpg
@@ -30,6 +31,12 @@ from neura.db.repositories.telemetry_repo import (
 )
 from neura.telemetry.jev import JevError, JevResult, QuestionSet
 from neura.telemetry.redaction import REDACTION_VERSION
+from neura.telemetry.repo_attribution_write import (
+    BackfillRepair,
+    InferenceAudit,
+    repair_backfill_session,
+    replace_family_inference,
+)
 from neura.telemetry.session_text_derivation import run_backfill as project_all
 from tests.test_telemetry_repo import _DatabasePoolAdapter
 from tests.test_telemetry_session_text_integration import (
@@ -402,14 +409,209 @@ async def test_fan_out_compares_catalog_names_when_a_spelling_survives(
         await rad.load_catalog(conn),
         rad.OwnerHistory(await rad.load_catalog(conn)),
     )
-    decision = ra.decide(
-        answer(BACKEND, 0.9)(prepared.state.text, prepared.questions), prepared.candidates
+    result = JevResult(
+        answer(BACKEND, 0.9)(prepared.state.text, prepared.questions),
+        input_tokens=0,
+        provider="test",
+        request_id="test",
+        cost_usd=0.0,
     )
+    decision = ra.decide(result.answers, prepared.candidates)
 
-    await rad.apply_decision(conn, prepared, decision, None)
+    await replace_family_inference(
+        conn,
+        decision,
+        InferenceAudit(
+            root_id=prepared.evidence.root_id,
+            question_set_version=ra.QUESTION_SET_KEY,
+            user_id=prepared.evidence.user_id,
+            candidates_json=json.dumps([candidate.as_dict() for candidate in prepared.candidates]),
+            answers_json=json.dumps(result.answers),
+            source_watermark=prepared.evidence.source_watermark,
+            source_units=prepared.evidence.source_units,
+            source_sessions=prepared.evidence.session_count,
+            source_read_at=prepared.evidence.read_at,
+            input_chars=len(prepared.state.text),
+            input_tokens=result.input_tokens,
+            cost_usd=result.cost_usd,
+            request_id=result.request_id,
+            provider=result.provider,
+        ),
+    )
 
     assert tuple(await session(conn, child)) == ("abhirupghosh", "platform", "jev")
     assert await fanout(conn, child) == {"neura-worktrees": ("extra", "path_prefix", None)}
+
+
+async def test_family_write_is_atomic_and_never_restamps_facts(
+    conn: asyncpg.Connection,
+) -> None:
+    seed = _Seeder(conn)
+    await history(seed, conn)
+    root, (child,) = await family(seed)
+    await attribute(conn, root, None)
+    await attribute(conn, child, None)
+    await project_all(conn)
+    await digest(conn, root)
+    await _fact(seed, root, "fact-marker")
+    fact_repos_before = [
+        row["repo_name"]
+        for row in await conn.fetch(
+            "SELECT repo_name FROM telemetry_fact_events "
+            "WHERE session_id = $1::uuid ORDER BY source_event_id",
+            root,
+        )
+    ]
+
+    catalog = await rad.load_catalog(conn)
+    prepared = await rad.prepare(
+        conn,
+        await rad.load_evidence(conn, root),  # type: ignore[arg-type]
+        catalog,
+        rad.OwnerHistory(catalog),
+    )
+    result = JevResult(
+        answer(BACKEND, 0.9)(prepared.state.text, prepared.questions),
+        input_tokens=0,
+        provider="test",
+        request_id="test",
+        cost_usd=0.0,
+    )
+    decision = ra.decide(result.answers, prepared.candidates)
+    audit = InferenceAudit(
+        root_id=prepared.evidence.root_id,
+        question_set_version=ra.QUESTION_SET_KEY,
+        user_id=prepared.evidence.user_id,
+        candidates_json=json.dumps([candidate.as_dict() for candidate in prepared.candidates]),
+        answers_json=json.dumps(result.answers),
+        source_watermark=prepared.evidence.source_watermark,
+        source_units=prepared.evidence.source_units,
+        source_sessions=prepared.evidence.session_count,
+        source_read_at=prepared.evidence.read_at,
+        input_chars=len(prepared.state.text),
+        input_tokens=result.input_tokens,
+        cost_usd=result.cost_usd,
+        request_id=result.request_id,
+        provider=result.provider,
+    )
+
+    with pytest.raises(asyncpg.PostgresError):
+        await replace_family_inference(conn, decision, replace(audit, answers_json="{"))
+
+    assert tuple(await session(conn, root)) == (None, None, None)
+    assert await digest_repo(conn, root) == (None, None)
+    assert await inference(conn, root) is None
+
+    await replace_family_inference(conn, decision, audit)
+
+    assert tuple(await session(conn, root)) == ("abhirupghosh", "platform", "jev")
+    assert await digest_repo(conn, root) == ("abhirupghosh", "platform")
+    assert await inference(conn, root) is not None
+    assert [
+        row["repo_name"]
+        for row in await conn.fetch(
+            "SELECT repo_name FROM telemetry_fact_events "
+            "WHERE session_id = $1::uuid ORDER BY source_event_id",
+            root,
+        )
+    ] == fact_repos_before
+
+
+async def test_fact_restamp_errors_keep_transition_specific_policies(
+    conn: asyncpg.Connection,
+) -> None:
+    suffix = uuid.uuid4().hex
+    function = f"fail_test_fact_restamp_{suffix}"
+    trigger = f"fail_test_fact_restamp_{suffix}"
+    await conn.execute(
+        f"""
+        CREATE FUNCTION {function}() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+          IF NEW.repo_name = 'platform' THEN
+            RAISE EXCEPTION 'test fact restamp failure';
+          END IF;
+          RETURN NEW;
+        END $$;
+        """
+    )
+    await conn.execute(
+        f"CREATE TRIGGER {trigger} BEFORE UPDATE OF repo_name ON telemetry_fact_events "
+        f"FOR EACH ROW EXECUTE FUNCTION {function}()"
+    )
+    try:
+        seed = _Seeder(conn)
+        mandatory = await seed.session()
+        old = ("abhirupghosh", "before", "cwd_heuristic")
+        await conn.execute(
+            "UPDATE telemetry_sessions SET repo_owner = $2, repo_name = $3, repo_source = $4 "
+            "WHERE id = $1::uuid",
+            mandatory,
+            *old,
+        )
+        await _fact(seed, mandatory, "before")
+
+        with pytest.raises(asyncpg.PostgresError):
+            await repair_backfill_session(
+                conn,
+                BackfillRepair(
+                    session_id=mandatory,
+                    owner="abhirupghosh",
+                    name="platform",
+                    source="cwd_heuristic",
+                    branch=None,
+                    old_owner=old[0],
+                    old_name=old[1],
+                    old_source=old[2],
+                    sync_facts=True,
+                ),
+            )
+        assert tuple(await session(conn, mandatory)) == old
+        assert (
+            await conn.fetchval(
+                "SELECT count(*) FROM telemetry_session_repos WHERE session_id = $1::uuid",
+                mandatory,
+            )
+            == 0
+        )
+
+        normalized = await seed.session()
+        alias = ("abhirupghosh", "neura-worktrees", "cwd_heuristic")
+        await conn.execute(
+            "UPDATE telemetry_sessions SET repo_owner = $2, repo_name = $3, repo_source = $4 "
+            "WHERE id = $1::uuid",
+            normalized,
+            *alias,
+        )
+        await _fact(seed, normalized, alias[1])
+        await digest(conn, normalized)
+        await conn.execute(
+            "UPDATE telemetry_session_digests SET repo_owner = $2, repo_name = $3 "
+            "WHERE family_root_session_id = $1::uuid",
+            normalized,
+            alias[0],
+            alias[1],
+        )
+
+        stats = await rad.run_normalize(conn)
+
+        assert stats["sessions"] == 1
+        assert stats["facts_restamped"] == 0
+        assert tuple(await session(conn, normalized)) == (
+            "abhirupghosh",
+            "platform",
+            "cwd_heuristic",
+        )
+        assert await digest_repo(conn, normalized) == ("abhirupghosh", "platform")
+        assert (
+            await conn.fetchval(
+                "SELECT repo_name FROM telemetry_fact_events WHERE session_id = $1::uuid",
+                normalized,
+            )
+            == "neura-worktrees"
+        )
+    finally:
+        await conn.execute(f"DROP TRIGGER IF EXISTS {trigger} ON telemetry_fact_events")
+        await conn.execute(f"DROP FUNCTION IF EXISTS {function}()")
 
 
 async def test_reinference_ignores_a_digest_written_under_jevs_answer(

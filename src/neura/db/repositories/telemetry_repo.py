@@ -57,6 +57,13 @@ from neura.telemetry.git_context import (
     GitContextRoot,
     attribute_from_contexts,
 )
+from neura.telemetry.repo_attribution_write import (
+    correct_git_context_cwd,
+    enrich_ingested_session,
+    promote_touched_path_guess,
+    promote_verified_touches,
+    sync_primary_session_repo_sql,
+)
 from neura.telemetry.repo_catalog import (
     canonical_name_sql,
     canonicalize,
@@ -68,98 +75,15 @@ from neura.telemetry.repo_derivation import (
     REPO_SOURCE_FILE_PATHS,
     REPO_SOURCE_GIT_CONTEXT,
     REPO_SOURCE_JEV,
+    SESSION_REPO_RANK_SQL_QUALIFIED,
     derive_repo_from_cwd,
     repo_source_rank,
-    repo_source_rank_sql,
+    session_repo_rank,
+    session_repo_rank_sql,
 )
 from neura.telemetry.session_shape import compute_shape_increment, stuck_loop_check
 
 logger = structlog.get_logger(__name__)
-
-
-def _repo_rank_sql(source_col: str, name_col: str) -> str:
-    """Rank the repo attribution already stored on a session row.
-
-    Wraps :func:`repo_source_rank_sql` with two carve-outs, both keyed on
-    the *name* rather than the source — because the source alone is not
-    an attribution:
-
-    1. **No name ⇒ rank 0**, whatever the source says. A row can carry
-       ``repo_source='cwd_heuristic'`` with ``repo_name IS NULL``: the
-       cwd was present but derived nothing (``/home/dev/code`` is a clone
-       root, not a repo). Ranking that at 2 made it out-rank the
-       ``file_paths`` fallback, so the fallback could never fire for the
-       very sessions it exists to rescue — reproduced against Postgres,
-       see ``docs/reviews/2026-09-24-fix-telemetry-repo-attribution-adversarial.md``.
-       Nothing is stored, so nothing is worth protecting.
-    2. A row with a ``repo_name`` but no ``repo_source`` predates
-       migration 009 and nothing about it is known to be wrong. Ranking
-       it at ``cwd_heuristic`` keeps the old ``COALESCE``
-       first-write-wins behaviour for those rows instead of letting
-       every later batch rewrite them.
-    """
-    return (
-        f"(CASE WHEN {name_col} IS NULL THEN 0 "
-        f"WHEN {source_col} IS NULL "
-        f"THEN {repo_source_rank(REPO_SOURCE_CWD)} "
-        f"ELSE {repo_source_rank_sql(source_col)} END)"
-    )
-
-
-# Unqualified (an ``UPDATE telemetry_sessions``) and qualified (the
-# ``ON CONFLICT DO UPDATE`` clause, where the bare names would be ambiguous).
-def sync_primary_session_repo_sql(placeholder: str) -> tuple[str, str]:
-    """``(delete_sql, upsert_sql)`` that re-point a session's ``primary`` fan-out row.
-
-    *placeholder* is the driver's bind marker for the session id (``%s``
-    for the repository cursor, ``$1`` for the asyncpg backfill script), so
-    ingest and ``scripts/backfill_telemetry_repo_attribution.py`` run the
-    identical statements. Both statements take the session id once.
-    """
-    delete_sql = (
-        "DELETE FROM telemetry_session_repos r "
-        "USING telemetry_sessions s "
-        f"WHERE s.id = {placeholder}::uuid AND r.session_id = s.id "
-        "  AND r.role = 'primary' "
-        "  AND r.repo_name IS DISTINCT FROM s.repo_name"
-    )
-    upsert_sql = (
-        "INSERT INTO telemetry_session_repos "
-        "(session_id, repo_owner, repo_name, role, source, first_seen) "
-        "SELECT id, COALESCE(repo_owner, ''), repo_name, 'primary', repo_source, "
-        "       COALESCE(started_at, CURRENT_TIMESTAMP) "
-        f"FROM telemetry_sessions WHERE id = {placeholder}::uuid AND repo_name IS NOT NULL "
-        "ON CONFLICT (session_id, repo_name) DO UPDATE SET "
-        "  role = 'primary', "
-        "  repo_owner = EXCLUDED.repo_owner, "
-        "  source = EXCLUDED.source "
-        # A ``jev`` session never claims a row deterministic evidence wrote
-        # (say an ``extra``/``path_prefix`` for the repo jev picked). Relabelled
-        # ``jev``, the next re-inference would delete it; flipped to
-        # ``primary``, the DELETE above would drop it once jev moves elsewhere.
-        f"WHERE NOT (EXCLUDED.source = '{REPO_SOURCE_JEV}' "
-        f"  AND telemetry_session_repos.source IS DISTINCT FROM '{REPO_SOURCE_JEV}')"
-    )
-    return delete_sql, upsert_sql
-
-
-async def _sync_primary_session_repo_on_cursor(cur: Any, session_id: str) -> None:
-    """:meth:`TelemetrySessionRepository.sync_primary_session_repo` on *cur*.
-
-    Runs inside the caller's ingest transaction, under a savepoint so a
-    missing 011 table cannot abort the batch.
-    """
-    delete_sql, upsert_sql = sync_primary_session_repo_sql("%s")
-    await cur.execute("SAVEPOINT sync_primary_session_repo")
-    try:
-        await cur.execute(delete_sql, (session_id,))
-        await cur.execute(upsert_sql, (session_id,))
-    except Exception as exc:
-        await cur.execute("ROLLBACK TO SAVEPOINT sync_primary_session_repo")
-        if not _is_undefined_table(exc):
-            raise
-    else:
-        await cur.execute("RELEASE SAVEPOINT sync_primary_session_repo")
 
 
 # Upper bound on the roots one host contributes to a match. A laptop holds
@@ -179,15 +103,6 @@ _GIT_CONTEXT_ROOTS_FOR_DEVICE_SQL = (
     "ORDER BY length(g.root_path) DESC "
     "LIMIT %s"
 )
-
-
-def _session_rank(repo_source: str | None, repo_name: str | None) -> int:
-    """Python twin of :func:`_repo_rank_sql` for a row already read."""
-    if not repo_name:
-        return 0
-    if repo_source is None:
-        return repo_source_rank(REPO_SOURCE_CWD)
-    return repo_source_rank(repo_source)
 
 
 async def _git_context_roots_on_cursor(
@@ -224,42 +139,6 @@ async def _git_context_roots_on_cursor(
         for row in rows
     ]
 
-
-async def _restamp_prior_facts_on_cursor(cur: Any, *, session_id: str, repo_name: str) -> None:
-    """Re-stamp a session's already-derived facts after ingest re-attributes it.
-
-    ``telemetry_fact_events.repo_name`` is a de-normalised copy of the
-    session's repo. When ingest itself moves a session onto a git-context
-    answer (the cwd root, a corrected nested root, or a git-verified
-    touched path), the facts of *earlier* batches still carry the old
-    name — and the background sweep will not repair them, because it only
-    visits sessions whose stored answer is still wrong. Best-effort under a
-    savepoint: a failure leaves the facts stale (the backfill script
-    re-stamps them) but never fails the ingest batch.
-    """
-    await cur.execute("SAVEPOINT restamp_prior_facts")
-    try:
-        await cur.execute(
-            "UPDATE telemetry_fact_events SET repo_name = %s::text "
-            "WHERE session_id = %s::uuid AND repo_name IS DISTINCT FROM %s::text",
-            (repo_name, str(session_id), repo_name),
-        )
-    except Exception as exc:
-        await cur.execute("ROLLBACK TO SAVEPOINT restamp_prior_facts")
-        if not _is_undefined_table(exc):
-            logger.warning(
-                "telemetry.git_context.restamp_prior_facts_failed",
-                session_id=str(session_id),
-                exc_info=True,
-            )
-        return
-    await cur.execute("RELEASE SAVEPOINT restamp_prior_facts")
-
-
-_REPO_SOURCE_RANK_SQL = _repo_rank_sql("repo_source", "repo_name")
-_REPO_SOURCE_RANK_SQL_QUALIFIED = _repo_rank_sql(
-    "telemetry_sessions.repo_source", "telemetry_sessions.repo_name"
-)
 
 _TOOL_NAME_SQL = (
     "LOWER(COALESCE("
@@ -947,22 +826,22 @@ class TelemetrySessionRepository(BaseRepository):
             # source is never stamped on its own (a source with no name
             # would out-rank the ``file_paths`` fallback forever).
             "  repo_source = CASE "
-            f"    WHEN {_repo_rank_sql('EXCLUDED.repo_source', 'EXCLUDED.repo_name')} "
-            f"      > {_REPO_SOURCE_RANK_SQL_QUALIFIED} "
+            f"    WHEN {session_repo_rank_sql('EXCLUDED.repo_source', 'EXCLUDED.repo_name')} "
+            f"      > {SESSION_REPO_RANK_SQL_QUALIFIED} "
             "     AND EXCLUDED.repo_name IS NOT NULL THEN EXCLUDED.repo_source "
             "    ELSE telemetry_sessions.repo_source "
             "  END, "
             "  repo_owner = CASE "
-            f"    WHEN {_repo_rank_sql('EXCLUDED.repo_source', 'EXCLUDED.repo_name')} "
-            f"      > {_REPO_SOURCE_RANK_SQL_QUALIFIED} "
+            f"    WHEN {session_repo_rank_sql('EXCLUDED.repo_source', 'EXCLUDED.repo_name')} "
+            f"      > {SESSION_REPO_RANK_SQL_QUALIFIED} "
             "     AND EXCLUDED.repo_name IS NOT NULL THEN EXCLUDED.repo_owner "
             "    WHEN telemetry_sessions.repo_name IS NOT DISTINCT FROM EXCLUDED.repo_name "
             "    THEN COALESCE(telemetry_sessions.repo_owner, EXCLUDED.repo_owner) "
             "    ELSE telemetry_sessions.repo_owner "
             "  END, "
             "  repo_name = CASE "
-            f"    WHEN {_repo_rank_sql('EXCLUDED.repo_source', 'EXCLUDED.repo_name')} "
-            f"      > {_REPO_SOURCE_RANK_SQL_QUALIFIED} "
+            f"    WHEN {session_repo_rank_sql('EXCLUDED.repo_source', 'EXCLUDED.repo_name')} "
+            f"      > {SESSION_REPO_RANK_SQL_QUALIFIED} "
             "     AND EXCLUDED.repo_name IS NOT NULL THEN EXCLUDED.repo_name "
             "    ELSE COALESCE(telemetry_sessions.repo_name, EXCLUDED.repo_name) "
             "  END "
@@ -1006,7 +885,7 @@ class TelemetrySessionRepository(BaseRepository):
         fan-out row is a copy the ``?repo_key=`` filter also reads. Drops a
         ``primary`` row for any other repo name, then upserts the current one.
         ``extra`` rows are left alone. Missing 011 is a no-op. For use inside
-        an open transaction see :func:`_sync_primary_session_repo_on_cursor`.
+        an open transaction see :func:`sync_primary_session_repo_sql`.
         """
         delete_sql, upsert_sql = sync_primary_session_repo_sql("%s")
         try:
@@ -2197,7 +2076,7 @@ class TelemetryEventRepository(BaseRepository):
             session_device_id = locked.get("device_id")
             session_owner = locked.get("repo_owner")
             session_source = locked.get("repo_source")
-            stored_rank = _session_rank(session_source, session_repo)
+            stored_rank = session_repo_rank(session_source, session_repo)
 
             # 2. Pre-fetch existing idempotency_keys so we know which
             #    events are new before we burn seq numbers on them.
@@ -2334,94 +2213,20 @@ class TelemetryEventRepository(BaseRepository):
                 # 0, so it can neither win nor be stamped — otherwise a
                 # ``/home/dev/code`` batch would leave ``cwd_heuristic`` on
                 # the row and lock out the ``file_paths`` fallback below.
-                incoming_rank = repo_source_rank(incoming_source) if repo_name else 0
-                # A launch-directory guess that names no catalog repository
-                # (``workspace``) is exactly what jev's answer replaced: it
-                # makes no claim on a jev row (the job would only re-infer
-                # it), nor on a catalog ``file_paths`` row — the touched
-                # path that replaced jev's answer, which the guess would
-                # otherwise take back on the next batch. Git's own answers
-                # still win, catalog or not.
-                if (
-                    incoming_rank
-                    and incoming_source == REPO_SOURCE_CWD
-                    and canonicalize(None, repo_name) is None
-                    and (
-                        session_source == REPO_SOURCE_JEV
-                        or (
-                            session_source == REPO_SOURCE_FILE_PATHS
-                            and canonicalize(session_owner, session_repo) is not None
-                        )
-                    )
-                ):
-                    incoming_rank = 0
                 effective_branch = branch_value or derived_branch
-                # Every SET expression reads the pre-update row, so the rank
-                # comparison is the same one for all three repo columns and
-                # they move together. ``o`` is the pre-update name and source,
-                # returned so the fan-out row is only re-synced on a change.
-                #
-                # Cast every bound text value. Catchup batches often have
-                # cwd but no git remote, so git_owner is None — asyncpg
-                # then raises IndeterminateDatatypeError on
-                # ``AND $3 IS NOT NULL`` (prod 500s from devbox).
-                await cur.execute(
-                    "UPDATE telemetry_sessions SET "
-                    "  cwd = COALESCE(cwd, %s::text), "
-                    "  repo_owner = CASE "
-                    f"    WHEN %s::int > {_REPO_SOURCE_RANK_SQL} THEN %s::text "
-                    "    WHEN repo_name IS NOT DISTINCT FROM %s::text "
-                    "    THEN COALESCE(repo_owner, %s::text) "
-                    "    ELSE repo_owner END, "
-                    "  repo_name = CASE "
-                    f"    WHEN %s::int > {_REPO_SOURCE_RANK_SQL} THEN %s::text "
-                    "    ELSE repo_name END, "
-                    "  branch = COALESCE(branch, %s::text), "
-                    "  repo_source = CASE "
-                    f"    WHEN %s::int > {_REPO_SOURCE_RANK_SQL} THEN %s::text "
-                    "    ELSE repo_source END "
-                    "FROM (SELECT repo_name AS old_repo_name, repo_source AS old_repo_source "
-                    "      FROM telemetry_sessions WHERE id = %s) o "
-                    "WHERE telemetry_sessions.id = %s "
-                    "RETURNING telemetry_sessions.repo_name, telemetry_sessions.repo_owner, "
-                    "          telemetry_sessions.repo_source, o.old_repo_name, "
-                    "          o.old_repo_source",
-                    (
-                        cwd_value,
-                        incoming_rank,
-                        incoming_owner,
-                        repo_name,
-                        incoming_owner,
-                        incoming_rank,
-                        repo_name,
-                        effective_branch,
-                        incoming_rank,
-                        incoming_source,
-                        session_id,
-                        session_id,
-                    ),
+                enriched = await enrich_ingested_session(
+                    cur,
+                    session_id=session_id,
+                    stored_owner=session_owner,
+                    stored_name=session_repo,
+                    stored_source=session_source,
+                    cwd=cwd_value,
+                    branch=effective_branch,
+                    owner=incoming_owner,
+                    name=repo_name,
+                    source=incoming_source,
+                    has_prior_events=has_prior_events,
                 )
-                enriched = await cur.fetchone()
-                # Evidence confirming jev's own repo (X -> X) is still a
-                # change: the ``primary`` row must lose its ``jev`` source, or
-                # the next re-inference drops it, and facts jev never stamped
-                # need the now-deterministic name.
-                if enriched and (
-                    enriched["repo_name"] != enriched["old_repo_name"]
-                    or (
-                        enriched.get("old_repo_source") == REPO_SOURCE_JEV
-                        and enriched.get("repo_source") != REPO_SOURCE_JEV
-                    )
-                ):
-                    await _sync_primary_session_repo_on_cursor(cur, session_id)
-                    if (
-                        has_prior_events
-                        and enriched["repo_name"]
-                        and enriched.get("repo_source") == REPO_SOURCE_GIT_CONTEXT
-                    ):
-                        await _restamp_prior_facts_on_cursor(
-                            cur, session_id=session_id, repo_name=enriched["repo_name"]
-                        )
                 if session_cwd is None:
                     session_cwd = cwd_value
                 if enriched:
@@ -2444,29 +2249,16 @@ class TelemetryEventRepository(BaseRepository):
                 and gc_match.repo_name
                 and session_source == REPO_SOURCE_GIT_CONTEXT
                 and (session_owner, session_repo) != (gc_match.repo_owner, gc_match.repo_name)
-            ):
-                await cur.execute(
-                    "UPDATE telemetry_sessions SET repo_owner = %s::text, repo_name = %s::text "
-                    "WHERE id = %s AND repo_source = %s::text "
-                    "  AND (repo_owner, repo_name) IS DISTINCT FROM (%s::text, %s::text) "
-                    "RETURNING repo_name",
-                    (
-                        gc_match.repo_owner,
-                        gc_match.repo_name,
-                        session_id,
-                        REPO_SOURCE_GIT_CONTEXT,
-                        gc_match.repo_owner,
-                        gc_match.repo_name,
-                    ),
+                and await correct_git_context_cwd(
+                    cur,
+                    session_id=session_id,
+                    owner=gc_match.repo_owner,
+                    name=gc_match.repo_name,
+                    has_prior_events=has_prior_events,
                 )
-                if await cur.fetchone():
-                    session_repo = gc_match.repo_name
-                    session_owner = gc_match.repo_owner
-                    await _sync_primary_session_repo_on_cursor(cur, session_id)
-                    if has_prior_events:
-                        await _restamp_prior_facts_on_cursor(
-                            cur, session_id=session_id, repo_name=gc_match.repo_name
-                        )
+            ):
+                session_repo = gc_match.repo_name
+                session_owner = gc_match.repo_owner
 
             # ------------------------------------------------------------
             # Phase 2 fact derivation (NEURA-647). Map each accepted row's
@@ -2524,46 +2316,22 @@ class TelemetryEventRepository(BaseRepository):
                         ),
                         git_context_roots,
                     )
-                    if touched_match.repo_name:
-                        # Written at the ``file_paths`` rank, not
-                        # ``git_context``: it is still evidence from what the
-                        # session *touched*, only verified by git. At rank 3
-                        # it would lock out the session's own cwd root if
-                        # that root is uploaded later (equal ranks never
-                        # replace each other).
-                        await cur.execute(
-                            "UPDATE telemetry_sessions SET "
-                            "  repo_owner = %s::text, "
-                            "  repo_name = %s::text, "
-                            "  repo_source = %s::text "
-                            "WHERE id = %s "
-                            f"  AND {repo_source_rank(REPO_SOURCE_FILE_PATHS) + 1} "
-                            f"      > {_REPO_SOURCE_RANK_SQL} "
-                            # A ``jev`` reading of the same repo is still
-                            # replaced: git just verified it, so it becomes
-                            # evidence and the facts get stamped.
-                            "  AND ((repo_owner, repo_name) "
-                            "      IS DISTINCT FROM (%s::text, %s::text) "
-                            "    OR repo_source = %s::text)",
-                            (
-                                touched_match.repo_owner,
-                                touched_match.repo_name,
-                                REPO_SOURCE_FILE_PATHS,
-                                session_id,
-                                touched_match.repo_owner,
-                                touched_match.repo_name,
-                                REPO_SOURCE_JEV,
-                            ),
-                        )
-                        if cur.rowcount:
-                            replaced = session_repo is not None
-                            session_repo = touched_match.repo_name
-                            session_source = REPO_SOURCE_FILE_PATHS
-                            await _sync_primary_session_repo_on_cursor(cur, session_id)
-                            if replaced or has_prior_events:
-                                await _restamp_prior_facts_on_cursor(
-                                    cur, session_id=session_id, repo_name=touched_match.repo_name
-                                )
+                    # Written at the ``file_paths`` rank, not
+                    # ``git_context``: it is still evidence from what the
+                    # session *touched*, only verified by git. At rank 3
+                    # it would lock out the session's own cwd root if
+                    # that root is uploaded later (equal ranks never
+                    # replace each other).
+                    if touched_match.repo_name and await promote_verified_touches(
+                        cur,
+                        session_id=session_id,
+                        owner=touched_match.repo_owner,
+                        name=touched_match.repo_name,
+                        stored_name=session_repo,
+                        has_prior_events=has_prior_events,
+                    ):
+                        session_repo = touched_match.repo_name
+                        session_source = REPO_SOURCE_FILE_PATHS
 
                 if session_repo is None or session_source == REPO_SOURCE_JEV:
                     fp_owner, fp_name = self._repo_from_touched_paths(
@@ -2579,35 +2347,11 @@ class TelemetryEventRepository(BaseRepository):
                         and canonicalize(fp_owner, fp_name) is None
                     ):
                         fp_name = None
-                    if fp_name:
-                        await cur.execute(
-                            "UPDATE telemetry_sessions SET "
-                            # The whole tuple, owner included: a stray owner
-                            # left on a nameless legacy row is not this
-                            # repo's owner.
-                            "  repo_owner = %s::text, "
-                            "  repo_name = %s::text, "
-                            "  repo_source = %s::text "
-                            # Re-checked under the row lock rather than
-                            # trusted from the local variable: a concurrent
-                            # batch may have landed a real cwd in between.
-                            # Empty, or a ``jev`` reading — the only stored
-                            # value ranked below ``file_paths``.
-                            f"WHERE id = %s AND (repo_name IS NULL OR repo_source = %s) "
-                            f"  AND {repo_source_rank(REPO_SOURCE_FILE_PATHS)} "
-                            f"      > {_REPO_SOURCE_RANK_SQL}",
-                            (
-                                fp_owner,
-                                fp_name,
-                                REPO_SOURCE_FILE_PATHS,
-                                session_id,
-                                REPO_SOURCE_JEV,
-                            ),
-                        )
-                        if cur.rowcount:
-                            session_repo = fp_name
-                            session_source = REPO_SOURCE_FILE_PATHS
-                            await _sync_primary_session_repo_on_cursor(cur, session_id)
+                    if fp_name and await promote_touched_path_guess(
+                        cur, session_id=session_id, owner=fp_owner, name=fp_name
+                    ):
+                        session_repo = fp_name
+                        session_source = REPO_SOURCE_FILE_PATHS
 
                 # A ``jev`` reading is never copied onto facts or touches: the
                 # job re-infers it (or clears it) without restamping them, and
