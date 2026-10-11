@@ -98,16 +98,15 @@ import asyncio
 import json
 import time
 from collections import defaultdict
-from collections.abc import AsyncIterator, Callable, Coroutine, Sequence
-from contextlib import asynccontextmanager
+from collections.abc import Callable, Coroutine, Sequence
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
-from typing import Any, Protocol
+from typing import Any
 
 import asyncpg
 import structlog
 
-from neura.telemetry import session_digest
+from neura.telemetry import session_digest, session_family_read
 from neura.telemetry.gateway_chat import (
     CAUSE_EXHAUSTED,
     CAUSE_LOST,
@@ -148,6 +147,21 @@ from neura.telemetry.session_digest_rules import (
     excluded_root_sql,
     has_human_sql,
 )
+from neura.telemetry.session_family_read import (
+    READ_STATEMENT_TIMEOUT as READ_STATEMENT_TIMEOUT,
+)
+from neura.telemetry.session_family_read import (
+    STATE_FAMILY_INDEX,
+)
+from neura.telemetry.session_family_read import (
+    bounded_read as _bounded_read,
+)
+from neura.telemetry.session_family_read import (
+    family_index_ready as family_index_ready,
+)
+from neura.telemetry.session_family_read import (
+    filter_caught_up as filter_caught_up,
+)
 from neura.telemetry.session_text import RULE_VERSION
 from neura.telemetry.session_text_derivation import (
     REAL_START,
@@ -178,10 +192,6 @@ INCREMENTAL_BUDGET_SECONDS = 1000.0
 WORST_CALL_SECONDS = worst_call_seconds()
 #: The status of a rate-limited call (:func:`_is_rate_limited`).
 RATE_LIMITED_STATUS = 429
-#: Ceiling on each read statement of a run (candidates, catch-up, one family).
-READ_STATEMENT_TIMEOUT = "60s"
-#: The index the candidate query cannot do without (migration 026).
-STATE_FAMILY_INDEX = "ix_telemetry_session_text_state_family"
 #: Backoff after the n-th failure: ``RETRY_BASE_MINUTES * 2**(n-1)``, capped.
 RETRY_BASE_MINUTES = 60
 MAX_RETRY_MINUTES = 24 * 60
@@ -200,10 +210,6 @@ MAX_RESCRUB_PER_RUN = 500
 #: still counts as possibly unseen: a projection transaction stamps its start
 #: time and may commit after the read (its statements are bounded at 30 s).
 READ_MARGIN = timedelta(minutes=5)
-#: Units read per family. Past it the head and the tail are read (the prompt
-#: keeps only ~100k characters anyway); each unit is pre-clipped in SQL.
-MAX_FAMILY_UNITS = 8_000
-UNIT_FETCH_CHARS = 6_000
 #: Fact rows read per family.
 MAX_PRS = 50
 MAX_COMMITS = 50
@@ -278,30 +284,6 @@ async def add_spend(
             "calls": int(details.get("calls") or 0) + calls,
         },
     )
-
-
-# ---------------------------------------------------------------- bounded reads
-
-
-@asynccontextmanager
-async def _bounded_read(conn: Any) -> AsyncIterator[None]:
-    """A read-only transaction whose statements stop at :data:`READ_STATEMENT_TIMEOUT`.
-
-    A statement that hits it raises :class:`asyncpg.QueryCanceledError`.
-    """
-    async with conn.transaction(readonly=True):
-        await conn.execute(f"SET LOCAL statement_timeout = '{READ_STATEMENT_TIMEOUT}'")
-        yield
-
-
-async def family_index_ready(conn: Any) -> bool:
-    """Whether :data:`STATE_FAMILY_INDEX` exists and is valid."""
-    valid = await conn.fetchval(
-        "SELECT i.indisvalid FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid "
-        "WHERE c.relname = $1",
-        STATE_FAMILY_INDEX,
-    )
-    return valid is True
 
 
 # ---------------------------------------------------------------- candidates
@@ -426,34 +408,6 @@ async def list_candidates(
     return [Candidate(r["root"], r["last_activity_at"], bool(r["fresh"])) for r in rows]
 
 
-class _FamilyRef(Protocol):
-    @property
-    def root_id(self) -> str: ...
-
-
-async def filter_caught_up[C: _FamilyRef](conn: Any, candidates: Sequence[C]) -> list[C]:
-    """The candidates every member of which is projected through its newest event.
-
-    One backward index probe per member; a family with text the hourly
-    projection has not reached yet waits for it rather than being digested
-    from half its text. Takes anything with a ``root_id`` (the jev
-    repository attribution filters its own candidates with it).
-    """
-    if not candidates:
-        return []
-    async with _bounded_read(conn):
-        rows = await conn.fetch(
-            "SELECT st.family_root_session_id::text AS root, bool_and(st.projected_seq >= "
-            "coalesce((SELECT max(e.seq) FROM telemetry_events e "
-            "WHERE e.session_id = st.session_id), -1)) AS caught_up "
-            "FROM telemetry_session_text_state st "
-            "WHERE st.family_root_session_id = ANY($1::uuid[]) GROUP BY 1",
-            [c.root_id for c in candidates],
-        )
-    ready = {r["root"] for r in rows if r["caught_up"]}
-    return [c for c in candidates if c.root_id in ready]
-
-
 # ---------------------------------------------------------------- family input
 
 
@@ -475,53 +429,6 @@ class FamilyInput:
     #: position in ``units`` they sat before (the first tail unit).
     unloaded: int = 0
     unloaded_at: int | None = None
-
-
-_UNIT_COLUMNS = (
-    "t.session_id::text AS session_id, t.seq, t.speaker, t.occurred_at, "
-    f"CASE WHEN length(t.text) > {UNIT_FETCH_CHARS} "
-    f"THEN left(t.text, {UNIT_FETCH_CHARS * 2 // 3}) || ' […] ' || "
-    f"right(t.text, {UNIT_FETCH_CHARS // 3}) ELSE t.text END AS text"
-)
-
-
-async def _load_units(
-    conn: Any, root_id: str, total: int
-) -> tuple[list[DigestUnit], int, int | None]:
-    """``(units, unloaded, unloaded_at)``: the family's units in order.
-
-    Past :data:`MAX_FAMILY_UNITS` only the head and the tail are read;
-    ``unloaded`` units between them never were, and they sat just before
-    ``units[unloaded_at]`` — the prompt marks the gap there.
-    """
-    order = "t.occurred_at, t.session_id, t.seq, t.unit_index"
-    base = (
-        f"SELECT {_UNIT_COLUMNS} FROM telemetry_session_text t "
-        "WHERE t.family_root_session_id = $1::uuid"
-    )
-    unloaded, unloaded_at = 0, None
-    if total <= MAX_FAMILY_UNITS:
-        rows = list(await conn.fetch(f"{base} ORDER BY {order}", root_id))
-    else:
-        half = MAX_FAMILY_UNITS // 2
-        head = list(await conn.fetch(f"{base} ORDER BY {order} LIMIT $2", root_id, half))
-        desc = order.replace(",", " DESC,") + " DESC"
-        tail = list(await conn.fetch(f"{base} ORDER BY {desc} LIMIT $2", root_id, half))
-        rows = head + tail[::-1]
-        unloaded = max(0, total - len(rows))
-        unloaded_at = len(head) if unloaded else None
-    units = [
-        DigestUnit(
-            session_id=r["session_id"],
-            seq=int(r["seq"]),
-            speaker=r["speaker"],
-            occurred_at=r["occurred_at"],
-            text=r["text"],
-            is_root=r["session_id"] == root_id,
-        )
-        for r in rows
-    ]
-    return units, unloaded, unloaded_at
 
 
 def _repo_label(owner: str | None, name: str | None) -> str | None:
@@ -696,7 +603,11 @@ async def _read_family(conn: Any, root_id: str) -> FamilyInput | None:
         root_id,
     )
     total = int(span["units"] or 0)
-    units, unloaded, unloaded_at = await _load_units(conn, root_id, total)
+    window = await session_family_read.load_units(conn, root_id, total)
+    units = [
+        DigestUnit(u.session_id, u.seq, u.speaker, u.occurred_at, u.text, u.is_root)
+        for u in window.units
+    ]
     real_last = [
         s["last_event_at"]
         for s in sessions
@@ -719,8 +630,8 @@ async def _read_family(conn: Any, root_id: str) -> FamilyInput | None:
         source_units=total,
         source_sessions=len(session_ids),
         read_at=read_at,
-        unloaded=unloaded,
-        unloaded_at=unloaded_at,
+        unloaded=window.unloaded,
+        unloaded_at=window.unloaded_at,
     )
 
 
@@ -730,7 +641,7 @@ def input_fingerprint() -> str:
     :func:`~neura.telemetry.session_digest.prompt_fingerprint` covers the pure
     module (prompt, selection, schema, validation, rendering); the rest of the
     input is shaped here — which units are read and how they are pre-clipped
-    (:data:`_UNIT_COLUMNS`, :data:`MAX_FAMILY_UNITS`, :func:`_load_units`),
+    (the shared :mod:`session_family_read` window and its clipping limits),
     which facts are read and how (:func:`_load_facts`, its caps,
     :data:`WRITE_ACTIONS`, :func:`_preview_text`, :func:`_structural`) and how
     the prompt is assembled (:func:`prepare`). Pinned to
@@ -739,10 +650,12 @@ def input_fingerprint() -> str:
     """
     return fingerprint(
         session_digest,
-        _UNIT_COLUMNS,
-        MAX_FAMILY_UNITS,
-        UNIT_FETCH_CHARS,
-        _load_units,
+        session_family_read.UNIT_COLUMNS,
+        session_family_read.MAX_FAMILY_UNITS,
+        session_family_read.UNIT_FETCH_CHARS,
+        session_family_read.FamilyTextUnit,
+        session_family_read.UnitWindow,
+        session_family_read.load_units,
         _load_facts,
         _preview_text,
         _structural,

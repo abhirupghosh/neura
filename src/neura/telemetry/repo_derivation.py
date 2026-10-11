@@ -27,6 +27,8 @@ import re
 from collections import Counter
 from collections.abc import Iterable
 
+from neura.telemetry.repo_catalog import canonicalize, is_canonical_sql
+
 # Sentinel ``repo_key`` clients pass to the telemetry read endpoints to
 # request the "no recoverable repo" bucket (rows with ``repo_name IS
 # NULL``). Lives here — the telemetry domain layer — so both the ingest
@@ -224,6 +226,66 @@ def repo_source_rank_sql(column: str) -> str:
         for source, rank in sorted(REPO_SOURCE_RANKS.items(), key=lambda kv: -kv[1])
     )
     return f"(CASE {column} {whens} ELSE 0 END)"
+
+
+def session_repo_rank(repo_source: str | None, repo_name: str | None) -> int:
+    """Rank an existing session attribution, including legacy and empty rows."""
+    if not repo_name:
+        return 0
+    if repo_source is None:
+        return repo_source_rank(REPO_SOURCE_CWD)
+    return repo_source_rank(repo_source)
+
+
+def session_repo_rank_sql(source_col: str, name_col: str) -> str:
+    """SQL twin of :func:`session_repo_rank` for a row already stored."""
+    return (
+        f"(CASE WHEN {name_col} IS NULL THEN 0 "
+        f"WHEN {source_col} IS NULL "
+        f"THEN {repo_source_rank(REPO_SOURCE_CWD)} "
+        f"ELSE {repo_source_rank_sql(source_col)} END)"
+    )
+
+
+SESSION_REPO_RANK_SQL = session_repo_rank_sql("repo_source", "repo_name")
+SESSION_REPO_RANK_SQL_QUALIFIED = session_repo_rank_sql(
+    "telemetry_sessions.repo_source", "telemetry_sessions.repo_name"
+)
+
+GIT_VERIFIED_SOURCES = (REPO_SOURCE_GIT_REMOTE, REPO_SOURCE_GIT_CONTEXT)
+
+
+def root_named_sql(alias: str = "s") -> str:
+    """SQL: a git root stored for the session's host names its repository."""
+    return (
+        "EXISTS (SELECT 1 FROM telemetry_git_contexts g "
+        "JOIN telemetry_devices d ON d.user_id = g.user_id AND d.hostname = g.hostname "
+        f"WHERE d.id = {alias}.device_id AND d.user_id = {alias}.user_id "
+        f"AND g.repo_name = {alias}.repo_name "
+        f"AND g.repo_owner IS NOT DISTINCT FROM {alias}.repo_owner)"
+    )
+
+
+def slot_sql(alias: str = "s") -> str:
+    """SQL: the session's repository is jev's to fill or replace."""
+    return (
+        f"({alias}.repo_name IS NULL OR {alias}.repo_source = '{REPO_SOURCE_JEV}' "
+        f"OR (NOT {is_canonical_sql(f'{alias}.repo_name')} "
+        f"AND {alias}.repo_source IS DISTINCT FROM '{REPO_SOURCE_GIT_REMOTE}' "
+        f"AND {alias}.repo_source IS DISTINCT FROM '{REPO_SOURCE_GIT_CONTEXT}' "
+        f"AND NOT {root_named_sql(alias)}))"
+    )
+
+
+def is_slot(repo_name: str | None, repo_source: str | None, *, root_named: bool = False) -> bool:
+    """Python twin of :func:`slot_sql` for a row already read."""
+    if repo_name is None or repo_source == REPO_SOURCE_JEV:
+        return True
+    return (
+        canonicalize(None, repo_name) is None
+        and repo_source not in GIT_VERIFIED_SOURCES
+        and not root_named
+    )
 
 
 def modal_repo(

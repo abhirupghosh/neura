@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from neura.sessions.capture import NativeSession, capture_all, discover_native_sessions
+from neura.sessions.capture import NativeSession, _NativeCapture, discover_native_sessions
 from neura.sessions.models import SessionSnapshot
 
 SID = "11111111-1111-4111-8111-111111111111"
@@ -33,8 +33,27 @@ class Store:
             )
         )
 
-    def snapshots(self, **kwargs) -> list[SessionSnapshot]:
-        return list(capture_all(home=self.home, provider_roots=self.roots, **kwargs))
+    def snapshots(
+        self,
+        *,
+        capture_state: _NativeCapture | None = None,
+        on_gap=None,
+    ) -> list[SessionSnapshot]:
+        state = (
+            capture_state
+            if capture_state is not None
+            else _NativeCapture(home=self.home, provider_roots=self.roots)
+        )
+        scan = state._scan(on_gap=on_gap)
+        snapshots: list[SessionSnapshot] = []
+        try:
+            while offer := scan._next_offer():
+                # Each offer's spool is deleted once the scan advances: materialize first.
+                snapshots.append(offer.snapshot.to_inline())
+                scan._acknowledge(offer)
+        finally:
+            scan.close()
+        return snapshots
 
 
 def git(repo: Path, *args: str) -> str:

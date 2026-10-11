@@ -757,7 +757,7 @@ def test_identifiers_are_redacted_structurally() -> None:
 def test_input_fingerprint_is_pinned_to_the_prompt_version() -> None:
     """The unit / fact loading here shapes what the model sees as much as the
     prompt module does: an edit to it must bump ``PROMPT_VERSION`` and repin."""
-    assert (PROMPT_VERSION, sdd.input_fingerprint()) == ("1", "219b2c4d851c7d03")
+    assert (PROMPT_VERSION, sdd.input_fingerprint()) == ("2", "73c9598bf9f78585")
 
 
 # ---------------------------------------------------------------- run stops and statuses

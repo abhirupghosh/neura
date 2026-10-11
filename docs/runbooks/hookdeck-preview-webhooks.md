@@ -147,6 +147,11 @@ GitHub App ──► Hookdeck source `github` (https://hkdk.events/<source_id>)
    - GitHub Actions secrets: `HOOKDECK_API_KEY`, `RAILWAY_API_TOKEN`
      (account-scoped), `RAILWAY_PROJECT_ID`. Until these exist the workflow
      no-ops green.
+3. **Enable the workflow:** set the Actions repository variable
+   `PR_PREVIEWS_ENABLED` to `true`. PR previews are currently disabled, so the
+   `hookdeck-connection` job is skipped on every PR until this variable is set
+   (with previews off it could only fail: no `pr-<N>` Railway environment is
+   ever created).
 
 ## Preview side-effect posture
 

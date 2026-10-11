@@ -15,7 +15,6 @@ import zstandard
 from neura.sessions import capture
 from neura.sessions.capture import (
     CaptureGap,
-    capture_all,
     capture_fingerprint,
     capture_one,
     capture_spooled,
@@ -88,14 +87,14 @@ def test_same_rollout_plain_then_compressed_is_one_identity(store: Store) -> Non
     """Codex preserves the mtime on compression, so nothing in the identity changes."""
     plain = codex(store)
     first = capture_one(store.sessions()[0])
-    seen: set[str] = set()
-    assert len(store.snapshots(seen=seen)) == 1
-    seen.add(capture_fingerprint(first))
+    state = capture._NativeCapture(home=store.home, provider_roots=store.roots)
+    assert len(store.snapshots(capture_state=state)) == 1
+    assert state._acknowledged == {capture_fingerprint(first)}
     compress(plain)
     second = capture_one(store.sessions()[0])
     assert snapshot_id(second) == snapshot_id(first)
     assert capture_fingerprint(second) == capture_fingerprint(first)
-    assert store.snapshots(seen=seen) == []
+    assert store.snapshots(capture_state=state) == []
 
 
 def test_plain_and_compressed_siblings_are_never_both_captured(store: Store) -> None:
@@ -280,11 +279,18 @@ def test_backfill_spools_compressed_rollouts_without_gaps(store: Store) -> None:
     original = plain.read_bytes()
     compress(plain)
     gaps: list[CaptureGap] = []
-    for spooled in capture_all(
-        home=store.home, provider_roots=store.roots, spooled=True, on_gap=gaps.append
-    ):
-        (ref,) = spooled.manifest.artifacts
-        assert spooled.files[ref.path] == original
+    state = capture._NativeCapture(home=store.home, provider_roots=store.roots)
+    scan = state._scan(on_gap=gaps.append)
+    offers = 0
+    try:
+        while offer := scan._next_offer():
+            offers += 1
+            (ref,) = offer.snapshot.manifest.artifacts
+            assert offer.snapshot.files[ref.path] == original
+            scan._acknowledge(offer)
+    finally:
+        scan.close()
+    assert offers == 1
     assert [gap.code for gap in gaps] == ["hosted_unavailable"]
 
 
@@ -311,12 +317,14 @@ def test_missing_zstandard_costs_only_compressed_rollouts(monkeypatch: pytest.Mo
 def test_broken_capture_install_is_a_counted_failure_not_a_crash(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A watcher whose capture module cannot load still prints its counters line."""
-    import sys
-    from types import ModuleType
+    """A watcher whose capture cannot run still prints its counters line."""
     from unittest.mock import Mock
 
-    from neura.sessions import cli
+    from neura.sessions.publication import NativePublisher
 
-    monkeypatch.setitem(sys.modules, "neura.sessions.capture", ModuleType("broken"))
-    assert cli._poll(Mock(), set(), watch=True) == {"uploaded": 0, "skipped": 0, "failed": 1}
+    def broken(**_options):
+        raise ImportError("synthetic broken capture install")
+
+    monkeypatch.setattr(capture, "discover_native_sessions", broken)
+    publisher = NativePublisher(Mock(), reuse_signatures=True)
+    assert publisher.poll() == {"uploaded": 0, "skipped": 0, "failed": 1}

@@ -125,6 +125,10 @@ ALLOWLISTED_MODULES: frozenset[str] = frozenset(
         # session_digest_derivation runs on the telemetry pool (queue job /
         # backfill script), like the L1 projection it reads.
         "src/neura/telemetry/session_digest_derivation.py",
+        # Shared family reads and attribution writes are invoked through
+        # existing derivation/repository callers with telemetry-pool connections.
+        "src/neura/telemetry/session_family_read.py",
+        "src/neura/telemetry/repo_attribution_write.py",
         # repo_attribution_derivation (jev repository attribution) runs on the
         # telemetry pool too (queue/jobs/repo_inference.py, backfill script).
         "src/neura/telemetry/repo_attribution_derivation.py",

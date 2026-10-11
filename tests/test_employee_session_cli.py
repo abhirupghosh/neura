@@ -21,6 +21,7 @@ import httpx
 import pytest
 
 from neura.sessions import cli, client, workbench_client
+from neura.sessions.capture import capture_fingerprint
 from neura.sessions.models import (
     CODEX_RECIPIENT_POLICY,
     GitBinding,
@@ -29,6 +30,7 @@ from neura.sessions.models import (
     SessionRecord,
     SessionSnapshot,
 )
+from neura.sessions.publication import NativePublisher
 from neura.sessions.security import SnapshotError, validate_snapshot
 
 SID = "11111111-1111-4111-8111-111111111111"
@@ -36,6 +38,48 @@ RID = "22222222-2222-4222-8222-222222222222"
 OWNER = "NativeOwner_AbC0123456789xyz"
 HOSTED_ID = "a" * 32
 FIXTURE_TOKEN = "fixture-personal-token"
+
+
+def publisher_for_snapshot(api, snapshot, *, retry_sleep=None):
+    offer = SimpleNamespace(snapshot=snapshot, fingerprint=capture_fingerprint(snapshot))
+
+    class Scan:
+        def __init__(self, capture_state):
+            self.capture_state = capture_state
+            self.current = None
+            self.delivered = False
+
+        def _next_offer(self):
+            if self.current is not None:
+                raise RuntimeError("offer is unresolved")
+            if self.delivered or offer.fingerprint in self.capture_state._acknowledged:
+                return None
+            self.delivered = True
+            self.current = offer
+            return offer
+
+        def _acknowledge(self, active):
+            assert active is self.current
+            self.capture_state._acknowledged.add(active.fingerprint)
+            self.current = None
+
+        def _abandon(self, active):
+            assert active is self.current
+            self.current = None
+
+        def close(self):
+            self.current = None
+
+    class CaptureState:
+        def __init__(self):
+            self._acknowledged = set()
+
+        def _scan(self, *, on_gap):
+            return Scan(self)
+
+    publisher = NativePublisher(api, retry_sleep=retry_sleep or (lambda _: None))
+    publisher._capture = CaptureState()
+    return publisher, publisher._capture
 
 
 @pytest.mark.parametrize("owner", ["33333333-3333-4333-8333-333333333333", OWNER])
@@ -770,37 +814,42 @@ def test_devin_uses_confirmed_provider_helper_and_empty_hosted_plan(
 def test_failed_upload_fingerprint_is_not_suppressed(
     snapshot: SessionSnapshot, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    module = ModuleType("neura.sessions.capture")
-    module.capture_all = Mock(return_value=[snapshot])
-    module.capture_fingerprint = Mock(return_value="d" * 64)
-    monkeypatch.setitem(sys.modules, module.__name__, module)
     api = Mock()
     api.upload_snapshot.side_effect = client.SessionClientError("request_failed")
-    seen = set()
-    assert cli._poll(api, seen, watch=True)["failed"] == 1
-    assert seen == set()
+    publisher, state = publisher_for_snapshot(api, snapshot)
+    assert publisher.poll()["failed"] == 1
+    assert state._acknowledged == set()
     api.upload_snapshot.side_effect = None
-    assert cli._poll(api, seen, watch=True)["uploaded"] == 1
-    assert seen == {"d" * 64}
-    assert cli._poll(api, seen, watch=True)["skipped"] == 1
+    assert publisher.poll()["uploaded"] == 1
+    assert state._acknowledged == {capture_fingerprint(snapshot)}
+    assert publisher.poll() == {"uploaded": 0, "skipped": 0, "failed": 0}
 
 
 def test_retry_is_bounded(snapshot: SessionSnapshot, monkeypatch: pytest.MonkeyPatch) -> None:
     api = Mock()
     api.upload_snapshot.side_effect = client.SessionClientError("retryable_request")
     delay = Mock()
-    monkeypatch.setattr(cli.time, "sleep", delay)
-    with pytest.raises(client.SessionClientError):
-        cli._upload(api, snapshot)
+    publisher, state = publisher_for_snapshot(api, snapshot, retry_sleep=delay)
+    assert publisher.poll()["failed"] == 1
     assert api.upload_snapshot.call_count == 3
     assert [call.args for call in delay.call_args_list] == [(1,), (2,)]
+    assert state._acknowledged == set()
 
 
 def test_sync_watch_emits_one_counter_object_per_poll(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
 ) -> None:
     counters = {"uploaded": 1, "skipped": 2, "failed": 0}
-    monkeypatch.setattr(cli, "_poll", Mock(return_value=counters))
+
+    class FakePublisher:
+        def __init__(self, api, *, reuse_signatures):
+            self.reuse_signatures = reuse_signatures
+
+        def poll(self, *, on_notice, raise_upgrade_required):
+            assert raise_upgrade_required is False
+            return counters
+
+    monkeypatch.setattr(cli, "NativePublisher", FakePublisher)
     monkeypatch.setattr(cli.time, "sleep", Mock(side_effect=KeyboardInterrupt))
     with pytest.raises(KeyboardInterrupt):
         cli._sync(Mock(), parser().parse_args(["sessions", "sync", "--watch"]))

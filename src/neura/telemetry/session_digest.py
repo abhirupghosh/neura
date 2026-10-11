@@ -52,7 +52,7 @@ from neura.telemetry.rule_fingerprint import fingerprint
 
 #: Bump when the prompt text, unit selection, facts block or output schema
 #: changes; ``tests`` pin :func:`prompt_fingerprint` to it.
-PROMPT_VERSION = "1"
+PROMPT_VERSION = "2"
 
 Outcome = Literal["shipped", "partial", "abandoned", "exploratory", "unknown"]
 OUTCOMES: tuple[Outcome, ...] = get_args(Outcome)

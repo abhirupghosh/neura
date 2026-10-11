@@ -520,30 +520,52 @@ def test_new_cli_pull_against_old_server_prints_a_clear_error_not_a_traceback(
 
 
 def test_new_cli_backfill_against_old_server_stops_with_the_reason(monkeypatch, capsys) -> None:
-    import sys
-    from types import ModuleType
+    import argparse
+
+    from neura.sessions import publication
 
     def captured() -> SimpleNamespace:
         # Git-bound captures: the no-repository dedupe lookup never runs for them.
         return SimpleNamespace(workspace=None, provider="claude")
 
-    module = ModuleType("neura.sessions.capture")
-    module.capture_all = Mock(return_value=iter([captured(), captured()]))
-    module.capture_fingerprint = Mock(side_effect=["d" * 64, "e" * 64])
-    monkeypatch.setitem(sys.modules, module.__name__, module)
+    class Scan:
+        def __init__(self) -> None:
+            self.offers = [SimpleNamespace(snapshot=captured()) for _ in range(2)]
+
+        def _next_offer(self):
+            return self.offers.pop(0) if self.offers else None
+
+        def _abandon(self, offer) -> None:
+            pass
+
+        def _acknowledge(self, offer) -> None:
+            pass
+
+        def close(self) -> None:
+            pass
+
+    def scan(_self, **_options) -> Scan:
+        monkeypatch.setattr(
+            publication, "capture_fingerprint", Mock(side_effect=["d" * 64, "e" * 64])
+        )
+        return Scan()
+
+    monkeypatch.setattr(publication._NativeCapture, "_scan", scan)
     api_client = Mock()
     api_client.upload_snapshot.side_effect = client.SessionClientError("server_upgrade_required")
     with pytest.raises(client.SessionClientError) as caught:
-        cli._poll(api_client, set(), watch=False)
+        cli._sync(api_client, argparse.Namespace(sessions_command="backfill"))
     assert caught.value.code == "server_upgrade_required"
     assert api_client.upload_snapshot.call_count == 1  # no point trying the rest
     api_client.find_repository_capture.assert_not_called()
     # A watching daemon keeps running (the server may be upgraded later) and says why.
-    module.capture_all = Mock(return_value=iter([captured(), captured()]))
-    module.capture_fingerprint = Mock(side_effect=["d" * 64, "e" * 64])
-    counters = cli._poll(api_client, set(), watch=True)
-    assert counters["failed"] == 1
-    assert "has not been upgraded" in capsys.readouterr().err
+    monkeypatch.setattr(cli.time, "sleep", Mock(side_effect=KeyboardInterrupt))
+    with pytest.raises(KeyboardInterrupt):
+        cli._sync(api_client, argparse.Namespace(sessions_command="sync", watch=True, interval=30))
+    output = capsys.readouterr()
+    assert json.loads(output.out.splitlines()[-1])["failed"] == 1
+    assert api_client.upload_snapshot.call_count == 2
+    assert "has not been upgraded" in output.err
 
 
 # ---------------------------------------------------------------------------

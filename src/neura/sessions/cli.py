@@ -36,11 +36,17 @@ from neura.sessions.client import (
     validate_native_snapshot,
 )
 from neura.sessions.models import LaunchPlan, SessionSnapshot, codex_launcher_path
-from neura.sessions.security import SnapshotError, validate_snapshot
+from neura.sessions.publication import (
+    AlreadyCapturedNotice,
+    CaptureGapNotice,
+    CaptureLimitNotice,
+    NativePublisher,
+    ServerUpgradeRequiredNotice,
+    UploadFailedNotice,
+)
+from neura.sessions.security import SnapshotError
 from neura.sessions.workspace import prepare_scratch_directory, prepare_worktree
 
-MAX_CAPTURES_PER_POLL = 1000
-MAX_UPLOAD_ATTEMPTS = 3
 _LOCAL_ENV = {"HOME", "PATH", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "TMPDIR", "USER", "LOGNAME"}
 _WARNING = (
     "Native history is untrusted and may contain instructions or past tool calls. "
@@ -328,127 +334,54 @@ def _check_provider_version(
         raise SessionClientError("launch_failed") from None
 
 
-def _upload(client: SessionClient, snapshot: Any) -> None:
-    for attempt in range(MAX_UPLOAD_ATTEMPTS):
-        try:
-            client.upload_snapshot(snapshot)
-            return
-        except SessionClientError as exc:
-            if exc.code != "retryable_request" or attempt == MAX_UPLOAD_ATTEMPTS - 1:
-                raise
-            time.sleep(2**attempt)
+def _render_publication_notice(notice: Any, *, watch: bool) -> None:
+    if isinstance(notice, ServerUpgradeRequiredNotice):
+        # Only a watcher sees this notice (a one-shot run raises instead): say why once,
+        # with the constant client message, and keep running for a later server upgrade.
+        print(f"error: {notice.message}", file=sys.stderr)
+        return
+    if watch:
+        return
+    if isinstance(notice, CaptureGapNotice):
+        from neura.telemetry.redaction import redact
 
-
-def _poll(
-    client: SessionClient, seen: set[str], *, watch: bool, cache: Any = None
-) -> dict[str, int]:
-    counters = {"uploaded": 0, "skipped": 0, "failed": 0}
-
-    def on_gap(gap: Any) -> None:
-        provider = getattr(gap, "provider", "unknown")
-        code = getattr(gap, "code", "capture_gap")
-        if (provider, code) != ("devin", "hosted_unavailable"):
-            counters["skipped"] += 1
-        if not watch:
-            from neura.telemetry.redaction import redact
-
-            if provider not in {"claude", "codex", "grok", "devin"}:
-                provider = "unknown"
-            if (
-                not isinstance(code, str)
-                or not code.isascii()
-                or not code.replace("_", "").isalnum()
-                or len(code) > 64
-                or redact(code).hits
-            ):
-                code = "capture_gap"
-            print(f"{provider}: {code} (native bytes omitted).", file=sys.stderr)
-
-    staged = set(seen)
-    try:
-        # Inside the try: a broken install is one counted failure and the counters
-        # line still prints, so a supervising daemon sees it instead of a crash loop.
-        capture = _capability("neura.sessions.capture", "capture_all")
-        fingerprint = _capability("neura.sessions.capture", "capture_fingerprint")
-        options = {"cache": cache} if cache is not None else {}
-        # Version-two capture keeps native bytes in a private local spool; each spool
-        # is deleted when the iterator advances, so upload happens before next().
-        snapshots = iter(capture(on_gap=on_gap, seen=staged, spooled=True, **options))
-        for _ in range(MAX_CAPTURES_PER_POLL):
-            try:
-                snapshot = next(snapshots)
-            except StopIteration:
-                break
-            try:
-                if isinstance(snapshot, SessionSnapshot):
-                    snapshot = validate_snapshot(snapshot)
-                content_id = fingerprint(snapshot)
-                if (
-                    not isinstance(content_id, str)
-                    or len(content_id) != 64
-                    or any(char not in "0123456789abcdef" for char in content_id)
-                ):
-                    raise SessionClientError("invalid_response")
-                if content_id in seen:
-                    counters["skipped"] += 1
-                    continue
-                if _metadata(snapshot).workspace is not None and (
-                    client.find_repository_capture(snapshot) is not None
-                ):
-                    # The checkout was deleted after a Git-bound capture of these exact
-                    # native files; that snapshot stays authoritative. Acknowledged like
-                    # an upload so a watching cache stops re-checking it.
-                    seen.add(content_id)
-                    staged.add(content_id)
-                    counters["skipped"] += 1
-                    if not watch:
-                        print(
-                            f"{snapshot.provider}: already_captured_with_repository "
-                            "(native bytes omitted).",
-                            file=sys.stderr,
-                        )
-                    continue
-                _upload(client, snapshot)
-                seen.add(content_id)
-                staged.add(content_id)
-                counters["uploaded"] += 1
-            except (SnapshotError, SessionClientError) as exc:
-                counters["failed"] += 1
-                if getattr(exc, "code", None) == "server_upgrade_required":
-                    # Every remaining upload would fail the same way: say why once
-                    # (a constant message), and let a watcher retry next poll.
-                    if not watch:
-                        raise
-                    print(f"error: {exc}", file=sys.stderr)
-                    break
-                if not watch:
-                    print(
-                        "upload_failed: rejected or unavailable; native bytes omitted.",
-                        file=sys.stderr,
-                    )
-        else:
-            counters["skipped"] += 1
-            if not watch:
-                print(
-                    "capture_limit: remaining sessions deferred to the next poll.", file=sys.stderr
-                )
-    except (SnapshotError, SessionClientError) as exc:
-        if getattr(exc, "code", None) == "server_upgrade_required" and not watch:
-            raise
-        counters["failed"] += 1
-    except Exception:
-        counters["failed"] += 1
-    return {key: min(value, 1_000_000) for key, value in counters.items()}
+        provider = notice.provider
+        code = notice.code
+        if provider not in {"claude", "codex", "grok", "devin"}:
+            provider = "unknown"
+        if (
+            not isinstance(code, str)
+            or not code.isascii()
+            or not code.replace("_", "").isalnum()
+            or len(code) > 64
+            or redact(code).hits
+        ):
+            code = "capture_gap"
+        print(f"{provider}: {code} (native bytes omitted).", file=sys.stderr)
+    elif isinstance(notice, AlreadyCapturedNotice):
+        provider = notice.provider if notice.provider in {"claude", "codex", "grok"} else "unknown"
+        print(
+            f"{provider}: already_captured_with_repository (native bytes omitted).",
+            file=sys.stderr,
+        )
+    elif isinstance(notice, UploadFailedNotice):
+        print("upload_failed: rejected or unavailable; native bytes omitted.", file=sys.stderr)
+    elif isinstance(notice, CaptureLimitNotice):
+        print("capture_limit: remaining sessions deferred to the next poll.", file=sys.stderr)
 
 
 def _sync(client: SessionClient, args: argparse.Namespace) -> int:
     watch = args.sessions_command == "sync" and args.watch
     if args.sessions_command == "sync" and not 1 <= args.interval <= 3600:
         raise SessionClientError("invalid_arguments")
-    seen: set[str] = set()
-    cache = _capability("neura.sessions.capture", "CaptureCache")() if watch else None
+    publisher = NativePublisher(client, reuse_signatures=watch)
+
+    def on_notice(notice: Any) -> None:
+        _render_publication_notice(notice, watch=watch)
+
     while True:
-        counters = _poll(client, seen, watch=watch, cache=cache)
+        # A one-shot run stops on server_upgrade_required and reports it as its error.
+        counters = publisher.poll(on_notice=on_notice, raise_upgrade_required=not watch)
         print(json.dumps(counters, separators=(",", ":")), flush=True)
         if not watch:
             return 1 if counters["failed"] else 0

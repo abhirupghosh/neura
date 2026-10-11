@@ -16,10 +16,17 @@ import pytest
 
 from neura.sessions import capture, cli
 from neura.sessions.client import SessionClient, SessionClientError
+from neura.sessions.publication import NativePublisher
 
 SID = "11111111-1111-4111-8111-111111111111"
 REMOTE = "https://github.com/example/synthetic-health.git"
 NOTICE = "devin: hosted_unavailable (native bytes omitted).\n"
+
+
+def poll(publisher: NativePublisher, *, watch: bool):
+    return publisher.poll(
+        on_notice=lambda notice: cli._render_publication_notice(notice, watch=watch)
+    )
 
 
 @pytest.fixture
@@ -99,10 +106,10 @@ def test_empty_home_is_healthy_without_hiding_capability_notice(
     home: Path, watch: bool, capsys: pytest.CaptureFixture[str]
 ) -> None:
     api = Mock(spec=SessionClient)
-    seen: set[str] = set()
-    assert cli._poll(api, seen, watch=watch) == {"uploaded": 0, "skipped": 0, "failed": 0}
+    publisher = NativePublisher(api, reuse_signatures=watch)
+    assert poll(publisher, watch=watch) == {"uploaded": 0, "skipped": 0, "failed": 0}
     api.upload_snapshot.assert_not_called()
-    assert seen == set()
+    assert publisher._capture._acknowledged == set()
     output = capsys.readouterr()
     assert output.out == ""
     assert output.err == ("" if watch else NOTICE)
@@ -117,8 +124,8 @@ def test_real_local_upload_and_acknowledged_repeat_are_healthy(
     uploads = []
     # Version-two capture deletes each spool after upload; materialize during the call.
     api.upload_snapshot.side_effect = lambda spooled: uploads.append(spooled.to_inline())
-    seen: set[str] = set()
-    assert cli._poll(api, seen, watch=watch) == {"uploaded": 1, "skipped": 0, "failed": 0}
+    publisher = NativePublisher(api, reuse_signatures=watch)
+    assert poll(publisher, watch=watch) == {"uploaded": 1, "skipped": 0, "failed": 0}
     api.upload_snapshot.assert_called_once()
     snapshot = uploads[0]
     assert snapshot.provider == "claude" and snapshot.external_session_id == SID
@@ -126,10 +133,10 @@ def test_real_local_upload_and_acknowledged_repeat_are_healthy(
     assert snapshot.git.repo_url == REMOTE and not snapshot.git.dirty
     assert len(snapshot.artifacts) == 1
     assert base64.b64decode(snapshot.artifacts[0].data_base64) == native.read_bytes()
-    assert seen == {capture.capture_fingerprint(snapshot)}
-    assert cli._poll(api, seen, watch=watch) == {"uploaded": 0, "skipped": 0, "failed": 0}
+    assert publisher._capture._acknowledged == {capture.capture_fingerprint(snapshot)}
+    assert poll(publisher, watch=watch) == {"uploaded": 0, "skipped": 0, "failed": 0}
     api.upload_snapshot.assert_called_once()
-    assert seen == {capture.capture_fingerprint(snapshot)}
+    assert publisher._capture._acknowledged == {capture.capture_fingerprint(snapshot)}
     output = capsys.readouterr()
     assert output.out == ""
     assert output.err == ("" if watch else NOTICE * 2)
@@ -144,10 +151,10 @@ def test_rejected_local_capture_remains_an_unhealthy_omission(
     orphan.parent.mkdir(parents=True)
     orphan.write_text(json.dumps({"agentType": "Explore"}))
     api = Mock(spec=SessionClient)
-    seen: set[str] = set()
-    assert cli._poll(api, seen, watch=watch) == {"uploaded": 0, "skipped": 1, "failed": 0}
+    publisher = NativePublisher(api, reuse_signatures=watch)
+    assert poll(publisher, watch=watch) == {"uploaded": 0, "skipped": 1, "failed": 0}
     api.upload_snapshot.assert_not_called()
-    assert seen == set()
+    assert publisher._capture._acknowledged == set()
     output = capsys.readouterr()
     assert output.out == ""
     assert output.err == (
@@ -161,13 +168,13 @@ def test_failed_local_upload_is_unhealthy_and_not_acknowledged(
 ) -> None:
     api = Mock(spec=SessionClient)
     api.upload_snapshot.side_effect = SessionClientError("request_failed")
-    seen: set[str] = set()
-    assert cli._poll(api, seen, watch=watch) == {"uploaded": 0, "skipped": 0, "failed": 1}
-    assert seen == set()
+    publisher = NativePublisher(api, reuse_signatures=watch, retry_sleep=lambda _: None)
+    assert poll(publisher, watch=watch) == {"uploaded": 0, "skipped": 0, "failed": 1}
+    assert publisher._capture._acknowledged == set()
     api.upload_snapshot.side_effect = None
-    assert cli._poll(api, seen, watch=watch) == {"uploaded": 1, "skipped": 0, "failed": 0}
+    assert poll(publisher, watch=watch) == {"uploaded": 1, "skipped": 0, "failed": 0}
     assert api.upload_snapshot.call_count == 2
-    assert len(seen) == 1
+    assert len(publisher._capture._acknowledged) == 1
     output = capsys.readouterr()
     assert output.out == ""
     assert output.err == (
@@ -221,12 +228,16 @@ def test_only_exact_hosted_capability_notice_is_excluded(
     provider: str, code: str, skipped: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def capture_gap(
-        *, on_gap: Callable[[capture.CaptureGap], None], seen: set[str], spooled: bool = False
+        *,
+        home: Path | None,
+        provider_roots: dict[str, Path] | None,
+        on_gap: Callable[[capture.CaptureGap], None],
     ):
         on_gap(capture.CaptureGap(provider, code, "Synthetic classification fixture."))
         return iter(())
 
-    monkeypatch.setattr(capture, "capture_all", capture_gap)
+    monkeypatch.setattr(capture, "discover_native_sessions", capture_gap)
     api = Mock(spec=SessionClient)
-    assert cli._poll(api, set(), watch=True) == {"uploaded": 0, "skipped": skipped, "failed": 0}
+    publisher = NativePublisher(api, reuse_signatures=True)
+    assert poll(publisher, watch=True) == {"uploaded": 0, "skipped": skipped, "failed": 0}
     api.upload_snapshot.assert_not_called()
