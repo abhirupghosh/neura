@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import os
+import stat
 import subprocess
 import sys
+from contextlib import suppress
 from pathlib import Path
+from uuid import uuid4
 
 from neura.sessions.models import GitBinding
 from neura.sessions.security import SnapshotError, canonical_repo_identity, validate_git_binding
@@ -114,4 +117,64 @@ def prepare_worktree(local_repo: Path, destination: Path, binding: GitBinding) -
     _git(repo, "worktree", "add", "--detach", "--", str(target), binding.commit_sha)
     if _git(target, "rev-parse", "--verify", "HEAD") != binding.commit_sha:
         raise SnapshotError("git_failed")
+    return target
+
+
+def _private_parent(parent: Path) -> None:
+    """The scratch directory's parent must be a real directory the recipient owns."""
+    info = os.lstat(parent)
+    if (
+        not stat.S_ISDIR(info.st_mode)
+        or info.st_uid != os.getuid()
+        or stat.S_IMODE(info.st_mode) & 0o022
+    ):
+        raise SnapshotError("invalid_workspace")
+
+
+def prepare_scratch_directory(destination: Path | None = None) -> Path:
+    """Create a NEW empty private (0700) directory for a session without repository state.
+
+    Sessions captured without a usable Git binding carry no repository state, so they
+    never get a worktree. With no ``destination`` a fresh directory is created under
+    ``~/.neura/native-scratch``; an explicit destination must not exist yet and its
+    parent must be owned by the recipient and not group/world-writable. Creation is
+    exclusive: an existing or raced-in path is refused, never reused or removed.
+    """
+    if sys.platform not in {"linux", "darwin"}:
+        raise SnapshotError("unsupported_platform")
+    try:
+        if destination is None:
+            parent = _absolute_path(Path.home() / ".neura" / "native-scratch", must_exist=False)
+            for directory in reversed((parent, *parent.parents)):
+                if not directory.exists():
+                    with suppress(FileExistsError):
+                        directory.mkdir(mode=0o700)
+            _absolute_path(parent, must_exist=True)
+            target = parent / uuid4().hex
+        else:
+            target = _absolute_path(destination, must_exist=False)
+            _absolute_path(target.parent, must_exist=True)
+        _private_parent(target.parent)
+        target.mkdir(mode=0o700)
+        return target
+    except OSError:
+        raise SnapshotError("invalid_workspace") from None
+
+
+def verify_scratch_directory(path: Path) -> Path:
+    """An existing scratch directory: real, recipient-owned, private (0700) and empty."""
+    target = _absolute_path(path, must_exist=True)
+    try:
+        info = os.lstat(target)
+        with os.scandir(target) as entries:
+            empty = next(entries, None) is None
+        if (
+            not stat.S_ISDIR(info.st_mode)
+            or info.st_uid != os.getuid()
+            or stat.S_IMODE(info.st_mode) & 0o077
+            or not empty
+        ):
+            raise SnapshotError("invalid_workspace")
+    except OSError:
+        raise SnapshotError("invalid_workspace") from None
     return target

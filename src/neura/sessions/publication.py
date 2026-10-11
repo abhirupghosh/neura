@@ -10,6 +10,7 @@ from typing import TypedDict
 
 from neura.sessions.capture import (
     CaptureGap,
+    SpooledSnapshot,
     _CaptureOffer,
     _CaptureScan,
     _NativeCapture,
@@ -41,11 +42,31 @@ class UploadFailedNotice:
 
 
 @dataclass(frozen=True)
+class AlreadyCapturedNotice:
+    """A no-repository capture whose exact native files a Git-bound record already holds."""
+
+    provider: str
+
+
+@dataclass(frozen=True)
+class ServerUpgradeRequiredNotice:
+    """The server does not speak the native-session wire; the poll stopped early."""
+
+    message: str
+
+
+@dataclass(frozen=True)
 class CaptureLimitNotice:
     pass
 
 
-PublicationNotice = CaptureGapNotice | UploadFailedNotice | CaptureLimitNotice
+PublicationNotice = (
+    CaptureGapNotice
+    | UploadFailedNotice
+    | CaptureLimitNotice
+    | AlreadyCapturedNotice
+    | ServerUpgradeRequiredNotice
+)
 
 
 class NativePublisher:
@@ -70,7 +91,15 @@ class NativePublisher:
         self,
         *,
         on_notice: Callable[[PublicationNotice], None] | None = None,
+        raise_upgrade_required: bool = False,
     ) -> PollCounters:
+        """One bounded scan-and-publish pass.
+
+        ``server_upgrade_required`` stops the pass: every remaining upload would fail the
+        same way. It is raised when ``raise_upgrade_required`` (a one-shot run reports it
+        as its error); otherwise it is one counted failure plus a notice, and a watcher
+        retries on its next poll.
+        """
         counters: PollCounters = {"uploaded": 0, "skipped": 0, "failed": 0}
 
         def on_gap(gap: CaptureGap) -> None:
@@ -87,17 +116,25 @@ class NativePublisher:
                 if offer is None:
                     break
                 try:
-                    self._publish_offer(scan, offer, counters)
-                except (SnapshotError, SessionClientError):
+                    self._publish_offer(scan, offer, counters, on_notice)
+                except (SnapshotError, SessionClientError) as error:
                     scan._abandon(offer)
                     counters["failed"] += 1
+                    if getattr(error, "code", None) == "server_upgrade_required":
+                        if raise_upgrade_required:
+                            raise
+                        if on_notice is not None:
+                            on_notice(ServerUpgradeRequiredNotice(str(error)))
+                        break
                     if on_notice is not None:
                         on_notice(UploadFailedNotice())
             else:
                 counters["skipped"] += 1
                 if on_notice is not None:
                     on_notice(CaptureLimitNotice())
-        except (SnapshotError, SessionClientError):
+        except (SnapshotError, SessionClientError) as error:
+            if raise_upgrade_required and getattr(error, "code", None) == "server_upgrade_required":
+                raise
             counters["failed"] += 1
         except Exception:
             counters["failed"] += 1
@@ -111,8 +148,11 @@ class NativePublisher:
         scan: _CaptureScan,
         offer: _CaptureOffer,
         counters: PollCounters,
+        on_notice: Callable[[PublicationNotice], None] | None = None,
     ) -> None:
-        snapshot = validate_snapshot(offer.snapshot)
+        snapshot: SessionSnapshot | SpooledSnapshot = offer.snapshot
+        if isinstance(snapshot, SessionSnapshot):
+            snapshot = validate_snapshot(snapshot)
         fingerprint = capture_fingerprint(snapshot)
         if (
             not isinstance(fingerprint, str)
@@ -124,11 +164,24 @@ class NativePublisher:
             scan._abandon(offer)
             counters["skipped"] += 1
             return
+        manifest = snapshot.manifest if isinstance(snapshot, SpooledSnapshot) else snapshot
+        if (
+            manifest.workspace is not None
+            and self._client.find_repository_capture(snapshot) is not None
+        ):
+            # The checkout was deleted after a Git-bound capture of these exact native
+            # files; that snapshot stays authoritative. Acknowledged like an upload so a
+            # signature-reusing scan stops re-checking it.
+            scan._acknowledge(offer)
+            counters["skipped"] += 1
+            if on_notice is not None:
+                on_notice(AlreadyCapturedNotice(manifest.provider))
+            return
         self._upload(snapshot)
         scan._acknowledge(offer)
         counters["uploaded"] += 1
 
-    def _upload(self, snapshot: SessionSnapshot) -> None:
+    def _upload(self, snapshot: SessionSnapshot | SpooledSnapshot) -> None:
         for attempt in range(MAX_UPLOAD_ATTEMPTS):
             try:
                 self._client.upload_snapshot(snapshot)

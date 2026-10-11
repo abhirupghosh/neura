@@ -48,7 +48,8 @@ class Store:
         snapshots: list[SessionSnapshot] = []
         try:
             while offer := scan._next_offer():
-                snapshots.append(offer.snapshot)
+                # Each offer's spool is deleted once the scan advances: materialize first.
+                snapshots.append(offer.snapshot.to_inline())
                 scan._acknowledge(offer)
         finally:
             scan.close()

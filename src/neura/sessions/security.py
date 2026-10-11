@@ -1,4 +1,12 @@
-"""Reject unsafe native state without redacting it or disclosing rejected bytes."""
+"""Reject unsafe native state without transforming it or disclosing rejected bytes.
+
+Content is deliberately NOT secret-scanned (founder decision, 2026-10-10): native
+transcripts routinely quote token-shaped strings, and dropping or rewriting them
+broke backfill. Protection is encryption at rest plus verified-employee
+authorization; provider credential/auth stores are excluded by the path allowlist.
+Structural safety checks (execution policy, hooks/MCP/env, workspace backups,
+paths, symlinks, hard links, schema) are unchanged.
+"""
 
 from __future__ import annotations
 
@@ -9,7 +17,7 @@ import json
 import os
 import re
 import stat
-from collections.abc import Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -21,17 +29,28 @@ from neura.sessions.models import (
     MAX_ARTIFACT_BYTES,
     MAX_ARTIFACTS,
     MAX_SNAPSHOT_BYTES,
+    OBJECT_TRANSPORT_VERSION,
+    ArtifactRef,
     GitBinding,
     NativeArtifact,
     SessionSnapshot,
+    SnapshotManifest,
+    SnapshotMetadata,
+    ToolGrantCollector,
 )
-from neura.telemetry.redaction import is_secret_name, redact, redact_named_value
 
+# Streaming bounds: one JSONL record (line) or JSON sidecar document, and the read
+# chunk. Real transcripts peak near 6.5 MiB per line (Codex) and 1.4 MiB (Claude).
+MAX_RECORD_BYTES = 16 * 1024 * 1024
+CHUNK_BYTES = 1024 * 1024
 _UUID = r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}"
 _SEGMENT = r"[A-Za-z0-9_%.-]+"
+# Claude multi-file sessions: the transcript plus exactly two sibling directories,
+# <sid>/subagents/ (agent transcripts + metadata) and <sid>/tool-results/ (externalized
+# tool output). Nothing else under <sid>/ is ever admitted.
 _CLAUDE = re.compile(
-    rf"projects/({_SEGMENT})/({_UUID})(?:\.jsonl|/subagents/agent-[A-Za-z0-9_-]+"
-    rf"(?:\.jsonl|\.meta\.json)|/tool-results/[A-Za-z0-9_-]+\.txt)"
+    rf"projects/({_SEGMENT})/({_UUID})(?:\.jsonl|/subagents/agent-([A-Za-z0-9_-]+)"
+    rf"(?:\.jsonl|\.meta\.json)|/tool-results/[A-Za-z0-9_-]+\.(?:txt|json))"
 )
 _CODEX = re.compile(
     rf"(?:sessions/\d{{4}}/\d{{2}}/\d{{2}}|archived_sessions)/"
@@ -61,8 +80,29 @@ _UNSAFE_KEYS = {
 }
 _POLICY_KEYS = {"permissionmode", "approvalpolicy", "sandboxpolicy", "sandboxmode"}
 _SAFE_POLICIES = {"default", "plan", "on-request", "untrusted", "read-only"}
-_CLAUDE_TYPES = {"user", "assistant", "system", "summary", "progress", "queue-operation"}
-_CODEX_TYPES = {"session_meta", "response_item", "event_msg", "turn_context", "compacted"}
+# Claude permission state is carried as recorded (founder decision, 2026-10-10): a
+# recipient resuming the session may run with the source's permission mode, which every
+# surface shows before launch. Admitted only in well-formed shapes under Claude's exact
+# key names: a ``permissionMode`` token, and the ``allowedTools`` list a slash command
+# or skill granted, only where Claude records it (a ``command_permissions`` attachment or
+# a Skill tool result carrying ``commandName``). Other spellings and positions still fail.
+_PERMISSION_MODE = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,63}")
+# Codex policy records (turn_context, thread_settings_applied, world_state) are carried
+# as recorded (founder decision, 2026-10-10) and enforced at launch instead: the fork
+# argv passes explicit recipient sandbox/approval flags, which Codex 0.161 ranks above
+# any policy it would restore from the rollout (see providers.CODEX_RECIPIENT_POLICY).
+# Their values are still structurally scanned for hooks/MCP/env/backup state.
+_CODEX_CARRIED_KEYS = frozenset(_POLICY_KEYS)
+# Record type tags. Unknown tags are carried through (providers add metadata records
+# between releases) as long as every record still passes the structural _scan_native
+# safety scan; only the known-dangerous tags below reject the session.
+_RECORD_TYPE = re.compile(r"[a-z][a-z0-9_-]{0,63}")
+# Claude records that rebind the resumed session to another working directory, which
+# would bypass the recipient's fresh exact-SHA worktree.
+_CLAUDE_UNSAFE_TYPES = frozenset({"worktree-state", "relocated"})
+# No Codex record type is rejected wholesale: source-policy records (turn_context,
+# world_state, thread_settings_applied) are carried and overridden at launch.
+_CODEX_UNSAFE_TYPES: frozenset[str] = frozenset()
 _GROK_UPDATES = {
     "user_message_chunk",
     "agent_message_chunk",
@@ -84,6 +124,7 @@ _MESSAGES = {
     "unsupported_schema": "Unsupported native provider schema.",
     "unsafe_path": "Native artifact path is not permitted.",
     "unsafe_state": "Native state contains execution policy or workspace backup data.",
+    # Retained for wire compatibility with deployed clients; content is no longer scanned.
     "secret_detected": "Session state contains credentials and cannot be transferred.",
     "payload_too_large": "Session snapshot exceeds transfer limits.",
     "integrity_mismatch": "Session artifact integrity check failed.",
@@ -96,6 +137,9 @@ _MESSAGES = {
     "missing_commit": "Exact session commit is not available in the local repository.",
     "git_failed": "Local Git workspace preparation failed.",
     "unsupported_platform": "Session workspace preparation requires macOS or Linux.",
+    "provider_version_unsupported": (
+        "Installed provider CLI is older than this session requires; upgrade it and retry."
+    ),
 }
 
 
@@ -118,16 +162,29 @@ def _portable_path(path: str) -> None:
         raise SnapshotError("unsafe_path")
 
 
+def validate_recorded_cwd(path: str) -> None:
+    """A recorded source cwd is the root Claude path containment is measured from.
+
+    Absolute, no control characters, not the filesystem root and no ``.``/``..``
+    segment, so a crafted snapshot cannot widen containment to the whole filesystem.
+    """
+    if (
+        not isinstance(path, str)
+        or not path.startswith("/")
+        or path.rstrip("/") == ""
+        or any(ord(char) < 32 for char in path)
+        or any(part in {".", ".."} for part in path.split("/"))
+    ):
+        raise SnapshotError("invalid_snapshot")
+
+
 def validate_git_binding(binding: GitBinding) -> None:
     """Check metadata only; no URL is ever fetched or passed to Git."""
     canonical_repo_identity(binding.repo_url)
     for value in (binding.source_cwd, binding.branch):
-        if value is not None:
-            _scan_string(value)
-            if any(ord(char) < 32 for char in value):
-                raise SnapshotError("invalid_snapshot")
-    if not binding.source_cwd.startswith("/"):
-        raise SnapshotError("invalid_snapshot")
+        if value is not None and any(ord(char) < 32 for char in value):
+            raise SnapshotError("invalid_snapshot")
+    validate_recorded_cwd(binding.source_cwd)
 
 
 def canonical_repo_identity(repo_url: str) -> str:
@@ -165,18 +222,50 @@ def canonical_repo_identity(repo_url: str) -> str:
     return host.lower() + "/" + path.removesuffix(".git")
 
 
-def _scan_string(value: str, *, name: str = "") -> None:
-    # The existing detector is used only as a predicate. Never return its transformed text.
-    if (is_secret_name(name) and value) or redact_named_value(name, value).hits:
-        raise SnapshotError("secret_detected")
+def _carried(
+    key: str, normalized: str, item: Any, container: dict[str, Any], provider: str | None
+) -> bool:
+    """Provider permission state carried as recorded instead of rejected (see above)."""
+    if provider == "codex":
+        return normalized in _CODEX_CARRIED_KEYS
+    if provider != "claude":
+        return False
+    if key == "permissionMode":
+        return isinstance(item, str) and _PERMISSION_MODE.fullmatch(item) is not None
+    if key == "allowedTools" and (
+        container.get("type") == "command_permissions" or "commandName" in container
+    ):
+        return isinstance(item, list) and all(
+            isinstance(tool, str) and 0 < len(tool) <= 1024 for tool in item
+        )
+    return False
 
 
-def _scan_native(value: Any, depth: int = 0) -> None:
+def _scan_native(
+    value: Any,
+    depth: int = 0,
+    *,
+    provider: str | None = None,
+    grants: ToolGrantCollector | None = None,
+) -> None:
+    """Structural unsafe-state scan; ``provider`` selects carried permission state.
+
+    ``grants`` collects every Claude ``allowedTools`` entry exactly where admission
+    carries one, so the recipient-facing summary can never miss an admitted grant.
+    """
     if depth > 48:
         raise SnapshotError("unsupported_schema")
     if isinstance(value, dict):
         for key, item in value.items():
             normalized = re.sub(r"[^a-z]", "", key.lower())
+            if _carried(key, normalized, item, value, provider):
+                if key == "allowedTools" and grants is not None:
+                    for tool in item:
+                        grants.add(tool)
+                # Carried permission state is still scanned for embedded unsafe state.
+                if not isinstance(item, str):
+                    _scan_native(item, depth + 1, provider=provider, grants=grants)
+                continue
             if normalized in _UNSAFE_KEYS and item not in (None, {}, [], "", False):
                 raise SnapshotError("unsafe_state")
             if (
@@ -185,40 +274,16 @@ def _scan_native(value: Any, depth: int = 0) -> None:
                 and (not isinstance(item, str) or item not in _SAFE_POLICIES)
             ):
                 raise SnapshotError("unsafe_state")
-            if is_secret_name(key) and item not in (None, "", {}, []):
-                raise SnapshotError("secret_detected")
-            if isinstance(item, str):
-                if key in {
-                    "uuid",
-                    "id",
-                    "sessionId",
-                    "session_id",
-                    "external_session_id",
-                    "parentUuid",
-                    "sha256",
-                    "commit_sha",
-                    "checkpoint_id",
-                    "source_hostname",
-                    "provider_version",
-                }:
-                    if redact(item, structural=True).hits:
-                        raise SnapshotError("secret_detected")
-                else:
-                    _scan_string(item, name=key)
-            else:
-                _scan_native(item, depth + 1)
+            if not isinstance(item, str):
+                _scan_native(item, depth + 1, provider=provider, grants=grants)
     elif isinstance(value, list):
         for item in value:
-            _scan_native(item, depth + 1)
-    elif isinstance(value, str):
-        _scan_string(value)
+            _scan_native(item, depth + 1, provider=provider, grants=grants)
 
 
-def _json(data: bytes, jsonl: bool) -> list[dict[str, Any]]:
+def _json(data: bytes, jsonl: bool, provider: str | None = None) -> list[dict[str, Any]]:
     try:
         text = data.decode("utf-8")
-        if redact(text, structural=True).hits:
-            raise SnapshotError("secret_detected")
         if jsonl and not text.endswith("\n"):
             raise SnapshotError("incomplete_snapshot")
         values = (
@@ -229,7 +294,7 @@ def _json(data: bytes, jsonl: bool) -> list[dict[str, Any]]:
         if not values or any(not isinstance(value, dict) for value in values):
             raise SnapshotError("unsupported_schema")
         for value in values:
-            _scan_native(value)
+            _scan_native(value, provider=provider)
         return values
     except SnapshotError:
         raise
@@ -252,157 +317,573 @@ def _load_json(text: str | bytes) -> Any:
     return json.loads(text, object_pairs_hook=pairs, parse_constant=nonfinite)
 
 
-def _validate_native(snapshot: SessionSnapshot, files: dict[str, bytes]) -> None:
-    sid = snapshot.external_session_id
-    primary = 0
-    checkpoints: dict[str, dict[str, Any]] = {}
-    grok_updates: list[tuple[str, dict[str, Any]]] = []
-    for path, data in files.items():
-        if snapshot.provider == "claude":
-            match = _CLAUDE.fullmatch(path)
-            if not match or match[2] != sid:
-                raise SnapshotError("unsafe_path")
-            if path.endswith(".txt"):
-                try:
-                    _scan_string(data.decode("utf-8"))
-                except UnicodeError:
-                    raise SnapshotError("unsupported_schema") from None
-                continue
-            rows = _json(data, path.endswith(".jsonl"))
-            if path.endswith(".meta.json"):
-                if not isinstance(rows[0].get("agentType"), str):
-                    raise SnapshotError("unsupported_schema")
-                continue
-            for row in rows:
-                if row.get("type") not in _CLAUDE_TYPES:
-                    raise SnapshotError("unsupported_schema")
-                if row.get("sessionId", sid) != sid:
-                    raise SnapshotError("unsupported_schema")
-                if row["type"] in {"user", "assistant"} and not isinstance(
-                    row.get("message"), dict
-                ):
-                    raise SnapshotError("unsupported_schema")
-                # Native externalized tool outputs must travel with their transcript.
-                for ref in re.findall(r"tool-results/[A-Za-z0-9_-]+\.txt", json.dumps(row)):
-                    expected = f"projects/{match[1]}/{sid}/{ref}"
-                    if expected not in files:
-                        raise SnapshotError("missing_dependency")
-            if path == f"projects/{match[1]}/{sid}.jsonl":
-                primary += 1
-        elif snapshot.provider == "codex":
-            match = _CODEX.fullmatch(path)
-            if not match or match[1] != sid:
-                raise SnapshotError("unsafe_path")
-            rows = _json(data, True)
-            if rows[0].get("type") != "session_meta" or rows[0].get("payload", {}).get("id") != sid:
-                raise SnapshotError("unsupported_schema")
-            for row in rows:
-                if row.get("type") not in _CODEX_TYPES or not isinstance(row.get("payload"), dict):
-                    raise SnapshotError("unsupported_schema")
-            primary += 1
-        elif snapshot.provider == "grok":
-            match = _GROK.fullmatch(path)
-            if not match or match[2] != sid:
-                raise SnapshotError("unsafe_path")
-            rows = _json(data, path.endswith(".jsonl"))
-            if "/compaction_checkpoints/" in path:
-                checkpoint = rows[0]
+def _record_type(row: dict[str, Any], unsafe: frozenset[str]) -> str:
+    kind = row.get("type")
+    if not isinstance(kind, str) or not _RECORD_TYPE.fullmatch(kind):
+        raise SnapshotError("unsupported_schema")
+    if kind in unsafe:
+        raise SnapshotError("unsafe_state")
+    return kind
+
+
+def _claude_tool_result_value(value: Any, grants: ToolGrantCollector | None = None) -> None:
+    """MCP content blocks persisted as ``tool-results/<id>.json``: strict JSON, scanned."""
+    blocks = value if isinstance(value, list) else [value]
+    if any(not isinstance(item, dict) or not isinstance(item.get("type"), str) for item in blocks):
+        raise SnapshotError("unsupported_schema")
+    _scan_native(value, provider="claude", grants=grants)
+
+
+def _claude_tool_result(path: str, data: bytes) -> None:
+    """Externalized Claude tool output: opaque text, or strict JSON content blocks.
+
+    ``.txt`` files are the raw tool output the transcript previews; they are restored
+    byte-for-byte and never parsed (output is not always UTF-8). ``.json`` files are
+    MCP content-block arrays and get the same strict JSON and structural scan as
+    transcript records.
+    """
+    if path.endswith(".json"):
+        _claude_tool_result_value(_parse_document(data))
+
+
+def _parse_document(data: bytes | bytearray) -> Any:
+    try:
+        return _load_json(bytes(data).decode("utf-8"))
+    except SnapshotError:
+        raise
+    except (UnicodeError, ValueError, RecursionError):
+        raise SnapshotError("unsupported_schema") from None
+
+
+def parse_native_record(
+    line: bytes | bytearray,
+    provider: str | None = None,
+    *,
+    grants: ToolGrantCollector | None = None,
+) -> dict[str, Any]:
+    """Parse ONE JSONL line (without its newline) into a structurally scanned record.
+
+    Strict JSON (no duplicate keys or non-finite numbers), object-valued, at most
+    MAX_RECORD_BYTES, and passed through the unsafe-state scan for ``provider``.
+    Content is not secret-scanned.
+    """
+    if len(line) > MAX_RECORD_BYTES:
+        raise SnapshotError("payload_too_large")
+    value = _parse_document(line)
+    if not isinstance(value, dict):
+        raise SnapshotError("unsupported_schema")
+    _scan_native(value, provider=provider, grants=grants)
+    return value
+
+
+class LineSplitter:
+    """Push-based newline splitter that never buffers more than one record."""
+
+    def __init__(self, limit: int = MAX_RECORD_BYTES) -> None:
+        self._limit = limit
+        self._buffer = bytearray()
+
+    def feed(self, chunk: bytes | bytearray | memoryview) -> list[bytes]:
+        """Return the complete lines (newline stripped) that ``chunk`` finishes."""
+        chunk = bytes(chunk)
+        lines: list[bytes] = []
+        start = 0
+        while (end := chunk.find(b"\n", start)) >= 0:
+            if self._buffer:
+                self._buffer += chunk[start:end]
+                line = bytes(self._buffer)
+                self._buffer.clear()
+            else:
+                line = chunk[start:end]
+            if len(line) > self._limit:
+                raise SnapshotError("payload_too_large")
+            lines.append(line)
+            start = end + 1
+        if len(self._buffer) + len(chunk) - start > self._limit:
+            raise SnapshotError("payload_too_large")
+        self._buffer += chunk[start:]
+        return lines
+
+    @property
+    def partial(self) -> bool:
+        """True when bytes follow the last newline (a truncated JSONL file)."""
+        return bool(self._buffer)
+
+
+def iter_chunks(files: Mapping[str, bytes], path: str) -> Iterator[bytes]:
+    """Stream one file of a (possibly disk-backed) native file mapping in CHUNK_BYTES."""
+    reader = getattr(files, "chunks", None)
+    if callable(reader):
+        yield from reader(path)
+        return
+    data = files[path]
+    for offset in range(0, len(data), CHUNK_BYTES):
+        yield data[offset : offset + CHUNK_BYTES]
+
+
+class _FileState:
+    __slots__ = ("kind", "lines", "buffer", "size", "records", "ended", "last")
+
+    def __init__(self, kind: str) -> None:
+        self.kind = kind
+        self.lines = LineSplitter() if kind == "jsonl" else None
+        self.buffer = bytearray()
+        self.size = 0
+        self.records = 0
+        self.ended = False
+        self.last = b""
+
+
+class NativeSessionCheck:
+    """Streaming security admission of one snapshot's native files.
+
+    Construct with the snapshot metadata and its complete path list (path-level
+    admission happens immediately), then for each file call ``feed(path, chunk)``
+    any number of times with arbitrary chunk boundaries and ``end(path)``; finally
+    ``finish()``. JSONL files are validated record by record and never held whole;
+    JSON documents (metadata sidecars) are buffered up to MAX_RECORD_BYTES; Claude
+    ``tool-results/*.txt`` blobs are never parsed. Subclasses add provider depth by
+    overriding ``record``, ``end_file`` and ``finish``.
+    """
+
+    def __init__(self, metadata: SnapshotMetadata, paths: Iterable[str]) -> None:
+        self.metadata = metadata
+        self.sid = metadata.external_session_id
+        self.paths = tuple(paths)
+        self._states: dict[str, _FileState] = {}
+        self._checkpoint_ids: dict[str, Any] = {}
+        self._checkpoint_refs: list[tuple[Any, Any]] = []
+        self._grok_prefix: str | None = None
+        self._agents: dict[str, str | None] = {}
+        # Every admitted Claude tool grant, summarized order-independently (see
+        # models.ToolGrantCollector); the provider check binds it to the metadata.
+        self.tool_grants = ToolGrantCollector() if metadata.provider == "claude" else None
+        self._admit_paths()
+
+    # -- path-level admission (no bytes needed) -----------------------------------
+    def _admit_paths(self) -> None:
+        sid = self.sid
+        provider = self.metadata.provider
+        primary = 0
+        projects: set[str] = set()
+        index = set(self.paths)
+        for path in self.paths:
+            if provider == "claude":
+                match = _CLAUDE.fullmatch(path)
+                if not match or match[2] != sid:
+                    raise SnapshotError("unsafe_path")
+                projects.add(match[1])
+                self._agents[path] = match[3]
+                if path == f"projects/{match[1]}/{sid}.jsonl":
+                    primary += 1
                 if (
-                    checkpoint.get("schema_version") != 1
-                    or not isinstance(checkpoint.get("compacted_history"), list)
-                    or checkpoint.get("checkpoint_id") != Path(path).stem
+                    path.endswith(".meta.json")
+                    and path.removesuffix(".meta.json") + ".jsonl" not in index
                 ):
-                    raise SnapshotError("unsupported_schema")
-                checkpoints[path] = checkpoint
-            elif path.endswith("summary.json"):
-                if (
-                    not isinstance(rows[0].get("info"), dict)
-                    or rows[0]["info"].get("id") != sid
-                    or rows[0].get("chat_format_version") != 1
-                ):
-                    raise SnapshotError("unsupported_schema")
-                primary += 1
-            elif path.endswith("updates.jsonl"):
-                for row in rows:
-                    if row.get("method") not in {"session/update", "_x.ai/session/update"}:
-                        raise SnapshotError("unsupported_schema")
-                    params = row.get("params")
-                    if not isinstance(params, dict) or params.get("sessionId") != sid:
-                        raise SnapshotError("unsupported_schema")
-                    update = params.get("update")
-                    if (
-                        not isinstance(update, dict)
-                        or update.get("sessionUpdate") not in _GROK_UPDATES
-                    ):
-                        raise SnapshotError("unsupported_schema")
-                    grok_updates.append((path, update))
-            elif path.endswith("chat_history.jsonl"):
-                if any(
-                    row.get("type")
-                    not in {
-                        "system",
-                        "user",
-                        "assistant",
-                        "backend_tool_call",
-                        "tool_result",
-                        "reasoning",
-                    }
-                    for row in rows
-                ):
-                    raise SnapshotError("unsupported_schema")
-    if primary != 1:
-        raise SnapshotError("missing_dependency")
-    if snapshot.provider == "grok":
-        prefix = next(path.rsplit("/", 1)[0] for path in files if path.endswith("summary.json"))
-        if f"{prefix}/updates.jsonl" not in files or f"{prefix}/chat_history.jsonl" not in files:
-            raise SnapshotError("missing_dependency")
-        for _, update in grok_updates:
-            if update["sessionUpdate"] == "compaction_checkpoint":
-                ref = update.get("checkpoint_file")
-                if not isinstance(ref, str):
-                    raise SnapshotError("unsupported_schema")
-                _portable_path(ref)
-                checkpoint = checkpoints.get(f"{prefix}/{ref}")
-                if not checkpoint or checkpoint["checkpoint_id"] != update.get("checkpoint_id"):
                     raise SnapshotError("missing_dependency")
+            elif provider == "codex":
+                match = _CODEX.fullmatch(path)
+                if not match or match[1] != sid:
+                    raise SnapshotError("unsafe_path")
+                primary += 1
+            elif provider == "grok":
+                match = _GROK.fullmatch(path)
+                if not match or match[2] != sid:
+                    raise SnapshotError("unsafe_path")
+                if path.endswith("/summary.json"):
+                    primary += 1
+                    self._grok_prefix = path.rsplit("/", 1)[0]
+            else:
+                raise SnapshotError("unsafe_state")
+        if primary != 1:
+            raise SnapshotError("missing_dependency")
+        if len(projects) > 1:
+            # Sibling files must live under the transcript's own project and session.
+            raise SnapshotError("unsafe_path")
+        if self._grok_prefix is not None and (
+            f"{self._grok_prefix}/updates.jsonl" not in index
+            or f"{self._grok_prefix}/chat_history.jsonl" not in index
+        ):
+            raise SnapshotError("missing_dependency")
+
+    @staticmethod
+    def _kind(path: str) -> str:
+        if path.endswith(".jsonl"):
+            return "jsonl"
+        if "/tool-results/" in path and path.endswith(".txt"):
+            return "blob"
+        return "json"
+
+    def _state(self, path: str) -> _FileState:
+        state = self._states.get(path)
+        if state is None:
+            if path not in self.paths:
+                raise SnapshotError("integrity_mismatch")
+            state = self._states[path] = _FileState(self._kind(path))
+        if state.ended:
+            raise SnapshotError("integrity_mismatch")
+        return state
+
+    # -- streaming ------------------------------------------------------------------
+    def feed(self, path: str, chunk: bytes | bytearray | memoryview) -> None:
+        state = self._state(path)
+        state.size += len(chunk)
+        if not chunk:
+            return
+        if state.kind == "blob":
+            return
+        if state.kind == "json":
+            if len(state.buffer) + len(chunk) > MAX_RECORD_BYTES:
+                raise SnapshotError("payload_too_large")
+            state.buffer += chunk
+            return
+        state.last = bytes(chunk[-1:])
+        assert state.lines is not None
+        for line in state.lines.feed(chunk):
+            if line.strip():
+                record = parse_native_record(line, self.metadata.provider, grants=self.tool_grants)
+                self.record(path, record, state.records)
+                state.records += 1
+
+    def feed_line(self, path: str, line: bytes) -> None:
+        """Convenience for line-oriented adapters: ``line`` excludes its newline."""
+        self.feed(path, bytes(line) + b"\n")
+
+    def end(self, path: str) -> None:
+        state = self._state(path)
+        state.ended = True
+        if state.kind == "jsonl":
+            assert state.lines is not None
+            if state.size == 0 or state.lines.partial or state.last != b"\n":
+                raise SnapshotError("incomplete_snapshot")
+            if state.records == 0:
+                raise SnapshotError("unsupported_schema")
+        elif state.kind == "json":
+            value = _parse_document(state.buffer)
+            state.buffer = bytearray()
+            if "/tool-results/" in path:
+                _claude_tool_result_value(value, self.tool_grants)
+            else:
+                if not isinstance(value, dict):
+                    raise SnapshotError("unsupported_schema")
+                _scan_native(value, provider=self.metadata.provider, grants=self.tool_grants)
+            self.record(path, value, 0)
+        self.end_file(path)
+
+    def finish(self) -> None:
+        if set(self._states) != set(self.paths) or not all(
+            state.ended for state in self._states.values()
+        ):
+            raise SnapshotError("incomplete_snapshot")
+        for ref, checkpoint_id in self._checkpoint_refs:
+            if not isinstance(ref, str):
+                raise SnapshotError("unsupported_schema")
+            _portable_path(ref)
+            if self._checkpoint_ids.get(f"{self._grok_prefix}/{ref}", ...) != checkpoint_id:
+                raise SnapshotError("missing_dependency")
+
+    # -- per record -----------------------------------------------------------------
+    def record(self, path: str, row: Any, index: int) -> None:
+        """Security admission of one parsed record (or whole JSON document)."""
+        sid = self.sid
+        provider = self.metadata.provider
+        if provider == "claude":
+            if "/tool-results/" in path:
+                return
+            if path.endswith(".meta.json"):
+                if not isinstance(row.get("agentType"), str):
+                    raise SnapshotError("unsupported_schema")
+                return
+            kind = _record_type(row, _CLAUDE_UNSAFE_TYPES)
+            if row.get("sessionId", sid) != sid:
+                raise SnapshotError("unsupported_schema")
+            if kind in {"user", "assistant"} and not isinstance(row.get("message"), dict):
+                raise SnapshotError("unsupported_schema")
+            agent = self._agents[path]
+            # Subagent records name their own agent; a mismatch is a spliced file.
+            if agent is not None and row.get("agentId", agent) != agent:
+                raise SnapshotError("unsupported_schema")
+        elif provider == "codex":
+            if index == 0 and (
+                row.get("type") != "session_meta"
+                or not isinstance(row.get("payload"), dict)
+                or row["payload"].get("id") != sid
+            ):
+                raise SnapshotError("unsupported_schema")
+            _record_type(row, _CODEX_UNSAFE_TYPES)
+            if not isinstance(row.get("payload"), dict):
+                raise SnapshotError("unsupported_schema")
+        elif "/compaction_checkpoints/" in path:
+            if (
+                row.get("schema_version") != 1
+                or not isinstance(row.get("compacted_history"), list)
+                or row.get("checkpoint_id") != Path(path).stem
+            ):
+                raise SnapshotError("unsupported_schema")
+            self._checkpoint_ids[path] = row["checkpoint_id"]
+        elif path.endswith("summary.json"):
+            if (
+                not isinstance(row.get("info"), dict)
+                or row["info"].get("id") != sid
+                or row.get("chat_format_version") != 1
+            ):
+                raise SnapshotError("unsupported_schema")
+        elif path.endswith("updates.jsonl"):
+            if row.get("method") not in {"session/update", "_x.ai/session/update"}:
+                raise SnapshotError("unsupported_schema")
+            params = row.get("params")
+            if not isinstance(params, dict) or params.get("sessionId") != sid:
+                raise SnapshotError("unsupported_schema")
+            update = params.get("update")
+            if not isinstance(update, dict) or update.get("sessionUpdate") not in _GROK_UPDATES:
+                raise SnapshotError("unsupported_schema")
+            if update["sessionUpdate"] == "compaction_checkpoint":
+                self._checkpoint_refs.append(
+                    (update.get("checkpoint_file"), update.get("checkpoint_id"))
+                )
+        elif path.endswith("chat_history.jsonl") and row.get("type") not in {
+            "system",
+            "user",
+            "assistant",
+            "backend_tool_call",
+            "tool_result",
+            "reasoning",
+        }:
+            raise SnapshotError("unsupported_schema")
+
+    def end_file(self, path: str) -> None:
+        """Per-file hook after every record of ``path`` was admitted."""
 
 
-def validate_snapshot(snapshot: SessionSnapshot | Mapping[str, Any]) -> SessionSnapshot:
-    """Mandatory client AND server boundary. Returns the unchanged, frozen wire object."""
+CheckFactory = Callable[[SnapshotMetadata, tuple[str, ...]], NativeSessionCheck]
+
+
+def _check_files(
+    value: SnapshotMetadata,
+    refs: Iterator[tuple[str, str, int]],
+    files: Mapping[str, bytes],
+    checker: CheckFactory | None = None,
+) -> None:
+    """Shared bounds/integrity/schema admission for the inline and object transports.
+
+    One streaming pass per file hashes it and feeds the per-record validator, so
+    memory is bounded by CHUNK_BYTES plus the largest single record, never a file.
+    """
+    listed: list[tuple[str, str, int]] = []
+    seen: set[str] = set()
+    total = 0
+    for path, sha256, declared in refs:
+        if len(seen) >= MAX_ARTIFACTS:
+            raise SnapshotError("payload_too_large")
+        _portable_path(path)
+        if path in seen:
+            raise SnapshotError("unsafe_path")
+        seen.add(path)
+        total += declared
+        if declared > MAX_ARTIFACT_BYTES or total > MAX_SNAPSHOT_BYTES:
+            raise SnapshotError("payload_too_large")
+        listed.append((path, sha256, declared))
+    if not seen:
+        raise SnapshotError("incomplete_snapshot")
+    if set(files) != seen:
+        raise SnapshotError("integrity_mismatch")
+    check = (checker or NativeSessionCheck)(value, tuple(seen))
+    if not isinstance(check, NativeSessionCheck):
+        # A deeper checker extends security admission; it can never replace it.
+        raise SnapshotError("invalid_snapshot")
+    for path, sha256, declared in listed:
+        digest = hashlib.sha256()
+        size = 0
+        for chunk in iter_chunks(files, path):
+            size += len(chunk)
+            if size > declared:
+                raise SnapshotError("integrity_mismatch")
+            digest.update(chunk)
+            check.feed(path, chunk)
+        if size != declared or digest.hexdigest() != sha256:
+            raise SnapshotError("integrity_mismatch")
+        check.end(path)
+    check.finish()
+
+
+def _check_metadata(value: SnapshotMetadata) -> None:
+    if not value.complete:
+        raise SnapshotError("incomplete_snapshot")
+    # permission_mode is the recorded Claude mode shown to recipients, pattern-checked
+    # by the model and bound to the transcript by the provider check (as is
+    # tool_grants, whose normalized entries the model grammar already bounds).
+    _scan_native(value.model_dump(mode="json", exclude={"permission_mode"}))
+    if value.git:
+        validate_git_binding(value.git)
+    if value.workspace is not None:
+        validate_recorded_cwd(value.workspace.source_cwd)
+
+
+def validate_snapshot(
+    snapshot: SessionSnapshot | Mapping[str, Any], *, checker: CheckFactory | None = None
+) -> SessionSnapshot:
+    """Mandatory client AND server boundary. Returns the unchanged, frozen wire object.
+
+    ``checker`` swaps in a deeper per-record validator (providers.ProviderSessionCheck)
+    so security and provider admission share one streaming pass.
+    """
     try:
         # Revalidation also rejects unchecked model_construct()/model_copy(update=...) input.
         raw = snapshot.model_dump() if isinstance(snapshot, SessionSnapshot) else snapshot
         value = SessionSnapshot.model_validate(raw)
-        if not value.complete:
-            raise SnapshotError("incomplete_snapshot")
-        _scan_native(value.metadata().model_dump(mode="json"))
-        if value.git:
-            validate_git_binding(value.git)
+        _check_metadata(value.metadata())
         if value.provider == "devin":
             if value.artifacts:
                 raise SnapshotError("unsafe_state")
             return value
-        if not value.artifacts or len(value.artifacts) > MAX_ARTIFACTS:
-            raise SnapshotError("incomplete_snapshot")
         files: dict[str, bytes] = {}
-        total = 0
+        refs: list[tuple[str, str, int]] = []
         for artifact in value.artifacts:
             _portable_path(artifact.path)
             if artifact.path in files:
                 raise SnapshotError("unsafe_path")
             data = base64.b64decode(artifact.data_base64, validate=True)
-            total += len(data)
-            if len(data) > MAX_ARTIFACT_BYTES or total > MAX_SNAPSHOT_BYTES:
-                raise SnapshotError("payload_too_large")
-            if hashlib.sha256(data).hexdigest() != artifact.sha256:
-                raise SnapshotError("integrity_mismatch")
             files[artifact.path] = data
-        _validate_native(value, files)
+            refs.append((artifact.path, artifact.sha256, len(data)))
+        _check_files(value, iter(refs), files, checker)
         return value
     except SnapshotError:
         raise
     except (ValidationError, binascii.Error, ValueError, TypeError, AttributeError, RecursionError):
         raise SnapshotError("invalid_snapshot") from None
+
+
+def validate_manifest_shape(manifest: SnapshotManifest | Mapping[str, Any]) -> SnapshotManifest:
+    """Bounds/path/metadata admission of a version-two manifest before any bytes move."""
+    try:
+        raw = manifest.model_dump() if isinstance(manifest, SnapshotManifest) else manifest
+        value = SnapshotManifest.model_validate(raw)
+        _check_metadata(value.metadata())
+        if value.provider == "devin":
+            if value.artifacts:
+                raise SnapshotError("unsafe_state")
+            return value
+        if not value.artifacts:
+            raise SnapshotError("incomplete_snapshot")
+        total = 0
+        seen: set[str] = set()
+        for ref in value.artifacts:
+            _portable_path(ref.path)
+            if not any(rule.fullmatch(ref.path) for rule in (_CLAUDE, _CODEX, _GROK)):
+                raise SnapshotError("unsafe_path")
+            if ref.path in seen:
+                raise SnapshotError("unsafe_path")
+            seen.add(ref.path)
+            total += ref.size_bytes
+            if total > MAX_SNAPSHOT_BYTES:
+                raise SnapshotError("payload_too_large")
+        return value
+    except SnapshotError:
+        raise
+    except (ValidationError, ValueError, TypeError, AttributeError, RecursionError):
+        raise SnapshotError("invalid_snapshot") from None
+
+
+def validate_manifest(
+    manifest: SnapshotManifest | Mapping[str, Any],
+    files: Mapping[str, bytes],
+    *,
+    checker: CheckFactory | None = None,
+) -> SnapshotManifest:
+    """Full content admission of a version-two snapshot against (lazy) native files.
+
+    Files are streamed (DiskFiles.chunks), never loaded whole. ``checker`` as in
+    validate_snapshot.
+    """
+    value = validate_manifest_shape(manifest)
+    if value.provider == "devin":
+        if len(files):
+            raise SnapshotError("unsafe_state")
+        return value
+    try:
+        refs = iter((ref.path, ref.sha256, ref.size_bytes) for ref in value.artifacts)
+        _check_files(value, refs, files, checker)
+    except SnapshotError:
+        raise
+    except (OSError, ValueError, TypeError, AttributeError, RecursionError, KeyError):
+        raise SnapshotError("invalid_snapshot") from None
+    return value
+
+
+def owned_manifest_id(owner: str, manifest: SnapshotManifest) -> str:
+    """Version-two identity: owner + metadata + sorted {path, sha256, size} manifest.
+
+    Native bytes are bound through their SHA-256, which the server verifies on every
+    artifact upload and again at finalize before the record exists.
+    """
+    payload = manifest.model_dump(mode="json")
+    payload["artifacts"] = sorted(payload["artifacts"], key=lambda artifact: artifact["path"])
+    canonical = json.dumps(
+        {"owner_user_id": str(owner), "transport": OBJECT_TRANSPORT_VERSION, "manifest": payload},
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=True,
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def manifest_of(snapshot: SessionSnapshot) -> SnapshotManifest:
+    """Describe an inline snapshot as a version-two manifest (no bytes)."""
+    payload = snapshot.model_dump(exclude={"artifacts"})
+    payload["artifacts"] = tuple(
+        ArtifactRef(
+            path=artifact.path,
+            sha256=artifact.sha256,
+            size_bytes=len(base64.b64decode(artifact.data_base64, validate=True)),
+        )
+        for artifact in snapshot.artifacts
+    )
+    return SnapshotManifest.model_validate(payload)
+
+
+class DiskFiles(Mapping[str, bytes]):
+    """Read-on-demand mapping of manifest paths to files under a private spool root.
+
+    Values are read when indexed and never cached, so callers hold at most the file
+    they are inspecting. Paths are re-checked as portable and opened without
+    following a final symlink.
+    """
+
+    def __init__(self, root: Path, paths: tuple[str, ...]) -> None:
+        self._root = Path(root)
+        self._paths = tuple(paths)
+        self._index = frozenset(self._paths)
+
+    def path_of(self, path: str) -> Path:
+        if path not in self._index:
+            raise KeyError(path)
+        _portable_path(path)
+        return self._root / path
+
+    def __getitem__(self, path: str) -> bytes:
+        descriptor = os.open(self.path_of(path), os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(descriptor, "rb") as stream:
+            data = stream.read(MAX_ARTIFACT_BYTES + 1)
+        if len(data) > MAX_ARTIFACT_BYTES:
+            raise SnapshotError("payload_too_large")
+        return data
+
+    def chunks(self, path: str) -> Iterator[bytes]:
+        """Stream one file in CHUNK_BYTES without holding it whole."""
+        descriptor = os.open(self.path_of(path), os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(descriptor, "rb") as stream:
+            size = 0
+            while chunk := stream.read(CHUNK_BYTES):
+                size += len(chunk)
+                if size > MAX_ARTIFACT_BYTES:
+                    raise SnapshotError("payload_too_large")
+                yield chunk
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._paths)
+
+    def __len__(self) -> int:
+        return len(self._paths)
 
 
 def snapshot_id(snapshot: SessionSnapshot) -> str:
@@ -429,6 +910,11 @@ def _cipher(key: str | None) -> Fernet:
         return Fernet(value.encode("ascii"))
     except (ValueError, UnicodeError, TypeError):
         raise SnapshotError("encryption_unavailable") from None
+
+
+def require_encryption_key(key: str) -> None:
+    """Raise ``encryption_unavailable`` unless ``key`` is a usable root key (readiness)."""
+    _cipher(key)
 
 
 def encrypt_snapshot(snapshot: SessionSnapshot, *, key: str | None = None) -> bytes:
@@ -489,10 +975,12 @@ def read_native_artifact(root: Path, path: str) -> NativeArtifact:
             raise SnapshotError("unstable_capture")
         data = b"".join(chunks)
         try:
-            if path.endswith(".txt"):
-                _scan_string(data.decode("utf-8"))
+            if "/tool-results/" in path and _CLAUDE.fullmatch(path):
+                _claude_tool_result(path, data)
             else:
-                _json(data, path.endswith(".jsonl"))
+                provider = "claude" if _CLAUDE.fullmatch(path) else None
+                provider = provider or ("codex" if _CODEX.fullmatch(path) else "grok")
+                _json(data, path.endswith(".jsonl"), provider)
         except UnicodeError:
             raise SnapshotError("unsupported_schema") from None
         return NativeArtifact(

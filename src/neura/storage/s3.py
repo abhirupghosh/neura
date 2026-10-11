@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
+from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 
 import aioboto3
 from botocore.config import Config as BotoConfig
@@ -27,6 +30,15 @@ class RangedObject:
     start: int
     end: int
     total_size: int
+
+
+@dataclass(frozen=True)
+class ListedObject:
+    """One ``ListObjectsV2`` entry (key, size and last-modified time)."""
+
+    key: str
+    size_bytes: int
+    last_modified: datetime
 
 
 @dataclass(frozen=True)
@@ -200,6 +212,54 @@ class S3Storage:
         async with self._client() as s3:
             await s3.delete_object(Bucket=self._bucket, Key=storage_key)
 
+    async def delete_many(self, storage_keys: Sequence[str], *, concurrency: int = 8) -> list[str]:
+        """Delete keys one ``DeleteObject`` at a time over one client; return failed keys.
+
+        Single-key deletes (not ``DeleteObjects``) avoid the multi-object checksum
+        headers some S3-compatible stores reject. Deleting a missing key succeeds.
+        """
+        if not storage_keys:
+            return []
+        limiter = asyncio.Semaphore(max(1, concurrency))
+        failed: list[str] = []
+        async with self._client() as s3:
+
+            async def one(key: str) -> None:
+                async with limiter:
+                    try:
+                        await s3.delete_object(Bucket=self._bucket, Key=key)
+                    except Exception:
+                        failed.append(key)
+
+            await asyncio.gather(*(one(key) for key in storage_keys))
+        return failed
+
+    async def list_page(
+        self, prefix: str, *, start_after: str | None = None, max_keys: int = 1000
+    ) -> tuple[list[ListedObject], bool]:
+        """One ``ListObjectsV2`` page under ``prefix`` in key order, after ``start_after``.
+
+        Returns the entries and whether more keys follow.
+        """
+        params: dict[str, object] = {
+            "Bucket": self._bucket,
+            "Prefix": prefix,
+            "MaxKeys": max(1, min(int(max_keys), 1000)),
+        }
+        if start_after:
+            params["StartAfter"] = start_after
+        async with self._client() as s3:
+            response = await s3.list_objects_v2(**params)
+        items = [
+            ListedObject(
+                key=str(entry["Key"]),
+                size_bytes=int(entry.get("Size") or 0),
+                last_modified=entry["LastModified"],
+            )
+            for entry in response.get("Contents") or ()
+        ]
+        return items, bool(response.get("IsTruncated"))
+
     async def presign_get(self, storage_key: str, expires_in: int = 3600) -> str:
         async with self._client() as s3:
             return await s3.generate_presigned_url(
@@ -234,6 +294,44 @@ class S3Storage:
                 ExpiresIn=expires_in,
                 HttpMethod="PUT",
             )
+
+    async def presign_put_exact(
+        self,
+        storage_key: str,
+        expires_in: int,
+        *,
+        content_length: int,
+        content_type: str = "application/octet-stream",
+    ) -> str:
+        """Mint a PUT URL whose signature covers an exact ``Content-Length``.
+
+        Unlike :meth:`presign_put`, the signed length means the store rejects any
+        body of a different size, which bounds what a leaked URL can write.
+        """
+        if content_length < 0:
+            raise ValueError("content_length must be >= 0")
+        async with self._client() as s3:
+            return await s3.generate_presigned_url(
+                "put_object",
+                Params={
+                    "Bucket": self._bucket,
+                    "Key": storage_key,
+                    "ContentType": content_type,
+                    "ContentLength": int(content_length),
+                },
+                ExpiresIn=expires_in,
+                HttpMethod="PUT",
+            )
+
+    async def iter_object(
+        self, storage_key: str, *, chunk_size: int = 1024 * 1024
+    ) -> AsyncIterator[bytes]:
+        """Stream an object's bytes without buffering the whole body."""
+        async with self._client() as s3:
+            response = await s3.get_object(Bucket=self._bucket, Key=storage_key)
+            async with response["Body"] as stream:
+                while chunk := await stream.read(chunk_size):
+                    yield chunk
 
     async def presign_post(
         self,

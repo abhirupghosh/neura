@@ -54,11 +54,30 @@ def _post_webhook(client: TestClient, payload: dict, event: str = "pull_request"
 
 
 class TestHealthEndpoint:
-    def test_health(self) -> None:
+    # Bootstrap only reports native-session readiness when a database is configured
+    # (CI has one, a bare local run does not), so each test pins the ctx attribute.
+    def test_health(self, monkeypatch) -> None:
+        monkeypatch.setattr(app.state.ctx, "native_session_readiness", None)
         client = TestClient(app)
         resp = client.get("/health")
         assert resp.status_code == 200
         assert resp.json() == {"status": "ok"}
+
+    def test_health_reports_native_session_readiness_without_failing(self, monkeypatch) -> None:
+        class _Degraded:
+            def health(self) -> dict:
+                return {"status": "degraded", "problems": ["encryption_key_missing"]}
+
+        monkeypatch.setattr(app.state.ctx, "native_session_readiness", _Degraded())
+        client = TestClient(app)
+        resp = client.get("/health")
+        assert resp.status_code == 200
+        assert resp.json() == {
+            "status": "ok",
+            "components": {
+                "native_sessions": {"status": "degraded", "problems": ["encryption_key_missing"]}
+            },
+        }
 
 
 class TestGitHubWebhookEndpoint:

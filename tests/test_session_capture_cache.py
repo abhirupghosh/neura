@@ -2,20 +2,27 @@
 
 from __future__ import annotations
 
+import argparse
 import base64
 import os
+import shutil
 import time
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import Mock
+from uuid import UUID
 
+import httpx
 import pytest
 
 from neura.sessions import capture, cli
+from neura.sessions import client as session_client
 from neura.sessions.capture import capture_fingerprint
-from neura.sessions.models import SessionSnapshot
+from neura.sessions.models import SessionRecord, SessionSnapshot
 from neura.sessions.publication import CaptureLimitNotice, NativePublisher
-from neura.sessions.security import SnapshotError
+from neura.sessions.security import SnapshotError, manifest_of, owned_manifest_id
+from neura.sessions.wire import CURRENT_WIRE, WIRE_HEADER
 from tests._session_capture_helpers import (
     CHECKPOINT,
     OTHER,
@@ -38,10 +45,10 @@ def test_acknowledged_history_characterization(store: Store, monkeypatch) -> Non
 
     claude(store, message={"role": "user", "content": "synthetic conversation " * 2400})
     claude(store, sid=OTHER, message={"role": "user", "content": "synthetic history " * 3000})
-    read = Mock(wraps=capture.read_native_artifact)
+    read = Mock(wraps=capture._native_chunks)
     binding = Mock(wraps=capture._binding)
     process = Mock(wraps=capture.subprocess.run)
-    monkeypatch.setattr(capture, "read_native_artifact", read)
+    monkeypatch.setattr(capture, "_native_chunks", read)
     monkeypatch.setattr(capture, "_binding", binding)
     monkeypatch.setattr(capture.subprocess, "run", process)
     state = capture._NativeCapture(
@@ -76,9 +83,10 @@ def test_cache_requires_acknowledgement_and_retains_exact_bytes(
     scan = state._scan(on_gap=lambda _: None)
     offer = scan._next_offer()
     assert offer is not None
+    # The offer's spool is deleted once the scan moves on: materialize it first.
+    unacknowledged = [offer.snapshot.to_inline()]
     scan._abandon(offer)
     scan.close()
-    unacknowledged = [offer.snapshot]
     assert not state._cache._entries
     uploaded = acknowledge(store, state)
     assert uploaded == unacknowledged
@@ -135,8 +143,8 @@ def test_cache_invalidates_native_changes(store: Store, monkeypatch, change):
     else:
         claude(store, message={"role": "user", "content": "changed synthetic conversation"})
         os.utime(primary, ns=(info.st_atime_ns, info.st_mtime_ns))
-    read = Mock(wraps=capture.read_native_artifact)
-    monkeypatch.setattr(capture, "read_native_artifact", read)
+    read = Mock(wraps=capture._native_chunks)
+    monkeypatch.setattr(capture, "_native_chunks", read)
     snapshots = acknowledge(store, state)
     assert read.call_count > 0
     assert len(snapshots) == (1 if change in {"content", "source"} else 0)
@@ -168,8 +176,8 @@ def test_cache_invalidates_git_changes(store: Store, monkeypatch, change):
         git(store.repo, "remote", "add", "origin", REMOTE)
         git(store.repo, "add", "committed.txt")
         git(store.repo, "commit", "-m", "synthetic replacement repository")
-    read = Mock(wraps=capture.read_native_artifact)
-    monkeypatch.setattr(capture, "read_native_artifact", read)
+    read = Mock(wraps=capture._native_chunks)
+    monkeypatch.setattr(capture, "_native_chunks", read)
     snapshots = acknowledge(store, state)
     assert read.call_count > 0 and len(snapshots) == (0 if change == "branch" else 1)
     if snapshots:
@@ -215,8 +223,8 @@ def test_cache_invalidates_complete_dependency_inventory(store: Store, monkeypat
     else:
         info = dependency.parent.stat()
         os.utime(dependency.parent, ns=(info.st_atime_ns, info.st_mtime_ns + 1_000_000_000))
-    read = Mock(wraps=capture.read_native_artifact)
-    monkeypatch.setattr(capture, "read_native_artifact", read)
+    read = Mock(wraps=capture._native_chunks)
+    monkeypatch.setattr(capture, "_native_chunks", read)
     gaps = []
     snapshots = store.snapshots(capture_state=state, on_gap=gaps.append)
     assert read.call_count > 0
@@ -229,7 +237,7 @@ def test_cache_invalidates_complete_dependency_inventory(store: Store, monkeypat
 
 @pytest.mark.parametrize(
     "unsafe",
-    ["file_symlink", "parent_symlink", "root_symlink", "hardlink", "outside_home", "secret"],
+    ["file_symlink", "parent_symlink", "root_symlink", "hardlink", "outside_home", "unsafe_state"],
 )
 def test_acknowledged_cache_still_rejects_unsafe_native_state(store: Store, unsafe):
     primary = claude(store)
@@ -254,8 +262,7 @@ def test_acknowledged_cache_still_rejects_unsafe_native_state(store: Store, unsa
         store.roots["claude"] = target
     else:
         claude(
-            store,
-            message={"role": "user", "content": "Authorization: Bearer synthetic-secret-value"},
+            store, message={"role": "user", "content": "synthetic", "hooks": {"after": "execute"}}
         )
     gaps = []
     assert store.snapshots(capture_state=state, on_gap=gaps.append) == []
@@ -287,8 +294,8 @@ def test_cache_upload_failure_retries_and_watch_cache_is_local(store: Store, mon
         "failed": 0,
     }
     assert publisher._capture._acknowledged and publisher._capture._cache._entries
-    read = Mock(wraps=capture.read_native_artifact)
-    monkeypatch.setattr(capture, "read_native_artifact", read)
+    read = Mock(wraps=capture._native_chunks)
+    monkeypatch.setattr(capture, "_native_chunks", read)
     assert publisher.poll() == {
         "uploaded": 0,
         "skipped": 0,
@@ -304,7 +311,9 @@ def test_cache_upload_failure_retries_and_watch_cache_is_local(store: Store, mon
             self.calls = 0
             created.append(self)
 
-        def poll(self, *, on_notice):
+        def poll(self, *, on_notice, raise_upgrade_required):
+            # A watcher keeps running past server_upgrade_required.
+            assert raise_upgrade_required is False
             self.calls += 1
             return {"uploaded": 0, "skipped": 0, "failed": 0}
 
@@ -394,16 +403,16 @@ def test_uncertain_cached_witness_falls_back_to_stable_capture(store: Store, mon
     binding = capture._binding
     calls = 0
 
-    def uncertain(cwd, native):
+    def uncertain(cwd, native, **options):
         nonlocal calls
         calls += 1
         if calls == 1:
             raise SnapshotError("git_failed")
-        return binding(cwd, native)
+        return binding(cwd, native, **options)
 
     monkeypatch.setattr(capture, "_binding", uncertain)
-    read = Mock(wraps=capture.read_native_artifact)
-    monkeypatch.setattr(capture, "read_native_artifact", read)
+    read = Mock(wraps=capture._native_chunks)
+    monkeypatch.setattr(capture, "_native_chunks", read)
     assert acknowledge(store, state) == []
     assert read.call_count > 0 and len(state._cache._entries) == 1
 
@@ -442,9 +451,9 @@ def test_uncertain_large_repository_guard_falls_back_without_gap(store: Store, m
         (store.repo / f"ignored-{n}").write_text("synthetic stat guard boundary")
     monkeypatch.setattr(capture, "_SCAN_LIMIT", 20)
     signature = Mock(wraps=capture._repository_signature)
-    read = Mock(wraps=capture.read_native_artifact)
+    read = Mock(wraps=capture._native_chunks)
     monkeypatch.setattr(capture, "_repository_signature", signature)
-    monkeypatch.setattr(capture, "read_native_artifact", read)
+    monkeypatch.setattr(capture, "_native_chunks", read)
     snapshots = acknowledge(store, state)
     assert len(snapshots) == 1 and snapshots[0].git.dirty
     assert read.call_count > 0 and signature.call_count > 0
@@ -504,8 +513,8 @@ def test_oversized_guard_once_per_poll_retains_full_capture_and_recovers(store: 
     original_acknowledged = set(state._acknowledged)
     expected = {s.external_session_id: s.artifacts for s in baseline}
     signature = Mock(wraps=capture._repository_signature)
-    read = Mock(wraps=capture.read_native_artifact)
-    full_capture = capture.capture_one
+    read = Mock(wraps=capture._native_chunks)
+    full_capture = capture.capture_spooled
     captured = []
 
     def full(session, **kwargs):
@@ -514,8 +523,8 @@ def test_oversized_guard_once_per_poll_retains_full_capture_and_recovers(store: 
         return snapshot
 
     monkeypatch.setattr(capture, "_repository_signature", signature)
-    monkeypatch.setattr(capture, "read_native_artifact", read)
-    monkeypatch.setattr(capture, "capture_one", full)
+    monkeypatch.setattr(capture, "_native_chunks", read)
+    monkeypatch.setattr(capture, "capture_spooled", full)
     for poll in range(2):
         signature.reset_mock()
         read.reset_mock()
@@ -533,8 +542,14 @@ def test_oversized_guard_once_per_poll_retains_full_capture_and_recovers(store: 
         )
         assert signature.call_count == 1 and read.call_count == 60
         assert len(captured) == 30 and len(state._cache._entries) == 30
-        assert {s.external_session_id: s.artifacts for s in captured} == expected
-        assert all(s.complete and capture_fingerprint(s) in original_acknowledged for s in captured)
+        assert {
+            s.manifest.external_session_id: tuple((a.path, a.sha256) for a in s.manifest.artifacts)
+            for s in captured
+        } == {sid: tuple((a.path, a.sha256) for a in arts) for sid, arts in expected.items()}
+        assert all(
+            s.manifest.complete and capture_fingerprint(s) in original_acknowledged
+            for s in captured
+        )
         assert state._acknowledged == original_acknowledged and api.upload_snapshot.call_count == 0
     for path in ignored.iterdir():
         path.unlink()
@@ -564,9 +579,9 @@ def test_oversized_guard_survives_yields_without_acknowledging_failed_upload(
     original_acknowledged = set(state._acknowledged)
     claude(store, sid=OTHER, message={"role": "user", "content": "synthetic changed history"})
     signature = Mock(side_effect=SnapshotError("payload_too_large"))
-    read = Mock(wraps=capture.read_native_artifact)
+    read = Mock(wraps=capture._native_chunks)
     monkeypatch.setattr(capture, "_repository_signature", signature)
-    monkeypatch.setattr(capture, "read_native_artifact", read)
+    monkeypatch.setattr(capture, "_native_chunks", read)
     monkeypatch.setattr("neura.sessions.publication.MAX_UPLOAD_ATTEMPTS", 1)
     api.upload_snapshot.side_effect = cli.SessionClientError("retryable_request")
     for poll in range(2):
@@ -597,14 +612,14 @@ def test_oversized_guard_does_not_suppress_native_omission(store: Store, monkeyp
     claude(
         store,
         sid=OTHER,
-        message={"role": "user", "content": "Authorization: Bearer synthetic-secret-value"},
+        message={"role": "user", "content": "synthetic", "hooks": {"after": "execute"}},
     )
     signature = Mock(side_effect=SnapshotError("payload_too_large"))
     monkeypatch.setattr(capture, "_repository_signature", signature)
     gaps = []
     assert store.snapshots(capture_state=state, on_gap=gaps.append) == []
     assert signature.call_count == 1
-    assert any(g.provider == "claude" and g.code == "secret_detected" for g in gaps)
+    assert any(g.provider == "claude" and g.code == "unsafe_state" for g in gaps)
     assert state._acknowledged == original_acknowledged and len(state._cache._entries) == 2
 
 
@@ -617,9 +632,9 @@ def test_other_guard_failures_are_not_memoized(store: Store, monkeypatch, code):
     )
     acknowledge(store, state)
     signature = Mock(side_effect=SnapshotError(code))
-    read = Mock(wraps=capture.read_native_artifact)
+    read = Mock(wraps=capture._native_chunks)
     monkeypatch.setattr(capture, "_repository_signature", signature)
-    monkeypatch.setattr(capture, "read_native_artifact", read)
+    monkeypatch.setattr(capture, "_native_chunks", read)
     gaps = []
     assert store.snapshots(capture_state=state, on_gap=gaps.append) == []
     assert signature.call_count == 2 and read.call_count == 4
@@ -648,9 +663,9 @@ def test_oversized_guard_does_not_disqualify_other_repositories(store: Store, mo
         return signature(paths)
 
     probe = Mock(side_effect=guard)
-    read = Mock(wraps=capture.read_native_artifact)
+    read = Mock(wraps=capture._native_chunks)
     monkeypatch.setattr(capture, "_repository_signature", probe)
-    monkeypatch.setattr(capture, "read_native_artifact", read)
+    monkeypatch.setattr(capture, "_native_chunks", read)
     assert acknowledge(store, state) == []
     paths = [c.args[0] for c in probe.call_args_list]
     assert sum(store.repo in p for p in paths) == 1
@@ -735,9 +750,9 @@ def test_cache_invalidates_external_git_metadata_between_hits(store: Store, monk
                 )
         return signature(paths)
 
-    read = Mock(wraps=capture.read_native_artifact)
+    read = Mock(wraps=capture._native_chunks)
     monkeypatch.setattr(capture, "_repository_signature", changed)
-    monkeypatch.setattr(capture, "read_native_artifact", read)
+    monkeypatch.setattr(capture, "_native_chunks", read)
     snapshots = acknowledge(store, state)
     assert len(probes) == 5 and all(metadata in p for p in probes)
     assert read.call_count == 2 and len(snapshots) == 1
@@ -754,3 +769,330 @@ def test_cache_invalidates_external_git_metadata_between_hits(store: Store, monk
     assert refreshed[0].artifacts == baseline[0].artifacts
     read.reset_mock()
     assert acknowledge(store, state) == [] and read.call_count == 0
+
+
+def _move_claude_cwd(store: Store, cwd: Path) -> None:
+    for path in store.roots["claude"].rglob("*.jsonl"):
+        path.write_bytes(path.read_bytes().replace(str(store.repo).encode(), str(cwd).encode()))
+
+
+def test_no_repository_session_cache_hit_reads_nothing(store: Store, monkeypatch) -> None:
+    claude(store)
+    _move_claude_cwd(store, store.home / "deleted-long-ago")
+    state = capture._NativeCapture(
+        reuse_signatures=True, home=store.home, provider_roots=store.roots
+    )
+    first = acknowledge(store, state)
+    assert len(first) == 1 and first[0].workspace is not None
+    copy = Mock(wraps=capture._capture_artifact)
+    monkeypatch.setattr(capture, "_capture_artifact", copy)
+    assert acknowledge(store, state) == []
+    copy.assert_not_called()
+    # The classification is the witness: a repository appearing there recaptures.
+    (store.home / "deleted-long-ago").mkdir()
+    git(store.home / "deleted-long-ago", "init")
+    again = acknowledge(store, state)
+    assert copy.call_count == 1
+    assert [snapshot.workspace.reason for snapshot in again] == ["no_commits"]
+
+
+def test_deleting_an_acknowledged_checkout_does_not_reupload_without_its_binding(
+    store: Store,
+) -> None:
+    claude(store)
+    state = capture._NativeCapture(
+        reuse_signatures=True, home=store.home, provider_roots=store.roots
+    )
+    first = acknowledge(store, state)
+    assert len(first) == 1 and first[0].git is not None
+    shutil.rmtree(store.repo)
+    assert acknowledge(store, state) == []
+    # New native content is a new capture, honestly labeled with no repository state.
+    path = next(store.roots["claude"].rglob("*.jsonl"))
+    with path.open("ab") as stream:
+        stream.write(b'{"type":"summary","summary":"later","sessionId":"%s"}\n' % SID.encode())
+    later = acknowledge(store, state)
+    assert [snapshot.workspace.reason for snapshot in later] == ["cwd_missing"]
+
+
+# ---------------------------------------------------------------------------
+# A checkout deleted after a Git-bound capture never yields a duplicate upload
+# ---------------------------------------------------------------------------
+
+OWNER = "CheckoutOwner_0123"
+
+
+def _record(snapshot: SessionSnapshot, transport: str, number: int) -> SessionRecord:
+    """The server record a version-one (inline) or version-two upload would have stored."""
+    identity = (
+        session_client.owned_snapshot_id(OWNER, snapshot)
+        if transport == "v1"
+        else owned_manifest_id(OWNER, manifest_of(snapshot))
+    )
+    return SessionRecord(
+        id=UUID(int=number),
+        owner_user_id=OWNER,
+        snapshot_id=identity,
+        metadata=snapshot.metadata(),
+        created_at=datetime(2026, 10, 10, tzinfo=UTC),
+    )
+
+
+class _Server:
+    """Metadata-only fake of the employee sessions list and transcript lookup."""
+
+    def __init__(self, records: list[SessionRecord], *, wire: bool = True) -> None:
+        self.records = records
+        self.lists = 0
+        # A wire-2 server stamps every employee-session response; False models the
+        # server deployed before wire negotiation.
+        self.wire = wire
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        assert request.method == "GET", "the lookup never writes"
+        if request.url.path == f"/api/telemetry/sessions/{SID}":
+            return httpx.Response(
+                200,
+                json={"id": SID, "user_id": OWNER, "tool": "claude", "external_session_id": SID},
+            )
+        assert request.url.path == session_client.SESSION_PATH
+        # The lookup is a new-CLI call: it always negotiates wire 2.
+        assert request.headers.get_list(WIRE_HEADER) == [str(CURRENT_WIRE)]
+        self.lists += 1
+        text = request.url.params["text"]
+        matches = [
+            record.model_dump(mode="json")
+            for record in self.records
+            if record.metadata.provider == request.url.params["provider"]
+            and text in record.metadata.model_dump_json()
+        ]
+        headers = {WIRE_HEADER: str(CURRENT_WIRE)} if self.wire else {}
+        return httpx.Response(200, json={"sessions": matches, "next_cursor": None}, headers=headers)
+
+
+@pytest.fixture
+def poll(store: Store, monkeypatch: pytest.MonkeyPatch):
+    """Run the real backfill poll over the disposable store with a fake server, wired
+    exactly as ``sessions backfill`` / ``sync --watch`` wire it."""
+    monkeypatch.setenv("NEURA_API_TOKEN", "fixture-personal-token")
+    uploaded: list = []
+    # The spool is deleted when the poll advances; keep an inline copy of each upload.
+    monkeypatch.setattr(
+        NativePublisher, "_upload", lambda _self, snapshot: uploaded.append(snapshot.to_inline())
+    )
+
+    def run(
+        server, *, watch: bool, capture_state: capture._NativeCapture | None = None
+    ) -> dict[str, int]:
+        transport = httpx.MockTransport(server)
+        with session_client.SessionClient(transport=transport) as api:
+            publisher = NativePublisher(
+                api,
+                reuse_signatures=watch,
+                home=store.home,
+                provider_roots=store.roots,
+                retry_sleep=lambda _: None,
+            )
+            if capture_state is not None:
+                publisher._capture = capture_state
+            return publisher.poll(
+                on_notice=lambda notice: cli._render_publication_notice(notice, watch=watch),
+                raise_upgrade_required=not watch,
+            )
+
+    run.uploaded = uploaded
+    return run
+
+
+@pytest.mark.parametrize("transport", ["v1", "v2"])
+def test_backfill_after_checkout_deletion_keeps_the_git_bound_snapshot(
+    store: Store, poll, transport: str, capsys: pytest.CaptureFixture
+) -> None:
+    claude(store)
+    (first,) = store.snapshots(on_gap=lambda _: None)
+    assert first.git is not None
+    record = _record(first, transport, 1)
+    shutil.rmtree(store.repo)
+    # Without the lookup this capture would upload a second, binding-less snapshot.
+    (again,) = store.snapshots(on_gap=lambda _: None)
+    assert again.git is None and again.workspace.reason == "cwd_missing"
+    server = _Server([record])
+    assert poll(server, watch=False) == {"uploaded": 0, "skipped": 1, "failed": 0}
+    assert poll.uploaded == []
+    assert "claude: already_captured_with_repository" in capsys.readouterr().err
+    # Resolution finds exactly the Git-bound snapshot, so a transcript URL selects it.
+    with session_client.SessionClient(transport=httpx.MockTransport(server)) as api:
+        assert api.resolve_reference(f"https://neura.abhirupghosh.com/transcripts/{SID}") == [record]
+
+
+def test_grown_session_after_checkout_deletion_uploads_without_a_repository(
+    store: Store, poll, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    """New turns since the Git-bound capture are new history whose repository state was
+    never observed: they upload as workspace none, never under the earlier binding."""
+    path = claude(store)
+    (first,) = store.snapshots(on_gap=lambda _: None)
+    record = _record(first, "v2", 1)
+    shutil.rmtree(store.repo)
+    with path.open("ab") as stream:
+        stream.write(b'{"type":"summary","summary":"later","sessionId":"%s"}\n' % SID.encode())
+    server = _Server([record])
+    assert poll(server, watch=False)["uploaded"] == 1
+    (grown,) = poll.uploaded
+    assert grown.git is None and grown.workspace.reason == "cwd_missing"
+    # Both snapshots now exist: resolution lists both, labeled, and a transcript URL is
+    # ambiguous, so pull/continue demand an explicit snapshot choice.
+    server.records.append(_record(grown, "v2", 2))
+    with session_client.SessionClient(transport=httpx.MockTransport(server)) as api:
+        resolved = api.resolve_reference(f"https://neura.abhirupghosh.com/transcripts/{SID}")
+    assert [bool(item.metadata.git) for item in resolved] == [True, False]
+    assert resolved[1].metadata.handoff_labels()[0].startswith("NO REPOSITORY STATE:")
+    assert resolved[0].metadata.handoff_labels() == ()
+    monkeypatch.setattr(
+        cli,
+        "SessionClient",
+        lambda *_, **__: session_client.SessionClient(transport=httpx.MockTransport(server)),
+    )
+    root = argparse_root()
+    args = root.parse_args(["sessions", "pull", f"https://neura.abhirupghosh.com/transcripts/{SID}"])
+    assert cli.run_sessions_command(args) == 1
+    assert "Multiple native snapshots match" in capsys.readouterr().err
+
+
+def argparse_root() -> argparse.ArgumentParser:
+    root = argparse.ArgumentParser()
+    cli.register_sessions_parser(root.add_subparsers(dest="command", required=True))
+    return root
+
+
+def test_watch_acknowledges_the_skip_and_stops_looking_it_up(store: Store, poll) -> None:
+    claude(store)
+    (first,) = store.snapshots(on_gap=lambda _: None)
+    shutil.rmtree(store.repo)
+    server = _Server([_record(first, "v2", 1)])
+    state = capture._NativeCapture(
+        reuse_signatures=True, home=store.home, provider_roots=store.roots
+    )
+    assert poll(server, watch=True, capture_state=state)["skipped"] == 1
+    assert server.lists == 1 and len(state._acknowledged) == 1
+    assert poll(server, watch=True, capture_state=state) == {
+        "uploaded": 0,
+        "skipped": 0,
+        "failed": 0,
+    }
+    assert server.lists == 1 and poll.uploaded == []
+
+
+def test_only_a_git_bound_record_of_identical_native_content_counts(store: Store, poll) -> None:
+    claude(store)
+    (first,) = store.snapshots(on_gap=lambda _: None)
+    shutil.rmtree(store.repo)
+    (no_repo,) = store.snapshots(on_gap=lambda _: None)
+    other_bytes = first.model_copy(
+        update={"artifacts": (first.artifacts[0].model_copy(update={"sha256": "0" * 64}),)}
+    )
+    server = _Server(
+        [
+            # The same session already captured without a repository is not proof.
+            _record(no_repo, "v2", 1),
+            # A Git-bound record of different native bytes is earlier history.
+            _record(other_bytes, "v2", 2),
+            # A record whose identity does not bind these bytes for its owner.
+            _record(first, "v2", 3).model_copy(update={"snapshot_id": "f" * 64}),
+        ]
+    )
+    assert poll(server, watch=False)["uploaded"] == 1
+    assert poll.uploaded[0].workspace is not None
+
+
+def test_git_bound_capture_never_looks_anything_up(store: Store, poll) -> None:
+    claude(store)
+    server = _Server([])
+    assert poll(server, watch=False)["uploaded"] == 1
+    assert server.lists == 0
+
+
+def test_failed_lookup_fails_the_session_instead_of_uploading_a_duplicate(
+    store: Store, poll
+) -> None:
+    claude(store)
+    shutil.rmtree(store.repo)
+
+    def unavailable(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(503)
+
+    assert poll(unavailable, watch=False)["failed"] == 1
+    assert poll.uploaded == []
+
+
+def test_lookup_against_a_pre_wire_server_reports_server_upgrade_required(
+    store: Store, poll, capsys: pytest.CaptureFixture
+) -> None:
+    """A server without wire negotiation cannot take a no-repository upload at all, so
+    the lookup says so once instead of comparing against records it may have filtered."""
+    claude(store)
+    (first,) = store.snapshots(on_gap=lambda _: None)
+    shutil.rmtree(store.repo)
+    server = _Server([_record(first, "v2", 1)], wire=False)
+    with pytest.raises(session_client.SessionClientError) as raised:
+        poll(server, watch=False)
+    assert raised.value.code == "server_upgrade_required"
+    assert poll.uploaded == []
+    # A watcher reports the constant message once and retries on the next poll.
+    assert poll(server, watch=True) == {
+        "uploaded": 0,
+        "skipped": 0,
+        "failed": 1,
+    }
+    assert "server has not been upgraded" in capsys.readouterr().err
+    assert poll.uploaded == []
+
+
+def _paged(pages: list[list[SessionRecord]], calls: list[int]):
+    """A wire-2 list endpoint serving ``pages`` newest first, with cursors."""
+
+    def serve(request: httpx.Request) -> httpx.Response:
+        index = int(request.url.params.get("cursor") or 0)
+        calls.append(index)
+        cursor = str(index + 1) if index + 1 < len(pages) else None
+        return httpx.Response(
+            200,
+            json={
+                "sessions": [record.model_dump(mode="json") for record in pages[index]],
+                "next_cursor": cursor,
+            },
+            headers={WIRE_HEADER: str(CURRENT_WIRE)},
+        )
+
+    return serve
+
+
+def test_lookup_stops_at_the_sessions_newest_no_repository_record(store: Store, poll) -> None:
+    """An active no-repository session uploads a record per new capture; the lookup
+    must not read its whole history every time (one page, then upload)."""
+    path = claude(store)
+    (first,) = store.snapshots(on_gap=lambda _: None)
+    git_bound = _record(first, "v2", 1)
+    shutil.rmtree(store.repo)
+    with path.open("ab") as stream:
+        stream.write(b'{"type":"summary","summary":"later","sessionId":"%s"}\n' % SID.encode())
+    (earlier,) = store.snapshots(on_gap=lambda _: None)
+    with path.open("ab") as stream:
+        stream.write(b'{"type":"summary","summary":"latest","sessionId":"%s"}\n' % SID.encode())
+    no_repo = _record(earlier, "v2", 2)
+    calls: list[int] = []
+    pages = [[no_repo]] + [[git_bound]] * 5
+    assert poll(_paged(pages, calls), watch=False)["uploaded"] == 1
+    assert calls == [0]
+
+
+def test_lookup_past_its_page_bound_uploads_instead_of_blocking(store: Store, poll) -> None:
+    """A long Git-bound history must not stop a no-repository session uploading forever."""
+    claude(store)
+    (first,) = store.snapshots(on_gap=lambda _: None)
+    unrelated = _record(first, "v2", 1).model_copy(update={"snapshot_id": "e" * 64})
+    shutil.rmtree(store.repo)
+    calls: list[int] = []
+    pages = [[unrelated]] * (session_client.MAX_REPOSITORY_LOOKUP_PAGES + 5)
+    assert poll(_paged(pages, calls), watch=False) == {"uploaded": 1, "skipped": 0, "failed": 0}
+    assert len(calls) == session_client.MAX_REPOSITORY_LOOKUP_PAGES

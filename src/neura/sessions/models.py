@@ -4,20 +4,196 @@ from __future__ import annotations
 
 import re
 from datetime import UTC, datetime, timedelta
+from pathlib import PurePosixPath
 from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-MAX_ARTIFACT_BYTES = 1024 * 1024
-MAX_SNAPSHOT_BYTES = 4 * 1024 * 1024
-MAX_ARTIFACTS = 32
+# Founder-set transfer caps (Claude p95 is ~382 files / 150 MiB, max file p95 ~19.5 MiB).
+MAX_ARTIFACT_BYTES = 64 * 1024 * 1024
+MAX_SNAPSHOT_BYTES = 512 * 1024 * 1024
+MAX_ARTIFACTS = 2048
 MAX_BASE64_CHARS = 4 * ((MAX_ARTIFACT_BYTES + 2) // 3)
+# Version-one inline bodies stay bounded by the 6 MiB HTTP request cap; larger
+# snapshots use the version-two object-storage transport (see ``transport``).
+INLINE_TRANSPORT_VERSION = 1
+OBJECT_TRANSPORT_VERSION = 2
 
 Provider = Literal["claude", "codex", "grok", "devin"]
 Sha256 = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
 SessionId = Annotated[str, Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")]
 ShortText = Annotated[str, Field(min_length=1, max_length=512)]
+# Why a native session has no usable Git binding (founder decision, 2026-10-10): its
+# recorded cwd no longer exists, is not inside a Git work tree, or is a repository
+# without any commit. Such sessions upload with ``workspace`` instead of ``git``.
+NoRepositoryReason = Literal["cwd_missing", "not_a_repository", "no_commits"]
+# A Claude permission mode as recorded (default, plan, acceptEdits, bypassPermissions,
+# auto, dontAsk, ...): any well-formed token, carried as-is (founder decision).
+PermissionMode = Annotated[str, Field(max_length=64, pattern=r"^[A-Za-z][A-Za-z0-9_-]*$")]
+NO_REPOSITORY_LABEL = "NO REPOSITORY STATE"
+TOOL_GRANTS_LABEL = "TOOL GRANTS"
+# Claude modes the earlier admission accepted unbound; a session recording only these
+# keeps ``permission_mode`` unset (and its stored identity unchanged).
+LEGACY_PERMISSION_MODES = frozenset({"default", "plan"})
+# Recipient policy every Codex fork launches with (founder decision, 2026-10-10). Codex
+# rollouts carry the source's approval policy, approvals reviewer and permission
+# profile (turn_context / thread_settings_applied); openai/codex rust-v0.161.0 restores
+# them on fork unless the request carries an explicit override
+# (app-server thread_processor.rs restore_approval_policy / has_permission_override),
+# and those restored values outrank config.toml. Explicit argv flags are the override.
+# Approved command prefixes are never in the rollout (they live in rules/*.rules,
+# which is never transferred).
+CODEX_RECIPIENT_POLICY = (
+    "--sandbox",
+    "workspace-write",
+    "--ask-for-approval",
+    "on-request",
+    "-c",
+    'approvals_reviewer="user"',
+)
+# Recipient-policy launcher generated inside every isolated CODEX_HOME (relative path).
+# It pins CODEX_HOME, always injects CODEX_RECIPIENT_POLICY into `resume`/`fork`, and
+# refuses any option that could override or bypass it; the launch plan runs through it.
+CODEX_LAUNCHER = "bin/codex"
+
+
+def codex_launcher_path(codex_home: str) -> str:
+    """Absolute launcher path for an isolated CODEX_HOME.
+
+    The home must be an absolute, already-normalized directory other than ``/``, so the
+    launcher can never resolve to a system executable such as ``/bin/codex``.
+    """
+    home = PurePosixPath(codex_home)
+    if (
+        not home.is_absolute()
+        or str(home) != codex_home
+        or len(home.parts) < 2
+        or any(part in {".", ".."} or any(ord(c) < 32 for c in part) for part in home.parts)
+    ):
+        raise ValueError("isolated CODEX_HOME must be a normalized absolute directory")
+    return f"{codex_home}/{CODEX_LAUNCHER}"
+
+
+# Carried Claude skill/slash-command tool grants (``allowedTools``), summarized for
+# recipients. The summary is a pure function of the admitted grants, recomputed by the
+# client at capture and by the server at finalize, so it lives with the wire contract
+# (one definition, versioned with it) instead of a shared secret detector whose rules
+# could drift between a client and a server release.
+MAX_TOOL_GRANTS = 16
+_GRANT_NAME_CHARS = 96
+_GRANT_PATTERN_CHARS = 64
+UNRECOGNIZED_TOOL_GRANT = "<unrecognized grant>"
+OMITTED_GRANT_PATTERN = "<omitted>"
+_RAW_GRANT = re.compile(rf"([A-Za-z0-9_.*:-]{{1,{_GRANT_NAME_CHARS}}})(?:\((.*)\))?", re.DOTALL)
+ToolGrant = Annotated[
+    str,
+    Field(
+        max_length=_GRANT_NAME_CHARS + _GRANT_PATTERN_CHARS + 2,
+        pattern=(
+            rf"^(?:{UNRECOGNIZED_TOOL_GRANT}|[A-Za-z0-9_.*:-]{{1,{_GRANT_NAME_CHARS}}}"
+            rf"(?:\([\x20-\x7e]{{0,{_GRANT_PATTERN_CHARS}}}\))?)$"
+        ),
+    ),
+]
+# A grant pattern is shown only when it cannot plausibly carry a credential: a long
+# token-shaped run or a credential word replaces it with OMITTED_GRANT_PATTERN.
+_SECRET_RUN = re.compile(r"[A-Za-z0-9_+=-]{24,}")
+_SECRET_WORD = re.compile(
+    r"token|secret|passw|pwd|api[_-]?key|bearer|authori[sz]ation|credential|"
+    r"private[_-]?key|cookie|signature",
+    re.IGNORECASE,
+)
+# A tool NAME is kept only when no separator-delimited segment looks like a key (20+
+# letters and digits mixed, e.g. ``sk-ant-api03-<key>`` or ``ghp_<key>``): metadata is
+# stored unencrypted for listing, so a key pasted as a name must not move into it.
+_NAME_SEGMENT = re.compile(r"[A-Za-z0-9]{20,}")
+# Built-in tools that let a resumed agent run commands, change files or reach the
+# network. The summary keeps these ahead of everything else (then MCP, wildcard and
+# unrecognized entries), so padding a transcript with other grants cannot push them out.
+_HIGH_RISK_GRANTS = frozenset(
+    {"Bash", "Edit", "MultiEdit", "NotebookEdit", "Write", "WebFetch", "WebSearch"}
+)
+
+
+def _secret_shaped_name(name: str) -> bool:
+    return any(
+        not segment.isalpha() and not segment.isdigit() for segment in _NAME_SEGMENT.findall(name)
+    )
+
+
+def tool_grant_rank(entry: str) -> tuple[int, str]:
+    """Order of importance of a normalized grant: the built-in high-risk tools, then
+    MCP, wildcard and unrecognized entries, then everything else; text breaks ties
+    (so an unrestricted ``Bash`` precedes every ``Bash(...)``)."""
+    name = entry.split("(", 1)[0]
+    if name in _HIGH_RISK_GRANTS:
+        tier = 0
+    elif entry == UNRECOGNIZED_TOOL_GRANT or name.startswith("mcp__") or "*" in name:
+        tier = 1
+    else:
+        tier = 2
+    return (tier, entry)
+
+
+def normalize_tool_grant(raw: str) -> str:
+    """One recorded ``allowedTools`` entry as shown to recipients: the tool name as
+    recorded, plus its pattern when the pattern is short printable ASCII and not
+    secret-looking. Anything else keeps the tool name with the pattern omitted;
+    an entry with no recognizable (or a key-shaped) tool name is shown as
+    UNRECOGNIZED_TOOL_GRANT."""
+    match = _RAW_GRANT.fullmatch(raw.strip())
+    if match is None or _secret_shaped_name(match[1]):
+        return UNRECOGNIZED_TOOL_GRANT
+    name, pattern = match[1], match[2]
+    if pattern is None:
+        return name
+    if (
+        len(pattern) > _GRANT_PATTERN_CHARS
+        or not pattern.isascii()
+        or not pattern.isprintable()
+        or _SECRET_RUN.search(pattern)
+        or _SECRET_WORD.search(pattern)
+    ):
+        return f"{name}({OMITTED_GRANT_PATTERN})"
+    return f"{name}({pattern})"
+
+
+class ToolGrantCollector:
+    """Bounded, order-independent summary of every admitted grant in a snapshot.
+
+    Keeps the MAX_TOOL_GRANTS most important distinct normalized entries
+    (tool_grant_rank: high-risk grants first, then lexicographic) and whether any more
+    existed, so the result depends only on the set of grants, never on file or record
+    order, memory stays bounded for hostile input, and harmless grants can never
+    displace a high-risk one.
+    """
+
+    __slots__ = ("_kept", "_truncated")
+
+    def __init__(self) -> None:
+        self._kept: set[str] = set()
+        self._truncated = False
+
+    def add(self, raw: str) -> None:
+        entry = normalize_tool_grant(raw)
+        if entry in self._kept:
+            return
+        self._kept.add(entry)
+        if len(self._kept) > MAX_TOOL_GRANTS:
+            self._kept.remove(max(self._kept, key=tool_grant_rank))
+            self._truncated = True
+
+    def result(self) -> ToolGrants | None:
+        if not self._kept:
+            return None
+        return ToolGrants(tools=tuple(sorted(self._kept)), truncated=self._truncated)
+
+
+def _unset(value: object) -> bool:
+    """Optional metadata added after records were stored is omitted from every dump
+    when unset, so stored identities (snapshot hashes) are unchanged."""
+    return value is None
 
 
 def employee_user_id(value: object) -> str:
@@ -46,12 +222,51 @@ class GitBinding(WireModel):
     source_cwd: str = Field(min_length=1, max_length=1024)
 
 
+class NoWorkspace(WireModel):
+    """The source session had no usable Git binding; nothing about its files transfers.
+
+    Continuation launches in a fresh, empty, private scratch directory, never a
+    worktree, and every surface labels it NO REPOSITORY STATE.
+    """
+
+    kind: Literal["none"]
+    reason: NoRepositoryReason
+    source_cwd: str = Field(min_length=1, max_length=1024)
+
+
+class ToolGrants(WireModel):
+    """Claude skill/slash-command tool grants the source's transcripts record.
+
+    A recipient resuming the session may inherit them (founder decision, 2026-10-10,
+    carries them as recorded). ``tools`` is sorted, distinct and normalized
+    (normalize_tool_grant); ``truncated`` says more distinct grants were recorded.
+    """
+
+    tools: tuple[ToolGrant, ...] = Field(min_length=1, max_length=MAX_TOOL_GRANTS)
+    truncated: bool = Field(strict=True)
+
+    @field_validator("tools")
+    @classmethod
+    def _canonical(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        if list(value) != sorted(set(value)):
+            raise ValueError("tool grants must be sorted and distinct")
+        return value
+
+
 class SnapshotMetadata(WireModel):
     provider: Provider
     external_session_id: SessionId
     provider_version: ShortText
     captured_at: datetime
     git: GitBinding | None = None
+    workspace: NoWorkspace | None = Field(default=None, exclude_if=_unset)
+    # Claude only: the newest permission mode the main transcript records, bound when
+    # any recorded mode is not default/plan. A recipient resuming the session may run
+    # with it (founder decision, 2026-10-10).
+    permission_mode: PermissionMode | None = Field(default=None, exclude_if=_unset)
+    # Claude only: bounded summary of carried skill/command tool grants, bound when
+    # any transcript records one (unset otherwise, so identities are unchanged).
+    tool_grants: ToolGrants | None = Field(default=None, exclude_if=_unset)
     complete: bool = Field(strict=True)
     gaps: tuple[ShortText, ...] = Field(default=(), max_length=32)
     schema_version: Literal[1] = 1
@@ -76,13 +291,91 @@ class SnapshotMetadata(WireModel):
 
     @model_validator(mode="after")
     def _git_required(self) -> SnapshotMetadata:
-        if self.provider != "devin" and self.git is None:
-            raise ValueError("native snapshots require Git binding")
+        if self.provider == "devin":
+            if (
+                self.workspace is not None
+                or self.permission_mode is not None
+                or self.tool_grants is not None
+            ):
+                raise ValueError("hosted snapshots carry no native workspace state")
+        elif (self.git is None) == (self.workspace is None):
+            raise ValueError("native snapshots require a Git binding or an explicit no-repository")
+        if self.permission_mode is not None and self.provider != "claude":
+            raise ValueError("only Claude records a permission mode")
+        if self.tool_grants is not None and self.provider != "claude":
+            raise ValueError("only Claude records tool grants")
         return self
+
+    @property
+    def recorded_cwd(self) -> str | None:
+        """The session's recorded launch directory, with or without a Git binding."""
+        if self.git is not None:
+            return self.git.source_cwd
+        if self.workspace is not None:
+            return self.workspace.source_cwd
+        return None
+
+    def handoff_labels(self) -> tuple[str, ...]:
+        """Human-facing labels every surface shows before a continuation."""
+        labels: list[str] = []
+        if self.workspace is not None:
+            labels.append(
+                f"{NO_REPOSITORY_LABEL}: the source session had no usable Git repository "
+                f"({self.workspace.reason}); continuation starts in an empty scratch "
+                "directory and none of the original files are present."
+            )
+        if self.permission_mode is not None:
+            labels.append(
+                f"PERMISSION MODE: the source's newest recorded Claude permission mode is "
+                f"'{self.permission_mode}'; a resumed session may run with it or with "
+                "another mode its history recorded."
+            )
+        if self.tool_grants is not None:
+            labels.append(_tool_grants_label(self.tool_grants))
+        return tuple(labels)
+
+
+def _tool_grants_label(grants: ToolGrants) -> str:
+    """Bounded to a launch-plan warning (512 characters) whatever the grants are."""
+    head = (
+        f"{TOOL_GRANTS_LABEL}: the source's Claude history records skill/command tool "
+        "grants a resumed session may inherit: "
+    )
+    budget = 512 - len(head) - 48
+    shown: list[str] = []
+    # High-risk grants first, so the budget never hides one behind harmless entries.
+    for tool in sorted(grants.tools, key=tool_grant_rank):
+        if len(", ".join([*shown, tool])) > budget:
+            break
+        shown.append(tool)
+    hidden = len(grants.tools) - len(shown)
+    tail = ""
+    if grants.truncated:
+        tail = " (and more not listed; high-risk grants are listed first)"
+    elif hidden:
+        tail = f" (and {hidden} more; see metadata.tool_grants)"
+    return head + ", ".join(shown) + tail + "."
 
 
 class SessionSnapshot(SnapshotMetadata):
     artifacts: tuple[NativeArtifact, ...] = Field(max_length=MAX_ARTIFACTS, repr=False)
+
+    def metadata(self) -> SnapshotMetadata:
+        return SnapshotMetadata.model_validate(self.model_dump(exclude={"artifacts"}))
+
+
+class ArtifactRef(WireModel):
+    """Version-two manifest entry: identity of one native file, never its bytes."""
+
+    path: str = Field(min_length=1, max_length=512)
+    sha256: Sha256
+    size_bytes: int = Field(strict=True, ge=0, le=MAX_ARTIFACT_BYTES)
+
+
+class SnapshotManifest(SnapshotMetadata):
+    """Version-two snapshot description; bytes travel separately through object storage."""
+
+    artifacts: tuple[ArtifactRef, ...] = Field(max_length=MAX_ARTIFACTS)
 
     def metadata(self) -> SnapshotMetadata:
         return SnapshotMetadata.model_validate(self.model_dump(exclude={"artifacts"}))
@@ -127,18 +420,28 @@ class LaunchPlan(WireModel):
             if self.argv or self.cwd or self.env:
                 raise ValueError("hosted continuation does not launch a local command")
             return self
-        if not self.argv or self.argv[0] not in {"claude", "codex", "grok"}:
+        if not self.argv:
             raise ValueError("unsupported launch executable")
-        executable = self.argv[0]
-        expected = {
-            "claude": ("claude", "--resume", self.source_session_id, "--fork-session"),
-            "codex": ("codex", "fork", self.source_session_id),
-            "grok": ("grok", "--resume", self.source_session_id, "--fork-session"),
-        }
-        if self.argv != expected[executable]:
-            raise ValueError("launch plan must use the provider's explicit continuation form")
         if any("\x00" in value or not value.startswith("/") for value in self.env.values()):
             raise ValueError("native state directories must be absolute local paths")
+        codex_home = self.env.get("CODEX_HOME")
+        expected = {
+            "claude": ("claude", "--resume", self.source_session_id, "--fork-session"),
+            # Codex launches only through the isolated home's recipient-policy launcher.
+            "codex": (
+                (codex_launcher_path(codex_home), "fork")
+                + CODEX_RECIPIENT_POLICY
+                + (self.source_session_id,)
+                if codex_home
+                else None
+            ),
+            "grok": ("grok", "--resume", self.source_session_id, "--fork-session"),
+        }
+        executable = next(
+            (name for name, argv in expected.items() if argv and self.argv[0] == argv[0]), None
+        )
+        if executable is None or self.argv != expected[executable]:
+            raise ValueError("launch plan must use the provider's explicit continuation form")
         if not self.cwd.startswith("/") or "\x00" in self.cwd:
             raise ValueError("launch cwd must be an absolute local path")
         return self

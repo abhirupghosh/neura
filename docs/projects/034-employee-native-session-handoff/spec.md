@@ -9,7 +9,7 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-10-07'
-last_updated: '2026-10-07'
+last_updated: '2026-10-10'
 last_reviewed_at: '2026-10-07'
 review_due_at: '2027-01-05'
 review_cadence: 90d
@@ -42,6 +42,69 @@ metadata_quality:
   - owners
   - related_docs
 changelog:
+- date: '2026-10-10'
+  author: claude
+  change_type: updated
+  summary: 'Round-two review fixes: the no-repository dedupe lookup requires a wire-2 server, stops at the session''s newest no-repository record and uploads past its page bound; key holds last at most 14 days past expiry, a resumed one gets a fresh TTL, and a hold the API key cannot unwrap is dropped; tool-grant summaries keep high-risk grants first and drop key-shaped names; zstandard is imported lazily; an over-long CODEX_HOME is a constant error.'
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-10-10'
+  author: claude
+  change_type: updated
+  summary: 'Carried Claude skill/command tool grants are summarized into metadata.tool_grants (bounded, normalized, secret-looking patterns omitted), recomputed and required at both trust boundaries and labeled TOOL GRANTS on every surface; a no-repository capture whose exact native content an earlier Git-bound snapshot already holds is skipped as already_captured_with_repository, while grown history uploads as workspace none.'
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-10-10'
+  author: claude
+  change_type: updated
+  summary: 'Compressed Codex rollouts (`.jsonl.zst`, written after 7 cold days) are discovered and captured as their decompressed JSONL under the canonical `.jsonl` path (bounded streaming zstd, zip-bomb ratio and size caps, plain sibling wins, identity unchanged by compression); `zstandard==0.25.0` added to the app and the employee CLI lock. Codex launches only through a generated recipient-policy launcher at `<CODEX_HOME>/bin/codex`; a fork records recipient settings at creation, so later resumes of the fork keep them (verified against openai/codex rust-v0.161.0).'
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-10-10'
+  author: claude
+  change_type: updated
+  summary: 'Wire negotiation (Neura-Session-Wire) keeps pre-version-two CLIs on records they parse; startup readiness signal for the finalize root key and object storage; uploads released for a worker key problem are kept and resumable.'
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-10-10'
+  author: claude
+  change_type: updated
+  summary: 'Founder decisions: sessions without a usable Git repository upload with workspace none and continue in an empty private scratch directory labeled NO REPOSITORY STATE; Claude permission modes (and skill tool grants) are carried as recorded, bound into metadata and shown before launch; Codex policy records (turn_context, thread_settings_applied, world_state) and newer record kinds are carried and overridden at launch by explicit recipient policy flags (verified against openai/codex rust-v0.161.0); paginated Codex history admitted; subagent rollouts admitted with their inherited prefix; symlinked recorded cwds resolved for Git probes.'
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-10-10'
+  author: claude
+  change_type: updated
+  summary: 'Finalize streams each object once through the shared ProviderSessionCheck (no second whole-file pass); one 16 MiB per-record constant for capture, client and server; finalize peak 8 MiB above baseline for a 62 MiB artifact. Review fixes: finalize claim fencing token, claim extends expiry, wrong worker key releases instead of failing, released fully verified uploads resume, download presign bound to a recent audited pull, 16 live uploads per owner, Claude file-history/worktree paths contained to source_cwd, newest recorded Claude version bound.'
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-10-10'
+  author: claude
+  change_type: updated
+  summary: 'Server hardening: streaming in-memory finalize (no plaintext on disk), asynchronous finalize via the arq worker with client polling, abandoned/orphan object cleanup jobs, R2 lifecycle backstop caveat, migration 084.'
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-10-10'
+  author: claude
+  change_type: updated
+  summary: 'Claude multi-file sessions (subagents, tool-results) end to end; unknown record tags carried with known-dangerous ones rejected; exact version pins replaced by recipient floors plus source major.minor; streaming record-by-record validation with a 16 MiB per-record cap.'
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-10-10'
+  author: claude
+  change_type: updated
+  summary: 'Backfill unblock: caps 2048 files / 64 MiB / 512 MiB, version-two object transport with client-side envelope encryption, Codex unknown turn_context keys accepted, content secret scanning removed.'
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-10-07'
   author: devin
   change_type: created
@@ -79,6 +142,9 @@ the approved hash-pinned offline bundle only on a separate explicit install requ
 Telemetry text and summary prompts do not preserve native session history. Employees need
 actual provider continuation without inheriting a colleague’s credentials, permissions,
 machine configuration or dirty workspace files. Telemetry parsers are not proof of resumability.
+One founder-decided exception (2026-10-10): a resumed **Claude** session may run with the
+permission mode the source recorded (see *Permission and policy state*); every surface shows
+that mode before launch.
 
 ## Goal
 
@@ -125,12 +191,20 @@ exports. Never log snapshots or raw Pydantic `.errors()`; use safe `SnapshotErro
 |---|---|
 | `NativeArtifact` | `path: str`, `data_base64: str`, `sha256: lower-case 64-hex str` |
 | `GitBinding` | `repo_url: str`, `commit_sha: lower-case exact 40/64-hex str`, `branch: str\|null = null`, `dirty: bool`, `source_cwd: str` |
-| `SnapshotMetadata` | `provider: claude\|codex\|grok\|devin`, `external_session_id: str`, `provider_version: str`, `captured_at: aware UTC datetime`, `git: GitBinding\|null = null`, `complete: bool`, `gaps: str[] = []`, `schema_version: 1 = 1`, `source_hostname: str`, `source_active: bool` |
+| `NoWorkspace` | `kind: "none"`, `reason: cwd_missing\|not_a_repository\|no_commits`, `source_cwd: str` |
+| `ToolGrants` | `tools: str[]` (1–16, sorted, distinct, normalized), `truncated: bool` |
+| `SnapshotMetadata` | `provider: claude\|codex\|grok\|devin`, `external_session_id: str`, `provider_version: str`, `captured_at: aware UTC datetime`, `git: GitBinding\|null = null`, `workspace: NoWorkspace` (omitted when unset), `permission_mode: str` (Claude only, omitted when unset), `tool_grants: ToolGrants` (Claude only, omitted when unset), `complete: bool`, `gaps: str[] = []`, `schema_version: 1 = 1`, `source_hostname: str`, `source_active: bool` |
 | `SessionSnapshot` | All `SnapshotMetadata` fields plus required `artifacts: NativeArtifact[]` |
 | `SessionRecord` | `id: UUID`, `owner_user_id: opaque Neura user ID`, `snapshot_id: lower-case 64-hex str`, `metadata: SnapshotMetadata`, `created_at: aware UTC datetime` |
 | `LaunchPlan` | `argv: str[]`, `cwd: str`, `env: object = {}`, `mode: fork\|same_hosted`, `warnings: nonempty str[]`, `source_session_id: str` |
 
-Git may be absent **only for Devin**. Flags are strict JSON booleans. Timestamps require zero
+A native (Claude/Codex/Grok) snapshot has exactly one of `git` or `workspace`; Devin has
+neither requirement. `workspace`, `permission_mode` and `tool_grants` are omitted from every
+dump when unset, so snapshot identities stored before they existed are unchanged (pinned by a golden test).
+Older CLIs reject records that carry them (`extra="forbid"`, Git required), so the server
+never sends them to a client that did not negotiate wire 2 (see *Wire negotiation*). A recorded cwd (`git.source_cwd` or
+`workspace.source_cwd`) is absolute, never `/`, and has no `.`/`..` segment, since Claude path
+containment is measured from it. Flags are strict JSON booleans. Timestamps require zero
 UTC offset; naive/local timestamps fail. Session IDs are ASCII letters/digits/`_`/`-`, at most
 128 characters. Repository identities accept credential-free HTTPS, `ssh://git@host/path` or
 `git@host:path`, normalize host case and `.git`, and preserve path case. Passwords, HTTPS
@@ -143,6 +217,152 @@ and employee-domain verification apply unchanged. Native record IDs and cursor I
 
 Migration `082_merge_sessions_plane` joins the independently merged native-session and
 deployment-provenance branches, restoring one main-DB `head` without additional schema changes.
+Migration `083_native_session_objects` (single parent `082_merge_sessions_plane`) adds the
+version-two object transport described below.
+Migration `084_native_session_finalize` (single parent `083_native_session_objects`) adds
+the asynchronous finalize states (`finalizing`, `failed`), the claim timestamp and a
+constant-code `finalize_error` to the mutable uploads table only.
+
+### Version-two object transport (2026-10-10)
+
+Measured on three employee machines, `neura sessions backfill` uploaded 0 of ~2,000 sessions
+(payload_too_large ~570, secret_detected ~325, unsupported_schema ~250). Claude p95 is 382 files
+/ 150 MiB (max file p95 19.5 MiB); Codex rollout p99 is 10.9 MiB. Inline base64 inside one 6 MiB
+JSON body cannot carry that, so large native bytes moved to object storage.
+
+| Model | Exact fields |
+|---|---|
+| `ArtifactRef` | `path: str`, `sha256: lower-case 64-hex str`, `size_bytes: int 0..64 MiB` |
+| `SnapshotManifest` | All `SnapshotMetadata` fields plus `artifacts: ArtifactRef[]` (at most 2048) |
+
+Flow, all under the same verified-employee personal-token authorization:
+
+1. `POST /api/employee/sessions/v2/uploads` with a manifest (no bytes). The server validates
+   bounds, paths and metadata, computes the owner-bound identity, and returns either
+   `{"status":"exists","record":...}` (dedup, no bytes move) or a pending upload: random v4
+   `upload_id`, the per-snapshot data key, and per-artifact exact ciphertext sizes.
+2. Per artifact: `.../v2/uploads/<id>/artifacts/<i>/presign` returns a 5-minute presigned PUT
+   whose signature covers the exact `Content-Length`; the CLI streams client-side ciphertext
+   from its private spool file; `.../complete` makes the server stream the object back,
+   decrypt and verify length and plaintext SHA-256. Mismatched objects are deleted.
+3. `POST .../v2/uploads/<id>/finalize` is an idempotent claim: it returns `202
+   {"status":"finalizing"}` and enqueues the `process_native_session_finalize` arq job, or
+   `200` with the outcome (`finalized` + record, or `failed` + constant code). `GET` on the
+   same path polls. The job streams each object back, decrypts and re-verifies it,
+   re-runs full content/provider validation **in memory** (see *Finalize* below), then
+   appends the immutable record and its `upload` audit row in one transaction. Repeated
+   requests while a claim is fresh (30 minutes, the job timeout) never start a second
+   job; a stale claim is re-claimed. Each claim's `finalize_requested_at` is a fencing
+   token carried by its job: every job write (release, fail, finalize) is bound to it, so
+   a job that outlived its lease cannot touch a newer claim. A claim also extends the
+   upload's expiry to at least the lease. Content verdicts are recorded as `failed` (and
+   the upload expired so cleanup reclaims it); storage or worker-configuration trouble
+   (including a worker whose root key cannot unwrap the server-wrapped data key)
+   releases the claim back to `pending` with `retry_code`, and the client asks again.
+   A release for a worker key problem (`encryption_unavailable`) is a key hold: cleanup
+   keeps the upload, and the owner can resume it past expiry, for up to 14 days after
+   expiry (then it is an ordinary abandoned upload). A resumed key-held upload gets a fresh
+   24 h TTL. Before resuming one, the API checks that its own root key unwraps the data key;
+   if not (the keys were aligned to the worker's value), no key ever will, so the hold is
+   dropped (expired, reclaimable) and a fresh upload starts.
+   The CLI polls with backoff (1 s doubling to 15 s) until a deadline of
+   300 s + 1 s per MiB (512 MiB is about 13.5 minutes), at most 3 requests; on
+   `finalize_timeout` the next run's `v2/uploads` returns `{"status":"finalizing"}` for
+   the in-flight (or released, fully verified) upload of the same snapshot, so the client
+   resumes with a finalize request instead of re-uploading. One owner holds at most 16
+   live (pending or finalizing) uploads; more return 429 `upload_quota_exceeded`. `SESSION_FINALIZE_ASYNC=false` finishes finalize inside the request.
+4. `POST .../v2/<record>/pull` is the audited pull: inline rows return the snapshot as before;
+   object rows return the manifest and data key. `.../v2/<record>/artifacts/<i>/download`
+   returns a 5-minute presigned GET, only to an actor with their own audited `pull` of
+   that record in the last hour (so every ciphertext download is covered by a recent
+   audit row); the CLI decrypts into a private spool, verifies every
+   hash, validates, restores into the new isolated provider home, then deletes the spool.
+
+Objects are keyed `employee-sessions/<owner>/<upload-uuid>/<index>`: disjoint per owner,
+unguessable, no native path in the key. Pending uploads are owner-only (another employee's
+upload ID is indistinguishable from a missing one) and expire after 24 hours. Presigned URLs
+appear only in authorized response bodies and are never logged or printed by the CLI; the
+object HTTP client never carries the Neura token, follows no redirects and ignores proxies.
+
+**Encryption at rest.** Version one stores Fernet ciphertext of the whole snapshot in Postgres
+under `SESSION_STATE_ENCRYPTION_KEY`. Version two keeps that key as the root: the server mints
+a random 32-byte data key per upload and stores only its Fernet-wrapped form in Postgres. The
+CLI encrypts each artifact before upload with AES-256-GCM in 1 MiB chunks (STREAM
+construction: HKDF-SHA256 per-artifact subkey bound to upload ID, index and path; nonce is a
+random 7-byte prefix plus chunk counter plus final flag), so object storage only ever holds
+ciphertext and chunks cannot be reordered, truncated, extended or swapped between artifacts.
+Reading plaintext needs the bucket object AND the database row AND the Infisical root key.
+The data key travels over TLS only to the uploading owner and to verified employees on an
+audited pull, the same people already authorized to read the plaintext. Missing or invalid
+root key still fails closed.
+
+**Wire compatibility.** Version one stays: `POST /snapshots` (inline, 6 MiB body) and
+`POST /<id>/pull` keep working for inline rows, so already-deployed CLIs keep uploading small
+sessions and pulling inline snapshots. A version-one pull of an object-stored snapshot fails
+explicitly with HTTP 409 `transport_upgrade_required` and writes no audit row; it never
+returns a partial snapshot. The new CLI always uploads through version two (one code path) and
+always pulls through `/v2/<id>/pull`, which serves both row kinds. Devin metadata-only
+snapshots stay on the inline path. The MCP `publish_native_snapshot`/`pull_native_session`
+tools remain inline (version one). Deploy the server before shipping the new CLI.
+
+**Wire negotiation (2026-10-10).** The CLI built before version two (`25a76608`,
+installed on employee machines) forbids unknown fields and requires a Git binding, so
+it cannot parse `workspace`, `permission_mode` or `tool_grants`. The new CLI and its workbench MCP
+bridge send `Neura-Session-Wire: 2` on every request; a request without it is wire 1.
+For wire 1, the server lists only inline records with none of the wire-2 metadata
+fields (`neura.sessions.wire.WIRE2_METADATA_FIELDS`, filtered in SQL so pages and
+cursors stay exact) and answers a by-ID read, pull or prepare of anything else with
+409 `client_upgrade_required` (wire-2 fields) or `transport_upgrade_required`
+(object rows), before any audit row; it never sends a stripped record, which would
+hide state the recipient inherits. MCP results for wire 1 carry no `labels`. Every
+employee-session REST response carries `Neura-Session-Wire: 2`, so the new CLI turns
+an old server's unstamped `/v2` 404 into `server_upgrade_required` instead of "not
+found"; the backfill dedupe lookup (a metadata list before a no-repository upload)
+also requires the stamp on its success response and reports `server_upgrade_required`
+without it, since such a server cannot take that upload anyway. Release order and rollback: `docs/runbooks/native-session-v2-release.md`.
+
+Neither side holds a whole snapshot (or a whole artifact) in memory: capture spools native
+files to a private local directory in 1 MiB chunks, validation parses one record at a time,
+uploads and downloads stream 1 MiB chunks, and the server decrypts, hashes and validates
+streams chunk by chunk.
+
+**Finalize (server, no plaintext on disk).** One streaming pass per object, in memory
+(`sessions/streaming.py`): each ciphertext object is streamed from R2 exactly once,
+decrypted chunk by chunk (authenticated AES-256-GCM, fails closed), and handed to the
+canonical `validate_manifest` entry point with the streaming `ProviderSessionCheck`
+(security admission plus provider depth, the same checker the CLI runs at capture and
+before upload). `validate_manifest` hashes and length-checks every chunk and feeds it
+to the checker, which validates JSONL record by record and keeps only per-session state
+(Claude lineage, pending tool calls, Codex first-row `session_meta`, Grok counts); the
+decryptor also verifies length and plaintext SHA-256 at the end of each object. The
+object view refuses whole-file reads. A single record (JSONL line or whole `.json`
+document) over **16 MiB** (`security.MAX_RECORD_BYTES`, one constant shared by capture,
+client validation and finalize) is refused as `payload_too_large` before it is buffered.
+Peak is one ciphertext piece, one decrypted chunk and one record: measured on a
+synthetic Claude transcript, finalize peak RSS above baseline is 8 MiB for both a 48 MiB
+and a 62 MiB artifact (tracemalloc peak 6.9 / 7.5 MiB), down from 99 / 127 MiB with the
+earlier two-pass design over the streaming validators and 208 / 272 MiB with the
+whole-file validators. Two finalizes run per process.
+
+Object storage failures (including mid-object) are reported as storage errors (never as
+a content verdict), so a transient outage never marks an upload `failed`.
+
+**Object lifecycle.** Pending uploads expire after 24 hours. Worker jobs (see
+`docs/runbooks/native-session-object-cleanup.md`) reclaim objects nobody will read:
+hourly, uploads expired more than 1 hour ago (longer than any presigned PUT) and
+referenced by no snapshot (abandoned, failed finalize, or a finalize that lost the
+duplicate-snapshot race) are taken with `FOR UPDATE SKIP LOCKED`, their exact upload
+prefix is listed and deleted, then the row; daily, objects older than 7 days whose upload
+ID has neither an upload row nor a snapshot reference are deleted, resuming from a Redis
+cursor. Only keys matching the exact `employee-sessions/<owner>/<uuid>/<NNNN>` grammar are
+ever deleted. Snapshot rows are immutable and cannot be deleted (trigger), so there is no
+snapshot-deletion path whose objects could leak; if retention is ever introduced, its
+upload rows become unreferenced and the same jobs reclaim the objects. An R2 lifecycle
+rule is a backstop only with care: pending and finalized objects share the prefix and R2
+rules filter by prefix and age only, so an age-based expiration on `employee-sessions/`
+would delete finalized snapshots. The safe rule today is aborting incomplete multipart
+uploads after 1 day; an expiry backstop needs a separate pending prefix first. No rule is
+applied to any bucket by this project.
 
 `external_session_id`/`source_session_id` identifies the **logical provider conversation**.
 `snapshot_id` is SHA-256 of sorted canonical JSON metadata plus a sorted `{path, sha256}`
@@ -160,8 +380,8 @@ path IDs must match the snapshot ID. Project/CWD encodings are opaque directory 
 
 | Home | Allowed files and minimum native shapes |
 |---|---|
-| Claude `~/.claude` | `projects/<project>/<uuid>.jsonl`; `projects/<project>/<uuid>/subagents/agent-<id>.jsonl` and adjacent `agent-<id>.meta.json` (`agentType: str`); `projects/<project>/<uuid>/tool-results/<id>.txt`. Transcript tags: `user`, `assistant`, `system`, `summary`, `progress`, `queue-operation`; message rows require `message: object`, any `sessionId` must match. Recognized `tool-results/<id>.txt` references require included files. Summary/compaction records stay inside native transcripts. |
-| Codex `~/.codex` | `sessions/YYYY/MM/DD/rollout-YYYY-MM-DDTHH-MM-SS-<uuid>.jsonl` or `archived_sessions/rollout-YYYY-MM-DDTHH-MM-SS-<uuid>.jsonl`. First row `session_meta`, matching `payload.id`; tags `session_meta`, `response_item`, `event_msg`, `turn_context`, `compacted`; every payload is an object. Native compactions stay in the rollout. |
+| Claude `~/.claude` | `projects/<project>/<uuid>.jsonl` plus exactly two sibling directories under the same project and session: `<uuid>/subagents/agent-<id>.jsonl` with optional adjacent `agent-<id>.meta.json` (`agentType: str`; a meta file needs its transcript), and `<uuid>/tool-results/<id>.txt` (opaque bytes, never parsed) or `<id>.json` (strict JSON content blocks, structurally scanned). Every subagent transcript gets the main transcript's per-record checks: well-formed type tag, matching `sessionId`, UUID-shaped `uuid`/`parentUuid`, parseable timestamps, `message` with matching role and structural content blocks (inline base64 media only), `isSidechain` true exactly in subagent files and `agentId` matching the file. Main-transcript parents must all be present; the first recorded `cwd` is the bound `source_cwd` and `provider_version` must be the newest recorded version (by major.minor; capture binds the newest, not the last). Unknown well-formed record tags are carried; `worktree-state` and `relocated` (rebind the session's directory) fail closed. Paths a resumed session may act on must stay inside the recorded cwd (`git.source_cwd`, or `workspace.source_cwd` for a session without repository state; relative, or absolute under it, never `~` or `..`), else `unsafe_state`: `file-history-snapshot` tracked paths and `file-history-delta` `trackingPath`/`realParentDir` (rewind restores or deletes them; backups are never shipped), and `worktreePath`/`inheritedWorktreePath` on records and subagent `.meta.json`. `mode` records and `permissionMode` (on `permission-mode` and `user` records) are carried with any well-formed token (founder decision, see *Permission and policy state*); `permission_mode` must equal the newest recorded value. Previewed tool output whose file the source already lost is not forced to resolve. Summary/compaction records stay inside native transcripts. |
+| Codex `~/.codex` | `sessions/YYYY/MM/DD/rollout-YYYY-MM-DDTHH-MM-SS-<uuid>.jsonl` or `archived_sessions/rollout-YYYY-MM-DDTHH-MM-SS-<uuid>.jsonl`, copied byte for byte. A rollout Codex compressed to `<same name>.jsonl.zst` is the same artifact: it is captured as its decompressed JSONL under the `.jsonl` path (see *Compressed Codex rollouts*). First row `session_meta`, matching `payload.id`, `cwd` equal to the recorded cwd, `session_id` (the root thread ID) a UUID, any `source` (`cli`, `vscode`, `exec`, subagent objects), `history_mode` `legacy` or `paginated`; every payload is an object. Paginated history is the same single JSONL with an integer `ordinal` on every record; a subagent rollout must contain its inherited prefix (final ordinal at least `subagent_history_start_ordinal - 1`, as Codex itself requires). Source-policy records `turn_context`, `event_msg/thread_settings_applied` and `world_state`, and newer kinds (`custom_tool_call`, `item_completed`, `token_usage_record`, `compacted`, ...) are carried after the structural scan and enforced at launch (see *Permission and policy state*). Real dependencies still fail closed: `history_base` (an ancestor rollout in another file), `dynamic_tools` (tools served by the source's client), attachments, local image paths, MCP resource origins. Native compactions stay in the rollout. |
 | Grok `~/.grok` | `sessions/<encoded-cwd>/<uuid>/summary.json`, `updates.jsonl`, `chat_history.jsonl` (all required); optional `compaction_checkpoints/<checkpoint-uuid>.json` in the same session. Summary: matching `info.id`, `chat_format_version: 1`. Updates: disk `{timestamp, method, params}` envelopes with `method: session/update\|_x.ai/session/update`, matching `params.sessionId`, tagged `params.update.sessionUpdate`. Checkpoints: `schema_version: 1`, matching `checkpoint_id`, `compacted_history: array`; referenced files must exist. |
 | Devin | **No native artifacts**. Empty `artifacts` identifies hosted continuation, not a fork or a source-auth export. |
 
@@ -173,12 +393,18 @@ are `system`, `user`, `assistant`, `tool_result`, `backend_tool_call`, `reasonin
 Unknown variants, legacy raw updates and legacy chat-format zero fail closed.
 
 Excluded: auth/settings/config, plugins/hooks/MCP/policies, `.git`, `file-history`, backups,
-terminal recordings, caches/downloads and workspace files. Grok `plan.json`,
+terminal recordings, caches/downloads and workspace files. Claude session sidecars that
+`--resume` does not need are never read and are reported as a gap: `custom-title.json`,
+`workflows/` (run records and scripts), `subagents/workflows/` and `subagents/*.prefix.json`.
+Any other entry under `<uuid>/` rejects the session. Grok `plan.json`,
 `rewind_points.jsonl`, `signals.json`, `feedback.jsonl`, `subagents/` are outside this
 foundation’s allowlist; dependent sessions require a verified adapter extension or rejection.
 
 **Generic admission is not deep provider completeness.** `provider_version` is provenance,
-not automatic version certification. Adapters verify supported installed versions, native
+not automatic version certification: capture admits any well-formed recorded version whose
+records validate. At launch the recipient's installed CLI must be at least the provider floor
+(Claude 2.1.293, Codex 0.161.0, Grok 1.0.45) and at least the source version's major.minor;
+otherwise it fails with `provider_version_unsupported`, never a transcript replay. Adapters verify supported installed versions, native
 parent/child chains, compaction ancestry/inner schemas, attachments, externalized outputs,
 auxiliary dependencies, referenced-file membership and safe restore. Metadata or an
 allowlisted filename alone is not proof. Reject missing dependencies/unsupported formats;
@@ -193,21 +419,66 @@ do not advertise a summary/new prompt or an incomplete snapshot as a full native
   and before/after size/mtime/ctime. This is per-file stability, not multi-file atomicity.
 - `validate_snapshot` runs **again server-side**, revalidates unchecked model copies and checks
   SHA-256, base64, duplicates, UTF-8/JSON/JSONL, trailing newline, paths, minimum schemas,
-  dependencies and credentials. Reject rather than redact: redaction changes native state.
+  and dependencies. Native bytes are never rewritten.
   Duplicate JSON keys, non-finite numbers, excessive nesting and unsafe policy/backup data fail.
-- Limits: **32 files**, **1 MiB/file**, **4 MiB decoded total**, bounded metadata/path fields.
-  Integration also caps encoded HTTP/daemon requests **before parsing** (base64 expands size)
-  and implements equivalent Go checks. Credential detection is conservative, not proof that
-  arbitrary strings cannot contain unknown secrets; provider allowlisting remains mandatory.
+- **Content is not secret-scanned** (founder decision, 2026-10-10). Transcripts and tool
+  results routinely quote token-shaped strings; scanning dropped ~325 sessions and redaction
+  would rewrite native state. Protection is encryption at rest plus verified-employee
+  authorization and audit. Provider credential/auth stores (Codex `auth.json`, Claude/Grok
+  credential and OAuth files, settings/config) are excluded **by path**: only the allowlisted
+  native files below are ever read. Symlink, hard-link and unsafe-path checks are unchanged.
+- Limits: **2048 files**, **64 MiB/file**, **512 MiB decoded total**, bounded metadata/path
+  fields. Inline (version-one) bodies stay capped at 6 MiB **before parsing**; larger state
+  uses the version-two object transport. The daemon's Go checks need the same caps.
+- Validation streams: capture copies each native file to the private spool in 1 MiB chunks
+  while hashing, and every validator (`NativeSessionCheck`, `ProviderSessionCheck`) consumes
+  files chunk by chunk and JSONL record by record. One record (JSONL line or JSON sidecar
+  document) is capped at 16 MiB; no whole artifact is held in memory (62 MiB artifact: peak
+  RSS 404/306 MiB for Claude/Codex before, 47/44 MiB after). Server finalize runs the same
+  checker over the same constant (`security.MAX_RECORD_BYTES`).
+- **Compressed Codex rollouts.** openai/codex rust-v0.161.0 compresses rollouts whose
+  mtime is at least 7 days old to a sibling `<name>.jsonl.zst` (zstd level 3, mtime and
+  permissions preserved, plain file removed) in both `sessions/` and `archived_sessions/`;
+  the startup pass is behind the `local_thread_store_compression` feature, and the
+  app-server `rollout/compress` request runs it ungated (`rollout/src/compression.rs`
+  `compress_rollout_if_cold_blocking`, `MIN_ROLLOUT_AGE`; `core/src/thread_manager.rs`;
+  `app-server/src/request_processors/rollout.rs`). Codex treats the two files as one logical
+  rollout: lookup by ID, resume and fork read either form transparently, the plain file
+  wins when both exist, paginated byte offsets address the decompressed JSONL, and
+  appending materializes the plain file again (`RolloutFile::from_path`,
+  `should_skip_compressed_sibling`, `open_rollout_line_reader`, `seekable_reader.rs`,
+  `materialize_rollout_for_append`; `exec/tests/suite/resume.rs` resumes from a
+  `.jsonl.zst`-only home). Capture therefore discovers `.jsonl.zst` with the same
+  no-follow, single-link and path rules, skips a `.zst` whose plain sibling exists, and
+  uploads the **decompressed JSONL under the canonical `.jsonl` path**: the recipient
+  restores the form Codex prefers and needs no zstd, the server's checks are unchanged,
+  and because compression preserves the bytes and the mtime (`captured_at`), a session
+  captured before and after compression has the same artifact hash, capture fingerprint
+  and `snapshot_id`, so it is never uploaded twice. Decompression streams with hard
+  bounds: compressed input is fed 64 bytes per decoder call (at most about 2 MiB out per
+  call), output is capped at 64 MiB and at 1000 times the compressed bytes read (after
+  the first MiB), the decoder window at 16 MiB; truncated frames (including a cut that
+  ends on a record boundary), trailing bytes, empty files and oversized windows fail as
+  `unsupported_schema`, bombs as `payload_too_large`. The decompressed JSONL then passes
+  the same streaming `NativeSessionCheck`/`ProviderSessionCheck` as any rollout. The
+  employee CLI depends on `zstandard==0.25.0` (cp312 wheels for manylinux x86_64 and
+  macOS arm64); `employee-cli/requirements.lock` is regenerated with
+  `uv pip compile employee-cli/pyproject.toml --generate-hashes --no-header --no-annotate
+  --python-version 3.12 -c <current pins>`, so the release owner must approve the new
+  bundle digest.
+- Codex records, including `turn_context`, **accept unknown keys**: every value still passes
+  the structural unsafe-state scan (hooks, MCP, environment, execution policy, backups).
 - `complete: false` fails. `gaps` explains safe omissions, never missing necessary native state.
   Preserve native chat/tool output/code snippets, not arbitrary workspace/file-history blobs.
-- Nonempty structured hooks/MCP/environment/profile/backup fields and unsafe policies fail.
-  Only inert safe strings `default`, `plan`, `read-only`, `on-request`, `untrusted` are admitted;
-  they are not permission grants or recipient flags. Recipient configuration governs execution.
+- Nonempty structured hooks/MCP/environment/profile/backup fields fail for every provider.
+  Policy values are handled per provider (next section); Grok and metadata admit only the inert
+  safe strings `default`, `plan`, `read-only`, `on-request`, `untrusted`.
+
 - Dirty state is metadata only. Exact committed SHA **cannot reproduce uncommitted edits**;
   recipients must see that warning. No dirty file content is transferred.
-- Store native state encrypted in **main app Postgres**, raw-SQL `BaseRepository` and Alembic,
-  never telemetry DB. Repository/worktree files stay **only in Git**.
+- Store native state encrypted: inline ciphertext or wrapped data keys and manifests in **main
+  app Postgres** (raw-SQL `BaseRepository`, Alembic, never telemetry DB); version-two artifact
+  ciphertext in object storage. Repository/worktree files stay **only in Git**.
 - Fernet authenticated encryption uses only the dedicated Infisical
   `SESSION_STATE_ENCRYPTION_KEY`, URL-safe base64 of 32 random bytes (44 characters).
   Missing/invalid key fails closed; no fallback key or plaintext. Explicit key injection is
@@ -217,6 +488,95 @@ do not advertise a summary/new prompt or an incomplete snapshot as a full native
   pull another employee’s valid snapshot. Audit actor, owner, provider, snapshot/record identity,
   timestamp and outcome, **never native bytes, rejected input or secret-bearing error text**.
   `SnapshotError(code)` exposes only constant catalog `code`/`message`.
+
+### Permission and policy state (founder decisions, 2026-10-10)
+
+- **Claude permission modes are carried as-is.** `permissionMode` on `permission-mode` and
+  `user` records and `mode` records upload with any well-formed token (`default`, `plan`,
+  `acceptEdits`, `bypassPermissions`, `auto`, `dontAsk`, ...), as do skill/slash-command tool
+  grants: a string-list `allowedTools` only inside a `command_permissions` attachment or a
+  Skill result carrying `commandName`. Other key spellings and positions still fail. Resume restores whatever Claude restores; nothing forces a safe mode. **A
+  recipient resuming such a session may run with the source's recorded permission mode.** This
+  supersedes the earlier "recipient configuration governs execution" wording for Claude
+  permission mode. When the main transcript records any mode beyond `default`/`plan`, capture
+  binds its newest mode into `permission_mode`, and client and server require exactly that
+  (an earlier `bypassPermissions` cannot hide behind a trailing `default`); a session that only
+  recorded `default`/`plan` stays unbound, so its identity is unchanged. `show`, `resolve`, `list`, `pull` output, MCP records and the interactive
+  confirmation prompt all show `PERMISSION MODE: ... '<mode>'` before launch.
+- **Carried tool grants are surfaced the same way.** A recipient resuming the session may
+  inherit the skill/command grants too, so every `allowedTools` entry admission carries, in
+  any Claude file of the snapshot (main transcript, subagent transcripts, sidecar documents),
+  is summarized into `tool_grants`. The summary is computed during the same streaming
+  security pass (`models.ToolGrantCollector`, fed by the scan exactly where `_carried`
+  admits a grant): each entry is normalized (`normalize_tool_grant`) to the tool name as
+  recorded plus its pattern only when the pattern is at most 64 printable ASCII characters
+  with no token-shaped run (24+ of `[A-Za-z0-9_+=-]`) and no credential word (token, secret,
+  password, api key, bearer, authorization, credential, private key, cookie, signature);
+  otherwise the pattern is shown as `<omitted>`, and an entry with no recognizable tool name,
+  or a name with a key-shaped segment (20+ mixed letters and digits), as
+  `<unrecognized grant>`. The 16 most important distinct entries are kept (first `Bash`,
+  `Edit`, `MultiEdit`, `NotebookEdit`, `Write`, `WebFetch`, `WebSearch`; then `mcp__*`,
+  wildcard and unrecognized entries; then the rest; text breaks ties), with `truncated` set when more
+  exist, so the result depends only on the set of grants, never on file or record order,
+  and padding a transcript with harmless grants cannot hide a high-risk one. The label
+  lists high-risk grants first. Metadata is stored unencrypted for listing, which is why
+  nothing beyond names and short, non-secret-looking patterns enters it. Capture binds the
+  summary; the client before upload and the server at finalize (and on the inline path)
+  recompute it with `ProviderSessionCheck` and require exactly it: undeclared grants fail
+  `unsafe_state`, a different summary `unsupported_schema`. The normalization lives with the
+  wire models, not a shared secret detector, so a client and server of the same contract
+  always agree. A session with no grant keeps `tool_grants` unset and its identity unchanged.
+  Every surface shows `TOOL GRANTS: ...` (bounded to one 512-character warning) right after
+  the permission mode.
+- **Codex policy is carried but never inherited.** openai/codex rust-v0.161.0 restores the
+  approval policy, approvals reviewer and active permission profile from the newest
+  `turn_context`/`thread_settings_applied` on fork and resume unless the request carries an
+  explicit override (`app-server/src/request_processors/thread_processor.rs`
+  `restore_approval_policy`, `has_permission_override`; `persisted_resume_settings.rs`), and
+  those restored values outrank `config.toml` (`core/src/config/mod.rs`). So the records travel
+  unchanged and every Codex fork launches with explicit recipient policy:
+  `<CODEX_HOME>/bin/codex fork --sandbox workspace-write --ask-for-approval on-request -c approvals_reviewer="user" <id>`.
+  Stripping the records was rejected: paginated rollouts are addressed by ordinal and byte
+  offset, and flags are the documented precedence. Approved command prefixes are never in the
+  rollout as policy (`world_state.permissions` is a model-visible comparison snapshot; "allow
+  always" persists to `rules/*.rules`, which is never transferred), and the isolated
+  `CODEX_HOME` holds only the rollout, a generated `config.toml` (`[tui] resume_cwd`) and the
+  launcher. Later `session_meta` rows (copied fork or inherited subagent history) are inert
+  copies, as in Codex, and `local_shell_call` pairs with its `function_call_output`.
+- **Recipient-policy launcher (2026-10-10).** Verified alternatives, rust-v0.161.0:
+  a policy in the home's `config.toml` is **not** honored over restored values (restored
+  approval policy and reviewer become typesafe overrides above every config layer; a
+  restored permission-profile ID is selected ahead of `default_permissions`,
+  `core/src/config/mod.rs`), so it is not written. Enforcing `requirements.toml` is read
+  only from system, MDM and cloud layers, never `CODEX_HOME` (`config/src/loader/mod.rs`).
+  `codex fork` takes only a session UUID (`cli/src/main.rs` `ForkCommand`), resolved inside
+  `CODEX_HOME`, and a paginated fork references its source by `history_base`, so the source
+  rollout cannot be kept outside the home. What does hold: a fork persists
+  `thread_settings_applied` with its effective settings at creation, before any turn ("so
+  a cold resume cannot observe inherited settings as the latest value",
+  `core/src/session/mod.rs` `InitialHistory::Forked`), and a resume checkpoints the same
+  way. So import writes a POSIX `sh` launcher at `<CODEX_HOME>/bin/codex` (mode 0500)
+  that pins `CODEX_HOME`, resolves the real `codex` from `PATH` (skipping its own
+  directory, refusing to re-enter itself), always injects the recipient flags into
+  `resume` and `fork`, accepts only the exact recipient values for policy options (so the
+  printed plan runs as is), `--last`, `--all`, `--include-non-interactive`,
+  `--no-alt-screen`, `--search`, `-m/--model`, positional IDs and prompts (anything after
+  `--`), and passes `login`, `logout`, `help` and `--version` through; every other option
+  (other policy values, `--yolo`/`--dangerously-bypass-*`, `--approve-for-me`, `-c`,
+  `--profile`, `--remote`, `--cd`, `--add-dir`, feature toggles) and every other
+  subcommand (`exec`, `app-server`, `sandbox`, ...) is refused with exit 2. The launch plan
+  runs and prints the launcher path; the provider version check runs through it.
+  **Guaranteed:** the prepared continuation, and every `resume`/`fork` started through
+  `<CODEX_HOME>/bin/codex`, of any thread in that home (the fork, the imported source or
+  a picker choice), runs with workspace-write sandbox, on-request approval and the user
+  reviewer; the fork records those settings when it starts, so a later plain `codex
+  resume <fork-id>` from any client also restores the recipient policy unless the
+  recipient changes it inside the session. **Not guaranteed:** another `codex` executable
+  pointed at this home (`CODEX_HOME=<home> codex resume <source-id>`, `codex fork
+  <source-id>` without flags, or a picker choice of the source) restores the source's
+  recorded settings; a fork that crashes before Codex persists its first record; and
+  anything the recipient deliberately approves or changes inside a session. The launch
+  plan warning states this.
 
 ### Workspace and launch
 
@@ -230,14 +590,64 @@ nonsymlink parent directories and serializes preparation; hostile concurrent loc
 writers are outside this trust boundary. Failure after reservation leaves the incomplete new
 directory/worktree for explicit cleanup; never auto-delete recipient state.
 
+**No repository state (founder decision, 2026-10-10).** A session whose recorded cwd no
+longer exists, is not inside a Git work tree, or is a repository without a commit uploads with
+`workspace: {"kind":"none","reason":...,"source_cwd":...}` instead of failing. Any other Git
+failure (Git missing or timing out, a repository Git refuses such as dubious ownership, no
+`origin`, credential-bearing or local remote, missing native commit) still rejects: only Git's
+own untranslated "not a git repository" answer classifies as `not_a_repository`. A watching
+capture whose acknowledged, unchanged native files lose their checkout keeps the Git-bound
+record instead of re-uploading the same bytes without a binding.
+A recorded cwd reached through a symlink is resolved for capture's read-only Git probes; the
+binding keeps the transcript's own path. Pull/continue never create a worktree for such a
+session: they create a fresh, empty, private (0700) scratch directory, `--scratch-dir <new
+path>` or a new directory under `~/.neura/native-scratch`, and refuse `--repo`/`--workspace`
+(`no_repository_state`). Restore re-checks that the directory is real, recipient-owned,
+private and empty.
+
+**A checkout deleted after a Git-bound capture.** A watching capture keeps its acknowledged
+record (above), but a later `backfill`/`publish` run (or a restarted watcher) has no memory
+and would classify the same native files as `workspace: none`, uploading a second,
+binding-less snapshot of the same session. Before uploading any no-repository capture, the
+CLI lists metadata for the same provider and `external_session_id` and recomputes, locally,
+each Git-bound record's owner-bound identity from that record's own metadata plus this
+capture's artifacts (version two binds path, SHA-256 and size; version one, for rows under
+the 6 MiB inline cap, the bytes). Only a record whose `snapshot_id` is reproduced, i.e. one
+that stored byte-identical native files, matches; the capture is then skipped with the
+non-error reason `already_captured_with_repository`, acknowledged like an upload (so a
+watcher stops re-checking it), and the Git-bound snapshot stays authoritative. The lookup is
+metadata-only (no pull, no write, no native bytes sent); a failed lookup fails that session
+for this run rather than risk the duplicate. Records list newest first, so the lookup stops
+at the session's first no-repository record (native history only grows, so nothing older can
+hold these bytes; an active no-repository session therefore costs one page per new capture)
+and after 20 pages of 100, where it uploads: a labeled possible duplicate beats a session
+that can never upload again. The CLI has no self-identity
+endpoint, so the match is not filtered by owner; it is bound to the record's own owner
+through the identity hash.
+
+If the native session grew after the Git-bound capture, the new snapshot uploads as
+`workspace: none`. Inheriting the earlier binding was rejected: the new turns ran in a
+checkout nobody observed, which may have moved to other commits before it was deleted, and
+the locked rule is never to present an unobserved commit as proven historical state. Both
+snapshots then exist; `resolve` lists both (only the newer one labeled `NO REPOSITORY
+STATE`), and a transcript URL is ambiguous, so `pull`/`continue` require choosing a snapshot
+UUID: the Git-bound one for the exact-commit worktree, or the newer one for the full history
+in an empty scratch directory. CLI warnings, `show`/`resolve`/`list`/`pull` output, MCP records and the
+launch plan's first warning say `NO REPOSITORY STATE: ...; none of the original files are
+present`. Sessions with a valid Git binding keep the exact-commit fresh-worktree restore.
+
 A dirty recipient repo is safe because a **separate** worktree leaves its branch/files untouched.
 Source `dirty: true` needs a launch warning, not uncommitted content. Restore adapters never
 overwrite recipient sessions, files or checkouts, import source auth/config, or auto-launch.
 
 Plans are data, not execution or authorization. Display warnings and **require local
 confirmation** before launch/open. Native argv are exactly:
-`['claude','--resume',id,'--fork-session']`, `['codex','fork',id]`,
+`['claude','--resume',id,'--fork-session']`,
+`['<CODEX_HOME>/bin/codex','fork','--sandbox','workspace-write','--ask-for-approval','on-request','-c','approvals_reviewer="user"',id]`
+(the generated launcher of the plan's own normalized, non-root `CODEX_HOME`),
 `['grok','--resume',id,'--fork-session']`; adapters verify installed command/version semantics.
+The Codex flags are the recipient policy described above; any other Codex argv, including a
+bare `codex`, is refused.
 Only absolute isolated-state-directory overrides `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GROK_HOME`
 are permitted, never credentials or permission-bypass flags. Own-provider account setup must
 not be silently copied from the source or assumed to follow a home-directory override.
@@ -331,6 +741,6 @@ are operational work, never a plaintext escape hatch. Remains in-progress until 
   `crates/codegen/xai-grok-sampling-types/src/conversation.rs` (`ConversationItem`).
 - Daemon `daemons/code-telemetry/internal/sources/sources.go` and `internal/parser/parser.go`,
   commit `6465b3606d37cf80a52a48424ba728b7877dac32`: path/event context, **not native completeness proof**.
-- `src/neura/telemetry/redaction.py`: rejection predicate, never native-state redaction.
+- `src/neura/telemetry/redaction.py`: no longer used for native-state admission (2026-10-10).
 - `docs/projects/000-template/spec.md`, `docs/projects/CLAUDE.md`: required template/router.
 - [Parent workflow](https://app.devin.ai/sessions/af5e1356760b4ba9910fe7a7adb6d9e1).

@@ -23,6 +23,7 @@ import pytest
 from neura.sessions import cli, client, workbench_client
 from neura.sessions.capture import capture_fingerprint
 from neura.sessions.models import (
+    CODEX_RECIPIENT_POLICY,
     GitBinding,
     LaunchPlan,
     NativeArtifact,
@@ -304,7 +305,9 @@ def test_cli_resolve_prints_only_metadata(snapshot, monkeypatch, capsys):
         ["sessions", "resolve", f"https://neura.abhirupghosh.com/transcripts/{SID}"]
     )
     assert cli.run_sessions_command(args) == 0
-    assert json.loads(capsys.readouterr().out) == {"sessions": [record.model_dump(mode="json")]}
+    assert json.loads(capsys.readouterr().out) == {
+        "sessions": [{**record.model_dump(mode="json"), "labels": []}]
+    }
     connection.pull_snapshot.assert_not_called()
     connection.prepare_continuation.assert_not_called()
 
@@ -389,6 +392,7 @@ def response_for(record: SessionRecord, **fields: object) -> dict:
 def provider_module(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
     module = ModuleType("neura.sessions.providers")
     module.validate_provider_snapshot = Mock(side_effect=validate_snapshot)
+    module.import_native_snapshot = Mock(side_effect=AssertionError("restore not expected"))
     monkeypatch.setitem(sys.modules, module.__name__, module)
     return module
 
@@ -545,7 +549,7 @@ def test_canonical_upload_pull_and_prepare(
             body = record.model_dump(mode="json")
         elif request.url.path.endswith("/pull"):
             assert request.content == b""
-            body = response_for(record, snapshot=snapshot.model_dump(mode="json"))
+            body = response_for(record, transport=1, snapshot=snapshot.model_dump(mode="json"))
         elif request.url.path.endswith("/prepare"):
             body = response_for(
                 record,
@@ -566,7 +570,7 @@ def test_canonical_upload_pull_and_prepare(
     assert [(r.method, r.url.path) for r in requests] == [
         ("POST", "/api/employee/sessions/snapshots"),
         ("GET", f"/api/employee/sessions/{RID}"),
-        ("POST", f"/api/employee/sessions/{RID}/pull"),
+        ("POST", f"/api/employee/sessions/v2/{RID}/pull"),
         ("POST", f"/api/employee/sessions/{RID}/prepare"),
     ]
     assert provider_module.validate_provider_snapshot.call_count == 2
@@ -576,7 +580,7 @@ def test_corrupt_pull_rejected_before_local_import(
     snapshot: SessionSnapshot, provider_module: ModuleType
 ) -> None:
     record = record_for(snapshot)
-    payload = response_for(record, snapshot=snapshot.model_dump(mode="json"))
+    payload = response_for(record, transport=1, snapshot=snapshot.model_dump(mode="json"))
     payload["snapshot"]["artifacts"][0]["sha256"] = "f" * 64
     with (
         client.SessionClient(
@@ -627,7 +631,8 @@ def test_continue_confirmation_before_writes_or_subprocess(
     launch = Mock()
     monkeypatch.setattr(cli, "_prepare_local", prepare)
     monkeypatch.setattr(cli, "_launch", launch)
-    assert cli.run_sessions_command(parser().parse_args(["sessions", "continue", RID])) == 1
+    argv = ["sessions", "continue", RID, "--repo", "/fixture/repo", "--workspace", "/fixture/new"]
+    assert cli.run_sessions_command(parser().parse_args(argv)) == 1
     prepare.assert_not_called()
     launch.assert_not_called()
     api.prepare_continuation.assert_not_called()
@@ -657,7 +662,8 @@ def test_pull_does_not_launch(snapshot: SessionSnapshot, monkeypatch: pytest.Mon
     )
     launch = Mock()
     monkeypatch.setattr(cli, "_launch", launch)
-    assert cli.run_sessions_command(parser().parse_args(["sessions", "pull", RID])) == 0
+    argv = ["sessions", "pull", RID, "--repo", "/fixture/repo", "--workspace", "/fixture/new"]
+    assert cli.run_sessions_command(parser().parse_args(argv)) == 0
     launch.assert_not_called()
 
 
@@ -665,7 +671,7 @@ def test_pull_does_not_launch(snapshot: SessionSnapshot, monkeypatch: pytest.Mon
     "provider,argv,env_name",
     [
         ("claude", ("claude", "--resume", SID, "--fork-session"), "CLAUDE_CONFIG_DIR"),
-        ("codex", ("codex", "fork", SID), "CODEX_HOME"),
+        ("codex", ("<native>/bin/codex", "fork", *CODEX_RECIPIENT_POLICY, SID), "CODEX_HOME"),
         ("grok", ("grok", "--resume", SID, "--fork-session"), "GROK_HOME"),
     ],
 )
@@ -678,6 +684,7 @@ def test_only_contract_native_fork_argv_launches_with_local_environment(
     env_name: str,
 ) -> None:
     snapshot = snapshot.model_copy(update={"provider": provider})
+    argv = tuple(part.replace("<native>", str(tmp_path / "native")) for part in argv)
     plan = LaunchPlan(
         argv=argv,
         cwd=str(tmp_path),
@@ -698,7 +705,11 @@ def test_only_contract_native_fork_argv_launches_with_local_environment(
     assert env[env_name] == str(tmp_path / "native")
     assert not ({"NEURA_API_TOKEN", "OPENAI_API_KEY", "GIT_CONFIG_COUNT"} & env.keys())
     assert launch.call_args.kwargs["shell"] is False
-    check_version.assert_called_once_with(provider, env)
+    # The recipient check also enforces the source's recorded major.minor.
+    # Codex is version-checked through its launcher, the executable the plan runs.
+    check_version.assert_called_once_with(
+        provider, env, snapshot.provider_version, executable=argv[0]
+    )
 
 
 def test_exact_git_binding_and_new_native_home(
@@ -727,6 +738,36 @@ def test_exact_git_binding_and_new_native_home(
     provider_module.import_native_snapshot.assert_called_once_with(
         snapshot, provider_home=root, workspace=workspace
     )
+
+
+def test_codex_plan_must_run_through_the_new_homes_launcher(
+    snapshot: SessionSnapshot,
+    provider_module: ModuleType,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    snapshot = snapshot.model_copy(update={"provider": "codex"})
+    monkeypatch.setattr(cli, "validate_native_snapshot", lambda value: value)
+    workspace = tmp_path / "new-worktree"
+    root = tmp_path / "new-native"
+    args = argparse.Namespace(repo=tmp_path, workspace=workspace, native_root=root)
+    monkeypatch.setattr(cli, "prepare_worktree", Mock(return_value=workspace))
+
+    def plan(home: Path) -> LaunchPlan:
+        return LaunchPlan(
+            argv=(f"{home}/bin/codex", "fork", *CODEX_RECIPIENT_POLICY, SID),
+            cwd=str(workspace),
+            env={"CODEX_HOME": str(home)},
+            mode="fork",
+            warnings=("Untrusted history.",),
+            source_session_id=SID,
+        )
+
+    provider_module.import_native_snapshot = Mock(return_value=plan(root))
+    assert cli._prepare_local(snapshot, args).argv[0] == f"{root}/bin/codex"
+    provider_module.import_native_snapshot = Mock(return_value=plan(tmp_path / "elsewhere"))
+    with pytest.raises(SnapshotError):
+        cli._prepare_local(snapshot, args)
 
 
 def test_existing_and_symlink_native_destinations_rejected(tmp_path: Path) -> None:
@@ -804,7 +845,8 @@ def test_sync_watch_emits_one_counter_object_per_poll(
         def __init__(self, api, *, reuse_signatures):
             self.reuse_signatures = reuse_signatures
 
-        def poll(self, *, on_notice):
+        def poll(self, *, on_notice, raise_upgrade_required):
+            assert raise_upgrade_required is False
             return counters
 
     monkeypatch.setattr(cli, "NativePublisher", FakePublisher)
@@ -1113,9 +1155,9 @@ def test_version_preflight_is_bounded_and_uses_pure_provider_validator(
     monkeypatch.setattr(cli.subprocess, "Popen", popen)
     monkeypatch.setattr(cli.threading, "Timer", timer)
     env = {"HOME": "/fixture", "PATH": "/fixture/bin"}
-    cli._check_provider_version("claude", env)
+    cli._check_provider_version("claude", env, "2.1.300")
     provider_module.validate_provider_cli_version.assert_called_once_with(
-        "claude", "2.1.293 (Claude Code)\n"
+        "claude", "2.1.293 (Claude Code)\n", "2.1.300"
     )
     assert popen.call_args.args == (("claude", "--version"),)
     assert popen.call_args.kwargs["env"] == env
@@ -1157,7 +1199,10 @@ async def test_official_mcp_transport_has_only_own_bearer_and_verified_origin(
         assert session is rpc
     assert transport_calls == [("https://fixture.example.com/mcp/agent-workbench/", http)]
     options = http_constructor.call_args.kwargs
-    assert options["headers"] == {"Authorization": f"Bearer {FIXTURE_TOKEN}"}
+    assert options["headers"] == {
+        "Authorization": f"Bearer {FIXTURE_TOKEN}",
+        "Neura-Session-Wire": "2",
+    }
     assert options["verify"] and not options["follow_redirects"] and not options["trust_env"]
     rpc.initialize.assert_awaited_once()
 
@@ -1253,3 +1298,216 @@ def test_owner_hash_binds_native_bytes_and_owner(snapshot: SessionSnapshot) -> N
         }
     )
     assert original != client.owned_snapshot_id(OWNER, changed)
+
+
+# ---------------------------------------------------------------------------
+# Founder decisions 1 and 2: no repository state, recorded permission mode
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def no_repo(snapshot: SessionSnapshot) -> SessionSnapshot:
+    payload = snapshot.model_dump()
+    payload["git"] = None
+    payload["workspace"] = {"kind": "none", "reason": "not_a_repository", "source_cwd": "/src"}
+    payload["permission_mode"] = "bypassPermissions"
+    payload["tool_grants"] = {"tools": ["Bash(git:*)", "Read"], "truncated": False}
+    return SessionSnapshot.model_validate(payload)
+
+
+def _no_repo_plan(workspace: Path, root: Path) -> LaunchPlan:
+    return LaunchPlan(
+        argv=("claude", "--resume", SID, "--fork-session"),
+        cwd=str(workspace),
+        env={"CLAUDE_CONFIG_DIR": str(root)},
+        mode="fork",
+        warnings=("Untrusted history.",),
+        source_session_id=SID,
+    )
+
+
+def test_no_repository_session_prepares_a_scratch_directory_not_a_worktree(
+    no_repo: SessionSnapshot,
+    provider_module: ModuleType,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scratch = tmp_path / "scratch"
+    root = tmp_path / "new-native"
+    args = argparse.Namespace(repo=None, workspace=None, native_root=root, scratch_dir=scratch)
+    worktree = Mock()
+    monkeypatch.setattr(cli, "prepare_worktree", worktree)
+    provider_module.import_native_snapshot = Mock(return_value=_no_repo_plan(scratch, root))
+    assert cli._prepare_local(no_repo, args).cwd == str(scratch)
+    worktree.assert_not_called()
+    assert scratch.is_dir() and list(scratch.iterdir()) == []
+    assert (scratch.stat().st_mode & 0o777) == 0o700
+    provider_module.import_native_snapshot.assert_called_once_with(
+        no_repo, provider_home=root, workspace=scratch
+    )
+
+
+def test_no_repository_session_default_scratch_is_private_and_fresh(
+    no_repo: SessionSnapshot,
+    provider_module: ModuleType,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    (tmp_path / "home").mkdir(mode=0o700)
+    root = tmp_path / "new-native"
+    seen: list[Path] = []
+
+    def restore(snapshot, *, provider_home, workspace):
+        seen.append(workspace)
+        return _no_repo_plan(workspace, provider_home)
+
+    provider_module.import_native_snapshot = Mock(side_effect=restore)
+    for _ in range(2):
+        args = argparse.Namespace(repo=None, workspace=None, native_root=root, scratch_dir=None)
+        cli._prepare_local(no_repo, args)
+        root = tmp_path / "another-native"
+    assert len(set(seen)) == 2
+    assert all(path.parent == tmp_path / "home" / ".neura" / "native-scratch" for path in seen)
+
+
+@pytest.mark.parametrize(
+    ("repo", "workspace", "code"),
+    [(Path("/r"), None, "no_repository_state"), (None, Path("/w"), "no_repository_state")],
+)
+def test_no_repository_session_refuses_repository_arguments(
+    no_repo: SessionSnapshot,
+    provider_module: ModuleType,
+    tmp_path: Path,
+    repo,
+    workspace,
+    code: str,
+) -> None:
+    args = argparse.Namespace(
+        repo=repo, workspace=workspace, native_root=tmp_path / "n", scratch_dir=None
+    )
+    with pytest.raises(client.SessionClientError) as caught:
+        cli._prepare_local(no_repo, args)
+    assert caught.value.code == code
+
+
+def test_scratch_dir_is_refused_for_a_git_bound_session(
+    snapshot: SessionSnapshot, provider_module: ModuleType, tmp_path: Path
+) -> None:
+    args = argparse.Namespace(
+        repo=tmp_path, workspace=tmp_path / "w", native_root=tmp_path / "n", scratch_dir=tmp_path
+    )
+    with pytest.raises(client.SessionClientError) as caught:
+        cli._prepare_local(snapshot, args)
+    assert caught.value.code == "invalid_arguments"
+
+
+@pytest.mark.parametrize("existing", ["directory", "file"])
+def test_explicit_scratch_dir_must_be_new(
+    existing: str, no_repo: SessionSnapshot, provider_module: ModuleType, tmp_path: Path
+) -> None:
+    scratch = tmp_path / "taken"
+    if existing == "directory":
+        scratch.mkdir(mode=0o700)
+    else:
+        scratch.write_text("recipient state")
+    args = argparse.Namespace(
+        repo=None, workspace=None, native_root=tmp_path / "n", scratch_dir=scratch
+    )
+    with pytest.raises(SnapshotError) as caught:
+        cli._prepare_local(no_repo, args)
+    assert caught.value.code == "invalid_workspace"
+
+
+def test_show_and_pull_label_no_repository_state_and_permission_mode(
+    no_repo: SessionSnapshot, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    record = record_for(no_repo)
+    api = Mock()
+    api.__enter__ = Mock(return_value=api)
+    api.__exit__ = Mock(return_value=None)
+    api.show_session.return_value = record
+    api.pull_snapshot.return_value = no_repo
+    monkeypatch.setattr(cli, "SessionClient", Mock(return_value=api))
+    assert cli.run_sessions_command(parser().parse_args(["sessions", "show", RID])) == 0
+    shown = json.loads(capsys.readouterr().out)
+    assert shown["metadata"]["workspace"]["kind"] == "none"
+    assert shown["labels"][0].startswith("NO REPOSITORY STATE:")
+    assert "'bypassPermissions'" in shown["labels"][1]
+    assert shown["labels"][2].startswith("TOOL GRANTS:") and "Bash(git:*)" in shown["labels"][2]
+    assert shown["metadata"]["tool_grants"]["tools"] == ["Bash(git:*)", "Read"]
+    monkeypatch.setattr(
+        cli, "_prepare_local", Mock(return_value=_no_repo_plan(Path("/s"), Path("/n")))
+    )
+    assert cli.run_sessions_command(parser().parse_args(["sessions", "pull", RID])) == 0
+    output = capsys.readouterr()
+    pulled = json.loads(output.out)
+    assert pulled["repository_state"] == "none"
+    assert pulled["labels"] == shown["labels"]
+    assert "NO REPOSITORY STATE" in output.err and "bypassPermissions" in output.err
+    assert "TOOL GRANTS" in output.err
+
+
+def test_confirmation_prompt_shows_the_recorded_permission_mode(
+    no_repo: SessionSnapshot, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    prompts: list[str] = []
+    monkeypatch.setattr(sys, "stdin", Mock(isatty=Mock(return_value=True)))
+    monkeypatch.setattr("builtins.input", lambda prompt: prompts.append(prompt) or "yes")
+    cli._confirm(argparse.Namespace(yes=False), no_repo)
+    assert "PERMISSION MODE" in prompts[0] and "'bypassPermissions'" in prompts[0]
+    assert "NO REPOSITORY STATE" in prompts[0]
+    # Carried tool grants sit right after the permission mode, before the question.
+    assert prompts[0].index("PERMISSION MODE") < prompts[0].index("TOOL GRANTS: ")
+    assert "Bash(git:*), Read" in prompts[0]
+    assert prompts[0].rstrip().endswith("Type yes:")
+
+
+def test_pull_and_continue_accept_a_scratch_dir_flag() -> None:
+    args = parser().parse_args(["sessions", "continue", RID, "--scratch-dir", "/new/scratch"])
+    assert args.scratch_dir == Path("/new/scratch")
+
+
+@pytest.mark.parametrize(
+    ("no_repository", "argv", "code"),
+    [
+        (True, ["--repo", "/r"], "no_repository_state"),
+        (False, [], "invalid_arguments"),
+        (False, ["--repo", "/r", "--workspace", "/w", "--scratch-dir", "/s"], "invalid_arguments"),
+    ],
+)
+def test_wrong_destination_arguments_fail_before_pull_confirmation_or_audit(
+    snapshot: SessionSnapshot,
+    no_repo: SessionSnapshot,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture,
+    no_repository: bool,
+    argv: list[str],
+    code: str,
+) -> None:
+    api = Mock()
+    api.__enter__ = Mock(return_value=api)
+    api.__exit__ = Mock(return_value=None)
+    api.show_session.return_value = record_for(no_repo if no_repository else snapshot)
+    monkeypatch.setattr(cli, "SessionClient", Mock(return_value=api))
+    confirm = Mock()
+    monkeypatch.setattr(cli, "_confirm", confirm)
+    args = parser().parse_args(["sessions", "continue", RID, "--yes", *argv])
+    assert cli.run_sessions_command(args) == 1
+    api.pull_snapshot.assert_not_called()
+    api.prepare_continuation.assert_not_called()
+    confirm.assert_not_called()
+    assert client.SessionClientError(code).args[0] in capsys.readouterr().err
+
+
+def test_failed_restore_removes_only_the_scratch_directory_it_created(
+    no_repo: SessionSnapshot, provider_module: ModuleType, tmp_path: Path
+) -> None:
+    scratch = tmp_path / "scratch"
+    provider_module.import_native_snapshot = Mock(side_effect=SnapshotError("unsafe_path"))
+    args = argparse.Namespace(
+        repo=None, workspace=None, native_root=tmp_path / "n", scratch_dir=scratch
+    )
+    with pytest.raises(SnapshotError):
+        cli._prepare_local(no_repo, args)
+    assert not scratch.exists()

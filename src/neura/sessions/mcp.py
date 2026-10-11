@@ -1,4 +1,10 @@
-"""Native handoff tools for the existing employee workbench MCP surface."""
+"""Native handoff tools for the existing employee workbench MCP surface.
+
+Wire negotiation (``neura.sessions.wire``): an MCP client that does not send
+``Neura-Session-Wire: 2`` on its requests (every client built before the version-two
+transport) gets only records it can parse, with no ``labels`` key, and an explicit
+``client_upgrade_required``/``transport_upgrade_required`` code for anything else.
+"""
 
 from __future__ import annotations
 
@@ -10,10 +16,29 @@ from mcp.server.mcpserver import MCPServer
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
-from neura.server.mcp_auth import MCPToolError, authorize_write_or_raise
-from neura.sessions.models import employee_user_id
+from neura.server.mcp_auth import MCPToolError, authorize_write_or_raise, current_scope
+from neura.sessions.models import SessionRecord, employee_user_id
 from neura.sessions.security import SnapshotError
 from neura.sessions.service import SessionServiceError
+from neura.sessions.wire import CURRENT_WIRE, legacy_representable, scope_wire
+
+# Service methods whose output depends on the client's wire version.
+_WIRE_AWARE = frozenset({"list_sessions", "get_session", "pull", "prepare"})
+
+
+def _labelled(value: Any) -> Any:
+    """Add human labels (NO REPOSITORY STATE, recorded permission mode, TOOL GRANTS)
+    beside records."""
+    if isinstance(value, SessionRecord):
+        return {**jsonable_encoder(value), "labels": list(value.metadata.handoff_labels())}
+    if isinstance(value, dict):
+        result = dict(value)
+        if isinstance(result.get("sessions"), list):
+            result["sessions"] = [_labelled(item) for item in result["sessions"]]
+        if isinstance(result.get("record"), SessionRecord):
+            result["labels"] = list(result["record"].metadata.handoff_labels())
+        return result
+    return value
 
 
 def register_employee_session_tools(mcp: MCPServer, context: Callable[[], Any]) -> None:
@@ -32,7 +57,15 @@ def register_employee_session_tools(mcp: MCPServer, context: Callable[[], Any]) 
                         "message": "Session storage is unavailable.",
                     }
                 }
-            return jsonable_encoder(await getattr(service, method)(actor, *args, **kwargs))
+            wire = scope_wire(current_scope())
+            if method in _WIRE_AWARE:
+                kwargs = {**kwargs, "wire": wire}
+            result = await getattr(service, method)(actor, *args, **kwargs)
+            if wire < CURRENT_WIRE:
+                if not legacy_representable(result):
+                    raise SessionServiceError("client_upgrade_required")
+                return jsonable_encoder(result)
+            return jsonable_encoder(_labelled(result))
         except MCPToolError as exc:
             return exc.to_response()
         except (SessionServiceError, SnapshotError) as exc:

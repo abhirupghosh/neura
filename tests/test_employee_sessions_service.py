@@ -520,13 +520,11 @@ async def test_server_revalidates_untrusted_snapshot_envelope(service, mutation,
     service.repo.store.assert_not_called()
 
 
-async def test_credentials_rejected_not_redacted_and_error_safe(service):
-    # Synthetic detector fixture, not a real credential.
-    marker = "ghp_" + "X" * 36
-    with pytest.raises(SnapshotError) as exc:
-        await service.upload(OWNER, native_snapshot(content=marker))
-    assert exc.value.code == "secret_detected" and marker not in str(exc.value)
-    service.repo.store.assert_not_called()
+async def test_token_shaped_content_is_stored_unmodified(service):
+    # Founder decision 2026-10-10: no content secret scan; encryption + authz protect it.
+    marker = "ghp_" + "X" * 36  # Synthetic fixture, not a real credential.
+    await service.upload(OWNER, native_snapshot(content=marker))
+    service.repo.store.assert_called_once()
 
 
 @pytest.mark.parametrize(

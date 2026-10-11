@@ -20,6 +20,14 @@ from neura.ingest.event_processor import EventProcessor
 from neura.queue.jobs.comment_objective import process_comment_objective
 from neura.queue.jobs.evidence_transcode import process_evidence_transcode
 from neura.queue.jobs.gitnexus_nightly import run_gitnexus_nightly
+from neura.queue.jobs.native_session_cleanup import (
+    process_native_session_orphan_sweep,
+    process_native_session_upload_cleanup,
+)
+from neura.queue.jobs.native_session_finalize import (
+    FINALIZE_JOB_TIMEOUT_SEC,
+    process_native_session_finalize,
+)
 from neura.queue.jobs.productivity_rollup import (
     PRODUCTIVITY_JOB_TIMEOUT_SEC,
     process_productivity_rollup,
@@ -257,6 +265,24 @@ async def _on_startup(ctx: dict[str, Any]) -> None:
             logger.info("Worker DB repos initialised")
         except Exception:
             logger.warning("Worker DB repos unavailable", exc_info=True)
+    _report_native_session_readiness(settings, ctx)
+
+
+def _report_native_session_readiness(settings: Any, ctx: dict[str, Any]) -> None:
+    """The worker does not run the API bootstrap: finalize and cleanup jobs read the
+    key and R2 settings from this process's own environment via get_settings(). Check
+    them here, once, so a key missing from the worker service is an error event and a
+    /health component at startup, not a surprise inside the first finalize job.
+    Never raises: a worker must not crash-loop on this.
+    """
+    try:
+        from neura.sessions.readiness import report_native_session_readiness
+
+        report_native_session_readiness(
+            settings, process="worker", database_ready=ctx.get("db_pool") is not None
+        )
+    except Exception:
+        logger.warning("native_session.readiness.unavailable", exc_info=True)
 
 
 async def _on_shutdown(ctx: dict[str, Any]) -> None:
@@ -325,6 +351,15 @@ class WorkerSettings:
         process_evidence_github_comment,
         sweep_failed_github_comments,
         process_gitnexus_nightly,
+        process_native_session_upload_cleanup,
+        process_native_session_orphan_sweep,
+        # Enqueued by POST .../v2/uploads/<id>/finalize. One try: outcomes are
+        # recorded on the upload row and the owner's next request re-claims.
+        func(
+            process_native_session_finalize,
+            timeout=FINALIZE_JOB_TIMEOUT_SEC,
+            max_tries=1,
+        ),
     ]
     # Nightly telemetry rollups (NEURA-651). Two arq cron entries fire on
     # UTC daily schedules — 04:00 for parallelism, 04:30 for
@@ -441,6 +476,26 @@ class WorkerSettings:
             minute={0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55},
             run_at_startup=False,
             keep_result=300,
+        ),
+        # Native-session object reclamation (project 034): abandoned/failed uploads
+        # hourly at :22; aged orphans under employee-sessions/ daily at 03:52. Both
+        # are SKIP LOCKED / idempotent, gated by SESSION_OBJECT_CLEANUP_ENABLED.
+        cron(
+            process_native_session_upload_cleanup,
+            minute={22},
+            run_at_startup=False,
+            keep_result=300,
+            timeout=1800,
+            max_tries=1,
+        ),
+        cron(
+            process_native_session_orphan_sweep,
+            hour={3},
+            minute={52},
+            run_at_startup=False,
+            keep_result=300,
+            timeout=1800,
+            max_tries=1,
         ),
         cron(
             process_gitnexus_nightly,

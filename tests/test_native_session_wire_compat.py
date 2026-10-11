@@ -1,0 +1,675 @@
+"""Native-session wire negotiation: all four CLI/server version combinations.
+
+* old CLI (frozen 25a76608 models, no ``Neura-Session-Wire`` header) -> new server
+* new CLI (sends the header) -> new server
+* new CLI -> old server (no ``/v2`` routes, no response header)
+* old CLI -> old server (baseline: the shapes it was built for)
+
+The "new server" is the real router and EmployeeSessionService over an in-memory
+repository that mirrors the repository's wire-1 rules (the SQL itself is pinned in
+tests/test_employee_sessions_integration.py). The "old server" is a FastAPI app with
+only the version-one routes, so its 404s are FastAPI's own. Synthetic data only.
+"""
+
+from __future__ import annotations
+
+import base64
+import functools
+import hashlib
+import json
+from collections.abc import Iterator
+from datetime import UTC, datetime
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock, Mock
+from uuid import UUID, uuid4
+
+import httpx
+import pytest
+from cryptography.fernet import Fernet
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.testclient import TestClient
+
+from neura.server import api_employee_sessions as api
+from neura.server.api_auth import api_auth_dependency, rate_limit_dependency
+from neura.server.mcp_auth import SCOPE_KEY_AUTH, current_scope_var
+from neura.sessions import cli, client
+from neura.sessions.models import (
+    GitBinding,
+    NativeArtifact,
+    NoWorkspace,
+    SessionRecord,
+    SessionSnapshot,
+    ToolGrants,
+)
+from neura.sessions.repository import (
+    EmployeeSessionTransportError,
+    EmployeeSessionWireError,
+    ObjectState,
+)
+from neura.sessions.security import encrypt_snapshot
+from neura.sessions.service import EmployeeSessionService, SessionServiceError, _owned_snapshot_id
+from neura.sessions.wire import (
+    CURRENT_WIRE,
+    LEGACY_WIRE,
+    WIRE_HEADER,
+    legacy_compatible,
+    legacy_representable,
+    negotiate,
+    scope_wire,
+)
+from tests import _session_wire_v1 as v1
+
+OWNER = "NativeOwner_AbC0123456789"
+RECIPIENT = "NativeRecipient_ZyX987654"
+SID = "33333333-3333-4333-8333-333333333333"
+NOW = datetime(2026, 10, 7, tzinfo=UTC)
+BASE = "/api/employee/sessions"
+ORIGIN = "https://api.fixture.example.com"
+FIXTURE_TOKEN = "fixture-personal-token"
+GIT = GitBinding(
+    repo_url="https://github.com/example/sample.git",
+    commit_sha="a" * 40,
+    source_cwd="/synthetic/sample",
+    dirty=False,
+)
+
+
+def snapshot(*, permission_mode: str | None = None, **binding: Any) -> SessionSnapshot:
+    rows = [{"type": "user", "sessionId": SID, "message": {"role": "user", "content": "x"}}]
+    if permission_mode:
+        rows.insert(
+            0, {"type": "permission-mode", "sessionId": SID, "permissionMode": permission_mode}
+        )
+    data = b"".join((json.dumps(row) + "\n").encode() for row in rows)
+    return SessionSnapshot(
+        provider="claude",
+        external_session_id=SID,
+        provider_version="synthetic-v1",
+        captured_at=NOW,
+        complete=True,
+        source_hostname="synthetic-host",
+        source_active=False,
+        permission_mode=permission_mode,
+        artifacts=[
+            NativeArtifact(
+                path=f"projects/-synthetic-sample/{SID}.jsonl",
+                data_base64=base64.b64encode(data).decode("ascii"),
+                sha256=hashlib.sha256(data).hexdigest(),
+            )
+        ],
+        **(binding or {"git": GIT}),
+    )
+
+
+def record_of(value: SessionSnapshot, created: int) -> SessionRecord:
+    return SessionRecord(
+        id=uuid4(),
+        owner_user_id=OWNER,
+        snapshot_id=_owned_snapshot_id(OWNER, value),
+        metadata=value.metadata(),
+        created_at=NOW.replace(minute=created),
+    )
+
+
+class WireRepo:
+    """In-memory repository mirroring the wire-1 rules of the real SQL repository."""
+
+    def __init__(self, key: str) -> None:
+        self.rows: dict[UUID, tuple[SessionRecord, Any]] = {}
+        self.audit: list[tuple[str, str, UUID]] = []
+        self.key = key
+
+    def add_inline(self, value: SessionSnapshot, created: int) -> SessionRecord:
+        record = record_of(value, created)
+        self.rows[record.id] = (record, encrypt_snapshot(value, key=self.key))
+        return record
+
+    def add_object(self, value: SessionSnapshot, created: int) -> SessionRecord:
+        record = record_of(value, created)
+        self.rows[record.id] = (record, ObjectState(uuid4(), OWNER, b"wrapped", ()))
+        return record
+
+    async def is_verified_employee(self, actor: str, domain: str) -> bool:
+        return True
+
+    @staticmethod
+    def _legacy(record: SessionRecord, state: Any) -> None:
+        if isinstance(state, ObjectState):
+            raise EmployeeSessionTransportError
+        if not legacy_compatible(record.metadata):
+            raise EmployeeSessionWireError
+
+    async def list_records(self, *, limit: int, legacy_wire: bool = False, **_: Any):
+        rows = sorted(self.rows.values(), key=lambda row: row[0].created_at, reverse=True)
+        if legacy_wire:
+            rows = [
+                row
+                for row in rows
+                if not isinstance(row[1], ObjectState) and legacy_compatible(row[0].metadata)
+            ]
+        return [record for record, _ in rows[:limit]]
+
+    async def get(self, session_id: UUID, *, legacy_wire: bool = False):
+        found = self.rows.get(session_id)
+        if found is None:
+            return None
+        if legacy_wire:
+            self._legacy(*found)
+        return found[0]
+
+    async def access_snapshot(
+        self, actor, session_id, *, action, domain, accept_objects=False, legacy_wire=False
+    ):
+        found = self.rows.get(session_id)
+        if found is None:
+            return None
+        record, state = found
+        if isinstance(state, ObjectState) and not accept_objects and action == "pull":
+            raise EmployeeSessionTransportError
+        if legacy_wire:
+            self._legacy(record, state)
+        self.audit.append((action, actor, session_id))
+        return record, state
+
+
+@pytest.fixture
+def server() -> SimpleNamespace:
+    key = Fernet.generate_key().decode("ascii")
+    repo = WireRepo(key)
+    users = AsyncMock()
+    users.get_by_id.side_effect = lambda user_id: SimpleNamespace(
+        id=user_id, is_active=True, role="member", agent_slot=None, deleted_at=None
+    )
+    service = EmployeeSessionService(repo, users, key)  # type: ignore[arg-type]
+    records = SimpleNamespace(
+        legacy=repo.add_inline(snapshot(), 1),
+        no_repo=repo.add_inline(
+            snapshot(
+                workspace=NoWorkspace(
+                    kind="none", reason="cwd_missing", source_cwd="/synthetic/gone"
+                )
+            ),
+            2,
+        ),
+        bypass=repo.add_inline(snapshot(permission_mode="bypassPermissions"), 3),
+        objects=repo.add_object(snapshot(), 4),
+    )
+    app = FastAPI()
+    app.include_router(api.employee_sessions_router)
+    app.state.ctx = SimpleNamespace(employee_sessions_service=service)
+
+    async def auth(request: Request) -> str:
+        request.state.user = SimpleNamespace(id=RECIPIENT, is_active=True, auth_user_id=None)
+        request.state.identity_link_unverified = False
+        return RECIPIENT
+
+    app.dependency_overrides[api_auth_dependency] = auth
+    app.dependency_overrides[rate_limit_dependency] = lambda: None
+    return SimpleNamespace(app=app, http=TestClient(app), repo=repo, records=records)
+
+
+def old_server(records: list[dict[str, Any]]) -> FastAPI:
+    """The pre-version-two server: version-one routes only, no wire header."""
+    app = FastAPI()
+
+    @app.get(BASE)
+    async def listing() -> dict[str, Any]:
+        return {"sessions": records, "next_cursor": None}
+
+    @app.get(BASE + "/{session_id}")
+    async def show(session_id: str) -> dict[str, Any]:
+        for item in records:
+            if item["id"] == session_id:
+                return item
+        raise HTTPException(404, {"code": "not_found", "message": "Session snapshot not found."})
+
+    @app.post(BASE + "/{session_id}/pull")
+    async def pull(session_id: str) -> dict[str, Any]:
+        raise AssertionError("a wire-2 CLI never pulls through the version-one route")
+
+    return app
+
+
+def bridge(app: FastAPI, seen: list[httpx.Request] | None = None) -> httpx.MockTransport:
+    """Sync MockTransport forwarding SessionClient requests into an ASGI app."""
+    http = TestClient(app)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if seen is not None:
+            seen.append(request)
+        response = http.request(
+            request.method,
+            request.url.raw_path.decode("ascii"),
+            headers={key: value for key, value in request.headers.items() if key.lower() != "host"},
+            content=request.content,
+        )
+        return httpx.Response(
+            response.status_code, headers=response.headers, content=response.content
+        )
+
+    return httpx.MockTransport(handler)
+
+
+@pytest.fixture(autouse=True)
+def own_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("NEURA_API_TOKEN", FIXTURE_TOKEN)
+
+
+def new_client(app: FastAPI, seen: list[httpx.Request] | None = None) -> client.SessionClient:
+    return client.SessionClient(ORIGIN, transport=bridge(app, seen))
+
+
+# ---------------------------------------------------------------------------
+# Negotiation primitives
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "values,expected",
+    [
+        ([], LEGACY_WIRE),
+        (["1"], LEGACY_WIRE),
+        (["0"], LEGACY_WIRE),
+        (["2"], CURRENT_WIRE),
+        ([" 2 "], CURRENT_WIRE),
+        (["3"], CURRENT_WIRE),  # a newer client still gets what this server speaks
+        (["2", "2"], LEGACY_WIRE),  # repeated: ambiguous, never guess up
+        (["two"], LEGACY_WIRE),
+        (["-2"], LEGACY_WIRE),
+        (["²"], LEGACY_WIRE),  # Unicode digit
+        (["99999"], LEGACY_WIRE),
+    ],
+)
+def test_negotiation_only_guesses_down(values: list[str], expected: int) -> None:
+    assert negotiate(values) == expected
+
+
+def test_mcp_scope_wire_reads_request_headers() -> None:
+    assert scope_wire(None) == LEGACY_WIRE
+    assert scope_wire({SCOPE_KEY_AUTH: {}}) == LEGACY_WIRE  # synthetic scope, no headers
+    assert scope_wire({"headers": [(b"neura-session-wire", b"2")]}) == CURRENT_WIRE
+    assert scope_wire({"headers": [(b"Neura-Session-Wire", b"2")]}) == CURRENT_WIRE
+    assert scope_wire({"headers": [(b"x-other", b"2")]}) == LEGACY_WIRE
+
+
+def test_wire2_field_list_is_exactly_what_the_deployed_cli_lacks() -> None:
+    """Adding an optional metadata field (e.g. ``tool_grants``) without listing it in
+    WIRE2_METADATA_FIELDS would let it reach wire-1 clients: this pins the list."""
+    from neura.sessions.models import SnapshotMetadata
+    from neura.sessions.wire import WIRE2_METADATA_FIELDS
+
+    added = set(SnapshotMetadata.model_fields) - set(v1.SnapshotMetadata.model_fields)
+    assert added == set(WIRE2_METADATA_FIELDS)
+
+
+def test_legacy_representable_walks_payloads(server: SimpleNamespace) -> None:
+    legacy, no_repo = server.records.legacy, server.records.no_repo
+    assert legacy_representable({"sessions": [legacy], "next_cursor": None})
+    assert not legacy_representable({"sessions": [legacy, no_repo]})
+    assert not legacy_representable({"record": server.records.bypass, "provenance": {}})
+    assert not legacy_representable(snapshot(permission_mode="bypassPermissions"))
+    grants = ToolGrants(tools=("Skill(review)",), truncated=False)
+    assert not legacy_representable(
+        legacy.model_copy(
+            update={"metadata": legacy.metadata.model_copy(update={"tool_grants": grants})}
+        )
+    )
+
+
+# ---------------------------------------------------------------------------
+# 1. Old CLI (no header, frozen 25a76608 models) -> new server
+# ---------------------------------------------------------------------------
+
+
+def test_old_cli_list_gets_only_records_it_parses_with_identical_meaning(server) -> None:
+    response = server.http.get(BASE)
+    assert response.status_code == 200
+    body = response.json()
+    assert [item["id"] for item in body["sessions"]] == [str(server.records.legacy.id)]
+    for item in body["sessions"]:
+        parsed = v1.SessionRecord.model_validate(item)  # extra="forbid", Git required
+        assert parsed.model_dump(mode="json") == item
+    for field in ("workspace", "permission_mode", "labels"):
+        assert field not in response.text
+
+
+@pytest.mark.parametrize(
+    "name,code",
+    [
+        ("no_repo", "client_upgrade_required"),
+        ("bypass", "client_upgrade_required"),
+        ("objects", "transport_upgrade_required"),
+    ],
+)
+@pytest.mark.parametrize("route", ["show", "pull", "prepare"])
+def test_old_cli_by_id_gets_an_explicit_upgrade_code_and_no_audit(server, name, code, route):
+    record = getattr(server.records, name)
+    path = f"{BASE}/{record.id}" + ("" if route == "show" else f"/{route}")
+    response = server.http.get(path) if route == "show" else server.http.post(path)
+    assert response.status_code == 409
+    assert response.json()["detail"]["code"] == code
+    assert "permission" not in response.json()["detail"]["code"]
+    for field in ("workspace", "permission_mode", "bypassPermissions", "/synthetic/gone"):
+        assert field not in response.text
+    assert server.repo.audit == []
+
+
+def test_old_cli_still_shows_pulls_and_prepares_records_it_understands(server) -> None:
+    record = server.records.legacy
+    shown = server.http.get(f"{BASE}/{record.id}")
+    assert v1.SessionRecord.model_validate(shown.json()).id == record.id
+    pulled = server.http.post(f"{BASE}/{record.id}/pull")
+    assert pulled.status_code == 200, pulled.text
+    v1.SessionRecord.model_validate(pulled.json()["record"])
+    assert v1.SessionSnapshot.model_validate(pulled.json()["snapshot"]).git is not None
+    prepared = server.http.post(f"{BASE}/{record.id}/prepare")
+    assert prepared.status_code == 200 and prepared.json()["mode"] == "fork"
+    v1.SessionRecord.model_validate(prepared.json()["record"])
+    assert [action for action, *_ in server.repo.audit] == ["pull", "prepare"]
+
+
+@pytest.mark.parametrize("header", [{}, {WIRE_HEADER: "1"}, {WIRE_HEADER: "nonsense"}])
+def test_every_response_is_stamped_so_new_clients_can_detect_this_server(server, header):
+    missing = server.http.get(f"{BASE}/{uuid4()}", headers=header)
+    assert missing.status_code == 404 and missing.headers[WIRE_HEADER] == "2"
+    upgrade = server.http.get(f"{BASE}/{server.records.no_repo.id}", headers=header)
+    assert upgrade.status_code == 409 and upgrade.headers[WIRE_HEADER] == "2"
+    listing = server.http.get(BASE, headers=header)
+    assert listing.status_code == 200 and listing.headers[WIRE_HEADER] == "2"
+    bad_filter = server.http.get(BASE + "?unexpected=1", headers=header)
+    assert bad_filter.status_code == 422 and bad_filter.headers[WIRE_HEADER] == "2"
+    v2_missing = server.http.post(f"{BASE}/v2/{uuid4()}/artifacts/x/download", headers=header)
+    assert v2_missing.status_code == 404 and v2_missing.headers[WIRE_HEADER] == "2"
+
+
+def test_auth_failures_are_stamped_too(server, monkeypatch) -> None:
+    async def anonymous(request: Request) -> str:
+        raise HTTPException(401, "Bearer token required.")
+
+    server.app.dependency_overrides[api_auth_dependency] = anonymous
+    response = server.http.get(BASE)
+    assert response.status_code == 401 and response.headers[WIRE_HEADER] == "2"
+
+
+def test_boundary_guard_never_sends_a_legacy_client_new_fields(monkeypatch) -> None:
+    """Even if a service path forgot the wire check, the REST boundary refuses."""
+    leaked = SessionRecord(
+        id=uuid4(),
+        owner_user_id=OWNER,
+        snapshot_id="a" * 64,
+        created_at=NOW,
+        metadata=snapshot(
+            workspace=NoWorkspace(kind="none", reason="no_commits", source_cwd="/synthetic/x")
+        ).metadata(),
+    )
+    service = AsyncMock()
+    service.get_session.return_value = leaked
+    service.list_sessions.return_value = {"sessions": [leaked], "next_cursor": None}
+    app = FastAPI()
+    app.include_router(api.employee_sessions_router)
+    app.state.ctx = SimpleNamespace(employee_sessions_service=service)
+
+    async def auth(request: Request) -> str:
+        request.state.user = SimpleNamespace(id=RECIPIENT, is_active=True, auth_user_id=None)
+        request.state.identity_link_unverified = False
+        return RECIPIENT
+
+    app.dependency_overrides[api_auth_dependency] = auth
+    app.dependency_overrides[rate_limit_dependency] = lambda: None
+    http = TestClient(app)
+    for response in (http.get(BASE), http.get(f"{BASE}/{leaked.id}")):
+        assert response.status_code == 409
+        assert response.json()["detail"]["code"] == "client_upgrade_required"
+        assert "workspace" not in response.text
+    wire2 = http.get(f"{BASE}/{leaked.id}", headers={WIRE_HEADER: "2"})
+    assert wire2.status_code == 200 and wire2.json()["metadata"]["workspace"]["kind"] == "none"
+
+
+# ---------------------------------------------------------------------------
+# 2. New CLI (sends the header) -> new server
+# ---------------------------------------------------------------------------
+
+
+def test_new_cli_sends_the_header_and_sees_every_record(server) -> None:
+    seen: list[httpx.Request] = []
+    with new_client(server.app, seen) as connection:
+        page = connection.list_sessions(limit=10)
+        by_id = {record.id: record for record in page["sessions"]}
+        assert set(by_id) == {r.id for r in vars(server.records).values()}
+        assert by_id[server.records.no_repo.id].metadata.workspace is not None
+        assert by_id[server.records.bypass.id].metadata.permission_mode == "bypassPermissions"
+        shown = connection.show_session(str(server.records.no_repo.id))
+        assert shown == server.records.no_repo
+        connection.prepare_continuation(server.records.objects)  # object rows prepare
+    assert seen and all(request.headers[WIRE_HEADER] == "2" for request in seen)
+
+
+def test_new_cli_missing_session_on_new_server_is_not_found_not_upgrade(server) -> None:
+    missing = server.records.legacy.model_copy(update={"id": uuid4()})
+    with new_client(server.app) as connection:
+        with pytest.raises(client.SessionClientError) as caught:
+            connection.show_session(str(missing.id))
+        assert caught.value.code == "not_found"
+        with pytest.raises(client.SessionClientError) as caught:
+            connection.pull_snapshot(missing)  # a /v2 path, stamped 404
+        assert caught.value.code == "not_found"
+
+
+# ---------------------------------------------------------------------------
+# 3. New CLI -> old server (no /v2 routes, no response header)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def legacy_payloads(server) -> list[dict[str, Any]]:
+    return [json.loads(server.records.legacy.model_dump_json())]
+
+
+def test_new_cli_reads_an_old_server_and_names_the_missing_upgrade(legacy_payloads) -> None:
+    app = old_server(legacy_payloads)
+    record_id = legacy_payloads[0]["id"]
+    with client.SessionClient(ORIGIN, transport=bridge(app)) as connection:
+        page = connection.list_sessions()
+        assert [str(record.id) for record in page["sessions"]] == [record_id]
+        record = connection.show_session(record_id)
+        with pytest.raises(client.SessionClientError) as caught:
+            connection.pull_snapshot(record)
+        assert caught.value.code == "server_upgrade_required"
+        with pytest.raises(client.SessionClientError) as caught:
+            connection._request("POST", f"{client.SESSION_PATH}/v2/uploads", body={})
+        assert caught.value.code == "server_upgrade_required"
+        with pytest.raises(client.SessionClientError) as caught:
+            connection.show_session(str(uuid4()))  # a real missing session stays not_found
+        assert caught.value.code == "not_found"
+
+
+def _parser():
+    import argparse
+
+    root = argparse.ArgumentParser()
+    commands = root.add_subparsers(dest="command", required=True)
+    cli.register_sessions_parser(commands)
+    return root
+
+
+def test_new_cli_pull_against_old_server_prints_a_clear_error_not_a_traceback(
+    legacy_payloads, monkeypatch, capsys
+) -> None:
+    app = old_server(legacy_payloads)
+    monkeypatch.setattr(
+        cli, "SessionClient", functools.partial(client.SessionClient, transport=bridge(app))
+    )
+    args = _parser().parse_args(
+        [
+            "sessions",
+            "pull",
+            legacy_payloads[0]["id"],
+            "--api-url",
+            ORIGIN,
+            "--repo",
+            "/fixture",
+            "--workspace",
+            "/fixture-new",
+        ]
+    )
+    assert cli.run_sessions_command(args) == 1
+    err = capsys.readouterr().err
+    assert err.startswith("error: The Neura server has not been upgraded")
+    assert "Traceback" not in err
+
+
+def test_new_cli_backfill_against_old_server_stops_with_the_reason(monkeypatch, capsys) -> None:
+    import argparse
+
+    from neura.sessions import publication
+
+    def captured() -> SimpleNamespace:
+        # Git-bound captures: the no-repository dedupe lookup never runs for them.
+        return SimpleNamespace(workspace=None, provider="claude")
+
+    class Scan:
+        def __init__(self) -> None:
+            self.offers = [SimpleNamespace(snapshot=captured()) for _ in range(2)]
+
+        def _next_offer(self):
+            return self.offers.pop(0) if self.offers else None
+
+        def _abandon(self, offer) -> None:
+            pass
+
+        def _acknowledge(self, offer) -> None:
+            pass
+
+        def close(self) -> None:
+            pass
+
+    def scan(_self, **_options) -> Scan:
+        monkeypatch.setattr(
+            publication, "capture_fingerprint", Mock(side_effect=["d" * 64, "e" * 64])
+        )
+        return Scan()
+
+    monkeypatch.setattr(publication._NativeCapture, "_scan", scan)
+    api_client = Mock()
+    api_client.upload_snapshot.side_effect = client.SessionClientError("server_upgrade_required")
+    with pytest.raises(client.SessionClientError) as caught:
+        cli._sync(api_client, argparse.Namespace(sessions_command="backfill"))
+    assert caught.value.code == "server_upgrade_required"
+    assert api_client.upload_snapshot.call_count == 1  # no point trying the rest
+    api_client.find_repository_capture.assert_not_called()
+    # A watching daemon keeps running (the server may be upgraded later) and says why.
+    monkeypatch.setattr(cli.time, "sleep", Mock(side_effect=KeyboardInterrupt))
+    with pytest.raises(KeyboardInterrupt):
+        cli._sync(api_client, argparse.Namespace(sessions_command="sync", watch=True, interval=30))
+    output = capsys.readouterr()
+    assert json.loads(output.out.splitlines()[-1])["failed"] == 1
+    assert api_client.upload_snapshot.call_count == 2
+    assert "has not been upgraded" in output.err
+
+
+# ---------------------------------------------------------------------------
+# 4. Old CLI -> old server (baseline) and identity stability
+# ---------------------------------------------------------------------------
+
+
+def test_old_cli_against_old_server_baseline(legacy_payloads) -> None:
+    http = TestClient(old_server(legacy_payloads))
+    listing = http.get(BASE)
+    assert WIRE_HEADER not in listing.headers
+    for item in listing.json()["sessions"]:
+        assert v1.SessionRecord.model_validate(item).model_dump(mode="json") == item
+
+
+def test_legacy_records_dump_identically_under_both_model_versions(server) -> None:
+    """Records without the new fields are byte-identical on both wires, so their
+    stored snapshot identities and the old CLI's integrity checks are unchanged."""
+    record = server.records.legacy
+    assert v1.SessionRecord.model_validate_json(record.model_dump_json()).model_dump_json() == (
+        record.model_dump_json()
+    )
+    value = snapshot()
+    old = v1.SessionSnapshot.model_validate(value.model_dump(mode="json"))
+    assert old.model_dump(mode="json") == value.model_dump(mode="json")
+
+
+# ---------------------------------------------------------------------------
+# MCP: the same negotiation from request headers
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def mcp_surface(monkeypatch, server):
+    from neura.workbench import workbench_mcp
+
+    service = SimpleNamespace(
+        list_sessions=AsyncMock(
+            return_value={"sessions": [server.records.legacy], "next_cursor": None}
+        ),
+        get_session=AsyncMock(return_value=server.records.no_repo),
+        pull=AsyncMock(return_value={"synthetic": "pull"}),
+        prepare=AsyncMock(return_value={"synthetic": "prepare"}),
+        upload=AsyncMock(return_value=server.records.no_repo),
+    )
+    monkeypatch.setattr(
+        workbench_mcp, "_app_ctx", lambda: SimpleNamespace(employee_sessions_service=service)
+    )
+    return workbench_mcp._build_mcp(), service
+
+
+def _scope(headers: list[tuple[bytes, bytes]]) -> Iterator[None]:
+    return current_scope_var.set(
+        {
+            "type": "http",
+            "headers": headers,
+            SCOPE_KEY_AUTH: {"kind": "user", "user_id": RECIPIENT, "email": "e@abhirupghosh.com"},
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    "headers,wire", [([], LEGACY_WIRE), ([(b"neura-session-wire", b"2")], CURRENT_WIRE)]
+)
+async def test_mcp_tools_negotiate_from_request_headers(mcp_surface, headers, wire) -> None:
+    mcp, service = mcp_surface
+    token = _scope(headers)
+    try:
+        listed = await mcp._tool_manager.get_tool("list_native_sessions").fn()
+        assert service.list_sessions.call_args.kwargs["wire"] == wire
+        assert ("labels" in listed["sessions"][0]) is (wire == CURRENT_WIRE)
+        shown = await mcp._tool_manager.get_tool("get_native_session").fn(session_id="x")
+        assert service.get_session.call_args.kwargs["wire"] == wire
+        published = await mcp._tool_manager.get_tool("publish_native_snapshot").fn(snapshot={})
+        assert "wire" not in service.upload.call_args.kwargs
+    finally:
+        current_scope_var.reset(token)
+    if wire == LEGACY_WIRE:
+        # The guard refuses rather than handing an old client a workspace record.
+        for result in (shown, published):
+            assert result["error"]["code"] == "client_upgrade_required"
+            assert "workspace" not in json.dumps(result)
+    else:
+        assert shown["metadata"]["workspace"]["kind"] == "none"
+        assert shown["labels"][0].startswith("NO REPOSITORY STATE:")
+
+
+async def test_mcp_service_codes_reach_legacy_clients(mcp_surface) -> None:
+    mcp, service = mcp_surface
+    service.pull.side_effect = SessionServiceError("client_upgrade_required")
+    token = _scope([])
+    try:
+        result = await mcp._tool_manager.get_tool("pull_native_session").fn(session_id="x")
+    finally:
+        current_scope_var.reset(token)
+    assert result["error"]["code"] == "client_upgrade_required"
+    assert "upgrade the Neura CLI" in result["error"]["message"]
+
+
+def test_installer_probe_still_sees_405_on_the_upload_route(server) -> None:
+    """code-telemetry#17's installer GETs /v2/uploads without a token and needs 405."""
+
+    async def anonymous(request: Request) -> str:
+        raise HTTPException(401, "Bearer token required.")
+
+    server.app.dependency_overrides[api_auth_dependency] = anonymous
+    assert server.http.get(f"{BASE}/v2/uploads").status_code == 405

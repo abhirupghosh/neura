@@ -3,6 +3,9 @@
 ``sessions publish`` and ``backfill`` capture all available complete local native
 sessions. ``sync --watch`` periodically does the same and emits only counters.
 ``pull ID`` imports into NEW native state/workspace destinations, without launch.
+Sessions captured without a usable Git repository carry no repository state: they
+restore into a NEW empty private scratch directory (``--scratch-dir`` or a default
+under ~/.neura/native-scratch), never a worktree, labeled NO REPOSITORY STATE.
 ``continue ID --yes`` warns and confirms before native continuation under your own
 provider account in the isolated home. Source credentials/configuration never move.
 Claude/Codex/Grok require validated independent native forks; Devin is explicitly
@@ -12,6 +15,7 @@ SAME-HOSTED-SESSION, not an independent fork. Missing adapters fail closed.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import importlib
 import json
 import os
@@ -28,17 +32,20 @@ from neura.sessions.client import (
     SessionClient,
     SessionClientError,
     quiet_transport_logs,
+    validate_native_files,
     validate_native_snapshot,
 )
-from neura.sessions.models import LaunchPlan, SessionSnapshot
+from neura.sessions.models import LaunchPlan, SessionSnapshot, codex_launcher_path
 from neura.sessions.publication import (
+    AlreadyCapturedNotice,
     CaptureGapNotice,
     CaptureLimitNotice,
     NativePublisher,
+    ServerUpgradeRequiredNotice,
     UploadFailedNotice,
 )
 from neura.sessions.security import SnapshotError
-from neura.sessions.workspace import prepare_worktree
+from neura.sessions.workspace import prepare_scratch_directory, prepare_worktree
 
 _LOCAL_ENV = {"HOME", "PATH", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "TMPDIR", "USER", "LOGNAME"}
 _WARNING = (
@@ -93,6 +100,11 @@ def register_sessions_parser(subparsers: Any) -> None:
         command.add_argument(
             "--native-root", type=Path, help="New absolute isolated native-state root"
         )
+        command.add_argument(
+            "--scratch-dir",
+            type=Path,
+            help="New absolute empty directory for a session with NO REPOSITORY STATE",
+        )
         if name == "continue":
             command.add_argument("--yes", action="store_true", help="Confirm launch after warning")
         parsers.append(command)
@@ -125,7 +137,26 @@ def _capability(module: str, name: str) -> Callable[..., Any]:
         raise SessionClientError("capability_unavailable") from None
 
 
-def _warn(snapshot: SessionSnapshot) -> None:
+def _metadata(snapshot: Any) -> Any:
+    """Inline snapshots carry metadata directly; spooled (version-two) ones in .manifest."""
+    return getattr(snapshot, "manifest", snapshot)
+
+
+def _labels(metadata: Any) -> list[str]:
+    labels = getattr(metadata, "handoff_labels", None)
+    return list(labels()) if callable(labels) else []
+
+
+def _record_json(record: Any) -> dict[str, Any]:
+    """Record metadata plus the human labels (NO REPOSITORY STATE, permission mode,
+    TOOL GRANTS)."""
+    return {**record.model_dump(mode="json"), "labels": _labels(record.metadata)}
+
+
+def _warn(snapshot: Any) -> None:
+    snapshot = _metadata(snapshot)
+    for label in _labels(snapshot):
+        print(label, file=sys.stderr)
     print(_WARNING, file=sys.stderr)
     if snapshot.provider == "devin":
         print(
@@ -138,12 +169,15 @@ def _warn(snapshot: SessionSnapshot) -> None:
         print("Snapshot reports omissions; inspect metadata before continuing.", file=sys.stderr)
 
 
-def _confirm(args: argparse.Namespace) -> None:
+def _confirm(args: argparse.Namespace, snapshot: Any = None) -> None:
     if getattr(args, "yes", False):
         return
     if sys.stdin.isatty():
+        labels = _labels(_metadata(snapshot)) if snapshot is not None else []
+        prompt = "".join(f"{label}\n" for label in labels)
+        prompt += "Continue under your own provider account? Type yes: "
         try:
-            if input("Continue under your own provider account? Type yes: ").strip() == "yes":
+            if input(prompt).strip() == "yes":
                 return
         except EOFError:
             pass
@@ -160,17 +194,56 @@ def _native_destination(path: Path | None) -> Path:
     return path
 
 
-def _prepare_local(snapshot: SessionSnapshot, args: argparse.Namespace) -> LaunchPlan:
-    snapshot = validate_native_snapshot(snapshot)
-    importer = _capability("neura.sessions.providers", "import_native_snapshot")
-    if snapshot.provider == "devin":
-        plan = importer(snapshot, workspace=Path.cwd())
+def _check_arguments(metadata: Any, args: argparse.Namespace) -> None:
+    """Refuse a wrong destination combination before any audited pull or confirmation."""
+    scratch = getattr(args, "scratch_dir", None)
+    if metadata.provider == "devin":
+        return
+    if metadata.workspace is not None:
+        if args.repo is not None or args.workspace is not None:
+            raise SessionClientError("no_repository_state")
+    elif args.repo is None or args.workspace is None or scratch is not None:
+        raise SessionClientError("invalid_arguments")
+
+
+def _prepare_local(snapshot: Any, args: argparse.Namespace) -> LaunchPlan:
+    if isinstance(snapshot, SessionSnapshot):
+        snapshot = validate_native_snapshot(snapshot)
+        importer = _capability("neura.sessions.providers", "import_native_snapshot")
+
+        def restore(**options: Any) -> Any:
+            return importer(snapshot, **options)
+
     else:
-        if args.repo is None or args.workspace is None or snapshot.git is None:
+        files = snapshot.files
+        validate_native_files(snapshot.manifest, files)
+        importer = _capability("neura.sessions.providers", "import_native_files")
+        manifest = snapshot.manifest
+
+        def restore(**options: Any) -> Any:
+            return importer(manifest, files, **options)
+
+        snapshot = manifest
+    _check_arguments(snapshot, args)
+    if snapshot.provider == "devin":
+        plan = restore(workspace=Path.cwd())
+    elif snapshot.workspace is not None:
+        # No repository state: never a worktree, only a NEW empty private directory.
+        root = _native_destination(args.native_root)
+        workspace = prepare_scratch_directory(getattr(args, "scratch_dir", None))
+        try:
+            plan = restore(provider_home=root, workspace=workspace)
+        except BaseException:
+            # Only the directory this command just created, and only while empty.
+            with contextlib.suppress(OSError):
+                os.rmdir(workspace)
+            raise
+    else:
+        if snapshot.git is None:
             raise SessionClientError("invalid_arguments")
         root = _native_destination(args.native_root)
         workspace = prepare_worktree(args.repo, args.workspace, snapshot.git)
-        plan = importer(snapshot, provider_home=root, workspace=workspace)
+        plan = restore(provider_home=root, workspace=workspace)
     try:
         plan = LaunchPlan.model_validate(plan.model_dump())
     except (ValueError, AttributeError):
@@ -182,7 +255,8 @@ def _prepare_local(snapshot: SessionSnapshot, args: argparse.Namespace) -> Launc
             raise SnapshotError("unsafe_state")
     elif (
         plan.mode != "fork"
-        or plan.argv[0] != snapshot.provider
+        or plan.argv[0]
+        != (codex_launcher_path(str(root)) if snapshot.provider == "codex" else snapshot.provider)
         or plan.cwd != str(workspace)
         or plan.env
         != {
@@ -195,7 +269,8 @@ def _prepare_local(snapshot: SessionSnapshot, args: argparse.Namespace) -> Launc
     return plan
 
 
-def _launch(snapshot: SessionSnapshot, plan: LaunchPlan, *, confirmed: bool = False) -> int:
+def _launch(snapshot: Any, plan: LaunchPlan, *, confirmed: bool = False) -> int:
+    snapshot = _metadata(snapshot)
     if not confirmed:
         raise SessionClientError("confirmation_required")
     environment = {name: value for name, value in os.environ.items() if name in _LOCAL_ENV}
@@ -208,18 +283,28 @@ def _launch(snapshot: SessionSnapshot, plan: LaunchPlan, *, confirmed: bool = Fa
         argv = plan.argv
         cwd = plan.cwd
         environment.update(plan.env)
-        _check_provider_version(snapshot.provider, environment)
+        # Codex is checked through its launcher: the same executable the plan runs.
+        _check_provider_version(
+            snapshot.provider, environment, snapshot.provider_version, executable=argv[0]
+        )
     try:
         return subprocess.run(argv, cwd=cwd, env=environment, shell=False, check=False).returncode
     except (OSError, subprocess.SubprocessError):
         raise SessionClientError("launch_failed") from None
 
 
-def _check_provider_version(provider: str, environment: dict[str, str]) -> None:
+def _check_provider_version(
+    provider: str,
+    environment: dict[str, str],
+    source_version: str | None = None,
+    *,
+    executable: str | None = None,
+) -> None:
+    """Installed CLI must meet the provider floor and the source's major.minor."""
     validator = _capability("neura.sessions.providers", "validate_provider_cli_version")
     try:
         with subprocess.Popen(
-            (provider, "--version"),
+            (executable or provider, "--version"),
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             env=environment,
@@ -234,8 +319,12 @@ def _check_provider_version(provider: str, environment: dict[str, str]) -> None:
                 if len(output) > 1024:
                     raise SnapshotError("unsupported_schema")
                 if process.wait(timeout=1.0) != 0:
+                    if executable is not None and executable != provider:
+                        # The Codex launcher refuses (exit 2) when no real codex is on
+                        # PATH: a launch problem, not an unsupported provider version.
+                        raise SessionClientError("launch_failed")
                     raise SnapshotError("unsupported_schema")
-                validator(provider, output.decode("utf-8"))
+                validator(provider, output.decode("utf-8"), source_version)
             finally:
                 timer.cancel()
                 if process.poll() is None:
@@ -246,6 +335,11 @@ def _check_provider_version(provider: str, environment: dict[str, str]) -> None:
 
 
 def _render_publication_notice(notice: Any, *, watch: bool) -> None:
+    if isinstance(notice, ServerUpgradeRequiredNotice):
+        # Only a watcher sees this notice (a one-shot run raises instead): say why once,
+        # with the constant client message, and keep running for a later server upgrade.
+        print(f"error: {notice.message}", file=sys.stderr)
+        return
     if watch:
         return
     if isinstance(notice, CaptureGapNotice):
@@ -264,6 +358,12 @@ def _render_publication_notice(notice: Any, *, watch: bool) -> None:
         ):
             code = "capture_gap"
         print(f"{provider}: {code} (native bytes omitted).", file=sys.stderr)
+    elif isinstance(notice, AlreadyCapturedNotice):
+        provider = notice.provider if notice.provider in {"claude", "codex", "grok"} else "unknown"
+        print(
+            f"{provider}: already_captured_with_repository (native bytes omitted).",
+            file=sys.stderr,
+        )
     elif isinstance(notice, UploadFailedNotice):
         print("upload_failed: rejected or unavailable; native bytes omitted.", file=sys.stderr)
     elif isinstance(notice, CaptureLimitNotice):
@@ -280,7 +380,8 @@ def _sync(client: SessionClient, args: argparse.Namespace) -> int:
         _render_publication_notice(notice, watch=watch)
 
     while True:
-        counters = publisher.poll(on_notice=on_notice)
+        # A one-shot run stops on server_upgrade_required and reports it as its error.
+        counters = publisher.poll(on_notice=on_notice, raise_upgrade_required=not watch)
         print(json.dumps(counters, separators=(",", ":")), flush=True)
         if not watch:
             return 1 if counters["failed"] else 0
@@ -296,9 +397,7 @@ def run_sessions_command(args: argparse.Namespace) -> int:
             command = args.sessions_command
             if command == "resolve":
                 records = client.resolve_reference(args.reference)
-                print(
-                    json.dumps({"sessions": [record.model_dump(mode="json") for record in records]})
-                )
+                print(json.dumps({"sessions": [_record_json(record) for record in records]}))
                 return 0
             if command == "list":
                 page = client.list_sessions(
@@ -309,11 +408,11 @@ def run_sessions_command(args: argparse.Namespace) -> int:
                     limit=args.limit,
                     cursor=args.cursor,
                 )
-                page["sessions"] = [record.model_dump(mode="json") for record in page["sessions"]]
+                page["sessions"] = [_record_json(record) for record in page["sessions"]]
                 print(json.dumps(page))
                 return 0
             if command == "show":
-                print(client.show_session(args.session_id).model_dump_json())
+                print(json.dumps(_record_json(client.show_session(args.session_id))))
                 return 0
             if command in {"publish", "backfill", "sync"}:
                 return _sync(client, args)
@@ -326,12 +425,19 @@ def run_sessions_command(args: argparse.Namespace) -> int:
                 record = records[0]
             else:
                 record = client.show_session(args.session_id)
+            _check_arguments(record.metadata, args)
             snapshot = client.pull_snapshot(record)
-            _warn(snapshot)
-            if command == "continue":
-                _confirm(args)
-            client.prepare_continuation(record)
-            plan = _prepare_local(snapshot, args)
+            try:
+                _warn(snapshot)
+                if command == "continue":
+                    _confirm(args, snapshot)
+                client.prepare_continuation(record)
+                plan = _prepare_local(snapshot, args)
+            finally:
+                # Restored native files were copied into the new isolated home.
+                close = getattr(snapshot, "close", None)
+                if callable(close):
+                    close()
             if command == "pull":
                 print(
                     json.dumps(
@@ -340,6 +446,12 @@ def run_sessions_command(args: argparse.Namespace) -> int:
                             "mode": plan.mode,
                             "prepared": True,
                             "workspace": plan.cwd,
+                            "repository_state": (
+                                "none" if _metadata(snapshot).workspace is not None else "git"
+                            )
+                            if plan.mode == "fork"
+                            else None,
+                            "labels": _labels(_metadata(snapshot)),
                             "native_home": plan.env,
                             "launch_argv": plan.argv,
                             "requires_local_confirmation": True,

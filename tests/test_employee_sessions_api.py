@@ -86,15 +86,16 @@ def test_discovery_get_pull_prepare_shapes_and_service_subject(service, monkeypa
     http = client(service, monkeypatch)
     response = http.get(BASE, params={"provider": "devin", "owner_user_id": ACTOR, "limit": 2})
     assert response.status_code == 200 and "artifacts" not in response.text
+    # No Neura-Session-Wire header: a pre-version-two client, served wire 1.
     service.list_sessions.assert_awaited_once_with(
-        ACTOR, provider="devin", owner_user_id=ACTOR, limit=2
+        ACTOR, provider="devin", owner_user_id=ACTOR, limit=2, wire=1
     )
     assert http.get(BASE + "/" + ROW_ID).json()["id"] == ROW_ID
-    service.get_session.assert_awaited_once_with(ACTOR, ROW_ID)
+    service.get_session.assert_awaited_once_with(ACTOR, ROW_ID, wire=1)
     assert "snapshot" in http.post(BASE + "/" + ROW_ID + "/pull").json()
-    service.pull.assert_awaited_once_with(ACTOR, ROW_ID)
+    service.pull.assert_awaited_once_with(ACTOR, ROW_ID, wire=1)
     assert http.post(BASE + "/" + ROW_ID + "/prepare").json()["mode"] == "same_hosted"
-    service.prepare.assert_awaited_once_with(ACTOR, ROW_ID)
+    service.prepare.assert_awaited_once_with(ACTOR, ROW_ID, wire=1)
 
 
 @pytest.mark.parametrize(
@@ -315,3 +316,92 @@ async def test_body_decode_limits_and_cancelled_worker_backpressure(monkeypatch)
     finally:
         release.set()
         await asyncio.gather(*tasks, return_exceptions=True)
+
+
+UPLOAD_ID = "33333333-3333-4333-8333-333333333333"
+V2_ROUTES = [
+    ("/v2/uploads", "begin_upload"),
+    (f"/v2/uploads/{UPLOAD_ID}/artifacts/0/presign", "presign_artifact_upload"),
+    (f"/v2/uploads/{UPLOAD_ID}/artifacts/0/complete", "complete_artifact"),
+    (f"/v2/uploads/{UPLOAD_ID}/finalize", "request_finalize"),
+    (f"/v2/{ROW_ID}/pull", "pull_objects"),
+    (f"/v2/{ROW_ID}/artifacts/0/download", "presign_artifact_download"),
+]
+
+
+@pytest.mark.parametrize("route,method", V2_ROUTES)
+def test_object_transport_routes_reject_shared_token(service, monkeypatch, route, method):
+    response = client(service, monkeypatch, authenticated="shared-fixture").post(
+        BASE + route,
+        json={},
+        headers={"Authorization": "Bearer shared-fixture", "X-User-Id": ACTOR},
+    )
+    assert response.status_code == 403
+    getattr(service, method).assert_not_called()
+
+
+@pytest.mark.parametrize("route,method", V2_ROUTES)
+def test_object_transport_routes_reject_unverified_identity(service, monkeypatch, route, method):
+    response = client(service, monkeypatch, unverified=True).post(BASE + route, json={})
+    assert response.status_code in {401, 403}
+    getattr(service, method).assert_not_called()
+
+
+@pytest.mark.parametrize("route,method", V2_ROUTES)
+def test_object_transport_routes_pass_authenticated_actor(service, monkeypatch, route, method):
+    getattr(service, method).return_value = {"ok": True}
+    if method == "request_finalize":
+        service.request_finalize.return_value = {
+            "status": "finalized",
+            "upload_id": UPLOAD_ID,
+            "record": record(),
+        }
+    response = client(service, monkeypatch).post(BASE + route, json={})
+    assert response.status_code == 200
+    assert getattr(service, method).call_args.args[0] == ACTOR
+
+
+def test_finalize_returns_202_while_finalizing_and_status_is_get(service, monkeypatch):
+    http = client(service, monkeypatch)
+    service.request_finalize.return_value = {"status": "finalizing", "upload_id": UPLOAD_ID}
+    response = http.post(BASE + f"/v2/uploads/{UPLOAD_ID}/finalize")
+    assert response.status_code == 202
+    assert response.json() == {"status": "finalizing", "upload_id": UPLOAD_ID}
+    service.finalize_status.return_value = {"status": "failed", "upload_id": UPLOAD_ID}
+    polled = http.get(BASE + f"/v2/uploads/{UPLOAD_ID}/finalize")
+    assert polled.status_code == 200 and polled.json()["status"] == "failed"
+    assert service.finalize_status.call_args.args == (ACTOR, UPLOAD_ID)
+
+
+def test_finalize_status_rejects_shared_token(service, monkeypatch):
+    response = client(service, monkeypatch, authenticated="shared-fixture").get(
+        BASE + f"/v2/uploads/{UPLOAD_ID}/finalize",
+        headers={"Authorization": "Bearer shared-fixture", "X-User-Id": ACTOR},
+    )
+    assert response.status_code == 403
+    service.finalize_status.assert_not_called()
+
+
+def test_object_artifact_index_must_be_decimal(service, monkeypatch):
+    http = client(service, monkeypatch)
+    for bad in ("-1", "x", "99999"):
+        response = http.post(BASE + f"/v2/{ROW_ID}/artifacts/{bad}/download")
+        assert response.status_code in {404, 422}
+    service.presign_artifact_download.assert_not_called()
+
+
+def test_v1_pull_of_object_snapshot_is_explicit_409(service, monkeypatch):
+    service.pull.side_effect = SessionServiceError("transport_upgrade_required")
+    response = client(service, monkeypatch).post(BASE + f"/{ROW_ID}/pull")
+    assert response.status_code == 409
+    assert response.json()["detail"]["code"] == "transport_upgrade_required"
+
+
+def test_manifest_body_is_bounded(service, monkeypatch):
+    response = client(service, monkeypatch).post(
+        BASE + "/v2/uploads",
+        content=b"{" + b" " * (api.MAX_MANIFEST_BYTES + 1) + b"}",
+        headers={"Content-Type": "application/json"},
+    )
+    assert response.status_code == 413
+    service.begin_upload.assert_not_called()
