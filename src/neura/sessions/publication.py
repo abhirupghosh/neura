@@ -38,7 +38,9 @@ class CaptureGapNotice:
 
 @dataclass(frozen=True)
 class UploadFailedNotice:
-    pass
+    """``code``: the constant error code (the server's when it sent one), never text."""
+
+    code: str | None = None
 
 
 @dataclass(frozen=True)
@@ -127,7 +129,11 @@ class NativePublisher:
                             on_notice(ServerUpgradeRequiredNotice(str(error)))
                         break
                     if on_notice is not None:
-                        on_notice(UploadFailedNotice())
+                        on_notice(
+                            UploadFailedNotice(
+                                getattr(error, "server_code", None) or getattr(error, "code", None)
+                            )
+                        )
             else:
                 counters["skipped"] += 1
                 if on_notice is not None:

@@ -51,6 +51,7 @@ from neura.sessions.object_store import (
 )
 from neura.sessions.repository import (
     KEY_RELEASE_CODE,
+    MAX_LIVE_UPLOADS_PER_OWNER,
     MAX_PAGE_SIZE,
     EmployeeSessionAccessDeniedError,
     EmployeeSessionRepository,
@@ -73,7 +74,12 @@ from neura.sessions.security import (
     validate_manifest_shape,
     validate_snapshot,
 )
-from neura.sessions.streaming import ObjectFiles, ObjectReadError
+from neura.sessions.streaming import (
+    ObjectFiles,
+    ObjectReadError,
+    log_storage_failure,
+    s3_error_code,
+)
 from neura.sessions.wire import CURRENT_WIRE
 
 logger = logging.getLogger(__name__)
@@ -499,40 +505,58 @@ class EmployeeSessionService:
         if inflight is not None:
             # A client that timed out while polling resumes instead of re-uploading.
             return {"status": "finalizing", "upload_id": str(inflight)}
-        data_key = new_data_key()
-        wrapped = wrap_data_key(data_key, key=self.encryption_key)
+        fresh_key = new_data_key()
+        wrapped = wrap_data_key(fresh_key, key=self.encryption_key)
         artifacts = [ref.model_dump(mode="json") for ref in value.artifacts]
-        try:
-            upload_id, expires_at = await self.repo.create_upload(
-                actor,
-                snapshot_id=snapshot_id,
-                metadata=value.metadata(),
-                repository_identity=(
-                    canonical_repo_identity(value.git.repo_url) if value.git else None
-                ),
-                artifacts=artifacts,
-                wrapped_data_key=wrapped,
-                ttl_seconds=UPLOAD_TTL_SECONDS,
-                domain=self.employee_domain,
-            )
-        except EmployeeSessionAccessDeniedError:
-            raise SessionServiceError("employee_required") from None
-        except EmployeeSessionUploadQuotaError:
-            raise SessionServiceError("upload_quota_exceeded") from None
+        # A retry of the same snapshot resumes the owner's unfinished upload (same ID,
+        # same data key) instead of opening another one against the live-upload cap.
+        # One whose stored key this API cannot unwrap is expired to cleanup; the bound
+        # covers every live upload the owner could hold, then a fresh one is created.
+        for attempt in range(MAX_LIVE_UPLOADS_PER_OWNER + 1):
+            try:
+                begun = await self.repo.begin_upload(
+                    actor,
+                    snapshot_id=snapshot_id,
+                    metadata=value.metadata(),
+                    repository_identity=(
+                        canonical_repo_identity(value.git.repo_url) if value.git else None
+                    ),
+                    artifacts=artifacts,
+                    wrapped_data_key=wrapped,
+                    ttl_seconds=UPLOAD_TTL_SECONDS,
+                    domain=self.employee_domain,
+                    resume=attempt < MAX_LIVE_UPLOADS_PER_OWNER,
+                )
+            except EmployeeSessionAccessDeniedError:
+                raise SessionServiceError("employee_required") from None
+            except EmployeeSessionUploadQuotaError:
+                raise SessionServiceError("upload_quota_exceeded") from None
+            if not begun.resumed:
+                data_key = fresh_key
+                break
+            try:
+                data_key = unwrap_data_key(begun.wrapped_data_key, key=self.encryption_key)
+            except SnapshotError as exc:
+                if exc.code != "invalid_ciphertext":
+                    raise  # a missing root key proves nothing about the stored upload
+                await self.repo.abandon_upload(actor, begun.id)
+                continue
+            logger.info("native_session.upload_resumed")
+            break
         return {
             "status": "pending",
-            "upload_id": str(upload_id),
+            "upload_id": str(begun.id),
             "snapshot_id": snapshot_id,
             "data_key": encode_data_key(data_key),
             "chunk_bytes": CHUNK_BYTES,
-            "expires_at": expires_at.isoformat(),
+            "expires_at": begun.expires_at.isoformat(),
             "artifacts": [
                 {
                     "index": index,
                     **artifact,
                     "ciphertext_bytes": ciphertext_size(artifact["size_bytes"]),
                 }
-                for index, artifact in enumerate(artifacts)
+                for index, artifact in enumerate(begun.artifacts)
             ],
         }
 
@@ -592,9 +616,11 @@ class EmployeeSessionService:
         except SnapshotError:
             raise
         except Exception as exc:
-            code = getattr(exc, "response", {}).get("Error", {}).get("Code")
-            if code in {"NoSuchKey", "404", "NotFound"}:
+            if s3_error_code(exc) in {"NoSuchKey", "404", "NotFound"}:
                 raise SessionServiceError("upload_incomplete") from None
+            # Without this line every storage failure (even a TypeError in our own
+            # reader) was an anonymous 503 on every ``complete``.
+            log_storage_failure("native_session.artifact_verify_failed", exc)
             raise SessionServiceError("object_storage_unavailable") from None
         decryptor.finish(artifact["sha256"])
 

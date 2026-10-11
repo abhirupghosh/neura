@@ -37,6 +37,7 @@ from neura.sessions.models import (
 )
 from neura.sessions.repository import (
     MAX_LIVE_UPLOADS_PER_OWNER,
+    BegunUpload,
     EmployeeSessionRepository,
     EmployeeSessionTransportError,
     EmployeeSessionUploadQuotaError,
@@ -337,6 +338,7 @@ class FakeRepo:
         self.expired: list[UUID] = []
         self.released: list[tuple[UUID, str]] = []
         self.claims: list[UUID] = []
+        self.resumed: list[UUID] = []
 
     async def is_verified_employee(self, actor: str, domain: str) -> bool:
         return True
@@ -349,6 +351,34 @@ class FakeRepo:
 
     async def create_upload(self, actor, *, snapshot_id, metadata, repository_identity,
                             artifacts, wrapped_data_key, ttl_seconds, domain):  # fmt: skip
+        begun = await self.begin_upload(
+            actor,
+            snapshot_id=snapshot_id,
+            metadata=metadata,
+            repository_identity=repository_identity,
+            artifacts=artifacts,
+            wrapped_data_key=wrapped_data_key,
+            ttl_seconds=ttl_seconds,
+            domain=domain,
+            resume=False,
+        )
+        return begun.id, begun.expires_at
+
+    async def begin_upload(self, actor, *, snapshot_id, metadata, repository_identity,
+                           artifacts, wrapped_data_key, ttl_seconds, domain,
+                           resume=True):  # fmt: skip
+        """Mirror of repository.begin_upload: resume a live pending upload of the same
+        owner, snapshot and manifest (not key-held) before the cap is checked."""
+        if resume:
+            for upload_id, row in reversed(self.uploads.items()):
+                if (
+                    (row["owner"], row["snapshot_id"]) == (actor, snapshot_id)
+                    and row["status"] == "pending"
+                    and row["artifacts"] == tuple(artifacts)
+                    and row.get("error") != "encryption_unavailable"
+                ):
+                    self.resumed.append(upload_id)
+                    return BegunUpload(upload_id, NOW, row["wrapped"], row["artifacts"], True)
         live = [
             row for row in self.uploads.values()
             if row["owner"] == actor and row["status"] in {"pending", "finalizing"}
@@ -365,7 +395,13 @@ class FakeRepo:
             "verified": set(),
             "status": "pending",
         }
-        return upload_id, NOW
+        return BegunUpload(upload_id, NOW, wrapped_data_key, tuple(artifacts), False)
+
+    async def abandon_upload(self, owner, upload_id):
+        row = self.uploads[upload_id]
+        if row["owner"] == owner and row["status"] == "pending":
+            row["status"] = "expired"
+            self.expired.append(upload_id)
 
     async def get_upload(self, actor, upload_id, *, domain):
         row = self.uploads.get(upload_id)
@@ -589,7 +625,10 @@ def http_bridge(service: EmployeeSessionService, actor: str, tamper: dict | None
                 )
         except (SessionServiceError, SnapshotError) as exc:
             status = getattr(exc, "status_code", 409 if exc.code == "integrity_mismatch" else 422)
-            return httpx.Response(status, json={"code": exc.code})
+            # The real route's HTTPException body shape.
+            return httpx.Response(
+                status, json={"detail": {"code": exc.code, "message": exc.message}}
+            )
         raise AssertionError(path)
 
     return httpx.MockTransport(handler), seen
@@ -670,6 +709,137 @@ async def test_live_uploads_per_owner_are_capped(service) -> None:
                 )
     finally:
         current_scope_var.reset(token)
+
+
+async def test_retry_of_a_pending_snapshot_resumes_it_even_at_the_upload_cap(service) -> None:
+    """Production 2026-10-11: every ``complete`` 503'd, the CLI retried the same
+    sessions, and each retry opened a new upload until all 16 slots were pending."""
+    token = as_actor(OWNER)
+    try:
+        payloads = [
+            manifest_for({PRIMARY: primary_bytes(f"conversation {index}")}).model_dump(mode="json")
+            for index in range(MAX_LIVE_UPLOADS_PER_OWNER + 1)
+        ]
+        first = [await service.begin_upload(OWNER, payload) for payload in payloads[:-1]]
+        with pytest.raises(SessionServiceError) as caught:
+            await service.begin_upload(OWNER, payloads[-1])
+        assert caught.value.code == "upload_quota_exceeded"
+        again = await service.begin_upload(OWNER, payloads[3])
+    finally:
+        current_scope_var.reset(token)
+    assert again["status"] == "pending"
+    assert again["upload_id"] == first[3]["upload_id"]
+    assert again["data_key"] == first[3]["data_key"]  # unwrapped from the stored key
+    assert again["artifacts"] == first[3]["artifacts"]
+    assert again["snapshot_id"] == first[3]["snapshot_id"]
+    assert len(service.repo.uploads) == MAX_LIVE_UPLOADS_PER_OWNER  # type: ignore[attr-defined]
+
+
+async def test_resume_with_an_unwrappable_stored_key_starts_a_fresh_upload(service) -> None:
+    payload = manifest_for({PRIMARY: primary_bytes()}).model_dump(mode="json")
+    token = as_actor(OWNER)
+    try:
+        first = await service.begin_upload(OWNER, payload)
+        old = UUID(first["upload_id"])
+        service.repo.uploads[old]["wrapped"] = b"not-a-wrapped-key"  # type: ignore[attr-defined]
+        fresh = await service.begin_upload(OWNER, payload)
+    finally:
+        current_scope_var.reset(token)
+    assert fresh["status"] == "pending" and fresh["upload_id"] != first["upload_id"]
+    assert fresh["data_key"] != first["data_key"]
+    assert service.repo.expired == [old]  # type: ignore[attr-defined]
+
+
+async def test_resume_never_hands_back_another_owners_upload(service) -> None:
+    payload = manifest_for({PRIMARY: primary_bytes()}).model_dump(mode="json")
+    token = as_actor(OWNER)
+    try:
+        mine = await service.begin_upload(OWNER, payload)
+    finally:
+        current_scope_var.reset(token)
+    token = as_actor(OTHER)
+    try:
+        theirs = await service.begin_upload(OTHER, payload)
+    finally:
+        current_scope_var.reset(token)
+    assert theirs["upload_id"] != mine["upload_id"]
+    assert theirs["data_key"] != mine["data_key"]
+
+
+def test_failed_verify_is_logged_and_the_retry_completes_the_same_upload(
+    service, tmp_path: Path, caplog, monkeypatch
+) -> None:
+    """A storage failure on ``complete`` is a visible log line (type + S3 code only)
+    and the client's next attempt resumes the same upload instead of a new one."""
+    store: FakeStore = service.object_store  # type: ignore[assignment]
+    original = store.iter_object
+    broken = {"on": True}
+
+    def iter_object(key: str):
+        if broken["on"]:
+            # The production failure: our reader raised before yielding anything.
+            raise TypeError("ClientResponse.read() takes 1 positional argument")
+        return original(key)
+
+    monkeypatch.setattr(store, "iter_object", iter_object)
+    monkeypatch.setattr(client_module.time, "sleep", lambda _s: None)
+    files = {PRIMARY: primary_bytes()}
+    transport, _ = http_bridge(service, OWNER)
+    with (
+        caplog.at_level("WARNING", logger="neura.sessions.streaming"),
+        spool(tmp_path, files) as spooled,
+        client_module.SessionClient(transport=transport) as api,
+        pytest.raises(client_module.SessionClientError) as caught,
+    ):
+        api.upload_snapshot(spooled)
+    assert (caught.value.code, caught.value.server_code) == (
+        "retryable_request",
+        "object_storage_unavailable",
+    )
+    lines = [r.getMessage() for r in caplog.records if "artifact_verify_failed" in r.getMessage()]
+    assert lines and set(lines) == {
+        "native_session.artifact_verify_failed error=TypeError s3_code=none"
+    }
+    repo = service.repo
+    assert len(repo.uploads) == 1  # type: ignore[attr-defined]
+    (upload_id,) = repo.uploads  # type: ignore[attr-defined]
+    broken["on"] = False
+    with spool(tmp_path, files) as spooled, client_module.SessionClient(transport=transport) as api:
+        record = api.upload_snapshot(spooled)
+    assert record.snapshot_id == owned_manifest_id(OWNER, manifest_for(files))
+    assert list(repo.uploads) == [upload_id]  # type: ignore[attr-defined]
+    assert repo.uploads[upload_id]["status"] == "finalized"  # type: ignore[attr-defined]
+    assert upload_id in repo.resumed  # type: ignore[attr-defined]
+
+
+async def test_storage_error_log_names_only_the_type_and_s3_code(service, caplog) -> None:
+    class DeniedError(Exception):
+        response = {"Error": {"Code": "AccessDenied", "Message": "https://secret.example/k"}}
+
+        def __str__(self) -> str:
+            return "https://acct.r2.example/employee-sessions/key?X-Amz-Signature=abc"
+
+    store: FakeStore = service.object_store  # type: ignore[assignment]
+
+    def iter_object(key: str):
+        raise DeniedError
+
+    store.iter_object = iter_object  # type: ignore[method-assign]
+    payload = manifest_for({PRIMARY: primary_bytes()}).model_dump(mode="json")
+    token = as_actor(OWNER)
+    try:
+        begun = await service.begin_upload(OWNER, payload)
+        with (
+            caplog.at_level("WARNING", logger="neura.sessions.streaming"),
+            pytest.raises(SessionServiceError) as caught,
+        ):
+            await service.complete_artifact(OWNER, begun["upload_id"], 0)
+    finally:
+        current_scope_var.reset(token)
+    assert (caught.value.code, caught.value.status_code) == ("object_storage_unavailable", 503)
+    expected = "native_session.artifact_verify_failed error=DeniedError s3_code=AccessDenied"
+    assert expected in caplog.text
+    assert "example" not in caplog.text and "employee-sessions" not in caplog.text
 
 
 async def test_download_presign_requires_the_actors_audited_pull(service) -> None:
@@ -840,6 +1010,8 @@ def test_repository_upload_queries_filter_by_owner() -> None:
         "find_finalizing_upload",
         "key_hold",
         "drop_key_hold",
+        "begin_upload",
+        "abandon_upload",
     ):
         source = inspect.getsource(getattr(EmployeeSessionRepository, method))
         assert "owner_user_id = %s" in source, method

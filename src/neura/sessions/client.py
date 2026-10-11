@@ -108,12 +108,42 @@ def finalize_deadline_seconds(total_bytes: int) -> float:
     )
 
 
-class SessionClientError(ValueError):
-    """Public constant messages only, never native/provider exception text."""
+# A failed request's server error code (``{"detail": {"code": ...}}``), kept so an
+# operator can tell e.g. object_storage_unavailable from upload_quota_exceeded. Read
+# from a bounded body and kept only in the constant-code shape: never text or URLs.
+MAX_ERROR_BODY_BYTES = 4096
+_SERVER_CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 
-    def __init__(self, code: str) -> None:
+
+class SessionClientError(ValueError):
+    """Public constant messages only, never native/provider exception text.
+
+    ``server_code`` is the constant error code the server answered with, if any.
+    """
+
+    def __init__(self, code: str, *, server_code: str | None = None) -> None:
         self.code = code if code in _ERRORS else "invalid_response"
+        self.server_code = (
+            server_code
+            if isinstance(server_code, str) and _SERVER_CODE.fullmatch(server_code)
+            else None
+        )
         super().__init__(_ERRORS[self.code])
+
+
+def _server_error_code(response: httpx.Response) -> str | None:
+    """The constant ``detail.code`` of an error response, else None (never raises)."""
+    try:
+        data = bytearray()
+        for chunk in response.iter_bytes(chunk_size=MAX_ERROR_BODY_BYTES):
+            data.extend(chunk)
+            if len(data) > MAX_ERROR_BODY_BYTES:
+                return None
+        detail = json.loads(data).get("detail")
+        code = detail.get("code") if isinstance(detail, dict) else None
+    except Exception:
+        return None
+    return code if isinstance(code, str) and _SERVER_CODE.fullmatch(code) else None
 
 
 def validate_api_url(value: str, *, allow_loopback_http: bool = False) -> str:
@@ -410,14 +440,16 @@ class SessionClient:
                     # Every route of a wire-2 server stamps the header, so an
                     # unstamped 404 on a /v2 path is a server without those routes.
                     raise SessionClientError("server_upgrade_required")
-                if response.status_code in {401, 403}:
-                    raise SessionClientError("not_authorized")
-                if response.status_code == 404:
-                    raise SessionClientError("not_found")
-                if response.status_code == 429 or response.status_code >= 500:
-                    raise SessionClientError("retryable_request")
                 if not 200 <= response.status_code < 300:
-                    raise SessionClientError("request_failed")
+                    if response.status_code in {401, 403}:
+                        code = "not_authorized"
+                    elif response.status_code == 404:
+                        code = "not_found"
+                    elif response.status_code == 429 or response.status_code >= 500:
+                        code = "retryable_request"
+                    else:
+                        code = "request_failed"
+                    raise SessionClientError(code, server_code=_server_error_code(response))
                 if require_wire and WIRE_HEADER not in response.headers:
                     raise SessionClientError("server_upgrade_required")
                 if response.headers.get("content-encoding", "identity") != "identity":

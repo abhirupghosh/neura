@@ -698,3 +698,137 @@ async def test_dropped_key_hold_is_never_resumed_and_is_reclaimed(server):
     s3.put(artifact_key(owner, upload_id, 0))
     report = await clean_abandoned_uploads(repo, NativeObjectStore(s3))  # type: ignore[arg-type]
     assert report.uploads_removed == 1 and s3.objects == {}
+
+
+async def test_begin_upload_resumes_the_owners_pending_upload_against_real_sql(server):
+    """A retry of the same snapshot resumes its pending upload (same ID, stored key,
+    refreshed TTL, verified artifacts kept) and is never denied by the live cap."""
+    from neura.sessions.repository import (
+        MAX_LIVE_UPLOADS_PER_OWNER,
+        EmployeeSessionRepository,
+        EmployeeSessionUploadQuotaError,
+    )
+
+    repo = EmployeeSessionRepository(server.pool)
+    owner, other = server.actors
+    artifacts = [
+        {"path": f"projects/p/x{i}.jsonl", "sha256": "a" * 64, "size_bytes": 1} for i in range(2)
+    ]
+
+    async def begin(actor, snapshot_id, *, arts=artifacts, wrapped=b"fresh-key", resume=True):
+        return await repo.begin_upload(
+            actor,
+            snapshot_id=snapshot_id,
+            metadata=snapshot().metadata(),
+            repository_identity="github.com/example/sample",
+            artifacts=arts,
+            wrapped_data_key=wrapped,
+            ttl_seconds=3600,
+            domain="abhirupghosh.com",
+            resume=resume,
+        )
+
+    first = await begin(owner, "9" * 64, wrapped=b"stored-key")
+    assert first.resumed is False
+    await repo.mark_artifact_verified(owner, first.id, 0, domain="abhirupghosh.com")
+    await server.pool.execute(
+        "UPDATE employee_session_uploads SET expires_at = CURRENT_TIMESTAMP + "
+        "interval '1 minute' WHERE id = %s",
+        (first.id,),
+    )
+    again = await begin(owner, "9" * 64)
+    assert (again.resumed, again.id, again.wrapped_data_key) == (True, first.id, b"stored-key")
+    assert again.artifacts == tuple(artifacts)
+    rows = await server.pool.execute(
+        "SELECT expires_at > CURRENT_TIMESTAMP + interval '59 minutes' AS fresh "
+        "FROM employee_session_uploads WHERE id = %s",
+        (first.id,),
+    )
+    assert rows[0]["fresh"] is True
+    assert (await repo.get_upload(owner, first.id, domain="abhirupghosh.com")).verified == {0}
+
+    # Never another owner's upload, a reordered manifest (indexes bind object keys and
+    # ciphertext) or an explicit fresh start.
+    foreign = await begin(other, "9" * 64)
+    assert foreign.resumed is False and foreign.id != first.id
+    reordered = await begin(owner, "9" * 64, arts=list(reversed(artifacts)))
+    assert reordered.resumed is False and reordered.id != first.id
+    forced = await begin(owner, "9" * 64, resume=False)
+    assert forced.resumed is False and forced.id not in {first.id, reordered.id}
+
+    # At the cap: a new snapshot is refused, a retry of a pending one still resumes.
+    for index in range(MAX_LIVE_UPLOADS_PER_OWNER - 3):
+        await begin(owner, f"{index:064x}")
+    with pytest.raises(EmployeeSessionUploadQuotaError):
+        await begin(owner, "c" * 64)
+    assert (await begin(owner, "0" * 64)).resumed is True
+    live = await server.pool.execute(
+        "SELECT count(*) AS n FROM employee_session_uploads WHERE owner_user_id = %s",
+        (owner,),
+    )
+    assert live[0]["n"] == MAX_LIVE_UPLOADS_PER_OWNER
+
+    # An abandoned upload (its key could not be unwrapped) expires now and is never
+    # resumed again; another owner cannot abandon it.
+    await repo.abandon_upload(other, first.id)
+    assert (await begin(owner, "9" * 64)).id in {first.id, forced.id}
+    await repo.abandon_upload(owner, first.id)
+    await repo.abandon_upload(owner, forced.id)
+    rows = await server.pool.execute(
+        "SELECT expires_at <= CURRENT_TIMESTAMP AS expired FROM employee_session_uploads "
+        "WHERE id = %s",
+        (first.id,),
+    )
+    assert rows[0]["expired"] is True
+    fresh = await begin(owner, "9" * 64)
+    assert fresh.resumed is False and fresh.id not in {first.id, forced.id}
+
+
+async def test_begin_upload_never_resumes_a_key_held_or_finalizing_upload(server):
+    from neura.sessions.repository import KEY_RELEASE_CODE, EmployeeSessionRepository
+
+    repo = EmployeeSessionRepository(server.pool)
+    owner = server.actors[0]
+    held = await _upload(repo, owner, "4" * 64)
+    await _verify_all(repo, owner, held)
+    claim = await repo.request_finalize(owner, held, domain="abhirupghosh.com")
+    kwargs = {
+        "snapshot_id": "4" * 64,
+        "metadata": snapshot().metadata(),
+        "repository_identity": "github.com/example/sample",
+        "artifacts": [{"path": "projects/p/x0.jsonl", "sha256": "a" * 64, "size_bytes": 1}],
+        "wrapped_data_key": b"fresh-key",
+        "ttl_seconds": 3600,
+        "domain": "abhirupghosh.com",
+    }
+    finalizing = await repo.begin_upload(owner, **kwargs)
+    assert finalizing.resumed is False and finalizing.id != held
+    await repo.release_finalize(owner, held, KEY_RELEASE_CODE, claim=claim.claim)
+    key_held = await repo.begin_upload(owner, **kwargs)
+    # The key-held upload resumes through finalize, never as a re-upload; the plain
+    # pending one created above is what a retry gets back.
+    assert (key_held.resumed, key_held.id) == (True, finalizing.id)
+
+
+async def test_object_upload_retry_resumes_through_the_real_routes(server):
+    """Production 2026-10-11 shape: complete failed, the CLI re-POSTed the manifest."""
+    from neura.sessions.security import manifest_of
+
+    server.service.object_store = _ObjectStore()
+    manifest = manifest_of(snapshot()).model_dump(mode="json")
+    owner = headers(server.tokens[0])
+    base = "/api/employee/sessions/v2"
+    started = await server.client.post(f"{base}/uploads", headers=owner, json=manifest)
+    assert started.status_code == 200, started.text
+    missing = await server.client.post(
+        f"{base}/uploads/{started.json()['upload_id']}/artifacts/0/complete", headers=owner
+    )
+    # The incident's response: the store read failed (here a KeyError), so 503.
+    assert missing.status_code == 503
+    assert missing.json()["detail"]["code"] == "object_storage_unavailable"
+    retried = await server.client.post(f"{base}/uploads", headers=owner, json=manifest)
+    assert retried.status_code == 200, retried.text
+    for field in ("status", "upload_id", "data_key", "artifacts", "snapshot_id"):
+        assert retried.json()[field] == started.json()[field], field
+    rows = await server.pool.execute("SELECT count(*) AS n FROM employee_session_uploads")
+    assert rows[0]["n"] == 1

@@ -7,6 +7,7 @@ import hashlib
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Any
 
 import aioboto3
 from botocore.config import Config as BotoConfig
@@ -67,6 +68,18 @@ def _parse_content_range(header: str) -> tuple[int, int, int] | None:
         return int(start_raw), int(end_raw), int(total_raw)
     except ValueError:
         return None
+
+
+async def _read_body(body: Any) -> bytes:
+    """Read a whole ``get_object`` body through aiobotocore's ``StreamingBody``.
+
+    ``async with body as stream`` binds the raw aiohttp ``ClientResponse`` (the
+    wrapper's ``__aenter__`` returns the wrapped object), so reads go through
+    ``body`` itself: that is the API that verifies Content-Length and releases the
+    connection on exit.
+    """
+    async with body:
+        return await body.read()
 
 
 class S3Storage:
@@ -156,8 +169,7 @@ class S3Storage:
         """Fetch an object's bytes. Used to render hosted documents server-side."""
         async with self._client() as s3:
             response = await s3.get_object(Bucket=self._bucket, Key=storage_key)
-            async with response["Body"] as stream:
-                return await stream.read()
+            return await _read_body(response["Body"])
 
     async def get_range(
         self,
@@ -190,8 +202,7 @@ class S3Storage:
                 Key=storage_key,
                 Range=range_header,
             )
-            async with response["Body"] as stream:
-                data = await stream.read()
+            data = await _read_body(response["Body"])
 
         parsed = _parse_content_range(str(response.get("ContentRange") or ""))
         if parsed is not None:
@@ -329,8 +340,12 @@ class S3Storage:
         """Stream an object's bytes without buffering the whole body."""
         async with self._client() as s3:
             response = await s3.get_object(Bucket=self._bucket, Key=storage_key)
-            async with response["Body"] as stream:
-                while chunk := await stream.read(chunk_size):
+            body = response["Body"]
+            # Read from the StreamingBody wrapper, never from what ``async with`` binds:
+            # aiobotocore's ``__aenter__`` returns the raw aiohttp ClientResponse, whose
+            # ``read()`` takes no size (TypeError) and skips the Content-Length check.
+            async with body:
+                while chunk := await body.read(chunk_size):
                     yield chunk
 
     async def presign_post(

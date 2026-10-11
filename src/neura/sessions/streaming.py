@@ -23,6 +23,8 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import logging
+import re
 from collections.abc import AsyncIterator, Callable, Generator, Iterator, Mapping, Sequence
 from contextlib import closing, suppress
 from typing import Any
@@ -35,6 +37,11 @@ from neura.sessions.security import SnapshotError
 
 READ_TIMEOUT_SECONDS = 120.0
 _END = object()
+_MISSING_OBJECT = {"NoSuchKey", "404", "NotFound"}
+# An S3 error code is a short CamelCase constant; anything else is not logged as such.
+_S3_CODE = re.compile(r"[A-Za-z0-9.]{1,64}")
+
+logger = logging.getLogger(__name__)
 
 
 class ObjectReadError(Exception):
@@ -49,11 +56,29 @@ class ObjectReadError(Exception):
         super().__init__(code)
 
 
-def _storage_code(exc: BaseException) -> str:
+def s3_error_code(exc: BaseException) -> str | None:
+    """The S3 ``Error.Code`` of a botocore ClientError (a constant), else None."""
     response = getattr(exc, "response", None)
-    code = response.get("Error", {}).get("Code") if isinstance(response, dict) else None
-    if code in {"NoSuchKey", "404", "NotFound"}:
+    error = response.get("Error") if isinstance(response, dict) else None
+    code = error.get("Code") if isinstance(error, dict) else None
+    return code if isinstance(code, str) and _S3_CODE.fullmatch(code) else None
+
+
+def log_storage_failure(event: str, exc: BaseException) -> None:
+    """Make an object-storage failure visible without its text.
+
+    Only the exception type and the S3 error code: exception messages can carry
+    endpoints, presigned URLs, keys or content, so they are never logged.
+    """
+    logger.warning(
+        "%s error=%s s3_code=%s", event, type(exc).__name__, s3_error_code(exc) or "none"
+    )
+
+
+def _storage_code(exc: BaseException) -> str:
+    if s3_error_code(exc) in _MISSING_OBJECT:
         return "upload_incomplete"
+    log_storage_failure("native_session.finalize_object_read_failed", exc)
     return "object_storage_unavailable"
 
 

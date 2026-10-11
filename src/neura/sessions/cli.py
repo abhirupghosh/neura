@@ -334,6 +334,22 @@ def _check_provider_version(
         raise SessionClientError("launch_failed") from None
 
 
+def _constant_code(code: object) -> str | None:
+    """A short snake_case error constant, or None: never free text, a URL or a secret."""
+    from neura.telemetry.redaction import redact
+
+    if (
+        not isinstance(code, str)
+        or not code
+        or not code.isascii()
+        or not code.replace("_", "").isalnum()
+        or len(code) > 64
+        or redact(code).hits
+    ):
+        return None
+    return code
+
+
 def _render_publication_notice(notice: Any, *, watch: bool) -> None:
     if isinstance(notice, ServerUpgradeRequiredNotice):
         # Only a watcher sees this notice (a one-shot run raises instead): say why once,
@@ -343,20 +359,10 @@ def _render_publication_notice(notice: Any, *, watch: bool) -> None:
     if watch:
         return
     if isinstance(notice, CaptureGapNotice):
-        from neura.telemetry.redaction import redact
-
         provider = notice.provider
-        code = notice.code
         if provider not in {"claude", "codex", "grok", "devin"}:
             provider = "unknown"
-        if (
-            not isinstance(code, str)
-            or not code.isascii()
-            or not code.replace("_", "").isalnum()
-            or len(code) > 64
-            or redact(code).hits
-        ):
-            code = "capture_gap"
+        code = _constant_code(notice.code) or "capture_gap"
         print(f"{provider}: {code} (native bytes omitted).", file=sys.stderr)
     elif isinstance(notice, AlreadyCapturedNotice):
         provider = notice.provider if notice.provider in {"claude", "codex", "grok"} else "unknown"
@@ -365,7 +371,9 @@ def _render_publication_notice(notice: Any, *, watch: bool) -> None:
             file=sys.stderr,
         )
     elif isinstance(notice, UploadFailedNotice):
-        print("upload_failed: rejected or unavailable; native bytes omitted.", file=sys.stderr)
+        code = _constant_code(notice.code)
+        label = f"upload_failed ({code})" if code else "upload_failed"
+        print(f"{label}: rejected or unavailable; native bytes omitted.", file=sys.stderr)
     elif isinstance(notice, CaptureLimitNotice):
         print("capture_limit: remaining sessions deferred to the next poll.", file=sys.stderr)
 

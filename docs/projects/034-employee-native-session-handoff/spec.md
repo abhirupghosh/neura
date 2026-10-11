@@ -9,7 +9,7 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-10-07'
-last_updated: '2026-10-10'
+last_updated: '2026-10-11'
 last_reviewed_at: '2026-10-07'
 review_due_at: '2027-01-05'
 review_cadence: 90d
@@ -42,6 +42,13 @@ metadata_quality:
   - owners
   - related_docs
 changelog:
+- date: '2026-10-11'
+  author: claude
+  change_type: updated
+  summary: 'Production fix: object reads go through aiobotocore''s StreamingBody (every artifact complete had failed with a TypeError swallowed into 503 object_storage_unavailable); storage failures while verifying are logged with type and S3 code only; a retry of a pending snapshot resumes its upload instead of counting against the 16-upload cap; the CLI names the constant error code on upload_failed.'
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-10-10'
   author: claude
   change_type: updated
@@ -269,8 +276,20 @@ Flow, all under the same verified-employee personal-token authorization:
    300 s + 1 s per MiB (512 MiB is about 13.5 minutes), at most 3 requests; on
    `finalize_timeout` the next run's `v2/uploads` returns `{"status":"finalizing"}` for
    the in-flight (or released, fully verified) upload of the same snapshot, so the client
-   resumes with a finalize request instead of re-uploading. One owner holds at most 16
-   live (pending or finalizing) uploads; more return 429 `upload_quota_exceeded`. `SESSION_FINALIZE_ASYNC=false` finishes finalize inside the request.
+   resumes with a finalize request instead of re-uploading. A retry of a snapshot whose
+   upload is still `pending` (not every artifact verified) resumes that upload: the same
+   `upload_id`, the data key unwrapped from its stored wrapped key, the same per-artifact
+   entries and a refreshed 24 h TTL, so the client re-uploads and completes it. Only an
+   upload of the same owner, snapshot and artifact manifest (same order) is resumed, under
+   the owner's advisory lock; if the API's root key cannot unwrap the stored key, that
+   upload is expired to cleanup and a fresh one starts. One owner holds at most 16
+   live (pending or finalizing) uploads; a resume never counts against that cap, and a
+   new snapshot past it returns 429 `upload_quota_exceeded`. `SESSION_FINALIZE_ASYNC=false` finishes finalize inside the request.
+   A storage failure while verifying an artifact is logged as
+   `native_session.artifact_verify_failed` (finalize reads: `native_session.finalize_object_read_failed`)
+   with only the exception type and S3 error code. The CLI's `upload_failed` line names
+   the constant error code, the server's when it sent one (for example
+   `upload_failed (object_storage_unavailable)`).
 4. `POST .../v2/<record>/pull` is the audited pull: inline rows return the snapshot as before;
    object rows return the manifest and data key. `.../v2/<record>/artifacts/<i>/download`
    returns a 5-minute presigned GET, only to an actor with their own audited `pull` of

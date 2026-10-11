@@ -180,8 +180,33 @@ def test_failed_local_upload_is_unhealthy_and_not_acknowledged(
     assert output.err == (
         ""
         if watch
-        else "upload_failed: rejected or unavailable; native bytes omitted.\n" + NOTICE * 2
+        else "upload_failed (request_failed): rejected or unavailable; native bytes omitted.\n"
+        + NOTICE * 2
     )
+
+
+@pytest.mark.parametrize(
+    ("server_code", "label"),
+    [
+        ("object_storage_unavailable", "upload_failed (object_storage_unavailable)"),
+        ("upload_quota_exceeded", "upload_failed (upload_quota_exceeded)"),
+        # Anything outside the constant-code shape falls back to the client's code.
+        ("https://r2.example/key?X-Amz-Signature=abc", "upload_failed (retryable_request)"),
+        (None, "upload_failed (retryable_request)"),
+    ],
+)
+def test_upload_failure_names_the_constant_server_code(
+    native: Path, server_code, label: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    api = Mock(spec=SessionClient)
+    api.upload_snapshot.side_effect = SessionClientError(
+        "retryable_request", server_code=server_code
+    )
+    publisher = NativePublisher(api, retry_sleep=lambda _: None)
+    assert poll(publisher, watch=False) == {"uploaded": 0, "skipped": 0, "failed": 1}
+    err = capsys.readouterr().err
+    assert f"{label}: rejected or unavailable; native bytes omitted.\n" in err
+    assert "example" not in err
 
 
 def test_native_discovery_keeps_hosted_notice_observable(

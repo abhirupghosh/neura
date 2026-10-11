@@ -94,6 +94,21 @@ class PendingUpload:
     verified: frozenset[int] = field(default_factory=frozenset)
 
 
+@dataclass(frozen=True, repr=False)
+class BegunUpload:
+    """A live pending upload handed to its owner by ``begin_upload``.
+
+    ``resumed`` is True when it is the owner's existing unfinished upload of the same
+    snapshot (its stored wrapped data key and manifest, never the caller's).
+    """
+
+    id: UUID
+    expires_at: datetime
+    wrapped_data_key: bytes
+    artifacts: tuple[dict[str, Any], ...]
+    resumed: bool
+
+
 @dataclass(frozen=True)
 class FinalizeState:
     """Owner-visible finalize progress of one upload.
@@ -396,6 +411,44 @@ class EmployeeSessionRepository(BaseRepository):
         ttl_seconds: int,
         domain: str,
     ) -> tuple[UUID, datetime]:
+        """Always start a new upload (subject to the live-upload cap)."""
+        begun = await self.begin_upload(
+            actor_user_id,
+            snapshot_id=snapshot_id,
+            metadata=metadata,
+            repository_identity=repository_identity,
+            artifacts=artifacts,
+            wrapped_data_key=wrapped_data_key,
+            ttl_seconds=ttl_seconds,
+            domain=domain,
+            resume=False,
+        )
+        return begun.id, begun.expires_at
+
+    async def begin_upload(
+        self,
+        actor_user_id: str,
+        *,
+        snapshot_id: str,
+        metadata: SnapshotMetadata,
+        repository_identity: str | None,
+        artifacts: list[dict[str, Any]],
+        wrapped_data_key: bytes,
+        ttl_seconds: int,
+        domain: str,
+        resume: bool = True,
+    ) -> BegunUpload:
+        """Resume the owner's unfinished upload of this exact snapshot, else create one.
+
+        With ``resume``, a live ``pending`` upload of the same owner, snapshot and
+        artifact manifest (same order: indexes bind object keys and ciphertext) is
+        handed back with a refreshed TTL, its stored wrapped key and manifest, and is
+        never counted against the live-upload cap: a client retrying after failed
+        artifact uploads finishes the upload it already holds. Uploads held for a
+        worker key problem are fully verified and resume through finalize instead.
+        Everything runs under the owner's advisory lock, so concurrent begins of one
+        snapshot get the same upload and the cap stays exact.
+        """
         async with self._transaction() as (_, cursor):
             await self._check_actor(cursor, actor_user_id, domain)
             # Serialize one owner's upload creation so the live-upload cap is exact.
@@ -403,6 +456,31 @@ class EmployeeSessionRepository(BaseRepository):
                 "SELECT pg_advisory_xact_lock(hashtext('employee_session_uploads:' || %s))",
                 (actor_user_id,),
             )
+            if resume:
+                await cursor.execute(
+                    "SELECT id, wrapped_data_key, artifact_manifest "
+                    "FROM employee_session_uploads WHERE owner_user_id = %s "
+                    "AND snapshot_id = %s AND status = 'pending' "
+                    "AND expires_at > CURRENT_TIMESTAMP AND artifact_manifest = %s::jsonb "
+                    f"AND NOT {_KEY_RELEASED_ROW} "
+                    "ORDER BY created_at DESC LIMIT 1 FOR UPDATE",
+                    (actor_user_id, snapshot_id, json.dumps(artifacts)),
+                )
+                found = await cursor.fetchone()
+                if found is not None:
+                    await cursor.execute(
+                        "UPDATE employee_session_uploads SET expires_at = GREATEST(expires_at, "
+                        "CURRENT_TIMESTAMP + make_interval(secs => %s)) "
+                        "WHERE id = %s AND owner_user_id = %s RETURNING expires_at",
+                        (ttl_seconds, found["id"], actor_user_id),
+                    )
+                    return BegunUpload(
+                        id=found["id"],
+                        expires_at=(await cursor.fetchone())["expires_at"],
+                        wrapped_data_key=bytes(found["wrapped_data_key"]),
+                        artifacts=tuple(_json_value(found["artifact_manifest"])),
+                        resumed=True,
+                    )
             await cursor.execute(
                 "SELECT count(*) AS live FROM employee_session_uploads WHERE owner_user_id = %s "
                 "AND status IN ('pending', 'finalizing') AND expires_at > CURRENT_TIMESTAMP",
@@ -426,7 +504,22 @@ class EmployeeSessionRepository(BaseRepository):
                 ),
             )
             row = await cursor.fetchone()
-        return row["id"], row["expires_at"]
+        return BegunUpload(
+            id=row["id"],
+            expires_at=row["expires_at"],
+            wrapped_data_key=wrapped_data_key,
+            artifacts=tuple(artifacts),
+            resumed=False,
+        )
+
+    async def abandon_upload(self, owner_user_id: str, upload_id: UUID) -> None:
+        """Expire an owner's pending upload now so cleanup reclaims it after the grace
+        (used when its wrapped data key can no longer be unwrapped)."""
+        await self._execute(
+            "UPDATE employee_session_uploads SET expires_at = LEAST(expires_at, "
+            "CURRENT_TIMESTAMP) WHERE id = %s AND owner_user_id = %s AND status = 'pending'",
+            (upload_id, owner_user_id),
+        )
 
     async def get_upload(
         self, actor_user_id: str, upload_id: UUID, *, domain: str
