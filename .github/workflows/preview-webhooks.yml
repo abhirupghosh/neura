@@ -38,8 +38,12 @@ jobs:
     # The script waits out Railway provisioning (up to ~10 min per wait); this
     # caps the pathological case (hung API calls stacking on the sleeps).
     timeout-minutes: 30
+    # PR previews are disabled: the job only runs once the repo variable
+    # PR_PREVIEWS_ENABLED is 'true' (Settings > Secrets and variables > Actions).
+    # Without it, pull_request runs show as skipped instead of failing to find
+    # a pr-<N> Railway environment that never gets created.
     # Fork PRs don't get Railway previews and must not see repo secrets.
-    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    if: vars.PR_PREVIEWS_ENABLED == 'true' && (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository)
     steps:
       - uses: actions/checkout@v4
 
