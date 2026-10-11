@@ -9,6 +9,7 @@ import neura.telemetry.repo_attribution_derivation as rad
 from neura.telemetry.git_context import GitContextRoot, RootIndex
 from neura.telemetry.jev import JevError
 from neura.telemetry.repo_catalog import CatalogRepo
+from neura.telemetry.repo_derivation import is_slot
 
 
 @pytest.mark.parametrize(
@@ -111,12 +112,12 @@ def test_mode_score_metrics() -> None:
     ],
 )
 def test_is_slot(name: str | None, source: str | None, slot: bool) -> None:
-    assert rad.is_slot(name, source) is slot
+    assert is_slot(name, source) is slot
 
 
 def test_a_touched_path_a_host_root_names_is_not_a_slot() -> None:
-    assert rad.is_slot("widgets", "file_paths", root_named=True) is False
-    assert rad.is_slot(None, None, root_named=True) is True
+    assert is_slot("widgets", "file_paths", root_named=True) is False
+    assert is_slot(None, None, root_named=True) is True
 
 
 def test_family_labels_keep_catalog_repositories_only() -> None:

@@ -63,19 +63,22 @@ from neura.db.repositories.telemetry_repo import (
     MAX_GIT_CONTEXT_ROOTS_PER_HOST,
     _is_query_canceled,
     _is_undefined_table,
-    _repo_rank_sql,
-    _sync_primary_session_repo_on_cursor,
 )
 from neura.telemetry.git_context import (
     GitContextRoot,
     RootIndex,
     attribute_from_contexts,
 )
+from neura.telemetry.repo_attribution_write import (
+    SweepObservation,
+    promote_swept_observation,
+)
 from neura.telemetry.repo_derivation import (
     REPO_SOURCE_FILE_PATHS,
     REPO_SOURCE_GIT_CONTEXT,
     REPO_SOURCE_JEV,
     repo_source_rank,
+    session_repo_rank_sql,
 )
 
 logger = structlog.get_logger(__name__)
@@ -109,8 +112,7 @@ _GIT_CONTEXT_RANK = repo_source_rank(REPO_SOURCE_GIT_CONTEXT)
 # rank it would lock out the session's own cwd root if that root arrives in
 # a later upload — equal ranks never replace each other.
 _TOUCHED_MAX_STORED_RANK = repo_source_rank(REPO_SOURCE_FILE_PATHS) + 1
-_STORED_RANK_SQL = _repo_rank_sql("s.repo_source", "s.repo_name")
-_UNQUALIFIED_RANK_SQL = _repo_rank_sql("repo_source", "repo_name")
+_STORED_RANK_SQL = session_repo_rank_sql("s.repo_source", "s.repo_name")
 
 _TABLE = "telemetry_git_contexts"
 
@@ -298,38 +300,6 @@ _TOUCHED_PATHS_SQL = (
     "    AND COALESCE(extras->>'path_abs', '') <> '' "
     "  GROUP BY session_id, extras->>'path_abs'"
     ") g WHERE rn <= %s"
-)
-
-# The gate is re-checked under the row lock, not trusted from the
-# candidate read: a concurrent ingest may have landed a payload remote in
-# between, and ``git_remote`` must never be replaced. ``%s::boolean`` says
-# whether an existing ``git_context`` may be corrected (cwd evidence
-# only); the ``IS DISTINCT FROM`` makes a no-op write impossible. The
-# ``IS NOT DISTINCT FROM`` on the values the candidate read saw is a
-# compare-and-swap: if ingest rewrote the row in between (with roots this
-# sweep may not have seen, e.g. a nested root uploaded mid-sweep), the
-# sweep's older decision loses instead of overwriting the fresher one.
-_APPLY_SQL = (
-    "UPDATE telemetry_sessions SET "
-    "  repo_owner = %s::text, "
-    "  repo_name = %s::text, "
-    "  repo_source = %s::text, "
-    "  branch = COALESCE(branch, %s::text) "
-    "WHERE id = %s::uuid AND user_id = %s "
-    f"  AND ({_UNQUALIFIED_RANK_SQL} < %s::int "
-    f"       OR (%s::boolean AND repo_source = '{REPO_SOURCE_GIT_CONTEXT}')) "
-    "  AND (repo_owner, repo_name, repo_source) IS DISTINCT FROM (%s::text, %s::text, %s::text) "
-    "  AND (repo_owner, repo_name, repo_source) "
-    "      IS NOT DISTINCT FROM (%s::text, %s::text, %s::text) "
-    "RETURNING id"
-)
-
-# Facts carry a de-normalised copy of the session's repo_name; the
-# ``/agg/*`` analytics (and the CAGGs over them) filter on it. Same
-# statement as the backfill script's ``_SYNC_FACTS_SQL``.
-_SYNC_FACTS_SQL = (
-    "UPDATE telemetry_fact_events SET repo_name = %s::text "
-    "WHERE session_id = %s::uuid AND repo_name IS DISTINCT FROM %s::text"
 )
 
 
@@ -831,37 +801,24 @@ class TelemetryGitContextRepository(BaseRepository):
                     may_correct,
                     seen,
                 ) in chunk:
-                    await cur.execute("SAVEPOINT git_context_reattribute")
                     try:
-                        await cur.execute(
-                            _APPLY_SQL,
-                            (
-                                owner,
-                                name,
-                                source,
-                                branch,
-                                session_id,
-                                user_id,
-                                max_rank,
-                                may_correct,
-                                owner,
-                                name,
-                                source,
-                                *seen,
+                        outcome = await promote_swept_observation(
+                            cur,
+                            SweepObservation(
+                                session_id=session_id,
+                                user_id=user_id,
+                                owner=owner,
+                                name=name,
+                                branch=branch,
+                                source=source,
+                                max_rank=max_rank,
+                                may_correct=may_correct,
+                                seen_owner=seen[0],
+                                seen_name=seen[1],
+                                seen_source=seen[2],
                             ),
                         )
-                        if await cur.fetchone() is None:
-                            # The gate held (the row changed since the
-                            # candidate read — a better or fresher answer,
-                            # or the same one) — not an error, never
-                            # counted as written.
-                            lost += 1
-                            await cur.execute("RELEASE SAVEPOINT git_context_reattribute")
-                            continue
-                        await _sync_primary_session_repo_on_cursor(cur, session_id)
-                        facts += await self._restamp_facts(cur, session_id=session_id, name=name)
                     except Exception:
-                        await cur.execute("ROLLBACK TO SAVEPOINT git_context_reattribute")
                         failed += 1
                         logger.warning(
                             "telemetry.git_context.reattribute_failed",
@@ -869,8 +826,11 @@ class TelemetryGitContextRepository(BaseRepository):
                             exc_info=True,
                         )
                         continue
-                    await cur.execute("RELEASE SAVEPOINT git_context_reattribute")
-                    written += 1
+                    if outcome.written:
+                        written += 1
+                        facts += outcome.facts_restamped
+                    else:
+                        lost += 1
         except Exception:
             # The chunk did not commit: nothing in it was written.
             result.failed += len(chunk)
@@ -884,18 +844,3 @@ class TelemetryGitContextRepository(BaseRepository):
         result.lost_rank += lost
         result.failed += failed
         result.facts_restamped += facts
-
-    @staticmethod
-    async def _restamp_facts(cur: Any, *, session_id: str, name: str) -> int:
-        """Re-stamp the session's fact rows; a missing fact table is a no-op."""
-        await cur.execute("SAVEPOINT git_context_restamp")
-        try:
-            await cur.execute(_SYNC_FACTS_SQL, (name, session_id, name))
-        except Exception as exc:
-            await cur.execute("ROLLBACK TO SAVEPOINT git_context_restamp")
-            if not _is_undefined_table(exc):
-                raise
-            return 0
-        restamped = int(cur.rowcount or 0)
-        await cur.execute("RELEASE SAVEPOINT git_context_restamp")
-        return restamped

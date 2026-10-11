@@ -1835,6 +1835,98 @@ class TestEventBatchInsert:
         assert row["repo_source"] == "file_paths"
         assert [r["repo_name"] for r in primary] == ["neura-frontend"]
 
+    async def test_nameless_cwd_heuristic_row_recovers_file_paths(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        _devices, sessions, events_repo = repos
+        user_id = await _seed_user(pool)
+        session = await sessions.upsert(
+            user_id=user_id, tool="claude", external_session_id="s-fp-legacy"
+        )
+        sid = str(session["id"])
+        await events_repo.insert_batch(
+            [_ev(sid, "k-fp-legacy-0", payload={"cwd": "/home/dev/code"})]
+        )
+        async with pool.acquire() as conn:
+            await conn.execute(
+                "UPDATE telemetry_sessions SET repo_owner = NULL, repo_name = NULL, "
+                "repo_source = 'cwd_heuristic' WHERE id = $1::uuid",
+                sid,
+            )
+
+        touch = {
+            "cwd": "/home/dev/code",
+            "type": "assistant",
+            "message": {
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "name": "Read",
+                        "input": {"file_path": "/home/dev/code/neura-frontend/app/page.tsx"},
+                    }
+                ]
+            },
+        }
+        await events_repo.insert_batch([_ev(sid, "k-fp-legacy-1", type="tool_call", payload=touch)])
+
+        async with pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "SELECT repo_name, repo_source FROM telemetry_sessions WHERE id = $1::uuid",
+                sid,
+            )
+        assert tuple(row) == ("neura-frontend", "file_paths")
+
+    async def test_named_legacy_null_source_keeps_equal_rank_cwd(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        _devices, sessions, events_repo = repos
+        user_id = await _seed_user(pool)
+        session = await sessions.upsert(
+            user_id=user_id, tool="claude", external_session_id="s-legacy-null-source"
+        )
+        sid = str(session["id"])
+        async with pool.acquire() as conn:
+            await conn.execute(
+                "UPDATE telemetry_sessions SET repo_owner = 'abhirupghosh', "
+                "repo_name = 'platform', repo_source = NULL WHERE id = $1::uuid",
+                sid,
+            )
+
+        await events_repo.insert_batch(
+            [
+                _ev(
+                    sid,
+                    "k-legacy-null-source",
+                    payload={"cwd": "/home/dev/code/neura-frontend"},
+                )
+            ]
+        )
+
+        async with pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "SELECT repo_owner, repo_name, repo_source, cwd "
+                "FROM telemetry_sessions WHERE id = $1::uuid",
+                sid,
+            )
+        assert tuple(row) == (
+            "abhirupghosh",
+            "platform",
+            None,
+            "/home/dev/code/neura-frontend",
+        )
+
     async def test_rank_upgrade_replaces_owner_and_primary_fanout(
         self,
         pool: asyncpg.Pool,

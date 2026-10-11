@@ -9,7 +9,7 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-31'
-last_updated: '2026-10-05'
+last_updated: '2026-10-10'
 last_reviewed_at: '2026-05-31'
 review_due_at: '2026-08-30'
 review_cadence: 90d
@@ -56,6 +56,13 @@ metadata_quality:
   - related_docs
   - machine_summary
 changelog:
+- date: '2026-10-10'
+  author: devin
+  change_type: updated
+  summary: Documented neutral family-read ownership and the behavior-preserving digest version bump.
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-05-31'
   author: abhirup
   change_type: created
@@ -1490,6 +1497,22 @@ never served and are re-projected.
   the workbench MCP's `search_transcripts`.
 
 ### 9.3 Digests (migrations 025, 026)
+
+Digest and repository-attribution loaders share the bounded L1 read primitives in
+[`session_family_read.py`](../src/neura/telemetry/session_family_read.py): the
+read-only transaction with a 60-second statement timeout, family-index readiness,
+projection catch-up filtering and ordered head/tail text window. `UnitWindow`
+records both the number of unread units and where the gap belongs. Consumers
+still own membership queries, evidence/facts, redaction, prompts and persistence.
+The window loader uses the caller's read transaction; catch-up filtering owns its
+own bounded transaction, as before.
+
+Digest prompt version **2** records this ownership refactor in the source-based
+fingerprint contract; selection limits, SQL clipping and rendered input semantics
+are unchanged. Both the prompt and input fingerprints remain pinned by tests,
+including the shared loader and its limits/types. The version bump does not
+request regeneration: existing eligibility and explicit regeneration controls
+still apply. No backfill or regeneration is part of this refactor.
 
 `telemetry_session_digests` holds one LLM-written page per human session
 family (a root and every subagent under it), keyed by the family root: title,

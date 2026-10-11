@@ -107,7 +107,7 @@ def test_prompt_matches_the_golden_file() -> None:
 def test_prompt_fingerprint_is_pinned_to_the_version() -> None:
     """Editing the prompt, the selection, the schema or the rendering moves the
     fingerprint: bump ``PROMPT_VERSION`` (stored digests carry it) and repin."""
-    assert (sd.PROMPT_VERSION, prompt_fingerprint()) == ("1", "5d1f314e10162709")
+    assert (sd.PROMPT_VERSION, prompt_fingerprint()) == ("2", "1e84efeaf06a03b4")
 
 
 def test_prompt_names_facts_and_marks_subagents() -> None:
