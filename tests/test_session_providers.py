@@ -585,7 +585,7 @@ def test_codex_subagent_rollout_needs_its_whole_inherited_prefix(
     rows = codex_source_rows(binding)
     rows[0]["payload"].update(
         history_mode="paginated",
-        source={"subagent": {"thread_spawn": {"depth": 1}}},
+        source={"subagent": {"thread_spawn": {"parent_thread_id": str(UUID(int=9)), "depth": 1}}},
         parent_thread_id=str(UUID(int=9)),
         agent_path="/root/explorer",
         subagent_history_start_ordinal=prefix,
@@ -1472,7 +1472,11 @@ def test_codex_unsupported_and_missing_native_state_rejected(
     elif issue == "cwd":
         rows[0]["payload"]["cwd"] = "/unrelated"
     elif issue == "history_base":
-        rows[0]["payload"]["history_base"] = {"thread_id": SID, "ordinal": 1}
+        rows[0]["payload"]["history_base"] = {
+            "thread_id": str(UUID(int=5)),
+            "end_ordinal_exclusive": 4,
+            "end_byte_offset": 2048,
+        }
     elif issue == "partial_context":
         rows.append(
             {
@@ -1484,7 +1488,11 @@ def test_codex_unsupported_and_missing_native_state_rejected(
     elif issue == "paginated_without_ordinal":
         rows[0]["payload"]["history_mode"] = "paginated"
     elif issue == "dynamic_tools":
-        rows[0]["payload"]["dynamic_tools"] = [{"name": "client_tool", "description": "x"}]
+        # Carried only when declared (metadata.source_only_dependencies); undeclared it
+        # keeps the verdict every earlier release gave it.
+        rows[0]["payload"]["dynamic_tools"] = [
+            {"name": "client_tool", "description": "x", "inputSchema": {}}
+        ]
     elif issue == "local_image":
         rows[2]["payload"]["content"] = [
             {"type": "input_image", "image_url": "file:///external.png"}
@@ -1502,8 +1510,11 @@ def test_codex_unsupported_and_missing_native_state_rejected(
                 },
             },
         )
-    with pytest.raises(SnapshotError):
+    with pytest.raises(SnapshotError) as caught:
         validate_provider_snapshot(replace_rows(value, rows))
+    expected = {"history_base": "external_history", "dynamic_tools": "missing_dependency"}
+    if issue in expected:
+        assert caught.value.code == expected[issue]
 
 
 @pytest.mark.parametrize(
@@ -2062,3 +2073,640 @@ def test_tool_grants_are_claude_only(repository: tuple[Path, GitBinding]) -> Non
     with pytest.raises(SnapshotError) as caught:
         validate_provider_snapshot(payload)
     assert caught.value.code == "invalid_snapshot"
+
+
+# ---------------------------------------------------------------------------
+# Codex source-only dependencies (founder decision, 2026-10-12): dynamic tools, MCP
+# result attachments and MCP resource origins are carried, counted and labelled;
+# history_base (another rollout's prefix) stays refused. Synthetic shapes only, from
+# openai/codex rust-v0.161.0 protocol (SessionMeta.dynamic_tools, McpToolCallItem,
+# McpToolCallEndEvent, CompactedItem.mcp_resource_origins).
+# ---------------------------------------------------------------------------
+
+DYNAMIC_TOOLS = [
+    {
+        "type": "namespace",
+        "name": "synthetic_client",
+        "description": "Tools served by the source's own client.",
+        "tools": [
+            {
+                "type": "function",
+                "name": "list_tasks",
+                "description": "Synthetic.",
+                # Property names are arbitrary schema, never references.
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {"attachments": {"type": "array"}, "file_id": {}},
+                },
+            },
+            {"type": "function", "name": "read_task", "description": "x", "inputSchema": {}},
+        ],
+    },
+    {"type": "function", "name": "open_panel", "description": "x", "inputSchema": {}},
+]
+
+
+def _event(payload: dict[str, Any]) -> dict[str, Any]:
+    return {"timestamp": TS, "type": "event_msg", "payload": payload}
+
+
+def _mcp_item_completed(result: dict[str, Any], **item: Any) -> dict[str, Any]:
+    return _event(
+        {
+            "type": "item_completed",
+            "thread_id": SID,
+            "turn_id": "turn_fixture",
+            "item": {
+                "type": "McpToolCall",
+                "id": "call_mcp",
+                "server": "codex_apps",
+                "tool": "mail_search",
+                "arguments": {"query": "synthetic"},
+                "status": "completed",
+                "result": result,
+                **item,
+            },
+        }
+    )
+
+
+def _mail_result(*attachments: str) -> dict[str, Any]:
+    return {
+        "content": [{"type": "text", "text": "synthetic"}],
+        "structuredContent": {
+            "emails": [
+                {
+                    "id": "mail_1",
+                    "file_id": "remote_file_1",
+                    "attachments": [
+                        {"attachment_id": name, "filename": f"{name}.pdf", "size_bytes": 1}
+                        for name in attachments
+                    ],
+                },
+                {"id": "mail_2", "attachments": []},
+            ]
+        },
+    }
+
+
+ORIGINS = {
+    "origins": [
+        {
+            "call_id": "call_mcp",
+            "turn_id": "turn_fixture",
+            "tool": "mail_search",
+            "connector_id": "connector_synthetic",
+            "link_id": "link_synthetic",
+            "uri": "ui://widget/synthetic",
+        },
+        {
+            "call_id": "call_other",
+            "tool": "mail_search",
+            "connector_id": "connector_synthetic",
+            "uri": "ui://widget/other",
+        },
+    ],
+    "turns": ["turn_fixture"],
+    "current_turn_id": "turn_fixture",
+}
+
+
+def _source_only_rows(binding: GitBinding) -> list[dict[str, Any]]:
+    rows = codex_source_rows(binding)
+    rows[0]["payload"]["dynamic_tools"] = DYNAMIC_TOOLS
+    rows[-1:-1] = [
+        _mcp_item_completed(_mail_result("a", "b")),
+        _event(
+            {
+                "type": "mcp_tool_call_end",
+                "call_id": "call_legacy",
+                "invocation": {"server": "codex_apps", "tool": "mail_get", "arguments": {}},
+                "duration": "1s",
+                "result": {"Ok": _mail_result("c")},
+            }
+        ),
+        {
+            "timestamp": TS,
+            "type": "compacted",
+            "payload": {"message": "", "mcp_resource_origins": ORIGINS},
+        },
+        # A later checkpoint repeats one origin: counted once.
+        {
+            "timestamp": TS,
+            "type": "compacted",
+            "payload": {
+                "message": "",
+                "mcp_resource_origins": {"origins": ORIGINS["origins"][:1], "turns": []},
+            },
+        },
+    ]
+    return rows
+
+
+DECLARED = {"dynamic_tools": 3, "mcp_attachments": 3, "mcp_resource_origins": 2}
+
+
+def _with_source_only(value: SessionSnapshot, declared: dict[str, int] | None) -> SessionSnapshot:
+    return SessionSnapshot.model_validate(
+        {**value.model_dump(), "source_only_dependencies": declared}
+    )
+
+
+def test_codex_source_only_dependencies_are_carried_counted_and_labelled(
+    repository: tuple[Path, GitBinding], tmp_path: Path
+) -> None:
+    repo, binding = repository
+    value = _with_source_only(
+        replace_rows(snapshot("codex", binding), _source_only_rows(binding)), DECLARED
+    )
+    assert validate_provider_snapshot(value) == value
+    labels = value.metadata().handoff_labels()
+    assert labels == (
+        "DYNAMIC TOOLS: the source session used 3 tools served by its own client; they are "
+        "not available here (Codex still lists them to the model, and every call fails).",
+        "ATTACHMENTS: the content of 3 attachments listed in past MCP tool results exists "
+        "only on the source side and was not transferred; the history keeps only what the "
+        "tool returned about it.",
+        "MCP RESOURCES: the source history records 2 MCP app resources from past tool "
+        "calls; no resource content was transferred, and opening one again goes through "
+        "your own app connections.",
+    )
+    # Import carries the rollout byte for byte (Codex tolerates every one of these on
+    # fork), and the launch plan shows the labels before any confirmation.
+    destination = tmp_path / "codex-home"
+    plan = import_native_snapshot(value, repo, destination)
+    assert set(labels) <= set(plan.warnings)
+    native = value.artifacts[0]
+    restored = (destination / native.path).read_bytes()
+    assert restored == base64.b64decode(native.data_base64)
+    first = json.loads(restored.splitlines()[0])
+    assert first["type"] == "session_meta" and first["payload"]["id"] == SID
+    assert first["payload"]["dynamic_tools"] == DYNAMIC_TOOLS
+
+
+@pytest.mark.parametrize(
+    ("declared", "code"),
+    [
+        (None, "missing_dependency"),
+        (DECLARED | {"dynamic_tools": 2}, "unsupported_schema"),
+        (DECLARED | {"mcp_attachments": 4}, "unsupported_schema"),
+        (DECLARED | {"mcp_resource_origins": 3}, "unsupported_schema"),
+    ],
+)
+def test_codex_source_only_counts_must_be_declared_exactly(
+    declared: dict[str, int] | None, code: str, repository: tuple[Path, GitBinding]
+) -> None:
+    _, binding = repository
+    value = replace_rows(snapshot("codex", binding), _source_only_rows(binding))
+    with pytest.raises(SnapshotError) as caught:
+        validate_provider_snapshot(_with_source_only(value, declared))
+    assert caught.value.code == code
+
+
+def test_codex_without_source_only_state_declares_nothing(
+    repository: tuple[Path, GitBinding],
+) -> None:
+    _, binding = repository
+    rows = codex_source_rows(binding)
+    # Empty values were always carried, and still need no declaration.
+    rows[0]["payload"]["dynamic_tools"] = None
+    rows[-1:-1] = [
+        _mcp_item_completed(_mail_result()),
+        {
+            "timestamp": TS,
+            "type": "compacted",
+            "payload": {"message": "", "mcp_resource_origins": {}},
+        },
+    ]
+    value = replace_rows(snapshot("codex", binding), rows)
+    assert validate_provider_snapshot(value) == value
+    assert value.source_only_dependencies is None
+    assert "source_only_dependencies" not in value.model_dump_json()
+    with pytest.raises(SnapshotError) as caught:
+        validate_provider_snapshot(
+            _with_source_only(
+                value, {"dynamic_tools": 1, "mcp_attachments": 0, "mcp_resource_origins": 0}
+            )
+        )
+    assert caught.value.code == "unsupported_schema"
+
+
+def test_codex_dynamic_tools_count_from_the_first_meta_that_records_them(
+    repository: tuple[Path, GitBinding],
+) -> None:
+    """Codex restores dynamic tools from the first SessionMeta whose value is set
+    (history/src/lib.rs get_dynamic_tools), including a copied parent meta."""
+    _, binding = repository
+    rows = codex_source_rows(binding)
+    copied = json.loads(json.dumps(rows[0]))
+    copied["payload"]["id"] = str(UUID(int=11))
+    copied["payload"]["dynamic_tools"] = [
+        {"name": "legacy_a", "description": "x", "inputSchema": {}, "namespace": "n"},
+        {"name": "legacy_b", "description": "x", "inputSchema": {}},
+    ]
+    later = json.loads(json.dumps(copied))
+    later["payload"]["dynamic_tools"] = DYNAMIC_TOOLS
+    rows[1:1] = [copied, later]
+    value = replace_rows(snapshot("codex", binding), rows)
+    declared = {"dynamic_tools": 2, "mcp_attachments": 0, "mcp_resource_origins": 0}
+    assert validate_provider_snapshot(_with_source_only(value, declared)).source_only_dependencies
+    # The rollout's own meta, when it records tools (even none), wins over copies.
+    rows[0]["payload"]["dynamic_tools"] = []
+    value = replace_rows(snapshot("codex", binding), rows)
+    assert validate_provider_snapshot(value) == value
+
+
+@pytest.mark.parametrize(
+    "tools",
+    [{"name": "not_a_list"}, ["not_a_spec"], [{"type": "namespace", "tools": "x"}]],
+)
+def test_codex_malformed_dynamic_tools_fail_closed(
+    tools: Any, repository: tuple[Path, GitBinding]
+) -> None:
+    _, binding = repository
+    rows = codex_source_rows(binding)
+    rows[0]["payload"]["dynamic_tools"] = tools
+    with pytest.raises(SnapshotError) as caught:
+        validate_provider_snapshot(replace_rows(snapshot("codex", binding), rows))
+    assert caught.value.code == "unsupported_schema"
+
+
+def test_codex_mcp_result_is_opaque_but_other_dependencies_still_refused(
+    repository: tuple[Path, GitBinding],
+) -> None:
+    """Only the MCP server's own result is exempt from the reference walk; the same
+    keys anywhere else keep the rule, and the security scan still covers results."""
+    _, binding = repository
+    base = codex_source_rows(binding)
+
+    def check(*extra: dict[str, Any]) -> SessionSnapshot:
+        rows = json.loads(json.dumps(base))
+        rows[-1:-1] = list(extra)
+        return validate_provider_snapshot(replace_rows(snapshot("codex", binding), rows))
+
+    # A remote file ID in a result is the server's identifier: carried, not counted.
+    carried = check(_mcp_item_completed({"structuredContent": {"file_id": "remote"}}))
+    assert carried.source_only_dependencies is None
+    for refused in (
+        _mcp_item_completed(_mail_result(), arguments={"file_id": "remote"}),
+        _mcp_item_completed(_mail_result(), attachments=[{"path": "/source/x"}]),
+        _event({"type": "item_completed", "item": {"type": "Other", "attachments": ["x"]}}),
+        {"timestamp": TS, "type": "compacted", "payload": {"attachments": ["x"]}},
+    ):
+        with pytest.raises(SnapshotError) as caught:
+            check(refused)
+        assert caught.value.code == "missing_dependency"
+    with pytest.raises(SnapshotError) as caught:
+        check(_mcp_item_completed({"structuredContent": {"hooks": {"pre": "run"}}}))
+    assert caught.value.code == "unsafe_state"
+
+
+def _meta_copy(rows: list[dict[str, Any]], number: int, **payload: Any) -> dict[str, Any]:
+    """A copied session_meta (fork or inherited subagent history) with its own ID."""
+    copied = json.loads(json.dumps(rows[0]))
+    copied["payload"].pop("dynamic_tools", None)
+    copied["payload"].update({"id": str(UUID(int=number)), **payload})
+    return copied
+
+
+HISTORY_BASE = {"thread_id": str(UUID(int=13)), "end_ordinal_exclusive": 2, "end_byte_offset": 10}
+
+
+def test_codex_history_base_is_refused_in_every_session_meta(
+    repository: tuple[Path, GitBinding],
+) -> None:
+    """Replaces the old "a copied meta's history_base is never followed" premise: Codex
+    follows the first meta it can DECODE, so a copy can become canonical; history_base is
+    refused wherever it appears."""
+    _, binding = repository
+    rows = codex_source_rows(binding)
+    rows.insert(1, _meta_copy(rows, 12, history_base=HISTORY_BASE))
+    with pytest.raises(SnapshotError) as caught:
+        validate_provider_snapshot(replace_rows(snapshot("codex", binding), rows))
+    assert caught.value.code == "external_history"
+
+
+# Adversarial review of PR #454 (F1), reproduced with the real codex app-server 0.161:
+# Codex skips a session_meta line that fails strict decode and promotes the next one.
+_UNDECODABLE_TOOLS = [{"type": "namespace", "name": "x", "tools": []}]  # no description
+
+
+def test_codex_undecodable_row_zero_cannot_promote_a_copied_meta_scenario_a(
+    repository: tuple[Path, GitBinding],
+) -> None:
+    """Scenario A: row 0's tools fail Codex's decode, so Codex restores a copy's tools;
+    counting row 0 (zero tools) would have suppressed the DYNAMIC TOOLS label."""
+    _, binding = repository
+    rows = codex_source_rows(binding)
+    rows[0]["payload"]["dynamic_tools"] = _UNDECODABLE_TOOLS
+    rows.insert(1, _meta_copy(rows, 12, dynamic_tools=DYNAMIC_TOOLS, cwd="/somewhere/else"))
+    value = replace_rows(snapshot("codex", binding), rows)
+    for declared in (None, DECLARED | {"mcp_attachments": 0, "mcp_resource_origins": 0}):
+        with pytest.raises(SnapshotError) as caught:
+            validate_provider_snapshot(_with_source_only(value, declared))
+        assert caught.value.code == "unsupported_schema"
+
+
+def test_codex_undecodable_copied_meta_cannot_hide_a_later_ones_tools(
+    repository: tuple[Path, GitBinding],
+) -> None:
+    """A copy Codex skips (bad tools or any other undecodable field) would make the
+    next copy's tools the restored ones; every session_meta must decode."""
+    _, binding = repository
+    for skipped in (
+        {"dynamic_tools": _UNDECODABLE_TOOLS},
+        {"dynamic_tools": [], "source": None},
+        {"dynamic_tools": [], "history_mode": None},
+    ):
+        rows = codex_source_rows(binding)
+        rows[1:1] = [_meta_copy(rows, 12, **skipped), _meta_copy(rows, 14, dynamic_tools=[])]
+        with pytest.raises(SnapshotError) as caught:
+            validate_provider_snapshot(replace_rows(snapshot("codex", binding), rows))
+        assert caught.value.code == "unsupported_schema", skipped
+
+
+def test_codex_undecodable_row_zero_cannot_promote_a_copied_history_base_scenario_b(
+    repository: tuple[Path, GitBinding],
+) -> None:
+    """Scenario B: with row 0 skipped, Codex would follow the copy's history_base."""
+    _, binding = repository
+    rows = codex_source_rows(binding)
+    rows[0]["payload"]["dynamic_tools"] = _UNDECODABLE_TOOLS
+    rows.insert(1, _meta_copy(rows, 12, history_mode="paginated", history_base=HISTORY_BASE))
+    with pytest.raises(SnapshotError) as caught:
+        validate_provider_snapshot(replace_rows(snapshot("codex", binding), rows))
+    assert caught.value.code == "unsupported_schema"
+    # Row 0 decodes: the copy's history_base is still refused (defense in depth).
+    del rows[0]["payload"]["dynamic_tools"]
+    with pytest.raises(SnapshotError) as caught:
+        validate_provider_snapshot(replace_rows(snapshot("codex", binding), rows))
+    assert caught.value.code == "external_history"
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        {"source": "custom"},
+        {"source": "subagent"},
+        {"source": None},
+        {"source": {"subagent": {"thread_spawn": {"depth": 1}}}},
+        {"source": {"subagent": "unknown_kind"}},
+        {"source": {"subagent": {"thread_spawn": {"parent_thread_id": SID, "depth": 1.0}}}},
+        {
+            "source": {
+                "subagent": {
+                    "thread_spawn": {"parent_thread_id": SID, "depth": 1, "agent_path": "a/b"}
+                }
+            }
+        },
+        {"source": {"internal": "other"}},
+        {"source": {"cli": None, "exec": None}},
+        {"history_mode": None},
+        {"session_id": None},
+        {"originator": None},
+        {"timestamp": 1},
+        {"forked_from_id": "not-a-uuid"},
+        {"subagent_history_start_ordinal": -1},
+        {"agent_role": "a", "agent_type": "b"},
+        {"selected_capability_roots": None},
+        {"selected_capability_roots": [{"id": "x"}]},
+        {"base_instructions": {"provenance": {"type": "custom"}}},
+        {"base_instructions": {"text": "x", "provenance": {"type": "model"}}},
+        {"multi_agent_version": "v9"},
+        {"context_window": {}},
+        {"runtime_workspace_roots": ["/a", 1]},
+        {"git": {"commit_hash": 1}},
+        {"git": "main"},
+    ],
+    ids=repr,
+)
+@pytest.mark.parametrize("copied", [False, True])
+def test_codex_session_meta_must_decode_as_codex_decodes_it(
+    field: dict[str, Any], copied: bool, repository: tuple[Path, GitBinding]
+) -> None:
+    """protocol/src/protocol.rs SessionMeta/SessionMetaLine, row 0 and every copy."""
+    _, binding = repository
+    rows = codex_source_rows(binding)
+    if copied:
+        rows.insert(1, _meta_copy(rows, 12, **field))
+    else:
+        rows[0]["payload"].update(field)
+    with pytest.raises(SnapshotError) as caught:
+        validate_provider_snapshot(replace_rows(snapshot("codex", binding), rows))
+    assert caught.value.code == "unsupported_schema"
+
+
+@pytest.mark.parametrize("copied", [False, True])
+def test_codex_session_meta_with_a_lone_surrogate_is_refused(
+    copied: bool, repository: tuple[Path, GitBinding]
+) -> None:
+    """Python's json accepts a lone surrogate escape; serde_json rejects the line, so
+    Codex would skip that meta."""
+    _, binding = repository
+    rows = codex_source_rows(binding)
+    meta = _meta_copy(rows, 12) if copied else rows[0]
+    meta["payload"]["agent_nickname"] = "\ud800"
+    if copied:
+        rows.insert(1, meta)
+    value = snapshot("codex", binding)
+    data = b"".join((json.dumps(row) + "\n").encode() for row in rows)  # \ud800 escaped
+    artifacts = list(value.artifacts)
+    artifacts[0] = artifact(artifacts[0].path, data)
+    with pytest.raises(SnapshotError) as caught:
+        validate_provider_snapshot(value.model_copy(update={"artifacts": tuple(artifacts)}))
+    assert caught.value.code == "unsupported_schema"
+
+
+def test_codex_session_meta_shapes_codex_writes_are_carried(
+    repository: tuple[Path, GitBinding],
+) -> None:
+    """The real shapes (types only, from a local survey) and serde defaults still pass."""
+    _, binding = repository
+    rows = codex_source_rows(binding)
+    spawn = {
+        "parent_thread_id": str(UUID(int=9)),
+        "depth": 1,
+        "agent_nickname": "Explorer",
+        "agent_path": "/root/explorer",
+        "agent_role": None,
+    }
+    for number, source in enumerate(
+        ({"subagent": {"thread_spawn": spawn}}, {"subagent": {"other": "x"}}, "exec", "vscode"),
+        start=20,
+    ):
+        rows.insert(1, _meta_copy(rows, number, source=source))
+    rows.insert(
+        1,
+        _meta_copy(
+            rows,
+            30,
+            git=None,
+            base_instructions={"text": "x", "provenance": {"type": "model", "model": "m"}},
+            selected_capability_roots=[],
+            multi_agent_version="v2",
+            context_window={"window_id": "w"},
+            agent_type="worker",
+            thread_source="user",
+            memory_mode="enabled",
+        ),
+    )
+    value = replace_rows(snapshot("codex", binding), rows)
+    assert validate_provider_snapshot(value) == value
+
+
+def _function(name: str) -> dict[str, Any]:
+    return {"type": "function", "name": name, "description": "x", "inputSchema": {}}
+
+
+@pytest.mark.parametrize(
+    "tools",
+    [
+        # Mixed canonical and legacy ("must use either canonical or legacy format").
+        [
+            {"type": "function", "name": "a", "description": "x", "inputSchema": {}},
+            {"name": "b", "description": "x", "inputSchema": {}},
+        ],
+        [
+            {
+                "type": "namespace",
+                "name": "n",
+                "description": "x",
+                "tools": [{"name": "b", "description": "x", "inputSchema": {}}],
+            }
+        ],
+        [{"type": "function", "description": "x", "inputSchema": {}}],
+        [{"type": "function", "name": "a", "inputSchema": {}}],
+        [{"type": "function", "name": "a", "description": "x"}],
+        [{"type": "function", "name": "a", "description": "x", "input_schema": {}}],
+        [_function("a") | {"deferLoading": None}],
+        [{"type": "namespace", "name": "n", "tools": []}],
+        [{"type": "namespace", "name": "n", "description": "x", "tools": [{"type": "namespace"}]}],
+        [{"type": "other", "name": "a", "description": "x", "inputSchema": {}}],
+        [{"name": "a", "description": "x"}],
+        [{"name": "a", "description": "x", "inputSchema": {}, "namespace": 1}],
+        [{"name": "a", "description": "x", "inputSchema": {}, "exposeToContext": "yes"}],
+    ],
+    ids=repr,
+)
+def test_codex_dynamic_tools_follow_codexs_strict_schema(
+    tools: list[Any], repository: tuple[Path, GitBinding]
+) -> None:
+    """protocol/src/dynamic_tools.rs deserialize_dynamic_tool_specs."""
+    _, binding = repository
+    rows = codex_source_rows(binding)
+    rows[0]["payload"]["dynamic_tools"] = tools
+    with pytest.raises(SnapshotError) as caught:
+        validate_provider_snapshot(replace_rows(snapshot("codex", binding), rows))
+    assert caught.value.code == "unsupported_schema"
+
+
+def test_codex_legacy_dynamic_tools_count_one_per_entry(
+    repository: tuple[Path, GitBinding],
+) -> None:
+    """Legacy entries are flat functions; a stray ``tools`` key is ignored by Codex."""
+    _, binding = repository
+    rows = codex_source_rows(binding)
+    rows[0]["payload"]["dynamic_tools"] = [
+        {"name": "a", "description": "x", "inputSchema": None, "deferLoading": None},
+        {
+            "name": "b",
+            "description": "x",
+            "inputSchema": {},
+            "namespace": "n",
+            "exposeToContext": False,
+            "tools": [{"name": "c"}, {"name": "d"}],
+        },
+    ]
+    value = replace_rows(snapshot("codex", binding), rows)
+    declared = {"dynamic_tools": 2, "mcp_attachments": 0, "mcp_resource_origins": 0}
+    assert validate_provider_snapshot(_with_source_only(value, declared))
+
+
+@pytest.mark.parametrize(
+    ("tools", "code"),
+    [
+        # Served by the recipient's own TUI (tui/src/dynamic_tools.rs), not refused.
+        (
+            [{"type": "namespace", "name": "codex_tui", "description": "x", "tools": []}],
+            "unsafe_state",
+        ),
+        (
+            [{"name": "t", "description": "x", "inputSchema": {}, "namespace": "codex_tui"}],
+            "unsafe_state",
+        ),
+        # Default-namespace names Codex registers after dynamic tools (spec_plan.rs).
+        ([_function("exec")], "unsupported_schema"),
+        ([_function("wait")], "unsupported_schema"),
+        ([_function("tool_search")], "unsupported_schema"),
+        ([_function("web_search")], "unsupported_schema"),
+        ([{"name": "exec", "description": "x", "inputSchema": {}}], "unsupported_schema"),
+        (
+            [{"type": "namespace", "name": "tool_search", "description": "x", "tools": []}],
+            "unsupported_schema",
+        ),
+    ],
+    ids=repr,
+)
+def test_codex_dynamic_tools_the_recipient_would_serve_or_shadow_are_refused(
+    tools: list[Any], code: str, repository: tuple[Path, GitBinding]
+) -> None:
+    _, binding = repository
+    rows = codex_source_rows(binding)
+    rows[0]["payload"]["dynamic_tools"] = tools
+    with pytest.raises(SnapshotError) as caught:
+        validate_provider_snapshot(replace_rows(snapshot("codex", binding), rows))
+    assert caught.value.code == code
+
+
+def test_codex_desktop_app_namespace_is_carried_and_labelled(
+    repository: tuple[Path, GitBinding],
+) -> None:
+    """``codex_app`` is the desktop app's namespace; no TUI or core code serves it, so
+    it stays carried and labelled like any other client's tools."""
+    _, binding = repository
+    rows = codex_source_rows(binding)
+    rows[0]["payload"]["dynamic_tools"] = [
+        {
+            "type": "namespace",
+            "name": "codex_app",
+            "description": "x",
+            "tools": [_function("automation_update"), _function("send_message_to_thread")],
+        }
+    ]
+    value = replace_rows(snapshot("codex", binding), rows)
+    declared = {"dynamic_tools": 2, "mcp_attachments": 0, "mcp_resource_origins": 0}
+    assert validate_provider_snapshot(_with_source_only(value, declared))
+
+
+def test_codex_reserved_names_inside_a_client_namespace_are_carried(
+    repository: tuple[Path, GitBinding],
+) -> None:
+    """``exec`` in another namespace is a different tool name (namespace.exec)."""
+    _, binding = repository
+    rows = codex_source_rows(binding)
+    rows[0]["payload"]["dynamic_tools"] = [
+        {"type": "namespace", "name": "client", "description": "x", "tools": [_function("exec")]}
+    ]
+    value = replace_rows(snapshot("codex", binding), rows)
+    declared = {"dynamic_tools": 1, "mcp_attachments": 0, "mcp_resource_origins": 0}
+    assert validate_provider_snapshot(_with_source_only(value, declared))
+
+
+def test_codex_source_only_counts_are_capped() -> None:
+    from neura.sessions.models import MAX_SOURCE_ONLY_REFERENCES
+    from neura.sessions.security import CodexSourceOnlyCollector
+
+    collector = CodexSourceOnlyCollector()
+    many = [
+        {"name": f"t{index}", "description": "x", "inputSchema": {}}
+        for index in range(MAX_SOURCE_ONLY_REFERENCES + 5)
+    ]
+    collector.observe({"type": "session_meta", "payload": {"dynamic_tools": many}})
+    result = {"structuredContent": {"attachments": many}}
+    for _ in range(2):
+        collector.observe(_mcp_item_completed(result))
+    origins = [{"call_id": str(index), "uri": "u"} for index in range(len(many))]
+    collector.observe(
+        {"type": "compacted", "payload": {"mcp_resource_origins": {"origins": origins}}}
+    )
+    assert collector.counts == (MAX_SOURCE_ONLY_REFERENCES,) * 3

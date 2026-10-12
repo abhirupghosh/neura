@@ -77,6 +77,39 @@ GIT = GitBinding(
 
 # Claude file-history paths outside the workspace (a wire-2 metadata field).
 HISTORY = {"source_home": "/synthetic/.claude", "provider_home": 17, "other": 1}
+# Codex dynamic tools / MCP attachments / resource origins (a wire-2 metadata field).
+SOURCE_ONLY = {"dynamic_tools": 225, "mcp_attachments": 59, "mcp_resource_origins": 1}
+
+
+def codex_snapshot(**metadata: Any) -> SessionSnapshot:
+    # A session_meta Codex 0.161 decodes (security.codex_session_meta admits no other).
+    meta = {
+        "id": SID,
+        "timestamp": "2026-10-07T12:00:00Z",
+        "cwd": GIT.source_cwd,
+        "originator": "codex_cli_rs",
+        "cli_version": "0.161.0",
+    }
+    row = {"timestamp": "2026-10-07T12:00:00Z", "type": "session_meta", "payload": meta}
+    data = (json.dumps(row) + "\n").encode()
+    return SessionSnapshot(
+        provider="codex",
+        external_session_id=SID,
+        provider_version="0.161.0",
+        captured_at=NOW,
+        complete=True,
+        source_hostname="synthetic-host",
+        source_active=False,
+        git=GIT,
+        artifacts=[
+            NativeArtifact(
+                path=f"sessions/2026/10/07/rollout-2026-10-07T12-00-00-{SID}.jsonl",
+                data_base64=base64.b64encode(data).decode("ascii"),
+                sha256=hashlib.sha256(data).hexdigest(),
+            )
+        ],
+        **metadata,
+    )
 
 
 def snapshot(*, permission_mode: str | None = None, **binding: Any) -> SessionSnapshot:
@@ -199,6 +232,7 @@ def server() -> SimpleNamespace:
         bypass=repo.add_inline(snapshot(permission_mode="bypassPermissions"), 3),
         objects=repo.add_object(snapshot(), 4),
         history=repo.add_inline(snapshot(git=GIT, out_of_workspace_file_history=HISTORY), 5),
+        sources=repo.add_inline(codex_snapshot(source_only_dependencies=SOURCE_ONLY), 6),
     )
     app = FastAPI()
     app.include_router(api.employee_sessions_router)
@@ -322,6 +356,10 @@ def test_legacy_representable_walks_payloads(server: SimpleNamespace) -> None:
     )
     assert not legacy_representable(server.records.history)
     assert server.records.history.metadata.out_of_workspace_file_history is not None
+    assert not legacy_representable(server.records.sources)
+    assert server.records.sources.metadata.source_only_dependencies is not None
+    # A Codex session without source-only state stays wire-1 representable.
+    assert legacy_representable(record_of(codex_snapshot(), 7))
 
 
 # ---------------------------------------------------------------------------
@@ -337,7 +375,13 @@ def test_old_cli_list_gets_only_records_it_parses_with_identical_meaning(server)
     for item in body["sessions"]:
         parsed = v1.SessionRecord.model_validate(item)  # extra="forbid", Git required
         assert parsed.model_dump(mode="json") == item
-    for field in ("workspace", "permission_mode", "out_of_workspace_file_history", "labels"):
+    for field in (
+        "workspace",
+        "permission_mode",
+        "out_of_workspace_file_history",
+        "source_only_dependencies",
+        "labels",
+    ):
         assert field not in response.text
 
 
@@ -347,6 +391,7 @@ def test_old_cli_list_gets_only_records_it_parses_with_identical_meaning(server)
         ("no_repo", "client_upgrade_required"),
         ("bypass", "client_upgrade_required"),
         ("history", "client_upgrade_required"),
+        ("sources", "client_upgrade_required"),
         ("objects", "transport_upgrade_required"),
     ],
 )
@@ -365,6 +410,7 @@ def test_old_cli_by_id_gets_an_explicit_upgrade_code_and_no_audit(server, name, 
         "/synthetic/gone",
         "out_of_workspace_file_history",
         "/synthetic/.claude",
+        "source_only_dependencies",
     ):
         assert field not in response.text
     assert server.repo.audit == []

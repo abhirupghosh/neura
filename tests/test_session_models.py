@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 from datetime import UTC, datetime, timedelta, timezone
 from uuid import uuid4
@@ -10,13 +12,16 @@ from pydantic import ValidationError
 from neura.sessions.models import (
     CODEX_RECIPIENT_POLICY,
     MAX_OUT_OF_WORKSPACE_PATHS,
+    MAX_SOURCE_ONLY_REFERENCES,
     MAX_TOOL_GRANTS,
     UNRECOGNIZED_TOOL_GRANT,
     GitBinding,
     LaunchPlan,
+    NativeArtifact,
     OutOfWorkspaceFileHistory,
     SessionRecord,
     SessionSnapshot,
+    SourceOnlyDependencies,
     ToolGrantCollector,
     ToolGrants,
     _tool_grants_label,
@@ -414,3 +419,93 @@ def test_file_history_is_claude_only_and_omitted_when_unset() -> None:
         SessionSnapshot(**hosted, out_of_workspace_file_history=HISTORY, artifacts=[])
     plain = SessionSnapshot(**metadata(), artifacts=[])
     assert "out_of_workspace_file_history" not in plain.model_dump_json()
+
+
+# ---------------------------------------------------------------------------
+# Codex source-only dependencies: bounded counts, labelled, identity-neutral
+# ---------------------------------------------------------------------------
+
+SOURCE_ONLY = {"dynamic_tools": 225, "mcp_attachments": 1, "mcp_resource_origins": 0}
+
+
+def test_source_only_labels_name_each_kind_with_counts() -> None:
+    value = SessionSnapshot(**metadata("codex"), source_only_dependencies=SOURCE_ONLY, artifacts=[])
+    assert value.metadata().handoff_labels() == (
+        "DYNAMIC TOOLS: the source session used 225 tools served by its own client; they "
+        "are not available here (Codex still lists them to the model, and every call "
+        "fails).",
+        "ATTACHMENTS: the content of 1 attachment listed in past MCP tool results exists "
+        "only on the source side and was not transferred; the history keeps only what the "
+        "tool returned about it.",
+    )
+    capped = SOURCE_ONLY | {"dynamic_tools": 0, "mcp_resource_origins": MAX_SOURCE_ONLY_REFERENCES}
+    (attachments, resources) = SessionSnapshot(
+        **metadata("codex"), source_only_dependencies=capped, artifacts=[]
+    ).handoff_labels()
+    assert attachments.startswith("ATTACHMENTS: the content of 1 attachment ")
+    assert f"at least {MAX_SOURCE_ONLY_REFERENCES} MCP app resources" in resources
+    assert all(len(label) <= 512 for label in (attachments, resources))
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"dynamic_tools": 0, "mcp_attachments": 0},
+        {"dynamic_tools": -1},
+        {"mcp_attachments": MAX_SOURCE_ONLY_REFERENCES + 1},
+        {"dynamic_tools": True},
+        {"mcp_resource_origins": "2"},
+        {"unexpected": 1},
+    ],
+)
+def test_source_only_declaration_is_strict(bad: dict) -> None:
+    with pytest.raises(ValidationError):
+        SourceOnlyDependencies(**(SOURCE_ONLY | bad))
+
+
+def test_source_only_dependencies_are_codex_only() -> None:
+    for provider in ("claude", "grok"):
+        with pytest.raises(ValidationError):
+            SessionSnapshot(
+                **metadata(provider), source_only_dependencies=SOURCE_ONLY, artifacts=[]
+            )
+    hosted = metadata("devin") | {"git": None}
+    with pytest.raises(ValidationError):
+        SessionSnapshot(**hosted, source_only_dependencies=SOURCE_ONLY, artifacts=[])
+
+
+def test_codex_snapshot_without_source_only_state_keeps_its_identity() -> None:
+    """Pinned: computed by origin/main (before the field existed) and by this branch.
+
+    The meta is one Codex 0.161 decodes (security.codex_session_meta admits no other).
+    """
+    data = (
+        b'{"timestamp":"2026-10-07T12:00:00.000Z","type":"session_meta","payload":'
+        b'{"id":"11111111-1111-4111-8111-111111111111","timestamp":"2026-10-07T12:00:00.000Z",'
+        b'"cwd":"/source/sample","originator":"codex_cli_rs","cli_version":"0.161.0"}}\n'
+    )
+    value = SessionSnapshot(
+        **(metadata("codex") | {"provider_version": "0.161.0"})
+        | {
+            "git": GitBinding(
+                repo_url="https://github.com/example/sample.git",
+                commit_sha="a" * 40,
+                dirty=False,
+                source_cwd="/source/sample",
+            )
+        },
+        artifacts=[
+            NativeArtifact(
+                path=(
+                    "sessions/2026/10/07/rollout-2026-10-07T12-00-00-"
+                    "11111111-1111-4111-8111-111111111111.jsonl"
+                ),
+                data_base64=base64.b64encode(data).decode(),
+                sha256=hashlib.sha256(data).hexdigest(),
+            )
+        ],
+    )
+    from neura.sessions.security import snapshot_id
+
+    assert "source_only_dependencies" not in value.model_dump_json()
+    assert snapshot_id(value) == "07fc857f92a6a1e8e6c867b7d063fd19b5c92d22adfcae2ec99ff55e5bfb67b6"

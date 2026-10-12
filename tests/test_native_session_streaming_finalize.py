@@ -729,3 +729,85 @@ async def test_server_recomputes_out_of_workspace_file_history_at_finalize() -> 
     # ...and an undeclared outside path is never carried silently.
     failed = await _finalize_with(base, data)
     assert (failed["status"], failed["code"]) == ("failed", "unsafe_state")
+
+
+async def test_server_recomputes_codex_source_only_dependencies_at_finalize() -> None:
+    """Dynamic tools and MCP result attachments are carried only with exactly the
+    counts the server's own streaming provider check recomputes; history_base is
+    still refused with its own code."""
+    from neura.sessions.providers import ProviderSessionCheck
+
+    path = f"sessions/2026/10/07/rollout-2026-10-07T12-00-00-{SID}.jsonl"
+
+    def row(kind: str, payload: dict[str, Any]) -> dict[str, Any]:
+        return {"timestamp": "2026-10-07T12:00:00Z", "type": kind, "payload": payload}
+
+    meta = {
+        "id": SID,
+        "timestamp": "2026-10-07T12:00:00Z",
+        "cwd": "/synthetic/sample",
+        "originator": "codex_cli_rs",
+        "cli_version": "0.161.0",
+        "source": "cli",
+        "dynamic_tools": [{"type": "function", "name": "t", "description": "x", "inputSchema": {}}],
+    }
+
+    def message(role: str) -> dict[str, Any]:
+        kind = "input_text" if role == "user" else "output_text"
+        return row(
+            "response_item",
+            {"type": "message", "role": role, "content": [{"type": kind, "text": "synthetic"}]},
+        )
+
+    mcp = row(
+        "event_msg",
+        {
+            "type": "item_completed",
+            "item": {
+                "type": "McpToolCall",
+                "result": {"structuredContent": {"attachments": [{"id": "a"}, {"id": "b"}]}},
+            },
+        },
+    )
+
+    def rollout(first: dict[str, Any]) -> bytes:
+        rows = [row("session_meta", first), message("user"), mcp, message("assistant")]
+        return b"".join((json.dumps(item) + "\n").encode() for item in rows)
+
+    async def finalize(metadata: dict[str, Any], data: bytes) -> dict[str, Any]:
+        service = make_service(manifest_checker=ProviderSessionCheck)
+        started = await service.begin_upload(OWNER, metadata)
+        upload_id, key = started["upload_id"], envelope.decode_data_key(started["data_key"])
+        service.object_store.objects[artifact_key(OWNER, upload_id, 0)] = b"".join(  # type: ignore[union-attr]
+            envelope.encrypt_stream(
+                io.BytesIO(data), len(data), data_key=key, upload_id=upload_id, index=0, path=path
+            )
+        )
+        await service.complete_artifact(OWNER, upload_id, 0)
+        return await service.request_finalize(OWNER, upload_id)
+
+    def manifest(data: bytes, **extra: Any) -> dict[str, Any]:
+        base = manifest_for({path: data}).model_dump(mode="json")
+        return base | {"provider": "codex", "provider_version": "0.161.0"} | extra
+
+    data = rollout(meta)
+    declared = {"dynamic_tools": 1, "mcp_attachments": 2, "mcp_resource_origins": 0}
+    result = await finalize(manifest(data, source_only_dependencies=declared), data)
+    assert result["status"] == "finalized"
+    assert result["record"].metadata.source_only_dependencies.model_dump() == declared
+    lie = declared | {"mcp_attachments": 1}
+    failed = await finalize(manifest(data, source_only_dependencies=lie), data)
+    assert (failed["status"], failed["code"]) == ("failed", "unsupported_schema")
+    failed = await finalize(manifest(data), data)
+    assert (failed["status"], failed["code"]) == ("failed", "missing_dependency")
+    base = {"thread_id": SID, "end_ordinal_exclusive": 3, "end_byte_offset": 100}
+    referenced = rollout(meta | {"history_base": base})
+    failed = await finalize(manifest(referenced, source_only_dependencies=declared), referenced)
+    assert (failed["status"], failed["code"]) == ("failed", "external_history")
+    # Row 0 Codex cannot decode (a namespace without description): Codex would promote
+    # a later copied meta, so the server refuses it (PR #454 adversarial review, F1).
+    undecodable = rollout(
+        meta | {"dynamic_tools": [{"type": "namespace", "name": "x", "tools": []}]}
+    )
+    failed = await finalize(manifest(undecodable), undecodable)
+    assert (failed["status"], failed["code"]) == ("failed", "unsupported_schema")

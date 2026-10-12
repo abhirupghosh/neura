@@ -1118,3 +1118,75 @@ def test_malformed_file_history_paths_still_fail_capture(store: Store) -> None:
     with pytest.raises(SnapshotError) as caught:
         capture_one(store.sessions()[0])
     assert caught.value.code == "unsafe_state"
+
+
+def test_codex_source_only_dependencies_are_captured_and_counted(store: Store) -> None:
+    """Dynamic tools, MCP result attachments and resource origins upload, with bounded
+    counts bound in metadata that the client and the server recompute."""
+    from neura.sessions.models import SourceOnlyDependencies
+    from neura.sessions.providers import validate_provider_snapshot
+
+    path = codex(store)
+    first, *rest = path.read_bytes().splitlines(keepends=True)
+    meta = json.loads(first)
+    meta["payload"]["dynamic_tools"] = [
+        {"type": "function", "name": "client_tool", "description": "x", "inputSchema": {}}
+    ]
+    extra = [
+        {
+            "type": "event_msg",
+            "timestamp": "2026-10-07T12:00:02Z",
+            "payload": {
+                "type": "item_completed",
+                "item": {
+                    "type": "McpToolCall",
+                    "result": {"structuredContent": {"attachments": [{"filename": "a.pdf"}]}},
+                },
+            },
+        },
+        {
+            "type": "compacted",
+            "timestamp": "2026-10-07T12:00:02Z",
+            "payload": {
+                "message": "",
+                "mcp_resource_origins": {
+                    "origins": [{"call_id": "c", "tool": "t", "connector_id": "k", "uri": "u"}],
+                    "turns": [],
+                },
+            },
+        },
+        {
+            "type": "response_item",
+            "timestamp": "2026-10-07T12:00:03Z",
+            "payload": {
+                "type": "message",
+                "role": "assistant",
+                "content": [{"type": "output_text", "text": "synthetic reply"}],
+            },
+        },
+    ]
+    source = (
+        (json.dumps(meta) + "\n").encode()
+        + b"".join(rest)
+        + b"".join((json.dumps(row) + "\n").encode() for row in extra)
+    )
+    path.write_bytes(source)
+    snapshot = capture_one(store.sessions()[0])
+    assert snapshot.source_only_dependencies == SourceOnlyDependencies(
+        dynamic_tools=1, mcp_attachments=1, mcp_resource_origins=1
+    )
+    assert base64.b64decode(snapshot.artifacts[0].data_base64) == source
+    assert validate_provider_snapshot(snapshot) == snapshot
+    labels = snapshot.metadata().handoff_labels()
+    assert [label.split(":", 1)[0] for label in labels] == [
+        "DYNAMIC TOOLS",
+        "ATTACHMENTS",
+        "MCP RESOURCES",
+    ]
+
+
+def test_codex_sessions_without_source_only_state_keep_their_identity(store: Store) -> None:
+    codex(store)
+    snapshot = capture_one(store.sessions()[0])
+    assert snapshot.source_only_dependencies is None
+    assert "source_only_dependencies" not in snapshot.model_dump_json()

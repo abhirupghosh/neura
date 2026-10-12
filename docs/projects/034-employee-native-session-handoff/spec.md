@@ -45,6 +45,20 @@ changelog:
 - date: '2026-10-12'
   author: claude
   change_type: updated
+  summary: 'Adversarial review of PR #454: Codex skips an undecodable session_meta and promotes the next decodable one, so every session_meta (row 0 and copies) must now decode exactly as Codex 0.161 decodes SessionMetaLine, including dynamic_tools in Codex''s strict canonical-or-legacy schema (unsupported_schema otherwise); history_base is refused (external_history) in any session_meta; dynamic tools in the TUI''s own codex_tui namespace are refused (unsafe_state; codex_app, the desktop app''s namespace, stays carried), as are default-namespace names Codex registers after dynamic tools (exec, wait, tool_search, web_search; unsupported_schema). The launcher forces --no-daemon for resume and fork, so the embedded app server no longer depends on the -c override incidentally excluding the daemon.'
+  content_changed: true
+  reviewers: []
+  related_pr: '454'
+- date: '2026-10-12'
+  author: claude
+  change_type: updated
+  summary: 'Codex sessions that reference source-only state are carried and labelled instead of refused as missing_dependency (founder decision, the way Git LFS files are handled): session_meta dynamic_tools (DYNAMIC TOOLS label; Codex 0.161 re-registers them on fork and every call fails in the embedded TUI), attachment entries in past MCP tool results (ATTACHMENTS; the whole MCP result is opaque server output and is no longer walked for references) and compacted.mcp_resource_origins (MCP RESOURCES). Counts live in metadata.source_only_dependencies (wire 2 only, recomputed by client and server, unset otherwise so identities are unchanged). history_base stays refused, now with its own code external_history.'
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-10-12'
+  author: claude
+  change_type: updated
   summary: 'Adversarial review of PR #451: filter drivers are now enumerated, read back and populated from the new worktree itself (worktree add --no-checkout, then reset --hard there), so includeIf gitdir/gitdir/i drivers that only match linked worktrees are disabled; the empty driver name ([filter ""]) is disabled and counted; any filter.* key naming no driver refuses with unsafe_git_filters; Git 2.41+ also populates with GIT_ATTR_SOURCE set to the empty tree (raw checkout, new GIT ATTRIBUTES label); a failure after registration removes the worktree; continue prepares before its confirmation so the labels show first; the GIT FILTERS label mentions .lfsconfig.'
   content_changed: true
   reviewers: []
@@ -236,13 +250,14 @@ exports. Never log snapshots or raw Pydantic `.errors()`; use safe `SnapshotErro
 | `NoWorkspace` | `kind: "none"`, `reason: cwd_missing\|not_a_repository\|no_commits`, `source_cwd: str` |
 | `ToolGrants` | `tools: str[]` (1–16, sorted, distinct, normalized), `truncated: bool` |
 | `OutOfWorkspaceFileHistory` | `source_home: str` (normalized absolute provider home, not `/`), `provider_home: int`, `other: int` (strict, 0–10000 distinct paths each, a count at the cap meaning "at least"; together at least 1) |
-| `SnapshotMetadata` | `provider: claude\|codex\|grok\|devin`, `external_session_id: str`, `provider_version: str`, `captured_at: aware UTC datetime`, `git: GitBinding\|null = null`, `workspace: NoWorkspace` (omitted when unset), `permission_mode: str` (Claude only, omitted when unset), `tool_grants: ToolGrants` (Claude only, omitted when unset), `out_of_workspace_file_history: OutOfWorkspaceFileHistory` (Claude only, omitted when unset), `complete: bool`, `gaps: str[] = []`, `schema_version: 1 = 1`, `source_hostname: str`, `source_active: bool` |
+| `SourceOnlyDependencies` | `dynamic_tools: int`, `mcp_attachments: int`, `mcp_resource_origins: int` (strict, 0–10000 each, a count at the cap meaning "at least"; together at least 1) |
+| `SnapshotMetadata` | `provider: claude\|codex\|grok\|devin`, `external_session_id: str`, `provider_version: str`, `captured_at: aware UTC datetime`, `git: GitBinding\|null = null`, `workspace: NoWorkspace` (omitted when unset), `permission_mode: str` (Claude only, omitted when unset), `tool_grants: ToolGrants` (Claude only, omitted when unset), `out_of_workspace_file_history: OutOfWorkspaceFileHistory` (Claude only, omitted when unset), `source_only_dependencies: SourceOnlyDependencies` (Codex only, omitted when unset), `complete: bool`, `gaps: str[] = []`, `schema_version: 1 = 1`, `source_hostname: str`, `source_active: bool` |
 | `SessionSnapshot` | All `SnapshotMetadata` fields plus required `artifacts: NativeArtifact[]` |
 | `SessionRecord` | `id: UUID`, `owner_user_id: opaque Neura user ID`, `snapshot_id: lower-case 64-hex str`, `metadata: SnapshotMetadata`, `created_at: aware UTC datetime` |
 | `LaunchPlan` | `argv: str[]`, `cwd: str`, `env: object = {}`, `mode: fork\|same_hosted`, `warnings: nonempty str[]`, `source_session_id: str` |
 
 A native (Claude/Codex/Grok) snapshot has exactly one of `git` or `workspace`; Devin has
-neither requirement. `workspace`, `permission_mode`, `tool_grants` and `out_of_workspace_file_history` are omitted from every
+neither requirement. `workspace`, `permission_mode`, `tool_grants`, `out_of_workspace_file_history` and `source_only_dependencies` are omitted from every
 dump when unset, so snapshot identities stored before they existed are unchanged (pinned by a golden test).
 Older CLIs reject records that carry them (`extra="forbid"`, Git required), so the server
 never sends them to a client that did not negotiate wire 2 (see *Wire negotiation*). A recorded cwd (`git.source_cwd` or
@@ -398,7 +413,7 @@ tools remain inline (version one). Deploy the server before shipping the new CLI
 
 **Wire negotiation (2026-10-10).** The CLI built before version two (`25a76608`,
 installed on employee machines) forbids unknown fields and requires a Git binding, so
-it cannot parse `workspace`, `permission_mode`, `tool_grants` or `out_of_workspace_file_history`. The new CLI and its workbench MCP
+it cannot parse `workspace`, `permission_mode`, `tool_grants`, `out_of_workspace_file_history` or `source_only_dependencies`. The new CLI and its workbench MCP
 bridge send `Neura-Session-Wire: 2` on every request; a request without it is wire 1.
 For wire 1, the server lists only inline records with none of the wire-2 metadata
 fields (`neura.sessions.wire.WIRE2_METADATA_FIELDS`, filtered in SQL so pages and
@@ -472,7 +487,7 @@ path IDs must match the snapshot ID. Project/CWD encodings are opaque directory 
 | Home | Allowed files and minimum native shapes |
 |---|---|
 | Claude `~/.claude` | `projects/<project>/<uuid>.jsonl` plus exactly two sibling directories under the same project and session: `<uuid>/subagents/agent-<id>.jsonl` with optional adjacent `agent-<id>.meta.json` (`agentType: str`; a meta file needs its transcript), and `<uuid>/tool-results/<id>.txt` (opaque bytes, never parsed) or `<id>.json` (strict JSON content blocks, structurally scanned). Every subagent transcript gets the main transcript's per-record checks: well-formed type tag, matching `sessionId`, UUID-shaped `uuid`/`parentUuid`, parseable timestamps, `message` with matching role and structural content blocks (inline base64 media only), `isSidechain` true exactly in subagent files and `agentId` matching the file. Main-transcript parents must all be present; the first recorded `cwd` is the bound `source_cwd` and `provider_version` must be the newest recorded version (by major.minor; capture binds the newest, not the last). Unknown well-formed record tags are carried; `worktree-state` and `relocated` (rebind the session's directory) fail closed. Paths a resumed session may act on (`file-history-snapshot` tracked paths and `file-history-delta` `trackingPath`, which rewind restores or deletes, backups never shipped; `worktreePath`/`inheritedWorktreePath` on records and subagent `.meta.json`) must be well formed (a non-empty string, no NUL or backslash, no leading `~`, no `..` segment after dropping empty and `.` segments; `realParentDir` likewise), else `unsafe_state`. Paths outside the recorded cwd (`git.source_cwd`, or `workspace.source_cwd` for a session without repository state) are carried, counted and contained at import (see *Out-of-workspace Claude file history*). `mode` records and `permissionMode` (on `permission-mode` and `user` records) are carried with any well-formed token (founder decision, see *Permission and policy state*); `permission_mode` must equal the newest recorded value. Previewed tool output whose file the source already lost is not forced to resolve. Summary/compaction records stay inside native transcripts. |
-| Codex `~/.codex` | `sessions/YYYY/MM/DD/rollout-YYYY-MM-DDTHH-MM-SS-<uuid>.jsonl` or `archived_sessions/rollout-YYYY-MM-DDTHH-MM-SS-<uuid>.jsonl`, copied byte for byte. A rollout Codex compressed to `<same name>.jsonl.zst` is the same artifact: it is captured as its decompressed JSONL under the `.jsonl` path (see *Compressed Codex rollouts*). First row `session_meta`, matching `payload.id`, `cwd` equal to the recorded cwd, `session_id` (the root thread ID) a UUID, any `source` (`cli`, `vscode`, `exec`, subagent objects), `history_mode` `legacy` or `paginated`; every payload is an object. Paginated history is the same single JSONL with an integer `ordinal` on every record; a subagent rollout must contain its inherited prefix (final ordinal at least `subagent_history_start_ordinal - 1`, as Codex itself requires). Source-policy records `turn_context`, `event_msg/thread_settings_applied` and `world_state`, and newer kinds (`custom_tool_call`, `item_completed`, `token_usage_record`, `compacted`, ...) are carried after the structural scan and enforced at launch (see *Permission and policy state*). Real dependencies still fail closed: `history_base` (an ancestor rollout in another file), `dynamic_tools` (tools served by the source's client), attachments, local image paths, MCP resource origins. Native compactions stay in the rollout. |
+| Codex `~/.codex` | `sessions/YYYY/MM/DD/rollout-YYYY-MM-DDTHH-MM-SS-<uuid>.jsonl` or `archived_sessions/rollout-YYYY-MM-DDTHH-MM-SS-<uuid>.jsonl`, copied byte for byte. A rollout Codex compressed to `<same name>.jsonl.zst` is the same artifact: it is captured as its decompressed JSONL under the `.jsonl` path (see *Compressed Codex rollouts*). First row `session_meta`, matching `payload.id`, `cwd` equal to the recorded cwd, `session_id` (the root thread ID) a UUID, a `source` Codex decodes (`cli`, `vscode`, `exec`, subagent objects), `history_mode` `legacy` or `paginated`; every payload is an object, and every `session_meta` (row 0 and copies) must decode exactly as Codex 0.161 decodes it (see *Codex policy is carried but never inherited*). Paginated history is the same single JSONL with an integer `ordinal` on every record; a subagent rollout must contain its inherited prefix (final ordinal at least `subagent_history_start_ordinal - 1`, as Codex itself requires). Source-policy records `turn_context`, `event_msg/thread_settings_applied` and `world_state`, and newer kinds (`custom_tool_call`, `item_completed`, `token_usage_record`, `compacted`, ...) are carried after the structural scan and enforced at launch (see *Permission and policy state*). Real dependencies still fail closed: `history_base` (an ancestor rollout in another file, `external_history`), attachments outside MCP tool results, local image paths. Dynamic tools, MCP result attachments and MCP resource origins are carried and labelled (see *Codex source-only dependencies*). Native compactions stay in the rollout. |
 | Grok `~/.grok` | `sessions/<encoded-cwd>/<uuid>/summary.json`, `updates.jsonl`, `chat_history.jsonl` (all required); optional `compaction_checkpoints/<checkpoint-uuid>.json` in the same session. Summary: matching `info.id`, `chat_format_version: 1`. Updates: disk `{timestamp, method, params}` envelopes with `method: session/update\|_x.ai/session/update`, matching `params.sessionId`, tagged `params.update.sessionUpdate`. Checkpoints: `schema_version: 1`, matching `checkpoint_id`, `compacted_history: array`; referenced files must exist. |
 | Devin | **No native artifacts**. Empty `artifacts` identifies hosted continuation, not a fork or a source-auth export. |
 
@@ -687,14 +702,108 @@ home.**
   `restore_approval_policy`, `has_permission_override`; `persisted_resume_settings.rs`), and
   those restored values outrank `config.toml` (`core/src/config/mod.rs`). So the records travel
   unchanged and every Codex fork launches with explicit recipient policy:
-  `<CODEX_HOME>/bin/codex fork --sandbox workspace-write --ask-for-approval on-request -c approvals_reviewer="user" <id>`.
+  `<CODEX_HOME>/bin/codex fork --sandbox workspace-write --ask-for-approval on-request -c approvals_reviewer="user" --no-daemon <id>`.
   Stripping the records was rejected: paginated rollouts are addressed by ordinal and byte
   offset, and flags are the documented precedence. Approved command prefixes are never in the
   rollout as policy (`world_state.permissions` is a model-visible comparison snapshot; "allow
   always" persists to `rules/*.rules`, which is never transferred), and the isolated
   `CODEX_HOME` holds only the rollout, a generated `config.toml` (`[tui] resume_cwd`) and the
-  launcher. Later `session_meta` rows (copied fork or inherited subagent history) are inert
-  copies, as in Codex, and `local_shell_call` pairs with its `function_call_output`.
+  launcher. Later `session_meta` rows (copied fork or inherited subagent history) are
+  copies. Codex decodes every rollout line strictly and **skips** one that fails
+  (`rollout/src/recorder.rs` `load_rollout_items`, `rollout/src/list.rs`
+  `read_session_meta_line`); the first `SessionMeta` that decodes is the rollout's own
+  (thread ID, cwd, history mode, `history_base` lineage), and `dynamic_tools` come from the
+  first decodable one that sets them. So every `session_meta`, row 0 and each copy, must
+  decode exactly as Codex 0.161 decodes `SessionMetaLine` (`protocol/src/protocol.rs`):
+  string `timestamp` on the line; `id` and any `session_id`, `forked_from_id`,
+  `parent_thread_id` UUIDs; string `timestamp`, `cwd`, `originator`, `cli_version`; typed
+  optionals; `source` a valid `SessionSource` (`custom`/`internal`/`subagent` need their
+  value, `thread_spawn` needs `parent_thread_id` and an `i32` `depth`, an `agent_path` is a
+  valid agent path); `history_mode` absent or `legacy`/`paginated` (never `null`);
+  `selected_capability_roots` absent or empty; `base_instructions`, `history_base`,
+  `context_window`, `multi_agent_version`, `git` well-formed; `dynamic_tools` in Codex's
+  strict schema (next item); and valid UTF-8 (serde_json rejects a lone surrogate escape
+  that Python accepts). Anything else is `unsupported_schema`
+  (`security.codex_session_meta`), so row 0 really is the meta Codex uses and no copy is
+  skipped ahead of the one whose tools are counted. Found by adversarial review of PR #454
+  and reproduced with the real `codex app-server` 0.161: with row 0 undecodable, `thread/fork`
+  took a copied meta's cwd and restored its tools (no label), or followed its
+  `history_base`. `local_shell_call` pairs with its `function_call_output`.
+- **Codex source-only dependencies (founder decision, 2026-10-12).** A rollout may
+  reference state only the source machine's own clients served. Such a session is
+  allowed, the way Git LFS files that were never fetched are handled: the history is
+  carried byte for byte, the recipient simply lacks the state, and every surface says
+  so. Verified against openai/codex rust-v0.161.0:
+  - `session_meta.dynamic_tools` (function or namespace specs a client such as the
+    desktop app or an IDE registered at thread start). On fork the request carries no
+    tools, so Codex restores them from the first `SessionMeta` that sets them
+    (`core/src/session/mod.rs`, `history/src/lib.rs` `get_dynamic_tools`), registers
+    them for the model (`core/src/tools/spec_plan.rs`; an unconvertible spec is skipped
+    with a log line, a duplicate name is ignored with a warning) and records them in the
+    fork's own `session_meta`. A call is sent to the client. The launcher always passes
+    `--no-daemon`, which pins the TUI to its embedded app server (`tui/src/daemon_startup.rs`
+    `exclusion`; refusing `--remote` alone does not: the `daemon_auto_start` feature is
+    stable and on by default, and only the `-c approvals_reviewer` override incidentally
+    excluded the shared background server before). The embedded server answers every such
+    call with a failure ("TUI dynamic tools require an active external task",
+    `tui/src/app/app_server_events.rs`), so nothing runs on the recipient and nothing
+    hangs. Two kinds are refused instead of carried: the namespace the TUI serves itself
+    (`codex_tui`, `tui/src/dynamic_tools.rs`), which a TUI attached to a shared or remote
+    server would answer on the recipient (`unsafe_state`; defense in depth behind
+    `--no-daemon`), and a default-namespace name Codex registers after
+    dynamic tools (`exec`, `wait`, `tool_search`, the hosted `web_search`, or a namespace
+    named `tool_search`; `core/src/tools/spec_plan.rs` `finalize_tool_router`), which would
+    replace the restored tool or fail the turn (`unsupported_schema`). The schema is
+    Codex's own (`protocol/src/dynamic_tools.rs` `deserialize_dynamic_tool_specs`): all
+    canonical (`function` with string `name`/`description` and an `inputSchema`, a boolean
+    `deferLoading` if present; `namespace` with string `name`/`description` and `function`
+    tools) or all legacy (flat functions, optional `namespace`), never mixed; a legacy
+    entry is one tool. `codex_app` (the desktop app's namespace, most carried tools on a
+    measured machine) is not refused: no TUI or core code serves it, the TUI only parses
+    its past delegation outputs. Carrying the specs was chosen over stripping them because Codex tolerates them
+    and the rollout stays byte-identical (no rewrite, no ordinal or offset bookkeeping).
+    The specs are opaque tool definitions (input schemas name arbitrary properties) and
+    are not walked for references; they still pass the security scan. Label:
+    `DYNAMIC TOOLS: the source session used N tools served by its own client; they are not
+    available here (Codex still lists them to the model, and every call fails).`
+  - Attachments in past MCP tool results. Measured shapes sit inside the MCP server's own
+    output (`item_completed` `McpToolCall.result.structuredContent...attachments`, for
+    example a mail connector's attachment metadata; the legacy `mcp_tool_call_end.result`
+    has the same `CallToolResult`). Codex treats `CallToolResult` content,
+    `structuredContent` and `_meta` as opaque JSON that it shows or serializes into the
+    model's history (`protocol/src/models.rs` `as_function_call_output_payload`) and never
+    opens anything named in it. So the whole result is no longer walked for references
+    (a drive `file_id` there is the server's identifier, not a file beside the rollout);
+    it still passes the security scan. Every other position keeps the rule, including
+    the call's `arguments` and an `attachments` key on the item itself. Attachment entries
+    in results are counted. Label: `ATTACHMENTS: the content of N attachments listed in
+    past MCP tool results exists only on the source side and was not transferred; ...`.
+  - `compacted.mcp_resource_origins`: the bounded provenance of MCP app widgets
+    (`call_id`, `tool`, `connector_id`, `link_id`, `uri`). Codex restores it into memory
+    on resume and rebuilds the same data from the `item_completed`/`mcp_tool_call_end`
+    events already carried (`codex-mcp/src/resource_origin.rs`). It is consulted only
+    when a client asks to read a widget resource for a past call, and then only through
+    the recipient's own current `codex_apps` binding with a matching connector and link
+    (the TUI never asks). Distinct origins (call and URI) are counted. Label: `MCP
+    RESOURCES: the source history records N MCP app resources from past tool calls; no
+    resource content was transferred, and opening one again goes through your own app
+    connections.`
+  - Counts are kept in `metadata.source_only_dependencies` (wire 2 only, capped at 10000
+    each). The security pass counts them at capture, on the client before upload and on
+    the server at finalize (`CodexSourceOnlyCollector`); the provider check requires the
+    declared counts exactly (`unsupported_schema` otherwise) and refuses an undeclared one
+    with `missing_dependency`, the verdict every earlier release gave it. A session with
+    none keeps the field unset and its identity unchanged.
+  - `history_base` stays refused, now with its own code `external_history`, on **any**
+    `session_meta` (not only row 0): the rollout's earlier history is a prefix of another
+    rollout file (a paginated fork made by reference), and restoring without it would
+    silently truncate the conversation. With every meta decodable a copy's `history_base`
+    is unreachable; it is refused anyway so the guarantee does not rest on that one check.
+  - Verified with the real `codex` 0.161.0 in an isolated `CODEX_HOME` with no network: a
+    synthetic rollout carrying all three imported through `import_native_snapshot`, `codex
+    fork` through the launcher loaded it ("Thread forked from ..."), and the fork's own
+    `session_meta` recorded the restored dynamic tools; the first turn then stopped at the
+    network.
 - **Recipient-policy launcher (2026-10-10).** Verified alternatives, rust-v0.161.0:
   a policy in the home's `config.toml` is **not** honored over restored values (restored
   approval policy and reviewer become typesafe overrides above every config layer; a
@@ -710,8 +819,9 @@ home.**
   way. So import writes a POSIX `sh` launcher at `<CODEX_HOME>/bin/codex` (mode 0500)
   that pins `CODEX_HOME`, resolves the real `codex` from `PATH` (skipping its own
   directory, refusing to re-enter itself), always injects the recipient flags into
-  `resume` and `fork`, accepts only the exact recipient values for policy options (so the
-  printed plan runs as is), `--last`, `--all`, `--include-non-interactive`,
+  `resume` and `fork` (including `--no-daemon`), accepts only the exact recipient values
+  for policy options and `--no-daemon` (dropped, since it is always injected and clap
+  refuses a repeated flag; so the printed plan runs as is), `--last`, `--all`, `--include-non-interactive`,
   `--no-alt-screen`, `--search`, `-m/--model`, positional IDs and prompts (anything after
   `--`), and passes `login`, `logout`, `help` and `--version` through; every other option
   (other policy values, `--yolo`/`--dangerously-bypass-*`, `--approve-for-me`, `-c`,
@@ -837,7 +947,7 @@ overwrite recipient sessions, files or checkouts, import source auth/config, or 
 Plans are data, not execution or authorization. Display warnings and **require local
 confirmation** before launch/open. Native argv are exactly:
 `['claude','--resume',id,'--fork-session']`,
-`['<CODEX_HOME>/bin/codex','fork','--sandbox','workspace-write','--ask-for-approval','on-request','-c','approvals_reviewer="user"',id]`
+`['<CODEX_HOME>/bin/codex','fork','--sandbox','workspace-write','--ask-for-approval','on-request','-c','approvals_reviewer="user"','--no-daemon',id]`
 (the generated launcher of the plan's own normalized, non-root `CODEX_HOME`),
 `['grok','--resume',id,'--fork-session']`; adapters verify installed command/version semantics.
 The Codex flags are the recipient policy described above; any other Codex argv, including a

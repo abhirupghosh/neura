@@ -31,6 +31,7 @@ from neura.sessions.models import (
     MAX_ARTIFACTS,
     MAX_OUT_OF_WORKSPACE_PATHS,
     MAX_SNAPSHOT_BYTES,
+    MAX_SOURCE_ONLY_REFERENCES,
     OBJECT_TRANSPORT_VERSION,
     ArtifactRef,
     GitBinding,
@@ -142,6 +143,14 @@ _MESSAGES = {
     "payload_too_large": "Session snapshot exceeds transfer limits.",
     "integrity_mismatch": "Session artifact integrity check failed.",
     "missing_dependency": "Required native session state is missing.",
+    # A Codex fork whose rollout records its parent's history only by reference
+    # (session_meta.history_base): that parent rollout is not part of the snapshot, and
+    # restoring without it would silently drop the inherited history.
+    "external_history": (
+        "This Codex session's earlier history lives in another session's rollout file "
+        "(a fork that references its parent), which is not transferred; it cannot be "
+        "handed off without silently losing that history."
+    ),
     "unstable_capture": "Native session state changed during capture.",
     "encryption_unavailable": "Session state encryption key is missing or invalid.",
     "invalid_ciphertext": "Encrypted session state is invalid.",
@@ -584,6 +593,402 @@ class ClaudePathCollector:
         return {"source_home": self.home, "provider_home": provider_home, "other": other}
 
 
+def dependency_key(key: str) -> str:
+    """A record key as the dependency rules compare it: lowercase letters only."""
+    return re.sub(r"[^a-z]", "", key.lower())
+
+
+def codex_mcp_result(row: Mapping[str, Any]) -> tuple[dict[str, Any], str] | None:
+    """Where a Codex record holds a past MCP tool call's result, if it holds one.
+
+    ``(owner, "result")`` for an ``item_completed`` McpToolCall item and for the legacy
+    ``mcp_tool_call_end`` event (openai/codex rust-v0.161.0 protocol/src/items.rs
+    ``McpToolCallItem.result``, protocol.rs ``McpToolCallEndEvent.result``). The value
+    is the MCP server's own output (``CallToolResult``: content, structuredContent,
+    _meta as opaque JSON); Codex only shows or serializes it, never follows it.
+    """
+    if row.get("type") != "event_msg":
+        return None
+    payload = row.get("payload")
+    if not isinstance(payload, dict):
+        return None
+    event = payload.get("type")
+    if event == "mcp_tool_call_end":
+        return payload, "result"
+    item = payload.get("item")
+    if event == "item_completed" and isinstance(item, dict) and item.get("type") == "McpToolCall":
+        return item, "result"
+    return None
+
+
+# openai/codex rust-v0.161.0 decodes every rollout line strictly and SKIPS one that
+# fails (rollout/src/recorder.rs ``load_rollout_items``, list.rs
+# ``read_session_meta_line``); the first SessionMeta that decodes is the rollout's own
+# (thread ID, lineage, cwd, history mode), and dynamic tools come from the first one
+# that sets them (history/src/lib.rs ``get_dynamic_tools``). So every ``session_meta``
+# must decode exactly as Codex decodes it, or a later copied meta silently takes its
+# place. The checks below mirror protocol/src/protocol.rs ``SessionMeta`` /
+# ``SessionMetaLine`` and protocol/src/dynamic_tools.rs; where a type is costly to
+# mirror (capability roots), only its empty form is admitted. Stricter than Codex is
+# safe (a refusal); laxer never is.
+_U64 = 1 << 64
+_I32 = 1 << 31
+_CODEX_SESSION_SOURCES = frozenset({"cli", "vscode", "exec", "mcp"})
+_CODEX_SUBAGENT_UNITS = frozenset({"review", "compact", "memory_consolidation"})
+# The namespace the Codex TUI serves itself (tui/src/dynamic_tools.rs ``NAMESPACE``:
+# thread listing, reading, creation, delegation). Restored from a source rollout, a
+# TUI attached to a shared or remote app server would answer it on the recipient
+# (tui/src/app/app_server_events.rs); the launcher's --no-daemon embedded server fails
+# every call, so this is defense in depth. ``codex_app`` is NOT here: it is the desktop
+# app's own namespace (core tool_search tests: automation_update), which no TUI or core
+# code serves (the TUI only parses its past delegation outputs), and it is what most
+# carried dynamic tools are (founder decision 2026-10-12: carried and labelled).
+_CODEX_CLIENT_NAMESPACES = frozenset({"codex_tui"})
+# Default-namespace names Codex registers after dynamic tools and resolves a collision
+# against them (core/src/tools/spec_plan.rs ``finalize_tool_router``: code mode
+# ``exec``/``wait`` and ``tool_search`` replace the dynamic tool or fail the turn; the
+# hosted ``web_search`` spec is appended after them), so a restored tool of that name
+# would not be the tool the history called.
+_CODEX_RESERVED_TOOL_NAMES = frozenset({"exec", "wait", "tool_search", "web_search"})
+
+
+def _codex_uuid(value: object) -> None:
+    if not isinstance(value, str) or not re.fullmatch(_UUID, value):
+        raise SnapshotError("unsupported_schema")
+
+
+def _codex_optional(value: object, check: Callable[[object], bool]) -> None:
+    if value is not None and not check(value):
+        raise SnapshotError("unsupported_schema")
+
+
+def _is_str(value: object) -> bool:
+    return isinstance(value, str)
+
+
+def _is_u64(value: object) -> bool:
+    return type(value) is int and 0 <= value < _U64
+
+
+def _codex_agent_path(value: object) -> bool:
+    """protocol/src/agent_path.rs ``validate_absolute_path``."""
+    if not isinstance(value, str):
+        return False
+    if value == "/morpheus":
+        return True
+    segments = value.split("/")
+    if segments[:2] != ["", "root"]:
+        return False
+    return all(
+        segment not in {"", "root", ".", ".."} and re.fullmatch(r"[a-z0-9_]+", segment)
+        for segment in segments[2:]
+    )
+
+
+def _codex_agent_role(value: Mapping[str, Any]) -> None:
+    """``agent_role`` with its serde alias ``agent_type``: both at once is a duplicate."""
+    if "agent_role" in value and "agent_type" in value:
+        raise SnapshotError("unsupported_schema")
+    _codex_optional(value.get("agent_role", value.get("agent_type")), _is_str)
+
+
+def _codex_session_source(value: object) -> None:
+    """protocol.rs ``SessionSource`` (externally tagged, ``#[serde(other)] Unknown``)."""
+    if isinstance(value, str):
+        # Any other string is Unknown; the newtype variants need their value.
+        if value in {"custom", "internal", "subagent"}:
+            raise SnapshotError("unsupported_schema")
+        return
+    if not isinstance(value, dict) or len(value) != 1:
+        raise SnapshotError("unsupported_schema")
+    ((variant, inner),) = value.items()
+    if variant == "custom" and isinstance(inner, str):
+        return
+    if variant == "internal" and inner in {"memory_consolidation", "guardian"}:
+        return
+    if variant != "subagent":
+        raise SnapshotError("unsupported_schema")
+    if isinstance(inner, str):
+        if inner not in _CODEX_SUBAGENT_UNITS:
+            raise SnapshotError("unsupported_schema")
+        return
+    if not isinstance(inner, dict) or len(inner) != 1:
+        raise SnapshotError("unsupported_schema")
+    ((kind, spawn),) = inner.items()
+    if kind == "other" and isinstance(spawn, str):
+        return
+    if kind != "thread_spawn" or not isinstance(spawn, dict):
+        raise SnapshotError("unsupported_schema")
+    _codex_uuid(spawn.get("parent_thread_id"))
+    depth = spawn.get("depth")
+    if type(depth) is not int or not -_I32 <= depth < _I32:
+        raise SnapshotError("unsupported_schema")
+    _codex_optional(spawn.get("agent_path"), _codex_agent_path)
+    _codex_optional(spawn.get("agent_nickname"), _is_str)
+    _codex_agent_role(spawn)
+
+
+def _codex_base_instructions(value: object) -> bool:
+    if not isinstance(value, dict) or not isinstance(value.get("text"), str):
+        return False
+    provenance = value.get("provenance")
+    return provenance is None or (
+        isinstance(provenance, dict)
+        and (
+            provenance.get("type") == "custom"
+            or (provenance.get("type") == "model" and isinstance(provenance.get("model"), str))
+        )
+    )
+
+
+def _codex_history_position(value: object) -> bool:
+    if not isinstance(value, dict):
+        return False
+    _codex_uuid(value.get("thread_id"))
+    return _is_u64(value.get("end_ordinal_exclusive")) and _is_u64(value.get("end_byte_offset"))
+
+
+def _codex_git(value: object) -> bool:
+    # repository_url that fails sanitization becomes None, never an error.
+    return isinstance(value, dict) and all(
+        value.get(key) is None or isinstance(value[key], str)
+        for key in ("commit_hash", "branch", "repository_url")
+    )
+
+
+def codex_session_meta(row: Mapping[str, Any]) -> None:
+    """Refuse a ``session_meta`` line that Codex 0.161 would skip as undecodable.
+
+    Mirrors ``decode_rollout_line`` (a string ``timestamp``) and ``SessionMetaLine``:
+    required ``id``/``timestamp``/``cwd``/``originator``/``cli_version``, typed
+    optionals, ``source``, ``history_mode`` (absent or legacy/paginated, never null),
+    ``dynamic_tools`` (codex_dynamic_tool_count), and ``git``. serde_json also rejects
+    a lone surrogate escape that Python's parser accepts, so the line must be UTF-8.
+    """
+    try:
+        json.dumps(row, ensure_ascii=False).encode("utf-8")
+    except UnicodeEncodeError:
+        raise SnapshotError("unsupported_schema") from None
+    payload = row.get("payload")
+    if not isinstance(row.get("timestamp"), str) or not isinstance(payload, dict):
+        raise SnapshotError("unsupported_schema")
+    _codex_optional(row.get("ordinal"), _is_u64)
+    _codex_uuid(payload.get("id"))
+    if "session_id" in payload:
+        _codex_uuid(payload["session_id"])
+    for key in ("timestamp", "cwd", "originator", "cli_version"):
+        if not isinstance(payload.get(key), str):
+            raise SnapshotError("unsupported_schema")
+    for key in ("forked_from_id", "parent_thread_id"):
+        if payload.get(key) is not None:
+            _codex_uuid(payload[key])
+    for key in ("forked_from_ordinal_exclusive", "subagent_history_start_ordinal"):
+        _codex_optional(payload.get(key), _is_u64)
+    for key in (
+        "creator_user_id",
+        "creator_account_id",
+        "thread_source",
+        "agent_nickname",
+        "agent_path",
+        "model_provider",
+        "memory_mode",
+    ):
+        _codex_optional(payload.get(key), _is_str)
+    _codex_agent_role(payload)
+    roots = payload.get("runtime_workspace_roots")
+    _codex_optional(roots, lambda v: isinstance(v, list) and all(map(_is_str, v)))
+    if "source" in payload:
+        _codex_session_source(payload["source"])
+    if "history_mode" in payload and payload["history_mode"] not in {"legacy", "paginated"}:
+        raise SnapshotError("unsupported_schema")
+    if payload.get("selected_capability_roots", []) != []:
+        raise SnapshotError("unsupported_schema")
+    _codex_optional(payload.get("base_instructions"), _codex_base_instructions)
+    _codex_optional(payload.get("history_base"), _codex_history_position)
+    _codex_optional(payload.get("multi_agent_version"), lambda v: v in {"disabled", "v1", "v2"})
+    _codex_optional(
+        payload.get("context_window"),
+        lambda v: isinstance(v, dict) and isinstance(v.get("window_id"), str),
+    )
+    _codex_optional(payload.get("git"), _codex_git)
+    if payload.get("dynamic_tools") is not None:
+        codex_dynamic_tool_count(payload["dynamic_tools"])
+
+
+def _codex_legacy_tool(spec: object) -> bool:
+    """dynamic_tools.rs ``has_legacy_fields`` (a non-object has no ``type``)."""
+    return (
+        not isinstance(spec, dict)
+        or "namespace" in spec
+        or "exposeToContext" in spec
+        or "type" not in spec
+    )
+
+
+def _codex_function(spec: Mapping[str, Any], *, legacy: bool) -> None:
+    """``DynamicToolFunctionSpec`` / ``LegacyDynamicToolSpec``: string name and
+    description, ``inputSchema`` present (any JSON), ``deferLoading`` a bool (legacy:
+    also null) and, legacy only, ``namespace``/``exposeToContext`` optional."""
+    defer = spec.get("deferLoading", False)
+    if (
+        not isinstance(spec.get("name"), str)
+        or not isinstance(spec.get("description"), str)
+        or "inputSchema" not in spec
+        or not (isinstance(defer, bool) or (legacy and defer is None))
+    ):
+        raise SnapshotError("unsupported_schema")
+    if legacy:
+        _codex_optional(spec.get("namespace"), _is_str)
+        _codex_optional(spec.get("exposeToContext"), lambda v: isinstance(v, bool))
+
+
+def _codex_tool_name(namespace: object, name: str) -> None:
+    if namespace in _CODEX_CLIENT_NAMESPACES:
+        raise SnapshotError("unsafe_state")
+    if namespace is None and name in _CODEX_RESERVED_TOOL_NAMES:
+        raise SnapshotError("unsupported_schema")
+
+
+def codex_dynamic_tool_count(value: object) -> int:
+    """Functions a Codex ``session_meta.dynamic_tools`` value registers, strictly.
+
+    protocol/src/dynamic_tools.rs ``deserialize_dynamic_tool_specs``: the list is all
+    canonical (every entry tagged ``function``, or ``namespace`` with a string
+    description and a list of ``function`` tools) or all legacy (flat functions with an
+    optional ``namespace``), never mixed. Anything Codex would fail to decode is
+    ``unsupported_schema``. A namespace the TUI serves itself is ``unsafe_state``; a
+    default-namespace name Codex reserves after dynamic tools is ``unsupported_schema``.
+    """
+    if not isinstance(value, list) or not all(isinstance(spec, dict) for spec in value):
+        raise SnapshotError("unsupported_schema")
+    legacy = any(
+        _codex_legacy_tool(spec)
+        or (isinstance(spec.get("tools"), list) and any(map(_codex_legacy_tool, spec["tools"])))
+        for spec in value
+    )
+    if legacy:
+        if any("type" in spec for spec in value):
+            # "dynamic tools must use either canonical or legacy format consistently"
+            raise SnapshotError("unsupported_schema")
+        for spec in value:
+            _codex_function(spec, legacy=True)
+            _codex_tool_name(spec.get("namespace"), spec["name"])
+        return len(value)
+    count = 0
+    for spec in value:
+        if spec["type"] == "function":
+            _codex_function(spec, legacy=False)
+            _codex_tool_name(None, spec["name"])
+            count += 1
+            continue
+        tools = spec.get("tools")
+        if (
+            spec["type"] != "namespace"
+            or not isinstance(spec.get("name"), str)
+            or not isinstance(spec.get("description"), str)
+            or not isinstance(tools, list)
+        ):
+            raise SnapshotError("unsupported_schema")
+        if spec["name"] in _CODEX_CLIENT_NAMESPACES:
+            raise SnapshotError("unsafe_state")
+        if spec["name"] == "tool_search":
+            raise SnapshotError("unsupported_schema")
+        for tool in tools:
+            if tool.get("type") != "function":
+                raise SnapshotError("unsupported_schema")
+            _codex_function(tool, legacy=False)
+        count += len(tools)
+    return count
+
+
+class CodexSourceOnlyCollector:
+    """Bounded count of Codex rollout state that only the source's own clients serve.
+
+    Fed every Codex record during the streaming security pass (capture, client and
+    server alike), so the provider check can bind the counts to the metadata
+    (models.SourceOnlyDependencies):
+
+    - dynamic tools: Codex restores them from the first SessionMeta whose
+      ``dynamic_tools`` is set (history/src/lib.rs ``get_dynamic_tools``: ``find_map``
+      over every rollout item, so a copied parent meta counts when the rollout's own
+      meta has none), and counts are taken from that record only. That record is
+      the one Codex picks because NativeSessionCheck admits only session_meta lines
+      Codex decodes (codex_session_meta), so none is skipped ahead of it;
+    - attachment entries anywhere inside a past MCP tool result (codex_mcp_result);
+    - distinct MCP app resource origins in compaction checkpoints
+      (``compacted.mcp_resource_origins``), keyed by call and URI.
+    """
+
+    __slots__ = ("dynamic_tools", "mcp_attachments", "_tools_found", "_origins")
+
+    def __init__(self) -> None:
+        self.dynamic_tools = 0
+        self.mcp_attachments = 0
+        self._tools_found = False
+        self._origins: set[bytes] = set()
+
+    def observe(self, row: dict[str, Any]) -> None:
+        kind, payload = row.get("type"), row.get("payload")
+        if not isinstance(payload, dict):
+            return
+        if kind == "session_meta":
+            tools = payload.get("dynamic_tools")
+            if tools is not None and not self._tools_found:
+                self._tools_found = True
+                self.dynamic_tools = min(
+                    codex_dynamic_tool_count(tools), MAX_SOURCE_ONLY_REFERENCES
+                )
+        elif kind == "compacted":
+            checkpoint = payload.get("mcp_resource_origins")
+            if checkpoint is not None:
+                self._checkpoint(checkpoint)
+        located = codex_mcp_result(row)
+        if located is not None:
+            self._attachments(located[0].get(located[1]))
+
+    def _checkpoint(self, checkpoint: object) -> None:
+        origins = checkpoint.get("origins", []) if isinstance(checkpoint, dict) else None
+        if not isinstance(origins, list):
+            raise SnapshotError("unsupported_schema")
+        for origin in origins:
+            if not isinstance(origin, dict):
+                raise SnapshotError("unsupported_schema")
+            if len(self._origins) < MAX_SOURCE_ONLY_REFERENCES:
+                key = json.dumps([origin.get("call_id"), origin.get("uri")], sort_keys=True)
+                self._origins.add(hashlib.sha256(key.encode("utf-8", "surrogatepass")).digest())
+
+    def _attachments(self, result: object) -> None:
+        stack = [result]
+        while stack:
+            value = stack.pop()
+            if isinstance(value, list):
+                stack.extend(value)
+            elif isinstance(value, dict):
+                for key, item in value.items():
+                    if dependency_key(key) == "attachments" and item not in (None, "", [], {}):
+                        found = len(item) if isinstance(item, list) else 1
+                        self.mcp_attachments = min(
+                            self.mcp_attachments + found, MAX_SOURCE_ONLY_REFERENCES
+                        )
+                    stack.append(item)
+
+    @property
+    def counts(self) -> tuple[int, int, int]:
+        """(dynamic_tools, mcp_attachments, mcp_resource_origins), each capped."""
+        return self.dynamic_tools, self.mcp_attachments, len(self._origins)
+
+    def declaration(self) -> dict[str, int] | None:
+        """The metadata value capture binds, or None when nothing is source-only."""
+        tools, attachments, origins = self.counts
+        if not tools and not attachments and not origins:
+            return None
+        return {
+            "dynamic_tools": tools,
+            "mcp_attachments": attachments,
+            "mcp_resource_origins": origins,
+        }
+
+
 class _FileState:
     __slots__ = ("kind", "lines", "buffer", "size", "records", "ended", "last")
 
@@ -636,6 +1041,10 @@ class NativeSessionCheck:
             declared = metadata.out_of_workspace_file_history
             home = claude_home if declared is None else declared.source_home
             self.claude_paths = ClaudePathCollector(metadata.recorded_cwd, home)
+        # Codex dynamic tools, MCP result attachments and MCP resource origins, counted
+        # the same way at capture, on the client and on the server; the provider check
+        # binds the counts to the metadata.
+        self.codex_sources = CodexSourceOnlyCollector() if metadata.provider == "codex" else None
         self._admit_paths()
 
     # -- path-level admission (no bytes needed) -----------------------------------
@@ -792,9 +1201,14 @@ class NativeSessionCheck:
                 or row["payload"].get("id") != sid
             ):
                 raise SnapshotError("unsupported_schema")
-            _record_type(row, _CODEX_UNSAFE_TYPES)
+            kind = _record_type(row, _CODEX_UNSAFE_TYPES)
             if not isinstance(row.get("payload"), dict):
                 raise SnapshotError("unsupported_schema")
+            if kind == "session_meta":
+                # Every copy too: Codex skips an undecodable meta and promotes the next.
+                codex_session_meta(row)
+            if self.codex_sources is not None:
+                self.codex_sources.observe(row)
         elif "/compaction_checkpoints/" in path:
             if (
                 row.get("schema_version") != 1

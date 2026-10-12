@@ -34,9 +34,14 @@ PermissionMode = Annotated[str, Field(max_length=64, pattern=r"^[A-Za-z][A-Za-z0
 NO_REPOSITORY_LABEL = "NO REPOSITORY STATE"
 TOOL_GRANTS_LABEL = "TOOL GRANTS"
 FILE_HISTORY_LABEL = "FILE HISTORY"
+DYNAMIC_TOOLS_LABEL = "DYNAMIC TOOLS"
+MCP_ATTACHMENTS_LABEL = "ATTACHMENTS"
+MCP_RESOURCES_LABEL = "MCP RESOURCES"
 # Distinct out-of-workspace Claude paths counted per class; a count at the cap means
 # "at least this many" (bounded memory for hostile input, still order-independent).
 MAX_OUT_OF_WORKSPACE_PATHS = 10_000
+# Codex source-only references counted per kind; a count at the cap means "at least".
+MAX_SOURCE_ONLY_REFERENCES = 10_000
 # Claude modes the earlier admission accepted unbound; a session recording only these
 # keeps ``permission_mode`` unset (and its stored identity unchanged).
 LEGACY_PERMISSION_MODES = frozenset({"default", "plan"})
@@ -47,7 +52,12 @@ LEGACY_PERMISSION_MODES = frozenset({"default", "plan"})
 # (app-server thread_processor.rs restore_approval_policy / has_permission_override),
 # and those restored values outrank config.toml. Explicit argv flags are the override.
 # Approved command prefixes are never in the rollout (they live in rules/*.rules,
-# which is never transferred).
+# which is never transferred). ``--no-daemon`` pins the TUI to its embedded app server
+# (tui/src/daemon_startup.rs ``exclusion``): a shared background server is a client
+# that could serve the session's restored dynamic tools, and the embedded one answers
+# every such call with a failure. Codex would also skip the daemon for the ``-c``
+# override, but only incidentally (the daemon_auto_start feature is stable and on by
+# default), so the flag states it.
 CODEX_RECIPIENT_POLICY = (
     "--sandbox",
     "workspace-write",
@@ -55,6 +65,7 @@ CODEX_RECIPIENT_POLICY = (
     "on-request",
     "-c",
     'approvals_reviewer="user"',
+    "--no-daemon",
 )
 # Recipient-policy launcher generated inside every isolated CODEX_HOME (relative path).
 # It pins CODEX_HOME, always injects CODEX_RECIPIENT_POLICY into `resume`/`fork`, and
@@ -297,6 +308,34 @@ class OutOfWorkspaceFileHistory(WireModel):
         return self
 
 
+class SourceOnlyDependencies(WireModel):
+    """Codex rollout state that only the source machine's own clients could serve.
+
+    Carried as history, never served on the recipient (founder decision, 2026-10-12,
+    the way Git LFS objects that were never fetched are handled): ``dynamic_tools``
+    counts the tools the source's own client registered (session_meta), which Codex
+    restores and lists to the model on fork, where every call fails because no client
+    serves them; ``mcp_attachments`` counts attachment entries in past MCP tool results
+    (what an MCP server returned about, for example, email attachments; never their
+    content, and Codex never opens them); ``mcp_resource_origins`` counts distinct MCP
+    app resources a compaction checkpoint records as the provenance of past tool
+    calls, which Codex only consults to authorize a widget read through the
+    recipient's own app connection. Counts are recomputed by the client and the
+    server from the rollout (capped at MAX_SOURCE_ONLY_REFERENCES, which then means
+    "at least").
+    """
+
+    dynamic_tools: int = Field(strict=True, ge=0, le=MAX_SOURCE_ONLY_REFERENCES)
+    mcp_attachments: int = Field(strict=True, ge=0, le=MAX_SOURCE_ONLY_REFERENCES)
+    mcp_resource_origins: int = Field(strict=True, ge=0, le=MAX_SOURCE_ONLY_REFERENCES)
+
+    @model_validator(mode="after")
+    def _something_source_only(self) -> SourceOnlyDependencies:
+        if self.dynamic_tools + self.mcp_attachments + self.mcp_resource_origins == 0:
+            raise ValueError("declared only when the rollout references source-only state")
+        return self
+
+
 class SnapshotMetadata(WireModel):
     provider: Provider
     external_session_id: SessionId
@@ -316,6 +355,10 @@ class SnapshotMetadata(WireModel):
     out_of_workspace_file_history: OutOfWorkspaceFileHistory | None = Field(
         default=None, exclude_if=_unset
     )
+    # Codex only: dynamic tools, MCP result attachments and MCP resource origins the
+    # rollout references, bound when any is recorded (unset otherwise, so identities
+    # are unchanged).
+    source_only_dependencies: SourceOnlyDependencies | None = Field(default=None, exclude_if=_unset)
     complete: bool = Field(strict=True)
     gaps: tuple[ShortText, ...] = Field(default=(), max_length=32)
     schema_version: Literal[1] = 1
@@ -346,6 +389,7 @@ class SnapshotMetadata(WireModel):
                 or self.permission_mode is not None
                 or self.tool_grants is not None
                 or self.out_of_workspace_file_history is not None
+                or self.source_only_dependencies is not None
             ):
                 raise ValueError("hosted snapshots carry no native workspace state")
         elif (self.git is None) == (self.workspace is None):
@@ -356,6 +400,8 @@ class SnapshotMetadata(WireModel):
             raise ValueError("only Claude records tool grants")
         if self.out_of_workspace_file_history is not None and self.provider != "claude":
             raise ValueError("only Claude records file history")
+        if self.source_only_dependencies is not None and self.provider != "codex":
+            raise ValueError("only Codex records source-only dependencies")
         return self
 
     @property
@@ -386,7 +432,45 @@ class SnapshotMetadata(WireModel):
             labels.append(_tool_grants_label(self.tool_grants))
         if self.out_of_workspace_file_history is not None:
             labels.append(_file_history_label(self.out_of_workspace_file_history))
+        if self.source_only_dependencies is not None:
+            labels.extend(_source_only_labels(self.source_only_dependencies))
         return tuple(labels)
+
+
+def _count(value: int, singular: str, plural: str) -> str:
+    """``n thing(s)``; a count at the cap means at least that many."""
+    if value >= MAX_SOURCE_ONLY_REFERENCES:
+        return f"at least {value} {plural}"
+    return f"{value} {singular if value == 1 else plural}"
+
+
+def _source_only_labels(dependencies: SourceOnlyDependencies) -> list[str]:
+    labels: list[str] = []
+    tools = dependencies.dynamic_tools
+    if tools:
+        they = "it is" if tools == 1 else "they are"
+        labels.append(
+            f"{DYNAMIC_TOOLS_LABEL}: the source session used {_count(tools, 'tool', 'tools')} "
+            f"served by its own client; {they} not available here (Codex still lists "
+            f"{'it' if tools == 1 else 'them'} to the model, and every call fails)."
+        )
+    if dependencies.mcp_attachments:
+        attachments = _count(dependencies.mcp_attachments, "attachment", "attachments")
+        labels.append(
+            f"{MCP_ATTACHMENTS_LABEL}: the content of {attachments} listed in past MCP tool "
+            "results exists only on the source side and was not transferred; the history "
+            "keeps only what the tool returned about it."
+        )
+    if dependencies.mcp_resource_origins:
+        resources = _count(
+            dependencies.mcp_resource_origins, "MCP app resource", "MCP app resources"
+        )
+        labels.append(
+            f"{MCP_RESOURCES_LABEL}: the source history records {resources} from past "
+            "tool calls; no resource content was transferred, and opening one again goes "
+            "through your own app connections."
+        )
+    return labels
 
 
 def _paths(value: int, where: str, verb: str) -> str:

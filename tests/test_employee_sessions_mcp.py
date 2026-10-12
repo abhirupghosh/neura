@@ -170,3 +170,46 @@ async def test_records_are_labeled_no_repository_state_and_permission_mode(surfa
         "source_cwd": "/gone",
     }
     assert shown["metadata"]["git"] is None
+
+
+async def test_codex_records_carry_source_only_dependency_labels(surface, wire2_scope):
+    """Dynamic tools, MCP result attachments and resource origins are labelled on
+    every MCP surface from the same shared label function."""
+    from datetime import UTC, datetime
+    from uuid import UUID
+
+    from neura.sessions.models import SessionRecord
+
+    declared = {"dynamic_tools": 4, "mcp_attachments": 2, "mcp_resource_origins": 1}
+    record = SessionRecord.model_validate(
+        {
+            "id": UUID(int=2),
+            "owner_user_id": ACTOR,
+            "snapshot_id": "b" * 64,
+            "created_at": datetime(2026, 10, 12, tzinfo=UTC),
+            "metadata": {
+                "provider": "codex",
+                "external_session_id": "22222222-2222-4222-8222-222222222222",
+                "provider_version": "0.161.0",
+                "captured_at": datetime(2026, 10, 12, tzinfo=UTC),
+                "workspace": {"kind": "none", "reason": "cwd_missing", "source_cwd": "/gone"},
+                "source_only_dependencies": declared,
+                "complete": True,
+                "source_hostname": "synthetic-host",
+                "source_active": False,
+            },
+        }
+    )
+    mcp, service = surface
+    service.get_session.return_value = record
+    service.list_sessions.return_value = {"sessions": [record], "next_cursor": None}
+    service.prepare.return_value = {"record": record, "mode": "fork"}
+    shown = await mcp._tool_manager.get_tool("get_native_session").fn(session_id="record-id")
+    listed = await mcp._tool_manager.get_tool("list_native_sessions").fn()
+    prepared = await mcp._tool_manager.get_tool("prepare_native_session").fn(session_id="record-id")
+    for labels in (shown["labels"], listed["sessions"][0]["labels"], prepared["labels"]):
+        assert labels[0].startswith("NO REPOSITORY STATE:")
+        assert labels[1].startswith("DYNAMIC TOOLS: the source session used 4 tools")
+        assert labels[2].startswith("ATTACHMENTS: the content of 2 attachments")
+        assert labels[3].startswith("MCP RESOURCES: the source history records 1 MCP app")
+    assert shown["metadata"]["source_only_dependencies"] == declared

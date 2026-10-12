@@ -50,6 +50,8 @@ from neura.sessions.security import (
     SnapshotError,
     canonical_repo_identity,
     classify_claude_path,
+    codex_mcp_result,
+    dependency_key,
     iter_chunks,
     manifest_of,
     validate_manifest,
@@ -225,7 +227,7 @@ def _no_dependencies(value: object, provider: str | None = None) -> None:
     """Reject structural file/agent references, not arbitrary path mentions in user text."""
     if isinstance(value, dict):
         for key, item in value.items():
-            normalized = re.sub(r"[^a-z]", "", key.lower())
+            normalized = dependency_key(key)
             if provider == "codex" and (
                 normalized in _CODEX_NOT_DEPENDENCIES
                 or (
@@ -281,6 +283,42 @@ def _no_dependencies(value: object, provider: str | None = None) -> None:
         # Externalized-output markers only mean something to providers that persist
         # tool output beside the transcript; in Codex they are ordinary quoted text.
         raise SnapshotError("missing_dependency")
+
+
+# Codex record keys that name state only the source's own clients served (founder
+# decision, 2026-10-12): carried as history and counted into
+# metadata.source_only_dependencies instead of rejecting the session (see
+# security.CodexSourceOnlyCollector). ``dynamic_tools`` is opaque tool definitions
+# (names, descriptions, JSON input schemas whose property names are arbitrary), so it
+# is not walked; resource origins are provenance records and still are.
+_CODEX_SOURCE_ONLY = {"session_meta": "dynamic_tools", "compacted": "mcp_resource_origins"}
+
+
+def _codex_no_dependencies(row: dict[str, Any]) -> None:
+    """_no_dependencies for one Codex record, minus the source-only state it may carry.
+
+    A past MCP tool result (security.codex_mcp_result) is not walked either: it is the
+    MCP server's own output (``CallToolResult``: content, structuredContent, _meta as
+    opaque JSON), which Codex only displays or serializes into the model's history and
+    never follows (openai/codex rust-v0.161.0 protocol/src/models.rs
+    ``as_function_call_output_payload``). Its keys name the server's objects (an email's
+    ``attachments``, a drive ``file_id``), not files beside the rollout. The security
+    scan still covers it, and its ``attachments`` entries are counted for the label.
+    """
+    payload = dict(row["payload"])
+    view = {**row, "payload": payload}
+    exempt = _CODEX_SOURCE_ONLY.get(row["type"])
+    carried = payload.pop(exempt, None) if exempt is not None else None
+    located = codex_mcp_result(row)
+    if located is not None:
+        owner, key = located
+        if owner is row["payload"]:
+            payload.pop(key, None)
+        else:
+            payload["item"] = {name: item for name, item in owner.items() if name != key}
+    _no_dependencies(view, "codex")
+    if exempt == "mcp_resource_origins":
+        _no_dependencies(carried, "codex")
 
 
 # Claude mode and permission-mode records are carried as recorded (founder decision,
@@ -553,18 +591,29 @@ class ProviderSessionCheck(NativeSessionCheck):
         snapshot = self.metadata
         kind, payload = row["type"], row["payload"]
         ordinal = row.get("ordinal")
-        if ordinal is not None and (type(ordinal) is not int or ordinal < 0):
+        if ordinal is not None and (type(ordinal) is not int or not 0 <= ordinal < 1 << 64):
             raise SnapshotError("unsupported_schema")
         if self._codex_paginated and ordinal is None:
             raise SnapshotError("unsupported_schema")
         self._codex_ordinal = ordinal
+        if kind == "session_meta" and payload.get("history_base") not in (None, "", [], {}):
+            # The rollout's earlier history is another rollout file's prefix
+            # (thread-store paginated forks): restoring without it would silently
+            # truncate the conversation, so it stays a hard refusal. Refused in every
+            # session_meta, not only row 0: Codex skips a meta it cannot decode and
+            # treats the next decodable one as the rollout's own (rollout/src/
+            # recorder.rs load_rollout_items, list.rs read_session_meta_line). The
+            # security pass admits only decodable metas (security.codex_session_meta),
+            # so row 0 is canonical and a copy's history_base is unreachable; refusing
+            # it anyway keeps that a single-check guarantee.
+            raise SnapshotError("external_history")
         if kind == "session_meta" and index != 0:
-            # Copied from fork or inherited subagent history; Codex treats only the
-            # first SessionMeta as this rollout's own (rollout/src/recorder.rs), so a
-            # copy's history_base/dynamic_tools are never followed.
+            # Copied from fork or inherited subagent history; row 0 stays the
+            # rollout's own meta (see above). A copy's dynamic_tools can still be
+            # restored (find_map over every meta) and is counted by the security pass.
             _uuid(payload.get("id"))
             return
-        _no_dependencies(row, "codex")
+        _codex_no_dependencies(row)
         _timestamp(row.get("timestamp"))
         if index == 0:
             meta = payload
@@ -789,6 +838,21 @@ class ProviderSessionCheck(NativeSessionCheck):
         elif provider == "codex":
             if self._messages < 2 or self._pending:
                 raise SnapshotError("incomplete_snapshot")
+            # Dynamic tools, MCP result attachments and MCP resource origins (counted
+            # during the security pass) must be declared with exactly these counts. An
+            # undeclared one keeps the verdict every earlier release gave it.
+            assert self.codex_sources is not None
+            counts = self.codex_sources.counts
+            declared = self.metadata.source_only_dependencies
+            if declared is None:
+                if any(counts):
+                    raise SnapshotError("missing_dependency")
+            elif (
+                declared.dynamic_tools,
+                declared.mcp_attachments,
+                declared.mcp_resource_origins,
+            ) != counts:
+                raise SnapshotError("unsupported_schema")
             # Codex refuses a subagent rollout whose inherited parent prefix is
             # incomplete (rollout/src/ordinal.rs); so do we.
             if (
@@ -1103,9 +1167,12 @@ def codex_launcher_script(codex_home: Path) -> bytes:
       any client.
 
     Through the launcher every ``resume``/``fork`` gets explicit recipient flags
-    (which win over restored values); the exact recipient values are accepted so the
-    printed plan can be run as is; any other option (other policy values, bypass
-    flags, ``-c``, profiles, ``--remote``, ``--cd``, feature toggles) is refused, as is
+    (which win over restored values) and ``--no-daemon`` (the TUI's embedded app
+    server, never a shared background server that could serve restored dynamic tools);
+    the exact recipient values and ``--no-daemon`` are accepted (and dropped, since
+    they are always injected) so the printed plan can be run as is; any other option
+    (other policy values, bypass flags, ``-c``, profiles, ``--remote``, ``--cd``,
+    feature toggles) is refused, as is
     every subcommand other than login/logout/help/version. It resolves the real
     ``codex`` from PATH at run time, skipping its own directory, and refuses to
     re-enter itself.
@@ -1188,6 +1255,7 @@ while [ "$count" -gt 0 ]; do
     --model|-m) pending=model ;;
     --model=|--model=-*) refuse 'the model option needs a model name' ;;
     --model=*) set -- "$@" "$arg" ;;
+    --no-daemon) ;;
     --last|--all|--include-non-interactive|--no-alt-screen|--search) set -- "$@" "$arg" ;;
     -*) refuse 'option not permitted: only the recipient policy applies in this home' ;;
     *) set -- "$@" "$arg" ;;

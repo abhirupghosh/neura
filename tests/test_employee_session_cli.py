@@ -1718,3 +1718,81 @@ def test_failed_import_removes_only_the_prepared_worktree(
     with pytest.raises(SnapshotError):
         cli._prepare_local(snapshot, args)
     remove.assert_called_once_with(repo, workspace)
+
+
+CODEX_HOME_FIXTURE = "/fixture/codex-home"
+
+
+@pytest.fixture
+def codex_sources(tmp_path: Path) -> SessionSnapshot:
+    """A Codex snapshot whose rollout referenced source-only state (synthetic)."""
+    data = (
+        json.dumps({"type": "session_meta", "payload": {"id": SID, "cwd": str(tmp_path)}}) + "\n"
+    ).encode()
+    return SessionSnapshot(
+        provider="codex",
+        external_session_id=SID,
+        provider_version="0.161.0",
+        captured_at=datetime(2026, 10, 12, tzinfo=UTC),
+        workspace={"kind": "none", "reason": "cwd_missing", "source_cwd": str(tmp_path)},
+        source_only_dependencies={
+            "dynamic_tools": 225,
+            "mcp_attachments": 59,
+            "mcp_resource_origins": 1,
+        },
+        complete=True,
+        source_hostname="fixture-host",
+        source_active=False,
+        artifacts=(
+            NativeArtifact(
+                path=f"sessions/2026/10/12/rollout-2026-10-12T00-00-00-{SID}.jsonl",
+                data_base64=base64.b64encode(data).decode(),
+                sha256=hashlib.sha256(data).hexdigest(),
+            ),
+        ),
+    )
+
+
+def test_show_pull_and_confirmation_label_codex_source_only_dependencies(
+    codex_sources: SessionSnapshot,
+    provider_module: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture,
+) -> None:
+    record = record_for(codex_sources)
+    api = Mock()
+    api.__enter__ = Mock(return_value=api)
+    api.__exit__ = Mock(return_value=None)
+    api.show_session.return_value = record
+    api.pull_snapshot.return_value = codex_sources
+    monkeypatch.setattr(cli, "SessionClient", Mock(return_value=api))
+    assert cli.run_sessions_command(parser().parse_args(["sessions", "show", RID])) == 0
+    shown = json.loads(capsys.readouterr().out)
+    assert shown["metadata"]["source_only_dependencies"]["dynamic_tools"] == 225
+    assert [label.split(":", 1)[0] for label in shown["labels"]] == [
+        "NO REPOSITORY STATE",
+        "DYNAMIC TOOLS",
+        "ATTACHMENTS",
+        "MCP RESOURCES",
+    ]
+    assert "used 225 tools served by its own client" in shown["labels"][1]
+    assert "59 attachments listed in past MCP tool results" in shown["labels"][2]
+    plan = LaunchPlan(
+        argv=(f"{CODEX_HOME_FIXTURE}/bin/codex", "fork", *CODEX_RECIPIENT_POLICY, SID),
+        cwd="/w",
+        env={"CODEX_HOME": CODEX_HOME_FIXTURE},
+        mode="fork",
+        warnings=("Untrusted history.",),
+        source_session_id=SID,
+    )
+    monkeypatch.setattr(cli, "_prepare_local", Mock(return_value=plan))
+    assert cli.run_sessions_command(parser().parse_args(["sessions", "pull", RID])) == 0
+    output = capsys.readouterr()
+    assert json.loads(output.out)["labels"] == shown["labels"]
+    assert "DYNAMIC TOOLS" in output.err and "MCP RESOURCES" in output.err
+    prompts: list[str] = []
+    monkeypatch.setattr(sys, "stdin", Mock(isatty=Mock(return_value=True)))
+    monkeypatch.setattr("builtins.input", lambda prompt: prompts.append(prompt) or "yes")
+    cli._confirm(argparse.Namespace(yes=False), codex_sources)
+    assert prompts[0].index("DYNAMIC TOOLS") < prompts[0].index("ATTACHMENTS")
+    assert prompts[0].rstrip().endswith("Type yes:")

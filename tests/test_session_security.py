@@ -293,13 +293,38 @@ def test_streaming_check_is_chunking_invariant_and_caps_one_record() -> None:
     assert error.value.code == "incomplete_snapshot"
 
 
+def _codex_meta(sid: str, **payload: object) -> dict[str, object]:
+    """A session_meta Codex 0.161 decodes (security.codex_session_meta)."""
+    stamp = "2026-10-07T12:00:00Z"
+    fields = {"timestamp": stamp, "cwd": "/synthetic", "originator": "o", "cli_version": "0.161.0"}
+    return {"timestamp": stamp, "type": "session_meta", "payload": {"id": sid} | fields | payload}
+
+
 def test_codex_native_meta_id_required() -> None:
     path = f"sessions/2026/10/07/rollout-2026-10-07T12-00-00-{SID}.jsonl"
-    good = json_artifact(path, {"type": "session_meta", "payload": {"id": SID}}, jsonl=True)
+    good = json_artifact(path, _codex_meta(SID), jsonl=True)
     assert validate_snapshot(native_snapshot("codex", [good])).provider == "codex"
-    bad = json_artifact(path, {"type": "session_meta", "payload": {"id": CHECKPOINT}}, jsonl=True)
+    bad = json_artifact(path, _codex_meta(CHECKPOINT), jsonl=True)
     with pytest.raises(SnapshotError):
         validate_snapshot(native_snapshot("codex", [bad]))
+
+
+def test_codex_session_meta_codex_cannot_decode_is_refused_by_the_security_pass() -> None:
+    """Codex skips an undecodable session_meta and promotes the next decodable one, so
+    the security pass (capture, client and server) refuses it, row 0 or a copy."""
+    path = f"sessions/2026/10/07/rollout-2026-10-07T12-00-00-{SID}.jsonl"
+    copy = "22222222-2222-4222-8222-222222222222"
+    undecodable = {"dynamic_tools": [{"type": "namespace", "name": "x", "tools": []}]}
+    for rows in (
+        [_codex_meta(SID, **undecodable)],
+        [_codex_meta(SID), _codex_meta(copy, **undecodable)],
+        [_codex_meta(SID), _codex_meta(copy, source=None)],
+        [_codex_meta(SID, cli_version=None)],
+    ):
+        data = b"".join((json.dumps(row) + "\n").encode() for row in rows)
+        with pytest.raises(SnapshotError) as caught:
+            validate_snapshot(native_snapshot("codex", [artifact(path, data)]))
+        assert caught.value.code == "unsupported_schema"
 
 
 def test_grok_official_envelope_checkpoint_dependency() -> None:

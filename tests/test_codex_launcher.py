@@ -73,6 +73,20 @@ def test_prepared_plan_argv_runs_as_printed_without_doubling_flags(launcher: Pat
     assert called["argv"] == ["resume", *CODEX_RECIPIENT_POLICY, SID]
 
 
+@pytest.mark.parametrize("command", ["fork", "resume"])
+def test_no_daemon_is_always_forced_and_never_doubled(launcher: Path, command: str) -> None:
+    """--no-daemon pins the TUI to its embedded app server (codex 0.161
+    tui/src/daemon_startup.rs exclusion), never a shared background server that could
+    serve restored dynamic tools. Passed by the recipient it is dropped, since clap
+    refuses a repeated flag."""
+    assert CODEX_RECIPIENT_POLICY[-1] == "--no-daemon"
+    for extra in ([], ["--no-daemon"], ["--no-daemon", "--no-daemon"]):
+        result, called = run(launcher, command, *extra, SID)
+        assert result.returncode == 0, result.stderr
+        assert called["argv"] == [command, *CODEX_RECIPIENT_POLICY, SID]
+        assert called["argv"].count("--no-daemon") == 1
+
+
 @pytest.mark.parametrize(
     "args,forwarded",
     [
@@ -126,6 +140,7 @@ def test_recipient_choices_that_keep_the_policy_pass(
         ["resume", SID, "-m"],
         ["resume", SID, "--model=-x"],
         ["resume", "--sandbox"],
+        ["resume", "--no-daemon=false", SID],
     ],
 )
 def test_overrides_bypasses_and_other_commands_are_refused(launcher: Path, args: list[str]) -> None:

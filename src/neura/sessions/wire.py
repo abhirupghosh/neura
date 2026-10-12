@@ -6,10 +6,11 @@ native snapshot, so a record carrying any wire-2 metadata field fails to parse, 
 they have no ``/v2`` routes.
 
 Wire 2 adds ``workspace`` (no repository state), ``permission_mode``,
-``tool_grants`` and ``out_of_workspace_file_history`` (Claude) and the object
-transport. A client that speaks it sends ``Neura-Session-Wire: 2`` on every request
-(REST and the workbench MCP bridge). A
-request without the header is wire 1: the server then never sends those fields.
+``tool_grants`` and ``out_of_workspace_file_history`` (Claude),
+``source_only_dependencies`` (Codex) and the object transport. A client that speaks
+it sends ``Neura-Session-Wire: 2`` on every request (REST and the workbench MCP
+bridge). A request without the header is wire 1: the server then never sends those
+fields.
 Records whose meaning depends on them, and object-stored rows a wire-1 client cannot
 pull, are left out of wire-1 listings and answered with an explicit upgrade code when
 addressed by ID, never as a silently misleading record.
@@ -40,6 +41,7 @@ WIRE2_METADATA_FIELDS: tuple[str, ...] = (
     "permission_mode",
     "tool_grants",
     "out_of_workspace_file_history",
+    "source_only_dependencies",
 )
 
 

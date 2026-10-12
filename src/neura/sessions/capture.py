@@ -1134,10 +1134,10 @@ def capture_spooled(
                 return checks[-1]
 
             manifest = validate_manifest(manifest, files, checker=recording)
-            # Carried skill/command tool grants and out-of-workspace file-history
-            # paths, summarized during that same streaming pass; the provider check
-            # (client before upload, server at finalize) recomputes both and requires
-            # exactly these values.
+            # Carried skill/command tool grants, out-of-workspace file-history paths
+            # (Claude) and source-only dependencies (Codex), summarized during that
+            # same streaming pass; the provider check (client before upload, server at
+            # finalize) recomputes each and requires exactly these values.
             bound: dict[str, Any] = {}
             collector = checks[-1].tool_grants
             grants = collector.result() if collector is not None else None
@@ -1147,6 +1147,10 @@ def capture_spooled(
             history = outside.declaration() if outside is not None else None
             if history is not None:
                 bound["out_of_workspace_file_history"] = history
+            sources = checks[-1].codex_sources
+            dependencies = sources.declaration() if sources is not None else None
+            if dependencies is not None:
+                bound["source_only_dependencies"] = dependencies
             if bound:
                 manifest = SnapshotManifest.model_validate({**manifest.model_dump(), **bound})
             snapshot = SpooledSnapshot(manifest, spool)
