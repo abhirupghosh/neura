@@ -760,7 +760,7 @@ def test_pull_labels_files_checked_out_without_their_git_filters(
             assert label.endswith(
                 "run `git lfs checkout` (or your filter) in the workspace if you trust it. "
                 "Git LFS then also reads the commit's .lfsconfig (e.g. its lfs.url). "
-                "Your filter's clean step still runs on these files the first time a git "
+                "Your filter's clean step may still run on these files the first time a git "
                 "command such as `git status`, `diff` or `add` reads them in the workspace, "
                 "as it would if you checked out this commit yourself."
             )
@@ -1695,3 +1695,26 @@ def test_failed_restore_removes_only_the_scratch_directory_it_created(
     with pytest.raises(SnapshotError):
         cli._prepare_local(no_repo, args)
     assert not scratch.exists()
+
+
+def test_failed_import_removes_only_the_prepared_worktree(
+    snapshot: SessionSnapshot, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A git-bound import that fails after prepare_worktree leaves no registered worktree."""
+    repo, workspace = tmp_path / "recipient-repo", tmp_path / "prepared-ws"
+
+    def failing_import(*_: object, **__: object) -> None:
+        raise SnapshotError("git_failed")
+
+    monkeypatch.setattr(cli, "validate_native_snapshot", lambda value: value)
+    monkeypatch.setattr(cli, "_capability", Mock(return_value=failing_import))
+    monkeypatch.setattr(cli, "prepare_worktree", Mock(return_value=workspace))
+    monkeypatch.setattr(cli, "_native_destination", Mock(return_value=tmp_path / "home"))
+    remove = Mock()
+    monkeypatch.setattr(cli, "_remove_worktree", remove)
+    args = argparse.Namespace(
+        repo=repo, workspace=workspace, native_root=tmp_path / "home", scratch_dir=None
+    )
+    with pytest.raises(SnapshotError):
+        cli._prepare_local(snapshot, args)
+    remove.assert_called_once_with(repo, workspace)

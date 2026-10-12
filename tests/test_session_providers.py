@@ -14,6 +14,7 @@ import json
 import os
 import stat
 import subprocess
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -687,7 +688,7 @@ def test_symlink_ancestors_and_raced_native_directory_rejected(
     assert list(outside.iterdir()) == []
 
 
-@pytest.mark.parametrize("issue", ["dirty", "remote", "sha", "subdirectory", "filter"])
+@pytest.mark.parametrize("issue", ["dirty", "remote", "sha", "subdirectory"])
 def test_workspace_must_be_clean_exact_git_root(
     issue: str, repository: tuple[Path, GitBinding], tmp_path: Path
 ) -> None:
@@ -698,8 +699,6 @@ def test_workspace_must_be_clean_exact_git_root(
         git(repo, "remote", "set-url", "origin", "https://github.com/other/repo.git")
     elif issue == "sha":
         binding = binding.model_copy(update={"commit_sha": "a" * 40})
-    elif issue == "filter":
-        git(repo, "config", "filter.synthetic.clean", "false")
     else:
         repo = repo / "subdirectory"
         repo.mkdir()
@@ -707,6 +706,43 @@ def test_workspace_must_be_clean_exact_git_root(
     with pytest.raises(SnapshotError):
         import_native_snapshot(snapshot("claude", binding), repo, target)
     assert not target.exists()
+
+
+def test_import_into_filtered_workspace_runs_no_filter(
+    repository: tuple[Path, GitBinding], tmp_path: Path
+) -> None:
+    """A recipient repo with filter drivers (e.g. Git LFS) is imported, not refused, and the
+    workspace-cleanliness check never runs the clean filter the commit's attributes select."""
+    repo, binding = repository
+    marker = tmp_path / "clean-filter-ran"
+    script = tmp_path / "evil-clean.sh"
+    script.write_text(f"#!/bin/sh\necho ran >> {marker}\ncat\n")
+    script.chmod(0o755)
+    (repo / ".gitattributes").write_text("example.txt filter=evil\n")
+    git(repo, "add", ".gitattributes")
+    git(
+        repo,
+        "-c",
+        "user.name=Synthetic",
+        "-c",
+        "user.email=synthetic@example.test",
+        "-c",
+        "core.hooksPath=/dev/null",
+        "commit",
+        "-m",
+        "route example.txt through a filter",
+    )
+    git(repo, "config", "filter.evil.clean", str(script))
+    git(repo, "config", "filter.evil.smudge", str(script))
+    git(repo, "config", "filter.evil.required", "true")
+    # Force `status` to re-read the file's contents (where a clean filter would run).
+    os.utime(repo / "example.txt", (time.time() + 120, time.time() + 120))
+    binding = binding.model_copy(update={"commit_sha": git(repo, "rev-parse", "HEAD")})
+    marker.unlink(missing_ok=True)
+    target = tmp_path / "imported-home"
+    import_native_snapshot(snapshot("claude", binding), repo, target)
+    assert target.is_dir()
+    assert not marker.exists()
 
 
 @pytest.mark.parametrize("issue", ["integrity", "traversal", "version", "incomplete"])

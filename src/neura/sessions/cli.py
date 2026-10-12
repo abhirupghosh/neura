@@ -47,6 +47,7 @@ from neura.sessions.publication import (
 )
 from neura.sessions.security import SnapshotError
 from neura.sessions.workspace import (
+    _remove_worktree,
     filtered_path_count,
     prepare_scratch_directory,
     prepare_worktree,
@@ -195,7 +196,7 @@ def _workspace_labels(snapshot: Any, plan: Any) -> list[str]:
             f"GIT FILTERS: {files} git filters (e.g. Git LFS) and were checked "
             "out unfiltered; run `git lfs checkout` (or your filter) in the workspace if you "
             "trust it. Git LFS then also reads the commit's .lfsconfig (e.g. its lfs.url). "
-            "Your filter's clean step still runs on these files the first time a git command "
+            "Your filter's clean step may still run on these files the first time a git command "
             "such as `git status`, `diff` or `add` reads them in the workspace, as it would "
             "if you checked out this commit yourself."
         )
@@ -288,7 +289,14 @@ def _prepare_local(snapshot: Any, args: argparse.Namespace) -> LaunchPlan:
             raise SessionClientError("invalid_arguments")
         root = _native_destination(args.native_root)
         workspace = prepare_worktree(args.repo, args.workspace, snapshot.git)
-        plan = restore(provider_home=root, workspace=workspace)
+        try:
+            plan = restore(provider_home=root, workspace=workspace)
+        except BaseException:
+            # A failed import leaves no registered worktree behind: remove only the
+            # one prepare_worktree just created (never the recipient's checkout).
+            with contextlib.suppress(SnapshotError, OSError):
+                _remove_worktree(args.repo, workspace)
+            raise
     try:
         plan = LaunchPlan.model_validate(plan.model_dump())
     except (ValueError, AttributeError):

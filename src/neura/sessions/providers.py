@@ -55,7 +55,13 @@ from neura.sessions.security import (
     validate_manifest,
     validate_snapshot,
 )
-from neura.sessions.workspace import _absolute_path, _git, verify_scratch_directory
+from neura.sessions.workspace import (
+    _absolute_path,
+    _filter_overrides,
+    _git,
+    _populate_environment,
+    verify_scratch_directory,
+)
 
 _ENV = {"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME", "grok": "GROK_HOME"}
 # Recipient-side floors (the former exact pins). Capture accepts any recorded version.
@@ -1356,20 +1362,20 @@ def import_native_files(
         workspace = verify_scratch_directory(Path(workspace))
     else:
         workspace = _absolute_path(Path(workspace), must_exist=True)
-        if _git(
-            workspace,
-            "config",
-            "--get-regexp",
-            r"^filter\..*\.(clean|smudge|process|required)$",
-            allowed_codes=(0, 1),
-        ):
-            raise SnapshotError("unsafe_state")
+        # Filter drivers in the recipient's config are not refused here: the
+        # exact-SHA worktree was populated by prepare_worktree with every driver
+        # neutralized. `status` re-reads racily-clean files and would run a clean
+        # filter the commit's .gitattributes selects, so it runs in the same
+        # environment as the populate step (every driver disabled, commit
+        # attributes ignored where Git supports it), which also keeps its view of
+        # cleanliness consistent with how the files were written.
+        quiet = _populate_environment(workspace, _filter_overrides(workspace))
         if (
             _git(workspace, "rev-parse", "--show-toplevel") != str(workspace)
             or _git(workspace, "rev-parse", "--verify", "HEAD") != value.git.commit_sha
             or canonical_repo_identity(_git(workspace, "config", "--get", "remote.origin.url"))
             != canonical_repo_identity(value.git.repo_url)
-            or _git(workspace, "status", "--porcelain", "--untracked-files=normal")
+            or _git(workspace, "status", "--porcelain", "--untracked-files=normal", extra_env=quiet)
         ):
             raise SnapshotError("invalid_workspace")
     try:
