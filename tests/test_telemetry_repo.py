@@ -1269,6 +1269,9 @@ class TestSessionListAndPaginate:
         if has_facts:
             expected |= {
                 "duration_sec",
+                # The rollup's own start: the route masks a duration measured
+                # from the placeholder (it may differ from ``started_at``).
+                "fact_started_at",
                 "user_turn_count",
                 "tool_calls",
                 "hook_block_count",
@@ -3296,7 +3299,8 @@ class TestSessionListSqlShape:
         assert "LEFT JOIN telemetry_fact_sessions f ON f.session_id = s.id" in sql
         assert "LEFT JOIN LATERAL (SELECT COUNT(*)::int AS child_count" in sql
         assert "k.parent_external_id = s.external_session_id) c ON TRUE" in sql
-        assert "f.duration_sec, f.user_turn_count, f.tool_calls" in sql
+        assert "f.duration_sec, f.started_at AS fact_started_at, f.user_turn_count" in sql
+        assert "f.tool_calls" in sql
         assert "s.github_issue" in sql
         assert "ORDER BY s.last_event_at DESC NULLS LAST, s.id DESC" in sql
         # No facet opted into ⇒ none of their predicates are emitted.
@@ -3619,3 +3623,557 @@ class TestRepoRollupCounts:
         assert "AS child_count" in sql
         assert "ORDER BY s.started_at ASC NULLS LAST, s.created_at ASC" in sql
         assert args == ("u1", "claude", "p1")
+
+
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+
+
+@requires_db
+class TestPlaceholderStarts:
+    """The daemon's epoch-0 placeholder never becomes a session's start.
+
+    Production, 2026-10-11: most Claude sessions read ``started_at =
+    1970-01-01`` (their first upload chunk held only untimestamped lines),
+    and their rollup a ~56-year ``duration_sec``. Needs a migrated database
+    (``telemetry_fact_sessions`` / ``telemetry_fact_events``).
+    """
+
+    @staticmethod
+    def _preamble(sid: str) -> list[EventInput]:
+        """Claude's untimestamped preamble as the daemon ships a chunk of only it."""
+        return [
+            _ev(sid, "p-mode", type="session_meta", occurred_at=_EPOCH, payload={"type": "mode"}),
+            _ev(
+                sid,
+                "p-perm",
+                type="permission_mode_change",
+                occurred_at=_EPOCH,
+                payload={"type": "permission-mode", "permissionMode": "default"},
+            ),
+            _ev(
+                sid,
+                "p-fhs",
+                type="attachment",
+                occurred_at=_EPOCH,
+                payload={"type": "file-history-snapshot", "snapshot": {"timestamp": "x"}},
+            ),
+        ]
+
+    async def test_upsert_ignores_the_placeholder(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        _devices, sessions, _events = repos
+        user_id = await _seed_user(pool)
+        t0 = datetime(2026, 10, 7, 22, 38, 58, tzinfo=UTC)
+
+        first = await sessions.upsert(
+            user_id=user_id,
+            tool="claude",
+            external_session_id="s-ph",
+            started_at=_EPOCH,
+            last_event_at=_EPOCH,
+        )
+        assert first["started_at"] is None
+        second = await sessions.upsert(
+            user_id=user_id,
+            tool="claude",
+            external_session_id="s-ph",
+            started_at=t0,
+            last_event_at=t0,
+        )
+        assert second["started_at"] == t0
+        third = await sessions.upsert(
+            user_id=user_id,
+            tool="claude",
+            external_session_id="s-ph",
+            started_at=_EPOCH,
+            last_event_at=_EPOCH,
+        )
+        assert third["started_at"] == t0
+        assert third["last_event_at"] == t0
+
+    async def test_a_stored_placeholder_heals_from_the_stored_events(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        """A row broken before the fix heals to its true start, not the new batch's."""
+        _devices, sessions, events_repo = repos
+        user_id = await _seed_user(pool)
+        t0 = datetime(2026, 10, 7, 22, 38, 58, tzinfo=UTC)
+        row = await sessions.upsert(user_id=user_id, tool="claude", external_session_id="s-heal")
+        sid = str(row["id"])
+        await events_repo.insert_batch(
+            [*self._preamble(sid), _ev(sid, "u0", occurred_at=t0, payload={"type": "user"})]
+        )
+        async with pool.acquire() as conn:
+            await conn.execute(
+                "UPDATE telemetry_sessions SET started_at = $2 WHERE id = $1::uuid", sid, _EPOCH
+            )
+
+        later = t0 + timedelta(days=2)
+        healed = await sessions.upsert(
+            user_id=user_id,
+            tool="claude",
+            external_session_id="s-heal",
+            started_at=later,
+            last_event_at=later,
+        )
+
+        assert healed["started_at"] == t0
+
+    async def test_rollup_start_and_duration_from_realistic_claude_batches(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        _devices, sessions, events_repo = repos
+        user_id = await _seed_user(pool)
+        t0 = datetime(2026, 10, 7, 22, 38, 58, tzinfo=UTC)
+
+        # Batch 1: the daemon's first chunk — only the epoch preamble.
+        row = await sessions.upsert(
+            user_id=user_id, tool="claude", external_session_id="s-roll", started_at=_EPOCH
+        )
+        sid = str(row["id"])
+        await events_repo.insert_batch(self._preamble(sid))
+
+        # Batch 2: the first prompt and a reply, plus a mid-session
+        # ``last-prompt`` line that came in a chunk of its own.
+        await sessions.upsert(
+            user_id=user_id,
+            tool="claude",
+            external_session_id="s-roll",
+            started_at=t0,
+            last_event_at=t0 + timedelta(minutes=10),
+        )
+        await events_repo.insert_batch(
+            [
+                _ev(sid, "u0", occurred_at=t0, payload={"type": "user", "uuid": "u0"}),
+                _ev(
+                    sid,
+                    "lp",
+                    type="session_meta",
+                    occurred_at=_EPOCH,
+                    payload={"type": "last-prompt"},
+                ),
+                _ev(
+                    sid,
+                    "a0",
+                    type="assistant_message",
+                    occurred_at=t0 + timedelta(minutes=10),
+                    payload={"type": "assistant", "uuid": "a0"},
+                ),
+            ]
+        )
+
+        got = await sessions.get(sid)
+        assert got is not None
+        assert got["started_at"] == t0
+        async with pool.acquire() as conn:
+            fact = await conn.fetchrow(
+                "SELECT started_at, duration_sec FROM telemetry_fact_sessions "
+                "WHERE session_id = $1::uuid",
+                sid,
+            )
+        assert fact is not None
+        assert fact["started_at"] == t0
+        assert fact["duration_sec"] == 600
+        # ``get`` carries the rollup (the single-session read used to drop it).
+        assert got["duration_sec"] == 600
+        assert got["user_turn_count"] is not None
+        assert got["child_count"] == 0
+
+    async def test_repair_job_fixes_stored_rows_and_is_idempotent(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        from neura.telemetry.session_start_repair import (
+            capture_preimage,
+            count_placeholder_starts,
+            repair,
+            repaired_range,
+        )
+
+        _devices, sessions, events_repo = repos
+        real_id, none_id, fine_id, t0 = await self._seed_broken(pool, sessions, events_repo)
+        prefix = f"telemetry_start_repair_preimage_t{uuid.uuid4().hex[:8]}"
+        async with pool.acquire() as conn:
+            try:
+                assert await count_placeholder_starts(conn) == {
+                    "sessions": 2,
+                    "fact_sessions": 2,
+                    "fact_sessions_settled": 0,
+                }
+
+                pre = await capture_preimage(conn, prefix)
+                assert (pre.sessions_added, pre.fact_sessions_added) == (2, 2)
+                result = await repair(conn, session_batch_size=1, fact_batch_size=1)
+
+                assert (result.sessions.updated, result.sessions.real_starts) == (2, 1)
+                assert (result.fact_sessions.updated, result.fact_sessions.real_starts) == (2, 1)
+                assert result.real_start_range == (
+                    t0 + timedelta(minutes=1),
+                    t0 + timedelta(minutes=1),
+                )
+                rows = {
+                    str(r["id"]): r
+                    for r in await conn.fetch(
+                        "SELECT s.id, s.started_at, f.started_at AS f_start, f.duration_sec "
+                        "FROM telemetry_sessions s LEFT JOIN telemetry_fact_sessions f "
+                        "ON f.session_id = s.id"
+                    )
+                }
+                assert rows[real_id]["started_at"] == t0 + timedelta(minutes=1)
+                assert rows[real_id]["f_start"] == t0 + timedelta(minutes=1)
+                assert rows[real_id]["duration_sec"] == 3540
+                # No real event: an unknown start, and no duration on the rollup.
+                assert rows[none_id]["started_at"] is None
+                assert rows[none_id]["f_start"] == _EPOCH
+                assert rows[none_id]["duration_sec"] is None
+                assert rows[fine_id]["started_at"] == t0
+
+                # A re-run finds nothing to do, and says so.
+                again = await repair(conn)
+                assert (again.sessions.updated, again.fact_sessions.updated) == (0, 0)
+                assert again.real_start_range is None
+                assert await count_placeholder_starts(conn) == {
+                    "sessions": 0,
+                    "fact_sessions": 0,
+                    "fact_sessions_settled": 1,
+                }
+
+                # The pre-image kept the originals; a second capture adds nothing.
+                pre_rows = {
+                    str(r["id"]): r["started_at"]
+                    for r in await conn.fetch(f"SELECT id, started_at FROM {prefix}_sessions")
+                }
+                assert pre_rows == {real_id: _EPOCH, none_id: _EPOCH}
+                facts = await conn.fetch(
+                    f"SELECT session_id, started_at, duration_sec FROM {prefix}_fact_sessions"
+                )
+                assert {r["duration_sec"] for r in facts} == {1791749299}
+                again_pre = await capture_preimage(conn, prefix)
+                # Only the settled rollup (still at the placeholder) is seen again.
+                assert (again_pre.sessions_added, again_pre.fact_sessions_added) == (0, 0)
+                # The re-run repaired nothing, yet the range is still known.
+                assert await repaired_range(conn, prefix) == (
+                    t0 + timedelta(minutes=1),
+                    t0 + timedelta(minutes=1),
+                )
+            finally:
+                await conn.execute(f"DROP TABLE IF EXISTS {prefix}_sessions")
+                await conn.execute(f"DROP TABLE IF EXISTS {prefix}_fact_sessions")
+
+    async def test_a_stopped_parallelism_refresh_can_be_finished(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A refresh that stops part way keeps the 1970-01-01 rows (they are
+        dropped last), and the repaired range is read back from the pre-image,
+        so a re-run whose passes repair nothing still finishes it."""
+        from neura.telemetry import parallelism
+        from neura.telemetry.session_start_repair import (
+            capture_preimage,
+            refresh_parallelism,
+            repair,
+            repaired_range,
+        )
+
+        _devices, sessions, events_repo = repos
+        real_id, _none_id, _fine_id, t0 = await self._seed_broken(pool, sessions, events_repo)
+        user_id = await pool.fetchval(
+            "SELECT user_id FROM telemetry_sessions WHERE id = $1::uuid", real_id
+        )
+        prefix = f"telemetry_start_repair_preimage_t{uuid.uuid4().hex[:8]}"
+        placeholder_rows = "SELECT count(*) FROM telemetry_fact_parallelism WHERE day = $1::date"
+        async with pool.acquire() as conn:
+            try:
+                await conn.execute(
+                    "INSERT INTO telemetry_fact_parallelism (user_id, day, "
+                    "peak_concurrent_sessions, total_overlap_minutes, longest_overlap_minutes, "
+                    "sessions_with_overlap, sessions_total) VALUES ($1, '1970-01-01', 2, 0, 0, "
+                    "0, 2)",
+                    user_id,
+                )
+                await capture_preimage(conn, prefix)
+                await repair(conn)
+                span = await repaired_range(conn, prefix)
+                assert span is not None
+                since, until = span[0].date(), span[1].date()
+
+                async def broken(*_args: Any) -> None:
+                    raise asyncpg.exceptions.ConnectionDoesNotExistError("closed")
+
+                with monkeypatch.context() as m:
+                    m.setattr(parallelism, "upsert_parallelism", broken)
+                    with pytest.raises(asyncpg.exceptions.ConnectionDoesNotExistError):
+                        await refresh_parallelism(conn, since, until)
+                assert await conn.fetchval(placeholder_rows, _EPOCH.date()) == 1
+
+                # The re-run: nothing left to repair, the range still known.
+                again = await repair(conn)
+                assert again.real_start_range is None
+                assert await repaired_range(conn, prefix) == span
+                done = await refresh_parallelism(conn, since, until)
+                assert done == {"deleted": 1, "upserted": 1}  # r1 and r3: one (user, day)
+                assert await conn.fetchval(placeholder_rows, _EPOCH.date()) == 0
+                day = await conn.fetchrow(
+                    "SELECT sessions_total FROM telemetry_fact_parallelism "
+                    "WHERE user_id = $1 AND day = $2::date",
+                    user_id,
+                    t0.date(),
+                )
+                assert day is not None and day["sessions_total"] == 2
+            finally:
+                await conn.execute(
+                    "DELETE FROM telemetry_fact_parallelism WHERE user_id = $1", user_id
+                )
+                await conn.execute(f"DROP TABLE IF EXISTS {prefix}_sessions")
+                await conn.execute(f"DROP TABLE IF EXISTS {prefix}_fact_sessions")
+
+    async def test_preimage_prefix_is_the_earliest_existing_one(self, pool: asyncpg.Pool) -> None:
+        """A resume on a later day adds to the first capture, not a new table
+        that would hold post-repair values."""
+        from datetime import date
+
+        from neura.telemetry.session_start_repair import resolve_preimage_prefix
+
+        later, earlier = (
+            "telemetry_start_repair_preimage_20000102",
+            "telemetry_start_repair_preimage_20000101",
+        )
+        today = date(2000, 1, 3)
+        async with pool.acquire() as conn:
+            try:
+                assert await resolve_preimage_prefix(conn, None, today) == (
+                    "telemetry_start_repair_preimage_20000103",
+                    False,
+                )
+                for prefix in (later, earlier):
+                    await conn.execute(f"CREATE TABLE {prefix}_sessions (id uuid)")
+                    await conn.execute(f"CREATE TABLE {prefix}_fact_sessions (session_id uuid)")
+                assert await resolve_preimage_prefix(conn, None, today) == (earlier, True)
+                # Named explicitly, that one is used (existing or not).
+                assert await resolve_preimage_prefix(conn, later, today) == (later, True)
+                assert await resolve_preimage_prefix(conn, "my_preimage", today) == (
+                    "my_preimage",
+                    False,
+                )
+                with pytest.raises(ValueError):
+                    await resolve_preimage_prefix(conn, "x; DROP TABLE t", today)
+            finally:
+                for prefix in (later, earlier):
+                    await conn.execute(f"DROP TABLE IF EXISTS {prefix}_sessions")
+                    await conn.execute(f"DROP TABLE IF EXISTS {prefix}_fact_sessions")
+
+    async def test_repair_resumes_after_a_cursor(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        from neura.telemetry.session_start_repair import repair
+
+        _devices, sessions, events_repo = repos
+        real_id, none_id, _fine_id, _t0 = await self._seed_broken(pool, sessions, events_repo)
+        first, second = sorted([real_id, none_id])
+        async with pool.acquire() as conn:
+            resumed = await repair(conn, passes=("sessions",), start_after=first)
+            assert resumed.sessions.scanned == 1
+            assert resumed.sessions.cursor == second
+            left = await conn.fetchval(
+                "SELECT id::text FROM telemetry_sessions WHERE started_at <= $1", _EPOCH
+            )
+            assert left == first
+
+    async def test_api_between_repair_pass_1_and_pass_2(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        """The session row is repaired, its rollup is not yet: no 56-year duration."""
+        from neura.server.api_telemetry import _row_to_session
+        from neura.telemetry.session_start_repair import (
+            repair_fact_session_starts,
+            repair_session_starts,
+        )
+
+        _devices, sessions, events_repo = repos
+        real_id, _none_id, _fine_id, t0 = await self._seed_broken(pool, sessions, events_repo)
+        async with pool.acquire() as conn:
+            await repair_session_starts(conn)
+
+        row = await sessions.get(real_id)
+        assert row is not None
+        assert row["started_at"] == t0 + timedelta(minutes=1)
+        assert row["fact_started_at"] == _EPOCH
+        assert row["duration_sec"] == 1791749299
+        between = _row_to_session(row)
+        assert between.started_at == t0 + timedelta(minutes=1)
+        assert between.duration_sec is None
+        assert between.turn_count is not None
+
+        async with pool.acquire() as conn:
+            await repair_fact_session_starts(conn)
+        after = _row_to_session(await sessions.get(real_id))  # type: ignore[arg-type]
+        assert after.duration_sec == 3540
+
+    async def test_a_dedup_only_resend_heals_the_session_and_its_rollup(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        """The daemon re-sends a batch it already shipped: no new event, no new
+        fact, yet both stored rows heal (the rollup used to keep its 1970
+        start and ~56-year duration while the session row looked fine)."""
+        from neura.server.api_telemetry import _row_to_session
+
+        _devices, sessions, events_repo = repos
+        real_id, _none_id, _fine_id, t0 = await self._seed_broken(pool, sessions, events_repo)
+        resend = [
+            *self._preamble(real_id),
+            _ev(real_id, "u", occurred_at=t0 + timedelta(minutes=1)),
+        ]
+
+        # What ``upload_events`` does per batch: the session upsert, then the events.
+        await sessions.upsert(
+            user_id=(await sessions.get(real_id))["user_id"],  # type: ignore[index]
+            tool="claude",
+            external_session_id="r1",
+            started_at=t0 + timedelta(minutes=1),
+            last_event_at=t0 + timedelta(minutes=1),
+        )
+        result = await events_repo.insert_batch(resend)
+        assert (result.accepted, result.deduped) == (0, len(resend))
+
+        async with pool.acquire() as conn:
+            fact = await conn.fetchrow(
+                "SELECT started_at, duration_sec FROM telemetry_fact_sessions "
+                "WHERE session_id = $1::uuid",
+                real_id,
+            )
+        assert fact["started_at"] == t0 + timedelta(minutes=1)
+        assert fact["duration_sec"] == 3540
+        row = await sessions.get(real_id)
+        assert row is not None
+        assert row["started_at"] == t0 + timedelta(minutes=1)
+        assert _row_to_session(row).duration_sec == 3540
+
+    async def test_fact_sessions_backfill_never_starts_at_the_placeholder(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        """``scripts/backfill_fact_sessions.py`` takes the first *real* fact
+        time when the session row has none, and no start means no duration."""
+        spec = importlib.util.spec_from_file_location(
+            "backfill_fact_sessions",
+            Path(__file__).resolve().parents[1] / "scripts" / "backfill_fact_sessions.py",
+        )
+        assert spec is not None and spec.loader is not None
+        backfill = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(backfill)
+
+        _devices, sessions, events_repo = repos
+        real_id, none_id, _fine_id, t0 = await self._seed_broken(pool, sessions, events_repo)
+        async with pool.acquire() as conn:
+            for sid in (real_id, none_id):
+                row = await conn.fetchrow(
+                    "SELECT id AS session_id, user_id, tool AS provider, repo_name, branch, "
+                    "started_at, last_event_at FROM telemetry_sessions WHERE id = $1::uuid",
+                    sid,
+                )
+                await backfill._backfill_session(conn, dict(row))
+            facts = {
+                str(r["session_id"]): r
+                for r in await conn.fetch(
+                    "SELECT session_id, started_at, duration_sec FROM telemetry_fact_sessions"
+                )
+            }
+        # The session row still reads 1970: the facts' first real time wins.
+        assert facts[real_id]["started_at"] == t0 + timedelta(minutes=1)
+        assert facts[real_id]["duration_sec"] == 3540
+        assert facts[none_id]["started_at"] == _EPOCH
+        assert facts[none_id]["duration_sec"] is None
+
+    async def _seed_broken(
+        self,
+        pool: asyncpg.Pool,
+        sessions: TelemetrySessionRepository,
+        events_repo: TelemetryEventRepository,
+    ) -> tuple[str, str, str, datetime]:
+        """Three sessions in the pre-fix state: ``r1`` with real events after its
+        epoch preamble, ``r2`` with only the preamble, ``r3`` healthy. ``r1`` and
+        ``r2`` hold placeholder starts on the session and rollup rows, the
+        rollups a ~56-year duration."""
+        user_id = await _seed_user(pool)
+        t0 = datetime(2026, 10, 7, 22, 38, 58, tzinfo=UTC)
+        real = await sessions.upsert(user_id=user_id, tool="claude", external_session_id="r1")
+        none = await sessions.upsert(user_id=user_id, tool="claude", external_session_id="r2")
+        fine = await sessions.upsert(
+            user_id=user_id, tool="claude", external_session_id="r3", started_at=t0
+        )
+        real_id, none_id, fine_id = str(real["id"]), str(none["id"]), str(fine["id"])
+        await events_repo.insert_batch(
+            [
+                *self._preamble(real_id),
+                _ev(real_id, "u", occurred_at=t0 + timedelta(minutes=1)),
+                _ev(real_id, "a", type="assistant_message", occurred_at=t0 + timedelta(hours=1)),
+            ]
+        )
+        await events_repo.insert_batch(self._preamble(none_id))
+        await events_repo.insert_batch([_ev(fine_id, "u", occurred_at=t0)])
+        async with pool.acquire() as conn:
+            await conn.execute(
+                "UPDATE telemetry_sessions SET started_at = $1 WHERE id = ANY($2::uuid[])",
+                _EPOCH,
+                [real_id, none_id],
+            )
+            await conn.execute(
+                "UPDATE telemetry_fact_sessions SET started_at = $1, duration_sec = 1791749299 "
+                "WHERE session_id = ANY($2::uuid[])",
+                _EPOCH,
+                [real_id, none_id],
+            )
+        return real_id, none_id, fine_id, t0

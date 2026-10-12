@@ -236,7 +236,11 @@ class FamilySearchFilters:
     (:mod:`neura.telemetry.repo_catalog`) matches every spelling telemetry
     uses for it, any other key its stored spelling case-insensitively.
     ``repo_name_is_null`` selects units whose session has no catalog
-    repository (none, or a name like ``workspace`` the facets hide). ``speakers`` keeps units
+    repository (none, or a name like ``workspace`` the facets hide). ``branch`` matches
+    any branch the unit's session or its family root was on: the unit's own
+    copy, either record branch, or a ``telemetry_session_branches`` row (see
+    :func:`_unit_candidates`; :func:`_coverage_branch` for the coverage
+    count, :func:`_digest_branch_clause` for digests). ``speakers`` keeps units
     spoken by any of the listed speakers. ``since`` / ``until`` bound the
     unit's ``occurred_at`` (``until`` exclusive). ``has_pr`` keeps families
     in which some projected session has a linked pull request.
@@ -1025,6 +1029,169 @@ def _repo_facet(column: str, sessions_sql: str, repo_key: str) -> tuple[str, lis
     )
 
 
+#: Every session that was ever on the facet's branch (the ``branch_sessions``
+#: ``WITH`` item, trailing comma included): its record says so
+#: (``telemetry_sessions.branch``, first-write-wins) or
+#: ``telemetry_session_branches`` (telemetry migration 019, filled by the
+#: hourly session-PR job) saw it there. ``UNION`` keeps each id once.
+_BRANCH_SESSIONS_CTE = """
+branch_sessions AS MATERIALIZED (
+  SELECT bs.id FROM telemetry_sessions bs WHERE bs.branch = %s
+  UNION
+  SELECT sb.session_id FROM telemetry_session_branches sb WHERE sb.branch = %s
+),"""
+
+#: The ranking's unit scan: GIN matches with the caller's facets, under the
+#: current rules (rows written under older redaction / extraction rules wait
+#: for their re-projection instead of being served: they may hold what newer
+#: rules redact). ``{extra}`` is the branch arm, if any.
+_UNIT_SCAN = """
+    SELECT t.session_id, t.seq, t.unit_index
+    FROM {table} t CROSS JOIN p
+    JOIN telemetry_session_text_state st
+      ON st.session_id = t.session_id AND st.rule_version = %s
+    WHERE {where}{extra}
+    LIMIT %s"""
+
+#: A unit is on the branch by its own copy, by its session, or by its root.
+_BRANCH_ARMS = (
+    " AND t.branch = %s",
+    " AND t.session_id IN (SELECT id FROM branch_sessions)",
+    " AND t.family_root_session_id IN (SELECT id FROM branch_sessions)",
+)
+
+
+def _unit_candidates(
+    table: str, where: list[str], where_args: list[Any], branch: str | None, cap: int
+) -> tuple[str, list[Any]]:
+    """The candidate units the ranking scores, at most ``cap`` of them, and the args.
+
+    Without a branch facet: one capped scan of the GIN matches. With one, a
+    unit is in when any branch its session or family root was on is the
+    value (:data:`_BRANCH_SESSIONS_CTE`), or its own copy
+    ``telemetry_session_text.branch`` is (the event's ``gitBranch``, which
+    reaches ``telemetry_session_branches`` only with the hourly job). A
+    session's record branch is first-write-wins, so the PR pattern (start on
+    ``staging``, ``git checkout -b fix/x``) is only found by ``fix/x``
+    through those other two.
+
+    The three arms are separate scans, each with its own ``cap``, unioned
+    (deduplicated) and capped again. Each session-level arm is a plain
+    semi-join on ``branch_sessions``: for a rare branch the planner walks
+    the few sessions through ``pk_telemetry_session_text`` /
+    ``ix_telemetry_session_text_family`` instead of the GIN matches, and for
+    a common one hashes the set. ``OR``-ing the arms instead forces either an
+    uncorrelated ``IN`` under ``OR`` (no semi-join; once its hashed subplan
+    outgrows ``hash_mem`` it is rescanned per candidate) or a correlated
+    probe per GIN match (measured 2026-10-11 on 1M units / 200k sessions:
+    3 to 5 s for a rare branch under a common term, against 0.2 s here).
+    The cap stays exact: when any arm is cut at ``cap`` the union reaches
+    ``cap`` and the extra row still says the cap was hit.
+
+    The returned SQL selects ``family_root_session_id, session_id, seq,
+    unit_index, occurred_at, tsv`` as ``t``'s columns.
+    """
+    where_sql = " AND ".join(where)
+    if branch is None:
+        scan = _UNIT_SCAN.format(table=table, where=where_sql, extra="")
+        sql = scan.replace(
+            "SELECT t.session_id, t.seq, t.unit_index",
+            "SELECT t.family_root_session_id, t.session_id, t.seq, t.unit_index,\n"
+            "           t.occurred_at, t.tsv",
+            1,
+        )
+        return sql, [RULE_VERSION, *where_args, cap]
+    arms: list[str] = []
+    args: list[Any] = []
+    for extra in _BRANCH_ARMS:
+        arms.append(
+            "    (" + _UNIT_SCAN.format(table=table, where=where_sql, extra=extra).strip() + ")"
+        )
+        args.extend([RULE_VERSION, *where_args, *([branch] if "%s" in extra else []), cap])
+    sql = (
+        "\n    SELECT t.family_root_session_id, t.session_id, t.seq, t.unit_index,"
+        "\n           t.occurred_at, t.tsv"
+        "\n    FROM (\n" + "\n    UNION\n".join(arms) + "\n    ) k"
+        f"\n    JOIN {table} t"
+        "\n      ON t.session_id = k.session_id AND t.seq = k.seq AND t.unit_index = k.unit_index"
+        "\n    LIMIT %s"
+    )
+    return sql, [*args, cap]
+
+
+#: A session with a state row under the current rules that holds text past
+#: its projection: the projection failed, was purged or is mid-rebuild
+#: (``last_error``), or events exist past its watermark. The events probe
+#: (one backward index read on ``(session_id, seq)``) runs only for sessions
+#: active since their last projection, or with events ingested since the
+#: projection's own watermark (``recent``: a late upload of old events).
+_PAST_PROJECTION = """st.last_error IS NOT NULL
+             OR ((s.last_event_at > st.projected_at
+                  OR s.id IN (SELECT session_id FROM recent))
+                 AND EXISTS (
+                   SELECT 1 FROM telemetry_events e
+                   WHERE e.session_id = s.id AND e.seq > st.projected_seq))"""
+
+
+def _coverage_branch(branch: str) -> tuple[str, list[Any], str, str, list[Any]]:
+    """The branch facet on a coverage row (a session): ``(cte, cte_args, joins,
+    clause, clause_args)``.
+
+    The ranking's three arms, judged per session:
+
+    - the session or its family root is in ``branch_sessions`` (its record
+      branch, or a ``telemetry_session_branches`` row). Both sides of these
+      joins carry real statistics, so the planner hashes the smaller one;
+      each id is once in the set, so the ``LEFT JOIN`` s never multiply a row.
+    - a unit's own copy (``telemetry_session_text.branch``, the event's
+      ``gitBranch`` before the hourly job records it) names the branch.
+      Probed only for a session that is otherwise off the branch and pending
+      under the current rules (:data:`_PAST_PROJECTION`): only such a
+      session can be counted, and a primary-key range read per session is
+      cheap for that small set. A stale session is not probed: the ranking
+      serves none of its units, and after a rule bump every session is
+      stale, so the probe would read the whole table.
+
+    Where the count is still narrower than what the ranking will find once
+    the projection catches up: a session with no state row has no family
+    root yet (``resolve_family_roots`` walks it at projection), so it is
+    judged by its own record and branch rows only; and text past a
+    projection is not read for its ``gitBranch``, so a session that moved
+    onto the branch after its last projection counts only once the hourly
+    job has recorded the branch.
+    """
+    return (
+        _BRANCH_SESSIONS_CTE,
+        [branch, branch],
+        "\nLEFT JOIN branch_sessions bf_own ON bf_own.id = s.id"
+        "\nLEFT JOIN branch_sessions bf_root ON bf_root.id = st.family_root_session_id",
+        "(bf_own.id IS NOT NULL OR bf_root.id IS NOT NULL"
+        "\n   OR (st.rule_version = %s AND ("
+        + _PAST_PROJECTION
+        + ")\n       AND EXISTS (SELECT 1 FROM telemetry_session_text tx"
+        "\n                   WHERE tx.session_id = s.id AND tx.branch = %s)))",
+        [RULE_VERSION, branch],
+    )
+
+
+def _digest_branch_clause(branch: str) -> tuple[str, list[Any]]:
+    """The branch facet on a digest (the family's): the root alone is judged.
+
+    Its digest copy, its record branch, or a ``telemetry_session_branches``
+    row. Correlated probes on the primary key / the ``(session_id, branch,
+    repo_full_name)`` unique index: a digest is one row per family, so the
+    probes run once per matching family, not per unit.
+    """
+    return (
+        "(d.branch = %s "
+        "OR EXISTS (SELECT 1 FROM telemetry_sessions bs "
+        "WHERE bs.id = d.family_root_session_id AND bs.branch = %s) "
+        "OR EXISTS (SELECT 1 FROM telemetry_session_branches sb "
+        "WHERE sb.session_id = d.family_root_session_id AND sb.branch = %s))",
+        [branch, branch, branch],
+    )
+
+
 def _digest_scope(f: FamilySearchFilters) -> tuple[list[str], list[Any]]:
     """The facet clauses on ``telemetry_session_digests d`` and their arguments.
 
@@ -1056,7 +1223,8 @@ def _digest_scope(f: FamilySearchFilters) -> tuple[list[str], list[Any]]:
         )
         add(clause, *clause_args)
     if f.branch:
-        add("d.branch = %s", f.branch)
+        clause, clause_args = _digest_branch_clause(f.branch)
+        add(clause, *clause_args)
     if f.tool:
         add("d.tool = %s", f.tool)
     if f.since is not None:
@@ -1095,12 +1263,12 @@ def _family_search_sql(
     telemetry migration 025 is not applied yet).
     """
     offset, limit, matches_per_family = page_args
-    args: list[Any] = [needle, RULE_VERSION]
     where = ["t.tsv @@ p.tsq"]
+    where_args: list[Any] = []
 
     def add(clause: str, value: Any) -> None:
         where.append(clause)
-        args.append(value)
+        where_args.append(value)
 
     if f.user_id is not None:
         add("t.user_id = %s", f.user_id)
@@ -1115,9 +1283,7 @@ def _family_search_sql(
             f.repo_name,
         )
         where.append(clause)
-        args.extend(clause_args)
-    if f.branch:
-        add("t.branch = %s", f.branch)
+        where_args.extend(clause_args)
     if f.tool:
         add("t.tool = %s", f.tool)
     if f.speakers:
@@ -1126,7 +1292,12 @@ def _family_search_sql(
         add("t.occurred_at >= %s", f.since)
     if f.until is not None:
         add("t.occurred_at < %s", f.until)
-    args.append(MAX_RANKED_CANDIDATES + 1)
+    candidates, candidate_args = _unit_candidates(
+        table, where, where_args, f.branch or None, MAX_RANKED_CANDIDATES + 1
+    )
+    branch_cte = _BRANCH_SESSIONS_CTE if f.branch else ""
+    # In order of appearance: p, branch_sessions, the candidate scan(s).
+    args: list[Any] = [needle, *([f.branch, f.branch] if f.branch else []), *candidate_args]
 
     digest_cte = ""
     digest_union = ""
@@ -1196,24 +1367,14 @@ digest_page AS MATERIALIZED (
     args.append(HEADLINE_OPTIONS)
 
     sql = f"""
-WITH p AS (SELECT websearch_to_tsquery('english', %s) AS tsq),
+WITH p AS (SELECT websearch_to_tsquery('english', %s) AS tsq),{branch_cte}
 hits AS MATERIALIZED (
   SELECT t.family_root_session_id AS family_id, t.session_id, t.seq, t.unit_index,
          t.occurred_at, ts_rank_cd(t.tsv, p.tsq, 1)::float8 AS rank
   FROM (
     -- The GIN matches, at most MAX_RANKED_CANDIDATES + 1 of them, unordered:
     -- ts_rank_cd runs per unit, so it must not run over the whole corpus
-    -- for a term in most of it. The extra row says the cap was hit.
-    SELECT t.family_root_session_id, t.session_id, t.seq, t.unit_index,
-           t.occurred_at, t.tsv
-    FROM {table} t CROSS JOIN p
-    -- Rows written under older redaction / extraction rules wait for their
-    -- re-projection instead of being served: they may hold what newer rules
-    -- redact.
-    JOIN telemetry_session_text_state st
-      ON st.session_id = t.session_id AND st.rule_version = %s
-    WHERE {" AND ".join(where)}
-    LIMIT %s
+    -- for a term in most of it. The extra row says the cap was hit.{candidates}
   ) t CROSS JOIN p
 ),{digest_cte}
 families AS (
@@ -1320,14 +1481,15 @@ def _coverage_statement(
     across a client's ``now - N days`` (over-counting is the honest side).
 
     A session with text the ranking cannot see is *pending* when it has no
-    state row; when its projection failed, was purged or is mid-rebuild
-    (``last_error``); or when events past its watermark exist. That last
-    probe (one backward index read on ``(session_id, seq)``) runs only for
-    sessions active since their last projection, or with events ingested
-    since the projection's own watermark (a late upload of old events).
+    state row, or when its state row holds text past its projection
+    (:data:`_PAST_PROJECTION`). The branch facet is the ranking's, judged
+    per session (:func:`_coverage_branch`).
     """
     where: list[str] = []
-    args: list[Any] = [STATE_COMPUTED_THROUGH, RULE_VERSION, RULE_VERSION]
+    branch = _coverage_branch(f.branch) if f.branch else None
+    cte, cte_args, joins, branch_clause, branch_args = branch or ("", [], "", "", [])
+    # In order of appearance: w, branch_sessions, the SELECT list, the WHERE.
+    args: list[Any] = [STATE_COMPUTED_THROUGH, *cte_args, RULE_VERSION, RULE_VERSION]
     since = _minute_floor(f.since) if f.since is not None else None
     until = (
         _minute_floor(f.until) + timedelta(minutes=1)
@@ -1340,16 +1502,16 @@ def _coverage_statement(
     if f.repo_name_is_null:
         where.append(f"NOT {is_canonical_sql('s.repo_name')}")
     elif f.repo_name:
-        clause, clause_args = _repo_facet(
+        repo_clause, repo_args = _repo_facet(
             "s.repo_name",
             "s.id IN (SELECT r.session_id FROM telemetry_session_repos r WHERE {match})",
             f.repo_name,
         )
-        where.append(clause)
-        args.extend(clause_args)
-    if f.branch:
-        where.append("s.branch = %s")
-        args.append(f.branch)
+        where.append(repo_clause)
+        args.extend(repo_args)
+    if branch:
+        where.append(branch_clause)
+        args.extend(branch_args)
     if f.tool:
         where.append("s.tool = %s")
         args.append(f.tool)
@@ -1365,22 +1527,17 @@ WITH w AS (
 ),
 recent AS (
   SELECT DISTINCT e.session_id FROM telemetry_events e JOIN w ON e.ingested_at >= w.value_at
-)
+){("," + cte.rstrip(",")) if branch else ""}
 SELECT
   count(*) FILTER (WHERE st.session_id IS NOT NULL AND st.rule_version <> %s)::int AS stale,
   count(*) FILTER (
     WHERE st.session_id IS NULL
        OR (st.rule_version = %s AND (
-             st.last_error IS NOT NULL
-             OR ((s.last_event_at > st.projected_at
-                  OR s.id IN (SELECT session_id FROM recent))
-                 AND EXISTS (
-                   SELECT 1 FROM telemetry_events e
-                   WHERE e.session_id = s.id AND e.seq > st.projected_seq))))
+             {_PAST_PROJECTION}))
   )::int AS pending,
   (SELECT value_at FROM w) AS indexed_through
 FROM telemetry_sessions s
-LEFT JOIN telemetry_session_text_state st ON st.session_id = s.id
+LEFT JOIN telemetry_session_text_state st ON st.session_id = s.id{joins}
 {"WHERE " + " AND ".join(where) if where else ""}
 """
     key = (

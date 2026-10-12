@@ -94,10 +94,92 @@ unattended client consumes:
   pass the decoded value, and make every value the server hands out one it
   accepts back.
 
+### The epoch-0 placeholder means "unknown", never 1970 (BUG-007, 017, 031)
+
+The code-telemetry daemon stamps a line with no timestamp (and no timestamped
+neighbour in its upload chunk) with `1970-01-01T00:00:00Z`. Most Claude
+sessions carry a few; every Grok history line is one. Three times a reader or
+writer treated it as a real time: fork candidates keyed on `started_at`
+(BUG-007), idleness read `last_event_at` (BUG-017), and ingest made it the
+session start, which then fed a 56-year duration (BUG-031). The rule:
+
+- Test with `neura.telemetry.timestamps.is_real_time` (SQL:
+  `PLACEHOLDER_FLOOR_SQL`) before any `min` / `max` / `LEAST` / `GREATEST`,
+  ordering or duration over `occurred_at`, `started_at` or `last_event_at`.
+- Never persist the placeholder as a fact: store `NULL` (unknown) or, where a
+  column is NOT NULL, the placeholder plus no derived value from it, and let
+  the first real time replace it.
+- APIs report it as `null`.
+
 ## Entries
 
 <!-- New entries go below this line. Keep newest at the top. -->
 
+### BUG-037: A stopped parallelism refresh could not be resumed, and a later-day resume captured post-repair values as the pre-image
+- **Date**: 2026-10-11
+- **Commit**: 25417c0b (`fix/telemetry-session-search-branch-and-start`)
+- **File(s)**: `src/neura/telemetry/session_start_repair.py`, `scripts/repair_session_start_times.py`, `tests/test_telemetry_repo.py`, `tests/test_telemetry_session_start_and_branch.py`, `docs/telemetry-analytics.md`
+- **Root cause**: `--refresh-parallelism` took its day range from what the current run repaired and deleted the `1970-01-01` rows before recomputing. If the recompute stopped, a re-run repaired 0 rows, so it had no range, printed no hint and ran no refresh, while the 1970 rows were already gone. The pre-image prefix was the current UTC day, so a resume on a later day opened a new pre-image whose rows were already repaired. The printed manual hint also passed the last repaired day as `backfill_fact_parallelism.py --until`, which is exclusive, so it skipped that day.
+- **Fix**: the pre-image prefix is the earliest existing `telemetry_start_repair_preimage_<yyyymmdd>` (or `--preimage-prefix`); the repaired range is read back from the pre-image (`repaired_range`), so it survives every run; the range and both commands are printed before the refresh starts; the recompute runs first and the 1970 delete last; `--refresh-parallelism --since D --until D` runs the refresh alone; the manual hint uses `--until <last day + 1>`.
+- **Lesson**: A multi-step data repair must persist what it needs to resume each step, not derive it from the current run's work: the second run of an idempotent first step does nothing, so anything computed from it is empty. Destructive cleanup goes after the recompute it depends on. Check the inclusive or exclusive bound of every command you print for a human to run.
+- **Triggered by**: focused adversarial re-review of PR #447 (P3 x2), 2026-10-11.
+- **Tags**: telemetry, repair, parallelism, data-migration, resumability
+- **Issue**: No linked issue (abhirupghosh/neura#447 review)
+
+### BUG-036: Coverage with a repo and a branch facet applied the repo predicate twice and no branch predicate
+- **Date**: 2026-10-11
+- **Commit**: 25417c0b (`fix/telemetry-session-search-branch-and-start`)
+- **File(s)**: `src/neura/db/repositories/telemetry_session_text_repo.py`, `tests/test_telemetry_session_text_search.py`, `tests/test_telemetry_session_start_and_branch.py`
+- **Root cause**: `_coverage_statement` unpacked the branch facet into `clause, clause_args`, then the repo facet reassigned the same names, so with both facets set the WHERE appended the repo predicate a second time in the branch's place. The arguments still lined up, so no SQL error: the stale and pending counts silently covered every session of the repo on any branch. The coverage branch definition also lacked the ranking's own-copy arm (`telemetry_session_text.branch`).
+- **Fix**: distinct names (`repo_clause` / `branch_clause`); coverage adds the own-copy arm as a primary-key probe for sessions that are otherwise off the branch and pending under the current rules; the remaining differences from the ranking are documented in `_coverage_branch` and runbook 9.9.
+- **Lesson**: Never reuse a generic tuple name (`clause, clause_args`) for two facets in one builder: a later facet silently replaces an earlier one and the placeholders still balance. Test every pair of facets together, asserting each predicate appears once.
+- **Triggered by**: focused adversarial re-review of PR #447 (P2, confirmed), 2026-10-11.
+- **Tags**: telemetry, search, coverage, facet, sql-builder
+- **Issue**: No linked issue (abhirupghosh/neura#447 review)
+
+### BUG-035: A healed session could still show its rollup's 56-year duration, and the stored-row repair was fragile
+- **Date**: 2026-10-11
+- **Commit**: 07f652d8 (`fix/telemetry-session-search-branch-and-start`)
+- **File(s)**: `src/neura/server/api_telemetry.py`, `src/neura/db/repositories/telemetry_repo.py`, `src/neura/telemetry/session_start_repair.py`, `scripts/repair_session_start_times.py`, `scripts/backfill_fact_sessions.py`, `tests/test_telemetry_repo.py`, `tests/test_telemetry_session_start_and_branch.py`
+- **Root cause**: BUG-031's API masked `duration_sec` on the *session's* `started_at`, but the session row and its `telemetry_fact_sessions` rollup heal separately. Between repair pass 1 and pass 2, after a failed pass 2, and after ingest healed the session row on a dedup-only re-sent batch (no fact derived, so `_update_session_shape` never ran), the session start was real while the rollup kept the epoch start and the ~56-year duration, which the API then served. The repair script wrote without confirmation or a pre-image, gave up on the first lock or statement timeout, held `telemetry_sessions` row locks while it scanned events, re-"updated" settled rollup rows on every run, and `backfill_fact_sessions.py` still took `min(occurred_at)` (the placeholder) as a start.
+- **Fix**: reads select `f.started_at AS fact_started_at`; `_rollup_duration` reports a duration only when both starts are real and it fits the session's span plus an hour. `_heal_fact_session_start` carries a healed session start onto a placeholder rollup row on any batch that derives no facts. Repair: dry run by default, `--apply`/`--yes`, target printed, pre-image tables, timeout batch halving with logged cursor, `--pass`/`--start-after` resume hint on any other error, read and write in separate short transactions, settled rows skipped, min/max of repaired starts printed, `--refresh-parallelism`. Backfill: first real start or none.
+- **Lesson**: When a fix masks a derived value, judge it by the inputs it was derived from (the rollup's own start), not by a sibling column that heals on a different path. A data repair that runs against production needs, before its first write: a dry run default, the target printed, a pre-image, a resume cursor, and a re-run that reports 0.
+- **Triggered by**: adversarial and data-migrations reviews of PR #447 (2026-10-11).
+- **Tags**: telemetry, fact-sessions, timestamps, repair, backfill, api, data-migration
+- **Issue**: No linked issue (abhirupghosh/neura#447 review)
+
+### BUG-034: The branch facet fix lost the PR pattern: a session that switched branches was only found by its first one
+- **Date**: 2026-10-11
+- **Commit**: 12581329 (`fix/telemetry-session-search-branch-and-start`)
+- **File(s)**: `src/neura/db/repositories/telemetry_session_text_repo.py`, `tests/test_telemetry_session_text_search.py`, `tests/test_telemetry_session_start_and_branch.py`
+- **Root cause**: BUG-032 matched units on the session record's `branch`, but `telemetry_sessions.branch` is first-write-wins (`TelemetrySessionRepository.upsert` only fills it while NULL). A session opened on `staging` that then ran `git checkout -b fix/x` keeps `staging` forever, so `branch=fix/x` no longer found it (the regression test even asserted it was not found by the unit's own branch). The facet also used uncorrelated `IN (SELECT ...)` under `OR`, which is never a semi-join and degrades to a per-row rescan once its hashed subplan outgrows `hash_mem`.
+- **Fix**: a unit is on the branch when its own copy, its session's or root's record branch, or a `telemetry_session_branches` row (every branch the session was on, migration 019) names it. The session set is built once and the ranking unions three capped semi-join scans; coverage hash-joins the same set; digests probe the root per digest. Correlated `EXISTS` per GIN match was measured first and rejected: 3 to 5 s for a rare branch under a common term on 1M units, against about 0.2 s.
+- **Lesson**: Before narrowing a facet to a "canonical" column, check that column's write rule: a first-write-wins column is a snapshot of the start, not the state. And measure a facet rewrite on a seeded corpus with both a rare and a common value: the plan that is safe for the common value can be ten times slower for the rare one.
+- **Triggered by**: adversarial review of PR #447 (P2), 2026-10-11.
+- **Tags**: telemetry, search, transcripts, branch, facet, query-plan
+- **Issue**: No linked issue (abhirupghosh/neura#447 review)
+
+### BUG-033: The transcript search branch facet judged units by a stale per-unit copy, not the branch the hit shows
+- **Date**: 2026-10-11
+- **Commit**: 2aa7c697 (`fix/telemetry-session-search-branch-and-start`)
+- **File(s)**: `src/neura/db/repositories/telemetry_session_text_repo.py`, `tests/test_telemetry_session_text_search.py`, `tests/test_telemetry_session_start_and_branch.py`
+- **Root cause**: `GET /sessions/search?branch=` (and MCP `search_transcripts`) filtered units on `telemetry_session_text.branch` (`_family_search_sql`, `t.branch = %s`), while every hit is labelled with the family root's `telemetry_sessions.branch` and the digest facet and coverage count already filter on the record. The unit copy is the event's own git branch where it named one, else the session's branch as it was when the unit was projected (NULL before the session had one: Codex / Grok lines name none, git-context fills the record later), and `_REFRESH_SESSION_COLUMNS_SQL` never refreshes it. The reported case (session 3fb0c73b, `branch=abhirupghosh/issue-861`, 0 hits) did not reproduce on 2026-10-11 against production: the exact URL returned the hit on every retry and 78 sampled families showed no miss; the same session's unfiltered query once answered `body_scan: "timed_out"` with 0 hits, the most likely explanation of the observation.
+- **Fix**: `_branch_facet`: a unit (or a coverage row) is in when its own session's or its family root's `telemetry_sessions.branch` is the value (two uncorrelated hashed subqueries), so the units, the digests, the coverage and the hit label all read the same column.
+- **Lesson**: A facet must test the same column the result is labelled with. A denormalised copy taken at projection time is a snapshot, not the value: if it is never refreshed, filter on the source. And when a "0 hits" report does not reproduce, check `body_scan` before trusting `hits=[]`: a timed-out or busy search also answers with no hits.
+- **Triggered by**: coordinator report against https://api.neura.abhirupghosh.com (2026-10-11).
+- **Tags**: telemetry, search, transcripts, branch, facet, denormalisation
+- **Issue**: No linked issue (production observation relayed by the coordinator)
+
+### BUG-032: Claude sessions started in 1970, with 56-year durations, and the session read dropped its rollup
+- **Date**: 2026-10-11
+- **Commit**: 83031e00 (`fix/telemetry-session-search-branch-and-start`)
+- **File(s)**: `src/neura/server/api_telemetry.py`, `src/neura/db/repositories/telemetry_repo.py`, `src/neura/telemetry/timestamps.py`, `src/neura/telemetry/session_start_repair.py`, `scripts/repair_session_start_times.py`, `tests/test_telemetry_session_start_and_branch.py`, `tests/test_telemetry_repo.py`
+- **Root cause**: The code-telemetry daemon (`internal/parser/parser.go` `finalizeEvents`, pinned 27280547) carries timestamps only within one upload chunk and stamps a chunk with no timestamped line with the unix epoch. Claude writes untimestamped `mode` / `permission-mode` / `atis-latch` / `bridge-session` / `file-history-snapshot` lines before the first prompt (and `last-prompt` / `ai-title` later), so the first chunk of a live session is often all placeholders. Ingest took `min(occurred_at)` over the batch as `started_at` (`upload_events`), the session upsert kept `LEAST` forever, and `_update_session_shape` copied that start onto the insert-only `telemetry_fact_sessions.started_at`, so `duration_sec` came out near 1.79e9. Separately, `TelemetrySessionRepository.get` read the bare row, so `GET /sessions/{id}` answered `null` for `turn_count` / `tool_call_count` / `duration_sec` (and `child_count = 0`) for every session, Codex included.
+- **Fix**: `neura.telemetry.timestamps` (anything at or before 1970-01-02 is "unknown"); ingest leaves placeholders out of the start; the upsert drops an incoming placeholder and heals a stored one from the session's earliest real stored event; the rollup takes the first real start and measures no duration from a placeholder; `SessionRow` / `SessionSummaryRow` report a placeholder time as `null` and no duration without a real start; `get` joins the rollup and child count like the list reads. Stored rows: `scripts/repair_session_start_times.py` (two idempotent batched passes, run once after deploy; docs/telemetry-analytics.md 9.9). The daemon still sends the placeholder; the server is hardened instead.
+- **Lesson**: BUG-007 and BUG-017 already knew the epoch-0 placeholder and fixed their own readers; the writer that turned it into a stored fact was left alone. When a sentinel value is discovered, fix it where it is first persisted (and every `min` / `LEAST` over it), not only in the readers that tripped on it. A single-row read must project the same derived columns as the list row it opens, or the detail view silently loses them.
+- **Triggered by**: coordinator report against https://api.neura.abhirupghosh.com (2026-10-11), session 3fb0c73b.
+- **Tags**: telemetry, ingest, timestamps, epoch, daemon, fact-sessions, api, backfill
+- **Issue**: No linked issue (production observation relayed by the coordinator)
 ### BUG-031: Every native-session v2 artifact `complete` 503'd in production, and each CLI retry burned one of 16 upload slots
 - **Date**: 2026-10-11
 - **File(s)**: `src/neura/storage/s3.py`, `src/neura/sessions/{service,repository,streaming,client,publication,cli}.py`, `tests/test_storage_s3.py`, `tests/test_native_session_object_transport.py`, `tests/test_employee_sessions_integration.py`, `tests/test_session_capture_health.py`, `docs/projects/034-employee-native-session-handoff/spec.md`

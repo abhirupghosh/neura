@@ -9,7 +9,7 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-31'
-last_updated: '2026-10-10'
+last_updated: '2026-10-11'
 last_reviewed_at: '2026-05-31'
 review_due_at: '2026-08-30'
 review_cadence: 90d
@@ -56,6 +56,22 @@ metadata_quality:
   - related_docs
   - machine_summary
 changelog:
+- date: '2026-10-11'
+  author: claude
+  change_type: updated
+  summary: 9.9 repair re-review, a stable pre-image prefix (--preimage-prefix), the
+    parallelism refresh read from the pre-image with a refresh-only mode and the
+    1970 delete last, the exclusive backfill --until, and the coverage branch arms.
+  content_changed: true
+  reviewers: []
+  related_pr: '447'
+- date: '2026-10-11'
+  author: claude
+  change_type: updated
+  summary: Added 9.9, epoch-0 session starts (ingest rule, API null, one-off repair script) and the search branch facet matching the session record.
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-10-10'
   author: devin
   change_type: updated
@@ -2034,6 +2050,170 @@ list and in "Unattributed". Ingest now classifies a Claude `wf_` session as
   (when they are still `workflow_run`) and drops the audit table. `wf_`
   sessions ingested after the upgrade stay `workflow_run`: the previous
   release never lowers a kind either, and nothing it reads breaks on them.
+
+### 9.9 Session starts never read 1970, and the search branch facet
+
+**Epoch-0 starts.** The code-telemetry daemon stamps a line without a
+timestamp with the nearest timestamp in its upload chunk, and with the unix
+epoch when the chunk has none (`finalizeEvents` in the daemon's
+`internal/parser/parser.go`). Claude writes untimestamped bookkeeping lines
+(`mode`, `permission-mode`, `atis-latch`, `bridge-session`,
+`file-history-snapshot`, `last-prompt`, `ai-title`) ahead of the first prompt,
+so the daemon's first chunk of a live session is often only those. Ingest
+used to take the `min` of every `occurred_at` as `started_at` and the session
+upsert keeps the `LEAST` it ever saw, so the session read
+`1970-01-01T00:00:00Z` for good, and its `telemetry_fact_sessions` row (which
+copies the start on insert) a ~56-year `duration_sec`.
+
+- **Ingest** (`neura.telemetry.timestamps`): any `occurred_at` at or before
+  `1970-01-02` is "unknown". It is left out of `started_at` (a batch of only
+  placeholders leaves the start `NULL`); a stored placeholder start heals on
+  the session's next batch from its stored events' earliest real time. The
+  rollup row starts at the placeholder only while the session has no real
+  start, takes the first real one, and measures no duration from a
+  placeholder. A batch that derives no facts (a dedup-only re-send, or no
+  projectable event) still carries a healed session start onto a rollup row
+  that holds the placeholder.
+- **API.** `SessionRow` / `SessionSummaryRow` (list, search, detail, tree)
+  report a placeholder `started_at` / `last_event_at` as `null`. The rollup's
+  `duration_sec` is reported only when it was measured from a real start:
+  the session's `started_at` and the rollup's own `started_at`
+  (`fact_started_at` in the read) must both be real, and it must not exceed
+  `last_event_at - started_at` plus an hour. The two rows heal separately
+  (between repair pass 1 and pass 2, after a failed pass 2), so the session
+  start alone proves nothing. `GET /sessions/{id}` carries the rollup
+  (`duration_sec`, `turn_count`, `tool_call_count`, `child_count`) the list
+  rows carry; it used to read the bare row and answer `null`.
+- **Backfill.** `scripts/backfill_fact_sessions.py` never takes a placeholder
+  as a start either: the session row's start when real, else the earliest
+  real fact time, else the placeholder with no duration.
+- **Repair of stored rows** (run once after the deploy that ships the ingest
+  fix; not a migration, because migrations run at container boot under
+  `timeout 90`). Dry run by default: it prints the target host and database
+  and the counts, and writes nothing without `--apply` (alias `--yes`):
+
+  ```bash
+  infisical run -- uv run python scripts/repair_session_start_times.py
+  infisical run -- uv run python scripts/repair_session_start_times.py --apply \
+      --refresh-parallelism
+  ```
+
+  With `--apply` it first copies every row it can touch into the pre-image,
+  `<prefix>_sessions` (`id, started_at`) and `<prefix>_fact_sessions`
+  (`session_id, started_at, duration_sec`); the first capture of a row wins,
+  so a re-run never overwrites an original. The prefix is stable across
+  runs: the earliest existing `telemetry_start_repair_preimage_<yyyymmdd>`,
+  or one dated today when there is none, or `--preimage-prefix <name>`. A
+  resume on a later day therefore adds to the first capture instead of
+  opening a new table that would only hold post-repair values. Every run
+  (the dry run too) prints the prefix it uses. Pass 1
+  sets each placeholder session start to the earliest real event time (or
+  `NULL`), reading the times in one short read-only transaction and writing
+  them in another so `telemetry_sessions` row locks are held only for the
+  UPDATE. Pass 2 copies the start onto the rollup row and recomputes
+  `duration_sec`; rollup rows of sessions with no real event keep the
+  placeholder (the column is NOT NULL) with no duration, are then settled
+  and are skipped, so a re-run reports 0 updated. Every transaction runs
+  with a 5 s lock timeout and a 60 s statement timeout; a batch that hits
+  either is retried at half the size (down to 1), and the cursor is logged
+  after every batch. Any other error (including a lost connection) stops the
+  run with the command that resumes it, for example
+  `--apply --pass facts --start-after <id>`. The run ends by printing the
+  earliest and latest start it repaired, and the repaired range across every
+  run, read back from the pre-image (every repaired row is in it).
+
+  To restore a row (rollback), use the pre-image the runs printed, which is
+  the earliest `telemetry_start_repair_preimage_<yyyymmdd>` unless
+  `--preimage-prefix` named another:
+
+  ```sql
+  UPDATE telemetry_sessions s SET started_at = p.started_at
+  FROM <prefix>_sessions p WHERE s.id = p.id;
+  UPDATE telemetry_fact_sessions f
+  SET started_at = p.started_at, duration_sec = p.duration_sec
+  FROM <prefix>_fact_sessions p
+  WHERE f.session_id = p.session_id;
+  ```
+
+  Drop the pre-image tables once the repair is verified and the parallelism
+  refresh below has finished: the refresh reads its range from them.
+
+- **Parallelism after the repair.** `telemetry_fact_parallelism` keys a
+  session on its start day, so a session stored at the placeholder was
+  counted on `1970-01-01`, and its real day lacks it. `--refresh-parallelism`
+  recomputes every `(user_id, day)` from the earliest to the latest repaired
+  start (read from the pre-image, so a re-run whose passes repair nothing
+  still finds the range), then deletes the `1970-01-01` rows. The delete goes
+  last, so a refresh that stops part way leaves every row recomputable.
+  Before the refresh starts (and in its place, without the flag) the script
+  prints the range and both ways to run it, dates filled in. A refresh that
+  stops exits 1; finish it with the refresh-only mode, which runs no pass
+  and needs no pre-image (both days inclusive):
+
+  ```bash
+  infisical run -- uv run python scripts/repair_session_start_times.py --apply \
+      --refresh-parallelism --since <min repaired day> --until <max repaired day>
+  ```
+
+  or by hand (the backfill's `--until` is exclusive, so it is the day after
+  the last repaired one):
+
+  ```bash
+  infisical run -- uv run python scripts/backfill_fact_parallelism.py \
+      --since <min repaired day> --until <max repaired day + 1>
+  psql "$TELEMETRY_DATABASE_URL" -c \
+    "DELETE FROM telemetry_fact_parallelism WHERE day = '1970-01-01'"
+  ```
+
+**Branch facet.** `GET /sessions/search?branch=` (and the MCP
+`search_transcripts`) finds a unit when its session or its family root was
+ever on the branch. `telemetry_sessions.branch` is first-write-wins, so a
+session that started on `staging` and then ran `git checkout -b fix/x` (the
+usual PR pattern) keeps `staging` on its record; matching the record alone
+loses it under `fix/x`. A unit is in when any of these is the value:
+
+- its own copy `telemetry_session_text.branch` (the event's `gitBranch` where
+  it named one, else the session's branch when the unit was projected, never
+  refreshed);
+- the record branch of its session or of its family root (the one each hit
+  is labelled with; finds units whose own copy is a stale `NULL`);
+- a `telemetry_session_branches` row of its session or family root (telemetry
+  migration 019: every branch the session was on, from per-event `gitBranch`
+  values and successful `checkout -b` style commands, filled by the hourly
+  session-PR job, which is why the two arms above stay).
+
+The set of sessions on the branch (record or `telemetry_session_branches`) is
+built once per search, and the ranking unions three capped scans of the GIN
+matches: the unit's own copy, its session in the set, its root in the set. Each
+session-level arm is a plain semi-join, so a rare branch walks its few
+sessions through the text table's primary key and family index instead of
+every GIN match, and a common one hashes the set. On a seeded 1M-unit,
+200k-session database (2026-10-11) a rare branch under a term in a third of the
+units ranks in about 0.2 s; one correlated probe per GIN match took 3 to 5 s,
+and an uncorrelated `IN (SELECT ...)` under `OR` cannot be a semi-join (once
+its hashed subplan outgrows `hash_mem` it is rescanned per candidate). The
+candidate cap stays exact: a cut arm makes the union reach the cap. The
+digest side probes the root's record and branch rows per digest.
+
+The coverage count (stale and pending sessions, which make a scan
+`partial`) judges each session by the same three arms: it hash-joins the
+set for the session and its family root, and probes the session's units for
+their own copy only when the session is otherwise off the branch and
+pending under the current rules (a small set; after a rule bump every
+session is stale, so probing stale ones would read the whole text table).
+Where it is still narrower than what the ranking will find once the
+projection catches up:
+
+- a session with no state row has no family root yet (it is resolved at
+  projection), so it counts by its own record and branch rows only;
+- a stale session counts by its record and branch rows, not its units'
+  copies (the ranking serves none of its units anyway);
+- text past a projection is not read for its `gitBranch`, so a session that
+  moved onto the branch after its last projection counts once the hourly
+  session-PR job records the branch.
+
+`GET /sessions` has no `branch` filter: an unknown query parameter is
+ignored, so `?branch=` there returns the unfiltered list.
 
 ## Related
 

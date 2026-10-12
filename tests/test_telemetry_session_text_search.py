@@ -1167,6 +1167,185 @@ class TestFamilySearchAgainstPostgres:
         assert await roots(since=T0 + timedelta(days=1)) == {theirs}
         assert await roots(until=T0 + timedelta(days=1)) == {mine}
 
+    async def test_branch_finds_every_branch_the_session_was_on(self, db: Any) -> None:
+        """A session that started on one branch and checked out another is found by both.
+
+        ``telemetry_sessions.branch`` is first-write-wins, so the PR pattern
+        (open the session on ``staging``, then ``git checkout -b fix/x``)
+        records ``staging`` for good. The facet must still find the family
+        by ``fix/x``: through the unit's own copy before the hourly
+        session-PR job has run, and through ``telemetry_session_branches``
+        for every unit once it has. The coverage count is scoped the same way.
+        """
+        seed = _Seed(db)
+        root = await seed.session(ext="ext-root")
+        child = await seed.session(ext="ext-child", parent="ext-root")
+        other = await seed.session()
+        await seed.unit(root, 1, "Ship Mode extraction plan", family=root, speaker="human")
+        await seed.unit(root, 2, "Ship Mode extraction fix", family=root)
+        await seed.unit(child, 1, "Ship Mode quoted gmail fallback", family=root)
+        await seed.unit(other, 1, "Ship Mode on another branch", family=other)
+        await db.execute(
+            "UPDATE telemetry_sessions SET branch = 'staging' WHERE id = ANY(%s::uuid[])",
+            ([root, child],),
+        )
+        # The units' own copies: the first prompt on staging, the fix on fix/x.
+        await db.execute(
+            "UPDATE telemetry_session_text SET branch = 'staging' "
+            "WHERE session_id = ANY(%s::uuid[])",
+            ([root, child],),
+        )
+        await db.execute(
+            "UPDATE telemetry_session_text SET branch = 'fix/x' "
+            "WHERE session_id = %s::uuid AND seq = 2",
+            (root,),
+        )
+        repo = TelemetrySessionTextRepository(db)
+
+        async def found(**filters: Any) -> dict[str, set[tuple[str, int]]]:
+            result = await repo.search_families(
+                query="ship mode", filters=FamilySearchFilters(**filters)
+            )
+            return {
+                h.family_root_session_id: {(m.session_id, m.seq) for m in h.matches}
+                for h in result.hits
+            }
+
+        everything = {root: {(root, 1), (root, 2), (child, 1)}}
+        assert set(await found()) == {root, other}
+        assert await found(branch="staging") == everything
+        # Before the session-PR job: the unit that named fix/x.
+        assert await found(branch="fix/x") == {root: {(root, 2)}}
+        assert await found(branch="main") == {other: {(other, 1)}}
+        assert await found(branch="never") == {}
+
+        # The job ran: the root was on both branches, so every unit of its
+        # family is on both (a subagent is judged by its root too).
+        await db.execute(
+            "INSERT INTO telemetry_session_branches (session_id, branch, repo_full_name, "
+            "first_seen_at, first_seq) VALUES (%s::uuid, 'staging', 'abhirupghosh/neura', "
+            "%s, 1), (%s::uuid, 'fix/x', 'abhirupghosh/neura', %s, 2)",
+            (root, T0, root, T0 + timedelta(minutes=2)),
+        )
+        assert await found(branch="fix/x") == everything
+        assert await found(branch="staging") == everything
+        assert await found(branch="main") == {other: {(other, 1)}}
+
+        # A subagent that switched on its own is found by that branch, under its root.
+        await db.execute(
+            "INSERT INTO telemetry_session_branches (session_id, branch, first_seen_at, "
+            "first_seq) VALUES (%s::uuid, 'feature/y', %s, 1)",
+            (child, T0),
+        )
+        assert await found(branch="feature/y") == {root: {(child, 1)}}
+
+        # The coverage count is judged by the same facet: the root, pending
+        # past its watermark, counts under fix/x (seen only in the branch
+        # table) and not under a branch it was never on.
+        await seed.event(root, 3, "user_message", {"text": "and the ship mode docs"})
+        await db.execute(
+            "UPDATE telemetry_sessions SET last_event_at = now() + interval '1 minute' "
+            "WHERE id = %s::uuid",
+            (root,),
+        )
+        text_repo_module._coverage_cache.clear()
+        fix_x = await repo.search_families(
+            query="ship mode", filters=FamilySearchFilters(branch="fix/x")
+        )
+        assert fix_x.pending_sessions == 1
+        never = await repo.search_families(
+            query="ship mode", filters=FamilySearchFilters(branch="never")
+        )
+        assert never.pending_sessions == 0
+
+    async def test_coverage_with_repo_and_branch_is_branch_scoped(self, db: Any) -> None:
+        """Regression: with both facets the coverage WHERE held the repo
+        predicate twice and no branch predicate, so it counted every session
+        of the repo whatever its branch."""
+        seed = _Seed(db)
+        neura_fix = await seed.session()
+        await seed.session()  # neura on main
+        brain_fix = await seed.session(repo="company-brain")
+        await db.execute(
+            "UPDATE telemetry_sessions SET branch = 'fix/x' WHERE id = ANY(%s::uuid[])",
+            ([neura_fix, brain_fix],),
+        )
+        repo = TelemetrySessionTextRepository(db)
+
+        async def pending(**filters: Any) -> int:
+            text_repo_module._coverage_cache.clear()
+            found = await repo.search_families(
+                query="ship mode", filters=FamilySearchFilters(**filters)
+            )
+            return found.pending_sessions
+
+        # None is projected yet, so every session in scope is pending.
+        assert await pending() == 3
+        assert await pending(repo_name="neura") == 2
+        assert await pending(branch="fix/x") == 2
+        assert await pending(repo_name="neura", branch="fix/x") == 1
+        assert await pending(repo_name="neura", branch="main") == 1
+        assert await pending(repo_name="company-brain", branch="main") == 0
+
+    async def test_coverage_counts_a_pending_session_by_its_units_branch(self, db: Any) -> None:
+        """The ranking's own-copy arm, in the count: a projected session whose
+        units name the branch before the hourly job records it."""
+        seed = _Seed(db)
+        moved = await seed.session()  # record branch main
+        await seed.unit(moved, 1, "Ship Mode extraction fix", family=moved, speaker="human")
+        await db.execute(
+            "UPDATE telemetry_session_text SET branch = 'fix/x' WHERE session_id = %s::uuid",
+            (moved,),
+        )
+        repo = TelemetrySessionTextRepository(db)
+
+        async def coverage(branch: str) -> tuple[int, int, int]:
+            text_repo_module._coverage_cache.clear()
+            found = await repo.search_families(
+                query="ship mode", filters=FamilySearchFilters(branch=branch)
+            )
+            return len(found.hits), found.pending_sessions, found.stale_sessions
+
+        # Projected and caught up: found by its unit, nothing pending.
+        assert await coverage("fix/x") == (1, 0, 0)
+        # Text past its projection: pending under the branch its units name.
+        await seed.event(moved, 2, "user_message", {"text": "and the ship mode docs"})
+        await db.execute(
+            "UPDATE telemetry_sessions SET last_event_at = now() + interval '1 minute' "
+            "WHERE id = %s::uuid",
+            (moved,),
+        )
+        assert await coverage("fix/x") == (1, 1, 0)
+        assert await coverage("main") == (1, 1, 0)  # its record branch
+        assert await coverage("never") == (0, 0, 0)
+        # Stale: judged by its record and branch rows only (no unit is served).
+        await seed.watermark(moved, moved, 1, rule_version="older-rules")
+        assert await coverage("fix/x") == (0, 0, 0)
+        assert await coverage("main") == (0, 0, 1)
+
+    async def test_branch_finds_units_whose_own_copy_is_stale(self, db: Any) -> None:
+        """A unit projected before its session had a branch (``NULL`` copy, never
+        refreshed) is found by the session record's branch."""
+        seed = _Seed(db)
+        root = await seed.session(ext="ext-root")
+        child = await seed.session(ext="ext-child", parent="ext-root")
+        await seed.unit(root, 1, "Ship Mode extraction fix", family=root, speaker="human")
+        await seed.unit(child, 1, "Ship Mode quoted gmail fallback", family=root)
+        branch = "abhirupghosh/issue-861"
+        await db.execute(
+            "UPDATE telemetry_sessions SET branch = %s WHERE id = %s::uuid", (branch, root)
+        )
+        await db.execute(
+            "UPDATE telemetry_session_text SET branch = NULL WHERE session_id = ANY(%s::uuid[])",
+            ([root, child],),
+        )
+        result = await TelemetrySessionTextRepository(db).search_families(
+            query="ship mode", filters=FamilySearchFilters(branch=branch)
+        )
+        assert {
+            h.family_root_session_id: {m.session_id for m in h.matches} for h in result.hits
+        } == {root: {root, child}}
+
     async def test_repo_filter_matches_extra_repos(self, db: Any) -> None:
         """Same repo predicate as the session list: primary OR an extra repo."""
         seed = _Seed(db)
@@ -1396,6 +1575,24 @@ class TestFamilySearchCoverageAgainstPostgres:
         assert 1 <= len(found.hits) <= 3
         monkeypatch.setattr(text_repo_module, "MAX_RANKED_CANDIDATES", 3)
         found = await self._search(db)
+        assert (found.scan, found.capped, len(found.hits)) == ("complete", False, 3)
+
+    async def test_branch_facet_keeps_the_candidate_cap_exact(
+        self, db: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The branch facet unions three capped scans; a cut arm still says so."""
+        seed = _Seed(db)
+        for _ in range(3):
+            sid = await seed.session()
+            await seed.unit(sid, 1, "rotate the infisical token", family=sid)
+        # Matched by the record branch only (the units' own copies say main too).
+        await db.execute("UPDATE telemetry_sessions SET branch = 'fix/x'")
+        await db.execute("UPDATE telemetry_session_text SET branch = NULL")
+        monkeypatch.setattr(text_repo_module, "MAX_RANKED_CANDIDATES", 2)
+        found = await self._search(db, branch="fix/x")
+        assert (found.scan, found.capped) == ("partial", True)
+        monkeypatch.setattr(text_repo_module, "MAX_RANKED_CANDIDATES", 3)
+        found = await self._search(db, branch="fix/x")
         assert (found.scan, found.capped, len(found.hits)) == ("complete", False, 3)
 
     async def test_counts_only_the_searched_scope(self, db: Any) -> None:

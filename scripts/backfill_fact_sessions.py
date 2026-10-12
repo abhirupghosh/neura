@@ -62,6 +62,12 @@ from urllib.parse import urlparse
 
 import asyncpg
 
+from neura.telemetry.timestamps import (
+    EPOCH_PLACEHOLDER,
+    PLACEHOLDER_FLOOR_SQL,
+    real_time_or_none,
+)
+
 logger = logging.getLogger("backfill_fact_sessions")
 
 
@@ -187,10 +193,14 @@ _AGGREGATE_SHAPE_SQL = """
         COALESCE(SUM(cache_read_tokens), 0)::bigint             AS total_cache_read_tokens,
         COALESCE(SUM(cache_create_tokens), 0)::bigint           AS total_cache_create_tokens,
         (SELECT model FROM dominant)                            AS dominant_model,
-        MIN(occurred_at)                                        AS min_occurred_at,
+        -- The earliest *real* time: the daemon's epoch-0 placeholder
+        -- (neura.telemetry.timestamps) is never a start.
+        MIN(occurred_at) FILTER (
+            WHERE occurred_at > {floor}
+        )                                                       AS min_occurred_at,
         MAX(occurred_at)                                        AS max_occurred_at
     FROM base
-"""
+""".replace("{floor}", PLACEHOLDER_FLOOR_SQL)
 
 
 # ---------------------------------------------------------------------------
@@ -351,7 +361,7 @@ _UPSERT_FACT_SESSION_SQL = """
         $1, $2, $3, $4, $5,
         $6, $7,
         CASE
-            WHEN $7::timestamptz IS NOT NULL AND $6::timestamptz IS NOT NULL
+            WHEN $7::timestamptz IS NOT NULL AND $6::timestamptz > {floor}
             THEN GREATEST(
                 0,
                 EXTRACT(EPOCH FROM ($7::timestamptz - $6::timestamptz))::int
@@ -409,12 +419,29 @@ _UPSERT_FACT_SESSION_SQL = """
             EXCLUDED.stuck_loop_tool
         ),
         updated_at = CURRENT_TIMESTAMP
-"""
+""".replace("{floor}", PLACEHOLDER_FLOOR_SQL)
 
 
 # ---------------------------------------------------------------------------
 # Per-session backfill
 # ---------------------------------------------------------------------------
+
+
+def _effective_start(
+    session_started_at: datetime | None, min_real_fact_at: datetime | None
+) -> datetime:
+    """The rollup's ``started_at``: never the daemon's epoch-0 placeholder.
+
+    The session row's start when it is real, else the earliest real fact
+    time (the aggregate already leaves placeholders out), else the
+    placeholder itself: the column is NOT NULL, live ingest replaces it with
+    the first real start, and the UPSERT measures no duration from it.
+    """
+    return (
+        real_time_or_none(session_started_at)
+        or real_time_or_none(min_real_fact_at)
+        or EPOCH_PLACEHOLDER
+    )
 
 
 async def _backfill_session(
@@ -436,10 +463,8 @@ async def _backfill_session(
     stuck_tool: str | None = stuck_row["tool_name_canonical"] if stuck_row else None
     stuck_detected = stuck_tool is not None
 
-    # 3. Determine effective started_at / ended_at. Prefer the
-    # session row's started_at; fall back to the aggregate's
-    # min(occurred_at). ended_at is the aggregate's max.
-    started_at = session_row.get("started_at") or agg_row["min_occurred_at"]
+    # 3. Determine effective started_at / ended_at (see _effective_start).
+    started_at = _effective_start(session_row.get("started_at"), agg_row["min_occurred_at"])
     ended_at = agg_row["max_occurred_at"]
 
     # 4. UPSERT.

@@ -82,6 +82,12 @@ from neura.telemetry.repo_derivation import (
     session_repo_rank_sql,
 )
 from neura.telemetry.session_shape import compute_shape_increment, stuck_loop_check
+from neura.telemetry.timestamps import (
+    EPOCH_PLACEHOLDER,
+    PLACEHOLDER_FLOOR_SQL,
+    is_real_time,
+    real_time_or_none,
+)
 
 logger = structlog.get_logger(__name__)
 
@@ -389,9 +395,12 @@ _SESSION_SUMMARY_COLUMNS = (
 # selected: the former has no writer (nothing ever UPSERTs it) and the
 # latter is summed per ingest batch, so it overshoots the true distinct
 # count. The route derives an outcome from the columns below instead.
+# ``fact_started_at`` is the rollup's own start: its ``duration_sec`` was
+# measured from it, so the route masks the duration while it is still the
+# epoch placeholder (the session row may already have healed).
 _SESSION_FACT_COLUMNS = (
-    "f.duration_sec, f.user_turn_count, f.tool_calls, f.hook_block_count, "
-    "f.tool_denial_count, f.interruption_count, f.stuck_loop_detected"
+    "f.duration_sec, f.started_at AS fact_started_at, f.user_turn_count, f.tool_calls, "
+    "f.hook_block_count, f.tool_denial_count, f.interruption_count, f.stuck_loop_detected"
 )
 _FACT_SESSIONS_JOIN = " LEFT JOIN telemetry_fact_sessions f ON f.session_id = s.id"
 # Rides ix_telemetry_sessions_parent (user_id, tool, parent_external_id).
@@ -768,12 +777,21 @@ class TelemetrySessionRepository(BaseRepository):
     ) -> dict:
         """Insert-or-refresh the session row for this (user, tool, ext_id).
 
-        ``started_at`` keeps the earliest observed event time and
+        ``started_at`` keeps the earliest observed *real* event time and
         ``last_event_at`` advances to the latest observed event time so
         out-of-order batches don't compress the session duration.
         Identity columns are first-write-wins via ``COALESCE``.
+
+        The daemon's epoch-0 placeholder (:mod:`neura.telemetry.timestamps`)
+        is never a start: it is dropped here, and a row still holding one
+        from before that rule heals on its next batch from its stored
+        events' earliest real time (the batch's own events are inserted
+        after this upsert, hence the ``LEAST`` with the incoming value).
+        That probe reads one session's events once; a healed row never
+        takes it again.
         """
         ident = identity or {}
+        started_at = real_time_or_none(started_at)
         rows = await self._execute(
             f"INSERT INTO {self.TABLE} "
             "(user_id, tool, external_session_id, device_id, started_at, last_event_at, "
@@ -785,10 +803,17 @@ class TelemetrySessionRepository(BaseRepository):
             "%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
             "ON CONFLICT (user_id, tool, external_session_id) DO UPDATE SET "
             "  device_id = COALESCE(EXCLUDED.device_id, telemetry_sessions.device_id), "
-            "  started_at = LEAST("
-            "    COALESCE(telemetry_sessions.started_at, EXCLUDED.started_at), "
-            "    COALESCE(EXCLUDED.started_at, telemetry_sessions.started_at)"
-            "  ), "
+            # LEAST ignores NULLs, so an unknown start on either side keeps
+            # the other. A stored placeholder is replaced, not compared.
+            "  started_at = CASE "
+            "    WHEN telemetry_sessions.started_at IS NULL "
+            f"      OR telemetry_sessions.started_at > {PLACEHOLDER_FLOOR_SQL} "
+            "    THEN LEAST(telemetry_sessions.started_at, EXCLUDED.started_at) "
+            "    ELSE LEAST(EXCLUDED.started_at, ("
+            "      SELECT min(e.occurred_at) FROM telemetry_events e "
+            "      WHERE e.session_id = telemetry_sessions.id "
+            f"        AND e.occurred_at > {PLACEHOLDER_FLOOR_SQL})) "
+            "  END, "
             "  last_event_at = GREATEST("
             "    telemetry_sessions.last_event_at, "
             "    EXCLUDED.last_event_at"
@@ -996,14 +1021,35 @@ class TelemetrySessionRepository(BaseRepository):
         return {(r["tool"], r["src_external_id"], r["dst_external_id"], r["rel"]) for r in rows}
 
     async def get(self, session_id: str) -> dict | None:
-        rows = await self._execute(
-            "SELECT s.*, d.hostname AS hostname "
-            f"FROM {self.TABLE} s "
-            "LEFT JOIN telemetry_devices d "
-            "  ON d.id = s.device_id AND d.user_id = s.user_id "
-            "WHERE s.id = %s",
-            (session_id,),
-        )
+        """One session row, with its hostname, rollup and subagent child count.
+
+        Carries the same ``telemetry_fact_sessions`` columns and
+        ``child_count`` as the list reads, so ``GET /sessions/{id}`` shows the
+        duration / turn / tool-call anatomy the list row showed (it used to
+        read the bare row and answer ``null`` for all three). Degrades to the
+        bare row when ``telemetry_fact_sessions`` is absent, like
+        :meth:`list_summaries_by_ids`.
+        """
+
+        def sql(*, with_facts: bool) -> str:
+            columns = "s.*, d.hostname AS hostname"
+            joins = _CHILD_COUNT_LATERAL
+            if with_facts:
+                columns = f"{columns}, {_SESSION_FACT_COLUMNS}"
+                joins = _FACT_SESSIONS_JOIN + _CHILD_COUNT_LATERAL
+            return (
+                f"SELECT {columns}, c.child_count FROM {self.TABLE} s{joins} "
+                "LEFT JOIN telemetry_devices d "
+                "  ON d.id = s.device_id AND d.user_id = s.user_id "
+                "WHERE s.id = %s"
+            )
+
+        try:
+            rows = await self._execute(sql(with_facts=True), (session_id,))
+        except Exception as exc:
+            if not _is_undefined_table(exc):
+                raise
+            rows = await self._execute(sql(with_facts=False), (session_id,))
         return _decode_session_row(rows[0]) if rows else None
 
     async def list_session_repos(self, session_id: str) -> list[dict]:
@@ -2101,6 +2147,12 @@ class TelemetryEventRepository(BaseRepository):
                 new_events.append(ev)
             deduped = len(events) - len(new_events)
             if not new_events:
+                # A re-sent batch still heals: the session upsert before it
+                # may just have replaced a placeholder start, and no fact is
+                # derived to carry that start onto the rollup row.
+                await self._heal_fact_session_start(
+                    cur, session_id=session_id, started_at=session_started_at
+                )
                 return (0, deduped, 0)
 
             # 3. Next monotonic seq for this session.
@@ -2402,6 +2454,10 @@ class TelemetryEventRepository(BaseRepository):
                     branch=session_branch,
                     started_at=session_started_at,
                     derived_facts=derived_facts,
+                )
+            else:
+                await self._heal_fact_session_start(
+                    cur, session_id=session_id, started_at=session_started_at
                 )
 
             return (accepted_now, deduped + race_deduped, derivation_failures)
@@ -2982,13 +3038,18 @@ class TelemetryEventRepository(BaseRepository):
                     exc_info=True,
                 )
 
-        # Started_at fallback: if the parent session row's started_at
-        # is null (shouldn't happen in prod — the session upsert sets
-        # it), use the earliest fact's occurred_at. ended_at always
+        # Started_at: the session's real start; else (no real event in the
+        # session row yet) the earliest real fact time of this batch; else
+        # the epoch placeholder, which the column's NOT NULL needs and the
+        # UPSERT replaces with the first real start it is given. A
+        # placeholder start never yields a duration. ended_at always
         # advances to ``GREATEST(existing, max(this batch))``.
         max_at = shape.get("max_occurred_at")
-        effective_started_at = started_at or (
-            min(f.occurred_at for f in derived_facts) if derived_facts else max_at
+        real_fact_times = [f.occurred_at for f in derived_facts if is_real_time(f.occurred_at)]
+        effective_started_at = (
+            real_time_or_none(started_at)
+            or (min(real_fact_times) if real_fact_times else None)
+            or EPOCH_PLACEHOLDER
         )
 
         await cur.execute("SAVEPOINT telemetry_session_shape")
@@ -3015,6 +3076,45 @@ class TelemetryEventRepository(BaseRepository):
             )
         else:
             await cur.execute("RELEASE SAVEPOINT telemetry_session_shape")
+
+    async def _heal_fact_session_start(
+        self, cur: Any, *, session_id: str, started_at: datetime | None
+    ) -> None:
+        """Carry a real session start onto a rollup row still at the placeholder.
+
+        :meth:`_upsert_fact_session` replaces a placeholder start whenever a
+        batch derives facts. A batch that derives none (every event a
+        duplicate, or none projectable) still runs the session upsert, which
+        may have just healed the session row from its stored events; without
+        this the rollup would keep its placeholder start and its ~56-year
+        ``duration_sec``. A primary-key UPDATE that matches nothing once the
+        row is settled. Failures roll back to a savepoint and are logged:
+        the raw insert always wins (ADR-0023 Decision 3).
+        """
+        if not is_real_time(started_at):
+            return
+        await cur.execute("SAVEPOINT telemetry_fact_session_heal")
+        try:
+            await cur.execute(
+                f"UPDATE {self.FACT_SESSIONS_TABLE} SET "
+                "  started_at = %s::timestamptz, "
+                "  duration_sec = CASE "
+                f"    WHEN ended_at > {PLACEHOLDER_FLOOR_SQL} "
+                "    THEN GREATEST(0, EXTRACT(EPOCH FROM (ended_at - %s::timestamptz))::int) "
+                "  END, "
+                "  updated_at = CURRENT_TIMESTAMP "
+                f"WHERE session_id = %s AND started_at <= {PLACEHOLDER_FLOOR_SQL}",
+                (started_at, started_at, session_id),
+            )
+        except Exception:
+            await cur.execute("ROLLBACK TO SAVEPOINT telemetry_fact_session_heal")
+            logger.warning(
+                "telemetry.session_shape.heal_failed",
+                session_id=session_id,
+                exc_info=True,
+            )
+        else:
+            await cur.execute("RELEASE SAVEPOINT telemetry_fact_session_heal")
 
     async def _upsert_fact_session(
         self,
@@ -3043,7 +3143,19 @@ class TelemetryEventRepository(BaseRepository):
         ``updated_at`` refreshes to ``CURRENT_TIMESTAMP``.
         ``stuck_loop_detected`` is sticky-true via
         ``GREATEST(boolean::int, …)`` — once true, stays true.
+
+        ``started_at`` is the epoch placeholder only while the session has
+        no real start; the first real one replaces it (and an earlier real
+        one an existing start), and no duration is measured from a
+        placeholder.
         """
+        t = self.FACT_SESSIONS_TABLE
+        new_started = (
+            f"(CASE WHEN EXCLUDED.started_at > {PLACEHOLDER_FLOOR_SQL} "
+            f"AND ({t}.started_at <= {PLACEHOLDER_FLOOR_SQL} "
+            f"OR EXCLUDED.started_at < {t}.started_at) "
+            f"THEN EXCLUDED.started_at ELSE {t}.started_at END)"
+        )
         await cur.execute(
             f"""
             INSERT INTO {self.FACT_SESSIONS_TABLE} (
@@ -3064,7 +3176,8 @@ class TelemetryEventRepository(BaseRepository):
             ) VALUES (
                 %s::uuid, %s, %s, %s, %s,
                 %s::timestamptz, %s::timestamptz,
-                CASE WHEN %s::timestamptz IS NOT NULL AND %s::timestamptz IS NOT NULL
+                CASE WHEN %s::timestamptz IS NOT NULL
+                      AND %s::timestamptz > {PLACEHOLDER_FLOOR_SQL}
                      THEN GREATEST(
                          0,
                          EXTRACT(EPOCH FROM (
@@ -3085,13 +3198,18 @@ class TelemetryEventRepository(BaseRepository):
                 CURRENT_TIMESTAMP
             )
             ON CONFLICT (session_id) DO UPDATE SET
+                started_at = {new_started},
                 ended_at = GREATEST(
                     {self.FACT_SESSIONS_TABLE}.ended_at,
                     EXCLUDED.ended_at
                 ),
                 duration_sec = CASE
-                    WHEN EXCLUDED.ended_at IS NOT NULL
-                     AND {self.FACT_SESSIONS_TABLE}.started_at IS NOT NULL
+                    WHEN {new_started} <= {PLACEHOLDER_FLOOR_SQL}
+                    THEN NULL
+                    WHEN GREATEST(
+                        {self.FACT_SESSIONS_TABLE}.ended_at,
+                        EXCLUDED.ended_at
+                    ) IS NOT NULL
                     THEN GREATEST(
                         0,
                         EXTRACT(EPOCH FROM (
@@ -3099,7 +3217,7 @@ class TelemetryEventRepository(BaseRepository):
                                 {self.FACT_SESSIONS_TABLE}.ended_at,
                                 EXCLUDED.ended_at
                             )
-                            - {self.FACT_SESSIONS_TABLE}.started_at
+                            - {new_started}
                         ))::int
                     )
                     ELSE {self.FACT_SESSIONS_TABLE}.duration_sec
@@ -3186,8 +3304,8 @@ class TelemetryEventRepository(BaseRepository):
                 provider,
                 started_at,
                 ended_at,
-                # duration_sec args (started_at IS NOT NULL, ended_at IS
-                # NOT NULL, ended_at, started_at)
+                # duration_sec args (ended_at IS NOT NULL, started_at is
+                # real, ended_at, started_at)
                 ended_at,
                 started_at,
                 ended_at,

@@ -89,7 +89,7 @@ from fastapi import (
     Response,
 )
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from neura.config import get_settings
 from neura.db.repositories.telemetry_git_context_repo import GitContextUpsert
@@ -141,6 +141,7 @@ from neura.telemetry.repo_derivation import REPO_KEY_NONE_SENTINEL
 from neura.telemetry.repo_matcher import RegistryIndex, build_registry_index, match
 from neura.telemetry.resume import infer_session_resume
 from neura.telemetry.session_text import Speaker
+from neura.telemetry.timestamps import is_real_time, real_time_or_none
 from neura.telemetry.transcript_types import (
     FamilySearchScan,
     SessionSearchScan,
@@ -578,6 +579,12 @@ class SessionRow(BaseModel):
     child_count: int = 0
     outcome: _SessionOutcome | None = None
 
+    @field_validator("started_at", "last_event_at")
+    @classmethod
+    def _real_times(cls, at: datetime | None) -> datetime | None:
+        # The daemon's epoch-0 placeholder means "unknown", never 1970.
+        return real_time_or_none(at)
+
 
 class SessionSummaryRow(BaseModel):
     id: str
@@ -619,6 +626,12 @@ class SessionSummaryRow(BaseModel):
     stuck: bool = False
     child_count: int = 0
     outcome: _SessionOutcome | None = None
+
+    @field_validator("started_at", "last_event_at")
+    @classmethod
+    def _real_times(cls, at: datetime | None) -> datetime | None:
+        # Same placeholder rule as ``SessionRow``.
+        return real_time_or_none(at)
 
 
 class SessionListResponse(BaseModel):
@@ -1666,13 +1679,51 @@ def _derive_session_outcome(row: dict[str, Any], *, now: datetime) -> _SessionOu
     return "ended"
 
 
+#: How far a rollup ``duration_sec`` may exceed the session's own span
+#: (``last_event_at - started_at``) before it is not believed. Both come from
+#: the same events, so only clock noise and batch timing separate them.
+_DURATION_SPAN_SLACK = timedelta(hours=1)
+
+
+def _rollup_duration(row: dict[str, Any]) -> int | None:
+    """The rollup's ``duration_sec``, or ``None`` when it cannot be a duration.
+
+    A rollup row written before its session had a real start measured its
+    duration from the daemon's epoch-0 placeholder (~56 years). The session
+    row and the rollup row heal separately (the stored-row repair runs them
+    as two passes, and ingest heals the session row on any batch but the
+    rollup only on a batch that derives facts), so the session's
+    ``started_at`` being real proves nothing about the rollup. The rollup's
+    own start (``fact_started_at``) is judged instead, and as a backstop a
+    duration longer than the session's own span (plus slack) is dropped.
+    """
+    duration = row.get("duration_sec")
+    if duration is None:
+        return None
+    started = row.get("started_at")
+    if not is_real_time(started):
+        return None
+    if "fact_started_at" in row and not is_real_time(row["fact_started_at"]):
+        return None
+    last = row.get("last_event_at")
+    if isinstance(started, datetime) and isinstance(last, datetime) and is_real_time(last):
+        span = (last - started) + _DURATION_SPAN_SLACK
+        if duration > span.total_seconds():
+            return None
+    return int(duration)
+
+
 def _session_rollup_fields(row: dict[str, Any]) -> dict[str, Any]:
-    """Shared rollup projection for both session row shapes."""
-    duration_sec = row.get("duration_sec")
+    """Shared rollup projection for both session row shapes.
+
+    ``duration_sec`` is only reported when it was measured from a real start
+    (:func:`_rollup_duration`).
+    """
+    duration_sec = _rollup_duration(row)
     turn_count = row.get("user_turn_count")
     tool_call_count = row.get("tool_calls")
     return {
-        "duration_sec": int(duration_sec) if duration_sec is not None else None,
+        "duration_sec": duration_sec,
         "turn_count": int(turn_count) if turn_count is not None else None,
         "tool_call_count": int(tool_call_count) if tool_call_count is not None else None,
         "error_count": int(row.get("hook_block_count") or 0)
@@ -3248,8 +3299,17 @@ async def upload_events(
             (e.occurred_at for e in normalized_events if (e.tool, e.external_session_id) == key),
             default=None,
         )
+        # started_at for the upsert: the earliest *real* time. The daemon's
+        # epoch-0 placeholder (a line with no timestamp in a chunk with none,
+        # e.g. Claude's leading ``permission-mode`` / ``file-history-snapshot``
+        # lines) means "unknown", and the upsert keeps the LEAST it ever saw,
+        # so one placeholder would pin the session to 1970 forever.
         started = min(
-            (e.occurred_at for e in normalized_events if (e.tool, e.external_session_id) == key),
+            (
+                e.occurred_at
+                for e in normalized_events
+                if (e.tool, e.external_session_id) == key and is_real_time(e.occurred_at)
+            ),
             default=None,
         )
         batch_payloads = [
