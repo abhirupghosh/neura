@@ -329,6 +329,7 @@ TelemetrySpeaker = Literal[
     "injected",
     "system",
     "tool_result",
+    "task_notification",
     "unknown",
 ]
 _SessionViewParam = Annotated[SessionListView, Query()]
@@ -1962,6 +1963,7 @@ def _row_to_event(
         "injected",
         "system",
         "tool_result",
+        "task_notification",
         "unknown",
     }:
         speaker = None

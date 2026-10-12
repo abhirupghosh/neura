@@ -22,6 +22,7 @@ Speaker = Literal[
     "injected",
     "system",
     "tool_result",
+    "task_notification",
     "unknown",
 ]
 EVENT_SPEAKERS: tuple[Speaker, ...] = (
@@ -31,6 +32,7 @@ EVENT_SPEAKERS: tuple[Speaker, ...] = (
     "injected",
     "system",
     "tool_result",
+    "task_notification",
     "unknown",
 )
 EdgeRel = Literal[
@@ -118,6 +120,14 @@ _ISSUE_HASH_RE = re.compile(
     r"(?:github\.com/|issues/)([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/issues/(\d+)"
 )
 _BRANCH_ISSUE_RE = re.compile(r"(?:^|/)(?:issues?|sai|ticket)[-_/]?(\d+)\b", re.I)
+
+# Harness notices about background work, written as ``type: "user"`` lines.
+# Claude Code: ``<task-notification>`` (a background command, monitor or
+# subagent finished or reported). Codex: ``<subagent_notification``. Matched
+# only as the opening tag, so a person who quotes one mid-prompt stays human.
+_TASK_NOTIFICATION_RE = re.compile(r"^<(?:task-notification|subagent_notification)(?:>|\s)")
+# Newer Claude Code puts this preamble in front of a subagent's notification.
+_SYSTEM_NOTIFICATION_PREAMBLE = "[SYSTEM NOTIFICATION - NOT USER INPUT]"
 
 
 def _as_dict(value: Any) -> dict[str, Any]:
@@ -549,13 +559,51 @@ def _coerce_text(value: Any) -> str:
     return ""
 
 
+def is_task_notification(payload: dict[str, Any], text: str | None = None) -> bool:
+    """True when a user-role line is a harness notice about background work.
+
+    Structured first: Claude Code 2.1.28x+ stamps each line's ``origin``, and
+    ``origin.kind == "task-notification"`` is the answer. Any other ``kind``
+    (``human``, ``peer``) is the answer too, so a person who pastes a
+    notification at the top of a prompt stays a person. Textual only for lines
+    with no ``origin`` (older transcripts, Codex): the text opens with
+    ``<task-notification>`` or Codex's ``<subagent_notification``, optionally
+    behind the ``[SYSTEM NOTIFICATION - NOT USER INPUT]`` preamble. ``text`` is
+    the caller's :func:`first_user_text`, when it already has it.
+
+    ``turnOrigin == "task_notification"`` is deliberately NOT a signal: it is a
+    property of the whole turn a notification started, so the compaction
+    summary or any other line written during that turn carries it as well.
+
+    A line with no text (a ``tool_result`` carrier) is never one, whatever it
+    is stamped with: its speaker stays ``tool_result``.
+    """
+    body = (first_user_text(payload) if text is None else text).lstrip()
+    if not body:
+        return False
+    inner = inner_payload(payload)
+    for source in (payload, inner):
+        origin = source.get("origin")
+        if isinstance(origin, dict) and origin.get("kind"):
+            return origin.get("kind") == "task-notification"
+    if body.startswith(_SYSTEM_NOTIFICATION_PREAMBLE):
+        rest = body[len(_SYSTEM_NOTIFICATION_PREAMBLE) :]
+        return "<task-notification>" in rest or "<subagent_notification" in rest
+    return bool(_TASK_NOTIFICATION_RE.match(body))
+
+
 def classify_speaker(payload: dict[str, Any], *, kind: SessionKind | None = None) -> Speaker:
     inner = inner_payload(payload)
     if payload.get("synthetic_reason") or inner.get("synthetic_reason"):
         return "injected"
+    text = first_user_text(payload).lstrip()
+    # Before ``isMeta``: Claude marks a subagent's notification ``isMeta``,
+    # and "injected" would hide what it is. Before the ``userType`` fallthrough:
+    # these lines carry ``userType: "external"`` exactly like a person.
+    if is_task_notification(payload, text):
+        return "task_notification"
     if payload.get("isMeta") is True:
         return "injected"
-    text = first_user_text(payload).lstrip()
     if not text:
         content = payload.get("message")
         if isinstance(content, dict) and isinstance(content.get("content"), list):
@@ -647,6 +695,10 @@ def looks_like_noise_prompt(text: str | None) -> bool:
     if looks_like_system_prompt(trimmed):
         return True
     if trimmed.startswith(INJECT_PREFIXES):
+        return True
+    # A background-task notice is never the session subject; this also hides
+    # one already stored in ``first_prompt_preview`` (redacted, one line).
+    if _TASK_NOTIFICATION_RE.match(trimmed) or trimmed.startswith(_SYSTEM_NOTIFICATION_PREAMBLE):
         return True
     return bool(_SLASH_CMD_RE.match(trimmed))
 

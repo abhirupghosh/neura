@@ -34,6 +34,7 @@ import {
   useTelemetrySession,
   type TelemetryEvent,
   type TelemetrySession,
+  type TelemetrySpeaker,
   type TelemetryTool,
   type TelemetryToolClass,
 } from "@/lib/api/telemetry";
@@ -932,13 +933,15 @@ function SessionGantt({
 // Event row
 // ---------------------------------------------------------------------------
 
-const SPEAKER_LABEL: Record<string, string> = {
+// Keyed by the type so a speaker the backend adds cannot ship without a label.
+const SPEAKER_LABEL: Record<TelemetrySpeaker, string> = {
   human: "human",
   parent_agent: "A2A",
   teammate: "teammate",
   injected: "injected",
   system: "system",
   tool_result: "tool",
+  task_notification: "task notification",
   unknown: "unknown",
 };
 
@@ -948,7 +951,7 @@ function speakerBadgeLabel(event: TelemetryEvent): string | null {
   }
   const speaker = event.speaker;
   if (!speaker) return null;
-  return SPEAKER_LABEL[speaker] ?? speaker;
+  return (SPEAKER_LABEL as Record<string, string | undefined>)[speaker] ?? speaker;
 }
 
 const EVENT_TYPE_LABEL: Record<string, string> = {

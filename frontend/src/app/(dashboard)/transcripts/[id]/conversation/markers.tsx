@@ -12,8 +12,9 @@
  */
 
 import { memo, useId, useState } from "react";
-import { ChevronRight, GitBranch, Settings2, Wrench } from "lucide-react";
+import { Bell, ChevronRight, GitBranch, Settings2, Wrench } from "lucide-react";
 
+import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 
 import type {
@@ -54,6 +55,7 @@ const DEFAULT_LABEL: Record<ConversationMarkerVariant, string> = {
   permission: "permission mode changed",
   system: "system message",
   orphan_result: "result without a call",
+  task_notification: "task notification",
   other: "event",
 };
 
@@ -141,6 +143,92 @@ export const InlineMarker = memo(function InlineMarker({
             <div className="mt-1.5 rounded-md border bg-muted/30 px-3 py-2 text-[11px] leading-5 whitespace-pre-wrap text-muted-foreground">
               {block.detail}
             </div>
+          ) : null}
+        </div>
+      </div>
+    );
+  }
+
+  if (block.variant === "task_notification") {
+    /*
+     * The harness reporting that background work finished, written into the
+     * transcript as a user line. One quiet row that says so (a bell, the
+     * status, the summary the envelope carries) instead of a prompt the reader
+     * appears to have typed; the raw envelope, `<result>` included, sits
+     * behind the chevron.
+     */
+    const note = block.notification;
+    const summary = note?.summary ? oneLine(note.summary) : null;
+    const heading = (
+      <>
+        <Bell aria-hidden className="size-3.5 shrink-0" />
+        <span className="shrink-0">{label}</span>
+        {note?.status ? (
+          <Badge
+            variant="outline"
+            className="h-4 shrink-0 px-1 text-[10px] font-normal"
+            data-testid="conversation-task-notification-status"
+          >
+            {note.status}
+          </Badge>
+        ) : null}
+        {summary ? (
+          <span className="min-w-0 truncate text-foreground" title={summary}>
+            {summary}
+          </span>
+        ) : null}
+      </>
+    );
+    if (!block.detail) {
+      return (
+        <p
+          className="flex h-6 items-center gap-1.5 text-[11px] text-muted-foreground"
+          data-testid="conversation-marker"
+          data-variant={block.variant}
+        >
+          {heading}
+        </p>
+      );
+    }
+    return (
+      <div data-testid="conversation-marker" data-variant={block.variant}>
+        <button
+          type="button"
+          className={cn(
+            "flex h-6 w-full min-w-0 items-center gap-1.5 text-left text-[11px] text-muted-foreground hover:text-foreground",
+            DISCLOSURE_FOCUS,
+          )}
+          aria-expanded={open}
+          aria-controls={bodyId}
+          onClick={setOpen}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" || event.key === " ") {
+              event.preventDefault();
+              setOpen();
+            }
+          }}
+        >
+          <ChevronRight
+            aria-hidden
+            className={cn("size-3.5 shrink-0 transition-transform", open && "rotate-90")}
+          />
+          {heading}
+        </button>
+        <div id={bodyId} hidden={!open}>
+          {open ? (
+            <>
+              <pre className="mt-1 max-w-[72ch] overflow-x-auto border-l pl-3 text-[11px] leading-5 whitespace-pre-wrap text-muted-foreground">
+                {block.detail}
+              </pre>
+              {note?.truncated ? (
+                <p
+                  className="mt-1 pl-3 text-[10px] text-muted-foreground"
+                  data-testid="conversation-task-notification-truncated"
+                >
+                  Truncated by the summary payload.
+                </p>
+              ) : null}
+            </>
           ) : null}
         </div>
       </div>

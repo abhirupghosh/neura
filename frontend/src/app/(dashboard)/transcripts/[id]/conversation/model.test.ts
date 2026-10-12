@@ -5,6 +5,7 @@ import type { TelemetryEvent, TelemetrySpeaker } from "@/lib/api/telemetry";
 import {
   buildConversation,
   flattenConversation,
+  parseTaskNotification,
   type ConversationModel,
   type ConversationToolBlock,
 } from "./model";
@@ -863,5 +864,173 @@ describe("flattenConversation", () => {
     const blocks = rows.filter((r) => r.kind === "block");
     expect(blocks[0]).toMatchObject({ isFirstBlock: true, isLastBlock: false });
     expect(blocks[blocks.length - 1]).toMatchObject({ isFirstBlock: false, isLastBlock: true });
+  });
+});
+
+const NOTIFICATION = [
+  "<task-notification>",
+  "<task-id>bmioxojh2</task-id>",
+  "<tool-use-id>toolu_017BWrwJgTuqH13jQu5RvK8o</tool-use-id>",
+  "<output-file>/tmp/claude-1000/x/tasks/bmioxojh2.output</output-file>",
+  "<status>completed</status>",
+  '<summary>Background command "Watch for the Create SR run" completed (exit code 0)</summary>',
+  "</task-notification>",
+].join("\n");
+
+describe("buildConversation: task notifications", () => {
+  it("folds a notification into the running turn as a marker, never a prompt", () => {
+    nextSeq = 1;
+    const model = build([
+      prompt("watch the deploy", "human"),
+      ev("assistant_message", { _summary: true, blocks: [{ type: "text", text: "Watching." }] }),
+      prompt(NOTIFICATION, "task_notification"),
+      ev("assistant_message", { _summary: true, blocks: [{ type: "text", text: "It passed." }] }),
+    ]);
+
+    expect(model.turns).toHaveLength(1);
+    expect(model.counts.turns).toBe(1);
+    const turn = model.turns[0];
+    expect(turn.prompt?.text).toBe("watch the deploy");
+    expect(turn.endSeq).toBe(4);
+    expect(turn.blocks.map((b) => b.kind)).toEqual(["text", "marker", "text"]);
+    const marker = turn.blocks[1];
+    expect(marker).toMatchObject({
+      kind: "marker",
+      variant: "task_notification",
+      label: "Task notification",
+      plumbing: false,
+      detail: NOTIFICATION,
+      notification: {
+        taskId: "bmioxojh2",
+        status: "completed",
+        summary: 'Background command "Watch for the Create SR run" completed (exit code 0)',
+        truncated: false,
+      },
+    });
+    expect(model.turnIndexBySeq.get(3)).toBe(0);
+  });
+
+  it("does not count a leading notification as a turn a person took", () => {
+    nextSeq = 1;
+    const model = build([prompt(NOTIFICATION, "task_notification"), prompt("now fix it", "human")]);
+    expect(model.turns).toHaveLength(2);
+    expect(model.turns[0].prompt).toBeNull();
+    expect(model.turns[0].blocks[0]).toMatchObject({ variant: "task_notification" });
+    expect(model.counts.turns).toBe(1);
+  });
+
+  it("decides by speaker, not text: a person quoting the tag is still a prompt", () => {
+    nextSeq = 1;
+    const model = build([prompt(NOTIFICATION, "human")]);
+    expect(model.turns[0].prompt?.text).toBe(NOTIFICATION);
+    expect(model.counts.turns).toBe(1);
+  });
+
+  it("keeps consecutive notifications apart and visible without plumbing", () => {
+    nextSeq = 1;
+    const model = build([
+      prompt("run both", "human"),
+      prompt(NOTIFICATION, "task_notification"),
+      prompt(NOTIFICATION.replace("completed</status>", "failed</status>"), "task_notification"),
+    ]);
+    const { rows } = flattenConversation(model, { showPlumbing: false });
+    const markers = rows.filter((r) => r.kind === "block" && r.block.kind === "marker");
+    expect(markers).toHaveLength(2);
+    expect(markers.every((r) => r.kind === "block" && r.mergedCount === undefined)).toBe(true);
+    const statuses = markers.map((r) =>
+      r.kind === "block" && r.block.kind === "marker" ? r.block.notification?.status : null,
+    );
+    expect(statuses).toEqual(["completed", "failed"]);
+  });
+
+  it("carries the summary payload's clip flag", () => {
+    nextSeq = 1;
+    const model = build([
+      ev(
+        "user_message",
+        {
+          _summary: true,
+          blocks: [{ type: "text", text: NOTIFICATION.slice(0, 120), truncated: true }],
+        },
+        { speaker: "task_notification" },
+      ),
+    ]);
+    const marker = model.turns[0].blocks[0];
+    expect(marker.kind === "marker" && marker.notification?.truncated).toBe(true);
+  });
+});
+
+describe("parseTaskNotification", () => {
+  it("reads the envelope's own fields, not a nested result's", () => {
+    const text = `${NOTIFICATION.replace(
+      "</task-notification>",
+      "<result>the agent said <status>failed</status> about a test</result>\n</task-notification>",
+    )}`;
+    expect(parseTaskNotification(text)).toEqual({
+      taskId: "bmioxojh2",
+      status: "completed",
+      summary: 'Background command "Watch for the Create SR run" completed (exit code 0)',
+      truncated: false,
+    });
+  });
+
+  it("skips the preamble a subagent's notice carries", () => {
+    const preamble = "[SYSTEM NOTIFICATION - NOT USER INPUT]\nThis is an automated event.";
+    const text = `${preamble}\n\n${NOTIFICATION}`;
+    expect(parseTaskNotification(text).status).toBe("completed");
+    expect(parseTaskNotification(text).summary).toContain("Watch for the Create SR run");
+  });
+
+  it("reads a field the summary payload cut off as absent, not as half a sentence", () => {
+    const clipped = '<task-notification>\n<status>completed</status>\n<summary>Agent "Raise caps" fini';
+    expect(parseTaskNotification(clipped, true)).toMatchObject({
+      status: "completed",
+      summary: null,
+      truncated: true,
+    });
+  });
+
+  it("never takes a status from a Monitor event's body", () => {
+    // Monitor notifications carry no `<status>` of their own; the event they
+    // relay is free-form output and can hold anything, an unclosed tag included.
+    const monitor = [
+      "<task-notification>",
+      "<task-id>bogn37rw4</task-id>",
+      '<summary>Monitor event: "prod worker redeploy"</summary>',
+      "<event>worker=[INITIALIZING] <status>building, see <status>failed</status></event>",
+      "</task-notification>",
+    ].join("\n");
+    expect(parseTaskNotification(monitor)).toEqual({
+      taskId: "bogn37rw4",
+      status: null,
+      summary: 'Monitor event: "prod worker redeploy"',
+      truncated: false,
+    });
+    const unclosed = monitor.replace("</status></event>", "</event>");
+    expect(parseTaskNotification(unclosed).status).toBeNull();
+  });
+
+  it("drops a status too long to be one", () => {
+    const text = `<task-notification>\n<status>${"x".repeat(41)}</status>\n</task-notification>`;
+    expect(parseTaskNotification(text).status).toBeNull();
+    const ok = `<task-notification>\n<status>${"x".repeat(40)}</status>\n</task-notification>`;
+    expect(parseTaskNotification(ok).status).toBe("x".repeat(40));
+  });
+
+  it("falls back to the tag-stripped text when there is no summary", () => {
+    const codex =
+      '<subagent_notification agent="worker">\nreview finished, 2 findings\n</subagent_notification>';
+    expect(parseTaskNotification(codex)).toEqual({
+      taskId: null,
+      status: null,
+      summary: "review finished, 2 findings",
+      truncated: false,
+    });
+    expect(parseTaskNotification("")).toEqual({
+      taskId: null,
+      status: null,
+      summary: null,
+      truncated: false,
+    });
   });
 });

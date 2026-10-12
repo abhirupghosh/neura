@@ -119,11 +119,12 @@ def _bounded(apply: Callable[[], None]) -> None:
     """
     op.execute(f"SET lock_timeout = '{_LOCK_TIMEOUT}'")
     op.execute(f"SET statement_timeout = '{_STATEMENT_TIMEOUT}'")
-    try:
-        apply()
-    finally:
-        op.execute("SET lock_timeout = DEFAULT")
-        op.execute("SET statement_timeout = DEFAULT")
+    # Reset only on success. After a failure the transaction is aborted, so a
+    # reset would raise InFailedSQLTransactionError and hide the real error
+    # (a LockNotAvailable, say); the rollback reverts these non-LOCAL SETs.
+    apply()
+    op.execute("SET lock_timeout = DEFAULT")
+    op.execute("SET statement_timeout = DEFAULT")
 
 
 def _create_audit_table() -> None:

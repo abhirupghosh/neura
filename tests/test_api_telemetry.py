@@ -2716,6 +2716,32 @@ class TestListSessionEvents:
         assert r.status_code == 200
         assert r.json()["events"][0]["speaker"] == "human"
 
+    def test_event_row_carries_task_notification_speaker(self) -> None:
+        sessions = AsyncMock()
+        sessions.get.return_value = _session_row(
+            id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC)
+        )
+        events = AsyncMock()
+        t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
+        events.list_for_session.return_value = [
+            {
+                "id": "evt-0",
+                "session_id": "s1",
+                "seq": 0,
+                "idempotency_key": "k0",
+                "type": "user_message",
+                "payload": {"text": "<task-notification><status>completed</status>"},
+                "occurred_at": t0,
+                "ingested_at": t0,
+                "speaker": "task_notification",
+            }
+        ]
+        client = _client(sessions=sessions, events=events)
+        r = client.get("/api/telemetry/sessions/s1/events?speaker=task_notification&limit=10")
+        assert r.status_code == 200
+        assert r.json()["events"][0]["speaker"] == "task_notification"
+        assert events.list_for_session.await_args.kwargs["speaker"] == "task_notification"
+
     def test_rejects_unknown_tool_class(self) -> None:
         sessions = AsyncMock()
         sessions.get.return_value = _session_row(

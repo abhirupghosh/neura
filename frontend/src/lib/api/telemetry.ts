@@ -320,6 +320,8 @@ export type TelemetrySpeaker =
   | "injected"
   | "system"
   | "tool_result"
+  /** A harness notice about background work (`<task-notification>`), not a person. */
+  | "task_notification"
   | "unknown";
 
 /**

@@ -466,3 +466,157 @@ def test_trim_cut_subject_without_a_space_drops_the_token_run() -> None:
     trimmed = trim_cut_subject(url)
     assert trimmed == "https://x.example/?…"
     assert "Ab3" not in trimmed
+
+
+# --- harness task notifications (<task-notification> / <subagent_notification) ---
+
+_TASK_NOTIFICATION = (
+    "<task-notification>\n"
+    "<task-id>bmioxojh2</task-id>\n"
+    "<tool-use-id>toolu_017BWrwJgTuqH13jQu5RvK8o</tool-use-id>\n"
+    "<output-file>/tmp/claude-1000/x/tasks/bmioxojh2.output</output-file>\n"
+    "<status>completed</status>\n"
+    '<summary>Background command "Watch for the Create SR run" completed (exit code 0)'
+    "</summary>\n"
+    "</task-notification>"
+)
+
+
+def _claude_user(content: object, **extra: object) -> dict[str, object]:
+    return {
+        "type": "user",
+        "userType": "external",
+        "message": {"role": "user", "content": content},
+        **extra,
+    }
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        # Claude Code 2.1.28x-2.1.29x, as observed on real transcripts.
+        {"origin": {"kind": "task-notification"}, "promptSource": "system"},
+        {
+            "origin": {"kind": "task-notification", "producer": "session-task"},
+            "promptSource": "sdk",
+            "turnOrigin": "task_notification",
+        },
+    ],
+)
+def test_structured_task_notification(extra: dict[str, object]) -> None:
+    assert classify_speaker(_claude_user(_TASK_NOTIFICATION, **extra)) == "task_notification"
+
+
+def test_structured_signal_wins_without_the_tag() -> None:
+    """``origin`` alone is enough, whatever the text says."""
+    payload = _claude_user("Monitor event: build finished", origin={"kind": "task-notification"})
+    assert classify_speaker(payload) == "task_notification"
+
+
+def test_a_human_origin_wins_over_a_pasted_tag() -> None:
+    """A person who pastes a notice at the top of a prompt is still the speaker."""
+    pasted = _TASK_NOTIFICATION + "\nwhy did this fail?"
+    payload = _claude_user(pasted, origin={"kind": "human"}, promptSource="typed")
+    assert classify_speaker(payload) == "human"
+
+
+def test_turn_origin_alone_is_not_a_task_notification() -> None:
+    """``turnOrigin`` marks the whole turn, so a compaction inside it carries it too."""
+    compaction = _claude_user(
+        "This session is being continued from a previous conversation.",
+        isCompactSummary=True,
+        turnOrigin="task_notification",
+    )
+    assert classify_speaker(compaction) == "injected"
+    reply = _claude_user("thanks, now ship it", turnOrigin="task_notification")
+    assert classify_speaker(reply) == "human"
+
+
+def test_tool_result_carrier_stays_tool_result_whatever_its_origin() -> None:
+    blocks = [{"type": "tool_result", "tool_use_id": "t1", "content": _TASK_NOTIFICATION}]
+    payload = _claude_user(blocks, origin={"kind": "task-notification"})
+    assert classify_speaker(payload) == "tool_result"
+
+
+def test_legacy_text_only_task_notification() -> None:
+    """Older transcripts carry no ``origin``: the opening tag decides."""
+    assert classify_speaker(_claude_user(_TASK_NOTIFICATION)) == "task_notification"
+    assert classify_speaker(_claude_user("\n  " + _TASK_NOTIFICATION)) == "task_notification"
+    blocks = [{"type": "text", "text": _TASK_NOTIFICATION}]
+    assert classify_speaker(_claude_user(blocks)) == "task_notification"
+
+
+def test_is_meta_task_notification_is_not_injected() -> None:
+    """A subagent's notice is ``isMeta`` behind a preamble; it is still a notification."""
+    body = (
+        "[SYSTEM NOTIFICATION - NOT USER INPUT]\n"
+        "This is an automated background-task event, NOT a message from the user.\n\n"
+        + _TASK_NOTIFICATION
+    )
+    with_origin = _claude_user(body, isMeta=True, origin={"kind": "task-notification"})
+    assert classify_speaker(with_origin) == "task_notification"
+    assert classify_speaker(_claude_user(body, isMeta=True)) == "task_notification"
+    # isMeta with neither signal is still injected, as before.
+    assert classify_speaker(_claude_user("<system-reminder>x", isMeta=True)) == "injected"
+
+
+def test_synthetic_still_wins_over_a_task_notification() -> None:
+    payload = _claude_user(_TASK_NOTIFICATION, synthetic_reason="resume")
+    assert classify_speaker(payload) == "injected"
+
+
+def test_codex_subagent_notification() -> None:
+    event_msg = {
+        "type": "event_msg",
+        "payload": {
+            "type": "user_message",
+            "message": '<subagent_notification agent="worker">done</subagent_notification>',
+        },
+    }
+    assert classify_speaker(event_msg) == "task_notification"
+    response_item = {
+        "type": "response_item",
+        "payload": {
+            "type": "message",
+            "role": "user",
+            "content": [{"type": "input_text", "text": "<subagent_notification>\nok"}],
+        },
+    }
+    assert classify_speaker(response_item) == "task_notification"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "why does Neura show <task-notification> lines as mine?",
+        "fix this:\n<task-notification><status>completed</status></task-notification>",
+        "<task-notifications are rendered wrong",
+        "the <subagent_notification envelope is Codex's",
+    ],
+)
+def test_a_person_mentioning_the_tag_stays_human(text: str) -> None:
+    assert classify_speaker(_claude_user(text)) == "human"
+    assert classify_speaker(_claude_user(text, origin={"kind": "human"})) == "human"
+
+
+def test_peer_origin_is_not_a_task_notification() -> None:
+    payload = _claude_user("hello from a peer", isMeta=True, origin={"kind": "peer"})
+    assert classify_speaker(payload) == "injected"
+
+
+def test_task_notification_is_never_the_session_subject() -> None:
+    notice = _claude_user(_TASK_NOTIFICATION, origin={"kind": "task-notification"})
+    person = _claude_user("ship the speaker fix")
+    ident = session_identity_from_payloads([notice, person], atomic_id="s1")
+    assert ident["first_prompt_preview"] == "ship the speaker fix"
+    assert ident["first_speaker"] == "human"
+
+
+def test_stored_task_notification_subject_is_hidden() -> None:
+    """Rows written before the fix hold the notice as their subject; hide it on read."""
+    stored = " ".join(_TASK_NOTIFICATION.split())[:180]
+    assert display_session_subject(first_prompt_preview=stored) is None
+    assert (
+        display_session_subject(first_prompt_preview=stored, nick="Pre-PR review")
+        == "Pre-PR review"
+    )

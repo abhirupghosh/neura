@@ -863,6 +863,25 @@ class TestUserMessageSpeaker:
         )
         assert fact.speaker == "human"
 
+    def test_claude_task_notification_stamps_its_own_speaker(self, taxonomy):
+        payload = {
+            "userType": "external",
+            "origin": {"kind": "task-notification"},
+            "promptSource": "system",
+            "message": {
+                "role": "user",
+                "content": "<task-notification>\n<status>completed</status>\n"
+                "<summary>Agent finished</summary>\n</task-notification>",
+            },
+        }
+        fact = _derive(
+            event_type="user_message",
+            provider="claude",
+            payload=payload,
+            taxonomy=taxonomy,
+        )
+        assert fact.speaker == "task_notification"
+
     def test_empty_user_type_stamps_unknown(self, taxonomy):
         payload = {"payload": {"type": "user_message", "message": "hello from grok"}}
         fact = _derive(

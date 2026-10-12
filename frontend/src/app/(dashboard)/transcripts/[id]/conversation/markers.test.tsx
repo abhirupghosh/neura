@@ -163,4 +163,69 @@ describe("InlineMarker — disclosures", () => {
     await click(button);
     expect(container.textContent).toContain("42 passed");
   });
+
+  it("labels a task notification for what it is, with the raw envelope behind it", async () => {
+    const envelope = [
+      "<task-notification>",
+      "<task-id>bmioxojh2</task-id>",
+      "<output-file>/tmp/claude-1000/x/tasks/bmioxojh2.output</output-file>",
+      "<status>completed</status>",
+      '<summary>Background command "Watch for the Create SR run" completed (exit code 0)</summary>',
+      "</task-notification>",
+    ].join("\n");
+    const [block] = markerRows([
+      {
+        ...ev(1, "user_message", { _summary: true, blocks: [{ type: "text", text: envelope }] }),
+        speaker: "task_notification",
+      },
+    ]);
+    expect(block.variant).toBe("task_notification");
+
+    await mount(<InlineMarker block={block} />);
+    const marker = container.querySelector("[data-testid=conversation-marker]")!;
+    expect(marker.getAttribute("data-variant")).toBe("task_notification");
+    const button = container.querySelector("button[aria-expanded]")!;
+    expect(button.textContent).toContain("Task notification");
+    expect(button.textContent).toContain(
+      'Background command "Watch for the Create SR run" completed (exit code 0)',
+    );
+    expect(
+      container.querySelector("[data-testid=conversation-task-notification-status]")!.textContent,
+    ).toBe("completed");
+    // Not a prompt: no "You" caption, no prompt card.
+    expect(container.querySelector("[data-testid=conversation-prompt-card]")).toBeNull();
+    // The raw envelope only once opened.
+    expect(container.textContent).not.toContain("<output-file>");
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+
+    await click(button);
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+    expect(container.querySelector("pre")!.textContent).toBe(envelope);
+    expect(
+      container.querySelector("[data-testid=conversation-task-notification-truncated]"),
+    ).toBeNull();
+  });
+
+  it("says when the summary payload clipped a task notification", async () => {
+    const [block] = markerRows([
+      {
+        ...ev(1, "user_message", {
+          _summary: true,
+          blocks: [
+            {
+              type: "text",
+              text: "<task-notification>\n<status>failed</status>\n<summ",
+              truncated: true,
+            },
+          ],
+        }),
+        speaker: "task_notification",
+      },
+    ]);
+    await mount(<InlineMarker block={block} />);
+    await click(container.querySelector("button[aria-expanded]")!);
+    expect(
+      container.querySelector("[data-testid=conversation-task-notification-truncated]"),
+    ).not.toBeNull();
+  });
 });

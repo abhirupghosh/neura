@@ -49,7 +49,25 @@ export type ConversationMarkerVariant =
   | "system"
   /** A tool result whose call is not in the loaded window — carries real output. */
   | "orphan_result"
+  /** The harness reporting on background work (`<task-notification>`), not a person. */
+  | "task_notification"
   | "other";
+
+/**
+ * What a harness task notification says, read out of its envelope.
+ *
+ * Claude Code writes `<task-notification>` with `<task-id>`, `<status>` and
+ * `<summary>` children (plus `<result>` when a subagent finished); Codex writes
+ * `<subagent_notification`. A field is null when the envelope does not carry
+ * it; the raw text always rides on the marker's `detail`.
+ */
+export interface TaskNotificationFields {
+  taskId: string | null;
+  status: string | null;
+  summary: string | null;
+  /** The summary payload clipped the text, so `detail` is not the whole body. */
+  truncated: boolean;
+}
 
 /**
  * One marker behind a disclosure: what it was, what it said, and where to
@@ -171,6 +189,8 @@ export type ConversationBlock =
        * Set by `collapseMarkerRuns`; always at least one entry there.
        */
       entries?: ConversationMarkerEntry[];
+      /** Set on a `task_notification` marker only. */
+      notification?: TaskNotificationFields;
       event: TelemetryEvent;
       /**
        * True for structure a reader does not need in order to follow the
@@ -280,6 +300,7 @@ const MARKER_LABELS: Record<ConversationMarkerVariant, string> = {
   // Worded per event by `pushMarker` (it carries the result's own seq); this
   // is the fallback for a hand-built block.
   orphan_result: "Result without a call",
+  task_notification: "Task notification",
   other: "Event",
 };
 
@@ -305,6 +326,60 @@ function isSidechainEvent(event: TelemetryEvent): boolean {
 function markerDetail(event: TelemetryEvent): string | null {
   const payload = (event.payload ?? {}) as Record<string, unknown>;
   return readString(payload, "text", "message", "reason", "status", "mode", "type");
+}
+
+/** The opening tag of a task notification, wherever a preamble left it. */
+const TASK_NOTIFICATION_OPEN = /<(?:task-notification|subagent_notification)\b[^>]*>/;
+
+/**
+ * Where the envelope's own fields end: the first free-form child. A subagent's
+ * `<result>` or a Monitor's `<event>` holds whatever was written or printed,
+ * `<status>` included, so nothing at or after it is read as a field.
+ */
+const ENVELOPE_BODY_START = /<(?:result|event)>/;
+/** A status is one word (`completed`, `failed`, `killed`); anything longer is not one. */
+const MAX_STATUS_CHARS = 40;
+
+/** One CLOSED child element's text, on one line; null when absent, empty or unclosed. */
+function envelopeField(head: string, name: string): string | null {
+  const match = new RegExp(`<${name}>([\\s\\S]*?)</${name}>`).exec(head);
+  const value = match?.[1]?.replace(/\s+/g, " ").trim();
+  return value ? value : null;
+}
+
+/**
+ * Read a task notification's envelope, defensively.
+ *
+ * A regex, not an XML parser: the body is not well-formed XML (a `<result>`
+ * holds whatever a subagent wrote, and summary mode can cut it mid-tag), and
+ * the row only needs the status and the one-line summary. Fields are read
+ * from the envelope's HEAD only (before the first `<result>` / `<event>`) and
+ * only when closed: a clipped `<summary>` reads as absent rather than as a
+ * half sentence, and a Monitor event (which has no `<status>` of its own)
+ * never borrows one from the output it carries. Without a Claude envelope at
+ * all (a Codex `<subagent_notification`), the text with its tags stripped
+ * stands in for the summary, so the row still says something.
+ */
+export function parseTaskNotification(text: string, truncated = false): TaskNotificationFields {
+  const open = TASK_NOTIFICATION_OPEN.exec(text);
+  const body = open ? text.slice(open.index) : text;
+  const bodyStart = ENVELOPE_BODY_START.exec(body);
+  const head = bodyStart ? body.slice(0, bodyStart.index) : body;
+  const status = envelopeField(head, "status");
+  const claudeEnvelope = body.startsWith("<task-notification");
+  const fallback = claudeEnvelope
+    ? null
+    : body
+        .replace(/<[^>]*>/g, " ")
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, 200) || null;
+  return {
+    taskId: envelopeField(head, "task-id"),
+    status: status && status.length <= MAX_STATUS_CHARS ? status : null,
+    summary: envelopeField(head, "summary") ?? fallback,
+    truncated,
+  };
 }
 
 /** `12.4k`, `940` — token counts, at the precision anyone reads them at. */
@@ -458,6 +533,7 @@ export function buildConversation(
     label?: string,
     /** The payload's own name, for the expanded row's left column. */
     detailLabel: string | null = null,
+    notification?: TaskNotificationFields,
   ) => {
     const ordinal = markerCountByEvent.get(event.id) ?? 0;
     markerCountByEvent.set(event.id, ordinal + 1);
@@ -469,6 +545,7 @@ export function buildConversation(
       label: label ?? MARKER_LABELS[variant],
       detail,
       detailLabel,
+      ...(notification ? { notification } : {}),
       event,
       plumbing,
     });
@@ -545,11 +622,35 @@ export function buildConversation(
     // classifying its speaker as `tool_result`. A compaction summary turn
     // arrives as a user_message too, and is a marker rather than a prompt.
     if (PROMPT_EVENT_TYPES.has(event.type) && hasProse && !hasToolResult && !compaction) {
-      const text = blocks
-        .filter((b): b is Extract<typeof b, { kind: "text" }> => b.kind === "text")
-        .map((b) => b.text)
-        .join("\n\n");
+      const textBlocks = blocks.filter(
+        (b): b is Extract<typeof b, { kind: "text" }> => b.kind === "text",
+      );
+      const text = textBlocks.map((b) => b.text).join("\n\n");
       const speaker = event.speaker ?? null;
+      /*
+       * A background task reporting back (`<task-notification>`). The harness
+       * writes it as a user line with the same `userType` a person gets, which
+       * is how it rendered as a prompt the reader "typed" and was counted as a
+       * turn they took. It is neither: it belongs to the turn whose work it
+       * reports on, as a marker the reader sees by default. Decided by the
+       * backend's `speaker`, never guessed from the text here.
+       */
+      if (speaker === "task_notification") {
+        const turn = currentTurn(event);
+        attribute(turn, event);
+        const truncated = textBlocks.some((b) => b.truncated === true);
+        pushMarker(
+          turn,
+          event,
+          "task_notification",
+          false,
+          text.trim() || null,
+          undefined,
+          null,
+          parseTaskNotification(text, truncated),
+        );
+        continue;
+      }
       const turn = openTurn(event, {
         event,
         seq: event.seq,
@@ -909,6 +1010,9 @@ const UNMERGEABLE_MARKERS = new Set<ConversationMarkerVariant>([
   "compaction",
   "hook_blocked",
   "orphan_result",
+  // Each reports on a different task: `Task notification (3)` would show the
+  // first one's summary for all three.
+  "task_notification",
 ]);
 
 function isMergeableMarker(block: ConversationBlock): block is ConversationMarkerBlock {

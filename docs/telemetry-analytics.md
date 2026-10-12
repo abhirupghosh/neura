@@ -9,7 +9,7 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-31'
-last_updated: '2026-10-11'
+last_updated: '2026-10-12'
 last_reviewed_at: '2026-05-31'
 review_due_at: '2026-08-30'
 review_cadence: 90d
@@ -123,6 +123,14 @@ changelog:
   change_type: updated
   summary: Claude workflow runs reclassified as workflow_run (migration 029) — what reads
     the kind, what the derived tables do, rollback.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-10-12'
+  author: abhirup
+  change_type: updated
+  summary: Task notifications get their own event speaker (migration 030), the fact-row
+    re-stamp script, and rollback.
   content_changed: true
   reviewers: []
   related_pr: null
@@ -2214,6 +2222,91 @@ projection catches up:
 
 `GET /sessions` has no `branch` filter: an unknown query parameter is
 ignored, so `?branch=` there returns the unfiltered list.
+
+### 9.10 Task notifications are not human prompts (migration 030)
+
+Claude Code writes a background task's completion notice (a background
+command, a monitor event, a subagent finishing) into the transcript as a
+`type: "user"` line whose text opens with `<task-notification>`, with
+`userType: "external"` exactly like a person's line. Codex has
+`<subagent_notification`. `classify_speaker` called them `human`, so the
+transcript rendered them as prompts the user typed and counted them as turns.
+
+- **Classifier** (`neura.telemetry.chat_network.is_task_notification`): a user
+  line is `task_notification` when it carries `origin.kind ==
+  "task-notification"` (Claude Code 2.1.28x and later; any other `origin.kind`
+  is trusted the other way), or, for lines with no `origin` (older transcripts,
+  Codex), when its text opens with `<task-notification>` /
+  `<subagent_notification` (optionally behind the `[SYSTEM NOTIFICATION - NOT
+  USER INPUT]` preamble a subagent's notice carries). `turnOrigin` is not a
+  signal: it marks the whole turn a notification started, compaction summary
+  included. It wins over `isMeta`; `synthetic_reason` still wins over it. A
+  prompt that only mentions the tag mid-text stays `human`.
+- **Readers.** `GET /sessions/{id}/events` classifies from the payload on every
+  read, so the transcript is right as soon as the code ships. The conversation
+  view folds a notification into the running turn as a `Task notification`
+  marker (status, summary, raw envelope behind the chevron); it is not a prompt
+  and not in the header's turn count. A stored `first_prompt_preview` holding a
+  notification is hidden at read time.
+- **Migration 030** widens `ck_telemetry_fact_events_speaker` to admit
+  `task_notification` (`NOT VALID`, then `VALIDATE` after commit, as 017 / 028).
+  It rewrites no rows. `first_speaker` stays narrow: ingest never writes a
+  notification there.
+- **Do not run the re-stamp in production unless a reader appears.** The fact
+  rows written before 030 keep their old stamp, and nothing reads the
+  fact-table speaker today (the events API classifies from the payload on
+  every read, the transcript included). `scripts/restamp_task_notification_speaker.py`
+  exists for the day something does. Its cost: every `UPDATE` on
+  `telemetry_fact_events` logs a continuous-aggregate invalidation for the
+  updated row's time range (confirmed on Timescale 2.30.1, although no CAGG
+  reads `speaker`), and notifications are spread over the whole history, so the
+  next refresh of every `agg_*_hourly` CAGG recomputes all of it. If you run
+  it, do it in a quiet window and accept that one-time full refresh. Dry run
+  first; it walks 7-day windows in 2,000-row keyset pages, one short
+  transaction each, re-classifying with the ingest function, and touches only
+  `user_message` rows stamped `human`, `injected` or `unknown`:
+
+  ```bash
+  infisical run -- uv run python scripts/restamp_task_notification_speaker.py
+  infisical run -- uv run python scripts/restamp_task_notification_speaker.py --apply
+  ```
+
+- **Locks.** On the hypertable the CHECK swap takes ACCESS EXCLUSIVE on the
+  parent and on every chunk, each under the 5 s `lock_timeout`. A continuous
+  aggregate refresh or a long read holding a chunk can make the boot-time
+  upgrade fail with `LockNotAvailableError`; the container then refuses to
+  start, the previous one keeps serving, and the next deploy retries. If it
+  keeps losing, run the upgrade out of band in a quiet minute.
+- **Rolling back 030.** The downgrade narrows the CHECK first (`NOT VALID`, so
+  no writer can add a `task_notification` row from then on), sets every
+  `task_notification` stamp back to NULL (an unstamped user message, as every
+  pre-010 row is) in the same transaction, and validates after commit. Order
+  matters, because the two halves cannot be swapped:
+  - The previous image cannot boot against a database at 030: its telemetry
+    alembic run fails with `Can't locate revision` and the container refuses
+    to start. So the downgrade has to run while this release is still serving.
+  - From the moment the narrowed CHECK lands, this release's ingest gets a
+    CHECK violation on any batch holding a notification, and the fact insert
+    is one multi-row statement behind a savepoint
+    (`TelemetryEventRepository._derive_and_insert_fact_events`): the WHOLE batch's fact
+    rows are dropped (the raw events and the session shape still land).
+
+  So:
+
+  1. Downgrade:
+
+     ```bash
+     infisical run -- uv run alembic -c alembic_telemetry.ini downgrade 029_workflow_run_kind
+     ```
+
+  2. Redeploy the previous image immediately, to keep the gap short.
+  3. Re-derive the fact rows dropped in the gap (raw events are intact; the
+     backfill only inserts what is missing):
+
+     ```bash
+     infisical run -- uv run python scripts/backfill_fact_events.py \
+       --since <downgrade start, ISO-8601 UTC> --until <previous image live, ISO-8601 UTC>
+     ```
 
 ## Related
 
