@@ -115,6 +115,17 @@ session start, which then fed a 56-year duration (BUG-031). The rule:
 
 <!-- New entries go below this line. Keep newest at the top. -->
 
+### BUG-040: Native-session pull/continue refused nearly every repository as unsafe_state because Git LFS configures a filter driver
+- **Date**: 2026-10-12
+- **Commit**: 88b50db8 (`fix/native-session-worktree-git-filters`)
+- **File(s)**: `src/neura/sessions/workspace.py`, `src/neura/sessions/security.py`, `src/neura/sessions/cli.py`, `docs/projects/034-employee-native-session-handoff/spec.md`
+- **Root cause**: `prepare_worktree` refused whenever `git config --get-regexp '^filter\..*\.(smudge|process|required)$'` returned anything, to stop the exact-SHA checkout running a filter program chosen by the commit's `.gitattributes`. Git LFS writes `filter.lfs.*` into repository config on many machines (and into global config, which `_git` already ignores), so the refusal hit ordinary repositories, under `unsafe_state`, whose message blames the native state rather than the recipient's own Git config.
+- **Fix**: every filter driver Git can see is overridden for the `worktree add` only: empty `smudge`/`process`/`clean` (Git runs nothing for an empty command) and `required=false` (otherwise the skipped filter fails the checkout), plus `GIT_LFS_SKIP_SMUDGE=1`. Overrides go through `GIT_CONFIG_COUNT`/`KEY_n`/`VALUE_n`, because `-c filter.a=b.smudge=` is parsed as key `filter.a`; they are read back through Git before use, and a Git that ignores them (older than 2.31) refuses with the new `unsafe_git_filters`. Pull/continue show a `GIT FILTERS` label counting files checked out unfiltered. Hooks stay off via `core.hooksPath=/dev/null` (`worktree add` does run `post-checkout`). Review follow-up: the worktree is registered with `--no-checkout` (no hook, no files), drivers are enumerated and read back from it, and it is populated there with `reset --hard`; empty driver names are covered, a `filter.*` key naming no driver refuses, Git 2.41+ also sets `GIT_ATTR_SOURCE` to the empty tree (raw checkout, `GIT ATTRIBUTES` label), and a failure after registration removes the worktree.
+- **Lesson**: When closing an execution vector, neutralize the vector rather than refusing every input that has the configuration that enables it, and verify the neutralization took effect (read it back) instead of trusting that the override syntax was parsed. A refusal must carry a code that names what the user can fix; reusing a generic "unsafe" code sends them to the wrong place. Read the configuration back from the same place, with the same environment, as the process you are protecting: the first version enumerated from the main checkout while the checkout ran as the linked worktree, so `includeIf "gitdir:**/.git/worktrees/**"` drivers were never seen, and its key regex required a non-empty driver name, so `[filter ""]` ran (adversarial review, PR #451).
+- **Triggered by**: self-discovered, resuming a real session 2026-10-12.
+- **Tags**: sessions, git, git-lfs, filters, hooks, worktree, error-codes
+- **Issue**: No linked issue
+
 ### BUG-039: Every Claude session that wrote auto-memory was rejected as unsafe_state, and in-workspace rewind paths could address the source's checkout on the recipient's machine
 - **Date**: 2026-10-12
 - **Commit**: 48ec8133 (`fix/native-session-claude-out-of-root-paths`)

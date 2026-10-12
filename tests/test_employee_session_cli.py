@@ -160,6 +160,13 @@ def test_untrusted_transcript_reference_is_rejected_before_network(reference):
     serve.assert_not_called()
 
 
+class _TTY(io.StringIO):
+    """stdin that reports a terminal, so continue reaches its interactive confirmation."""
+
+    def isatty(self) -> bool:
+        return True
+
+
 def test_transcript_without_native_state_never_falls_back_to_replay():
     def serve(request):
         if request.url.path.startswith("/api/telemetry/"):
@@ -275,6 +282,7 @@ def test_cli_ambiguous_transcript_never_pulls_or_prepares(snapshot, monkeypatch,
     connection.__enter__ = Mock(return_value=connection)
     connection.__exit__ = Mock(return_value=False)
     monkeypatch.setattr(cli, "SessionClient", Mock(return_value=connection))
+    monkeypatch.setattr(sys, "stdin", _TTY())
     args = parser().parse_args(
         [
             "sessions",
@@ -300,6 +308,7 @@ def test_cli_names_the_native_root_parent_to_fix(snapshot, monkeypatch, capsys):
     connection.__enter__ = Mock(return_value=connection)
     connection.__exit__ = Mock(return_value=False)
     monkeypatch.setattr(cli, "SessionClient", Mock(return_value=connection))
+    monkeypatch.setattr(sys, "stdin", _TTY())
     args = parser().parse_args(
         [
             "sessions",
@@ -643,28 +652,42 @@ def test_sessions_parser_contract(command: str) -> None:
     assert callable(workbench_client.run_workbench_command)
 
 
-def test_continue_confirmation_before_writes_or_subprocess(
+def test_continue_confirms_after_workspace_labels_and_before_launch(
     snapshot: SessionSnapshot, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
 ) -> None:
+    """continue prepares exactly as pull does, so the GIT FILTERS label is on screen before
+    the confirmation; nothing launches without it."""
     api = Mock()
     api.__enter__ = Mock(return_value=api)
     api.__exit__ = Mock(return_value=None)
     api.show_session.return_value = record_for(snapshot)
     api.pull_snapshot.return_value = snapshot
     monkeypatch.setattr(cli, "SessionClient", Mock(return_value=api))
-    monkeypatch.setattr(sys, "stdin", io.StringIO())
-    prepare = Mock()
+    monkeypatch.setattr(sys, "stdin", _TTY())
+    plan = SimpleNamespace(mode="fork", cwd="/fixture/new", env={}, argv=())
+    prepare = Mock(return_value=plan)
     launch = Mock()
     monkeypatch.setattr(cli, "_prepare_local", prepare)
     monkeypatch.setattr(cli, "_launch", launch)
+    monkeypatch.setattr(cli, "filtered_path_count", Mock(return_value=2))
+    monkeypatch.setattr(cli, "raw_checkout_path_count", Mock(return_value=0))
+    shown_before_confirmation: list[str] = []
+    real_confirm = cli._confirm
+
+    def confirm(args: argparse.Namespace, snapshot: object = None) -> None:
+        prepare.assert_called_once()
+        shown_before_confirmation.append(capsys.readouterr().err)
+        real_confirm(args, snapshot)
+
+    monkeypatch.setattr(cli, "_confirm", confirm)
     argv = ["sessions", "continue", RID, "--repo", "/fixture/repo", "--workspace", "/fixture/new"]
     assert cli.run_sessions_command(parser().parse_args(argv)) == 1
-    prepare.assert_not_called()
     launch.assert_not_called()
-    api.prepare_continuation.assert_not_called()
-    output = capsys.readouterr()
-    assert "untrusted" in output.err and "default-home login does not apply" in output.err
-    assert "Disposable transport fixture" not in output.out + output.err
+    (err,) = shown_before_confirmation
+    assert "GIT FILTERS: 2 files use git filters" in err
+    assert "untrusted" in err and "default-home login does not apply" in err
+    assert "confirmation" in capsys.readouterr().err
+    assert "Disposable transport fixture" not in err
 
 
 def test_pull_does_not_launch(snapshot: SessionSnapshot, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -688,9 +711,132 @@ def test_pull_does_not_launch(snapshot: SessionSnapshot, monkeypatch: pytest.Mon
     )
     launch = Mock()
     monkeypatch.setattr(cli, "_launch", launch)
+    monkeypatch.setattr(cli, "filtered_path_count", Mock(return_value=0))
+    monkeypatch.setattr(cli, "raw_checkout_path_count", Mock(return_value=0))
     argv = ["sessions", "pull", RID, "--repo", "/fixture/repo", "--workspace", "/fixture/new"]
     assert cli.run_sessions_command(parser().parse_args(argv)) == 0
     launch.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("count", "expected"),
+    [
+        (0, None),
+        (1, "GIT FILTERS: 1 file uses git filters (e.g. Git LFS) and were checked out"),
+        (7, "GIT FILTERS: 7 files use git filters (e.g. Git LFS) and were checked out"),
+        (SnapshotError("git_failed"), "GIT FILTERS: could not check whether files use"),
+    ],
+)
+def test_pull_labels_files_checked_out_without_their_git_filters(
+    snapshot: SessionSnapshot,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture,
+    count: object,
+    expected: str | None,
+) -> None:
+    api = Mock()
+    api.__enter__ = Mock(return_value=api)
+    api.__exit__ = Mock(return_value=None)
+    api.show_session.return_value = record_for(snapshot)
+    api.pull_snapshot.return_value = snapshot
+    monkeypatch.setattr(cli, "SessionClient", Mock(return_value=api))
+    plan = SimpleNamespace(mode="fork", cwd="/fixture/new", env={}, argv=())
+    monkeypatch.setattr(cli, "_prepare_local", Mock(return_value=plan))
+    counter = Mock(side_effect=[count])
+    monkeypatch.setattr(cli, "filtered_path_count", counter)
+    monkeypatch.setattr(cli, "raw_checkout_path_count", Mock(return_value=0))
+    argv = ["sessions", "pull", RID, "--repo", "/fixture/repo", "--workspace", "/fixture/new"]
+    assert cli.run_sessions_command(parser().parse_args(argv)) == 0
+    counter.assert_called_once_with(Path("/fixture/new"))
+    output = capsys.readouterr()
+    labels = json.loads(output.out)["labels"]
+    filter_labels = [label for label in labels if label.startswith("GIT FILTERS")]
+    if expected is None:
+        assert filter_labels == [] and "GIT FILTERS" not in output.err
+    else:
+        (label,) = filter_labels
+        assert label.startswith(expected) and label in output.err
+        if isinstance(count, int):
+            assert label.endswith(
+                "run `git lfs checkout` (or your filter) in the workspace if you trust it. "
+                "Git LFS then also reads the commit's .lfsconfig (e.g. its lfs.url). "
+                "Your filter's clean step still runs on these files the first time a git "
+                "command such as `git status`, `diff` or `add` reads them in the workspace, "
+                "as it would if you checked out this commit yourself."
+            )
+
+
+def test_noninteractive_continue_without_yes_refuses_before_any_work(
+    snapshot: SessionSnapshot, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    """A continue that can never be confirmed refuses before pulling, auditing a prepare
+    or writing anything locally."""
+    api = Mock()
+    monkeypatch.setattr(cli, "SessionClient", Mock(return_value=api))
+    monkeypatch.setattr(sys, "stdin", io.StringIO())
+    prepare = Mock()
+    monkeypatch.setattr(cli, "_prepare_local", prepare)
+    api.__enter__ = Mock(return_value=api)
+    api.__exit__ = Mock(return_value=False)
+    args = parser().parse_args(
+        [
+            "sessions",
+            "continue",
+            "00000000-0000-0000-0000-000000000001",
+            "--repo",
+            "/fixture/repo",
+            "--workspace",
+            "/fixture/ws",
+            "--native-root",
+            "/fixture/home",
+        ]
+    )
+    assert cli.run_sessions_command(args) == 1
+    assert "confirmation is required" in capsys.readouterr().err
+    api.show_session.assert_not_called()
+    api.pull_snapshot.assert_not_called()
+    api.prepare_continuation.assert_not_called()
+    prepare.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("count", "expected"),
+    [
+        (0, None),
+        (1, "GIT ATTRIBUTES: 1 file has line-ending"),
+        (4, "GIT ATTRIBUTES: 4 files have line-ending, encoding or ident attributes"),
+        (SnapshotError("git_failed"), None),
+    ],
+)
+def test_workspace_labels_name_attributes_the_raw_checkout_skipped(
+    snapshot: SessionSnapshot,
+    monkeypatch: pytest.MonkeyPatch,
+    count: object,
+    expected: str | None,
+) -> None:
+    monkeypatch.setattr(cli, "filtered_path_count", Mock(return_value=0))
+    counter = Mock(side_effect=[count])
+    monkeypatch.setattr(cli, "raw_checkout_path_count", counter)
+    labels = cli._workspace_labels(snapshot, SimpleNamespace(mode="fork", cwd="/fixture/new"))
+    counter.assert_called_once_with(Path("/fixture/new"))
+    if expected is None:
+        assert labels == []
+    else:
+        (label,) = labels
+        assert label.startswith(expected)
+        assert "`git read-tree --empty && git reset --hard`" in label
+
+
+def test_no_repository_and_hosted_sessions_never_count_filtered_files(
+    snapshot: SessionSnapshot, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    counter = Mock(return_value=3)
+    monkeypatch.setattr(cli, "filtered_path_count", counter)
+    hosted = SimpleNamespace(mode="same_hosted", cwd="", env={}, argv=())
+    assert cli._workspace_labels(snapshot, hosted) == []
+    no_git = snapshot.model_copy(update={"git": None})
+    assert cli._workspace_labels(no_git, SimpleNamespace(mode="fork", cwd="/fixture")) == []
+    counter.assert_not_called()
 
 
 @pytest.mark.parametrize(

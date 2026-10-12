@@ -46,7 +46,12 @@ from neura.sessions.publication import (
     UploadFailedNotice,
 )
 from neura.sessions.security import SnapshotError
-from neura.sessions.workspace import prepare_scratch_directory, prepare_worktree
+from neura.sessions.workspace import (
+    filtered_path_count,
+    prepare_scratch_directory,
+    prepare_worktree,
+    raw_checkout_path_count,
+)
 
 _LOCAL_ENV = {"HOME", "PATH", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "TMPDIR", "USER", "LOGNAME"}
 _WARNING = (
@@ -168,6 +173,45 @@ def _warn(snapshot: Any) -> None:
         print("Source was dirty: uncommitted changes are omitted.", file=sys.stderr)
     if snapshot.gaps:
         print("Snapshot reports omissions; inspect metadata before continuing.", file=sys.stderr)
+
+
+def _workspace_labels(snapshot: Any, plan: Any) -> list[str]:
+    """Labels about the prepared exact-commit worktree: what its checkout did not apply."""
+    metadata = _metadata(snapshot)
+    if plan.mode != "fork" or metadata.workspace is not None or metadata.git is None:
+        return []
+    workspace = Path(plan.cwd)
+    try:
+        filtered = filtered_path_count(workspace)
+    except SnapshotError:
+        return [
+            "GIT FILTERS: could not check whether files use git filters (e.g. Git LFS); any "
+            "that do were checked out unfiltered."
+        ]
+    labels = []
+    if filtered:
+        files = "1 file uses" if filtered == 1 else f"{filtered} files use"
+        labels.append(
+            f"GIT FILTERS: {files} git filters (e.g. Git LFS) and were checked "
+            "out unfiltered; run `git lfs checkout` (or your filter) in the workspace if you "
+            "trust it. Git LFS then also reads the commit's .lfsconfig (e.g. its lfs.url). "
+            "Your filter's clean step still runs on these files the first time a git command "
+            "such as `git status`, `diff` or `add` reads them in the workspace, as it would "
+            "if you checked out this commit yourself."
+        )
+    try:
+        raw = raw_checkout_path_count(workspace)
+    except SnapshotError:
+        raw = 0
+    if raw:
+        files = "1 file has" if raw == 1 else f"{raw} files have"
+        labels.append(
+            f"GIT ATTRIBUTES: {files} line-ending, encoding or ident attributes "
+            "that the checkout did not apply (it ignores the commit's .gitattributes); run "
+            "`git read-tree --empty && git reset --hard` in the workspace to apply them, "
+            "which also runs your git filters."
+        )
+    return labels
 
 
 def _confirm(args: argparse.Namespace, snapshot: Any = None) -> None:
@@ -481,6 +525,14 @@ def run_sessions_command(args: argparse.Namespace) -> int:
                 return _sync(client, args)
             if command not in {"pull", "continue"}:
                 raise SessionClientError("invalid_arguments")
+            if (
+                command == "continue"
+                and not getattr(args, "yes", False)
+                and not (sys.stdin.isatty())
+            ):
+                # A non-interactive continue can never be confirmed; refuse before
+                # pulling, auditing a prepare, or writing anything locally.
+                raise SessionClientError("confirmation_required")
             if "://" in args.session_id:
                 records = client.resolve_reference(args.session_id)
                 if len(records) != 1:
@@ -492,10 +544,25 @@ def run_sessions_command(args: argparse.Namespace) -> int:
             snapshot = client.pull_snapshot(record)
             try:
                 _warn(snapshot)
-                if command == "continue":
-                    _confirm(args, snapshot)
                 client.prepare_continuation(record)
                 plan = _prepare_local(snapshot, args)
+                workspace_labels = _workspace_labels(snapshot, plan)
+                for label in workspace_labels:
+                    print(label, file=sys.stderr)
+                # Prepared exactly as pull prepares, so the workspace labels are shown
+                # before the launch is confirmed; declining leaves what pull would leave.
+                if command == "continue":
+                    try:
+                        _confirm(args, snapshot)
+                    except SessionClientError:
+                        print(
+                            "Not launched. The prepared workspace "
+                            f"({shlex.quote(str(plan.cwd))}) and isolated native home "
+                            f"({shlex.quote(str(args.native_root or ''))})"
+                            " were left in place; remove them when no longer needed.",
+                            file=sys.stderr,
+                        )
+                        raise
             finally:
                 # Restored native files were copied into the new isolated home.
                 close = getattr(snapshot, "close", None)
@@ -514,7 +581,7 @@ def run_sessions_command(args: argparse.Namespace) -> int:
                             )
                             if plan.mode == "fork"
                             else None,
-                            "labels": _labels(_metadata(snapshot)),
+                            "labels": [*_labels(_metadata(snapshot)), *workspace_labels],
                             "native_home": plan.env,
                             "launch_argv": plan.argv,
                             "requires_local_confirmation": True,

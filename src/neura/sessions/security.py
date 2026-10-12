@@ -144,6 +144,13 @@ _MESSAGES = {
     "invalid_workspace": "A new absolute local workspace destination is required.",
     "missing_commit": "Exact session commit is not available in the local repository.",
     "git_failed": "Local Git workspace preparation failed.",
+    # Local only: the recipient's own filter.* config (e.g. Git LFS) could not be disabled
+    # for the exact-commit checkout, so the checkout is refused rather than run with it.
+    "unsafe_git_filters": (
+        "Configured Git filter drivers (e.g. Git LFS) could not be disabled for the "
+        "workspace checkout; Git 2.31 or newer is required, and every filter.* config key "
+        "must name a driver (filter.<driver>.<key>)."
+    ),
     "unsupported_platform": "Session workspace preparation requires macOS or Linux.",
     "provider_version_unsupported": (
         "Installed provider CLI is older than this session requires; upgrade it and retry."

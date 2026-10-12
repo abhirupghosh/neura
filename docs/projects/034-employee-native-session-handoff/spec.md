@@ -45,6 +45,20 @@ changelog:
 - date: '2026-10-12'
   author: claude
   change_type: updated
+  summary: 'Adversarial review of PR #451: filter drivers are now enumerated, read back and populated from the new worktree itself (worktree add --no-checkout, then reset --hard there), so includeIf gitdir/gitdir/i drivers that only match linked worktrees are disabled; the empty driver name ([filter ""]) is disabled and counted; any filter.* key naming no driver refuses with unsafe_git_filters; Git 2.41+ also populates with GIT_ATTR_SOURCE set to the empty tree (raw checkout, new GIT ATTRIBUTES label); a failure after registration removes the worktree; continue prepares before its confirmation so the labels show first; the GIT FILTERS label mentions .lfsconfig.'
+  content_changed: true
+  reviewers: []
+  related_pr: '451'
+- date: '2026-10-12'
+  author: claude
+  change_type: updated
+  summary: 'prepare_worktree no longer refuses a repository with configured Git filter drivers (Git LFS configures one on most machines, so nearly every recipient was refused with the misleading unsafe_state). Every filter driver Git can see is disabled for the checkout only (GIT_CONFIG_COUNT overrides: empty smudge/process/clean, required=false; GIT_LFS_SKIP_SMUDGE=1), read back before use; a Git that ignores the overrides refuses with unsafe_git_filters. Pull and continue label files checked out unfiltered (GIT FILTERS).'
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-10-12'
+  author: claude
+  change_type: updated
   summary: 'Claude file-history and worktree paths outside the recorded cwd (auto-memory files under the provider home, /tmp, sibling repositories) no longer reject the whole session as unsafe_state. Admission counts distinct such paths by class into metadata.out_of_workspace_file_history (source_home, provider_home = auto-memory files under projects/<project>/memory/, other; wire 2 only, recomputed by client and server); malformed paths and non-finite numbers (1e400 included) still fail closed. Import rewrites the restored transcripts so rewind stays inside the recipient workspace and isolated home: in-workspace paths become relative, auto-memory paths are remapped under the isolated home, all others (every other provider-home file included) are dropped, every worktree key is removed, and every kept realParentDir is derived from the recipient target; a failed rewrite is unsupported_schema (or payload_too_large past the per-record cap) and removes the isolated home it created. Every surface shows a FILE HISTORY label.'
   content_changed: true
   reviewers: []
@@ -720,13 +734,55 @@ home.**
 
 `prepare_worktree` takes an existing local repo root, a **new absolute destination** and
 verified binding. It compares credential-free origin identity, requires the exact existing
-commit, reserves the destination exclusively, and uses argv-only
-`git worktree add --detach -- <destination> <sha>`. No clone/fetch or branch reuse. It disables
+commit, reserves the destination exclusively, and registers it with argv-only
+`git worktree add --no-checkout --detach -- <destination> <sha>` (no files written, no
+`post-checkout` hook), then populates it from inside with `git reset --hard
+--no-recurse-submodules <sha>`. No clone/fetch or branch reuse. It disables
 hooks/fsmonitor/recursive submodules/network protocols, removes inherited Git override
-variables, rejects configured checkout filters and verifies resulting HEAD. Caller owns
-nonsymlink parent directories and serializes preparation; hostile concurrent local filesystem
-writers are outside this trust boundary. Failure after reservation leaves the incomplete new
-directory/worktree for explicit cleanup; never auto-delete recipient state.
+variables (system and global config are never read) and verifies resulting HEAD.
+**Checkout filters are disabled, not refused (2026-10-12).** The commit's `.gitattributes`
+select which configured `filter.<driver>` runs on checkout, and a smudge/process command is a
+program; Git LFS configures one on most machines, so refusing such repositories refused nearly
+every recipient. Every `filter.*` driver in the config the populating checkout reads is
+overridden for that checkout only, through `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_n`/`GIT_CONFIG_VALUE_n`
+(`-c` splits at the first `=` and would miss a driver named `a=b`): empty `smudge`, `process`
+and `clean` run nothing and `required=false` turns the skipped filter into a no-op instead of a
+failure; `GIT_LFS_SKIP_SMUDGE=1` is also set. The drivers are enumerated and read back from the
+new, still empty worktree with the exact environment the populate step uses, because that is
+the config the checkout sees: the worktree's own gitdir (`.git/worktrees/<name>`), so an
+`includeIf "gitdir:"`/`"gitdir/i:"` section matching only linked worktrees, the worktree's
+`config.worktree`, local and included config all count; enumerating from the main checkout
+missed those (adversarial review, PR #451). The empty driver name counts too (`[filter ""]` is
+`filter..smudge`, selected by `filter=`). A Git that ignores the overrides (older than 2.31),
+any driver left enabled after the read-back, or any `filter.*` key that names no driver refuses
+with `unsafe_git_filters`. Not covered: config a hostile local writer changes between the
+read-back and the checkout (outside this trust boundary, as below).
+**No commit attributes at all on Git 2.41+.** The populate step also sets `GIT_ATTR_SOURCE`
+(Git 2.41, `git --attr-source`; Git 2.40 only had `check-attr --source`) to the empty tree, so
+the commit's `.gitattributes` are not read and cannot select any driver even if one were
+missed; the recipient's own `$GIT_DIR/info/attributes` still applies, under the same overrides.
+The cost is a raw checkout: `eol=crlf` files keep the blob's LF endings,
+`working-tree-encoding` files stay in the blob's UTF-8 (and `git status` reports an encoding
+error for them until fixed), and `ident` is not expanded. Older Git ignores the variable, so
+there it is not set and attributes apply as usual, with the overrides alone disabling drivers.
+**Labels.** After preparation, pull and continue read the checked-out `.gitattributes` (the
+commit's own, written byte for byte) with `check-attr`, which runs nothing, and show (stderr,
+and `labels` in pull's JSON): `GIT FILTERS: N files use git filters (e.g. Git LFS) and were
+checked out unfiltered; run `git lfs checkout` (or your filter) in the workspace if you trust
+it. Git LFS then also reads the commit's .lfsconfig (e.g. its lfs.url).` (counting paths whose
+`filter` names a driver, the empty name included) and, on Git 2.41+, `GIT ATTRIBUTES: N files
+have line-ending, encoding or ident attributes that the checkout did not apply (it ignores the
+commit's .gitattributes); run `git read-tree --empty && git reset --hard` in the workspace to
+apply them, which also runs your git filters.` (paths with `eol=crlf`, a
+`working-tree-encoding` value or `ident`; a recipient `core.eol=crlf` on `text` paths is not
+counted). `continue` prepares exactly as `pull` does and asks for the launch confirmation only
+afterwards, so these labels are on screen first; declining leaves what `pull` leaves, and
+nothing launches unconfirmed. Caller owns nonsymlink parent directories and serializes
+preparation; hostile concurrent local filesystem writers are outside this trust boundary. A
+failure once the worktree is registered (refusal, populate or HEAD check) removes it with
+`git worktree remove --force` (only the new directory and its registration; `--force` skips the
+status check that could run clean filters, and nothing is pruned). A failure before
+registration leaves the new empty directory. Recipient state is never auto-deleted.
 
 **No repository state (founder decision, 2026-10-10).** A session whose recorded cwd no
 longer exists, is not inside a Git work tree, or is a repository without a commit uploads with
