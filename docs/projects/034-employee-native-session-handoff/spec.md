@@ -42,6 +42,20 @@ metadata_quality:
   - owners
   - related_docs
 changelog:
+- date: '2026-10-12'
+  author: claude
+  change_type: updated
+  summary: 'Adversarial-review fixes for the backfill-throughput change: concurrent completes of one artifact run a single verification (per-artifact lock, re-checked), at most 4 objects are verified at once per process with decrypt and hash on dedicated threads; begin parses and validates its manifest off the event loop; begin and complete get per-employee sub-limits (120 and 600 per 60 s); all publisher attempts of one snapshot share the 600 s throttle budget and throttle waits count against the finalize deadline; a resume within an hour of the 3-day ceiling starts a fresh upload; an unsafe native-root parent fails with its own code, unsafe_native_root_parent.'
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-10-11'
+  author: claude
+  change_type: updated
+  summary: 'Backfill throughput: the employee-session routes get their own per-employee rate limit (EMPLOYEE_SESSIONS_RATE_LIMIT_PER_MINUTE, default 1200/60 s) instead of the shared 100/60 s bucket, and every API 429 carries Retry-After; the CLI waits out rate limiting per call (Retry-After or jittered backoff, at most 60 s per wait, 180 s per call, 600 s per upload or pull) and never retries upload_quota_exceeded within a run; a watcher prints a rate-limited summary of upload-failure codes; a resumed pending upload never lives past 3 days after creation.'
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-10-11'
   author: claude
   change_type: updated
@@ -252,6 +266,12 @@ Flow, all under the same verified-employee personal-token authorization:
    whose signature covers the exact `Content-Length`; the CLI streams client-side ciphertext
    from its private spool file; `.../complete` makes the server stream the object back,
    decrypt and verify length and plaintext SHA-256. Mismatched objects are deleted.
+   Concurrent completes of one artifact run one verification (the others wait on a
+   per-artifact lock, then re-read the upload and find it verified); an already verified
+   artifact is answered without reading storage. Each API process verifies at most 4
+   objects at once, with the decrypt and hash on 2 dedicated threads, never on the event
+   loop. `begin` likewise parses (up to 4 MiB) and validates its manifest (up to 2048
+   artifacts) on worker threads, two at a time.
 3. `POST .../v2/uploads/<id>/finalize` is an idempotent claim: it returns `202
    {"status":"finalizing"}` and enqueues the `process_native_session_finalize` arq job, or
    `200` with the outcome (`finalized` + record, or `failed` + constant code). `GET` on the
@@ -279,7 +299,10 @@ Flow, all under the same verified-employee personal-token authorization:
    resumes with a finalize request instead of re-uploading. A retry of a snapshot whose
    upload is still `pending` (not every artifact verified) resumes that upload: the same
    `upload_id`, the data key unwrapped from its stored wrapped key, the same per-artifact
-   entries and a refreshed 24 h TTL, so the client re-uploads and completes it. Only an
+   entries and a refreshed 24 h TTL (never past 3 days after the upload was created, so
+   an upload that is resumed forever and never completes still expires and frees its slot;
+   one within an hour of that ceiling is expired to cleanup instead and a fresh upload is
+   started), so the client re-uploads and completes it. Only an
    upload of the same owner, snapshot and artifact manifest (same order) is resumed, under
    the owner's advisory lock; if the API's root key cannot unwrap the stored key, that
    upload is expired to cleanup and a fresh one starts. One owner holds at most 16
@@ -289,7 +312,34 @@ Flow, all under the same verified-employee personal-token authorization:
    `native_session.artifact_verify_failed` (finalize reads: `native_session.finalize_object_read_failed`)
    with only the exception type and S3 error code. The CLI's `upload_failed` line names
    the constant error code, the server's when it sent one (for example
-   `upload_failed (object_storage_unavailable)`).
+   `upload_failed (object_storage_unavailable)`). A watcher prints no per-session lines;
+   instead it prints `upload_failed summary: <code>=<count> ...` to stderr, counts by
+   constant code only, at most once every 5 minutes (counts accumulate in between) and at
+   most 8 codes (the rest folded into `other`).
+
+**Rate limits.** Every `/api/employee/sessions` route (v1 and v2: upload, list, show,
+resolve paging, pull, prepare, download) spends a per-employee bucket of its own,
+`EMPLOYEE_SESSIONS_RATE_LIMIT_PER_MINUTE` (default 1200 per 60 s), not the shared 100/60 s
+API bucket the same personal token spends on telemetry uploads. A version-two upload is
+2N + 3 calls or more (N artifacts, plus finalize polls) and a backfill publishes sessions
+back to back, so the shared bucket throttled about 40% of a production backfill. Its 429
+says `{"detail": {"code": "rate_limited", ...}}` and, like every API limiter's 429, carries
+`Retry-After` (whole seconds until the caller's sliding window frees a slot). The CLI treats
+a 429 that is not `upload_quota_exceeded` as "repeat this exact call later" (the limiter
+refuses before any handler runs): each wait honors `Retry-After` (at least 1 s, plus up to
+1 s of jitter) or backs off exponentially with jitter, no wait exceeds 60 s, a call stops
+before its waits pass 180 s and an upload or pull before all of its waits pass 600 s. After
+that the session fails for this run (a watcher retries it next poll) and is not retried
+again inside the run. The 600 s spans every attempt the publisher makes for one snapshot
+(it repeats transient failures up to 3 times), and finalize's throttled waits also count
+against its deadline: a throttled wait or poll that would pass it ends in
+`finalize_timeout`. `upload_quota_exceeded` is never retried within a run: only finished
+or expired uploads free a slot. Inside that bucket the two costly upload calls also spend
+smaller per-employee buckets: `POST .../v2/uploads` (once per session)
+`EMPLOYEE_SESSIONS_BEGIN_RATE_LIMIT_PER_MINUTE` (default 120 per 60 s) and
+`.../artifacts/<i>/complete` (once per artifact, streams and verifies the object)
+`EMPLOYEE_SESSIONS_COMPLETE_RATE_LIMIT_PER_MINUTE` (default 600 per 60 s), with the same
+429 shape.
 4. `POST .../v2/<record>/pull` is the audited pull: inline rows return the snapshot as before;
    object rows return the manifest and data key. `.../v2/<record>/artifacts/<i>/download`
    returns a 5-minute presigned GET, only to an actor with their own audited `pull` of
@@ -668,7 +718,10 @@ confirmation** before launch/open. Native argv are exactly:
 The Codex flags are the recipient policy described above; any other Codex argv, including a
 bare `codex`, is refused.
 Only absolute isolated-state-directory overrides `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GROK_HOME`
-are permitted, never credentials or permission-bypass flags. Own-provider account setup must
+are permitted, never credentials or permission-bypass flags. The restore creates the native
+root exclusively and refuses a parent directory that is not owned by the recipient or is
+group/world writable, with its own code `unsafe_native_root_parent`; the CLI names the
+directory to fix (`chmod 700 <parent>`). Own-provider account setup must
 not be silently copied from the source or assumed to follow a home-directory override.
 
 ```json

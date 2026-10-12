@@ -123,7 +123,7 @@ def test_real_local_upload_and_acknowledged_repeat_are_healthy(
     api = Mock(spec=SessionClient)
     uploads = []
     # Version-two capture deletes each spool after upload; materialize during the call.
-    api.upload_snapshot.side_effect = lambda spooled: uploads.append(spooled.to_inline())
+    api.upload_snapshot.side_effect = lambda spooled, **_: uploads.append(spooled.to_inline())
     publisher = NativePublisher(api, reuse_signatures=watch)
     assert poll(publisher, watch=watch) == {"uploaded": 1, "skipped": 0, "failed": 0}
     api.upload_snapshot.assert_called_once()

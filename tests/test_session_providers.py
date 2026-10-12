@@ -626,6 +626,30 @@ def test_native_destination_never_overwrites(
     )
 
 
+@pytest.mark.parametrize("mode", [0o770, 0o757, 0o777])
+def test_writable_native_root_parent_has_its_own_code(
+    mode: int, repository: tuple[Path, GitBinding], tmp_path: Path
+) -> None:
+    """A group/world-writable parent is refused (unchanged check) with a code that says
+    so, not unsafe_path's "Native artifact path is not permitted." that misled operators."""
+    repo, binding = repository
+    parent = tmp_path / "shared"
+    parent.mkdir()
+    parent.chmod(mode)
+    destination = parent / "claude-home"
+    try:
+        with pytest.raises(SnapshotError) as caught:
+            import_native_snapshot(snapshot("claude", binding), repo, destination)
+        assert caught.value.code == "unsafe_native_root_parent"
+        assert "owned by you and not group/world writable" in caught.value.message
+        assert "chmod 700" in caught.value.message
+        assert not destination.exists()
+    finally:
+        parent.chmod(0o700)
+    # The fix the message names is enough.
+    assert import_native_snapshot(snapshot("claude", binding), repo, destination).mode == "fork"
+
+
 def test_default_native_destinations_are_exclusive(repository: tuple[Path, GitBinding]) -> None:
     repo, binding = repository
     value = snapshot("claude", binding)

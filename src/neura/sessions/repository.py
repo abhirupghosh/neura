@@ -53,6 +53,15 @@ class EmployeeSessionWireError(Exception):
 # are never resumed and age out the same way.
 KEY_RELEASE_CODE = "encryption_unavailable"
 KEY_HOLD_DAYS = 14
+# A resumed pending upload's TTL is refreshed, but never past this age: an upload a
+# client keeps resuming and never completes (an artifact that always fails to verify)
+# still expires, frees its live-upload slot and is reclaimed by cleanup. The next
+# begin of that snapshot then starts a fresh upload.
+MAX_RESUMED_UPLOAD_AGE_SECONDS = 3 * 24 * 60 * 60
+# A resume that would hand back less than this before that ceiling is not worth it (a
+# large upload could not finish in time): the old upload is expired to cleanup and a
+# fresh one is started instead.
+MIN_RESUMED_UPLOAD_REMAINING_SECONDS = 60 * 60
 # IS NOT DISTINCT FROM, not "=": a NULL finalize_error must make this FALSE, never NULL
 # (NOT NULL would silently drop every unrelated row from a cleanup batch). All values
 # are code constants, never input.
@@ -442,9 +451,12 @@ class EmployeeSessionRepository(BaseRepository):
 
         With ``resume``, a live ``pending`` upload of the same owner, snapshot and
         artifact manifest (same order: indexes bind object keys and ciphertext) is
-        handed back with a refreshed TTL, its stored wrapped key and manifest, and is
-        never counted against the live-upload cap: a client retrying after failed
-        artifact uploads finishes the upload it already holds. Uploads held for a
+        handed back with a refreshed TTL (capped at MAX_RESUMED_UPLOAD_AGE_SECONDS
+        after it was created, and never shortened; one within
+        MIN_RESUMED_UPLOAD_REMAINING_SECONDS of that ceiling is expired instead and a
+        fresh upload is created), its stored wrapped key and
+        manifest, and is never counted against the live-upload cap: a client retrying
+        after failed artifact uploads finishes the upload it already holds. Uploads held for a
         worker key problem are fully verified and resume through finalize instead.
         Everything runs under the owner's advisory lock, so concurrent begins of one
         snapshot get the same upload and the cap stays exact.
@@ -458,21 +470,48 @@ class EmployeeSessionRepository(BaseRepository):
             )
             if resume:
                 await cursor.execute(
-                    "SELECT id, wrapped_data_key, artifact_manifest "
+                    "SELECT id, wrapped_data_key, artifact_manifest, "
+                    "created_at + make_interval(secs => %s) "
+                    "<= CURRENT_TIMESTAMP + make_interval(secs => %s) AS near_ceiling "
                     "FROM employee_session_uploads WHERE owner_user_id = %s "
                     "AND snapshot_id = %s AND status = 'pending' "
                     "AND expires_at > CURRENT_TIMESTAMP AND artifact_manifest = %s::jsonb "
                     f"AND NOT {_KEY_RELEASED_ROW} "
                     "ORDER BY created_at DESC LIMIT 1 FOR UPDATE",
-                    (actor_user_id, snapshot_id, json.dumps(artifacts)),
+                    (
+                        MAX_RESUMED_UPLOAD_AGE_SECONDS,
+                        MIN_RESUMED_UPLOAD_REMAINING_SECONDS,
+                        actor_user_id,
+                        snapshot_id,
+                        json.dumps(artifacts),
+                    ),
                 )
                 found = await cursor.fetchone()
+                if found is not None and found["near_ceiling"]:
+                    # Too close to its age ceiling to finish: expire it now (it stops
+                    # holding a live-upload slot; cleanup reclaims its objects) and
+                    # create a fresh upload below.
+                    await cursor.execute(
+                        "UPDATE employee_session_uploads SET expires_at = "
+                        "LEAST(expires_at, CURRENT_TIMESTAMP) "
+                        "WHERE id = %s AND owner_user_id = %s AND status = 'pending'",
+                        (found["id"], actor_user_id),
+                    )
+                    found = None
                 if found is not None:
+                    # Extend to now + TTL, but not past the age ceiling; GREATEST keeps
+                    # a later expiry already on the row (never shortened by a resume).
                     await cursor.execute(
                         "UPDATE employee_session_uploads SET expires_at = GREATEST(expires_at, "
-                        "CURRENT_TIMESTAMP + make_interval(secs => %s)) "
+                        "LEAST(CURRENT_TIMESTAMP + make_interval(secs => %s), "
+                        "created_at + make_interval(secs => %s))) "
                         "WHERE id = %s AND owner_user_id = %s RETURNING expires_at",
-                        (ttl_seconds, found["id"], actor_user_id),
+                        (
+                            ttl_seconds,
+                            MAX_RESUMED_UPLOAD_AGE_SECONDS,
+                            found["id"],
+                            actor_user_id,
+                        ),
                     )
                     return BegunUpload(
                         id=found["id"],

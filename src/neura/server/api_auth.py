@@ -5,12 +5,19 @@ Provides:
 - api_auth_dependency — FastAPI Depends() callable for protected routes
 - RateLimiter — per-key sliding-window rate limiter (Redis or in-memory fallback)
 - rate_limit_dependency — FastAPI Depends() callable that enforces per-token limits
+- employee_sessions_rate_limit_dependency — the same, on its own bucket for the
+  employee native-session routes, plus per-route sub-limits for the costly v2
+  upload calls (begin and complete)
+
+Every 429 from these limiters carries ``Retry-After``: whole seconds until the
+caller's sliding window frees a slot.
 """
 
 from __future__ import annotations
 
 import asyncio
 import hmac
+import math
 import time
 from collections import defaultdict
 from datetime import UTC, datetime
@@ -509,6 +516,18 @@ class RateLimiter:
         self._hits[key].append(now)
         return True
 
+    def retry_after(self, key: str) -> int:
+        """Whole seconds until *key* may make another request (0 when it may now).
+
+        Read-only: the oldest hit that has to leave the window for a slot to free
+        decides it, rounded up so a client that waits exactly this long is allowed.
+        """
+        hits = self._hits.get(key)
+        if not hits or len(hits) < self.max_requests:
+            return 0
+        frees_at = hits[len(hits) - self.max_requests] + self.window_seconds
+        return max(1, math.ceil(frees_at - time.monotonic()))
+
     def reset(self, key: str | None = None) -> None:
         """Reset counters.  If *key* is None, reset all keys."""
         if key is None:
@@ -534,6 +553,22 @@ _telemetry_read_rate_limiter = RateLimiter(max_requests=500, window_seconds=60)
 _media_rate_limiter = RateLimiter(max_requests=2000, window_seconds=60)
 
 
+# The employee native-session routes (/api/employee/sessions/*, v1 and v2) get their
+# own per-employee bucket, sized by Settings.EMPLOYEE_SESSIONS_RATE_LIMIT_PER_MINUTE
+# and built on first use. One object-transport upload is 2N + 3 calls or more, so a
+# backfill emptied the shared 100/60s bucket that the same personal token also
+# spends on telemetry uploads.
+_employee_sessions_rate_limiter: RateLimiter | None = None
+# Per-employee sub-limits inside that bucket, keyed by the route (endpoint) name, each
+# sized by its Settings value and built on first use. Every request still spends the
+# main session bucket first.
+_EMPLOYEE_SESSIONS_ROUTE_LIMITS = {
+    "begin_object_upload": "EMPLOYEE_SESSIONS_BEGIN_RATE_LIMIT_PER_MINUTE",
+    "complete_object_upload": "EMPLOYEE_SESSIONS_COMPLETE_RATE_LIMIT_PER_MINUTE",
+}
+_employee_sessions_route_limiters: dict[str, RateLimiter] = {}
+
+
 def get_rate_limiter() -> RateLimiter:
     """Return the module-level strict RateLimiter singleton (100/60s)."""
     return _rate_limiter
@@ -547,6 +582,33 @@ def get_read_rate_limiter() -> RateLimiter:
 def get_media_rate_limiter() -> RateLimiter:
     """Return the evidence-media RateLimiter singleton (2000/60s)."""
     return _media_rate_limiter
+
+
+def get_employee_sessions_rate_limiter() -> RateLimiter:
+    """Return the employee native-session RateLimiter singleton (Settings-sized, per 60s)."""
+    global _employee_sessions_rate_limiter
+    if _employee_sessions_rate_limiter is None:
+        from neura.config import get_settings
+
+        _employee_sessions_rate_limiter = RateLimiter(
+            max_requests=get_settings().EMPLOYEE_SESSIONS_RATE_LIMIT_PER_MINUTE,
+            window_seconds=60,
+        )
+    return _employee_sessions_rate_limiter
+
+
+def get_employee_sessions_route_limiter(route_name: str) -> RateLimiter | None:
+    """The sub-limiter of one employee native-session route, None if it has none."""
+    setting = _EMPLOYEE_SESSIONS_ROUTE_LIMITS.get(route_name)
+    if setting is None:
+        return None
+    limiter = _employee_sessions_route_limiters.get(route_name)
+    if limiter is None:
+        from neura.config import get_settings
+
+        limiter = RateLimiter(max_requests=getattr(get_settings(), setting), window_seconds=60)
+        _employee_sessions_route_limiters[route_name] = limiter
+    return limiter
 
 
 def _rate_limit_key(request: Request, token: str) -> str:
@@ -565,6 +627,23 @@ def _rate_limit_key(request: Request, token: str) -> str:
     return token if token else (request.client.host if request.client else "unknown")
 
 
+def _enforce(
+    limiter: RateLimiter,
+    key: str,
+    event: str,
+    *,
+    detail: str | dict[str, str] = "Rate limit exceeded",
+) -> None:
+    """Admit one request for *key* or raise 429 with ``Retry-After`` (whole seconds)."""
+    if not limiter.is_allowed(key):
+        logger.warning(event, key=key[:8] if len(key) >= 8 else "***")
+        raise HTTPException(
+            status_code=429,
+            detail=detail,
+            headers={"Retry-After": str(max(1, limiter.retry_after(key)))},
+        )
+
+
 async def rate_limit_dependency(
     request: Request,
     token: str = Depends(api_auth_dependency),
@@ -576,11 +655,7 @@ async def rate_limit_dependency(
     Raises:
         HTTPException 429: When the rate limit is exceeded.
     """
-    limiter = get_rate_limiter()
-    key = _rate_limit_key(request, token)
-    if not limiter.is_allowed(key):
-        logger.warning("api.rate_limited", key=key[:8] if len(key) >= 8 else "***")
-        raise HTTPException(status_code=429, detail="Rate limit exceeded")
+    _enforce(get_rate_limiter(), _rate_limit_key(request, token), "api.rate_limited")
     return token
 
 
@@ -601,11 +676,7 @@ async def read_rate_limit_dependency(
     Raises:
         HTTPException 429: When the relaxed limit is exceeded.
     """
-    limiter = get_read_rate_limiter()
-    key = _rate_limit_key(request, token)
-    if not limiter.is_allowed(key):
-        logger.warning("api.read_rate_limited", key=key[:8] if len(key) >= 8 else "***")
-        raise HTTPException(status_code=429, detail="Rate limit exceeded")
+    _enforce(get_read_rate_limiter(), _rate_limit_key(request, token), "api.read_rate_limited")
     return token
 
 
@@ -614,9 +685,34 @@ async def media_rate_limit_dependency(
     token: str = Depends(api_auth_dependency),
 ) -> str:
     """Auth + a high Range-GET budget for ``GET /api/evidence/{id}/media``."""
-    limiter = get_media_rate_limiter()
+    _enforce(get_media_rate_limiter(), _rate_limit_key(request, token), "api.media_rate_limited")
+    return token
+
+
+async def employee_sessions_rate_limit_dependency(
+    request: Request,
+    token: str = Depends(api_auth_dependency),
+) -> str:
+    """Auth + the employee native-session bucket, separate from the shared limiter.
+
+    Authentication is exactly ``api_auth_dependency`` (the routes still require a
+    verified personal employee token in their own ``_actor`` dependency). The 429
+    carries a constant ``detail.code`` (``rate_limited``) so a client can tell it from
+    the route's own 429 ``upload_quota_exceeded``, plus ``Retry-After``.
+    """
     key = _rate_limit_key(request, token)
-    if not limiter.is_allowed(key):
-        logger.warning("api.media_rate_limited", key=key[:8] if len(key) >= 8 else "***")
-        raise HTTPException(status_code=429, detail="Rate limit exceeded")
+    detail = {"code": "rate_limited", "message": "Rate limit exceeded"}
+    _enforce(
+        get_employee_sessions_rate_limiter(),
+        key,
+        "api.employee_sessions_rate_limited",
+        detail=detail,
+    )
+    # Costly v2 upload calls also spend their own, smaller per-employee bucket (same
+    # 429 shape, so the CLI waits it out like any other throttling).
+    scope = getattr(request, "scope", None)
+    route = scope.get("route") if isinstance(scope, dict) else None
+    route_limiter = get_employee_sessions_route_limiter(getattr(route, "name", None) or "")
+    if route_limiter is not None:
+        _enforce(route_limiter, key, "api.employee_sessions_route_rate_limited", detail=detail)
     return token

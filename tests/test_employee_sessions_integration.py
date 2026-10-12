@@ -810,6 +810,96 @@ async def test_begin_upload_never_resumes_a_key_held_or_finalizing_upload(server
     assert (key_held.resumed, key_held.id) == (True, finalizing.id)
 
 
+async def test_resumed_upload_never_lives_past_its_age_ceiling(server):
+    """A pending upload resumed forever (an artifact that never verifies) must still
+    expire: each resume extends it to now + TTL, but never past created_at + 3 days,
+    never shortens it; within an hour of that ceiling, and once it lapses, the next
+    begin starts a fresh upload instead."""
+    from neura.sessions.repository import (
+        MAX_RESUMED_UPLOAD_AGE_SECONDS,
+        MIN_RESUMED_UPLOAD_REMAINING_SECONDS,
+        EmployeeSessionRepository,
+    )
+
+    assert MAX_RESUMED_UPLOAD_AGE_SECONDS == 3 * 24 * 60 * 60
+    assert MIN_RESUMED_UPLOAD_REMAINING_SECONDS == 60 * 60
+    repo = EmployeeSessionRepository(server.pool)
+    owner = server.actors[0]
+    artifacts = [{"path": "projects/p/x0.jsonl", "sha256": "a" * 64, "size_bytes": 1}]
+
+    async def begin():
+        return await repo.begin_upload(
+            owner,
+            snapshot_id="7" * 64,
+            metadata=snapshot().metadata(),
+            repository_identity="github.com/example/sample",
+            artifacts=artifacts,
+            wrapped_data_key=b"fresh-key",
+            ttl_seconds=24 * 60 * 60,
+            domain="abhirupghosh.com",
+        )
+
+    async def age(upload_id, created_ago_hours: float, expires_in_seconds: int) -> None:
+        await server.pool.execute(
+            "UPDATE employee_session_uploads SET "
+            "created_at = CURRENT_TIMESTAMP - make_interval(secs => %s), "
+            "expires_at = CURRENT_TIMESTAMP + make_interval(secs => %s) WHERE id = %s",
+            (created_ago_hours * 3600, expires_in_seconds, upload_id),
+        )
+
+    async def expiry(upload_id):
+        rows = await server.pool.execute(
+            "SELECT expires_at, created_at, "
+            "EXTRACT(EPOCH FROM expires_at - created_at) AS lifetime, "
+            "EXTRACT(EPOCH FROM expires_at - CURRENT_TIMESTAMP) AS remaining "
+            "FROM employee_session_uploads WHERE id = %s",
+            (upload_id,),
+        )
+        return rows[0]
+
+    first = await begin()
+    assert first.resumed is False
+
+    # Young upload: a resume still grants the full TTL.
+    await age(first.id, 1, 60)
+    assert (await begin()).id == first.id
+    assert (await expiry(first.id))["remaining"] > 23.9 * 3600
+
+    # 2.5 days old: now + 24 h would pass the ceiling, so it stops at created + 3 days.
+    await age(first.id, 60, 60)
+    resumed = await begin()
+    assert (resumed.resumed, resumed.id) == (True, first.id)
+    row = await expiry(first.id)
+    assert row["lifetime"] == MAX_RESUMED_UPLOAD_AGE_SECONDS
+    assert resumed.expires_at == row["expires_at"]
+    assert 11.9 * 3600 < row["remaining"] < 12.1 * 3600
+
+    async def live() -> int:
+        rows = await server.pool.execute(
+            "SELECT count(*) AS n FROM employee_session_uploads WHERE owner_user_id = %s "
+            "AND status IN ('pending', 'finalizing') AND expires_at > CURRENT_TIMESTAMP",
+            (owner,),
+        )
+        return rows[0]["n"]
+
+    # Within an hour of the ceiling (here 30 minutes, though the row itself would live
+    # for hours): too late to finish a large upload, so it is expired to cleanup and a
+    # fresh upload is started instead of a resume.
+    await age(first.id, 71.5, 6 * 3600)
+    fresh = await begin()
+    assert fresh.resumed is False and fresh.id != first.id
+    assert (await expiry(first.id))["remaining"] <= 0
+    assert await live() == 1
+    # The fresh upload is the one later begins resume.
+    assert (await begin()).id == fresh.id
+
+    # Once one lapses it is never resumed and no longer holds a live-upload slot.
+    await age(fresh.id, 96, -1)
+    newest = await begin()
+    assert newest.resumed is False and newest.id not in {first.id, fresh.id}
+    assert await live() == 1
+
+
 async def test_object_upload_retry_resumes_through_the_real_routes(server):
     """Production 2026-10-11 shape: complete failed, the CLI re-POSTed the manifest."""
     from neura.sessions.security import manifest_of

@@ -123,6 +123,12 @@ _MESSAGES = {
     "incomplete_snapshot": "Session snapshot is incomplete.",
     "unsupported_schema": "Unsupported native provider schema.",
     "unsafe_path": "Native artifact path is not permitted.",
+    # Local only (never from the server): the restore refuses a native root whose parent
+    # another user could rename or replace. The CLI substitutes the real path.
+    "unsafe_native_root_parent": (
+        "The native root's parent directory must be owned by you and not group/world "
+        "writable (chmod 700 <parent>)."
+    ),
     "unsafe_state": "Native state contains execution policy or workspace backup data.",
     # Retained for wire compatibility with deployed clients; content is no longer scanned.
     "secret_detected": "Session state contains credentials and cannot be transferred.",

@@ -365,6 +365,20 @@ class Settings(BaseSettings):
     # Version-two finalize runs as an arq worker job (the worker then needs
     # SESSION_STATE_ENCRYPTION_KEY and R2 credentials); False finishes it in-request.
     SESSION_FINALIZE_ASYNC: bool = True
+    # Per-employee requests per 60 s on /api/employee/sessions/* (v1 and v2), a bucket
+    # separate from the shared 100/60 s API limiter. One object-transport upload is
+    # 2N + 3 calls or more (N artifacts, plus finalize polls), and a backfill publishes
+    # sessions back to back, so the shared bucket throttled it (and starved the
+    # telemetry daemon on the same token). 1200 is about 20 req/s per employee.
+    EMPLOYEE_SESSIONS_RATE_LIMIT_PER_MINUTE: int = Field(default=1200, ge=1)
+    # Per-employee sub-limits inside that bucket for the two v2 upload calls that cost
+    # the server most. ``begin`` (POST /v2/uploads) parses and validates a manifest of
+    # up to 2048 artifacts and is needed once per session, so 120/60 s still carries a
+    # backfill of 2 sessions a second. ``complete`` streams and verifies a whole object
+    # (up to 64 MiB) and is needed once per artifact: production backfills ran about
+    # 170/min, so 600/60 s keeps 3x headroom while bounding verification work.
+    EMPLOYEE_SESSIONS_BEGIN_RATE_LIMIT_PER_MINUTE: int = Field(default=120, ge=1)
+    EMPLOYEE_SESSIONS_COMPLETE_RATE_LIMIT_PER_MINUTE: int = Field(default=600, ge=1)
 
     # Devin
     DEVIN_TOKEN_ENCRYPTION_KEY: str = ""  # Fernet key for encrypting Devin API keys

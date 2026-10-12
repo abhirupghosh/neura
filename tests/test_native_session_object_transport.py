@@ -812,6 +812,48 @@ def test_failed_verify_is_logged_and_the_retry_completes_the_same_upload(
     assert upload_id in repo.resumed  # type: ignore[attr-defined]
 
 
+def test_throttled_upload_waits_out_the_limiter_and_completes_one_upload(
+    service, tmp_path: Path, monkeypatch
+) -> None:
+    """Production 2026-10-11 backfill: every call of an upload can meet the API's rate
+    limiter (429 + Retry-After, before any handler runs). The CLI waits it out per call
+    and finishes the same upload instead of reporting upload_failed."""
+    sleeps: list[float] = []
+    monkeypatch.setattr(client_module.time, "sleep", sleeps.append)
+    monkeypatch.setattr(client_module, "random", SimpleNamespace(uniform=lambda low, high: low))
+    files = big_files()
+    inner, seen = http_bridge(service, OWNER)
+    refused: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        key = f"{request.method} {request.url.path}"
+        # The limiter refuses the first two attempts of every API call.
+        if request.url.host != "objects.example.test" and refused.count(key) < 2:
+            refused.append(key)
+            return httpx.Response(
+                429,
+                headers={"Retry-After": "20", "Neura-Session-Wire": "2"},
+                json={"detail": {"code": "rate_limited", "message": "Rate limit exceeded"}},
+            )
+        return inner.handle_request(request)
+
+    with (
+        spool(tmp_path, files) as spooled,
+        client_module.SessionClient(transport=httpx.MockTransport(handler)) as api,
+    ):
+        record = api.upload_snapshot(spooled)
+    assert record.snapshot_id == owned_manifest_id(OWNER, manifest_for(files))
+    repo = service.repo
+    assert len(repo.uploads) == 1  # type: ignore[attr-defined]
+    statuses = {row["status"] for row in repo.uploads.values()}  # type: ignore[attr-defined]
+    assert statuses == {"finalized"}
+    assert refused and set(sleeps) == {20.0}
+    assert len(sleeps) == len(refused)
+    # Every refused call was then admitted: the bridge saw each one after its waits.
+    admitted = {entry.replace("api.neura.abhirupghosh.com", "", 1) for entry in seen}
+    assert set(refused) <= admitted
+
+
 async def test_storage_error_log_names_only_the_type_and_s3_code(service, caplog) -> None:
     class DeniedError(Exception):
         response = {"Error": {"Code": "AccessDenied", "Message": "https://secret.example/k"}}
@@ -1026,3 +1068,208 @@ def test_disk_files_refuses_unlisted_and_symlinked_paths(tmp_path: Path) -> None
         files["../secret.txt"]
     with pytest.raises(OSError):
         files["projects/link.jsonl"]
+
+
+# ---------------------------------------------------------------------------
+# complete: one verification per artifact, bounded and off the event loop
+# ---------------------------------------------------------------------------
+
+
+class GatedStore(FakeStore):
+    """Counts object streams and holds each one open until ``release`` is set."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.release = asyncio.Event()
+        self.streams: list[str] = []
+        self.active = 0
+        self.peak = 0
+
+    async def iter_object(self, key: str):
+        self.streams.append(key)
+        self.active += 1
+        self.peak = max(self.peak, self.active)
+        try:
+            await self.release.wait()
+            async for piece in super().iter_object(key):
+                yield piece
+        finally:
+            self.active -= 1
+
+
+async def _stage_objects(service: EmployeeSessionService, files: dict[str, bytes]) -> str:
+    """begin_upload and store each client-encrypted object, without completing any."""
+    from neura.sessions.object_store import artifact_key
+
+    manifest = manifest_for(files)
+    started = await service.begin_upload(OWNER, manifest.model_dump(mode="json"))
+    upload_id, key = started["upload_id"], envelope.decode_data_key(started["data_key"])
+    store: FakeStore = service.object_store  # type: ignore[assignment]
+    for index, ref in enumerate(manifest.artifacts):
+        data = files[ref.path]
+        store.objects[artifact_key(OWNER, upload_id, index)] = b"".join(
+            envelope.encrypt_stream(
+                io.BytesIO(data),
+                len(data),
+                data_key=key,
+                upload_id=upload_id,
+                index=index,
+                path=ref.path,
+            )
+        )
+    return upload_id
+
+
+async def _until(condition, *, spins: int = 200) -> None:
+    for _ in range(spins):
+        if condition():
+            return
+        await asyncio.sleep(0)
+    raise AssertionError("condition never held")
+
+
+async def test_concurrent_duplicate_completes_run_exactly_one_verification(service) -> None:
+    """Adversarial review P2a: a flood of completes for one staged object must not
+    stream and decrypt it once per request."""
+    store = GatedStore()
+    service.object_store = store  # type: ignore[assignment]
+    marks: list[int] = []
+    mark = service.repo.mark_artifact_verified
+
+    async def counting_mark(actor, upload_id, index, *, domain):
+        marks.append(index)
+        await mark(actor, upload_id, index, domain=domain)
+
+    service.repo.mark_artifact_verified = counting_mark  # type: ignore[method-assign]
+    token = as_actor(OWNER)
+    try:
+        upload_id = await _stage_objects(service, {PRIMARY: primary_bytes()})
+        calls = [
+            asyncio.create_task(service.complete_artifact(OWNER, upload_id, 0)) for _ in range(25)
+        ]
+        await _until(lambda: store.streams)
+        for _ in range(20):
+            await asyncio.sleep(0)
+        assert len(store.streams) == 1  # the other 24 wait on the artifact's lock
+        store.release.set()
+        results = await asyncio.gather(*calls)
+        assert results == [{"index": 0, "verified": True}] * 25
+        assert len(store.streams) == 1 and marks == [0]
+        assert len(service._verify_locks) == 0  # no lock outlives its waiters
+        # Already verified: answered without touching storage.
+        assert await service.complete_artifact(OWNER, upload_id, 0) == {
+            "index": 0,
+            "verified": True,
+        }
+        assert len(store.streams) == 1
+    finally:
+        current_scope_var.reset(token)
+
+
+async def test_a_failed_verification_lets_the_waiting_duplicate_verify_again(service) -> None:
+    """The lock serializes, it does not cache a failure: after a mismatch deletes the
+    object, a waiting duplicate re-reads the upload and verifies whatever is there."""
+    store = GatedStore()
+    service.object_store = store  # type: ignore[assignment]
+    token = as_actor(OWNER)
+    try:
+        upload_id = await _stage_objects(service, {PRIMARY: primary_bytes()})
+        key = next(iter(store.objects))
+        good = store.objects[key]
+        store.objects[key] = good[:-1] + bytes([good[-1] ^ 1])
+        first = asyncio.create_task(service.complete_artifact(OWNER, upload_id, 0))
+        await _until(lambda: store.streams)
+        second = asyncio.create_task(service.complete_artifact(OWNER, upload_id, 0))
+        for _ in range(10):
+            await asyncio.sleep(0)
+        store.release.set()
+        with pytest.raises(SnapshotError) as caught:
+            await first
+        assert caught.value.code == "integrity_mismatch"
+        with pytest.raises(SessionServiceError) as missing:
+            await second  # the tampered object was deleted: re-upload needed
+        assert missing.value.code == "upload_incomplete"
+        assert len(store.streams) == 2 and store.deleted == [key]
+        store.objects[key] = good
+        assert (await service.complete_artifact(OWNER, upload_id, 0))["verified"] is True
+    finally:
+        current_scope_var.reset(token)
+
+
+async def test_concurrent_verifications_are_bounded_per_process(service) -> None:
+    from neura.sessions import service as service_module
+
+    store = GatedStore()
+    service.object_store = store  # type: ignore[assignment]
+    files = {PRIMARY: primary_bytes(), **{tool_result(i): b"x%d" % i for i in range(9)}}
+    token = as_actor(OWNER)
+    try:
+        upload_id = await _stage_objects(service, files)
+        calls = [
+            asyncio.create_task(service.complete_artifact(OWNER, upload_id, index))
+            for index in range(len(files))
+        ]
+        await _until(lambda: store.active == service_module.VERIFY_SLOTS)
+        for _ in range(20):
+            await asyncio.sleep(0)
+        assert store.active == service_module.VERIFY_SLOTS == 4
+        store.release.set()
+        assert all(result["verified"] for result in await asyncio.gather(*calls))
+        assert store.peak == service_module.VERIFY_SLOTS
+        assert len(store.streams) == len(files)
+    finally:
+        current_scope_var.reset(token)
+
+
+async def test_decrypt_and_hash_run_on_the_verify_threads(service, monkeypatch) -> None:
+    import threading
+
+    from neura.sessions import service as service_module
+
+    threads: list[str] = []
+    batch, finish = service_module._decrypt_batch, service_module._finish_decrypt
+
+    def record_batch(decryptor, data):
+        threads.append(threading.current_thread().name)
+        return batch(decryptor, data)
+
+    def record_finish(decryptor, data, sha256):
+        threads.append(threading.current_thread().name)
+        return finish(decryptor, data, sha256)
+
+    monkeypatch.setattr(service_module, "_decrypt_batch", record_batch)
+    monkeypatch.setattr(service_module, "_finish_decrypt", record_finish)
+    big = primary_bytes() + b"y" * (3 * envelope.CHUNK_BYTES)
+    token = as_actor(OWNER)
+    try:
+        upload_id = await _stage_objects(service, {PRIMARY: big})
+        assert (await service.complete_artifact(OWNER, upload_id, 0))["verified"] is True
+    finally:
+        current_scope_var.reset(token)
+    # Several >= 1 MiB batches plus the finish, none on the event loop's thread.
+    assert len(threads) >= 3
+    assert all(name.startswith("neura-native-verify") for name in threads)
+
+
+async def test_begin_upload_validates_the_manifest_off_the_event_loop(service, monkeypatch):
+    import threading
+
+    from neura.sessions import service as service_module
+
+    threads: list[str] = []
+    prepare = service_module._prepare_manifest
+
+    def recording(actor, manifest):
+        threads.append(threading.current_thread().name)
+        return prepare(actor, manifest)
+
+    monkeypatch.setattr(service_module, "_prepare_manifest", recording)
+    token = as_actor(OWNER)
+    try:
+        started = await service.begin_upload(
+            OWNER, manifest_for({PRIMARY: primary_bytes()}).model_dump(mode="json")
+        )
+    finally:
+        current_scope_var.reset(token)
+    assert started["status"] == "pending"
+    assert threads and threads[0] != threading.main_thread().name

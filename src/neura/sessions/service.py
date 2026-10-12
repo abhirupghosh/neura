@@ -12,9 +12,10 @@ import base64
 import hashlib
 import json
 import logging
-from collections.abc import Awaitable, Callable, Mapping
+from collections import deque
+from collections.abc import AsyncIterator, Awaitable, Callable, Hashable, Mapping
 from concurrent.futures import Executor, ThreadPoolExecutor
-from contextlib import suppress
+from contextlib import asynccontextmanager, suppress
 from contextvars import copy_context
 from datetime import UTC, datetime
 from typing import Any
@@ -145,6 +146,67 @@ async def _run_snapshot_work[T](
     return await asyncio.shield(worker)
 
 
+# ``complete`` verification: at most VERIFY_SLOTS objects (each up to 64 MiB) are
+# streamed from storage at once per process, and their decrypt + hash runs on
+# VERIFY_THREADS dedicated threads, in pieces of at least VERIFY_BATCH_BYTES, never
+# on the event loop.
+VERIFY_SLOTS = 4
+VERIFY_THREADS = 2
+VERIFY_BATCH_BYTES = CHUNK_BYTES
+
+
+class _KeyedLocks:
+    """One asyncio.Lock per key, kept only while someone holds or waits on it."""
+
+    def __init__(self) -> None:
+        self._locks: dict[Hashable, tuple[asyncio.Lock, int]] = {}
+
+    def __len__(self) -> int:
+        return len(self._locks)
+
+    @asynccontextmanager
+    async def hold(self, key: Hashable) -> AsyncIterator[None]:
+        lock, users = self._locks.get(key, (None, 0))
+        if lock is None:
+            lock = asyncio.Lock()
+        self._locks[key] = (lock, users + 1)
+        try:
+            async with lock:
+                yield
+        finally:
+            lock, users = self._locks[key]
+            if users <= 1:
+                del self._locks[key]
+            else:
+                self._locks[key] = (lock, users - 1)
+
+
+def _decrypt_batch(decryptor: StreamDecryptor, data: bytes) -> None:
+    """Worker-thread body: authenticate, decrypt and hash one batch (drops plaintext)."""
+    deque(decryptor.feed(data), maxlen=0)
+
+
+def _finish_decrypt(decryptor: StreamDecryptor, data: bytes, sha256: str) -> None:
+    if data:
+        _decrypt_batch(decryptor, data)
+    decryptor.finish(sha256)
+
+
+def _prepare_manifest(actor: str, manifest: Mapping[str, Any]) -> dict[str, Any]:
+    """Worker-thread body of begin_upload: validate up to MAX_ARTIFACTS refs and bind
+    the owned snapshot ID (CPU work on a body of up to 4 MiB)."""
+    value = validate_manifest_shape(manifest)
+    if value.provider == "devin":
+        # Hosted references have no native bytes; they use the inline transport.
+        raise SnapshotError("invalid_snapshot")
+    return {
+        "snapshot_id": owned_manifest_id(actor, value),
+        "metadata": value.metadata(),
+        "repository_identity": (canonical_repo_identity(value.git.repo_url) if value.git else None),
+        "artifacts": [ref.model_dump(mode="json") for ref in value.artifacts],
+    }
+
+
 class SessionServiceError(ValueError):
     def __init__(self, code: str) -> None:
         self.code = code if code in _ERRORS else "invalid_filters"
@@ -241,6 +303,14 @@ class EmployeeSessionService:
         self._finalize_slots = asyncio.Semaphore(2)
         self._finalize_executor = ThreadPoolExecutor(
             max_workers=2, thread_name_prefix="neura-native-finalize"
+        )
+        # ``complete``: one verification per (upload, artifact) at a time (duplicates
+        # wait, then see it verified), a few objects streamed at once per process, and
+        # the decrypt + hash on its own threads so the event loop never runs it.
+        self._verify_locks = _KeyedLocks()
+        self._verify_slots = asyncio.Semaphore(VERIFY_SLOTS)
+        self._verify_executor = ThreadPoolExecutor(
+            max_workers=VERIFY_THREADS, thread_name_prefix="neura-native-verify"
         )
 
     async def _require_employee(self, actor_user_id: str) -> str:
@@ -487,11 +557,11 @@ class EmployeeSessionService:
     async def begin_upload(self, actor_user_id: str, manifest: Mapping[str, Any]) -> dict[str, Any]:
         actor = await self._require_employee(actor_user_id)
         self._require_store()
-        value = validate_manifest_shape(manifest)
-        if value.provider == "devin":
-            # Hosted references have no native bytes; they use the inline transport.
-            raise SnapshotError("invalid_snapshot")
-        snapshot_id = owned_manifest_id(actor, value)
+        # Up to 2048 refs: validated off the event loop, bounded like v1 snapshots.
+        prepared = await _run_snapshot_work(
+            lambda: _prepare_manifest(actor, manifest), self._snapshot_workers
+        )
+        snapshot_id = prepared["snapshot_id"]
         existing = await self.repo.find_snapshot(actor, snapshot_id)
         if existing is not None:
             return {"status": "exists", "record": existing}
@@ -507,7 +577,7 @@ class EmployeeSessionService:
             return {"status": "finalizing", "upload_id": str(inflight)}
         fresh_key = new_data_key()
         wrapped = wrap_data_key(fresh_key, key=self.encryption_key)
-        artifacts = [ref.model_dump(mode="json") for ref in value.artifacts]
+        artifacts = prepared["artifacts"]
         # A retry of the same snapshot resumes the owner's unfinished upload (same ID,
         # same data key) instead of opening another one against the live-upload cap.
         # One whose stored key this API cannot unwrap is expired to cleanup; the bound
@@ -517,10 +587,8 @@ class EmployeeSessionService:
                 begun = await self.repo.begin_upload(
                     actor,
                     snapshot_id=snapshot_id,
-                    metadata=value.metadata(),
-                    repository_identity=(
-                        canonical_repo_identity(value.git.repo_url) if value.git else None
-                    ),
+                    metadata=prepared["metadata"],
+                    repository_identity=prepared["repository_identity"],
                     artifacts=artifacts,
                     wrapped_data_key=wrapped,
                     ttl_seconds=UPLOAD_TTL_SECONDS,
@@ -598,9 +666,10 @@ class EmployeeSessionService:
         upload_id: str,
         index: int,
         artifact: Mapping[str, Any],
-        sink: Callable[[bytes], None] | None = None,
     ) -> None:
+        """Stream one object (I/O on the loop) and verify it on the verify threads."""
         store = self._require_store()
+        loop = asyncio.get_running_loop()
         decryptor = StreamDecryptor(
             data_key=data_key,
             upload_id=upload_id,
@@ -608,11 +677,16 @@ class EmployeeSessionService:
             path=artifact["path"],
             plaintext_size=int(artifact["size_bytes"]),
         )
+        pending = bytearray()
         try:
             async for piece in store.iter_object(key):
-                for chunk in decryptor.feed(piece):
-                    if sink is not None:
-                        sink(chunk)
+                pending.extend(piece)
+                if len(pending) >= VERIFY_BATCH_BYTES:
+                    batch = bytes(pending)
+                    pending.clear()
+                    await loop.run_in_executor(
+                        self._verify_executor, _decrypt_batch, decryptor, batch
+                    )
         except SnapshotError:
             raise
         except Exception as exc:
@@ -622,18 +696,36 @@ class EmployeeSessionService:
             # reader) was an anonymous 503 on every ``complete``.
             log_storage_failure("native_session.artifact_verify_failed", exc)
             raise SessionServiceError("object_storage_unavailable") from None
-        decryptor.finish(artifact["sha256"])
+        await loop.run_in_executor(
+            self._verify_executor, _finish_decrypt, decryptor, bytes(pending), artifact["sha256"]
+        )
 
     async def complete_artifact(
         self, actor_user_id: str, upload_id: str, index: int
     ) -> dict[str, Any]:
-        """Server-side hash verification of one uploaded ciphertext object (streamed)."""
+        """Server-side hash verification of one uploaded ciphertext object (streamed).
+
+        Concurrent completes of one artifact run a single verification: the others
+        wait for it and then find the artifact verified (or verify it themselves if
+        it failed). Verified artifacts are answered without touching storage.
+        """
         actor = await self._require_employee(actor_user_id)
         store = self._require_store()
         upload = await self._pending(actor, upload_id, index)
-        key = artifact_key(actor, upload.id, index)
         if index not in upload.verified:
-            data_key = unwrap_data_key(upload.wrapped_data_key, key=self.encryption_key)
+            async with self._verify_locks.hold((upload.id, index)):
+                # Re-read under the lock: a concurrent complete may have verified it.
+                upload = await self._pending(actor, upload_id, index)
+                if index not in upload.verified:
+                    await self._verify_artifact(actor, store, upload, index)
+        return {"index": index, "verified": True}
+
+    async def _verify_artifact(
+        self, actor: str, store: NativeObjectStore, upload: PendingUpload, index: int
+    ) -> None:
+        key = artifact_key(actor, upload.id, index)
+        data_key = unwrap_data_key(upload.wrapped_data_key, key=self.encryption_key)
+        async with self._verify_slots:
             try:
                 await self._decrypt_object(
                     key,
@@ -647,10 +739,7 @@ class EmployeeSessionService:
                 with suppress(Exception):
                     await store.delete(key)
                 raise SnapshotError("integrity_mismatch") from None
-            await self.repo.mark_artifact_verified(
-                actor, upload.id, index, domain=self.employee_domain
-            )
-        return {"index": index, "verified": True}
+        await self.repo.mark_artifact_verified(actor, upload.id, index, domain=self.employee_domain)
 
     @staticmethod
     def _finalize_payload(state: FinalizeState) -> dict[str, Any]:

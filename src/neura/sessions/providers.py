@@ -1082,7 +1082,7 @@ def _restore(
     try:
         info = os.fstat(parent)
         if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) & 0o022:
-            raise SnapshotError("unsafe_path")
+            raise SnapshotError("unsafe_native_root_parent")
         os.mkdir(destination.name, mode=0o700, dir_fd=parent)
         root = os.open(
             destination.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent

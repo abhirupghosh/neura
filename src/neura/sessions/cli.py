@@ -19,6 +19,7 @@ import contextlib
 import importlib
 import json
 import os
+import shlex
 import subprocess
 import sys
 import threading
@@ -350,13 +351,55 @@ def _constant_code(code: object) -> str | None:
     return code
 
 
-def _render_publication_notice(notice: Any, *, watch: bool) -> None:
+# A watcher prints no per-session notices, so upload failures are summarized instead:
+# one stderr line of counts by constant code, at most every WATCH_FAILURE_SUMMARY_SECONDS
+# (counts accumulate in between), showing at most WATCH_FAILURE_SUMMARY_CODES codes.
+WATCH_FAILURE_SUMMARY_SECONDS = 300.0
+WATCH_FAILURE_SUMMARY_CODES = 8
+_WATCH_FAILURE_TRACKED_CODES = 32
+
+
+class _WatchFailureSummary:
+    """Counts of upload-failure codes for a watcher: constant codes only, no content."""
+
+    def __init__(self) -> None:
+        self._counts: dict[str, int] = {}
+        self._last_emitted: float | None = None
+
+    def add(self, code: object) -> None:
+        label = _constant_code(code) or "unknown"
+        if label not in self._counts and len(self._counts) >= _WATCH_FAILURE_TRACKED_CODES:
+            label = "other"
+        self._counts[label] = min(self._counts.get(label, 0) + 1, 1_000_000)
+
+    def emit(self, now: float) -> None:
+        if not self._counts or (
+            self._last_emitted is not None
+            and now - self._last_emitted < WATCH_FAILURE_SUMMARY_SECONDS
+        ):
+            return
+        ranked = sorted(self._counts.items(), key=lambda item: (-item[1], item[0]))
+        shown = ranked[:WATCH_FAILURE_SUMMARY_CODES]
+        folded = sum(count for _, count in ranked[WATCH_FAILURE_SUMMARY_CODES:])
+        if folded:
+            shown.append(("other", folded))
+        counts = " ".join(f"{code}={count}" for code, count in shown)
+        print(f"upload_failed summary: {counts}; native bytes omitted.", file=sys.stderr)
+        self._counts.clear()
+        self._last_emitted = now
+
+
+def _render_publication_notice(
+    notice: Any, *, watch: bool, failures: _WatchFailureSummary | None = None
+) -> None:
     if isinstance(notice, ServerUpgradeRequiredNotice):
         # Only a watcher sees this notice (a one-shot run raises instead): say why once,
         # with the constant client message, and keep running for a later server upgrade.
         print(f"error: {notice.message}", file=sys.stderr)
         return
     if watch:
+        if isinstance(notice, UploadFailedNotice) and failures is not None:
+            failures.add(notice.code)
         return
     if isinstance(notice, CaptureGapNotice):
         provider = notice.provider
@@ -383,9 +426,10 @@ def _sync(client: SessionClient, args: argparse.Namespace) -> int:
     if args.sessions_command == "sync" and not 1 <= args.interval <= 3600:
         raise SessionClientError("invalid_arguments")
     publisher = NativePublisher(client, reuse_signatures=watch)
+    failures = _WatchFailureSummary() if watch else None
 
     def on_notice(notice: Any) -> None:
-        _render_publication_notice(notice, watch=watch)
+        _render_publication_notice(notice, watch=watch, failures=failures)
 
     while True:
         # A one-shot run stops on server_upgrade_required and reports it as its error.
@@ -393,7 +437,18 @@ def _sync(client: SessionClient, args: argparse.Namespace) -> int:
         print(json.dumps(counters, separators=(",", ":")), flush=True)
         if not watch:
             return 1 if counters["failed"] else 0
+        if failures is not None:
+            failures.emit(time.monotonic())
         time.sleep(args.interval)
+
+
+def _error_text(exc: SessionClientError | SnapshotError, args: argparse.Namespace) -> str:
+    """The constant message, naming the directory to fix when the native root's parent
+    is unsafe (a local path the operator chose, never remote data)."""
+    root = getattr(args, "native_root", None)
+    if getattr(exc, "code", None) == "unsafe_native_root_parent" and isinstance(root, Path):
+        return str(exc).replace("<parent>", shlex.quote(str(root.parent)))
+    return str(exc)
 
 
 def run_sessions_command(args: argparse.Namespace) -> int:
@@ -470,7 +525,7 @@ def run_sessions_command(args: argparse.Namespace) -> int:
                 return 0
             return _launch(snapshot, plan, confirmed=True)
     except (SessionClientError, SnapshotError) as exc:
-        print(f"error: {exc}", file=sys.stderr)
+        print(f"error: {_error_text(exc, args)}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
         return 130

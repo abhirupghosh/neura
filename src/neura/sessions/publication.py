@@ -16,7 +16,7 @@ from neura.sessions.capture import (
     _NativeCapture,
     capture_fingerprint,
 )
-from neura.sessions.client import SessionClient, SessionClientError
+from neura.sessions.client import SessionClient, SessionClientError, ThrottleBudget
 from neura.sessions.models import SessionSnapshot
 from neura.sessions.security import SnapshotError, validate_snapshot
 
@@ -188,11 +188,18 @@ class NativePublisher:
         counters["uploaded"] += 1
 
     def _upload(self, snapshot: SessionSnapshot | SpooledSnapshot) -> None:
+        """Repeat a transient upload failure a few times, but never the upload quota
+        (429 ``upload_quota_exceeded``: only finished or expired uploads free a slot)
+        or throttling the client already waited out: both fail this session for this
+        poll, and a watcher tries again on the next one. Every attempt shares one
+        throttle budget, so one session never blocks the loop for more than
+        THROTTLE_OPERATION_BUDGET_SECONDS of throttle waits."""
+        budget = ThrottleBudget()
         for attempt in range(MAX_UPLOAD_ATTEMPTS):
             try:
-                self._client.upload_snapshot(snapshot)
+                self._client.upload_snapshot(snapshot, throttle_budget=budget)
                 return
             except SessionClientError as error:
-                if error.code != "retryable_request" or attempt == MAX_UPLOAD_ATTEMPTS - 1:
+                if not error.retry_in_session or attempt == MAX_UPLOAD_ATTEMPTS - 1:
                     raise
                 self._retry_sleep(2**attempt)

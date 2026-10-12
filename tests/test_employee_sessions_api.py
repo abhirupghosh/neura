@@ -15,7 +15,7 @@ from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
 from neura.server import api_employee_sessions as api
-from neura.server.api_auth import api_auth_dependency, rate_limit_dependency
+from neura.server.api_auth import api_auth_dependency, employee_sessions_rate_limit_dependency
 from neura.server.mcp_auth import SCOPE_KEY_AUTH, current_scope, current_scope_var
 from neura.sessions.models import SessionRecord, SnapshotMetadata
 from neura.sessions.security import SnapshotError
@@ -68,7 +68,7 @@ def client(service, monkeypatch, *, with_user=True, authenticated=ACTOR, unverif
         return authenticated
 
     app.dependency_overrides[api_auth_dependency] = auth
-    app.dependency_overrides[rate_limit_dependency] = lambda: None
+    app.dependency_overrides[employee_sessions_rate_limit_dependency] = lambda: None
     monkeypatch.setattr(api, "verify_api_token", lambda value: value == "shared-fixture")
     return TestClient(app)
 

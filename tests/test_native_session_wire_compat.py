@@ -31,7 +31,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.testclient import TestClient
 
 from neura.server import api_employee_sessions as api
-from neura.server.api_auth import api_auth_dependency, rate_limit_dependency
+from neura.server.api_auth import api_auth_dependency, employee_sessions_rate_limit_dependency
 from neura.server.mcp_auth import SCOPE_KEY_AUTH, current_scope_var
 from neura.sessions import cli, client
 from neura.sessions.models import (
@@ -205,7 +205,7 @@ def server() -> SimpleNamespace:
         return RECIPIENT
 
     app.dependency_overrides[api_auth_dependency] = auth
-    app.dependency_overrides[rate_limit_dependency] = lambda: None
+    app.dependency_overrides[employee_sessions_rate_limit_dependency] = lambda: None
     return SimpleNamespace(app=app, http=TestClient(app), repo=repo, records=records)
 
 
@@ -416,7 +416,7 @@ def test_boundary_guard_never_sends_a_legacy_client_new_fields(monkeypatch) -> N
         return RECIPIENT
 
     app.dependency_overrides[api_auth_dependency] = auth
-    app.dependency_overrides[rate_limit_dependency] = lambda: None
+    app.dependency_overrides[employee_sessions_rate_limit_dependency] = lambda: None
     http = TestClient(app)
     for response in (http.get(BASE), http.get(f"{BASE}/{leaked.id}")):
         assert response.status_code == 409

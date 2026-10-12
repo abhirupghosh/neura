@@ -24,7 +24,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from neura.server.api_auth import (
     api_auth_dependency,
-    rate_limit_dependency,
+    employee_sessions_rate_limit_dependency,
     require_verified_identity,
     verify_api_token,
 )
@@ -60,10 +60,14 @@ class _WireRoute(APIRoute):
         return stamped
 
 
+# Every route here (v1 and v2) spends the employee-sessions bucket, never the shared
+# 100/60s API limiter: an object-transport upload is many small calls, and the same
+# personal token also uploads telemetry. A 429 from it carries Retry-After and
+# detail.code "rate_limited" (the route's own 429 is "upload_quota_exceeded").
 employee_sessions_router = APIRouter(
     prefix="/api/employee/sessions",
     tags=["employee-sessions"],
-    dependencies=[Depends(rate_limit_dependency)],
+    dependencies=[Depends(employee_sessions_rate_limit_dependency)],
     route_class=_WireRoute,
 )
 
@@ -164,6 +168,11 @@ async def _snapshot_body(request: Request) -> dict[str, Any]:
         if len(body) + len(chunk) > MAX_REQUEST_BYTES:
             raise HTTPException(413, "Session snapshot body is too large.")
         body.extend(chunk)
+    return await _decode_off_loop(request, body)
+
+
+async def _decode_off_loop(request: Request, body: bytearray) -> dict[str, Any]:
+    """Parse a JSON body (up to 6 MiB) on a worker thread, two at a time per app."""
     limiter = getattr(request.app.state, "employee_session_body_workers", None)
     if limiter is None:
         limiter = asyncio.Semaphore(2)
@@ -266,7 +275,7 @@ async def _manifest_body(request: Request) -> dict[str, Any]:
         if len(body) + len(chunk) > MAX_MANIFEST_BYTES:
             raise HTTPException(413, "Session manifest body is too large.")
         body.extend(chunk)
-    return _decode_snapshot_body(body)
+    return await _decode_off_loop(request, body)
 
 
 def _index(value: str) -> int:

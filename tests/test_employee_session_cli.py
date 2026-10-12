@@ -294,6 +294,32 @@ def test_cli_ambiguous_transcript_never_pulls_or_prepares(snapshot, monkeypatch,
     connection.prepare_continuation.assert_not_called()
 
 
+def test_cli_names_the_native_root_parent_to_fix(snapshot, monkeypatch, capsys):
+    connection = Mock()
+    connection.resolve_reference.side_effect = SnapshotError("unsafe_native_root_parent")
+    connection.__enter__ = Mock(return_value=connection)
+    connection.__exit__ = Mock(return_value=False)
+    monkeypatch.setattr(cli, "SessionClient", Mock(return_value=connection))
+    args = parser().parse_args(
+        [
+            "sessions",
+            "continue",
+            f"https://neura.abhirupghosh.com/transcripts/{SID}",
+            "--repo",
+            "/fixture",
+            "--workspace",
+            "/fixture-new",
+            "--native-root",
+            "/fixture shared/native",
+        ]
+    )
+    assert cli.run_sessions_command(args) == 1
+    assert capsys.readouterr().err == (
+        "error: The native root's parent directory must be owned by you and not "
+        "group/world writable (chmod 700 '/fixture shared').\n"
+    )
+
+
 def test_cli_resolve_prints_only_metadata(snapshot, monkeypatch, capsys):
     record = record_for(snapshot)
     connection = Mock()

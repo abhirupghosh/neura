@@ -12,12 +12,14 @@ import ipaddress
 import json
 import logging
 import os
+import random
 import re
 import shutil
 import tempfile
 import time
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager, suppress
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode, urlsplit
@@ -64,6 +66,24 @@ FINALIZE_BASE_DEADLINE_SECONDS = 300.0
 FINALIZE_SECONDS_PER_MIB = 1.0
 FINALIZE_MAX_POLL_SECONDS = 15.0
 FINALIZE_MAX_REQUESTS = 3
+# Throttling: a 429 whose code is not QUOTA_CODE came from the API's rate limiter,
+# before any handler ran, so the same call is always safe to send again. Each wait
+# honors Retry-After (at least THROTTLE_MIN_WAIT_SECONDS plus up to 1 s of jitter) or,
+# without it, backs off exponentially with jitter; no single wait exceeds
+# THROTTLE_MAX_WAIT_SECONDS. One call stops waiting before its waits would pass
+# THROTTLE_CALL_BUDGET_SECONDS (so it rides out at least two minutes of throttling),
+# and one upload or pull before all of its calls' waits would pass
+# THROTTLE_OPERATION_BUDGET_SECONDS. That budget spans every attempt the publisher
+# makes for one snapshot (it passes one ThrottleBudget to each), and finalize's
+# throttled waits also count against its own deadline.
+THROTTLE_MIN_WAIT_SECONDS = 1.0
+THROTTLE_MAX_WAIT_SECONDS = 60.0
+THROTTLE_CALL_BUDGET_SECONDS = 180.0
+THROTTLE_OPERATION_BUDGET_SECONDS = 600.0
+# The route's own 429: too many unfinished uploads. Waiting seconds does not free a
+# slot (uploads finishing or expiring does), so it is never retried within a session.
+QUOTA_CODE = "upload_quota_exceeded"
+RATE_LIMITED_CODE = "rate_limited"
 _ERRORS = {
     "invalid_api_url": "Use a credential-free HTTPS API origin without a path or query.",
     "missing_personal_token": "Set NEURA_API_TOKEN to your own personal Neura API token.",
@@ -119,16 +139,66 @@ class SessionClientError(ValueError):
     """Public constant messages only, never native/provider exception text.
 
     ``server_code`` is the constant error code the server answered with, if any.
+    ``rate_limited``: the API's rate limiter refused the request (``retry_after`` is
+    its bounded Retry-After); ``throttle_exhausted``: the client already waited out
+    its throttle budget for this call, so callers must not repeat it now.
     """
 
-    def __init__(self, code: str, *, server_code: str | None = None) -> None:
+    def __init__(
+        self,
+        code: str,
+        *,
+        server_code: str | None = None,
+        retry_after: float | None = None,
+        rate_limited: bool = False,
+    ) -> None:
         self.code = code if code in _ERRORS else "invalid_response"
         self.server_code = (
             server_code
             if isinstance(server_code, str) and _SERVER_CODE.fullmatch(server_code)
             else None
         )
+        self.retry_after = retry_after
+        self.rate_limited = rate_limited
+        self.throttle_exhausted = False
         super().__init__(_ERRORS[self.code])
+
+    @property
+    def retry_in_session(self) -> bool:
+        """A transient failure worth repeating now: never the upload quota (it frees
+        only as uploads finish or expire) and never throttling whose wait is spent."""
+        return (
+            self.code == "retryable_request"
+            and self.server_code != QUOTA_CODE
+            and not self.throttle_exhausted
+        )
+
+
+@dataclass
+class ThrottleBudget:
+    """Seconds one upload or pull has spent waiting on throttling, across all of its
+    calls (and, when the caller passes the same budget, all of its attempts)."""
+
+    waited: float = 0.0
+
+
+def _retry_after_seconds(response: httpx.Response) -> float | None:
+    """A delta-seconds ``Retry-After`` capped at THROTTLE_MAX_WAIT_SECONDS, else None
+    (an HTTP-date or anything malformed falls back to the client's own backoff)."""
+    value = response.headers.get("retry-after", "").strip()
+    if not value or len(value) > 6 or not value.isascii() or not value.isdigit():
+        return None
+    return min(float(value), THROTTLE_MAX_WAIT_SECONDS)
+
+
+def _throttle_delay(retry_after: float | None, attempt: int) -> float:
+    """Seconds to wait before throttled attempt ``attempt + 1`` (``attempt`` >= 1)."""
+    if retry_after is not None:
+        wait = max(retry_after, THROTTLE_MIN_WAIT_SECONDS) + random.uniform(0.0, 1.0)
+        return min(wait, THROTTLE_MAX_WAIT_SECONDS)
+    # Equal jitter: half the doubling ceiling plus a random share of the other half.
+    ceiling = min(THROTTLE_MAX_WAIT_SECONDS, 2.0 ** min(attempt, 16))
+    return ceiling / 2 + random.uniform(0.0, ceiling / 2)
 
 
 def _server_error_code(response: httpx.Response) -> str | None:
@@ -381,6 +451,9 @@ class SessionClient:
     ) -> None:
         self.api_url = validate_api_url(api_url, allow_loopback_http=allow_loopback_http)
         self._objects = _ObjectTransport(object_transport or transport, allow_loopback_http)
+        # Throttle waits of the current upload or pull; None outside one (single calls
+        # then only have their own budget).
+        self._operation_budget: ThrottleBudget | None = None
         self._http = httpx.Client(
             headers={
                 "Authorization": f"Bearer {personal_token()}",
@@ -403,7 +476,62 @@ class SessionClient:
         self._http.close()
         self._objects.close()
 
+    @contextmanager
+    def _throttle_operation(self, budget: ThrottleBudget | None = None) -> Iterator[None]:
+        """Share one THROTTLE_OPERATION_BUDGET_SECONDS across an upload's or pull's calls
+        (``budget``: a caller-held one, so repeated attempts share it too)."""
+        outer = self._operation_budget
+        if outer is None:
+            self._operation_budget = budget if budget is not None else ThrottleBudget()
+        try:
+            yield
+        finally:
+            if outer is None:
+                self._operation_budget = None
+
     def _request(
+        self,
+        method: str,
+        path: str,
+        *,
+        body: Any = None,
+        params: dict[str, Any] | None = None,
+        require_wire: bool = False,
+        finalize_deadline: float | None = None,
+    ) -> Any:
+        """One API call that rides out rate limiting (see THROTTLE_* above).
+
+        Every other failure, including the upload quota's 429, is raised at once.
+        ``finalize_deadline`` (a ``time.monotonic()`` value): a throttled wait that
+        would pass it raises ``finalize_timeout`` instead of sleeping.
+        """
+        waited = 0.0
+        attempt = 0
+        while True:
+            try:
+                return self._request_once(
+                    method, path, body=body, params=params, require_wire=require_wire
+                )
+            except SessionClientError as exc:
+                if not exc.rate_limited:
+                    raise
+                attempt += 1
+                delay = _throttle_delay(exc.retry_after, attempt)
+                if finalize_deadline is not None and time.monotonic() + delay > finalize_deadline:
+                    raise SessionClientError("finalize_timeout") from None
+                operation = self._operation_budget
+                if waited + delay > THROTTLE_CALL_BUDGET_SECONDS or (
+                    operation is not None
+                    and operation.waited + delay > THROTTLE_OPERATION_BUDGET_SECONDS
+                ):
+                    exc.throttle_exhausted = True
+                    raise
+                time.sleep(delay)
+                waited += delay
+                if operation is not None:
+                    operation.waited += delay
+
+    def _request_once(
         self,
         method: str,
         path: str,
@@ -441,6 +569,16 @@ class SessionClient:
                     # unstamped 404 on a /v2 path is a server without those routes.
                     raise SessionClientError("server_upgrade_required")
                 if not 200 <= response.status_code < 300:
+                    server_code = _server_error_code(response)
+                    if response.status_code == 429 and server_code != QUOTA_CODE:
+                        # The rate limiter (this server's says "rate_limited"; the
+                        # shared one sends no code): safe to repeat after a wait.
+                        raise SessionClientError(
+                            "retryable_request",
+                            server_code=server_code or RATE_LIMITED_CODE,
+                            retry_after=_retry_after_seconds(response),
+                            rate_limited=True,
+                        )
                     if response.status_code in {401, 403}:
                         code = "not_authorized"
                     elif response.status_code == 404:
@@ -449,7 +587,7 @@ class SessionClient:
                         code = "retryable_request"
                     else:
                         code = "request_failed"
-                    raise SessionClientError(code, server_code=_server_error_code(response))
+                    raise SessionClientError(code, server_code=server_code)
                 if require_wire and WIRE_HEADER not in response.headers:
                     raise SessionClientError("server_upgrade_required")
                 if response.headers.get("content-encoding", "identity") != "identity":
@@ -701,13 +839,20 @@ class SessionClient:
             raise SnapshotError("integrity_mismatch")
         return record
 
-    def upload_snapshot(self, snapshot: Any) -> SessionRecord:
-        """Version-one inline upload for SessionSnapshot; version-two objects for spools."""
-        if isinstance(snapshot, SessionSnapshot | Mapping):
-            return self._upload_inline(snapshot)
-        if not isinstance(snapshot, _spooled_type()):
-            raise SessionClientError("invalid_arguments")
-        return self._upload_objects(snapshot)
+    def upload_snapshot(
+        self, snapshot: Any, *, throttle_budget: ThrottleBudget | None = None
+    ) -> SessionRecord:
+        """Version-one inline upload for SessionSnapshot; version-two objects for spools.
+
+        ``throttle_budget``: pass the same one to every attempt of one snapshot so all
+        of them share THROTTLE_OPERATION_BUDGET_SECONDS of throttle waits.
+        """
+        with self._throttle_operation(throttle_budget):
+            if isinstance(snapshot, SessionSnapshot | Mapping):
+                return self._upload_inline(snapshot)
+            if not isinstance(snapshot, _spooled_type()):
+                raise SessionClientError("invalid_arguments")
+            return self._upload_objects(snapshot)
 
     def _check_object_record(self, record: SessionRecord, manifest: SnapshotManifest) -> None:
         if (
@@ -717,11 +862,16 @@ class SessionClient:
             raise SnapshotError("integrity_mismatch")
 
     def _retrying(self, operation: Any) -> Any:
+        """Repeat a transient failure (5xx, network, object-store 429) a few times.
+
+        Rate limiting was already waited out inside ``_request``; a throttle-exhausted
+        error and the upload quota are raised at once instead of multiplying waits.
+        """
         for attempt in range(MAX_OBJECT_ATTEMPTS):
             try:
                 return operation()
             except SessionClientError as exc:
-                if exc.code != "retryable_request" or attempt == MAX_OBJECT_ATTEMPTS - 1:
+                if not exc.retry_in_session or attempt == MAX_OBJECT_ATTEMPTS - 1:
                     raise
                 time.sleep(2**attempt)
         raise SessionClientError("retryable_request")
@@ -809,7 +959,16 @@ class SessionClient:
         """Request finalize and poll its status; safe to repeat (server-side idempotent)."""
         path = f"{SESSION_PATH}/v2/uploads/{upload_id}/finalize"
         deadline = time.monotonic() + finalize_deadline_seconds(total_bytes)
-        payload = self._retrying(lambda: self._request("POST", path))
+
+        def call(method: str) -> Any:
+            # Throttle waits count against the deadline: checked before every poll and
+            # before every throttled wait inside one, so a throttled finalize never
+            # holds the caller (a watcher's loop) past it.
+            if time.monotonic() >= deadline:
+                raise SessionClientError("finalize_timeout")
+            return self._retrying(lambda: self._request(method, path, finalize_deadline=deadline))
+
+        payload = call("POST")
         requests, delay = 1, 1.0
         while True:
             try:
@@ -838,12 +997,16 @@ class SessionClient:
                 requests += 1
                 if requests > FINALIZE_MAX_REQUESTS:
                     raise SessionClientError("retryable_request")
-                payload = self._retrying(lambda: self._request("POST", path))
+                payload = call("POST")
             else:
-                payload = self._retrying(lambda: self._request("GET", path))
+                payload = call("GET")
 
     def pull_snapshot(self, record: SessionRecord, *, spool_parent: Path | None = None) -> Any:
         """Return a validated SessionSnapshot (inline rows) or SpooledSnapshot (objects)."""
+        with self._throttle_operation():
+            return self._pull_snapshot(record, spool_parent=spool_parent)
+
+    def _pull_snapshot(self, record: SessionRecord, *, spool_parent: Path | None) -> Any:
         payload = self._request("POST", f"{SESSION_PATH}/v2/{record.id}/pull")
         self._bound_record(payload, record)
         try:
