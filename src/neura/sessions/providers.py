@@ -16,8 +16,10 @@ from __future__ import annotations
 
 import base64
 import json
+import math
 import os
 import re
+import shutil
 import stat
 import sys
 from collections.abc import Callable, Iterable, Iterator, Mapping
@@ -40,9 +42,14 @@ from neura.sessions.models import (
     codex_launcher_path,
 )
 from neura.sessions.security import (
+    CHUNK_BYTES,
+    CLAUDE_WORKTREE_KEYS,
+    MAX_RECORD_BYTES,
+    LineSplitter,
     NativeSessionCheck,
     SnapshotError,
     canonical_repo_identity,
+    classify_claude_path,
     iter_chunks,
     manifest_of,
     validate_manifest,
@@ -270,30 +277,11 @@ def _no_dependencies(value: object, provider: str | None = None) -> None:
         raise SnapshotError("missing_dependency")
 
 
-# Claude records whose paths a resumed session may act on (rewind restores or deletes
-# tracked files; worktree keys rebind a subagent's working directory). Native backups
-# are never shipped, so these paths must stay inside the bound source directory.
-_CLAUDE_WORKTREE_KEYS = ("worktreePath", "inheritedWorktreePath")
 # Claude mode and permission-mode records are carried as recorded (founder decision,
 # 2026-10-10): any well-formed token. When the main transcript records any mode beyond
 # default/plan, its newest mode is bound into the snapshot metadata so every surface
 # can show it before launch.
 _CLAUDE_MODE = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,63}")
-
-
-def _contained(path: object, root: str) -> None:
-    """Fail closed unless ``path`` stays inside ``root`` (relative paths are under it)."""
-    if not isinstance(path, str) or not path or "\x00" in path or "\\" in path:
-        raise SnapshotError("unsafe_state")
-    if path.startswith("~"):
-        raise SnapshotError("unsafe_state")
-    base = root.rstrip("/")
-    if path.startswith("/"):
-        if path != base and not path.startswith(base + "/"):
-            raise SnapshotError("unsafe_state")
-        path = path[len(base) :]
-    if ".." in path.split("/"):
-        raise SnapshotError("unsafe_state")
 
 
 _CLAUDE_SIBLING = re.compile(
@@ -464,8 +452,6 @@ class ProviderSessionCheck(NativeSessionCheck):
             transcript = self._claude.get(path)
             if transcript is not None:
                 self._claude_row(transcript, row)
-            elif path.endswith(".meta.json"):
-                self._claude_paths(row)
         elif provider == "codex":
             self._codex_row(row, index)
         elif path.endswith("/summary.json"):
@@ -490,7 +476,6 @@ class ProviderSessionCheck(NativeSessionCheck):
         kind = row["type"]
         if row.get("sessionId", sid) != sid:
             raise SnapshotError("unsupported_schema")
-        self._claude_paths(row)
         if kind == "mode" and not (
             isinstance(row.get("mode"), str) and _CLAUDE_MODE.fullmatch(row["mode"])
         ):
@@ -548,30 +533,6 @@ class ProviderSessionCheck(NativeSessionCheck):
             transcript.users += 1
         else:
             transcript.assistants += 1
-
-    def _claude_paths(self, row: dict[str, Any]) -> None:
-        """Paths a resumed session may write to must stay inside the recorded directory.
-
-        The recorded cwd is the Git binding's source_cwd or, for a session without a
-        usable repository, the no-repository workspace's source_cwd.
-        """
-        root = str(self.metadata.recorded_cwd)
-        for key in _CLAUDE_WORKTREE_KEYS:
-            if row.get(key) is not None:
-                _contained(row[key], root)
-        kind = row.get("type")
-        if kind == "file-history-snapshot":
-            snapshot = row.get("snapshot")
-            tracked = snapshot.get("trackedFileBackups") if isinstance(snapshot, dict) else None
-            if tracked is not None and not isinstance(tracked, dict):
-                raise SnapshotError("unsupported_schema")
-            for tracked_path in tracked or ():
-                _contained(tracked_path, root)
-        elif kind == "file-history-delta":
-            _contained(row.get("trackingPath"), root)
-            backup = row.get("backup")
-            if isinstance(backup, dict) and backup.get("realParentDir") is not None:
-                _contained(backup["realParentDir"], root)
 
     def _codex_row(self, row: dict[str, Any], index: int) -> None:
         """One Codex rollout record (openai/codex rust-v0.161.0 RolloutItem shapes).
@@ -803,6 +764,16 @@ class ProviderSessionCheck(NativeSessionCheck):
                     raise SnapshotError("unsafe_state")
             elif self.metadata.tool_grants != grants:
                 raise SnapshotError("unsupported_schema")
+            # File-history/worktree paths outside the recorded cwd (counted during the
+            # security pass) must be declared, with exactly the recomputed counts.
+            assert self.claude_paths is not None
+            counts = self.claude_paths.counts
+            declared = self.metadata.out_of_workspace_file_history
+            if declared is None:
+                if any(counts):
+                    raise SnapshotError("unsafe_state")
+            elif (declared.provider_home, declared.other) != counts:
+                raise SnapshotError("unsupported_schema")
             if self.metadata.provider_version not in main.versions:
                 raise SnapshotError("unsupported_schema")
             # Binding an older recorded version would lower the recipient's floor.
@@ -895,6 +866,204 @@ def _grok_local_files(
     summary["git_remotes"] = [snapshot.git.repo_url] if snapshot.git else []
     generated = (json.dumps(summary, ensure_ascii=False) + "\n").encode()
     return _Overlay(files, rename=rename, extra={f"{prefix}/summary.json": generated})
+
+
+def _reject_constant(_: str) -> Any:
+    raise SnapshotError("unsupported_schema")
+
+
+def _finite_float(literal: str) -> float:
+    # Admission already refuses 1e400 (parses to inf); refuse it here too.
+    value = float(literal)
+    if not math.isfinite(value):
+        raise SnapshotError("unsupported_schema")
+    return value
+
+
+def _strict_loads(data: bytes) -> Any:
+    return json.loads(data, parse_constant=_reject_constant, parse_float=_finite_float)
+
+
+class _ClaudeRewind:
+    """Rewrite restored Claude transcripts so rewind stays in the recipient's dirs.
+
+    Claude Code 2.1.29x stores a tracked file under the session's original cwd as a
+    relative path and anything else as an absolute path; on resume it re-relativizes
+    absolute paths under the NEW cwd and resolves relative ones against it, and rewind
+    restores (or, for a file that did not exist, deletes) each tracked path, refusing
+    when the parent's real path differs from the recorded ``realParentDir``. So, per
+    tracked path (classify_claude_path, the same classification admission counted):
+
+    - workspace: kept as a relative path (an absolute source path would otherwise
+      address the source's checkout location on the recipient's machine);
+    - provider home: only an auto-memory file (``projects/<project>/memory/...`` under
+      the source's Claude home) is remapped to the same relative path under the
+      isolated home;
+    - other (any other provider-home file included, such as ``.credentials.json``,
+      ``settings.json`` or ``CLAUDE.md``): removed from ``trackedFileBackups``; a delta
+      record for it is dropped.
+
+    Every kept backup's ``realParentDir`` is derived from the recipient target's
+    lexical parent (workspace and isolated home contain no symlinks), never trusted
+    from the source, so rewind refuses a path that resolves through a symlink
+    elsewhere. Worktree keys (records and subagent ``.meta.json``) are always removed:
+    worktrees are never transferred, so a remapped one would name a directory that
+    does not exist on the recipient (or, equal to the source cwd or home, the root of
+    the workspace or isolated home), and without the key Claude uses the session cwd,
+    the recipient workspace. Only records that change are re-serialized (compact
+    JSON); every other line is copied byte for byte. A rewritten record must stay
+    within MAX_RECORD_BYTES (``payload_too_large`` otherwise) so the fork can be
+    captured and handed off again. The source bytes were hash-verified before this
+    view is read; the rewritten files are local to the isolated home.
+    """
+
+    def __init__(self, cwd: str, home: str | None, workspace: Path, destination: Path) -> None:
+        self.cwd = cwd
+        self.home = home
+        self.workspace = str(workspace)
+        self.destination = str(destination)
+
+    def _tracked(self, path: object, backup: object) -> tuple[str, object] | None:
+        """(stored path, backup with a recipient realParentDir), or None to drop."""
+        kind, parts = classify_claude_path(path, self.cwd, self.home)
+        if kind == "other" or not parts:
+            # Outside both roots, or the workspace root itself (never a tracked file).
+            return None
+        relative = "/".join(parts)
+        if kind == "workspace":
+            stored, absolute = relative, f"{self.workspace}/{relative}"
+        else:  # an auto-memory file, at least four segments below the isolated home
+            stored = absolute = f"{self.destination}/{relative}"
+        if isinstance(backup, dict):
+            backup = {**backup, "realParentDir": absolute.rsplit("/", 1)[0] or "/"}
+        return stored, backup
+
+    @staticmethod
+    def _worktree(row: dict[str, Any]) -> bool:
+        changed = False
+        for key in CLAUDE_WORKTREE_KEYS:
+            if key in row:
+                del row[key]
+                changed = True
+        return changed
+
+    def record(self, row: dict[str, Any]) -> tuple[bool, bool]:
+        """Rewrite one record in place: (changed, keep)."""
+        changed = self._worktree(row)
+        kind = row.get("type")
+        if kind == "file-history-snapshot":
+            snapshot = row.get("snapshot")
+            tracked = snapshot.get("trackedFileBackups") if isinstance(snapshot, dict) else None
+            if isinstance(tracked, dict) and tracked:
+                rewritten: dict[str, object] = {}
+                for path, backup in tracked.items():
+                    kept = self._tracked(path, backup)
+                    if kept is not None:
+                        rewritten[kept[0]] = kept[1]
+                snapshot["trackedFileBackups"] = rewritten
+                changed = True
+        elif kind == "file-history-delta":
+            kept = self._tracked(row.get("trackingPath"), row.get("backup"))
+            if kept is None:
+                return True, False
+            row["trackingPath"] = kept[0]
+            if "backup" in row:
+                row["backup"] = kept[1]
+            changed = True
+        return changed, True
+
+    @staticmethod
+    def _dump(row: dict[str, Any]) -> bytes:
+        try:
+            text = json.dumps(row, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+            data = text.encode()
+        except UnicodeEncodeError:
+            # A lone surrogate escape: keep it escaped rather than emit invalid UTF-8.
+            data = json.dumps(row, separators=(",", ":"), allow_nan=False).encode()
+        if len(data) > MAX_RECORD_BYTES:
+            # Remapped paths can be longer than the source's; a record past the cap
+            # could never be captured from this home again.
+            raise SnapshotError("payload_too_large")
+        return data
+
+    def line(self, line: bytes) -> bytes | None:
+        """One JSONL record without its newline; None drops it."""
+        # Only records that can name a tracked or worktree path are parsed. A key or a
+        # type tag can be spelled with \u escapes, so every line with one is parsed too.
+        if not any(marker in line for marker in (b"file-history-", b"orktreePath", b"\\u")):
+            return line
+        row = _strict_loads(line)
+        if not isinstance(row, dict):
+            return line
+        changed, keep = self.record(row)
+        if not keep:
+            return None
+        return self._dump(row) if changed else line
+
+    def document(self, data: bytes) -> bytes:
+        """A subagent ``.meta.json`` document (worktree keys only)."""
+        row = _strict_loads(data)
+        if not isinstance(row, dict) or not self._worktree(row):
+            return data
+        return self._dump(row)
+
+
+class _ClaudeRestoreFiles(Mapping[str, bytes]):
+    """Lazy view of validated Claude files with transcripts rewritten by _ClaudeRewind.
+
+    JSONL files stream one record at a time; ``.meta.json`` documents are bounded by
+    the per-record cap; tool results are copied unchanged.
+    """
+
+    def __init__(self, files: Mapping[str, bytes], rewind: _ClaudeRewind) -> None:
+        self._files = files
+        self._rewind = rewind
+
+    def chunks(self, path: str) -> Iterator[bytes]:
+        try:
+            yield from self._chunks(path)
+        except SnapshotError:
+            raise
+        except (ValueError, UnicodeError, RecursionError):
+            # The source passed admission; a record the rewrite still cannot parse or
+            # re-encode is an unsupported schema, never a workspace problem.
+            raise SnapshotError("unsupported_schema") from None
+
+    def _chunks(self, path: str) -> Iterator[bytes]:
+        if path.endswith(".jsonl"):
+            splitter = LineSplitter()
+            pending: list[bytes] = []
+            size = 0
+            for chunk in iter_chunks(self._files, path):
+                for line in splitter.feed(chunk):
+                    rewritten = self._rewind.line(line) if line.strip() else line
+                    if rewritten is None:
+                        continue
+                    pending.append(rewritten + b"\n")
+                    size += len(pending[-1])
+                    if size >= CHUNK_BYTES:
+                        yield b"".join(pending)
+                        pending, size = [], 0
+            if splitter.partial:
+                # Admission requires every JSONL file to end with a newline.
+                raise SnapshotError("incomplete_snapshot")
+            if pending:
+                yield b"".join(pending)
+        elif path.endswith(".meta.json"):
+            yield self._rewind.document(b"".join(iter_chunks(self._files, path)))
+        else:
+            yield from iter_chunks(self._files, path)
+
+    def __getitem__(self, path: str) -> bytes:
+        if path not in self._files:
+            raise KeyError(path)
+        return b"".join(self.chunks(path))
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._files)
+
+    def __len__(self) -> int:
+        return len(self._files)
 
 
 def _sh_quote(value: str) -> str:
@@ -1075,15 +1244,22 @@ def _directory(path: Path, *, create: bool = False) -> int:
 def _restore(
     destination: Path, files: Mapping[str, bytes], executables: Mapping[str, bytes] | None = None
 ) -> None:
-    """Create ``destination`` exclusively; write files 0600 and generated executables 0500."""
+    """Create ``destination`` exclusively; write files 0600 and generated executables 0500.
+
+    On any failure after the exclusive create (a rewrite refusing a record, a full
+    disk), the half-written destination is removed again: only it, since this call
+    created it, and relative to the already-open parent without following symlinks.
+    """
     parent = _directory(destination.parent)
     root: int | None = None
+    created = False
     executables = dict(executables or {})
     try:
         info = os.fstat(parent)
         if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) & 0o022:
             raise SnapshotError("unsafe_native_root_parent")
         os.mkdir(destination.name, mode=0o700, dir_fd=parent)
+        created = True
         root = os.open(
             destination.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent
         )
@@ -1117,6 +1293,14 @@ def _restore(
                     os.fsync(stream.fileno())
             finally:
                 os.close(directory)
+    except BaseException:
+        if root is not None:
+            os.close(root)
+            root = None
+        if created:
+            with suppress(OSError):
+                shutil.rmtree(destination.name, dir_fd=parent)
+        raise
     finally:
         if root is not None:
             os.close(root)
@@ -1256,6 +1440,16 @@ def import_native_files(
             executables[CODEX_LAUNCHER] = codex_launcher_script(destination)
         elif value.provider == "grok":
             files = _grok_local_files(files, value, workspace, destination)
+        else:
+            # Rewind must stay inside the recipient's workspace and this isolated home.
+            history = value.out_of_workspace_file_history
+            rewind = _ClaudeRewind(
+                str(value.recorded_cwd),
+                history.source_home if history is not None else None,
+                workspace,
+                destination,
+            )
+            files = _ClaudeRestoreFiles(files, rewind)
         _restore(destination, files, executables)
         return plan
     except SnapshotError:

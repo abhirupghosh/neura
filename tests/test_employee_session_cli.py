@@ -1338,6 +1338,11 @@ def no_repo(snapshot: SessionSnapshot) -> SessionSnapshot:
     payload["workspace"] = {"kind": "none", "reason": "not_a_repository", "source_cwd": "/src"}
     payload["permission_mode"] = "bypassPermissions"
     payload["tool_grants"] = {"tools": ["Bash(git:*)", "Read"], "truncated": False}
+    payload["out_of_workspace_file_history"] = {
+        "source_home": "/src-home/.claude",
+        "provider_home": 17,
+        "other": 2,
+    }
     return SessionSnapshot.model_validate(payload)
 
 
@@ -1462,6 +1467,9 @@ def test_show_and_pull_label_no_repository_state_and_permission_mode(
     assert "'bypassPermissions'" in shown["labels"][1]
     assert shown["labels"][2].startswith("TOOL GRANTS:") and "Bash(git:*)" in shown["labels"][2]
     assert shown["metadata"]["tool_grants"]["tools"] == ["Bash(git:*)", "Read"]
+    assert shown["labels"][3].startswith("FILE HISTORY:")
+    assert "2 paths outside the workspace are dropped" in shown["labels"][3]
+    assert "17 paths in the source's Claude auto-memory" in shown["labels"][3]
     monkeypatch.setattr(
         cli, "_prepare_local", Mock(return_value=_no_repo_plan(Path("/s"), Path("/n")))
     )
@@ -1472,6 +1480,7 @@ def test_show_and_pull_label_no_repository_state_and_permission_mode(
     assert pulled["labels"] == shown["labels"]
     assert "NO REPOSITORY STATE" in output.err and "bypassPermissions" in output.err
     assert "TOOL GRANTS" in output.err
+    assert "FILE HISTORY" in output.err
 
 
 def test_confirmation_prompt_shows_the_recorded_permission_mode(
@@ -1486,6 +1495,9 @@ def test_confirmation_prompt_shows_the_recorded_permission_mode(
     # Carried tool grants sit right after the permission mode, before the question.
     assert prompts[0].index("PERMISSION MODE") < prompts[0].index("TOOL GRANTS: ")
     assert "Bash(git:*), Read" in prompts[0]
+    # Out-of-workspace file history: what import drops and what it remaps.
+    assert prompts[0].index("TOOL GRANTS: ") < prompts[0].index("FILE HISTORY: ")
+    assert "dropped at import" in prompts[0] and "remapped into the isolated home" in prompts[0]
     assert prompts[0].rstrip().endswith("Type yes:")
 
 

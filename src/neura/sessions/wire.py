@@ -5,9 +5,10 @@ Wire 1 is what CLIs built before the version-two transport speak (the CLI deploy
 native snapshot, so a record carrying any wire-2 metadata field fails to parse, and
 they have no ``/v2`` routes.
 
-Wire 2 adds ``workspace`` (no repository state), ``permission_mode`` and
-``tool_grants`` (Claude) and the object transport. A client that speaks it sends
-``Neura-Session-Wire: 2`` on every request (REST and the workbench MCP bridge). A
+Wire 2 adds ``workspace`` (no repository state), ``permission_mode``,
+``tool_grants`` and ``out_of_workspace_file_history`` (Claude) and the object
+transport. A client that speaks it sends ``Neura-Session-Wire: 2`` on every request
+(REST and the workbench MCP bridge). A
 request without the header is wire 1: the server then never sends those fields.
 Records whose meaning depends on them, and object-stored rows a wire-1 client cannot
 pull, are left out of wire-1 listings and answered with an explicit upgrade code when
@@ -34,7 +35,12 @@ CURRENT_WIRE = 2
 # in SQL (``repository._LEGACY_WIRE_ROWS``) and by-ID reads answer
 # ``client_upgrade_required``. A new optional metadata field is added here and nowhere
 # else (tests/test_native_session_wire_compat.py fails until it is).
-WIRE2_METADATA_FIELDS: tuple[str, ...] = ("workspace", "permission_mode", "tool_grants")
+WIRE2_METADATA_FIELDS: tuple[str, ...] = (
+    "workspace",
+    "permission_mode",
+    "tool_grants",
+    "out_of_workspace_file_history",
+)
 
 
 def negotiate(values: Iterable[str]) -> int:

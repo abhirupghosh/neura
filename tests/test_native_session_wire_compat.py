@@ -75,6 +75,10 @@ GIT = GitBinding(
 )
 
 
+# Claude file-history paths outside the workspace (a wire-2 metadata field).
+HISTORY = {"source_home": "/synthetic/.claude", "provider_home": 17, "other": 1}
+
+
 def snapshot(*, permission_mode: str | None = None, **binding: Any) -> SessionSnapshot:
     rows = [{"type": "user", "sessionId": SID, "message": {"role": "user", "content": "x"}}]
     if permission_mode:
@@ -194,6 +198,7 @@ def server() -> SimpleNamespace:
         ),
         bypass=repo.add_inline(snapshot(permission_mode="bypassPermissions"), 3),
         objects=repo.add_object(snapshot(), 4),
+        history=repo.add_inline(snapshot(git=GIT, out_of_workspace_file_history=HISTORY), 5),
     )
     app = FastAPI()
     app.include_router(api.employee_sessions_router)
@@ -315,6 +320,8 @@ def test_legacy_representable_walks_payloads(server: SimpleNamespace) -> None:
             update={"metadata": legacy.metadata.model_copy(update={"tool_grants": grants})}
         )
     )
+    assert not legacy_representable(server.records.history)
+    assert server.records.history.metadata.out_of_workspace_file_history is not None
 
 
 # ---------------------------------------------------------------------------
@@ -330,7 +337,7 @@ def test_old_cli_list_gets_only_records_it_parses_with_identical_meaning(server)
     for item in body["sessions"]:
         parsed = v1.SessionRecord.model_validate(item)  # extra="forbid", Git required
         assert parsed.model_dump(mode="json") == item
-    for field in ("workspace", "permission_mode", "labels"):
+    for field in ("workspace", "permission_mode", "out_of_workspace_file_history", "labels"):
         assert field not in response.text
 
 
@@ -339,6 +346,7 @@ def test_old_cli_list_gets_only_records_it_parses_with_identical_meaning(server)
     [
         ("no_repo", "client_upgrade_required"),
         ("bypass", "client_upgrade_required"),
+        ("history", "client_upgrade_required"),
         ("objects", "transport_upgrade_required"),
     ],
 )
@@ -350,7 +358,14 @@ def test_old_cli_by_id_gets_an_explicit_upgrade_code_and_no_audit(server, name, 
     assert response.status_code == 409
     assert response.json()["detail"]["code"] == code
     assert "permission" not in response.json()["detail"]["code"]
-    for field in ("workspace", "permission_mode", "bypassPermissions", "/synthetic/gone"):
+    for field in (
+        "workspace",
+        "permission_mode",
+        "bypassPermissions",
+        "/synthetic/gone",
+        "out_of_workspace_file_history",
+        "/synthetic/.claude",
+    ):
         assert field not in response.text
     assert server.repo.audit == []
 

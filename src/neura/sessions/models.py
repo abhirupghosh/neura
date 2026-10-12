@@ -33,6 +33,10 @@ NoRepositoryReason = Literal["cwd_missing", "not_a_repository", "no_commits"]
 PermissionMode = Annotated[str, Field(max_length=64, pattern=r"^[A-Za-z][A-Za-z0-9_-]*$")]
 NO_REPOSITORY_LABEL = "NO REPOSITORY STATE"
 TOOL_GRANTS_LABEL = "TOOL GRANTS"
+FILE_HISTORY_LABEL = "FILE HISTORY"
+# Distinct out-of-workspace Claude paths counted per class; a count at the cap means
+# "at least this many" (bounded memory for hostile input, still order-independent).
+MAX_OUT_OF_WORKSPACE_PATHS = 10_000
 # Claude modes the earlier admission accepted unbound; a session recording only these
 # keeps ``permission_mode`` unset (and its stored identity unchanged).
 LEGACY_PERMISSION_MODES = frozenset({"default", "plan"})
@@ -253,6 +257,46 @@ class ToolGrants(WireModel):
         return value
 
 
+class OutOfWorkspaceFileHistory(WireModel):
+    """Claude file-history and worktree paths recorded outside the session's cwd.
+
+    Claude Code tracks files a session edits anywhere (its own auto-memory files under
+    the provider home, ``/tmp``, sibling repositories), and rewind restores or deletes
+    them. Such a session is carried; import rewrites the restored transcripts so that
+    rewind stays inside the recipient's workspace and isolated home. ``provider_home``
+    counts auto-memory files (``projects/<project>/memory/...`` under ``source_home``,
+    the provider home the session was captured from), the only paths remapped into the
+    isolated home; ``other`` counts every other outside path (any other provider-home
+    file and any outside worktree key included), all dropped. Counts are distinct
+    paths, recomputed by the client and the server from the transcripts (capped at
+    MAX_OUT_OF_WORKSPACE_PATHS, which then means "at least").
+    """
+
+    source_home: str = Field(min_length=2, max_length=1024)
+    provider_home: int = Field(strict=True, ge=0, le=MAX_OUT_OF_WORKSPACE_PATHS)
+    other: int = Field(strict=True, ge=0, le=MAX_OUT_OF_WORKSPACE_PATHS)
+
+    @field_validator("source_home")
+    @classmethod
+    def _normalized_home(cls, value: str) -> str:
+        home = PurePosixPath(value)
+        if (
+            not home.is_absolute()
+            or str(home) != value
+            or len(home.parts) < 2
+            or any(part in {".", ".."} or any(ord(c) < 32 for c in part) for part in home.parts)
+            or "\\" in value
+        ):
+            raise ValueError("source home must be a normalized absolute directory")
+        return value
+
+    @model_validator(mode="after")
+    def _something_outside(self) -> OutOfWorkspaceFileHistory:
+        if self.provider_home + self.other == 0:
+            raise ValueError("declared only when a path lies outside the workspace")
+        return self
+
+
 class SnapshotMetadata(WireModel):
     provider: Provider
     external_session_id: SessionId
@@ -267,6 +311,11 @@ class SnapshotMetadata(WireModel):
     # Claude only: bounded summary of carried skill/command tool grants, bound when
     # any transcript records one (unset otherwise, so identities are unchanged).
     tool_grants: ToolGrants | None = Field(default=None, exclude_if=_unset)
+    # Claude only: file-history/worktree paths outside the recorded cwd, bound when any
+    # transcript records one (unset otherwise, so identities are unchanged).
+    out_of_workspace_file_history: OutOfWorkspaceFileHistory | None = Field(
+        default=None, exclude_if=_unset
+    )
     complete: bool = Field(strict=True)
     gaps: tuple[ShortText, ...] = Field(default=(), max_length=32)
     schema_version: Literal[1] = 1
@@ -296,6 +345,7 @@ class SnapshotMetadata(WireModel):
                 self.workspace is not None
                 or self.permission_mode is not None
                 or self.tool_grants is not None
+                or self.out_of_workspace_file_history is not None
             ):
                 raise ValueError("hosted snapshots carry no native workspace state")
         elif (self.git is None) == (self.workspace is None):
@@ -304,6 +354,8 @@ class SnapshotMetadata(WireModel):
             raise ValueError("only Claude records a permission mode")
         if self.tool_grants is not None and self.provider != "claude":
             raise ValueError("only Claude records tool grants")
+        if self.out_of_workspace_file_history is not None and self.provider != "claude":
+            raise ValueError("only Claude records file history")
         return self
 
     @property
@@ -332,7 +384,37 @@ class SnapshotMetadata(WireModel):
             )
         if self.tool_grants is not None:
             labels.append(_tool_grants_label(self.tool_grants))
+        if self.out_of_workspace_file_history is not None:
+            labels.append(_file_history_label(self.out_of_workspace_file_history))
         return tuple(labels)
+
+
+def _paths(value: int, where: str, verb: str) -> str:
+    """``n path(s) <where> is/are <verb>``; a count at the cap means at least that many."""
+    if value >= MAX_OUT_OF_WORKSPACE_PATHS:
+        return f"at least {value} paths {where} are {verb}"
+    return f"{value} path {where} is {verb}" if value == 1 else f"{value} paths {where} are {verb}"
+
+
+def _file_history_label(history: OutOfWorkspaceFileHistory) -> str:
+    parts: list[str] = []
+    if history.other:
+        parts.append(
+            _paths(history.other, "outside the workspace", "dropped at import")
+            + ", so rewind cannot touch them"
+        )
+    if history.provider_home:
+        parts.append(
+            _paths(
+                history.provider_home,
+                "in the source's Claude auto-memory (projects/<project>/memory/)",
+                "remapped into the isolated home",
+            )
+        )
+    return (
+        f"{FILE_HISTORY_LABEL}: the source's Claude history tracks files outside its "
+        f"workspace; {'; '.join(parts)}."
+    )
 
 
 def _tool_grants_label(grants: ToolGrants) -> str:

@@ -82,7 +82,7 @@ before any employee uploads:
 
 The v2 CLI and its workbench MCP bridge send `Neura-Session-Wire: 2` on every request.
 A request without it is a v1 client: version-one routes then list only inline records
-without `workspace`/`permission_mode`/`tool_grants` (filtered in SQL), and answer a by-ID read of
+without `workspace`/`permission_mode`/`tool_grants`/`out_of_workspace_file_history` (filtered in SQL), and answer a by-ID read of
 anything else with HTTP 409 `client_upgrade_required` (new fields) or
 `transport_upgrade_required` (object-stored rows), before any audit row. Every
 employee-session response carries `Neura-Session-Wire: 2`, so the v2 CLI reports

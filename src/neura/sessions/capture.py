@@ -1118,23 +1118,37 @@ def capture_spooled(
                 source_active=0 <= (datetime.now(UTC) - captured_at).total_seconds() < 300,
             )
             checks: list[NativeSessionCheck] = []
+            # The provider home this session was read from: Claude records its own
+            # files there (auto-memory), which import remaps into the isolated home.
+            claude_home = (
+                os.path.normpath(str(session.root)) if session.provider == "claude" else None
+            )
 
             def recording(
-                metadata: Any, paths: tuple[str, ...], checks: list[NativeSessionCheck] = checks
+                metadata: Any,
+                paths: tuple[str, ...],
+                checks: list[NativeSessionCheck] = checks,
+                claude_home: str | None = claude_home,
             ) -> NativeSessionCheck:
-                checks.append(NativeSessionCheck(metadata, paths))
+                checks.append(NativeSessionCheck(metadata, paths, claude_home=claude_home))
                 return checks[-1]
 
             manifest = validate_manifest(manifest, files, checker=recording)
-            # Carried skill/command tool grants, summarized during that same streaming
-            # pass; the provider check (client before upload, server at finalize)
-            # recomputes the summary and requires exactly this one.
+            # Carried skill/command tool grants and out-of-workspace file-history
+            # paths, summarized during that same streaming pass; the provider check
+            # (client before upload, server at finalize) recomputes both and requires
+            # exactly these values.
+            bound: dict[str, Any] = {}
             collector = checks[-1].tool_grants
             grants = collector.result() if collector is not None else None
             if grants is not None:
-                manifest = SnapshotManifest.model_validate(
-                    {**manifest.model_dump(), "tool_grants": grants.model_dump()}
-                )
+                bound["tool_grants"] = grants.model_dump()
+            outside = checks[-1].claude_paths
+            history = outside.declaration() if outside is not None else None
+            if history is not None:
+                bound["out_of_workspace_file_history"] = history
+            if bound:
+                manifest = SnapshotManifest.model_validate({**manifest.model_dump(), **bound})
             snapshot = SpooledSnapshot(manifest, spool)
             spool = None
             if _on_stable and admission is not None and admission == _cache_inventory(session):

@@ -9,7 +9,7 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-10-07'
-last_updated: '2026-10-11'
+last_updated: '2026-10-12'
 last_reviewed_at: '2026-10-07'
 review_due_at: '2027-01-05'
 review_cadence: 90d
@@ -42,6 +42,13 @@ metadata_quality:
   - owners
   - related_docs
 changelog:
+- date: '2026-10-12'
+  author: claude
+  change_type: updated
+  summary: 'Claude file-history and worktree paths outside the recorded cwd (auto-memory files under the provider home, /tmp, sibling repositories) no longer reject the whole session as unsafe_state. Admission counts distinct such paths by class into metadata.out_of_workspace_file_history (source_home, provider_home = auto-memory files under projects/<project>/memory/, other; wire 2 only, recomputed by client and server); malformed paths and non-finite numbers (1e400 included) still fail closed. Import rewrites the restored transcripts so rewind stays inside the recipient workspace and isolated home: in-workspace paths become relative, auto-memory paths are remapped under the isolated home, all others (every other provider-home file included) are dropped, every worktree key is removed, and every kept realParentDir is derived from the recipient target; a failed rewrite is unsupported_schema (or payload_too_large past the per-record cap) and removes the isolated home it created. Every surface shows a FILE HISTORY label.'
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-10-12'
   author: claude
   change_type: updated
@@ -214,13 +221,14 @@ exports. Never log snapshots or raw Pydantic `.errors()`; use safe `SnapshotErro
 | `GitBinding` | `repo_url: str`, `commit_sha: lower-case exact 40/64-hex str`, `branch: str\|null = null`, `dirty: bool`, `source_cwd: str` |
 | `NoWorkspace` | `kind: "none"`, `reason: cwd_missing\|not_a_repository\|no_commits`, `source_cwd: str` |
 | `ToolGrants` | `tools: str[]` (1–16, sorted, distinct, normalized), `truncated: bool` |
-| `SnapshotMetadata` | `provider: claude\|codex\|grok\|devin`, `external_session_id: str`, `provider_version: str`, `captured_at: aware UTC datetime`, `git: GitBinding\|null = null`, `workspace: NoWorkspace` (omitted when unset), `permission_mode: str` (Claude only, omitted when unset), `tool_grants: ToolGrants` (Claude only, omitted when unset), `complete: bool`, `gaps: str[] = []`, `schema_version: 1 = 1`, `source_hostname: str`, `source_active: bool` |
+| `OutOfWorkspaceFileHistory` | `source_home: str` (normalized absolute provider home, not `/`), `provider_home: int`, `other: int` (strict, 0–10000 distinct paths each, a count at the cap meaning "at least"; together at least 1) |
+| `SnapshotMetadata` | `provider: claude\|codex\|grok\|devin`, `external_session_id: str`, `provider_version: str`, `captured_at: aware UTC datetime`, `git: GitBinding\|null = null`, `workspace: NoWorkspace` (omitted when unset), `permission_mode: str` (Claude only, omitted when unset), `tool_grants: ToolGrants` (Claude only, omitted when unset), `out_of_workspace_file_history: OutOfWorkspaceFileHistory` (Claude only, omitted when unset), `complete: bool`, `gaps: str[] = []`, `schema_version: 1 = 1`, `source_hostname: str`, `source_active: bool` |
 | `SessionSnapshot` | All `SnapshotMetadata` fields plus required `artifacts: NativeArtifact[]` |
 | `SessionRecord` | `id: UUID`, `owner_user_id: opaque Neura user ID`, `snapshot_id: lower-case 64-hex str`, `metadata: SnapshotMetadata`, `created_at: aware UTC datetime` |
 | `LaunchPlan` | `argv: str[]`, `cwd: str`, `env: object = {}`, `mode: fork\|same_hosted`, `warnings: nonempty str[]`, `source_session_id: str` |
 
 A native (Claude/Codex/Grok) snapshot has exactly one of `git` or `workspace`; Devin has
-neither requirement. `workspace`, `permission_mode` and `tool_grants` are omitted from every
+neither requirement. `workspace`, `permission_mode`, `tool_grants` and `out_of_workspace_file_history` are omitted from every
 dump when unset, so snapshot identities stored before they existed are unchanged (pinned by a golden test).
 Older CLIs reject records that carry them (`extra="forbid"`, Git required), so the server
 never sends them to a client that did not negotiate wire 2 (see *Wire negotiation*). A recorded cwd (`git.source_cwd` or
@@ -376,7 +384,7 @@ tools remain inline (version one). Deploy the server before shipping the new CLI
 
 **Wire negotiation (2026-10-10).** The CLI built before version two (`25a76608`,
 installed on employee machines) forbids unknown fields and requires a Git binding, so
-it cannot parse `workspace`, `permission_mode` or `tool_grants`. The new CLI and its workbench MCP
+it cannot parse `workspace`, `permission_mode`, `tool_grants` or `out_of_workspace_file_history`. The new CLI and its workbench MCP
 bridge send `Neura-Session-Wire: 2` on every request; a request without it is wire 1.
 For wire 1, the server lists only inline records with none of the wire-2 metadata
 fields (`neura.sessions.wire.WIRE2_METADATA_FIELDS`, filtered in SQL so pages and
@@ -449,7 +457,7 @@ path IDs must match the snapshot ID. Project/CWD encodings are opaque directory 
 
 | Home | Allowed files and minimum native shapes |
 |---|---|
-| Claude `~/.claude` | `projects/<project>/<uuid>.jsonl` plus exactly two sibling directories under the same project and session: `<uuid>/subagents/agent-<id>.jsonl` with optional adjacent `agent-<id>.meta.json` (`agentType: str`; a meta file needs its transcript), and `<uuid>/tool-results/<id>.txt` (opaque bytes, never parsed) or `<id>.json` (strict JSON content blocks, structurally scanned). Every subagent transcript gets the main transcript's per-record checks: well-formed type tag, matching `sessionId`, UUID-shaped `uuid`/`parentUuid`, parseable timestamps, `message` with matching role and structural content blocks (inline base64 media only), `isSidechain` true exactly in subagent files and `agentId` matching the file. Main-transcript parents must all be present; the first recorded `cwd` is the bound `source_cwd` and `provider_version` must be the newest recorded version (by major.minor; capture binds the newest, not the last). Unknown well-formed record tags are carried; `worktree-state` and `relocated` (rebind the session's directory) fail closed. Paths a resumed session may act on must stay inside the recorded cwd (`git.source_cwd`, or `workspace.source_cwd` for a session without repository state; relative, or absolute under it, never `~` or `..`), else `unsafe_state`: `file-history-snapshot` tracked paths and `file-history-delta` `trackingPath`/`realParentDir` (rewind restores or deletes them; backups are never shipped), and `worktreePath`/`inheritedWorktreePath` on records and subagent `.meta.json`. `mode` records and `permissionMode` (on `permission-mode` and `user` records) are carried with any well-formed token (founder decision, see *Permission and policy state*); `permission_mode` must equal the newest recorded value. Previewed tool output whose file the source already lost is not forced to resolve. Summary/compaction records stay inside native transcripts. |
+| Claude `~/.claude` | `projects/<project>/<uuid>.jsonl` plus exactly two sibling directories under the same project and session: `<uuid>/subagents/agent-<id>.jsonl` with optional adjacent `agent-<id>.meta.json` (`agentType: str`; a meta file needs its transcript), and `<uuid>/tool-results/<id>.txt` (opaque bytes, never parsed) or `<id>.json` (strict JSON content blocks, structurally scanned). Every subagent transcript gets the main transcript's per-record checks: well-formed type tag, matching `sessionId`, UUID-shaped `uuid`/`parentUuid`, parseable timestamps, `message` with matching role and structural content blocks (inline base64 media only), `isSidechain` true exactly in subagent files and `agentId` matching the file. Main-transcript parents must all be present; the first recorded `cwd` is the bound `source_cwd` and `provider_version` must be the newest recorded version (by major.minor; capture binds the newest, not the last). Unknown well-formed record tags are carried; `worktree-state` and `relocated` (rebind the session's directory) fail closed. Paths a resumed session may act on (`file-history-snapshot` tracked paths and `file-history-delta` `trackingPath`, which rewind restores or deletes, backups never shipped; `worktreePath`/`inheritedWorktreePath` on records and subagent `.meta.json`) must be well formed (a non-empty string, no NUL or backslash, no leading `~`, no `..` segment after dropping empty and `.` segments; `realParentDir` likewise), else `unsafe_state`. Paths outside the recorded cwd (`git.source_cwd`, or `workspace.source_cwd` for a session without repository state) are carried, counted and contained at import (see *Out-of-workspace Claude file history*). `mode` records and `permissionMode` (on `permission-mode` and `user` records) are carried with any well-formed token (founder decision, see *Permission and policy state*); `permission_mode` must equal the newest recorded value. Previewed tool output whose file the source already lost is not forced to resolve. Summary/compaction records stay inside native transcripts. |
 | Codex `~/.codex` | `sessions/YYYY/MM/DD/rollout-YYYY-MM-DDTHH-MM-SS-<uuid>.jsonl` or `archived_sessions/rollout-YYYY-MM-DDTHH-MM-SS-<uuid>.jsonl`, copied byte for byte. A rollout Codex compressed to `<same name>.jsonl.zst` is the same artifact: it is captured as its decompressed JSONL under the `.jsonl` path (see *Compressed Codex rollouts*). First row `session_meta`, matching `payload.id`, `cwd` equal to the recorded cwd, `session_id` (the root thread ID) a UUID, any `source` (`cli`, `vscode`, `exec`, subagent objects), `history_mode` `legacy` or `paginated`; every payload is an object. Paginated history is the same single JSONL with an integer `ordinal` on every record; a subagent rollout must contain its inherited prefix (final ordinal at least `subagent_history_start_ordinal - 1`, as Codex itself requires). Source-policy records `turn_context`, `event_msg/thread_settings_applied` and `world_state`, and newer kinds (`custom_tool_call`, `item_completed`, `token_usage_record`, `compacted`, ...) are carried after the structural scan and enforced at launch (see *Permission and policy state*). Real dependencies still fail closed: `history_base` (an ancestor rollout in another file), `dynamic_tools` (tools served by the source's client), attachments, local image paths, MCP resource origins. Native compactions stay in the rollout. |
 | Grok `~/.grok` | `sessions/<encoded-cwd>/<uuid>/summary.json`, `updates.jsonl`, `chat_history.jsonl` (all required); optional `compaction_checkpoints/<checkpoint-uuid>.json` in the same session. Summary: matching `info.id`, `chat_format_version: 1`. Updates: disk `{timestamp, method, params}` envelopes with `method: session/update\|_x.ai/session/update`, matching `params.sessionId`, tagged `params.update.sessionUpdate`. Checkpoints: `schema_version: 1`, matching `checkpoint_id`, `compacted_history: array`; referenced files must exist. |
 | Devin | **No native artifacts**. Empty `artifacts` identifies hosted continuation, not a fork or a source-auth export. |
@@ -557,6 +565,67 @@ do not advertise a summary/new prompt or an incomplete snapshot as a full native
   pull another employee’s valid snapshot. Audit actor, owner, provider, snapshot/record identity,
   timestamp and outcome, **never native bytes, rejected input or secret-bearing error text**.
   `SnapshotError(code)` exposes only constant catalog `code`/`message`.
+
+### Out-of-workspace Claude file history (2026-10-12)
+
+Claude Code tracks every file a session edits, wherever it is: its own auto-memory files
+under the provider home (`~/.claude/projects/<encoded-cwd>/memory/*.md`, or under
+`CLAUDE_CONFIG_DIR`), `/tmp`, sibling repositories. Rejecting such a session rejected every
+session that ever wrote auto-memory. The locked security goal is unchanged: **a resumed
+session's rewind never writes outside the recipient's fresh workspace or the isolated native
+home.**
+
+- **Admission.** Each tracked or worktree path is classified (`classify_claude_path`):
+  `workspace` (relative, or absolute under the recorded cwd), `provider_home` (an auto-memory
+  file: `projects/<one segment>/memory/<at least one segment>` under the provider home the
+  session was captured from; tracked paths only) or `other` (everything else, including every
+  other file under that provider home, such as `.credentials.json`, `settings.json` or
+  `CLAUDE.md`, and every worktree value outside the cwd). Distinct paths per class are
+  counted during the streaming security pass (digests only, capped at 10000) into
+  `metadata.out_of_workspace_file_history` (`source_home`, `provider_home`, `other`). Capture
+  binds it from the native store it read; the client before upload and the server at finalize
+  (and on the inline path) recompute it with `ProviderSessionCheck` against the declared
+  `source_home`: an undeclared outside path fails `unsafe_state`, different counts
+  `unsupported_schema`. A session with no outside path keeps the field unset and its
+  identity unchanged. The field is wire 2 only (`WIRE2_METADATA_FIELDS`).
+- **Import.** Claude Code 2.1.29x stores a file under the session's original cwd as a
+  relative path and anything else as absolute; resume re-relativizes absolute paths under the
+  new cwd and resolves relative ones against it; rewind refuses a file whose parent's real path
+  differs from the recorded `realParentDir`. Restore rewrites the transcripts in the isolated
+  home (streamed record by record; untouched records are copied byte for byte, rewritten ones
+  are compact JSON): `workspace` paths become relative (an absolute source path would address
+  the source checkout's location on the recipient's machine), `provider_home` (auto-memory)
+  paths are remapped to the same relative path under the isolated home, `other` paths are
+  removed from `trackedFileBackups` and their delta records dropped. Remapping only
+  auto-memory matters: a source could otherwise track the home's own credentials or settings
+  as "did not exist", and a recipient rewind would delete them from the isolated home. Every kept backup's `realParentDir` is
+  derived from the recipient target's parent (workspace and isolated home contain no
+  symlinks), never trusted from the source, so rewind refuses a path that resolves through a
+  symlink elsewhere. Worktree keys (`worktreePath`, `inheritedWorktreePath`, in records and
+  subagent `.meta.json`) are always removed: worktrees are never transferred (a
+  `worktree-state` record is already refused), so a remapped one names a directory missing on
+  the recipient, or, for a value equal to the source cwd or home, the root of the workspace or
+  isolated home; without the key Claude uses the session cwd, the recipient workspace.
+  Records spelled with `\u` escapes are parsed too. The source bytes are hash-verified
+  before the rewrite; the rewritten files are local to the isolated home. Admission refuses
+  non-finite numbers, including out-of-range literals such as `1e400` that parse to
+  infinity, so every admitted record can be re-encoded; a record the rewrite still cannot
+  parse or re-encode fails `unsupported_schema`, and a rewritten record that would exceed the
+  16 MiB per-record cap (remapped paths can be longer) fails `payload_too_large`, since the
+  fork could never be captured from that home again. A failed restore removes the isolated
+  home it created (it is created exclusively, so nothing else is ever removed).
+- **Labels.** `show`, `resolve`, `list`, `pull` output, MCP records, the launch plan and the
+  confirmation prompt show `FILE HISTORY: ...; n paths outside the workspace are dropped at
+  import, so rewind cannot touch them; m paths in the source's Claude auto-memory
+  (projects/<project>/memory/) are remapped into the isolated home.`
+- **Not guaranteed.** Remapped auto-memory paths can still be rewound (restored or deleted)
+  inside the isolated home's `projects/<project>/memory/` directories. Backups are never shipped, so
+  rewind cannot restore earlier contents on the recipient; it can only delete files the
+  history says did not exist yet, inside the two recipient roots. Verified offline with
+  Claude Code 2.1.296: a rewritten transcript loads and forks under `--print` from the
+  recipient cwd's project directory (`--print` resolves `--resume <id>` only there, with or
+  without the rewrite; the interactive resume, which finds the kept source project
+  directory, runs a connectivity check first and could not be exercised offline).
 
 ### Permission and policy state (founder decisions, 2026-10-10)
 

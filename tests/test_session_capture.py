@@ -1045,3 +1045,76 @@ def test_sessions_without_tool_grants_keep_their_identity(store: Store) -> None:
     assert snapshot.tool_grants is None
     assert "tool_grants" not in snapshot.model_dump_json()
     assert "tool_grants" not in json.dumps(snapshot.metadata().model_dump(mode="json"))
+
+
+def _append(path: Path, rows: list[dict]) -> None:
+    with path.open("ab") as stream:
+        for row in rows:
+            stream.write((json.dumps(row) + "\n").encode())
+
+
+def _tracked(*paths: str) -> dict:
+    return {
+        "type": "file-history-snapshot",
+        "messageId": "m",
+        "snapshot": {
+            "messageId": "m",
+            "trackedFileBackups": {path: {"backupFileName": None, "version": 1} for path in paths},
+            "timestamp": "2026-10-07T12:00:00Z",
+        },
+        "isSnapshotUpdate": False,
+    }
+
+
+def test_out_of_workspace_file_history_is_captured_and_counted(store: Store) -> None:
+    """Claude tracks its own auto-memory files under the provider home, plus /tmp and
+    sibling repositories: the session uploads, with bounded counts bound in metadata."""
+    from neura.sessions.models import OutOfWorkspaceFileHistory
+    from neura.sessions.providers import validate_provider_snapshot
+
+    path = claude(store, timestamp="2026-10-07T12:00:00Z", isSidechain=False)
+    reply = {
+        "type": "assistant",
+        "sessionId": SID,
+        "uuid": "44444444-4444-4444-8444-444444444444",
+        "parentUuid": OTHER,
+        "timestamp": "2026-10-07T12:00:01Z",
+        "isSidechain": False,
+        "message": {"role": "assistant", "content": [{"type": "text", "text": "ok"}]},
+    }
+    _append(path, [reply])
+    home = store.roots["claude"]
+    memory = f"{home}/projects/-synthetic-repo/memory/user-notes.md"
+    _append(
+        path,
+        [
+            _tracked("committed.txt", f"{store.repo}/committed.txt", memory, "/tmp/scratch.txt"),
+            _tracked(memory, f"{store.home}/sibling/x.py"),
+        ],
+    )
+    snapshot = capture_one(store.sessions()[0])
+    assert snapshot.out_of_workspace_file_history == OutOfWorkspaceFileHistory(
+        source_home=str(home), provider_home=1, other=2
+    )
+    # Native bytes are carried unchanged; only metadata gains the counts, which the
+    # client (before upload) and the server (at finalize) recompute identically.
+    assert base64.b64decode(snapshot.artifacts[0].data_base64) == path.read_bytes()
+    assert validate_provider_snapshot(snapshot) == snapshot
+    assert any(label.startswith("FILE HISTORY:") for label in snapshot.metadata().handoff_labels())
+
+
+def test_sessions_with_only_in_workspace_file_history_keep_their_identity(store: Store) -> None:
+    """No path outside the recorded cwd: no new metadata key, so no identity moves."""
+    path = claude(store)
+    _append(path, [_tracked("committed.txt", f"{store.repo}/committed.txt")])
+    snapshot = capture_one(store.sessions()[0])
+    assert snapshot.out_of_workspace_file_history is None
+    assert "out_of_workspace_file_history" not in snapshot.model_dump_json()
+
+
+def test_malformed_file_history_paths_still_fail_capture(store: Store) -> None:
+    path = claude(store)
+    _append(path, [_tracked("/tmp/../etc/passwd")])
+    with pytest.raises(SnapshotError) as caught:
+        capture_one(store.sessions()[0])
+    assert caught.value.code == "unsafe_state"

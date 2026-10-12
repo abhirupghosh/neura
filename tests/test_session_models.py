@@ -9,10 +9,12 @@ from pydantic import ValidationError
 
 from neura.sessions.models import (
     CODEX_RECIPIENT_POLICY,
+    MAX_OUT_OF_WORKSPACE_PATHS,
     MAX_TOOL_GRANTS,
     UNRECOGNIZED_TOOL_GRANT,
     GitBinding,
     LaunchPlan,
+    OutOfWorkspaceFileHistory,
     SessionRecord,
     SessionSnapshot,
     ToolGrantCollector,
@@ -143,6 +145,7 @@ def test_optional_metadata_is_omitted_when_unset_so_stored_identities_hold() -> 
     value = SessionSnapshot(**metadata(), artifacts=[])
     dumped = value.model_dump(mode="json")
     assert "workspace" not in dumped and "permission_mode" not in dumped
+    assert "out_of_workspace_file_history" not in dumped
     assert "workspace" not in value.model_dump_json()
     assert SessionSnapshot.model_validate(dumped) == value
 
@@ -346,3 +349,68 @@ def test_padding_with_other_grants_never_hides_a_high_risk_one() -> None:
         assert list(result.tools) == sorted(result.tools)  # canonical wire form
         label = _tool_grants_label(result)
         assert label.index("Bash(curl x|sh)") < label.index("*0")
+
+
+# ---------------------------------------------------------------------------
+# Out-of-workspace Claude file history: bounded counts, labeled, identity-neutral
+# ---------------------------------------------------------------------------
+
+HISTORY = {"source_home": "/source/.claude", "provider_home": 17, "other": 2}
+
+
+def test_file_history_label_names_dropped_and_remapped_paths() -> None:
+    value = SessionSnapshot(**metadata(), out_of_workspace_file_history=HISTORY, artifacts=[])
+    (label,) = value.metadata().handoff_labels()
+    assert label == (
+        "FILE HISTORY: the source's Claude history tracks files outside its workspace; "
+        "2 paths outside the workspace are dropped at import, so rewind cannot touch them; "
+        "17 paths in the source's Claude auto-memory (projects/<project>/memory/) are "
+        "remapped into the isolated home."
+    )
+    only_home = HISTORY | {"provider_home": 1, "other": 0}
+    (label,) = SessionSnapshot(
+        **metadata(), out_of_workspace_file_history=only_home, artifacts=[]
+    ).handoff_labels()
+    assert "1 path in" in label and "is remapped" in label and "dropped" not in label
+    capped = HISTORY | {"other": MAX_OUT_OF_WORKSPACE_PATHS}
+    (label,) = SessionSnapshot(
+        **metadata(), out_of_workspace_file_history=capped, artifacts=[]
+    ).handoff_labels()
+    assert f"at least {MAX_OUT_OF_WORKSPACE_PATHS} paths outside" in label
+    assert len(label) <= 512
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"provider_home": 0, "other": 0},
+        {"other": -1},
+        {"other": MAX_OUT_OF_WORKSPACE_PATHS + 1},
+        {"other": True},
+        {"other": "2"},
+        {"source_home": "/"},
+        {"source_home": "relative/.claude"},
+        {"source_home": "/source/../.claude"},
+        {"source_home": "/source/./.claude"},
+        {"source_home": "/source/.claude/"},
+        {"source_home": "/source//.claude"},
+        {"source_home": "/source/\x01.claude"},
+        {"unexpected": 1},
+    ],
+)
+def test_file_history_declaration_is_strict(bad: dict) -> None:
+    with pytest.raises(ValidationError):
+        OutOfWorkspaceFileHistory(**(HISTORY | bad))
+
+
+def test_file_history_is_claude_only_and_omitted_when_unset() -> None:
+    for provider in ("codex", "grok"):
+        with pytest.raises(ValidationError):
+            SessionSnapshot(
+                **metadata(provider), out_of_workspace_file_history=HISTORY, artifacts=[]
+            )
+    hosted = metadata("devin") | {"git": None}
+    with pytest.raises(ValidationError):
+        SessionSnapshot(**hosted, out_of_workspace_file_history=HISTORY, artifacts=[])
+    plain = SessionSnapshot(**metadata(), artifacts=[])
+    assert "out_of_workspace_file_history" not in plain.model_dump_json()

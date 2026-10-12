@@ -676,3 +676,56 @@ async def test_no_repository_session_with_recorded_permission_mode_finalizes() -
     await service.complete_artifact(OWNER, upload_id, 0)
     failed = await service.request_finalize(OWNER, upload_id)
     assert (failed["status"], failed["code"]) == ("failed", "unsupported_schema")
+
+
+async def _finalize_with(metadata: dict[str, Any], data: bytes) -> dict[str, Any]:
+    from neura.sessions.providers import ProviderSessionCheck
+
+    service = make_service(manifest_checker=ProviderSessionCheck)
+    started = await service.begin_upload(OWNER, metadata)
+    upload_id, key = started["upload_id"], envelope.decode_data_key(started["data_key"])
+    service.object_store.objects[artifact_key(OWNER, upload_id, 0)] = b"".join(  # type: ignore[union-attr]
+        envelope.encrypt_stream(
+            io.BytesIO(data), len(data), data_key=key, upload_id=upload_id, index=0, path=PRIMARY
+        )
+    )
+    await service.complete_artifact(OWNER, upload_id, 0)
+    return await service.request_finalize(OWNER, upload_id)
+
+
+async def test_server_recomputes_out_of_workspace_file_history_at_finalize() -> None:
+    """The server's own streaming provider check binds the declared counts."""
+
+    def row(index: int, role: str) -> dict[str, Any]:
+        return {
+            "type": role,
+            "uuid": str(UUID(int=index + 1)),
+            "parentUuid": None if index == 0 else str(UUID(int=index)),
+            "sessionId": SID,
+            "cwd": "/synthetic/sample",
+            "version": "2.1.293",
+            "timestamp": "2026-10-07T12:00:00Z",
+            "isSidechain": False,
+            "message": {"role": role, "content": [{"type": "text", "text": "synthetic"}]},
+        }
+
+    tracked = {
+        "src/a.py": {"backupFileName": None, "version": 1},
+        "/synthetic/.claude/projects/-synthetic-sample/memory/notes.md": {"version": 1},
+        "/tmp/synthetic.txt": {"backupFileName": None, "version": 1},
+    }
+    history = {"type": "file-history-snapshot", "snapshot": {"trackedFileBackups": tracked}}
+    rows = [row(0, "user"), row(1, "assistant"), history]
+    data = b"".join((json.dumps(item) + "\n").encode() for item in rows)
+    base = manifest_for({PRIMARY: data}).model_dump(mode="json")
+    declared = {"source_home": "/synthetic/.claude", "provider_home": 1, "other": 1}
+    result = await _finalize_with(base | {"out_of_workspace_file_history": declared}, data)
+    assert result["status"] == "finalized"
+    assert result["record"].metadata.out_of_workspace_file_history.model_dump() == declared
+    # A count the transcript does not support is a content verdict...
+    lie = declared | {"other": 3}
+    failed = await _finalize_with(base | {"out_of_workspace_file_history": lie}, data)
+    assert (failed["status"], failed["code"]) == ("failed", "unsupported_schema")
+    # ...and an undeclared outside path is never carried silently.
+    failed = await _finalize_with(base, data)
+    assert (failed["status"], failed["code"]) == ("failed", "unsafe_state")

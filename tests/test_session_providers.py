@@ -965,13 +965,13 @@ def test_claude_file_history_inside_the_source_directory_is_carried(
         {"type": "file-history-snapshot", "snapshot": {"trackedFileBackups": {"../x": {}}}},
         {"type": "file-history-snapshot", "snapshot": {"trackedFileBackups": {"~/.ssh/k": {}}}},
         {"type": "file-history-delta", "trackingPath": "/home/victim/.ssh/authorized_keys"},
-        {"type": "file-history-delta", "trackingPath": "a", "backup": {"realParentDir": "/"}},
         {"type": "system", "sessionId": SID, "worktreePath": "/home/victim/other"},
     ],
 )
 def test_claude_records_that_act_outside_the_source_directory_fail_closed(
     record: dict[str, Any], repository: tuple[Path, GitBinding]
 ) -> None:
+    """Malformed paths, and out-of-workspace paths the metadata does not declare."""
     _, binding = repository
     with pytest.raises(SnapshotError) as caught:
         validate_provider_snapshot(_claude_with_rows(binding, [record]))
@@ -991,6 +991,394 @@ def test_claude_subagent_meta_worktree_must_stay_inside_the_source_directory(
     with pytest.raises(SnapshotError) as caught:
         validate_provider_snapshot(with_file(claude_multifile(binding), meta, outside))
     assert caught.value.code == "unsafe_state"
+
+
+# ---------------------------------------------------------------------------
+# Out-of-workspace file history: carried, declared, and contained at import
+# ---------------------------------------------------------------------------
+
+SOURCE_HOME = "/source/colleague/.claude"
+MEMORY = f"{SOURCE_HOME}/projects/-source-colleague-repo/memory/notes.md"
+
+
+def _delta(path: str, parent: str | None = None) -> dict[str, Any]:
+    backup: dict[str, Any] = {"backupFileName": None, "version": 1, "backupTime": TS}
+    if parent is not None:
+        backup["realParentDir"] = parent
+    return {
+        "type": "file-history-delta",
+        "messageId": "m2",
+        "snapshotMessageId": "m",
+        "trackingPath": path,
+        "backup": backup,
+        "timestamp": TS,
+    }
+
+
+def _outside_rows(binding: GitBinding) -> list[dict[str, Any]]:
+    """One in-root relative, one in-root absolute, one Claude memory file, two others."""
+    return [
+        _file_history(
+            binding,
+            "src/a.py",
+            f"{binding.source_cwd}/b.py",
+            MEMORY,
+            "/tmp/scratch.txt",
+            "/source/colleague/sibling/c.py",
+        ),
+        # The same paths again (and a spelling variant): counted once each.
+        _file_history(binding, MEMORY, "/tmp//scratch.txt"),
+        _delta("src/a.py", f"{binding.source_cwd}/src"),
+        _delta("/tmp/scratch.txt", "/tmp"),
+        _delta(MEMORY, f"{SOURCE_HOME}/projects/-source-colleague-repo/memory"),
+        {"type": "system", "sessionId": SID, "worktreePath": f"{binding.source_cwd}/.wt/x"},
+    ]
+
+
+def _declared(
+    value: SessionSnapshot, *, home: str = SOURCE_HOME, provider_home: int = 1, other: int = 2
+) -> SessionSnapshot:
+    return SessionSnapshot.model_validate(
+        {
+            **value.model_dump(),
+            "out_of_workspace_file_history": {
+                "source_home": home,
+                "provider_home": provider_home,
+                "other": other,
+            },
+        }
+    )
+
+
+def test_out_of_workspace_file_history_is_carried_when_declared(
+    repository: tuple[Path, GitBinding],
+) -> None:
+    """Auto-memory, /tmp and sibling-repo paths no longer reject the whole session."""
+    _, binding = repository
+    rows = _outside_rows(binding)
+    value = _claude_with_rows(binding, rows)
+    with pytest.raises(SnapshotError) as caught:
+        validate_provider_snapshot(value)  # undeclared: never silently carried
+    assert caught.value.code == "unsafe_state"
+    declared = _declared(value)
+    assert validate_provider_snapshot(declared) == declared
+    assert any(label.startswith("FILE HISTORY:") for label in declared.handoff_labels())
+
+
+@pytest.mark.parametrize(
+    ("changes", "code"),
+    [
+        ({"provider_home": 2}, "unsupported_schema"),
+        ({"other": 1}, "unsupported_schema"),
+        # A different home turns the memory file into an "other" path.
+        ({"home": "/source/elsewhere/.claude"}, "unsupported_schema"),
+    ],
+)
+def test_declared_file_history_must_match_the_recomputed_counts(
+    changes: dict[str, Any], code: str, repository: tuple[Path, GitBinding]
+) -> None:
+    _, binding = repository
+    value = _declared(_claude_with_rows(binding, _outside_rows(binding)), **changes)
+    with pytest.raises(SnapshotError) as caught:
+        validate_provider_snapshot(value)
+    assert caught.value.code == code
+
+
+def test_file_history_cannot_be_declared_without_outside_paths(
+    repository: tuple[Path, GitBinding],
+) -> None:
+    _, binding = repository
+    value = _declared(_claude_with_rows(binding, [_file_history(binding, "src/a.py")]))
+    with pytest.raises(SnapshotError) as caught:
+        validate_provider_snapshot(value)
+    assert caught.value.code == "unsupported_schema"
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        {"type": "file-history-snapshot", "snapshot": {"trackedFileBackups": {"/tmp/../x": {}}}},
+        {"type": "file-history-snapshot", "snapshot": {"trackedFileBackups": {"~user/x": {}}}},
+        {"type": "file-history-snapshot", "snapshot": {"trackedFileBackups": {"a\\b": {}}}},
+        {"type": "file-history-snapshot", "snapshot": {"trackedFileBackups": {"a\x00b": {}}}},
+        {"type": "file-history-snapshot", "snapshot": {"trackedFileBackups": {"": {}}}},
+        {"type": "file-history-delta", "trackingPath": 7},
+        {"type": "file-history-delta", "trackingPath": None},
+        {"type": "file-history-delta", "trackingPath": "a", "backup": {"realParentDir": "~"}},
+        {"type": "file-history-delta", "trackingPath": "a", "backup": {"realParentDir": 3}},
+        {"type": "system", "sessionId": SID, "worktreePath": "/tmp/../../etc"},
+    ],
+)
+def test_malformed_paths_fail_closed_even_with_a_declaration(
+    record: dict[str, Any], repository: tuple[Path, GitBinding]
+) -> None:
+    _, binding = repository
+    value = _declared(_claude_with_rows(binding, [*_outside_rows(binding), record]))
+    with pytest.raises(SnapshotError) as caught:
+        validate_provider_snapshot(value)
+    assert caught.value.code == "unsafe_state"
+
+
+def test_a_source_real_parent_outside_the_workspace_is_not_a_tracked_path(
+    repository: tuple[Path, GitBinding],
+) -> None:
+    """realParentDir is compared by rewind, never written, and re-derived at import."""
+    _, binding = repository
+    value = _claude_with_rows(binding, [_delta("a", "/")])
+    assert validate_provider_snapshot(value) == value
+
+
+def _restored_rows(destination: Path, binding: GitBinding) -> list[dict[str, Any]]:
+    data = (destination / f"projects/-source-colleague-repo/{SID}.jsonl").read_bytes()
+    assert data.endswith(b"\n")
+    return [json.loads(line) for line in data.splitlines()]  # every line is valid JSON
+
+
+def test_import_keeps_rewind_inside_the_workspace_and_isolated_home(
+    repository: tuple[Path, GitBinding], tmp_path: Path
+) -> None:
+    repo, binding = repository
+    rows = _outside_rows(binding)
+    value = _declared(_claude_with_rows(binding, rows))
+    destination = tmp_path / "isolated-claude-home"
+    plan = import_native_snapshot(value, repo, destination)
+    label = next(warning for warning in plan.warnings if warning.startswith("FILE HISTORY:"))
+    assert "2 paths outside the workspace are dropped" in label
+    assert (
+        "1 path in the source's Claude auto-memory (projects/<project>/memory/) is remapped"
+        in label
+    )
+    restored = _restored_rows(destination, binding)
+    memory = f"{destination}/projects/-source-colleague-repo/memory/notes.md"
+    memory_parent = memory.rsplit("/", 1)[0]
+    snapshots = [row for row in restored if row["type"] == "file-history-snapshot"]
+    assert snapshots[0]["snapshot"]["trackedFileBackups"] == {
+        "src/a.py": {"backupFileName": None, "version": 1, "realParentDir": f"{repo}/src"},
+        "b.py": {"backupFileName": None, "version": 1, "realParentDir": str(repo)},
+        memory: {"backupFileName": None, "version": 1, "realParentDir": memory_parent},
+    }
+    assert snapshots[1]["snapshot"]["trackedFileBackups"] == {
+        memory: {"backupFileName": None, "version": 1, "realParentDir": memory_parent}
+    }
+    deltas = [row for row in restored if row["type"] == "file-history-delta"]
+    assert [(row["trackingPath"], row["backup"]["realParentDir"]) for row in deltas] == [
+        ("src/a.py", f"{repo}/src"),
+        (memory, memory_parent),
+    ]  # the /tmp delta record is dropped
+    # Worktrees are never transferred: every worktree key is dropped, so the fork
+    # runs in the recipient workspace.
+    worktree = next(row for row in restored if row["type"] == "system")
+    assert "worktreePath" not in worktree
+    # Every other record is copied byte for byte, conversation first.
+    source = base64.b64decode(value.artifacts[0].data_base64).splitlines()
+    target = (destination / value.artifacts[0].path).read_bytes().splitlines()
+    assert target[:2] == source[:2]
+    # Nothing the rewritten history can rewind lies outside the two recipient roots.
+    for row in snapshots:
+        for path in row["snapshot"]["trackedFileBackups"]:
+            assert not path.startswith("/") or path.startswith(f"{destination}/")
+
+
+def test_import_rewrites_records_spelled_with_unicode_escapes(
+    repository: tuple[Path, GitBinding], tmp_path: Path
+) -> None:
+    """A tag or key spelled with \\u escapes is still a delta record to Claude."""
+    repo, binding = repository
+    escaped = (
+        b'{"type":"file\\u002dhistory-delta","messageId":"m2","snapshotMessageId":"m",'
+        b'"trackingPath":"/tmp/escaped.txt","backup":{"backupFileName":null},'
+        b'"timestamp":"' + TS.encode() + b'"}\n'
+        b'{"type":"system","sessionId":"' + SID.encode() + b'",'
+        b'"worktre\\u0065Path":"/tmp/escaped-worktree"}\n'
+    )
+    value = snapshot("claude", binding)
+    data = base64.b64decode(value.artifacts[0].data_base64) + escaped
+    value = _declared(
+        value.model_copy(update={"artifacts": (artifact(value.artifacts[0].path, data),)}),
+        provider_home=0,
+        other=2,
+    )
+    assert validate_provider_snapshot(value) == value
+    destination = tmp_path / "escaped-home"
+    import_native_snapshot(value, repo, destination)
+    restored = _restored_rows(destination, binding)
+    assert not [row for row in restored if row["type"] == "file-history-delta"]
+    assert "worktreePath" not in next(row for row in restored if row["type"] == "system")
+
+
+def test_import_rewrites_subagent_meta_worktrees(
+    repository: tuple[Path, GitBinding], tmp_path: Path
+) -> None:
+    repo, binding = repository
+    meta = f"{CLAUDE_TREE}/subagents/agent-{AGENT}.meta.json"
+    outside = b'{"agentType":"x","inheritedWorktreePath":"/home/elsewhere/repo"}'
+    value = with_file(claude_multifile(binding), meta, outside)
+    with pytest.raises(SnapshotError):
+        validate_provider_snapshot(value)
+    value = _declared(value, provider_home=0, other=1)
+    destination = tmp_path / "meta-home"
+    import_native_snapshot(value, repo, destination)
+    assert json.loads((destination / meta).read_bytes()) == {"agentType": "x"}
+    inside = json.dumps({"agentType": "x", "worktreePath": f"{binding.source_cwd}/.wt/y"})
+    value = with_file(claude_multifile(binding), meta, inside.encode())
+    destination = tmp_path / "meta-home-inside"
+    import_native_snapshot(value, repo, destination)
+    assert json.loads((destination / meta).read_bytes()) == {"agentType": "x"}
+
+
+def test_provider_home_files_other_than_auto_memory_are_dropped_not_remapped(
+    repository: tuple[Path, GitBinding], tmp_path: Path
+) -> None:
+    """A source tracking the home's own files as "did not exist" (backupFileName null)
+    must not let a recipient rewind delete them from the isolated home."""
+    repo, binding = repository
+    targets = [
+        f"{SOURCE_HOME}/.credentials.json",
+        f"{SOURCE_HOME}/settings.json",
+        f"{SOURCE_HOME}/CLAUDE.md",
+        f"{SOURCE_HOME}/projects/-source-colleague-repo/{SID}.jsonl",
+        f"{SOURCE_HOME}/projects/-source-colleague-repo/memory",  # the directory itself
+        f"{SOURCE_HOME}/projects/memory/x.md",  # not projects/<project>/memory/...
+    ]
+    rows = [
+        _file_history(binding, MEMORY, *targets),
+        *(_delta(target, target.rsplit("/", 1)[0]) for target in targets),
+    ]
+    value = _claude_with_rows(binding, rows)
+    with pytest.raises(SnapshotError) as caught:
+        # Counted as remappable, they would not match: they are not auto-memory.
+        validate_provider_snapshot(_declared(value, provider_home=1 + len(targets), other=0))
+    assert caught.value.code == "unsupported_schema"
+    value = _declared(value, provider_home=1, other=len(targets))
+    assert validate_provider_snapshot(value) == value
+    destination = tmp_path / "home-files"
+    plan = import_native_snapshot(value, repo, destination)
+    label = next(warning for warning in plan.warnings if warning.startswith("FILE HISTORY:"))
+    assert f"{len(targets)} paths outside the workspace are dropped" in label
+    restored = _restored_rows(destination, binding)
+    memory = f"{destination}/projects/-source-colleague-repo/memory/notes.md"
+    (snapshot_row,) = [row for row in restored if row["type"] == "file-history-snapshot"]
+    assert list(snapshot_row["snapshot"]["trackedFileBackups"]) == [memory]
+    assert not [row for row in restored if row["type"] == "file-history-delta"]
+
+
+@pytest.mark.parametrize("where", ["cwd", "home"])
+def test_worktree_keys_naming_the_source_cwd_or_home_never_become_a_recipient_root(
+    where: str, repository: tuple[Path, GitBinding], tmp_path: Path
+) -> None:
+    """Remapping these would point the fork at the root of the workspace or the
+    isolated home; every worktree key, in records and subagent metadata, is dropped."""
+    repo, binding = repository
+    root = str(binding.source_cwd) if where == "cwd" else SOURCE_HOME
+    meta = f"{CLAUDE_TREE}/subagents/agent-{AGENT}.meta.json"
+    document = json.dumps({"agentType": "x", "worktreePath": root, "inheritedWorktreePath": root})
+    value = with_file(claude_multifile(binding), meta, document.encode())
+    data = base64.b64decode(value.artifacts[0].data_base64)
+    record = {"type": "system", "sessionId": SID, "worktreePath": root}
+    value = value.model_copy(
+        update={
+            "artifacts": (
+                artifact(value.artifacts[0].path, data + (json.dumps(record) + "\n").encode()),
+                *value.artifacts[1:],
+            )
+        }
+    )
+    if where == "home":
+        # The source's home is an outside path like any other (never remappable).
+        value = _declared(value, provider_home=0, other=1)
+    assert validate_provider_snapshot(value) == value
+    destination = tmp_path / f"worktree-{where}"
+    import_native_snapshot(value, repo, destination)
+    assert json.loads((destination / meta).read_bytes()) == {"agentType": "x"}
+    restored = [
+        json.loads(line)
+        for line in (destination / value.artifacts[0].path).read_bytes().splitlines()
+    ]
+    assert not [row for row in restored if "worktreePath" in row]
+
+
+def test_non_object_backups_keep_their_value_and_get_no_real_parent(
+    repository: tuple[Path, GitBinding], tmp_path: Path
+) -> None:
+    repo, binding = repository
+    tracked = _file_history(binding)
+    tracked["snapshot"]["trackedFileBackups"] = {"src/a.py": None, MEMORY: "opaque", "/tmp/x": 3}
+    deltas = [_delta("src/a.py"), _delta(MEMORY)]
+    deltas[0]["backup"] = None
+    deltas[1]["backup"] = ["opaque"]
+    value = _declared(_claude_with_rows(binding, [tracked, *deltas]), provider_home=1, other=1)
+    assert validate_provider_snapshot(value) == value
+    destination = tmp_path / "non-object-backups"
+    import_native_snapshot(value, repo, destination)
+    restored = _restored_rows(destination, binding)
+    memory = f"{destination}/projects/-source-colleague-repo/memory/notes.md"
+    (snapshot_row,) = [row for row in restored if row["type"] == "file-history-snapshot"]
+    assert snapshot_row["snapshot"]["trackedFileBackups"] == {"src/a.py": None, memory: "opaque"}
+    assert [
+        (row["trackingPath"], row["backup"])
+        for row in restored
+        if row["type"] == "file-history-delta"
+    ] == [("src/a.py", None), (memory, ["opaque"])]
+
+
+def test_a_failed_rewrite_is_unsupported_schema_and_leaves_no_half_written_home(
+    repository: tuple[Path, GitBinding], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, binding = repository
+    value = _declared(_claude_with_rows(binding, _outside_rows(binding)))
+    parent = tmp_path / "homes"
+    parent.mkdir(mode=0o700)
+    # A rewritten record past the per-record cap could never be captured again.
+    monkeypatch.setattr(providers, "MAX_RECORD_BYTES", 64)
+    with pytest.raises(SnapshotError) as caught:
+        import_native_snapshot(value, repo, parent / "too-large")
+    assert caught.value.code == "payload_too_large"
+    assert list(parent.iterdir()) == []
+    monkeypatch.undo()
+    # A record the rewrite cannot re-encode (inf, had admission let it through).
+    monkeypatch.setattr(providers, "_finite_float", float)
+    original = providers._ClaudeRewind.record
+
+    def overflow(self: Any, row: dict[str, Any]) -> tuple[bool, bool]:
+        row["inf"] = float("inf")
+        return original(self, row)
+
+    monkeypatch.setattr(providers._ClaudeRewind, "record", overflow)
+    with pytest.raises(SnapshotError) as caught:
+        import_native_snapshot(value, repo, parent / "non-finite")
+    assert caught.value.code == "unsupported_schema"
+    assert list(parent.iterdir()) == []
+    # An existing destination is never removed: the exclusive create fails first.
+    existing = parent / "existing"
+    existing.mkdir()
+    (existing / "keep").write_text("mine")
+    with pytest.raises(SnapshotError):
+        import_native_snapshot(value, repo, existing)
+    assert (existing / "keep").read_text() == "mine"
+
+
+def test_rewrite_refuses_out_of_range_floats(tmp_path: Path) -> None:
+    rewind = providers._ClaudeRewind("/src/repo", None, tmp_path / "w", tmp_path / "h")
+    files = {"a.jsonl": b'{"type":"file-history-delta","trackingPath":"a","n":1e400}\n'}
+    with pytest.raises(SnapshotError) as caught:
+        providers._ClaudeRestoreFiles(files, rewind)["a.jsonl"]
+    assert caught.value.code == "unsupported_schema"
+
+
+def test_no_repository_import_maps_workspace_paths_into_the_scratch_directory(
+    repository: tuple[Path, GitBinding], tmp_path: Path
+) -> None:
+    _, binding = repository
+    value = no_repository(
+        _declared(_claude_with_rows(binding, _outside_rows(binding))), "cwd_missing"
+    )
+    workspace = scratch(tmp_path)
+    destination = tmp_path / "scratch-home"
+    import_native_snapshot(value, workspace, destination)
+    restored = _restored_rows(destination, binding)
+    tracked = restored[2]["snapshot"]["trackedFileBackups"]
+    assert tracked["b.py"]["realParentDir"] == str(workspace)
+    assert list(workspace.iterdir()) == []  # restoring history writes no workspace file
 
 
 def test_claude_binding_an_older_recorded_version_is_refused(

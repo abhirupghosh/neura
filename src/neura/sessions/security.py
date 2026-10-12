@@ -14,6 +14,7 @@ import base64
 import binascii
 import hashlib
 import json
+import math
 import os
 import re
 import stat
@@ -28,6 +29,7 @@ from pydantic import ValidationError
 from neura.sessions.models import (
     MAX_ARTIFACT_BYTES,
     MAX_ARTIFACTS,
+    MAX_OUT_OF_WORKSPACE_PATHS,
     MAX_SNAPSHOT_BYTES,
     OBJECT_TRANSPORT_VERSION,
     ArtifactRef,
@@ -320,7 +322,15 @@ def _load_json(text: str | bytes) -> Any:
     def nonfinite(_: str) -> None:
         raise SnapshotError("unsupported_schema")
 
-    return json.loads(text, object_pairs_hook=pairs, parse_constant=nonfinite)
+    def finite(literal: str) -> float:
+        # An out-of-range literal such as 1e400 parses to inf: as non-finite as Infinity,
+        # and no strict JSON encoder (the import rewrite included) can write it back.
+        value = float(literal)
+        if not math.isfinite(value):
+            raise SnapshotError("unsupported_schema")
+        return value
+
+    return json.loads(text, object_pairs_hook=pairs, parse_constant=nonfinite, parse_float=finite)
 
 
 def _record_type(row: dict[str, Any], unsafe: frozenset[str]) -> str:
@@ -427,6 +437,137 @@ def iter_chunks(files: Mapping[str, bytes], path: str) -> Iterator[bytes]:
         yield data[offset : offset + CHUNK_BYTES]
 
 
+# Claude records whose paths a resumed session may act on: rewind restores or deletes
+# every tracked file (file-history-snapshot keys, file-history-delta trackingPath), and
+# worktree keys rebind a subagent's working directory. Native backups are never shipped.
+CLAUDE_WORKTREE_KEYS = ("worktreePath", "inheritedWorktreePath")
+ClaudePathKind = str  # "workspace" | "provider_home" | "other"
+
+
+def claude_path_parts(path: object) -> tuple[bool, tuple[str, ...]]:
+    """Normalized segments of a recorded Claude path, or ``unsafe_state`` when malformed.
+
+    Empty and ``.`` segments are dropped; a non-string, empty, NUL-bearing,
+    backslash-bearing or ``~``-prefixed value, or any ``..`` segment, fails closed.
+    """
+    if (
+        not isinstance(path, str)
+        or not path
+        or "\x00" in path
+        or "\\" in path
+        or path.startswith("~")
+    ):
+        raise SnapshotError("unsafe_state")
+    parts = tuple(part for part in path.split("/") if part not in {"", "."})
+    if ".." in parts:
+        raise SnapshotError("unsafe_state")
+    return path.startswith("/"), parts
+
+
+def _under(parts: tuple[str, ...], root: str | None) -> tuple[str, ...] | None:
+    if root is None:
+        return None
+    base = tuple(part for part in root.split("/") if part)
+    return parts[len(base) :] if parts[: len(base)] == base else None
+
+
+def is_claude_auto_memory(parts: tuple[str, ...]) -> bool:
+    """``projects/<one segment>/memory/<at least one segment>`` under a Claude home.
+
+    Claude Code's auto-memory files, the only provider-home files a session routinely
+    edits. Nothing else under the home is ever remapped: a malicious source could
+    otherwise track ``.credentials.json``, ``settings.json`` or ``CLAUDE.md`` as "did not
+    exist", and a recipient rewind would delete them from the isolated home.
+    """
+    return len(parts) >= 4 and parts[0] == "projects" and parts[2] == "memory"
+
+
+def classify_claude_path(
+    path: object, cwd: str, home: str | None, *, remap_home: bool = True
+) -> tuple[ClaudePathKind, tuple[str, ...]]:
+    """Where a recorded Claude path points, with its segments relative to that place.
+
+    ``workspace``: relative, or absolute under the recorded ``cwd`` (resolved against
+    the recipient's workspace at import). ``provider_home``: an auto-memory file
+    (``is_claude_auto_memory``) under ``home``, the provider home the session was
+    captured from, remapped into the isolated home at import; only when
+    ``remap_home``. ``other``: anything else, any other provider-home path included
+    (segments are then absolute; dropped at import).
+    """
+    absolute, parts = claude_path_parts(path)
+    if not absolute:
+        return "workspace", parts
+    inside = _under(parts, cwd)
+    if inside is not None:
+        return "workspace", inside
+    inside = _under(parts, home) if remap_home else None
+    if inside is not None and is_claude_auto_memory(inside):
+        return "provider_home", inside
+    return "other", parts
+
+
+class ClaudePathCollector:
+    """Bounded, order-independent count of out-of-workspace Claude paths.
+
+    Fed every Claude transcript record and subagent ``.meta.json`` document during the
+    streaming security pass; malformed paths fail closed there. Distinct paths are
+    counted per class (digests only, capped at MAX_OUT_OF_WORKSPACE_PATHS), so the
+    result depends only on the set of paths, never on file or record order.
+    """
+
+    __slots__ = ("cwd", "home", "_seen")
+
+    def __init__(self, cwd: str, home: str | None) -> None:
+        self.cwd = cwd
+        self.home = home
+        self._seen: dict[str, set[bytes]] = {"provider_home": set(), "other": set()}
+
+    def _path(self, value: object, *, remap_home: bool = True) -> None:
+        kind, parts = classify_claude_path(value, self.cwd, self.home, remap_home=remap_home)
+        seen = self._seen.get(kind)
+        if seen is not None and len(seen) < MAX_OUT_OF_WORKSPACE_PATHS:
+            seen.add(hashlib.sha256("/".join(parts).encode("utf-8", "surrogatepass")).digest())
+
+    @staticmethod
+    def _backup(backup: object) -> None:
+        # realParentDir is only compared by rewind (never written to) and is derived
+        # afresh at import, so it needs to be well formed, not contained.
+        if isinstance(backup, dict) and backup.get("realParentDir") is not None:
+            claude_path_parts(backup["realParentDir"])
+
+    def observe(self, row: dict[str, Any]) -> None:
+        # Import drops every worktree key; one outside the cwd counts as "other".
+        for key in CLAUDE_WORKTREE_KEYS:
+            if row.get(key) is not None:
+                self._path(row[key], remap_home=False)
+        kind = row.get("type")
+        if kind == "file-history-snapshot":
+            snapshot = row.get("snapshot")
+            tracked = snapshot.get("trackedFileBackups") if isinstance(snapshot, dict) else None
+            if tracked is not None and not isinstance(tracked, dict):
+                raise SnapshotError("unsupported_schema")
+            for tracked_path, backup in (tracked or {}).items():
+                self._path(tracked_path)
+                self._backup(backup)
+        elif kind == "file-history-delta":
+            self._path(row.get("trackingPath"))
+            self._backup(row.get("backup"))
+
+    @property
+    def counts(self) -> tuple[int, int]:
+        """(provider_home, other) distinct paths, each capped."""
+        return len(self._seen["provider_home"]), len(self._seen["other"])
+
+    def declaration(self) -> dict[str, Any] | None:
+        """The metadata value capture binds, or None when nothing lies outside."""
+        provider_home, other = self.counts
+        if not provider_home and not other:
+            return None
+        if self.home is None:
+            raise SnapshotError("unsafe_state")
+        return {"source_home": self.home, "provider_home": provider_home, "other": other}
+
+
 class _FileState:
     __slots__ = ("kind", "lines", "buffer", "size", "records", "ended", "last")
 
@@ -452,7 +593,13 @@ class NativeSessionCheck:
     overriding ``record``, ``end_file`` and ``finish``.
     """
 
-    def __init__(self, metadata: SnapshotMetadata, paths: Iterable[str]) -> None:
+    def __init__(
+        self,
+        metadata: SnapshotMetadata,
+        paths: Iterable[str],
+        *,
+        claude_home: str | None = None,
+    ) -> None:
         self.metadata = metadata
         self.sid = metadata.external_session_id
         self.paths = tuple(paths)
@@ -464,6 +611,15 @@ class NativeSessionCheck:
         # Every admitted Claude tool grant, summarized order-independently (see
         # models.ToolGrantCollector); the provider check binds it to the metadata.
         self.tool_grants = ToolGrantCollector() if metadata.provider == "claude" else None
+        # Claude file-history/worktree paths outside the recorded cwd, counted by
+        # class. The provider home comes from the declared metadata (server and
+        # client) or, at capture, from the native store the session was read from;
+        # the provider check binds the counts to the metadata.
+        self.claude_paths: ClaudePathCollector | None = None
+        if metadata.provider == "claude" and metadata.recorded_cwd is not None:
+            declared = metadata.out_of_workspace_file_history
+            home = claude_home if declared is None else declared.source_home
+            self.claude_paths = ClaudePathCollector(metadata.recorded_cwd, home)
         self._admit_paths()
 
     # -- path-level admission (no bytes needed) -----------------------------------
@@ -599,8 +755,12 @@ class NativeSessionCheck:
             if path.endswith(".meta.json"):
                 if not isinstance(row.get("agentType"), str):
                     raise SnapshotError("unsupported_schema")
+                if self.claude_paths is not None:
+                    self.claude_paths.observe(row)
                 return
             kind = _record_type(row, _CLAUDE_UNSAFE_TYPES)
+            if self.claude_paths is not None:
+                self.claude_paths.observe(row)
             if row.get("sessionId", sid) != sid:
                 raise SnapshotError("unsupported_schema")
             if kind in {"user", "assistant"} and not isinstance(row.get("message"), dict):

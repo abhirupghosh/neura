@@ -405,3 +405,76 @@ def test_repository_identity_never_accepts_credentials(url: str) -> None:
     assert canonical_repo_identity("git@github.com:example/sample.git") == (
         "github.com/example/sample"
     )
+
+
+def test_claude_path_classification_and_bounded_distinct_counts(monkeypatch) -> None:
+    from neura.sessions import security
+    from neura.sessions.security import ClaudePathCollector, classify_claude_path
+
+    cwd, home = "/src/repo", "/src/.claude"
+    assert classify_claude_path("a/./b", cwd, home) == ("workspace", ("a", "b"))
+    assert classify_claude_path("/src/repo//a", cwd, home) == ("workspace", ("a",))
+    assert classify_claude_path("/src/repository/a", cwd, home)[0] == "other"
+    assert classify_claude_path("/src/.claude/projects/p/memory/m.md", cwd, home) == (
+        "provider_home",
+        ("projects", "p", "memory", "m.md"),
+    )
+    assert classify_claude_path("/src/.claude/x", cwd, None)[0] == "other"
+    assert classify_claude_path("/src/.claude/projects/p/memory/m.md", cwd, None)[0] == "other"
+    memory = f"{home}/projects/p/memory/m.md"
+    monkeypatch.setattr(security, "MAX_OUT_OF_WORKSPACE_PATHS", 3)
+    paths = [f"/tmp/{index}" for index in range(5)] + ["/tmp//0", memory]
+
+    def counts(order: list[str]) -> tuple[int, int]:
+        collector = ClaudePathCollector(cwd, home)
+        for path in order:
+            collector.observe({"type": "file-history-delta", "trackingPath": path})
+        return collector.counts
+
+    assert counts(paths) == counts(paths[::-1]) == (1, 3)  # capped, order-independent
+    assert ClaudePathCollector(cwd, None).declaration() is None
+    unbound = ClaudePathCollector(cwd, None)
+    unbound.observe({"type": "file-history-delta", "trackingPath": "/tmp/x"})
+    with pytest.raises(SnapshotError):
+        unbound.declaration()  # an outside path needs a known provider home to declare
+
+
+@pytest.mark.parametrize(
+    ("path", "kind"),
+    [
+        ("/src/.claude/projects/p/memory/m.md", "provider_home"),
+        ("/src/.claude/projects/p/memory/sub/m.md", "provider_home"),
+        ("/src/.claude/.credentials.json", "other"),
+        ("/src/.claude/settings.json", "other"),
+        ("/src/.claude/CLAUDE.md", "other"),
+        ("/src/.claude/projects/p/s.jsonl", "other"),
+        ("/src/.claude/projects/p/memory", "other"),
+        ("/src/.claude/projects/memory/m.md", "other"),
+        ("/src/.claude/projects/p/q/memory/m.md", "other"),
+        ("/src/.claude", "other"),
+        ("/src/.claude.json", "other"),
+    ],
+)
+def test_only_auto_memory_under_the_provider_home_is_remappable(path: str, kind: str) -> None:
+    from neura.sessions.security import ClaudePathCollector, classify_claude_path
+
+    cwd, home = "/src/repo", "/src/.claude"
+    assert classify_claude_path(path, cwd, home)[0] == kind
+    if kind == "other":
+        # Counted (and digested) by its absolute segments, like any outside path.
+        assert classify_claude_path(path, cwd, home)[1] == tuple(path.strip("/").split("/"))
+    # A worktree key is never remapped: even an auto-memory path there is "other".
+    assert classify_claude_path(path, cwd, home, remap_home=False)[0] == "other"
+    collector = ClaudePathCollector(cwd, home)
+    collector.observe({"type": "system", "worktreePath": path, "inheritedWorktreePath": cwd})
+    assert collector.counts == (0, 1)
+
+
+@pytest.mark.parametrize("literal", [b"1e400", b"-1e400", b"1E999"])
+def test_out_of_range_floats_are_rejected_at_admission(literal: bytes) -> None:
+    from neura.sessions.security import parse_native_record
+
+    with pytest.raises(SnapshotError) as caught:
+        parse_native_record(b'{"type":"user","n":' + literal + b"}", "claude")
+    assert caught.value.code == "unsupported_schema"
+    assert parse_native_record(b'{"type":"user","n":1e-400}', "claude")["n"] == 0.0
