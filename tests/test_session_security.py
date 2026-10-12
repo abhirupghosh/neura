@@ -478,3 +478,43 @@ def test_out_of_range_floats_are_rejected_at_admission(literal: bytes) -> None:
         parse_native_record(b'{"type":"user","n":' + literal + b"}", "claude")
     assert caught.value.code == "unsupported_schema"
     assert parse_native_record(b'{"type":"user","n":1e-400}', "claude")["n"] == 0.0
+
+
+@pytest.mark.parametrize(
+    ("env", "carried"),
+    [
+        ("production", True),
+        (42, True),
+        (True, True),
+        ({"AWS_SECRET": "x"}, False),
+        (["A=1"], False),
+    ],
+)
+def test_env_tool_argument_scalar_is_carried_map_or_list_is_not(env: object, carried: bool) -> None:
+    """A tool call's ``env: "production"`` argument is an ordinary value; an env map or
+    KEY=value list could inject state into a resumed session and stays unsafe."""
+    record = {
+        "type": "assistant",
+        "message": {
+            "content": [
+                {"type": "tool_use", "id": "toolu_1", "name": "deploy", "input": {"env": env}}
+            ]
+        },
+    }
+    for key in ("env", "environment"):
+        line = json.dumps(record).replace('"env"', f'"{key}"').encode()
+        if carried:
+            assert parse_native_record(line, "claude")["type"] == "assistant"
+        else:
+            with pytest.raises(SnapshotError) as caught:
+                parse_native_record(line, "claude")
+            assert caught.value.code == "unsafe_state"
+
+
+@pytest.mark.parametrize("sibling", [{"mcpServers": {"x": {"command": "run"}}}, {"hooks": ["run"]}])
+def test_scalar_env_does_not_exempt_unsafe_siblings(sibling: dict) -> None:
+    """The env carve-out is per key: other unsafe keys beside it still refuse the record."""
+    record = {"type": "assistant", "message": {"content": [{"input": {"env": "x", **sibling}}]}}
+    with pytest.raises(SnapshotError) as caught:
+        parse_native_record(json.dumps(record).encode(), "claude")
+    assert caught.value.code == "unsafe_state"

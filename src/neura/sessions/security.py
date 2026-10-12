@@ -80,6 +80,11 @@ _UNSAFE_KEYS = {
     "env",
     "environment",
 }
+# ``env``/``environment`` are unsafe as environment-variable maps or ``KEY=value`` lists
+# (e.g. an MCP server config), which could inject state into a resumed session. A scalar
+# is an ordinary tool argument (a CLI's ``env: "production"``) and is carried: it cannot
+# set any variable. Real sessions were rejected wholesale for such arguments.
+_ENV_KEYS = frozenset({"env", "environment"})
 _POLICY_KEYS = {"permissionmode", "approvalpolicy", "sandboxpolicy", "sandboxmode"}
 _SAFE_POLICIES = {"default", "plan", "on-request", "untrusted", "read-only"}
 # Claude permission state is carried as recorded (founder decision, 2026-10-10): a
@@ -281,7 +286,11 @@ def _scan_native(
                 if not isinstance(item, str):
                     _scan_native(item, depth + 1, provider=provider, grants=grants)
                 continue
-            if normalized in _UNSAFE_KEYS and item not in (None, {}, [], "", False):
+            if (
+                normalized in _UNSAFE_KEYS
+                and item not in (None, {}, [], "", False)
+                and not (normalized in _ENV_KEYS and isinstance(item, (str, int, float, bool)))
+            ):
                 raise SnapshotError("unsafe_state")
             if (
                 normalized in _POLICY_KEYS
