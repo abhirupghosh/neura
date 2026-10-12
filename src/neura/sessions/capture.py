@@ -1273,6 +1273,16 @@ class _NativeCapture:
     def _scan(self, *, on_gap: Callable[[CaptureGap], None] | None = None) -> _CaptureScan:
         return _CaptureScan(self._iter_offers(on_gap=on_gap), self._acknowledged)
 
+    def _acknowledge_outside_scan(
+        self, fingerprint: str, session: NativeSession, stable: _CaptureEntry | None
+    ) -> None:
+        """Acknowledge a capture confirmed after its offer was already resolved (the
+        publisher's batch existence check); keep its stable signatures like the scan
+        does for an acknowledged offer, so a watcher's next poll skips it unread."""
+        self._acknowledged.add(fingerprint)
+        if self._cache is not None and stable is not None and stable.fingerprint == fingerprint:
+            self._cache._remember(session, stable)
+
     def _iter_offers(
         self, *, on_gap: Callable[[CaptureGap], None] | None
     ) -> Iterator[_CaptureOffer]:

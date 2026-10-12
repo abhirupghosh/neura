@@ -36,6 +36,7 @@ from neura.sessions.envelope import (
 )
 from neura.sessions.models import (
     MAX_ARTIFACTS,
+    MAX_EXISTENCE_CHECK_IDS,
     LaunchPlan,
     SessionRecord,
     SessionSnapshot,
@@ -60,6 +61,7 @@ MAX_OBJECT_ATTEMPTS = 3
 # Metadata pages read to find an earlier Git-bound capture of one native session.
 MAX_REPOSITORY_LOOKUP_PAGES = 20
 SESSION_PATH = "/api/employee/sessions"
+_SNAPSHOT_ID = re.compile(r"[0-9a-f]{64}")
 # Finalize runs server-side as a job; the CLI polls with bounded backoff until an
 # overall deadline sized to the snapshot (512 MiB -> about 13.5 minutes).
 FINALIZE_BASE_DEADLINE_SECONDS = 300.0
@@ -853,6 +855,45 @@ class SessionClient:
             if not isinstance(snapshot, _spooled_type()):
                 raise SessionClientError("invalid_arguments")
             return self._upload_objects(snapshot)
+
+    def existing_snapshots(self, snapshot_ids: list[str]) -> tuple[str, frozenset[str]]:
+        """``POST /v2/uploads/exists``: the caller's own user ID and which of up to
+        MAX_EXISTENCE_CHECK_IDS owner-bound snapshot IDs it already holds as records.
+
+        An empty list only learns the owner ID (needed to compute owner-bound IDs).
+        A server without the route answers an unstamped 404, raised as
+        ``server_upgrade_required``; callers fall back to one ``begin`` per capture.
+        """
+        if (
+            not isinstance(snapshot_ids, list)
+            or len(snapshot_ids) > MAX_EXISTENCE_CHECK_IDS
+            or len(set(snapshot_ids)) != len(snapshot_ids)
+            or not all(
+                isinstance(value, str) and _SNAPSHOT_ID.fullmatch(value) for value in snapshot_ids
+            )
+        ):
+            raise SessionClientError("invalid_arguments")
+        payload = self._request(
+            "POST",
+            SESSION_PATH + "/v2/uploads/exists",
+            body={"snapshot_ids": snapshot_ids},
+            require_wire=True,
+        )
+        try:
+            if not isinstance(payload, dict) or set(payload) != {"owner_user_id", "existing"}:
+                raise ValueError
+            owner = employee_user_id(payload["owner_user_id"])
+            existing = payload["existing"]
+            asked = set(snapshot_ids)
+            if (
+                not isinstance(existing, list)
+                or len(set(existing)) != len(existing)
+                or any(not isinstance(value, str) or value not in asked for value in existing)
+            ):
+                raise ValueError
+        except (ValueError, TypeError):
+            raise SessionClientError("invalid_response") from None
+        return owner, frozenset(existing)
 
     def _check_object_record(self, record: SessionRecord, manifest: SnapshotManifest) -> None:
         if (

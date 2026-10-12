@@ -305,9 +305,11 @@ def test_cache_upload_failure_retries_and_watch_cache_is_local(store: Store, mon
     created = []
 
     class FakePublisher:
-        def __init__(self, client, *, reuse_signatures):
+        def __init__(self, client, *, reuse_signatures, ledger, check_existing):
             self.client = client
             self.reuse_signatures = reuse_signatures
+            # A Mock client has no API origin: no ledger is opened in the real home.
+            assert ledger is None and check_existing is True
             self.calls = 0
             created.append(self)
 

@@ -2,26 +2,46 @@
 
 from __future__ import annotations
 
+import logging
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TypedDict
 
 from neura.sessions.capture import (
     CaptureGap,
+    NativeSession,
     SpooledSnapshot,
+    _CaptureEntry,
     _CaptureOffer,
     _CaptureScan,
     _NativeCapture,
     capture_fingerprint,
+    capture_spooled,
 )
 from neura.sessions.client import SessionClient, SessionClientError, ThrottleBudget
-from neura.sessions.models import SessionSnapshot
-from neura.sessions.security import SnapshotError, validate_snapshot
+from neura.sessions.ledger import UploadLedger
+from neura.sessions.models import (
+    MAX_EXISTENCE_CHECK_IDS,
+    SessionRecord,
+    SessionSnapshot,
+    SnapshotManifest,
+)
+from neura.sessions.security import SnapshotError, owned_manifest_id, validate_snapshot
 
 MAX_CAPTURES_PER_POLL = 1000
 MAX_UPLOAD_ATTEMPTS = 3
+# Batch existence check (``POST /v2/uploads/exists``) for captures the upload ledger
+# does not know, until one poll got an answer (a backfill run, a watcher's start; a
+# transient failure re-arms it for the next poll, an old server retires it). Captures
+# are deferred (their spool deleted) and checked in batches; a capture the server lacks
+# is captured again and uploaded. Batches start small and double while at least half
+# of a batch already exists; under a quarter held overall stops the checking, so a
+# machine whose sessions are genuinely new re-reads at most EXISTENCE_FIRST_BATCH of
+# them before falling back to ``begin``.
+EXISTENCE_FIRST_BATCH = 32
+_logger = logging.getLogger(__name__)
 
 
 class PollCounters(TypedDict):
@@ -71,6 +91,43 @@ PublicationNotice = (
 )
 
 
+@dataclass(frozen=True)
+class _Deferred:
+    """A capture awaiting the batch existence check: identities only, no native bytes."""
+
+    session: NativeSession
+    fingerprint: str
+    snapshot_id: str
+    stable: _CaptureEntry | None = field(repr=False)
+
+
+@dataclass
+class _ExistenceProbe:
+    """Batch existence checking until one poll got an answer.
+
+    ``active``: still checking in the current poll (a transient failure pauses it
+    until the next poll). ``retired``: never again (a server without the route, an
+    unexpected owner, or under a quarter of the checked captures held: genuinely new
+    sessions are cheaper to upload directly than to capture twice)."""
+
+    batch_size: int = EXISTENCE_FIRST_BATCH
+    active: bool = True
+    answered: bool = False
+    retired: bool = False
+    checked: int = 0
+    held: int = 0
+    pending: list[_Deferred] = field(default_factory=list)
+
+    def pause(self, error: BaseException) -> None:
+        self.active = False
+        if getattr(error, "code", None) == "server_upgrade_required":
+            self.retired = True
+
+
+class _PollStoppedError(Exception):
+    """server_upgrade_required in a watcher: stop this pass, keep running."""
+
+
 class NativePublisher:
     def __init__(
         self,
@@ -80,7 +137,13 @@ class NativePublisher:
         home: Path | None = None,
         provider_roots: Mapping[str, Path] | None = None,
         retry_sleep: Callable[[float], None] = time.sleep,
+        ledger: UploadLedger | None = None,
+        check_existing: bool = False,
     ) -> None:
+        """``ledger``: persistent confirmed uploads; seeds the acknowledged set so
+        unchanged sessions are skipped with no network call, and records every new
+        confirmation. ``check_existing``: during the first poll, ask the server in
+        batches which unknown captures it already holds before any ``begin``."""
         self._client = client
         self._capture = _NativeCapture(
             reuse_signatures=reuse_signatures,
@@ -88,6 +151,12 @@ class NativePublisher:
             provider_roots=provider_roots,
         )
         self._retry_sleep = retry_sleep
+        self._ledger = ledger
+        self._owner: str | None = None
+        if ledger is not None:
+            self._capture._acknowledged.update(ledger.fingerprints())
+            self._owner = ledger.owner_user_id
+        self._probe = _ExistenceProbe() if check_existing else None
 
     def poll(
         self,
@@ -110,6 +179,28 @@ class NativePublisher:
             if on_notice is not None:
                 on_notice(CaptureGapNotice(gap.provider, gap.code))
 
+        def failed(error: SnapshotError | SessionClientError) -> None:
+            """Count one failed publication; raise _PollStoppedError (or the error itself for a
+            one-shot run) on server_upgrade_required."""
+            counters["failed"] += 1
+            if getattr(error, "code", None) == "server_upgrade_required":
+                if raise_upgrade_required:
+                    raise error
+                if on_notice is not None:
+                    on_notice(ServerUpgradeRequiredNotice(str(error)))
+                raise _PollStoppedError
+            if on_notice is not None:
+                on_notice(
+                    UploadFailedNotice(
+                        getattr(error, "server_code", None) or getattr(error, "code", None)
+                    )
+                )
+
+        # Until one poll got an answer (a backfill run, a watcher's start): later polls
+        # of a watcher only see sessions that changed since, which the server lacks.
+        probe = self._probe
+        if probe is not None:
+            probe.active, probe.answered, probe.pending = True, False, []
         scan = None
         try:
             scan = self._capture._scan(on_gap=on_gap)
@@ -117,27 +208,23 @@ class NativePublisher:
                 offer = scan._next_offer()
                 if offer is None:
                     break
+                if probe is not None and probe.active and self._defer(scan, offer, probe):
+                    if len(probe.pending) >= probe.batch_size:
+                        self._check_deferred(probe, counters, on_notice, failed)
+                    continue
                 try:
                     self._publish_offer(scan, offer, counters, on_notice)
                 except (SnapshotError, SessionClientError) as error:
                     scan._abandon(offer)
-                    counters["failed"] += 1
-                    if getattr(error, "code", None) == "server_upgrade_required":
-                        if raise_upgrade_required:
-                            raise
-                        if on_notice is not None:
-                            on_notice(ServerUpgradeRequiredNotice(str(error)))
-                        break
-                    if on_notice is not None:
-                        on_notice(
-                            UploadFailedNotice(
-                                getattr(error, "server_code", None) or getattr(error, "code", None)
-                            )
-                        )
+                    failed(error)
             else:
                 counters["skipped"] += 1
                 if on_notice is not None:
                     on_notice(CaptureLimitNotice())
+            if probe is not None:
+                self._check_deferred(probe, counters, on_notice, failed)
+        except _PollStoppedError:
+            pass
         except (SnapshotError, SessionClientError) as error:
             if raise_upgrade_required and getattr(error, "code", None) == "server_upgrade_required":
                 raise
@@ -147,7 +234,142 @@ class NativePublisher:
         finally:
             if scan is not None:
                 scan.close()
+            if self._ledger is not None:
+                self._ledger.flush()
+            if probe is not None and (probe.answered or probe.retired):
+                self._probe = None
         return {key: min(value, 1_000_000) for key, value in counters.items()}
+
+    def _confirmed(
+        self,
+        fingerprint: str,
+        session: NativeSession | SnapshotManifest | SessionSnapshot,
+        record: SessionRecord | None = None,
+        snapshot_id: str | None = None,
+    ) -> None:
+        """Persist one server-confirmed capture (and the owner ID a record carries);
+        ``session`` names its provider and external session ID."""
+        if record is not None and self._owner != str(record.owner_user_id):
+            self._owner = str(record.owner_user_id)
+            if self._ledger is not None:
+                self._ledger.set_owner(self._owner)
+        if self._ledger is not None:
+            self._ledger.record(
+                fingerprint,
+                provider=session.provider,
+                external_session_id=session.external_session_id,
+                snapshot_id=snapshot_id or (record.snapshot_id if record is not None else None),
+            )
+
+    def _defer(self, scan: _CaptureScan, offer: _CaptureOffer, probe: _ExistenceProbe) -> bool:
+        """Hold an unknown capture for the batch existence check (its spool is deleted;
+        a capture the server lacks is captured again). False: publish it now."""
+        if not isinstance(offer.snapshot, SpooledSnapshot):
+            return False
+        if offer.fingerprint in self._capture._acknowledged:
+            return False
+        if self._owner is None:
+            # Owner-bound IDs need the caller's user ID: one empty check learns it.
+            try:
+                self._owner, _ = self._client.existing_snapshots([])
+            except Exception as error:
+                probe.pause(error)
+                return False
+            if self._ledger is not None:
+                self._ledger.set_owner(self._owner)
+        probe.pending.append(
+            _Deferred(
+                offer.session,
+                offer.fingerprint,
+                owned_manifest_id(self._owner, offer.snapshot.manifest),
+                offer.stable,
+            )
+        )
+        scan._abandon(offer)
+        return True
+
+    def _check_deferred(
+        self,
+        probe: _ExistenceProbe,
+        counters: PollCounters,
+        on_notice: Callable[[PublicationNotice], None] | None,
+        failed: Callable[[SnapshotError | SessionClientError], None],
+    ) -> None:
+        """Ask the server about the deferred captures; acknowledge the ones it holds,
+        capture and upload the rest. Any failure of the check itself (an old server
+        without the route answers server_upgrade_required, throttling, a bad answer)
+        stops the probing and uploads everything deferred through ``begin``."""
+        batch, probe.pending = probe.pending, []
+        existing: frozenset[str] = frozenset()
+        if batch and probe.active:
+            try:
+                owner, existing = self._client.existing_snapshots(
+                    [item.snapshot_id for item in batch[:MAX_EXISTENCE_CHECK_IDS]]
+                )
+                if owner != self._owner:
+                    probe.retired = True
+                    raise ValueError
+                probe.answered = True
+            except Exception as error:
+                _logger.info(
+                    "native_session.existence_check_unavailable: %s",
+                    getattr(error, "code", type(error).__name__),
+                )
+                probe.pause(error)
+                existing = frozenset()
+        hits = 0
+        for item in batch:
+            if item.snapshot_id in existing:
+                hits += 1
+                self._capture._acknowledge_outside_scan(item.fingerprint, item.session, item.stable)
+                self._confirmed(item.fingerprint, item.session, snapshot_id=item.snapshot_id)
+                counters["skipped"] += 1
+        if probe.active:
+            probe.checked += len(batch)
+            probe.held += hits
+            if probe.held * 4 < probe.checked:
+                probe.active, probe.retired = False, True
+            elif hits * 2 >= len(batch):
+                probe.batch_size = min(probe.batch_size * 2, MAX_EXISTENCE_CHECK_IDS)
+        for item in batch:
+            if item.snapshot_id not in existing:
+                self._publish_again(item, counters, on_notice, failed)
+
+    def _publish_again(
+        self,
+        item: _Deferred,
+        counters: PollCounters,
+        on_notice: Callable[[PublicationNotice], None] | None,
+        failed: Callable[[SnapshotError | SessionClientError], None],
+    ) -> None:
+        """Capture a deferred session again and publish it like a scan offer."""
+        stable: list[_CaptureEntry] = []
+        try:
+            snapshot = capture_spooled(
+                item.session,
+                _on_stable=stable.append if self._capture._cache is not None else None,
+            )
+        except SnapshotError as error:
+            # Its first capture succeeded moments ago and its spool is gone: a failure
+            # now is a failed publication (a one-shot run must not report success with
+            # nothing uploaded); a watcher retries it on its next poll.
+            failed(error)
+            return
+        with snapshot:
+            fingerprint = capture_fingerprint(snapshot)
+            if fingerprint in self._capture._acknowledged:
+                counters["skipped"] += 1
+                return
+            try:
+                acknowledged, record = self._publish_snapshot(snapshot, counters, on_notice)
+            except (SnapshotError, SessionClientError) as error:
+                failed(error)
+                return
+            if acknowledged:
+                self._capture._acknowledge_outside_scan(
+                    fingerprint, item.session, stable[0] if stable else None
+                )
+                self._confirmed(fingerprint, snapshot.manifest, record)
 
     def _publish_offer(
         self,
@@ -170,6 +392,26 @@ class NativePublisher:
             scan._abandon(offer)
             counters["skipped"] += 1
             return
+        acknowledged, record = self._publish_snapshot(snapshot, counters, on_notice)
+        if not acknowledged:
+            scan._abandon(offer)
+            return
+        scan._acknowledge(offer)
+        self._confirmed(
+            fingerprint,
+            snapshot.manifest if isinstance(snapshot, SpooledSnapshot) else snapshot,
+            record,
+        )
+
+    def _publish_snapshot(
+        self,
+        snapshot: SessionSnapshot | SpooledSnapshot,
+        counters: PollCounters,
+        on_notice: Callable[[PublicationNotice], None] | None = None,
+    ) -> tuple[bool, SessionRecord | None]:
+        """Upload one capture (or find it already held). Returns whether it is now
+        confirmed on the server, and the upload's record (None when an earlier
+        Git-bound record holds these exact native files)."""
         manifest = snapshot.manifest if isinstance(snapshot, SpooledSnapshot) else snapshot
         if (
             manifest.workspace is not None
@@ -178,16 +420,15 @@ class NativePublisher:
             # The checkout was deleted after a Git-bound capture of these exact native
             # files; that snapshot stays authoritative. Acknowledged like an upload so a
             # signature-reusing scan stops re-checking it.
-            scan._acknowledge(offer)
             counters["skipped"] += 1
             if on_notice is not None:
                 on_notice(AlreadyCapturedNotice(manifest.provider))
-            return
-        self._upload(snapshot)
-        scan._acknowledge(offer)
+            return True, None
+        record = self._upload(snapshot)
         counters["uploaded"] += 1
+        return True, record if isinstance(record, SessionRecord) else None
 
-    def _upload(self, snapshot: SessionSnapshot | SpooledSnapshot) -> None:
+    def _upload(self, snapshot: SessionSnapshot | SpooledSnapshot) -> object:
         """Repeat a transient upload failure a few times, but never the upload quota
         (429 ``upload_quota_exceeded``: only finished or expired uploads free a slot)
         or throttling the client already waited out: both fail this session for this
@@ -197,9 +438,9 @@ class NativePublisher:
         budget = ThrottleBudget()
         for attempt in range(MAX_UPLOAD_ATTEMPTS):
             try:
-                self._client.upload_snapshot(snapshot, throttle_budget=budget)
-                return
+                return self._client.upload_snapshot(snapshot, throttle_budget=budget)
             except SessionClientError as error:
                 if not error.retry_in_session or attempt == MAX_UPLOAD_ATTEMPTS - 1:
                     raise
                 self._retry_sleep(2**attempt)
+        raise SessionClientError("retryable_request")

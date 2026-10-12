@@ -9,7 +9,7 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-10-10'
-last_updated: '2026-10-10'
+last_updated: '2026-10-12'
 last_reviewed_at: '2026-10-10'
 review_due_at: '2027-01-08'
 review_cadence: 90d
@@ -48,6 +48,13 @@ metadata_quality:
   review_required_fields:
   - owners
 changelog:
+- date: '2026-10-12'
+  author: claude
+  change_type: updated
+  summary: Repeat backfills and watcher restarts use the local upload ledger and the batch existence check; how to verify, force a rescan, and roll back.
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-10-10'
   author: claude
   change_type: created
@@ -238,6 +245,34 @@ only on **405**.
    `pending` + `object_storage_unavailable` → worker R2.
 3. Then the remaining hosts.
 
+#### Repeat runs: the upload ledger (2026-10-12)
+
+The CLI records every server-confirmed capture in `~/.neura/native-uploads/ledger.json`
+(0700 directory, 0600 file; fingerprints, snapshot IDs, provider and session IDs only),
+scoped by API origin and token. A second `backfill` on the same host, or a restarted
+`sync --watch`, therefore sends no request for unchanged sessions; a host with no
+ledger (new machine, deleted file) asks `POST /v2/uploads/exists` in batches of up to
+500 before any `begin`. Deploy the server before relying on the batch check: a CLI
+against a server without the route falls back to one `begin` per session, silently.
+
+1. Second run on a host: `neura sessions backfill` prints
+   `{"uploaded":0,"skipped":0,"failed":0}` (plus any changed sessions) within seconds.
+2. A server whose snapshot data was reset while keeping its API origin (a disposable
+   environment) leaves the ledger claiming uploads the server no longer holds. Stop the
+   host's watcher first (the code-telemetry daemon, or any running `sync --watch`: a
+   running watcher keeps what it loaded in memory until it restarts), then run
+   `neura sessions backfill --rescan`. It clears this server's entries on disk when it
+   starts and writes back only what the server confirms during the run, so a rescan
+   that stops part-way (a failure, Ctrl-C) leaves the rest to be checked next time.
+   Deleting `~/.neura/native-uploads/ledger.json` (with the watcher stopped) has the
+   same effect. `--no-ledger` runs without reading or writing it.
+3. `ledger_unavailable` on stderr: `~/.neura/native-uploads` is not a private directory
+   owned by the user (or `~/.neura` is group/world writable, or either is a symlink).
+   Fix with `chmod 700 ~/.neura/native-uploads` (or remove the directory); the run
+   itself proceeds without the ledger.
+4. Rollback: none needed for the ledger (an older CLI ignores the file). The route is
+   additive; a server rolled back without it only costs the CLI its batch check.
+
 ## Verification
 
 - `/health` component `ok`; API and worker fingerprints equal.
@@ -304,4 +339,5 @@ codes; never native bytes, presigned URLs or data keys.
 
 ## Changelog
 
+- 2026-10-12 — claude — repeat runs: the upload ledger and the batch existence check.
 - 2026-10-10 — claude — created with wire negotiation and the readiness signal.

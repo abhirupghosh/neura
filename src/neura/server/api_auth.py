@@ -565,6 +565,7 @@ _employee_sessions_rate_limiter: RateLimiter | None = None
 _EMPLOYEE_SESSIONS_ROUTE_LIMITS = {
     "begin_object_upload": "EMPLOYEE_SESSIONS_BEGIN_RATE_LIMIT_PER_MINUTE",
     "complete_object_upload": "EMPLOYEE_SESSIONS_COMPLETE_RATE_LIMIT_PER_MINUTE",
+    "check_existing_uploads": "EMPLOYEE_SESSIONS_EXISTS_RATE_LIMIT_PER_MINUTE",
 }
 _employee_sessions_route_limiters: dict[str, RateLimiter] = {}
 

@@ -291,6 +291,37 @@ async def begin_object_upload(request: Request, actor: str = Depends(_actor)) ->
     return await _invoke(actor, lambda: service.begin_upload(actor, raw))
 
 
+# 500 IDs of 64 hex characters, quoted and comma-separated, are about 33 KB.
+MAX_EXISTENCE_CHECK_BYTES = 64 * 1024
+
+
+@employee_sessions_router.post("/v2/uploads/exists")
+async def check_existing_uploads(request: Request, actor: str = Depends(_actor)) -> Any:
+    """Owner-scoped batch existence check: which of up to 500 owner-bound snapshot IDs
+    the caller already holds as records. Wire 2 only (an older CLI never asks).
+
+    Answers ``{"owner_user_id": <caller>, "existing": [<subset of the request>]}``.
+    """
+    if _wire(request) < CURRENT_WIRE:
+        raise HTTPException(
+            409,
+            {"code": "client_upgrade_required", "message": "Upgrade the Neura CLI."},
+        )
+    content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    if content_type != "application/json":
+        raise HTTPException(415, "Existence checks require application/json.")
+    if request.headers.get("content-encoding", "identity").lower() != "identity":
+        raise HTTPException(415, "Encoded existence check bodies are not supported.")
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > MAX_EXISTENCE_CHECK_BYTES:
+            raise HTTPException(413, "Existence check body is too large.")
+        body.extend(chunk)
+    raw = _decode_snapshot_body(body)
+    service = _service(request)
+    return await _invoke(actor, lambda: service.existing_snapshots(actor, raw))
+
+
 @employee_sessions_router.post("/v2/uploads/{upload_id}/artifacts/{index}/presign")
 async def presign_object_upload(
     request: Request, upload_id: str, index: str, actor: str = Depends(_actor)

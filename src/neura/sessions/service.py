@@ -12,6 +12,7 @@ import base64
 import hashlib
 import json
 import logging
+import re
 from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable, Hashable, Mapping
 from concurrent.futures import Executor, ThreadPoolExecutor
@@ -34,6 +35,7 @@ from neura.sessions.envelope import (
 )
 from neura.sessions.models import (
     INLINE_TRANSPORT_VERSION,
+    MAX_EXISTENCE_CHECK_IDS,
     OBJECT_TRANSPORT_VERSION,
     LaunchPlan,
     SessionRecord,
@@ -84,6 +86,7 @@ from neura.sessions.streaming import (
 from neura.sessions.wire import CURRENT_WIRE
 
 logger = logging.getLogger(__name__)
+_SNAPSHOT_ID = re.compile(r"[0-9a-f]{64}")
 
 _ERRORS = {
     "employee_required": (403, "A verified active employee user token is required."),
@@ -108,6 +111,11 @@ _ERRORS = {
     "upload_quota_exceeded": (
         429,
         "Too many unfinished native snapshot uploads; finish or wait for them to expire.",
+    ),
+    "invalid_existence_check": (
+        422,
+        f"An existence check takes up to {MAX_EXISTENCE_CHECK_IDS} distinct lower-case "
+        "64-hex snapshot IDs.",
     ),
 }
 # Async finalize: (upload_id, owner_user_id, claim) -> enqueue the worker job. ``claim``
@@ -627,6 +635,37 @@ class EmployeeSessionService:
                 for index, artifact in enumerate(begun.artifacts)
             ],
         }
+
+    async def existing_snapshots(
+        self, actor_user_id: str, payload: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        """Which of up to MAX_EXISTENCE_CHECK_IDS owner-bound snapshot IDs the caller
+        already holds as finalized records: one indexed query, owner-scoped in SQL.
+
+        The CLI asks before ``begin`` when its local upload ledger has no entry for a
+        capture (a fresh machine, lost state), so a rescan of sessions the server
+        already holds needs one call per batch instead of one ``begin`` per session.
+        Snapshot IDs are owner-bound, so another employee's record is never matched
+        (and cannot be addressed): the answer is a subset of the request, never more.
+        An empty list is a valid request; it returns the caller's own user ID, which
+        the client needs to compute owner-bound IDs.
+        """
+        actor = await self._require_employee(actor_user_id)
+        ids = payload.get("snapshot_ids") if isinstance(payload, Mapping) else None
+        if (
+            not isinstance(payload, Mapping)
+            or set(payload) != {"snapshot_ids"}
+            or not isinstance(ids, list)
+            or len(ids) > MAX_EXISTENCE_CHECK_IDS
+            or not all(
+                isinstance(value, str) and _SNAPSHOT_ID.fullmatch(value) is not None
+                for value in ids
+            )
+            or len(set(ids)) != len(ids)
+        ):
+            raise SessionServiceError("invalid_existence_check")
+        found = await self.repo.existing_snapshot_ids(actor, ids) if ids else set()
+        return {"owner_user_id": actor, "existing": [value for value in ids if value in found]}
 
     async def _pending(self, actor: str, upload_id: str, index: int | None = None) -> Any:
         try:

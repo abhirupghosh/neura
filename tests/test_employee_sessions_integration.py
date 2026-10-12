@@ -922,3 +922,40 @@ async def test_object_upload_retry_resumes_through_the_real_routes(server):
         assert retried.json()[field] == started.json()[field], field
     rows = await server.pool.execute("SELECT count(*) AS n FROM employee_session_uploads")
     assert rows[0]["n"] == 1
+
+
+async def test_batch_existence_check_is_owner_scoped_against_real_sql(server):
+    """POST /v2/uploads/exists: one indexed query, only the caller's own records."""
+    owner, recipient = headers(server.tokens[0]), headers(server.tokens[1])
+    uploaded = await server.client.post(
+        "/api/employee/sessions/snapshots", headers=owner, json=snapshot().model_dump(mode="json")
+    )
+    assert uploaded.status_code == 200, uploaded.text
+    held = uploaded.json()["snapshot_id"]
+    unknown = "f" * 64
+    path = "/api/employee/sessions/v2/uploads/exists"
+    wire = {"Neura-Session-Wire": "2"}
+    asked = {"snapshot_ids": [unknown, held]}
+    mine = await server.client.post(path, headers={**owner, **wire}, json=asked)
+    assert mine.status_code == 200, mine.text
+    assert mine.json() == {"owner_user_id": server.actors[0], "existing": [held]}
+    theirs = await server.client.post(path, headers={**recipient, **wire}, json=asked)
+    assert theirs.json() == {"owner_user_id": server.actors[1], "existing": []}
+    handshake = await server.client.post(
+        path, headers={**recipient, **wire}, json={"snapshot_ids": []}
+    )
+    assert handshake.json() == {"owner_user_id": server.actors[1], "existing": []}
+    legacy = await server.client.post(path, headers=owner, json=asked)
+    assert legacy.status_code == 409
+    assert legacy.json()["detail"]["code"] == "client_upgrade_required"
+    too_many = {"snapshot_ids": [f"{index:064x}" for index in range(501)]}
+    refused = await server.client.post(path, headers={**owner, **wire}, json=too_many)
+    assert refused.status_code == 422
+    assert refused.json()["detail"]["code"] == "invalid_existence_check"
+    shared = await server.client.post(
+        path, headers={**headers("synthetic-shared-token"), **wire}, json=asked
+    )
+    assert shared.status_code == 403
+    # Nothing was audited or written by an existence check.
+    rows = await server.pool.execute("SELECT action FROM employee_session_audit")
+    assert [row["action"] for row in rows] == ["upload"]

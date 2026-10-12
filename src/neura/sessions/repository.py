@@ -371,6 +371,21 @@ class EmployeeSessionRepository(BaseRepository):
         )
         return _record(rows[0]) if rows else None
 
+    async def existing_snapshot_ids(
+        self, owner_user_id: str, snapshot_ids: Iterable[str]
+    ) -> set[str]:
+        """The subset of ``snapshot_ids`` this owner holds as records: one query on the
+        (owner_user_id, snapshot_id) unique index. Never matches another owner's row."""
+        wanted = list(snapshot_ids)
+        if not wanted:
+            return set()
+        rows = await self._execute(
+            "SELECT snapshot_id FROM employee_session_snapshots "
+            "WHERE owner_user_id = %s AND snapshot_id = ANY(%s::text[])",
+            (owner_user_id, wanted),
+        )
+        return {str(row["snapshot_id"]) for row in rows}
+
     async def find_finalizing_upload(self, owner_user_id: str, snapshot_id: str) -> UUID | None:
         """An owner's live upload of the same snapshot that only needs finalize (resume).
 

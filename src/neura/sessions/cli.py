@@ -1,7 +1,11 @@
 """Employee native-history handoff, not summaries or generated continuation prompts.
 
 ``sessions publish`` and ``backfill`` capture all available complete local native
-sessions. ``sync --watch`` periodically does the same and emits only counters.
+sessions. ``sync --watch`` periodically does the same and emits only counters. All
+three remember confirmed uploads in a private local ledger
+(~/.neura/native-uploads/ledger.json) so unchanged sessions are not re-checked with
+the server on the next run; ``--rescan`` forgets this server's entries and records
+only what the server re-confirms, ``--no-ledger`` neither reads nor writes it.
 ``pull ID`` imports into NEW native state/workspace destinations, without launch.
 Sessions captured without a usable Git repository carry no repository state: they
 restore into a NEW empty private scratch directory (``--scratch-dir`` or a default
@@ -32,10 +36,12 @@ from neura.sessions.client import (
     DEFAULT_API_URL,
     SessionClient,
     SessionClientError,
+    personal_token,
     quiet_transport_logs,
     validate_native_files,
     validate_native_snapshot,
 )
+from neura.sessions.ledger import UploadLedger, open_upload_ledger
 from neura.sessions.models import LaunchPlan, SessionSnapshot, codex_launcher_path
 from neura.sessions.publication import (
     AlreadyCapturedNotice,
@@ -124,6 +130,18 @@ def register_sessions_parser(subparsers: Any) -> None:
                 "--watch", action="store_true", help="Continuously capture stable state"
             )
             command.add_argument("--interval", type=int, default=30, help="Poll seconds, 1..3600")
+        ledger = command.add_mutually_exclusive_group()
+        ledger.add_argument(
+            "--rescan",
+            action="store_true",
+            help="Forget this server's entries in the local upload ledger and check every "
+            "session with the server again; only what it confirms is recorded",
+        )
+        ledger.add_argument(
+            "--no-ledger",
+            action="store_true",
+            help="Neither read nor write the local upload ledger",
+        )
         parsers.append(command)
     for command in parsers:
         command.add_argument("--api-url", default=os.environ.get("NEURA_API_URL", DEFAULT_API_URL))
@@ -477,21 +495,51 @@ def _sync(client: SessionClient, args: argparse.Namespace) -> int:
     watch = args.sessions_command == "sync" and args.watch
     if args.sessions_command == "sync" and not 1 <= args.interval <= 3600:
         raise SessionClientError("invalid_arguments")
-    publisher = NativePublisher(client, reuse_signatures=watch)
+    ledger = _upload_ledger(client, args)
+    publisher = NativePublisher(client, reuse_signatures=watch, ledger=ledger, check_existing=True)
     failures = _WatchFailureSummary() if watch else None
 
     def on_notice(notice: Any) -> None:
         _render_publication_notice(notice, watch=watch, failures=failures)
 
-    while True:
-        # A one-shot run stops on server_upgrade_required and reports it as its error.
-        counters = publisher.poll(on_notice=on_notice, raise_upgrade_required=not watch)
-        print(json.dumps(counters, separators=(",", ":")), flush=True)
-        if not watch:
-            return 1 if counters["failed"] else 0
-        if failures is not None:
-            failures.emit(time.monotonic())
-        time.sleep(args.interval)
+    try:
+        while True:
+            # A one-shot run stops on server_upgrade_required and reports it as its error.
+            counters = publisher.poll(on_notice=on_notice, raise_upgrade_required=not watch)
+            print(json.dumps(counters, separators=(",", ":")), flush=True)
+            if not watch:
+                return 1 if counters["failed"] else 0
+            if failures is not None:
+                failures.emit(time.monotonic())
+            time.sleep(args.interval)
+    finally:
+        if ledger is not None:
+            ledger.close()
+
+
+def _upload_ledger(client: Any, args: argparse.Namespace) -> UploadLedger | None:
+    """The private local upload ledger for this API origin and token, or None
+    (``--no-ledger``, or it cannot be used safely: then every capture is checked with
+    the server, as before the ledger existed)."""
+    if getattr(args, "no_ledger", False):
+        return None
+    api_url = getattr(client, "api_url", None)
+    if not isinstance(api_url, str):
+        return None
+    try:
+        token = personal_token()
+    except SessionClientError:
+        return None
+    ledger = open_upload_ledger(
+        api_url=api_url, token=token, seed=not getattr(args, "rescan", False)
+    )
+    if ledger is None:
+        print(
+            "ledger_unavailable: ~/.neura/native-uploads must be a private directory you "
+            "own; every session is checked with the server instead.",
+            file=sys.stderr,
+        )
+    return ledger
 
 
 def _error_text(exc: SessionClientError | SnapshotError, args: argparse.Namespace) -> str:

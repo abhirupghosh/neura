@@ -1014,8 +1014,9 @@ def test_sync_watch_emits_one_counter_object_per_poll(
     counters = {"uploaded": 1, "skipped": 2, "failed": 0}
 
     class FakePublisher:
-        def __init__(self, api, *, reuse_signatures):
+        def __init__(self, api, *, reuse_signatures, ledger, check_existing):
             self.reuse_signatures = reuse_signatures
+            assert ledger is None and check_existing is True
 
         def poll(self, *, on_notice, raise_upgrade_required):
             assert raise_upgrade_required is False

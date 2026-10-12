@@ -45,6 +45,13 @@ changelog:
 - date: '2026-10-12'
   author: claude
   change_type: updated
+  summary: 'Repeat backfills and watcher restarts no longer re-send POST /v2/uploads for every session on disk: the CLI keeps a private upload ledger (~/.neura/native-uploads/ledger.json, 0700/0600, never followed through a symlink) of server-confirmed capture fingerprints, scoped by API origin and a one-way token digest, that seeds the acknowledged set at startup; captures it does not know are checked in batches through the new owner-scoped, wire-2-only POST /v2/uploads/exists (up to 500 owner-bound snapshot IDs, one indexed query, sub-limit EMPLOYEE_SESSIONS_EXISTS_RATE_LIMIT_PER_MINUTE 30/60 s) before any begin; an old server without the route falls back to begin silently. publish/backfill/sync gain --rescan and --no-ledger.'
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-10-12'
+  author: claude
+  change_type: updated
   summary: 'Adversarial review of PR #454: Codex skips an undecodable session_meta and promotes the next decodable one, so every session_meta (row 0 and copies) must now decode exactly as Codex 0.161 decodes SessionMetaLine, including dynamic_tools in Codex''s strict canonical-or-legacy schema (unsupported_schema otherwise); history_base is refused (external_history) in any session_meta; dynamic tools in the TUI''s own codex_tui namespace are refused (unsafe_state; codex_app, the desktop app''s namespace, stays carried), as are default-namespace names Codex registers after dynamic tools (exec, wait, tool_search, web_search; unsupported_schema). The launcher forces --no-daemon for resume and fork, so the embedded app server no longer depends on the -c override incidentally excluding the daemon.'
   content_changed: true
   reviewers: []
@@ -376,7 +383,9 @@ smaller per-employee buckets: `POST .../v2/uploads` (once per session)
 `EMPLOYEE_SESSIONS_BEGIN_RATE_LIMIT_PER_MINUTE` (default 120 per 60 s) and
 `.../artifacts/<i>/complete` (once per artifact, streams and verifies the object)
 `EMPLOYEE_SESSIONS_COMPLETE_RATE_LIMIT_PER_MINUTE` (default 600 per 60 s), with the same
-429 shape.
+429 shape. The batch existence check `POST .../v2/uploads/exists` spends
+`EMPLOYEE_SESSIONS_EXISTS_RATE_LIMIT_PER_MINUTE` (default 30 per 60 s; see *Upload ledger
+and batch existence check*).
 4. `POST .../v2/<record>/pull` is the audited pull: inline rows return the snapshot as before;
    object rows return the manifest and data key. `.../v2/<record>/artifacts/<i>/download`
    returns a 5-minute presigned GET, only to an actor with their own audited `pull` of
@@ -475,6 +484,76 @@ applied to any bucket by this project.
 artifact manifest. File hashes bind the unchanged native bytes. Different capture timestamps
 or provenance yield different immutable snapshot identities. Server assigns record/owner IDs,
 never trusts upload ownership, and appends captures without rewriting source snapshots.
+
+### Upload ledger and batch existence check (2026-10-12)
+
+Before this, the CLI's memory of which captures the server already holds (the
+acknowledged fingerprint set and the watch-mode signature cache in `capture.py`) lived
+only in the process. Every `backfill` run and every restart of `sync --watch` (the
+code-telemetry daemon restarts it) sent `POST /v2/uploads` for every native session on
+disk, about 1000 per machine, only to hear `exists`, paced by the 120/60 s `begin`
+sub-limit to about 2 a second.
+
+**Ledger.** `~/.neura/native-uploads/ledger.json` (`src/neura/sessions/ledger.py`), the
+CLI's existing private state root next to `native-imports` and `native-scratch`. An
+entry is written only after the server confirmed a capture (finalized, `exists` from
+`begin`, a batch existence answer, or `already_captured_with_repository`) and holds the
+capture fingerprint (`capture_fingerprint`: SHA-256 of the metadata and the sorted
+`(path, sha256)` artifact list, without `captured_at`/`source_active`, the same key the
+in-memory set uses), the owner-bound snapshot ID when known, provider, external session
+ID and a timestamp; never native content, paths or secrets. Entries are grouped by
+scope: API origin plus the first 128 bits of a domain-separated SHA-256 of the personal
+token (one-way, never a credential), so another server or account never inherits them;
+the scope also keeps the caller's owner user ID once learned. At startup the scope's
+fingerprints seed the acknowledged set: an unchanged session is captured locally (to
+compute its fingerprint) and skipped with no request; any change to native bytes or
+bound metadata is a new fingerprint and is checked again. Not covered: the ledger has
+no server epoch, so a server that loses records under the same origin is detected only
+by `--rescan`; and since the fingerprint ignores `source_active`, a capture uploaded
+while active is not uploaded again once settled (the same as the in-memory set). Bounds: the newest 4 entries
+per session, 20,000 entries and 8 scopes per file, 16 MiB read cap. Writes are
+debounced (64 entries or 15 s, plus the end of every poll), atomic (exclusive 0600
+temp file, fsync, rename, directory fsync) under an advisory lock, and carry only the
+confirmations this process made since its last write, merged into what the file holds
+then (entries read at startup only seed the process, so a file deleted under a running
+watcher is not restored from its memory). A failed write is retried with backoff (15 s
+doubling to 5 minutes) and logged once per streak. The directory is created 0700 and must be owned by the
+user and private (its parent not group/world writable); neither is ever opened through
+a symlink. A file that is missing, malformed, oversized, a symlink, not the user's or
+group/world accessible is ignored and replaced on the next write; an unusable directory
+means no ledger for the run (`ledger_unavailable` on stderr). Every failure mode means
+more checks with the server, never a skipped capture. `--rescan` clears this scope's
+entries on disk when it starts (the owner ID is kept) and writes back only what the
+server confirms during the run, so a rescan that stops part-way leaves no unchecked
+claim; `--no-ledger` neither reads nor writes.
+
+**Batch existence check.** `POST /api/employee/sessions/v2/uploads/exists`, body
+`{"snapshot_ids": [...]}` (0 to `MAX_EXISTENCE_CHECK_IDS` = 500 distinct lower-case
+64-hex owner-bound IDs, 64 KiB body cap), answers `{"owner_user_id": <caller>,
+"existing": [<the subset the caller holds as records, in request order>]}` with one
+query on the `(owner_user_id, snapshot_id)` unique index. It requires the verified
+personal employee token like every route here, is wire 2 only (no
+`Neura-Session-Wire: 2` is `409 client_upgrade_required`), writes nothing and audits
+nothing, and spends its own sub-limit `EMPLOYEE_SESSIONS_EXISTS_RATE_LIMIT_PER_MINUTE`
+(default 30 per 60 s, 15,000 IDs a minute) inside the session bucket. IDs are
+owner-bound, so another employee's records are never matched and the answer is always
+a subset of the question. An empty list only returns the caller's user ID, which the
+CLI needs to compute owner-bound IDs (it is then kept in the ledger scope).
+
+Until one poll has had an answer (a backfill run, a watcher's start), a capture the
+ledger does not know is deferred (its spool deleted) and checked in a batch; held ones
+are acknowledged and recorded, the rest are captured again and uploaded through
+`begin` (a failure of that second capture counts as a failed upload, so a one-shot run
+exits non-zero). Batches start at 32 and double while at least half of a batch already
+exists; under a quarter held overall stops the checking, so a machine whose sessions
+are genuinely new re-reads at most 32 of them before uploading directly; later watcher
+polls go straight to `begin` (they only see sessions that changed). A failure of the
+check uploads that poll's captures through `begin`, silently: an old server's unstamped
+404 (`server_upgrade_required`) or an unexpected owner ID ends the checking for the
+process, any other failure (offline, throttled, 5xx) pauses it until the next poll. Measured on
+a synthetic store of 40 already-uploaded sessions
+(`tests/test_native_session_upload_ledger.py`): before, 40 `begin` calls per run; with
+the ledger, 0 requests; with the ledger lost, 0 `begin` and 3 existence calls.
 
 ### Exact path/format allowlist
 

@@ -379,6 +379,10 @@ class Settings(BaseSettings):
     # 170/min, so 600/60 s keeps 3x headroom while bounding verification work.
     EMPLOYEE_SESSIONS_BEGIN_RATE_LIMIT_PER_MINUTE: int = Field(default=120, ge=1)
     EMPLOYEE_SESSIONS_COMPLETE_RATE_LIMIT_PER_MINUTE: int = Field(default=600, ge=1)
+    # ``POST /v2/uploads/exists`` answers up to 500 owner-bound snapshot IDs with one
+    # indexed query; a CLI with no local upload ledger (fresh machine, lost state) asks
+    # before ``begin``, so 30/60 s still covers 15,000 sessions a minute.
+    EMPLOYEE_SESSIONS_EXISTS_RATE_LIMIT_PER_MINUTE: int = Field(default=30, ge=1)
 
     # Devin
     DEVIN_TOKEN_ENCRYPTION_KEY: str = ""  # Fernet key for encrypting Devin API keys

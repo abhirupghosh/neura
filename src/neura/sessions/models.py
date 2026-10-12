@@ -19,6 +19,8 @@ MAX_BASE64_CHARS = 4 * ((MAX_ARTIFACT_BYTES + 2) // 3)
 # snapshots use the version-two object-storage transport (see ``transport``).
 INLINE_TRANSPORT_VERSION = 1
 OBJECT_TRANSPORT_VERSION = 2
+# Owner-bound snapshot IDs one ``POST /v2/uploads/exists`` call may ask about.
+MAX_EXISTENCE_CHECK_IDS = 500
 
 Provider = Literal["claude", "codex", "grok", "devin"]
 Sha256 = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
