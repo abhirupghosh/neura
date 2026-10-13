@@ -4,8 +4,12 @@
 sessions. ``sync --watch`` periodically does the same and emits only counters. All
 three remember confirmed uploads in a private local ledger
 (~/.neura/native-uploads/ledger.json) so unchanged sessions are not re-checked with
-the server on the next run; ``--rescan`` forgets this server's entries and records
-only what the server re-confirms, ``--no-ledger`` neither reads nor writes it.
+the server on the next run, and the server's permanent refusals so an unchanged refused
+session is not uploaded again for a week; ``--rescan`` forgets this server's entries
+and refusals and records only what the server re-confirms, ``--no-ledger`` neither
+reads nor writes it. Before anything about a new capture is sent, the CLI runs the
+server's own provider check on it: a session the server would refuse is reported as
+``<provider>: <code>`` and counted as skipped, with no network call.
 ``pull ID`` imports into NEW native state/workspace destinations, without launch.
 Sessions captured without a usable Git repository carry no repository state: they
 restore into a NEW empty private scratch directory (``--scratch-dir`` or a default
@@ -28,7 +32,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -120,6 +124,13 @@ def register_sessions_parser(subparsers: Any) -> None:
         )
         if name == "continue":
             command.add_argument("--yes", action="store_true", help="Confirm launch after warning")
+            command.add_argument(
+                "--with-subagents",
+                action=argparse.BooleanOptionalAction,
+                default=CONTINUE_RESTORES_SUBAGENTS,
+                help="Also pull (one audited pull each) and restore a Codex session's "
+                "sub-agent threads into the isolated home",
+            )
         parsers.append(command)
     for name in ("publish", "backfill", "sync"):
         command = commands.add_parser(
@@ -134,8 +145,9 @@ def register_sessions_parser(subparsers: Any) -> None:
         ledger.add_argument(
             "--rescan",
             action="store_true",
-            help="Forget this server's entries in the local upload ledger and check every "
-            "session with the server again; only what it confirms is recorded",
+            help="Forget this server's entries (and remembered refusals) in the local upload "
+            "ledger and check every session with the server again; only what it confirms "
+            "is recorded",
         )
         ledger.add_argument(
             "--no-ledger",
@@ -270,13 +282,123 @@ def _check_arguments(metadata: Any, args: argparse.Namespace) -> None:
         raise SessionClientError("invalid_arguments")
 
 
-def _prepare_local(snapshot: Any, args: argparse.Namespace) -> LaunchPlan:
+# Sub-agent threads pulled beside one Codex session on `continue` (providers bounds
+# what it restores), and the bytes their snapshots may take together.
+MAX_PULLED_SUBAGENTS = 64
+MAX_SUBAGENT_BYTES = 1024 * 1024 * 1024
+# Whether `neura sessions continue` restores sub-agent threads unless told otherwise
+# (--with-subagents / --no-with-subagents). Founder decision pending: one-line flip.
+CONTINUE_RESTORES_SUBAGENTS = True
+
+
+def _discover_subagents(client: SessionClient, record: Any) -> list[Any]:
+    """The records (metadata only, no pull) of a Codex session's sub-agent threads,
+    and of theirs, breadth-first, at most MAX_PULLED_SUBAGENTS.
+
+    Only threads the server lists inside this session (its own derivation from each
+    thread's bytes), owned by the same employee, that name it (or an accepted
+    sub-agent) as parent in their own metadata; the importer checks each pulled one
+    again under the recipient's rules. Any failure leaves that thread (and what is
+    below it) out: the session itself continues either way.
+    """
+    metadata = record.metadata
+    if metadata.provider != "codex":
+        return []
+    found: list[Any] = []
+    queue = [(str(record.id), metadata.external_session_id)]
+    seen = {metadata.external_session_id}
+    while queue and len(found) < MAX_PULLED_SUBAGENTS:
+        session_id, external = queue.pop(0)
+        try:
+            family = client.session_children(session_id)
+        except Exception:
+            continue
+        entries = family.get("children") if isinstance(family, dict) else None
+        for entry in entries if isinstance(entries, list) else []:
+            if len(found) >= MAX_PULLED_SUBAGENTS:
+                break
+            if not isinstance(entry, dict) or entry.get("carried") is not False:
+                continue
+            child_id = entry.get("session_id")
+            if not isinstance(child_id, str):
+                continue
+            try:
+                child = client.show_session(child_id)
+                link = child.metadata.parent_session
+                if (
+                    child.owner_user_id != record.owner_user_id
+                    or child.metadata.provider != "codex"
+                    or link is None
+                    or link.session_id != external
+                    or child.metadata.external_session_id in seen
+                ):
+                    continue
+            except Exception:
+                continue
+            seen.add(child.metadata.external_session_id)
+            found.append(child)
+            queue.append((child_id, child.metadata.external_session_id))
+    return found
+
+
+def _snapshot_bytes(snapshot: Any) -> int:
+    """Native bytes a pulled snapshot holds (inline: decoded size; objects: manifest)."""
+    if isinstance(snapshot, SessionSnapshot):
+        return sum(len(artifact.data_base64) * 3 // 4 for artifact in snapshot.artifacts)
+    manifest = getattr(snapshot, "manifest", None)
+    artifacts = getattr(manifest, "artifacts", ())
+    return sum(int(getattr(artifact, "size_bytes", 0)) for artifact in artifacts)
+
+
+def _close(snapshot: Any) -> None:
+    close = getattr(snapshot, "close", None)
+    if callable(close):
+        close()
+
+
+def _pull_subagents(client: SessionClient, records: Sequence[Any]) -> tuple[list[Any], int]:
+    """Pull the discovered sub-agent threads (one audited pull each) under one shared
+    throttle budget and at most MAX_SUBAGENT_BYTES together. A thread that fails for
+    any reason (the server, the network, a full disk) is left out and counted, never
+    fatal to the session being continued. Returns (pulled snapshots, left out)."""
+    pulled: list[Any] = []
+    left_out = 0
+    total = 0
+    shared = getattr(client, "shared_throttle", None)
+    try:
+        with shared() if callable(shared) else contextlib.nullcontext():
+            for index, child in enumerate(records):
+                try:
+                    snapshot = client.pull_snapshot(child)
+                except Exception:
+                    left_out += 1
+                    continue
+                size = _snapshot_bytes(snapshot)
+                if total + size > MAX_SUBAGENT_BYTES:
+                    _close(snapshot)
+                    left_out += len(records) - index
+                    break
+                total += size
+                pulled.append(snapshot)
+    except BaseException:
+        # Pulled object snapshots hold local spool files: never leave them behind.
+        for snapshot in pulled:
+            _close(snapshot)
+        raise
+    return pulled, left_out
+
+
+def _prepare_local(
+    snapshot: Any, args: argparse.Namespace, subagents: Sequence[Any] = ()
+) -> LaunchPlan:
+    # Restored beside a Codex session only; passed only when there are any.
+    extra: dict[str, Any] = {"subagents": tuple(subagents)} if subagents else {}
     if isinstance(snapshot, SessionSnapshot):
         snapshot = validate_native_snapshot(snapshot)
         importer = _capability("neura.sessions.providers", "import_native_snapshot")
 
         def restore(**options: Any) -> Any:
-            return importer(snapshot, **options)
+            return importer(snapshot, **options, **extra)
 
     else:
         files = snapshot.files
@@ -285,7 +407,7 @@ def _prepare_local(snapshot: Any, args: argparse.Namespace) -> LaunchPlan:
         manifest = snapshot.manifest
 
         def restore(**options: Any) -> Any:
-            return importer(manifest, files, **options)
+            return importer(manifest, files, **options, **extra)
 
         snapshot = manifest
     _check_arguments(snapshot, args)
@@ -575,7 +697,11 @@ def run_sessions_command(args: argparse.Namespace) -> int:
                 print(json.dumps(page))
                 return 0
             if command == "show":
-                print(json.dumps(_record_json(client.show_session(args.session_id))))
+                shown = _record_json(client.show_session(args.session_id))
+                family = client.session_children(args.session_id)
+                if isinstance(family, dict):
+                    shown = {**shown, **family}
+                print(json.dumps(shown))
                 return 0
             if command in {"publish", "backfill", "sync"}:
                 return _sync(client, args)
@@ -598,11 +724,35 @@ def run_sessions_command(args: argparse.Namespace) -> int:
                 record = client.show_session(args.session_id)
             _check_arguments(record.metadata, args)
             snapshot = client.pull_snapshot(record)
+            subagents: list[Any] = []
             try:
                 _warn(snapshot)
                 client.prepare_continuation(record)
-                plan = _prepare_local(snapshot, args)
-                workspace_labels = _workspace_labels(snapshot, plan)
+                subagent_notes: list[str] = []
+                if command == "continue" and getattr(args, "with_subagents", False):
+                    found = _discover_subagents(client, record)
+                    if found:
+                        print(
+                            f"Sub-agent threads: pulling {len(found)} snapshot(s), one "
+                            "audited pull each (--no-with-subagents skips them).",
+                            file=sys.stderr,
+                        )
+                    subagents, left_out = _pull_subagents(client, found) if found else ([], 0)
+                    if left_out:
+                        subagent_notes.append(
+                            f"Sub-agent threads: {left_out} could not be pulled and are "
+                            "not restored."
+                        )
+                plan = _prepare_local(snapshot, args, subagents)
+                workspace_labels = [
+                    *_workspace_labels(snapshot, plan),
+                    *subagent_notes,
+                    *(
+                        item
+                        for item in getattr(plan, "warnings", ())
+                        if item.startswith("Sub-agent thread")
+                    ),
+                ]
                 for label in workspace_labels:
                     print(label, file=sys.stderr)
                 # Prepared exactly as pull prepares, so the workspace labels are shown
@@ -621,9 +771,10 @@ def run_sessions_command(args: argparse.Namespace) -> int:
                         raise
             finally:
                 # Restored native files were copied into the new isolated home.
-                close = getattr(snapshot, "close", None)
-                if callable(close):
-                    close()
+                for pulled in (snapshot, *subagents):
+                    close = getattr(pulled, "close", None)
+                    if callable(close):
+                        close()
             if command == "pull":
                 print(
                     json.dumps(

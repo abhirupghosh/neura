@@ -9,7 +9,7 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-10-07'
-last_updated: '2026-10-12'
+last_updated: '2026-10-13'
 last_reviewed_at: '2026-10-07'
 review_due_at: '2027-01-05'
 review_cadence: 90d
@@ -42,6 +42,25 @@ metadata_quality:
   - owners
   - related_docs
 changelog:
+- date: '2026-10-13'
+  author: claude
+  change_type: updated
+  summary: 'Second review of PR #457: a finalize verdict is remembered only under the admission identity of the worker that reached it (migration 086_native_finalize_admission, returned in the failed finalize payload), never the reporting API''s header; the admission identity now covers every module of neura.sessions; the identity check runs at most every 5 minutes whatever its outcome, and refusals are dropped when the server names no identity. Inline uploads refuse Claude Workflow sidecars (object uploads only), and child metadata (GET /v2/{id}/children, MCP get) needs the child-session capability too. Only neura sessions continue restores sub-agent threads (--with-subagents, on by default through one constant), says how many it pulls first, leaves out any thread whose pull fails or that would pass 1 GiB together, and shows each restored thread''s own labels.'
+  content_changed: true
+  reviewers: []
+- date: '2026-10-13'
+  author: claude
+  change_type: updated
+  summary: 'Review of PR #457: a remembered server refusal is bound to the admission identity of the server that issued it (Neura-Session-Admission, a digest of its models, security and provider checks, stamped on every answer) and honored only while the server still answers with it, so a deploy, a rollback or an older server never leaves a stale verdict; a server without the header is never remembered; invalid_snapshot is no longer permanent; refusals live 24 hours (ledger rejections_version 2). Child-shaped rows (a declared parent, an INTERRUPTED TOOL CALLS gap, carried Claude Workflow sidecars) are offered only to clients that send Neura-Session-Features: child-sessions-1; others get client_upgrade_required before any audit row and never see them listed. The sub-agent nickname is carried only in Codex''s own nickname shape and shown quoted and attributed; agent_message counts as conversation only in a rollout that names a parent, and only when well formed. Continuing a Codex session restores the newest snapshot of each of its sub-agent threads (and theirs) into the same isolated home; a Claude Workflow run record''s scriptPath is pointed at the recipient workspace or removed.'
+  content_changed: true
+  reviewers: []
+- date: '2026-10-12'
+  author: claude
+  change_type: updated
+  summary: 'Upload preflight and remembered refusals: every capture the server is not known to hold now passes the server''s own ProviderSessionCheck (capture.preflight_capture) before anything about it is sent, so a session finalize would refuse is a capture gap (<provider>: <code>, counted as skipped, no network call) instead of upload_failed; permanent server refusals (incomplete_snapshot, external_history, missing_dependency, unsafe_state, unsupported_schema, payload_too_large, invalid_snapshot) are remembered by exact fingerprint for 7 days in a separate, versioned ledger section, so an unchanged refused session is not uploaded again and never takes a capture slot; --rescan clears them. Codex tool calls without a recorded result are carried with an exact INTERRUPTED TOOL CALLS gap (Codex answers each with "aborted" on resume and fork); sub-agent and workflow sessions (Codex sub-agent rollouts with a server-derived parent in the new employee_session_lineage table, migration 085; Claude sub-agents and Workflow runs carried inside their parent) are uploaded but listed only inside their parent (GET /v2/{id}/children, MCP get, neura sessions show), never in discovery or text search (founder decision).'
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-10-12'
   author: claude
   change_type: updated
@@ -555,6 +574,221 @@ a synthetic store of 40 already-uploaded sessions
 (`tests/test_native_session_upload_ledger.py`): before, 40 `begin` calls per run; with
 the ledger, 0 requests; with the ledger lost, 0 `begin` and 3 existence calls.
 
+### Upload preflight and remembered refusals (2026-10-12)
+
+Measured on one machine: about 155 of every 1000 captures per backfill run ended as
+`upload_failed (incomplete_snapshot)` and 25 to 30 as `upload_failed (external_history)`.
+The client already ran the provider check before `begin` (in `_upload_objects`), but only
+after a capture had been deferred, named in an existence check and captured again, and it
+reported the refusal as a failed upload; nothing remembered it, so every run repeated the
+work and a one-shot run always exited non-zero. On that machine's Codex store (6,876
+rollouts), 1,020 are multi-agent v2 sub-agent threads, 142 sub-agent rollouts have a
+single conversation message (the `incomplete_snapshot` bulk) and only 4 root sessions
+have a tool call without its output; of the 300 newest rollouts, 41 are v2 sub-agent
+threads, including all 5 `external_history` refusals.
+
+**Preflight.** Every capture the server is not known to hold (not in the acknowledged set,
+not a remembered refusal) passes `capture.preflight_capture` before anything about it is
+sent: the server's own `ProviderSessionCheck`, as `providers.CaptureSessionCheck`, over
+the spool in one streaming pass, completed with the declarations capture makes (the same
+`_declared` helper builds them in both). A refusal is a capture gap (`<provider>: <code>`,
+counted as skipped, never offered, never deferred, no request), with the exact code the
+server's finalize would record. The server check stays authoritative and unchanged in
+strength. Cost, measured on this machine's largest sessions: an unchanged session the
+ledger skips pays nothing (the check runs only after the fingerprint is known to be new);
+for a new upload the preflight pass costs about one capture (105% of capture time for
+Codex), and the client's own pre-`begin` validation dropped from two passes (security,
+then provider) to one, because the provider check already includes the security
+admission: total client time for a new upload rose about 14% for Codex (5 sessions, 27
+to 52 MiB: 6.61 s to 7.55 s) and 4% for Claude (3 sessions, 41 to 473 MiB). Running the
+check inside capture's own pass instead was measured too and rejected: it made every
+capture 25 to 45% slower for Codex, including the unchanged sessions a repeat run only
+fingerprints. A refused session now costs one capture plus the check instead of
+two captures, an existence check and two validation passes.
+
+**Interrupted Codex tool calls.** openai/codex rust-v0.161.0 persists a tool call when
+the model emits it and its output only when the tool finishes, so a killed process or an
+interrupt slower than the 100 ms drain (`core/src/tasks/mod.rs`
+`GRACEFULL_INTERRUPTION_TIMEOUT_MS`) leaves a call without an output. Resume and fork
+replay the rollout unchanged and, before every model request, insert an `aborted` output
+after each call that has none, wherever it is in the history, and drop outputs whose call
+never appears (`core/src/context_manager/normalize.rs` `ensure_call_outputs_present`,
+`remove_orphan_outputs`; `history.rs` `normalize_history`). Such a session is therefore
+carried, labelled: the rollout bytes are unchanged and `gaps` carries exactly
+`models.interrupted_tool_calls_gap(n)` (`INTERRUPTED TOOL CALLS: ...`, shown among the
+handoff labels). The provider check recomputes the count: undeclared it keeps the
+earlier `incomplete_snapshot`, a wrong count or a label without such calls is
+`unsupported_schema`. `gaps` already exists on wire 2, so there is no new field, no wire
+bump and no identity change for any other session; older CLIs still refuse such a
+session before upload, and an older CLI is never offered one (see *Older clients*
+below). An output without its call (or a second output for one call) stays refused.
+The label says only that no output was recorded when the snapshot was captured (the
+call may have stopped or may still have been running), and the import shows the
+active-source warning for such a session as well. The client does not label a
+session it captured while active (`source_active`, written in the last five minutes):
+its call is most likely still running, so the preflight refuses it as a transient
+`incomplete_snapshot` gap (never remembered) and it uploads, labelled, once it has been
+quiet for five minutes. That rule is client only; the server's verdict does not depend
+on `source_active`, which the fingerprint ignores. A local read failure of the spool
+during the preflight is not a verdict: the capture is offered undeclared and the
+upload's own validation counts a persistent failure as a failed upload.
+
+**Child sessions (founder decision, 2026-10-12).** Sub-agent and workflow sessions are
+uploaded, but shown only inside their parent session, never on their own in discovery
+or text search; the parent's detail lists them. Kinds are the telemetry session
+graph's (`neura.telemetry.chat_network.SessionKind`: `spawned_subagent`,
+`workflow_run`, `workflow_agent`; a test pins `models.CHILD_KINDS` to it).
+
+- *Codex.* Every sub-agent is its own rollout whose `session_meta.source` is a
+  `SubAgent` naming its parent (`thread_spawn.parent_thread_id`, else
+  `parent_thread_id`, as telemetry resolves Codex parents). On this machine all 1,403
+  sub-agent rollouts name one: 1,020 `thread_spawn` children (multi-agent v2), 350
+  `guardian`, 33 `review`. Each uploads as its own snapshot declaring
+  `metadata.parent_session` (`session_id`, `kind`, `role`, `depth`; wire 2, listed in
+  `WIRE2_METADATA_FIELDS`). `role` is sender-written text shown to recipients, so it
+  is carried only in Codex's own nickname shape (`models.SUBAGENT_ROLE_PATTERN`: a
+  name, optionally with Codex's reuse suffix such as `Newton the 2nd`, from
+  `core/src/agent/registry.rs` `format_agent_nickname`; all 1,403 local nicknames
+  match) and is otherwise unset; the label shows it quoted and attributed
+  (`source-recorded nickname: "..."`). The provider
+  check recomputes it from row 0 and requires exactly the declared value; an
+  undeclared one (older CLIs) is admitted. The server never trusts the declaration
+  for visibility: it derives the parent from the stored bytes itself (finalize's
+  validation pass, or row 0 of an inline body) and records it in
+  `employee_session_lineage` (migration `085_native_session_lineage`, insert-only,
+  immutable, a NULL parent marking a checked root). Discovery excludes every snapshot
+  with a parent lineage row (and, redundantly, any with a declared parent). Children
+  are matched to a parent at read time by (owner, Codex, parent external session ID),
+  newest snapshot per child, so a child stored first appears once its parent exists,
+  and another employee's child never joins my parent. Codex counts
+  `response_item/agent_message` (`ResponseItem::AgentMessage`, an API message the
+  model sees on resume) as conversation in a rollout that names a parent, and only
+  when its content is well formed (`input_text` with text, or `encrypted_content`), so
+  a child whose task arrived from its parent is not refused as incomplete while a root
+  rollout of agent messages alone still is. Of the 300 newest rollouts, 36 children upload; the 5
+  fork-spawned children that reference their parent's history by `history_base` stay
+  refused (`external_history`).
+- *Claude.* Sub-agents and Workflow runs live in the parent session's own directory,
+  which is where Claude Code keeps and reads them (2.1.29x: agent transcripts at
+  `<session>/subagents/[<subdir>/]agent-<id>.jsonl`, run journal at
+  `<session>/subagents/workflows/<run>/journal.jsonl`, run record at
+  `<session>/workflows/<run>.json`); no Claude child has a session ID of its own (no
+  native transcript on this machine names a parent session). So they travel inside the
+  parent's snapshot: Agent-tool sub-agents already did, and Workflow runs, their
+  journals and their agents' transcripts and `.meta.json` are now carried too (scripts,
+  cached prompt prefixes and anything unknown there are not read; the gap text now says
+  so). The workflow sidecars never cost the parent: if they would exceed the transfer
+  limits, the session with them fails validation (a journal line Python's strict
+  parser refuses, a workflow transcript the provider check refuses), a workflow file is
+  a link or special file, or a running workflow keeps changing them through every
+  capture retry, the session is captured as before without them and a gap says why;
+  unknown entries there are omitted, never a failure. On this machine (167 Claude
+  sessions; 1,641 Agent-tool, 151 Workflow-run and 4,037 workflow-agent files on disk):
+  1,303 Agent-tool sub-agents, 99 Workflow runs and 2,561 workflow agents are
+  carried; one session's workflow sidecars fail validation and one exceeds the limits,
+  and no session that passed before fails now. The parent's detail lists them from its
+  server-verified artifact paths (IDs and kinds only; names stay encrypted). A run
+  record's `scriptPath` is rewritten at import: Claude Code turns a record into a task
+  and asks the model to resume a paused run with `Workflow({scriptPath,
+  resumeFromRunId})`, which loads and runs the file at that path (2.1.296 bundle), and
+  the script files are not transferred. A path inside the workspace is kept as the
+  recipient checkout's file; any other path is removed (Claude then offers no resume of
+  that run). The embedded `script` text stays as data: Claude shows and hashes it but
+  runs a workflow only from a file it loads or a named bundled workflow.
+- *Surfaces.* `GET /api/employee/sessions/v2/{id}/children` (wire 2) returns
+  `{session_id, parent, children}`; `get_native_session` (MCP) and `neura sessions
+  show` include them. A child is still read, pulled, prepared and continued by ID like
+  any session. An exact lookup by one owner's external session ID (a transcript
+  reference, the no-repository dedupe) passes `include_children=true`: `text` must
+  then be a whole external session ID and matches only that session's snapshots (never
+  a substring search, so it is not a way to browse children); an older server refuses
+  the filter and the client repeats the lookup without it. A child whose parent never
+  uploads is reachable only by ID or such an exact lookup.
+- *Older clients.* A CLI built before child sessions (wire 2, but no
+  `Neura-Session-Features: child-sessions-1`) cannot parse `parent_session` and refuses
+  an interrupted rollout or carried workflow paths only after an audited pull. So a row
+  with a declared parent, an `INTERRUPTED TOOL CALLS` gap or a `/workflows/wf_` artifact
+  path is never offered to it: listings exclude it in SQL (`repository._PRE_CHILD_ROWS`)
+  and a by-ID read, pull or prepare answers `409 client_upgrade_required` before any
+  audit row (`_child_shaped`, the same rule in Python), the way `_LEGACY_WIRE_ROWS`
+  gates wire-1 clients. Child metadata (`GET /v2/{id}/children`, the children in MCP
+  `get_native_session`) is likewise only for capable clients. An inline (transport 1)
+  row keeps no plaintext artifact manifest, so the gate could not see Workflow paths
+  there: inline uploads (v1 `POST /api/employee/sessions`, MCP
+  `publish_native_snapshot`) refuse any `/workflows/wf_` path as `unsafe_path`, and
+  Workflow sidecars travel only by object upload. The REST client, the workbench MCP
+  bridge and MCP requests carry the capability (`wire.child_capable`,
+  `scope_child_capable`).
+- *Resume.* Codex (rust-v0.161.0) indexes every rollout in CODEX_HOME's `sessions`
+  and `archived_sessions` into its state DB, with its thread-spawn edge
+  (`rollout/src/metadata.rs` 263-264 and 329, `state/src/runtime/threads.rs`
+  `insert_thread_spawn_edge_from_source_if_absent`). Resuming a parent there restores
+  v2 children's identities and loads them lazily from those rollouts
+  (`core/src/thread_manager.rs` 2201-2209, `core/src/agent/control/spawn.rs` 191-270)
+  and resumes v1 open children eagerly (`spawn.rs` 1266-1338); a fork attaches none
+  (`thread_manager.rs` 2657-2663), but `resume_agent` reopens a sub-agent by thread ID
+  from its rollout (`core/src/agent/control/resume.rs`,
+  `tools/handlers/multi_agents/resume_agent.rs`). So `neura sessions continue` of a
+  Codex session (not `pull`: no audited pull the user did not choose) also finds the
+  sub-agent threads the server lists inside it, and theirs (breadth-first, same owner,
+  naming its parent in its own metadata, at most 64; `cli._discover_subagents`, metadata
+  only), prints how many it will pull, and pulls each newest snapshot under one shared
+  throttle budget and at most 1 GiB together (`cli._pull_subagents`; a thread whose pull
+  fails for any reason, a full disk included, is left out and counted). This is
+  `--with-subagents`, on by default through `cli.CONTINUE_RESTORES_SUBAGENTS` (founder
+  decision on the default pending; `--no-with-subagents` skips it). The importer
+  restores each one
+  that passes the recipient's provider check, names this session or an accepted
+  sub-agent as parent and adds only rollout files, into the same isolated home
+  (`providers._codex_subagents`). Anything else is left out and counted, never fatal.
+  The launch plan stays a fork, which starts with no sub-agent running; a reopened one
+  takes the approval policy, sandbox and permission profile of the thread that reopens
+  it (`core/src/agent/child_config.rs`), so the recipient policy. Continue prints
+  `Sub-agent threads: N restored ...`, says they are resumed too, and shows each
+  restored thread's own handoff labels (TOOL GRANTS, source-only dependencies,
+  INTERRUPTED TOOL CALLS, ...) and a repository state other than the parent's. A child continued on its own is not reconnected
+  to its parent (its label says so). Claude's carried sidecars are restored with the
+  parent at the same relative paths, as Agent-tool transcripts always were.
+- *Older rows.* `scripts/backfill_native_session_lineage.py` links Codex snapshots
+  stored before revision 085 from row 0 of their stored bytes (decrypting an inline
+  row, or streaming the first authenticated chunks of an object), once per row.
+  Until it runs, those older children are still listed on their own.
+
+**Remembered refusals.** A server refusal with a content verdict a retry cannot change
+(`incomplete_snapshot`, `external_history`, `missing_dependency`, `unsafe_state`,
+`unsupported_schema`, `payload_too_large`, from a 4xx `begin` answer or a failed
+finalize) is remembered by exact capture fingerprint, in memory and in a separate,
+versioned section of the upload ledger (`rejections_version` 2; the confirmed section
+keeps version 1 so older CLIs keep reading it, and their next write only drops the
+refusals). `invalid_snapshot` is not remembered: it is also what a server answers for a
+field it does not know, so a newer CLI against an older server would otherwise
+remember a version skew. Transient, throttling, quota, integrity, authorization and
+local errors are never remembered. Each refusal is bound to the admission identity of
+the build that reached it: every employee-session answer carries
+`Neura-Session-Admission` (`wire.admission_identity()`, the first 128 bits of a SHA-256
+over every module of `neura.sessions`, by name and content). The whole package rather
+than a hand-bumped version constant or a module list: a constant or list fails in the
+dangerous direction when someone forgets it (old verdicts stay honored), the package
+digest only in the safe one (an unrelated edit retires refusals, one upload attempt
+each). A `begin` verdict is the answering API's; a finalize verdict is the worker's,
+stored with the failure (`employee_session_uploads.finalize_admission`, migration
+`086_native_finalize_admission`) and returned as `admission` in the failed finalize
+payload, never taken from the reporting API's header, since API and worker run
+different builds during a deploy. A pass honors only entries whose identity the server
+answers with now: the latest answer's, or one empty existence check at most every
+`ADMISSION_REFRESH_SECONDS` (5 minutes) whatever its outcome; a server that answers
+without an identity can never honor one, so the refusals are dropped from memory
+instead of asked about again. A deploy, a rollback or an older server or worker
+therefore never inherits another build's verdict, and a verdict whose build is not
+named is never remembered. An unchanged refused session is then
+a capture gap with no upload and never takes one of the poll's `MAX_CAPTURES_PER_POLL`
+slots (only offers do); any change is a new fingerprint and is uploaded again. A
+refusal lives 24 hours (`REJECTION_TTL_SECONDS`), is dropped once the same fingerprint
+is confirmed, keeps the ledger's scoping, atomic merge-on-write and bounds (newest 2 per
+session, 4096 per file), and `--rescan` clears it with the scope's confirmations. Preflight refusals are not persisted: a
+fingerprint needs the same full read the check does, so a stored verdict would save
+nothing, and recomputing it means a CLI upgrade that admits a shape takes effect at once.
+
 ### Exact path/format allowlist
 
 Paths are relative to the **provider home**, not the worktree or Neura root, shared by Python,
@@ -566,7 +800,7 @@ path IDs must match the snapshot ID. Project/CWD encodings are opaque directory 
 | Home | Allowed files and minimum native shapes |
 |---|---|
 | Claude `~/.claude` | `projects/<project>/<uuid>.jsonl` plus exactly two sibling directories under the same project and session: `<uuid>/subagents/agent-<id>.jsonl` with optional adjacent `agent-<id>.meta.json` (`agentType: str`; a meta file needs its transcript), and `<uuid>/tool-results/<id>.txt` (opaque bytes, never parsed) or `<id>.json` (strict JSON content blocks, structurally scanned). Every subagent transcript gets the main transcript's per-record checks: well-formed type tag, matching `sessionId`, UUID-shaped `uuid`/`parentUuid`, parseable timestamps, `message` with matching role and structural content blocks (inline base64 media only), `isSidechain` true exactly in subagent files and `agentId` matching the file. Main-transcript parents must all be present; the first recorded `cwd` is the bound `source_cwd` and `provider_version` must be the newest recorded version (by major.minor; capture binds the newest, not the last). Unknown well-formed record tags are carried; `worktree-state` and `relocated` (rebind the session's directory) fail closed. Paths a resumed session may act on (`file-history-snapshot` tracked paths and `file-history-delta` `trackingPath`, which rewind restores or deletes, backups never shipped; `worktreePath`/`inheritedWorktreePath` on records and subagent `.meta.json`) must be well formed (a non-empty string, no NUL or backslash, no leading `~`, no `..` segment after dropping empty and `.` segments; `realParentDir` likewise), else `unsafe_state`. Paths outside the recorded cwd (`git.source_cwd`, or `workspace.source_cwd` for a session without repository state) are carried, counted and contained at import (see *Out-of-workspace Claude file history*). `mode` records and `permissionMode` (on `permission-mode` and `user` records) are carried with any well-formed token (founder decision, see *Permission and policy state*); `permission_mode` must equal the newest recorded value. Previewed tool output whose file the source already lost is not forced to resolve. Summary/compaction records stay inside native transcripts. |
-| Codex `~/.codex` | `sessions/YYYY/MM/DD/rollout-YYYY-MM-DDTHH-MM-SS-<uuid>.jsonl` or `archived_sessions/rollout-YYYY-MM-DDTHH-MM-SS-<uuid>.jsonl`, copied byte for byte. A rollout Codex compressed to `<same name>.jsonl.zst` is the same artifact: it is captured as its decompressed JSONL under the `.jsonl` path (see *Compressed Codex rollouts*). First row `session_meta`, matching `payload.id`, `cwd` equal to the recorded cwd, `session_id` (the root thread ID) a UUID, a `source` Codex decodes (`cli`, `vscode`, `exec`, subagent objects), `history_mode` `legacy` or `paginated`; every payload is an object, and every `session_meta` (row 0 and copies) must decode exactly as Codex 0.161 decodes it (see *Codex policy is carried but never inherited*). Paginated history is the same single JSONL with an integer `ordinal` on every record; a subagent rollout must contain its inherited prefix (final ordinal at least `subagent_history_start_ordinal - 1`, as Codex itself requires). Source-policy records `turn_context`, `event_msg/thread_settings_applied` and `world_state`, and newer kinds (`custom_tool_call`, `item_completed`, `token_usage_record`, `compacted`, ...) are carried after the structural scan and enforced at launch (see *Permission and policy state*). Real dependencies still fail closed: `history_base` (an ancestor rollout in another file, `external_history`), attachments outside MCP tool results, local image paths. Dynamic tools, MCP result attachments and MCP resource origins are carried and labelled (see *Codex source-only dependencies*). Native compactions stay in the rollout. |
+| Codex `~/.codex` | `sessions/YYYY/MM/DD/rollout-YYYY-MM-DDTHH-MM-SS-<uuid>.jsonl` or `archived_sessions/rollout-YYYY-MM-DDTHH-MM-SS-<uuid>.jsonl`, copied byte for byte. A rollout Codex compressed to `<same name>.jsonl.zst` is the same artifact: it is captured as its decompressed JSONL under the `.jsonl` path (see *Compressed Codex rollouts*). First row `session_meta`, matching `payload.id`, `cwd` equal to the recorded cwd, `session_id` (the root thread ID) a UUID, a `source` Codex decodes (`cli`, `vscode`, `exec`, subagent objects), `history_mode` `legacy` or `paginated`; every payload is an object, and every `session_meta` (row 0 and copies) must decode exactly as Codex 0.161 decodes it (see *Codex policy is carried but never inherited*). Paginated history is the same single JSONL with an integer `ordinal` on every record; a subagent rollout must contain its inherited prefix (final ordinal at least `subagent_history_start_ordinal - 1`, as Codex itself requires). Source-policy records `turn_context`, `event_msg/thread_settings_applied` and `world_state`, and newer kinds (`custom_tool_call`, `item_completed`, `token_usage_record`, `compacted`, ...) are carried after the structural scan and enforced at launch (see *Permission and policy state*). Real dependencies still fail closed: `history_base` (an ancestor rollout in another file, `external_history`), attachments outside MCP tool results, local image paths. Dynamic tools, MCP result attachments and MCP resource origins are carried and labelled (see *Codex source-only dependencies*); tool calls without a recorded output are carried with the exact `INTERRUPTED TOOL CALLS` gap, and sub-agent rollouts declare their parent and are shown only inside it (see *Upload preflight and remembered refusals*). Native compactions stay in the rollout. |
 | Grok `~/.grok` | `sessions/<encoded-cwd>/<uuid>/summary.json`, `updates.jsonl`, `chat_history.jsonl` (all required); optional `compaction_checkpoints/<checkpoint-uuid>.json` in the same session. Summary: matching `info.id`, `chat_format_version: 1`. Updates: disk `{timestamp, method, params}` envelopes with `method: session/update\|_x.ai/session/update`, matching `params.sessionId`, tagged `params.update.sessionUpdate`. Checkpoints: `schema_version: 1`, matching `checkpoint_id`, `compacted_history: array`; referenced files must exist. |
 | Devin | **No native artifacts**. Empty `artifacts` identifies hosted continuation, not a fork or a source-auth export. |
 

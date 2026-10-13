@@ -22,7 +22,12 @@ header) from a session that does not exist.
 
 from __future__ import annotations
 
+import functools
+import hashlib
+import os
+import re
 from collections.abc import Iterable, Mapping
+from pathlib import Path
 from typing import Any
 
 from neura.sessions.models import SessionRecord, SnapshotMetadata
@@ -42,7 +47,88 @@ WIRE2_METADATA_FIELDS: tuple[str, ...] = (
     "tool_grants",
     "out_of_workspace_file_history",
     "source_only_dependencies",
+    "parent_session",
 )
+
+
+# Child sessions (Codex sub-agent threads with ``parent_session``), interrupted Codex
+# tool calls (an ``INTERRUPTED TOOL CALLS`` gap) and carried Claude Workflow sidecars
+# (``workflows/wf_*``, ``subagents/workflows/wf_*`` artifact paths) are wire 2 by
+# field, but a CLI built before them refuses such a snapshot when it pulls it
+# (``unsafe_path`` / ``incomplete_snapshot``, after an audited pull released its data
+# key) or cannot parse the record (``parent_session``). A client that understands them
+# says so with this capability marker; without it the server never offers such rows
+# (listings exclude them, by-ID reads answer ``client_upgrade_required``).
+FEATURES_HEADER = "Neura-Session-Features"
+CHILD_SESSIONS_FEATURE = "child-sessions-1"
+_FEATURE = re.compile(r"[a-z0-9-]{1,32}")
+# Identity of the server's snapshot admission (every module of this package),
+# stamped on every response. A client remembers a server refusal only together with
+# the identity that issued it, and honors it only while the server still answers with
+# that identity: a deploy, a rollback or an older server never leaves a stale verdict.
+ADMISSION_HEADER = "Neura-Session-Admission"
+_ADMISSION = re.compile(r"[0-9a-f]{32}")
+
+
+def child_capable(values: Iterable[str]) -> bool:
+    """Whether a client's features header names the child-session capability."""
+    features: set[str] = set()
+    for value in values:
+        for item in value.split(","):
+            item = item.strip()
+            if _FEATURE.fullmatch(item):
+                features.add(item)
+    return CHILD_SESSIONS_FEATURE in features
+
+
+def scope_child_capable(scope: Mapping[str, Any] | None) -> bool:
+    """child_capable for an ASGI request scope (the workbench MCP request)."""
+    headers = scope.get("headers") if isinstance(scope, Mapping) else None
+    if not isinstance(headers, list | tuple):
+        return False
+    name = FEATURES_HEADER.lower().encode("latin-1")
+    return child_capable(
+        bytes(item[1]).decode("latin-1")
+        for item in headers
+        if isinstance(item, list | tuple) and len(item) == 2 and bytes(item[0]).lower() == name
+    )
+
+
+@functools.cache
+def admission_identity() -> str:
+    """128-bit digest of this build's admission code (server side): every module of
+    ``neura.sessions``, by name and content.
+
+    Why the whole package rather than a hand-bumped ADMISSION_VERSION constant or a
+    list of modules: a refusal code can be produced by models, security, providers,
+    envelope, service, streaming or repository code, and that set moves. A constant
+    or a list fails in the dangerous direction (an admission change that forgets the
+    bump keeps old verdicts honored); hashing the package can only fail in the safe
+    one (a change that does not touch admission, such as a CLI-only edit, retires the
+    remembered refusals and costs one upload attempt per refused capture).
+
+    A build whose sources cannot be read (never the case for the deployed server) gets
+    a per-process identity instead: its refusals are then honored only until it
+    restarts, never across builds.
+    """
+    return package_identity(Path(__file__).parent)
+
+
+def package_identity(directory: Path) -> str:
+    """admission_identity over the ``*.py`` modules of ``directory``."""
+    digest = hashlib.sha256(b"neura-native-admission/v2\x00")
+    try:
+        for path in sorted(directory.glob("*.py")):
+            digest.update(path.name.encode() + b"\x00")
+            digest.update(hashlib.sha256(path.read_bytes()).digest())
+    except OSError:
+        digest.update(os.urandom(32))
+    return digest.hexdigest()[:32]
+
+
+def parse_admission(value: object) -> str | None:
+    """A server's admission identity from its response header, or None."""
+    return value if isinstance(value, str) and _ADMISSION.fullmatch(value) else None
 
 
 def negotiate(values: Iterable[str]) -> int:

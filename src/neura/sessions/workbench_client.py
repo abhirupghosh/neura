@@ -25,7 +25,7 @@ from neura.sessions.client import (
     quiet_transport_logs,
     validate_api_url,
 )
-from neura.sessions.wire import CURRENT_WIRE, WIRE_HEADER
+from neura.sessions.wire import CHILD_SESSIONS_FEATURE, CURRENT_WIRE, FEATURES_HEADER, WIRE_HEADER
 
 MAX_ARGUMENT_BYTES = 64 * 1024
 MAX_NATIVE_ARGUMENT_BYTES = 6 * 1024 * 1024
@@ -80,7 +80,11 @@ async def workbench_session(
                     # The wire header lets the server send this client the fields
                     # a pre-version-two client could not parse (no-repository
                     # workspace, recorded Claude permission mode, tool grants).
-                    headers={"Authorization": f"Bearer {token}", WIRE_HEADER: str(CURRENT_WIRE)},
+                    headers={
+                        "Authorization": f"Bearer {token}",
+                        WIRE_HEADER: str(CURRENT_WIRE),
+                        FEATURES_HEADER: CHILD_SESSIONS_FEATURE,
+                    },
                     verify=True,
                     follow_redirects=False,
                     trust_env=False,

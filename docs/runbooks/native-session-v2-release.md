@@ -9,7 +9,7 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-10-10'
-last_updated: '2026-10-12'
+last_updated: '2026-10-13'
 last_reviewed_at: '2026-10-10'
 review_due_at: '2027-01-08'
 review_cadence: 90d
@@ -48,6 +48,27 @@ metadata_quality:
   review_required_fields:
   - owners
 changelog:
+- date: '2026-10-13'
+  author: claude
+  change_type: updated
+  summary: Migration 086_native_finalize_admission (finalize verdicts keep the worker's admission identity); only continue restores sub-agent threads (--with-subagents); rollback order now downgrades 086 first.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-10-13'
+  author: claude
+  change_type: updated
+  summary: Remembered refusals are bound to the issuing server's admission identity (Neura-Session-Admission), never invalid_snapshot, and live 24 hours; child-shaped rows need the Neura-Session-Features capability; continuing a Codex session restores its sub-agent threads beside it.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-10-12'
+  author: claude
+  change_type: updated
+  summary: Refused sessions are capture gaps found by a client preflight (no upload_failed, no request), sub-agent and workflow sessions are listed only inside their parent (lineage backfill after migration 085), and server refusals are remembered for 7 days; how to read the output, backfill, retry with --rescan, and roll back.
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-10-12'
   author: claude
   change_type: updated
@@ -272,6 +293,51 @@ against a server without the route falls back to one `begin` per session, silent
    itself proceeds without the ledger.
 4. Rollback: none needed for the ledger (an older CLI ignores the file). The route is
    additive; a server rolled back without it only costs the CLI its batch check.
+
+#### Refused sessions: preflight and remembered refusals (2026-10-12)
+
+Before anything about a new capture is sent, the CLI runs the server's own provider
+check on it. A session the server would refuse is printed as `<provider>: <code>
+(native bytes omitted).` and counted as `skipped`, not `upload_failed`, so a backfill
+whose only problems are such sessions exits 0. Sub-agent and workflow sessions are
+uploaded but shown only inside their parent (`neura sessions show <parent>` lists them),
+never in `neura sessions list`. A Codex session
+stopped mid tool call uploads with an `INTERRUPTED TOOL CALLS` label. A refusal from
+the server itself is remembered for that exact capture for 24 hours in the ledger,
+together with the server's admission identity (`Neura-Session-Admission`), so the next
+run reports it as a gap without uploading it again while the same server build
+answers. After any deploy or rollback the identity changes and the capture is offered
+again; a server without the header never has its refusals remembered.
+`invalid_snapshot` is never remembered.
+
+1. Expected: a few per-session gaps and `"failed":0`. The first run with this CLI
+   uploads Codex sub-agent threads again once (their metadata now declares the parent)
+   and Claude sessions with Workflow runs (now carried).
+2. After the API deploy (migration `085_native_session_lineage`), run
+   `infisical run -- uv run python scripts/backfill_native_session_lineage.py` once:
+   it links Codex snapshots stored earlier, so their sub-agent threads leave the
+   listing. It prints `{"checked", "children", "roots", "failed"}`; re-run if
+   `failed` is not 0.
+3. After a server deploy, remembered refusals of the previous build are retried
+   automatically (the admission identity changed). `neura sessions backfill --rescan`
+   (watcher stopped first, as above) still clears them and every confirmation.
+4. Expected after the CLI update: `neura sessions continue <codex session>` prints
+   `Sub-agent threads: pulling N snapshot(s) ...` and then `Sub-agent threads: N
+   restored ...` when the session has sub-agent threads; each is one audited pull of
+   that thread (`--no-with-subagents` skips them; `pull` never pulls them). Migration
+   `086_native_finalize_admission` runs with the API deploy; a finalize failure
+   recorded by a worker still on the older build names no identity and is not
+   remembered by clients. An older CLI (no `Neura-Session-Features:
+   child-sessions-1`) no longer lists sub-agent threads, interrupted Codex sessions or
+   Claude sessions with Workflow runs, and gets `client_upgrade_required` by ID.
+5. Rollback: roll the API and worker back, then `alembic downgrade 085_native_session_lineage`
+   (drops `finalize_admission`), then `alembic downgrade 084_native_session_finalize`
+   (this code reads the lineage table on every listing); the older code lists children
+   again. Deploy order matters the other way too: the server first, then the CLI
+   bundle (an older server refuses carried Claude workflow paths at `begin`, and an
+   older CLI cannot pull a snapshot with a parent or workflow paths; both fail closed).
+   An older CLI ignores the refusal section and drops it on its next write;
+   a CLI rolled back to before this change uploads and fails those sessions as before.
 
 ## Verification
 

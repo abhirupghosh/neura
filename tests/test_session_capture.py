@@ -32,11 +32,17 @@ from tests._session_capture_helpers import (
     codex,
     git,
     grok,
+    skip_provider_preflight,
     write,
 )
 from tests._session_capture_helpers import store as capture_store
 
 store = capture_store
+
+
+@pytest.fixture(autouse=True)
+def _synthetic_histories(monkeypatch: pytest.MonkeyPatch) -> None:
+    skip_provider_preflight(monkeypatch)
 
 
 def test_discover_all_providers_and_archived_rollouts_without_opt_in(store: Store) -> None:
@@ -194,11 +200,13 @@ def test_claude_resume_irrelevant_sidecars_omitted_with_gap_never_read(
 
     monkeypatch.setattr(capture, "_native_chunks", read)
     snapshot = capture_one(store.sessions()[0])
+    # Scripts, the custom title and cached prompt prefixes are never read. The workflow
+    # run is carried when it validates; this one's agent transcript does not (a bare
+    # record), so the session is carried as before, without the workflow sidecars.
     assert len(snapshot.artifacts) == 5
-    assert not any(
-        "workflows" in path or "title" in path or "prefix" in path for path in read_paths
-    )
-    assert any("workflow" in gap for gap in snapshot.gaps)
+    assert not any("scripts" in path or "title" in path or "prefix" in path for path in read_paths)
+    assert any("workflow scripts" in gap for gap in snapshot.gaps)
+    assert any("did not pass validation" in gap for gap in snapshot.gaps)
 
 
 def test_claude_dangling_references_are_source_equivalent_not_forced(store: Store) -> None:

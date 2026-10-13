@@ -79,6 +79,70 @@ _KEY_RELEASED = (
 _LEGACY_WIRE_ROWS = " AND ".join(
     ["transport = 1", *(f"metadata->>'{field}' IS NULL" for field in WIRE2_METADATA_FIELDS)]
 )
+# A child session (a Codex sub-agent thread) is listed only inside its parent, never on
+# its own (founder decision, 2026-10-12): the server-derived lineage row decides; the
+# client-declared metadata is a second, redundant fence.
+_NOT_A_CHILD = (
+    "NOT EXISTS (SELECT 1 FROM employee_session_lineage l WHERE l.session_id = "
+    "employee_session_snapshots.id AND l.parent_external_session_id IS NOT NULL) "
+    "AND metadata->'parent_session' IS NULL"
+)
+# Rows only a child-capable client (wire.CHILD_SESSIONS_FEATURE) can pull: a declared
+# parent, an interrupted-tool-calls gap, or carried Claude Workflow sidecars. All
+# values are code constants, never input.
+_CHILD_SHAPED_GAP = "INTERRUPTED TOOL CALLS:"
+_PRE_CHILD_ROWS = (
+    "metadata->'parent_session' IS NULL "
+    "AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text("
+    "COALESCE(metadata->'gaps', '[]'::jsonb)) AS gap(text) "
+    f"WHERE starts_with(gap.text, '{_CHILD_SHAPED_GAP}')) "
+    "AND strpos(COALESCE(artifact_manifest::text, ''), '/workflows/wf_') = 0"
+)
+
+
+def _child_shaped(record: SessionRecord, artifacts: Any) -> bool:
+    """Python twin of _PRE_CHILD_ROWS (negated), for by-ID reads."""
+    metadata = record.metadata
+    if metadata.parent_session is not None:
+        return True
+    if any(gap.startswith(_CHILD_SHAPED_GAP) for gap in metadata.gaps):
+        return True
+    return "/workflows/wf_" in json.dumps(_json_value(artifacts) or [])
+
+
+# Children listed for one parent (bounded; newest snapshot per child session).
+MAX_CHILDREN = 500
+
+
+@dataclass(frozen=True)
+class Lineage:
+    """Server-derived linkage of one Codex snapshot: ``parent`` is None for a root."""
+
+    parent: dict[str, Any] | None
+
+
+@dataclass(frozen=True)
+class SessionChild:
+    record: SessionRecord
+    kind: str
+    role: str | None
+    depth: int | None
+
+
+@dataclass(frozen=True, repr=False)
+class LineageCandidate:
+    """A stored Codex snapshot without a lineage row (stored before revision 085)."""
+
+    id: UUID
+    owner_user_id: str
+    snapshot_id: str
+    metadata: dict[str, Any]
+    created_at: datetime
+    transport: int
+    upload_id: UUID | None
+    wrapped_data_key: bytes | None
+    artifacts: tuple[dict[str, Any], ...]
+    encrypted_snapshot: bytes | None
 
 
 @dataclass(frozen=True, repr=False)
@@ -135,6 +199,9 @@ class FinalizeState:
     # dispatch. Every write by the job that serves the claim must present it, so a
     # stale job can never release, fail or finalize a newer claim.
     claim: datetime | None = None
+    # Admission identity of the worker build that recorded a failure (wire.py), or
+    # None (an older worker, or a failure recorded before revision 086).
+    admission: str | None = None
 
 
 @dataclass(frozen=True)
@@ -208,6 +275,26 @@ def _claim_fence(claim: datetime | None) -> tuple[str, tuple[Any, ...]]:
     return " AND finalize_requested_at = %s", (claim,)
 
 
+async def _insert_lineage(cursor: object, record: SessionRecord, lineage: Lineage | None) -> None:
+    """The server-derived linkage of a just-stored snapshot (idempotent, insert-only)."""
+    if lineage is None:
+        return
+    parent = lineage.parent or {}
+    await cursor.execute(  # type: ignore[attr-defined]
+        "INSERT INTO employee_session_lineage "
+        "(session_id, owner_user_id, parent_external_session_id, kind, role, depth) "
+        "VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT (session_id) DO NOTHING",
+        (
+            record.id,
+            str(record.owner_user_id),
+            parent.get("session_id"),
+            parent.get("kind"),
+            parent.get("role"),
+            parent.get("depth"),
+        ),
+    )
+
+
 class EmployeeSessionRepository(BaseRepository):
     """Construct with AppContext.db_pool, never telemetry_db_pool."""
 
@@ -246,6 +333,7 @@ class EmployeeSessionRepository(BaseRepository):
         repository_identity: str | None,
         ciphertext: bytes,
         domain: str,
+        lineage: Lineage | None = None,
     ) -> SessionRecord:
         async with self._transaction() as (_, cursor):
             await self._check_actor(cursor, actor_user_id, domain)
@@ -271,14 +359,20 @@ class EmployeeSessionRepository(BaseRepository):
                 (actor_user_id, snapshot_id),
             )
             record = _record(await cursor.fetchone())
+            await _insert_lineage(cursor, record, lineage)
             await self._audit(cursor, "upload", actor_user_id, record)
         return record
 
-    async def get(self, session_id: UUID, *, legacy_wire: bool = False) -> SessionRecord | None:
+    async def get(
+        self, session_id: UUID, *, legacy_wire: bool = False, child_capable: bool = True
+    ) -> SessionRecord | None:
         """Metadata by ID. A wire-1 caller gets EmployeeSessionTransportError for an
-        object-stored row and EmployeeSessionWireError for one it cannot parse."""
+        object-stored row and EmployeeSessionWireError for one it cannot parse; a
+        client without the child-session capability gets EmployeeSessionWireError
+        for a child-shaped row."""
         rows = await self._execute(
-            f"SELECT {_COLUMNS}, transport FROM employee_session_snapshots WHERE id = %s",
+            f"SELECT {_COLUMNS}, transport, artifact_manifest FROM employee_session_snapshots "
+            "WHERE id = %s",
             (session_id,),
         )
         if not rows:
@@ -286,6 +380,8 @@ class EmployeeSessionRepository(BaseRepository):
         record = _record(rows[0])
         if legacy_wire:
             _require_legacy_wire(record, rows[0])
+        if not child_capable and _child_shaped(record, rows[0].get("artifact_manifest")):
+            raise EmployeeSessionWireError
         return record
 
     async def access_snapshot(
@@ -297,6 +393,7 @@ class EmployeeSessionRepository(BaseRepository):
         domain: str,
         accept_objects: bool = False,
         legacy_wire: bool = False,
+        child_capable: bool = True,
     ) -> tuple[SessionRecord, bytes | ObjectState] | None:
         """Audited access. Version-one pulls (``accept_objects=False``) get
         EmployeeSessionTransportError for object-stored rows BEFORE any audit row; a
@@ -321,6 +418,9 @@ class EmployeeSessionRepository(BaseRepository):
                 raise EmployeeSessionTransportError
             if legacy_wire:
                 _require_legacy_wire(record, row)
+            if not child_capable and _child_shaped(record, row.get("artifact_manifest")):
+                # Before any audit row: no data key is released for a pull it cannot use.
+                raise EmployeeSessionWireError
             await self._audit(cursor, action, actor_user_id, record)
             if object_stored:
                 stored: bytes | ObjectState = ObjectState(
@@ -643,6 +743,7 @@ class EmployeeSessionRepository(BaseRepository):
             error=row["finalize_error"],
             dispatch=dispatch,
             claim=claim,
+            admission=row.get("finalize_admission"),
         )
 
     async def request_finalize(
@@ -662,7 +763,8 @@ class EmployeeSessionRepository(BaseRepository):
         async with self._transaction() as (_, cursor):
             await self._check_actor(cursor, actor_user_id, domain)
             await cursor.execute(
-                "SELECT id, status, session_id, finalize_error, artifact_manifest, "
+                "SELECT id, status, session_id, finalize_error, finalize_admission, "
+                "artifact_manifest, "
                 f"(expires_at > CURRENT_TIMESTAMP OR {_KEY_RELEASED_ROW}) AS live, "
                 "(finalize_requested_at IS NULL OR finalize_requested_at < "
                 "CURRENT_TIMESTAMP - make_interval(secs => %s)) AS lease_free "
@@ -716,7 +818,7 @@ class EmployeeSessionRepository(BaseRepository):
         async with self._transaction() as (_, cursor):
             await self._check_actor(cursor, actor_user_id, domain)
             await cursor.execute(
-                "SELECT id, status, session_id, finalize_error, "
+                "SELECT id, status, session_id, finalize_error, finalize_admission, "
                 f"(expires_at > CURRENT_TIMESTAMP OR {_KEY_RELEASED_ROW}) AS live "
                 "FROM employee_session_uploads "
                 "WHERE id = %s AND owner_user_id = %s",
@@ -775,10 +877,17 @@ class EmployeeSessionRepository(BaseRepository):
         )
 
     async def fail_finalize(
-        self, owner_user_id: str, upload_id: UUID, code: str, *, claim: datetime | None = None
+        self,
+        owner_user_id: str,
+        upload_id: UUID,
+        code: str,
+        *,
+        claim: datetime | None = None,
+        admission: str | None = None,
     ) -> None:
-        """Deterministic content failure: record it and expire now so cleanup reclaims
-        the objects after the grace period. With ``claim``, only that claim may fail."""
+        """Deterministic content failure: record it (with the admission identity of
+        the build that reached it) and expire now so cleanup reclaims the objects after
+        the grace period. With ``claim``, only that claim may fail."""
         if claim is None:
             fence, params = " AND status IN ('pending', 'finalizing')", ()
         else:
@@ -786,9 +895,9 @@ class EmployeeSessionRepository(BaseRepository):
             fence = " AND status = 'finalizing'" + fence
         await self._execute(
             "UPDATE employee_session_uploads SET status = 'failed', finalize_error = %s, "
-            "expires_at = LEAST(expires_at, CURRENT_TIMESTAMP) "
+            "finalize_admission = %s, expires_at = LEAST(expires_at, CURRENT_TIMESTAMP) "
             "WHERE id = %s AND owner_user_id = %s" + fence,
-            (code, upload_id, owner_user_id, *params),
+            (code, admission, upload_id, owner_user_id, *params),
         )
 
     async def finalize_upload(
@@ -798,8 +907,10 @@ class EmployeeSessionRepository(BaseRepository):
         *,
         domain: str,
         claim: datetime | None = None,
+        lineage: Lineage | None = None,
     ) -> SessionRecord | None:
-        """Append the immutable snapshot row for a claimed, fully hash-verified upload."""
+        """Append the immutable snapshot row for a claimed, fully hash-verified upload
+        (with its server-derived lineage, in the same transaction)."""
         fence, params = _claim_fence(claim)
         async with self._transaction() as (_, cursor):
             await self._check_actor(cursor, actor_user_id, domain)
@@ -847,6 +958,7 @@ class EmployeeSessionRepository(BaseRepository):
                 (actor_user_id, upload["snapshot_id"]),
             )
             record = _record(await cursor.fetchone())
+            await _insert_lineage(cursor, record, lineage)
             await cursor.execute(
                 "UPDATE employee_session_uploads SET status = 'finalized', session_id = %s, "
                 "finalize_error = NULL WHERE id = %s",
@@ -919,13 +1031,26 @@ class EmployeeSessionRepository(BaseRepository):
         limit: int = 50,
         before: tuple[datetime, UUID] | None = None,
         legacy_wire: bool = False,
+        include_children: bool = False,
+        child_capable: bool = True,
     ) -> list[SessionRecord]:
+        """``include_children`` (exact owner + session lookups only, see the service)
+        also returns child sessions, which discovery never shows on their own."""
         if type(limit) is not int or not 1 <= limit <= MAX_PAGE_SIZE:
             raise ValueError("Invalid session page size")
         # Filtered in SQL, not after the query, so a wire-1 page still fills to
         # ``limit`` and its keyset cursor stays exact.
         predicates: list[str] = [_LEGACY_WIRE_ROWS] if legacy_wire else []
         args: list[object] = []
+        if not child_capable:
+            predicates.append(_PRE_CHILD_ROWS)
+        if not include_children:
+            predicates.append(_NOT_A_CHILD)
+        elif text is not None:
+            # An exact lookup of one session (with its own child snapshots), never a
+            # substring search that would also match every child naming it as parent.
+            predicates.append("external_session_id = %s")
+            args.append(text)
         for column, value in (
             ("repository_identity", repository_identity),
             ("provider", provider),
@@ -947,3 +1072,87 @@ class EmployeeSessionRepository(BaseRepository):
             (*args, limit),
         )
         return [_record(row) for row in rows]
+
+    async def children(
+        self, owner_user_id: str, parent_external_session_id: str
+    ) -> list[SessionChild]:
+        """The newest snapshot of every child session the server linked to this parent:
+        same owner, Codex, the parent's external session ID. Matched at read time, so
+        a child stored before its parent appears once the parent exists."""
+        rows = await self._execute(
+            "SELECT * FROM (SELECT DISTINCT ON (s.external_session_id) s.id, "
+            "s.owner_user_id, s.snapshot_id, s.metadata, s.created_at, l.kind, l.role, "
+            "l.depth FROM employee_session_lineage l "
+            "JOIN employee_session_snapshots s ON s.id = l.session_id "
+            "WHERE l.owner_user_id = %s AND l.parent_external_session_id = %s "
+            "AND s.owner_user_id = %s AND s.provider = 'codex' "
+            "ORDER BY s.external_session_id, s.created_at DESC, s.id DESC) newest "
+            "ORDER BY created_at DESC, id DESC LIMIT %s",
+            (owner_user_id, parent_external_session_id, owner_user_id, MAX_CHILDREN),
+        )
+        return [SessionChild(_record(row), row["kind"], row["role"], row["depth"]) for row in rows]
+
+    async def artifact_paths(self, session_id: UUID) -> tuple[str, ...] | None:
+        """Native artifact paths of an object-stored snapshot (server-verified at
+        finalize; never content), or None for an inline row."""
+        rows = await self._execute(
+            "SELECT artifact_manifest FROM employee_session_snapshots "
+            "WHERE id = %s AND transport = 2",
+            (session_id,),
+        )
+        if not rows:
+            return None
+        manifest = _json_value(rows[0]["artifact_manifest"])
+        return tuple(str(item["path"]) for item in manifest)
+
+    async def lineage_candidates(
+        self, limit: int, *, after: tuple[datetime, UUID] | None = None
+    ) -> list[LineageCandidate]:
+        """Codex snapshots stored without a lineage row, oldest first, after the
+        keyset cursor (so a row that keeps failing never blocks the rest)."""
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise ValueError("Invalid lineage batch size")
+        keyset, args = (
+            ("", ()) if after is None else (" AND (s.created_at, s.id) > (%s, %s)", after)
+        )
+        rows = await self._execute(
+            "SELECT s.id, s.owner_user_id, s.snapshot_id, s.metadata, s.created_at, "
+            "s.transport, s.upload_id, s.wrapped_data_key, s.artifact_manifest, "
+            "s.encrypted_snapshot FROM employee_session_snapshots s "
+            "WHERE s.provider = 'codex' AND NOT EXISTS "
+            "(SELECT 1 FROM employee_session_lineage l WHERE l.session_id = s.id)"
+            + keyset
+            + " ORDER BY s.created_at, s.id LIMIT %s",
+            (*args, limit),
+        )
+        return [
+            LineageCandidate(
+                id=row["id"],
+                owner_user_id=str(row["owner_user_id"]),
+                snapshot_id=row["snapshot_id"],
+                metadata=_json_value(row["metadata"]),
+                created_at=row["created_at"],
+                transport=int(row["transport"]),
+                upload_id=row["upload_id"],
+                wrapped_data_key=(
+                    bytes(row["wrapped_data_key"]) if row["wrapped_data_key"] else None
+                ),
+                artifacts=tuple(_json_value(row["artifact_manifest"]) or ()),
+                encrypted_snapshot=(
+                    bytes(row["encrypted_snapshot"]) if row["encrypted_snapshot"] else None
+                ),
+            )
+            for row in rows
+        ]
+
+    async def record_lineage(self, session_id: UUID, owner_user_id: str, lineage: Lineage) -> None:
+        """Backfill one stored snapshot's server-derived lineage (idempotent)."""
+        async with self._transaction() as (_, cursor):
+            await cursor.execute(
+                f"SELECT {_COLUMNS} FROM employee_session_snapshots "
+                "WHERE id = %s AND owner_user_id = %s AND provider = 'codex'",
+                (session_id, owner_user_id),
+            )
+            row = await cursor.fetchone()
+            if row is not None:
+                await _insert_lineage(cursor, _record(row), lineage)

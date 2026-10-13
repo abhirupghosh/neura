@@ -13,6 +13,7 @@ only the version-one routes, so its 404s are FastAPI's own. Synthetic data only.
 
 from __future__ import annotations
 
+import argparse
 import base64
 import functools
 import hashlib
@@ -50,12 +51,16 @@ from neura.sessions.repository import (
 from neura.sessions.security import encrypt_snapshot
 from neura.sessions.service import EmployeeSessionService, SessionServiceError, _owned_snapshot_id
 from neura.sessions.wire import (
+    CHILD_SESSIONS_FEATURE,
     CURRENT_WIRE,
+    FEATURES_HEADER,
     LEGACY_WIRE,
     WIRE_HEADER,
+    child_capable,
     legacy_compatible,
     legacy_representable,
     negotiate,
+    scope_child_capable,
     scope_wire,
 )
 from tests import _session_wire_v1 as v1
@@ -149,6 +154,14 @@ def record_of(value: SessionSnapshot, created: int) -> SessionRecord:
     )
 
 
+def _fake_child_shaped(record, state) -> bool:
+    """Mirror of repository._child_shaped over a fake row."""
+    from neura.sessions.repository import _child_shaped
+
+    artifacts = state.artifacts if isinstance(state, ObjectState) else ()
+    return _child_shaped(record, list(artifacts))
+
+
 class WireRepo:
     """In-memory repository mirroring the wire-1 rules of the real SQL repository."""
 
@@ -177,8 +190,12 @@ class WireRepo:
         if not legacy_compatible(record.metadata):
             raise EmployeeSessionWireError
 
-    async def list_records(self, *, limit: int, legacy_wire: bool = False, **_: Any):
+    async def list_records(
+        self, *, limit: int, legacy_wire: bool = False, child_capable: bool = True, **_: Any
+    ):
         rows = sorted(self.rows.values(), key=lambda row: row[0].created_at, reverse=True)
+        if not child_capable:
+            rows = [row for row in rows if not _fake_child_shaped(*row)]
         if legacy_wire:
             rows = [
                 row
@@ -187,16 +204,26 @@ class WireRepo:
             ]
         return [record for record, _ in rows[:limit]]
 
-    async def get(self, session_id: UUID, *, legacy_wire: bool = False):
+    async def get(self, session_id: UUID, *, legacy_wire: bool = False, child_capable: bool = True):
         found = self.rows.get(session_id)
         if found is None:
             return None
         if legacy_wire:
             self._legacy(*found)
+        if not child_capable and _fake_child_shaped(*found):
+            raise EmployeeSessionWireError
         return found[0]
 
     async def access_snapshot(
-        self, actor, session_id, *, action, domain, accept_objects=False, legacy_wire=False
+        self,
+        actor,
+        session_id,
+        *,
+        action,
+        domain,
+        accept_objects=False,
+        legacy_wire=False,
+        child_capable=True,
     ):
         found = self.rows.get(session_id)
         if found is None:
@@ -206,6 +233,8 @@ class WireRepo:
             raise EmployeeSessionTransportError
         if legacy_wire:
             self._legacy(record, state)
+        if not child_capable and _fake_child_shaped(record, state):
+            raise EmployeeSessionWireError
         self.audit.append((action, actor, session_id))
         return record, state
 
@@ -734,3 +763,350 @@ def test_installer_probe_still_sees_405_on_the_upload_route(server) -> None:
 
     server.app.dependency_overrides[api_auth_dependency] = anonymous
     assert server.http.get(f"{BASE}/v2/uploads").status_code == 405
+
+
+# ---------------------------------------------------------------------------
+# Child-shaped rows (review F2): a client without the child-session capability
+# ---------------------------------------------------------------------------
+#
+# A CLI built after wire 2 but before child sessions sends ``Neura-Session-Wire: 2``
+# and no ``Neura-Session-Features``. It cannot parse ``parent_session`` and refuses an
+# interrupted Codex rollout or carried Claude Workflow sidecars after an audited pull,
+# so the server never offers those rows to it.
+
+
+@pytest.fixture
+def child_rows(server: SimpleNamespace) -> SimpleNamespace:
+    from neura.sessions.models import ParentSession, interrupted_tool_calls_gap
+
+    parent = ParentSession(
+        session_id="44444444-4444-4444-8444-444444444444",
+        kind="spawned_subagent",
+        role="Newton the 2nd",
+        depth=1,
+    )
+    repo = server.repo
+    workflow = repo.add_object(snapshot(), 10)
+    repo.rows[workflow.id] = (
+        workflow,
+        ObjectState(
+            uuid4(),
+            OWNER,
+            b"wrapped",
+            (
+                {"path": f"projects/-synthetic-sample/{SID}.jsonl"},
+                {"path": f"projects/-synthetic-sample/{SID}/workflows/wf_a1b2c3.json"},
+            ),
+        ),
+    )
+    return SimpleNamespace(
+        child=repo.add_inline(codex_snapshot(parent_session=parent), 11),
+        interrupted=repo.add_inline(codex_snapshot(gaps=(interrupted_tool_calls_gap(2),)), 12),
+        workflow=workflow,
+    )
+
+
+WIRE2_ONLY = {WIRE_HEADER: "2"}
+CAPABLE = {WIRE_HEADER: "2", FEATURES_HEADER: CHILD_SESSIONS_FEATURE}
+
+
+def test_capability_header_parsing() -> None:
+    assert child_capable([CHILD_SESSIONS_FEATURE])
+    assert child_capable([f"other-1, {CHILD_SESSIONS_FEATURE}"])
+    assert child_capable(["other-1", CHILD_SESSIONS_FEATURE])
+    assert not child_capable([])
+    assert not child_capable(["child-sessions-2"])
+    assert not child_capable([CHILD_SESSIONS_FEATURE.upper()])
+    assert not scope_child_capable(None)
+    assert not scope_child_capable({"headers": [(b"neura-session-wire", b"2")]})
+    assert scope_child_capable({"headers": [(b"Neura-Session-Features", b"child-sessions-1")]})
+
+
+def test_a_client_without_the_capability_never_lists_child_shaped_rows(server, child_rows) -> None:
+    shaped = {str(record.id) for record in vars(child_rows).values()}
+    listed = server.http.get(BASE, params={"limit": 50}, headers=WIRE2_ONLY)
+    assert listed.status_code == 200
+    ids = {item["id"] for item in listed.json()["sessions"]}
+    assert ids and not ids & shaped
+    capable = server.http.get(BASE, params={"limit": 50}, headers=CAPABLE)
+    assert shaped <= {item["id"] for item in capable.json()["sessions"]}
+
+
+@pytest.mark.parametrize("name", ["child", "interrupted", "workflow"])
+@pytest.mark.parametrize("route", ["show", "pull", "prepare", "v2pull"])
+def test_a_client_without_the_capability_gets_upgrade_required_and_no_audit(
+    server, child_rows, name, route
+) -> None:
+    record = getattr(child_rows, name)
+    if route == "v2pull" and name != "workflow":
+        pytest.skip("the object route serves object rows only")
+    path = {
+        "show": f"{BASE}/{record.id}",
+        "pull": f"{BASE}/{record.id}/pull",
+        "prepare": f"{BASE}/{record.id}/prepare",
+        "v2pull": f"{BASE}/v2/{record.id}/pull",
+    }[route]
+    send = server.http.get if route == "show" else server.http.post
+    response = send(path, headers=WIRE2_ONLY)
+    assert response.status_code == 409, response.text
+    # An object row through the inline pull route keeps its own, earlier refusal.
+    expected = (
+        "transport_upgrade_required"
+        if (name, route) == ("workflow", "pull")
+        else "client_upgrade_required"
+    )
+    assert response.json()["detail"]["code"] == expected
+    assert "parent_session" not in response.text and "Newton" not in response.text
+    assert server.repo.audit == []
+
+
+def test_the_current_cli_says_it_is_capable_and_sees_child_shaped_rows(server, child_rows) -> None:
+    seen: list[httpx.Request] = []
+    with new_client(server.app, seen) as connection:
+        for record in vars(child_rows).values():
+            assert connection.show_session(str(record.id)).id == record.id
+    assert seen and all(
+        request.headers[FEATURES_HEADER] == CHILD_SESSIONS_FEATURE for request in seen
+    )
+
+
+def test_every_answer_names_the_servers_admission_identity(server) -> None:
+    from neura.sessions.wire import ADMISSION_HEADER, admission_identity, parse_admission
+
+    identity = admission_identity()
+    assert parse_admission(identity) == identity
+    for response in (
+        server.http.get(BASE, headers=CAPABLE),
+        server.http.get(f"{BASE}/{uuid4()}", headers=CAPABLE),  # an error answer too
+    ):
+        assert response.headers[ADMISSION_HEADER] == identity
+    with new_client(server.app) as connection:
+        connection.list_sessions(limit=1)
+        assert connection.server_admission == identity
+    for value in (None, "", identity.upper(), identity + "0", identity[:-1]):
+        assert parse_admission(value) is None
+
+
+# ---------------------------------------------------------------------------
+# Review F6: pull/continue of a Codex session pulls its sub-agent threads
+# ---------------------------------------------------------------------------
+
+
+def _codex_record(external: str, parent: str | None, owner: str = OWNER) -> SessionRecord:
+    from neura.sessions.models import ParentSession
+
+    link = (
+        ParentSession(session_id=parent, kind="spawned_subagent", role="Newton", depth=1)
+        if parent
+        else None
+    )
+    value = codex_snapshot(parent_session=link).model_copy(update={"external_session_id": external})
+    return record_of(value, 1).model_copy(update={"owner_user_id": owner})
+
+
+class _Family:
+    """A client double serving one Codex session family (metadata only)."""
+
+    def __init__(self, records: list[SessionRecord], listed: dict[str, list[SessionRecord]]):
+        self.records = {str(record.id): record for record in records}
+        self.listed = listed
+        self.pulled: list[str] = []
+
+    def session_children(self, session_id: str):
+        if session_id == str(UUID(int=0)):
+            raise client.SessionClientError("retryable_request")
+        return {
+            "parent": None,
+            "children": [
+                {"session_id": str(record.id), "carried": False}
+                for record in self.listed.get(session_id, [])
+            ]
+            + [{"id": "carried", "carried": True}, "junk"],
+        }
+
+    def show_session(self, session_id: str) -> SessionRecord:
+        return self.records[session_id]
+
+    def pull_snapshot(self, record: SessionRecord) -> str:
+        self.pulled.append(record.metadata.external_session_id)
+        return f"pulled:{record.metadata.external_session_id}"
+
+
+def test_continue_pulls_the_sub_agent_family_breadth_first() -> None:
+    parent = _codex_record("aaaaaaaa-0000-4000-8000-000000000001", None)
+    child = _codex_record(
+        "aaaaaaaa-0000-4000-8000-000000000002", parent.metadata.external_session_id
+    )
+    grandchild = _codex_record(
+        "aaaaaaaa-0000-4000-8000-000000000003", child.metadata.external_session_id
+    )
+    other_owner = _codex_record(
+        "aaaaaaaa-0000-4000-8000-000000000004",
+        parent.metadata.external_session_id,
+        owner=RECIPIENT,
+    )
+    wrong_parent = _codex_record(
+        "aaaaaaaa-0000-4000-8000-000000000005", child.metadata.external_session_id
+    )
+    family = _Family(
+        [parent, child, grandchild, other_owner, wrong_parent],
+        {
+            str(parent.id): [child, other_owner, wrong_parent],
+            str(child.id): [grandchild],
+        },
+    )
+    found = cli._discover_subagents(family, parent)
+    assert [record.id for record in found] == [child.id, grandchild.id]
+    assert family.pulled == []  # discovery is metadata only
+    assert cli._pull_subagents(family, found) == (
+        [
+            f"pulled:{child.metadata.external_session_id}",
+            f"pulled:{grandchild.metadata.external_session_id}",
+        ],
+        0,
+    )
+
+
+def test_sub_agents_are_bounded_and_never_cost_the_session(monkeypatch) -> None:
+    parent = _codex_record("aaaaaaaa-0000-4000-8000-000000000001", None)
+    children = [
+        _codex_record(f"bbbbbbbb-0000-4000-8000-{index:012d}", parent.metadata.external_session_id)
+        for index in range(5)
+    ]
+    family = _Family([parent, *children], {str(parent.id): children})
+    monkeypatch.setattr(cli, "MAX_PULLED_SUBAGENTS", 3)
+    assert len(cli._discover_subagents(family, parent)) == 3
+    broken = parent.model_copy(update={"id": UUID(int=0)})
+    assert cli._discover_subagents(family, broken) == []  # the children request failed
+    claude = record_of(snapshot(), 1)
+    assert cli._discover_subagents(family, claude) == []
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        f"projects/-synthetic-sample/{SID}/workflows/wf_abc123.json",
+        f"projects/-synthetic-sample/{SID}/subagents/workflows/wf_abc123/journal.jsonl",
+    ],
+)
+def test_inline_uploads_never_carry_workflow_sidecars(server, path: str, monkeypatch) -> None:
+    """Round 2: an inline row keeps no plaintext artifact manifest, so the capability
+    gate could not withhold its Workflow sidecars from older clients; the v1 upload
+    (REST and MCP publish both call service.upload) refuses them instead. Workflow
+    children travel only by object upload."""
+    from neura.sessions.security import SnapshotError
+
+    base = snapshot()
+    data = b'{"runId": "wf_abc123", "status": "done"}\n'
+    extra = NativeArtifact(
+        path=path,
+        data_base64=base64.b64encode(data).decode("ascii"),
+        sha256=hashlib.sha256(data).hexdigest(),
+    )
+    value = base.model_copy(update={"artifacts": (*base.artifacts, extra)})
+    service = server.app.state.ctx.employee_sessions_service
+    before = len(server.repo.rows)
+    if "/subagents/" in path:
+        # Admission of the journal's own records is tested elsewhere: here only the
+        # inline-transport rule decides.
+        monkeypatch.setattr(service, "_validate", lambda snapshot: snapshot)
+    with pytest.raises(SnapshotError) as caught:
+        service._prepare_upload(OWNER, value)  # the body of service.upload
+    assert caught.value.code == "unsafe_path"
+    assert len(server.repo.rows) == before
+
+
+def test_the_admission_identity_covers_every_module_of_the_package(tmp_path) -> None:
+    """Round 2: any change to any session module (service, envelope, ...) is a new
+    identity; only an identical package keeps it."""
+    from pathlib import Path
+
+    from neura.sessions import wire
+
+    package = Path(wire.__file__).parent
+    for module in package.glob("*.py"):
+        (tmp_path / module.name).write_bytes(module.read_bytes())
+    same = wire.package_identity(tmp_path)
+    assert same == wire.admission_identity() == wire.package_identity(package)
+    for name in ("service.py", "envelope.py", "models.py"):
+        original = (tmp_path / name).read_bytes()
+        (tmp_path / name).write_bytes(original + b"\n")
+        assert wire.package_identity(tmp_path) != same
+        (tmp_path / name).write_bytes(original)
+    (tmp_path / "added.py").write_bytes(b"")
+    assert wire.package_identity(tmp_path) != same
+
+
+class _Pulls:
+    """Sub-agent pulls: per-child outcomes, sizes and the shared throttle budget."""
+
+    def __init__(self, outcomes: dict[str, Any]):
+        self.outcomes = outcomes
+        self.budgets = 0
+        self.closed: list[str] = []
+
+    def shared_throttle(self):
+        import contextlib
+
+        self.budgets += 1
+        return contextlib.nullcontext()
+
+    def pull_snapshot(self, record: SessionRecord) -> Any:
+        outcome = self.outcomes[record.metadata.external_session_id]
+        if isinstance(outcome, BaseException):
+            raise outcome
+        external = record.metadata.external_session_id
+        return SimpleNamespace(
+            manifest=SimpleNamespace(artifacts=[SimpleNamespace(size_bytes=outcome)]),
+            close=lambda: self.closed.append(external),
+            name=external,
+        )
+
+
+def test_one_failing_sub_agent_never_aborts_the_continue(monkeypatch) -> None:
+    """Round 2: any failure of one pull (a full disk, a server error) leaves that
+    thread out; all pulls share one throttle budget; their bytes are bounded."""
+    import errno
+
+    parent = _codex_record("aaaaaaaa-0000-4000-8000-000000000001", None)
+    ids = [f"cccccccc-0000-4000-8000-{index:012d}" for index in range(5)]
+    records = [_codex_record(i, parent.metadata.external_session_id) for i in ids]
+    pulls = _Pulls(
+        {
+            ids[0]: 10,
+            ids[1]: OSError(errno.ENOSPC, "No space left on device"),
+            ids[2]: client.SessionClientError("retryable_request"),
+            ids[3]: 10,
+            ids[4]: 10,
+        }
+    )
+    pulled, left_out = cli._pull_subagents(pulls, records)
+    assert [item.name for item in pulled] == [ids[0], ids[3], ids[4]]
+    assert left_out == 2 and pulls.budgets == 1
+    # The byte bound: the thread that would cross it and every later one are left out.
+    monkeypatch.setattr(cli, "MAX_SUBAGENT_BYTES", 15)
+    pulls = _Pulls({i: 10 for i in ids})
+    pulled, left_out = cli._pull_subagents(pulls, records)
+    assert [item.name for item in pulled] == [ids[0]]
+    assert left_out == 4 and pulls.closed == [ids[1]]
+    # KeyboardInterrupt still stops the walk, and what was pulled is closed.
+    pulls = _Pulls({ids[0]: 10, ids[1]: KeyboardInterrupt()})
+    with pytest.raises(KeyboardInterrupt):
+        cli._pull_subagents(pulls, records[:2])
+    assert pulls.closed == [ids[0]]
+
+
+def test_only_continue_restores_sub_agents_and_the_default_is_one_constant() -> None:
+    parser = argparse.ArgumentParser()
+    commands = parser.add_subparsers(dest="group")
+    cli.register_sessions_parser(commands)
+    args = parser.parse_args(["sessions", "continue", SID])
+    assert args.with_subagents is cli.CONTINUE_RESTORES_SUBAGENTS is True
+    assert (
+        parser.parse_args(["sessions", "continue", SID, "--no-with-subagents"]).with_subagents
+        is False
+    )
+    pull = parser.parse_args(["sessions", "pull", SID])
+    assert not hasattr(pull, "with_subagents")
+    with pytest.raises(SystemExit):
+        parser.parse_args(["sessions", "pull", SID, "--with-subagents"])

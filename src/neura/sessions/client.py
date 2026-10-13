@@ -49,11 +49,17 @@ from neura.sessions.security import (
     manifest_of,
     owned_manifest_id,
     validate_git_binding,
-    validate_manifest,
     validate_manifest_shape,
     validate_snapshot,
 )
-from neura.sessions.wire import CURRENT_WIRE, WIRE_HEADER
+from neura.sessions.wire import (
+    ADMISSION_HEADER,
+    CHILD_SESSIONS_FEATURE,
+    CURRENT_WIRE,
+    FEATURES_HEADER,
+    WIRE_HEADER,
+    parse_admission,
+)
 
 DEFAULT_API_URL = "https://api.neura.abhirupghosh.com"
 MAX_RESPONSE_BYTES = 6 * 1024 * 1024
@@ -174,6 +180,20 @@ class SessionClientError(ValueError):
             and self.server_code != QUOTA_CODE
             and not self.throttle_exhausted
         )
+
+
+class FinalizeRejectedError(SnapshotError):
+    """The server's finalize refused the uploaded snapshot with this constant code
+    (a content verdict it recorded on the upload, not a local validation error).
+
+    ``admission``: the admission identity of the worker build that reached the
+    verdict, from the failed finalize payload (never a response header: the API that
+    reports it may run another build), or None when the server named none.
+    """
+
+    def __init__(self, code: str, admission: str | None = None) -> None:
+        super().__init__(code)
+        self.admission = admission
 
 
 @dataclass
@@ -374,15 +394,17 @@ def _spooled_type() -> Any:
 
 
 def validate_native_files(manifest: Any, files: Any) -> SnapshotManifest:
-    """Version-two counterpart of validate_native_snapshot over disk-backed files."""
+    """Version-two counterpart of validate_native_snapshot over disk-backed files.
+
+    One streaming pass: the provider check extends the security admission
+    (security._check_files refuses a checker that is not a NativeSessionCheck), so a
+    separate security-only pass first would only read every artifact twice.
+    """
     try:
         from neura.sessions.providers import validate_provider_files
     except ImportError:
         raise SessionClientError("capability_unavailable") from None
-    value = validate_manifest(manifest, files)
-    if validate_provider_files(value, files) != value:
-        raise SnapshotError("invalid_snapshot")
-    return value
+    return validate_provider_files(manifest, files)
 
 
 class _ObjectTransport:
@@ -456,6 +478,12 @@ class SessionClient:
         # Throttle waits of the current upload or pull; None outside one (single calls
         # then only have their own budget).
         self._operation_budget: ThrottleBudget | None = None
+        # The admission identity (neura.sessions.wire.ADMISSION_HEADER) of the last
+        # native-session response; None when that server did not send one.
+        self.server_admission: str | None = None
+        # Native-session responses received (any status): tells "the server answered
+        # without an identity" apart from "no answer".
+        self.answers = 0
         self._http = httpx.Client(
             headers={
                 "Authorization": f"Bearer {personal_token()}",
@@ -463,6 +491,9 @@ class SessionClient:
                 # Wire negotiation: without it the server withholds what a
                 # pre-version-two CLI cannot parse (neura.sessions.wire).
                 WIRE_HEADER: str(CURRENT_WIRE),
+                # This CLI restores child sessions, interrupted Codex calls and carried
+                # Claude workflows; without it the server never offers those rows.
+                FEATURES_HEADER: CHILD_SESSIONS_FEATURE,
             },
             timeout=30.0,
             verify=True,
@@ -477,6 +508,11 @@ class SessionClient:
     def __exit__(self, *_: object) -> None:
         self._http.close()
         self._objects.close()
+
+    def shared_throttle(self) -> Any:
+        """One throttle budget for several operations (e.g. every sub-agent pull of one
+        continue), so together they wait at most THROTTLE_OPERATION_BUDGET_SECONDS."""
+        return self._throttle_operation(ThrottleBudget())
 
     @contextmanager
     def _throttle_operation(self, budget: ThrottleBudget | None = None) -> Iterator[None]:
@@ -562,6 +598,9 @@ class SessionClient:
                 quiet_transport_logs(),
                 self._http.stream(method, url, json=body) as response,
             ):
+                if native_path:
+                    self.answers += 1
+                    self.server_admission = parse_admission(response.headers.get(ADMISSION_HEADER))
                 if (
                     response.status_code in {404, 405}
                     and path.startswith(SESSION_PATH + "/v2/")
@@ -657,8 +696,15 @@ class SessionClient:
         cursor: str | None = None
         seen: set[str] = set()
         for _ in range(100):
+            # A child session (a sub-agent thread) is never listed on its own, but a
+            # transcript reference names exactly one session.
             page = self.list_sessions(
-                provider=provider, owner_user_id=owner, text=external_id, limit=100, cursor=cursor
+                provider=provider,
+                owner_user_id=owner,
+                text=external_id,
+                limit=100,
+                cursor=cursor,
+                include_children=True,
             )
             records.extend(
                 record
@@ -751,12 +797,15 @@ class SessionClient:
             # A new-CLI call: the no-repository upload it guards needs a wire-2 server,
             # so a server that does not answer with the wire header is reported as
             # server_upgrade_required here, before any upload is attempted.
+            # Exact lookup, children included: a sub-agent thread is never listed
+            # on its own, but its Git-bound record still holds these files.
             page = self.list_sessions(
                 provider=manifest.provider,
                 text=manifest.external_session_id,
                 limit=100,
                 cursor=cursor,
                 require_wire=True,
+                include_children=True,
             )
             for record in page["sessions"]:
                 metadata = record.metadata
@@ -794,6 +843,47 @@ class SessionClient:
         limit: int = 50,
         cursor: str | None = None,
         require_wire: bool = False,
+        include_children: bool = False,
+    ) -> dict[str, Any]:
+        """``include_children``: an exact lookup of one session (``text`` is its
+        whole external session ID); a server that predates child sessions refuses the
+        filter, and the lookup is repeated without it (that server lists them all)."""
+        if include_children:
+            try:
+                return self._list_sessions(
+                    repository=repository,
+                    provider=provider,
+                    owner_user_id=owner_user_id,
+                    text=text,
+                    limit=limit,
+                    cursor=cursor,
+                    require_wire=require_wire,
+                    _children="true",
+                )
+            except SessionClientError as error:
+                if error.code != "request_failed":
+                    raise
+        return self._list_sessions(
+            repository=repository,
+            provider=provider,
+            owner_user_id=owner_user_id,
+            text=text,
+            limit=limit,
+            cursor=cursor,
+            require_wire=require_wire,
+        )
+
+    def _list_sessions(
+        self,
+        *,
+        repository: str | None = None,
+        provider: str | None = None,
+        owner_user_id: str | None = None,
+        text: str | None = None,
+        limit: int = 50,
+        cursor: str | None = None,
+        require_wire: bool = False,
+        _children: str | None = None,
     ) -> dict[str, Any]:
         if (
             type(limit) is not int
@@ -817,6 +907,7 @@ class SessionClient:
                 "text": text,
                 "limit": limit,
                 "cursor": cursor,
+                "include_children": _children,
             },
             require_wire=require_wire,
         )
@@ -833,6 +924,22 @@ class SessionClient:
             return {"sessions": [_record(record) for record in records], "next_cursor": next_cursor}
         except (ValueError, TypeError, KeyError):
             raise SessionClientError("invalid_response") from None
+
+    def session_children(self, session_id: str) -> dict[str, Any] | None:
+        """The sub-agent and workflow sessions shown inside this one, or None from a
+        server that predates them."""
+        try:
+            payload = self._request(
+                "GET", f"{SESSION_PATH}/v2/{session_uuid(session_id)}/children", require_wire=True
+            )
+        except SessionClientError as error:
+            if error.code == "server_upgrade_required":
+                return None
+            raise
+        children = payload.get("children") if isinstance(payload, dict) else None
+        if not isinstance(children, list) or len(children) > 4096:
+            raise SessionClientError("invalid_response")
+        return {"parent": payload.get("parent"), "children": children}
 
     def show_session(self, session_id: str) -> SessionRecord:
         payload = self._request("GET", f"{SESSION_PATH}/{session_uuid(session_id)}")
@@ -1021,7 +1128,7 @@ class SessionClient:
                 if status == "failed":
                     code = payload["code"]
                     if isinstance(code, str) and SnapshotError(code).code == code:
-                        raise SnapshotError(code)
+                        raise FinalizeRejectedError(code, parse_admission(payload.get("admission")))
                     raise SessionClientError("request_failed")
                 if status not in {"pending", "finalizing"}:
                     raise ValueError

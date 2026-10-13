@@ -43,8 +43,10 @@ from neura.sessions.repository import (
     EmployeeSessionUploadQuotaError,
     EmployeeSessionWireError,
     FinalizeState,
+    LineageCandidate,
     ObjectState,
     PendingUpload,
+    SessionChild,
 )
 from neura.sessions.security import (
     DiskFiles,
@@ -328,6 +330,14 @@ class FakeStore:
         self.objects.pop(key, None)
 
 
+def _fake_child_shaped(record, state) -> bool:
+    """Mirror of repository._child_shaped over a fake row."""
+    from neura.sessions.repository import _child_shaped
+
+    artifacts = state.artifacts if isinstance(state, ObjectState) else ()
+    return _child_shaped(record, list(artifacts))
+
+
 class FakeRepo:
     """In-memory stand-in honoring the owner filter of the real SQL."""
 
@@ -339,6 +349,8 @@ class FakeRepo:
         self.released: list[tuple[UUID, str]] = []
         self.claims: list[UUID] = []
         self.resumed: list[UUID] = []
+        # Server-derived lineage per stored record (mirror of employee_session_lineage).
+        self.lineage: dict[UUID, Any] = {}
 
     async def is_verified_employee(self, actor: str, domain: str) -> bool:
         return True
@@ -428,7 +440,7 @@ class FakeRepo:
         """Mirror of repository._claim_fence: a claimed write must present the token."""
         return claim is not None and row.get("claim") != claim
 
-    async def finalize_upload(self, actor, upload_id, *, domain, claim=None):
+    async def finalize_upload(self, actor, upload_id, *, domain, claim=None, lineage=None):
         row = self.uploads.get(upload_id)
         if row is None or row["owner"] != actor or row["status"] != "finalizing":
             return None
@@ -445,13 +457,154 @@ class FakeRepo:
         )
         state = ObjectState(upload_id, actor, row["wrapped"], row["artifacts"])
         self.records[record.id] = (record, state)
+        if lineage is not None:
+            self.lineage[record.id] = lineage
         row["status"] = "finalized"
         row["session"] = record.id
         self.audit.append(("upload", actor))
         return record
 
+    def _is_child(self, record) -> bool:
+        lineage = self.lineage.get(record.id)
+        return (
+            lineage is not None and lineage.parent is not None
+        ) or record.metadata.parent_session is not None
+
+    async def get(self, session_id, *, legacy_wire=False, child_capable=True):
+        stored = self.records.get(session_id)
+        if stored and not child_capable and _fake_child_shaped(*stored):
+            raise EmployeeSessionWireError
+        return stored[0] if stored else None
+
+    async def list_records(self, *, repository_identity=None, provider=None,
+                           owner_user_id=None, text=None, limit=50, before=None,
+                           legacy_wire=False, include_children=False,
+                           child_capable=True):  # fmt: skip
+        """Mirror of repository.list_records (children only with include_children)."""
+        records = sorted(
+            (
+                record
+                for record, state in self.records.values()
+                if child_capable or not _fake_child_shaped(record, state)
+            ),
+            key=lambda record: (record.created_at, record.id),
+            reverse=True,
+        )
+        result = []
+        for record in records:
+            if not include_children and self._is_child(record):
+                continue
+            if provider is not None and record.metadata.provider != provider:
+                continue
+            if owner_user_id is not None and str(record.owner_user_id) != owner_user_id:
+                continue
+            if text is not None and text.lower() not in record.metadata.model_dump_json().lower():
+                continue
+            if (
+                include_children
+                and text is not None
+                and record.metadata.external_session_id != text
+            ):
+                continue
+            result.append(record)
+        return result[:limit]
+
+    async def children(self, owner_user_id, parent_external_session_id):
+        """Mirror of repository.children: newest snapshot per child session."""
+        newest = {}
+        for record, _ in self.records.values():
+            lineage = self.lineage.get(record.id)
+            parent = lineage.parent if lineage is not None else None
+            if (
+                parent is None
+                or str(record.owner_user_id) != owner_user_id
+                or parent["session_id"] != parent_external_session_id
+                or record.metadata.provider != "codex"
+            ):
+                continue
+            key = record.metadata.external_session_id
+            if key not in newest or (newest[key][0].created_at, newest[key][0].id) < (
+                record.created_at,
+                record.id,
+            ):
+                newest[key] = (record, parent)
+        return [
+            SessionChild(record, parent["kind"], parent["role"], parent["depth"])
+            for record, parent in sorted(
+                newest.values(), key=lambda item: (item[0].created_at, item[0].id), reverse=True
+            )
+        ]
+
+    async def store(self, actor, *, snapshot_id, metadata, repository_identity, ciphertext,
+                    domain, lineage=None):  # fmt: skip
+        """Mirror of repository.store (inline, version-one rows)."""
+        existing = await self.find_snapshot(actor, snapshot_id)
+        if existing is not None:
+            return existing
+        record = SessionRecord(
+            id=uuid4(),
+            owner_user_id=actor,
+            snapshot_id=snapshot_id,
+            metadata=metadata.model_dump(mode="json"),
+            created_at=datetime.now(UTC),
+        )
+        self.records[record.id] = (record, ciphertext)
+        if lineage is not None:
+            self.lineage[record.id] = lineage
+        self.audit.append(("upload", actor))
+        return record
+
+    async def lineage_candidates(self, limit, *, after=None):
+        """Mirror of repository.lineage_candidates."""
+        rows = sorted(
+            (
+                (record, state)
+                for record, state in self.records.values()
+                if record.metadata.provider == "codex" and record.id not in self.lineage
+            ),
+            key=lambda item: (item[0].created_at, item[0].id),
+        )
+        if after is not None:
+            rows = [item for item in rows if (item[0].created_at, item[0].id) > after]
+        return [
+            LineageCandidate(
+                id=record.id,
+                owner_user_id=str(record.owner_user_id),
+                snapshot_id=record.snapshot_id,
+                metadata=record.metadata.model_dump(mode="json"),
+                created_at=record.created_at,
+                transport=2 if isinstance(state, ObjectState) else 1,
+                upload_id=state.upload_id if isinstance(state, ObjectState) else None,
+                wrapped_data_key=(
+                    state.wrapped_data_key if isinstance(state, ObjectState) else None
+                ),
+                artifacts=tuple(state.artifacts) if isinstance(state, ObjectState) else (),
+                encrypted_snapshot=None if isinstance(state, ObjectState) else state,
+            )
+            for record, state in rows[:limit]
+        ]
+
+    async def record_lineage(self, session_id, owner_user_id, lineage):
+        record, _ = self.records[session_id]
+        if str(record.owner_user_id) == owner_user_id:
+            self.lineage.setdefault(session_id, lineage)
+
+    async def artifact_paths(self, session_id):
+        record, state = self.records[session_id]
+        if not isinstance(state, ObjectState):
+            return None
+        return tuple(item["path"] for item in state.artifacts)
+
     async def access_snapshot(
-        self, actor, session_id, *, action, domain, accept_objects=False, legacy_wire=False
+        self,
+        actor,
+        session_id,
+        *,
+        action,
+        domain,
+        accept_objects=False,
+        legacy_wire=False,
+        child_capable=True,
     ):
         if session_id not in self.records:
             return None
@@ -463,6 +616,8 @@ class FakeRepo:
                 raise EmployeeSessionTransportError
             if not legacy_compatible(record.metadata):
                 raise EmployeeSessionWireError
+        if not child_capable and _fake_child_shaped(record, state):
+            raise EmployeeSessionWireError
         self.audit.append((action, actor))
         return record, state
 
@@ -478,7 +633,15 @@ class FakeRepo:
         row = self.uploads[upload_id]
         record = self.records[row["session"]][0] if row.get("session") else None
         claim = row.get("claim") if dispatch else None
-        return FinalizeState(upload_id, row["status"], record, row.get("error"), dispatch, claim)
+        return FinalizeState(
+            upload_id,
+            row["status"],
+            record,
+            row.get("error"),
+            dispatch,
+            claim,
+            row.get("admission"),
+        )
 
     async def request_finalize(self, actor, upload_id, *, domain):
         row = self.uploads.get(upload_id)
@@ -548,11 +711,11 @@ class FakeRepo:
             row.update(status="pending", error=code)
             self.released.append((upload_id, code))
 
-    async def fail_finalize(self, owner, upload_id, code, *, claim=None):
+    async def fail_finalize(self, owner, upload_id, code, *, claim=None, admission=None):
         row = self.uploads[upload_id]
         allowed = {"finalizing"} if claim is not None else {"pending", "finalizing"}
         if row["status"] in allowed and not self._fenced(row, claim):
-            row.update(status="failed", error=code)
+            row.update(status="failed", error=code, admission=admission)
             self.expired.append(upload_id)
 
 

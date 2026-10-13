@@ -20,10 +20,17 @@ from neura.server.mcp_auth import MCPToolError, authorize_write_or_raise, curren
 from neura.sessions.models import SessionRecord, employee_user_id
 from neura.sessions.security import SnapshotError
 from neura.sessions.service import SessionServiceError
-from neura.sessions.wire import CURRENT_WIRE, legacy_representable, scope_wire
+from neura.sessions.wire import (
+    CURRENT_WIRE,
+    legacy_representable,
+    scope_child_capable,
+    scope_wire,
+)
 
 # Service methods whose output depends on the client's wire version.
 _WIRE_AWARE = frozenset({"list_sessions", "get_session", "pull", "prepare"})
+# Service methods that answer only clients with the child-session capability.
+_CHILD_ONLY = frozenset({"session_children"})
 
 
 def _labelled(value: Any) -> Any:
@@ -57,9 +64,14 @@ def register_employee_session_tools(mcp: MCPServer, context: Callable[[], Any]) 
                         "message": "Session storage is unavailable.",
                     }
                 }
-            wire = scope_wire(current_scope())
+            scope = current_scope()
+            wire = scope_wire(scope)
             if method in _WIRE_AWARE:
-                kwargs = {**kwargs, "wire": wire}
+                # Child-shaped rows (neura.sessions.wire.CHILD_SESSIONS_FEATURE) only for
+                # a client that says it understands them.
+                kwargs = {**kwargs, "wire": wire, "child_capable": scope_child_capable(scope)}
+            elif method in _CHILD_ONLY:
+                kwargs = {**kwargs, "child_capable": scope_child_capable(scope)}
             result = await getattr(service, method)(actor, *args, **kwargs)
             if wire < CURRENT_WIRE:
                 if not legacy_representable(result):
@@ -115,7 +127,8 @@ def register_employee_session_tools(mcp: MCPServer, context: Callable[[], Any]) 
         name="get_native_session",
         title="Get native session metadata",
         description=(
-            "Inspect immutable native-session provenance and availability, without native bytes. "
+            "Inspect immutable native-session provenance and availability, without native bytes, "
+            "with the sub-agent and workflow sessions shown inside it. "
             "Personal employee token required."
         ),
         annotations=ToolAnnotations(
@@ -126,7 +139,18 @@ def register_employee_session_tools(mcp: MCPServer, context: Callable[[], Any]) 
         ),
     )
     async def get_native_session(session_id: str) -> dict[str, Any]:
-        return await invoke("get_session", session_id)
+        result = await invoke("get_session", session_id)
+        if "error" not in result:
+            # Sub-agent threads and Claude workflow runs are shown here, inside their
+            # parent, never in list_native_sessions on their own.
+            family = await invoke("session_children", session_id)
+            if "error" not in family:
+                result = {
+                    **result,
+                    "parent": family.get("parent"),
+                    "children": family.get("children", []),
+                }
+        return result
 
     @mcp.tool(
         name="publish_native_snapshot",

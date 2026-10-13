@@ -22,7 +22,7 @@ import re
 import shutil
 import stat
 import sys
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import suppress
 from datetime import datetime
 from pathlib import Path
@@ -34,12 +34,15 @@ from uuid import UUID, uuid4
 from neura.sessions.models import (
     CODEX_LAUNCHER,
     CODEX_RECIPIENT_POLICY,
+    INTERRUPTED_TOOL_CALLS_LABEL,
     LEGACY_PERMISSION_MODES,
+    SUBAGENT_LABEL,
     LaunchPlan,
     SessionSnapshot,
     SnapshotManifest,
     SnapshotMetadata,
     codex_launcher_path,
+    interrupted_tool_calls_gap,
 )
 from neura.sessions.security import (
     CHUNK_BYTES,
@@ -294,6 +297,25 @@ def _no_dependencies(value: object, provider: str | None = None) -> None:
 _CODEX_SOURCE_ONLY = {"session_meta": "dynamic_tools", "compacted": "mcp_resource_origins"}
 
 
+def _agent_message_content(content: object) -> bool:
+    """A non-empty list of well-formed ``AgentMessageInputContent`` blocks."""
+    if not isinstance(content, list) or not content:
+        return False
+    for block in content:
+        if not isinstance(block, dict):
+            return False
+        kind = block.get("type")
+        if kind == "input_text":
+            if not isinstance(block.get("text"), str) or not block["text"]:
+                return False
+        elif kind == "encrypted_content":
+            if not isinstance(block.get("encrypted_content"), str):
+                return False
+        else:
+            return False
+    return True
+
+
 def _codex_no_dependencies(row: dict[str, Any]) -> None:
     """_no_dependencies for one Codex record, minus the source-only state it may carry.
 
@@ -329,7 +351,9 @@ _CLAUDE_MODE = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,63}")
 
 
 _CLAUDE_SIBLING = re.compile(
-    r"(?:subagents/agent-([A-Za-z0-9_-]+)\.(jsonl|meta\.json)|tool-results/[A-Za-z0-9_-]+\.(?:txt|json))"
+    r"(?:subagents/(?:workflows/wf_[A-Za-z0-9_-]+/)?agent-([A-Za-z0-9_-]+)\.(jsonl|meta\.json)"
+    r"|tool-results/[A-Za-z0-9_-]+\.(?:txt|json)"
+    r"|subagents/workflows/wf_[A-Za-z0-9_-]+/journal\.jsonl|workflows/wf_[A-Za-z0-9_-]+\.json)"
 )
 
 
@@ -410,8 +434,14 @@ class ProviderSessionCheck(NativeSessionCheck):
     security scanned them; known-dangerous ones fail closed.
     """
 
-    def __init__(self, metadata: SnapshotMetadata, paths: Iterable[str]) -> None:
-        super().__init__(metadata, paths)
+    def __init__(
+        self,
+        metadata: SnapshotMetadata,
+        paths: Iterable[str],
+        *,
+        claude_home: str | None = None,
+    ) -> None:
+        super().__init__(metadata, paths, claude_home=claude_home)
         self._claude: dict[str, _ClaudeTranscript] = {}
         self._main: str | None = None
         self._pending: set[str] = set()
@@ -444,6 +474,11 @@ class ProviderSessionCheck(NativeSessionCheck):
     def finish(self) -> None:
         super().finish()
         self._guard(self._provider_finish)
+
+    @property
+    def interrupted_tool_calls(self) -> int:
+        """Codex tool calls whose result the rollout never recorded (0 otherwise)."""
+        return len(self._pending) if self.metadata.provider == "codex" else 0
 
     # -- admission of the path set -------------------------------------------------
     def _admit_provider(self) -> None:
@@ -684,6 +719,18 @@ class ProviderSessionCheck(NativeSessionCheck):
                 ):
                     raise SnapshotError("unsupported_schema")
             self._messages += 1
+        elif item == "agent_message":
+            # Inter-agent communication: a sub-agent's task from its parent, a child's
+            # result to its parent (openai/codex rust-v0.161.0 protocol/src/models.rs
+            # ResponseItem::AgentMessage {author, recipient, content}). It is an API
+            # message the model sees on resume (core/src/context_manager/history.rs
+            # is_api_message), so for a sub-agent thread it is conversation: its task
+            # arrives this way, not as a user message. Counted only for a rollout that
+            # names a parent, and only when well formed (AgentMessageInputContent:
+            # input_text with its text, or encrypted_content); otherwise carried as
+            # before (scanned), never refused, so stored snapshots keep their verdict.
+            if self.codex_parent is not None and _agent_message_content(payload.get("content")):
+                self._messages += 1
         elif item == "local_shell_call":
             # Its output arrives as a function_call_output with the same call_id.
             call = payload.get("call_id")
@@ -836,8 +883,25 @@ class ProviderSessionCheck(NativeSessionCheck):
             if any(source_version_floor("claude", seen) > bound for seen in main.versions):
                 raise SnapshotError("unsupported_schema")
         elif provider == "codex":
-            if self._messages < 2 or self._pending:
+            if self._messages < 2:
                 raise SnapshotError("incomplete_snapshot")
+            # Tool calls without a recorded result (the source stopped mid-call) are
+            # carried with the exact INTERRUPTED TOOL CALLS gap: Codex resumes and forks
+            # them, answering each with "aborted" wherever it sits in the history
+            # (models.interrupted_tool_calls_gap). Undeclared, they keep the verdict
+            # every earlier release gave them; a declaration must match the recount.
+            declared = [
+                gap
+                for gap in self.metadata.gaps
+                if gap.startswith(f"{INTERRUPTED_TOOL_CALLS_LABEL}:")
+            ]
+            if self._pending:
+                if not declared:
+                    raise SnapshotError("incomplete_snapshot")
+                if declared != [interrupted_tool_calls_gap(len(self._pending))]:
+                    raise SnapshotError("unsupported_schema")
+            elif declared:
+                raise SnapshotError("unsupported_schema")
             # Dynamic tools, MCP result attachments and MCP resource origins (counted
             # during the security pass) must be declared with exactly these counts. An
             # undeclared one keeps the verdict every earlier release gave it.
@@ -852,6 +916,12 @@ class ProviderSessionCheck(NativeSessionCheck):
                 declared.mcp_attachments,
                 declared.mcp_resource_origins,
             ) != counts:
+                raise SnapshotError("unsupported_schema")
+            # A declared parent session must be exactly the one row 0 names. An
+            # undeclared one is admitted (CLIs before the declaration); the server
+            # derives the linkage from these bytes itself either way.
+            parent = self.metadata.parent_session
+            if parent is not None and parent.model_dump() != self.codex_parent:
                 raise SnapshotError("unsupported_schema")
             # Codex refuses a subagent rollout whose inherited parent prefix is
             # incomplete (rollout/src/ordinal.rs); so do we.
@@ -876,6 +946,157 @@ class ProviderSessionCheck(NativeSessionCheck):
                 raise SnapshotError("incomplete_snapshot")
             if not counts["user"] or not counts["assistant"]:
                 raise SnapshotError("incomplete_snapshot")
+
+
+class CaptureSessionCheck(ProviderSessionCheck):
+    """The client's upload preflight (capture.preflight_capture), one streaming pass
+    over a fresh capture's spool.
+
+    Capture declares the conditions it counts (tool grants and out-of-workspace file
+    history for Claude, source-only dependencies and interrupted tool calls for Codex)
+    in the metadata it uploads. ``declare`` returns the metadata completed with exactly
+    those declarations; it runs after every file was streamed and before the
+    whole-session verdict, so ``finish`` judges the snapshot exactly as the server's
+    ProviderSessionCheck will judge the uploaded manifest. A refusal is a capture gap:
+    nothing is uploaded.
+    """
+
+    def __init__(
+        self,
+        metadata: SnapshotMetadata,
+        paths: Iterable[str],
+        *,
+        claude_home: str | None = None,
+        declare: Callable[[SnapshotMetadata, NativeSessionCheck], SnapshotMetadata],
+    ) -> None:
+        super().__init__(metadata, paths, claude_home=claude_home)
+        self._declare = declare
+
+    def finish(self) -> None:
+        # Security completeness first (every file streamed and ended), then the
+        # declarations, then the provider verdict against them.
+        NativeSessionCheck.finish(self)
+        if self.metadata.source_active and self.interrupted_tool_calls:
+            # Client only, and transient: a session written within the last minutes
+            # is most likely still running the tool, and its output will follow. It
+            # is not labelled as stopped; it is captured again once it settles (a
+            # preflight refusal is never remembered), so a killed session uploads
+            # with the label once it has been quiet for five minutes.
+            raise SnapshotError("incomplete_snapshot")
+        self.metadata = self._declare(self.metadata, self)
+        self._guard(self._provider_finish)
+
+
+# Sub-agent threads restored beside one Codex parent (import_native_files).
+_CODEX_ROLLOUT = re.compile(
+    r"(?:sessions/\d{4}/\d{2}/\d{2}|archived_sessions)/rollout-[0-9T-]+-"
+    r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.jsonl"
+)
+MAX_RESTORED_SUBAGENTS = 64
+# Per-thread label lines shown for restored sub-agents (then a count of the rest).
+MAX_SUBAGENT_NOTES = 32
+
+
+class _Union(Mapping[str, bytes]):
+    """Lazy view: a parent's native files plus its restored sub-agent rollouts."""
+
+    def __init__(self, files: Mapping[str, bytes], added: Mapping[str, Mapping[str, bytes]]):
+        self._files = files
+        # Restored path -> the sub-agent's own file mapping (same path inside it).
+        self._added = dict(added)
+
+    def __getitem__(self, path: str) -> bytes:
+        if path in self._added:
+            return self._added[path][path]
+        return self._files[path]
+
+    def chunks(self, path: str) -> Iterator[bytes]:
+        if path in self._added:
+            yield from iter_chunks(self._added[path], path)
+        else:
+            yield from iter_chunks(self._files, path)
+
+    def __iter__(self) -> Iterator[str]:
+        yield from self._files
+        yield from (path for path in self._added if path not in self._files)
+
+    def __len__(self) -> int:
+        return len(set(self._files) | set(self._added))
+
+
+def _codex_subagents(
+    parent: SnapshotManifest, files: Mapping[str, bytes], subagents: Sequence[Any]
+) -> tuple[dict[str, Mapping[str, bytes]], int, int, list[str]]:
+    """The rollouts of a Codex parent's sub-agent threads to restore beside it.
+
+    Each sub-agent (a SessionSnapshot, or a pulled object snapshot with ``manifest`` and
+    ``files``) passes the recipient's full provider check on its own, must be a Codex
+    thread whose own row 0 names this parent, or a sub-agent already accepted here, as
+    its parent (``parent_session``, recomputed from its bytes by that check), and must
+    add only rollout files no other restored thread has. Anything else is left out and
+    counted, never fatal to the parent. Returns (restored path -> its file mapping,
+    threads restored, threads left out, label lines): every restored thread's own
+    handoff labels (TOOL GRANTS, source-only dependencies, INTERRUPTED TOOL CALLS, ...)
+    and a repository state other than the parent's are shown, since resuming the
+    parent resumes them too.
+    """
+    parents = {parent.external_session_id}
+    taken = set(files)
+    restored: dict[str, Mapping[str, bytes]] = {}
+    kept = skipped = 0
+    notes: list[str] = []
+    hidden = 0
+    parent_git = (parent.git.repo_url, parent.git.commit_sha) if parent.git else None
+    for item in subagents[: MAX_RESTORED_SUBAGENTS * 2]:
+        if kept >= MAX_RESTORED_SUBAGENTS:
+            skipped += 1
+            continue
+        try:
+            if isinstance(item, SessionSnapshot):
+                checked = validate_provider_snapshot(item)
+                value = manifest_of(checked)
+                own: Mapping[str, bytes] = {
+                    artifact.path: base64.b64decode(artifact.data_base64)
+                    for artifact in checked.artifacts
+                }
+            else:
+                own = item.files
+                value = validate_provider_files(item.manifest, own)
+        except (SnapshotError, ValueError, TypeError, AttributeError):
+            skipped += 1
+            continue
+        link = value.parent_session
+        paths = [artifact.path for artifact in value.artifacts]
+        if (
+            value.provider != "codex"
+            or link is None
+            or link.session_id not in parents
+            or value.external_session_id in parents
+            or not paths
+            or any(_CODEX_ROLLOUT.fullmatch(path) is None or path in taken for path in paths)
+        ):
+            skipped += 1
+            continue
+        parents.add(value.external_session_id)
+        taken.update(paths)
+        restored.update(dict.fromkeys(paths, own))
+        kept += 1
+        own_labels = [
+            label for label in value.handoff_labels() if not label.startswith(SUBAGENT_LABEL)
+        ]
+        git = (value.git.repo_url, value.git.commit_sha) if value.git else None
+        if git != parent_git:
+            own_labels.append("its recorded repository state differs from this session's.")
+        name = f' (nickname "{link.role}")' if link.role else ""
+        for label in own_labels:
+            if len(notes) < MAX_SUBAGENT_NOTES:
+                notes.append(f"Sub-agent thread {value.external_session_id}{name}: {label}")
+            else:
+                hidden += 1
+    skipped += max(0, len(subagents) - MAX_RESTORED_SUBAGENTS * 2)
+    if hidden:
+        notes.append(f"Sub-agent threads: {hidden} more label(s) not shown.")
+    return restored, kept, skipped, notes
 
 
 class _Overlay(Mapping[str, bytes]):
@@ -1070,6 +1291,37 @@ class _ClaudeRewind:
             return None
         return self._dump(row) if changed else line
 
+    def workflow_record(self, data: bytes) -> bytes:
+        """A Workflow run record (``workflows/wf_*.json``) with its ``scriptPath``
+        pointed at the recipient.
+
+        Claude Code (2.1.296 bundle) turns a run record into a task carrying its
+        ``scriptPath`` and, for a paused run, asks the model to resume it with
+        ``Workflow({scriptPath, resumeFromRunId})``, which loads and runs the file at
+        that path. The script files are not transferred, so a source path would name
+        whatever file the recipient's machine has there. A path in the workspace is
+        kept, as the same file of the recipient's exact-SHA checkout (absent when the
+        source had it uncommitted, which Claude reports as not found); any other path
+        is removed, and without it Claude offers no resume of that run. The embedded
+        ``script`` text stays as data: Claude shows and hashes it (``scriptSha256``)
+        but runs a workflow only from a script file it loads or a named bundled one.
+        """
+        row = _strict_loads(data)
+        if not isinstance(row, dict) or "scriptPath" not in row:
+            return data
+        try:
+            kind, parts = classify_claude_path(
+                row["scriptPath"], self.cwd, self.home, remap_home=False
+            )
+        except SnapshotError:
+            # Malformed (classify_claude_path fails closed): removed like any other.
+            kind, parts = "other", ()
+        if kind == "workspace" and parts:
+            row["scriptPath"] = f"{self.workspace}/{'/'.join(parts)}"
+        else:
+            del row["scriptPath"]
+        return self._dump(row)
+
     def document(self, data: bytes) -> bytes:
         """A subagent ``.meta.json`` document (worktree keys only)."""
         row = _strict_loads(data)
@@ -1078,11 +1330,15 @@ class _ClaudeRewind:
         return self._dump(row)
 
 
+# A carried Claude Workflow run record (security._CLAUDE_WORKFLOW_RECORD, .json form).
+_CLAUDE_WORKFLOW_RUN = re.compile(r"projects/[^/]+/[^/]+/workflows/wf_[A-Za-z0-9_-]+\.json")
+
+
 class _ClaudeRestoreFiles(Mapping[str, bytes]):
     """Lazy view of validated Claude files with transcripts rewritten by _ClaudeRewind.
 
-    JSONL files stream one record at a time; ``.meta.json`` documents are bounded by
-    the per-record cap; tool results are copied unchanged.
+    JSONL files stream one record at a time; ``.meta.json`` documents and Workflow run
+    records are bounded by the per-record cap; tool results are copied unchanged.
     """
 
     def __init__(self, files: Mapping[str, bytes], rewind: _ClaudeRewind) -> None:
@@ -1121,6 +1377,8 @@ class _ClaudeRestoreFiles(Mapping[str, bytes]):
                 yield b"".join(pending)
         elif path.endswith(".meta.json"):
             yield self._rewind.document(b"".join(iter_chunks(self._files, path)))
+        elif _CLAUDE_WORKFLOW_RUN.fullmatch(path):
+            yield self._rewind.workflow_record(b"".join(iter_chunks(self._files, path)))
         else:
             yield from iter_chunks(self._files, path)
 
@@ -1385,11 +1643,12 @@ def import_native_snapshot(
     snapshot: SessionSnapshot | Mapping[str, Any],
     workspace: Path,
     provider_home: Path | None = None,
+    subagents: Sequence[Any] = (),
 ) -> LaunchPlan:
     """Inline (version-one) entry point; see import_native_files."""
     value = validate_provider_snapshot(snapshot)
     files = {artifact.path: base64.b64decode(artifact.data_base64) for artifact in value.artifacts}
-    return import_native_files(manifest_of(value), files, workspace, provider_home)
+    return import_native_files(manifest_of(value), files, workspace, provider_home, subagents)
 
 
 def import_native_files(
@@ -1397,6 +1656,7 @@ def import_native_files(
     files: Mapping[str, bytes],
     workspace: Path,
     provider_home: Path | None = None,
+    subagents: Sequence[Any] = (),
 ) -> LaunchPlan:
     """Restore in a NEW isolated provider home and prepare an explicit native fork.
 
@@ -1409,6 +1669,18 @@ def import_native_files(
     Recipient authentication is deliberately not imported: authenticate in the new
     home as yourself or use your own provider credential environment at launch.
     The caller must serialize preparation/launch and get explicit local confirmation.
+
+    ``subagents``: for a Codex parent, the newest snapshots of its sub-agent threads
+    (and theirs), restored beside it in the same home (_codex_subagents). Codex
+    (openai/codex rust-v0.161.0) indexes every rollout in CODEX_HOME into its state DB
+    with its thread-spawn edge (rollout/src/metadata.rs, state/src/runtime/threads.rs
+    ``insert_thread_spawn_edge_from_source_if_absent``); resuming the parent there
+    reattaches them (core/src/agent/control/spawn.rs ``resume_agent_from_rollout``,
+    thread_manager.rs ``restore_v2_agent_metadata``), and in the fork this plan
+    launches, which starts with none running, ``resume_agent`` reopens one by its
+    thread ID from its rollout. A reopened sub-agent takes the approval policy, sandbox
+    and permission profile of the thread that reopens it (core/src/agent/child_config.rs),
+    so the recipient policy, never its recorded one.
     """
     if sys.platform not in {"linux", "darwin"}:
         raise SnapshotError("unsupported_platform")
@@ -1455,6 +1727,11 @@ def import_native_files(
         else:
             destination = _absolute_path(Path(provider_home), must_exist=False)
         sid = value.external_session_id
+        restored: dict[str, Mapping[str, bytes]] = {}
+        kept = skipped = 0
+        notes: list[str] = []
+        if value.provider == "codex" and subagents:
+            restored, kept, skipped, notes = _codex_subagents(value, files, subagents)
         argv = (
             (codex_launcher_path(str(destination)), "fork", *CODEX_RECIPIENT_POLICY, sid)
             if value.provider == "codex"
@@ -1470,7 +1747,10 @@ def import_native_files(
             warnings.append(
                 "Source checkout was dirty; uncommitted file content was NOT transferred."
             )
-        if value.source_active:
+        interrupted = any(gap.startswith(f"{INTERRUPTED_TOOL_CALLS_LABEL}:") for gap in value.gaps)
+        if value.source_active or (value.provider == "codex" and interrupted):
+            # A tool call without a recorded output may still have been running at
+            # capture (a long build quiet for minutes): the source may have moved on.
             warnings.append(
                 "Timestamped snapshot of an active source; later turns are not included."
             )
@@ -1488,6 +1768,17 @@ def import_native_files(
                 "this CODEX_HOME on the SOURCE session restores the source's recorded "
                 "sandbox and approval settings."
             )
+        if kept or skipped:
+            warnings.append(
+                f"Sub-agent threads: {kept} restored beside this session in its isolated "
+                "home, from their newest snapshots"
+                + (f" ({skipped} left out by the recipient checks or limits)" if skipped else "")
+                + ". They are resumed too: resuming this session in this home reattaches "
+                "them, and the fork this plan launches (which starts with none running) "
+                "reopens one when it is resumed by its thread ID, always with this home's "
+                "recipient policy." + (" Their own labels follow." if notes else "")
+            )
+            warnings.extend(notes)
         if value.provider == "grok":
             warnings.append(
                 "Local Grok cwd/home metadata is derived for this workspace; "
@@ -1510,6 +1801,8 @@ def import_native_files(
             # Native documented cwd choice, generated here, never source configuration.
             # No policy keys: Codex restores approval policy, reviewer and permission
             # profile from the rollout over config.toml (see codex_launcher_script).
+            if restored:
+                files = _Union(files, restored)
             files = _Overlay(files, extra={"config.toml": b'[tui]\nresume_cwd = "current"\n'})
             executables[CODEX_LAUNCHER] = codex_launcher_script(destination)
         elif value.provider == "grok":

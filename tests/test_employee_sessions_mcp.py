@@ -213,3 +213,32 @@ async def test_codex_records_carry_source_only_dependency_labels(surface, wire2_
         assert labels[2].startswith("ATTACHMENTS: the content of 2 attachments")
         assert labels[3].startswith("MCP RESOURCES: the source history records 1 MCP app")
     assert shown["metadata"]["source_only_dependencies"] == declared
+
+
+@pytest.mark.parametrize(
+    ("headers", "capable"),
+    [
+        ([(b"neura-session-wire", b"2")], False),
+        (
+            [(b"neura-session-wire", b"2"), (b"neura-session-features", b"child-sessions-1")],
+            True,
+        ),
+    ],
+)
+async def test_child_shaped_rows_only_for_a_capable_mcp_client(surface, headers, capable):
+    """Review F2: the MCP surface passes the client's capability to every read."""
+    mcp, service = surface
+    token = current_scope_var.set(
+        {
+            "type": "http",
+            "headers": headers,
+            SCOPE_KEY_AUTH: {"kind": "user", "user_id": ACTOR, "email": "employee@abhirupghosh.com"},
+        }
+    )
+    try:
+        for name in ("list_native_sessions", "pull_native_session", "prepare_native_session"):
+            method, arguments = TOOLS[name]
+            await mcp._tool_manager.get_tool(name).fn(**arguments)
+            assert getattr(service, method).call_args.kwargs["child_capable"] is capable
+    finally:
+        current_scope_var.reset(token)

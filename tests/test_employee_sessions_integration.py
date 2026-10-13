@@ -22,8 +22,8 @@ from neura.db.repositories.user_api_token_repo import UserApiTokenRepository
 from neura.db.repositories.user_repo import UserRepository
 from neura.server import api_auth
 from neura.server.api_employee_sessions import employee_sessions_router
-from neura.sessions.models import GitBinding, NativeArtifact, SessionSnapshot
-from neura.sessions.repository import EmployeeSessionRepository
+from neura.sessions.models import GitBinding, NativeArtifact, SessionSnapshot, SnapshotMetadata
+from neura.sessions.repository import EmployeeSessionRepository, Lineage
 from neura.sessions.service import EmployeeSessionService
 
 DSN = os.environ.get("NEURA_NATIVE_SESSION_TEST_DATABASE_URL")
@@ -115,7 +115,7 @@ async def server(monkeypatch):
     try:
         await pool.execute(
             "TRUNCATE employee_session_upload_artifacts, employee_session_uploads, "
-            "employee_session_audit, employee_session_snapshots"
+            "employee_session_audit, employee_session_lineage, employee_session_snapshots"
         )
         for actor, token in zip(actors, tokens, strict=True):
             await pool.execute(
@@ -151,7 +151,7 @@ async def server(monkeypatch):
     finally:
         await pool.execute(
             "TRUNCATE employee_session_upload_artifacts, employee_session_uploads, "
-            "employee_session_audit, employee_session_snapshots"
+            "employee_session_audit, employee_session_lineage, employee_session_snapshots"
         )
         for actor in actors:
             await pool.execute("DELETE FROM user_api_tokens WHERE user_id=%s", (actor,))
@@ -959,3 +959,202 @@ async def test_batch_existence_check_is_owner_scoped_against_real_sql(server):
     # Nothing was audited or written by an existence check.
     rows = await server.pool.execute("SELECT action FROM employee_session_audit")
     assert [row["action"] for row in rows] == ["upload"]
+
+
+def _codex_metadata(external_id: str, parent: str | None = None) -> SnapshotMetadata:
+    return SnapshotMetadata.model_validate(
+        {
+            "provider": "codex",
+            "external_session_id": external_id,
+            "provider_version": "0.161.0",
+            "captured_at": datetime.now(UTC).isoformat(),
+            "git": {
+                "repo_url": "https://github.com/example/native-fixture.git",
+                "commit_sha": "a" * 40,
+                "source_cwd": "/synthetic/repository",
+                "dirty": False,
+            },
+            "complete": True,
+            "source_hostname": "synthetic-host",
+            "source_active": False,
+            **(
+                {"parent_session": {"session_id": parent, "kind": "spawned_subagent"}}
+                if parent
+                else {}
+            ),
+        }
+    )
+
+
+async def test_child_sessions_are_listed_only_inside_their_parent_against_real_sql(server):
+    """Lineage rows decide visibility; children match parents by (owner, parent ID) at
+    read time, so a child stored before its parent appears once the parent exists."""
+    repo: EmployeeSessionRepository = server.service.repo
+    owner, other = server.actors
+    parent_id, child_id, stranger_id = (str(uuid4()) for _ in range(3))
+
+    async def store(actor, external_id, parent=None, *, declare=True, lineage=True):
+        link = {"session_id": parent, "kind": "spawned_subagent", "role": "Explorer",
+                "depth": 1} if parent else None  # fmt: skip
+        return await repo.store(
+            actor,
+            snapshot_id=hashlib.sha256(f"{actor}{external_id}".encode()).hexdigest(),
+            metadata=_codex_metadata(external_id, parent if declare else None),
+            repository_identity="github.com/example/native-fixture",
+            ciphertext=b"synthetic-ciphertext",
+            domain="abhirupghosh.com",
+            lineage=Lineage(link) if lineage else None,
+        )
+
+    # The child first (undeclared, as an older CLI uploads it), then its parent.
+    child = await store(owner, child_id, parent_id, declare=False)
+    assert [item.record.id for item in await repo.children(owner, parent_id)] == [child.id]
+    parent = await store(owner, parent_id)
+    # Another employee's child naming the same parent ID is never this parent's child.
+    await store(other, stranger_id, parent_id)
+    listed = await repo.list_records(limit=100)
+    assert {record.id for record in listed} == {parent.id}
+    searched = await repo.list_records(text=child_id, limit=100)
+    assert searched == []
+    exact = await repo.list_records(
+        owner_user_id=owner, text=child_id, limit=100, include_children=True
+    )
+    assert [record.id for record in exact] == [child.id]
+    children = await repo.children(owner, parent_id)
+    assert [(item.record.id, item.kind, item.role, item.depth) for item in children] == [
+        (child.id, "spawned_subagent", "Explorer", 1)
+    ]
+    assert await repo.get(child.id) == child  # a direct read still works
+    # A newer snapshot of the same child replaces it in the parent's list.
+    newer = await repo.store(
+        owner,
+        snapshot_id="b" * 64,
+        metadata=_codex_metadata(child_id),
+        repository_identity=None,
+        ciphertext=b"synthetic-ciphertext-2",
+        domain="abhirupghosh.com",
+        lineage=Lineage(
+            {"session_id": parent_id, "kind": "spawned_subagent", "role": None, "depth": None}
+        ),  # fmt: skip
+    )
+    assert [item.record.id for item in await repo.children(owner, parent_id)] == [newer.id]
+    # Rows stored before revision 085 have no lineage row: the backfill finds them once.
+    legacy = await store(owner, str(uuid4()), lineage=False)
+    candidates = await repo.lineage_candidates(10)
+    assert [item.id for item in candidates] == [legacy.id]
+    await repo.record_lineage(legacy.id, owner, Lineage(None))
+    await repo.record_lineage(legacy.id, owner, Lineage(None))  # idempotent
+    assert await repo.lineage_candidates(10) == []
+    for statement in (
+        "UPDATE employee_session_lineage SET role = role",
+        "DELETE FROM employee_session_lineage",
+    ):
+        with pytest.raises(Exception, match="immutable"):
+            await server.pool.execute(statement)
+
+
+async def test_child_shaped_rows_are_withheld_from_clients_without_the_capability(server):
+    """Review F2 against real SQL: _PRE_CHILD_ROWS (listing) and _child_shaped (by ID)
+    agree, and a by-ID read refuses before any audit row."""
+    from neura.sessions.models import interrupted_tool_calls_gap
+    from neura.sessions.repository import EmployeeSessionRepository, EmployeeSessionWireError
+
+    repo = EmployeeSessionRepository(server.pool)
+    owner, _ = server.actors
+    parent_id = str(uuid4())
+
+    async def store(metadata, snapshot_id):
+        return await repo.store(
+            owner,
+            snapshot_id=snapshot_id,
+            metadata=metadata,
+            repository_identity=None,
+            ciphertext=b"synthetic-ciphertext",
+            domain="abhirupghosh.com",
+        )
+
+    plain = await store(_codex_metadata(str(uuid4())), "1" * 64)
+    other_gap = await store(
+        _codex_metadata(str(uuid4())).model_copy(update={"gaps": ("SOMETHING ELSE: x",)}),
+        "2" * 64,
+    )
+    interrupted = await store(
+        _codex_metadata(str(uuid4())).model_copy(update={"gaps": (interrupted_tool_calls_gap(1),)}),
+        "3" * 64,
+    )
+    child = await store(_codex_metadata(str(uuid4()), parent_id), "4" * 64)
+    upload_id, _ = await repo.create_upload(
+        owner,
+        snapshot_id="5" * 64,
+        metadata=snapshot().metadata(),
+        repository_identity="github.com/example/sample",
+        artifacts=[
+            {"path": "projects/p/s.jsonl", "sha256": "a" * 64, "size_bytes": 1},
+            {"path": "projects/p/s/workflows/wf_abc.json", "sha256": "b" * 64, "size_bytes": 1},
+        ],
+        wrapped_data_key=b"synthetic-wrapped-key",
+        ttl_seconds=3600,
+        domain="abhirupghosh.com",
+    )
+    await _verify_all(repo, owner, upload_id, 2)
+    await repo.request_finalize(owner, upload_id, domain="abhirupghosh.com")
+    workflow = await repo.finalize_upload(owner, upload_id, domain="abhirupghosh.com")
+
+    capable = await repo.list_records(limit=50, include_children=True)
+    assert {r.id for r in capable} >= {plain.id, other_gap.id, interrupted.id, child.id}
+    assert workflow.id in {r.id for r in capable}
+    withheld = await repo.list_records(limit=50, include_children=True, child_capable=False)
+    assert {r.id for r in withheld} == {plain.id, other_gap.id}
+    for record in (interrupted, child, workflow):
+        with pytest.raises(EmployeeSessionWireError):
+            await repo.get(record.id, child_capable=False)
+        with pytest.raises(EmployeeSessionWireError):
+            await repo.access_snapshot(
+                owner,
+                record.id,
+                action="pull",
+                domain="abhirupghosh.com",
+                accept_objects=True,
+                child_capable=False,
+            )
+        assert await repo.get(record.id) is not None
+    assert await repo.get(plain.id, child_capable=False) == plain
+    audited = await server.pool.execute(
+        "SELECT count(*) AS n FROM employee_session_audit "
+        "WHERE action <> 'upload' AND session_id = ANY(%s)",
+        ([interrupted.id, child.id, workflow.id],),
+    )
+    assert audited[0]["n"] == 0
+
+
+async def test_a_failed_finalize_keeps_the_workers_admission_identity(server):
+    """Round 2 against real SQL (revision 086): the worker's identity is stored with
+    the failure and reported by every later status read; anything else is refused."""
+    from neura.sessions.repository import EmployeeSessionRepository
+
+    repo = EmployeeSessionRepository(server.pool)
+    owner, _ = server.actors
+    upload_id = await _upload(repo, owner, "6" * 64)
+    await _verify_all(repo, owner, upload_id)
+    claimed = await repo.request_finalize(owner, upload_id, domain="abhirupghosh.com")
+    with pytest.raises(Exception, match="finalize_admission"):
+        await repo.fail_finalize(
+            owner, upload_id, "external_history", claim=claimed.claim, admission="NOT-HEX"
+        )
+    await repo.fail_finalize(
+        owner, upload_id, "external_history", claim=claimed.claim, admission="ab" * 16
+    )
+    status = await repo.finalize_status(owner, upload_id, domain="abhirupghosh.com")
+    assert (status.status, status.error, status.admission) == (
+        "failed",
+        "external_history",
+        "ab" * 16,
+    )
+    again = await repo.request_finalize(owner, upload_id, domain="abhirupghosh.com")
+    assert again.admission == "ab" * 16 and not again.dispatch
+    # A failure recorded without an identity (an older worker) reports none.
+    other = await _upload(repo, owner, "7" * 64)
+    await _verify_all(repo, owner, other)
+    await repo.request_finalize(owner, other, domain="abhirupghosh.com")
+    await repo.fail_finalize(owner, other, "unsafe_state")
+    assert (await repo.finalize_status(owner, other, domain="abhirupghosh.com")).admission is None

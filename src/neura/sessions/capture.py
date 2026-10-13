@@ -24,10 +24,11 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
@@ -35,6 +36,7 @@ from typing import Any, Literal
 from pydantic import ValidationError
 
 from neura.sessions.models import (
+    INTERRUPTED_TOOL_CALLS_LABEL,
     LEGACY_PERMISSION_MODES,
     MAX_ARTIFACT_BYTES,
     MAX_ARTIFACTS,
@@ -45,6 +47,7 @@ from neura.sessions.models import (
     NoWorkspace,
     SessionSnapshot,
     SnapshotManifest,
+    interrupted_tool_calls_gap,
 )
 from neura.sessions.security import (
     _CLAUDE,
@@ -92,14 +95,55 @@ _ROOTS = {"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME", "grok": "GROK_HO
 # Claude session sidecars that `claude --resume` does not need and that are never
 # read or shipped: the custom title (the transcript keeps its own title records),
 # workflow run records and scripts, workflow agent transcripts and UI outline state.
-_CLAUDE_OMITTED = re.compile(
-    r"custom-title\.json|workflows|subagents/workflows|"
-    r"subagents/agent-[A-Za-z0-9_-]+\.prefix\.json"
-)
+_CLAUDE_OMITTED = re.compile(r"custom-title\.json|subagents/agent-[A-Za-z0-9_-]+\.prefix\.json")
 _CLAUDE_OMITTED_GAP = (
-    "Claude sidecars not needed for resume were not read: custom title, workflow run "
-    "records/scripts and workflow agent transcripts."
+    "Claude sidecars not needed for resume were not read: custom title, workflow scripts "
+    "and cached agent prompt prefixes."
 )
+# Claude Workflow runs live in their parent session's directory, where Claude Code
+# itself keeps them (2.1.29x: run records at ``<session>/workflows/<run>.json``, the
+# run's journal and agent transcripts at ``<session>/subagents/workflows/<run>/``,
+# agent transcripts addressed like any sub-agent's, ``subagents/<subdir>/agent-<id>``).
+# They are carried inside the parent's snapshot, so they are shown only inside it
+# (founder decision, 2026-10-12), like Agent-tool sub-agent transcripts. Scripts
+# (``workflows/scripts/``; the run record keeps the script it ran), cached prompt
+# prefixes and anything unknown in these two directories are not read.
+_CLAUDE_RUN_ID = r"wf_[A-Za-z0-9_-]+"
+_CLAUDE_WORKFLOW_DIRS = re.compile(
+    rf"workflows|subagents/workflows|subagents/workflows/{_CLAUDE_RUN_ID}"
+)
+_CLAUDE_WORKFLOW_FILES = re.compile(
+    rf"workflows/{_CLAUDE_RUN_ID}\.json|subagents/workflows/{_CLAUDE_RUN_ID}/"
+    r"(?:journal\.jsonl|agent-[A-Za-z0-9_-]+(?:\.jsonl|\.meta\.json))"
+)
+# Marker in ``omitted``: the workflow sidecars were left out as a whole because with
+# them the snapshot would exceed its transfer limits (the parent is still carried).
+_WORKFLOWS_OVER_LIMIT = "\x00workflows-over-limit"
+_CLAUDE_WORKFLOWS_OVER_LIMIT_GAP = (
+    "Claude Workflow runs and their agent transcripts were not carried: with them the "
+    "snapshot would exceed its transfer limits."
+)
+# Marker: the workflow sidecars were left out because the session with them did not
+# pass validation (the session itself did, as it always had).
+_WORKFLOWS_REFUSED = "\x00workflows-refused"
+_CLAUDE_WORKFLOWS_REFUSED_GAP = (
+    "Claude Workflow runs and their agent transcripts were not carried: they did not "
+    "pass validation."
+)
+_CLAUDE_WORKFLOW_ARTIFACT = re.compile(
+    r"projects/[^/]+/[^/]+/(?:workflows/wf_[A-Za-z0-9_-]+\.json"
+    r"|subagents/workflows/wf_[A-Za-z0-9_-]+/[^/]+)"
+)
+
+
+class _WorkflowsCarriedError(SnapshotError):
+    """A refusal of a Claude capture that carried workflow sidecars (retry without)."""
+
+
+def _claude_workflow_area(suffix: str) -> bool:
+    return suffix == "workflows" or suffix.startswith(("workflows/", "subagents/workflows"))
+
+
 _SCAN_LIMIT = 10000
 _CACHE_LIMIT = 1024
 _logger = logging.getLogger(__name__)
@@ -438,9 +482,16 @@ def _signature(info: os.stat_result) -> tuple[int, ...]:
 
 
 def _inventory(
-    session: NativeSession, omitted: list[str] | None = None
+    session: NativeSession,
+    omitted: list[str] | None = None,
+    *,
+    carry_workflows: bool = True,
 ) -> dict[str, tuple[int, ...]]:
-    """Signatures of every file to capture; ``omitted`` collects skipped Claude sidecars."""
+    """Signatures of every file to capture; ``omitted`` collects skipped Claude sidecars.
+
+    ``carry_workflows=False`` leaves the Claude workflow sidecars out (recorded in
+    ``omitted``): the fallback when the session with them does not pass validation.
+    """
     root = _root(session.home, session.root)
     path = session.path
     if session.provider not in _ROOTS or not re.fullmatch(_UUID, session.external_session_id):
@@ -480,7 +531,14 @@ def _inventory(
             raise SnapshotError("payload_too_large")
         inventory[name] = _signature(info)
 
+    # Claude workflow sidecars, decided as a whole once the tree is visited.
+    workflow: dict[str, os.stat_result] = {}
+    workflow_overflow = False
+
     def visit(relative: str):
+        nonlocal workflow_overflow
+        claude = session.provider == "claude"
+        in_workflows = claude and _claude_workflow_area(relative[len(tree) + 1 :])
         with _directory(root, relative) as descriptor:
             inventory[relative + "/"] = _signature(os.fstat(descriptor))
             names = []
@@ -488,24 +546,47 @@ def _inventory(
                 for entry in entries:
                     names.append(entry.name)
                     if len(names) > MAX_ARTIFACTS + 3:
+                        if in_workflows:
+                            workflow_overflow = True
+                            return
                         raise SnapshotError("payload_too_large")
-            for name in names:
+            for name in sorted(names):
                 child = relative + "/" + name
-                if session.provider == "claude" and _CLAUDE_OMITTED.fullmatch(
-                    child[len(tree) + 1 :]
+                suffix = child[len(tree) + 1 :]
+                if claude and (
+                    _CLAUDE_OMITTED.fullmatch(suffix)
+                    or (
+                        _claude_workflow_area(suffix)
+                        and not _CLAUDE_WORKFLOW_DIRS.fullmatch(suffix)
+                        and not _CLAUDE_WORKFLOW_FILES.fullmatch(suffix)
+                    )
                 ):
                     # Never opened or followed, whatever its file type.
                     if omitted is not None:
                         omitted.append(child)
                     continue
                 info = os.stat(name, dir_fd=descriptor, follow_symlinks=False)
+                if claude and _claude_workflow_area(suffix):
+                    if stat.S_ISDIR(info.st_mode) and _CLAUDE_WORKFLOW_DIRS.fullmatch(suffix):
+                        visit(child)
+                    elif _CLAUDE_WORKFLOW_FILES.fullmatch(suffix) and (
+                        stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+                    ):
+                        workflow[child] = info
+                    elif _CLAUDE_WORKFLOW_FILES.fullmatch(suffix):
+                        # A link or special file where a workflow file belongs: the
+                        # workflow sidecars are left out, never the session.
+                        workflow_overflow = True
+                    elif omitted is not None:
+                        omitted.append(child)
+                    continue
                 if stat.S_ISDIR(info.st_mode):
                     permitted = (
-                        {tree + "/subagents", tree + "/tool-results"}
-                        if (session.provider == "claude")
-                        else {tree + "/compaction_checkpoints"}
+                        child in {tree + "/subagents", tree + "/tool-results"}
+                        if claude
+                        else child == tree + "/compaction_checkpoints"
                     )
-                    if child not in permitted:
+                    if not permitted:
                         raise SnapshotError("missing_dependency")
                     visit(child)
                 else:
@@ -554,6 +635,22 @@ def _inventory(
                         raise SnapshotError("missing_dependency") from None
                 else:
                     visit(tree)
+        if (workflow or workflow_overflow) and not carry_workflows:
+            if omitted is not None:
+                omitted.append(_WORKFLOWS_REFUSED)
+        elif workflow or workflow_overflow:
+            sizes = sum(info.st_size for info in workflow.values())
+            if (
+                workflow_overflow
+                or count + len(workflow) > MAX_ARTIFACTS
+                or total + sizes > MAX_SNAPSHOT_BYTES
+                or any(info.st_size > MAX_ARTIFACT_BYTES for info in workflow.values())
+            ):
+                if omitted is not None:
+                    omitted.append(_WORKFLOWS_OVER_LIMIT)
+            else:
+                for name in sorted(workflow):
+                    record(name, workflow[name])
         if path not in inventory:
             raise SnapshotError("missing_dependency")
         return inventory
@@ -1018,6 +1115,160 @@ def _dependencies(session: NativeSession, files: Mapping[str, bytes]) -> None:
             raise SnapshotError("incomplete_snapshot")
 
 
+def _declared(manifest: SnapshotManifest, check: NativeSessionCheck) -> SnapshotManifest:
+    """``manifest`` with the conditions ``check`` counted during its streaming pass.
+
+    Carried skill/command tool grants and out-of-workspace file-history paths (Claude),
+    source-only dependencies and interrupted tool calls (Codex, the last only counted by
+    the provider check, see preflight_capture). Each is bound only when present, so
+    every other session keeps its identity; the provider check (the client's preflight,
+    its check before upload and the server's at finalize) recomputes each and requires
+    exactly these values.
+    """
+    bound: dict[str, Any] = {}
+    collector = check.tool_grants
+    grants = collector.result() if collector is not None else None
+    if grants is not None:
+        bound["tool_grants"] = grants.model_dump()
+    outside = check.claude_paths
+    history = outside.declaration() if outside is not None else None
+    if history is not None:
+        bound["out_of_workspace_file_history"] = history
+    sources = check.codex_sources
+    dependencies = sources.declaration() if sources is not None else None
+    if dependencies is not None:
+        bound["source_only_dependencies"] = dependencies
+    parent = getattr(check, "codex_parent", None)
+    if parent is not None:
+        bound["parent_session"] = parent
+    interrupted = getattr(check, "interrupted_tool_calls", 0)
+    if interrupted:
+        # Idempotent: a manifest that already carries the label gets the recount.
+        label = f"{INTERRUPTED_TOOL_CALLS_LABEL}:"
+        kept = tuple(gap for gap in manifest.gaps if not gap.startswith(label))
+        bound["gaps"] = (*kept, interrupted_tool_calls_gap(interrupted))
+    if not bound:
+        return manifest
+    return SnapshotManifest.model_validate({**manifest.model_dump(), **bound})
+
+
+class _SpoolReadError(Exception):
+    """Reading the private spool failed: a local error, never a content verdict."""
+
+
+class _ReadGuard(Mapping[str, bytes]):
+    """A spool view whose read failures escape validate_manifest's error mapping (it
+    turns an OSError into ``invalid_snapshot``, which would read as the server's
+    content verdict)."""
+
+    def __init__(self, files: Mapping[str, bytes]) -> None:
+        self._files = files
+
+    def __getitem__(self, path: str) -> bytes:
+        try:
+            return self._files[path]
+        except OSError:
+            raise _SpoolReadError from None
+
+    def chunks(self, path: str) -> Iterator[bytes]:
+        try:
+            yield from iter_chunks(self._files, path)
+        except OSError:
+            raise _SpoolReadError from None
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._files)
+
+    def __len__(self) -> int:
+        return len(self._files)
+
+
+def admit_capture(
+    session: NativeSession,
+    snapshot: SpooledSnapshot,
+    stable: list[_CaptureEntry] | None = None,
+    *,
+    on_stable: Callable[[_CaptureEntry], None] | None = None,
+) -> tuple[SpooledSnapshot, str]:
+    """preflight_capture, except that a Claude capture refused only with its carried
+    workflow sidecars is captured again without them and checked again (it was carried
+    without them before they were carried at all). Returns the snapshot to publish
+    (``snapshot`` is closed if it was replaced) and its fingerprint."""
+    try:
+        return snapshot, preflight_capture(session, snapshot, stable)
+    except SnapshotError:
+        if session.provider != "claude" or not any(
+            _CLAUDE_WORKFLOW_ARTIFACT.fullmatch(ref.path) for ref in snapshot.manifest.artifacts
+        ):
+            raise
+    snapshot.close()
+    if stable is not None:
+        stable.clear()
+    retry = capture_spooled(session, _on_stable=on_stable, _carry_workflows=False)
+    try:
+        return retry, preflight_capture(session, retry, stable)
+    except BaseException:
+        retry.close()
+        raise
+
+
+def preflight_capture(
+    session: NativeSession,
+    snapshot: SpooledSnapshot,
+    stable: list[_CaptureEntry] | None = None,
+) -> str:
+    """The server's provider check over a fresh capture, before anything is uploaded.
+
+    Runs providers.CaptureSessionCheck (ProviderSessionCheck plus capture's own
+    declarations) over the spool in one streaming pass. A refusal raises the exact
+    SnapshotError the server's finalize would record, so the publisher reports a
+    capture gap instead of uploading. Otherwise ``snapshot.manifest`` gains the only
+    declaration capture's security pass cannot count (interrupted Codex tool calls;
+    unchanged for every other session) and the capture's fingerprint is returned
+    (``stable``'s signature entry is rebound to it). The publisher calls this only for
+    a capture the server is not known to hold, so an unchanged session costs nothing.
+    """
+    from neura.sessions.providers import CaptureSessionCheck
+
+    claude_home = os.path.normpath(str(session.root)) if session.provider == "claude" else None
+    checks: list[NativeSessionCheck] = []
+
+    def checker(metadata: Any, paths: tuple[str, ...]) -> NativeSessionCheck:
+        checks.append(
+            CaptureSessionCheck(metadata, paths, claude_home=claude_home, declare=_declared)
+        )
+        return checks[-1]
+
+    try:
+        checked = validate_manifest(snapshot.manifest, _ReadGuard(snapshot.files), checker=checker)
+        declared = _declared(checked, checks[-1])
+    except _SpoolReadError:
+        # Not a verdict: offered undeclared, so the upload's own validation reads the
+        # spool again and counts a persistent failure as a failed upload (never a
+        # skipped session, never a remembered refusal).
+        return capture_fingerprint(snapshot)
+    except SnapshotError:
+        raise
+    except (
+        ValidationError,
+        ValueError,
+        TypeError,
+        KeyError,
+        IndexError,
+        AttributeError,
+        StopIteration,
+        OverflowError,
+        RecursionError,
+    ):
+        # Never an uncaught error out of the scan: one session's gap, not the poll's.
+        raise SnapshotError("unsupported_schema") from None
+    snapshot.manifest = declared
+    fingerprint = capture_fingerprint(snapshot)
+    if stable:
+        stable[0] = replace(stable[0], fingerprint=fingerprint)
+    return fingerprint
+
+
 def capture_one(
     session: NativeSession,
     *,
@@ -1035,6 +1286,41 @@ def capture_spooled(
     retries: int = 3,
     spool_parent: Path | None = None,
     _on_stable: Callable[[_CaptureEntry], None] | None = None,
+    _carry_workflows: bool = True,
+) -> SpooledSnapshot:
+    """See _capture_spooled. A Claude session that fails only with its carried
+    workflow sidecars is captured again without them (and says so in ``gaps``): the
+    workflow sidecars never cost a session that is carried without them."""
+    try:
+        return _capture_spooled(
+            session,
+            retries=retries,
+            spool_parent=spool_parent,
+            _on_stable=_on_stable,
+            carry_workflows=_carry_workflows,
+        )
+    except _WorkflowsCarriedError as error:
+        if not _carry_workflows:
+            raise SnapshotError(error.code) from None
+    try:
+        return _capture_spooled(
+            session,
+            retries=retries,
+            spool_parent=spool_parent,
+            _on_stable=_on_stable,
+            carry_workflows=False,
+        )
+    except _WorkflowsCarriedError as error:
+        raise SnapshotError(error.code) from None
+
+
+def _capture_spooled(
+    session: NativeSession,
+    *,
+    retries: int,
+    spool_parent: Path | None,
+    _on_stable: Callable[[_CaptureEntry], None] | None,
+    carry_workflows: bool,
 ) -> SpooledSnapshot:
     """Capture an immutable stable file set, retrying bounded concurrent writes.
 
@@ -1042,13 +1328,18 @@ def capture_spooled(
     checkout SHA is explicitly a capture-time binding, not a historical claim.
     captured_at is the stable latest file mtime (UTC), so unchanged polls do not
     manufacture new snapshots. Recent mtimes only approximate source activity.
+
+    The publisher's preflight (the server's provider check) is preflight_capture, run
+    only for captures the server is not known to hold.
     """
     if sys.platform not in {"linux", "darwin"}:
         raise SnapshotError("unsupported_platform")
     if type(retries) is not int or not 1 <= retries <= 5:
         raise SnapshotError("invalid_snapshot")
+    workflows_seen = False
     for _ in range(retries):
         spool = new_spool(spool_parent)
+        workflows_carried = False
         try:
             # Locate Git using a metadata bootstrap, then reread ALL captured bytes
             # inside the Git witness bracket. Bootstrap bytes never enter the snapshot.
@@ -1062,7 +1353,9 @@ def capture_spooled(
             location, witness = _locate(cwd, native)
             binding = location if isinstance(location, GitBinding) else None
             omitted: list[str] = []
-            before = _inventory(session, omitted)
+            before = _inventory(session, omitted, carry_workflows=carry_workflows)
+            workflows_carried = any(_CLAUDE_WORKFLOW_ARTIFACT.fullmatch(path) for path in before)
+            workflows_seen = workflows_seen or workflows_carried
             try:
                 for path in sorted(before):
                     if path.endswith("/"):
@@ -1073,7 +1366,7 @@ def capture_spooled(
             except SnapshotError as error:
                 if error.code in {"incomplete_snapshot", "unsafe_path"}:
                     try:
-                        after = _inventory(session)
+                        after = _inventory(session, carry_workflows=carry_workflows)
                     except SnapshotError as changed:
                         if changed.code == "missing_dependency":
                             raise SnapshotError("unstable_capture") from None
@@ -1083,8 +1376,13 @@ def capture_spooled(
                 raise
             if seed != _metadata(session, files.chunks(session.path)):
                 raise SnapshotError("unstable_capture")
-            if omitted:
+            markers = {_WORKFLOWS_OVER_LIMIT, _WORKFLOWS_REFUSED}
+            if any(item not in markers for item in omitted):
                 gaps.append(_CLAUDE_OMITTED_GAP)
+            if _WORKFLOWS_OVER_LIMIT in omitted:
+                gaps.append(_CLAUDE_WORKFLOWS_OVER_LIMIT_GAP)
+            if _WORKFLOWS_REFUSED in omitted:
+                gaps.append(_CLAUDE_WORKFLOWS_REFUSED_GAP)
             if binding is None:
                 gaps.append(_NO_REPOSITORY_GAP.format(reason=location.reason))
             elif not native.get("commit_hash"):
@@ -1097,7 +1395,10 @@ def capture_spooled(
                     "not historical."
                 )
             _dependencies(session, files)
-            if before != _inventory(session) or witness != _locate(cwd, native)[1]:
+            if (
+                before != _inventory(session, carry_workflows=carry_workflows)
+                or witness != _locate(cwd, native)[1]
+            ):
                 raise SnapshotError("unstable_capture")
             latest = max(
                 signature[5] for path, signature in before.items() if not path.endswith("/")
@@ -1133,26 +1434,8 @@ def capture_spooled(
                 checks.append(NativeSessionCheck(metadata, paths, claude_home=claude_home))
                 return checks[-1]
 
-            manifest = validate_manifest(manifest, files, checker=recording)
-            # Carried skill/command tool grants, out-of-workspace file-history paths
-            # (Claude) and source-only dependencies (Codex), summarized during that
-            # same streaming pass; the provider check (client before upload, server at
-            # finalize) recomputes each and requires exactly these values.
-            bound: dict[str, Any] = {}
-            collector = checks[-1].tool_grants
-            grants = collector.result() if collector is not None else None
-            if grants is not None:
-                bound["tool_grants"] = grants.model_dump()
-            outside = checks[-1].claude_paths
-            history = outside.declaration() if outside is not None else None
-            if history is not None:
-                bound["out_of_workspace_file_history"] = history
-            sources = checks[-1].codex_sources
-            dependencies = sources.declaration() if sources is not None else None
-            if dependencies is not None:
-                bound["source_only_dependencies"] = dependencies
-            if bound:
-                manifest = SnapshotManifest.model_validate({**manifest.model_dump(), **bound})
+            # Declarations counted during that same streaming pass (see _declared).
+            manifest = _declared(validate_manifest(manifest, files, checker=recording), checks[-1])
             snapshot = SpooledSnapshot(manifest, spool)
             spool = None
             if _on_stable and admission is not None and admission == _cache_inventory(session):
@@ -1169,6 +1452,8 @@ def capture_spooled(
             return snapshot
         except SnapshotError as error:
             if error.code != "unstable_capture":
+                if workflows_carried:
+                    raise _WorkflowsCarriedError(error.code) from None
                 raise
         except (
             ValidationError,
@@ -1184,6 +1469,10 @@ def capture_spooled(
         finally:
             if spool is not None:
                 shutil.rmtree(spool, ignore_errors=True)
+    if workflows_seen:
+        # Still changing after every retry while it carried workflow sidecars (a
+        # Workflow run writing its journal): captured again without them.
+        raise _WorkflowsCarriedError("unstable_capture")
     raise SnapshotError("unstable_capture")
 
 
@@ -1264,11 +1553,38 @@ class _NativeCapture:
         reuse_signatures: bool = False,
         home: Path | None = None,
         provider_roots: Mapping[str, Path] | None = None,
+        preflight: bool = False,
     ) -> None:
+        """``preflight``: the publisher's admission. Every capture the server is not
+        known to hold passes preflight_capture before it is offered: what the server
+        would refuse is a capture gap, never an offer."""
         self._home = home
         self._provider_roots = provider_roots
+        self._preflight = preflight
         self._acknowledged: set[str] = set()
+        # Fingerprints the server refused for good (publisher-owned, exact match only):
+        # fingerprint -> (constant code, wall-clock expiry, admission identity of the
+        # refusing server). Never offered while the entry lives and the server still
+        # answers with that identity (_admission); reported as a capture gap with that
+        # code instead.
+        self._rejected: dict[str, tuple[str, float, str]] = {}
+        # The server's current admission identity (neura.sessions.wire), set by the
+        # publisher; None (unknown) honors no refusal at all.
+        self._admission: str | None = None
         self._cache = _CaptureCache() if reuse_signatures else None
+
+    def _known_rejection(self, fingerprint: str) -> str | None:
+        """The code of a live permanent rejection of exactly this fingerprint, issued
+        by the server identity that answers now."""
+        known = self._rejected.get(fingerprint)
+        if known is None:
+            return None
+        if known[1] <= time.time():
+            del self._rejected[fingerprint]
+            return None
+        if self._admission is None or known[2] != self._admission:
+            return None
+        return known[0]
 
     def _scan(self, *, on_gap: Callable[[CaptureGap], None] | None = None) -> _CaptureScan:
         return _CaptureScan(self._iter_offers(on_gap=on_gap), self._acknowledged)
@@ -1391,7 +1707,36 @@ class _NativeCapture:
                 try:
                     witnesses.clear()
                     fingerprint = capture_fingerprint(captured)
-                    if fingerprint not in emitted and fingerprint not in self._acknowledged:
+                    refused = (
+                        None
+                        if fingerprint in self._acknowledged
+                        else self._known_rejection(fingerprint)
+                    )
+                    if (
+                        self._preflight
+                        and refused is None
+                        and fingerprint not in self._acknowledged
+                        and fingerprint not in emitted
+                    ):
+                        # Only a capture the server is not known to hold pays for the
+                        # provider check; a refusal raises (a capture gap below).
+                        captured, fingerprint = admit_capture(
+                            session,
+                            captured,
+                            stable,
+                            on_stable=stable.append if cache else None,
+                        )
+                        refused = (
+                            None
+                            if fingerprint in self._acknowledged
+                            else self._known_rejection(fingerprint)
+                        )
+                    if refused is not None:
+                        # The server refused exactly these bytes and metadata for good:
+                        # a capture gap like a preflight refusal, not an offer (so it
+                        # never takes one of the poll's capture slots).
+                        _report(session.provider, SnapshotError(refused), on_gap)
+                    elif fingerprint not in emitted and fingerprint not in self._acknowledged:
                         emitted.add(fingerprint)
                         yield _CaptureOffer(
                             captured, fingerprint, session, stable[0] if stable else None

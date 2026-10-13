@@ -33,11 +33,17 @@ from tests._session_capture_helpers import (
     codex,
     git,
     grok,
+    skip_provider_preflight,
     write,
 )
 from tests._session_capture_helpers import store as capture_store
 
 store = capture_store
+
+
+@pytest.fixture(autouse=True)
+def _synthetic_histories(monkeypatch: pytest.MonkeyPatch) -> None:
+    skip_provider_preflight(monkeypatch)
 
 
 def test_acknowledged_history_characterization(store: Store, monkeypatch) -> None:

@@ -14,7 +14,7 @@ import json
 import logging
 import re
 from collections import deque
-from collections.abc import AsyncIterator, Awaitable, Callable, Hashable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Hashable, Iterable, Mapping
 from concurrent.futures import Executor, ThreadPoolExecutor
 from contextlib import asynccontextmanager, suppress
 from contextvars import copy_context
@@ -62,14 +62,18 @@ from neura.sessions.repository import (
     EmployeeSessionUploadQuotaError,
     EmployeeSessionWireError,
     FinalizeState,
+    Lineage,
+    LineageCandidate,
     ObjectState,
     PendingUpload,
 )
 from neura.sessions.security import (
+    MAX_RECORD_BYTES,
     CheckFactory,
     NativeSessionCheck,
     SnapshotError,
     canonical_repo_identity,
+    codex_parent_session,
     decrypt_snapshot,
     encrypt_snapshot,
     owned_manifest_id,
@@ -83,10 +87,24 @@ from neura.sessions.streaming import (
     log_storage_failure,
     s3_error_code,
 )
-from neura.sessions.wire import CURRENT_WIRE
+from neura.sessions.wire import CURRENT_WIRE, admission_identity
 
 logger = logging.getLogger(__name__)
 _SNAPSHOT_ID = re.compile(r"[0-9a-f]{64}")
+# A native external session ID (``models.SessionId``), for exact lookups.
+_EXTERNAL_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
+# Claude children travel inside their parent's snapshot, at the paths Claude Code
+# itself uses under the session directory: Agent-tool sub-agents at
+# ``subagents/agent-<id>.jsonl``, Workflow runs at ``subagents/workflows/<run>/`` (and
+# ``workflows/<run>.json``), their agents at ``subagents/workflows/<run>/agent-<id>``.
+# Kinds and the run-ID prefix are the telemetry session graph's
+# (neura.telemetry.chat_network: SessionKind, CLAUDE_WORKFLOW_RUN_PREFIX).
+_CLAUDE_RUN = r"(wf_[A-Za-z0-9_-]+)"
+_CLAUDE_CHILD_PATH = re.compile(
+    rf"projects/[^/]+/([^/]+)/(?:subagents/(?:workflows/{_CLAUDE_RUN}/)?"
+    rf"(?:agent-([A-Za-z0-9_-]+)\.jsonl|journal\.jsonl)|workflows/{_CLAUDE_RUN}\.json)"
+)
+MAX_LISTED_CHILDREN = 2048
 
 _ERRORS = {
     "employee_required": (403, "A verified active employee user token is required."),
@@ -198,6 +216,68 @@ def _finish_decrypt(decryptor: StreamDecryptor, data: bytes, sha256: str) -> Non
     if data:
         _decrypt_batch(decryptor, data)
     decryptor.finish(sha256)
+
+
+# Marks a carried Claude Workflow sidecar path (security._CLAUDE_WORKFLOW_RECORD and the
+# workflow agents under subagents/workflows/); the same marker repository._child_shaped
+# and _PRE_CHILD_ROWS look for.
+_WORKFLOW_PATH = "/workflows/wf_"
+
+
+def _inline_lineage(snapshot: SessionSnapshot) -> Lineage | None:
+    """Server-derived linkage of a validated Codex snapshot (from row 0 of its
+    rollout, never from client metadata); None for other providers."""
+    if snapshot.provider != "codex" or len(snapshot.artifacts) != 1:
+        return None
+    first = base64.b64decode(snapshot.artifacts[0].data_base64).split(b"\n", 1)[0]
+    return Lineage(codex_parent_session(_session_meta(first)))
+
+
+def _session_meta(line: bytes) -> dict[str, Any]:
+    try:
+        row = json.loads(line)
+        payload = row["payload"]
+        if row.get("type") != "session_meta" or not isinstance(payload, dict):
+            raise ValueError
+        return payload
+    except (ValueError, TypeError, KeyError, UnicodeError, RecursionError):
+        raise SnapshotError("unsupported_schema") from None
+
+
+def _claude_children(paths: Iterable[str], captured_at: str) -> list[dict[str, Any]]:
+    """Children a Claude snapshot carries, from its server-verified artifact paths.
+
+    Ids and kinds only: names and descriptions stay inside the encrypted files.
+    """
+    runs: dict[str, dict[str, Any]] = {}
+    agents: list[dict[str, Any]] = []
+    for path in paths:
+        match = _CLAUDE_CHILD_PATH.fullmatch(path)
+        if match is None:
+            continue
+        session, run, agent, record_run = match.groups()
+        run = run or record_run
+        if run is not None and run not in runs:
+            runs[run] = {
+                "id": run,
+                "kind": "workflow_run",
+                "parent_id": session,
+                "nickname": None,
+                "captured_at": captured_at,
+                "carried": True,
+            }
+        if agent is not None:
+            agents.append(
+                {
+                    "id": agent,
+                    "kind": "workflow_agent" if run is not None else "spawned_subagent",
+                    "parent_id": run or session,
+                    "nickname": None,
+                    "captured_at": captured_at,
+                    "carried": True,
+                }
+            )
+    return [*runs.values(), *agents][:MAX_LISTED_CHILDREN]
 
 
 def _prepare_manifest(actor: str, manifest: Mapping[str, Any]) -> dict[str, Any]:
@@ -358,6 +438,11 @@ class EmployeeSessionService:
         snapshot: SessionSnapshot | Mapping[str, Any],
     ) -> dict[str, Any]:
         value = self._validate(snapshot)
+        if any(_WORKFLOW_PATH in artifact.path for artifact in value.artifacts):
+            # Claude Workflow sidecars are carried by object uploads only: an inline row
+            # keeps no plaintext artifact manifest, so the child-session capability gate
+            # (repository._child_shaped) could not withhold it from older clients.
+            raise SnapshotError("unsafe_path")
         ciphertext = encrypt_snapshot(value, key=self.encryption_key)
         repository = canonical_repo_identity(value.git.repo_url) if value.git else None
         return {
@@ -365,6 +450,7 @@ class EmployeeSessionService:
             "metadata": value.metadata(),
             "repository_identity": repository,
             "ciphertext": ciphertext,
+            "lineage": _inline_lineage(value),
         }
 
     async def upload(
@@ -396,9 +482,25 @@ class EmployeeSessionService:
         limit: int = 50,
         cursor: str | None = None,
         wire: int = CURRENT_WIRE,
+        include_children: str | bool | None = None,
+        child_capable: bool = True,
     ) -> dict[str, Any]:
-        """Discovery. A wire-1 caller never sees records it cannot parse or pull."""
+        """Discovery. A wire-1 caller never sees records it cannot parse or pull.
+
+        Child sessions (Codex sub-agent threads) are never listed on their own; they
+        appear inside their parent (``session_children``). ``include_children``
+        ("true") is only for an exact lookup of one session by its external ID (a
+        transcript reference, the no-repository dedupe), never for browsing: ``text``
+        must then be a whole external session ID, and it matches only that session.
+        """
         await self._require_employee(actor_user_id)
+        if include_children not in (None, False, True, "true"):
+            raise SessionServiceError("invalid_filters")
+        children = include_children in (True, "true")
+        if children and (
+            text is None or not isinstance(text, str) or _EXTERNAL_ID.fullmatch(text) is None
+        ):
+            raise SessionServiceError("invalid_filters")
         if (
             type(limit) is not int
             or not 1 <= limit <= MAX_PAGE_SIZE
@@ -418,6 +520,8 @@ class EmployeeSessionService:
             limit=limit,
             before=_before(cursor),
             legacy_wire=wire < CURRENT_WIRE,
+            include_children=children,
+            child_capable=child_capable,
         )
         return {
             "sessions": records,
@@ -425,12 +529,19 @@ class EmployeeSessionService:
         }
 
     async def get_session(
-        self, actor_user_id: str, session_id: str, *, wire: int = CURRENT_WIRE
+        self,
+        actor_user_id: str,
+        session_id: str,
+        *,
+        wire: int = CURRENT_WIRE,
+        child_capable: bool = True,
     ) -> SessionRecord:
         await self._require_employee(actor_user_id)
         try:
             record = await self.repo.get(
-                _uuid(session_id, "not_found"), legacy_wire=wire < CURRENT_WIRE
+                _uuid(session_id, "not_found"),
+                legacy_wire=wire < CURRENT_WIRE,
+                child_capable=child_capable,
             )
         except EmployeeSessionTransportError:
             raise SessionServiceError("transport_upgrade_required") from None
@@ -446,6 +557,7 @@ class EmployeeSessionService:
         session_id: str,
         action: str,
         wire: int = CURRENT_WIRE,
+        child_capable: bool = True,
     ) -> tuple[SessionRecord, SessionSnapshot | None]:
         actor = await self._require_employee(actor_user_id)
         legacy = wire < CURRENT_WIRE
@@ -457,6 +569,7 @@ class EmployeeSessionService:
                 domain=self.employee_domain,
                 accept_objects=action == "prepare" and not legacy,
                 legacy_wire=legacy,
+                child_capable=child_capable,
             )
         except EmployeeSessionAccessDeniedError:
             raise SessionServiceError("employee_required") from None
@@ -500,15 +613,29 @@ class EmployeeSessionService:
         }
 
     async def pull(
-        self, actor_user_id: str, session_id: str, *, wire: int = CURRENT_WIRE
+        self,
+        actor_user_id: str,
+        session_id: str,
+        *,
+        wire: int = CURRENT_WIRE,
+        child_capable: bool = True,
     ) -> dict[str, Any]:
-        record, snapshot = await self._load(actor_user_id, session_id, "pull", wire)
+        record, snapshot = await self._load(
+            actor_user_id, session_id, "pull", wire, child_capable=child_capable
+        )
         return {"record": record, "snapshot": snapshot, "provenance": self._provenance(record)}
 
     async def prepare(
-        self, actor_user_id: str, session_id: str, *, wire: int = CURRENT_WIRE
+        self,
+        actor_user_id: str,
+        session_id: str,
+        *,
+        wire: int = CURRENT_WIRE,
+        child_capable: bool = True,
     ) -> dict[str, Any]:
-        record, _ = await self._load(actor_user_id, session_id, "prepare", wire)
+        record, _ = await self._load(
+            actor_user_id, session_id, "prepare", wire, child_capable=child_capable
+        )
         snapshot = record.metadata
         hosted = snapshot.provider == "devin"
         warnings = (
@@ -550,17 +677,27 @@ class EmployeeSessionService:
             raise SessionServiceError("object_storage_unavailable")
         return self.object_store
 
-    def _verify_objects(self, manifest: SnapshotManifest, files: ObjectFiles) -> None:
+    def _verify_objects(self, manifest: SnapshotManifest, files: ObjectFiles) -> Lineage | None:
         """Worker-thread body of finalize: one streaming pass per object.
 
         The canonical entry point hashes every decrypted chunk and feeds it to the
-        streaming checker record by record; nothing holds a whole artifact.
+        streaming checker record by record; nothing holds a whole artifact. Returns
+        the Codex lineage that same pass derived from row 0 of the verified bytes.
         """
+        checks: list[NativeSessionCheck] = []
+
+        def checker(metadata: Any, paths: tuple[str, ...]) -> NativeSessionCheck:
+            checks.append(self.manifest_checker(metadata, paths))
+            return checks[-1]
+
         try:
-            validate_manifest(manifest, files, checker=self.manifest_checker)
+            validate_manifest(manifest, files, checker=checker)
         finally:
             # Closes any object stream a failing validator left open, on this thread.
             files.close()
+        if manifest.provider != "codex" or not checks:
+            return None
+        return Lineage(getattr(checks[-1], "codex_parent", None))
 
     async def begin_upload(self, actor_user_id: str, manifest: Mapping[str, Any]) -> dict[str, Any]:
         actor = await self._require_employee(actor_user_id)
@@ -793,6 +930,10 @@ class EmployeeSessionService:
             if error.code != code:
                 error = SessionServiceError(code)
             payload["code"], payload["message"] = error.code, error.message
+            if state.admission is not None:
+                # The worker build that reached the verdict (not this API's): a client
+                # remembers a permanent refusal only under it (wire.ADMISSION_HEADER).
+                payload["admission"] = state.admission
         elif state.status == "pending":
             payload["retry_code"] = state.error
         else:
@@ -870,9 +1011,9 @@ class EmployeeSessionService:
         if upload is None:
             return "skipped"  # already finalized/failed/released/re-claimed, or expired
         try:
-            await self._verify_upload(owner, upload)
+            lineage = await self._verify_upload(owner, upload)
             record = await self.repo.finalize_upload(
-                owner, uid, domain=self.employee_domain, claim=token
+                owner, uid, domain=self.employee_domain, claim=token, lineage=lineage
             )
         except ObjectReadError as exc:
             return await self._finalize_outcome(owner, uid, exc.code, token)
@@ -908,10 +1049,12 @@ class EmployeeSessionService:
         if code in _TRANSIENT_FINALIZE:
             await self.repo.release_finalize(owner, upload_id, code, claim=claim)
             return "pending"
-        await self.repo.fail_finalize(owner, upload_id, code, claim=claim)
+        await self.repo.fail_finalize(
+            owner, upload_id, code, claim=claim, admission=admission_identity()
+        )
         return "failed"
 
-    async def _verify_upload(self, owner: str, upload: PendingUpload) -> None:
+    async def _verify_upload(self, owner: str, upload: PendingUpload) -> Lineage | None:
         store = self._require_store()
         if len(upload.verified) != len(upload.artifacts):
             raise SessionServiceError("upload_incomplete")
@@ -936,13 +1079,137 @@ class EmployeeSessionService:
             data_key=data_key,
             artifacts=manifest.artifacts,
         )
-        await _run_snapshot_work(
+        return await _run_snapshot_work(
             lambda: self._verify_objects(manifest, files),
             self._finalize_slots,
             self._finalize_executor,
         )
 
-    async def pull_objects(self, actor_user_id: str, session_id: str) -> dict[str, Any]:
+    async def session_children(
+        self, actor_user_id: str, session_id: str, *, child_capable: bool = True
+    ) -> dict[str, Any]:
+        """The child sessions shown inside this one (never listed on their own).
+
+        Codex: the newest snapshot of every sub-agent thread whose own bytes name this
+        session as parent, same owner (lineage derived by the server when each child
+        was stored; a child stored first appears once this parent exists). Claude:
+        the sub-agents, Workflow runs and workflow agents this snapshot carries, from
+        its server-verified artifact paths (object-stored snapshots).
+        """
+        await self._require_employee(actor_user_id)
+        if not child_capable:
+            # Child metadata only for clients that understand child sessions
+            # (wire.CHILD_SESSIONS_FEATURE), like the child rows themselves.
+            raise SessionServiceError("client_upgrade_required")
+        record = await self.repo.get(_uuid(session_id, "not_found"))
+        if record is None:
+            raise SessionServiceError("not_found")
+        metadata = record.metadata
+        children: list[dict[str, Any]] = []
+        if metadata.provider == "codex":
+            for child in await self.repo.children(
+                str(record.owner_user_id), metadata.external_session_id
+            ):
+                if child.record.id == record.id:
+                    continue
+                children.append(
+                    {
+                        "id": child.record.metadata.external_session_id,
+                        "session_id": str(child.record.id),
+                        "kind": child.kind,
+                        "parent_id": metadata.external_session_id,
+                        "nickname": child.role,
+                        "depth": child.depth,
+                        "captured_at": child.record.metadata.captured_at.isoformat(),
+                        "carried": False,
+                    }
+                )
+        elif metadata.provider == "claude":
+            paths = await self.repo.artifact_paths(record.id)
+            children = _claude_children(paths or (), metadata.captured_at.isoformat())
+        parent = metadata.parent_session
+        return {
+            "session_id": str(record.id),
+            "parent": parent.model_dump(mode="json") if parent is not None else None,
+            "children": children,
+        }
+
+    async def backfill_lineage(
+        self, *, limit: int = 20, after: tuple[datetime, UUID] | None = None
+    ) -> dict[str, Any]:
+        """Derive and record the lineage of Codex snapshots stored before it existed.
+
+        Reads only row 0 of each rollout: an inline row is decrypted (at most 9 MiB),
+        an object-stored one streams its first authenticated chunks until the first
+        newline. Maintenance only (no actor). Returns counts and the keyset cursor of
+        the batch; a row that fails is counted and left for a later run.
+        """
+        candidates = await self.repo.lineage_candidates(limit, after=after)
+        counts = {"checked": len(candidates), "children": 0, "roots": 0, "failed": 0}
+        for candidate in candidates:
+            try:
+                meta = await self._first_codex_meta(candidate)
+                lineage = Lineage(codex_parent_session(meta))
+                await self.repo.record_lineage(candidate.id, candidate.owner_user_id, lineage)
+            except Exception as exc:
+                logger.warning(
+                    "native_session.lineage_backfill_failed error=%s",
+                    getattr(exc, "code", type(exc).__name__),
+                )
+                counts["failed"] += 1
+                continue
+            counts["children" if lineage.parent is not None else "roots"] += 1
+        last = candidates[-1] if candidates else None
+        return {**counts, "after": (last.created_at, last.id) if last else None}
+
+    async def _first_codex_meta(self, candidate: LineageCandidate) -> dict[str, Any]:
+        if candidate.transport == 1:
+            ciphertext = candidate.encrypted_snapshot
+            if ciphertext is None:
+                raise SnapshotError("invalid_snapshot")
+            snapshot = await _run_snapshot_work(
+                lambda: decrypt_snapshot(ciphertext, key=self.encryption_key),
+                self._snapshot_workers,
+            )
+            if len(snapshot.artifacts) != 1:
+                raise SnapshotError("unsupported_schema")
+            first = base64.b64decode(snapshot.artifacts[0].data_base64).split(b"\n", 1)[0]
+            return _session_meta(first)
+        store = self._require_store()
+        if candidate.upload_id is None or candidate.wrapped_data_key is None:
+            raise SnapshotError("invalid_snapshot")
+        manifest = SnapshotManifest.model_validate(
+            {**candidate.metadata, "artifacts": list(candidate.artifacts)}
+        )
+        if len(manifest.artifacts) != 1:
+            raise SnapshotError("unsupported_schema")
+        data_key = unwrap_data_key(candidate.wrapped_data_key, key=self.encryption_key)
+        files = ObjectFiles(
+            store,
+            asyncio.get_running_loop(),
+            owner_user_id=candidate.owner_user_id,
+            upload_id=candidate.upload_id,
+            data_key=data_key,
+            artifacts=manifest.artifacts,
+        )
+
+        def first_line() -> bytes:
+            data = bytearray()
+            try:
+                for chunk in files.chunks(manifest.artifacts[0].path):
+                    data += chunk
+                    if b"\n" in data or len(data) > MAX_RECORD_BYTES:
+                        break
+            finally:
+                files.close()
+            return bytes(data.split(b"\n", 1)[0])
+
+        line = await _run_snapshot_work(first_line, self._finalize_slots, self._finalize_executor)
+        return _session_meta(line)
+
+    async def pull_objects(
+        self, actor_user_id: str, session_id: str, *, child_capable: bool = True
+    ) -> dict[str, Any]:
         """Version-two pull: inline rows return the snapshot; object rows return the
         audited data key and manifest; bytes are then fetched per artifact."""
         actor = await self._require_employee(actor_user_id)
@@ -953,9 +1220,12 @@ class EmployeeSessionService:
                 action="pull",
                 domain=self.employee_domain,
                 accept_objects=True,
+                child_capable=child_capable,
             )
         except EmployeeSessionAccessDeniedError:
             raise SessionServiceError("employee_required") from None
+        except EmployeeSessionWireError:
+            raise SessionServiceError("client_upgrade_required") from None
         if stored is None:
             raise SessionServiceError("not_found")
         record, state = stored

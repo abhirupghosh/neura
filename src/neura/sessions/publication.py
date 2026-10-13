@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -17,11 +18,21 @@ from neura.sessions.capture import (
     _CaptureOffer,
     _CaptureScan,
     _NativeCapture,
+    admit_capture,
     capture_fingerprint,
     capture_spooled,
 )
-from neura.sessions.client import SessionClient, SessionClientError, ThrottleBudget
-from neura.sessions.ledger import UploadLedger
+from neura.sessions.client import (
+    FinalizeRejectedError,
+    SessionClient,
+    SessionClientError,
+    ThrottleBudget,
+)
+from neura.sessions.ledger import (
+    PERMANENT_REJECTION_CODES,
+    REJECTION_TTL_SECONDS,
+    UploadLedger,
+)
 from neura.sessions.models import (
     MAX_EXISTENCE_CHECK_IDS,
     SessionRecord,
@@ -124,8 +135,33 @@ class _ExistenceProbe:
             self.retired = True
 
 
+# How long a learned server admission identity is trusted before a pass that holds
+# remembered refusals asks again. The identity used is always the latest answer's; a
+# deploy with no answer since delays a refused capture's upload by at most this long.
+ADMISSION_REFRESH_SECONDS = 300.0
+
+
 class _PollStoppedError(Exception):
     """server_upgrade_required in a watcher: stop this pass, keep running."""
+
+
+def permanent_rejection(error: BaseException) -> str | None:
+    """The constant code when the SERVER refused a snapshot with a content verdict that
+    a retry of the same bytes cannot change, else None.
+
+    Only two shapes qualify: a 4xx answer to ``begin`` carrying one of
+    PERMANENT_REJECTION_CODES (``request_failed``; never 401/403/404/429, which map to
+    other client codes), and a finalize the server recorded as failed with one of them.
+    Local errors (a spool that changed, an unreadable file), transient and throttling
+    failures, the upload quota and integrity mismatches never qualify.
+    """
+    if isinstance(error, FinalizeRejectedError):
+        code = error.code
+    elif isinstance(error, SessionClientError) and error.code == "request_failed":
+        code = error.server_code
+    else:
+        return None
+    return code if code in PERMANENT_REJECTION_CODES else None
 
 
 class NativePublisher:
@@ -139,22 +175,33 @@ class NativePublisher:
         retry_sleep: Callable[[float], None] = time.sleep,
         ledger: UploadLedger | None = None,
         check_existing: bool = False,
+        preflight: bool = True,
     ) -> None:
         """``ledger``: persistent confirmed uploads; seeds the acknowledged set so
         unchanged sessions are skipped with no network call, and records every new
-        confirmation. ``check_existing``: during the first poll, ask the server in
-        batches which unknown captures it already holds before any ``begin``."""
+        confirmation, and every permanent server refusal (an unchanged refused session
+        is then a capture gap, not another upload). ``check_existing``: during the
+        first poll, ask the server in batches which unknown captures it already holds
+        before any ``begin``. ``preflight``: run the server's provider check
+        (capture.preflight_capture) on every capture the server is not known to hold,
+        before anything about it is sent, so what finalize would refuse is a capture
+        gap with no network call."""
         self._client = client
+        self._preflight = preflight
         self._capture = _NativeCapture(
             reuse_signatures=reuse_signatures,
             home=home,
             provider_roots=provider_roots,
+            preflight=preflight,
         )
         self._retry_sleep = retry_sleep
         self._ledger = ledger
         self._owner: str | None = None
+        # When the client last learned the server's admission identity (monotonic).
+        self._admission_at = -math.inf
         if ledger is not None:
             self._capture._acknowledged.update(ledger.fingerprints())
+            self._capture._rejected.update(ledger.rejections())
             self._owner = ledger.owner_user_id
         self._probe = _ExistenceProbe() if check_existing else None
 
@@ -203,6 +250,7 @@ class NativePublisher:
             probe.active, probe.answered, probe.pending = True, False, []
         scan = None
         try:
+            self._learn_admission()
             scan = self._capture._scan(on_gap=on_gap)
             for _ in range(MAX_CAPTURES_PER_POLL):
                 offer = scan._next_offer()
@@ -216,6 +264,8 @@ class NativePublisher:
                     self._publish_offer(scan, offer, counters, on_notice)
                 except (SnapshotError, SessionClientError) as error:
                     scan._abandon(offer)
+                    if permanent_rejection(error) is not None:
+                        self._refused(offer.fingerprint, offer.session, error)
                     failed(error)
             else:
                 counters["skipped"] += 1
@@ -249,6 +299,7 @@ class NativePublisher:
     ) -> None:
         """Persist one server-confirmed capture (and the owner ID a record carries);
         ``session`` names its provider and external session ID."""
+        self._capture._rejected.pop(fingerprint, None)
         if record is not None and self._owner != str(record.owner_user_id):
             self._owner = str(record.owner_user_id)
             if self._ledger is not None:
@@ -260,6 +311,74 @@ class NativePublisher:
                 external_session_id=session.external_session_id,
                 snapshot_id=snapshot_id or (record.snapshot_id if record is not None else None),
             )
+
+    def _refused(
+        self,
+        fingerprint: str,
+        session: NativeSession | SnapshotManifest | SessionSnapshot,
+        error: BaseException,
+    ) -> None:
+        """Remember a permanent server refusal of exactly this fingerprint (in memory
+        and in the ledger), so the next poll or run reports it as a capture gap instead
+        of uploading the same bytes again. Anything else is not remembered."""
+        code = permanent_rejection(error)
+        # The identity of the build that reached the verdict: a finalize verdict is the
+        # worker's, named in the failed finalize payload (the API reporting it may run
+        # another build during a deploy); a begin verdict is the answering API's.
+        # A verdict whose build is not named is never remembered.
+        if isinstance(error, FinalizeRejectedError):
+            server = error.admission
+        else:
+            server = self._client.server_admission
+        if self._client.server_admission is not None:
+            # The server's current identity, learned from this very answer.
+            self._capture._admission = self._client.server_admission
+            self._admission_at = time.monotonic()
+        if code is None or server is None:
+            return
+        self._capture._rejected[fingerprint] = (
+            code,
+            time.time() + REJECTION_TTL_SECONDS,
+            server,
+        )
+        if self._ledger is not None:
+            self._ledger.reject(
+                fingerprint,
+                provider=session.provider,
+                external_session_id=session.external_session_id,
+                code=code,
+                server=server,
+            )
+
+    def _learn_admission(self) -> None:
+        """Before a pass that holds remembered refusals, learn which admission identity
+        the server answers with now. At most one empty existence check (which also
+        learns the owner ID) per ADMISSION_REFRESH_SECONDS, whatever its outcome; in
+        between, the latest answer's identity. Refusals of another identity are not
+        honored this pass. A server that answers without an identity (one built
+        before them) can never honor a refusal, so they are dropped from memory
+        rather than asked about again."""
+        self._capture._admission = None
+        if not self._capture._rejected:
+            return
+        if time.monotonic() - self._admission_at < ADMISSION_REFRESH_SECONDS:
+            self._capture._admission = self._client.server_admission
+            return
+        self._admission_at = time.monotonic()
+        answers = getattr(self._client, "answers", 0)
+        try:
+            owner, _ = self._client.existing_snapshots([])
+        except Exception:
+            pass
+        else:
+            if self._owner is None:
+                self._owner = owner
+                if self._ledger is not None:
+                    self._ledger.set_owner(owner)
+        answered = getattr(self._client, "answers", 0) > answers
+        self._capture._admission = self._client.server_admission
+        if answered and self._capture._admission is None:
+            self._capture._rejected.clear()
 
     def _defer(self, scan: _CaptureScan, offer: _CaptureOffer, probe: _ExistenceProbe) -> bool:
         """Hold an unknown capture for the batch existence check (its spool is deleted;
@@ -355,14 +474,41 @@ class NativePublisher:
             # nothing uploaded); a watcher retries it on its next poll.
             failed(error)
             return
-        with snapshot:
+        original = snapshot
+        try:
             fingerprint = capture_fingerprint(snapshot)
+            if (
+                self._preflight
+                and fingerprint not in self._capture._acknowledged
+                and self._capture._known_rejection(fingerprint) is None
+            ):
+                try:
+                    snapshot, fingerprint = admit_capture(
+                        item.session,
+                        snapshot,
+                        stable,
+                        on_stable=stable.append if self._capture._cache is not None else None,
+                    )
+                except SnapshotError as error:
+                    # Changed since its first capture into something the server would
+                    # refuse: a capture gap, like any other preflight refusal.
+                    counters["skipped"] += 1
+                    if on_notice is not None:
+                        on_notice(CaptureGapNotice(item.session.provider, error.code))
+                    return
             if fingerprint in self._capture._acknowledged:
                 counters["skipped"] += 1
+                return
+            refused = self._capture._known_rejection(fingerprint)
+            if refused is not None:
+                counters["skipped"] += 1
+                if on_notice is not None:
+                    on_notice(CaptureGapNotice(item.session.provider, refused))
                 return
             try:
                 acknowledged, record = self._publish_snapshot(snapshot, counters, on_notice)
             except (SnapshotError, SessionClientError) as error:
+                self._refused(fingerprint, item.session, error)
                 failed(error)
                 return
             if acknowledged:
@@ -370,6 +516,9 @@ class NativePublisher:
                     fingerprint, item.session, stable[0] if stable else None
                 )
                 self._confirmed(fingerprint, snapshot.manifest, record)
+        finally:
+            snapshot.close()
+            original.close()
 
     def _publish_offer(
         self,

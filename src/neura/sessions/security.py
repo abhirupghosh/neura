@@ -51,9 +51,18 @@ _SEGMENT = r"[A-Za-z0-9_%.-]+"
 # Claude multi-file sessions: the transcript plus exactly two sibling directories,
 # <sid>/subagents/ (agent transcripts + metadata) and <sid>/tool-results/ (externalized
 # tool output). Nothing else under <sid>/ is ever admitted.
+# Group 3 is the sub-agent ID of an agent transcript or its .meta.json (an Agent-tool
+# sub-agent, or a Workflow run's agent under ``subagents/workflows/<run>/``).
 _CLAUDE = re.compile(
-    rf"projects/({_SEGMENT})/({_UUID})(?:\.jsonl|/subagents/agent-([A-Za-z0-9_-]+)"
-    rf"(?:\.jsonl|\.meta\.json)|/tool-results/[A-Za-z0-9_-]+\.(?:txt|json))"
+    rf"projects/({_SEGMENT})/({_UUID})(?:\.jsonl|/subagents/(?:workflows/wf_[A-Za-z0-9_-]+/)?"
+    rf"agent-([A-Za-z0-9_-]+)(?:\.jsonl|\.meta\.json)|/tool-results/[A-Za-z0-9_-]+\.(?:txt|json)"
+    rf"|/subagents/workflows/wf_[A-Za-z0-9_-]+/journal\.jsonl|/workflows/wf_[A-Za-z0-9_-]+\.json)"
+)
+# A Claude Workflow run's own records (not conversation transcripts): its journal of
+# agent results and its run record.
+_CLAUDE_WORKFLOW_RECORD = re.compile(
+    r"projects/[^/]+/[^/]+/(?:subagents/workflows/wf_[A-Za-z0-9_-]+/journal\.jsonl"
+    r"|workflows/wf_[A-Za-z0-9_-]+\.json)"
 )
 _CODEX = re.compile(
     rf"(?:sessions/\d{{4}}/\d{{2}}/\d{{2}}|archived_sessions)/"
@@ -901,6 +910,56 @@ def codex_dynamic_tool_count(value: object) -> int:
     return count
 
 
+_PARENT_UUID = re.compile(r"[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}")
+
+
+def codex_parent_session(meta: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The parent session a Codex rollout's own ``session_meta`` names, or None.
+
+    A sub-agent (``source`` is ``{"subagent": ...}``: a ``thread_spawn`` child, a
+    ``review`` run, an ``other`` such as ``guardian``) names its parent thread in
+    ``thread_spawn.parent_thread_id``, else in ``parent_thread_id`` (the telemetry
+    session graph resolves Codex parents the same way, chat_network
+    ``parent_id_from_payload``). Root threads (any other source) have no parent. The
+    result is exactly ``models.ParentSession``'s fields; client and server compute it
+    with this one function from the same bytes.
+    """
+    from neura.sessions.models import SUBAGENT_ROLE_PATTERN
+
+    source = meta.get("source")
+    if not isinstance(source, dict) or "subagent" not in source:
+        return None
+    subagent = source["subagent"]
+    parent: Any = None
+    role: Any = None
+    depth: Any = None
+    if isinstance(subagent, dict):
+        spawn = subagent.get("thread_spawn")
+        if isinstance(spawn, dict):
+            parent, role, depth = (
+                spawn.get("parent_thread_id"),
+                spawn.get("agent_nickname"),
+                spawn.get("depth"),
+            )
+        elif isinstance(subagent.get("other"), str):
+            role = subagent["other"]
+    elif isinstance(subagent, str):
+        role = subagent
+    if parent is None:
+        parent = meta.get("parent_thread_id")
+    if (
+        not isinstance(parent, str)
+        or _PARENT_UUID.fullmatch(parent) is None
+        or parent == meta.get("id")
+    ):
+        return None
+    if not isinstance(role, str) or re.fullmatch(SUBAGENT_ROLE_PATTERN, role) is None:
+        role = None
+    if type(depth) is not int or not 0 <= depth <= 2**31 - 1:
+        depth = None
+    return {"session_id": parent, "kind": "spawned_subagent", "role": role, "depth": depth}
+
+
 class CodexSourceOnlyCollector:
     """Bounded count of Codex rollout state that only the source's own clients serve.
 
@@ -1045,6 +1104,8 @@ class NativeSessionCheck:
         # the same way at capture, on the client and on the server; the provider check
         # binds the counts to the metadata.
         self.codex_sources = CodexSourceOnlyCollector() if metadata.provider == "codex" else None
+        # Codex: the parent session row 0 names (codex_parent_session), or None.
+        self.codex_parent: dict[str, Any] | None = None
         self._admit_paths()
 
     # -- path-level admission (no bytes needed) -----------------------------------
@@ -1177,6 +1238,11 @@ class NativeSessionCheck:
         if provider == "claude":
             if "/tool-results/" in path:
                 return
+            if _CLAUDE_WORKFLOW_RECORD.fullmatch(path):
+                # Scanned (feed/end); journal lines still need a safe type tag.
+                if path.endswith(".jsonl"):
+                    _record_type(row, _CLAUDE_UNSAFE_TYPES)
+                return
             if path.endswith(".meta.json"):
                 if not isinstance(row.get("agentType"), str):
                     raise SnapshotError("unsupported_schema")
@@ -1209,6 +1275,8 @@ class NativeSessionCheck:
                 codex_session_meta(row)
             if self.codex_sources is not None:
                 self.codex_sources.observe(row)
+            if index == 0:
+                self.codex_parent = codex_parent_session(row["payload"])
         elif "/compaction_checkpoints/" in path:
             if (
                 row.get("schema_version") != 1

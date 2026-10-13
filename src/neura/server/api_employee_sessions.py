@@ -32,7 +32,16 @@ from neura.server.mcp_auth import SCOPE_KEY_AUTH, current_scope_var
 from neura.sessions.models import SessionRecord, SessionSnapshot
 from neura.sessions.security import SnapshotError
 from neura.sessions.service import EmployeeSessionService, SessionServiceError, _run_snapshot_work
-from neura.sessions.wire import CURRENT_WIRE, WIRE_HEADER, legacy_representable, negotiate
+from neura.sessions.wire import (
+    ADMISSION_HEADER,
+    CURRENT_WIRE,
+    FEATURES_HEADER,
+    WIRE_HEADER,
+    admission_identity,
+    child_capable,
+    legacy_representable,
+    negotiate,
+)
 
 MAX_REQUEST_BYTES = 6 * 1024 * 1024
 
@@ -49,12 +58,13 @@ class _WireRoute(APIRoute):
         handler = super().get_route_handler()
 
         async def stamped(request: Request) -> Response:
+            stamps = {WIRE_HEADER: str(CURRENT_WIRE), ADMISSION_HEADER: admission_identity()}
             try:
                 response = await handler(request)
             except StarletteHTTPException as exc:
-                exc.headers = {**(exc.headers or {}), WIRE_HEADER: str(CURRENT_WIRE)}
+                exc.headers = {**(exc.headers or {}), **stamps}
                 raise
-            response.headers[WIRE_HEADER] = str(CURRENT_WIRE)
+            response.headers.update(stamps)
             return response
 
         return stamped
@@ -70,6 +80,11 @@ employee_sessions_router = APIRouter(
     dependencies=[Depends(employee_sessions_rate_limit_dependency)],
     route_class=_WireRoute,
 )
+
+
+def _child_capable(request: Request) -> bool:
+    """Whether the client understands child sessions (neura.sessions.wire)."""
+    return child_capable(request.headers.getlist(FEATURES_HEADER))
 
 
 def _wire(request: Request) -> int:
@@ -219,7 +234,15 @@ async def upload_snapshot(request: Request, actor: str = Depends(_actor)) -> Any
 
 @employee_sessions_router.get("")
 async def list_sessions(request: Request, actor: str = Depends(_actor)) -> Any:
-    allowed = {"repository", "provider", "owner_user_id", "text", "limit", "cursor"}
+    allowed = {
+        "repository",
+        "provider",
+        "owner_user_id",
+        "text",
+        "limit",
+        "cursor",
+        "include_children",
+    }
     filters: dict[str, Any] = dict(request.query_params)
     if set(filters) - allowed or len(request.query_params.multi_items()) != len(filters):
         raise HTTPException(422, "Invalid session discovery filters.")
@@ -230,28 +253,56 @@ async def list_sessions(request: Request, actor: str = Depends(_actor)) -> Any:
             raise HTTPException(422, "Invalid session page size.") from None
     service = _service(request)
     wire = _wire(request)
-    return await _invoke(actor, lambda: service.list_sessions(actor, **filters, wire=wire), wire)
+    capable = _child_capable(request)
+    return await _invoke(
+        actor,
+        lambda: service.list_sessions(actor, **filters, wire=wire, child_capable=capable),
+        wire,
+    )
 
 
 @employee_sessions_router.get("/{session_id}", response_model=SessionRecord)
 async def get_session(request: Request, session_id: str, actor: str = Depends(_actor)) -> Any:
     service = _service(request)
     wire = _wire(request)
-    return await _invoke(actor, lambda: service.get_session(actor, session_id, wire=wire), wire)
+    capable = _child_capable(request)
+    return await _invoke(
+        actor,
+        lambda: service.get_session(actor, session_id, wire=wire, child_capable=capable),
+        wire,
+    )
+
+
+@employee_sessions_router.get("/v2/{session_id}/children")
+async def session_children(request: Request, session_id: str, actor: str = Depends(_actor)) -> Any:
+    """Child sessions shown inside this one (never listed on their own)."""
+    service = _service(request)
+    capable = _child_capable(request)
+    return await _invoke(
+        actor,
+        lambda: service.session_children(actor, session_id, child_capable=capable),
+        _wire(request),
+    )
 
 
 @employee_sessions_router.post("/{session_id}/pull")
 async def pull_session(request: Request, session_id: str, actor: str = Depends(_actor)) -> Any:
     service = _service(request)
     wire = _wire(request)
-    return await _invoke(actor, lambda: service.pull(actor, session_id, wire=wire), wire)
+    capable = _child_capable(request)
+    return await _invoke(
+        actor, lambda: service.pull(actor, session_id, wire=wire, child_capable=capable), wire
+    )
 
 
 @employee_sessions_router.post("/{session_id}/prepare")
 async def prepare_session(request: Request, session_id: str, actor: str = Depends(_actor)) -> Any:
     service = _service(request)
     wire = _wire(request)
-    return await _invoke(actor, lambda: service.prepare(actor, session_id, wire=wire), wire)
+    capable = _child_capable(request)
+    return await _invoke(
+        actor, lambda: service.prepare(actor, session_id, wire=wire, child_capable=capable), wire
+    )
 
 
 # ----------------------------------------------------------------------------
@@ -366,7 +417,10 @@ async def pull_session_objects(
     request: Request, session_id: str, actor: str = Depends(_actor)
 ) -> Any:
     service = _service(request)
-    return await _invoke(actor, lambda: service.pull_objects(actor, session_id))
+    return await _invoke(
+        actor,
+        lambda: service.pull_objects(actor, session_id, child_capable=_child_capable(request)),
+    )
 
 
 @employee_sessions_router.post("/v2/{session_id}/artifacts/{index}/download")

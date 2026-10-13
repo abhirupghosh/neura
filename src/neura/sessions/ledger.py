@@ -28,6 +28,23 @@ server) and replaced on the next write: the ledger can only ever cause extra che
 never skip a capture it has not seen confirmed. Writes are atomic (exclusive temp
 file, fsync, rename, directory fsync) under an advisory lock, and merge with whatever
 another process (a watcher and a manual backfill) wrote meanwhile.
+
+Permanent refusals. A separate, versioned section (``rejections_version``; a reader
+that predates it ignores it, and its next write simply drops it) remembers, per scope,
+fingerprints the SERVER refused with a content verdict a retry cannot change
+(PERMANENT_REJECTION_CODES: incomplete_snapshot, external_history, missing_dependency,
+unsafe_state, unsupported_schema, payload_too_large; never a transient, throttling,
+quota or integrity code, never the catch-all invalid_snapshot, and never a local
+error). Each entry carries the admission identity of the server that issued it
+(``server``, neura.sessions.wire.ADMISSION_HEADER) and is honored only while the server
+still answers with that identity: a deploy, a rollback or an older server never
+inherits another build's verdict. Such an entry only ever suppresses an upload of
+exactly that fingerprint (any change to the session is a new fingerprint and is
+uploaded again), lives REJECTION_TTL_SECONDS (a day), is dropped once the same
+fingerprint is confirmed, and is bounded (the newest MAX_REJECTIONS_PER_SESSION per
+session, MAX_REJECTIONS per file). A section of an earlier REJECTIONS_VERSION (no
+server identity) is ignored and dropped on the next write. The confirmed section keeps
+LEDGER_VERSION 1, so older CLIs on the same machine keep reading it.
 """
 
 from __future__ import annotations
@@ -44,7 +61,7 @@ import stat
 import time
 import uuid
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -65,6 +82,23 @@ MAX_SCOPES = 8
 FLUSH_EVERY_ENTRIES = 64
 FLUSH_EVERY_SECONDS = 15.0
 MAX_RETRY_SECONDS = 300.0
+# The permanent-refusal section (see the module docstring).
+REJECTIONS_VERSION = 2
+PERMANENT_REJECTION_CODES = frozenset(
+    {
+        "incomplete_snapshot",
+        "external_history",
+        "missing_dependency",
+        "unsafe_state",
+        "unsupported_schema",
+        "payload_too_large",
+    }
+)
+REJECTION_TTL_SECONDS = 24 * 3600
+# A recorded time this far past the reader's clock is a clock that went back: dropped.
+_REJECTION_CLOCK_SKEW_SECONDS = 300
+MAX_REJECTIONS = 4096
+MAX_REJECTIONS_PER_SESSION = 2
 _HEX64 = re.compile(r"[0-9a-f]{64}")
 _IDENTITY = re.compile(r"[0-9a-f]{32}")
 _SESSION_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
@@ -130,15 +164,78 @@ def _entry(value: Any) -> LedgerEntry | None:
     return LedgerEntry(fingerprint, snapshot_id, provider, session, at)
 
 
+@dataclass(frozen=True)
+class LedgerRejection:
+    """A permanent server refusal of exactly one capture fingerprint."""
+
+    fingerprint: str
+    provider: str
+    external_session_id: str
+    code: str
+    recorded_at: int
+    # Admission identity of the server that refused it (neura.sessions.wire).
+    server: str
+
+    def as_json(self) -> dict[str, Any]:
+        return {
+            "fingerprint": self.fingerprint,
+            "provider": self.provider,
+            "session": self.external_session_id,
+            "code": self.code,
+            "at": self.recorded_at,
+            "server": self.server,
+        }
+
+    def live(self, now: float) -> bool:
+        """Within its lifetime (and not recorded in the reader's future)."""
+        return now - REJECTION_TTL_SECONDS < self.recorded_at <= now + _REJECTION_CLOCK_SKEW_SECONDS
+
+
+def _rejection(value: Any) -> LedgerRejection | None:
+    """One stored refusal, or None when any field is malformed (it is dropped)."""
+    if not isinstance(value, dict) or set(value) != {
+        "fingerprint",
+        "provider",
+        "session",
+        "code",
+        "at",
+        "server",
+    }:
+        return None
+    fingerprint, provider, session = value["fingerprint"], value["provider"], value["session"]
+    code, at, server = value["code"], value["at"], value["server"]
+    if (
+        not isinstance(fingerprint, str)
+        or _HEX64.fullmatch(fingerprint) is None
+        or provider not in _PROVIDERS
+        or not isinstance(session, str)
+        or _SESSION_ID.fullmatch(session) is None
+        or code not in PERMANENT_REJECTION_CODES
+        or type(at) is not int
+        or not 0 <= at < 2**40
+        or not isinstance(server, str)
+        or _IDENTITY.fullmatch(server) is None
+    ):
+        return None
+    return LedgerRejection(fingerprint, provider, session, code, at, server)
+
+
 @dataclass
 class _Scope:
     api_url: str
     identity: str
     owner_user_id: str | None
     entries: dict[str, LedgerEntry]
+    rejected: dict[str, LedgerRejection] = field(default_factory=dict)
 
     def newest(self) -> int:
-        return max((entry.recorded_at for entry in self.entries.values()), default=0)
+        return max(
+            (
+                *(entry.recorded_at for entry in self.entries.values()),
+                *(entry.recorded_at for entry in self.rejected.values()),
+            ),
+            default=0,
+        )
 
     def as_json(self) -> dict[str, Any]:
         return {
@@ -151,11 +248,36 @@ class _Scope:
                     self.entries.values(), key=lambda item: (item.recorded_at, item.fingerprint)
                 )
             ],
+            "rejected": [
+                entry.as_json()
+                for entry in sorted(
+                    self.rejected.values(), key=lambda item: (item.recorded_at, item.fingerprint)
+                )
+            ],
         }
 
 
-def _scopes(document: Any) -> list[_Scope]:
-    """Every well-formed scope of a parsed file; malformed structure means empty."""
+def _stored_rejections(raw: Any, now: float, confirmed: dict[str, LedgerEntry]):
+    """A scope's well-formed, live refusals of fingerprints it never confirmed."""
+    kept: dict[str, LedgerRejection] = {}
+    if not isinstance(raw, list):
+        return kept
+    for item in raw[:MAX_REJECTIONS]:
+        entry = _rejection(item)
+        if entry is None or not entry.live(now) or entry.fingerprint in confirmed:
+            continue
+        previous = kept.get(entry.fingerprint)
+        if previous is None or previous.recorded_at <= entry.recorded_at:
+            kept[entry.fingerprint] = entry
+    return kept
+
+
+def _scopes(document: Any, now: float) -> list[_Scope]:
+    """Every well-formed scope of a parsed file; malformed structure means empty.
+
+    Refusals are read only from a section of the current REJECTIONS_VERSION (any other
+    version, or none, means no refusals) and only while live at ``now``.
+    """
     if (
         not isinstance(document, dict)
         or document.get("format") != LEDGER_FORMAT
@@ -163,6 +285,7 @@ def _scopes(document: Any) -> list[_Scope]:
         or not isinstance(document.get("scopes"), list)
     ):
         return []
+    with_rejections = document.get("rejections_version") == REJECTIONS_VERSION
     scopes: list[_Scope] = []
     for raw in document["scopes"][: MAX_SCOPES * 4]:
         if not isinstance(raw, dict):
@@ -190,30 +313,41 @@ def _scopes(document: Any) -> list[_Scope]:
                     kept[entry.fingerprint] = entry
         if any(scope.api_url == api_url and scope.identity == identity for scope in scopes):
             continue
-        scopes.append(_Scope(api_url, identity, owner, kept))
+        rejected = _stored_rejections(raw.get("rejected"), now, kept) if with_rejections else {}
+        scopes.append(_Scope(api_url, identity, owner, kept, rejected))
     return scopes
+
+
+def _newest_per_session(entries: dict[str, Any], limit: int) -> None:
+    """Keep the newest ``limit`` entries of each (provider, session), in place."""
+    by_session: dict[tuple[str, str], list[Any]] = {}
+    for entry in entries.values():
+        by_session.setdefault((entry.provider, entry.external_session_id), []).append(entry)
+    for group in by_session.values():
+        group.sort(key=lambda item: (item.recorded_at, item.fingerprint), reverse=True)
+        for stale in group[limit:]:
+            del entries[stale.fingerprint]
 
 
 def _bounded(scopes: list[_Scope]) -> list[_Scope]:
     """Apply the caps: newest MAX_ENTRIES_PER_SESSION per session, newest MAX_SCOPES
-    scopes, newest MAX_ENTRIES entries overall. Dropping an entry only means one more
-    check with the server later."""
+    scopes, newest MAX_ENTRIES entries overall (refusals likewise, with their own caps;
+    a refusal of a confirmed fingerprint is dropped). Dropping an entry only means one
+    more check with the server later."""
     for scope in scopes:
-        by_session: dict[tuple[str, str], list[LedgerEntry]] = {}
-        for entry in scope.entries.values():
-            by_session.setdefault((entry.provider, entry.external_session_id), []).append(entry)
-        for group in by_session.values():
-            group.sort(key=lambda item: (item.recorded_at, item.fingerprint), reverse=True)
-            for stale in group[MAX_ENTRIES_PER_SESSION:]:
-                del scope.entries[stale.fingerprint]
+        for fingerprint in [key for key in scope.rejected if key in scope.entries]:
+            del scope.rejected[fingerprint]
+        _newest_per_session(scope.entries, MAX_ENTRIES_PER_SESSION)
+        _newest_per_session(scope.rejected, MAX_REJECTIONS_PER_SESSION)
     scopes = sorted(scopes, key=lambda scope: scope.newest(), reverse=True)[:MAX_SCOPES]
-    everything = sorted(
-        ((entry.recorded_at, entry.fingerprint, index) for index, scope in enumerate(scopes)
-         for entry in scope.entries.values()),
-        reverse=True,
-    )  # fmt: skip
-    for _, fingerprint, index in everything[MAX_ENTRIES:]:
-        del scopes[index].entries[fingerprint]
+    for attribute, cap in (("entries", MAX_ENTRIES), ("rejected", MAX_REJECTIONS)):
+        everything = sorted(
+            ((entry.recorded_at, entry.fingerprint, index) for index, scope in enumerate(scopes)
+             for entry in getattr(scope, attribute).values()),
+            reverse=True,
+        )  # fmt: skip
+        for _, fingerprint, index in everything[cap:]:
+            del getattr(scopes[index], attribute)[fingerprint]
     return scopes
 
 
@@ -246,7 +380,7 @@ def _open_directory(home: Path, *, create: bool) -> Iterator[int]:
         os.close(descriptor)
 
 
-def _read(directory: int) -> list[_Scope]:
+def _read(directory: int, now: float) -> list[_Scope]:
     """Parsed scopes of the current file; [] for a missing, unsafe or malformed one."""
     try:
         descriptor = os.open(
@@ -272,7 +406,7 @@ def _read(directory: int) -> list[_Scope]:
             data.extend(chunk)
         if len(data) > MAX_LEDGER_BYTES:
             return []
-        return _scopes(json.loads(data))
+        return _scopes(json.loads(data), now)
     except (OSError, ValueError, UnicodeError, RecursionError):
         return []
     finally:
@@ -284,6 +418,7 @@ def _write(directory: int, scopes: list[_Scope]) -> None:
         {
             "format": LEDGER_FORMAT,
             "version": LEDGER_VERSION,
+            "rejections_version": REJECTIONS_VERSION,
             "scopes": [scope.as_json() for scope in scopes],
         },
         separators=(",", ":"),
@@ -326,19 +461,20 @@ def _locked(directory: int) -> Iterator[None]:
 
 
 class UploadLedger:
-    """Confirmed uploads of one (API origin, token identity) scope.
+    """Confirmed uploads (and permanent server refusals) of one (API origin, token
+    identity) scope.
 
-    The entries read at startup only seed the caller (``fingerprints``); a flush
-    writes back only what THIS process confirmed since its last write, merged into
-    whatever the file holds then. So a file deleted (or a scope reset by another
-    process's ``--rescan``) while a watcher runs is never restored from the watcher's
-    memory, and pending entries never accumulate.
+    The entries read at startup only seed the caller (``fingerprints``,
+    ``rejections``); a flush writes back only what THIS process confirmed or saw
+    refused since its last write, merged into whatever the file holds then. So a file
+    deleted (or a scope reset by another process's ``--rescan``) while a watcher runs is
+    never restored from the watcher's memory, and pending entries never accumulate.
 
-    ``seed=False`` (``--rescan``) clears this scope's stored entries at open (the owner
-    ID is kept): every capture is checked with the server again, and only the ones it
-    re-confirms are written back, so a rescan that stops part-way never leaves a claim
-    it did not re-check. Every public method is failure-tolerant: a ledger problem
-    never fails a poll.
+    ``seed=False`` (``--rescan``) clears this scope's stored entries and refusals at
+    open (the owner ID is kept): every capture is checked with the server again, and
+    only what it re-confirms (or refuses again) is written back, so a rescan that stops
+    part-way never leaves a claim it did not re-check. Every public method is
+    failure-tolerant: a ledger problem never fails a poll.
     """
 
     def __init__(
@@ -358,9 +494,11 @@ class UploadLedger:
         self._home = Path(home) if home is not None else Path.home()
         self._clock = clock
         self._monotonic = monotonic
-        # Unwritten confirmations of this process only (cleared by every write).
+        # Unwritten confirmations and refusals of this process only (cleared by every
+        # write).
         self._scope = _Scope(api_url, identity, None, {})
         self._seeded: frozenset[str] = frozenset()
+        self._seeded_rejections: dict[str, LedgerRejection] = {}
         self._pending = 0
         self._last_flush = monotonic()
         # Write failures back off (FLUSH_EVERY_SECONDS doubling to MAX_RETRY_SECONDS)
@@ -371,22 +509,28 @@ class UploadLedger:
         with _open_directory(self._home, create=True) as directory:
             if seed:
                 stored = next(
-                    (scope for scope in _read(directory) if (scope.api_url, scope.identity) == key),
+                    (
+                        scope
+                        for scope in _read(directory, clock())
+                        if (scope.api_url, scope.identity) == key
+                    ),
                     None,
                 )
             else:
                 with _locked(directory):
-                    scopes = _read(directory)
+                    scopes = _read(directory, clock())
                     stored = next(
                         (scope for scope in scopes if (scope.api_url, scope.identity) == key),
                         None,
                     )
-                    if stored is not None and stored.entries:
+                    if stored is not None and (stored.entries or stored.rejected):
                         stored.entries = {}
+                        stored.rejected = {}
                         _write(directory, _bounded(scopes))
         if stored is not None:
             self._scope.owner_user_id = stored.owner_user_id
             self._seeded = frozenset(stored.entries)
+            self._seeded_rejections = dict(stored.rejected)
 
     @property
     def owner_user_id(self) -> str | None:
@@ -398,6 +542,23 @@ class UploadLedger:
 
     def __len__(self) -> int:
         return len(self.fingerprints())
+
+    def rejections(self) -> dict[str, tuple[str, float, str]]:
+        """Live permanent refusals (seeded plus this process's), never of a fingerprint
+        this scope has confirmed: fingerprint -> (constant code, wall-clock expiry,
+        issuing server's admission identity)."""
+        now = self._clock()
+        confirmed = self.fingerprints()
+        merged = {**self._seeded_rejections, **self._scope.rejected}
+        return {
+            fingerprint: (
+                entry.code,
+                float(entry.recorded_at + REJECTION_TTL_SECONDS),
+                entry.server,
+            )
+            for fingerprint, entry in merged.items()
+            if fingerprint not in confirmed and entry.live(now)
+        }
 
     def set_owner(self, owner_user_id: str) -> None:
         try:
@@ -429,6 +590,40 @@ class UploadLedger:
         if entry is None:
             return
         self._scope.entries[fingerprint] = entry
+        # Confirmed now: any refusal of it is void (dropped from the file on write).
+        self._scope.rejected.pop(fingerprint, None)
+        self._seeded_rejections.pop(fingerprint, None)
+        self._mark_pending()
+
+    def reject(
+        self,
+        fingerprint: str,
+        *,
+        provider: str,
+        external_session_id: str,
+        code: str,
+        server: str,
+    ) -> None:
+        """Remember one permanent server refusal of exactly this fingerprint, issued by
+        the server with admission identity ``server`` (only codes in
+        PERMANENT_REJECTION_CODES and a well-formed identity; anything else is
+        ignored). Written debounced."""
+        entry = _rejection(
+            {
+                "fingerprint": fingerprint,
+                "provider": provider,
+                "session": external_session_id,
+                "code": code,
+                "at": int(self._clock()),
+                "server": server,
+            }
+        )
+        if entry is None or fingerprint in self.fingerprints():
+            return
+        self._scope.rejected[fingerprint] = entry
+        self._mark_pending()
+
+    def _mark_pending(self) -> None:
         self._pending += 1
         if (
             self._pending >= FLUSH_EVERY_ENTRIES
@@ -437,7 +632,8 @@ class UploadLedger:
             self.flush()
 
     def flush(self, *, force: bool = False) -> bool:
-        """Merge this process's new confirmations into the file atomically; False when
+        """Merge this process's new confirmations and refusals into the file
+        atomically (a refusal of a fingerprint confirmed by anyone is dropped); False when
         it could not (kept pending). After a failure, writes are retried only once the
         backoff has passed, unless ``force`` (``close``)."""
         if not self._pending:
@@ -448,7 +644,7 @@ class UploadLedger:
         self._last_flush = now
         try:
             with _open_directory(self._home, create=True) as directory, _locked(directory):
-                scopes = _read(directory)
+                scopes = _read(directory, self._clock())
                 key = (self._scope.api_url, self._scope.identity)
                 stored = next(
                     (scope for scope in scopes if (scope.api_url, scope.identity) == key), None
@@ -460,6 +656,10 @@ class UploadLedger:
                     previous = stored.entries.get(fingerprint)
                     if previous is None or previous.recorded_at <= entry.recorded_at:
                         stored.entries[fingerprint] = entry
+                for fingerprint, rejection in self._scope.rejected.items():
+                    earlier = stored.rejected.get(fingerprint)
+                    if earlier is None or earlier.recorded_at <= rejection.recorded_at:
+                        stored.rejected[fingerprint] = rejection
                 if self._scope.owner_user_id is not None:
                     stored.owner_user_id = self._scope.owner_user_id
                 _write(directory, _bounded(scopes))
@@ -477,6 +677,7 @@ class UploadLedger:
                 )
             return False
         self._scope.entries.clear()
+        self._scope.rejected.clear()
         self._pending = 0
         self._failures = 0
         self._retry_at = 0.0

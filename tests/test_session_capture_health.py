@@ -17,10 +17,16 @@ import pytest
 from neura.sessions import capture, cli
 from neura.sessions.client import SessionClient, SessionClientError
 from neura.sessions.publication import NativePublisher
+from tests._session_capture_helpers import skip_provider_preflight
 
 SID = "11111111-1111-4111-8111-111111111111"
 REMOTE = "https://github.com/example/synthetic-health.git"
 NOTICE = "devin: hosted_unavailable (native bytes omitted).\n"
+
+
+@pytest.fixture(autouse=True)
+def _synthetic_histories(monkeypatch: pytest.MonkeyPatch) -> None:
+    skip_provider_preflight(monkeypatch)
 
 
 def poll(publisher: NativePublisher, *, watch: bool):

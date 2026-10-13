@@ -31,8 +31,13 @@ from neura.sessions.ledger import UploadLedger, ledger_identity, open_upload_led
 from neura.sessions.publication import NativePublisher, ServerUpgradeRequiredNotice
 from neura.sessions.security import SnapshotError, validate_manifest
 from neura.sessions.service import EmployeeSessionService, SessionServiceError
-from neura.sessions.wire import CURRENT_WIRE, WIRE_HEADER
-from tests._session_capture_helpers import Store, claude
+from neura.sessions.wire import (
+    ADMISSION_HEADER,
+    CURRENT_WIRE,
+    WIRE_HEADER,
+    admission_identity,
+)
+from tests._session_capture_helpers import Store, claude, skip_provider_preflight
 from tests._session_capture_helpers import store as capture_store
 from tests.test_native_session_object_transport import FakeRepo, FakeStore
 
@@ -40,6 +45,9 @@ store = capture_store
 TOKEN = "personal-fixture-token"
 API = client_module.DEFAULT_API_URL
 OWNER = "Owner_AbC0123456789"
+# This build's admission identity (neura.sessions.wire.ADMISSION_HEADER): the API
+# bridge and the in-process finalize worker run the same code.
+SERVER = admission_identity()
 OTHER_OWNER = "Recipient_ZyX987654"
 
 
@@ -360,16 +368,36 @@ def run_as(actor: str, coro):
 
 class Bridge:
     """MockTransport speaking the v2 REST shape (wire-stamped) to the real service,
-    counting calls per route. ``exists_route=False`` is a server that predates it."""
+    counting calls per route. ``exists_route=False`` is a server that predates it.
+    ``admission``: the admission identity stamped on every API answer (None: a server
+    built before admission identities)."""
 
-    def __init__(self, service: EmployeeSessionService, actor: str, *, exists_route=True):
+    def __init__(
+        self,
+        service: EmployeeSessionService,
+        actor: str,
+        *,
+        exists_route=True,
+        admission: str | None = SERVER,
+    ):
         self.service = service
         self.actor = actor
         self.exists_route = exists_route
+        self.admission = admission
         self.calls: Counter[str] = Counter()
 
     def transport(self) -> httpx.MockTransport:
-        return httpx.MockTransport(self.handler)
+        return httpx.MockTransport(self._stamped)
+
+    def _stamped(self, request: httpx.Request) -> httpx.Response:
+        response = self.handler(request)
+        if (
+            self.admission is not None
+            and request.url.host != "objects.example.test"
+            and WIRE_HEADER in response.headers
+        ):
+            response.headers[ADMISSION_HEADER] = self.admission
+        return response
 
     def _json(self, coro) -> httpx.Response:
         from fastapi.encoders import jsonable_encoder
@@ -428,6 +456,7 @@ def token_env(monkeypatch: pytest.MonkeyPatch) -> None:
 
     # Synthetic fixtures are not real provider versions; keep the foundation checks.
     monkeypatch.setattr(providers, "validate_provider_files", lambda m, f: validate_manifest(m, f))
+    skip_provider_preflight(monkeypatch)
 
 
 def test_existence_is_owner_scoped_and_never_reveals_other_owners(service, tmp_path: Path) -> None:
@@ -1092,3 +1121,708 @@ def test_deferral_at_the_capture_cap_is_still_checked(
     ]
     assert bridge.calls["begin"] == 0
     assert len(open_ledger(ledger_home)) == 3
+
+
+# ---------------------------------------------------------------------------
+# Permanent server refusals: a separate, versioned, bounded ledger section
+# ---------------------------------------------------------------------------
+
+
+def test_refusals_round_trip_in_their_own_versioned_section(ledger_home: Path) -> None:
+    first = open_ledger(ledger_home)
+    first.record(fp(1), provider="claude", external_session_id=sid(1))
+    first.reject(
+        fp(2),
+        provider="codex",
+        external_session_id=sid(2),
+        code="incomplete_snapshot",
+        server=SERVER,
+    )
+    assert first.flush()
+    document = json.loads(ledger_file(ledger_home).read_text())
+    # The confirmed section keeps version 1, so an older CLI still reads it.
+    assert document["version"] == ledger.LEDGER_VERSION == 1
+    assert document["rejections_version"] == ledger.REJECTIONS_VERSION
+    (scope,) = document["scopes"]
+    assert [entry["fingerprint"] for entry in scope["entries"]] == [fp(1)]
+    assert [(entry["fingerprint"], entry["code"]) for entry in scope["rejected"]] == [
+        (fp(2), "incomplete_snapshot")
+    ]
+    restarted = open_ledger(ledger_home)
+    assert restarted.fingerprints() == {fp(1)}
+    code, expires, server = restarted.rejections()[fp(2)]
+    assert server == SERVER
+    assert code == "incomplete_snapshot"
+    assert expires == pytest.approx(
+        scope["rejected"][0]["at"] + ledger.REJECTION_TTL_SECONDS, abs=1
+    )
+
+
+def test_a_v1_file_without_refusals_is_read_and_extended(ledger_home: Path) -> None:
+    """Migration: the ledger the previous CLI wrote is read as is."""
+    open_ledger(ledger_home)  # the private directory
+    v1 = {
+        "format": ledger.LEDGER_FORMAT,
+        "version": 1,
+        "scopes": [
+            {
+                "api": API,
+                "identity": ledger_identity(TOKEN),
+                "owner_user_id": OWNER,
+                "entries": [
+                    {
+                        "fingerprint": fp(1),
+                        "snapshot_id": None,
+                        "provider": "claude",
+                        "session": sid(1),
+                        "at": 1_700_000_000,
+                    }
+                ],
+            }
+        ],
+    }
+    ledger_file(ledger_home).write_text(json.dumps(v1))
+    ledger_file(ledger_home).chmod(0o600)
+    instance = open_ledger(ledger_home)
+    assert instance.fingerprints() == {fp(1)}
+    assert instance.owner_user_id == OWNER
+    assert instance.rejections() == {}
+    instance.reject(
+        fp(2), provider="codex", external_session_id=sid(2), code="external_history", server=SERVER
+    )
+    assert instance.flush()
+    reopened = open_ledger(ledger_home)
+    assert reopened.fingerprints() == {fp(1)}
+    assert set(reopened.rejections()) == {fp(2)}
+
+
+def test_a_refusal_section_of_another_version_is_ignored(ledger_home: Path) -> None:
+    instance = open_ledger(ledger_home)
+    instance.reject(
+        fp(1), provider="codex", external_session_id=sid(1), code="unsafe_state", server=SERVER
+    )
+    instance.flush()
+    document = json.loads(ledger_file(ledger_home).read_text())
+    document["rejections_version"] = ledger.REJECTIONS_VERSION + 1
+    ledger_file(ledger_home).write_text(json.dumps(document))
+    assert open_ledger(ledger_home).rejections() == {}
+    del document["rejections_version"]
+    ledger_file(ledger_home).write_text(json.dumps(document))
+    assert open_ledger(ledger_home).rejections() == {}
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "retryable_request",
+        "rate_limited",
+        "upload_quota_exceeded",
+        "integrity_mismatch",
+        "object_storage_unavailable",
+        "unstable_capture",
+        "subagent_rollout",
+        "server_upgrade_required",
+        "",
+    ],
+)
+def test_only_permanent_codes_are_remembered(ledger_home: Path, code: str) -> None:
+    instance = open_ledger(ledger_home)
+    instance.reject(fp(1), provider="codex", external_session_id=sid(1), code=code, server=SERVER)
+    assert instance.rejections() == {}
+    instance.reject(
+        "A" * 64, provider="codex", external_session_id=sid(1), code="unsafe_state", server=SERVER
+    )
+    instance.reject(
+        fp(2), provider="other", external_session_id=sid(2), code="unsafe_state", server=SERVER
+    )
+    instance.reject(
+        fp(3), provider="codex", external_session_id="../x", code="unsafe_state", server=SERVER
+    )
+    assert instance.rejections() == {}
+
+
+def test_malformed_refusals_are_dropped_and_the_rest_kept(ledger_home: Path) -> None:
+    instance = open_ledger(ledger_home)
+    instance.reject(
+        fp(1), provider="codex", external_session_id=sid(1), code="unsafe_state", server=SERVER
+    )
+    instance.flush()
+    document = json.loads(ledger_file(ledger_home).read_text())
+    rejected = document["scopes"][0]["rejected"]
+    good = rejected[0]
+    rejected.extend(
+        [
+            {**good, "fingerprint": fp(2), "code": "retryable_request"},
+            {**good, "fingerprint": fp(3), "at": "now"},
+            {**good, "fingerprint": fp(4), "extra": True},
+            "not an entry",
+        ]
+    )
+    ledger_file(ledger_home).write_text(json.dumps(document))
+    assert set(open_ledger(ledger_home).rejections()) == {fp(1)}
+
+
+def test_refusals_expire_and_are_dropped_on_the_next_write(ledger_home: Path) -> None:
+    now = [1_800_000_000.0]
+    instance = UploadLedger(
+        api_url=API, identity=ledger_identity(TOKEN), home=ledger_home, clock=lambda: now[0]
+    )
+    instance.reject(
+        fp(1), provider="codex", external_session_id=sid(1), code="unsafe_state", server=SERVER
+    )
+    instance.flush()
+    now[0] += ledger.REJECTION_TTL_SECONDS - 1
+    later = UploadLedger(
+        api_url=API, identity=ledger_identity(TOKEN), home=ledger_home, clock=lambda: now[0]
+    )
+    assert set(later.rejections()) == {fp(1)}
+    now[0] += 2
+    assert later.rejections() == {}  # expired while the process ran
+    expired = UploadLedger(
+        api_url=API, identity=ledger_identity(TOKEN), home=ledger_home, clock=lambda: now[0]
+    )
+    assert expired.rejections() == {}
+    expired.record(fp(9), provider="codex", external_session_id=sid(9))
+    expired.flush()
+    assert json.loads(ledger_file(ledger_home).read_text())["scopes"][0]["rejected"] == []
+    # A refusal recorded in the reader's future (a clock that went back) is not trusted.
+    future = UploadLedger(
+        api_url=API,
+        identity=ledger_identity(TOKEN),
+        home=ledger_home,
+        clock=lambda: now[0] + 3600,
+    )
+    future.reject(
+        fp(2), provider="codex", external_session_id=sid(2), code="unsafe_state", server=SERVER
+    )
+    future.flush()
+    reader = UploadLedger(
+        api_url=API, identity=ledger_identity(TOKEN), home=ledger_home, clock=lambda: now[0]
+    )
+    assert reader.rejections() == {}
+
+
+def test_a_confirmation_voids_a_refusal_in_any_process(ledger_home: Path) -> None:
+    refusing = open_ledger(ledger_home)
+    refusing.reject(
+        fp(1), provider="codex", external_session_id=sid(1), code="unsafe_state", server=SERVER
+    )
+    refusing.reject(
+        fp(2), provider="codex", external_session_id=sid(2), code="unsafe_state", server=SERVER
+    )
+    refusing.flush()
+    confirming = open_ledger(ledger_home)
+    assert set(confirming.rejections()) == {fp(1), fp(2)}
+    confirming.record(fp(1), provider="codex", external_session_id=sid(1))
+    assert set(confirming.rejections()) == {fp(2)}
+    confirming.flush()
+    reopened = open_ledger(ledger_home)
+    assert set(reopened.rejections()) == {fp(2)}
+    assert reopened.fingerprints() == {fp(1)}
+    # A confirmed fingerprint is never refused afterwards in the same process.
+    confirming.record(fp(3), provider="codex", external_session_id=sid(3))
+    confirming.reject(
+        fp(3), provider="codex", external_session_id=sid(3), code="unsafe_state", server=SERVER
+    )
+    assert fp(3) not in confirming.rejections()
+
+
+def test_rescan_forgets_refusals_too(ledger_home: Path) -> None:
+    instance = open_ledger(ledger_home)
+    instance.record(fp(1), provider="codex", external_session_id=sid(1))
+    instance.reject(
+        fp(2), provider="codex", external_session_id=sid(2), code="unsafe_state", server=SERVER
+    )
+    instance.flush()
+    rescan = open_ledger(ledger_home, seed=False)
+    assert rescan.rejections() == {} and rescan.fingerprints() == frozenset()
+    assert open_ledger(ledger_home).rejections() == {}
+
+
+def test_refusals_are_scoped_by_api_origin_and_token(ledger_home: Path) -> None:
+    mine = open_ledger(ledger_home)
+    mine.reject(
+        fp(1), provider="codex", external_session_id=sid(1), code="unsafe_state", server=SERVER
+    )
+    mine.flush()
+    assert open_ledger(ledger_home, token=TOKEN + "x").rejections() == {}
+    assert open_ledger(ledger_home, api="https://other.example").rejections() == {}
+    assert set(open_ledger(ledger_home).rejections()) == {fp(1)}
+
+
+def test_refusal_bounds_keep_the_newest(ledger_home: Path, monkeypatch) -> None:
+    monkeypatch.setattr(ledger, "MAX_REJECTIONS", 3)
+    now = [1_800_000_000.0]
+    instance = UploadLedger(
+        api_url=API, identity=ledger_identity(TOKEN), home=ledger_home, clock=lambda: now[0]
+    )
+    # Three captures of one session: only the newest MAX_REJECTIONS_PER_SESSION stay.
+    for index in range(3):
+        now[0] += 1
+        instance.reject(
+            fp(index),
+            provider="codex",
+            external_session_id=sid(0),
+            code="unsafe_state",
+            server=SERVER,
+        )
+    for index in range(10, 13):
+        now[0] += 1
+        instance.reject(
+            fp(index),
+            provider="codex",
+            external_session_id=sid(index),
+            code="unsafe_state",
+            server=SERVER,
+        )
+    instance.flush()
+    kept = UploadLedger(
+        api_url=API, identity=ledger_identity(TOKEN), home=ledger_home, clock=lambda: now[0]
+    ).rejections()
+    assert set(kept) == {fp(10), fp(11), fp(12)}
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (client_module.FinalizeRejectedError("incomplete_snapshot"), "incomplete_snapshot"),
+        (client_module.FinalizeRejectedError("external_history"), "external_history"),
+        (client_module.FinalizeRejectedError("integrity_mismatch"), None),
+        # The catch-all a server answers for a field it does not know (a newer CLI's
+        # metadata against an older server) is never a content verdict.
+        (client_module.FinalizeRejectedError("invalid_snapshot"), None),
+        (
+            client_module.SessionClientError("request_failed", server_code="invalid_snapshot"),
+            None,
+        ),
+        (
+            client_module.SessionClientError("request_failed", server_code="unsupported_schema"),
+            "unsupported_schema",
+        ),
+        (
+            client_module.SessionClientError("request_failed", server_code="payload_too_large"),
+            "payload_too_large",
+        ),
+        (
+            client_module.SessionClientError("request_failed", server_code="upload_not_found"),
+            None,
+        ),
+        (
+            client_module.SessionClientError("retryable_request", server_code="unsafe_state"),
+            None,
+        ),
+        (client_module.SessionClientError("request_failed"), None),
+        (client_module.SessionClientError("not_authorized", server_code="unsafe_state"), None),
+        # A local verdict (the client's own check, a spool read) is never remembered.
+        (SnapshotError("incomplete_snapshot"), None),
+        (SnapshotError("invalid_snapshot"), None),
+    ],
+)
+def test_only_server_content_verdicts_are_permanent(error, expected) -> None:
+    from neura.sessions.publication import permanent_rejection
+
+    assert permanent_rejection(error) == expected
+
+
+def _bridge_refusing_begin(service, status: int, code: str | None, headers=None) -> Bridge:
+    bridge = Bridge(service, OWNER)
+    handler = bridge.handler
+
+    def refusing(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/v2/uploads"):
+            bridge.calls["begin"] += 1
+            body = {"detail": {"code": code, "message": "refused"}} if code else {}
+            return httpx.Response(status, json=body, headers={WIRE_HEADER: "2", **(headers or {})})
+        return handler(request)
+
+    bridge.handler = refusing  # type: ignore[method-assign]
+    return bridge
+
+
+def test_a_permanent_refusal_is_not_uploaded_again_until_it_changes(
+    store: Store, service, ledger_home: Path
+) -> None:
+    sessions(store, 2)
+    notices: list = []
+    refused = _bridge_refusing_begin(service, 422, "incomplete_snapshot")
+    assert publish(store, refused, open_ledger(ledger_home), notices=notices) == [
+        {"uploaded": 0, "skipped": 0, "failed": 2}
+    ]
+    assert refused.calls["begin"] == 2
+    assert {code for code, *_ in open_ledger(ledger_home).rejections().values()} == {
+        "incomplete_snapshot"
+    }
+    # Next run: the same bytes are a capture gap, with no request at all.
+    quiet = Bridge(service, OWNER)
+    notices = []
+    assert publish(store, quiet, open_ledger(ledger_home), notices=notices) == [
+        {"uploaded": 0, "skipped": 2, "failed": 0}
+    ]
+    # One empty existence check learns the server's admission identity; no upload.
+    assert dict(quiet.calls) == {"exists": 1}
+    gaps = [(notice.provider, notice.code) for notice in notices if hasattr(notice, "code")]
+    assert [gap for gap in gaps if gap[0] != "devin"] == [
+        ("claude", "incomplete_snapshot"),
+        ("claude", "incomplete_snapshot"),
+    ]
+    # A changed session is a new fingerprint: uploaded again.
+    claude(store, sid=sid(1), message={"role": "user", "content": "grown history"})
+    again = Bridge(service, OWNER)
+    assert publish(store, again, open_ledger(ledger_home)) == [
+        {"uploaded": 1, "skipped": 1, "failed": 0}
+    ]
+    assert again.calls["begin"] == 1
+
+
+def test_a_finalize_refusal_is_remembered(store: Store, ledger_home: Path) -> None:
+    from neura.sessions.security import NativeSessionCheck
+
+    class Refusing(NativeSessionCheck):
+        def finish(self) -> None:
+            super().finish()
+            raise SnapshotError("external_history")
+
+    users = AsyncMock()
+    users.get_by_id.side_effect = lambda user_id: SimpleNamespace(
+        id=user_id, is_active=True, role="member", agent_slot=None, deleted_at=None
+    )
+    refusing = EmployeeSessionService(
+        LedgerRepo(),  # type: ignore[arg-type]
+        users,
+        Fernet.generate_key().decode("ascii"),
+        object_store=FakeStore(),  # type: ignore[arg-type]
+        manifest_checker=Refusing,
+    )
+    sessions(store, 1)
+    first = Bridge(refusing, OWNER)
+    assert publish(store, first, open_ledger(ledger_home)) == [
+        {"uploaded": 0, "skipped": 0, "failed": 1}
+    ]
+    assert first.calls["finalize"] >= 1
+    assert [code for code, *_ in open_ledger(ledger_home).rejections().values()] == [
+        "external_history"
+    ]
+    second = Bridge(refusing, OWNER)
+    assert publish(store, second, open_ledger(ledger_home)) == [
+        {"uploaded": 0, "skipped": 1, "failed": 0}
+    ]
+    assert dict(second.calls) == {"exists": 1}
+
+
+@pytest.mark.parametrize(
+    ("status", "code", "headers"),
+    [
+        (503, None, None),
+        (429, "rate_limited", {"Retry-After": "0"}),
+        (429, "upload_quota_exceeded", None),
+        (409, "integrity_mismatch", None),
+        (422, "upload_not_found", None),
+        (401, "unsafe_state", None),
+    ],
+)
+def test_transient_and_non_content_failures_are_retried(
+    store: Store, service, ledger_home: Path, status: int, code, headers, monkeypatch
+) -> None:
+    monkeypatch.setattr(client_module.time, "sleep", lambda _: None)
+    sessions(store, 1)
+    failing = _bridge_refusing_begin(service, status, code, headers)
+    [counters] = publish(store, failing, open_ledger(ledger_home), raise_upgrade_required=False)
+    assert counters["failed"] == 1
+    assert open_ledger(ledger_home).rejections() == {}
+    retry = Bridge(service, OWNER)
+    assert publish(store, retry, open_ledger(ledger_home)) == [
+        {"uploaded": 1, "skipped": 0, "failed": 0}
+    ]
+    assert retry.calls["begin"] == 1
+
+
+def test_an_expired_or_rescanned_refusal_is_uploaded_again(
+    store: Store, service, ledger_home: Path
+) -> None:
+    sessions(store, 1)
+    publish(store, _bridge_refusing_begin(service, 422, "unsafe_state"), open_ledger(ledger_home))
+    rescan = Bridge(service, OWNER)
+    assert publish(store, rescan, open_ledger(ledger_home, seed=False)) == [
+        {"uploaded": 1, "skipped": 0, "failed": 0}
+    ]
+    sessions(store, 1, start=5)
+    publish(store, _bridge_refusing_begin(service, 422, "unsafe_state"), open_ledger(ledger_home))
+    document = json.loads(ledger_file(ledger_home).read_text())
+    for scope in document["scopes"]:
+        for entry in scope["rejected"]:
+            entry["at"] -= ledger.REJECTION_TTL_SECONDS
+    ledger_file(ledger_home).write_text(json.dumps(document))
+    expired = Bridge(service, OWNER)
+    assert publish(store, expired, open_ledger(ledger_home)) == [
+        {"uploaded": 1, "skipped": 0, "failed": 0}
+    ]
+    assert expired.calls["begin"] == 1
+
+
+def test_refused_sessions_never_take_a_capture_slot(
+    store: Store, service, ledger_home: Path, monkeypatch
+) -> None:
+    from neura.sessions.publication import CaptureLimitNotice
+
+    sessions(store, 3)
+    publish(store, _bridge_refusing_begin(service, 422, "unsafe_state"), open_ledger(ledger_home))
+    monkeypatch.setattr("neura.sessions.publication.MAX_CAPTURES_PER_POLL", 3)
+    sessions(store, 2, start=10)
+    notices: list = []
+    bridge = Bridge(service, OWNER)
+    assert publish(store, bridge, open_ledger(ledger_home), notices=notices) == [
+        {"uploaded": 2, "skipped": 3, "failed": 0}
+    ]
+    assert not any(isinstance(notice, CaptureLimitNotice) for notice in notices)
+
+
+def test_a_watcher_does_not_upload_a_refused_session_again(
+    store: Store, service, ledger_home: Path
+) -> None:
+    """In memory too: a watcher without a ledger stops after one refusal."""
+    sessions(store, 1)
+    bridge = _bridge_refusing_begin(service, 422, "missing_dependency")
+    results = publish(store, bridge, None, reuse_signatures=True, polls=3)
+    assert results == [
+        {"uploaded": 0, "skipped": 0, "failed": 1},
+        {"uploaded": 0, "skipped": 1, "failed": 0},
+        {"uploaded": 0, "skipped": 1, "failed": 0},
+    ]
+    assert bridge.calls["begin"] == 1
+
+
+# ---------------------------------------------------------------------------
+# Refusals are bound to the admission identity of the server that issued them
+# ---------------------------------------------------------------------------
+
+
+def test_a_refusal_is_not_honored_once_the_server_identity_changes(
+    store: Store, service, ledger_home: Path
+) -> None:
+    """A deploy or a rollback: the next server may admit what the last one refused."""
+    sessions(store, 1)
+    refused = _bridge_refusing_begin(service, 422, "unsupported_schema")
+    publish(store, refused, open_ledger(ledger_home))
+    [(code, _, server)] = open_ledger(ledger_home).rejections().values()
+    assert (code, server) == ("unsupported_schema", SERVER)
+    redeployed = Bridge(service, OWNER, admission="7a" * 16)
+    assert publish(store, redeployed, open_ledger(ledger_home)) == [
+        {"uploaded": 1, "skipped": 0, "failed": 0}
+    ]
+    assert redeployed.calls["begin"] == 1
+    assert open_ledger(ledger_home).rejections() == {}  # confirmed: the refusal is void
+
+
+def test_a_refusal_is_not_honored_when_the_server_names_no_identity(
+    store: Store, service, ledger_home: Path
+) -> None:
+    """A rollback to a server built before admission identities: no stored verdict."""
+    sessions(store, 1)
+    publish(store, _bridge_refusing_begin(service, 422, "unsafe_state"), open_ledger(ledger_home))
+    assert len(open_ledger(ledger_home).rejections()) == 1
+    older = Bridge(service, OWNER, admission=None)
+    assert publish(store, older, open_ledger(ledger_home)) == [
+        {"uploaded": 1, "skipped": 0, "failed": 0}
+    ]
+
+
+@pytest.mark.parametrize("code", ["incomplete_snapshot", "invalid_snapshot"])
+def test_an_older_servers_refusal_is_never_remembered(
+    store: Store, service, ledger_home: Path, code: str
+) -> None:
+    """Version skew: a server without an admission identity (one built before this
+    CLI) refuses what it does not understand. Not remembered, so the upgraded server
+    gets the capture on the next run."""
+    sessions(store, 1)
+    old = _bridge_refusing_begin(service, 422, code)
+    old.admission = None
+    assert publish(store, old, open_ledger(ledger_home)) == [
+        {"uploaded": 0, "skipped": 0, "failed": 1}
+    ]
+    assert open_ledger(ledger_home).rejections() == {}
+    upgraded = Bridge(service, OWNER)
+    assert publish(store, upgraded, open_ledger(ledger_home)) == [
+        {"uploaded": 1, "skipped": 0, "failed": 0}
+    ]
+
+
+def test_invalid_snapshot_from_a_current_server_is_not_remembered(
+    store: Store, service, ledger_home: Path
+) -> None:
+    sessions(store, 1)
+    publish(
+        store, _bridge_refusing_begin(service, 422, "invalid_snapshot"), open_ledger(ledger_home)
+    )
+    assert open_ledger(ledger_home).rejections() == {}
+
+
+def test_a_watcher_reuses_the_learned_identity_within_the_refresh_window(
+    store: Store, service, ledger_home: Path, monkeypatch
+) -> None:
+    sessions(store, 1)
+    publish(store, _bridge_refusing_begin(service, 422, "unsafe_state"), open_ledger(ledger_home))
+    watcher = Bridge(service, OWNER)
+    assert (
+        publish(store, watcher, open_ledger(ledger_home), reuse_signatures=True, polls=3)
+        == [{"uploaded": 0, "skipped": 1, "failed": 0}] * 3
+    )
+    assert dict(watcher.calls) == {"exists": 1}
+    monkeypatch.setattr("neura.sessions.publication.ADMISSION_REFRESH_SECONDS", 0.0)
+    asking = Bridge(service, OWNER)
+    publish(store, asking, open_ledger(ledger_home), reuse_signatures=True, polls=2)
+    assert dict(asking.calls) == {"exists": 2}
+
+
+def test_a_stored_refusal_needs_a_well_formed_server_identity(ledger_home: Path) -> None:
+    instance = open_ledger(ledger_home)
+    for server in ("", "5E" * 16, "5e" * 15, "5e" * 17, None):
+        instance.reject(
+            fp(1),
+            provider="codex",
+            external_session_id=sid(1),
+            code="unsafe_state",
+            server=server,  # type: ignore[arg-type]
+        )
+    assert instance.rejections() == {}
+    instance.reject(
+        fp(1), provider="codex", external_session_id=sid(1), code="unsafe_state", server=SERVER
+    )
+    instance.flush()
+    document = json.loads(ledger_file(ledger_home).read_text())
+    assert document["rejections_version"] == 2
+    # An entry without a server identity (the previous section version) is dropped.
+    del document["scopes"][0]["rejected"][0]["server"]
+    ledger_file(ledger_home).write_text(json.dumps(document))
+    assert open_ledger(ledger_home).rejections() == {}
+    document["rejections_version"] = 1
+    ledger_file(ledger_home).write_text(json.dumps(document))
+    assert open_ledger(ledger_home).rejections() == {}
+
+
+def test_the_rejection_lifetime_is_a_day_and_invalid_snapshot_is_not_permanent() -> None:
+    assert ledger.REJECTION_TTL_SECONDS == 24 * 3600
+    assert "invalid_snapshot" not in ledger.PERMANENT_REJECTION_CODES
+
+
+# ---------------------------------------------------------------------------
+# Round 2: a finalize verdict is the worker's, not the reporting API's
+# ---------------------------------------------------------------------------
+
+
+def _refusing_finalize_service():
+    from neura.sessions.security import NativeSessionCheck
+
+    class Refusing(NativeSessionCheck):
+        def finish(self) -> None:
+            super().finish()
+            raise SnapshotError("external_history")
+
+    users = AsyncMock()
+    users.get_by_id.side_effect = lambda user_id: SimpleNamespace(
+        id=user_id, is_active=True, role="member", agent_slot=None, deleted_at=None
+    )
+    return EmployeeSessionService(
+        LedgerRepo(),  # type: ignore[arg-type]
+        users,
+        Fernet.generate_key().decode("ascii"),
+        object_store=FakeStore(),  # type: ignore[arg-type]
+        manifest_checker=Refusing,
+    )
+
+
+def test_a_finalize_verdict_is_remembered_under_the_workers_identity(
+    store: Store, ledger_home: Path, monkeypatch
+) -> None:
+    """API-then-worker deploy: an old worker refuses, the new API reports it under its
+    own header identity. The refusal is stored under the worker's identity (from the
+    failed finalize payload), so it is not honored once the worker's build differs
+    from the API's, and honored when they agree."""
+    old_worker = "0d" * 16
+    monkeypatch.setattr("neura.sessions.service.admission_identity", lambda: old_worker)
+    refusing = _refusing_finalize_service()
+    sessions(store, 1)
+    new_api = Bridge(refusing, OWNER, admission="ae" * 16)
+    assert publish(store, new_api, open_ledger(ledger_home)) == [
+        {"uploaded": 0, "skipped": 0, "failed": 1}
+    ]
+    [(code, _, server)] = open_ledger(ledger_home).rejections().values()
+    assert (code, server) == ("external_history", old_worker)  # never the header's
+    # Worker updated (now the API's build): the old worker's verdict is not honored.
+    monkeypatch.setattr("neura.sessions.service.admission_identity", lambda: "ae" * 16)
+    updated = Bridge(_refusing_finalize_service(), OWNER, admission="ae" * 16)
+    publish(store, updated, open_ledger(ledger_home))
+    assert updated.calls["begin"] == 1
+    # The new worker's verdict agrees with the API's identity: honored next run.
+    quiet = Bridge(_refusing_finalize_service(), OWNER, admission="ae" * 16)
+    assert publish(store, quiet, open_ledger(ledger_home)) == [
+        {"uploaded": 0, "skipped": 1, "failed": 0}
+    ]
+    assert quiet.calls["begin"] == 0
+
+
+def test_a_finalize_verdict_without_a_worker_identity_is_not_remembered(
+    store: Store, ledger_home: Path, monkeypatch
+) -> None:
+    """An older worker records no identity: the failed payload names none."""
+    from neura.sessions.repository import FinalizeState
+
+    real = FinalizeState.__init__
+
+    def unnamed(self, *args, **kwargs):
+        real(self, *args, **{**kwargs, "admission": None})
+
+    monkeypatch.setattr(FinalizeState, "__init__", unnamed)
+    sessions(store, 1)
+    publish(store, Bridge(_refusing_finalize_service(), OWNER), open_ledger(ledger_home))
+    assert open_ledger(ledger_home).rejections() == {}
+
+
+def test_a_server_without_an_identity_is_asked_once_then_refusals_are_dropped(
+    store: Store, service, ledger_home: Path, monkeypatch
+) -> None:
+    """Round 2: refusals can never be honored by a server that names no identity, so
+    a watcher drops them after one check instead of asking every poll."""
+    sessions(store, 2)
+    publish(store, _bridge_refusing_begin(service, 422, "unsafe_state"), open_ledger(ledger_home))
+    assert len(open_ledger(ledger_home).rejections()) == 2
+    monkeypatch.setattr("neura.sessions.publication.ADMISSION_REFRESH_SECONDS", 0.0)
+    older = Bridge(service, OWNER, admission=None)
+    results = publish(
+        store,
+        older,
+        open_ledger(ledger_home),
+        reuse_signatures=True,
+        polls=3,
+        check_existing=False,  # only the identity check asks the existence route
+    )
+    assert results[0] == {"uploaded": 2, "skipped": 0, "failed": 0}
+    assert older.calls["exists"] == 1  # never again, even with no refresh window
+
+
+def test_a_failed_identity_check_is_not_repeated_within_the_window(
+    store: Store, service, ledger_home: Path
+) -> None:
+    """Round 2: the check runs at most once per ADMISSION_REFRESH_SECONDS whatever its
+    outcome, so a short --interval never hammers the existence route."""
+    sessions(store, 1)
+    publish(store, _bridge_refusing_begin(service, 422, "unsafe_state"), open_ledger(ledger_home))
+    flaky = Bridge(service, OWNER)
+    handler = flaky.handler
+
+    def no_answer(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/v2/uploads/exists"):
+            flaky.calls["exists"] += 1
+            raise httpx.ConnectError("synthetic outage")
+        return handler(request)
+
+    flaky.handler = no_answer  # type: ignore[method-assign]
+    publish(
+        store,
+        flaky,
+        open_ledger(ledger_home),
+        reuse_signatures=True,
+        polls=3,
+        raise_upgrade_required=False,
+        check_existing=False,
+    )
+    assert flaky.calls["exists"] == 1

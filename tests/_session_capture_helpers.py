@@ -239,3 +239,20 @@ def grok(store: Store, *, checkpoint: bool = False, format_version: int = 1) -> 
         ],
     )
     return summary
+
+
+def skip_provider_preflight(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Publisher captures without the provider half of the preflight.
+
+    Synthetic stores are not real provider histories (one record, no assistant turn),
+    so the server's provider check would refuse them. Capture keeps its security
+    admission in the same pass; the preflight itself is covered in
+    tests/test_native_session_preflight.py.
+    """
+    import neura.sessions.providers as providers
+    from neura.sessions.security import NativeSessionCheck
+
+    def security_only(metadata, paths, *, claude_home=None, declare=None):
+        return NativeSessionCheck(metadata, paths, claude_home=claude_home)
+
+    monkeypatch.setattr(providers, "CaptureSessionCheck", security_only)

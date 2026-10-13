@@ -39,6 +39,19 @@ FILE_HISTORY_LABEL = "FILE HISTORY"
 DYNAMIC_TOOLS_LABEL = "DYNAMIC TOOLS"
 MCP_ATTACHMENTS_LABEL = "ATTACHMENTS"
 MCP_RESOURCES_LABEL = "MCP RESOURCES"
+INTERRUPTED_TOOL_CALLS_LABEL = "INTERRUPTED TOOL CALLS"
+SUBAGENT_LABEL = "SUB-AGENT"
+# Kinds of a native child session: the same names as the telemetry session graph
+# (neura.telemetry.chat_network.SessionKind, minus "human_root"), so both surfaces agree.
+# The employee CLI bundle does not ship telemetry; a test pins the two lists together.
+ChildKind = Literal["spawned_subagent", "workflow_run", "workflow_agent"]
+CHILD_KINDS: tuple[str, ...] = ("spawned_subagent", "workflow_run", "workflow_agent")
+# A sub-agent label as the source recorded it, in Codex's own nickname shape: a name
+# from its nickname list, or the same name with Codex's reuse suffix (openai/codex
+# rust-v0.161.0 core/src/agent/registry.rs format_agent_nickname: "Newton the 2nd"),
+# or a sub-agent kind (``review``, ``guardian``). Anything else is not carried (the
+# derivation yields None): it is sender-controlled text shown to recipients.
+SUBAGENT_ROLE_PATTERN = r"^[A-Za-z0-9_-]{1,64}(?: the [0-9]{1,6}(?:st|nd|rd|th))?$"
 # Distinct out-of-workspace Claude paths counted per class; a count at the cap means
 # "at least this many" (bounded memory for hostile input, still order-independent).
 MAX_OUT_OF_WORKSPACE_PATHS = 10_000
@@ -310,6 +323,28 @@ class OutOfWorkspaceFileHistory(WireModel):
         return self
 
 
+class ParentSession(WireModel):
+    """The session a Codex sub-agent thread belongs to, as its own rollout records it.
+
+    Codex writes every sub-agent (``thread_spawn`` children, ``review``, ``guardian``
+    and other sub-agent kinds) as its own rollout whose ``session_meta.source`` is a
+    ``SubAgent`` and names the parent thread (``thread_spawn.parent_thread_id``, else
+    ``parent_thread_id``; openai/codex rust-v0.161.0 protocol SessionSource /
+    SubAgentSource). Such a snapshot is uploaded, but shown only inside its parent
+    session, never on its own (founder decision, 2026-10-12). The provider check
+    recomputes this from row 0 and requires exactly it when declared; the server
+    derives it from the bytes itself, whatever the client declared, so a client can
+    never attach a session to (or hide it under) a parent its bytes do not name.
+    """
+
+    session_id: str = Field(
+        pattern=r"^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$"
+    )
+    kind: Literal["spawned_subagent"]
+    role: str | None = Field(default=None, pattern=SUBAGENT_ROLE_PATTERN)
+    depth: int | None = Field(default=None, strict=True, ge=0, le=2**31 - 1)
+
+
 class SourceOnlyDependencies(WireModel):
     """Codex rollout state that only the source machine's own clients could serve.
 
@@ -361,6 +396,9 @@ class SnapshotMetadata(WireModel):
     # rollout references, bound when any is recorded (unset otherwise, so identities
     # are unchanged).
     source_only_dependencies: SourceOnlyDependencies | None = Field(default=None, exclude_if=_unset)
+    # Codex only: the parent session a sub-agent thread's rollout names, bound when it
+    # names one (unset otherwise, so every other session keeps its identity).
+    parent_session: ParentSession | None = Field(default=None, exclude_if=_unset)
     complete: bool = Field(strict=True)
     gaps: tuple[ShortText, ...] = Field(default=(), max_length=32)
     schema_version: Literal[1] = 1
@@ -392,6 +430,7 @@ class SnapshotMetadata(WireModel):
                 or self.tool_grants is not None
                 or self.out_of_workspace_file_history is not None
                 or self.source_only_dependencies is not None
+                or self.parent_session is not None
             ):
                 raise ValueError("hosted snapshots carry no native workspace state")
         elif (self.git is None) == (self.workspace is None):
@@ -404,6 +443,8 @@ class SnapshotMetadata(WireModel):
             raise ValueError("only Claude records file history")
         if self.source_only_dependencies is not None and self.provider != "codex":
             raise ValueError("only Codex records source-only dependencies")
+        if self.parent_session is not None and self.provider != "codex":
+            raise ValueError("only Codex records a parent session in metadata")
         return self
 
     @property
@@ -436,6 +477,20 @@ class SnapshotMetadata(WireModel):
             labels.append(_file_history_label(self.out_of_workspace_file_history))
         if self.source_only_dependencies is not None:
             labels.extend(_source_only_labels(self.source_only_dependencies))
+        if self.parent_session is not None:
+            parent = self.parent_session
+            role = f' (source-recorded nickname: "{parent.role}")' if parent.role else ""
+            labels.append(
+                f"{SUBAGENT_LABEL}: this Codex thread is a sub-agent{role} of session "
+                f"{parent.session_id}, listed only inside that session. Continued on its "
+                "own, it is not reconnected to that parent."
+            )
+        if self.provider == "codex":
+            # Bound by the provider check to the exact recomputed text (see
+            # interrupted_tool_calls_gap), so it is shown as a label, not a raw gap.
+            labels.extend(
+                gap for gap in self.gaps if gap.startswith(f"{INTERRUPTED_TOOL_CALLS_LABEL}:")
+            )
         return tuple(labels)
 
 
@@ -444,6 +499,28 @@ def _count(value: int, singular: str, plural: str) -> str:
     if value >= MAX_SOURCE_ONLY_REFERENCES:
         return f"at least {value} {plural}"
     return f"{value} {singular if value == 1 else plural}"
+
+
+def interrupted_tool_calls_gap(count: int) -> str:
+    """The ``gaps`` entry a Codex snapshot carries when its rollout records tool calls
+    without a result (the source session stopped mid-call).
+
+    Codex itself writes this shape (a call is persisted when the model emits it, its
+    output only when the tool finishes; a killed process or an interrupt slower than
+    100 ms leaves none) and resumes or forks it: before every model request it inserts
+    an ``aborted`` output after each call that has none (openai/codex rust-v0.161.0
+    core/src/context_manager/normalize.rs ``ensure_call_outputs_present``). Carried in
+    ``gaps`` (wire 2 already has it, so no wire change and unchanged identities for
+    every other session); the provider check recomputes the count and requires exactly
+    this text. A count at the cap means at least that many.
+    """
+    calls = _count(min(count, MAX_SOURCE_ONLY_REFERENCES), "tool call", "tool calls")
+    return (
+        f"{INTERRUPTED_TOOL_CALLS_LABEL}: the source history had no recorded output for "
+        f"{calls} when it was captured (the session may have stopped mid-call, or the "
+        'call may still have been running); Codex answers each with "aborted" when the '
+        "session continues."
+    )
 
 
 def _source_only_labels(dependencies: SourceOnlyDependencies) -> list[str]:

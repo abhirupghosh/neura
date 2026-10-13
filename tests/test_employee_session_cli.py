@@ -73,6 +73,7 @@ def publisher_for_snapshot(api, snapshot, *, retry_sleep=None):
     class CaptureState:
         def __init__(self):
             self._acknowledged = set()
+            self._rejected = {}
 
         def _scan(self, *, on_gap):
             return Scan(self)
@@ -1375,6 +1376,7 @@ async def test_official_mcp_transport_has_only_own_bearer_and_verified_origin(
     assert options["headers"] == {
         "Authorization": f"Bearer {FIXTURE_TOKEN}",
         "Neura-Session-Wire": "2",
+        "Neura-Session-Features": "child-sessions-1",
     }
     assert options["verify"] and not options["follow_redirects"] and not options["trust_env"]
     rpc.initialize.assert_awaited_once()
@@ -1797,3 +1799,58 @@ def test_show_pull_and_confirmation_label_codex_source_only_dependencies(
     cli._confirm(argparse.Namespace(yes=False), codex_sources)
     assert prompts[0].index("DYNAMIC TOOLS") < prompts[0].index("ATTACHMENTS")
     assert prompts[0].rstrip().endswith("Type yes:")
+
+
+@pytest.mark.parametrize("command", ["continue", "pull"])
+def test_only_continue_pulls_sub_agents_and_says_how_many_first(
+    command: str,
+    snapshot: SessionSnapshot,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture,
+) -> None:
+    """Round 2: plain pull never makes unchosen audited pulls; continue prints the
+    count before pulling, then each restored thread's own labels."""
+    api = Mock()
+    api.__enter__ = Mock(return_value=api)
+    api.__exit__ = Mock(return_value=None)
+    api.show_session.return_value = record_for(snapshot)
+    api.pull_snapshot.return_value = snapshot
+    monkeypatch.setattr(cli, "SessionClient", Mock(return_value=api))
+    monkeypatch.setattr(sys, "stdin", _TTY())
+    order: list[str] = []
+    discover = Mock(side_effect=lambda *_: order.append("discover") or ["r1", "r2"])
+
+    def pulls(client, records):
+        order.append(capsys.readouterr().err)
+        return ["s1"], 1
+
+    monkeypatch.setattr(cli, "_discover_subagents", discover)
+    monkeypatch.setattr(cli, "_pull_subagents", pulls)
+    plan = SimpleNamespace(
+        mode="fork",
+        cwd="/fixture/new",
+        env={},
+        argv=(),
+        warnings=(
+            "Sub-agent threads: 1 restored beside this session ...",
+            "Sub-agent thread 22222222-2222-4222-8222-222222222222: TOOL GRANTS: Bash(x)",
+            "unrelated warning",
+        ),
+    )
+    prepare = Mock(return_value=plan)
+    monkeypatch.setattr(cli, "_prepare_local", prepare)
+    monkeypatch.setattr(cli, "_launch", Mock())
+    monkeypatch.setattr(cli, "filtered_path_count", Mock(return_value=0))
+    monkeypatch.setattr(cli, "raw_checkout_path_count", Mock(return_value=0))
+    monkeypatch.setattr(cli, "_confirm", Mock(side_effect=client.SessionClientError("x")))
+    argv = ["sessions", command, RID, "--repo", "/fixture/repo", "--workspace", "/fixture/new"]
+    cli.run_sessions_command(parser().parse_args(argv))
+    err = capsys.readouterr().err
+    if command == "pull":
+        discover.assert_not_called()
+        assert prepare.call_args.args[2] == []
+        return
+    assert order[0] == "discover" and "pulling 2 snapshot(s)" in order[1]
+    assert prepare.call_args.args[2] == ["s1"]
+    assert "Sub-agent threads: 1 could not be pulled" in err
+    assert "TOOL GRANTS: Bash(x)" in err and "unrelated warning" not in err
