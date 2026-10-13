@@ -161,16 +161,18 @@ def classify_session(
     messages: Iterable[tuple[str, Mapping[str, Any]]],
 ) -> SessionClass:
     """Classify a session from its identity fields and its ``(text, payload)`` user lines."""
+    msgs = list(messages)
+    first = next((t for t, _ in msgs if t), None)
+    # Before the kind: a Codex guardian review is stored as a spawned session
+    # (Codex starts it), and it stays a guardian review here.
+    if first and first.lstrip().lower().startswith(GUARDIAN_PREFIX):
+        return "guardian_review"
     if kind == "spawned_subagent":
         return "subagent_session"
     if originator in AUTOMATED_ORIGINATORS:
         return "headless_agent"
-    msgs = list(messages)
     if tool == "grok" and not any(GROK_HUMAN_MARKER in (t or "").lower() for t, _ in msgs):
         return "grok_agent"
     if msgs and all(p.get("agentId") or p.get("isSidechain") for _, p in msgs):
         return "claude_subagent_transcript"
-    first = next((t for t, _ in msgs if t), None)
-    if first and first.lstrip().lower().startswith(GUARDIAN_PREFIX):
-        return "guardian_review"
     return "interactive"

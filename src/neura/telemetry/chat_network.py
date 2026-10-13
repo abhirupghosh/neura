@@ -224,25 +224,46 @@ def parent_id_from_payload(
         return found, "parent_session_id"
     if payload.get("isSidechain") and (found := _ok(payload.get("sessionId"))):
         return found, "claude.isSidechain"
-    if text:
-        match = _SOURCE_THREAD_RE.search(text)
-        if match and (found := _ok(match.group(1))):
-            return found, "source_thread_id"
     source = inner.get("source") or payload.get("source")
     if isinstance(source, str) and source.startswith("{"):
         try:
-            parsed = json.loads(source)
+            source = json.loads(source)
         except json.JSONDecodeError:
-            parsed = None
-        if isinstance(parsed, dict):
-            sub = parsed.get("subagent")
-            spawn = sub if isinstance(sub, dict) else {}
-            thread_spawn = spawn.get("thread_spawn") if isinstance(spawn, dict) else None
-            if isinstance(thread_spawn, dict) and (
-                found := _ok(thread_spawn.get("parent_thread_id"))
-            ):
-                return found, "threads.source.thread_spawn"
+            source = None
+    if isinstance(source, dict):
+        sub = source.get("subagent")
+        spawn = sub if isinstance(sub, dict) else {}
+        thread_spawn = spawn.get("thread_spawn")
+        if isinstance(thread_spawn, dict) and (found := _ok(thread_spawn.get("parent_thread_id"))):
+            return found, "threads.source.thread_spawn"
+    # Free text is the weakest evidence there is: a ``<source_thread_id>``
+    # in a prompt can be a quoted fixture or a teammate's thread pasted in,
+    # so it is only ever read off a non-assistant line, and the link it
+    # makes is recorded as text (:data:`TEXT_PARENT_VIAS`): never a parent
+    # the transcript lists fold a session under.
+    if text and not _is_assistant_payload(payload):
+        match = _SOURCE_THREAD_RE.search(text)
+        if match and (found := _ok(match.group(1))):
+            return found, "source_thread_id"
     return None, ""
+
+
+#: Parent links that do not make a session a child: a ``<source_thread_id>``
+#: read from free text, and a Codex user fork (``forked_from_id``), which is a
+#: person continuing a conversation, not an agent launching one. The link is
+#: kept (``parent_external_id`` / ``parent_via``, and as an edge) for search
+#: families and Codex copy detection; the transcript lists and the session
+#: tree ignore it (:mod:`neura.telemetry.session_lineage`).
+TEXT_PARENT_VIAS: frozenset[str] = frozenset({"source_thread_id", "session_meta.forked_from_id"})
+
+
+def is_lineage_via(via: str | None) -> bool:
+    """A parent link that makes a session its parent's child.
+
+    ``None`` (a link stored before provenance was recorded, with no edge to
+    recover it from) counts as one: that was the only reading there was.
+    """
+    return via not in TEXT_PARENT_VIAS
 
 
 _KIND_RANK: dict[SessionKind, int] = {
@@ -312,6 +333,28 @@ def is_workflow_journal_line(payload: dict[str, Any]) -> bool:
     return not any(k in payload for k in _TRANSCRIPT_LINE_KEYS)
 
 
+def codex_agent_source(payload: dict[str, Any]) -> bool:
+    """A Codex ``session_meta.source`` naming an agent, not a person, as the starter.
+
+    Codex writes a string for a person's session (``cli``, ``vscode``,
+    ``exec``) and an object for one Codex itself started: ``{"subagent":
+    {"thread_spawn": ...}}`` / ``{"subagent": "review"}`` / ``{"subagent":
+    "compact"}`` / ``{"subagent": {"other": "guardian"}}``, and
+    ``{"internal": "guardian"}`` / ``{"internal": "memory_consolidation"}``.
+    Only a ``session_meta`` line carries it.
+    """
+    if payload.get("type") not in (None, "session_meta"):
+        return False
+    inner = inner_payload(payload)
+    source = inner.get("source")
+    if isinstance(source, str) and source.startswith("{"):
+        try:
+            source = json.loads(source)
+        except json.JSONDecodeError:
+            return False
+    return isinstance(source, dict) and bool({"subagent", "internal"} & set(source))
+
+
 def session_kind_from_payload(payload: dict[str, Any]) -> SessionKind:
     """Session-level kind only. Per-line ``isSidechain`` / ``agentId`` on a
     parent transcript must not re-kind the whole session.
@@ -339,7 +382,9 @@ def session_kind_from_payload(payload: dict[str, Any]) -> SessionKind:
     if str(payload.get("id") or inner.get("id") or "").startswith("wf_"):
         return "workflow_run"
     # Sidecar shapes — both parent and child ids, or Codex thread_source.
-    if thread_source == "subagent":
+    if thread_source in ("subagent", "guardian_review"):
+        return "spawned_subagent"
+    if codex_agent_source(payload):
         return "spawned_subagent"
     if payload.get("parentAgentId") and payload.get("agentType"):
         return "spawned_subagent"
@@ -832,6 +877,8 @@ def session_identity_from_payloads(
     ident: dict[str, Any] = {
         "family_id": None,
         "parent_external_id": None,
+        # How the parent was read (``parent_id_from_payload``'s ``via``).
+        "parent_via": None,
         "kind": session_kind_from_external_id(tool, atomic_id),
         "nick": None,
         "agent_path": None,
@@ -853,9 +900,13 @@ def session_identity_from_payloads(
         ident["kind"] = stronger_kind(ident["kind"], session_kind_from_payload(payload))
         if ident["family_id"] is None:
             ident["family_id"] = family_id_from_payload(payload, atomic_id)
-        if ident["parent_external_id"] is None:
-            parent, _via = parent_id_from_payload(payload, atomic_id)
-            ident["parent_external_id"] = parent
+        # First parent wins, except that a structural link (a vendor's own
+        # parent field) replaces a text or fork one met earlier in the batch.
+        if ident["parent_external_id"] is None or not is_lineage_via(ident["parent_via"]):
+            parent, via = parent_id_from_payload(payload, atomic_id)
+            if parent and (ident["parent_external_id"] is None or is_lineage_via(via)):
+                ident["parent_external_id"] = parent
+                ident["parent_via"] = via
         if ident["nick"] is None:
             ident["nick"] = nick_from_payload(payload)
         if ident["agent_path"] is None:

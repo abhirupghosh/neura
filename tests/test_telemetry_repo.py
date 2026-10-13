@@ -64,8 +64,6 @@ from neura.db.repositories.telemetry_repo import (
     TelemetryEventRepository,
     TelemetrySessionRepository,
     _decode_event_row,
-    _roll_up_children_clause,
-    unattributed_clause,
 )
 from neura.telemetry.chat_network import session_identity_from_payloads
 from neura.telemetry.repo_catalog import (
@@ -74,6 +72,7 @@ from neura.telemetry.repo_catalog import (
     is_canonical_sql,
     matches_repo_sql,
 )
+from neura.telemetry.session_lineage import is_top_level_sql, launched_sql, lineage_parent_sql
 
 
 def _resolve_test_dsn() -> str | None:
@@ -150,7 +149,8 @@ CREATE TABLE IF NOT EXISTS public.telemetry_sessions (
     branch                TEXT,
     base_commit           TEXT,
     created_at            TIMESTAMPTZ NOT NULL DEFAULT now(),
-    CONSTRAINT ck_telemetry_sessions_tool CHECK (tool IN ('claude', 'codex')),
+    CONSTRAINT ck_telemetry_sessions_tool
+        CHECK (tool IN ('claude', 'codex', 'grok', 'cursor', 'devin')),
     CONSTRAINT uq_telemetry_sessions_user_tool_external
         UNIQUE (user_id, tool, external_session_id)
 );
@@ -213,6 +213,37 @@ ALTER TABLE public.telemetry_sessions
 
 CREATE INDEX IF NOT EXISTS ix_telemetry_sessions_parent
     ON public.telemetry_sessions (user_id, tool, parent_external_id);
+
+CREATE TABLE IF NOT EXISTS public.telemetry_session_edges (
+    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id         VARCHAR(36) NOT NULL,
+    tool            TEXT NOT NULL,
+    src_external_id TEXT NOT NULL,
+    dst_external_id TEXT NOT NULL,
+    rel             TEXT NOT NULL,
+    via             TEXT,
+    label           TEXT,
+    occurred_at     TIMESTAMPTZ,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT uq_telemetry_session_edges_link
+        UNIQUE (user_id, tool, src_external_id, dst_external_id, rel)
+);
+
+-- 029_workflow_run_kind (the audit table the lineage sweep records its
+-- Codex kind corrections in)
+CREATE TABLE IF NOT EXISTS public.telemetry_session_kind_corrections (
+    session_id    UUID NOT NULL,
+    reason        TEXT NOT NULL,
+    previous_kind TEXT,
+    new_kind      TEXT NOT NULL,
+    corrected_at  TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT pk_telemetry_session_kind_corrections PRIMARY KEY (session_id, reason)
+);
+
+-- 031_session_lineage (two nullable columns, nothing else)
+ALTER TABLE public.telemetry_sessions
+    ADD COLUMN IF NOT EXISTS parent_via      TEXT,
+    ADD COLUMN IF NOT EXISTS lineage_root_id UUID;
 
 -- 011_knowledge_touch_and_session_repos
 CREATE TABLE IF NOT EXISTS public.telemetry_session_repos (
@@ -344,6 +375,7 @@ _OPTIONAL_TABLES = (
     "public.telemetry_fact_events",
     "public.telemetry_fact_sessions",
     "public.telemetry_fact_knowledge_touch",
+    "public.telemetry_session_edges",
 )
 
 
@@ -486,6 +518,29 @@ async def repos(
         TelemetrySessionRepository(adapter),  # type: ignore[arg-type]
         TelemetryEventRepository(adapter),  # type: ignore[arg-type]
     )
+
+
+async def _reroot(pool: asyncpg.Pool, sessions: TelemetrySessionRepository) -> None:
+    """Refresh every session's materialized root, as ingest does per batch."""
+    ids = [str(r["id"]) for r in await pool.fetch("SELECT id FROM public.telemetry_sessions")]
+    await sessions.refresh_lineage_roots(ids)
+
+
+def _reroot_before_reads(pool: asyncpg.Pool, sessions: TelemetrySessionRepository) -> None:
+    """Make the read methods refresh roots first: the seeded rows are 'ingested'.
+
+    These tests seed with ``upsert``, which does not re-root (ingest calls
+    ``refresh_lineage_roots`` after its upserts). The incremental refresh is
+    tested on its own in ``TestLineageRootsAgainstPostgres``.
+    """
+    for name in ("list_for_user", "list_repos_for_user", "count_for_user", "list_children"):
+        original = getattr(sessions, name)
+
+        async def wrapped(*args: Any, _original: Any = original, **kwargs: Any) -> Any:
+            await _reroot(pool, sessions)
+            return await _original(*args, **kwargs)
+
+        setattr(sessions, name, wrapped)
 
 
 async def _seed_user(pool: asyncpg.Pool) -> str:
@@ -742,6 +797,18 @@ class TestSessionListRollUpAgainstPostgres:
     """
 
     @pytest_asyncio.fixture(autouse=True)
+    async def _rerooting(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        _reroot_before_reads(pool, repos[1])
+
+    @pytest_asyncio.fixture(autouse=True)
     async def _fact_table(self, pool: asyncpg.Pool) -> AsyncIterator[None]:
         """Create the projected fact columns for this class, then drop them.
 
@@ -821,7 +888,7 @@ class TestSessionListRollUpAgainstPostgres:
         assert row["stuck_loop_detected"] is False
         assert row["child_count"] == 1
 
-    async def test_roll_up_keeps_an_orphan_and_drops_a_listed_child(
+    async def test_roll_up_lists_roots_and_moves_an_orphan_to_its_own_view(
         self,
         pool: asyncpg.Pool,
         repos: tuple[
@@ -843,7 +910,7 @@ class TestSessionListRollUpAgainstPostgres:
             last_event_at=t0,
             identity={"parent_external_id": "p1"},
         )
-        # Parent was never ingested → the child is a root in practice.
+        # Parent was never ingested: no page can host this agent run.
         await sessions.upsert(
             user_id=user_id,
             tool="claude",
@@ -853,10 +920,23 @@ class TestSessionListRollUpAgainstPostgres:
         )
 
         rows = await sessions.list_for_user(user_id=user_id, roll_up_children=True)
+        orphans = await sessions.list_for_user(user_id=user_id, roll_up_children=True, orphans=True)
+        flat = await sessions.list_for_user(user_id=user_id)
 
-        assert sorted(r["external_session_id"] for r in rows) == ["orphan", "p1"]
+        assert [r["external_session_id"] for r in rows] == ["p1"]
+        assert [r["external_session_id"] for r in orphans] == ["orphan"]
+        # Nothing silently disappears: every session is in exactly one of the
+        # two views or on its parent's page.
+        assert sorted(r["external_session_id"] for r in flat) == ["c1", "orphan", "p1"]
+        by_ext = {r["external_session_id"]: r for r in flat}
+        assert by_ext["c1"]["parent_listed"] is True
+        assert by_ext["orphan"]["parent_listed"] is False
+        assert by_ext["p1"]["parent_listed"] is False
+        # The rail count promises exactly the list the toggle opens.
+        assert await sessions.count_for_user(user_id=user_id, orphans=True) == len(orphans) == 1
+        assert await sessions.count_for_user(user_id=user_id) == len(rows) == 1
 
-    async def test_errored_child_of_a_clean_parent_survives_the_roll_up(
+    async def test_errored_child_surfaces_its_clean_parent(
         self,
         pool: asyncpg.Pool,
         repos: tuple[
@@ -865,13 +945,12 @@ class TestSessionListRollUpAgainstPostgres:
             TelemetryEventRepository,
         ],
     ) -> None:
-        """The bug: the session was in neither the list nor any disclosure.
+        """A root whose only match is a child is listed, the child is not.
 
         A spawned subagent with hook blocks under a human parent with none.
-        Under "Has errors" the child was dropped because its parent *existed*,
-        and the parent was dropped because it fails the filter — so the page
-        said "Nothing matches these filters" while an errored session sat
-        right there.
+        The list used to answer "Has errors" with the child as a top-level
+        row; the child belongs to the parent's page, so the parent is the
+        row that matches.
         """
         _devices, sessions, _events = repos
         user_id = await _seed_user(pool)
@@ -888,15 +967,19 @@ class TestSessionListRollUpAgainstPostgres:
         )
         await self._fact(pool, parent["id"], hook_blocks=0)
         await self._fact(pool, child["id"], hook_blocks=3)
+        # A clean family must not match.
+        await sessions.upsert(
+            user_id=user_id, tool="claude", external_session_id="clean", last_event_at=t0
+        )
 
         rows = await sessions.list_for_user(user_id=user_id, roll_up_children=True, has_errors=True)
 
-        assert [r["external_session_id"] for r in rows] == ["c1"]
-        # And with the filter off, the child folds back under its parent.
-        rolled = await sessions.list_for_user(user_id=user_id, roll_up_children=True)
-        assert [r["external_session_id"] for r in rolled] == ["p1"]
+        assert [r["external_session_id"] for r in rows] == ["p1"]
+        # The flat opt-out still answers per session.
+        flat = await sessions.list_for_user(user_id=user_id, has_errors=True)
+        assert [r["external_session_id"] for r in flat] == ["c1"]
 
-    async def test_child_in_another_repo_survives_the_repo_facet(
+    async def test_family_match_reaches_a_grandchild(
         self,
         pool: asyncpg.Pool,
         repos: tuple[
@@ -905,12 +988,65 @@ class TestSessionListRollUpAgainstPostgres:
             TelemetryEventRepository,
         ],
     ) -> None:
-        """Same shape as the error case, via the repo facet.
+        """workflow run -> workflow agent -> subagent: the root is still found."""
+        _devices, sessions, _events = repos
+        user_id = await _seed_user(pool)
+        t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
+        await sessions.upsert(
+            user_id=user_id, tool="grok", external_session_id="root", last_event_at=t0
+        )
+        await sessions.upsert(
+            user_id=user_id,
+            tool="grok",
+            external_session_id="wf_1",
+            last_event_at=t0,
+            identity={"parent_external_id": "root", "kind": "workflow_run"},
+        )
+        await sessions.upsert(
+            user_id=user_id,
+            tool="grok",
+            external_session_id="agent",
+            last_event_at=t0,
+            identity={"parent_external_id": "wf_1", "kind": "workflow_agent"},
+        )
+        await sessions.upsert(
+            user_id=user_id,
+            tool="grok",
+            external_session_id="sub",
+            last_event_at=t0,
+            identity={
+                "parent_external_id": "agent",
+                "kind": "spawned_subagent",
+                "github_issue": "abhirupghosh/neura#7",
+            },
+        )
 
-        A subagent that ran in a sibling worktree under a parent in the main
-        repo. `/transcripts/repo/[repo_key]` has no "Show subagent runs"
-        toggle, so losing it there was unrecoverable.
-        """
+        rows = await sessions.list_for_user(
+            user_id=user_id, roll_up_children=True, has_issue_ref=True
+        )
+        assert [r["external_session_id"] for r in rows] == ["root"]
+        # Nothing below the root is a row in either view.
+        assert (
+            await sessions.list_for_user(user_id=user_id, roll_up_children=True, orphans=True) == []
+        )
+        # Each level is one hop of the tree endpoint.
+        kids = await sessions.list_children(user_id=user_id, tool="grok", parent_external_id="wf_1")
+        assert [k["external_session_id"] for k in kids] == ["agent"]
+        assert kids[0]["child_count"] == 1
+        tops = await sessions.resolve_family_tops([str(k["id"]) for k in kids])
+        root_row = (await sessions.list_for_user(user_id=user_id, roll_up_children=True))[0]
+        assert tops == {str(kids[0]["id"]): str(root_row["id"])}
+
+    async def test_child_in_another_repo_surfaces_its_parent_under_that_repo(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        """A subagent that ran in a sibling worktree, under a parent in the main repo."""
         _devices, sessions, _events = repos
         user_id = await _seed_user(pool)
         t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
@@ -933,9 +1069,9 @@ class TestSessionListRollUpAgainstPostgres:
             user_id=user_id, repo_name="transcripts-ia", roll_up_children=True
         )
 
-        assert [r["external_session_id"] for r in rows] == ["c1"]
+        assert [r["external_session_id"] for r in rows] == ["p1"]
 
-    async def test_memory_parent_does_not_swallow_its_child(
+    async def test_a_memory_parent_leaves_its_child_an_orphan(
         self,
         pool: asyncpg.Pool,
         repos: tuple[
@@ -947,8 +1083,8 @@ class TestSessionListRollUpAgainstPostgres:
         _devices, sessions, _events = repos
         user_id = await _seed_user(pool)
         t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
-        # A `memory:` row is never listed, so a child of one is effectively
-        # an orphan and must stay visible.
+        # A `memory:` row is never listed and has no page to host a child, so
+        # the child heads its family and is listed with the orphans.
         await sessions.upsert(
             user_id=user_id,
             tool="claude",
@@ -963,9 +1099,105 @@ class TestSessionListRollUpAgainstPostgres:
             identity={"parent_external_id": "memory:abc"},
         )
 
-        rows = await sessions.list_for_user(user_id=user_id, roll_up_children=True)
+        assert await sessions.list_for_user(user_id=user_id, roll_up_children=True) == []
+        orphans = await sessions.list_for_user(user_id=user_id, roll_up_children=True, orphans=True)
+        assert [r["external_session_id"] for r in orphans] == ["c1"]
 
-        assert [r["external_session_id"] for r in rows] == ["c1"]
+    async def test_a_program_started_session_is_an_orphan(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        """``codex exec`` with nothing linking it to a session: the orphans view."""
+        _devices, sessions, _events = repos
+        user_id = await _seed_user(pool)
+        t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
+        await sessions.upsert(
+            user_id=user_id,
+            tool="codex",
+            external_session_id="exec-1",
+            last_event_at=t0,
+            identity={"originator": "codex_exec"},
+        )
+        # Its own subagent folds under it, in the orphans view too.
+        await sessions.upsert(
+            user_id=user_id,
+            tool="codex",
+            external_session_id="exec-1-sub",
+            last_event_at=t0,
+            identity={"parent_external_id": "exec-1", "kind": "spawned_subagent"},
+        )
+        await sessions.upsert(
+            user_id=user_id,
+            tool="codex",
+            external_session_id="desktop",
+            last_event_at=t0,
+            identity={"originator": "Codex Desktop"},
+        )
+
+        rows = await sessions.list_for_user(user_id=user_id, roll_up_children=True)
+        orphans = await sessions.list_for_user(user_id=user_id, roll_up_children=True, orphans=True)
+
+        assert [r["external_session_id"] for r in rows] == ["desktop"]
+        assert [r["external_session_id"] for r in orphans] == ["exec-1"]
+        assert orphans[0]["originator"] == "codex_exec"
+
+    async def test_family_match_pages_on_the_roots_own_position(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        """Roots found through a child page by their own ``(last_event_at, id)``.
+
+        Six families, every root clean and every root's newest child errored,
+        children newer than any root. Paged two at a time the roots come
+        back exactly once each, in the roots' own order, and no child ever.
+        """
+        _devices, sessions, _events = repos
+        user_id = await _seed_user(pool)
+        t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
+        for i in range(6):
+            root = await sessions.upsert(
+                user_id=user_id,
+                tool="claude",
+                external_session_id=f"r{i}",
+                last_event_at=t0 + timedelta(minutes=i),
+            )
+            child = await sessions.upsert(
+                user_id=user_id,
+                tool="claude",
+                external_session_id=f"r{i}-c",
+                last_event_at=t0 + timedelta(hours=1, minutes=i),
+                identity={"parent_external_id": f"r{i}"},
+            )
+            await self._fact(pool, root["id"], hook_blocks=0)
+            await self._fact(pool, child["id"], hook_blocks=1)
+
+        seen: list[str] = []
+        cursor: tuple[datetime | None, str | None] = (None, None)
+        for _ in range(4):
+            page = await sessions.list_for_user(
+                user_id=user_id,
+                roll_up_children=True,
+                has_errors=True,
+                limit=2,
+                before_last_event_at=cursor[0],
+                before_id=cursor[1],
+            )
+            if not page:
+                break
+            seen.extend(r["external_session_id"] for r in page)
+            cursor = (page[-1]["last_event_at"], str(page[-1]["id"]))
+
+        assert seen == ["r5", "r4", "r3", "r2", "r1", "r0"]
 
     async def test_repo_rollup_counts_top_level_rows(
         self,
@@ -1011,8 +1243,9 @@ class TestSessionListRollUpAgainstPostgres:
 
         assert rollup["neura"]["session_count"] == 4  # parent + 3 children
         assert rollup["neura"]["root_session_count"] == len(listed) == 1
+        assert rollup["neura"]["orphan_root_count"] == 0
 
-    async def test_repo_rollup_counts_children_of_out_of_repo_parents(
+    async def test_repo_rollup_counts_families_with_a_member_in_the_repo(
         self,
         pool: asyncpg.Pool,
         repos: tuple[
@@ -1021,13 +1254,13 @@ class TestSessionListRollUpAgainstPostgres:
             TelemetryEventRepository,
         ],
     ) -> None:
-        """A child whose parent is elsewhere is a root *here*, and counted here.
+        """A parent whose children worked elsewhere counts there too, once.
 
         Subagents change repo constantly: a worktree sibling directory derives
         its own ``repo_name`` and a child with no recoverable cwd lands in the
-        ``__none__`` bucket. The list mirrors the selected repo onto its parent
-        probe and lists those children; the count has to agree, or the rail
-        prints 0 above rows it then renders.
+        ``__none__`` bucket. The list answers those repos with the parent (the
+        family match), so the rail has to count the parent there, once per
+        family however many children worked there.
         """
         _devices, sessions, _events = repos
         user_id = await _seed_user(pool)
@@ -1039,14 +1272,15 @@ class TestSessionListRollUpAgainstPostgres:
             last_event_at=t0,
             identity={"repo_name": "neura"},
         )
-        # Child in a *different* repo…
-        await sessions.upsert(
-            user_id=user_id,
-            tool="claude",
-            external_session_id="c-other",
-            last_event_at=t0,
-            identity={"parent_external_id": "p1", "repo_name": "neura-frontend"},
-        )
+        # Two children in a *different* repo…
+        for ext in ("c-other", "c-other-2"):
+            await sessions.upsert(
+                user_id=user_id,
+                tool="claude",
+                external_session_id=ext,
+                last_event_at=t0,
+                identity={"parent_external_id": "p1", "repo_name": "neura-frontend"},
+            )
         # …a child in a directory that is no catalog repository (unattributed)…
         await sessions.upsert(
             user_id=user_id,
@@ -1055,7 +1289,7 @@ class TestSessionListRollUpAgainstPostgres:
             last_event_at=t0,
             identity={"parent_external_id": "p1", "repo_name": "workspace"},
         )
-        # …and a child with no recoverable repo at all.
+        # …a child with no recoverable repo at all…
         await sessions.upsert(
             user_id=user_id,
             tool="claude",
@@ -1063,20 +1297,45 @@ class TestSessionListRollUpAgainstPostgres:
             last_event_at=t0,
             identity={"parent_external_id": "p1"},
         )
+        # …and an orphan in the frontend, which only the orphans view lists.
+        await sessions.upsert(
+            user_id=user_id,
+            tool="claude",
+            external_session_id="lost",
+            last_event_at=t0,
+            identity={"parent_external_id": "gone", "repo_name": "neura-frontend"},
+        )
 
         rollup = {r["repo_key"]: r for r in await sessions.list_repos_for_user(user_id=user_id)}
         in_other = await sessions.list_for_user(
             user_id=user_id, repo_name="neura-frontend", roll_up_children=True
         )
+        orphans_in_other = await sessions.list_for_user(
+            user_id=user_id, repo_name="neura-frontend", roll_up_children=True, orphans=True
+        )
         unattributed = await sessions.list_for_user(
             user_id=user_id, repo_name_is_null=True, roll_up_children=True
         )
 
+        assert [r["external_session_id"] for r in in_other] == ["p1"]
         assert rollup["neura-frontend"]["root_session_count"] == len(in_other) == 1
-        assert rollup["__none__"]["root_session_count"] == len(unattributed) == 2
+        assert rollup["neura-frontend"]["orphan_root_count"] == len(orphans_in_other) == 1
+        assert [r["external_session_id"] for r in unattributed] == ["p1"]
+        assert rollup["__none__"]["root_session_count"] == len(unattributed) == 1
         assert "workspace" not in rollup
-        # …while the parent's own repo still folds its in-repo children away.
         assert rollup["neura"]["root_session_count"] == 1
+        # The rail's orphan count follows the facets of the list it opens.
+        assert (
+            await sessions.count_for_user(
+                user_id=user_id, repo_name="neura-frontend", orphans=True
+            )
+            == len(orphans_in_other)
+            == 1
+        )
+        assert (
+            await sessions.count_for_user(user_id=user_id, repo_name="neura", orphans=True)
+            == 0
+        )
 
 
 @requires_db
@@ -1093,6 +1352,18 @@ class TestWorkflowRunKindAgainstPostgres:
     async def _fact_table(self, pool: asyncpg.Pool) -> AsyncIterator[None]:
         async with _fact_sessions_stub(pool):
             yield
+
+    @pytest_asyncio.fixture(autouse=True)
+    async def _rerooting(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        _reroot_before_reads(pool, repos[1])
 
     async def test_ingest_upgrades_a_stored_human_root_and_never_downgrades(
         self,
@@ -1168,21 +1439,26 @@ class TestWorkflowRunKindAgainstPostgres:
         # ... and an orphaned human-root row nothing else claims.
         await upsert("orphan", kind="human_root", parent_external_id="never-ingested")
 
+        # The list people read holds only the session a person started.
         rolled = await sessions.list_for_user(user_id=user_id, roll_up_children=True)
-        assert sorted(r["external_session_id"] for r in rolled) == [
+        assert [r["external_session_id"] for r in rolled] == [
             "bed5f243-bc78-4ac4-81eb-f9514597b3eb",
-            "orphan",
         ]
         unattributed = await sessions.list_for_user(
             user_id=user_id, repo_name_is_null=True, roll_up_children=True
         )
-        assert len(unattributed) == 2
+        assert len(unattributed) == 1
+        # The runs nothing captured launched, and the orphan, are listed
+        # apart; the Grok agent folds under its run.
+        orphans = await sessions.list_for_user(user_id=user_id, roll_up_children=True, orphans=True)
+        assert sorted(r["external_session_id"] for r in orphans) == ["orphan", "wf_1", "wf_g"]
 
         rollup = {r["repo_key"]: r for r in await sessions.list_repos_for_user(user_id=user_id)}
-        assert rollup["__none__"]["root_session_count"] == len(unattributed) == 2
+        assert rollup["__none__"]["root_session_count"] == len(unattributed) == 1
+        assert rollup["__none__"]["orphan_root_count"] == len(orphans) == 3
         assert rollup["__none__"]["session_count"] == 5
 
-        # "Show subagent runs" still lists every one of them.
+        # The flat opt-out still lists every one of them.
         everything = await sessions.list_for_user(user_id=user_id)
         assert len(everything) == 5
 
@@ -1263,6 +1539,11 @@ class TestSessionListAndPaginate:
             "parent_external_id",
             "first_prompt_preview",
             "github_issue",
+            # Who started it, and whether its parent is on record: together
+            # with ``kind`` they say whether the row is an orphan.
+            "originator",
+            "parent_via",
+            "parent_listed",
             # Subagent rollup — always available, it's a self-lateral.
             "child_count",
         }
@@ -3271,13 +3552,14 @@ def _where_of(sql: str) -> str:
     return sql.split(" WHERE ", 1)[1].split(" ORDER BY ", 1)[0]
 
 
-def _roll_up_probe(sql: str) -> str:
-    """The body of the roll-up ``NOT EXISTS (…)``, paren-balanced.
+def _family_walk(sql: str) -> str:
+    """The body of the family match's ``s.id IN (SELECT …)``, paren-balanced.
 
     Substring-splitting on ``))`` cuts at the repo predicate's own nested
     sub-select, so the boundary has to be found by counting parens.
     """
-    start = sql.index("NOT EXISTS (") + len("NOT EXISTS (")
+    opener = "s.id IN (SELECT COALESCE(ss.lineage_root_id, ss.id)"
+    start = sql.index(opener) + len("s.id IN (")
     depth = 1
     for i in range(start, len(sql)):
         if sql[i] == "(":
@@ -3286,7 +3568,7 @@ def _roll_up_probe(sql: str) -> str:
             depth -= 1
             if depth == 0:
                 return sql[start:i]
-    raise AssertionError("unbalanced NOT EXISTS in generated SQL")
+    raise AssertionError("unbalanced family match in generated SQL")
 
 
 class TestSessionListSqlShape:
@@ -3298,13 +3580,19 @@ class TestSessionListSqlShape:
         sql, args = repo.calls[0]
         assert "LEFT JOIN telemetry_fact_sessions f ON f.session_id = s.id" in sql
         assert "LEFT JOIN LATERAL (SELECT COUNT(*)::int AS child_count" in sql
-        assert "k.parent_external_id = s.external_session_id) c ON TRUE" in sql
+        # Lineage children only: a fork or a quoted thread id is no child.
+        assert (
+            "k.parent_external_id = s.external_session_id "
+            f"AND {lineage_parent_sql('k')} IS NOT NULL) c ON TRUE"
+        ) in sql
         assert "f.duration_sec, f.started_at AS fact_started_at, f.user_turn_count" in sql
         assert "f.tool_calls" in sql
         assert "s.github_issue" in sql
         assert "ORDER BY s.last_event_at DESC NULLS LAST, s.id DESC" in sql
         # No facet opted into ⇒ none of their predicates are emitted.
-        assert "NOT EXISTS" not in sql
+        where = sql.split(") c ON TRUE", 1)[1]
+        assert "EXISTS" not in where
+        assert "lineage_root_id" not in where
         assert "s.last_event_at >= %s" not in sql
         assert "COALESCE(f.hook_block_count" not in sql
         assert "s.github_issue IS NOT NULL" not in sql
@@ -3340,76 +3628,107 @@ class TestSessionListSqlShape:
         ):
             assert not re.search(rf"(?<![.\w]){column}\b", where), f"unqualified {column}"
 
-    async def test_roll_up_children_keeps_orphans(self) -> None:
+    async def test_roll_up_lists_family_roots_people_started(self) -> None:
         repo = _StubSessionListRepo()
 
         await repo.list_for_user(user_id="u1", roll_up_children=True)
 
         sql, args = repo.calls[0]
-        assert "s.parent_external_id IS NULL OR NOT EXISTS (" in sql
-        assert "SELECT 1 FROM telemetry_sessions p" in sql
-        assert "p.external_session_id = s.parent_external_id" in sql
-        # A ``memory:`` parent is never itself listed, so a child of one is
-        # an orphan for rollup purposes and must survive.
-        assert "p.external_session_id NOT LIKE %s" in sql
-        assert args == ("u1", "memory:%", "memory:%", 50)
+        where = _where_of(sql)
+        # Top of its family: no parent, or one that was never captured. A
+        # ``memory:`` parent is never itself listed, so a child of one heads
+        # its family.
+        assert is_top_level_sql("s") in where
+        assert "NOT starts_with(lp.external_session_id, 'memory:')" in where
+        # ...and started by a person: the agent runs with no captured parent
+        # are the orphans view's, not this list's.
+        assert f"NOT {launched_sql('s')}" in where
+        # No facet ⇒ no family walk.
+        assert "WITH RECURSIVE" not in where
+        assert args == ("u1", "memory:%", 50)
 
-    async def test_roll_up_probe_carries_the_other_facets(self) -> None:
-        """A child is folded away only when its parent is really listed.
+    async def test_orphans_view_lists_the_launched_roots(self) -> None:
+        repo = _StubSessionListRepo()
 
-        The bug this pins: the probe used to ask nothing but "does a parent
-        row exist". An errored subagent under a clean parent was then in
-        neither the top level (its parent existed) nor any disclosure (the
-        parent failed ``has_errors``), so the session was simply gone and
-        the page said "Nothing matches these filters".
+        await repo.list_for_user(user_id="u1", roll_up_children=True, orphans=True)
+
+        where = _where_of(repo.calls[0][0])
+        assert is_top_level_sql("s") in where
+        assert launched_sql("s") in where
+        assert f"NOT {launched_sql('s')}" not in where
+
+    async def test_rolled_up_facets_match_the_family(self) -> None:
+        """A root is listed when it or any session below it matches every facet.
+
+        The bug this replaces: a child whose parent failed a facet the child
+        passed (an errored subagent of a clean parent) used to become a
+        top-level row itself, putting agent runs back on the list. Now its
+        root surfaces instead: the matching children's materialized roots,
+        computed once per query. No walk at read time.
         """
         repo = _StubSessionListRepo()
         since = datetime(2026, 5, 1, tzinfo=UTC)
 
         await repo.list_for_user(
             user_id="u1",
+            tool="claude",
             repo_name="transcripts-ia",
             roll_up_children=True,
             since=since,
             has_errors=True,
             has_issue_ref=True,
+            before_last_event_at=datetime(2026, 5, 29, tzinfo=UTC),
+            before_id="s9",
         )
 
         sql, args = repo.calls[0]
-        probe = _roll_up_probe(sql)
-        # Every facet applied to ``s`` is mirrored onto ``p``.
-        assert "p.repo_name = %s" in probe
-        assert "SELECT session_id FROM telemetry_session_repos WHERE repo_name = %s" in probe
-        assert "p.last_event_at >= %s" in probe
-        assert "pf.session_id = p.id" in probe
-        assert "COALESCE(pf.hook_block_count, 0)" in probe
-        assert "p.github_issue IS NOT NULL" in probe
-        # …and the cursor is NOT: pagination is not a filter, so a parent
-        # sitting on an earlier page still counts as listed.
-        assert "p.last_event_at, p.id" not in probe
-        # Probe args land between the outer repo filter and ``since``.
-        assert args == (
-            "u1",
-            "memory:%",
-            "transcripts-ia",
-            "transcripts-ia",
-            "memory:%",
-            "transcripts-ia",
-            "transcripts-ia",
-            since,
-            since,
-            50,
+        family = _family_walk(sql)
+        # Uncorrelated (computed once): the children in the outer query's
+        # scope that satisfy every facet together...
+        assert family.startswith(
+            "SELECT COALESCE(ss.lineage_root_id, ss.id) FROM telemetry_sessions ss WHERE "
         )
+        assert "RECURSIVE" not in sql
+        assert "ss.user_id = %s" in family
+        assert "ss.tool = %s" in family
+        assert "ss.repo_name = %s" in family
+        assert "SELECT session_id FROM telemetry_session_repos WHERE repo_name = %s" in family
+        assert "ss.last_event_at >= %s" in family
+        assert "mf.session_id = ss.id" in family
+        assert "ss.github_issue IS NOT NULL" in family
+        assert " s." not in family.replace("ss.", "")
+        # The cursor is NOT in it: it pages on the root's own position.
+        assert "ss.last_event_at, ss.id" not in family
+        assert "(s.last_event_at, s.id) < (%s, %s)" in sql
+        # One set for the root and its family (an OR of the root's own
+        # facets and the family set was computed twice), so the facet args
+        # appear once: the row's scope, the member scope and facets, then
+        # the cursor.
+        assert " OR s.id IN (" not in sql
+        assert args[:3] == ("u1", "memory:%", "claude")
+        assert args[3:9] == ("u1", "memory:%", "claude", "transcripts-ia", "transcripts-ia", since)
+        assert args[-1] == 50
 
-    async def test_roll_up_probe_drops_has_errors_without_the_fact_table(self) -> None:
-        """The probe honours the same ``with_facts`` contract as the outer WHERE."""
+    async def test_family_match_drops_has_errors_without_the_fact_table(self) -> None:
+        """The walk honours the same ``with_facts`` contract as the row clause."""
         repo = _StubSessionListRepo(missing_tables=("telemetry_fact_sessions",))
 
         await repo.list_for_user(user_id="u1", roll_up_children=True, has_issue_ref=True)
 
         retry = repo.calls[1][0]
         assert "telemetry_fact_sessions" not in retry
-        assert "p.github_issue IS NOT NULL" in retry
+        assert "ss.github_issue IS NOT NULL" in retry
+
+    async def test_rolled_up_rows_are_top_level_by_construction(self) -> None:
+        """No per-row parent probe in the rolled-up list: every row has none."""
+        repo = _StubSessionListRepo()
+
+        await repo.list_for_user(user_id="u1", roll_up_children=True)
+        await repo.list_for_user(user_id="u1")
+
+        rolled, flat = repo.calls[0][0], repo.calls[1][0]
+        assert "false AS parent_listed" in rolled
+        assert f"NOT {is_top_level_sql('s')} AS parent_listed" in flat
 
     async def test_since_and_issue_facets_narrow_the_query(self) -> None:
         repo = _StubSessionListRepo()
@@ -3494,15 +3813,18 @@ class TestSessionListSqlShape:
         assert rows == []
         scalar_sql, scalar_args = repo.calls[-1]
         assert "telemetry_session_repos" not in scalar_sql
-        # A catalog key matches every spelling of the repository, inline.
-        assert matches_repo_sql("s.repo_name", canonicalize(None, "neura")) in scalar_sql
-        assert "NOT EXISTS" in scalar_sql
+        # A catalog key matches every spelling of the repository, inline, on
+        # every family member (the root is one of them).
+        ref = canonicalize(None, "neura")
+        assert matches_repo_sql("ss.repo_name", ref) in scalar_sql
+        assert is_top_level_sql("s") in scalar_sql
         # Same projection as the primary path — the two must not drift.
         assert "LEFT JOIN telemetry_fact_sessions f ON f.session_id = s.id" in scalar_sql
         assert "AS child_count" in scalar_sql
-        # The roll-up probe carries the ``memory:`` exclusion; the catalog
-        # repo predicate binds nothing.
-        assert scalar_args == ("u1", "memory:%", "memory:%", 5)
+        assert "AS parent_listed" in scalar_sql
+        # The catalog repo predicate binds nothing; the children walk is scoped
+        # to the same owner.
+        assert scalar_args == ("u1", "memory:%", "u1", "memory:%", 5)
 
     async def test_a_non_catalog_key_matches_its_spelling_exactly(self) -> None:
         """A key from before the catalog (an old link) still filters literally."""
@@ -3512,7 +3834,7 @@ class TestSessionListSqlShape:
 
         scalar_sql, scalar_args = repo.calls[-1]
         assert "s.repo_name = %s" in scalar_sql
-        assert scalar_args == ("u1", "workspace", "memory:%", 5)
+        assert scalar_args == ("u1", "memory:%", "workspace", 5)
 
     async def test_scalar_fallback_still_applies_has_errors(self) -> None:
         """``telemetry_session_repos`` missing says nothing about the fact table.
@@ -3543,29 +3865,39 @@ class TestSessionListSqlShape:
 class TestRepoRollupCounts:
     """``list_repos_for_user`` must count the population its list renders."""
 
-    async def test_rollup_counts_top_level_rows_and_skips_memory(self) -> None:
+    async def test_rollup_counts_family_roots_and_skips_memory(self) -> None:
         repo = _StubSessionListRepo()
 
         await repo.list_repos_for_user(user_id="u1")
 
         sql, args = repo.calls[0]
-        assert "COUNT(*) FILTER (WHERE is_root)::int AS root_session_count" in sql
-        # The same predicate the rolled-up list applies.
-        assert "s.parent_external_id IS NULL OR NOT EXISTS (" in sql
-        # ``memory:`` rows are excluded here exactly as ``list_for_user``
-        # has always excluded them, on both halves of the UNION.
+        # No walk: each session's materialized root, joined by primary key.
+        assert "RECURSIVE" not in sql
+        assert "COALESCE(ss.lineage_root_id, ss.id) AS root_id" in sql
+        assert "JOIN telemetry_sessions rt ON rt.id = m.root_id" in sql
+        assert (
+            "COUNT(DISTINCT h.root_id) FILTER (WHERE h.root_listed AND NOT h.root_orphan)"
+            "::int AS root_session_count"
+        ) in sql
+        assert (
+            "COUNT(DISTINCT h.root_id) FILTER (WHERE h.root_listed AND h.root_orphan)"
+            "::int AS orphan_root_count"
+        ) in sql
+        # Only roots the top-level predicate accepts, judged by the orphans
+        # view's own predicates.
+        assert f"{is_top_level_sql('rt')} AS root_listed" in sql
+        assert f"{launched_sql('rt')} AS root_orphan" in sql
+        # ``memory:`` rows are excluded from both halves of the UNION.
         assert sql.count("ss.external_session_id NOT LIKE %s") == 2
-        # The probe (in the select list) binds first, then each half.
-        assert args == ("memory:%", "u1", "memory:%", "u1", "memory:%")
+        assert args == ("u1", "memory:%", "u1", "memory:%")
 
-    async def test_root_probe_is_mirrored_onto_the_counted_repo(self) -> None:
-        """Each half must count roots *for its own key*, not globally.
+    async def test_each_repo_counts_the_families_with_a_member_in_it(self) -> None:
+        """A family counts under every repo one of its sessions worked in.
 
-        ``GET /sessions?repo_key=X&roll_up_children=true`` mirrors ``X``
-        onto its parent probe, so a child whose parent sits in another repo
-        is a top-level row under ``X``. Counted with an unmirrored probe it
-        was ``is_root=false`` everywhere and the rail advertised 0 above a
-        list that then rendered it.
+        That is what ``GET /sessions?repo_key=X`` lists: the root of any
+        family with a member in ``X`` (a subagent in a sibling worktree
+        surfaces its parent there). Mapping the per-session halves to their
+        family root and counting distinct roots per key is the same thing.
         """
         repo = _StubSessionListRepo()
 
@@ -3574,44 +3906,52 @@ class TestRepoRollupCounts:
         sql = repo.calls[0][0]
         # Primary half keys by the session's own repository, the extras
         # half by the fan-out row's — both as catalog names (NULL for the
-        # ``__none__`` bucket). The probe mirrors the row's key onto the
-        # parent, with ``__none__`` as "the parent has no catalog repo".
+        # ``__none__`` bucket).
         assert f"{canonical_name_sql('ss.repo_name')} AS repo_key" in sql
         assert f"{canonical_name_sql('r.repo_name')} AS repo_key" in sql
-        assert (
-            f"CASE WHEN s.repo_key IS NULL THEN {unattributed_clause('p')} "
-            f"ELSE ({canonical_name_sql('p.repo_name')} = s.repo_key OR EXISTS ("
-            "SELECT 1 FROM telemetry_session_repos pr WHERE pr.session_id = p.id "
-            f"AND {canonical_name_sql('pr.repo_name')} = s.repo_key)) END"
-        ) in sql
         # A fan-out row naming no catalog repository counts nowhere.
         assert f"AND {is_canonical_sql('r.repo_name')}" in sql
-        # The mirror is an expression, not a bound literal: no extra args.
-        assert repo.calls[0][1] == ("memory:%", "u1", "memory:%", "u1", "memory:%")
 
-    async def test_rollup_fallback_also_carries_the_root_count(self) -> None:
+    async def test_rollup_fallback_also_carries_the_root_counts(self) -> None:
         repo = _StubSessionListRepo(missing_tables=("telemetry_session_repos",))
 
         await repo.list_repos_for_user(user_id="u1")
 
         sql, args = repo.calls[-1]
         assert "telemetry_session_repos" not in sql
-        assert "COUNT(*) FILTER (WHERE is_root)::int AS root_session_count" in sql
-        # The repo mirror survives, minus the extras half it cannot
-        # reference — otherwise the fallback's counts and the list's rows
-        # would disagree for the same reason the main query's did.
-        assert (
-            f"CASE WHEN s.repo_key IS NULL THEN {unattributed_clause('p')} "
-            f"ELSE {canonical_name_sql('p.repo_name')} = s.repo_key END"
-        ) in sql
-        assert args == ("memory:%", "u1", "memory:%")
+        assert "AS root_session_count" in sql
+        assert "AS orphan_root_count" in sql
+        assert args == ("u1", "memory:%")
 
-    async def test_repo_key_sql_and_bound_repo_name_are_mutually_exclusive(self) -> None:
-        """Two repo mirrors on one probe would silently AND together."""
-        with pytest.raises(ValueError, match="mutually exclusive"):
-            _roll_up_children_clause(repo_key_sql="s.repo_name", repo_name="neura")
-        with pytest.raises(ValueError, match="mutually exclusive"):
-            _roll_up_children_clause(repo_key_sql="s.repo_name", repo_name_is_null=True)
+    async def test_team_rollup_binds_no_owner(self) -> None:
+        repo = _StubSessionListRepo()
+
+        await repo.list_repos_for_user(user_id=None)
+
+        assert repo.calls[0][1] == ("memory:%", "memory:%")
+
+    async def test_count_uses_the_list_where(self) -> None:
+        """The rail's orphan count is the orphans list's own WHERE, uncapped."""
+        repo = _StubSessionListRepo()
+        since = datetime(2026, 5, 1, tzinfo=UTC)
+
+        await repo.count_for_user(
+            user_id="u1", orphans=True, since=since, tool="codex", has_issue_ref=True
+        )
+        await repo.list_for_user(
+            user_id="u1",
+            roll_up_children=True,
+            orphans=True,
+            since=since,
+            tool="codex",
+            has_issue_ref=True,
+        )
+
+        (count_sql, count_args), (list_sql, list_args) = repo.calls
+        assert count_sql.startswith("SELECT COUNT(*)::int AS n FROM telemetry_sessions s")
+        list_where = _where_of(list_sql)
+        assert count_sql.split(" WHERE ", 1)[1] == list_where
+        assert count_args == list_args[:-1]
 
     async def test_list_children_carries_the_same_rollup(self) -> None:
         repo = _StubSessionListRepo()
@@ -3623,6 +3963,772 @@ class TestRepoRollupCounts:
         assert "AS child_count" in sql
         assert "ORDER BY s.started_at ASC NULLS LAST, s.created_at ASC" in sql
         assert args == ("u1", "claude", "p1")
+
+
+@requires_db
+class TestLineageRootsAgainstPostgres:
+    """Lineage links, the materialized root, its incremental refresh and sweep.
+
+    Seeds with ``upsert`` and refreshes explicitly, the way ingest does
+    (``refresh_lineage_roots`` for each uploaded batch's sessions).
+    """
+
+    T0 = datetime(2026, 10, 1, 10, 0, tzinfo=UTC)
+
+    @staticmethod
+    async def _ext(rows: list[dict]) -> list[str]:
+        return sorted(r["external_session_id"] for r in rows)
+
+    async def _seed(
+        self,
+        sessions: TelemetrySessionRepository,
+        user_id: str,
+        ext: str,
+        *,
+        tool: str = "claude",
+        minutes: int = 0,
+        **identity: Any,
+    ) -> str:
+        row = await sessions.upsert(
+            user_id=user_id,
+            tool=tool,
+            external_session_id=ext,
+            last_event_at=self.T0 + timedelta(minutes=minutes),
+            identity=identity or None,
+        )
+        return str(row["id"])
+
+    async def _views(
+        self, sessions: TelemetrySessionRepository, user_id: str, **facets: Any
+    ) -> tuple[list[str], list[str]]:
+        roots = await sessions.list_for_user(user_id=user_id, roll_up_children=True, **facets)
+        orphans = await sessions.list_for_user(
+            user_id=user_id, roll_up_children=True, orphans=True, **facets
+        )
+        return await self._ext(roots), await self._ext(orphans)
+
+    async def test_a_quoted_thread_id_never_moves_a_person_s_session(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        """F1: a ``<source_thread_id>`` read from text is not a parent."""
+        _d, sessions, _e = repos
+        uid = await _seed_user(pool)
+        t1 = await self._seed(sessions, uid, "t1")
+        main = await self._seed(
+            sessions,
+            uid,
+            "6f1c2b9e-1d2a-4c55-9a77-0c1f6c0b2e11",
+            minutes=1,
+            parent_external_id="t1",
+            parent_via="source_thread_id",
+            kind="human_root",
+        )
+        await sessions.refresh_lineage_roots([t1, main])
+
+        roots, orphans = await self._views(sessions, uid)
+        assert roots == ["6f1c2b9e-1d2a-4c55-9a77-0c1f6c0b2e11", "t1"]
+        assert orphans == []
+        # Nor is it a child on t1's page.
+        assert (
+            await sessions.list_children(user_id=uid, tool="claude", parent_external_id="t1") == []
+        )
+
+    async def test_a_codex_fork_is_a_sibling_root_listed_by_its_own_activity(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        """F2: today's fork is a row of its own, not the 40-day-old original's."""
+        _d, sessions, _e = repos
+        uid = await _seed_user(pool)
+        orig = await self._seed(sessions, uid, "orig", tool="codex", minutes=-40 * 24 * 60)
+        fork = await self._seed(
+            sessions,
+            uid,
+            "fork",
+            tool="codex",
+            parent_external_id="orig",
+            parent_via="session_meta.forked_from_id",
+        )
+        await sessions.refresh_lineage_roots([orig, fork])
+
+        recent = await sessions.list_for_user(
+            user_id=uid, roll_up_children=True, since=self.T0 - timedelta(days=30)
+        )
+        assert [r["external_session_id"] for r in recent] == ["fork"]
+        roots, orphans = await self._views(sessions, uid)
+        assert roots == ["fork", "orig"]
+        assert orphans == []
+
+    async def test_a_structural_parent_replaces_a_text_one_but_never_the_reverse(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        _d, sessions, _e = repos
+        uid = await _seed_user(pool)
+        await self._seed(sessions, uid, "a", parent_external_id="t", parent_via="source_thread_id")
+        row = await sessions.upsert(
+            user_id=uid,
+            tool="claude",
+            external_session_id="a",
+            identity={"parent_external_id": "p", "parent_via": "claude.isSidechain"},
+        )
+        assert (row["parent_external_id"], row["parent_via"]) == ("p", "claude.isSidechain")
+        row = await sessions.upsert(
+            user_id=uid,
+            tool="claude",
+            external_session_id="a",
+            identity={"parent_external_id": "q", "parent_via": "source_thread_id"},
+        )
+        assert (row["parent_external_id"], row["parent_via"]) == ("p", "claude.isSidechain")
+
+    async def test_a_cycle_is_one_orphan_counted_and_listed(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        """F5: a link cycle has a deterministic representative, its least id."""
+        _d, sessions, _e = repos
+        uid = await _seed_user(pool)
+        a = await self._seed(sessions, uid, "A", tool="codex", parent_external_id="B")
+        b = await self._seed(sessions, uid, "B", tool="codex", parent_external_id="A")
+        tail = await self._seed(sessions, uid, "T", tool="codex", parent_external_id="A")
+        await sessions.refresh_lineage_roots([a, b, tail])
+
+        roots, orphans = await self._views(sessions, uid)
+        rep = "A" if a < b else "B"
+        assert roots == []
+        assert orphans == [rep]
+        assert await sessions.count_for_user(user_id=uid, orphans=True) == 1
+        (rollup,) = await sessions.list_repos_for_user(user_id=uid)
+        assert (rollup["session_count"], rollup["orphan_root_count"]) == (3, 1)
+        tops = await sessions.resolve_family_tops([a, b, tail])
+        assert set(tops.values()) == {min(a, b)}
+
+    async def test_a_chain_deeper_than_any_walk_cap_keeps_its_root(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        """F5: twelve hops still fold under the one root, nothing vanishes."""
+        _d, sessions, _e = repos
+        uid = await _seed_user(pool)
+        ids = [await self._seed(sessions, uid, "R")]
+        prev = "R"
+        for i in range(1, 13):
+            ids.append(await self._seed(sessions, uid, f"C{i}", parent_external_id=prev))
+            prev = f"C{i}"
+        await sessions.refresh_lineage_roots(ids)
+
+        roots, orphans = await self._views(sessions, uid)
+        assert (roots, orphans) == (["R"], [])
+        (rollup,) = await sessions.list_repos_for_user(user_id=uid)
+        assert (rollup["root_session_count"], rollup["orphan_root_count"]) == (1, 0)
+
+    async def test_a_parent_arriving_after_its_children_gathers_them(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        """The incremental refresh: seeds plus their lineage descendants."""
+        _d, sessions, _e = repos
+        uid = await _seed_user(pool)
+        child = await self._seed(sessions, uid, "child", parent_external_id="parent")
+        grandchild = await self._seed(sessions, uid, "gc", parent_external_id="child")
+        await sessions.refresh_lineage_roots([child, grandchild])
+        assert await self._views(sessions, uid) == ([], ["child"])
+
+        parent = await self._seed(sessions, uid, "parent")
+        # Only the new session is seeded, as ingest would for its batch.
+        changed = await sessions.refresh_lineage_roots([parent])
+        assert changed == 3
+        assert await self._views(sessions, uid) == (["parent"], [])
+
+        # The root itself gaining a parent re-roots the whole subtree.
+        top = await self._seed(sessions, uid, "top")
+        await sessions.upsert(
+            user_id=uid,
+            tool="claude",
+            external_session_id="parent",
+            identity={"parent_external_id": "top", "parent_via": "claude.isSidechain"},
+        )
+        await sessions.refresh_lineage_roots([top, parent])
+        tops = await sessions.resolve_family_tops([child, grandchild, parent])
+        assert set(tops.values()) == {top}
+
+    @staticmethod
+    async def _old_release_row(pool: asyncpg.Pool, session_id: str) -> None:
+        """Make a row look as the previous release stored it: no provenance, no root."""
+        await pool.execute(
+            "UPDATE telemetry_sessions SET parent_via = NULL, lineage_root_id = NULL "
+            "WHERE id = $1::uuid",
+            session_id,
+        )
+
+    @staticmethod
+    async def _first_event(pool: asyncpg.Pool, session_id: str, payload: dict[str, Any]) -> None:
+        await pool.execute(
+            "INSERT INTO telemetry_events (session_id, seq, idempotency_key, type, payload, "
+            " occurred_at) VALUES ($1::uuid, 0, $2, 'session_meta', $3::jsonb, now())",
+            session_id,
+            f"meta-{session_id}",
+            json.dumps(payload),
+        )
+
+    @staticmethod
+    async def _sweep(pool: asyncpg.Pool) -> dict[str, Any]:
+        from neura.queue.jobs.lineage_roots import process_lineage_roots
+
+        return await process_lineage_roots(
+            {"telemetry_db_pool": _DatabasePoolAdapter(pool)}, batch=500, force=True
+        )
+
+    async def test_the_sweep_backfills_what_migration_031_does_not(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        """031 only adds columns; one sweep pass fills provenance, kinds and roots."""
+        _d, sessions, _e = repos
+        uid = await _seed_user(pool)
+        # A quoted thread id stored as the parent, provenance only on the edge.
+        t1 = await self._seed(sessions, uid, "t1")
+        human = await self._seed(sessions, uid, "human", minutes=1, parent_external_id="t1")
+        await sessions.upsert_edge(
+            user_id=uid,
+            tool="claude",
+            src_external_id="t1",
+            dst_external_id="human",
+            rel="spawned_subagent",
+            via="source_thread_id",
+        )
+        # A real child.
+        kid = await self._seed(sessions, uid, "kid", minutes=2, parent_external_id="t1")
+        await sessions.upsert_edge(
+            user_id=uid,
+            tool="claude",
+            src_external_id="t1",
+            dst_external_id="kid",
+            rel="spawned_subagent",
+            via="claude.isSidechain",
+        )
+        # Codex runs an older release stored as people's sessions.
+        guardian = await self._seed(sessions, uid, "g", tool="codex", kind="human_root")
+        await self._first_event(
+            pool,
+            guardian,
+            {"type": "session_meta", "payload": {"source": {"internal": "guardian"}}},
+        )
+        review = await self._seed(sessions, uid, "rv", tool="codex", kind="human_root")
+        await self._first_event(
+            pool, review, {"type": "session_meta", "payload": {"source": '{"subagent":"review"}'}}
+        )
+        other = await self._seed(sessions, uid, "ot", tool="codex", kind="human_root")
+        await self._first_event(
+            pool, other, {"type": "session_meta", "payload": {"source": {"mcp": "x"}}}
+        )
+        person = await self._seed(sessions, uid, "p", tool="codex", kind="human_root")
+        await self._first_event(
+            pool, person, {"type": "session_meta", "payload": {"source": "cli"}}
+        )
+        for sid in (t1, human, kid, guardian, review, other, person):
+            await self._old_release_row(pool, sid)
+
+        result = await self._sweep(pool)
+
+        assert result["pass_complete"] is True
+        assert (result["parent_via_filled"], result["kinds_corrected"]) == (2, 2)
+        kinds = {
+            r["external_session_id"]: r["kind"]
+            for r in await pool.fetch(
+                "SELECT external_session_id, kind FROM telemetry_sessions WHERE tool = 'codex'"
+            )
+        }
+        # Same rule as ingest: only a ``subagent`` / ``internal`` source.
+        assert kinds == {
+            "g": "spawned_subagent",
+            "rv": "spawned_subagent",
+            "ot": "human_root",
+            "p": "human_root",
+        }
+        assert await self._views(sessions, uid) == (["human", "ot", "p", "t1"], ["g", "rv"])
+        children = await sessions.list_children(user_id=uid, tool="claude", parent_external_id="t1")
+        assert [r["external_session_id"] for r in children] == ["kid"]
+        again = await self._sweep(pool)
+        assert (again["parent_via_filled"], again["kinds_corrected"], again["rerooted"]) == (
+            0,
+            0,
+            0,
+        )
+
+    async def test_the_first_run_after_031_finishes_the_table_unforced(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        """Deploy window: the run at worker start backfills everything, budget or not."""
+        from neura.queue.jobs.lineage_roots import process_lineage_roots
+
+        _d, sessions, _e = repos
+        uid = await _seed_user(pool)
+        ids = [await self._seed(sessions, uid, f"s{i}", minutes=i) for i in range(25)]
+        for sid in ids:
+            await self._old_release_row(pool, sid)
+        assert await sessions.has_unrooted_sessions() is True
+        ctx = {"telemetry_db_pool": _DatabasePoolAdapter(pool)}
+
+        first = await process_lineage_roots(ctx, batch=10, time_budget_s=0)
+
+        assert (first["mode"], first["pass_complete"], first["scanned"]) == ("backfill", True, 25)
+        assert await sessions.has_unrooted_sessions() is False
+        second = await process_lineage_roots(ctx, batch=10, time_budget_s=0)
+        # Nothing unrooted: an ordinary tick, stopped by its (zero) budget.
+        assert (second["mode"], second["pass_complete"], second["batches"]) == ("tick", False, 1)
+
+    async def test_a_text_line_never_relabels_a_structural_edge(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        """A thread_spawn child's later ``<codex_delegation>`` names the same parent."""
+        _d, sessions, _e = repos
+        uid = await _seed_user(pool)
+        edge = {
+            "user_id": uid,
+            "tool": "codex",
+            "src_external_id": "P",
+            "dst_external_id": "C",
+            "rel": "spawned_subagent",
+        }
+        await sessions.upsert_edge(**edge, via="threads.source.thread_spawn")
+        row = await sessions.upsert_edge(**edge, via="source_thread_id")
+        assert row["via"] == "threads.source.thread_spawn"
+        # The other order: structural evidence still wins.
+        edge["dst_external_id"] = "D"
+        await sessions.upsert_edge(**edge, via="source_thread_id")
+        row = await sessions.upsert_edge(**edge, via="session_meta.parent_thread_id")
+        assert row["via"] == "session_meta.parent_thread_id"
+
+    async def test_a_subagent_whose_edge_an_older_release_relabelled_stays_folded(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        """Recovery reads the child's own session_meta (or kind) before a text edge."""
+        _d, sessions, _e = repos
+        uid = await _seed_user(pool)
+        p = await self._seed(sessions, uid, "P", tool="codex")
+        spawned = await self._seed(sessions, uid, "C", tool="codex", parent_external_id="P")
+        await self._first_event(
+            pool,
+            spawned,
+            {
+                "type": "session_meta",
+                "payload": {"source": {"subagent": {"thread_spawn": {"parent_thread_id": "P"}}}},
+            },
+        )
+        typed = await self._seed(
+            sessions, uid, "K", tool="codex", parent_external_id="P", kind="spawned_subagent"
+        )
+        for child in ("C", "K"):
+            # The relabelled edge, as the old last-writer-wins upsert left it.
+            await pool.execute(
+                "INSERT INTO telemetry_session_edges (user_id, tool, src_external_id, "
+                " dst_external_id, rel, via) VALUES ($1, 'codex', 'P', $2, 'spawned_subagent', "
+                " 'source_thread_id')",
+                uid,
+                child,
+            )
+        for sid in (p, spawned, typed):
+            await self._old_release_row(pool, sid)
+
+        # The ingest path, for one new batch of each child.
+        await sessions.refresh_lineage_roots([spawned, typed])
+
+        vias = dict(
+            await pool.fetch(
+                "SELECT external_session_id, parent_via FROM telemetry_sessions "
+                "WHERE external_session_id IN ('C', 'K')"
+            )
+        )
+        assert vias == {"C": "threads.source.thread_spawn", "K": "kind.launched"}
+        await sessions.refresh_lineage_roots([p])
+        assert await self._views(sessions, uid) == (["P"], [])
+        children = await sessions.list_children(user_id=uid, tool="codex", parent_external_id="P")
+        assert sorted(r["external_session_id"] for r in children) == ["C", "K"]
+
+    async def test_a_new_batch_repairs_an_old_release_s_text_parent_without_the_sweep(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        """Rolling deploy: the previous release folded a person under a quoted id."""
+        _d, sessions, _e = repos
+        uid = await _seed_user(pool)
+        main = "6f1c2b9e-1d2a-4c55-9a77-0c1f6c0b2e11"
+        t1 = await self._seed(sessions, uid, "t1")
+        h = await self._seed(sessions, uid, main, minutes=1, parent_external_id="t1")
+        await sessions.upsert_edge(
+            user_id=uid,
+            tool="claude",
+            src_external_id="t1",
+            dst_external_id=main,
+            rel="spawned_subagent",
+            via="source_thread_id",
+        )
+        for sid in (t1, h):
+            await self._old_release_row(pool, sid)
+        assert await self._views(sessions, uid) == (["t1"], [])
+
+        # The new release ingests an ordinary batch of the same session.
+        lines = [
+            {
+                "type": "user",
+                "sessionId": main,
+                "userType": "external",
+                "message": {"role": "user", "content": "next"},
+            }
+        ]
+        ident = session_identity_from_payloads(lines, atomic_id=main, tool="claude")
+        await sessions.upsert(
+            user_id=uid,
+            tool="claude",
+            external_session_id=main,
+            last_event_at=self.T0 + timedelta(minutes=5),
+            identity=ident,
+        )
+        await sessions.refresh_lineage_roots([h])
+
+        assert await self._views(sessions, uid) == ([main, "t1"], [])
+
+    async def test_a_structural_parent_replaces_one_with_no_provenance(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        _d, sessions, _e = repos
+        uid = await _seed_user(pool)
+        sid = await self._seed(sessions, uid, "a", parent_external_id="t")
+        await self._old_release_row(pool, sid)
+        # A text link does not overwrite the unknown one ...
+        row = await sessions.upsert(
+            user_id=uid,
+            tool="claude",
+            external_session_id="a",
+            identity={"parent_external_id": "q", "parent_via": "source_thread_id"},
+        )
+        assert (row["parent_external_id"], row["parent_via"]) == ("t", None)
+        # ... a structural one does.
+        row = await sessions.upsert(
+            user_id=uid,
+            tool="claude",
+            external_session_id="a",
+            identity={"parent_external_id": "p", "parent_via": "claude.isSidechain"},
+        )
+        assert (row["parent_external_id"], row["parent_via"]) == ("p", "claude.isSidechain")
+
+    async def test_the_ingest_refresh_is_bounded_on_deep_chains_and_hubs(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        """Any uploader writes its own parent fields: one refresh stays cheap.
+
+        A 1010-deep chain made one refresh take 35.6 s before the walk was
+        capped. Now: at most ``MAX_WALK_DEPTH`` levels per walk, at most
+        ``descendant_cap`` descendants, under a statement timeout. A session
+        more than ``MAX_WALK_DEPTH`` below its top is its own root (an
+        orphan), so nothing vanishes from both views.
+        """
+        import time
+
+        from neura.telemetry.session_lineage import MAX_WALK_DEPTH
+
+        _d, sessions, _e = repos
+        uid = await _seed_user(pool)
+        depth = 1010
+        await pool.execute(
+            "INSERT INTO telemetry_sessions (user_id, tool, external_session_id, "
+            " parent_external_id, parent_via, last_event_at) "
+            "SELECT $1, 'claude', 'n' || g, CASE WHEN g > 0 THEN 'n' || (g - 1) END, "
+            " 'claude.isSidechain', $2 FROM generate_series(0, $3) g",
+            uid,
+            self.T0,
+            depth,
+        )
+        top = str(
+            await pool.fetchval(
+                "SELECT id FROM telemetry_sessions WHERE external_session_id = 'n0'"
+            )
+        )
+        leaf = str(
+            await pool.fetchval(
+                "SELECT id FROM telemetry_sessions WHERE external_session_id = $1", f"n{depth}"
+            )
+        )
+        started = time.perf_counter()
+        await sessions.refresh_lineage_roots([top, leaf])
+        assert time.perf_counter() - started < 3
+        roots = dict(
+            await pool.fetch(
+                "SELECT s.external_session_id, r.external_session_id FROM telemetry_sessions s "
+                "LEFT JOIN telemetry_sessions r ON r.id = s.lineage_root_id "
+                "WHERE s.external_session_id IN ('n0', $1, $2)",
+                f"n{MAX_WALK_DEPTH}",
+                f"n{depth}",
+            )
+        )
+        assert roots == {"n0": "n0", f"n{MAX_WALK_DEPTH}": "n0", f"n{depth}": f"n{depth}"}
+
+        # A hub: a parent arriving after 3000 children re-roots at most the cap.
+        hub_children = 3000
+        await pool.execute(
+            "INSERT INTO telemetry_sessions (user_id, tool, external_session_id, "
+            " parent_external_id, parent_via, last_event_at) "
+            "SELECT $1, 'codex', 'h' || g, 'hub', 'session_meta.parent_thread_id', $2 "
+            "FROM generate_series(1, $3) g",
+            uid,
+            self.T0,
+            hub_children,
+        )
+        hub = await self._seed(sessions, uid, "hub", tool="codex")
+        started = time.perf_counter()
+        changed = await sessions.refresh_lineage_roots([hub], descendant_cap=1000)
+        assert time.perf_counter() - started < 3
+        assert changed == 1 + 1000
+        # The sweep finishes what the cap left.
+        await self._sweep(pool)
+        assert (
+            await pool.fetchval(
+                "SELECT count(*) FROM telemetry_sessions s JOIN telemetry_sessions r "
+                "ON r.id = s.lineage_root_id WHERE s.parent_external_id = 'hub' "
+                "AND r.external_session_id = 'hub'"
+            )
+            == hub_children
+        )
+
+    async def test_the_sweep_gets_past_rows_it_cannot_repair(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        """6000 parents with no edge left never hold back the row behind them."""
+        _d, sessions, _e = repos
+        uid = await _seed_user(pool)
+        await pool.execute(
+            "INSERT INTO telemetry_sessions (user_id, tool, external_session_id, "
+            " parent_external_id, last_event_at) "
+            "SELECT $1, 'claude', 'u' || g, 'gone' || g, $2 FROM generate_series(1, 6000) g",
+            uid,
+            self.T0,
+        )
+        main = "6f1c2b9e-1d2a-4c55-9a77-0c1f6c0b2e11"
+        await self._seed(sessions, uid, "t1")
+        h = await self._seed(sessions, uid, main, minutes=1, parent_external_id="t1")
+        await self._old_release_row(pool, h)
+        await sessions.upsert_edge(
+            user_id=uid,
+            tool="claude",
+            src_external_id="t1",
+            dst_external_id=main,
+            rel="spawned_subagent",
+            via="source_thread_id",
+        )
+
+        result = await self._sweep(pool)
+
+        assert result["pass_complete"] is True
+        assert result["scanned"] == 6002
+        assert result["parent_via_filled"] == 1
+        assert (
+            await pool.fetchval("SELECT parent_via FROM telemetry_sessions WHERE id = $1::uuid", h)
+            == "source_thread_id"
+        )
+        listed = await sessions.list_for_user(user_id=uid, roll_up_children=True, limit=10)
+        assert main in [r["external_session_id"] for r in listed]
+
+    async def test_the_orphan_count_follows_the_lists_facets(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        """F7: the toggle's number is the length of the list it opens."""
+        _d, sessions, _e = repos
+        uid = await _seed_user(pool)
+        ids = [
+            await self._seed(
+                sessions, uid, "old-orphan", minutes=-90 * 24 * 60, parent_external_id="gone"
+            ),
+            await self._seed(sessions, uid, "new-orphan", tool="codex", originator="codex_exec"),
+            await self._seed(sessions, uid, "human"),
+        ]
+        await sessions.refresh_lineage_roots(ids)
+        window = self.T0 - timedelta(days=30)
+
+        for facets in ({}, {"since": window}, {"tool": "codex"}, {"tool": "claude"}):
+            listed = await sessions.list_for_user(
+                user_id=uid, roll_up_children=True, orphans=True, **facets
+            )
+            assert await sessions.count_for_user(user_id=uid, orphans=True, **facets) == len(
+                listed
+            ), facets
+        assert await sessions.count_for_user(user_id=uid, orphans=True, since=window) == 1
+
+    @pytest_asyncio.fixture
+    async def _fact_table(self, pool: asyncpg.Pool) -> AsyncIterator[None]:
+        """The fact table "Has errors" reads (a stand-in on a bootstrap-only DB)."""
+        async with _fact_sessions_stub(pool):
+            yield
+
+    async def test_reads_never_walk(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+        _fact_table: None,
+    ) -> None:
+        """Perf guard: the list and the rollup plan with no recursion at all.
+
+        The reviewer's 780k-row team landing query re-hashed the sessions
+        table once per recursion level (``Hash rows=780000 loops=3``). Reads
+        now use the materialized root: no ``Recursive Union``, no
+        ``WorkTable Scan``, in any plan the pages issue, JIT on or off. And
+        the list and the count scan the family set (alias ``ss``) once: as
+        ``own OR s.id IN (family)`` the planner lifted a copy of the OR into
+        the scan filter and built the set twice ("Has errors", 780k rows:
+        2.9 s against main's 0.6 s). The planner only lifts that copy at
+        scale, so at this size the check cannot fail on the old form; the
+        SQL-shape test (no ``OR s.id IN (``) is the guard that does.
+        """
+        _d, sessions, _e = repos
+        uid = await _seed_user(pool)
+        await pool.execute(
+            "INSERT INTO telemetry_sessions (user_id, tool, external_session_id, last_event_at, "
+            " parent_external_id, repo_name) "
+            "SELECT $1, 'claude', 'r' || g, now() - (g % 60) * interval '1 day', "
+            " CASE WHEN g % 2 = 0 THEN 'r' || (g - 1) END, 'repo-' || (g % 7) "
+            "FROM generate_series(1, 2000) g",
+            uid,
+        )
+        await pool.execute(
+            "INSERT INTO telemetry_fact_sessions (session_id, user_id, provider, "
+            " started_at, hook_block_count) "
+            "SELECT id, user_id, 'claude', last_event_at, "
+            " (substr(external_session_id, 2)::int % 10 = 0)::int "
+            "FROM telemetry_sessions WHERE user_id = $1 ON CONFLICT DO NOTHING",
+            uid,
+        )
+        await _reroot(pool, sessions)
+        await pool.execute("ANALYZE telemetry_sessions")
+        await pool.execute("ANALYZE telemetry_fact_sessions")
+        captured: list[tuple[str, tuple]] = []
+        original = sessions._execute
+
+        async def spy(query: str, args: tuple = ()) -> list[dict]:
+            captured.append((query, args))
+            return await original(query, args)
+
+        sessions._execute = spy  # type: ignore[method-assign]
+        since = datetime.now(UTC) - timedelta(days=30)
+        for owner in (uid, None):
+            await sessions.list_for_user(user_id=owner, roll_up_children=True, since=since)
+            await sessions.list_for_user(
+                user_id=owner, roll_up_children=True, has_issue_ref=True, repo_name="repo-3"
+            )
+            await sessions.list_for_user(user_id=owner, roll_up_children=True, orphans=True)
+            await sessions.list_for_user(
+                user_id=owner, roll_up_children=True, since=since, has_errors=True
+            )
+            await sessions.count_for_user(user_id=owner, orphans=True, since=since)
+            await sessions.count_for_user(user_id=owner, since=since, has_errors=True)
+            await sessions.list_repos_for_user(user_id=owner)
+        sessions._execute = original  # type: ignore[method-assign]
+        rows_queries = [q for q, _a in captured if q.startswith(("WITH page", "SELECT COUNT"))]
+        assert len(rows_queries) == 12
+
+        from neura.db.connection import translate_placeholders
+
+        async with pool.acquire() as conn:
+            for jit in ("on", "off"):
+                await conn.execute(f"SET jit = {jit}")
+                for query, args in captured:
+                    plan = await conn.fetchval(
+                        "EXPLAIN (FORMAT JSON) " + translate_placeholders(query, len(args)),
+                        *args,
+                    )
+                    text = json.dumps(plan) if not isinstance(plan, str) else plan
+                    assert "Recursive Union" not in text, query[:120]
+                    assert "WorkTable Scan" not in text, query[:120]
+                    if query in rows_queries:
+                        # 0 when the request has no facet (no family set).
+                        assert text.count('"Alias": "ss"') == ("ss." in query), query[:120]
+            await conn.execute("RESET jit")
 
 
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)

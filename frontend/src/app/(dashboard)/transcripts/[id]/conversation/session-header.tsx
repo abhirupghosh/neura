@@ -25,7 +25,7 @@
 import { useId, useState } from "react";
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
-import { ArrowLeft, Boxes, ChevronRight, GitBranch, Users } from "lucide-react";
+import { ArrowLeft, Boxes, ChevronRight, CornerLeftUp, GitBranch, Users } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -38,7 +38,13 @@ import type {
 } from "@/lib/api/telemetry";
 
 import { isSentinelDate } from "../../_components/event-stream";
-import { sessionHref, toolBadgeClass } from "../../_components/session-chrome";
+import {
+  CHILDREN_OPEN_PARAM,
+  childSessionsHref,
+  sessionHref,
+  toolBadgeClass,
+} from "../../_components/session-chrome";
+import { ORPHAN_LABEL, ORPHAN_TITLE } from "../../_components/session-row";
 // Same module cycle `conversation-view.tsx` already relies on: both bindings
 // are hoisted declarations read at render time, never at module evaluation.
 import { isSessionLive } from "../page";
@@ -165,6 +171,13 @@ function childLabel(node: TelemetrySessionTree["children"][number]): string {
   return node.session.nick || node.rel || node.session.tool;
 }
 
+/** What to call the session an agent run hangs under, in one short label. */
+function parentLabel(node: TelemetrySessionTree["ancestors"][number]): string {
+  const { session } = node;
+  const named = session.nick || session.digest_title || session.first_prompt_preview;
+  return named?.trim() || "parent session";
+}
+
 /**
  * The child-session list: inline for one or two, folded past that.
  *
@@ -201,12 +214,19 @@ function childState(node: TelemetrySessionTree["children"][number]): {
 function ChildSessions({
   nodes,
   graphHref,
+  defaultOpen = false,
 }: {
   nodes: TelemetrySessionTree["children"];
   /** Where `+N more` goes — the one surface that can show a list this long. */
   graphHref: string;
+  /**
+   * Start with the list open: the reader followed a list row's "N subagent
+   * runs" link here (`?children=open`), and this page is the only place the
+   * list shows them.
+   */
+  defaultOpen?: boolean;
 }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(defaultOpen);
   const panelId = useId();
 
   if (nodes.length === 0) return null;
@@ -349,6 +369,12 @@ export function SessionHeader({
   const alsoTouched = session?.also_touched ?? current?.also_touched ?? [];
   const alsoTouchedLabel = formatAlsoTouched(alsoTouched);
   const repoInferred = (session?.repo_source ?? current?.repo_source) === "jev";
+  const childrenOpen = useSearchParams()?.get(CHILDREN_OPEN_PARAM) === "open";
+  // An agent run is reached only from its parent's page, so its own page has
+  // to lead back there: the immediate parent, the last of the ancestors.
+  const ancestors = tree?.ancestors ?? [];
+  const parentNode = ancestors.length > 0 ? ancestors[ancestors.length - 1] : null;
+  const orphanReason = session?.orphan_reason ?? current?.orphan_reason ?? null;
 
   return (
     <header
@@ -408,6 +434,27 @@ export function SessionHeader({
               <ArrowLeft aria-hidden className="size-3" />
               <span className="hidden sm:inline">Transcripts</span>
             </Link>
+            {parentNode ? (
+              // The transcripts list never shows an agent run, so the way back
+              // from one is its parent, not the list.
+              <Link
+                href={childSessionsHref(parentNode.session)}
+                className="inline-flex min-w-0 max-w-[10rem] items-center gap-1 hover:text-foreground"
+                title={`Started by ${parentLabel(parentNode)}`}
+                data-testid="conversation-header-parent"
+              >
+                <CornerLeftUp aria-hidden className="size-3 shrink-0" />
+                <span className="truncate">{parentLabel(parentNode)}</span>
+              </Link>
+            ) : orphanReason ? (
+              <span
+                className="shrink-0 text-[10px] text-muted-foreground/80"
+                title={ORPHAN_TITLE[orphanReason]}
+                data-testid="conversation-header-orphan"
+              >
+                {ORPHAN_LABEL[orphanReason]}
+              </span>
+            ) : null}
             {repoLabel ? (
               <>
                 {/*
@@ -501,7 +548,11 @@ export function SessionHeader({
                 </span>
               </>
             ) : null}
-            <ChildSessions nodes={children} graphHref={`${baseHref}/graph`} />
+            <ChildSessions
+              nodes={children}
+              graphHref={`${baseHref}/graph`}
+              defaultOpen={childrenOpen}
+            />
           </div>
         </div>
 

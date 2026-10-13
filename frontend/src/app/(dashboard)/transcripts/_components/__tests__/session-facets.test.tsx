@@ -28,6 +28,8 @@ import {
   isNarrowed,
   notLinkedCountTitle,
   notLinkedSessionCount,
+  repoFacetCount,
+  repoFacetCountTitle,
   type SessionFacetValue,
 } from "../session-facets";
 
@@ -380,6 +382,58 @@ describe("notLinkedSessionCount", () => {
       "1 top-level session across 1 unlinked repo",
     );
   });
+
+  it("counts the orphans view's rows while that view is on", () => {
+    const repos = [
+      makeRepo({ repo_key: "a", session_count: 40, root_session_count: 18, orphan_root_count: 3 }),
+      // An older backend without the column: zero, never the root count.
+      makeRepo({ repo_key: "b", session_count: 7 }),
+    ];
+    expect(notLinkedSessionCount(repos, true)).toBe(3);
+    expect(notLinkedCountTitle(repos, true)).toBe("3 runs across 2 unlinked repos");
+  });
+});
+
+describe("repo counts follow the list's view", () => {
+  const repo = makeRepo({
+    repo_key: "neura",
+    session_count: 30,
+    root_session_count: 12,
+    orphan_root_count: 2,
+  });
+
+  it("prints the people-started roots by default", () => {
+    expect(repoFacetCount(repo)).toBe(12);
+    expect(repoFacetCountTitle(repo)).toBe(
+      "12 sessions people started · 18 agent runs on their parent's page or with no captured parent",
+    );
+  });
+
+  it("prints the orphans with the orphans view on", () => {
+    expect(repoFacetCount(repo, true)).toBe(2);
+    expect(repoFacetCountTitle(repo, true)).toBe(
+      "2 agent runs whose launching session was never captured",
+    );
+  });
+
+  it("shows the orphans count on the rail rows when the toggle is on", async () => {
+    await act(async () => {
+      root.render(
+        <SessionFacets
+          repos={[{ ...repo, matched: true, repo_full_name: "abhirupghosh/neura" }]}
+          value={{ ...defaultSessionFacets(), showOrphans: true }}
+          onChange={() => {}}
+          orphanCount={9}
+        />,
+      );
+    });
+    expect(
+      container.querySelector("[data-testid='session-facet-repo-count']")?.textContent,
+    ).toBe("2");
+    expect(
+      container.querySelector("[data-testid='session-facet-show-orphans-count']")?.textContent,
+    ).toBe("9");
+  });
 });
 
 describe("SessionFacets — signal labels", () => {
@@ -418,11 +472,19 @@ describe("countActiveFacets / isNarrowed — search mode", () => {
   });
 
   it("skips the list-only toggles while searching", () => {
-    const toggles = { ...untouched, hasErrors: true, showSubagentRuns: true };
+    const toggles = { ...untouched, hasErrors: true, showOrphans: true };
     expect(countActiveFacets(toggles, new Date(), "search")).toBe(0);
     expect(isNarrowed(toggles, "search")).toBe(false);
     expect(countActiveFacets(toggles, new Date(), "list")).toBe(3);
     expect(isNarrowed(toggles, "list")).toBe(true);
+  });
+
+  it("treats the orphans view as narrowing the list", () => {
+    // It swaps the list for the few runs with no captured parent, so an
+    // empty answer must offer "Clear filters", never the install prompt.
+    const orphans = { ...defaultSessionFacets(), showOrphans: true };
+    expect(isNarrowed(orphans, "list")).toBe(true);
+    expect(countActiveFacets(orphans, new Date(), "list")).toBe(1);
   });
 });
 

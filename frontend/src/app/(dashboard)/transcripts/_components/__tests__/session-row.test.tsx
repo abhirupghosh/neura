@@ -323,6 +323,45 @@ describe("SessionRow children disclosure", () => {
       container.querySelector("[data-testid='session-row-children-toggle']"),
     ).toBeNull();
   });
+
+  it("links the count to the parent's page instead of disclosing it", async () => {
+    // The transcripts list: agent runs are reached from their parent's
+    // page, so the count is a link there, above the row's stretched link.
+    await mount(
+      <SessionRow
+        session={makeRow({ child_count: 3 })}
+        childrenHref="/transcripts/sess-1?children=open"
+        onToggleChildren={() => {}}
+      />,
+    );
+    const link = container.querySelector<HTMLAnchorElement>(
+      "[data-testid='session-row-children-link']",
+    );
+    expect(link?.getAttribute("href")).toBe("/transcripts/sess-1?children=open");
+    expect(link?.textContent).toContain("3 subagent runs");
+    expect(link?.className).toContain("z-10");
+    // The link wins: no disclosure beside it.
+    expect(
+      container.querySelector("[data-testid='session-row-children-toggle']"),
+    ).toBeNull();
+  });
+});
+
+describe("SessionRow orphan marker", () => {
+  it.each([
+    ["parent_not_captured", "parent not captured", "never uploaded"],
+    ["automated", "automated", "names no session"],
+  ] as const)("names why a %s run has no parent page", async (reason, label, why) => {
+    await mount(<SessionRow session={makeRow({ orphan_reason: reason })} />);
+    const mark = meta().querySelector<HTMLElement>("[data-testid='session-row-orphan']");
+    expect(mark?.textContent).toBe(label);
+    expect(mark?.getAttribute("title")).toContain(why);
+  });
+
+  it("marks nothing on a session a person started", async () => {
+    await mount(<SessionRow session={makeRow({ orphan_reason: null })} />);
+    expect(container.querySelector("[data-testid='session-row-orphan']")).toBeNull();
+  });
 });
 
 describe("SessionRow depth", () => {

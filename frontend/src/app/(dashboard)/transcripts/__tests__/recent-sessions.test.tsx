@@ -25,6 +25,7 @@ import {
   type TelemetryRepo,
   type TelemetryReposResponse,
   type TelemetrySessionListRow,
+  type UseTelemetrySessionCountOptions,
   type UseTelemetrySessionsOptions,
 } from "@/lib/api/telemetry";
 
@@ -35,6 +36,9 @@ const reposMutate = vi.fn();
 
 /** Every `useTelemetrySessions(opts)` the list issued, in order. */
 let sessionsCalls: UseTelemetrySessionsOptions[] = [];
+/** Every orphan-count request the rail made, and what it answers. */
+let countCalls: UseTelemetrySessionCountOptions[] = [];
+let mockOrphanCount = 0;
 
 let mockSessionsResult: {
   data?: SessionListResponse;
@@ -55,6 +59,10 @@ vi.mock("@/lib/api/telemetry", async (importOriginal) => {
   return {
     ...actual,
     useTelemetryRepos: () => mockReposResult,
+    useTelemetrySessionCount: (opts: UseTelemetrySessionCountOptions = {}) => {
+      countCalls.push(opts);
+      return { data: { count: mockOrphanCount }, error: undefined, isLoading: false };
+    },
     useTelemetryTeam: () => ({
       data: { members: [{ user_id: "user-2", name: "Jordan" }] },
       error: undefined,
@@ -189,6 +197,8 @@ async function click(el: Element | null): Promise<void> {
 
 beforeEach(() => {
   sessionsCalls = [];
+  countCalls = [];
+  mockOrphanCount = 0;
   sessionsMutate.mockReset();
   reposMutate.mockReset();
   mockSessionsResult = {
@@ -403,7 +413,7 @@ describe("/transcripts — facet rail", () => {
       "session-facet-tool-grok",
       "session-facet-has-errors",
       "session-facet-has-issue-ref",
-      "session-facet-show-subagent-runs",
+      "session-facet-show-orphans",
       "session-facet-date-1",
       "session-facet-date-7",
       "session-facet-date-30",
@@ -462,33 +472,49 @@ describe("/transcripts — facet rail", () => {
     expect(lastSessionsCall().since).toBeUndefined();
   });
 
-  it("folds subagent runs by default and unfolds them on request", async () => {
+  it("never lists agent runs; only those with no captured parent, on request", async () => {
+    mockOrphanCount = 4;
     await mount(<TranscriptsPage />);
-    // Off by default: a child belongs under its parent's disclosure, not
-    // competing with it in the chronological list.
-    expect(
-      (
-        container.querySelector(
-          "[data-testid='session-facet-show-subagent-runs']",
-        ) as HTMLInputElement | null
-      )?.checked,
-    ).toBe(false);
-    expect(lastSessionsCall().rollUpChildren).toBe(true);
-    // The folded list also leaves workflow runs out (backend roll-up); the
-    // toggle's hover copy is the only place that says so.
-    expect(
-      container
-        .querySelector("[data-testid='session-facet-show-subagent-runs']")
-        ?.closest("label")
-        ?.getAttribute("title"),
-    ).toContain("workflow runs");
-
-    await click(
+    const orphansToggle = () =>
       container.querySelector(
-        "[data-testid='session-facet-show-subagent-runs']",
-      ),
-    );
-    expect(lastSessionsCall().rollUpChildren).toBe(false);
+        "[data-testid='session-facet-show-orphans']",
+      ) as HTMLInputElement | null;
+    // There is no "show subagent runs" any more: an agent run with a parent
+    // on record lives on that parent's page, never in this list.
+    expect(
+      container.querySelector("[data-testid='session-facet-show-subagent-runs']"),
+    ).toBeNull();
+    expect(orphansToggle()?.checked).toBe(false);
+    expect(lastSessionsCall().rollUpChildren).toBe(true);
+    expect(lastSessionsCall().orphans).toBe(false);
+    // The rail says how many runs have no parent page, so none is lost.
+    expect(
+      container.querySelector("[data-testid='session-facet-show-orphans-count']")
+        ?.textContent,
+    ).toBe("4");
+
+    await click(orphansToggle());
+    // Still roots only: the view swaps to the orphans, it does not unfold.
+    expect(lastSessionsCall().rollUpChildren).toBe(true);
+    expect(lastSessionsCall().orphans).toBe(true);
+  });
+
+  it("counts the orphans under the same facets as the list it opens", async () => {
+    // F7: an all-time, unfaceted number beside the toggle promised a list
+    // the toggle never opened.
+    await mount(<TranscriptsPage />);
+    await click(container.querySelector("[data-testid='session-facet-tool-codex']"));
+    await click(container.querySelector("[data-testid='session-facet-has-errors']"));
+
+    const count = countCalls.at(-1)!;
+    const list = lastSessionsCall();
+    expect(count.orphans).toBe(true);
+    expect(count.tool).toBe(list.tool);
+    expect(count.since).toBe(list.since);
+    expect(count.hasErrors).toBe(list.hasErrors);
+    expect(count.hasIssueRef).toBe(list.hasIssueRef);
+    expect(count.repoKey).toBe(list.repoKey);
+    expect(count.scope).toBe("team");
   });
 
   it("counts the non-default facets on the small-screen disclosure", async () => {

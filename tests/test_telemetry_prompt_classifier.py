@@ -111,6 +111,15 @@ def test_grok_requires_user_query():
             [("The following is the Codex agent history ...", {})],
             "guardian_review",
         ),
+        # Ingest now stores a guardian review as spawned (Codex starts it);
+        # its productivity class does not change with it.
+        (
+            "codex",
+            "spawned_subagent",
+            "Codex Desktop",
+            [("The following is the Codex agent history ...", {})],
+            "guardian_review",
+        ),
         ("claude", "human_root", None, [("hello", {})], "interactive"),
     ],
 )

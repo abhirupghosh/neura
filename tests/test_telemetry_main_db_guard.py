@@ -51,6 +51,9 @@ ALLOWLISTED_MODULES: frozenset[str] = frozenset(
     {
         # --- Telemetry repositories: bound to the telemetry pool in bootstrap.
         "src/neura/db/repositories/telemetry_repo.py",
+        # Pure SQL-fragment builders (family walk, parent probe) that only
+        # telemetry_repo.py composes into its queries; no pool of its own.
+        "src/neura/telemetry/session_lineage.py",
         "src/neura/db/repositories/telemetry_agg_repo.py",
         "src/neura/db/repositories/telemetry_parallelism_repo.py",
         "src/neura/db/repositories/telemetry_git_context_repo.py",
@@ -94,6 +97,7 @@ ALLOWLISTED_MODULES: frozenset[str] = frozenset(
         "src/neura/db/migrations_telemetry/versions/028_session_repo_inference.py",
         "src/neura/db/migrations_telemetry/versions/029_workflow_run_kind.py",
         "src/neura/db/migrations_telemetry/versions/030_task_notification_speaker.py",
+        "src/neura/db/migrations_telemetry/versions/031_session_lineage.py",
         # --- Main-tree migrations that created/widened the duplicate copies.
         #     Historical; retirement plan in docs/telemetry-analytics.md §8.
         "src/neura/db/migrations/versions/053_telemetry_ingestion.py",

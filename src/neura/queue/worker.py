@@ -20,6 +20,7 @@ from neura.ingest.event_processor import EventProcessor
 from neura.queue.jobs.comment_objective import process_comment_objective
 from neura.queue.jobs.evidence_transcode import process_evidence_transcode
 from neura.queue.jobs.gitnexus_nightly import run_gitnexus_nightly
+from neura.queue.jobs.lineage_roots import process_lineage_roots
 from neura.queue.jobs.native_session_cleanup import (
     process_native_session_orphan_sweep,
     process_native_session_upload_cleanup,
@@ -343,6 +344,7 @@ class WorkerSettings:
         process_session_pr_linkage,
         process_prompt_quality,
         process_session_text,
+        process_lineage_roots,
         process_session_digests,
         process_repo_inference,
         process_comment_objective,
@@ -417,6 +419,20 @@ class WorkerSettings:
             process_session_text,
             minute={57},
             run_at_startup=False,
+            keep_result=300,
+            timeout=1800,
+            max_tries=1,
+        ),
+        # Session lineage (telemetry migration 031): hourly at :52, a full
+        # id-ranged pass repairing what ingest's own refresh could not. Not
+        # behind TELEMETRY_ROLLUPS_ENABLED: the transcript lists depend on it.
+        # Also at worker start, so the post-deploy backfill (a whole pass
+        # while any session has no root) runs right after a deploy instead
+        # of at the next :52.
+        cron(
+            process_lineage_roots,
+            minute={52},
+            run_at_startup=True,
             keep_result=300,
             timeout=1800,
             max_tries=1,

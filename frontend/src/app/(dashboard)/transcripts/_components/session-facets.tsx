@@ -49,7 +49,12 @@ export interface SessionFacetValue {
   hasErrors: boolean;
   /** Issue/PR reference on the list; a linked PR in search (`has_pr`). */
   hasIssueRef: boolean;
-  showSubagentRuns: boolean;
+  /**
+   * List the agent runs whose launcher was never captured (`orphans`) instead
+   * of the sessions people started. Every other agent run lives on its
+   * parent's page and is never a row here.
+   */
+  showOrphans: boolean;
   /** Teammate filter under Team scope. Undefined = everyone. */
   userId?: string;
   /** Search-only: who spoke the matching text. `""` = any speaker. */
@@ -132,7 +137,7 @@ export function defaultSessionFacets(now: Date = new Date()): SessionFacetValue 
     since: sinceForDays(DEFAULT_SINCE_DAYS, now),
     hasErrors: false,
     hasIssueRef: false,
-    showSubagentRuns: false,
+    showOrphans: false,
     userId: undefined,
     speaker: "",
   };
@@ -143,13 +148,15 @@ export function defaultSessionFacets(now: Date = new Date()): SessionFacetValue 
  * render, not every session ever recorded in that repo.
  *
  * The rail's counts are read as a promise about the list one click away. The
- * backend's `session_count` includes subagent runs the list folds under their
+ * backend's `session_count` includes agent runs the list folds under their
  * parent and `memory:` rows the list has never shown, so a repo could advertise
  * "342" above eighteen rows. `root_session_count` is computed with the list's
- * own predicate; the fallback keeps an older backend rendering something
- * rather than a blank.
+ * own family match; the fallback keeps an older backend rendering something
+ * rather than a blank. With `orphans` the list is the "No captured parent"
+ * view, so the count is that view's (`orphan_root_count`).
  */
-export function repoFacetCount(repo: TelemetryRepo): number {
+export function repoFacetCount(repo: TelemetryRepo, orphans = false): number {
+  if (orphans) return repo.orphan_root_count ?? 0;
   return repo.root_session_count ?? repo.session_count;
 }
 
@@ -163,19 +170,28 @@ export function repoFacetCount(repo: TelemetryRepo): number {
  * nothing is unattributed" when the disclosure may hold four hundred
  * sessions, and the number drives the decision not to expand.
  */
-export function notLinkedSessionCount(repos: readonly TelemetryRepo[]): number {
-  return repos.reduce((total, repo) => total + repoFacetCount(repo), 0);
+export function notLinkedSessionCount(
+  repos: readonly TelemetryRepo[],
+  orphans = false,
+): number {
+  return repos.reduce((total, repo) => total + repoFacetCount(repo, orphans), 0);
 }
 
 /** Hover copy for that count: names both populations, so neither is implied. */
-export function notLinkedCountTitle(repos: readonly TelemetryRepo[]): string {
-  const sessions = notLinkedSessionCount(repos);
-  return `${sessions} top-level session${sessions === 1 ? "" : "s"} across ${
+export function notLinkedCountTitle(repos: readonly TelemetryRepo[], orphans = false): string {
+  const sessions = notLinkedSessionCount(repos, orphans);
+  const unit = orphans ? "run" : "top-level session";
+  return `${sessions} ${unit}${sessions === 1 ? "" : "s"} across ${
     repos.length
   } unlinked repo${repos.length === 1 ? "" : "s"}`;
 }
 
-/** Subagent runs the rolled-up list folds under a parent rather than listing. */
+/**
+ * Agent runs in the repo that are not rows of the default list: the ones
+ * folded under a parent (on that parent's page) and the ones listed under "No
+ * captured parent". Sessions, not families, so it is the remainder of
+ * `session_count` once the listed roots are taken out.
+ */
 export function foldedRunCount(repo: TelemetryRepo): number {
   if (repo.root_session_count === undefined) return 0;
   return Math.max(0, repo.session_count - repo.root_session_count);
@@ -186,13 +202,17 @@ export function foldedRunCount(repo: TelemetryRepo): number {
  * does a double-take at "18" next to a repo they have lived in for a year gets
  * the reconciliation instead of concluding the page lost their data.
  */
-export function repoFacetCountTitle(repo: TelemetryRepo): string | undefined {
+export function repoFacetCountTitle(repo: TelemetryRepo, orphans = false): string | undefined {
+  if (orphans) {
+    const runs = repoFacetCount(repo, true);
+    return `${runs} agent run${runs === 1 ? "" : "s"} whose launching session was never captured`;
+  }
   const root = repoFacetCount(repo);
   const folded = foldedRunCount(repo);
   if (folded <= 0) return undefined;
-  return `${root} top-level session${root === 1 ? "" : "s"} · ${folded} subagent run${
+  return `${root} session${root === 1 ? "" : "s"} people started · ${folded} agent run${
     folded === 1 ? "" : "s"
-  } folded under their parent`;
+  } on their parent's page or with no captured parent`;
 }
 
 /**
@@ -236,8 +256,8 @@ export function repoFacetLabel(
  * the single most likely reason a list came back empty), while picking "All"
  * counts as one (yet it narrows nothing).
  *
- * `showSubagentRuns` is absent on purpose: it widens the result set, so it can
- * never be the reason rows are missing.
+ * `showOrphans` narrows in list mode: it swaps the list for the few agent runs
+ * with no captured parent, which is a likely reason a list came back empty.
  */
 export function isNarrowed(
   value: SessionFacetValue,
@@ -251,6 +271,7 @@ export function isNarrowed(
       // List-only: the toggle is inert while searching, so a value left on
       // from the list cannot be what emptied a search.
       (!searching && value.hasErrors) ||
+      (!searching && value.showOrphans) ||
       value.hasIssueRef ||
       value.userId ||
       // Speaker only filters search: in list mode the facet is hidden, and a
@@ -281,7 +302,7 @@ export function countActiveFacets(
     count += 1;
   if (!searching && value.hasErrors) count += 1;
   if (value.hasIssueRef) count += 1;
-  if (!searching && value.showSubagentRuns) count += 1;
+  if (!searching && value.showOrphans) count += 1;
   if (value.userId) count += 1;
   if (searching && value.speaker) count += 1;
   return count;
@@ -319,6 +340,13 @@ export interface SessionFacetsProps {
    */
   teamError?: string | null;
   onRetryTeam?: () => void;
+  /**
+   * How many agent runs have no captured parent under the facets the reader
+   * set (`/telemetry/sessions/count?orphans=true`), printed beside the toggle
+   * so the number is the length of the list it opens and none is silently
+   * gone. Omitted or null prints no number.
+   */
+  orphanCount?: number | null;
   className?: string;
 }
 
@@ -334,6 +362,7 @@ export function SessionFacets({
   onRetryRepos,
   teamError = null,
   onRetryTeam,
+  orphanCount = null,
   className,
 }: SessionFacetsProps) {
   // Below `lg` the rail is a disclosure above the list rather than a column.
@@ -343,6 +372,9 @@ export function SessionFacets({
   const activeCount = countActiveFacets(value, new Date(), mode);
   const activeDays = activeWindowDays(value.since);
   const searching = mode === "search";
+  // The repo counts promise the list one click away, so they follow the view
+  // the list is in. Search ignores the toggle, and so do they.
+  const orphanView = !searching && value.showOrphans;
 
   const isLinked = (repo: TelemetryRepo) =>
     repo.repo_key !== UNATTRIBUTED_REPO_KEY &&
@@ -438,8 +470,8 @@ export function SessionFacets({
                 // full identity — hover and the a11y name both carry it.
                 labelTitle={repo.repo_full_name ?? repo.repo_key}
                 owner={owner}
-                count={repoFacetCount(repo)}
-                countTitle={repoFacetCountTitle(repo)}
+                count={repoFacetCount(repo, orphanView)}
+                countTitle={repoFacetCountTitle(repo, orphanView)}
                 selected={value.repoKey === repo.repo_key}
                 onSelect={() => patch({ repoKey: repo.repo_key })}
                 testId="session-facet-repo"
@@ -471,10 +503,10 @@ export function SessionFacets({
                   // has to carry the same unit they do: sessions, not repos.
                   className="w-9 shrink-0 text-right text-xs"
                   style={{ fontVariantNumeric: "tabular-nums" }}
-                  title={notLinkedCountTitle(notLinked)}
+                  title={notLinkedCountTitle(notLinked, orphanView)}
                   data-testid="session-facet-not-linked-count"
                 >
-                  {notLinkedSessionCount(notLinked)}
+                  {notLinkedSessionCount(notLinked, orphanView)}
                 </span>
               </summary>
               <div className="space-y-0.5 pt-1">
@@ -486,8 +518,8 @@ export function SessionFacets({
                         ? "Unattributed"
                         : repo.repo_key
                     }
-                    count={repoFacetCount(repo)}
-                    countTitle={repoFacetCountTitle(repo)}
+                    count={repoFacetCount(repo, orphanView)}
+                    countTitle={repoFacetCountTitle(repo, orphanView)}
                     badge={
                       repo.repo_key === UNATTRIBUTED_REPO_KEY ? null : (
                         <NotLinkedBadge ambiguous={repo.ambiguous} />
@@ -625,17 +657,21 @@ export function SessionFacets({
             onChange={(checked) => patch({ hasIssueRef: checked })}
             testId="session-facet-has-issue-ref"
           />
+          {/* Not "show subagent runs": an agent run with a captured parent is
+              never a row here, it lives on its parent's page. This lists the
+              only ones that have no such page, and only them. */}
           <Toggle
-            label="Show subagent runs"
+            label="No captured parent"
             title={
               searching
-                ? "Search always covers subagent runs, grouped under their family."
-                : "Also list subagent runs and workflow runs, which the default list leaves out."
+                ? "Search covers every session; a match in an agent run shows under the session that started it."
+                : "Only agent runs whose launching session was never captured: subagents of a session the daemon did not upload, and runs a program started (codex exec, Codex launched by Claude Code). Every other agent run is on its parent's page."
             }
-            checked={value.showSubagentRuns}
+            checked={value.showOrphans}
             disabled={searching}
-            onChange={(checked) => patch({ showSubagentRuns: checked })}
-            testId="session-facet-show-subagent-runs"
+            onChange={(checked) => patch({ showOrphans: checked })}
+            testId="session-facet-show-orphans"
+            count={orphanCount}
           />
         </FacetSection>
 
@@ -822,6 +858,7 @@ function Toggle({
   disabled,
   onChange,
   testId,
+  count,
 }: {
   label: string;
   /** Hover copy naming exactly what the signal counts, when the label can't. */
@@ -830,6 +867,8 @@ function Toggle({
   disabled?: boolean;
   onChange: (checked: boolean) => void;
   testId: string;
+  /** Rows the toggle leads to, in the repo rows' numeric column. */
+  count?: number | null;
 }) {
   return (
     <label
@@ -844,7 +883,16 @@ function Toggle({
         data-testid={testId}
         className="size-3.5 accent-primary"
       />
-      {label}
+      <span className="min-w-0 flex-1">{label}</span>
+      {count != null && (
+        <span
+          className="w-9 shrink-0 text-right text-xs"
+          style={{ fontVariantNumeric: "tabular-nums" }}
+          data-testid={`${testId}-count`}
+        >
+          {count}
+        </span>
+      )}
     </label>
   );
 }

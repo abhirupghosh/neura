@@ -34,7 +34,8 @@ import { formatRelative } from "@/lib/format-relative";
 import { cn } from "@/lib/utils";
 
 import { DigestOutcomeBadge } from "./digest-outcome";
-import { sessionHref, toolBadgeClass } from "./session-chrome";
+import { kindLabel, sessionHref, toolBadgeClass } from "./session-chrome";
+import { ORPHAN_LABEL, ORPHAN_TITLE } from "./session-row";
 import { sessionDisplayTitle, sessionRepoLabel } from "./session-title";
 import { speakerLabel } from "./speaker-labels";
 
@@ -430,6 +431,20 @@ export function isDigestOnlyHit(hit: TelemetryMessageSearchHit): boolean {
   );
 }
 
+/**
+ * Which child of the family a match is in. A hit in an agent run surfaces
+ * under the session that started it, so the match itself has to say where it
+ * came from: the run's agent name when it has one, else its kind. A Claude
+ * subagent transcript is stored with `kind: human_root`, which says nothing
+ * here, so it reads as "subagent".
+ */
+export function childMatchLabel(match: Pick<TelemetryFamilyMatch, "nick" | "kind">): string {
+  const nick = match.nick?.trim();
+  if (nick) return nick;
+  if (match.kind && match.kind !== "human_root") return kindLabel(match.kind);
+  return "subagent";
+}
+
 /** A match's identity: one event can yield several matching units. */
 export function matchKey(match: TelemetryFamilyMatch): string {
   return `${match.session_id}:${match.seq}:${match.unit_index ?? 0}`;
@@ -503,6 +518,11 @@ function FamilyHitCard({ hit, query }: { hit: TelemetryMessageSearchHit; query: 
         {matchedSessions > 1 && (
           <span data-testid="search-hit-sessions">matches in {matchedSessions} sessions</span>
         )}
+        {session.orphan_reason && (
+          <span title={ORPHAN_TITLE[session.orphan_reason]} data-testid="search-hit-orphan">
+            {ORPHAN_LABEL[session.orphan_reason]}
+          </span>
+        )}
         <span className="min-w-0 flex-1 truncate text-muted-foreground/70">
           {sessionRepoLabel(session)}
         </span>
@@ -547,7 +567,7 @@ function FamilyHitCard({ hit, query }: { hit: TelemetryMessageSearchHit; query: 
             >
               <Badge variant="secondary" className="mt-0.5 shrink-0 text-[10px]">
                 {speakerLabel(match.speaker)}
-                {match.is_root === false ? " · subagent" : ""}
+                {match.is_root === false ? ` · ${childMatchLabel(match)}` : ""}
               </Badge>
               <span className="line-clamp-2 min-w-0 flex-1 break-words text-muted-foreground">
                 {renderHighlights(match.snippet, match.highlights, query)}

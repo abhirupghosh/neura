@@ -53,6 +53,7 @@ vi.mock("@/lib/api/telemetry", async (importOriginal) => {
   return {
     ...actual,
     useTelemetryRepos: () => mockReposResult,
+    useTelemetrySessionCount: () => ({ data: { count: 0 }, error: undefined, isLoading: false }),
     useTelemetryTeam: () => ({ data: { members: [] }, error: undefined, isLoading: false }),
     useTelemetryMessageSearch: () => mockMessageSearchResult,
     // The landing body is now the sessions list; it must not reach the network.
@@ -550,7 +551,7 @@ describe("repo facet — labels and counts", () => {
 
   it("counts the rows the list will render, not every session ever", async () => {
     // The rail's number is read as a promise about the list one click away.
-    // `session_count` includes subagent runs the rolled-up list folds under
+    // `session_count` includes agent runs the rolled-up list folds under
     // their parent, so it promised 342 above a list that renders 142.
     await renderWithRepos([
       makeRepo({
@@ -569,7 +570,7 @@ describe("repo facet — labels and counts", () => {
     expect(count?.textContent).toBe("142");
     // The folded remainder is disclosed rather than discarded, so the reader
     // who expected 342 gets the reconciliation instead of suspecting a bug.
-    expect(count?.getAttribute("title")).toContain("200 subagent runs");
+    expect(count?.getAttribute("title")).toContain("200 agent runs");
   });
 
   it("falls back to session_count when the backend omits the root count", async () => {

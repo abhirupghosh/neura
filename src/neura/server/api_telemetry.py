@@ -69,6 +69,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import dataclasses
 import hashlib
 import json
 import re
@@ -140,6 +141,7 @@ from neura.telemetry.repo_catalog import canonical_name
 from neura.telemetry.repo_derivation import REPO_KEY_NONE_SENTINEL
 from neura.telemetry.repo_matcher import RegistryIndex, build_registry_index, match
 from neura.telemetry.resume import infer_session_resume
+from neura.telemetry.session_lineage import OrphanReason, is_lineage_child, orphan_reason
 from neura.telemetry.session_text import Speaker
 from neura.telemetry.timestamps import is_real_time, real_time_or_none
 from neura.telemetry.transcript_types import (
@@ -579,6 +581,12 @@ class SessionRow(BaseModel):
     stuck: bool = False
     child_count: int = 0
     outcome: _SessionOutcome | None = None
+    # Set when an agent or a program launched this session and its launcher
+    # was never captured, so no parent page can host it
+    # (:func:`neura.telemetry.session_lineage.orphan_reason`):
+    # ``parent_not_captured`` or ``automated``. None for a session a person
+    # started and for one whose parent is on record.
+    orphan_reason: OrphanReason | None = None
 
     @field_validator("started_at", "last_event_at")
     @classmethod
@@ -627,6 +635,8 @@ class SessionSummaryRow(BaseModel):
     stuck: bool = False
     child_count: int = 0
     outcome: _SessionOutcome | None = None
+    # Same as ``SessionRow.orphan_reason``.
+    orphan_reason: OrphanReason | None = None
 
     @field_validator("started_at", "last_event_at")
     @classmethod
@@ -669,6 +679,9 @@ class SessionFamilyMatch(BaseModel):
     tool: str | None = None
     kind: str | None = None
     parent_external_id: str | None = None
+    #: The matched session's agent name (a subagent's nickname or type), so
+    #: the hit can say which child of the family the match is in.
+    nick: str | None = None
 
 
 class SessionFamilyDigest(BaseModel):
@@ -1034,15 +1047,20 @@ class RepoSummary(BaseModel):
 
     repo_key: str
     session_count: int
-    # Sessions a *rolled-up* list actually renders: the same "no parent, or
-    # no listed parent" predicate ``list_for_user(roll_up_children=True)``
+    # Rows the rolled-up list (the default ``GET /sessions``) renders for
+    # this repo: the family roots a person started with any member in the
+    # repo, the same family match ``list_for_user(roll_up_children=True)``
     # applies. The UI labels its facet rows and repo headers with this one,
-    # because ``session_count`` includes subagent runs the rolled-up list
-    # folds under their parent and so advertises a total the list can never
-    # reach. Defaults to ``session_count`` at the route when a rollup
-    # source predates the column, degrading to today's behaviour rather
-    # than to a zero next to every repo.
+    # because ``session_count`` includes agent runs the list folds under
+    # their parent and so advertises a total the list can never reach.
+    # Defaults to ``session_count`` at the route when a rollup source
+    # predates the column, degrading to today's behaviour rather than to a
+    # zero next to every repo.
     root_session_count: int
+    # Rows the orphans view (``GET /sessions?orphans=true``) renders for this
+    # repo: agent runs whose launcher was never captured. 0 when a rollup
+    # source predates the column.
+    orphan_root_count: int = 0
     last_event_at: datetime | None
     tools: list[str]
     # Read-time canonical-repo enrichment (transcripts-repo-tying). The
@@ -1068,6 +1086,12 @@ class RepoSummary(BaseModel):
 
 class RepoListResponse(BaseModel):
     repos: list[RepoSummary]
+
+
+class SessionCountResponse(BaseModel):
+    """How many rows ``GET /sessions`` pages through for the same facets."""
+
+    count: int
 
 
 TelemetryEventType = Literal[
@@ -1865,6 +1889,7 @@ def _row_to_session(
         repo_owner_canonical=repo_owner_canonical,
         repo_matched=repo_matched,
         repo_source=row.get("repo_source"),
+        orphan_reason=orphan_reason(row),
         **_session_rollup_fields(row),
     )
 
@@ -1917,6 +1942,7 @@ def _row_to_session_summary(
         parent_external_id=row.get("parent_external_id"),
         first_prompt_preview=_session_subject(row),
         github_issue=row.get("github_issue"),
+        orphan_reason=orphan_reason(row),
         **_session_rollup_fields(row),
     )
 
@@ -3333,6 +3359,16 @@ async def upload_events(
         )
         session_mapping[key] = session_row
 
+    # 1b. Bring the batch's lineage up to date (provenance an older release
+    #     left blank, roots, and the subtree of a session whose root changed),
+    #     so a child that just arrived folds under its parent right away and a
+    #     parent that arrived after its children gathers them. Best effort and
+    #     bounded (statement timeout, walk depth, descendant cap): the hourly
+    #     sweep repairs anything this misses (``sweep_lineage_range``).
+    await _refresh_lineage_roots(
+        sessions_repo, [str(row["id"]) for row in session_mapping.values() if row.get("id")]
+    )
+
     # 2. Build EventInput list with internal session_id stamped in.
     #
     #    Payload truncation happens HERE and nowhere earlier. Everything that
@@ -3577,6 +3613,19 @@ class GitContextUploadResponse(BaseModel):
     accepted: int
     unchanged: int
     rejected: int
+
+
+async def _refresh_lineage_roots(sessions_repo: Any, session_ids: list[str]) -> None:
+    """Re-root ingested sessions; never fails the upload (the sweep heals)."""
+    refresh = getattr(sessions_repo, "refresh_lineage_roots", None)
+    if refresh is None or not session_ids:
+        return
+    try:
+        await refresh(session_ids)
+    except Exception:
+        log.warning(
+            "telemetry.lineage_refresh_failed", session_count=len(session_ids), exc_info=True
+        )
 
 
 def _blank_to_none(value: str | None) -> str | None:
@@ -3900,12 +3949,26 @@ async def list_sessions(
     view: _SessionViewParam = "full",
     limit: int = Query(default=50, ge=1, le=MAX_SESSIONS_LIMIT),
     roll_up_children: bool = Query(
+        default=True,
+        description=(
+            "List family roots only (the default). A session another agent or a "
+            "program launched (a subagent, a workflow run or one of its agents) is "
+            "never a top-level row when its parent was captured: it is reached from "
+            "the parent's ``/sessions/{id}/tree``. Every facet matches a root when "
+            "the root or any session below it matches. Agent runs whose launcher "
+            "was never captured are listed by ``orphans=true`` instead. Pass "
+            "``false`` for the flat list of every session, children included."
+        ),
+    ),
+    orphans: bool = Query(
         default=False,
         description=(
-            "Fold subagent sessions out of the top level and leave workflow runs "
-            "(kind=workflow_run: a workflow script's run record, not a conversation) "
-            "out of it. Orphaned children (parent never ingested) are kept so no "
-            "row silently disappears."
+            "With ``roll_up_children`` (the default): list the agent runs whose "
+            "launcher was never captured instead of the sessions people started. "
+            "A child naming a parent that was never uploaded, a subagent or "
+            "workflow kind with no parent link, or a session a program started "
+            "(``codex exec``, Codex launched by Claude Code). Each row carries "
+            "``orphan_reason``. Ignored when ``roll_up_children=false``."
         ),
     ),
     since: _SinceParam = None,
@@ -3947,6 +4010,7 @@ async def list_sessions(
         # Over-fetch one to know whether there's a next page.
         limit=limit + 1,
         roll_up_children=roll_up_children,
+        orphans=orphans and roll_up_children,
         since=since,
         has_errors=has_errors,
         has_issue_ref=has_issue_ref,
@@ -3994,6 +4058,49 @@ async def list_sessions(
     return body
 
 
+@telemetry_read_router.get(
+    "/sessions/count",
+    response_model=SessionCountResponse,
+    summary="How many sessions GET /sessions lists for the same facets (no paging).",
+)
+async def count_sessions(
+    request: Request,
+    scope: _TranscriptScopeParam = "mine",
+    user_id: str | None = Query(default=None),
+    tool: str | None = Query(default=None),
+    repo_key: str | None = Query(default=None),
+    roll_up_children: bool = Query(default=True),
+    orphans: bool = Query(default=False),
+    since: _SinceParam = None,
+    has_errors: bool = Query(default=False),
+    has_issue_ref: bool = Query(default=False),
+) -> SessionCountResponse:
+    """The size of the list ``GET /sessions`` would page through.
+
+    Same parameters and the same WHERE, minus the cursor. The transcripts
+    rail asks it for ``orphans=true`` with the facets the reader has set, so
+    the number beside "No captured parent" is the length of the list that
+    toggle opens.
+    """
+    owner = _owner_filter(_team_reader(request), scope=scope, user_id=user_id)
+    sessions_repo = _sessions_repo(request)
+    counter = getattr(sessions_repo, "count_for_user", None)
+    if counter is None:
+        raise HTTPException(503, "Session counts are not available")
+    count = await counter(
+        user_id=owner,
+        tool=tool,
+        repo_name=repo_key if repo_key and repo_key != REPO_KEY_NONE_SENTINEL else None,
+        repo_name_is_null=repo_key == REPO_KEY_NONE_SENTINEL,
+        roll_up_children=roll_up_children,
+        orphans=orphans and roll_up_children,
+        since=since,
+        has_errors=has_errors,
+        has_issue_ref=has_issue_ref,
+    )
+    return SessionCountResponse(count=int(count))
+
+
 #: Deepest family a search cursor may page to. Relevance pages that deep are
 #: noise; past it a crafted cursor would reach Postgres' bigint ``OFFSET``
 #: bound and surface as a 500 rather than a 400.
@@ -4033,6 +4140,85 @@ def _decode_offset_cursor(cursor: str) -> int:
 def _speaker_event_type(speaker: str) -> str:
     """The legacy ``event_type`` of a hit: who spoke, as a message type."""
     return "user_message" if speaker in {"human", "parent_agent"} else "assistant_message"
+
+
+async def _lift_stale_family_roots(
+    sessions_repo: Any,
+    page: list[Any],
+    by_id: dict[str, dict[str, Any]],
+) -> tuple[list[Any], list[dict[str, Any]], set[str]]:
+    """Surface each hit as the root the session list shows for its family.
+
+    A hit's family root is resolved when its text is projected. A subagent
+    projected before its parent was uploaded is its own (provisional) root
+    until the hourly root refresh moves it, and in that window search showed
+    an agent run as a family of its own, which the session list never does.
+    A hit whose root has a captured parent (``parent_listed``) is relabelled
+    to the top of its family, the matches become that family's matches, and
+    hits that turn out to share a root merge into the better-ranked one.
+
+    Returns the page, the root rows it had to fetch, and the roots whose hit
+    carries a digest written for a different (provisional) family: that
+    digest's snippet still explains the match, but its title must not label
+    the real root. Best effort: any failure leaves the page as ranked.
+
+    Merging is per page. Pages are offsets into the ranking, so a lifted hit
+    on page 1 and the real root's own hit on page 2 both carry the root's id:
+    the transcripts page keeps the first card per family across its pages
+    (``dedupeFamilies``), and an MCP caller paging by cursor sees the root
+    twice, once per page, until the hourly family-root refresh re-keys the
+    child's text and the two hits become one.
+    """
+    stale = [
+        hit.family_root_session_id
+        for hit in page
+        if (by_id.get(hit.family_root_session_id) or {}).get("parent_listed")
+    ]
+    resolver = getattr(sessions_repo, "resolve_family_tops", None)
+    if not stale or resolver is None:
+        return page, [], set()
+    try:
+        tops = await resolver(stale)
+        missing = sorted({top for top in tops.values() if top not in by_id})
+        extra = await sessions_repo.list_summaries_by_ids(missing) if missing else []
+    except Exception:
+        log.warning("telemetry.search_root_lift_failed", exc_info=True)
+        return page, [], set()
+    for row in extra:
+        by_id[str(row["id"])] = row
+    foreign: set[str] = set()
+    out: list[Any] = []
+    position: dict[str, int] = {}
+    for hit in page:
+        root = tops.get(hit.family_root_session_id, hit.family_root_session_id)
+        lifted = root != hit.family_root_session_id and root in by_id
+        if lifted:
+            hit = dataclasses.replace(hit, family_root_session_id=root)
+        index = position.get(hit.family_root_session_id)
+        if index is None:
+            position[hit.family_root_session_id] = len(out)
+            out.append(hit)
+            if lifted and hit.digest is not None:
+                foreign.add(root)
+            continue
+        kept = out[index]
+        # The root's own digest outranks one written for a provisional family.
+        take_new_digest = hit.digest is not None and (
+            kept.digest is None or (root in foreign and not lifted)
+        )
+        if take_new_digest:
+            if lifted:
+                foreign.add(root)
+            else:
+                foreign.discard(root)
+        out[index] = dataclasses.replace(
+            kept,
+            matches=[*kept.matches, *hit.matches],
+            match_count=kept.match_count + hit.match_count,
+            session_count=kept.session_count + hit.session_count,
+            digest=hit.digest if take_new_digest else kept.digest,
+        )
+    return out, list(extra), foreign
 
 
 async def search_session_families(
@@ -4095,6 +4281,8 @@ async def search_session_families(
     session_ids.update(m.session_id for hit in page for m in hit.matches)
     rows = await sessions_repo.list_summaries_by_ids(sorted(session_ids)) if page else []
     by_id = {str(row["id"]): row for row in rows}
+    page, extra_rows, foreign_digests = await _lift_stale_family_roots(sessions_repo, page, by_id)
+    rows = [*rows, *extra_rows]
     names = await transcript_owner_names(ctx, (row.get("user_id") for row in rows))
     index = await _registry_index_for_ctx(ctx) if page else None
 
@@ -4117,6 +4305,7 @@ async def search_session_families(
                     tool=session_row.get("tool"),
                     kind=session_row.get("kind"),
                     parent_external_id=session_row.get("parent_external_id"),
+                    nick=session_row.get("nick"),
                 )
             )
         digest = (
@@ -4139,7 +4328,9 @@ async def search_session_families(
             continue
         labels = (
             {str(root["id"]): {"title": digest.title, "outcome": digest.outcome}}
-            if digest is not None and str(root["id"]) == hit.family_root_session_id
+            if digest is not None
+            and str(root["id"]) == hit.family_root_session_id
+            and hit.family_root_session_id not in foreign_digests
             else None
         )
         summary = _row_to_session_summary(root, index, owner_names=names, digests=labels)
@@ -4347,6 +4538,7 @@ async def list_repos(
             repo_key=row["repo_key"],
             session_count=session_count,
             root_session_count=session_count if root_raw is None else int(root_raw),
+            orphan_root_count=int(row.get("orphan_root_count") or 0),
             last_event_at=row.get("last_event_at"),
             tools=list(row.get("tools") or []),
             repo_full_name=m.repo_full_name,
@@ -4447,9 +4639,11 @@ async def get_session_tree(
     seen: set[str] = {str(session_row["id"])}
     current = session_row
     for _ in range(8):
-        parent_ext = current.get("parent_external_id")
-        if not parent_ext:
+        # Lineage parents only: a fork's origin, or a thread id the session
+        # quoted, is not the session that launched it.
+        if not is_lineage_child(current):
             break
+        parent_ext = current.get("parent_external_id")
         parent = await sessions_repo.get_by_external(
             user_id=user_id,
             tool=current["tool"],

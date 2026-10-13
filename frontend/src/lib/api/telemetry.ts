@@ -185,7 +185,24 @@ export interface TelemetrySession {
   stuck?: boolean;
   child_count?: number;
   outcome?: TelemetrySessionOutcome | null;
+  /** See {@link TelemetryOrphanReason}. */
+  orphan_reason?: TelemetryOrphanReason | null;
 }
+
+/**
+ * Why an agent-launched session has no parent page to live on. Set only on a
+ * session something launched whose launcher was never captured:
+ *
+ * - `parent_not_captured`: it names the session that launched it, and that
+ *   session was never uploaded.
+ * - `automated`: a program or an agent started it (`codex exec`, Codex
+ *   launched by Claude Code, a Codex guardian or review thread,
+ *   a workflow run), and it names no session that launched it.
+ *
+ * Every other agent run lives on its parent's page; these are listed apart,
+ * behind the rail's "No captured parent" toggle.
+ */
+export type TelemetryOrphanReason = "parent_not_captured" | "automated";
 
 /**
  * Derived session outcome (backend `_derive_session_outcome`). Deliberately
@@ -311,6 +328,8 @@ export interface TelemetrySessionListRow {
   stuck?: boolean;
   child_count?: number;
   outcome?: TelemetrySessionOutcome | null;
+  /** See {@link TelemetryOrphanReason}. */
+  orphan_reason?: TelemetryOrphanReason | null;
 }
 
 export type TelemetrySpeaker =
@@ -460,6 +479,8 @@ export interface TelemetryFamilyMatch {
   tool?: TelemetryTool | string | null;
   kind?: TelemetrySessionKind | string | null;
   parent_external_id?: string | null;
+  /** The matched session's agent name, so a child match can say which child. */
+  nick?: string | null;
 }
 
 /**
@@ -639,20 +660,27 @@ export interface EventListResponse {
  */
 export interface TelemetryRepo {
   repo_key: string;
-  /** Every session in the repo, subagent runs included. */
+  /** Every session in the repo, agent runs included. */
   session_count: number;
   /**
-   * Sessions a *rolled-up* list renders — the backend applies the same
-   * "no parent, or no listed parent" predicate the list itself uses.
+   * Rows the rolled-up list (the default) renders for this repo: the
+   * sessions people started whose family has any session in the repo, the
+   * same family match the list applies.
    *
    * This is the number to label a facet row or a repo header with.
-   * `session_count` counts children the rolled-up list folds under their
-   * parent, so it advertises a total the list can never reach: a repo with
-   * 342 sessions, 200 of them spawned subagents, rendered ~142 rows under a
+   * `session_count` counts agent runs the list folds under their parent, so
+   * it advertises a total the list can never reach: a repo with 342
+   * sessions, 200 of them spawned subagents, rendered ~142 rows under a
    * "342 sessions" heading. Optional because a backend that predates the
    * field simply omits it; callers fall back to `session_count`.
    */
   root_session_count?: number;
+  /**
+   * Rows the "No captured parent" view (`orphans`) renders for this repo:
+   * agent runs whose launcher was never captured. Optional for an older
+   * backend.
+   */
+  orphan_root_count?: number;
   last_event_at: string | null;
   tools: TelemetryTool[];
   /**
@@ -764,14 +792,18 @@ export interface UseTelemetrySessionsOptions {
    */
   repoKey?: string;
   /**
-   * Fold subagent/workflow sessions out of the top level so a parent owns its
-   * children (they are fetched on demand from `/sessions/{id}/tree`).
-   *
-   * Defaults to `true` here rather than on the server: the backend keeps its
-   * historical flat default for API clients, and it is this hook that opts
-   * every UI consumer into the rolled-up shape.
+   * List family roots only: an agent run (subagent, workflow run, workflow
+   * agent) is never a row, it lives on its parent's page
+   * (`/sessions/{id}/tree`). The backend defaults to this too; the hook still
+   * sends it explicitly (`true` / `false`) so a backend that predates the
+   * default flip cannot hand the UI a flat list.
    */
   rollUpChildren?: boolean;
+  /**
+   * With `rollUpChildren`: list the agent runs whose launcher was never
+   * captured (`orphan_reason` set) instead of the sessions people started.
+   */
+  orphans?: boolean;
   /** ISO instant — only sessions whose last event landed at/after it. */
   since?: string;
   /** Only sessions with hook blocks, tool denials or a detected stuck loop. */
@@ -797,6 +829,7 @@ export function useTelemetrySessions(opts: UseTelemetrySessionsOptions = {}) {
     repoKey,
     view = "full",
     rollUpChildren = true,
+    orphans,
     since,
     hasErrors,
     hasIssueRef,
@@ -811,7 +844,10 @@ export function useTelemetrySessions(opts: UseTelemetrySessionsOptions = {}) {
   qs.set("limit", String(limit));
   // Facets are serialised only when truthy, so the SWR cache key for an
   // unfiltered list stays byte-stable across callers that pass nothing.
-  if (rollUpChildren) qs.set("roll_up_children", "true");
+  // Always explicit: the backend's default is rolled up now, but a deploy
+  // that lands the frontend first would otherwise read the old flat default.
+  qs.set("roll_up_children", rollUpChildren ? "true" : "false");
+  if (rollUpChildren && orphans) qs.set("orphans", "true");
   if (since) qs.set("since", since);
   if (hasErrors) qs.set("has_errors", "true");
   if (hasIssueRef) qs.set("has_issue_ref", "true");
@@ -819,6 +855,42 @@ export function useTelemetrySessions(opts: UseTelemetrySessionsOptions = {}) {
   return useSWR<SessionListResponse, TelemetryApiError>(path, fetcher, {
     revalidateOnFocus: false,
     refreshInterval: 15000,
+    dedupingInterval: 8000,
+  });
+}
+
+/** Facets of {@link useTelemetrySessions} a count can carry (no paging). */
+export type UseTelemetrySessionCountOptions = Omit<
+  UseTelemetrySessionsOptions,
+  "cursor" | "limit" | "view"
+>;
+
+/** The SWR key of {@link useTelemetrySessionCount}; facets only when set. */
+export function sessionCountKey(opts: UseTelemetrySessionCountOptions = {}): string {
+  const { scope, userId, tool, repoKey, rollUpChildren = true, orphans, since, hasErrors, hasIssueRef } =
+    opts;
+  const qs = new URLSearchParams();
+  if (scope === "team") qs.set("scope", "team");
+  if (userId) qs.set("user_id", userId);
+  if (tool) qs.set("tool", tool);
+  if (repoKey) qs.set("repo_key", repoKey);
+  qs.set("roll_up_children", rollUpChildren ? "true" : "false");
+  if (rollUpChildren && orphans) qs.set("orphans", "true");
+  if (since) qs.set("since", since);
+  if (hasErrors) qs.set("has_errors", "true");
+  if (hasIssueRef) qs.set("has_issue_ref", "true");
+  return `/api/proxy/telemetry/sessions/count?${qs.toString()}`;
+}
+
+/**
+ * How many rows {@link useTelemetrySessions} would page through for the same
+ * facets. The transcripts rail prints it beside "No captured parent" so the
+ * number is the length of the list that toggle opens.
+ */
+export function useTelemetrySessionCount(opts: UseTelemetrySessionCountOptions = {}) {
+  return useSWR<{ count: number }, TelemetryApiError>(sessionCountKey(opts), fetcher, {
+    revalidateOnFocus: false,
+    refreshInterval: 30000,
     dedupingInterval: 8000,
   });
 }

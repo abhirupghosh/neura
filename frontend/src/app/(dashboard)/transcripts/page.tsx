@@ -28,6 +28,7 @@ import { Button } from "@/components/ui/button";
 import { SearchField } from "@/components/ui/search-field";
 import {
   useTelemetryRepos,
+  useTelemetrySessionCount,
   useTelemetryTeam,
   type TranscriptScope,
 } from "@/lib/api/telemetry";
@@ -63,6 +64,18 @@ export default function TranscriptsPage() {
   // the Repo facet counts the selected teammate's sessions.
   const userId = scope === "team" ? facets.userId : undefined;
   const { data, error, mutate } = useTelemetryRepos({ scope, userId });
+  // The number beside "No captured parent" is the length of the list that
+  // toggle opens: the orphans view under every other facet the reader set.
+  const { data: orphanCount } = useTelemetrySessionCount({
+    scope,
+    userId,
+    tool: facets.tool || undefined,
+    repoKey: facets.repoKey,
+    orphans: true,
+    since: facets.since,
+    hasErrors: facets.hasErrors,
+    hasIssueRef: facets.hasIssueRef,
+  });
   const {
     data: teamData,
     error: teamError,
@@ -196,6 +209,7 @@ export default function TranscriptsPage() {
           onRetryTeam={() => {
             void mutateTeam?.();
           }}
+          orphanCount={orphanCount?.count ?? null}
           className="lg:border-r lg:pr-4"
         />
         <div className="flex min-h-0 flex-col gap-3">
@@ -225,7 +239,7 @@ export default function TranscriptsPage() {
               since={facets.since}
               hasErrors={facets.hasErrors}
               hasIssueRef={facets.hasIssueRef}
-              showSubagentRuns={facets.showSubagentRuns}
+              orphans={facets.showOrphans}
               groupByDate
               emptyHeading={scope === "team" ? "No team sessions yet." : "No sessions yet."}
               // A narrowed list that comes back empty must never render the
@@ -262,7 +276,7 @@ function facetKey(facets: SessionFacetValue): string {
     facets.since ?? "all",
     facets.hasErrors ? "err" : "",
     facets.hasIssueRef ? "issue" : "",
-    facets.showSubagentRuns ? "sub" : "",
+    facets.showOrphans ? "orphans" : "",
     facets.userId ?? "anyone",
     facets.speaker || "any-speaker",
   ].join("::");

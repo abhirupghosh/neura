@@ -72,6 +72,20 @@ export function sessionHref(
     : `/transcripts/${session.id}`;
 }
 
+/**
+ * Query flag that opens a session page with its child-session list showing.
+ * The list rows link here: an agent run is never a row of the list, so its
+ * parent's page is where the reader goes to find it.
+ */
+export const CHILDREN_OPEN_PARAM = "children";
+
+/** A session's own page, opened on its child sessions (subagents, workflows). */
+export function childSessionsHref(
+  session: Pick<TelemetrySessionListRow, "id" | "kind" | "parent_external_id">,
+): string {
+  return `${sessionHref(session)}?${CHILDREN_OPEN_PARAM}=open`;
+}
+
 export function agentHref(session: Pick<TelemetrySession, "id">): string {
   return `/transcripts/agents/${session.id}`;
 }

@@ -22,6 +22,7 @@ import {
   useTelemetrySessionSpace,
   useTelemetryMessageSearch,
   useTelemetrySessionEventSearch,
+  sessionCountKey,
   useTelemetrySessions,
   useTelemetrySessionTree,
   useTelemetryRepoSpace,
@@ -247,21 +248,49 @@ describe("payload-efficient API route contracts", () => {
     );
   });
 
-  it("drops roll_up_children from the key when the caller opts out", () => {
-    // The `showSubagentRuns` facet drives this branch. The flag must leave
-    // the key entirely rather than serialising as `roll_up_children=false`,
-    // so the opted-out list shares one cache entry with the historical
-    // flat default rather than minting a second spelling of it.
+  it("spells an opt-out as roll_up_children=false", () => {
+    // The backend now defaults to rolled up, so leaving the flag out would
+    // ask for the very list the caller opted out of. Explicit both ways.
     useTelemetrySessions({
       cursor: "cursor-1",
       repoKey: "abhirupghosh/neura",
       limit: 50,
       view: "summary",
       rollUpChildren: false,
+      // Meaningless on a flat list, so it never reaches the key.
+      orphans: true,
     });
 
     expect(useSWRMock).toHaveBeenLastCalledWith(
-      "/api/proxy/telemetry/sessions?cursor=cursor-1&repo_key=abhirupghosh%2Fneura&view=summary&limit=50",
+      "/api/proxy/telemetry/sessions?cursor=cursor-1&repo_key=abhirupghosh%2Fneura&view=summary&limit=50&roll_up_children=false",
+      expect.any(Function),
+      expect.objectContaining({
+        refreshInterval: 15000,
+      }),
+    );
+  });
+
+  it("counts with the list's own facets and no paging", () => {
+    expect(
+      sessionCountKey({
+        scope: "team",
+        tool: "codex",
+        repoKey: "__none__",
+        orphans: true,
+        since: "2026-09-01T00:00:00.000Z",
+        hasErrors: true,
+      }),
+    ).toBe(
+      "/api/proxy/telemetry/sessions/count?scope=team&tool=codex&repo_key=__none__" +
+        "&roll_up_children=true&orphans=true&since=2026-09-01T00%3A00%3A00.000Z&has_errors=true",
+    );
+  });
+
+  it("asks for the orphans view by flag", () => {
+    useTelemetrySessions({ view: "summary", limit: 50, orphans: true });
+
+    expect(useSWRMock).toHaveBeenLastCalledWith(
+      "/api/proxy/telemetry/sessions?view=summary&limit=50&roll_up_children=true&orphans=true",
       expect.any(Function),
       expect.objectContaining({
         refreshInterval: 15000,

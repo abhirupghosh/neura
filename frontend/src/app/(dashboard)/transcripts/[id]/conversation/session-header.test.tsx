@@ -339,3 +339,73 @@ describe("SessionHeader repository attribution", () => {
     ).toBeNull();
   });
 });
+
+describe("SessionHeader family navigation", () => {
+  async function render(
+    current: TelemetrySession,
+    familyTree: TelemetrySessionTree | undefined,
+  ): Promise<void> {
+    await act(async () => {
+      root.render(
+        <SessionHeader
+          session={current}
+          sessionId={current.id}
+          tree={familyTree}
+          view="conversation"
+        />,
+      );
+    });
+  }
+
+  it("opens the child list when the list row's link brought the reader here", async () => {
+    // The transcripts list never shows an agent run; its "N subagent runs"
+    // link lands here with `?children=open`, so the runs must be in view.
+    mockSearchParams = "children=open";
+    await mount(110);
+    const panel = container.querySelector("[data-testid='conversation-header-children']");
+    expect(panel).not.toBeNull();
+    expect(subagentButton()?.getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("stays collapsed without the flag", async () => {
+    await mount(110);
+    expect(container.querySelector("[data-testid='conversation-header-children']")).toBeNull();
+  });
+
+  it("leads an agent run back to the session that launched it", async () => {
+    mockPathname = "/transcripts/agents/child-1";
+    const parent = session("root-1", {
+      kind: "human_root",
+      first_prompt_preview: "Ship the transcripts rework",
+    } as Partial<TelemetrySession>);
+    await render(
+      session("child-1", { parent_external_id: "ext-root-1" } as Partial<TelemetrySession>),
+      {
+        session: session("child-1"),
+        ancestors: [{ session: parent }],
+        children: [],
+      } as TelemetrySessionTree,
+    );
+
+    const back = Array.from(container.querySelectorAll("a")).find(
+      (a) => a.getAttribute("href") === "/transcripts/root-1?children=open",
+    );
+    expect(back?.textContent).toContain("Ship the transcripts rework");
+    expect(container.querySelector("[data-testid='conversation-header-orphan']")).toBeNull();
+  });
+
+  it("says why an agent run with no captured parent has nowhere to go back to", async () => {
+    mockPathname = "/transcripts/agents/lost-1";
+    await render(
+      session("lost-1", {
+        parent_external_id: "never-uploaded",
+        orphan_reason: "parent_not_captured",
+      } as Partial<TelemetrySession>),
+      { session: session("lost-1"), ancestors: [], children: [] } as TelemetrySessionTree,
+    );
+
+    const mark = container.querySelector("[data-testid='conversation-header-orphan']");
+    expect(mark?.textContent).toBe("parent not captured");
+    expect(mark?.getAttribute("title")).toContain("never uploaded");
+  });
+});

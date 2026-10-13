@@ -7,10 +7,12 @@ import pytest
 from neura.telemetry.chat_network import (
     atomic_id_from_payload,
     classify_speaker,
+    codex_agent_source,
     edges_from_payload,
     extract_cwd_git,
     family_id_from_payload,
     github_issue_from_text,
+    is_lineage_via,
     parent_id_from_payload,
     parse_github_repo_slug,
     parse_github_repo_url,
@@ -620,3 +622,147 @@ def test_stored_task_notification_subject_is_hidden() -> None:
         display_session_subject(first_prompt_preview=stored, nick="Pre-PR review")
         == "Pre-PR review"
     )
+
+
+# ---------------------------------------------------------------- lineage (PR #458 review)
+
+_MAIN = "6f1c2b9e-1d2a-4c55-9a77-0c1f6c0b2e11"
+
+
+def test_an_assistant_line_quoting_a_thread_tag_names_no_parent() -> None:
+    """F1: the model quoting a fixture is not the session's launcher."""
+    lines = [
+        {
+            "type": "user",
+            "sessionId": _MAIN,
+            "userType": "external",
+            "message": {"role": "user", "content": "explain codex delegation parents"},
+        },
+        {
+            "type": "assistant",
+            "sessionId": _MAIN,
+            "message": {
+                "role": "assistant",
+                "content": [
+                    {
+                        "type": "text",
+                        "text": "e.g. <codex_delegation><source_thread_id>t1"
+                        "</source_thread_id></codex_delegation>",
+                    }
+                ],
+            },
+        },
+    ]
+    ident = session_identity_from_payloads(lines, atomic_id=_MAIN, tool="claude")
+    assert ident["parent_external_id"] is None
+    assert edges_from_payload(lines[1], atomic_id=_MAIN, tool="claude") == []
+
+
+def test_a_text_parent_is_recorded_as_text_and_a_structural_one_wins() -> None:
+    """A pasted thread id is stored as text; a vendor parent field outranks it."""
+    pasted = {
+        "type": "event_msg",
+        "payload": {
+            "type": "user_message",
+            "message": "look at <source_thread_id>teammate</source_thread_id>",
+        },
+    }
+    structural = {"type": "session_meta", "payload": {"id": "c", "parent_thread_id": "p"}}
+    only_text = session_identity_from_payloads([pasted], atomic_id="c", tool="codex")
+    assert (only_text["parent_external_id"], only_text["parent_via"]) == (
+        "teammate",
+        "source_thread_id",
+    )
+    both = session_identity_from_payloads([pasted, structural], atomic_id="c", tool="codex")
+    assert (both["parent_external_id"], both["parent_via"]) == (
+        "p",
+        "session_meta.parent_thread_id",
+    )
+    assert not is_lineage_via("source_thread_id")
+    assert not is_lineage_via("session_meta.forked_from_id")
+    assert is_lineage_via("claude.isSidechain")
+    # Unknown provenance is the one reading there was before it was stored.
+    assert is_lineage_via(None)
+
+
+def test_a_codex_user_fork_is_recorded_as_a_fork() -> None:
+    """F2: ``forked_from_id`` is stored, as a fork, never as lineage."""
+    fork = {
+        "type": "session_meta",
+        "payload": {
+            "id": "019a-fork",
+            "forked_from_id": "019a-orig",
+            "originator": "codex_cli_rs",
+            "source": "cli",
+        },
+    }
+    ident = session_identity_from_payloads([fork], atomic_id="019a-fork", tool="codex")
+    assert (ident["kind"], ident["parent_external_id"], ident["parent_via"]) == (
+        "human_root",
+        "019a-orig",
+        "session_meta.forked_from_id",
+    )
+    assert not is_lineage_via(ident["parent_via"])
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        {"internal": "guardian"},
+        {"internal": "memory_consolidation"},
+        {"subagent": "review"},
+        {"subagent": "compact"},
+        {"subagent": {"other": "guardian"}},
+        {"subagent": {"thread_spawn": {"parent_thread_id": "p"}}},
+        '{"subagent": "review"}',
+    ],
+)
+def test_a_codex_agent_source_is_a_spawned_session(source: object) -> None:
+    """F3: Codex started it, so it is never a person's root session."""
+    meta = {
+        "type": "session_meta",
+        "payload": {"id": "019b", "originator": "codex_cli_rs", "source": source},
+    }
+    assert codex_agent_source(meta)
+    ident = session_identity_from_payloads([meta], atomic_id="019b", tool="codex")
+    assert ident["kind"] == "spawned_subagent"
+
+
+@pytest.mark.parametrize("source", ["cli", "vscode", "exec", None])
+def test_a_person_s_codex_source_is_not(source: object) -> None:
+    meta = {"type": "session_meta", "payload": {"id": "019b", "source": source}}
+    assert not codex_agent_source(meta)
+    ident = session_identity_from_payloads([meta], atomic_id="019b", tool="codex")
+    assert ident["kind"] == "human_root"
+
+
+def test_a_guardian_review_thread_source_is_spawned() -> None:
+    meta = {"type": "session_meta", "payload": {"id": "g", "thread_source": "guardian_review"}}
+    assert session_kind_from_payload(meta) == "spawned_subagent"
+
+
+@pytest.mark.parametrize("entrypoint", ["sdk-cli", "sdk-ts", "sdk-py"])
+def test_a_headless_claude_entrypoint_does_not_mark_the_session(entrypoint: str) -> None:
+    """``entrypoint`` says how one line was sent, not who started the session.
+
+    ``claude -p --resume <id>`` continues a person's interactive session
+    headlessly, and SDK-based front-ends are driven by people, so a
+    ``sdk-*`` line, in the first batch or a later one, never records an
+    automated originator: the session stays where a person's session is.
+    """
+    first = {
+        "type": "user",
+        "sessionId": _MAIN,
+        "entrypoint": "cli",
+        "message": {"role": "user", "content": "refactor the auth module"},
+    }
+    later = {
+        "type": "user",
+        "sessionId": _MAIN,
+        "entrypoint": entrypoint,
+        "message": {"role": "user", "content": "run the tests"},
+    }
+    for lines in ([later], [first, later]):
+        ident = session_identity_from_payloads(lines, atomic_id=_MAIN, tool="claude")
+        assert ident["originator"] is None
+        assert ident["kind"] == "human_root"

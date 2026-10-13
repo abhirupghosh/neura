@@ -84,6 +84,7 @@ vi.mock("@/lib/api/telemetry", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/api/telemetry")>();
   return {
     ...actual,
+    useTelemetrySessionCount: () => ({ data: { count: 0 }, error: undefined, isLoading: false }),
     useTelemetryRepos: (opts: Record<string, unknown> = {}) => {
       reposCalls.push(opts);
       return mockReposResult;
@@ -385,6 +386,48 @@ describe("cross-session search — family hits", () => {
     expect(hit?.textContent).toContain("2 more matching messages in this session family");
 
     expect(countText()).toBe("1 session");
+  });
+
+  it("surfaces a child's match under its root and names which child", async () => {
+    // A hit inside an agent run is never a card of its own: it is a match
+    // inside its root's card, labelled with the run's agent name.
+    const hit = makeHit();
+    await searchWith({
+      hits: [
+        makeHit({
+          matches: [
+            { ...hit.matches![0], nick: "explore" },
+            // A Claude subagent transcript is stored as `human_root`; its
+            // kind says nothing, so it still reads "subagent".
+            { ...hit.matches![0], session_id: "child-2", seq: 13, kind: "human_root" },
+          ],
+        }),
+      ],
+      next_cursor: null,
+      body_scan: "complete",
+      total: 1,
+    });
+
+    const cards = container.querySelectorAll("[data-testid='transcripts-message-search-hit']");
+    expect(cards).toHaveLength(1);
+    const matches = Array.from(container.querySelectorAll("[data-testid='search-hit-match']"));
+    expect(matches[0].textContent).toContain("Brief · explore");
+    expect(matches[1].textContent).toContain("Brief · subagent");
+    expect(container.querySelector("[data-testid='search-hit-orphan']")).toBeNull();
+  });
+
+  it("marks a family whose root has no captured parent", async () => {
+    const hit = makeHit();
+    await searchWith({
+      hits: [makeHit({ session: { ...hit.session, orphan_reason: "automated" } })],
+      next_cursor: null,
+      body_scan: "complete",
+      total: 1,
+    });
+
+    const mark = container.querySelector("[data-testid='search-hit-orphan']");
+    expect(mark?.textContent).toBe("automated");
+    expect(mark?.getAttribute("title")).toContain("names no session");
   });
 
   it("deep-links each match with its highlighted words, never the query's operators", async () => {
@@ -1180,7 +1223,7 @@ describe("cross-session search — the search window", () => {
     };
     await mount(<TranscriptsPage />);
     await click(container.querySelector("[data-testid='session-facet-has-errors']"));
-    await click(container.querySelector("[data-testid='session-facet-show-subagent-runs']"));
+    await click(container.querySelector("[data-testid='session-facet-show-orphans']"));
     await typeMessageSearch("inspect");
 
     expect(

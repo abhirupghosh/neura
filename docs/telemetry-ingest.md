@@ -9,7 +9,7 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-08-18'
-last_updated: '2026-10-05'
+last_updated: '2026-10-13'
 last_reviewed_at: '2026-09-24'
 review_due_at: '2026-12-23'
 review_cadence: 90d
@@ -73,6 +73,16 @@ changelog:
   change_type: updated
   summary: Claude workflow runs (`wf_*`) are `workflow_run` by external id; kind ranking
     and the rolled-up session list.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-10-13'
+  author: claude
+  change_type: updated
+  summary: The session list never lists a session an agent or program launched; a run
+    with no captured launcher (a Claude `wf_` run included) is listed by `orphans=true`.
+    Sessions store `parent_via`; text and fork links never fold; Codex agent sources are
+    `spawned_subagent`; a text link never relabels an edge's structural `via`.
   content_changed: true
   reviewers: []
   related_pr: null
@@ -151,6 +161,21 @@ Atomic id (URL / `external_session_id`) is **not** always `sessionId`:
 | Grok child | `child_session_id` / dir | `parent_session_id` | `parent_session_id` |
 | Grok workflow | `state.run_id` | parent session | `started_workflow` |
 
+The session row stores the parent's `via` as `parent_via` (migration 031).
+Codex also reads the `threads.source.thread_spawn` parent of a
+`session_meta.source` subagent object, and, weakest of all, a
+`<source_thread_id>` in a non-assistant prompt line (`via =
+source_thread_id`). That text link and a `forked_from_id` fork are kept for
+search families and copy detection but never make a session a child in the
+transcript lists; a structural link met later replaces either of them, and
+an edge's structural `via` is never relabelled by a later text link for the
+same pair (analytics runbook §9.11). A Codex `session_meta.source` of
+`{"subagent": ...}` or `{"internal": ...}` (guardian, memory consolidation,
+review, compact), or a `thread_source` of `subagent` / `guardian_review`,
+makes the session `spawned_subagent`. Claude's `entrypoint` (`sdk-cli` for
+`claude -p`) is not read: it describes how one line was sent, and
+`claude -p --resume` continues a person's session.
+
 Kinds: `human_root | spawned_subagent | workflow_run | workflow_agent`,
 ranked in that order (`stronger_kind`): a batch can raise a session's kind,
 never lower it, and the session upsert only ever moves `human_root` up.
@@ -163,9 +188,13 @@ journal lines (`{"type": "started" | "result" | "launched" | "failed", "key",
 (`is_workflow_journal_line` also recognises the agent lines). The
 `agent-<id>.jsonl` transcripts in the same directory are separate sessions
 named by agent id and keep the ordinary rules. Migration 029 corrected the rows
-stored before this rule (analytics runbook §9.8). The rolled-up session list
-(`roll_up_children=true`, the default view) and the repository counts leave
-`workflow_run` sessions out; "Show subagent runs" lists them.
+stored before this rule (analytics runbook §9.8). The session list
+(`GET /sessions`, rolled up by default) never lists a workflow run, nor any
+other session an agent or program launched: one whose parent was captured is
+reached from that parent's `/sessions/{id}/tree`, and one whose launcher was
+never captured (a Claude `wf_` run included, since nothing links it to the
+session that started it) is listed only by `orphans=true`, the transcripts
+rail's "No captured parent" view (analytics runbook §9.11).
 
 ## 4. Repo identity
 

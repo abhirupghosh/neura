@@ -9,7 +9,7 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-31'
-last_updated: '2026-10-12'
+last_updated: '2026-10-13'
 last_reviewed_at: '2026-05-31'
 review_due_at: '2026-08-30'
 review_cadence: 90d
@@ -56,6 +56,16 @@ metadata_quality:
   - related_docs
   - machine_summary
 changelog:
+- date: '2026-10-13'
+  author: claude
+  change_type: updated
+  summary: Added 9.11, agent runs live on their parent's page (roots-only session list by
+    default, structural links only, migration 031 as two ADD COLUMNs with the backfill in
+    the unflagged id-ranged hourly sweep, bounded ingest refresh, the orphans view and its
+    count endpoint, search root lift, cost and timings at 780k rows).
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-10-11'
   author: claude
   change_type: updated
@@ -2035,10 +2045,12 @@ list and in "Unattributed". Ingest now classifies a Claude `wf_` session as
   session named `wf_*` whose kind is `human_root` (or unset), in one bounded
   statement (5 s lock timeout, 60 s statement timeout), and records each
   corrected row and its previous kind in `telemetry_session_kind_corrections`.
-- **Readers.** The rolled-up session list (`GET /sessions?roll_up_children=true`)
-  and the repository rail's `root_session_count` leave workflow runs (and the
-  agents a run spawned) out; `roll_up_children=false` ("Show subagent runs")
-  and `session_count` still include them. Team search, digests and jev repo
+- **Readers.** The rolled-up session list (`GET /sessions`, rolled up by
+  default) and the repository rail's `root_session_count` leave workflow runs
+  (and the agents a run spawned) out; a run with no captured parent is listed
+  by `orphans=true` and counted in `orphan_root_count` (§9.11), and
+  `roll_up_children=false` and `session_count` still include every one of
+  them. Team search, digests and jev repo
   inference read L1 text and require a `human` unit, which a journal never
   yields, so they never included these sessions.
 - **Derived tables need no rewrite.** No table copies `kind`. L1 state rows
@@ -2307,6 +2319,122 @@ transcript rendered them as prompts the user typed and counted them as turns.
      infisical run -- uv run python scripts/backfill_fact_events.py \
        --since <downgrade start, ISO-8601 UTC> --until <previous image live, ISO-8601 UTC>
      ```
+
+### 9.11 Agent runs live on their parent's page (migration 031)
+
+The transcripts pages list the sessions people started. A session another
+agent or a program launched (a subagent, a workflow run or one of its agents,
+a Codex guardian review) is never a row of the session list or a card of the
+search results; it is reached from the page of the session that launched it
+(`neura.telemetry.session_lineage`).
+
+- **Only structural links fold.** `telemetry_sessions.parent_via` records
+  where a session's `parent_external_id` came from (the `via` of
+  `parent_id_from_payload`, ingest contract §3). A transcript field
+  (`parent_thread_id`, `parentAgentId`, `isSidechain`, `parent_session_id`,
+  a Codex `thread_spawn` source) makes a *lineage* parent. Two links do not:
+  a `<source_thread_id>` read from free text (a quoted fixture or a
+  teammate's thread pasted into a prompt; assistant lines are never read for
+  it) and a Codex `forked_from_id` (a person continuing a conversation, so a
+  fork is a sibling root listed by its own activity). Both are still stored,
+  with their edge, for search families and Codex copy detection. On the
+  session upsert a structural link replaces a text, fork or
+  unknown-provenance link, and a text link replaces nothing. On the edge
+  upsert a structural `via` is never relabelled by a later text one for the
+  same pair. A `NULL` `parent_via` reads as lineage until it is recovered.
+- **Three populations.** *Folded*: the lineage parent is a captured session
+  (same owner and tool, not a `memory:` row). *Orphan*: launched, but the
+  launcher was never captured: `orphan_reason = parent_not_captured` when the
+  session names a lineage parent that is not on record, `automated` when it
+  names none but is a launched kind (`spawned_subagent`, `workflow_agent`,
+  `workflow_run`; every Claude `wf_` run, every Codex `session_meta.source`
+  of `{"subagent": ...}` or `{"internal": ...}` such as `guardian`,
+  `memory_consolidation`, `review`, `compact`) or has an automated originator
+  (`codex_exec`, `Claude Code`, `agent-orchestrator`). *Root*: everything
+  else.
+- **Materialized root.** `telemetry_sessions.lineage_root_id` is a function
+  of the session's own chain of lineage parents, walked at most 32 hops
+  (`MAX_WALK_DEPTH`): the top it reaches; for a cycle, the cycle's least
+  member id; and when a captured parent is still above after the last hop,
+  the session itself. Each of those is listed (a cycle once, as an orphan; a
+  session more than 32 below its top as an orphan), so nothing drops out of
+  both views. Reads never walk; a row with no root yet falls back to a live
+  parent probe.
+- **Keeping it current.** Ingest, after the session upsert, in one
+  transaction with a 5 s statement timeout (best effort: a failure is logged
+  and never fails the upload): reclassifies Codex agent runs an older
+  release stored as `human_root`, recovers a blank `parent_via` (evidence in
+  order: the child's own `session_meta` `thread_spawn` naming the same
+  parent, a structural edge, a launched kind (`kind.launched`), a text
+  edge), re-roots the batch, and re-roots the descendants of any session
+  whose root changed (at most 32 levels, 5,000 rows). The hourly
+  `process_lineage_roots` job (minute 52) is not behind
+  `TELEMETRY_ROLLUPS_ENABLED`: it runs the same three steps over the whole
+  table in id order, 2,000 sessions per committed transaction (30 s
+  statement timeout), keeps its last committed cursor in Redis between
+  ticks, also when a batch fails (10 minute budget per tick; a cursor that
+  is not a session id is dropped) and starts over after the last batch. A
+  row it cannot repair costs one look per pass and never holds the rest
+  back.
+- **Migration 031 is two `ADD COLUMN`s** (nullable, no default, no rewrite,
+  no index): about 1 s for the whole `alembic upgrade` at 780k sessions and
+  2.34M events, a concurrent reader's worst query 10.7 ms. Every telemetry
+  revision runs in one transaction, so the backfill is the sweep's, and it
+  runs **automatically when the worker starts**: the job's cron runs at
+  worker start, and while any session has no `lineage_root_id` the run
+  ignores its time budget and finishes the table (`mode=backfill`). Until it
+  finishes, rows the previous release stored with a parent read from a
+  quoted thread id, or from a fork of an uncaptured original, list as
+  orphans, and the lists are about twice as slow (each unrooted row probes
+  its parent). At 780k sessions the pass took 68 s in 391 commits (143k
+  kinds, 429k `parent_via`, 780k roots), a concurrent reader's worst query
+  10.7 ms; a steady-state pass takes about 39 s. **Verify it finished:** the
+  worker logs `telemetry.lineage_roots.swept` with `mode=backfill` and
+  `pass_complete=True`, and `SELECT count(*) FROM telemetry_sessions WHERE
+  lineage_root_id IS NULL` is 0 (or a handful of sessions mid-upload).
+  Fallback if the worker cannot run it: `process_lineage_roots({},
+  force=True)` from a shell with the worker's environment.
+- **`GET /sessions`** defaults to `roll_up_children=true`: roots only, every
+  facet matched by family (the root, or one session below it, satisfies all
+  the facets together), keyset-paged on the root's own
+  `(last_event_at, id)`. `orphans=true` lists the orphans instead (rows
+  carry `orphan_reason`); `roll_up_children=false` is the flat opt-out,
+  children included.
+- **`GET /sessions/count`** counts what `GET /sessions` would list for the
+  same parameters (same WHERE). The rail's "No captured parent" toggle uses
+  it with `orphans=true` and the page's facets, so its number is the length
+  of the list it opens.
+- **`GET /repos`** counts what each view lists: `root_session_count` and
+  `orphan_root_count` are distinct family roots with a member in the repo,
+  grouped on the materialized root.
+- **Search** lifts a hit whose family root has a captured parent (a subagent
+  projected before its parent was uploaded, until the hourly refresh moves
+  it) to the root the list shows, merging it with that root's own hit. The
+  transcripts page dedupes families across offset pages; an MCP caller
+  paging `/sessions/search` by offset can see a root twice in that window.
+- **Cost.** The family match is one uncorrelated set (`s.id IN` the root of
+  every session in scope that satisfies the facets), so Postgres hashes it
+  once; the page's ids are chosen first and the fact join, child count and
+  parent probe run for those rows alone. On the reviewer's 780k-session
+  synthetic team (JIT on / off, ms; origin/main against this change): team
+  30-day landing 617 / 614 against 303 / 292, all time 3048 / 2745 against
+  626 / 139, "Has errors" 1181 / 530 against 172 / 140, owner-scoped 30-day
+  57 / 53 against 23 / 23, team repo rollup 4545 / 3555 against 4337 / 3074,
+  owner repo rollup 295 / 239 against 366 / 292, the orphan count 269 / 288.
+  An ingest refresh: a 20-session batch 6 ms; a hub parent arriving after
+  20,000 children 309 ms (5,000 re-rooted, the sweep does the rest), 6 ms
+  once settled; the top of a 1,010-deep chain 14 ms.
+- **Not linked yet** (listed as orphans, `automated`): Codex launched by
+  Claude Code (`originator = "Claude Code"`; the Claude transcript names the
+  thread only in `codex exec` output, a cross-tool link nothing structural
+  carries), `codex exec` from scripts, and Claude `wf_` runs (the daemon
+  could name the launching session from the directory path). **Listed as
+  roots:** `claude -p` / Agent SDK runs. Claude's `entrypoint` (`sdk-cli`,
+  `sdk-ts`, `sdk-py`) describes how one line was sent, not who started the
+  session: `claude -p --resume <id>` continues a person's interactive
+  session, and SDK-based front-ends are driven by people, so it is not read
+  as automation.
+
 
 ## Related
 

@@ -43,6 +43,7 @@ import structlog
 
 from neura.db.repositories.base import BaseRepository
 from neura.telemetry.chat_network import (
+    TEXT_PARENT_VIAS,
     classify_speaker,
     extract_cwd_git,
 )
@@ -80,6 +81,15 @@ from neura.telemetry.repo_derivation import (
     repo_source_rank,
     session_repo_rank,
     session_repo_rank_sql,
+)
+from neura.telemetry.session_lineage import (
+    descendants_sql,
+    fill_parent_via_sql,
+    is_top_level_sql,
+    launched_sql,
+    lineage_parent_sql,
+    reclassify_codex_kinds_sql,
+    reroot_sql,
 )
 from neura.telemetry.session_shape import compute_shape_increment, stuck_loop_check
 from neura.telemetry.timestamps import (
@@ -389,8 +399,12 @@ def _is_undefined_table(exc: BaseException) -> bool:
 _SESSION_SUMMARY_COLUMNS = (
     "s.id, s.user_id, s.tool, s.external_session_id, s.started_at, s.last_event_at, "
     "s.cwd, s.repo_owner, s.repo_name, s.branch, s.kind, s.nick, "
-    "s.parent_external_id, s.first_prompt_preview, s.github_issue"
+    "s.parent_external_id, s.parent_via, s.first_prompt_preview, s.github_issue, s.originator"
 )
+# Whether the row is folded under a captured parent (not the top of its
+# family): with ``parent_via``, ``kind`` and ``originator`` it says whether a
+# top-level row is an orphan (:func:`neura.telemetry.session_lineage.orphan_reason`).
+_PARENT_LISTED_COLUMN = f"NOT {is_top_level_sql('s')} AS parent_listed"
 # ``session_outcome`` and ``distinct_tools_used`` are intentionally NOT
 # selected: the former has no writer (nothing ever UPSERTs it) and the
 # latter is summed per ingest batch, so it overshoots the true distinct
@@ -404,12 +418,50 @@ _SESSION_FACT_COLUMNS = (
 )
 _FACT_SESSIONS_JOIN = " LEFT JOIN telemetry_fact_sessions f ON f.session_id = s.id"
 # Rides ix_telemetry_sessions_parent (user_id, tool, parent_external_id).
+# Lineage children only: a fork, or a session quoting this one's id, is not a
+# child (:mod:`neura.telemetry.session_lineage`).
+_LINEAGE_CHILD_CLAUSE = f"{lineage_parent_sql('k')} IS NOT NULL"
 _CHILD_COUNT_LATERAL = (
     " LEFT JOIN LATERAL ("
     "SELECT COUNT(*)::int AS child_count FROM telemetry_sessions k "
     "WHERE k.user_id = s.user_id AND k.tool = s.tool "
-    "AND k.parent_external_id = s.external_session_id"
+    f"AND k.parent_external_id = s.external_session_id AND {_LINEAGE_CHILD_CLAUSE}"
     ") c ON TRUE"
+)
+_TEXT_VIAS_LITERAL = ", ".join(f"'{v}'" for v in sorted(TEXT_PARENT_VIAS))
+# Lineage maintenance (:meth:`TelemetrySessionRepository.refresh_lineage_roots`
+# / ``sweep_lineage_range``): the seed is a bound ``text[]`` of session ids.
+_SEED_IDS_SQL = "SELECT unnest(%s::text[])::uuid AS id"
+_MIN_UUID = "00000000-0000-0000-0000-000000000000"
+#: Per-statement budget of the ingest-time refresh. It is best effort (a
+#: cancel is logged and the sweep repairs), so it stays well under the
+#: upload's own latency budget.
+LINEAGE_REFRESH_TIMEOUT_MS = 5_000
+#: Most descendants one ingest re-roots under a session whose root changed.
+LINEAGE_DESCENDANT_CAP = 5_000
+#: Per-statement budget of one sweep batch.
+LINEAGE_SWEEP_TIMEOUT_MS = 30_000
+# The session upsert takes the incoming parent when none is stored, or when
+# the incoming one is structural and the stored one is a text / fork link or
+# has no recorded provenance (an older release wrote it, possibly from text:
+# ``NULL IN (...)`` is NULL, so that case has to be spelled out). A text
+# link never replaces anything.
+_PARENT_REPLACE_SQL = (
+    "(telemetry_sessions.parent_external_id IS NULL "
+    "OR (EXCLUDED.parent_external_id IS NOT NULL "
+    f"AND EXCLUDED.parent_via NOT IN ({_TEXT_VIAS_LITERAL}) "
+    "AND (telemetry_sessions.parent_via IS NULL "
+    f"OR telemetry_sessions.parent_via IN ({_TEXT_VIAS_LITERAL}))))"
+)
+# An edge's ``via`` keeps a structural value against a later text one for
+# the same (src, dst, rel): a ``<codex_delegation>`` line in a thread_spawn
+# child's later batch names the same parent, and must not relabel the link.
+_EDGE_VIA_SQL = (
+    "CASE WHEN telemetry_session_edges.via IS NOT NULL "
+    f"AND telemetry_session_edges.via NOT IN ({_TEXT_VIAS_LITERAL}) "
+    f"AND EXCLUDED.via IN ({_TEXT_VIAS_LITERAL}) "
+    "THEN telemetry_session_edges.via "
+    "ELSE COALESCE(EXCLUDED.via, telemetry_session_edges.via) END"
 )
 _HAS_ERRORS_CLAUSE = (
     "(COALESCE(f.hook_block_count, 0) + COALESCE(f.tool_denial_count, 0) > 0 "
@@ -457,118 +509,131 @@ def unattributed_clause(alias: str) -> str:
     return f"NOT {is_canonical_sql(f'{alias}.repo_name')}"
 
 
-#: A workflow run (``kind = 'workflow_run'``) is a workflow script's run
-#: record — a Claude ``wf_<id>`` journal, a Grok workflow state — not a
-#: conversation anyone had, so it is never a top-level row of the rolled-up
-#: list. Its parent probe is deliberately *not* narrowed the same way: the
-#: agents a run spawned fold under it and stay out of the top level with it.
-#: "Show subagent runs" (``roll_up_children=False``) lists all of them.
-_NOT_WORKFLOW_RUN = "s.kind IS DISTINCT FROM 'workflow_run'"
+def _facet_clauses(
+    alias: str,
+    *,
+    repo_name: str | None = None,
+    repo_name_is_null: bool = False,
+    with_extras: bool = True,
+    since: datetime | None = None,
+    has_errors: bool = False,
+    has_issue_ref: bool = False,
+    with_facts: bool = True,
+    errors_via_join: bool = False,
+) -> tuple[list[str], list[Any]]:
+    """The list facets as predicates on session ``alias``, and their args.
+
+    ``errors_via_join`` reads ``has_errors`` off the outer query's ``f.``
+    fact JOIN (bound to ``s``); otherwise it is a correlated ``EXISTS`` on
+    ``telemetry_fact_sessions`` for ``alias``. ``has_errors`` is dropped when
+    ``with_facts=False`` (the fact table is missing), matching the callers'
+    contract that such a request answers empty.
+    """
+    clauses: list[str] = []
+    args: list[Any] = []
+    if repo_name_is_null:
+        clauses.append(unattributed_clause(alias))
+    elif repo_name is not None:
+        clause, clause_args = repo_key_clause(alias, repo_name, with_extras=with_extras)
+        clauses.append(clause)
+        args.extend(clause_args)
+    if since is not None:
+        clauses.append(f"{alias}.last_event_at >= %s")
+        args.append(since)
+    if has_errors and with_facts:
+        clauses.append(
+            _HAS_ERRORS_CLAUSE
+            if errors_via_join
+            else (
+                "EXISTS (SELECT 1 FROM telemetry_fact_sessions mf "
+                f"WHERE mf.session_id = {alias}.id AND "
+                "(COALESCE(mf.hook_block_count, 0) + COALESCE(mf.tool_denial_count, 0) > 0 "
+                "OR COALESCE(mf.stuck_loop_detected, false)))"
+            )
+        )
+    if has_issue_ref:
+        clauses.append(f"{alias}.github_issue IS NOT NULL")
+    return clauses, args
 
 
 def _roll_up_children_clause(
     *,
+    orphans: bool = False,
+    user_id: str | None = None,
+    tool: str | None = None,
     repo_name: str | None = None,
     repo_name_is_null: bool = False,
-    repo_key_sql: str | None = None,
     with_extras: bool = True,
     since: datetime | None = None,
     has_errors: bool = False,
     has_issue_ref: bool = False,
     with_facts: bool = True,
 ) -> tuple[str, list[Any]]:
-    """Keep only rows the list should show at top level, plus their args.
+    """Keep only family roots, matched as families; the clause and its args.
 
-    Workflow runs never are (:data:`_NOT_WORKFLOW_RUN`); the rest of this
-    docstring is about everything else.
+    The rolled-up list lists the sessions people started (see
+    :mod:`neura.telemetry.session_lineage`). Three rules:
 
-    "Top level" is not simply "has no parent". A child must stay in the
-    list whenever its parent would *not* itself be listed — otherwise the
-    row is in neither the top level nor any disclosure and the session is
-    gone from the product.
+    * A session whose parent was ingested is never a row, whatever the
+      facets say: it is reached from its parent's page. (This list used to
+      surface such a child whenever its parent failed a facet the child
+      passed, e.g. "Has errors" on an errored subagent of a clean parent,
+      which put agent runs back on the page the roll-up keeps them off.)
+    * A facet matches a root when the root **or any session below it**
+      satisfies every facet: the errored subagent now surfaces its parent, a
+      subagent working in a sibling worktree surfaces its parent under that
+      repository, and an old parent whose subagent ran inside the window is
+      in the window. One member has to satisfy all the facets together.
+    * ``orphans`` picks which roots: ``False`` the sessions a person started,
+      ``True`` the ones something launched whose launcher was never captured
+      (:func:`~neura.telemetry.session_lineage.launched_sql`). That is the
+      only list they are on, since no parent page can host them.
 
-    Two ways a parent fails to be listed, and the probe has to model both:
+    The family match is ``s.id IN (the root of every session in scope that
+    satisfies every facet)``, the root read off the materialized
+    ``lineage_root_id`` (a session not yet rooted stands for itself): no walk
+    at read time. One uncorrelated set, so Postgres computes it once (a
+    hashed subplan) and its cost follows the matching sessions, not the
+    roots scanned. Written as ``own(s) OR s.id IN (roots of matching
+    children)`` it was computed twice (the planner lifts a copy of the OR
+    into the scan filter) and 20x slower on "Has errors" at 780k sessions.
 
-    * It was never ingested (the orphan case the original clause already
-      handled via ``NOT EXISTS``), or it is a ``memory:`` row, which the
-      outer query excludes unconditionally.
-    * It exists but fails one of the *other* facets the caller asked for.
-      A spawned subagent with three hook blocks under a clean human parent
-      is the canonical shape: under "Has errors" the child was dropped
-      because its parent existed, and the parent was dropped because it has
-      no errors, so "Nothing matches these filters" was a lie.
-
-    So every predicate applied to ``s`` in the outer WHERE is mirrored onto
-    ``p`` here. ``tool`` needs no mirror — ``p.tool = s.tool`` already ties
-    the parent to the same tool the outer clause filtered on — and neither
-    does the keyset cursor, which is pagination rather than a filter: a
-    parent on an earlier page is still in the list.
-
-    ``has_errors`` is mirrored through a correlated ``EXISTS`` against
-    ``telemetry_fact_sessions`` rather than the outer query's ``f.`` JOIN,
-    because the JOIN is bound to ``s``. It is dropped when
-    ``with_facts=False``, matching the outer clause's own contract.
-
-    ``repo_key_sql`` is the same repo mirror expressed as a *correlated
-    SQL expression* instead of a bound literal, for callers that evaluate
-    this predicate once per repo rather than once per request — today
-    only :meth:`TelemetrySessionRepository.list_repos_for_user`, whose
-    ``root_session_count`` must be produced by the predicate the list
-    will apply when that repo is clicked. A NULL expression means the
-    ``__none__`` bucket, so the mirror is a ``CASE`` rather than a plain
-    ``=``. It is a trusted module-internal column reference
-    (``s.repo_name`` / ``r.repo_name``) interpolated into SQL, never
-    caller input — pass a literal through ``repo_name`` instead, which
-    binds. Mutually exclusive with ``repo_name`` / ``repo_name_is_null``.
+    ``user_id`` / ``tool`` scope that child set the way the outer query is
+    scoped (a family never crosses owners or tools). The keyset cursor needs
+    no family treatment: it pages on the root's own ``(last_event_at, id)``,
+    so a root found through a child keeps its own sort position and pages
+    never overlap or skip.
     """
-    if repo_key_sql is not None and (repo_name is not None or repo_name_is_null):
-        raise ValueError("repo_key_sql is mutually exclusive with repo_name/repo_name_is_null")
-    parts = [
-        "p.user_id = s.user_id",
-        "p.tool = s.tool",
-        "p.external_session_id = s.parent_external_id",
-        "p.external_session_id NOT LIKE %s",
+    clauses = [
+        is_top_level_sql("s"),
+        launched_sql("s") if orphans else f"NOT {launched_sql('s')}",
     ]
-    args: list[Any] = ["memory:%"]
-    if repo_key_sql is not None:
-        # Same two shapes the bound branch below emits, chosen per row by
-        # whether the counted key is the ``__none__`` bucket. The key is a
-        # catalog name (or NULL), so the parent's names are compared as
-        # catalog names too.
-        own = f"{canonical_name_sql('p.repo_name')} = {repo_key_sql}"
-        in_repo = (
-            f"({own} OR EXISTS (SELECT 1 FROM telemetry_session_repos pr "
-            f"WHERE pr.session_id = p.id "
-            f"AND {canonical_name_sql('pr.repo_name')} = {repo_key_sql}))"
-            if with_extras
-            else own
+    common: dict[str, Any] = {
+        "repo_name": repo_name,
+        "repo_name_is_null": repo_name_is_null,
+        "with_extras": with_extras,
+        "since": since,
+        "has_errors": has_errors,
+        "has_issue_ref": has_issue_ref,
+        "with_facts": with_facts,
+    }
+    member, member_args = _facet_clauses("ss", **common)
+    args: list[Any] = []
+    if member:
+        scope = ["ss.external_session_id NOT LIKE %s"]
+        scope_args: list[Any] = ["memory:%"]
+        if user_id is not None:
+            scope.insert(0, "ss.user_id = %s")
+            scope_args.insert(0, user_id)
+        if tool is not None:
+            scope.append("ss.tool = %s")
+            scope_args.append(tool)
+        clauses.append(
+            "s.id IN (SELECT COALESCE(ss.lineage_root_id, ss.id) FROM telemetry_sessions ss "
+            f"WHERE {' AND '.join([*scope, *member])})"
         )
-        parts.append(
-            f"(CASE WHEN {repo_key_sql} IS NULL THEN {unattributed_clause('p')} ELSE {in_repo} END)"
-        )
-    elif repo_name_is_null:
-        parts.append(unattributed_clause("p"))
-    elif repo_name is not None:
-        clause, clause_args = repo_key_clause("p", repo_name, with_extras=with_extras)
-        parts.append(clause)
-        args.extend(clause_args)
-    if since is not None:
-        parts.append("p.last_event_at >= %s")
-        args.append(since)
-    if has_errors and with_facts:
-        parts.append(
-            "EXISTS (SELECT 1 FROM telemetry_fact_sessions pf "
-            "WHERE pf.session_id = p.id AND "
-            "(COALESCE(pf.hook_block_count, 0) + COALESCE(pf.tool_denial_count, 0) > 0 "
-            "OR COALESCE(pf.stuck_loop_detected, false)))"
-        )
-    if has_issue_ref:
-        parts.append("p.github_issue IS NOT NULL")
-    clause = (
-        f"({_NOT_WORKFLOW_RUN} AND (s.parent_external_id IS NULL OR NOT EXISTS ("
-        "SELECT 1 FROM telemetry_sessions p WHERE " + " AND ".join(parts) + ")))"
-    )
-    return clause, args
+        args = [*scope_args, *member_args]
+    return "(" + " AND ".join(clauses) + ")", args
 
 
 def _decode_session_row(row: dict[str, Any]) -> dict[str, Any]:
@@ -797,10 +862,10 @@ class TelemetrySessionRepository(BaseRepository):
             "(user_id, tool, external_session_id, device_id, started_at, last_event_at, "
             " cwd, repo_owner, repo_name, branch, kind, family_id, parent_external_id, "
             " workflow_id, nick, agent_path, originator, github_issue, first_speaker, "
-            " first_prompt_preview, repo_source) "
+            " first_prompt_preview, repo_source, parent_via) "
             "VALUES ("
             "%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, "
-            "%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
+            "%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
             "ON CONFLICT (user_id, tool, external_session_id) DO UPDATE SET "
             "  device_id = COALESCE(EXCLUDED.device_id, telemetry_sessions.device_id), "
             # LEAST ignores NULLs, so an unknown start on either side keeps
@@ -827,8 +892,15 @@ class TelemetrySessionRepository(BaseRepository):
             "    THEN EXCLUDED.kind "
             "    ELSE COALESCE(telemetry_sessions.kind, EXCLUDED.kind) END, "
             "  family_id = COALESCE(telemetry_sessions.family_id, EXCLUDED.family_id), "
-            "  parent_external_id = COALESCE("
-            "    telemetry_sessions.parent_external_id, EXCLUDED.parent_external_id), "
+            # First parent wins, with one exception: a structural link (a
+            # vendor's own parent field) replaces a stored text or fork link.
+            # The pair moves together, so ``parent_via`` always describes
+            # ``parent_external_id``. Every SET reads the OLD row, so both
+            # CASEs take the same branch.
+            f"  parent_external_id = CASE WHEN {_PARENT_REPLACE_SQL} "
+            "    THEN EXCLUDED.parent_external_id ELSE telemetry_sessions.parent_external_id END, "
+            f"  parent_via = CASE WHEN {_PARENT_REPLACE_SQL} "
+            "    THEN EXCLUDED.parent_via ELSE telemetry_sessions.parent_via END, "
             "  workflow_id = COALESCE(telemetry_sessions.workflow_id, EXCLUDED.workflow_id), "
             "  nick = COALESCE(telemetry_sessions.nick, EXCLUDED.nick), "
             "  agent_path = COALESCE(telemetry_sessions.agent_path, EXCLUDED.agent_path), "
@@ -893,6 +965,7 @@ class TelemetrySessionRepository(BaseRepository):
                 ident.get("first_speaker"),
                 ident.get("first_prompt_preview"),
                 ident.get("repo_source"),
+                ident.get("parent_via") if ident.get("parent_external_id") else None,
             ),
         )
         decoded = _decode_session_row(rows[0]) if rows else {}
@@ -980,7 +1053,7 @@ class TelemetrySessionRepository(BaseRepository):
             "(user_id, tool, src_external_id, dst_external_id, rel, via, label, occurred_at) "
             "VALUES (%s, %s, %s, %s, %s, %s, %s, %s) "
             "ON CONFLICT (user_id, tool, src_external_id, dst_external_id, rel) DO UPDATE SET "
-            "  via = COALESCE(EXCLUDED.via, telemetry_session_edges.via), "
+            f"  via = {_EDGE_VIA_SQL}, "
             "  label = COALESCE(EXCLUDED.label, telemetry_session_edges.label) "
             "RETURNING *",
             (user_id, tool, src_external_id, dst_external_id, rel, via, label, occurred_at),
@@ -1038,7 +1111,8 @@ class TelemetrySessionRepository(BaseRepository):
                 columns = f"{columns}, {_SESSION_FACT_COLUMNS}"
                 joins = _FACT_SESSIONS_JOIN + _CHILD_COUNT_LATERAL
             return (
-                f"SELECT {columns}, c.child_count FROM {self.TABLE} s{joins} "
+                f"SELECT {columns}, c.child_count, {_PARENT_LISTED_COLUMN} "
+                f"FROM {self.TABLE} s{joins} "
                 "LEFT JOIN telemetry_devices d "
                 "  ON d.id = s.device_id AND d.user_id = s.user_id "
                 "WHERE s.id = %s"
@@ -1135,7 +1209,10 @@ class TelemetrySessionRepository(BaseRepository):
         ``telemetry_fact_sessions`` is absent.
         """
         args = (user_id, tool, parent_external_id)
-        where = "s.user_id = %s AND s.tool = %s AND s.parent_external_id = %s"
+        where = (
+            "s.user_id = %s AND s.tool = %s AND s.parent_external_id = %s "
+            f"AND {lineage_parent_sql('s')} IS NOT NULL"
+        )
         order = " ORDER BY s.started_at ASC NULLS LAST, s.created_at ASC"
 
         def sql(*, with_facts: bool) -> str:
@@ -1145,7 +1222,8 @@ class TelemetrySessionRepository(BaseRepository):
                 columns = f"{columns}, {_SESSION_FACT_COLUMNS}"
                 joins = _FACT_SESSIONS_JOIN + _CHILD_COUNT_LATERAL
             return (
-                f"SELECT {columns}, c.child_count FROM {self.TABLE} s{joins} WHERE {where}{order}"
+                f"SELECT {columns}, c.child_count, {_PARENT_LISTED_COLUMN} "
+                f"FROM {self.TABLE} s{joins} WHERE {where}{order}"
             )
 
         try:
@@ -1175,7 +1253,8 @@ class TelemetrySessionRepository(BaseRepository):
                 columns = f"{columns}, {_SESSION_FACT_COLUMNS}"
                 joins = _FACT_SESSIONS_JOIN + _CHILD_COUNT_LATERAL
             return (
-                f"SELECT {columns}, c.child_count FROM {self.TABLE} s{joins} "
+                f"SELECT {columns}, c.child_count, {_PARENT_LISTED_COLUMN} "
+                f"FROM {self.TABLE} s{joins} "
                 "LEFT JOIN telemetry_devices d ON d.id = s.device_id AND d.user_id = s.user_id "
                 "WHERE s.id = ANY(%s::text[]::uuid[])"
             )
@@ -1514,7 +1593,9 @@ class TelemetrySessionRepository(BaseRepository):
             raise
         return [dict(r) for r in rows]
 
-    def _session_list_sql(self, *, view: str, where: str, with_facts: bool) -> str:
+    def _session_list_sql(
+        self, *, view: str, where: str, with_facts: bool, top_level_only: bool = False
+    ) -> str:
         """Assemble the session-list SELECT shared by both list paths.
 
         One builder so ``list_for_user`` and its ``_list_for_user_scalar``
@@ -1526,19 +1607,90 @@ class TelemetrySessionRepository(BaseRepository):
         ``with_facts=False`` drops the ``telemetry_fact_sessions`` JOIN
         (and, by contract, the caller drops any predicate that reads
         ``f.``) so a half-migrated database still lists sessions.
+
+        ``top_level_only``: ``where`` already keeps only rows with no listed
+        parent (the rolled-up list), so ``parent_listed`` is the constant
+        ``false`` rather than a probe the planner may hash over the table.
+
+        Two steps: ``page`` picks the page's ids by ``where`` and the keyset
+        order, joining the fact table only when ``where`` reads it; the
+        rollup columns, the child-count lateral and the parent probe are then
+        computed for those ``limit`` rows alone. Joined in one SELECT, the
+        planner evaluated the lateral for every candidate before the top-N
+        sort (53k probes for a 51-row team page at 780k sessions).
         """
         columns = _SESSION_SUMMARY_COLUMNS if view == "summary" else "s.*"
         joins = _CHILD_COUNT_LATERAL
         if with_facts:
             columns = f"{columns}, {_SESSION_FACT_COLUMNS}"
             joins = _FACT_SESSIONS_JOIN + _CHILD_COUNT_LATERAL
+        page_joins = _FACT_SESSIONS_JOIN if with_facts and _HAS_ERRORS_CLAUSE in where else ""
+        order = "ORDER BY s.last_event_at DESC NULLS LAST, s.id DESC"
+        parent_listed = "false AS parent_listed" if top_level_only else _PARENT_LISTED_COLUMN
         return (
-            f"SELECT {columns}, c.child_count "
-            f"FROM {self.TABLE} s{joins} "
-            f"WHERE {where} "
-            "ORDER BY s.last_event_at DESC NULLS LAST, s.id DESC "
-            "LIMIT %s"
+            f"WITH page AS (SELECT s.id FROM {self.TABLE} s{page_joins} "
+            f"WHERE {where} {order} LIMIT %s) "
+            f"SELECT {columns}, c.child_count, {parent_listed} "
+            f"FROM page JOIN {self.TABLE} s ON s.id = page.id{joins} "
+            f"{order}"
         )
+
+    @staticmethod
+    def _list_where(
+        *,
+        user_id: str | None,
+        tool: str | None,
+        repo_name: str | None,
+        repo_name_is_null: bool,
+        with_extras: bool,
+        before_last_event_at: datetime | None,
+        before_id: str | None,
+        roll_up_children: bool,
+        orphans: bool,
+        since: datetime | None,
+        has_errors: bool,
+        has_issue_ref: bool,
+        with_facts: bool,
+    ) -> tuple[str, list[Any]]:
+        """The session list's WHERE clause and its args, in textual order.
+
+        One builder for :meth:`list_for_user` and its
+        :meth:`_list_for_user_scalar` fallback, so the two cannot drift.
+        Rolled up, the facets match families
+        (:func:`_roll_up_children_clause`); flat, they match each row.
+        """
+        clauses = ["s.external_session_id NOT LIKE %s"]
+        args: list[Any] = ["memory:%"]
+        if user_id is not None:
+            clauses.insert(0, "s.user_id = %s")
+            args.insert(0, user_id)
+        if tool is not None:
+            clauses.append("s.tool = %s")
+            args.append(tool)
+        facets: dict[str, Any] = {
+            "repo_name": repo_name,
+            "repo_name_is_null": repo_name_is_null,
+            "with_extras": with_extras,
+            "since": since,
+            "has_errors": has_errors,
+            "has_issue_ref": has_issue_ref,
+            "with_facts": with_facts,
+        }
+        if roll_up_children:
+            clause, clause_args = _roll_up_children_clause(
+                orphans=orphans, user_id=user_id, tool=tool, **facets
+            )
+            clauses.append(clause)
+            args.extend(clause_args)
+        else:
+            own, own_args = _facet_clauses("s", errors_via_join=True, **facets)
+            clauses.extend(own)
+            args.extend(own_args)
+        if before_last_event_at is not None and before_id is not None:
+            # Keyset: rows strictly older than the cursor.
+            clauses.append("(s.last_event_at, s.id) < (%s, %s)")
+            args.extend([before_last_event_at, before_id])
+        return " AND ".join(clauses), args
 
     async def list_for_user(
         self,
@@ -1552,6 +1704,7 @@ class TelemetrySessionRepository(BaseRepository):
         view: str = "full",
         limit: int = 50,
         roll_up_children: bool = False,
+        orphans: bool = False,
         since: datetime | None = None,
         has_errors: bool = False,
         has_issue_ref: bool = False,
@@ -1574,70 +1727,49 @@ class TelemetrySessionRepository(BaseRepository):
           derivation couldn't recover a repo (the "unsorted" bucket).
 
         Every row additionally carries the per-session rollup from
-        ``telemetry_fact_sessions`` and a subagent ``child_count``. The
-        facet params all default to today's behaviour:
+        ``telemetry_fact_sessions``, a subagent ``child_count`` and
+        ``parent_listed``. The facet params:
 
-        * ``roll_up_children=True`` — hide sessions whose parent would
-          itself appear in *this* list. Load-bearing subtlety: the parent
-          probe carries the same facets as the outer query, so a child is
-          folded away only when its parent is really there to fold it
-          under. An orphan (parent never ingested) and a child whose
-          parent fails one of the facets both stay visible, otherwise
-          rolling up silently deletes rows from the product.
+        * ``roll_up_children=True``: family roots only, matched as
+          families (:func:`_roll_up_children_clause`): a session whose
+          parent was ingested is never a row, and a facet matches a root
+          when the root or any session below it matches. ``orphans``
+          switches the roots from the sessions people started to the agent
+          runs whose launcher was never captured. The repository default
+          stays flat (``False``); ``GET /sessions`` defaults to rolled up.
         * ``since`` — only sessions active at/after this instant.
         * ``has_errors=True`` — hook blocks, tool denials or a detected
           stuck loop.
         * ``has_issue_ref=True`` — only sessions with a GitHub issue ref.
 
         ``user_id=None`` lists the whole team's sessions (transcripts are
-        team-readable, D2); a value narrows to that owner. The roll-up
-        probe stays per-owner either way — a parent is always its child's
-        own user's session.
+        team-readable, D2); a value narrows to that owner. Family walks
+        stay per-owner either way: a parent is always its child's own
+        user's session.
         """
 
         def build(*, with_facts: bool) -> tuple[str, tuple[Any, ...]]:
-            clauses = ["s.external_session_id NOT LIKE %s"]
-            args: list[Any] = ["memory:%"]
-            if user_id is not None:
-                clauses.insert(0, "s.user_id = %s")
-                args.insert(0, user_id)
-            if tool is not None:
-                clauses.append("s.tool = %s")
-                args.append(tool)
-            if repo_name_is_null:
-                clauses.append(unattributed_clause("s"))
-            elif repo_name is not None:
-                clause, clause_args = repo_key_clause("s", repo_name)
-                clauses.append(clause)
-                args.extend(clause_args)
-            if roll_up_children:
-                # Mirrors every other facet onto the parent probe, so a
-                # child is rolled up only when its parent would itself be
-                # listed. See ``_roll_up_children_clause``.
-                clause, roll_up_args = _roll_up_children_clause(
-                    repo_name=repo_name,
-                    repo_name_is_null=repo_name_is_null,
-                    since=since,
-                    has_errors=has_errors,
-                    has_issue_ref=has_issue_ref,
-                    with_facts=with_facts,
-                )
-                clauses.append(clause)
-                args.extend(roll_up_args)
-            if since is not None:
-                clauses.append("s.last_event_at >= %s")
-                args.append(since)
-            if has_errors and with_facts:
-                clauses.append(_HAS_ERRORS_CLAUSE)
-            if has_issue_ref:
-                clauses.append("s.github_issue IS NOT NULL")
-            if before_last_event_at is not None and before_id is not None:
-                # Keyset: rows strictly older than the cursor.
-                clauses.append("(s.last_event_at, s.id) < (%s, %s)")
-                args.extend([before_last_event_at, before_id])
+            where, args = self._list_where(
+                user_id=user_id,
+                tool=tool,
+                repo_name=repo_name,
+                repo_name_is_null=repo_name_is_null,
+                with_extras=True,
+                before_last_event_at=before_last_event_at,
+                before_id=before_id,
+                roll_up_children=roll_up_children,
+                orphans=orphans,
+                since=since,
+                has_errors=has_errors,
+                has_issue_ref=has_issue_ref,
+                with_facts=with_facts,
+            )
             args.append(limit)
             sql = self._session_list_sql(
-                view=view, where=" AND ".join(clauses), with_facts=with_facts
+                view=view,
+                where=where,
+                with_facts=with_facts,
+                top_level_only=roll_up_children,
             )
             return sql, tuple(args)
 
@@ -1674,6 +1806,7 @@ class TelemetrySessionRepository(BaseRepository):
                     view=view,
                     limit=limit,
                     roll_up_children=roll_up_children,
+                    orphans=orphans,
                     since=since,
                     has_errors=has_errors,
                     has_issue_ref=has_issue_ref,
@@ -1681,7 +1814,7 @@ class TelemetrySessionRepository(BaseRepository):
             if has_errors:
                 # The fact table is the missing one, so the rows we just
                 # fetched are unfiltered — ``has_errors`` was dropped from
-                # both the outer clause and the roll-up probe. Handing them
+                # the row clause and from the family match. Handing them
                 # back under a checked "Has errors" box is the one answer
                 # that lies. Nothing can be *known* to carry an error when
                 # no fact row exists, so the honest result is empty.
@@ -1699,6 +1832,7 @@ class TelemetrySessionRepository(BaseRepository):
         view: str,
         limit: int,
         roll_up_children: bool = False,
+        orphans: bool = False,
         since: datetime | None = None,
         has_errors: bool = False,
         has_issue_ref: bool = False,
@@ -1706,52 +1840,38 @@ class TelemetrySessionRepository(BaseRepository):
         """Fallback when ``telemetry_session_repos`` is not migrated yet.
 
         Only the extras UNION is given up here — the repo predicate
-        narrows to ``s.repo_name`` alone. Every other facet, ``has_errors``
-        included, is honoured exactly as the main query honours it: this
-        path is reached because the *rollup* table is missing, which says
-        nothing about whether ``telemetry_fact_sessions`` is there. If it
-        turns out to be missing too, ``has_errors`` becomes unsatisfiable
-        and the result is empty rather than unfiltered, matching
-        ``list_for_user``.
+        narrows to ``s.repo_name`` alone, on the row and on the family
+        match alike (neither may consult the missing table). Every other
+        facet, ``has_errors`` included, is honoured exactly as the main
+        query honours it: this path is reached because the *rollup* table
+        is missing, which says nothing about whether
+        ``telemetry_fact_sessions`` is there. If it turns out to be missing
+        too, ``has_errors`` becomes unsatisfiable and the result is empty
+        rather than unfiltered, matching ``list_for_user``.
         """
 
         def build(*, with_facts: bool) -> tuple[str, tuple[Any, ...]]:
-            own, own_args = repo_key_clause("s", repo_name, with_extras=False)
-            clauses = [own, "s.external_session_id NOT LIKE %s"]
-            args: list[Any] = [*own_args, "memory:%"]
-            if user_id is not None:
-                clauses.insert(0, "s.user_id = %s")
-                args.insert(0, user_id)
-            if tool is not None:
-                clauses.append("s.tool = %s")
-                args.append(tool)
-            if roll_up_children:
-                # ``with_extras=False``: the probe cannot consult
-                # ``telemetry_session_repos`` on the very path taken
-                # because that table is gone.
-                clause, roll_up_args = _roll_up_children_clause(
-                    repo_name=repo_name,
-                    with_extras=False,
-                    since=since,
-                    has_errors=has_errors,
-                    has_issue_ref=has_issue_ref,
-                    with_facts=with_facts,
-                )
-                clauses.append(clause)
-                args.extend(roll_up_args)
-            if since is not None:
-                clauses.append("s.last_event_at >= %s")
-                args.append(since)
-            if has_errors and with_facts:
-                clauses.append(_HAS_ERRORS_CLAUSE)
-            if has_issue_ref:
-                clauses.append("s.github_issue IS NOT NULL")
-            if before_last_event_at is not None and before_id is not None:
-                clauses.append("(s.last_event_at, s.id) < (%s, %s)")
-                args.extend([before_last_event_at, before_id])
+            where, args = self._list_where(
+                user_id=user_id,
+                tool=tool,
+                repo_name=repo_name,
+                repo_name_is_null=False,
+                with_extras=False,
+                before_last_event_at=before_last_event_at,
+                before_id=before_id,
+                roll_up_children=roll_up_children,
+                orphans=orphans,
+                since=since,
+                has_errors=has_errors,
+                has_issue_ref=has_issue_ref,
+                with_facts=with_facts,
+            )
             args.append(limit)
             sql = self._session_list_sql(
-                view=view, where=" AND ".join(clauses), with_facts=with_facts
+                view=view,
+                where=where,
+                with_facts=with_facts,
+                top_level_only=roll_up_children,
             )
             return sql, tuple(args)
 
@@ -1792,53 +1912,35 @@ class TelemetrySessionRepository(BaseRepository):
         session and extra for another; primary anywhere makes it usable
         as a filter.
 
-        Two counts, because one number cannot honestly label the list it
-        sits above. ``session_count`` is every session in the repo;
-        ``root_session_count`` counts only the rows a rolled-up list
-        actually renders — the same ``parent_external_id IS NULL OR NOT
-        EXISTS(parent)`` predicate ``list_for_user`` applies, workflow runs
-        excluded with it (Claude ``wf_`` journals carry no repository and
-        would otherwise inflate "Unattributed"). Without it
-        a repo whose newest fifteen sessions are subagent runs under one
-        parent advertised "705 sessions" above a list that could never
-        reach 705 rows. ``memory:`` sessions are excluded from both, as
-        ``list_for_user`` has always excluded them: a count that includes
-        rows the list is structurally unable to show is the same lie in a
-        smaller denomination.
-
-        The root predicate is evaluated **per counted repo**, not globally.
-        ``GET /sessions?repo_key=X&roll_up_children=true`` mirrors ``X``
-        onto its parent probe, so a child whose parent lives in a *different*
-        repo is a top-level row under ``X`` — and subagents change repo all
-        the time (a worktree sibling directory derives its own ``repo_name``,
-        and a child with no recoverable cwd lands in ``__none__``). Counted
-        with an unmirrored probe those children were ``is_root=false``
-        everywhere, so the rail printed "Unattributed 0" over a list that
-        then rendered fifteen rows. One predicate, two call sites: see
-        ``repo_key_sql`` on :func:`_roll_up_children_clause`.
+        Three counts, because one number cannot honestly label the list it
+        sits above. ``session_count`` is every session in the repo, agent
+        runs included. ``root_session_count`` is the number of rows
+        ``GET /sessions?repo_key=X`` (rolled up, the default) renders: the
+        family roots a person started with **any** member in the repo,
+        exactly the family match :func:`_roll_up_children_clause` applies,
+        read off the same materialized ``lineage_root_id``.
+        ``orphan_root_count`` is the same for the orphans view
+        (``orphans=true``). Distinct roots, so a family with five subagents
+        in the repo counts once, and only roots the top-level predicate
+        accepts. ``memory:`` sessions are excluded from all three, as
+        ``list_for_user`` has always excluded them. No walk: one pass over
+        the sessions and a primary-key join to each one's root.
 
         ``user_id=None`` rolls up the whole team's sessions (the team scope
         of ``GET /sessions``); a value narrows to that owner.
         """
         owner_sql = "ss.user_id = %s AND " if user_id is not None else ""
         owner_args: tuple[Any, ...] = (user_id,) if user_id is not None else ()
-        # No facets — an unfiltered rollup asks only "was this parent
-        # ingested, and is it not a memory row" — except the repo, which is
-        # mirrored per row because each union half counts a different key.
-        # The key is computed once per row (the catalog name, NULL for the
-        # ``__none__`` bucket) in the inner query; the probe reads it as
-        # ``s.repo_key``, and ``s`` there is the keyed row.
-        root_expr, root_args = _roll_up_children_clause(repo_key_sql="s.repo_key")
         primary_half = (
             f"  SELECT {canonical_name_sql('ss.repo_name')} AS repo_key, ss.last_event_at, "
-            "         ss.tool, ss.id, ss.user_id, ss.parent_external_id, ss.kind, "
+            "         ss.tool, ss.id, COALESCE(ss.lineage_root_id, ss.id) AS root_id, "
             "         TRUE AS is_primary "
             f"  FROM {self.TABLE} ss "
             f"  WHERE {owner_sql}ss.external_session_id NOT LIKE %s "
         )
         extras_half = (
             f"  SELECT {canonical_name_sql('r.repo_name')} AS repo_key, ss.last_event_at, "
-            "         ss.tool, ss.id, ss.user_id, ss.parent_external_id, ss.kind, "
+            "         ss.tool, ss.id, COALESCE(ss.lineage_root_id, ss.id) AS root_id, "
             "         FALSE AS is_primary "
             "  FROM telemetry_session_repos r "
             f"  JOIN {self.TABLE} ss ON ss.id = r.session_id "
@@ -1857,39 +1959,214 @@ class TelemetrySessionRepository(BaseRepository):
 
         def rollup(halves: str) -> str:
             return (
-                "SELECT COALESCE(repo_key, '__none__') AS repo_key, "
+                "SELECT COALESCE(h.repo_key, '__none__') AS repo_key, "
                 "       COUNT(*)::int AS session_count, "
-                "       COUNT(*) FILTER (WHERE is_root)::int AS root_session_count, "
-                "       MAX(last_event_at) AS last_event_at, "
-                "       ARRAY_AGG(DISTINCT tool) AS tools, "
-                "       BOOL_OR(is_primary) AS is_primary "
+                "COUNT(DISTINCT h.root_id) FILTER (WHERE h.root_listed AND NOT h.root_orphan)"
+                "::int AS root_session_count, "
+                "COUNT(DISTINCT h.root_id) FILTER (WHERE h.root_listed AND h.root_orphan)"
+                "::int AS orphan_root_count, "
+                "       MAX(h.last_event_at) AS last_event_at, "
+                "       ARRAY_AGG(DISTINCT h.tool) AS tools, "
+                "       BOOL_OR(h.is_primary) AS is_primary "
                 "FROM ("
-                "  SELECT s.repo_key, s.last_event_at, s.tool, s.is_primary, "
-                f"         {root_expr} AS is_root "
-                f"  FROM ({halves}) s"
-                ") x "
+                "  SELECT m.repo_key, m.last_event_at, m.tool, m.root_id, m.is_primary, "
+                f"         {is_top_level_sql('rt')} AS root_listed, "
+                f"         {launched_sql('rt')} AS root_orphan "
+                f"  FROM ({halves}) m JOIN {self.TABLE} rt ON rt.id = m.root_id"
+                ") h "
                 "GROUP BY 1 "
-                "ORDER BY MAX(last_event_at) DESC NULLS LAST"
+                "ORDER BY MAX(h.last_event_at) DESC NULLS LAST"
             )
 
         try:
             rows = await self._execute(
                 rollup(f"{primary_half} UNION {extras_half}"),
-                # Placeholders bind in textual order: the probe in the
-                # select list comes before the halves in the FROM.
-                (*root_args, *owner_args, "memory:%", *owner_args, "memory:%"),
+                (*owner_args, "memory:%", *owner_args, "memory:%"),
             )
         except Exception as exc:
             if not _is_undefined_table(exc):
                 raise
             # No ``telemetry_session_repos`` table → no extras exist, so
-            # every key in this fallback is a session's own repository and
-            # the repo mirror must not reference the missing table either.
-            root_expr, root_args = _roll_up_children_clause(
-                repo_key_sql="s.repo_key", with_extras=False
-            )
-            rows = await self._execute(rollup(primary_half), (*root_args, *owner_args, "memory:%"))
+            # every key in this fallback is a session's own repository.
+            rows = await self._execute(rollup(primary_half), (*owner_args, "memory:%"))
         return [dict(r) for r in rows]
+
+    async def count_for_user(
+        self,
+        *,
+        user_id: str | None,
+        tool: str | None = None,
+        repo_name: str | None = None,
+        repo_name_is_null: bool = False,
+        roll_up_children: bool = True,
+        orphans: bool = False,
+        since: datetime | None = None,
+        has_errors: bool = False,
+        has_issue_ref: bool = False,
+    ) -> int:
+        """How many rows :meth:`list_for_user` would page through for these facets.
+
+        The same WHERE, no cursor: the transcripts rail prints it beside the
+        "No captured parent" toggle so the number promises exactly the list
+        the toggle opens. Degrades like :meth:`list_for_user`: without the
+        fact table ``has_errors`` answers 0, without the session-repos table
+        the repo facet drops its extras half.
+        """
+
+        def build(*, with_facts: bool, with_extras: bool) -> tuple[str, tuple[Any, ...]]:
+            where, args = self._list_where(
+                user_id=user_id,
+                tool=tool,
+                repo_name=repo_name,
+                repo_name_is_null=repo_name_is_null,
+                with_extras=with_extras,
+                before_last_event_at=None,
+                before_id=None,
+                roll_up_children=roll_up_children,
+                orphans=orphans,
+                since=since,
+                has_errors=has_errors,
+                has_issue_ref=has_issue_ref,
+                with_facts=with_facts,
+            )
+            joins = _FACT_SESSIONS_JOIN if with_facts else ""
+            return f"SELECT COUNT(*)::int AS n FROM {self.TABLE} s{joins} WHERE {where}", tuple(
+                args
+            )
+
+        attempts = [(True, True), (False, True), (True, False), (False, False)]
+        for with_facts, with_extras in attempts:
+            if has_errors and not with_facts:
+                # No fact table: nothing can be known to carry an error.
+                return 0
+            sql, args = build(with_facts=with_facts, with_extras=with_extras)
+            try:
+                rows = await self._execute(sql, args)
+            except Exception as exc:
+                if not _is_undefined_table(exc):
+                    raise
+                continue
+            return int(rows[0]["n"]) if rows else 0
+        return 0
+
+    async def resolve_family_tops(self, session_ids: list[str]) -> dict[str, str]:
+        """``session_id -> id`` of the session a rolled-up list shows for it.
+
+        The materialized ``lineage_root_id`` (the session itself while it
+        has none), so a caller holding a session from some other source (a
+        search hit's family root, computed when the text was projected and
+        possibly before its parent was uploaded) can find the row that
+        stands for it. Unknown ids are absent.
+        """
+        ids = sorted({sid for sid in session_ids if sid})
+        if not ids:
+            return {}
+        rows = await self._execute(
+            "SELECT s.id::text AS sid, COALESCE(s.lineage_root_id, s.id)::text AS root_id "
+            f"FROM {self.TABLE} s WHERE s.id = ANY(%s::text[]::uuid[])",
+            (ids,),
+        )
+        return {str(r["sid"]): str(r["root_id"]) for r in rows}
+
+    async def refresh_lineage_roots(
+        self,
+        session_ids: list[str],
+        *,
+        timeout_ms: int = LINEAGE_REFRESH_TIMEOUT_MS,
+        descendant_cap: int = LINEAGE_DESCENDANT_CAP,
+    ) -> int:
+        """Bring these sessions' lineage up to date; how many roots changed.
+
+        Ingest calls it for every uploaded session, right after the upserts,
+        in one transaction under ``SET LOCAL statement_timeout``:
+
+        1. Codex agent runs an older release stored as ``human_root`` (rows
+           with no root yet) become ``spawned_subagent``;
+        2. a parent with no recorded provenance (an older release wrote it)
+           gets its ``parent_via`` back from the session's events and edges,
+           so a person's session that release folded under a quoted thread
+           id is listed again on its next batch, not an hour later;
+        3. the sessions are re-rooted, and, for those whose root changed, so
+           are their lineage descendants (a parent arriving after its
+           children), at most ``descendant_cap`` of them and
+           :data:`~neura.telemetry.session_lineage.MAX_WALK_DEPTH` levels
+           down. Anything a bound or the timeout leaves behind, the sweep
+           (:meth:`sweep_lineage_range`) repairs.
+        """
+        ids = sorted({sid for sid in session_ids if sid})
+        if not ids:
+            return 0
+        async with self._transaction() as (conn, cur):
+            await conn.execute(  # type: ignore[attr-defined]
+                f"SET LOCAL statement_timeout = '{int(timeout_ms)}ms'"
+            )
+            await cur.execute(reclassify_codex_kinds_sql(_SEED_IDS_SQL), (ids,))
+            await cur.execute(fill_parent_via_sql(_SEED_IDS_SQL), (ids,))
+            await cur.execute(reroot_sql(_SEED_IDS_SQL), (ids,))
+            changed = [str(r["id"]) for r in await cur.fetchall()]
+            total = len(changed)
+            if changed:
+                await cur.execute(descendants_sql(_SEED_IDS_SQL), (changed, descendant_cap))
+                below = [str(r["id"]) for r in await cur.fetchall()]
+                if below:
+                    await cur.execute(reroot_sql(_SEED_IDS_SQL), (below,))
+                    total += len(await cur.fetchall())
+        return total
+
+    async def has_unrooted_sessions(self) -> bool:
+        """Whether some session has no materialized root yet.
+
+        True for every row right after telemetry migration 031, and for rows
+        the previous release writes during a rolling deploy; the lineage
+        sweep then runs a whole pass instead of a time-budgeted tick.
+        """
+        rows = await self._execute(
+            f"SELECT EXISTS (SELECT 1 FROM {self.TABLE} WHERE lineage_root_id IS NULL) AS pending"
+        )
+        return bool(rows and rows[0]["pending"])
+
+    async def sweep_lineage_range(
+        self,
+        *,
+        after_id: str | None = None,
+        limit: int = 2000,
+        timeout_ms: int = LINEAGE_SWEEP_TIMEOUT_MS,
+    ) -> dict[str, Any]:
+        """Repair the lineage of the next ``limit`` sessions by id; one batch.
+
+        The same three steps as :meth:`refresh_lineage_roots` (no descendant
+        walk: every row is reached in its own range), over the sessions whose
+        id follows ``after_id``, in one transaction under ``SET LOCAL
+        statement_timeout``. Paging by id is what makes a pass finish: a row
+        that cannot be repaired (a parent with no edge left) is looked at
+        once per pass, never ahead of the rows behind it. ``next_after`` is
+        the cursor for the next batch, ``None`` once the table is done.
+        """
+        rows = await self._execute(
+            f"SELECT id::text AS id FROM {self.TABLE} WHERE id > %s::uuid ORDER BY id LIMIT %s",
+            (after_id or _MIN_UUID, limit),
+        )
+        ids = [str(r["id"]) for r in rows]
+        result: dict[str, Any] = {
+            "scanned": len(ids),
+            "kinds_corrected": 0,
+            "parent_via_filled": 0,
+            "rerooted": 0,
+            "next_after": ids[-1] if len(ids) == limit else None,
+        }
+        if not ids:
+            return result
+        async with self._transaction() as (conn, cur):
+            await conn.execute(  # type: ignore[attr-defined]
+                f"SET LOCAL statement_timeout = '{int(timeout_ms)}ms'"
+            )
+            await cur.execute(reclassify_codex_kinds_sql(_SEED_IDS_SQL), (ids,))
+            result["kinds_corrected"] = len(await cur.fetchall())
+            await cur.execute(fill_parent_via_sql(_SEED_IDS_SQL), (ids,))
+            result["parent_via_filled"] = len(await cur.fetchall())
+            await cur.execute(reroot_sql(_SEED_IDS_SQL), (ids,))
+            result["rerooted"] = len(await cur.fetchall())
+        return result
 
 
 # ---------------------------------------------------------------------------

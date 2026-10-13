@@ -128,7 +128,7 @@ function RepoHubPageInner() {
               {foldedRunCount(telemetry) > 0 ? (
                 <span className="text-muted-foreground/70">
                   {" "}
-                  (+{foldedRunCount(telemetry)} subagent)
+                  (+{foldedRunCount(telemetry)} agent runs)
                 </span>
               ) : null}
             </span>

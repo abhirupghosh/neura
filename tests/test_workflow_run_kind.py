@@ -26,6 +26,7 @@ from neura.telemetry.chat_network import (
     session_kind_from_payload,
     stronger_kind,
 )
+from neura.telemetry.session_lineage import launched_sql
 
 # Real journal.jsonl line shapes (key values shortened).
 STARTED = {"type": "started", "key": "v2:59f1", "agentId": "acaefc5d3f2b4404d"}
@@ -173,18 +174,24 @@ class TestSessionIdentity:
 
 
 class TestRolledUpListClause:
-    def test_workflow_runs_are_never_top_level(self) -> None:
-        clause, args = _roll_up_children_clause()
-        assert clause.startswith("(s.kind IS DISTINCT FROM 'workflow_run' AND (")
-        # Only the outer row is narrowed; the parent probe is not, so the
-        # agents a run spawned fold under it.
-        probe = clause.split("NOT EXISTS", 1)[1]
-        assert "workflow_run" not in probe
-        assert args == ["memory:%"]
+    def test_workflow_runs_are_never_rows_of_the_human_list(self) -> None:
+        """A run is something a script launched: off the list people read.
 
-    def test_repo_count_probe_carries_it_too(self) -> None:
-        clause, _ = _roll_up_children_clause(repo_key_sql="s.repo_key")
-        assert "s.kind IS DISTINCT FROM 'workflow_run'" in clause
+        With a captured parent it folds under that parent; without one it is
+        an orphan, listed only by the orphans view (``orphans=True``).
+        """
+        clause, args = _roll_up_children_clause()
+        assert f"NOT {launched_sql('s')}" in clause
+        assert "'workflow_run'" in launched_sql("s")
+        # Only the outer row is judged; the parent probe is not narrowed by
+        # kind, so the agents a run spawned fold under it.
+        assert "lp.kind" not in clause
+        assert args == []
+
+    def test_the_orphans_view_lists_a_run_with_no_captured_parent(self) -> None:
+        clause, _ = _roll_up_children_clause(orphans=True)
+        assert f"NOT {launched_sql('s')}" not in clause
+        assert launched_sql("s") in clause
 
 
 # ---------------------------------------------------------------- migration 029

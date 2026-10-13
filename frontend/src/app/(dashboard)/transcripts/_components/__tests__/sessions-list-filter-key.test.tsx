@@ -6,7 +6,7 @@
  * `SessionsListBody` holds the collected pages and the active cursor in
  * state, and its remount key (`filterKey`) is the only thing that clears
  * them. That key used to cover `repoKey` and `tool` alone, so flipping
- * `hasErrors`, `since` or `showSubagentRuns` after a "Load more" left page 1
+ * `hasErrors`, `since` or `orphans` after a "Load more" left page 1
  * of the *old* query glued above a page fetched from the old query's cursor —
  * with every matching session newer than that cursor missing entirely.
  *
@@ -53,9 +53,9 @@ function querySignature(opts: UseTelemetrySessionsOptions): string {
       opts.repoKey ?? "all",
       opts.hasErrors ? "err" : "",
       opts.since ? "since" : "",
-      // The list spells `showSubagentRuns` as `rollUpChildren: !flag` on the
-      // wire, so that is what a query is distinguishable by here.
-      opts.rollUpChildren === false ? "sub" : "",
+      // The orphans view is its own query: the list's roots and the runs
+      // with no captured parent never share a page.
+      opts.orphans ? "orphans" : "",
     ]
       .filter(Boolean)
       .join("+")
@@ -174,7 +174,7 @@ const FACETS: ReadonlyArray<
 > = [
   ["hasErrors", { hasErrors: true }, "all+err"],
   ["since", { since: "2026-09-01T00:00:00Z" }, "all+since"],
-  ["showSubagentRuns", { showSubagentRuns: true }, "all+sub"],
+  ["orphans", { orphans: true }, "all+orphans"],
   ["repoKey", { repoKey: "other-repo" }, "other-repo"],
   ["tool", { tool: "codex" as const }, "all"],
 ];

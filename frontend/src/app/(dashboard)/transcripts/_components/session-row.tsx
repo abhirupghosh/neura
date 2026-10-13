@@ -15,6 +15,7 @@ import { ChevronRight, TriangleAlert } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import {
+  type TelemetryOrphanReason,
   type TelemetrySessionListRow,
   type TelemetrySessionOutcome,
 } from "@/lib/api/telemetry";
@@ -149,7 +150,14 @@ export interface SessionRowProps {
   depth?: number;
   /** The row this one hangs under; lets the child drop inherited fields. */
   parent?: SessionRowParent;
-  /** Provided only when the row owns children worth disclosing. */
+  /**
+   * Where the child count goes: the session's own page, opened on its child
+   * list. The transcripts list sets this, because an agent run is reached
+   * from its parent's page and never disclosed in the list. Wins over
+   * `onToggleChildren`.
+   */
+  childrenHref?: string;
+  /** Inline disclosure, for a surface that renders the children itself. */
   onToggleChildren?: () => void;
   expanded?: boolean;
   /**
@@ -160,10 +168,24 @@ export interface SessionRowProps {
   showOwner?: boolean;
 }
 
+/** The row's words for why an agent run has no parent page to live on. */
+export const ORPHAN_LABEL: Record<TelemetryOrphanReason, string> = {
+  parent_not_captured: "parent not captured",
+  automated: "automated",
+};
+
+export const ORPHAN_TITLE: Record<TelemetryOrphanReason, string> = {
+  parent_not_captured:
+    "An agent launched this run, but the session that launched it was never uploaded, so it has no parent page.",
+  automated:
+    "A program or an agent started this run (codex exec, Codex launched by Claude Code, a Codex guardian or review), and it names no session that launched it.",
+};
+
 export function SessionRow({
   session,
   depth = 0,
   parent,
+  childrenHref,
   onToggleChildren,
   expanded = false,
   showOwner = false,
@@ -344,6 +366,18 @@ export function SessionRow({
             harness
           </span>
         )}
+        {session.orphan_reason && (
+          // Text, like `harness`: provenance, not a status. It marks a row
+          // that is only here because no parent page exists to hold it.
+          <span
+            className="shrink-0 text-muted-foreground"
+            title={ORPHAN_TITLE[session.orphan_reason]}
+            data-testid="session-row-orphan"
+            data-orphan-reason={session.orphan_reason}
+          >
+            {ORPHAN_LABEL[session.orphan_reason]}
+          </span>
+        )}
         {session.github_issue && <IssueChip issue={session.github_issue} />}
         <BlockedSignal errorCount={errorCount} stuck={Boolean(session.stuck)} />
         {showRepo && (
@@ -379,7 +413,18 @@ export function SessionRow({
           // unit to the end of the line instead of trailing a separator that
           // the control then abandons on the row above.
           <div className="ml-auto shrink-0">
-            {onToggleChildren ? (
+            {childrenHref ? (
+              // A link above the row's stretched link (`z-10`), to the page
+              // that holds the children: they are not rows of this list.
+              <Link
+                href={childrenHref}
+                className="relative z-10 inline-flex items-center gap-1 rounded px-1 py-0.5 hover:bg-accent hover:text-accent-foreground"
+                data-testid="session-row-children-link"
+              >
+                {childCount} subagent run{childCount === 1 ? "" : "s"}
+                <ChevronRight className="size-3" aria-hidden />
+              </Link>
+            ) : onToggleChildren ? (
               <button
                 type="button"
                 onClick={onToggleChildren}

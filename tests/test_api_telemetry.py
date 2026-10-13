@@ -661,6 +661,30 @@ class TestUploadEvents:
         # Each EventInput stamped with the *internal* session id (not the external).
         internal_ids = {ev.session_id for ev in batch_arg}
         assert internal_ids == {"internal-A", "internal-B"}
+        # The batch's sessions are re-rooted once, right after the upserts.
+        sessions.refresh_lineage_roots.assert_awaited_once()
+        assert sorted(sessions.refresh_lineage_roots.await_args.args[0]) == [
+            "internal-A",
+            "internal-B",
+        ]
+
+    def test_a_failed_re_root_never_fails_the_upload(self) -> None:
+        sessions = AsyncMock()
+        events = AsyncMock()
+        sessions.upsert.return_value = {
+            "id": "internal-A",
+            "user_id": "user-1",
+            "tool": "claude",
+            "external_session_id": "sess-A",
+        }
+        sessions.refresh_lineage_roots.side_effect = RuntimeError("deadlock detected")
+        events.insert_batch.return_value = BatchResult(accepted=1, deduped=0)
+        client = _client(sessions=sessions, events=events)
+
+        r = client.post("/api/telemetry/events", json={"events": [_ev("sess-A", "k0")]})
+
+        assert r.status_code == 200, r.text
+        events.insert_batch.assert_awaited_once()
 
     def test_session_keys_preserve_same_external_id_across_tools(self) -> None:
         sessions = AsyncMock()
@@ -1181,7 +1205,8 @@ class TestListSessions:
         # duration / turns / tool calls / errors / children / outcome — and
         # again for the canonical-repo match the row's label needs, for
         # the owner a team-scoped list has to name, and for the family
-        # digest's title / outcome the row shows in place of the prompt.
+        # digest's title / outcome the row shows in place of the prompt,
+        # and for the orphan marker an agent run with no parent page carries.
         assert set(body["sessions"][0]) == {
             "id",
             "user_id",
@@ -1211,6 +1236,7 @@ class TestListSessions:
             "stuck",
             "child_count",
             "outcome",
+            "orphan_reason",
         }
         assert r.headers["x-neura-projection-mode"] == "sessions:summary"
         assert sessions.list_for_user.await_args.kwargs["view"] == "summary"
@@ -1285,7 +1311,12 @@ class TestListSessions:
         r = client.get("/api/telemetry/sessions?cursor=not-base64!!!")
         assert r.status_code == 400
 
-    def test_facet_params_default_to_todays_behaviour(self) -> None:
+    def test_default_lists_family_roots_only(self) -> None:
+        """Agent runs are never top-level rows unless a caller opts out.
+
+        The default is what every client gets (the dashboard, MCP tools,
+        scripts): the sessions people started, children folded under them.
+        """
         sessions = AsyncMock()
         sessions.list_for_user.return_value = []
         client = _client(sessions=sessions)
@@ -1294,10 +1325,90 @@ class TestListSessions:
 
         assert r.status_code == 200
         kwargs = sessions.list_for_user.await_args.kwargs
-        assert kwargs["roll_up_children"] is False
+        assert kwargs["roll_up_children"] is True
+        assert kwargs["orphans"] is False
         assert kwargs["since"] is None
         assert kwargs["has_errors"] is False
         assert kwargs["has_issue_ref"] is False
+
+    def test_roll_up_opt_out_lists_every_session_flat(self) -> None:
+        sessions = AsyncMock()
+        sessions.list_for_user.return_value = []
+        client = _client(sessions=sessions)
+
+        # ``orphans`` means nothing on a flat list, so it is not forwarded.
+        r = client.get("/api/telemetry/sessions?roll_up_children=false&orphans=true")
+
+        assert r.status_code == 200
+        kwargs = sessions.list_for_user.await_args.kwargs
+        assert kwargs["roll_up_children"] is False
+        assert kwargs["orphans"] is False
+
+    def test_orphans_view_reaches_the_repository(self) -> None:
+        sessions = AsyncMock()
+        sessions.list_for_user.return_value = []
+        client = _client(sessions=sessions)
+
+        r = client.get("/api/telemetry/sessions?orphans=true")
+
+        assert r.status_code == 200
+        kwargs = sessions.list_for_user.await_args.kwargs
+        assert kwargs["roll_up_children"] is True
+        assert kwargs["orphans"] is True
+
+    @pytest.mark.parametrize(
+        ("row", "expected"),
+        [
+            # A session a person started: nothing to mark.
+            ({"parent_listed": False}, None),
+            # A child whose parent is on record lives on that parent's page.
+            ({"parent_listed": True, "parent_external_id": "p"}, None),
+            # Names a parent that was never uploaded.
+            ({"parent_listed": False, "parent_external_id": "gone"}, "parent_not_captured"),
+            # A subagent kind with no parent link at all.
+            # A subagent kind naming no launcher at all: something started it.
+            ({"parent_listed": False, "kind": "spawned_subagent"}, "automated"),
+            # A quoted thread id or a fork is no launcher: a person's session.
+            (
+                {
+                    "parent_listed": False,
+                    "parent_external_id": "t",
+                    "parent_via": "source_thread_id",
+                },
+                None,
+            ),
+            # A program started it and nothing links it to a session.
+            ({"parent_listed": False, "originator": "codex_exec"}, "automated"),
+            ({"parent_listed": False, "originator": "Claude Code"}, "automated"),
+            # Codex Desktop is a person at a keyboard.
+            ({"parent_listed": False, "originator": "Codex Desktop"}, None),
+        ],
+    )
+    def test_rows_carry_the_orphan_reason(self, row: dict[str, Any], expected: str | None) -> None:
+        sessions = AsyncMock()
+        t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
+        sessions.list_for_user.return_value = [
+            {
+                "id": "s1",
+                "user_id": "u1",
+                "tool": "codex",
+                "external_session_id": "ext",
+                "started_at": t0,
+                "last_event_at": t0,
+                "cwd": "/repo",
+                "repo_owner": None,
+                "repo_name": None,
+                "branch": None,
+                "created_at": t0,
+                **row,
+            }
+        ]
+        client = _client(sessions=sessions)
+
+        for view in ("summary", "full"):
+            r = client.get(f"/api/telemetry/sessions?view={view}&roll_up_children=false")
+            assert r.status_code == 200
+            assert r.json()["sessions"][0]["orphan_reason"] == expected, view
 
     def test_facet_params_reach_the_repository(self) -> None:
         sessions = AsyncMock()
@@ -1533,6 +1644,152 @@ class TestSearchSessionMessages:
         assert kwargs["offset"] == 0
         # Default scope is the team: no owner predicate, no time window.
         assert kwargs["filters"] == FamilySearchFilters()
+
+    def test_a_hit_in_an_agent_run_surfaces_as_its_root(self) -> None:
+        """A provisional family root with a captured parent is lifted to the top.
+
+        The text projection resolved the subagent as its own root because it
+        was projected before its parent was uploaded. The session list never
+        shows it, so search must not either: the hit is the parent's, and
+        merges with the parent's own hit on the page.
+        """
+        text = AsyncMock()
+        text.search_families.return_value = FamilySearchResult(
+            hits=[
+                _family_hit("child", ("child", 4, "parent_agent"), rank=0.9),
+                _family_hit("root", ("root", 2, "human"), rank=0.4),
+            ],
+            total=2,
+            scan="complete",
+        )
+        sessions = AsyncMock()
+        sessions.list_summaries_by_ids.return_value = [
+            _summary("root", parent_listed=False),
+            _summary(
+                "child",
+                kind="spawned_subagent",
+                parent_external_id="ext-root",
+                parent_listed=True,
+                nick="explore",
+            ),
+        ]
+        sessions.resolve_family_tops.return_value = {"child": "root"}
+        client = _client(sessions=sessions, session_text=text)
+
+        body = client.get("/api/telemetry/sessions/search?q=alembic").json()
+
+        (hit,) = body["hits"]
+        assert hit["session"]["id"] == "root"
+        assert hit["family_root_session_id"] == "root"
+        assert [m["session_id"] for m in hit["matches"]] == ["child", "root"]
+        assert [m["is_root"] for m in hit["matches"]] == [False, True]
+        assert hit["matches"][0]["nick"] == "explore"
+        assert hit["match_count"] == 2
+        assert hit["session_count"] == 2
+        sessions.resolve_family_tops.assert_awaited_once_with(["child"])
+
+    def test_the_roots_own_digest_labels_a_merged_hit(self) -> None:
+        """A provisional family's digest never titles the real root."""
+        stale = _family_hit("child", ("child", 4, "parent_agent"), rank=0.9)
+        stale.digest = FamilyDigest(title="Stale child title", outcome="partial")
+        native = _family_hit("root", ("root", 2, "human"), rank=0.4)
+        native.digest = FamilyDigest(title="The real task", outcome="completed")
+        text = AsyncMock()
+        text.search_families.return_value = FamilySearchResult(
+            hits=[stale, native], total=2, scan="complete"
+        )
+        sessions = AsyncMock()
+        sessions.list_summaries_by_ids.return_value = [
+            _summary("root", parent_listed=False),
+            _summary("child", parent_external_id="ext-root", parent_listed=True),
+        ]
+        sessions.resolve_family_tops.return_value = {"child": "root"}
+        client = _client(sessions=sessions, session_text=text)
+
+        (hit,) = client.get("/api/telemetry/sessions/search?q=alembic").json()["hits"]
+
+        assert hit["session"]["digest_title"] == "The real task"
+        assert hit["digest"]["title"] == "The real task"
+
+    def test_a_provisional_digest_alone_never_titles_the_root(self) -> None:
+        stale = _family_hit("child", ("child", 4, "parent_agent"))
+        stale.digest = FamilyDigest(title="Stale child title", outcome="partial")
+        text = AsyncMock()
+        text.search_families.return_value = FamilySearchResult(
+            hits=[stale], total=1, scan="complete"
+        )
+        sessions = AsyncMock()
+        sessions.list_summaries_by_ids.return_value = [
+            _summary("root", parent_listed=False),
+            _summary("child", parent_external_id="ext-root", parent_listed=True),
+        ]
+        sessions.resolve_family_tops.return_value = {"child": "root"}
+        client = _client(sessions=sessions, session_text=text)
+
+        (hit,) = client.get("/api/telemetry/sessions/search?q=alembic").json()["hits"]
+
+        assert hit["session"]["id"] == "root"
+        assert hit["session"]["digest_title"] is None
+
+    def test_a_lifted_root_off_the_page_is_fetched(self) -> None:
+        text = AsyncMock()
+        text.search_families.return_value = FamilySearchResult(
+            hits=[_family_hit("child", ("child", 4, "parent_agent"))],
+            total=1,
+            scan="complete",
+        )
+        sessions = AsyncMock()
+        sessions.list_summaries_by_ids.side_effect = [
+            [_summary("child", parent_external_id="ext-top", parent_listed=True)],
+            [_summary("top", parent_listed=False, first_prompt_preview="the real task")],
+        ]
+        sessions.resolve_family_tops.return_value = {"child": "top"}
+        client = _client(sessions=sessions, session_text=text)
+
+        body = client.get("/api/telemetry/sessions/search?q=alembic").json()
+
+        (hit,) = body["hits"]
+        assert hit["session"]["id"] == "top"
+        assert hit["session"]["first_prompt_preview"] == "the real task"
+        assert hit["matches"][0]["is_root"] is False
+        assert sessions.list_summaries_by_ids.await_args_list[1].args == (["top"],)
+
+    def test_a_failing_root_lift_keeps_the_page_as_ranked(self) -> None:
+        text = AsyncMock()
+        text.search_families.return_value = FamilySearchResult(
+            hits=[_family_hit("child", ("child", 4, "parent_agent"))],
+            total=1,
+            scan="complete",
+        )
+        sessions = AsyncMock()
+        sessions.list_summaries_by_ids.return_value = [
+            _summary("child", parent_external_id="ext-top", parent_listed=True)
+        ]
+        sessions.resolve_family_tops.side_effect = RuntimeError("boom")
+        client = _client(sessions=sessions, session_text=text)
+
+        r = client.get("/api/telemetry/sessions/search?q=alembic")
+
+        assert r.status_code == 200
+        assert r.json()["hits"][0]["session"]["id"] == "child"
+
+    def test_an_orphan_family_is_marked(self) -> None:
+        text = AsyncMock()
+        text.search_families.return_value = FamilySearchResult(
+            hits=[_family_hit("exec", ("exec", 1, "human"))],
+            total=1,
+            scan="complete",
+        )
+        sessions = AsyncMock()
+        sessions.list_summaries_by_ids.return_value = [
+            _summary("exec", parent_listed=False, originator="codex_exec")
+        ]
+        client = _client(sessions=sessions, session_text=text)
+
+        body = client.get("/api/telemetry/sessions/search?q=alembic").json()
+
+        assert body["hits"][0]["session"]["orphan_reason"] == "automated"
+        sessions.resolve_family_tops.assert_not_awaited()
 
     def test_scope_mine_filters_to_the_caller(self) -> None:
         text = AsyncMock()
@@ -1993,6 +2250,37 @@ class TestGetSessionTree:
             tool="claude",
             parent_external_id="ext-child",
         )
+
+    def test_an_orphan_has_no_ancestors_and_says_why(self) -> None:
+        """A direct link to an agent run whose parent was never uploaded.
+
+        The page still opens (it is reachable from the orphans view and from
+        search); it has no parent to lead back to, so it says why instead.
+        """
+        t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
+        orphan = _session_row(id="lost", ext_id="ext-lost", last_event_at=t0) | {
+            "kind": "spawned_subagent",
+            "nick": "explore",
+            "parent_external_id": "ext-never-uploaded",
+            "parent_listed": False,
+        }
+        kid = _session_row(id="kid", ext_id="ext-kid", last_event_at=t0) | {
+            "kind": "spawned_subagent",
+            "parent_external_id": "ext-lost",
+            "parent_listed": True,
+        }
+        sessions = AsyncMock()
+        sessions.get.return_value = orphan
+        sessions.get_by_external.return_value = None
+        sessions.list_children.return_value = [kid]
+
+        body = _client(sessions=sessions).get("/api/telemetry/sessions/lost/tree").json()
+
+        assert body["ancestors"] == []
+        assert body["session"]["orphan_reason"] == "parent_not_captured"
+        # Its own children hang under it as on any parent page.
+        assert [node["session"]["id"] for node in body["children"]] == ["kid"]
+        assert body["children"][0]["session"]["orphan_reason"] is None
 
 
 # ---------------------------------------------------------------------------
@@ -4508,6 +4796,8 @@ class TestListRepos:
                     # rollup source predating the column reads as "every
                     # session is top-level" rather than zero.
                     "root_session_count": 4,
+                    # Absent from an older rollup source → 0.
+                    "orphan_root_count": 0,
                     "last_event_at": None,
                     "tools": ["claude"],
                     "repo_full_name": None,
@@ -4519,8 +4809,67 @@ class TestListRepos:
                     # "primary" even though it names no repo.
                     "is_primary": True,
                 }
-            ]
+            ],
         }
+
+    def test_orphan_counts_are_surfaced_per_repo(self) -> None:
+        """The repo rows print the orphans view's own count while it is on."""
+        sessions = AsyncMock()
+        sessions.list_repos_for_user.return_value = [
+            {
+                "repo_key": "neura",
+                "session_count": 9,
+                "root_session_count": 2,
+                "orphan_root_count": 3,
+                "last_event_at": None,
+                "tools": ["codex"],
+            }
+        ]
+        client = _client(sessions=sessions)
+
+        body = client.get("/api/telemetry/repos?scope=team").json()
+
+        assert body["repos"][0]["orphan_root_count"] == 3
+
+
+class TestCountSessions:
+    """``GET /sessions/count``: the size of the list the same facets open (F7)."""
+
+    def test_forwards_every_facet_like_the_list(self) -> None:
+        sessions = AsyncMock()
+        sessions.count_for_user.return_value = 4
+        client = _client(sessions=sessions)
+
+        r = client.get(
+            "/api/telemetry/sessions/count?scope=team&orphans=true&tool=codex"
+            "&repo_key=__none__&since=2026-05-01T00:00:00Z&has_errors=true&has_issue_ref=true"
+        )
+
+        assert r.status_code == 200
+        assert r.json() == {"count": 4}
+        kwargs = sessions.count_for_user.await_args.kwargs
+        assert kwargs == {
+            "user_id": None,
+            "tool": "codex",
+            "repo_name": None,
+            "repo_name_is_null": True,
+            "roll_up_children": True,
+            "orphans": True,
+            "since": datetime(2026, 5, 1, tzinfo=UTC),
+            "has_errors": True,
+            "has_issue_ref": True,
+        }
+
+    def test_is_not_mistaken_for_a_session_id(self) -> None:
+        sessions = AsyncMock()
+        sessions.count_for_user.return_value = 0
+        client = _client(sessions=sessions)
+
+        r = client.get("/api/telemetry/sessions/count")
+
+        assert r.status_code == 200
+        sessions.get.assert_not_awaited()
+        assert sessions.count_for_user.await_args.kwargs["user_id"] == "user-1"
 
     def test_root_session_count_is_surfaced_separately(self) -> None:
         """The number the UI labels its lists with is the top-level one.

@@ -14,7 +14,6 @@ import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import {
   useTelemetrySessions,
-  useTelemetrySessionTree,
   type SessionListResponse,
   type TelemetrySessionListRow,
   type TelemetryTool,
@@ -22,6 +21,7 @@ import {
 } from "@/lib/api/telemetry";
 import { cn } from "@/lib/utils";
 
+import { childSessionsHref } from "./session-chrome";
 import { groupSessionsByDate } from "./session-grouping";
 import { SessionRow } from "./session-row";
 
@@ -34,14 +34,6 @@ const TOOL_FILTERS: Array<{ label: string; value: TelemetryTool | "" }> = [
 
 const INSTALL_DOC_URL =
   "https://github.com/abhirupghosh/code-telemetry/blob/main/docs/install-mac.md";
-
-/**
- * How many subagent runs a family discloses inline before it offers a
- * "Show N more" row. A peek at what a session spawned must not cost the
- * reader the rest of the day: an unbounded 15-child family pushes Today's
- * remaining rows and every later date header below the fold.
- */
-const INLINE_CHILD_CAP = 5;
 
 interface SessionsListProps {
   /**
@@ -72,11 +64,12 @@ interface SessionsListProps {
   /** Only sessions carrying a GitHub issue reference. */
   hasIssueRef?: boolean;
   /**
-   * Show subagent/workflow runs as top-level rows. Off by default: a child
-   * belongs under its parent's disclosure, not competing with it in the
-   * chronological list.
+   * List the agent runs whose launcher was never captured instead of the
+   * sessions people started. An agent run with a captured parent is never a
+   * row in either view: it is reached from its parent's page, which the row's
+   * "N subagent runs" link opens.
    */
-  showSubagentRuns?: boolean;
+  orphans?: boolean;
   /** Insert day headers ("Today", "Yesterday", "This week", "Earlier"). */
   groupByDate?: boolean;
   /** Replaces the whole built-in empty state, headings included. */
@@ -93,7 +86,7 @@ export function SessionsList({
   since,
   hasErrors,
   hasIssueRef,
-  showSubagentRuns = false,
+  orphans = false,
   groupByDate = false,
   renderEmpty,
 }: SessionsListProps) {
@@ -119,7 +112,7 @@ export function SessionsList({
     since ?? "all",
     hasErrors ? "err" : "",
     hasIssueRef ? "issue" : "",
-    showSubagentRuns ? "sub" : "",
+    orphans ? "orphans" : "",
   ].join("::");
 
   return (
@@ -159,7 +152,7 @@ export function SessionsList({
         since={since}
         hasErrors={hasErrors}
         hasIssueRef={hasIssueRef}
-        showSubagentRuns={showSubagentRuns}
+        orphans={orphans}
         groupByDate={groupByDate}
         renderEmpty={renderEmpty}
       />
@@ -177,7 +170,7 @@ function SessionsListBody({
   since,
   hasErrors,
   hasIssueRef,
-  showSubagentRuns,
+  orphans,
   groupByDate,
   renderEmpty,
 }: {
@@ -190,7 +183,7 @@ function SessionsListBody({
   since?: string;
   hasErrors?: boolean;
   hasIssueRef?: boolean;
-  showSubagentRuns?: boolean;
+  orphans?: boolean;
   groupByDate?: boolean;
   renderEmpty?: React.ReactNode;
 }) {
@@ -208,9 +201,10 @@ function SessionsListBody({
     limit: 50,
     repoKey,
     view: "summary",
-    // Children are folded under their parent unless the caller explicitly
-    // asks to see every run flat.
-    rollUpChildren: !showSubagentRuns,
+    // Family roots only, always: an agent run lives on its parent's page.
+    // `orphans` switches to the runs that have no captured parent page.
+    rollUpChildren: true,
+    orphans,
     since,
     hasErrors,
     hasIssueRef,
@@ -272,10 +266,13 @@ function SessionsListBody({
               )}
               <div className="space-y-1.5">
                 {group.sessions.map((s) => (
-                  <SessionRowWithChildren
+                  <SessionRow
                     key={s.id}
                     session={s}
-                    showParentChip={Boolean(showSubagentRuns && s.parent_external_id)}
+                    // The children are not disclosed here: an agent run is
+                    // reached from its parent's page, which this opens with
+                    // its child list showing.
+                    childrenHref={childSessionsHref(s)}
                     showOwner={scope === "team"}
                   />
                 ))}
@@ -292,124 +289,6 @@ function SessionsListBody({
         </div>
       )}
     </ScrollArea>
-  );
-}
-
-// ---------------------------------------------------------------------------
-// Row + lazily-disclosed children
-// ---------------------------------------------------------------------------
-
-/**
- * Owns the expansion state for one row. The child fetch is mounted only
- * once expanded, so a 50-row page costs exactly one request until the
- * reader asks for a family.
- */
-function SessionRowWithChildren({
-  session,
-  showParentChip,
-  showOwner = false,
-}: {
-  session: TelemetrySessionListRow;
-  showParentChip: boolean;
-  showOwner?: boolean;
-}) {
-  const [expanded, setExpanded] = useState(false);
-  return (
-    <div>
-      {/* `mb-1`: the chip is a label *for* the card, not a member of the
-          family below it. Flush against the card's 1px border it read as
-          clipped text rather than a caption — and the family's `space-y-0`
-          (below) is about the child rows, which the chip is not. */}
-      {showParentChip && session.parent_external_id && (
-        <div className="mb-1 text-[10px] text-muted-foreground" data-testid="session-parent-chip">
-          child of {session.parent_external_id.slice(0, 8)}
-        </div>
-      )}
-      {/* With the child rows de-carded, the left rule is what makes the family
-          read as one block — an 8px gap fragments it. */}
-      <div className="space-y-0">
-        <SessionRow
-          session={session}
-          expanded={expanded}
-          onToggleChildren={() => setExpanded((prev) => !prev)}
-          showOwner={showOwner}
-        />
-        {expanded && <SubagentChildren sessionId={session.id} parent={session} />}
-      </div>
-    </div>
-  );
-}
-
-/**
- * One nested level of subagent runs, fetched on demand. Mirrors the
- * per-section retry pattern in `session-chrome`: a failed child fetch is
- * recoverable with `mutate()` alone, never a page reload.
- */
-function SubagentChildren({
-  sessionId,
-  parent,
-}: {
-  sessionId: string;
-  parent: TelemetrySessionListRow;
-}) {
-  // Declared before the fetch and before every early return below: the
-  // error / loading / empty branches bail out, and a hook after them would
-  // change hook order between renders.
-  const [showAll, setShowAll] = useState(false);
-  const { data, error, isLoading, mutate: retryTree } = useTelemetrySessionTree(sessionId);
-  if (error) {
-    return (
-      <div className="flex flex-wrap items-center gap-2 pl-6">
-        <div className="text-xs text-destructive" data-testid="session-children-error">
-          {error.message || "Failed to load subagent runs."}
-        </div>
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          className="h-7 px-2 text-xs"
-          onClick={() => void retryTree()}
-          data-testid="session-children-error-retry"
-        >
-          Retry
-        </Button>
-      </div>
-    );
-  }
-  if (isLoading && !data) {
-    return (
-      <div className="pl-6 text-xs text-muted-foreground" data-testid="session-children-loading">
-        Loading subagent runs…
-      </div>
-    );
-  }
-  const children = data?.children ?? [];
-  if (children.length === 0) {
-    return (
-      <div className="pl-6 text-xs text-muted-foreground" data-testid="session-children-empty">
-        No subagent runs recorded.
-      </div>
-    );
-  }
-  const visible = showAll ? children : children.slice(0, INLINE_CHILD_CAP);
-  const hidden = children.length - visible.length;
-  return (
-    // `space-y-0`: the family hangs off one left rule, parent included.
-    <div className="space-y-0">
-      {visible.map((node) => (
-        <SessionRow key={node.session.id} session={node.session} depth={1} parent={parent} />
-      ))}
-      {hidden > 0 && (
-        <button
-          type="button"
-          onClick={() => setShowAll(true)}
-          className="ml-6 block w-full border-l-2 border-l-border py-1.5 pl-3 text-left text-xs text-muted-foreground hover:bg-accent/40 hover:underline"
-          data-testid="session-children-show-more"
-        >
-          Show {hidden} more subagent run{hidden === 1 ? "" : "s"}
-        </button>
-      )}
-    </div>
   );
 }
 

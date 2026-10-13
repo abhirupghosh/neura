@@ -173,9 +173,9 @@ describe("RepoHubPage", () => {
       "[data-testid='repo-hub-session-count']",
     );
     expect(header?.textContent).toContain("142 sessions");
-    expect(header?.textContent).toContain("+563 subagent");
+    expect(header?.textContent).toContain("+563 agent runs");
     expect(header?.textContent).not.toContain("705");
-    expect(header?.getAttribute("title")).toContain("563 subagent runs");
+    expect(header?.getAttribute("title")).toContain("563 agent runs");
   });
 
   it("falls back to the total when the backend omits the root count", async () => {
