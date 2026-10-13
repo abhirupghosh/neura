@@ -24,13 +24,17 @@ the modules under inspection. That is deliberate — they run in CI, which
 sets no telemetry DSN, they have zero import side effects, and they fail
 loudly on the exact regressions described above.
 
-NOTE (verified 2026-09-21, this is why nothing is dropped yet): the
-main-DB copies are **not** dead. ``DatabaseViewRepository`` is bound to
-the main ``db_pool`` (``bootstrap.py``) and its execution-row and evidence
-SQL still selects ``FROM telemetry_sessions`` / ``telemetry_events``,
-reachable over HTTP via ``/api/database-views``. Those reads hit the
-stale main-DB copies. See ``docs/telemetry-analytics.md`` §8 — the drop is
-blocked until that repository is repointed at the telemetry pool.
+NOTE (2026-10-13): nothing reads the main-DB copies any more, so their drop
+is unblocked (a separate migration; not written yet). The last reader was
+``DatabaseViewRepository`` (``/api/database-views``, the "Open as table"
+surface): it was bound to the main ``db_pool`` and selected the telemetry
+families from the stale copies. Its telemetry families now live in
+``database_views_telemetry.py`` (``DatabaseViewTelemetrySource``), built only
+from the ``telemetry_db`` pool the bootstrap hands the repository, and
+``database_views.py`` no longer names the tables at all (it left the
+allowlist). ``test_bootstrap_binds_database_views_to_both_pools`` and
+``test_database_view_telemetry_source_is_built_only_from_the_telemetry_pool``
+pin that wiring. See ``docs/telemetry-analytics.md`` section 8.
 """
 
 from __future__ import annotations
@@ -151,13 +155,10 @@ ALLOWLISTED_MODULES: frozenset[str] = frozenset(
         # --- Field catalog: provenance labels ("telemetry_sessions.tool") shown
         #     in the UI as the source of a column. Metadata strings, not SQL.
         "src/neura/database_views/field_catalog.py",
-        # --- KNOWN DEFECT, intentionally allowlisted so this suite stays green
-        #     while the bug is tracked rather than hidden. DatabaseViewRepository
-        #     is constructed against the main ``db_pool`` but its execution-row
-        #     and evidence SQL reads FROM telemetry_sessions / telemetry_events,
-        #     i.e. the stale main-DB copies. Repointing it at the telemetry pool
-        #     is a precondition for the drop; see docs/telemetry-analytics.md §8.
-        "src/neura/db/repositories/database_views.py",
+        # --- Database-view telemetry families: DatabaseViewTelemetrySource is
+        #     built only from the ``telemetry_db`` pool DatabaseViewRepository
+        #     receives (bootstrap passes telemetry_db_pool); both pinned below.
+        "src/neura/db/repositories/database_views_telemetry.py",
     }
 )
 
@@ -216,3 +217,33 @@ def test_bootstrap_binds_every_telemetry_repo_to_the_telemetry_pool() -> None:
             "sends telemetry reads/writes to the stale main-DB copies of the "
             "ingestion tables. Use the telemetry pool instead."
         )
+
+
+def test_bootstrap_binds_database_views_to_both_pools() -> None:
+    """Views/links on the main pool, the telemetry families on the telemetry pool."""
+    source = (BACKEND_ROOT / "bootstrap.py").read_text(encoding="utf-8")
+
+    assert (
+        f"DatabaseViewRepository({MAIN_POOL_IDENTIFIER}, "
+        f"telemetry_db={TELEMETRY_POOL_IDENTIFIER})" in source
+    ), (
+        "DatabaseViewRepository must receive the telemetry pool as telemetry_db, "
+        "or its telemetry families list nothing (or, worse, a later edit points "
+        "them back at the stale main-DB copies)."
+    )
+    assert f"telemetry_db={MAIN_POOL_IDENTIFIER}" not in source
+
+
+def test_database_view_telemetry_source_is_built_only_from_the_telemetry_pool() -> None:
+    """``DatabaseViewTelemetrySource`` is constructed in one place, from ``telemetry_db``."""
+    construction = re.compile(r"(?<!class )DatabaseViewTelemetrySource\(")
+    sites = {
+        path.relative_to(REPO_ROOT).as_posix(): len(
+            construction.findall(path.read_text(encoding="utf-8"))
+        )
+        for path in _python_files(BACKEND_ROOT)
+        if construction.search(path.read_text(encoding="utf-8"))
+    }
+    assert sites == {"src/neura/db/repositories/database_views.py": 1}
+    source = (BACKEND_ROOT / "db/repositories/database_views.py").read_text(encoding="utf-8")
+    assert "DatabaseViewTelemetrySource(telemetry_db)" in source

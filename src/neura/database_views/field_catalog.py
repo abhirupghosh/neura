@@ -47,6 +47,11 @@ VALUE_TYPES = frozenset(
 )
 
 EDIT_POLICIES = frozenset({"readonly", "annotation", "source_writeback"})
+#: Most sort levels a view may stack (each level's value rides in the cursor).
+MAX_SORT_LEVELS = 5
+#: Filter ops whose value is a list of scalars; every other op takes a scalar.
+_LIST_VALUE_OPS = frozenset({"in", "not_in"})
+_VALUELESS_OPS = frozenset({"is_empty", "is_not_empty"})
 ANNOTATION_FIELD_PREFIX = "annotation:"
 
 COMMON_FILTER_OPS = {
@@ -108,6 +113,7 @@ def _field(
     edit_policy: Literal["readonly", "annotation", "source_writeback"] = "readonly",
     project_scope_required: bool = False,
     computed: bool = False,
+    filterable: bool = True,
 ) -> FieldDefinition:
     return FieldDefinition(
         slug=slug,
@@ -115,7 +121,7 @@ def _field(
         resource_family=resource_family,
         value_type=value_type,
         source_path=source_path,
-        filter_ops=_ops(value_type),
+        filter_ops=_ops(value_type) if filterable else (),
         sort_allowed=sort,
         group_allowed=group,
         display_default=default,
@@ -266,6 +272,43 @@ RESOURCE_FIELDS: dict[str, tuple[FieldDefinition, ...]] = {
             default=True,
             computed=True,
         ),
+        # Where the session sits in its spawn tree (neura.telemetry.session_lineage):
+        # "root" (a person started it) or "orphan" (an agent or program launched
+        # it and the launcher was never captured). Rows are roots unless a view
+        # filters on this field or orphan_reason; an agent run whose launcher
+        # was captured is never a row (it is on its parent's page).
+        _field(
+            "lineage",
+            "Lineage",
+            "telemetry_session",
+            "enum",
+            "computed.telemetry_session.lineage",
+            group=True,
+            computed=True,
+        ),
+        _field(
+            "orphan_reason",
+            "Orphan Reason",
+            "telemetry_session",
+            "enum",
+            "computed.telemetry_session.orphan_reason",
+            group=True,
+            computed=True,
+        ),
+        # Agent runs this session launched (direct lineage children), each
+        # reached from this session's page. Computed for the returned page
+        # only, so it is neither filterable nor sortable.
+        _field(
+            "child_runs",
+            "Child Runs",
+            "telemetry_session",
+            "number",
+            "computed.telemetry_session.child_runs",
+            sort=False,
+            default=True,
+            computed=True,
+            filterable=False,
+        ),
     ),
     "telemetry_event": (
         _field("seq", "Seq", "telemetry_event", "number", "telemetry_events.seq", default=True),
@@ -286,14 +329,20 @@ RESOURCE_FIELDS: dict[str, tuple[FieldDefinition, ...]] = {
             "telemetry_events.occurred_at",
             default=True,
         ),
+        # The session whose page shows the event: its family root, so an
+        # agent run's events point at the page that hosts the run.
         _field(
             "session_id",
             "Session",
             "telemetry_event",
             "relation",
-            "telemetry_events.session_id",
+            "computed.telemetry_event.root_session_id",
             default=True,
+            computed=True,
         ),
+        # Redacted and computed for the returned page only
+        # (neura.database_views.telemetry_redaction): never filtered, sorted or
+        # faceted, so no query reads raw payload text.
         _field(
             "payload_summary",
             "Payload",
@@ -303,6 +352,7 @@ RESOURCE_FIELDS: dict[str, tuple[FieldDefinition, ...]] = {
             sort=False,
             default=True,
             computed=True,
+            filterable=False,
         ),
         _field(
             "payload_mode",
@@ -827,11 +877,39 @@ def _validate_filter_tree(node: dict[str, Any], fields: dict[str, FieldDefinitio
         raise FieldValidationError(f"Filter field is not allowed: {field_slug!r}")
     if op not in field.filter_ops:
         raise FieldValidationError(f"Filter op {op!r} is not allowed for field {field_slug!r}")
+    if op in _VALUELESS_OPS:
+        return
+    value = node.get("value")
+    if op in _LIST_VALUE_OPS:
+        if isinstance(value, list) and not all(_is_scalar(item) for item in value):
+            raise FieldValidationError(f"Filter values for {field_slug!r} must be scalars")
+    elif not _is_scalar(value):
+        raise FieldValidationError(f"Filter value for {field_slug!r} must be a scalar")
+    elif field.value_type == "datetime" and value is not None and not _is_iso_datetime(value):
+        # Postgres also reads ``epoch``, ``today`` or ``infinity``; the bounds a
+        # view pushes down for event and fact rows cannot, so they are refused.
+        raise FieldValidationError(f"Filter value for {field_slug!r} must be an ISO date or time")
+
+
+def _is_iso_datetime(value: Any) -> bool:
+    if not isinstance(value, str):
+        return False
+    try:
+        datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    return True
+
+
+def _is_scalar(value: Any) -> bool:
+    return value is None or isinstance(value, str | int | float | bool)
 
 
 def _validate_sort_stack(sorts: list[dict[str, Any]], fields: dict[str, FieldDefinition]) -> None:
     if not isinstance(sorts, list):
         raise FieldValidationError("Sort stack must be a list")
+    if len(sorts) > MAX_SORT_LEVELS:
+        raise FieldValidationError(f"At most {MAX_SORT_LEVELS} sort levels are allowed")
     for item in sorts:
         if not isinstance(item, dict):
             raise FieldValidationError("Sort item must be an object")

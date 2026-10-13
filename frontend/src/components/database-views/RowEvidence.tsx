@@ -12,6 +12,7 @@
  */
 
 import * as React from "react";
+import Link from "next/link";
 import {
   AlertTriangle,
   Clock,
@@ -240,18 +241,46 @@ function SingleEventEvidence({ evidence }: { evidence: DatabaseRowEvidence }) {
 
 function TelemetrySessionEvidence({ evidence }: { evidence: DatabaseRowEvidence }) {
   const entries = timelineEntries(evidence.events);
+  const childRuns = evidence.child_runs ?? 0;
   return (
     <div className="space-y-4">
       <SummaryRow>
         {typeof evidence.row?.status === "string" ? (
           <StatusPill status={String(evidence.row.status)} />
         ) : null}
+        {evidence.lineage === "orphan" ? (
+          <Badge variant="outline" className="text-[11px]">
+            No captured parent
+          </Badge>
+        ) : null}
         <span className="text-xs tabular-nums text-muted-foreground">
           {entries.length} {entries.length === 1 ? "event" : "events"}
         </span>
       </SummaryRow>
+      <TranscriptLink sessionId={evidence.resource_id} childRuns={childRuns} />
       {entries.length > 0 ? <Timeline entries={entries} /> : <EvidenceEmpty label="No events" />}
     </div>
+  );
+}
+
+/**
+ * The session's own page. Agent runs it launched are not rows of the table;
+ * they are listed on this page, so the link says how many wait there.
+ */
+function TranscriptLink({ sessionId, childRuns }: { sessionId: string; childRuns: number }) {
+  return (
+    <Link
+      href={`/transcripts/${encodeURIComponent(sessionId)}`}
+      className="flex min-h-10 items-center gap-2 rounded-md border bg-muted/20 px-3 text-sm outline-none transition-colors hover:bg-muted/50 focus-visible:ring-ring/50 focus-visible:ring-[3px]"
+    >
+      <ListTree className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+      <span className="min-w-0 flex-1 truncate font-medium">Open transcript</span>
+      {childRuns > 0 ? (
+        <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
+          {childRuns} {childRuns === 1 ? "child run" : "child runs"}
+        </span>
+      ) : null}
+    </Link>
   );
 }
 

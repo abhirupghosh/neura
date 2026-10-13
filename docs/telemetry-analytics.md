@@ -59,6 +59,16 @@ changelog:
 - date: '2026-10-13'
   author: claude
   change_type: updated
+  summary: 8.2 resolved, database views read the telemetry families on the telemetry
+    pool (two-database composition, merged pages, keyset cursor, roots-only sessions,
+    orphans behind the lineage filter, child_runs); nothing reads the main-DB copies,
+    so the drop is unblocked (8.4, 8.6). Costs at 810k sessions in 8.2.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-10-13'
+  author: claude
+  change_type: updated
   summary: Added 9.11, agent runs live on their parent's page (roots-only session list by
     default, structural links only, migration 031 as two ADD COLUMNs with the backfill in
     the unflagged id-ranged hourly sweep, bounded ingest refresh, the orphans view and its
@@ -1354,35 +1364,144 @@ against it, so all ingest writes and the `/api/telemetry/*` reads go to
 The main-DB copies were left in place. They now confuse anyone who
 greps for a telemetry table name and lands on the wrong database.
 
-### 8.2 Blocker: they are not actually dead yet
+### 8.2 Resolved: nothing reads them any more (2026-10-13)
 
-**Do not drop these tables today.** Verified 2026-09-21 by grepping
-`src/neura` and tracing the pool bindings:
+Until 2026-10-13 one reader was left: `DatabaseViewRepository`
+(`/api/database-views`, `/api/database-rows/*`, the "Open as table"
+surface at `/transcripts/all`) was constructed on the main pool and its
+`telemetry_session` / `telemetry_event` / `telemetry_fact` fragments,
+evidence reads and project-link materialization selected the main-DB
+copies, so that surface showed stale rows (and `telemetry_fact`, whose
+table exists only on Timescale, could not run at all).
 
-`DatabaseViewRepository` is constructed as `DatabaseViewRepository(db_pool)`
-— the **main** pool — and its SQL still reads the main-DB copies:
+Now:
 
-| Site in `src/neura/db/repositories/database_views.py` | Reads |
-|---|---|
-| `_telemetry_session_base_sql` | `FROM telemetry_sessions` |
-| `_telemetry_event_base_sql` | `FROM telemetry_events` |
-| `_telemetry_session_evidence` | `telemetry_sessions`, `telemetry_events` |
-| `_telemetry_event_evidence` | `telemetry_events`, `telemetry_sessions` |
-| `link_telemetry_sessions_to_projects` | `FROM telemetry_sessions` |
+- `neura.bootstrap` builds `DatabaseViewRepository(db_pool,
+  telemetry_db=telemetry_db_pool)`. Every telemetry SQL fragment lives in
+  `src/neura/db/repositories/database_views_telemetry.py`
+  (`DatabaseViewTelemetrySource`), constructed only from that pool;
+  `database_views.py` names no telemetry table. With
+  `TELEMETRY_DATABASE_URL` unset the telemetry families list nothing;
+  they never fall back to the copies.
+- **Composition.** The families of one view are split by database. Each
+  database runs the same candidate CTE, compiled filter, `ORDER BY` and
+  `LIMIT n + 1`, plus its own count, group and facet queries,
+  concurrently. Pages are merged in Python on the sort-key values each
+  database ordered by (`_sort_<n>` columns; text sorts compare under
+  `COLLATE "C"` on both databases, which is Python's code-point order),
+  so the merged page is exactly the first `n` rows of the combined order.
+  Totals, groups and facets are summed. `next_cursor` is an opaque keyset
+  position (sort values, family, id, and the sort it was taken under); the
+  next request asks each database for rows strictly after it. Cursor pages
+  return rows and `total` only; facets and groups came with the first page.
+- **Scope.** Personal: the owner's `user_id` on the telemetry DB.
+  Project: the project's linked `telemetry_session` ids are read on the
+  main DB first (the 50,000 most recently linked; past that the response
+  carries a notice instead of failing), and the telemetry DB admits the
+  **family root** of every linked session
+  (`s.id IN (SELECT COALESCE(lineage_root_id, id) ... WHERE id = ANY(linked))`),
+  the transcripts list's family match. An orchestrator started outside the
+  repository whose subagents worked inside it is the project's row; its
+  events and facts are the project's too. **Decision:** a project admits
+  the whole family of any linked session. A family never crosses owners
+  (lineage is matched within one user and tool), so this only ever adds
+  the linked session's own owner's launcher and siblings, which the
+  project could already see as team-readable telemetry (D2). Evidence uses
+  the same scope (a root reached through a linked descendant is
+  readable). Link materialization writes each repo-attributed session's
+  own id and its family root (so a child that later detaches keeps its
+  own link), and it skips unchanged rows (`IS DISTINCT FROM`) so ingest
+  does not rewrite them.
+  Annotations stay on the main DB and attach to the merged page (under the
+  row's canonical id).
+- **Agent runs.** `telemetry_session` rows are roots only by default,
+  with the predicate `GET /api/telemetry/sessions` uses
+  (`is_top_level_sql` and `NOT launched_sql`, no `memory:` rows). A view
+  that filters on `lineage` (`root` / `orphan`) or `orphan_reason` sees
+  orphans; on the SQL path the `lineage` facet always reports the orphan
+  count so the filter is discoverable (the annotation path, which filters
+  in Python, does not add it). `child_runs` counts each root's direct
+  lineage children for the page. Events are kept and attributed to the
+  session whose page shows them: `session_id` is the family root
+  (`COALESCE(lineage_root_id, id)`), so a saved view filtering on a
+  subagent's own id now matches nothing; filter on its root. Fact rows
+  are hourly aggregates with no session identity and keep every session's
+  work. **Filters match the root's own row**: unlike the transcripts list,
+  whose facets match a family when any member matches, a database-view
+  filter on `telemetry_session` (repository, status, dates) tests the
+  root's own values only.
+- **Redaction (D2).** Rows and evidence are team-readable, so every
+  payload goes through the transcripts API's redaction for every viewer,
+  the owner included. An event's `payload_summary` is computed for the
+  returned page only, redacted key-aware before it is cut
+  (`neura.database_views.telemetry_redaction`); it is not filterable,
+  sortable or faceted, so no query reads raw payload text. A payload over
+  64 KiB is summarised from a bounded structural projection built in SQL
+  (first 50 top-level keys; nested objects, arrays and strings over 240
+  characters as placeholders; a pair-name-shaped string under a `...name`
+  / `...key` key is kept whole up to 2048 characters), never from a raw
+  text head, so a secret is still recognised by its key or sibling. A pair
+  whose name the projection hid (a placeholder, or a key past the limit)
+  fails closed: its value is redacted. A parity test holds the summary of
+  every projected corpus payload to hide each secret the whole-payload
+  redactor removes. Evidence payloads are redacted
+  whole, at most 20 events per session (the transcripts API's
+  full-payload cap); evidence returns named columns (no first-prompt
+  preview, no idempotency key).
+- **Protecting ingest.** The telemetry pool is the ingest pool. View reads
+  on it run in a read-only transaction under `SET LOCAL
+  statement_timeout` (20 s; the API answers 503 with a hint to narrow the
+  view), at most 3 at a time per process (waiting at most 10 s for a
+  slot), and a whole rows request has 25 s; each limit answers 503.
+  Evidence reads are gated the same way and answer 503 when the telemetry
+  DB is unreachable. Event and fact rows are bounded on indexed columns
+  before any row is built: by a pinned session (`session_id` eq / in),
+  else by the filter's top-level date conjuncts (Occurred, Bucket,
+  Started or Created, Finished or Last Event; after sets the lower bound,
+  before the upper, equality both; each pushed down as a superset), and
+  with no lower bound by a 7-day window ending at the upper bound or now,
+  which the notice names. Date filter values must be ISO dates or times
+  (`epoch`, `today` and the like are refused with 422).
+  Unique-valued text fields (name, external id, base commit, payload) are
+  no longer faceted. A failure on one database cancels the other's query.
+  If the telemetry DB is down the view returns its other rows with
+  `partial: true` and a notice (no `next_cursor`).
+- `materialize_telemetry_session_project_links` reads candidate sessions
+  on the telemetry DB and matches/upserts them on the main DB. Before
+  this, sessions uploaded since the NEURA-646 cutover were never linked to
+  projects; `scripts/backfill_database_view_project_links.py` links them
+  (keyset over session ids, idempotent, resumable with `--after-id`):
 
-These are reachable over HTTP: `list_execution_rows` and
-`get_execution_row_evidence` are both called from
-`src/neura/server/api_database_views.py`. So the `telemetry_session` /
-`telemetry_event` resource families in database views are querying
-tables that have received no writes since the cutover — they return
-stale or empty rows rather than erroring. Two further notes:
+  ```bash
+  railway ssh -s neura-api -- /app/.venv/bin/python \
+      scripts/backfill_database_view_project_links.py --dry-run
+  railway ssh -s neura-api -- /app/.venv/bin/python \
+      scripts/backfill_database_view_project_links.py
+  ```
 
-- The same repository's `_telemetry_fact_base_sql` reads
-  `telemetry_fact_events`, which only exists on the **Timescale**
-  instance — that query cannot succeed on the main pool at all.
-- Repointing `DatabaseViewRepository` (or at least its telemetry
-  fragments) at the telemetry pool is therefore a **precondition** for
-  the drop, and is a live correctness bug independent of it.
+Cost on a synthetic 810k-session telemetry DB (the 780k shape from
+section 9.11 plus 30k orphans and `codex exec` runs; ~370k extra events
+for the measured user; 5k browser runs per user on the main DB; JIT off;
+best of 3). Default view: `telemetry_session` + `browser_run`, newest
+first, 100 rows.
+
+| View | Shape | First page | Load more |
+|---|---|---|---|
+| Default `/transcripts/all` (stale main copy before: 428 ms) | one of 30 users (~16k sessions) | 264 ms | 120 ms |
+| Orphans (`lineage = orphan`) | same | 87 ms | |
+| Events, default 7-day window (unbounded before: 3.8 s) | same user, 370k events | 0.53 s | 0.29 s |
+| Default view (stale main copy before: 9.7 s) | one user owning all 810k (320k roots) | 7.4 s | 3.1 s |
+| Orphans | same | 1.4 s | |
+| Project view, 100k links (50k read) | | 2.0 s | 1.1 s |
+
+The two databases answer concurrently, so a first page costs about the
+slower partition. Cost is linear in the view's candidate rows: every
+candidate's `row_values` is built to sort and facet it (inherited from
+the single-database design); the facet query dominates very large first
+pages. Telemetry fragments are fenced (`OFFSET 0`) so the view's own
+filter runs after the scope and lineage column predicates (without that
+the orphans view of the 810k-session owner took 12.5 s). Capping facet
+buckets in SQL is a possible follow-up.
 
 ### 8.3 Verification SQL
 
@@ -1421,18 +1540,22 @@ WHERE relname LIKE 'telemetry\_%';
 ```
 
 Record the output, wait, and read it again. `n_tup_ins` unchanged
-across the two readings means no inserts landed in between. Note that
-`seq_scan` / `idx_scan` **will** keep climbing while §8.2 is
-unresolved — that is the database-views read path, and it is the signal
-to fix that before dropping anything.
+across the two readings means no inserts landed in between. Since §8.2
+was resolved, `seq_scan` / `idx_scan` should stop climbing once the
+release is deployed; a climb after that means a reader this repository
+does not know about (a script, a BI tool), and is the signal to find it
+before dropping anything.
 
 ### 8.4 Preconditions for the drop
 
 All of the following must hold:
 
-1. §8.2 is resolved — no module reads the main-DB copies. The guard
-   test `tests/test_telemetry_main_db_guard.py` no longer allowlists
-   `src/neura/db/repositories/database_views.py`.
+1. §8.2 is resolved: no module reads the main-DB copies. **Met on
+   2026-10-13:** the guard test `tests/test_telemetry_main_db_guard.py`
+   no longer allowlists `src/neura/db/repositories/database_views.py`,
+   and it pins that bootstrap hands `DatabaseViewRepository` the
+   telemetry pool. The drop is unblocked on the code side; preconditions
+   2 and 3 are production checks still to run after that release deploys.
 2. All three counts are `0` — **or** a `pg_dump` of the three tables
    has been archived to R2 and its object path recorded in this
    section.
@@ -1464,9 +1587,10 @@ empty — or that a dump exists to reload from.
 ### 8.6 Scope of this workstream
 
 This workstream **deliberately dropped nothing and added no
-migration.** Production emptiness is unverified from here, and §8.2
-shows the tables are still being read. What shipped is the guard test
-and this plan.
+migration.** Production emptiness is unverified from here. What shipped
+first was the guard test and this plan; the 2026-10-13 change (§8.2)
+removed the last reader. The drop migration (§8.5) is a separate change,
+to be written once preconditions 2 and 3 are confirmed in production.
 
 ## 9. Session knowledge: session text, digests and the brain export
 

@@ -135,6 +135,31 @@ def launched_sql(alias: str) -> str:
     )
 
 
+def orphan_reason_sql(alias: str) -> str:
+    """SQL twin of :func:`orphan_reason` for a top-level ``alias``; NULL for a root.
+
+    Only meaningful where :func:`is_top_level_sql` holds (a folded row is
+    never an orphan, it is reached from its parent's page).
+    """
+    return (
+        f"(CASE WHEN {lineage_parent_sql(alias)} IS NOT NULL THEN 'parent_not_captured' "
+        f"WHEN {launched_sql(alias)} THEN 'automated' END)"
+    )
+
+
+def lineage_child_of_sql(child: str, parent: str) -> str:
+    """``child`` is a lineage child of ``parent`` (a boolean over two aliases).
+
+    Rides ``ix_telemetry_sessions_parent`` (user_id, tool, parent_external_id).
+    A fork, or a session quoting ``parent``'s id, is not a child.
+    """
+    return (
+        f"{child}.user_id = {parent}.user_id AND {child}.tool = {parent}.tool "
+        f"AND {child}.parent_external_id = {parent}.external_session_id "
+        f"AND {lineage_parent_sql(child)} IS NOT NULL"
+    )
+
+
 def _up_walk_sql(seed_sql: str) -> str:
     """CTEs ``seed`` / ``up`` / ``tops``: each seeded session's root, walking up.
 

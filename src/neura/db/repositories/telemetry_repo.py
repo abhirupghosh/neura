@@ -87,6 +87,7 @@ from neura.telemetry.session_lineage import (
     fill_parent_via_sql,
     is_top_level_sql,
     launched_sql,
+    lineage_child_of_sql,
     lineage_parent_sql,
     reclassify_codex_kinds_sql,
     reroot_sql,
@@ -420,12 +421,10 @@ _FACT_SESSIONS_JOIN = " LEFT JOIN telemetry_fact_sessions f ON f.session_id = s.
 # Rides ix_telemetry_sessions_parent (user_id, tool, parent_external_id).
 # Lineage children only: a fork, or a session quoting this one's id, is not a
 # child (:mod:`neura.telemetry.session_lineage`).
-_LINEAGE_CHILD_CLAUSE = f"{lineage_parent_sql('k')} IS NOT NULL"
 _CHILD_COUNT_LATERAL = (
     " LEFT JOIN LATERAL ("
     "SELECT COUNT(*)::int AS child_count FROM telemetry_sessions k "
-    "WHERE k.user_id = s.user_id AND k.tool = s.tool "
-    f"AND k.parent_external_id = s.external_session_id AND {_LINEAGE_CHILD_CLAUSE}"
+    f"WHERE {lineage_child_of_sql('k', 's')}"
     ") c ON TRUE"
 )
 _TEXT_VIAS_LITERAL = ", ".join(f"'{v}'" for v in sorted(TEXT_PARENT_VIAS))

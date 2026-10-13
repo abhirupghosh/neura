@@ -4,8 +4,9 @@ These tests execute the compiled SQL path of ``DatabaseViewRepository`` against
 a throwaway scratch database, proving the casts (``::numeric`` / ``::timestamptz``
 / ``::boolean``), the ``= ANY(%s::...[])`` array binding through the
 ``%s`` -> asyncpg ``$N`` translation, the ``LATERAL jsonb_each_text`` facet
-query, and the ``telemetry_fact`` nested ``WITH scoped`` CTE all actually run --
-none of which the in-memory unit-test fake can verify.
+query all actually run -- none of which the in-memory unit-test fake can verify.
+The telemetry families read a second (Timescale) database; their real-database
+coverage lives in ``tests/test_database_views_cross_db_integration.py``.
 
 Gating (so CI without Postgres never breaks):
 
@@ -170,13 +171,12 @@ async def seeded_pool(
 
 
 async def _seed_via_connection(scratch_dsn: str) -> dict[str, object]:
-    """Seed users/projects + rows across code/telemetry/browser families.
+    """Seed users/projects + rows across the code-session and browser families.
 
     Returns the generated ids needed for assertions. The first three code
     sessions are linked to the project via ``database_resource_project_links``;
     ``cs_unlinked`` (owned by another user) is left unlinked and must never
-    appear in project-shared queries. Telemetry + browser rows are personal
-    scope for the multi-family UNION assertions.
+    appear in project-shared queries. The browser run is personal scope.
     """
     conn = await asyncpg.connect(scratch_dsn)
     try:
@@ -258,17 +258,6 @@ async def _seed_via_connection(scratch_dsn: str) -> dict[str, object]:
                 project_id,
             )
 
-        # --- telemetry sessions (personal scope = user_id) ---
-        ts1 = await conn.fetchval(
-            "INSERT INTO telemetry_sessions "
-            "(user_id, tool, external_session_id, repo_owner, repo_name, branch, "
-            " base_commit, started_at, last_event_at, created_at) "
-            "VALUES ($1,'codex','ext-1','o','repo-a','main','abc',"
-            " '2026-05-01T09:00:00Z','2026-05-01T09:30:00Z','2026-05-01T09:00:00Z') "
-            "RETURNING id::text",
-            user_id,
-        )
-
         # --- browser runs (personal scope: created_by = user_id via browser_tests) ---
         test_id = str(uuid.uuid4())
         await conn.execute(
@@ -288,38 +277,6 @@ async def _seed_via_connection(scratch_dsn: str) -> dict[str, object]:
             test_id,
         )
 
-        # --- telemetry_fact_events ---
-        # This table normally lives in the separate telemetry/Timescale DB
-        # (created by the alembic_telemetry tree), so it is NOT in the main-app
-        # scratch schema. We create a minimal column-compatible table here so
-        # the telemetry_fact family's nested ``WITH scoped`` CTE genuinely
-        # executes against real rows. (The real DB surfacing the missing table
-        # is itself a useful signal -- documented in the test report.)
-        await conn.execute(
-            "CREATE TABLE telemetry_fact_events ("
-            " event_id uuid DEFAULT gen_random_uuid(),"
-            " session_id uuid,"
-            " user_id varchar(36),"
-            " repo_name text,"
-            " occurred_at timestamptz NOT NULL,"
-            " input_tokens integer,"
-            " output_tokens integer,"
-            " cache_read_tokens integer,"
-            " cache_create_tokens integer,"
-            " tool_name_canonical text,"
-            " error_type text,"
-            " skill_name text"
-            ")"
-        )
-        await conn.execute(
-            "INSERT INTO telemetry_fact_events "
-            "(session_id, user_id, repo_name, occurred_at, input_tokens, output_tokens) "
-            "VALUES ($1,$2,'repo-a','2026-05-01T10:15:00Z',100,40),"
-            "       ($1,$2,'repo-a','2026-05-01T10:45:00Z',60,20)",
-            ts1,
-            user_id,
-        )
-
         return {
             "user_id": user_id,
             "other_user": other_user,
@@ -328,7 +285,6 @@ async def _seed_via_connection(scratch_dsn: str) -> dict[str, object]:
             "cs_done": cs_done,
             "cs_running": cs_running,
             "cs_unlinked": cs_unlinked,
-            "ts1": ts1,
             "br1": br1,
         }
     finally:
@@ -577,53 +533,6 @@ async def test_project_scoped_filter_combines_with_scope(seeded_pool) -> None:
     # cs_linked is failed AND linked; cs_unlinked is failed but NOT linked.
     assert {row["resource_id"] for row in result["rows"]} == {ids["cs_linked"]}
     assert result["total"] == 1
-
-
-# --------------------------------------------------------------------------
-# Multi-family UNION
-# --------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_multi_family_union_merges_telemetry_and_browser(seeded_pool) -> None:
-    repo = _repo(seeded_pool)
-    ids = seeded_pool[1]
-    result = await repo.list_execution_rows(
-        user_id=str(ids["user_id"]),
-        resource_families=["telemetry_session", "browser_run"],
-        sorts=[{"field": "resource", "direction": "asc"}],
-        limit=100,
-    )
-    by_family = {row["resource_family"] for row in result["rows"]}
-    assert by_family == {"telemetry_session", "browser_run"}
-    assert result["total"] == 2
-    rids = {(row["resource_family"], row["resource_id"]) for row in result["rows"]}
-    assert ("telemetry_session", ids["ts1"]) in rids
-    assert ("browser_run", ids["br1"]) in rids
-
-
-@pytest.mark.asyncio
-async def test_telemetry_fact_nested_cte_executes(seeded_pool) -> None:
-    repo = _repo(seeded_pool)
-    ids = seeded_pool[1]
-    # Two events in the same hour/repo -> three non-zero hourly metric rows:
-    # events=2, input_tokens=160, output_tokens=60 (cache/tool/skill = 0 are
-    # filtered out by ``m.value <> 0``). Proves the nested ``WITH scoped`` CTE
-    # + CROSS JOIN LATERAL (VALUES ...) executes and aggregates for real.
-    result = await repo.list_execution_rows(
-        user_id=str(ids["user_id"]),
-        resource_families=["telemetry_fact"],
-        grouping={"field": "metric"},
-        limit=100,
-    )
-    by_metric = {row["values"]["metric"]: row["values"]["value"] for row in result["rows"]}
-    assert by_metric == {"events": 2, "input_tokens": 160, "output_tokens": 60}
-    assert result["total"] == 3
-    groups = {g["value"]: g["count"] for g in result["groups"]}
-    assert groups == {"events": 1, "input_tokens": 1, "output_tokens": 1}
-    # metric is a telemetry_fact enum -> faceted.
-    metric_facet = {b["value"]: b["count"] for b in result["facets"]["metric"]}
-    assert metric_facet == {"events": 1, "input_tokens": 1, "output_tokens": 1}
 
 
 # --------------------------------------------------------------------------

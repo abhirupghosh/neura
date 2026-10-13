@@ -2,12 +2,19 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
+import functools
 import json
 import uuid
-from datetime import date, datetime
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+import asyncpg
+import structlog
 
 from neura.database_views.field_catalog import (
     FieldDefinition,
@@ -18,16 +25,68 @@ from neura.database_views.field_catalog import (
 )
 from neura.database_views.query_compiler import (
     CompiledClause,
+    SortKey,
+    compile_after_cursor,
     compile_filter_tree,
-    compile_order_by,
+    compile_sort_keys,
+    decode_cursor,
+    encode_cursor,
+    filter_references,
+    order_by_for_keys,
     references_annotation,
+    sort_key_columns,
 )
 from neura.db.repositories.base import BaseRepository, _validate_column_names
+from neura.db.repositories.database_views_telemetry import (
+    LINEAGE_ORPHANS,
+    LINEAGE_ROOTS,
+    LINEAGE_TOP_LEVEL,
+    TELEMETRY_FAILURES,
+    TELEMETRY_FAMILIES,
+    DatabaseViewTelemetrySource,
+    DatabaseViewTimeoutError,
+    LineageMode,
+    TelemetryBounds,
+    TelemetryScope,
+    valid_uuids,
+)
+
+if TYPE_CHECKING:
+    from neura.db.connection import DatabasePool
+
+logger = structlog.get_logger(__name__)
+
+#: Filtering on either of these opts a view into orphans (the lineage facet
+#: offers them); any other view lists roots only, like the transcripts list.
+_LINEAGE_FILTER_SLUGS = frozenset({"lineage", "orphan_reason"})
+#: Most project-linked telemetry sessions one project-scoped read admits. The
+#: ids are resolved on the main DB and handed to the telemetry DB as one
+#: ``uuid[]`` parameter; past this the view reads the most recently linked
+#: ones and says so (``notices``). See ``_linked_telemetry_session_ids``.
+PROJECT_LINKED_SESSION_CAP = 50_000
+#: Window of telemetry event and fact rows a view reads when its filter sets
+#: neither a date lower bound nor a session (see ``_telemetry_bounds``).
+DEFAULT_TELEMETRY_WINDOW = timedelta(days=7)
+_EVENT_STREAM_FAMILIES = frozenset({"telemetry_event", "telemetry_fact"})
+_TIME_BOUND_SLUGS = frozenset(
+    {"occurred_at", "bucket", "started_or_created_at", "finished_or_last_event_at"}
+)
+_TIME_LOWER_BOUND_OPS = frozenset({"after", "on_or_after", "gt", "gte"})
+_TIME_UPPER_BOUND_OPS = frozenset({"before", "on_or_before", "lt", "lte"})
+#: Wall-clock budget of one rows request, whatever it waits on (statements,
+#: the telemetry gate, both databases); past it the API answers 503.
+VIEW_REQUEST_TIMEOUT_S = 25.0
+
+Execute = Callable[[str, tuple], Awaitable[list[dict[str, Any]]]]
 
 # Value types that produce useful, low-cardinality facet buckets. Payload-heavy
 # or free-form types (json, url, artifact_list) are intentionally excluded.
 _FACETED_VALUE_TYPES = frozenset({"enum", "relation", "bool", "text"})
 _FACET_VALUE_CAP = 40
+#: Text fields with about one value per row; never facet buckets.
+_UNFACETED_SLUGS = frozenset(
+    {"name_or_id", "external_session_id", "base_commit", "payload_summary", "agent_session_id"}
+)
 
 _SAVED_VIEW_JSON_COLUMNS = frozenset(
     {"resource_families", "filter_json", "sort_json", "group_json", "display_json"}
@@ -103,14 +162,54 @@ def _merge_override(saved_view: dict[str, Any], override: dict[str, Any] | None)
     return effective
 
 
+@dataclass(frozen=True)
+class _Partition:
+    """The families of one view that live in one database, as one CTE body."""
+
+    name: str
+    execute: Execute
+    body: str
+    params: list[Any]
+
+
+@dataclass
+class _PartitionResult:
+    page: list[dict[str, Any]]
+    total: int
+    groups: list[dict[str, Any]]
+    facet_rows: list[dict[str, Any]]
+
+
 class DatabaseViewRepository(BaseRepository):
-    """Saved views, personal overrides, annotation fields, and row reads."""
+    """Saved views, personal overrides, annotation fields, and row reads.
+
+    Two databases back one view. Saved views, overrides, annotations, project
+    links and the harness families (code sessions, CLI sessions, browser runs)
+    live in the main app DB (``db``). The telemetry families
+    (:data:`~neura.db.repositories.database_views_telemetry.TELEMETRY_FAMILIES`)
+    live in the Timescale telemetry DB and are read only through
+    ``telemetry_db`` (:class:`DatabaseViewTelemetrySource`); this module never
+    names a telemetry table. With no ``telemetry_db`` (``TELEMETRY_DATABASE_URL``
+    unset) the telemetry families contribute no rows: the stale main-DB copies
+    are never read.
+    """
 
     SAVED_VIEWS_TABLE = "database_saved_views"
     OVERRIDES_TABLE = "database_saved_view_overrides"
     PROJECT_LINKS_TABLE = "database_resource_project_links"
     ANNOTATION_FIELDS_TABLE = "database_annotation_fields"
     ANNOTATION_VALUES_TABLE = "database_annotation_values"
+
+    def __init__(self, db: DatabasePool, telemetry_db: DatabasePool | None = None) -> None:
+        super().__init__(db)
+        self._telemetry = (
+            DatabaseViewTelemetrySource(telemetry_db) if telemetry_db is not None else None
+        )
+
+    @property
+    def telemetry_source(self) -> DatabaseViewTelemetrySource | None:
+        """The telemetry-DB reader (``None`` without a telemetry pool)."""
+        return self._telemetry
 
     async def create_saved_view(
         self,
@@ -367,39 +466,38 @@ class DatabaseViewRepository(BaseRepository):
         *,
         session_ids: list[str] | None = None,
         limit: int = 500,
+        dry_run: bool = False,
     ) -> list[dict[str, Any]]:
         """Link telemetry sessions to projects through unambiguous GitHub repo bindings.
 
-        The code-telemetry ingestion path owns telemetry repo attribution
-        (`telemetry_sessions.repo_owner` / `repo_name`). Project-shared
-        database views need that attribution materialized server-side so
-        row reads can start from `project_id`, not client inference.
+        The code-telemetry ingestion path owns telemetry repo attribution (the
+        session's ``repo_owner`` / ``repo_name``). Project-shared database
+        views need that attribution materialized server-side so row reads can
+        start from ``project_id``, not client inference.
+
+        Two databases: the candidate sessions and their repo attribution are
+        read on the telemetry DB, then matched against ``project_integrations``
+        and upserted into the links table on the main DB in one statement.
+        Returns the link rows written (new or changed); with ``dry_run`` the
+        rows that would be, and nothing is written.
         """
         if session_ids is not None and not session_ids:
             return []
+        if self._telemetry is None:
+            return []
         safe_limit = max(1, min(limit, 5000))
-        clauses = ["NULLIF(s.repo_name, '') IS NOT NULL"]
-        args: list[Any] = []
-        if session_ids is not None:
-            clauses.append("s.id::text = ANY(%s)")
-            args.append([str(session_id) for session_id in session_ids])
-        args.append(safe_limit)
+        candidates = await self._telemetry.link_candidates(
+            session_ids=session_ids, limit=safe_limit
+        )
+        if not candidates:
+            return []
+        tail = _LINK_DRY_RUN_TAIL if dry_run else _LINK_UPSERT_TAIL
         rows = await self._execute(
-            f"""
+            """
             WITH candidate_sessions AS (
-              SELECT
-                s.id::text AS resource_id,
-                lower(NULLIF(s.repo_name, '')) AS repo_name,
-                CASE
-                  WHEN NULLIF(s.repo_owner, '') IS NOT NULL
-                   AND NULLIF(s.repo_name, '') IS NOT NULL
-                  THEN lower(s.repo_owner || '/' || s.repo_name)
-                  ELSE NULL
-                END AS repo_full_name
-              FROM telemetry_sessions s
-              WHERE {" AND ".join(clauses)}
-              ORDER BY COALESCE(s.last_event_at, s.created_at) DESC
-              LIMIT %s
+              SELECT c.resource_id, c.repo_name, c.repo_full_name
+              FROM unnest(%s::text[], %s::text[], %s::text[])
+                AS c(resource_id, repo_name, repo_full_name)
             ),
             github_projects AS (
               SELECT
@@ -422,7 +520,7 @@ class DatabaseViewRepository(BaseRepository):
               GROUP BY repo_name
             ),
             matched AS (
-              SELECT
+              SELECT DISTINCT ON (cs.resource_id, gp.project_id)
                 cs.resource_id,
                 gp.project_id,
                 gp.display_repo_full_name
@@ -446,27 +544,53 @@ class DatabaseViewRepository(BaseRepository):
                   cs.repo_full_name IS NULL
                   AND rnc.project_count = 1
                 )
+              ORDER BY cs.resource_id, gp.project_id, gp.display_repo_full_name
             ),
-            inserted AS (
-              INSERT INTO {self.PROJECT_LINKS_TABLE}
-                (resource_family, resource_id, project_id, resolution_source, repo_full_name)
-              SELECT
-                'telemetry_session',
-                resource_id,
-                project_id,
-                'code_telemetry_repo_match',
-                display_repo_full_name
-              FROM matched
-              ON CONFLICT (resource_family, resource_id, project_id) DO UPDATE SET
-                resolution_source = EXCLUDED.resolution_source,
-                repo_full_name = EXCLUDED.repo_full_name
-              RETURNING *
-            )
-            SELECT * FROM inserted
-            """,
-            tuple(args),
+            """
+            + tail,
+            (
+                [str(row["resource_id"]) for row in candidates],
+                [row.get("repo_name") for row in candidates],
+                [row.get("repo_full_name") for row in candidates],
+            ),
         )
         return [_decode_row(row) for row in rows]
+
+    async def _linked_telemetry_session_ids(
+        self,
+        project_id: str,
+    ) -> tuple[list[str], bool]:
+        """Telemetry session ids linked to ``project_id`` (main DB), as UUIDs.
+
+        The links table is the project boundary for telemetry rows: the
+        telemetry DB is then asked only about these ids (and the families they
+        fold into). At most
+        :data:`PROJECT_LINKED_SESSION_CAP` ids, the most recently linked first;
+        the second value says the project has more (the view then reads that
+        recent slice and its response says so, rather than failing).
+        """
+        clauses = ["project_id = %s", "resource_family = 'telemetry_session'"]
+        args: list[Any] = [project_id, PROJECT_LINKED_SESSION_CAP + 1]
+        rows = await self._execute(
+            f"SELECT resource_id FROM {self.PROJECT_LINKS_TABLE} "
+            f"WHERE {' AND '.join(clauses)} ORDER BY created_at DESC, resource_id DESC LIMIT %s",
+            tuple(args),
+        )
+        truncated = len(rows) > PROJECT_LINKED_SESSION_CAP
+        if truncated:
+            logger.warning(
+                "database_views.project_link_cap_exceeded",
+                project_id=project_id,
+                cap=PROJECT_LINKED_SESSION_CAP,
+            )
+            rows = rows[:PROJECT_LINKED_SESSION_CAP]
+        return valid_uuids([str(row["resource_id"]) for row in rows]), truncated
+
+    async def _telemetry_scope(self, user_id: str, project_id: str | None) -> TelemetryScope:
+        if project_id:
+            ids, truncated = await self._linked_telemetry_session_ids(project_id)
+            return TelemetryScope.project(project_id, ids, truncated=truncated)
+        return TelemetryScope.personal(user_id)
 
     async def create_annotation_field(
         self,
@@ -596,30 +720,80 @@ class DatabaseViewRepository(BaseRepository):
         display: dict[str, Any] | None = None,
         project_id: str | None = None,
         limit: int = 100,
+        cursor: str | None = None,
+    ) -> dict[str, Any]:
+        """Rows of a view within :data:`VIEW_REQUEST_TIMEOUT_S` (see :meth:`_list_rows`)."""
+        try:
+            async with asyncio.timeout(VIEW_REQUEST_TIMEOUT_S):
+                return await self._list_rows(
+                    user_id=user_id,
+                    resource_families=resource_families,
+                    filters=filters,
+                    sorts=sorts,
+                    grouping=grouping,
+                    display=display,
+                    project_id=project_id,
+                    limit=limit,
+                    cursor=cursor,
+                )
+        except TimeoutError as exc:
+            raise DatabaseViewTimeoutError("The view took too long") from exc
+
+    async def _list_rows(
+        self,
+        *,
+        user_id: str,
+        resource_families: list[str],
+        filters: dict[str, Any] | None,
+        sorts: list[dict[str, Any]] | None,
+        grouping: dict[str, Any] | None,
+        display: dict[str, Any] | None,
+        project_id: str | None,
+        limit: int,
+        cursor: str | None,
     ) -> dict[str, Any]:
         """Return normalized execution rows after auth-scoped SQL constraints.
 
-        Each ``_<family>_base_sql`` fragment projects the uniform
-        ``(resource_family, resource_id, project_id, row_values jsonb)`` shape
-        and is already scoped by project membership data (`project_id` direct
-        columns or `database_resource_project_links`) or personal ownership.
-        Those fragments are ``UNION ALL``-ed into a `candidates` CTE that is the
-        immutable security boundary; the filter/sort/group compiler only adds
-        row-level predicates on top of it, never widening the scope.
+        Each family's base fragment projects the uniform ``(resource_family,
+        resource_id, project_id, row_values jsonb)`` shape and is already
+        scoped by project membership data (``project_id`` direct columns or
+        ``database_resource_project_links``) or personal ownership. The
+        fragments of the families that live in one database are ``UNION
+        ALL``-ed into a ``candidates`` CTE (a :class:`_Partition`): the main
+        app DB carries the harness families, the telemetry DB the telemetry
+        families. That CTE is the immutable security boundary; the filter/sort
+        compiler only adds row-level predicates on top of it, never widening
+        the scope.
 
         Two execution paths:
 
-        - **SQL path** (default): the filter tree compiles to a parameterized
-          WHERE over ``row_values``, ORDER BY + LIMIT page the result, and an
-          accurate ``total``/``groups``/``facets`` are computed over the full
-          filtered candidate set in additional round-trips.
+        - **SQL path** (default): every partition runs the same compiled
+          WHERE / ORDER BY on its own database, each returning its first
+          ``limit + 1`` rows after ``cursor`` plus its total, group counts and
+          facet counts. The pages are merged in Python on the sort-key values
+          Postgres ordered them by (``_sort_<n>``, text under the "C"
+          collation), so the merged page is exactly the first ``limit`` rows of
+          the combined order; totals, groups and facets are summed.
+          ``next_cursor`` is the keyset position of the last row returned.
         - **Python path**: taken only when the view filters/sorts/groups by an
           annotation field. Annotation values live in a sidecar table and are
           attached per-row in Python, so we fetch the candidate superset and run
-          the legacy `_matches_filter`/`_sort_rows`/`_group_rows` helpers.
+          the legacy `_matches_filter`/`_sort_rows`/`_group_rows` helpers. It
+          does not page (``next_cursor`` is always ``None``).
+
+        ``telemetry_session`` rows are the sessions a person started (the same
+        top-level predicate as ``GET /api/telemetry/sessions``); a view that
+        filters on ``lineage`` / ``orphan_reason`` sees orphans too, and on the
+        SQL path the ``lineage`` facet always counts them so the filter is
+        discoverable (the annotation path, filtering in Python, does not). A
+        filter tests the root's **own** row: unlike the transcripts list,
+        whose facets match a family when any member matches, an errored
+        subagent does not surface its clean root here.
 
         Both paths return the same response shape:
-        ``{rows, total, groups, annotation_fields, facets}``.
+        ``{rows, total, groups, annotation_fields, facets, next_cursor}``. A
+        cursor page (``cursor`` set) carries ``total`` but empty ``groups`` and
+        ``facets``: those describe the whole view and came with the first page.
         """
         families = _normalize_resource_families(resource_families)
         annotation_fields = await self.list_annotation_fields(
@@ -636,7 +810,13 @@ class DatabaseViewRepository(BaseRepository):
             annotation_fields=annotation_fields,
         )
         catalog = catalog_map(families, annotation_fields=annotation_fields)
+        lineage = _lineage_mode(filters)
+        bounds, window_notice = _telemetry_bounds(filters, families, now=datetime.now(UTC))
         if references_annotation(filters, sorts, grouping, catalog):
+            if cursor:
+                raise FieldValidationError(
+                    "Paging is not supported for views that use an annotation field"
+                )
             return await self._list_execution_rows_python(
                 families=families,
                 user_id=user_id,
@@ -646,6 +826,9 @@ class DatabaseViewRepository(BaseRepository):
                 grouping=grouping,
                 annotation_fields=annotation_fields,
                 catalog=catalog,
+                lineage=lineage,
+                bounds=bounds,
+                window_notice=window_notice,
                 limit=limit,
             )
         return await self._list_execution_rows_sql(
@@ -657,7 +840,11 @@ class DatabaseViewRepository(BaseRepository):
             grouping=grouping,
             annotation_fields=annotation_fields,
             catalog=catalog,
+            lineage=lineage,
+            bounds=bounds,
+            window_notice=window_notice,
             limit=limit,
+            cursor=cursor,
         )
 
     def _candidates_cte(
@@ -666,12 +853,14 @@ class DatabaseViewRepository(BaseRepository):
         user_id: str,
         project_id: str | None,
     ) -> tuple[str, list[Any]]:
-        """Build the ``UNION ALL`` candidate body and its ordered params.
+        """Build the ``UNION ALL`` candidate body of the main-DB families.
 
         Returns the inner SQL (without the ``WITH candidates AS (...)`` wrapper)
         plus the params for every family fragment in order. Families with no
         accessible rows (e.g. CLI sessions in personal scope) contribute no
-        fragment, preserving the existing empty-result behavior.
+        fragment, preserving the existing empty-result behavior. Telemetry
+        families are skipped here: they compose on the telemetry DB
+        (:meth:`_partitions`).
         """
         fragments: list[str] = []
         params: list[Any] = []
@@ -685,6 +874,60 @@ class DatabaseViewRepository(BaseRepository):
         body = "\nUNION ALL\n".join(fragments)
         return body, params
 
+    def _telemetry_candidates(
+        self,
+        families: list[str],
+        scope: TelemetryScope,
+        lineage: LineageMode,
+        bounds: TelemetryBounds,
+    ) -> tuple[str, list[Any]]:
+        """The telemetry DB's ``UNION ALL`` candidate body (same shape)."""
+        assert self._telemetry is not None
+        fragments: list[str] = []
+        params: list[Any] = []
+        for family in families:
+            if family not in TELEMETRY_FAMILIES:
+                continue
+            base = self._telemetry.family_base_sql(
+                family, scope=scope, lineage=lineage, bounds=bounds
+            )
+            if base is None:
+                continue
+            sql, frag_params = base
+            fragments.append(_fenced(sql))
+            params.extend(frag_params)
+        return "\nUNION ALL\n".join(fragments), params
+
+    async def _partitions(
+        self,
+        families: list[str],
+        user_id: str,
+        project_id: str | None,
+        lineage: LineageMode,
+        bounds: TelemetryBounds,
+    ) -> tuple[list[_Partition], TelemetryScope | None]:
+        """One :class:`_Partition` per database that has accessible rows."""
+        partitions: list[_Partition] = []
+        body, params = self._candidates_cte(families, user_id, project_id)
+        if body:
+            partitions.append(_Partition("main", self._execute, body, params))
+        scope: TelemetryScope | None = None
+        if any(family in TELEMETRY_FAMILIES for family in families):
+            if self._telemetry is None:
+                logger.warning(
+                    "database_views.telemetry_pool_missing",
+                    families=sorted(set(families) & TELEMETRY_FAMILIES),
+                )
+            else:
+                scope = await self._telemetry_scope(user_id, project_id)
+                body, params = self._telemetry_candidates(families, scope, lineage, bounds)
+                if body:
+                    # Gated and statement-timed: this pool is the ingest pool.
+                    partitions.append(
+                        _Partition("telemetry", self._telemetry.view_execute, body, params)
+                    )
+        return partitions, scope
+
     async def _list_execution_rows_sql(
         self,
         *,
@@ -696,48 +939,181 @@ class DatabaseViewRepository(BaseRepository):
         grouping: dict[str, Any] | None,
         annotation_fields: list[dict[str, Any]],
         catalog: dict[str, FieldDefinition],
+        lineage: LineageMode,
+        bounds: TelemetryBounds,
+        window_notice: str | None,
         limit: int,
+        cursor: str | None = None,
     ) -> dict[str, Any]:
-        body, candidate_params = self._candidates_cte(families, user_id, project_id)
-        if not body:
+        where = compile_filter_tree(filters, catalog)
+        keys = compile_sort_keys(sorts, catalog)
+        after: CompiledClause | None = None
+        if cursor:
+            values, cursor_family, cursor_id = decode_cursor(cursor, keys)
+            after = compile_after_cursor(keys, values, cursor_family, cursor_id)
+        partitions, scope = await self._partitions(families, user_id, project_id, lineage, bounds)
+        notices = _notices(window_notice=window_notice, scope=scope)
+        if not partitions:
             return {
                 "rows": [],
                 "total": 0,
                 "groups": [],
                 "annotation_fields": annotation_fields,
                 "facets": {},
+                "next_cursor": None,
+                "notices": notices,
+                "partial": False,
             }
-        where = compile_filter_tree(filters, catalog)
-        order_by = compile_order_by(sorts, catalog)
-        cte = f"WITH candidates AS (\n{body}\n)"
+        # The databases answer concurrently; so does the orphan count, which a
+        # roots-only view needs for its ``lineage`` facet.
+        # Facets and groups describe the whole view and are the costliest
+        # queries (they read every candidate); a cursor page only appends rows
+        # to a first page that already carried them.
+        summarize = after is None
+        want_orphans = (
+            summarize
+            and lineage == LINEAGE_ROOTS
+            and scope is not None
+            and "telemetry_session" in families
+            and "lineage" in catalog
+        )
+        facet_slugs = sorted(_faceted_slugs(catalog)) if summarize else []
 
-        page_rows = await self._execute(
-            f"{cte} SELECT * FROM candidates WHERE {where.sql} ORDER BY {order_by} LIMIT %s",
-            tuple([*candidate_params, *where.params, limit]),
+        def run(partition: _Partition) -> Awaitable[Any]:
+            coro = self._run_partition(
+                partition,
+                where=where,
+                after=after,
+                keys=keys,
+                grouping=grouping if summarize else None,
+                facet_slugs=facet_slugs,
+                limit=limit,
+            )
+            return _tolerant(coro) if partition.name == "telemetry" else coro
+
+        try:
+            gathered = await _gather_or_cancel(
+                *(run(partition) for partition in partitions),
+                *(
+                    [_tolerant(self._orphan_facet_rows(scope, where))]
+                    if want_orphans and scope
+                    else []
+                ),
+            )
+        except asyncpg.exceptions.DataError as exc:
+            # A filter or cursor value Postgres cannot cast for its field: the
+            # request is wrong, not the server.
+            raise FieldValidationError(
+                "A filter or cursor value is not valid for its field"
+            ) from exc
+        partial = any(item is _UNAVAILABLE for item in gathered)
+        results: list[_PartitionResult] = [
+            item for item in gathered[: len(partitions)] if item is not _UNAVAILABLE
+        ]
+        orphan_tail = gathered[len(partitions) :]
+        orphan_rows: list[dict[str, Any]] = (
+            orphan_tail[0] if orphan_tail and orphan_tail[0] is not _UNAVAILABLE else []
         )
-        count_rows = await self._execute(
-            f"{cte} SELECT count(*) AS total FROM candidates WHERE {where.sql}",
-            tuple([*candidate_params, *where.params]),
+        merged = sorted(
+            (row for result in results for row in result.page),
+            key=functools.cmp_to_key(_row_order(keys)),
         )
-        total = int(count_rows[0].get("total")) if count_rows else 0
+        page_rows = merged[:limit]
+        next_cursor = None
+        # A partial page cannot be continued: the missing database's rows
+        # would be skipped by a cursor taken from the other's.
+        if len(merged) > limit and page_rows and not partial:
+            last = page_rows[-1]
+            next_cursor = encode_cursor(
+                keys,
+                [last.get(f"_sort_{index}") for index in range(len(keys))],
+                str(last.get("resource_family")),
+                str(last.get("resource_id")),
+            )
+            if next_cursor is None:
+                logger.warning("database_views.cursor_too_long", sort_levels=len(keys))
+        facet_rows = [row for result in results for row in result.facet_rows]
+        facet_rows.extend(orphan_rows)
 
         rows = [_normalize_row(row) for row in page_rows]
+        rows, attached = await self._attach_telemetry_page_fields(rows)
+        partial = partial or not attached
         rows = await self._attach_annotation_values(rows, annotation_fields)
-
-        groups = await self._sql_groups(cte, candidate_params, where, grouping)
-        facets = await self._sql_facets(cte, candidate_params, where, catalog)
+        if partial:
+            notices = [*notices, _PARTIAL_NOTICE]
         return {
             "rows": rows,
-            "total": total,
-            "groups": groups,
+            "total": sum(result.total for result in results),
+            "groups": _merge_groups(
+                (grouping or {}).get("field"), [result.groups for result in results]
+            ),
             "annotation_fields": annotation_fields,
-            "facets": facets,
+            "facets": _collect_facets(facet_rows, catalog),
+            "next_cursor": next_cursor,
+            "notices": notices,
+            "partial": partial,
         }
+
+    async def _run_partition(
+        self,
+        partition: _Partition,
+        *,
+        where: CompiledClause,
+        after: CompiledClause | None,
+        keys: list[SortKey],
+        grouping: dict[str, Any] | None,
+        facet_slugs: list[str],
+        limit: int,
+    ) -> _PartitionResult:
+        """Page, total, groups and facets of one database's candidates."""
+        cte = f"WITH candidates AS (\n{partition.body}\n)"
+        page_where = where.sql if after is None else f"{where.sql} AND {after.sql}"
+        page_params = [*where.params, *(after.params if after is not None else [])]
+        page = await partition.execute(
+            f"{cte} SELECT *{sort_key_columns(keys)} FROM candidates WHERE {page_where} "
+            f"ORDER BY {order_by_for_keys(keys)} LIMIT %s",
+            tuple([*partition.params, *page_params, limit + 1]),
+        )
+        count_rows = await partition.execute(
+            f"{cte} SELECT count(*) AS total FROM candidates WHERE {where.sql}",
+            tuple([*partition.params, *where.params]),
+        )
+        total = int(count_rows[0].get("total") or 0) if count_rows else 0
+        groups = await self._sql_groups(partition, cte, where, grouping)
+        facet_rows = await self._sql_facet_rows(partition, cte, where, facet_slugs)
+        return _PartitionResult(page, total, groups, facet_rows)
+
+    async def _orphan_facet_rows(
+        self,
+        scope: TelemetryScope,
+        where: CompiledClause,
+    ) -> list[dict[str, Any]]:
+        """The ``lineage = orphan`` facet bucket of a roots-only view.
+
+        A roots-only view admits no orphans, so its own facet query can never
+        offer the value that opts into them. This counts the orphans the view
+        would show under its other filters (what ``GET /telemetry/sessions/
+        count?orphans=true`` reports beside the transcripts list's toggle).
+        """
+        assert self._telemetry is not None
+        base = self._telemetry.family_base_sql(
+            "telemetry_session", scope=scope, lineage=LINEAGE_ORPHANS
+        )
+        if base is None:
+            return []
+        sql, params = base
+        rows = await self._telemetry.view_execute(
+            f"WITH candidates AS (\n{_fenced(sql)}\n) "
+            f"SELECT count(*) AS total FROM candidates WHERE {where.sql}",
+            tuple([*params, *where.params]),
+        )
+        count = int(rows[0].get("total") or 0) if rows else 0
+        return [{"key": "lineage", "value": "orphan", "count": count}] if count else []
 
     async def _sql_groups(
         self,
+        partition: _Partition,
         cte: str,
-        candidate_params: list[Any],
         where: CompiledClause,
         grouping: dict[str, Any] | None,
     ) -> list[dict[str, Any]]:
@@ -748,12 +1124,12 @@ class DatabaseViewRepository(BaseRepository):
         # byte-identical to the projected one. Repeating ``row_values->>%s``
         # in the GROUP BY instead would bind a *second* $N placeholder, which
         # Postgres treats as a distinct expression -> "must appear in GROUP BY".
-        rows = await self._execute(
+        rows = await partition.execute(
             f"{cte} "
             "SELECT row_values->>%s AS value, count(*) AS count "
             f"FROM candidates WHERE {where.sql} "
             "GROUP BY 1",
-            tuple([*candidate_params, str(field_slug), *where.params]),
+            tuple([*partition.params, str(field_slug), *where.params]),
         )
         return [
             {
@@ -764,31 +1140,34 @@ class DatabaseViewRepository(BaseRepository):
             for row in rows
         ]
 
-    async def _sql_facets(
+    async def _sql_facet_rows(
         self,
+        partition: _Partition,
         cte: str,
-        candidate_params: list[Any],
         where: CompiledClause,
-        catalog: dict[str, FieldDefinition],
-    ) -> dict[str, list[dict[str, Any]]]:
-        """Compute per-field value counts over the filtered candidate set.
+        facet_slugs: list[str],
+    ) -> list[dict[str, Any]]:
+        """Per-key value counts over one partition's filtered candidate set.
 
         Facets reflect the currently-filtered, project-scoped candidate set —
         i.e. "counts within the view", the desired Notion-like behavior — rather
-        than the unfiltered universe. A single round-trip explodes every
-        ``row_values`` key/value pair; Python then keeps only catalog fields that
-        are filterable and of a low-cardinality, faceted value type, sorts each
-        bucket by count desc then label, and caps at ``_FACET_VALUE_CAP`` values.
+        than the unfiltered universe. A single round-trip explodes the
+        ``row_values`` pairs of the faceted fields (``facet_slugs``: filterable,
+        low-cardinality value types; datetimes, numbers and payloads never
+        become buckets, so they are not exploded); :func:`_collect_facets` then
+        sums the partitions, sorts each bucket by count desc then label, and
+        caps at ``_FACET_VALUE_CAP`` values.
         """
-        rows = await self._execute(
+        if not facet_slugs:
+            return []
+        return await partition.execute(
             f"{cte} "
             "SELECT kv.key AS key, kv.value AS value, count(*) AS count "
             f"FROM candidates c, LATERAL jsonb_each_text(c.row_values) AS kv(key, value) "
-            f"WHERE {where.sql} "
+            f"WHERE {where.sql} AND kv.key = ANY(%s::text[]) AND kv.value IS NOT NULL "
             "GROUP BY kv.key, kv.value",
-            tuple([*candidate_params, *where.params]),
+            tuple([*partition.params, *where.params, facet_slugs]),
         )
-        return _collect_facets(rows, catalog)
 
     async def _list_execution_rows_python(
         self,
@@ -801,6 +1180,9 @@ class DatabaseViewRepository(BaseRepository):
         grouping: dict[str, Any] | None,
         annotation_fields: list[dict[str, Any]],
         catalog: dict[str, FieldDefinition],
+        lineage: LineageMode,
+        bounds: TelemetryBounds,
+        window_notice: str | None,
         limit: int,
     ) -> dict[str, Any]:
         """Annotation-aware path: fetch candidate superset, filter in Python.
@@ -812,7 +1194,28 @@ class DatabaseViewRepository(BaseRepository):
         same candidate rows so the response shape stays consistent.
         """
         candidate_rows: list[dict[str, Any]] = []
+        scope: TelemetryScope | None = None
+        telemetry_failed = False
         for family in families:
+            if family in TELEMETRY_FAMILIES:
+                if self._telemetry is None or telemetry_failed:
+                    continue
+                if scope is None:
+                    scope = await self._telemetry_scope(user_id, project_id)
+                fetched = await _tolerant(
+                    self._telemetry.rows_for_family(
+                        family,
+                        scope=scope,
+                        lineage=lineage,
+                        bounds=bounds,
+                        limit=max(limit * 5, limit),
+                    )
+                )
+                if fetched is _UNAVAILABLE:
+                    telemetry_failed = True
+                    continue
+                candidate_rows.extend(fetched)
+                continue
             candidate_rows.extend(
                 await self._rows_for_family(
                     family=family,
@@ -827,13 +1230,50 @@ class DatabaseViewRepository(BaseRepository):
         rows = _sort_rows(rows, sorts or [])
         grouped = _group_rows(rows, grouping or {})
         facets = _collect_facets_from_values(rows, catalog)
+        page, attached = await self._attach_telemetry_page_fields(rows[:limit])
+        attached = attached and not telemetry_failed
+        notices = _notices(window_notice=window_notice, scope=scope)
         return {
-            "rows": rows[:limit],
+            "rows": page,
             "total": len(rows),
             "groups": grouped,
             "annotation_fields": annotation_fields,
             "facets": facets,
+            "next_cursor": None,
+            "notices": notices if attached else [*notices, _PARTIAL_NOTICE],
+            "partial": not attached,
         }
+
+    async def _attach_telemetry_page_fields(
+        self, rows: list[dict[str, Any]]
+    ) -> tuple[list[dict[str, Any]], bool]:
+        """Fill the page-only telemetry fields; ``False`` if the telemetry DB failed.
+
+        * ``child_runs`` on ``telemetry_session`` rows: the agent runs a
+          session launched are not rows of their own; this count (direct
+          lineage children, as the transcripts list counts them) says they are
+          one click away on its page.
+        * ``payload_summary`` on ``telemetry_event`` rows, redacted
+          (:mod:`neura.database_views.telemetry_redaction`).
+
+        Computed after paging, so each costs one indexed probe per row.
+        """
+        sessions = [r["resource_id"] for r in rows if r["resource_family"] == "telemetry_session"]
+        events = [r["resource_id"] for r in rows if r["resource_family"] == "telemetry_event"]
+        if self._telemetry is None or not (sessions or events):
+            return rows, True
+        try:
+            counts = await self._telemetry.child_run_counts(sessions) if sessions else {}
+            summaries = await self._telemetry.event_payload_summaries(events) if events else {}
+        except _TELEMETRY_FAILURES:
+            logger.warning("database_views.telemetry_page_fields_failed", exc_info=True)
+            return rows, False
+        for row in rows:
+            if row["resource_family"] == "telemetry_session":
+                row["values"]["child_runs"] = counts.get(str(row["resource_id"]), 0)
+            elif row["resource_family"] == "telemetry_event":
+                row["values"]["payload_summary"] = summaries.get(str(row["resource_id"]))
+        return rows, True
 
     async def _attach_annotation_values(
         self,
@@ -1124,6 +1564,24 @@ class DatabaseViewRepository(BaseRepository):
             "test": _decode_json_value(rows[0].get("test")),
         }
 
+    async def _telemetry_evidence_scope(
+        self,
+        *,
+        user_id: str,
+        project_id: str | None,
+    ) -> TelemetryScope | None:
+        """The scope one telemetry evidence read runs under, or ``None`` (denied).
+
+        The rows' scope exactly: personal reads are owner-scoped on the
+        telemetry DB; project reads resolve the project's links on the main DB
+        and admit what they fold into (a root reached through a linked
+        descendant included). A project with no links is denied outright.
+        """
+        scope = await self._telemetry_scope(user_id, project_id)
+        if scope.is_project and not scope.session_ids:
+            return None
+        return scope
+
     async def _telemetry_session_evidence(
         self,
         *,
@@ -1132,45 +1590,22 @@ class DatabaseViewRepository(BaseRepository):
         project_id: str | None,
         limit: int,
     ) -> dict[str, Any] | None:
-        if project_id:
-            rows = await self._execute(
-                f"""
-                SELECT to_jsonb(s) AS row
-                FROM telemetry_sessions s
-                JOIN {self.PROJECT_LINKS_TABLE} l
-                  ON l.resource_family = 'telemetry_session'
-                 AND l.resource_id = s.id::text
-                 AND l.project_id = %s
-                WHERE s.id::text = %s
-                """,
-                (project_id, resource_id),
-            )
-        else:
-            rows = await self._execute(
-                """
-                SELECT to_jsonb(s) AS row
-                FROM telemetry_sessions s
-                WHERE s.id::text = %s AND s.user_id = %s
-                """,
-                (resource_id, user_id),
-            )
-        if not rows:
+        if self._telemetry is None:
             return None
-        events = await self._execute(
-            """
-            SELECT to_jsonb(e) AS row
-            FROM telemetry_events e
-            WHERE e.session_id::text = %s
-            ORDER BY e.seq ASC
-            LIMIT %s
-            """,
-            (resource_id, limit),
-        )
+        scope = await self._telemetry_evidence_scope(user_id=user_id, project_id=project_id)
+        if scope is None:
+            return None
+        evidence = await self._telemetry.session_evidence(resource_id, scope=scope, limit=limit)
+        if evidence is None:
+            return None
         return {
             "resource_family": "telemetry_session",
-            "resource_id": resource_id,
-            "row": _decode_json_value(rows[0].get("row")),
-            "events": [_decode_json_value(row.get("row")) for row in events],
+            "resource_id": evidence["resource_id"],
+            "row": _decode_json_value(evidence["row"]),
+            "events": [_decode_json_value(row) for row in evidence["events"]],
+            "child_runs": evidence["child_runs"],
+            "lineage": evidence["lineage"],
+            "orphan_reason": evidence["orphan_reason"],
         }
 
     async def _telemetry_event_evidence(
@@ -1180,36 +1615,19 @@ class DatabaseViewRepository(BaseRepository):
         resource_id: str,
         project_id: str | None,
     ) -> dict[str, Any] | None:
-        if project_id:
-            rows = await self._execute(
-                f"""
-                SELECT to_jsonb(e) AS row
-                FROM telemetry_events e
-                JOIN telemetry_sessions s ON s.id = e.session_id
-                JOIN {self.PROJECT_LINKS_TABLE} l
-                  ON l.resource_family = 'telemetry_session'
-                 AND l.resource_id = s.id::text
-                 AND l.project_id = %s
-                WHERE e.id::text = %s
-                """,
-                (project_id, resource_id),
-            )
-        else:
-            rows = await self._execute(
-                """
-                SELECT to_jsonb(e) AS row
-                FROM telemetry_events e
-                JOIN telemetry_sessions s ON s.id = e.session_id
-                WHERE e.id::text = %s AND s.user_id = %s
-                """,
-                (resource_id, user_id),
-            )
-        if not rows:
+        if self._telemetry is None:
+            return None
+        scope = await self._telemetry_evidence_scope(user_id=user_id, project_id=project_id)
+        if scope is None:
+            return None
+        evidence = await self._telemetry.event_evidence(resource_id, scope=scope)
+        if evidence is None:
             return None
         return {
             "resource_family": "telemetry_event",
-            "resource_id": resource_id,
-            "row": _decode_json_value(rows[0].get("row")),
+            "resource_id": evidence["resource_id"],
+            "row": _decode_json_value(evidence["row"]),
+            "root_session_id": evidence["root_session_id"],
         }
 
     async def _rows_for_family(
@@ -1240,22 +1658,8 @@ class DatabaseViewRepository(BaseRepository):
             )
         if family == "browser_run":
             return await self._browser_run_rows(user_id=user_id, project_id=project_id, limit=limit)
-        if family == "telemetry_session":
-            return await self._telemetry_session_rows(
-                user_id=user_id,
-                project_id=project_id,
-                limit=limit,
-            )
-        if family == "telemetry_event":
-            return await self._telemetry_event_rows(
-                user_id=user_id, project_id=project_id, limit=limit
-            )
-        if family == "telemetry_fact":
-            return await self._telemetry_fact_rows(
-                user_id=user_id,
-                project_id=project_id,
-                limit=limit,
-            )
+        # Telemetry families are read on the telemetry DB
+        # (DatabaseViewTelemetrySource.rows_for_family), never here.
         return []
 
     def _family_base_sql(
@@ -1272,7 +1676,9 @@ class DatabaseViewRepository(BaseRepository):
         into the ``candidates`` CTE. Scoping is identical to the per-family
         ``_<family>_rows`` methods — this is the security boundary. Returns
         ``None`` for families that have no accessible rows in the requested scope
-        (e.g. CLI sessions/actions without a project).
+        (e.g. CLI sessions/actions without a project), and for the telemetry
+        families, which live on the telemetry DB
+        (:class:`DatabaseViewTelemetrySource`).
         """
         builders = {
             "code_session": self._code_session_base_sql,
@@ -1280,9 +1686,6 @@ class DatabaseViewRepository(BaseRepository):
             "agent_session": self._agent_session_base_sql,
             "agent_action": self._agent_action_base_sql,
             "browser_run": self._browser_run_base_sql,
-            "telemetry_session": self._telemetry_session_base_sql,
-            "telemetry_event": self._telemetry_event_base_sql,
-            "telemetry_fact": self._telemetry_fact_base_sql,
         }
         builder = builders.get(family)
         if builder is None:
@@ -1601,278 +2004,6 @@ class DatabaseViewRepository(BaseRepository):
         """
         return sql, [user_id]
 
-    async def _telemetry_session_rows(
-        self,
-        *,
-        user_id: str,
-        project_id: str | None,
-        limit: int,
-    ) -> list[dict[str, Any]]:
-        sql, params = self._telemetry_session_base_sql(user_id=user_id, project_id=project_id)
-        return await self._execute(
-            f"{sql} ORDER BY COALESCE(s.last_event_at, s.created_at) DESC LIMIT %s",
-            tuple([*params, limit]),
-        )
-
-    def _telemetry_session_base_sql(
-        self,
-        *,
-        user_id: str,
-        project_id: str | None,
-    ) -> tuple[str, list[Any]]:
-        projection = """
-              jsonb_build_object(
-                'resource', 'Telemetry Session',
-                'name_or_id', s.external_session_id,
-                'project', {project_expr},
-                'repo',
-                  CASE WHEN s.repo_owner IS NOT NULL AND s.repo_name IS NOT NULL
-                  THEN s.repo_owner || '/' || s.repo_name ELSE s.repo_name END,
-                'tool_or_runtime', s.tool,
-                'status', CASE WHEN s.last_event_at IS NULL THEN 'unknown' ELSE 'active' END,
-                'started_or_created_at', COALESCE(s.started_at, s.created_at),
-                'finished_or_last_event_at', s.last_event_at,
-                'duration_ms',
-                  CASE WHEN s.started_at IS NOT NULL AND s.last_event_at IS NOT NULL
-                  THEN EXTRACT(EPOCH FROM (s.last_event_at - s.started_at)) * 1000
-                  ELSE NULL END,
-                'tool', s.tool,
-                'external_session_id', s.external_session_id,
-                'cwd', s.cwd,
-                'repo_owner', s.repo_owner,
-                'repo_name', s.repo_name,
-                'branch', s.branch,
-                'base_commit', s.base_commit,
-                'started_at', s.started_at,
-                'last_event_at', s.last_event_at
-              ) AS row_values
-        """
-        if project_id:
-            sql = f"""
-                SELECT
-                  'telemetry_session' AS resource_family,
-                  s.id::text AS resource_id,
-                  l.project_id AS project_id,
-                  {projection.format(project_expr="l.project_id")}
-                FROM telemetry_sessions s
-                JOIN {self.PROJECT_LINKS_TABLE} l
-                  ON l.resource_family = 'telemetry_session'
-                 AND l.resource_id = s.id::text
-                 AND l.project_id = %s
-            """
-            return sql, [project_id]
-        sql = f"""
-            SELECT
-              'telemetry_session' AS resource_family,
-              s.id::text AS resource_id,
-              NULL::text AS project_id,
-              {projection.format(project_expr="NULL")}
-            FROM telemetry_sessions s
-            WHERE s.user_id = %s
-        """
-        return sql, [user_id]
-
-    async def _telemetry_event_rows(
-        self,
-        *,
-        user_id: str,
-        project_id: str | None,
-        limit: int,
-    ) -> list[dict[str, Any]]:
-        sql, params = self._telemetry_event_base_sql(user_id=user_id, project_id=project_id)
-        return await self._execute(
-            f"{sql} ORDER BY e.occurred_at DESC LIMIT %s",
-            tuple([*params, limit]),
-        )
-
-    def _telemetry_event_base_sql(
-        self,
-        *,
-        user_id: str,
-        project_id: str | None,
-    ) -> tuple[str, list[Any]]:
-        projection = """
-              jsonb_build_object(
-                'resource', 'Telemetry Event',
-                'name_or_id', e.id::text,
-                'project', {project_expr},
-                'repo',
-                  CASE WHEN s.repo_owner IS NOT NULL AND s.repo_name IS NOT NULL
-                  THEN s.repo_owner || '/' || s.repo_name ELSE s.repo_name END,
-                'tool_or_runtime', s.tool,
-                'status', e.type,
-                'started_or_created_at', e.occurred_at,
-                'finished_or_last_event_at', e.occurred_at,
-                'seq', e.seq,
-                'type', e.type,
-                'occurred_at', e.occurred_at,
-                'session_id', e.session_id::text,
-                'payload_summary', left(e.payload::text, 240),
-                'payload_mode', 'summary'
-              ) AS row_values
-        """
-        if project_id:
-            sql = f"""
-                SELECT
-                  'telemetry_event' AS resource_family,
-                  e.id::text AS resource_id,
-                  l.project_id AS project_id,
-                  {projection.format(project_expr="l.project_id")}
-                FROM telemetry_events e
-                JOIN telemetry_sessions s ON s.id = e.session_id
-                JOIN {self.PROJECT_LINKS_TABLE} l
-                  ON l.resource_family = 'telemetry_session'
-                 AND l.resource_id = s.id::text
-                 AND l.project_id = %s
-            """
-            return sql, [project_id]
-        sql = f"""
-            SELECT
-              'telemetry_event' AS resource_family,
-              e.id::text AS resource_id,
-              NULL::text AS project_id,
-              {projection.format(project_expr="NULL")}
-            FROM telemetry_events e
-            JOIN telemetry_sessions s ON s.id = e.session_id
-            WHERE s.user_id = %s
-        """
-        return sql, [user_id]
-
-    async def _telemetry_fact_rows(
-        self,
-        *,
-        user_id: str,
-        project_id: str | None,
-        limit: int,
-    ) -> list[dict[str, Any]]:
-        """Return compact hourly fact rows derived from telemetry_fact_events.
-
-        Saved database views treat telemetry facts as analytical backing rows,
-        not source-owned evidence rows. Each returned row is one non-zero metric
-        bucketed by hour and repo. Project reads are intentionally recomputed
-        through project-linked telemetry sessions so unresolved telemetry never
-        leaks into project-shared saved views.
-        """
-        sql, params = self._telemetry_fact_base_sql(user_id=user_id, project_id=project_id)
-        return await self._execute(
-            f"{sql} ORDER BY bucket DESC, metric ASC LIMIT %s",
-            tuple([*params, limit]),
-        )
-
-    def _telemetry_fact_base_sql(
-        self,
-        *,
-        user_id: str,
-        project_id: str | None,
-    ) -> tuple[str, list[Any]]:
-        if project_id:
-            sql = f"""
-                WITH scoped AS (
-                  SELECT
-                    date_trunc('hour', fe.occurred_at) AS bucket,
-                    fe.repo_name,
-                    l.project_id,
-                    m.metric,
-                    m.value
-                  FROM telemetry_fact_events fe
-                  JOIN telemetry_sessions s ON s.id = fe.session_id
-                  JOIN {self.PROJECT_LINKS_TABLE} l
-                    ON l.resource_family = 'telemetry_session'
-                   AND l.resource_id = s.id::text
-                   AND l.project_id = %s
-                  CROSS JOIN LATERAL (
-                    VALUES
-                      ('events', 1::numeric),
-                      ('input_tokens', COALESCE(fe.input_tokens, 0)::numeric),
-                      ('output_tokens', COALESCE(fe.output_tokens, 0)::numeric),
-                      ('cache_read_tokens', COALESCE(fe.cache_read_tokens, 0)::numeric),
-                      ('cache_create_tokens', COALESCE(fe.cache_create_tokens, 0)::numeric),
-                      ('tool_calls',
-                        CASE WHEN fe.tool_name_canonical IS NULL THEN 0 ELSE 1 END::numeric),
-                      ('tool_errors',
-                        CASE WHEN fe.error_type = 'tool_error' THEN 1 ELSE 0 END::numeric),
-                      ('errors',
-                        CASE WHEN fe.error_type IS NULL THEN 0 ELSE 1 END::numeric),
-                      ('skill_invocations',
-                        CASE WHEN fe.skill_name IS NULL THEN 0 ELSE 1 END::numeric)
-                  ) AS m(metric, value)
-                  WHERE m.value <> 0
-                )
-                SELECT
-                  'telemetry_fact' AS resource_family,
-                  concat(
-                    'hour:', bucket::text, ':', metric, ':',
-                    COALESCE(repo_name, '__none__'), ':', project_id
-                  ) AS resource_id,
-                  project_id AS project_id,
-                  jsonb_build_object(
-                    'resource', 'Telemetry Fact',
-                    'name_or_id', metric || ' ' || bucket::text,
-                    'project', project_id,
-                    'repo', repo_name,
-                    'tool_or_runtime', 'telemetry',
-                    'status', 'aggregate',
-                    'started_or_created_at', bucket,
-                    'finished_or_last_event_at', bucket + interval '1 hour',
-                    'bucket', bucket,
-                    'metric', metric,
-                    'value', SUM(value)
-                  ) AS row_values
-                FROM scoped
-                GROUP BY project_id, bucket, repo_name, metric
-            """
-            return sql, [project_id]
-        sql = """
-            WITH scoped AS (
-              SELECT
-                date_trunc('hour', fe.occurred_at) AS bucket,
-                fe.repo_name,
-                m.metric,
-                m.value
-              FROM telemetry_fact_events fe
-              CROSS JOIN LATERAL (
-                VALUES
-                  ('events', 1::numeric),
-                  ('input_tokens', COALESCE(fe.input_tokens, 0)::numeric),
-                  ('output_tokens', COALESCE(fe.output_tokens, 0)::numeric),
-                  ('cache_read_tokens', COALESCE(fe.cache_read_tokens, 0)::numeric),
-                  ('cache_create_tokens', COALESCE(fe.cache_create_tokens, 0)::numeric),
-                  ('tool_calls',
-                    CASE WHEN fe.tool_name_canonical IS NULL THEN 0 ELSE 1 END::numeric),
-                  ('tool_errors',
-                    CASE WHEN fe.error_type = 'tool_error' THEN 1 ELSE 0 END::numeric),
-                  ('errors',
-                    CASE WHEN fe.error_type IS NULL THEN 0 ELSE 1 END::numeric),
-                  ('skill_invocations',
-                    CASE WHEN fe.skill_name IS NULL THEN 0 ELSE 1 END::numeric)
-              ) AS m(metric, value)
-              WHERE fe.user_id = %s AND m.value <> 0
-            )
-            SELECT
-              'telemetry_fact' AS resource_family,
-              concat(
-                'hour:', bucket::text, ':', metric, ':',
-                COALESCE(repo_name, '__none__')
-              ) AS resource_id,
-              NULL::text AS project_id,
-              jsonb_build_object(
-                'resource', 'Telemetry Fact',
-                'name_or_id', metric || ' ' || bucket::text,
-                'project', NULL,
-                'repo', repo_name,
-                'tool_or_runtime', 'telemetry',
-                'status', 'aggregate',
-                'started_or_created_at', bucket,
-                'finished_or_last_event_at', bucket + interval '1 hour',
-                'bucket', bucket,
-                'metric', metric,
-                'value', SUM(value)
-              ) AS row_values
-            FROM scoped
-            GROUP BY bucket, repo_name, metric
-        """
-        return sql, [user_id]
-
 
 def new_saved_view_id() -> str:
     """Return a UUID string for tests and clients that need optimistic ids."""
@@ -1890,6 +2021,282 @@ def _normalize_row(row: dict[str, Any]) -> dict[str, Any]:
         "project_id": row.get("project_id"),
         "values": values,
     }
+
+
+def _fenced(sql: str) -> str:
+    """A telemetry fragment the view's own filter cannot be pushed into.
+
+    The planner prices ``row_values->>'x'`` (a ``jsonb_build_object`` over the
+    whole row) as cheap and would evaluate a pushed-down view filter before
+    the fragment's scope and lineage column predicates, i.e. on every one of
+    the owner's sessions. ``OFFSET 0`` keeps the column predicates first (the
+    orphans view of a 810k-session owner: 3.8 s to under 0.4 s per query); it
+    streams, unlike a ``MATERIALIZED`` CTE.
+    """
+    return f"(SELECT * FROM ({sql}) AS scoped_rows OFFSET 0)"
+
+
+def _top_conjuncts(filters: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """The leaves every row of the view must satisfy (root leaf or top-level AND)."""
+    node = filters or {}
+    if not node:
+        return []
+    if isinstance(node.get("and"), list):
+        return [leaf for leaf in node["and"] if isinstance(leaf, dict) and "field" in leaf]
+    if "or" in node:
+        return []
+    return [node] if "field" in node else []
+
+
+def _pinned_text(leaf: dict[str, Any]) -> str | None:
+    """The one text value an ``eq`` / single-value ``in`` leaf pins, else ``None``."""
+    op, value = leaf.get("op"), leaf.get("value")
+    if op == "eq" and isinstance(value, str):
+        return value
+    if op == "in" and isinstance(value, list) and len(value) == 1 and isinstance(value[0], str):
+        return value[0]
+    return None
+
+
+#: The end of the link-materialization statement: upsert the matches (a row
+#: already holding the same values is not rewritten) and return what changed.
+_LINK_UPSERT_TAIL = """
+            inserted AS (
+              INSERT INTO database_resource_project_links AS links
+                (resource_family, resource_id, project_id, resolution_source, repo_full_name)
+              SELECT
+                'telemetry_session',
+                resource_id,
+                project_id,
+                'code_telemetry_repo_match',
+                display_repo_full_name
+              FROM matched
+              ON CONFLICT (resource_family, resource_id, project_id) DO UPDATE SET
+                resolution_source = EXCLUDED.resolution_source,
+                repo_full_name = EXCLUDED.repo_full_name
+              WHERE (links.resolution_source, links.repo_full_name)
+                IS DISTINCT FROM (EXCLUDED.resolution_source, EXCLUDED.repo_full_name)
+              RETURNING *
+            )
+            SELECT * FROM inserted
+"""
+#: Its dry-run twin: the rows the upsert would write, nothing written.
+_LINK_DRY_RUN_TAIL = """
+            would_write AS (
+              SELECT
+                'telemetry_session' AS resource_family,
+                m.resource_id,
+                m.project_id,
+                'code_telemetry_repo_match' AS resolution_source,
+                m.display_repo_full_name AS repo_full_name
+              FROM matched m
+              LEFT JOIN database_resource_project_links links
+                ON links.resource_family = 'telemetry_session'
+               AND links.resource_id = m.resource_id
+               AND links.project_id = m.project_id
+              WHERE links.resource_id IS NULL
+                 OR (links.resolution_source, links.repo_full_name)
+                    IS DISTINCT FROM ('code_telemetry_repo_match', m.display_repo_full_name)
+            )
+            SELECT * FROM would_write
+"""
+
+
+def _lineage_mode(filters: dict[str, Any] | None) -> LineageMode:
+    """Which top-level sessions a view's ``telemetry_session`` fragment admits.
+
+    Roots unless the filter names ``lineage`` / ``orphan_reason``. When a
+    top-level conjunct pins the lineage (``lineage = orphan``, ``lineage in
+    [orphan]``, any non-empty ``orphan_reason``), the fragment is narrowed to
+    exactly the rows that conjunct can match, by column predicates the planner
+    applies before building ``row_values``. That is a pure optimization: the
+    view's own filter still runs on top and gives the same rows.
+    """
+    if not filter_references(filters, _LINEAGE_FILTER_SLUGS):
+        return LINEAGE_ROOTS
+    for leaf in _top_conjuncts(filters):
+        field_slug, pinned = leaf.get("field"), _pinned_text(leaf)
+        if field_slug == "lineage" and pinned in ("root", "orphan"):
+            return LINEAGE_ROOTS if pinned == "root" else LINEAGE_ORPHANS
+        if field_slug == "orphan_reason" and (leaf.get("op") == "is_not_empty" or pinned):
+            return LINEAGE_ORPHANS
+    return LINEAGE_TOP_LEVEL
+
+
+def _filter_time(value: Any) -> tuple[datetime, datetime] | None:
+    """A filter timestamp as ``(earliest, latest)`` Postgres could read it as.
+
+    A zone-less value is read in the session time zone, so it spans the
+    earliest to the latest zone; an explicit offset is exact. Values the
+    field catalog would reject (``epoch``, ``today``) never get here.
+    """
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        utc = parsed.replace(tzinfo=UTC)
+        return utc - timedelta(hours=14), utc + timedelta(hours=14)
+    return parsed, parsed
+
+
+def _telemetry_bounds(
+    filters: dict[str, Any] | None,
+    families: list[str],
+    *,
+    now: datetime,
+) -> tuple[TelemetryBounds, str | None]:
+    """Bounds for the event and fact fragments, and the notice of a default window.
+
+    Event and fact rows are unbounded streams, so a view of them is bounded
+    on indexed columns before any ``row_values`` is built, from the filter's
+    top-level conjuncts (each pushed down as a superset of what it admits):
+
+    * a pinned session (``session_id`` eq / in) bounds it outright;
+    * date conjuncts on Occurred, Bucket, Started or Created and Finished or
+      Last Event: after / on or after set the lower bound, before / on or
+      before the upper, equality both;
+    * with no lower bound, the window is :data:`DEFAULT_TELEMETRY_WINDOW`
+      ending at the upper bound (or now), and the notice names it.
+    """
+    if not _EVENT_STREAM_FAMILIES & set(families):
+        return TelemetryBounds(), None
+    root_ids: list[str] | None = None
+    since: datetime | None = None
+    until: datetime | None = None
+    for leaf in _top_conjuncts(filters):
+        field_slug, op, value = leaf.get("field"), leaf.get("op"), leaf.get("value")
+        if field_slug == "session_id":
+            pinned: list[str] | None = None
+            if op == "eq" and isinstance(value, str):
+                pinned = [value]
+            elif op == "in" and isinstance(value, list):
+                pinned = [item for item in value if isinstance(item, str)]
+            if pinned is not None:
+                ids = valid_uuids(pinned)
+                root_ids = ids if root_ids is None else [i for i in root_ids if i in ids]
+            continue
+        if field_slug not in _TIME_BOUND_SLUGS:
+            continue
+        stamp = _filter_time(value)
+        if stamp is None:
+            continue
+        earliest, latest = stamp
+        if op in _TIME_LOWER_BOUND_OPS or op == "eq":
+            since = earliest if since is None else max(since, earliest)
+        if op in _TIME_UPPER_BOUND_OPS or op == "eq":
+            until = latest if until is None else min(until, latest)
+    if root_ids is not None:
+        return TelemetryBounds(since=since, until=until, root_ids=root_ids), None
+    if since is not None:
+        return TelemetryBounds(since=since, until=until), None
+    end = until or now
+    days = DEFAULT_TELEMETRY_WINDOW.days
+    ending = f"ending {end:%Y-%m-%d %H:%M} UTC" if until is not None else "up to now"
+    notice = (
+        f"Telemetry events and facts show the {days} days {ending} "
+        f"(from {end - DEFAULT_TELEMETRY_WINDOW:%Y-%m-%d %H:%M} UTC); add an after date "
+        "or a session to the filter to see others."
+    )
+    return TelemetryBounds(since=end - DEFAULT_TELEMETRY_WINDOW, until=until), notice
+
+
+def _notices(*, window_notice: str | None, scope: TelemetryScope | None) -> list[str]:
+    """What the response leaves out by design, for the surface to say."""
+    notices: list[str] = []
+    if window_notice:
+        notices.append(window_notice)
+    if scope is not None and scope.truncated:
+        notices.append(
+            f"This project links more than {PROJECT_LINKED_SESSION_CAP:,} telemetry sessions; "
+            "the view reads the most recently linked ones."
+        )
+    return notices
+
+
+_PARTIAL_NOTICE = "Telemetry rows are unavailable right now; showing the other rows only."
+#: Marks a telemetry query that failed for a reason other than the request.
+_UNAVAILABLE = object()
+#: Telemetry failures that degrade a view to its other rows instead of failing
+#: it: the telemetry DB down, unreachable or erroring. A request error (a bad
+#: filter or cursor value) or a timeout is never swallowed.
+_TELEMETRY_FAILURES = TELEMETRY_FAILURES
+
+
+async def _tolerant(coro: Awaitable[Any]) -> Any:
+    """``coro``'s result, or :data:`_UNAVAILABLE` when the telemetry DB failed."""
+    try:
+        return await coro
+    except (FieldValidationError, DatabaseViewTimeoutError, asyncpg.exceptions.DataError):
+        raise
+    except _TELEMETRY_FAILURES:
+        logger.warning("database_views.telemetry_partition_failed", exc_info=True)
+        return _UNAVAILABLE
+
+
+async def _gather_or_cancel(*aws: Awaitable[Any]) -> list[Any]:
+    """``asyncio.gather`` that cancels the others when one fails.
+
+    A failing query on one database must not leave its sibling running on the
+    other (asyncpg cancels the server-side statement on task cancellation).
+    """
+    tasks = [asyncio.ensure_future(aw) for aw in aws]
+    try:
+        return list(await asyncio.gather(*tasks))
+    except BaseException:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
+
+
+def _row_order(keys: list[SortKey]) -> Callable[[dict[str, Any], dict[str, Any]], int]:
+    """Comparator twin of ``order_by_for_keys`` over the ``_sort_<n>`` columns.
+
+    Each partition's page arrives in exactly this order, with the typed values
+    Postgres sorted on (``datetime`` / ``Decimal`` / ``bool``, text under the
+    "C" collation, which is ``str``'s code-point order), so the merge needs no
+    re-parsing and agrees with every database on every tie: NULLS LAST at each
+    level, then ``resource_family``, then ``resource_id``.
+    """
+
+    def compare(a: dict[str, Any], b: dict[str, Any]) -> int:
+        for index, key in enumerate(keys):
+            left, right = a.get(f"_sort_{index}"), b.get(f"_sort_{index}")
+            if left is None and right is None:
+                continue
+            if left is None:
+                return 1
+            if right is None:
+                return -1
+            if left == right:
+                continue
+            result = -1 if left < right else 1
+            return -result if key.direction == "desc" else result
+        tie_a = (str(a.get("resource_family")), str(a.get("resource_id")))
+        tie_b = (str(b.get("resource_family")), str(b.get("resource_id")))
+        return (tie_a > tie_b) - (tie_a < tie_b)
+
+    return compare
+
+
+def _merge_groups(
+    field_slug: Any,
+    partition_groups: list[list[dict[str, Any]]],
+) -> list[dict[str, Any]]:
+    """Sum per-partition group counts by value (first-seen order)."""
+    if not field_slug:
+        return []
+    counts: dict[str, int] = {}
+    for groups in partition_groups:
+        for group in groups:
+            value = str(group.get("value") or "")
+            counts[value] = counts.get(value, 0) + int(group.get("count") or 0)
+    return [
+        {"field": field_slug, "value": value, "count": count} for value, count in counts.items()
+    ]
 
 
 def _matches_filter(filter_tree: dict[str, Any], values: dict[str, Any]) -> bool:
@@ -1998,11 +2405,16 @@ def _faceted_slugs(catalog: dict[str, FieldDefinition]) -> set[str]:
     ``evidence_links`` / ``screenshots`` (artifact_list), URLs, and computed
     durations/numbers. Those still support ``contains`` / ``is_empty`` filtering
     via the query compiler — they are simply never enumerated as facet buckets.
+    So are the text fields whose values are (nearly) unique per row
+    (:data:`_UNFACETED_SLUGS`): a bucket per row costs a sort of every
+    candidate and offers nothing to pick from.
     """
     return {
         slug
         for slug, field_def in catalog.items()
-        if field_def.filter_ops and field_def.value_type in _FACETED_VALUE_TYPES
+        if field_def.filter_ops
+        and field_def.value_type in _FACETED_VALUE_TYPES
+        and slug not in _UNFACETED_SLUGS
     }
 
 

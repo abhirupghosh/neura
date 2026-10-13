@@ -170,6 +170,20 @@ export interface DatabaseRowsResponse {
   annotation_fields?: DatabaseAnnotationField[];
   facets?: DatabaseFacets;
   view?: DatabaseSavedView;
+  /**
+   * Keyset position after the last row, when more rows follow. Pass it back as
+   * `cursor` (same view, same sort) for the next page. A cursor page carries
+   * `rows` and `total` only: `groups` and `facets` came with the first page.
+   */
+  next_cursor?: string | null;
+  /**
+   * What the response leaves out by design: telemetry events/facts limited to a
+   * default window, a project past its linked-session cap, or telemetry rows
+   * missing because the telemetry database is unavailable (`partial`).
+   */
+  notices?: string[];
+  /** Telemetry rows are missing (the telemetry database failed); no `next_cursor`. */
+  partial?: boolean;
 }
 
 export interface DatabaseFieldCatalogResponse {
@@ -197,6 +211,14 @@ export interface DatabaseRowEvidence {
   actions?: Record<string, unknown>[];
   /** The owning browser_tests definition for a browser_run. */
   test?: Record<string, unknown> | null;
+  /** telemetry_session: agent runs it launched, each reached from its page. */
+  child_runs?: number;
+  /** telemetry_session: where it sits in its spawn tree. */
+  lineage?: "root" | "orphan" | "child";
+  /** telemetry_session orphan: why no parent page can host it. */
+  orphan_reason?: "parent_not_captured" | "automated" | null;
+  /** telemetry_event: the session whose page shows the event (its family root). */
+  root_session_id?: string | null;
 }
 
 const STATIC_SWR_OPTS: SWRConfiguration = {
@@ -291,8 +313,13 @@ export function useSavedDatabaseViewRows(
 export async function getSavedDatabaseViewRows(
   savedViewId: string,
   limit = 100,
+  cursor?: string | null,
 ): Promise<DatabaseRowsResponse> {
-  return fetchJson<DatabaseRowsResponse>(`/api/database-views/${savedViewId}/rows?limit=${limit}`);
+  const params = new URLSearchParams({ limit: String(limit) });
+  if (cursor) params.set("cursor", cursor);
+  return fetchJson<DatabaseRowsResponse>(
+    `/api/database-views/${savedViewId}/rows?${params.toString()}`,
+  );
 }
 
 export async function createPersonalDatabaseView(
@@ -327,6 +354,7 @@ export async function queryDatabaseRows(payload: {
   display?: DatabaseViewDisplayConfig;
   project_id?: string | null;
   limit?: number;
+  cursor?: string | null;
 }): Promise<DatabaseRowsResponse> {
   return sendJson<DatabaseRowsResponse>("/api/database-rows/query", "POST", payload);
 }

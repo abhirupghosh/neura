@@ -517,8 +517,12 @@ def create_app_context(settings: Settings) -> AppContext:
 
             # Neura database views (project 019) — saved-view persistence,
             # personal overrides, project link materialization, and annotation
-            # sidecars over telemetry/harness execution records.
-            database_view_repo = DatabaseViewRepository(db_pool)
+            # sidecars over telemetry/harness execution records. Two pools:
+            # views, links and harness families on the main DB; the telemetry
+            # families on the telemetry DB (None when TELEMETRY_DATABASE_URL is
+            # unset: those families then list nothing, never the stale main-DB
+            # copies). Pinned by tests/test_telemetry_main_db_guard.py.
+            database_view_repo = DatabaseViewRepository(db_pool, telemetry_db=telemetry_db_pool)
 
             # Website inquiries (project 030, ADR-0028) — marketing-form
             # leads. Main app DB, NOT the telemetry pool: this is the

@@ -630,3 +630,192 @@ describe("DatabaseViewSurface", () => {
     );
   });
 });
+
+describe("DatabaseViewSurface paging", () => {
+  const PAGE_ONE: DatabaseRowsResponse = { ...ROWS, total: 2, next_cursor: "cursor-1" };
+  const PAGE_TWO: DatabaseRowsResponse = {
+    ...ROWS,
+    rows: [
+      {
+        id: "code_session:cs2",
+        resource_family: "code_session",
+        resource_id: "cs2",
+        project_id: "p1",
+        values: { resource: "Code Session", name_or_id: "cs2", status: "failed" },
+      },
+    ],
+    total: 2,
+    groups: [],
+    facets: {},
+    next_cursor: null,
+  };
+
+  it("appends the next page of a transient view by cursor", async () => {
+    api.queryDatabaseRows.mockResolvedValueOnce(PAGE_ONE).mockResolvedValueOnce(PAGE_TWO);
+
+    await mount(
+      <DatabaseViewSurface resourceFamilies={["code_session", "browser_run"]} projectId="p1" />,
+    );
+    expect(document.body.querySelector('[data-testid="database-load-more"]')?.textContent).toContain(
+      "1 of 2 rows",
+    );
+
+    clickButton("Load more");
+    await flush();
+
+    expect(api.queryDatabaseRows).toHaveBeenLastCalledWith(
+      expect.objectContaining({ cursor: "cursor-1", limit: 100 }),
+    );
+    expect(container.textContent).toContain("cs1");
+    expect(container.textContent).toContain("cs2");
+    // The last page has no cursor: the control goes away.
+    expect(document.body.querySelector('[data-testid="database-load-more"]')).toBeNull();
+  });
+
+  it("pages a saved view through the saved-view rows endpoint", async () => {
+    api.useProjectDatabaseViews.mockReturnValue({
+      data: { views: [PROJECT_VIEW] },
+      isLoading: false,
+      mutate: projectMutate,
+    });
+    api.getSavedDatabaseViewRows.mockResolvedValueOnce(PAGE_ONE).mockResolvedValueOnce(PAGE_TWO);
+
+    await mount(
+      <DatabaseViewSurface resourceFamilies={["code_session", "browser_run"]} projectId="p1" />,
+    );
+    clickButton("Load more");
+    await flush();
+
+    expect(api.getSavedDatabaseViewRows).toHaveBeenLastCalledWith("project-view", 100, "cursor-1");
+    expect(container.textContent).toContain("cs2");
+  });
+
+  it("drops a page that lands after the view was reloaded", async () => {
+    let resolveMore: (value: DatabaseRowsResponse) => void = () => {};
+    api.queryDatabaseRows
+      .mockResolvedValueOnce(PAGE_ONE)
+      .mockImplementationOnce(
+        () =>
+          new Promise<DatabaseRowsResponse>((resolve) => {
+            resolveMore = resolve;
+          }),
+      )
+      .mockResolvedValue({ ...ROWS, total: 1, next_cursor: null });
+
+    await mount(
+      <DatabaseViewSurface resourceFamilies={["code_session", "browser_run"]} projectId="p1" />,
+    );
+    clickButton("Load more");
+    // A config change reloads the first page while the next page is in flight.
+    clickButton("Filters");
+    clickButton("Add filter Status");
+    await flush();
+    await act(async () => {
+      resolveMore(PAGE_TWO);
+      await Promise.resolve();
+    });
+    await flush();
+
+    expect(container.textContent).not.toContain("cs2");
+  });
+});
+
+describe("DatabaseViewSurface reload races and notices", () => {
+  const FIRST: DatabaseRowsResponse = { ...ROWS, total: 2, next_cursor: "same-cursor" };
+  const STALE_PAGE: DatabaseRowsResponse = {
+    ...ROWS,
+    rows: [
+      {
+        id: "code_session:stale",
+        resource_family: "code_session",
+        resource_id: "stale",
+        project_id: "p1",
+        values: { resource: "Code Session", name_or_id: "stale-row", status: "failed" },
+      },
+    ],
+    next_cursor: null,
+  };
+
+  it("drops a Load more page when the view reloaded to the same cursor", async () => {
+    let resolveMore: (value: DatabaseRowsResponse) => void = () => {};
+    api.queryDatabaseRows
+      .mockResolvedValueOnce(FIRST)
+      .mockImplementationOnce(
+        () =>
+          new Promise<DatabaseRowsResponse>((resolve) => {
+            resolveMore = resolve;
+          }),
+      )
+      // The reloaded first page ends at the very same cursor.
+      .mockResolvedValue(FIRST);
+
+    await mount(
+      <DatabaseViewSurface resourceFamilies={["code_session", "browser_run"]} projectId="p1" />,
+    );
+    clickButton("Load more");
+    clickButton("Filters");
+    clickButton("Add filter Status");
+    await flush();
+    await act(async () => {
+      resolveMore(STALE_PAGE);
+      await Promise.resolve();
+    });
+    await flush();
+
+    expect(container.textContent).not.toContain("stale-row");
+  });
+
+  it("shows what the server left out", async () => {
+    api.queryDatabaseRows.mockResolvedValue({
+      ...ROWS,
+      partial: true,
+      notices: ["Telemetry rows are unavailable right now; showing the other rows only."],
+    });
+
+    await mount(
+      <DatabaseViewSurface resourceFamilies={["telemetry_session", "browser_run"]} projectId="p1" />,
+    );
+
+    expect(document.body.querySelector('[data-testid="database-notices"]')?.textContent).toContain(
+      "Telemetry rows are unavailable",
+    );
+  });
+});
+
+describe("DatabaseViewSurface Load more notices", () => {
+  it("keeps the first page's notices and adds a later page's partial notice", async () => {
+    api.queryDatabaseRows
+      .mockResolvedValueOnce({
+        ...ROWS,
+        total: 2,
+        next_cursor: "c1",
+        notices: ["Telemetry events and facts show the 7 days up to now."],
+      })
+      .mockResolvedValueOnce({
+        ...ROWS,
+        rows: [
+          {
+            id: "code_session:cs9",
+            resource_family: "code_session",
+            resource_id: "cs9",
+            project_id: "p1",
+            values: { resource: "Code Session", name_or_id: "cs9", status: "failed" },
+          },
+        ],
+        next_cursor: null,
+        partial: true,
+        notices: ["Telemetry rows are unavailable right now; showing the other rows only."],
+      });
+
+    await mount(
+      <DatabaseViewSurface resourceFamilies={["code_session", "browser_run"]} projectId="p1" />,
+    );
+    clickButton("Load more");
+    await flush();
+
+    const notices = document.body.querySelector('[data-testid="database-notices"]')?.textContent;
+    expect(notices).toContain("7 days up to now");
+    expect(notices).toContain("Telemetry rows are unavailable");
+    expect(container.textContent).toContain("cs9");
+  });
+});

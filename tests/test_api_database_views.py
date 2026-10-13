@@ -682,3 +682,81 @@ def test_project_annotation_value_checks_project_scoped_target() -> None:
         "value": "ship",
         "updated_by_user_id": "u1",
     }
+
+
+def test_rows_endpoints_pass_the_cursor_through() -> None:
+    client, repo = _client()
+
+    saved = client.get("/api/database-views/personal-view/rows", params={"cursor": "abc"})
+    transient = client.post(
+        "/api/database-rows/query",
+        json={"resource_families": ["code_session"], "cursor": "def"},
+    )
+
+    assert saved.status_code == 200 and transient.status_code == 200
+    assert [call.get("cursor") for call in repo.row_calls[-2:]] == ["abc", "def"]
+
+
+def test_saved_view_rows_map_a_bad_cursor_to_422() -> None:
+    from neura.database_views.field_catalog import FieldValidationError
+
+    class BadCursorRepo(FakeDatabaseViewRepo):
+        async def list_execution_rows(self, **kwargs: Any) -> dict[str, Any]:
+            raise FieldValidationError("Invalid cursor")
+
+    client, _repo = _client(repo=BadCursorRepo())
+
+    response = client.get("/api/database-views/personal-view/rows", params={"cursor": "zz"})
+
+    assert response.status_code == 422
+    assert "Invalid cursor" in response.text
+
+
+def test_a_view_that_times_out_is_a_503_with_a_hint() -> None:
+    from neura.db.repositories.database_views_telemetry import DatabaseViewTimeoutError
+
+    class SlowRepo(FakeDatabaseViewRepo):
+        async def list_execution_rows(self, **kwargs: Any) -> dict[str, Any]:
+            raise DatabaseViewTimeoutError("slow")
+
+    client, _repo = _client(repo=SlowRepo())
+
+    saved = client.get("/api/database-views/personal-view/rows")
+    transient = client.post(
+        "/api/database-rows/query", json={"resource_families": ["telemetry_event"]}
+    )
+
+    assert saved.status_code == transient.status_code == 503
+    assert "narrow it with a filter" in saved.text
+
+
+def test_annotation_value_is_stored_under_the_canonical_row_id() -> None:
+    class CanonicalRepo(FakeDatabaseViewRepo):
+        async def get_execution_row_evidence(self, **kwargs: Any) -> dict[str, Any] | None:
+            evidence = await super().get_execution_row_evidence(**kwargs)
+            return {**evidence, "resource_id": "cs1-canonical"} if evidence else None
+
+    client, repo = _client(repo=CanonicalRepo())
+
+    response = client.put(
+        "/api/database-annotation-values/field-project",
+        json={"resource_family": "code_session", "resource_id": "CS1", "value": "ship"},
+    )
+
+    assert response.status_code == 200
+    assert repo.annotation_value_writes[-1]["resource_id"] == "cs1-canonical"
+
+
+def test_evidence_on_an_unreachable_telemetry_db_is_a_503() -> None:
+    from neura.db.repositories.database_views_telemetry import DatabaseViewUnavailableError
+
+    class DownRepo(FakeDatabaseViewRepo):
+        async def get_execution_row_evidence(self, **kwargs: Any) -> dict[str, Any] | None:
+            raise DatabaseViewUnavailableError("down")
+
+    client, _repo = _client(repo=DownRepo())
+
+    response = client.get("/api/database-rows/telemetry_session/abc/evidence")
+
+    assert response.status_code == 503
+    assert "unavailable" in response.text

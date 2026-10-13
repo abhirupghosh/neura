@@ -1243,3 +1243,109 @@ describe("RowEvidence drawer surface", () => {
     expect(panel!.textContent).toContain("No evidence");
   });
 });
+
+describe("telemetry session evidence and paging", () => {
+  const TELEMETRY_ROW: DatabaseRow = {
+    id: "telemetry_session:ts-1",
+    resource_family: "telemetry_session",
+    resource_id: "ts-1",
+    project_id: null,
+    values: { resource: "Telemetry Session", name_or_id: "abc", status: "active", child_runs: 3 },
+  };
+  const TELEMETRY_VIEW: DatabaseSavedView = {
+    ...VIEWS[0],
+    id: "telemetry-view",
+    resource_families: ["telemetry_session"],
+  };
+
+  it("links a session to its transcript page, where its child runs live", async () => {
+    await mount(
+      <DatabaseViewTable
+        resourceFamilies={["telemetry_session"]}
+        fieldCatalog={FIELDS}
+        rows={[TELEMETRY_ROW]}
+        savedViews={[TELEMETRY_VIEW]}
+        activeViewId="telemetry-view"
+        evidenceByRowId={{
+          "telemetry_session:ts-1": {
+            resource_family: "telemetry_session",
+            resource_id: "ts-1",
+            row: { status: "active" },
+            events: [],
+            child_runs: 3,
+            lineage: "root",
+          },
+        }}
+      />,
+    );
+
+    clickButton("Open row detail");
+    const link = drawer()!.querySelector('a[href="/transcripts/ts-1"]');
+    expect(link).not.toBeNull();
+    expect(link!.textContent).toContain("Open transcript");
+    expect(link!.textContent).toContain("3 child runs");
+    expect(drawer()!.textContent).not.toContain("No captured parent");
+  });
+
+  it("marks an orphan session", async () => {
+    await mount(
+      <DatabaseViewTable
+        resourceFamilies={["telemetry_session"]}
+        fieldCatalog={FIELDS}
+        rows={[TELEMETRY_ROW]}
+        savedViews={[TELEMETRY_VIEW]}
+        activeViewId="telemetry-view"
+        evidenceByRowId={{
+          "telemetry_session:ts-1": {
+            resource_family: "telemetry_session",
+            resource_id: "ts-1",
+            row: {},
+            events: [],
+            child_runs: 0,
+            lineage: "orphan",
+            orphan_reason: "automated",
+          },
+        }}
+      />,
+    );
+
+    clickButton("Open row detail");
+    expect(drawer()!.textContent).toContain("No captured parent");
+    expect(drawer()!.textContent).not.toContain("child run");
+  });
+
+  it("offers Load more only while the server reports more rows", async () => {
+    const onLoadMore = vi.fn();
+    await mount(
+      <DatabaseViewTable
+        resourceFamilies={["code_session"]}
+        fieldCatalog={FIELDS}
+        rows={[ROW]}
+        total={250}
+        savedViews={[CODE_VIEW]}
+        activeViewId="code-view"
+        hasMore
+        onLoadMore={onLoadMore}
+      />,
+    );
+
+    const bar = document.body.querySelector('[data-testid="database-load-more"]');
+    expect(bar?.textContent).toContain("1 of 250 rows");
+    clickButton("Load more");
+    expect(onLoadMore).toHaveBeenCalledTimes(1);
+
+    await mount(
+      <DatabaseViewTable
+        resourceFamilies={["code_session"]}
+        fieldCatalog={FIELDS}
+        rows={[ROW]}
+        total={1}
+        savedViews={[CODE_VIEW]}
+        activeViewId="code-view"
+        hasMore={false}
+        onLoadMore={onLoadMore}
+      />,
+    );
+    expect(document.body.querySelector('[data-testid="database-load-more"]')).toBeNull();
+  });
+});

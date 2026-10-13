@@ -108,6 +108,11 @@ export function DatabaseViewSurface({
   }>({ byRowId: EMPTY_EVIDENCE_BY_ROW_ID, loadingRowId: null });
   const rows = rowsState.data;
   const loadingRows = rowsState.isLoading;
+  const [loadingMore, setLoadingMore] = React.useState(false);
+  // Bumped whenever a first page is requested: a "Load more" page taken from an
+  // older first page is dropped even if the new first page ends at the same
+  // cursor (a filter that did not change the first rows).
+  const pageGeneration = React.useRef(0);
 
   const savedViews = React.useMemo(
     () => [
@@ -159,6 +164,7 @@ export function DatabaseViewSurface({
     const savedViewId = activeViewId;
     let cancelled = false;
     async function loadRows() {
+      pageGeneration.current += 1;
       setRowsState((current) => ({ ...current, isLoading: true }));
       try {
         const result = await getSavedDatabaseViewRows(savedViewId, limit);
@@ -183,6 +189,7 @@ export function DatabaseViewSurface({
     if (activeViewId) return;
     let cancelled = false;
     async function loadRows() {
+      pageGeneration.current += 1;
       setRowsState((current) => ({ ...current, isLoading: true }));
       try {
         const result = await queryDatabaseRows({
@@ -216,6 +223,7 @@ export function DatabaseViewSurface({
   }
 
   async function handleConfigChange(nextConfig: DatabaseViewConfig) {
+    pageGeneration.current += 1;
     setDraftConfig({ key: activeConfigKey, value: nextConfig });
     if (!activeViewId) return;
     await upsertDatabaseViewOverride(activeViewId, nextConfig);
@@ -297,6 +305,7 @@ export function DatabaseViewSurface({
   }
 
   async function handleResetOverride(view: DatabaseSavedView) {
+    pageGeneration.current += 1;
     await deleteDatabaseViewOverride(view.id);
     setDraftConfig((current) => (current?.key === view.id ? null : current));
     const result = await getSavedDatabaseViewRows(view.id, limit);
@@ -309,6 +318,7 @@ export function DatabaseViewSurface({
    * each edit, so saving simply re-confirms the override and clears the draft.
    */
   async function handleSaveEdits() {
+    pageGeneration.current += 1;
     if (!activeViewId || !savedBaseView) return;
     if (savedBaseView.scope === "personal") {
       const updated = await patchDatabaseView(activeViewId, {
@@ -331,10 +341,60 @@ export function DatabaseViewSurface({
 
   /** Discard local edits and snap back to the persisted baseline. */
   async function handleResetEdits() {
+    pageGeneration.current += 1;
     if (!activeViewId) return;
     setDraftConfig(null);
     const result = await getSavedDatabaseViewRows(activeViewId, limit);
     setRowsState((current) => ({ ...current, data: result }));
+  }
+
+  /**
+   * Append the next page of the view the rows came from. The server pages by
+   * keyset cursor across every family (and both databases), so pages never
+   * overlap or skip; a page that lands after the view was reloaded (its cursor
+   * is no longer the current one) is dropped.
+   */
+  async function handleLoadMore() {
+    const cursor = rows.next_cursor;
+    if (!cursor || loadingMore) return;
+    const generation = pageGeneration.current;
+    setLoadingMore(true);
+    try {
+      const next = activeViewId
+        ? await getSavedDatabaseViewRows(activeViewId, limit, cursor)
+        : await queryDatabaseRows({
+            resource_families: resourceFamilies,
+            project_id: projectId,
+            filters: config.filters,
+            sorts: config.sorts,
+            grouping: config.grouping,
+            display: config.display,
+            limit,
+            cursor,
+          });
+      if (pageGeneration.current !== generation) return;
+      setRowsState((current) => {
+        if (current.data.next_cursor !== cursor) return current;
+        const seen = new Set(current.data.rows.map((row) => row.id));
+        return {
+          ...current,
+          data: {
+            ...current.data,
+            rows: [...current.data.rows, ...next.rows.filter((row) => !seen.has(row.id))],
+            total: next.total ?? current.data.total,
+            next_cursor: next.next_cursor ?? null,
+            // A later page can be partial (the telemetry database went away)
+            // or carry its own notice; keep what the first page said too.
+            partial: Boolean(current.data.partial || next.partial),
+            notices: Array.from(
+              new Set([...(current.data.notices ?? []), ...(next.notices ?? [])]),
+            ),
+          },
+        };
+      });
+    } finally {
+      setLoadingMore(false);
+    }
   }
 
   async function handleRowEvidenceLoad(row: DatabaseRow) {
@@ -388,6 +448,7 @@ export function DatabaseViewSurface({
     rows.field_catalog.length > 0 ? rows.field_catalog : (catalog.data?.fields ?? []);
 
   async function handleCreateAnnotationField(field: DatabaseAnnotationFieldDraft) {
+    pageGeneration.current += 1;
     const scope = field.scope === "project" && activeView?.project_id ? "project" : "personal";
     const created = await createDatabaseAnnotationField({
       scope,
@@ -473,6 +534,10 @@ export function DatabaseViewSurface({
       onCreateAnnotationField={handleCreateAnnotationField}
       onRowEvidenceLoad={handleRowEvidenceLoad}
       onAnnotationValueChange={handleAnnotationValueChange}
+      notices={rows.notices}
+      hasMore={Boolean(rows.next_cursor)}
+      isLoadingMore={loadingMore}
+      onLoadMore={handleLoadMore}
     />
   );
 }

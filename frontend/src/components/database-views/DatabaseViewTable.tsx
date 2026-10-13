@@ -140,6 +140,13 @@ export interface DatabaseViewTableProps {
     field: DatabaseFieldDefinition,
     value: unknown,
   ) => Promise<void> | void;
+  /** What the server left out by design (a default window, a partial result). */
+  notices?: string[];
+  /** More rows follow the loaded ones (the server returned a `next_cursor`). */
+  hasMore?: boolean;
+  isLoadingMore?: boolean;
+  /** Append the next page of the same view. */
+  onLoadMore?: () => void;
 }
 
 const EMPTY_CONFIG: DatabaseViewConfig = {
@@ -191,6 +198,10 @@ export function DatabaseViewTable({
   onCreateAnnotationField,
   onRowEvidenceLoad,
   onAnnotationValueChange,
+  notices,
+  hasMore = false,
+  isLoadingMore = false,
+  onLoadMore,
 }: DatabaseViewTableProps) {
   const activeView = savedViews.find((view) => view.id === activeViewId) ?? savedViews[0] ?? null;
   const activeConfigKey = activeView?.id ?? "__empty__";
@@ -526,6 +537,14 @@ export function DatabaseViewTable({
         />
       </div>
 
+      {notices && notices.length > 0 ? (
+        <ul className="shrink-0 space-y-0.5 text-xs text-muted-foreground" data-testid="database-notices">
+          {notices.map((notice) => (
+            <li key={notice}>{notice}</li>
+          ))}
+        </ul>
+      ) : null}
+
       <DatabaseViewBody
         layout={config.layout}
         groupField={groupField}
@@ -541,6 +560,26 @@ export function DatabaseViewTable({
         onOpenRow={openRow}
         onOpenGrouping={() => setPanel("grouping")}
       />
+
+      {hasMore && onLoadMore ? (
+        <div
+          className="flex shrink-0 items-center justify-center gap-3 py-2 text-xs text-muted-foreground"
+          data-testid="database-load-more"
+        >
+          <span className="tabular-nums">
+            {rows.length.toLocaleString()} of {formatRowCount(total ?? rows.length)}
+          </span>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={onLoadMore}
+            disabled={isLoadingMore}
+          >
+            {isLoadingMore ? "Loading…" : "Load more"}
+          </Button>
+        </div>
+      ) : null}
 
       <RowDetailDrawer
         row={selectedRow}

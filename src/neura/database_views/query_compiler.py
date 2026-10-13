@@ -18,7 +18,13 @@ the Python (annotation) path stay behaviorally identical.
 
 from __future__ import annotations
 
+import base64
+import binascii
+import hashlib
+import json
+import re
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 
 from neura.database_views.field_catalog import (
@@ -284,21 +290,41 @@ def _compile_node(
     return _leaf_clause(node, catalog, json_column)
 
 
-def compile_order_by(
+#: Text sorts compare under the "C" collation (code-point order). Rows of one
+#: view can come from two databases (the main app DB and the telemetry DB,
+#: whose default collations need not agree), and the repository merges their
+#: ordered pages in Python, where ``str`` compares by code point: "C" is the
+#: one order all three agree on, byte for byte.
+_SORT_COLLATION = ' COLLATE "C"'
+_TIEBREAKERS = (
+    f"resource_family{_SORT_COLLATION} ASC",
+    f"resource_id{_SORT_COLLATION} ASC",
+)
+
+
+@dataclass(frozen=True)
+class SortKey:
+    """One level of a compiled sort stack.
+
+    ``expr`` is the typed (and, for text, "C"-collated) SQL expression over the
+    JSON column; a page query selects it as ``_sort_<n>`` so rows from two
+    databases can be merged on the very values Postgres ordered them by.
+    """
+
+    slug: str
+    expr: str
+    direction: str
+    value_type: str
+
+
+def compile_sort_keys(
     sorts: list[dict[str, Any]] | None,
     catalog: dict[str, FieldDefinition],
     *,
     json_column: str = "row_values",
-) -> str:
-    """Compile a multi-level sort stack into an ORDER BY clause body.
-
-    Each level casts the field per its value type, sorts NULLS LAST, and honors
-    asc/desc. A deterministic ``resource_family, resource_id`` tiebreaker is
-    appended so paging is stable even when the sort keys collide.
-
-    Returns the ORDER BY body (without the ``ORDER BY`` keyword).
-    """
-    parts: list[str] = []
+) -> list[SortKey]:
+    """Validate a sort stack and compile each level to a :class:`SortKey`."""
+    keys: list[SortKey] = []
     for item in sorts or []:
         if not isinstance(item, dict):
             raise FieldValidationError("Sort item must be an object")
@@ -310,10 +336,199 @@ def compile_order_by(
         if direction not in {"asc", "desc"}:
             raise FieldValidationError("Sort direction must be 'asc' or 'desc'")
         expr = _cast_expr(json_column, slug, field_def.value_type)
-        parts.append(f"{expr} {direction.upper()} NULLS LAST")
-    parts.append("resource_family ASC")
-    parts.append("resource_id ASC")
+        if field_def.value_type not in _NUMERIC_TYPES | _DATETIME_TYPES | _BOOL_TYPES:
+            expr = f"{expr}{_SORT_COLLATION}"
+        keys.append(SortKey(slug, expr, direction, field_def.value_type))
+    return keys
+
+
+def order_by_for_keys(keys: list[SortKey]) -> str:
+    """ORDER BY body for compiled keys plus the stable family/id tiebreaker."""
+    parts = [f"{key.expr} {key.direction.upper()} NULLS LAST" for key in keys]
+    parts.extend(_TIEBREAKERS)
     return ", ".join(parts)
+
+
+def compile_order_by(
+    sorts: list[dict[str, Any]] | None,
+    catalog: dict[str, FieldDefinition],
+    *,
+    json_column: str = "row_values",
+) -> str:
+    """Compile a multi-level sort stack into an ORDER BY clause body.
+
+    Each level casts the field per its value type, sorts NULLS LAST, and honors
+    asc/desc; text levels compare under the "C" collation (see
+    ``_SORT_COLLATION``). A deterministic ``resource_family, resource_id``
+    tiebreaker is appended so paging is stable even when the sort keys collide.
+
+    Returns the ORDER BY body (without the ``ORDER BY`` keyword).
+    """
+    return order_by_for_keys(compile_sort_keys(sorts, catalog, json_column=json_column))
+
+
+def sort_key_columns(keys: list[SortKey]) -> str:
+    """``, <expr> AS _sort_0, ...``: the keys as extra page-query columns."""
+    return "".join(f", {key.expr} AS _sort_{index}" for index, key in enumerate(keys))
+
+
+def compile_after_cursor(
+    keys: list[SortKey],
+    values: list[Any],
+    resource_family: str,
+    resource_id: str,
+) -> CompiledClause:
+    """Rows strictly after a cursor position in :func:`order_by_for_keys` order.
+
+    ``values`` are the cursor row's sort-key values (``None`` for SQL NULL),
+    bound as text and cast exactly like a filter value, so a cursor can never
+    inject SQL. Every level sorts NULLS LAST, so after a non-NULL value come
+    the greater (``asc``) or lesser (``desc``) values and then the NULLs; after
+    a NULL nothing at that level. The family/id tiebreaker closes the order.
+    """
+    if len(values) != len(keys):
+        raise FieldValidationError("Cursor does not match the view's sort")
+    branches: list[str] = []
+    params: list[Any] = []
+    prefix: list[str] = []
+    prefix_params: list[Any] = []
+    for key, value in zip(keys, values, strict=True):
+        placeholder, param = _cursor_param(value, key.value_type)
+        if value is not None:
+            op = ">" if key.direction == "asc" else "<"
+            branches.append(
+                "("
+                + " AND ".join([*prefix, f"({key.expr} {op} {placeholder} OR {key.expr} IS NULL)"])
+                + ")"
+            )
+            params.extend([*prefix_params, param])
+            prefix.append(f"{key.expr} = {placeholder}")
+            prefix_params.append(param)
+        else:
+            prefix.append(f"{key.expr} IS NULL")
+    tie = (
+        f"(resource_family{_SORT_COLLATION} > %s "
+        f"OR (resource_family = %s AND resource_id{_SORT_COLLATION} > %s))"
+    )
+    branches.append("(" + " AND ".join([*prefix, tie]) + ")")
+    params.extend([*prefix_params, resource_family, resource_family, resource_id])
+    return CompiledClause("(" + " OR ".join(branches) + ")", params)
+
+
+_CURSOR_VERSION = 2
+#: Longest cursor the API accepts (``cursor`` query/body parameter).
+CURSOR_MAX_LENGTH = 4096
+# What ``_cursor_text`` emits for a timestamptz (``datetime.isoformat`` of an
+# aware value) and for a numeric (``str(Decimal)``). A cursor value is checked
+# against exactly these shapes, so nothing Postgres would refuse to cast (a
+# 500) reaches SQL; anything else is a 422.
+_CURSOR_DATETIME_RE = re.compile(
+    r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{6})?[+-]\d{2}:\d{2}(:\d{2}(\.\d{6})?)?"
+)
+_CURSOR_NUMERIC_RE = re.compile(r"-?\d{1,1000}(\.\d{1,1000})?(E[+-]\d{1,6})?")
+
+
+def _sort_signature(keys: list[SortKey]) -> str:
+    """Short digest of the sort stack a cursor was taken under."""
+    stack = json.dumps([[key.slug, key.direction] for key in keys], separators=(",", ":"))
+    return hashlib.sha256(stack.encode()).hexdigest()[:16]
+
+
+def encode_cursor(
+    keys: list[SortKey],
+    values: list[Any],
+    resource_family: str,
+    resource_id: str,
+) -> str | None:
+    """Opaque keyset cursor for the position of one row in the view's order.
+
+    Carries the row's sort-key values (as text), its family/id tiebreaker, and
+    a digest of the sort stack it was taken under, so a cursor replayed against
+    a different sort is refused rather than silently skipping or repeating
+    rows. It is a position, not a credential: the scope always comes from the
+    request. ``None`` when it would exceed :data:`CURSOR_MAX_LENGTH` (a very
+    long text sort value); the view then ends at this page.
+    """
+    payload = {
+        "v": _CURSOR_VERSION,
+        "s": _sort_signature(keys),
+        "k": [_cursor_text(value) for value in values],
+        "f": resource_family,
+        "i": resource_id,
+    }
+    raw = json.dumps(payload, separators=(",", ":")).encode()
+    token = base64.urlsafe_b64encode(raw).decode().rstrip("=")
+    return token if len(token) <= CURSOR_MAX_LENGTH else None
+
+
+def decode_cursor(token: str, keys: list[SortKey]) -> tuple[list[Any], str, str]:
+    """Validate a cursor against the view's compiled sort; ``(values, family, id)``."""
+    if not token or len(token) > CURSOR_MAX_LENGTH:
+        raise FieldValidationError("Invalid cursor")
+    try:
+        raw = base64.urlsafe_b64decode(token + "=" * (-len(token) % 4))
+        payload = json.loads(raw)
+    except (ValueError, binascii.Error) as exc:
+        raise FieldValidationError("Invalid cursor") from exc
+    if not isinstance(payload, dict) or payload.get("v") != _CURSOR_VERSION:
+        raise FieldValidationError("Invalid cursor")
+    if payload.get("s") != _sort_signature(keys):
+        raise FieldValidationError("Cursor does not match the view's sort; reload the first page")
+    values = payload.get("k")
+    family = payload.get("f")
+    resource_id = payload.get("i")
+    if (
+        not isinstance(values, list)
+        or len(values) != len(keys)
+        or not isinstance(family, str)
+        or not isinstance(resource_id, str)
+    ):
+        raise FieldValidationError("Invalid cursor")
+    return (
+        [_check_cursor_value(v, key) for v, key in zip(values, keys, strict=True)],
+        family,
+        resource_id,
+    )
+
+
+def _cursor_text(value: Any) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, datetime):
+        return value.isoformat()
+    return str(value)
+
+
+def _check_cursor_value(value: Any, key: SortKey) -> str | None:
+    """Accept exactly what :func:`_cursor_text` emits for the key's type."""
+    if value is None:
+        return None
+    if not isinstance(value, str) or "\x00" in value:
+        raise FieldValidationError("Invalid cursor")
+    if key.value_type in _DATETIME_TYPES:
+        ok = _CURSOR_DATETIME_RE.fullmatch(value) is not None
+        if ok:
+            try:
+                datetime.fromisoformat(value)
+            except ValueError:
+                ok = False
+    elif key.value_type in _NUMERIC_TYPES:
+        ok = _CURSOR_NUMERIC_RE.fullmatch(value) is not None
+    elif key.value_type in _BOOL_TYPES:
+        ok = value in {"true", "false"}
+    else:
+        ok = True
+    if not ok:
+        raise FieldValidationError("Invalid cursor")
+    return value
+
+
+def _cursor_param(value: Any, value_type: str) -> tuple[str, Any]:
+    if value_type in _DATETIME_TYPES | _NUMERIC_TYPES | _BOOL_TYPES:
+        return _scalar_param(value, value_type)
+    return "%s::text", None if value is None else str(value)
 
 
 def _referenced_slugs(
@@ -345,6 +560,11 @@ def _referenced_slugs(
         if slug:
             slugs.add(str(slug))
     return slugs
+
+
+def filter_references(filters: dict[str, Any] | None, slugs: frozenset[str]) -> bool:
+    """True when any leaf of the filter tree names one of ``slugs``."""
+    return bool(_referenced_slugs(filters, None, None) & slugs)
 
 
 def references_annotation(

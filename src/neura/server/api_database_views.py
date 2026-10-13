@@ -13,7 +13,12 @@ from neura.database_views.field_catalog import (
     validate_annotation_write,
     validate_view_config,
 )
+from neura.database_views.query_compiler import CURSOR_MAX_LENGTH
 from neura.db.repositories.database_views import reject_source_field_write
+from neura.db.repositories.database_views_telemetry import (
+    DatabaseViewTimeoutError,
+    DatabaseViewUnavailableError,
+)
 from neura.server.api_auth import api_auth_dependency, rate_limit_dependency
 from neura.server.dependencies import get_current_user_id, require_project_role_for_request
 
@@ -23,6 +28,11 @@ database_view_router = APIRouter(
     dependencies=[Depends(rate_limit_dependency), Depends(api_auth_dependency)],
 )
 RESOURCE_FAMILIES_QUERY = Query(default=[])
+_UNAVAILABLE_DETAIL = "The telemetry database is unavailable right now; try again shortly"
+_TIMEOUT_DETAIL = (
+    "This view took too long to load; narrow it with a filter (a date, a repository "
+    "or a session) and try again"
+)
 
 
 class SavedViewRequest(BaseModel):
@@ -63,6 +73,8 @@ class TransientRowsRequest(BaseModel):
     display: dict[str, Any] = Field(default_factory=dict)
     project_id: str | None = None
     limit: int = Field(default=100, ge=1, le=500)
+    # Keyset position from a previous page's ``next_cursor`` (same sort).
+    cursor: str | None = Field(default=None, max_length=CURSOR_MAX_LENGTH)
 
 
 class AnnotationFieldRequest(BaseModel):
@@ -394,6 +406,7 @@ async def get_database_view_rows(
     saved_view_id: str,
     request: Request,
     limit: int = Query(default=100, ge=1, le=500),
+    cursor: str | None = Query(default=None, max_length=CURSOR_MAX_LENGTH),
 ) -> dict[str, Any]:
     repo = _ctx_repo(request)
     base_row = await repo.get_saved_view(saved_view_id)
@@ -403,16 +416,22 @@ async def get_database_view_rows(
     effective = await repo.effective_saved_view(saved_view_id, user_id)
     if effective is None:
         raise HTTPException(404, "Saved view not found")
-    result = await repo.list_execution_rows(
-        user_id=user_id,
-        project_id=effective.get("project_id") if effective.get("scope") == "project" else None,
-        resource_families=effective.get("resource_families") or [],
-        filters=effective.get("filter_json") or {},
-        sorts=effective.get("sort_json") or [],
-        grouping=effective.get("group_json") or {},
-        display=effective.get("display_json") or {},
-        limit=limit,
-    )
+    try:
+        result = await repo.list_execution_rows(
+            user_id=user_id,
+            project_id=effective.get("project_id") if effective.get("scope") == "project" else None,
+            resource_families=effective.get("resource_families") or [],
+            filters=effective.get("filter_json") or {},
+            sorts=effective.get("sort_json") or [],
+            grouping=effective.get("group_json") or {},
+            display=effective.get("display_json") or {},
+            limit=limit,
+            cursor=cursor,
+        )
+    except FieldValidationError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except DatabaseViewTimeoutError as exc:
+        raise HTTPException(503, _TIMEOUT_DETAIL) from exc
     annotation_fields = result.get("annotation_fields") or []
     return {
         "view": _saved_view_response(effective),
@@ -460,9 +479,12 @@ async def query_database_rows(body: TransientRowsRequest, request: Request) -> d
             grouping=body.grouping,
             display=body.display,
             limit=body.limit,
+            cursor=body.cursor,
         )
     except FieldValidationError as exc:
         raise HTTPException(422, str(exc)) from exc
+    except DatabaseViewTimeoutError as exc:
+        raise HTTPException(503, _TIMEOUT_DETAIL) from exc
     annotation_fields = result.get("annotation_fields") or annotation_fields
     return {
         "field_catalog": _field_catalog_response(body.resource_families or [], annotation_fields),
@@ -488,13 +510,18 @@ async def get_database_row_evidence(
             "viewer",
             not_found_on_denied=True,
         )
-    evidence = await repo.get_execution_row_evidence(
-        user_id=user_id,
-        resource_family=resource_family,
-        resource_id=resource_id,
-        project_id=project_id,
-        limit=limit,
-    )
+    try:
+        evidence = await repo.get_execution_row_evidence(
+            user_id=user_id,
+            resource_family=resource_family,
+            resource_id=resource_id,
+            project_id=project_id,
+            limit=limit,
+        )
+    except DatabaseViewUnavailableError as exc:
+        raise HTTPException(503, _UNAVAILABLE_DETAIL) from exc
+    except DatabaseViewTimeoutError as exc:
+        raise HTTPException(503, _TIMEOUT_DETAIL) from exc
     if evidence is None:
         raise HTTPException(404, "Database row evidence not found")
     return evidence
@@ -595,19 +622,26 @@ async def upsert_annotation_value(
         )
     except FieldValidationError as exc:
         raise HTTPException(422, str(exc)) from exc
-    visible_row = await repo.get_execution_row_evidence(
-        user_id=user_id,
-        resource_family=body.resource_family,
-        resource_id=body.resource_id,
-        project_id=str(project_id) if project_id else None,
-        limit=1,
-    )
+    try:
+        visible_row = await repo.get_execution_row_evidence(
+            user_id=user_id,
+            resource_family=body.resource_family,
+            resource_id=body.resource_id,
+            project_id=str(project_id) if project_id else None,
+            limit=1,
+        )
+    except DatabaseViewUnavailableError as exc:
+        raise HTTPException(503, _UNAVAILABLE_DETAIL) from exc
+    except DatabaseViewTimeoutError as exc:
+        raise HTTPException(503, _TIMEOUT_DETAIL) from exc
     if visible_row is None:
         raise HTTPException(404, "Annotation target row not found")
     row = await repo.upsert_annotation_value(
         field_id=field_id,
         resource_family=body.resource_family,
-        resource_id=body.resource_id,
+        # The id the visibility check resolved (the canonical UUID spelling for
+        # telemetry rows), so a value always lands on the row it annotates.
+        resource_id=str(visible_row.get("resource_id") or body.resource_id),
         value=body.value,
         updated_by_user_id=user_id,
     )

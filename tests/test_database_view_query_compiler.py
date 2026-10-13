@@ -11,9 +11,15 @@ from neura.database_views.field_catalog import (
 )
 from neura.database_views.query_compiler import (
     CompiledClause,
+    compile_after_cursor,
     compile_filter_tree,
     compile_order_by,
+    compile_sort_keys,
+    decode_cursor,
+    encode_cursor,
+    filter_references,
     references_annotation,
+    sort_key_columns,
 )
 
 # A catalog spanning code sessions + telemetry sessions covers every value
@@ -209,7 +215,7 @@ def test_bad_param_style_raises() -> None:
 
 def test_order_by_appends_stable_tiebreaker() -> None:
     order = compile_order_by([], _CATALOG)
-    assert order == "resource_family ASC, resource_id ASC"
+    assert order == 'resource_family COLLATE "C" ASC, resource_id COLLATE "C" ASC'
 
 
 def test_order_by_multi_level_with_casts_and_nulls_last() -> None:
@@ -224,8 +230,8 @@ def test_order_by_multi_level_with_casts_and_nulls_last() -> None:
     assert order == (
         "(row_values->>'cost_usd')::numeric DESC NULLS LAST, "
         "(row_values->>'started_at')::timestamptz ASC NULLS LAST, "
-        "(row_values->>'status') ASC NULLS LAST, "
-        "resource_family ASC, resource_id ASC"
+        "(row_values->>'status') COLLATE \"C\" ASC NULLS LAST, "
+        'resource_family COLLATE "C" ASC, resource_id COLLATE "C" ASC'
     )
 
 
@@ -276,3 +282,177 @@ def test_references_annotation_false_for_source_fields() -> None:
         )
         is False
     )
+
+
+# --- sort keys, cursors ---------------------------------------------------
+
+
+def test_sort_keys_select_the_ordered_expressions() -> None:
+    keys = compile_sort_keys(
+        [
+            {"field": "started_or_created_at", "direction": "desc"},
+            {"field": "repo", "direction": "asc"},
+        ],
+        _CATALOG,
+    )
+    assert sort_key_columns(keys) == (
+        ", (row_values->>'started_or_created_at')::timestamptz AS _sort_0"
+        ", (row_values->>'repo') COLLATE \"C\" AS _sort_1"
+    )
+
+
+def test_after_cursor_is_the_lexicographic_successor_with_nulls_last() -> None:
+    keys = compile_sort_keys(
+        [
+            {"field": "started_or_created_at", "direction": "desc"},
+            {"field": "repo", "direction": "asc"},
+        ],
+        _CATALOG,
+    )
+    clause = compile_after_cursor(keys, ["2026-05-01T00:00:00+00:00", "a/b"], "code_session", "x")
+    ts = "(row_values->>'started_or_created_at')::timestamptz"
+    repo = "(row_values->>'repo') COLLATE \"C\""
+    assert clause.sql == (
+        f"((({ts} < (%s::text)::timestamptz OR {ts} IS NULL))"
+        f" OR ({ts} = (%s::text)::timestamptz AND ({repo} > %s::text OR {repo} IS NULL))"
+        f" OR ({ts} = (%s::text)::timestamptz AND {repo} = %s::text"
+        ' AND (resource_family COLLATE "C" > %s'
+        ' OR (resource_family = %s AND resource_id COLLATE "C" > %s))))'
+    )
+    assert clause.params == [
+        "2026-05-01T00:00:00+00:00",
+        "2026-05-01T00:00:00+00:00",
+        "a/b",
+        "2026-05-01T00:00:00+00:00",
+        "a/b",
+        "code_session",
+        "code_session",
+        "x",
+    ]
+
+
+def test_after_a_null_key_only_ties_continue() -> None:
+    keys = compile_sort_keys([{"field": "cost_usd", "direction": "asc"}], _CATALOG)
+    clause = compile_after_cursor(keys, [None], "code_session", "x")
+    # Nothing sorts after NULL at that level (NULLS LAST); only same-NULL rows
+    # with a greater family/id follow.
+    assert clause.sql == (
+        "(((row_values->>'cost_usd')::numeric IS NULL"
+        ' AND (resource_family COLLATE "C" > %s'
+        ' OR (resource_family = %s AND resource_id COLLATE "C" > %s))))'
+    )
+    assert clause.params == ["code_session", "code_session", "x"]
+
+
+def test_cursor_round_trips_and_binds_typed_values() -> None:
+    from datetime import UTC, datetime
+    from decimal import Decimal
+
+    keys = compile_sort_keys(
+        [
+            {"field": "started_or_created_at", "direction": "desc"},
+            {"field": "cost_usd", "direction": "asc"},
+        ],
+        _CATALOG,
+    )
+    token = encode_cursor(
+        keys,
+        [datetime(2026, 5, 1, 9, 30, 0, 123456, tzinfo=UTC), Decimal("1.50")],
+        "telemetry_session",
+        "id-1",
+    )
+    values, family, resource_id = decode_cursor(token, keys)
+    assert values == ["2026-05-01T09:30:00.123456+00:00", "1.50"]
+    assert (family, resource_id) == ("telemetry_session", "id-1")
+
+
+@pytest.mark.parametrize(
+    "token",
+    [
+        "",
+        "not base64 !!",
+        "eyJ2IjoxfQ",  # {"v":1}, an older cursor format
+        "x" * 5000,
+    ],
+)
+def test_malformed_cursor_is_refused(token: str) -> None:
+    keys = compile_sort_keys([{"field": "started_or_created_at", "direction": "desc"}], _CATALOG)
+    with pytest.raises(FieldValidationError, match="cursor"):
+        decode_cursor(token, keys)
+
+
+def _forged(keys, values) -> str:
+    import base64
+    import json
+
+    from neura.database_views.query_compiler import _sort_signature
+
+    payload = {"v": 2, "s": _sort_signature(keys), "k": values, "f": "code_session", "i": "x"}
+    return base64.urlsafe_b64encode(json.dumps(payload).encode()).decode().rstrip("=")
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("started_or_created_at", "'); DROP TABLE x; --"),
+        # Parses in Python, but is not what the encoder emits (and Postgres
+        # reads some of these differently or not at all).
+        ("started_or_created_at", "2026-05-01"),
+        ("started_or_created_at", "2026-05-01T10:00:00"),
+        ("started_or_created_at", "20260501T100000+0000"),
+        ("started_or_created_at", "2026-02-30T10:00:00+00:00"),
+        ("cost_usd", "1e5"),
+        ("cost_usd", "Infinity"),
+        ("cost_usd", " 1"),
+        ("repo", "a\x00b"),
+    ],
+)
+def test_cursor_values_must_be_what_the_encoder_emits(field: str, value: str) -> None:
+    keys = compile_sort_keys([{"field": field, "direction": "desc"}], _CATALOG)
+    with pytest.raises(FieldValidationError, match="Invalid cursor"):
+        decode_cursor(_forged(keys, [value]), keys)
+
+
+def test_encoder_output_round_trips_through_the_strict_check() -> None:
+    from datetime import UTC, datetime, timedelta, timezone
+    from decimal import Decimal
+
+    keys = compile_sort_keys(
+        [
+            {"field": "started_or_created_at", "direction": "desc"},
+            {"field": "cost_usd", "direction": "asc"},
+        ],
+        _CATALOG,
+    )
+    for stamp, amount in (
+        (datetime(2026, 5, 1, tzinfo=UTC), Decimal("0")),
+        (
+            datetime(2026, 5, 1, 1, 2, 3, 4, tzinfo=timezone(timedelta(hours=5, minutes=30))),
+            Decimal("-1.5E+3"),
+        ),
+    ):
+        token = encode_cursor(keys, [stamp, amount], "code_session", "x")
+        assert token is not None
+        values, _, _ = decode_cursor(token, keys)
+        assert values == [stamp.isoformat(), str(amount)]
+
+
+def test_a_cursor_past_the_length_limit_is_not_emitted() -> None:
+    keys = compile_sort_keys([{"field": "repo", "direction": "asc"}], _CATALOG)
+    assert encode_cursor(keys, ["r" * 5000], "code_session", "x") is None
+    assert encode_cursor(keys, ["r" * 100], "code_session", "x") is not None
+
+
+def test_cursor_from_another_sort_is_refused() -> None:
+    asc = compile_sort_keys([{"field": "repo", "direction": "asc"}], _CATALOG)
+    desc = compile_sort_keys([{"field": "repo", "direction": "desc"}], _CATALOG)
+    token = encode_cursor(asc, ["a"], "code_session", "x")
+    with pytest.raises(FieldValidationError, match="sort"):
+        decode_cursor(token, desc)
+
+
+def test_filter_references_reads_nested_leaves_only() -> None:
+    tree = {"and": [{"field": "status", "op": "eq", "value": "x"}, {"or": [{"field": "lineage"}]}]}
+    assert filter_references(tree, frozenset({"lineage"})) is True
+    assert filter_references({"field": "status"}, frozenset({"lineage"})) is False
+    assert filter_references(None, frozenset({"lineage"})) is False
