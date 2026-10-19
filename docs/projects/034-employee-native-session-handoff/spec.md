@@ -215,6 +215,29 @@ safe native-state backfill by the owner, never digest/transcript replay. Only th
 official HTTPS transcript origin is accepted, with no credentials, query or fragment.
 The CLI never fetches the supplied URL or sends the personal token to its host.
 
+## Resolving a provider session ID or transcript path
+
+`resolve`, `show`, `pull` and `continue` also accept a provider session ID (the
+Claude/Codex transcript UUID, matched against `metadata.external_session_id`) or a
+native transcript path (`~/.claude/projects/<project>/<uuid>.jsonl`, Codex
+`rollout-<ts>-<uuid>.jsonl`; the path is never read, only its file name). A value
+that is a server session ID is used as one first; a 404 falls back to the
+external-ID lookup over the listed sessions. When several records match (re-uploads
+of one native session), `resolve` prints them all and `show`/`pull`/`continue`
+refuse and list each record's server UUID, owner, source host and `captured_at` on
+stderr to choose from. "No session has this server ID" (404) and "Neura refused
+access" (403) are reported separately; neither means the session is hidden from you.
+
+## Personal token discovery
+
+The CLI reads `NEURA_API_TOKEN`, else `~/.config/neura/api-token`, which must be a
+regular file you own with no group/other access (mode 600; symlinks are refused).
+The missing-token error names both places. The workbench MCP provisioning in
+agent-skills (`scripts/provision.md` §3) stores the same kind of personal bearer as
+`NEURA_BEARER` in `~/.neura/neura.env`; the CLI does not read that file or name.
+Export `NEURA_API_TOKEN="$NEURA_BEARER"` or write the token to
+`~/.config/neura/api-token` to use it here.
+
 Skill sync and machine provisioning are separate. Check the managed executable at
 `~/.local/share/code-telemetry/neura-cli/bin/neura` if it is absent from PATH; install
 the approved hash-pinned offline bundle only on a separate explicit install request.

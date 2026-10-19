@@ -468,11 +468,69 @@ def test_http_requires_explicit_loopback_override(host: str) -> None:
     assert client.validate_api_url(url, allow_loopback_http=True) == url
 
 
-def test_missing_token_does_not_use_shared_token(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_missing_token_does_not_use_shared_token(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     monkeypatch.delenv("NEURA_API_TOKEN")
+    monkeypatch.setattr(client, "TOKEN_FILE", tmp_path / "absent")
     monkeypatch.setenv("API_AUTH_TOKEN", "shared-fixture")
-    with pytest.raises(client.SessionClientError, match="own personal"):
+    with pytest.raises(client.SessionClientError) as caught:
         client.SessionClient()
+    # The message names every place it looked.
+    assert "NEURA_API_TOKEN" in str(caught.value)
+    assert "~/.config/neura/api-token" in str(caught.value)
+
+
+def test_token_falls_back_to_owner_only_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.delenv("NEURA_API_TOKEN", raising=False)
+    token_file = tmp_path / "api-token"
+    token_file.write_text("file-fixture-token\n")
+    token_file.chmod(0o600)
+    monkeypatch.setattr(client, "TOKEN_FILE", token_file)
+    assert client.personal_token() == "file-fixture-token"
+    monkeypatch.setenv("NEURA_API_TOKEN", FIXTURE_TOKEN)
+    assert client.personal_token() == FIXTURE_TOKEN  # the environment wins
+
+
+@pytest.mark.parametrize("mode", [0o640, 0o604, 0o644])
+def test_token_file_refused_when_group_or_other_readable(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, mode: int
+) -> None:
+    monkeypatch.delenv("NEURA_API_TOKEN", raising=False)
+    token_file = tmp_path / "api-token"
+    token_file.write_text("file-fixture-token")
+    token_file.chmod(mode)
+    monkeypatch.setattr(client, "TOKEN_FILE", token_file)
+    with pytest.raises(client.SessionClientError) as caught:
+        client.personal_token()
+    assert caught.value.code == "insecure_token_file"
+
+
+def test_token_file_with_bad_contents_is_named(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.delenv("NEURA_API_TOKEN", raising=False)
+    token_file = tmp_path / "api-token"
+    token_file.write_text("two words")
+    token_file.chmod(0o600)
+    monkeypatch.setattr(client, "TOKEN_FILE", token_file)
+    with pytest.raises(client.SessionClientError) as caught:
+        client.personal_token()
+    assert caught.value.code == "invalid_token_file"
+
+
+def test_token_file_symlink_refused(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.delenv("NEURA_API_TOKEN", raising=False)
+    real = tmp_path / "real"
+    real.write_text("file-fixture-token")
+    real.chmod(0o600)
+    (tmp_path / "link").symlink_to(real)
+    monkeypatch.setattr(client, "TOKEN_FILE", tmp_path / "link")
+    with pytest.raises(client.SessionClientError) as caught:
+        client.personal_token()
+    assert caught.value.code == "insecure_token_file"
 
 
 def test_verified_tls_no_proxies_or_redirects(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1854,3 +1912,93 @@ def test_only_continue_pulls_sub_agents_and_says_how_many_first(
     assert prepare.call_args.args[2] == ["s1"]
     assert "Sub-agent threads: 1 could not be pulled" in err
     assert "TOOL GRANTS: Bash(x)" in err and "unrelated warning" not in err
+
+
+@pytest.mark.parametrize(
+    ("reference", "expected"),
+    [
+        (SID, SID),
+        (f"/home/u/.claude/projects/-x/{SID}.jsonl", SID),
+        (f"~/.codex/sessions/2026/10/16/rollout-2026-10-16T01-02-03-{SID}.jsonl", SID),
+        ("devin-abc123", "devin-abc123"),
+    ],
+)
+def test_external_session_reference(reference: str, expected: str) -> None:
+    assert client.external_session_reference(reference) == expected
+
+
+def _external_id_server(records, calls):
+    def serve(request):
+        calls.append(request)
+        if request.url.path.startswith(client.SESSION_PATH + "/"):
+            # Not a server ID: 404, as the real server answers.
+            return httpx.Response(404, json={"detail": {"code": "not_found"}})
+        assert request.url.path == client.SESSION_PATH
+        assert request.url.params["text"] == SID
+        return httpx.Response(
+            200,
+            json={"sessions": [r.model_dump(mode="json") for r in records], "next_cursor": None},
+        )
+
+    return serve
+
+
+def test_resolve_matches_provider_external_session_id(snapshot):
+    record = record_for(snapshot)
+    assert record.metadata.external_session_id == SID
+    other = record.model_copy(
+        update={"metadata": record.metadata.model_copy(update={"external_session_id": "other"})}
+    )
+    calls: list[httpx.Request] = []
+    with client.SessionClient(
+        transport=httpx.MockTransport(_external_id_server([record, other], calls))
+    ) as connection:
+        assert connection.resolve_reference(SID) == [record]
+        assert connection.resolve_reference(f"/tmp/p/{SID}.jsonl") == [record]
+
+
+def test_resolve_unknown_external_id_is_not_found_not_forbidden(snapshot):
+    calls: list[httpx.Request] = []
+    with (
+        client.SessionClient(transport=httpx.MockTransport(_external_id_server([], calls))) as c,
+        pytest.raises(client.SessionClientError) as caught,
+    ):
+        c.resolve_reference(SID)
+    assert caught.value.code == "no_session_for_external_id"
+    assert "unavailable" not in str(caught.value)
+
+
+def test_forbidden_is_distinct_from_not_found():
+    def serve(request):
+        return httpx.Response(403 if request.url.path.endswith(SID) else 404)
+
+    with client.SessionClient(transport=httpx.MockTransport(serve)) as connection:
+        with pytest.raises(client.SessionClientError) as forbidden:
+            connection.show_session(SID)
+        with pytest.raises(client.SessionClientError) as missing:
+            connection.show_session(RID)
+    assert forbidden.value.code == "forbidden"
+    assert missing.value.code == "not_found"
+    assert "No session has this server ID" in str(missing.value)
+
+
+def test_cli_show_lists_reuploads_to_choose_from(snapshot, monkeypatch, capsys):
+    record = record_for(snapshot)
+    again = record.model_copy(
+        update={
+            "id": UUID("44444444-4444-4444-8444-444444444444"),
+            "metadata": record.metadata.model_copy(update={"source_hostname": "other-host"}),
+        }
+    )
+    connection = Mock()
+    connection.show_session.side_effect = client.SessionClientError("not_found")
+    connection.resolve_external_id.return_value = [record, again]
+    connection.__enter__ = Mock(return_value=connection)
+    connection.__exit__ = Mock(return_value=False)
+    monkeypatch.setattr(cli, "SessionClient", Mock(return_value=connection))
+    assert cli.run_sessions_command(parser().parse_args(["sessions", "show", SID])) == 1
+    err = capsys.readouterr().err
+    assert "2 sessions match" in err
+    assert f"{RID}  owner={OWNER}" in err
+    assert "host=other-host" in err and "captured_at=" in err
+    connection.resolve_external_id.assert_called_once_with(SID)

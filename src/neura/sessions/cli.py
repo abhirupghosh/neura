@@ -93,10 +93,18 @@ def register_sessions_parser(subparsers: Any) -> None:
     show = commands.add_parser(
         "show", help="Show immutable provenance and gaps; never native bytes"
     )
-    show.add_argument("session_id")
+    show.add_argument(
+        "session_id",
+        help="Server session UUID, provider session ID, or native transcript .jsonl path",
+    )
     parsers.append(show)
     resolve = commands.add_parser(
-        "resolve", help="Resolve a transcript URL to native snapshot metadata"
+        "resolve",
+        help=(
+            "Resolve a Neura transcript URL, server session UUID, provider session ID "
+            "(metadata.external_session_id) or native transcript .jsonl path to "
+            "snapshot metadata; several matches are all listed"
+        ),
     )
     resolve.add_argument("reference")
     parsers.append(resolve)
@@ -107,7 +115,10 @@ def register_sessions_parser(subparsers: Any) -> None:
             if name == "pull"
             else "Confirm local native continuation",
         )
-        command.add_argument("session_id")
+        command.add_argument(
+            "session_id",
+            help="Server session UUID, transcript URL, provider session ID or .jsonl path",
+        )
         command.add_argument(
             "--repo", type=Path, help="Existing local Git clone matching snapshot origin"
         )
@@ -664,6 +675,35 @@ def _upload_ledger(client: Any, args: argparse.Namespace) -> UploadLedger | None
     return ledger
 
 
+def _one_record(client: SessionClient, reference: str) -> Any:
+    """Exactly one record for a CLI reference; several matches (re-uploads of one
+    native session) are listed on stderr to choose from by server UUID."""
+    if "://" in reference:
+        records = client.resolve_reference(reference)
+    else:
+        try:
+            return client.show_session(reference)
+        except SessionClientError as error:
+            if error.code not in {"not_found", "invalid_session_id"}:
+                raise
+        records = client.resolve_external_id(reference)
+    if len(records) != 1:
+        _print_choices(records)
+        raise SessionClientError("ambiguous_reference")
+    return records[0]
+
+
+def _print_choices(records: Sequence[Any]) -> None:
+    print(f"{len(records)} sessions match; choose one server UUID:", file=sys.stderr)
+    for record in records:
+        metadata = record.metadata
+        print(
+            f"  {record.id}  owner={record.owner_user_id}  host={metadata.source_hostname}"
+            f"  captured_at={metadata.captured_at.isoformat()}",
+            file=sys.stderr,
+        )
+
+
 def _error_text(exc: SessionClientError | SnapshotError, args: argparse.Namespace) -> str:
     """The constant message, naming the directory to fix when the native root's parent
     is unsafe (a local path the operator chose, never remote data)."""
@@ -682,6 +722,8 @@ def run_sessions_command(args: argparse.Namespace) -> int:
             command = args.sessions_command
             if command == "resolve":
                 records = client.resolve_reference(args.reference)
+                if len(records) > 1:
+                    _print_choices(records)
                 print(json.dumps({"sessions": [_record_json(record) for record in records]}))
                 return 0
             if command == "list":
@@ -697,8 +739,9 @@ def run_sessions_command(args: argparse.Namespace) -> int:
                 print(json.dumps(page))
                 return 0
             if command == "show":
-                shown = _record_json(client.show_session(args.session_id))
-                family = client.session_children(args.session_id)
+                found = _one_record(client, args.session_id)
+                shown = _record_json(found)
+                family = client.session_children(str(found.id))
                 if isinstance(family, dict):
                     shown = {**shown, **family}
                 print(json.dumps(shown))
@@ -715,13 +758,7 @@ def run_sessions_command(args: argparse.Namespace) -> int:
                 # A non-interactive continue can never be confirmed; refuse before
                 # pulling, auditing a prepare, or writing anything locally.
                 raise SessionClientError("confirmation_required")
-            if "://" in args.session_id:
-                records = client.resolve_reference(args.session_id)
-                if len(records) != 1:
-                    raise SessionClientError("ambiguous_reference")
-                record = records[0]
-            else:
-                record = client.show_session(args.session_id)
+            record = _one_record(client, args.session_id)
             _check_arguments(record.metadata, args)
             snapshot = client.pull_snapshot(record)
             subagents: list[Any] = []

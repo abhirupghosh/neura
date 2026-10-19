@@ -15,6 +15,7 @@ import os
 import random
 import re
 import shutil
+import stat
 import tempfile
 import time
 from collections.abc import Iterator, Mapping
@@ -94,11 +95,32 @@ QUOTA_CODE = "upload_quota_exceeded"
 RATE_LIMITED_CODE = "rate_limited"
 _ERRORS = {
     "invalid_api_url": "Use a credential-free HTTPS API origin without a path or query.",
-    "missing_personal_token": "Set NEURA_API_TOKEN to your own personal Neura API token.",
-    "invalid_session_id": "A server-assigned session UUID is required.",
+    "missing_personal_token": (
+        "No personal Neura API token found. Checked: the NEURA_API_TOKEN environment "
+        "variable and ~/.config/neura/api-token (owner-only, mode 600). Set one of them "
+        "(NEURA_BEARER in ~/.neura/neura.env is the MCP's copy and is not read here)."
+    ),
+    "insecure_token_file": (
+        "~/.config/neura/api-token must be a regular file you own with no group/other "
+        "access (chmod 600); refusing to read it."
+    ),
+    "invalid_token_file": (
+        "~/.config/neura/api-token does not hold a valid token (printable ASCII, no "
+        "whitespace, at most 4096 characters)."
+    ),
+    "invalid_session_id": (
+        "Use a server session UUID, a provider session ID, or a native transcript path."
+    ),
     "request_failed": "Neura request failed; no remote diagnostics were displayed.",
     "not_authorized": "A verified active employee's personal Neura token is required.",
-    "not_found": "Session is unavailable to this employee.",
+    "forbidden": "Neura refused this request for your token (HTTP 403).",
+    "not_found": (
+        "No session has this server ID. A provider transcript ID or .jsonl path is "
+        "resolved by `neura sessions resolve <id-or-path>`."
+    ),
+    "no_session_for_external_id": (
+        "No listed session has this provider session ID (metadata.external_session_id)."
+    ),
     "invalid_response": "Neura returned an unsupported response.",
     "response_too_large": "Neura response exceeds the bounded transfer limit.",
     "retryable_request": "Neura is temporarily unavailable; retry is bounded.",
@@ -274,10 +296,43 @@ def validate_api_url(value: str, *, allow_loopback_http: bool = False) -> str:
         raise SessionClientError("invalid_api_url") from None
 
 
+TOKEN_FILE = Path("~/.config/neura/api-token")
+
+
+def _token_file_value() -> str:
+    """The token in ~/.config/neura/api-token, or "" when absent; refuses any file a
+    different user owns or that grants group/other access."""
+    path = TOKEN_FILE.expanduser()
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    except FileNotFoundError:
+        return ""
+    except OSError:
+        raise SessionClientError("insecure_token_file") from None
+    try:
+        info = os.fstat(fd)
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_uid != os.getuid()
+            or info.st_mode & 0o077
+            or info.st_size > 8192
+        ):
+            raise SessionClientError("insecure_token_file")
+        return os.read(fd, 8192).decode("ascii", "replace").strip()
+    finally:
+        os.close(fd)
+
+
 def personal_token() -> str:
+    """NEURA_API_TOKEN, else the owner-only ~/.config/neura/api-token."""
     token = os.environ.get("NEURA_API_TOKEN", "")
+    missing = "missing_personal_token"
+    if not token:
+        token, missing = _token_file_value(), "invalid_token_file"
+        if not token and not TOKEN_FILE.expanduser().exists():
+            missing = "missing_personal_token"
     if not token or len(token) > 4096 or any(ord(char) <= 32 or ord(char) >= 127 for char in token):
-        raise SessionClientError("missing_personal_token")
+        raise SessionClientError(missing)
     return token
 
 
@@ -286,6 +341,23 @@ def session_uuid(value: str) -> str:
         return str(UUID(value))
     except (ValueError, TypeError, AttributeError):
         raise SessionClientError("invalid_session_id") from None
+
+
+def external_session_reference(reference: str) -> str:
+    """The session ID a CLI reference names: a native transcript path
+    (``.../<id>.jsonl``, Codex ``rollout-<ts>-<uuid>.jsonl``) yields its ID, anything
+    else is taken as-is. Never reads the path."""
+    if not isinstance(reference, str):
+        raise SessionClientError("invalid_session_id")
+    value = reference.strip()
+    if value.endswith(".jsonl") or "/" in value:
+        value = Path(value).name.removesuffix(".jsonl")
+        tail = re.search(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$", value)
+        if value.startswith("rollout-") and tail:
+            value = tail[0]
+    if not 1 <= len(value) <= 255 or any(ord(c) <= 32 or ord(c) >= 127 for c in value):
+        raise SessionClientError("invalid_session_id")
+    return value
 
 
 def _json_object_pairs(items: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -620,8 +692,10 @@ class SessionClient:
                             retry_after=_retry_after_seconds(response),
                             rate_limited=True,
                         )
-                    if response.status_code in {401, 403}:
+                    if response.status_code == 401:
                         code = "not_authorized"
+                    elif response.status_code == 403:
+                        code = "forbidden"
                     elif response.status_code == 404:
                         code = "not_found"
                     elif response.status_code == 429 or response.status_code >= 500:
@@ -658,7 +732,7 @@ class SessionClient:
     def resolve_reference(self, reference: str) -> list[SessionRecord]:
         """Resolve metadata only, without fetching the supplied URL or any native bytes."""
         if isinstance(reference, str) and "://" not in reference:
-            return [self.show_session(reference)]
+            return self._resolve_local_reference(reference)
         try:
             if not isinstance(reference, str) or len(reference) > 2048:
                 raise ValueError
@@ -717,6 +791,45 @@ class SessionClient:
             if not cursor:
                 if not records:
                     raise SessionClientError("no_native_snapshot")
+                return records
+            if cursor in seen:
+                raise SessionClientError("invalid_response")
+            seen.add(cursor)
+        raise SessionClientError("resolution_incomplete")
+
+    def _resolve_local_reference(self, reference: str) -> list[SessionRecord]:
+        """A server UUID, else a provider ``external_session_id`` (a native transcript
+        path's file stem): every listed record whose metadata matches, newest first,
+        so re-uploads of one native session are all offered for selection."""
+        try:
+            return [self.show_session(reference)]
+        except SessionClientError as error:
+            if error.code not in {"not_found", "invalid_session_id"}:
+                raise
+        return self.resolve_external_id(reference)
+
+    def resolve_external_id(self, reference: str) -> list[SessionRecord]:
+        """Records whose provider session ID matches ``reference`` (an ID or path)."""
+        records = self.find_by_external_id(external_session_reference(reference))
+        if not records:
+            raise SessionClientError("no_session_for_external_id")
+        return records
+
+    def find_by_external_id(self, external_id: str) -> list[SessionRecord]:
+        records: list[SessionRecord] = []
+        cursor: str | None = None
+        seen: set[str] = set()
+        for _ in range(100):
+            page = self.list_sessions(
+                text=external_id, limit=100, cursor=cursor, include_children=True
+            )
+            records.extend(
+                record
+                for record in page["sessions"]
+                if record.metadata.external_session_id == external_id
+            )
+            cursor = page["next_cursor"]
+            if not cursor:
                 return records
             if cursor in seen:
                 raise SessionClientError("invalid_response")
