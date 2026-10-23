@@ -127,8 +127,9 @@ sessions pick it up automatically.
   separate knowledge MCP.
 - **`upload_evidence` is base64-only and only for tiny files.** If the
   tool argument would overflow (most screenshots, any video), call
-  `create_evidence_upload`, run the returned `curl_command` with
-  `EVIDENCE_FILE` set (do **not** put the API token in that curl), then
+  `create_evidence_upload` with the exact positive integer `size_bytes`, then
+  run the returned PUT `curl_command` with `EVIDENCE_FILE` set and the signed
+  `Content-Length` and `Content-Type` unchanged (do **not** put the API token in that curl), then
   `complete_evidence_upload`. Persist the write token at
   `~/.config/neura/api-token` (mode 0600) or `$NEURA_API_TOKEN`.
   One-shot alternative: `POST /api/evidence` with

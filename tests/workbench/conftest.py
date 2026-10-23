@@ -484,6 +484,7 @@ class FakeS3Storage:
         self.upload_calls: list[dict[str, Any]] = []
         self.presign_calls: list[tuple[str, int]] = []
         self.presign_put_calls: list[tuple[str, int, str]] = []
+        self.presign_put_exact_calls: list[tuple[str, int, str, int]] = []
         self.presign_post_calls: list[tuple[str, int, str, int]] = []
         self.delete_calls: list[str] = []
         self.objects: dict[str, bytes] = {}
@@ -529,6 +530,17 @@ class FakeS3Storage:
     ) -> str:
         del max_bytes
         self.presign_put_calls.append((storage_key, expires_in, content_type))
+        return f"https://r2.test/put/{storage_key}?ttl={expires_in}"
+
+    async def presign_put_exact(
+        self,
+        storage_key: str,
+        expires_in: int,
+        *,
+        content_length: int,
+        content_type: str = "application/octet-stream",
+    ) -> str:
+        self.presign_put_exact_calls.append((storage_key, expires_in, content_type, content_length))
         return f"https://r2.test/put/{storage_key}?ttl={expires_in}"
 
     async def presign_post(

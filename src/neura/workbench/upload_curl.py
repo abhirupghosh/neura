@@ -1,9 +1,9 @@
 """Shell recipes for large evidence uploads.
 
-MCP tool arguments cannot carry large binaries. Agents POST the file
+MCP tool arguments cannot carry large binaries. Agents upload the file
 with curl instead. Two recipes:
 
-* **Presigned R2 POST** — short-lived storage URL. No Neura bearer.
+* **Presigned R2 PUT** — short-lived storage URL. No Neura bearer.
   The write token already authenticated ``create_evidence_upload``.
 * **HTTP POST /api/evidence** — one-shot through Neura. Auth is the
   per-user write token read from a 0600 file or ``$NEURA_API_TOKEN``.
@@ -25,20 +25,22 @@ FILE_PLACEHOLDER = "${EVIDENCE_FILE}"
 PENDING_PR_META_KEY = "_pending_github_pr"
 
 _TOKEN_FILE_EXPAND = '"${NEURA_API_TOKEN_FILE:-$HOME/.config/neura/api-token}"'
-_TOKEN_SUBSHELL = f"$(tr -d '\\n' < {_TOKEN_FILE_EXPAND})"
+_TOKEN_RESOLVE = (
+    'NEURA_UPLOAD_TOKEN="${NEURA_API_TOKEN:-${NEURA_BEARER:-}}"; '
+    'if [ -z "$NEURA_UPLOAD_TOKEN" ]; then '
+    f"NEURA_UPLOAD_TOKEN=$(tr -d '\\n' < {_TOKEN_FILE_EXPAND}) || exit 1; fi; "
+    '[ -n "$NEURA_UPLOAD_TOKEN" ] || '
+    '{ printf "%s\\n" "A Neura API token is required." >&2; exit 1; }; '
+)
 _API_URL = '"${NEURA_API_ORIGIN:-' + DEFAULT_API_ORIGIN + '}/api/evidence/"'
 
 
-def presign_curl_command(url: str, fields: dict[str, Any]) -> str:
-    """Return a curl that POSTs ``$EVIDENCE_FILE`` to a presigned R2 URL.
-
-    Field order is the signed policy first, then ``file=@…`` last — S3/R2
-    reject the POST if ``file`` is not the final multipart part.
-    """
-    parts = ["curl", "-sS", "-f", "-X", "POST", shlex.quote(url)]
-    for key, value in fields.items():
-        parts.extend(["-F", shlex.quote(f"{key}={value}")])
-    parts.extend(["-F", f'file=@"{FILE_PLACEHOLDER}"'])
+def presign_curl_command(url: str, headers: dict[str, Any]) -> str:
+    """Upload ``$EVIDENCE_FILE`` via PUT with the exact signed headers."""
+    parts = ["curl", "-sS", "-f", "--globoff", "-X", "PUT", shlex.quote(url)]
+    for key, value in headers.items():
+        parts.extend(["-H", shlex.quote(f"{key}: {value}")])
+    parts.extend(["--upload-file", f'"{FILE_PLACEHOLDER}"'])
     return " ".join(parts)
 
 
@@ -50,11 +52,13 @@ def http_upload_curl_command(
     repo: str | None = None,
     pr_number: int | None = None,
     title: str | None = None,
+    description: str | None = None,
+    tags: list[str] | None = None,
 ) -> str:
-    """Return a curl that POSTs the file to ``/api/evidence`` with a file-backed bearer.
+    """Return a curl that POSTs the file to ``/api/evidence`` with runtime auth.
 
-    The Authorization header reads the token from disk (or
-    ``$NEURA_API_TOKEN_FILE``). The raw secret is never in this string.
+    Prefer nonempty ``NEURA_API_TOKEN``, then ``NEURA_BEARER``, then the
+    configured token file. The raw secret is never in this string.
     """
     parts = [
         "curl",
@@ -64,21 +68,28 @@ def http_upload_curl_command(
         "POST",
         _API_URL,
         "-H",
-        f'"Authorization: Bearer {_TOKEN_SUBSHELL}"',
-        "-F",
+        '"Authorization: Bearer $NEURA_UPLOAD_TOKEN"',
+        "--form-string",
         shlex.quote(f"kind={kind}"),
-        "-F",
+        "--form-string",
         shlex.quote(f"filename={filename}"),
-        "-F",
+        "--form-string",
         shlex.quote(f"content_type={content_type}"),
     ]
-    if title:
-        parts.extend(["-F", shlex.quote(f"title={title}")])
+    for key, value in (("title", title), ("description", description)):
+        if value is not None:
+            parts.extend(["--form-string", shlex.quote(f"{key}={value}")])
+    if tags is not None:
+        parts.extend(["--form-string", shlex.quote(f"tags={','.join(tags)}")])
     if repo and pr_number is not None:
-        parts.extend(["-F", shlex.quote(f"repo={repo}")])
-        parts.extend(["-F", shlex.quote(f"pr_number={int(pr_number)}")])
-    parts.extend(["-F", f'file=@"{FILE_PLACEHOLDER}"'])
-    return " ".join(parts)
+        parts.extend(["--form-string", shlex.quote(f"repo={repo}")])
+        parts.extend(["--form-string", shlex.quote(f"pr_number={int(pr_number)}")])
+    parts.extend(["-F", r'"file=@\"${NEURA_UPLOAD_FILE}\""'])
+    escape_file = (
+        r"""NEURA_UPLOAD_FILE=$(printf '%s' "$EVIDENCE_FILE" | sed 's/\\/\\\\/g; s/"/\\"/g'; """
+        "printf '.'); NEURA_UPLOAD_FILE=${NEURA_UPLOAD_FILE%.}; "
+    )
+    return "( " + _TOKEN_RESOLVE + escape_file + " ".join(parts) + " )"
 
 
 def token_persist_hint() -> dict[str, str]:
@@ -99,7 +110,8 @@ def token_persist_hint() -> dict[str, str]:
 def large_upload_next_steps(*, evidence_id: str) -> str:
     return (
         f"Set EVIDENCE_FILE to the local path and run curl_command "
-        f"(posts to a short-lived storage URL — do not add your Neura "
+        f"(PUTs the exact size_bytes requested, with signed Content-Length and "
+        f"Content-Type, to a short-lived storage URL — do not add your Neura "
         f"API token). Then call complete_evidence_upload"
         f"(evidence_id={evidence_id}). For a one-shot HTTP upload "
         f"instead, run http_curl_command which reads the write token "

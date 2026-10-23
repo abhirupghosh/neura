@@ -152,13 +152,18 @@ native WebM as-is — you do **not** need to convert to MP4 for preview.
 
 **Gotcha:** base64 payloads overflow MCP context long before the 25 MB
 cap. For anything you cannot paste as `content_base64`, call
-`create_evidence_upload`, run the returned `curl_command` with
-`EVIDENCE_FILE` set (presigned POST — no API token), then
+`create_evidence_upload` with the exact positive integer `size_bytes`
+(for example, `wc -c < "$EVIDENCE_FILE"`), run the returned `curl_command` with
+`EVIDENCE_FILE` set (presigned PUT via `--upload-file` — no API token), then
 `complete_evidence_upload`. Persist the write token at
 `~/.config/neura/api-token` (mode 0600). One-shot HTTP:
 `POST /api/evidence` with `Authorization: Bearer $(tr -d '\n' < ~/.config/neura/api-token)`
 (25 MB). Presign path is 100 MB. `get_evidence` returns `player_url`
 plus a short-lived presigned GET for the raw bytes.
+
+The presign response includes `upload_method: PUT`, `upload_url`, and
+`upload_headers`. Send the exact signed `Content-Length` and `Content-Type`
+headers and the unchanged file bytes; there are no multipart POST fields.
 
 ### 3.4 Record a learning before opening a PR
 

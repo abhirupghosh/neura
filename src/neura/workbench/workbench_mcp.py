@@ -19,7 +19,7 @@ Memory (2): ``record_learning``, ``search_learnings``.
 
 Evidence (5): ``upload_evidence``, ``create_evidence_upload``,
 ``complete_evidence_upload``, ``list_evidence``, ``get_evidence``.
-``create_evidence_upload`` returns a curl that POSTs the file to a
+``create_evidence_upload`` returns a curl that PUTs the file to a
 presigned URL so the bytes never enter the MCP payload. Attach/detach
 stay as module helpers.
 
@@ -72,7 +72,7 @@ import structlog
 from fastapi import FastAPI, Request
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.types import ToolAnnotations
-from pydantic import Field
+from pydantic import Field, StrictInt
 from starlette.responses import JSONResponse, PlainTextResponse, Response
 
 # Reuse the legacy orchestrator's claim / progress / question
@@ -1070,8 +1070,9 @@ require a per-user bearer.
 too large for a tool argument (most screenshots, any video), do not
 base64 it:
 
-1. `create_evidence_upload` — returns `curl_command`. Run it with
-   `EVIDENCE_FILE=/path/to/file`. That curl posts to a short-lived
+1. `create_evidence_upload` — pass the exact file byte count as `size_bytes`.
+   Returns `curl_command`. Run it with `EVIDENCE_FILE=/path/to/file`.
+   That curl PUTs the bytes with signed Content-Length and Content-Type to a short-lived
    storage URL and must **not** include your API token.
 2. `complete_evidence_upload(evidence_id)` to commit the row.
 
@@ -1944,9 +1945,11 @@ def _build_mcp() -> MCPServer:
         name="create_evidence_upload",
         title="Create large evidence upload",
         description=(
-            "Start a large evidence upload (up to 100 MB). Returns "
+            "Start a large evidence upload (up to the configured cap, default 100 MB). "
+            "Required size_bytes is the exact positive integer file byte count. Returns "
             "curl_command — run it with EVIDENCE_FILE set to the local "
-            "path, then call complete_evidence_upload. The curl posts to "
+            "path, then call complete_evidence_upload. The curl PUTs bytes with "
+            "exact signed Content-Length and Content-Type headers to "
             "a short-lived storage URL and must not include your API "
             "token. Persist the write token at ~/.config/neura/api-token "
             "(mode 0600) or $NEURA_API_TOKEN. Optional repo + pr_number "
@@ -1960,6 +1963,7 @@ def _build_mcp() -> MCPServer:
         kind: EvidenceKind,
         filename: str,
         content_type: str,
+        size_bytes: StrictInt,
         agent_id: str | None = None,
         title: str | None = None,
         description: str | None = None,
@@ -1968,8 +1972,22 @@ def _build_mcp() -> MCPServer:
         repo: str | None = None,
         pr_number: int | None = None,
     ) -> dict[str, Any]:
-        pool = await _check_workbench_pool()
         ctx = authorize_write_or_raise()
+        max_bytes = get_agent_workbench_settings().max_presign_bytes
+        if type(size_bytes) is not int or size_bytes <= 0:
+            raise MCPToolError(
+                category="client",
+                code="invalid_input",
+                message="size_bytes must be a positive integer byte count.",
+            )
+        if size_bytes > max_bytes:
+            raise MCPToolError(
+                category="client",
+                code="payload_too_large",
+                message=f"size_bytes exceeds the {max_bytes}-byte presign cap.",
+                details={"max_bytes": max_bytes, "actual_bytes": size_bytes},
+            )
+        pool = await _check_workbench_pool()
         agent_id = _resolve_agent_id(agent_id, ctx)
         pr_scope = await _optional_pr_scope(repo, pr_number)
         normalized_content_type = normalize_evidence_content_type(content_type, filename)
@@ -2017,21 +2035,24 @@ def _build_mcp() -> MCPServer:
             evidence_id=evidence_id,
             status="pending",
         )
-        max_bytes = get_agent_workbench_settings().max_presign_bytes
-        posted = await _storage().presign_post(
+        upload_url = await _storage().presign_put_exact(
             r2_key,
             _UPLOAD_PRESIGN_SECONDS,
             content_type=normalized_content_type,
-            max_bytes=max_bytes,
+            content_length=size_bytes,
         )
+        upload_headers = {
+            "Content-Length": str(size_bytes),
+            "Content-Type": normalized_content_type,
+        }
         expires_at = datetime.now(UTC) + timedelta(seconds=_UPLOAD_PRESIGN_SECONDS)
         payload = row.model_dump(mode="json")
-        payload["upload_url"] = posted["url"]
-        payload["upload_fields"] = posted["fields"]
-        payload["upload_method"] = "POST"
+        payload["upload_url"] = upload_url
+        payload["upload_headers"] = upload_headers
+        payload["upload_method"] = "PUT"
         payload["expires_at"] = expires_at.isoformat()
         payload["max_bytes"] = max_bytes
-        payload["curl_command"] = presign_curl_command(posted["url"], posted["fields"])
+        payload["curl_command"] = presign_curl_command(upload_url, upload_headers)
         payload["http_curl_command"] = http_upload_curl_command(
             kind=kind,
             filename=filename,
@@ -2039,6 +2060,8 @@ def _build_mcp() -> MCPServer:
             repo=pr_scope[0] if pr_scope else None,
             pr_number=pr_scope[1] if pr_scope else None,
             title=title,
+            description=description,
+            tags=tags,
         )
         payload["next_steps"] = large_upload_next_steps(evidence_id=row.id)
         payload.update(token_persist_hint())
@@ -2083,7 +2106,7 @@ def _build_mcp() -> MCPServer:
             raise MCPToolError(
                 category="client",
                 code="upload_incomplete",
-                message="Object not found in storage; POST the bytes and retry.",
+                message="Object not found in storage; PUT the bytes and retry.",
             ) from exc
         max_bytes = get_agent_workbench_settings().max_presign_bytes
         if head.size_bytes > max_bytes:
@@ -2108,7 +2131,7 @@ def _build_mcp() -> MCPServer:
             raise MCPToolError(
                 category="client",
                 code="upload_incomplete",
-                message="Object not found in storage; POST the bytes and retry.",
+                message="Object not found in storage; PUT the bytes and retry.",
             ) from exc
         if len(data) > max_bytes:
             await _reject_pending_upload(

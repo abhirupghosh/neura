@@ -14,13 +14,15 @@ from neura.workbench.upload_curl import (
 
 def test_presign_curl_puts_file_last_and_quotes_url() -> None:
     cmd = presign_curl_command(
-        "https://r2.test/post/evidence/abc",
-        {"key": "evidence/abc/shot.png", "Content-Type": "image/png", "policy": "a+b="},
+        "https://r2.test/put/evidence/abc?ttl=600&token=a+b",
+        {"Content-Type": "image/png", "Content-Length": "24"},
     )
-    assert cmd.startswith("curl -sS -f -X POST ")
-    assert "https://r2.test/post/evidence/abc" in cmd
-    assert 'file=@"${EVIDENCE_FILE}"' in cmd
-    assert cmd.index("-F key=") < cmd.index("file=@")
+    assert cmd.startswith("curl -sS -f --globoff -X PUT ")
+    assert "'https://r2.test/put/evidence/abc?ttl=600&token=a+b'" in cmd
+    assert "-H 'Content-Type: image/png'" in cmd
+    assert "-H 'Content-Length: 24'" in cmd
+    assert '--upload-file "${EVIDENCE_FILE}"' in cmd
+    assert cmd.index("--upload-file") > cmd.index("Content-Length")
     assert "Bearer" not in cmd
     assert "NEURA_API_TOKEN" not in cmd
 
@@ -35,12 +37,13 @@ def test_http_curl_reads_token_from_file_and_never_inlines_it() -> None:
         title="After compress",
     )
     assert f"${{NEURA_API_ORIGIN:-{DEFAULT_API_ORIGIN}}}/api/evidence/" in cmd
-    assert "Authorization: Bearer $(tr -d '\\n' < " in cmd
+    assert "Authorization: Bearer $NEURA_UPLOAD_TOKEN" in cmd
+    assert "${NEURA_API_TOKEN:-${NEURA_BEARER:-}}" in cmd
     assert "$HOME/.config/neura/api-token" in cmd
-    assert "-F kind=screenshot" in cmd
-    assert "-F repo=abhirupghosh/neura" in cmd
-    assert "-F pr_number=345" in cmd
-    assert 'file=@"${EVIDENCE_FILE}"' in cmd
+    assert "--form-string kind=screenshot" in cmd
+    assert "--form-string repo=abhirupghosh/neura" in cmd
+    assert "--form-string pr_number=345" in cmd
+    assert r'"file=@\"${NEURA_UPLOAD_FILE}\""' in cmd
     assert "sk-" not in cmd
 
 
