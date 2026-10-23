@@ -313,6 +313,21 @@ class AgentWorkbenchStorage:
             max_bytes=max_bytes,
         )
 
+    async def presign_put_exact(
+        self,
+        key: str,
+        ttl_seconds: int,
+        *,
+        content_type: str,
+        content_length: int,
+    ) -> str:
+        return await self._s3.presign_put_exact(
+            key,
+            expires_in=ttl_seconds,
+            content_type=content_type,
+            content_length=content_length,
+        )
+
     async def presign_post(
         self,
         key: str,

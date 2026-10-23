@@ -84,9 +84,12 @@ export NEURA_API_TOKEN="$(tr -d '\n' < ~/.config/neura/api-token)"
   argument, use `create_evidence_upload` instead. `agent_id` defaults
   to the bearer identity. `repo` + `pr_number` together attach a PR;
   omit both for unscoped evidence. WebM/MP4/PNG/JPEG/WebP preview as-is.
-- `create_evidence_upload(kind, filename, content_type, …)` — start a
-  large upload (up to 100 MB). Returns `curl_command` (presigned R2
-  POST; **do not** add your API token), `http_curl_command` (one-shot
+- `create_evidence_upload(kind, filename, content_type, size_bytes, …)` — start a
+  large upload (up to the configured cap, default 100 MB). `size_bytes` must
+  be the exact positive integer byte count (for example, `wc -c < "$EVIDENCE_FILE"`).
+  Returns `upload_method: PUT`, `upload_url`, `upload_headers` with signed
+  `Content-Length` and `Content-Type`, and `curl_command` (presigned R2
+  PUT using `--upload-file`; **do not** add your API token), `http_curl_command` (one-shot
   `POST /api/evidence` that reads `~/.config/neura/api-token`), and
   `next_steps`. Set `EVIDENCE_FILE` and run the curl, then complete.
   Optional `repo` + `pr_number` attach after complete.

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from typing import Any
+from unittest.mock import AsyncMock
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
@@ -48,6 +50,40 @@ async def test_presign_post_includes_content_length_range() -> None:
     assert fake.presign_post_kwargs["ExpiresIn"] == 600
     assert ["content-length-range", 1, max_bytes] in fake.presign_post_kwargs["Conditions"]
     assert fake.presign_post_kwargs["Fields"]["Content-Type"] == "video/webm"
+
+
+async def test_presign_put_exact_signs_length_and_type() -> None:
+    storage = S3Storage(
+        endpoint_url="https://r2.example.com",
+        access_key="synthetic-key",
+        secret_key="synthetic-secret",
+        bucket="evidence",
+    )
+    url = await storage.presign_put_exact(
+        "evidence/id/clip.webm", 600, content_length=12345, content_type="video/webm"
+    )
+    query = parse_qs(urlsplit(url).query)
+    assert query["X-Amz-SignedHeaders"] == ["content-length;content-type;host"]
+    fake = _FakeS3Client()
+    fake.generate_presigned_url = AsyncMock(return_value=url)
+    storage._client = lambda: fake
+    assert (
+        await storage.presign_put_exact(
+            "evidence/id/clip.webm", 600, content_length=12345, content_type="video/webm"
+        )
+        == url
+    )
+    fake.generate_presigned_url.assert_awaited_once_with(
+        "put_object",
+        Params={
+            "Bucket": "evidence",
+            "Key": "evidence/id/clip.webm",
+            "ContentType": "video/webm",
+            "ContentLength": 12345,
+        },
+        ExpiresIn=600,
+        HttpMethod="PUT",
+    )
 
 
 # ---------------------------------------------------------------------------

@@ -1,9 +1,9 @@
 """Shell recipes for large evidence uploads.
 
-MCP tool arguments cannot carry large binaries. Agents POST the file
+MCP tool arguments cannot carry large binaries. Agents upload the file
 with curl instead. Two recipes:
 
-* **Presigned R2 POST** — short-lived storage URL. No Neura bearer.
+* **Presigned R2 PUT** — short-lived storage URL. No Neura bearer.
   The write token already authenticated ``create_evidence_upload``.
 * **HTTP POST /api/evidence** — one-shot through Neura. Auth is the
   per-user write token read from a 0600 file or ``$NEURA_API_TOKEN``.
@@ -29,16 +29,12 @@ _TOKEN_SUBSHELL = f"$(tr -d '\\n' < {_TOKEN_FILE_EXPAND})"
 _API_URL = '"${NEURA_API_ORIGIN:-' + DEFAULT_API_ORIGIN + '}/api/evidence/"'
 
 
-def presign_curl_command(url: str, fields: dict[str, Any]) -> str:
-    """Return a curl that POSTs ``$EVIDENCE_FILE`` to a presigned R2 URL.
-
-    Field order is the signed policy first, then ``file=@…`` last — S3/R2
-    reject the POST if ``file`` is not the final multipart part.
-    """
-    parts = ["curl", "-sS", "-f", "-X", "POST", shlex.quote(url)]
-    for key, value in fields.items():
-        parts.extend(["-F", shlex.quote(f"{key}={value}")])
-    parts.extend(["-F", f'file=@"{FILE_PLACEHOLDER}"'])
+def presign_curl_command(url: str, headers: dict[str, Any]) -> str:
+    """Upload ``$EVIDENCE_FILE`` via PUT with the exact signed headers."""
+    parts = ["curl", "-sS", "-f", "-X", "PUT", shlex.quote(url)]
+    for key, value in headers.items():
+        parts.extend(["-H", shlex.quote(f"{key}: {value}")])
+    parts.extend(["--upload-file", f'"{FILE_PLACEHOLDER}"'])
     return " ".join(parts)
 
 
@@ -99,7 +95,8 @@ def token_persist_hint() -> dict[str, str]:
 def large_upload_next_steps(*, evidence_id: str) -> str:
     return (
         f"Set EVIDENCE_FILE to the local path and run curl_command "
-        f"(posts to a short-lived storage URL — do not add your Neura "
+        f"(PUTs the exact size_bytes requested, with signed Content-Length and "
+        f"Content-Type, to a short-lived storage URL — do not add your Neura "
         f"API token). Then call complete_evidence_upload"
         f"(evidence_id={evidence_id}). For a one-shot HTTP upload "
         f"instead, run http_curl_command which reads the write token "

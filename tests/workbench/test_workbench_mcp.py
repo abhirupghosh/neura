@@ -520,16 +520,20 @@ class TestEvidence:
             kind="video",
             filename="big.webm",
             content_type="video/webm",
+            size_bytes=len(_WEBM_EBML_SIGNATURE) + 64,
         )
         assert "error" not in created, created
         assert created["status"] == "pending"
-        assert created["upload_url"].startswith("https://r2.test/post/")
-        assert created["upload_method"] == "POST"
-        assert created["upload_fields"]["key"] == created["r2_key"]
+        assert created["upload_url"].startswith("https://r2.test/put/")
+        assert created["upload_method"] == "PUT"
+        assert created["upload_headers"] == {
+            "Content-Length": str(len(_WEBM_EBML_SIGNATURE) + 64),
+            "Content-Type": "video/webm",
+        }
         assert created["max_bytes"] == 100 * 1024 * 1024
-        assert created["curl_command"].startswith("curl -sS -f -X POST ")
+        assert created["curl_command"].startswith("curl -sS -f -X PUT ")
         assert created["r2_key"] in created["curl_command"]
-        assert 'file=@"${EVIDENCE_FILE}"' in created["curl_command"]
+        assert '--upload-file "${EVIDENCE_FILE}"' in created["curl_command"]
         assert "Bearer" not in created["curl_command"]
         assert created["token_file"] == "~/.config/neura/api-token"
         assert "complete_evidence_upload" in created["next_steps"]
@@ -559,6 +563,7 @@ class TestEvidence:
             kind="screenshot",
             filename="after.png",
             content_type="image/png",
+            size_bytes=len(b"\x89PNG\r\n\x1a\n") + 16,
             repo="abhirupghosh/neura",
             pr_number=345,
         )
@@ -591,6 +596,7 @@ class TestEvidence:
             kind="video",
             filename="missing.webm",
             content_type="video/webm",
+            size_bytes=len(_WEBM_EBML_SIGNATURE) + 64,
         )
         result = await get_tool_fn(mcp, "complete_evidence_upload")(evidence_id=created["id"])
         _assert_error(result, category="client", code="upload_incomplete")
@@ -606,6 +612,7 @@ class TestEvidence:
             kind="video",
             filename="retry.webm",
             content_type="video/webm",
+            size_bytes=len(_WEBM_EBML_SIGNATURE) + 64,
         )
         key = created["r2_key"]
         patched_storage.objects[key] = _WEBM_EBML_SIGNATURE + b"\x00" * 64
@@ -640,6 +647,7 @@ class TestEvidence:
             kind="video",
             filename="huge.webm",
             content_type="video/webm",
+            size_bytes=32,
         )
         key = created["r2_key"]
         patched_storage.objects[key] = _WEBM_EBML_SIGNATURE + b"\x00" * 64
@@ -661,6 +669,7 @@ class TestEvidence:
             kind="video",
             filename="bad.webm",
             content_type="video/webm",
+            size_bytes=len(b"not-a-webm") + 16,
         )
         key = created["r2_key"]
         patched_storage.objects[key] = b"not-a-webm" + b"\x00" * 16
@@ -682,6 +691,7 @@ class TestEvidence:
             kind="video",
             filename="once.webm",
             content_type="video/webm",
+            size_bytes=len(_WEBM_EBML_SIGNATURE) + 64,
         )
         key = created["r2_key"]
         patched_storage.objects[key] = _WEBM_EBML_SIGNATURE + b"\x00" * 64
@@ -704,6 +714,7 @@ class TestEvidence:
             kind="video",
             filename="owned.webm",
             content_type="video/webm",
+            size_bytes=len(_WEBM_EBML_SIGNATURE) + 64,
         )
         key = created["r2_key"]
         patched_storage.objects[key] = _WEBM_EBML_SIGNATURE + b"\x00" * 64
@@ -734,6 +745,7 @@ class TestEvidence:
             kind="video",
             filename="queue.webm",
             content_type="video/webm",
+            size_bytes=len(_WEBM_EBML_SIGNATURE) + 64,
         )
         key = created["r2_key"]
         patched_storage.objects[key] = _WEBM_EBML_SIGNATURE + b"\x00" * 64
@@ -782,6 +794,7 @@ class TestEvidence:
             kind="video",
             filename="race.webm",
             content_type="video/webm",
+            size_bytes=len(_WEBM_EBML_SIGNATURE) + 64,
         )
         key = created["r2_key"]
         patched_storage.objects[key] = _WEBM_EBML_SIGNATURE + b"\x00" * 64
@@ -811,6 +824,7 @@ class TestEvidence:
             kind="video",
             filename="race.webm",
             content_type="video/webm",
+            size_bytes=len(_WEBM_EBML_SIGNATURE) + 64,
         )
         key = created["r2_key"]
         first_bytes = _WEBM_EBML_SIGNATURE + b"\x00" * 64
@@ -859,6 +873,7 @@ class TestEvidence:
             kind="video",
             filename="keep.webm",
             content_type="video/webm",
+            size_bytes=len(_WEBM_EBML_SIGNATURE) + 64,
         )
         key = created["r2_key"]
         patched_storage.objects[key] = _WEBM_EBML_SIGNATURE + b"\x00" * 64
@@ -878,6 +893,7 @@ class TestEvidence:
             kind="log",
             filename="trace.log",
             content_type="text/plain",
+            size_bytes=len(b"log-bytes"),
             metadata={"transcode": {"status": "ready", "mp4_r2_key": "agents/stolen"}},
         )
         assert "error" not in created, created
@@ -939,6 +955,7 @@ class TestEvidence:
             kind="video",
             filename="pending.webm",
             content_type="video/webm",
+            size_bytes=len(_WEBM_EBML_SIGNATURE) + 64,
         )
         result = await get_tool_fn(mcp, "attach_evidence")(
             evidence_id=created["id"],
@@ -995,6 +1012,7 @@ class TestEvidence:
             kind="video",
             filename="once.webm",
             content_type="video/webm",
+            size_bytes=len(_WEBM_EBML_SIGNATURE) + 64,
         )
         key = created["r2_key"]
         patched_storage.objects[key] = _WEBM_EBML_SIGNATURE + b"\x00" * 64
@@ -1022,6 +1040,7 @@ class TestEvidence:
             kind="video",
             filename="shared.webm",
             content_type="video/webm",
+            size_bytes=len(_WEBM_EBML_SIGNATURE) + 64,
         )
         _assert_error(created, category="client", code="write_requires_user_token")
         completed = await get_tool_fn(mcp, "complete_evidence_upload")(
@@ -1052,6 +1071,7 @@ class TestEvidence:
             kind="video",
             filename="retry.webm",
             content_type="video/webm",
+            size_bytes=len(_WEBM_EBML_SIGNATURE) + 64,
         )
         key = created["r2_key"]
         patched_storage.objects[key] = _WEBM_EBML_SIGNATURE + b"\x00" * 64
