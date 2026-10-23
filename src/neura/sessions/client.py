@@ -345,13 +345,14 @@ def session_uuid(value: str) -> str:
 
 def external_session_reference(reference: str) -> str:
     """The session ID a CLI reference names: a native transcript path
-    (``.../<id>.jsonl``, Codex ``rollout-<ts>-<uuid>.jsonl``) yields its ID, anything
-    else is taken as-is. Never reads the path."""
+    (``.../<id>.jsonl``, Codex ``rollout-<ts>-<uuid>.jsonl[.zst]``) yields its ID,
+    anything else is taken as-is. Never reads the path."""
     if not isinstance(reference, str):
         raise SessionClientError("invalid_session_id")
     value = reference.strip()
-    if value.endswith(".jsonl") or "/" in value:
-        value = Path(value).name.removesuffix(".jsonl")
+    if value.endswith((".jsonl", ".jsonl.zst")) or "/" in value:
+        suffix = ".jsonl.zst" if value.endswith(".jsonl.zst") else ".jsonl"
+        value = Path(value).name.removesuffix(suffix)
         tail = re.search(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$", value)
         if value.startswith("rollout-") and tail:
             value = tail[0]
