@@ -304,7 +304,7 @@ def _token_file_value() -> str:
     different user owns or that grants group/other access."""
     path = TOKEN_FILE.expanduser()
     try:
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0))
     except FileNotFoundError:
         return ""
     except OSError:
