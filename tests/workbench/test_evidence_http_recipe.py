@@ -154,9 +154,7 @@ async def test_create_upload_passes_http_metadata_without_database(
         id="synthetic-evidence", model_dump=lambda **_: {"id": "synthetic-evidence"}
     )
     evidence_repo = SimpleNamespace(insert=AsyncMock(return_value=row))
-    storage = SimpleNamespace(
-        presign_post=AsyncMock(return_value={"url": "https://storage.invalid", "fields": {}})
-    )
+    storage = SimpleNamespace(presign_put_exact=AsyncMock(return_value="https://storage.invalid"))
     monkeypatch.setattr(workbench_mcp, "_check_workbench_pool", AsyncMock(return_value=object()))
     monkeypatch.setattr(
         workbench_mcp, "authorize_write_or_raise", lambda: {"email": "test@invalid"}
@@ -177,8 +175,8 @@ async def test_create_upload_passes_http_metadata_without_database(
         "repo": "abhirupghosh/neura",
         "pr_number": 345,
     }
-    result = await tool(**metadata)
+    result = await tool(**metadata, size_bytes=24)
     recipe.assert_called_once_with(**metadata)
     assert result["http_curl_command"] == http_upload_curl_command(**metadata)
     evidence_repo.insert.assert_awaited_once()
-    storage.presign_post.assert_awaited_once()
+    storage.presign_put_exact.assert_awaited_once()
