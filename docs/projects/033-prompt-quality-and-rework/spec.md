@@ -9,7 +9,7 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-09-25'
-last_updated: '2026-09-25'
+last_updated: '2026-10-23'
 last_reviewed_at: '2026-09-25'
 review_due_at: '2026-12-24'
 review_cadence: 90d
@@ -55,6 +55,13 @@ metadata_quality:
   - machine_summary
   - last_reviewed_at
 changelog:
+- date: '2026-10-23'
+  author: devin
+  change_type: corrected
+  summary: Replaced obsolete trajectory-branch reuse guidance with current session-PR and commit-attribution code references; kept six goal-level trajectory metrics as optional, unimplemented follow-up.
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-09-25'
   author: abhirup
   change_type: created
@@ -84,7 +91,7 @@ Help everyone write better prompts and work better with agents by measuring, wit
 An LLM layer comes later: it reads only flagged prompts/sessions and writes recommendations. The deterministic
 features below stay the ground truth it is evaluated against.
 
-## What exists (2026-09-25)
+## Historical baseline (2026-09-25)
 - Telemetry: `telemetry_fact_prompts`, `telemetry_fact_agent_questions`, `telemetry_fact_productivity_sessions`
   (project 032); `telemetry_fact_sessions` (interruptions, tool denials, stuck loops, outcome); rewound branches
   (`telemetry/branching.py`).
@@ -93,9 +100,30 @@ features below stay the ground truth it is evaluated against.
 - Session → PR join today: branch match covers 290 of 2,938 PR head branches, because `telemetry_sessions.branch`
   keeps the *first* branch seen (`telemetry_repo.py` COALESCE upsert). Session events contain 1,881 distinct
   `github.com/.../pull/N` URLs (mostly `gh pr create` output) that nothing extracts yet.
-- Gaps: no commits/SHAs/files per PR; no full-history clone (GitNexus clones are `--depth 1`); comment content is
-  unclassified; `is_resolved` NULL on REST-only backfills. An unmerged session↔PR attribution layer exists on
-  `feat/trajectory-graph-storage` (draft #330) — reuse it.
+- Gaps at that time: no commits/SHAs/files per PR; no full-history clone (GitNexus clones are `--depth 1`);
+  comment content is unclassified; `is_resolved` NULL on REST-only backfills.
+
+### Current attribution implementation (2026-10-23)
+- The hourly `process_session_pr_linkage` job in
+  [`src/neura/queue/jobs/session_pr_linkage.py`](../../../src/neura/queue/jobs/session_pr_linkage.py)
+  calls `run_incremental` in
+  [`src/neura/telemetry/session_pr_derivation.py`](../../../src/neura/telemetry/session_pr_derivation.py).
+  It persists PR URL links, branch sightings and commit SHA sightings in `telemetry_session_prs`,
+  `telemetry_session_branches` and `telemetry_session_commits`, and matches branches against main-DB PR heads.
+  Extraction rules live in
+  [`src/neura/telemetry/session_prs.py`](../../../src/neura/telemetry/session_prs.py).
+- `resolve` in
+  [`src/neura/telemetry/originating_sessions.py`](../../../src/neura/telemetry/originating_sessions.py)
+  uses commit evidence before PR-link fallbacks, with pure helpers in
+  [`src/neura/telemetry/commit_attribution.py`](../../../src/neura/telemetry/commit_attribution.py).
+  The review-comment consumer is
+  [`src/neura/github/comment_objective_derivation.py`](../../../src/neura/github/comment_objective_derivation.py).
+  See **Commit attribution** below for the evidence precedence and human-steered-root requirement.
+- The six goal-level trajectory metrics in
+  [#406](https://github.com/abhirupghosh/neura/issues/406) remain **optional, unimplemented follow-up**,
+  not shipped functionality. If pursued, build on the attribution data above, not a separate trajectory schema.
+  [#330](https://github.com/abhirupghosh/neura/pull/330) was closed unmerged; its branch is not an
+  implementation dependency. Salvaging its reference docs and implementing those metrics are outside this update.
 
 ## Pipeline
 
