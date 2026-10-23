@@ -37,12 +37,13 @@ def test_http_curl_reads_token_from_file_and_never_inlines_it() -> None:
         title="After compress",
     )
     assert f"${{NEURA_API_ORIGIN:-{DEFAULT_API_ORIGIN}}}/api/evidence/" in cmd
-    assert "Authorization: Bearer $(tr -d '\\n' < " in cmd
+    assert "Authorization: Bearer $NEURA_UPLOAD_TOKEN" in cmd
+    assert "${NEURA_API_TOKEN:-${NEURA_BEARER:-}}" in cmd
     assert "$HOME/.config/neura/api-token" in cmd
-    assert "-F kind=screenshot" in cmd
-    assert "-F repo=abhirupghosh/neura" in cmd
-    assert "-F pr_number=345" in cmd
-    assert 'file=@"${EVIDENCE_FILE}"' in cmd
+    assert "--form-string kind=screenshot" in cmd
+    assert "--form-string repo=abhirupghosh/neura" in cmd
+    assert "--form-string pr_number=345" in cmd
+    assert r'"file=@\"${NEURA_UPLOAD_FILE}\""' in cmd
     assert "sk-" not in cmd
 
 

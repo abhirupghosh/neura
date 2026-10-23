@@ -2060,6 +2060,8 @@ def _build_mcp() -> MCPServer:
             repo=pr_scope[0] if pr_scope else None,
             pr_number=pr_scope[1] if pr_scope else None,
             title=title,
+            description=description,
+            tags=tags,
         )
         payload["next_steps"] = large_upload_next_steps(evidence_id=row.id)
         payload.update(token_persist_hint())
