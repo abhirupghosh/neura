@@ -82,13 +82,16 @@ async def test_upload_contract_has_exact_signed_headers(upload_tool, size):
     assert registered.parameters["properties"]["size_bytes"]["type"] == "integer"
 
 
-async def test_generated_curl_uploads_exact_bytes_and_headers_without_bearer(tmp_path):
+@pytest.mark.parametrize("filename", ["clip with 'quotes'.webm", "clip[1].webm", "clip{a,b}.webm"])
+async def test_generated_curl_uploads_exact_bytes_and_headers_without_bearer(tmp_path, filename):
     payload = b"\x1aE\xdf\xa3\x00synthetic evidence\xff"
-    source = tmp_path / "clip with 'quotes'.webm"
+    source = tmp_path / filename
     source.write_bytes(payload)
     received = {}
+    requests = []
 
     async def receive(request):
+        requests.append(request.path)
         received.update(
             method=request.method,
             headers=dict(request.headers),
@@ -125,6 +128,7 @@ async def test_generated_curl_uploads_exact_bytes_and_headers_without_bearer(tmp
     finally:
         await runner.cleanup()
     assert received["method"] == "PUT"
+    assert requests == ["/object"]
     assert received["body"] == payload
     assert received["headers"]["Content-Length"] == str(len(payload))
     assert received["headers"]["Content-Type"] == "video/webm"

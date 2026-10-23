@@ -17,7 +17,7 @@ def test_presign_curl_puts_file_last_and_quotes_url() -> None:
         "https://r2.test/put/evidence/abc?ttl=600&token=a+b",
         {"Content-Type": "image/png", "Content-Length": "24"},
     )
-    assert cmd.startswith("curl -sS -f -X PUT ")
+    assert cmd.startswith("curl -sS -f --globoff -X PUT ")
     assert "'https://r2.test/put/evidence/abc?ttl=600&token=a+b'" in cmd
     assert "-H 'Content-Type: image/png'" in cmd
     assert "-H 'Content-Length: 24'" in cmd

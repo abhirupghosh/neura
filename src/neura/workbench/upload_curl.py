@@ -37,7 +37,7 @@ _API_URL = '"${NEURA_API_ORIGIN:-' + DEFAULT_API_ORIGIN + '}/api/evidence/"'
 
 def presign_curl_command(url: str, headers: dict[str, Any]) -> str:
     """Upload ``$EVIDENCE_FILE`` via PUT with the exact signed headers."""
-    parts = ["curl", "-sS", "-f", "-X", "PUT", shlex.quote(url)]
+    parts = ["curl", "-sS", "-f", "--globoff", "-X", "PUT", shlex.quote(url)]
     for key, value in headers.items():
         parts.extend(["-H", shlex.quote(f"{key}: {value}")])
     parts.extend(["--upload-file", f'"{FILE_PLACEHOLDER}"'])
