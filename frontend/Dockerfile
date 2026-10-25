@@ -1,4 +1,4 @@
-FROM oven/bun:1.2-slim AS base
+FROM oven/bun:1.4.4-slim AS base
 
 # --- Install dependencies ---
 FROM base AS deps
@@ -27,7 +27,7 @@ ENV AUTH_SERVER_URL=${AUTH_SERVER_URL}
 RUN bun run build
 
 # --- Production image (use node for Next.js standalone compatibility) ---
-FROM node:20-alpine AS runner
+FROM node:22.23.4-alpine AS runner
 WORKDIR /app
 
 ENV NODE_ENV=production

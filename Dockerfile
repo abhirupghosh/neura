@@ -31,7 +31,7 @@ COPY scripts/ scripts/
 RUN uv sync --no-dev --no-editable
 
 # ---- runtime: no GH_TOKEN. git + gitnexus CLI are required for nightly analyze. ----
-FROM node:20-slim AS node
+FROM node:22.23.4-slim AS node
 FROM python:3.12-slim AS base
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
 COPY --from=node /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm

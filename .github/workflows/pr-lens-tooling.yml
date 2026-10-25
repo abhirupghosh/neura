@@ -25,7 +25,7 @@ jobs:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
         with:
-          node-version: '22'
+          node-version: '22.23.4'
       - name: Verify evidence safeguards without network or model credentials
         run: python3 scripts/pr-lens/test_pre_pr.py
       - name: Verify locked CLI installation and repository configuration

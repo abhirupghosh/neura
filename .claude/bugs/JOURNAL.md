@@ -585,3 +585,14 @@ session start, which then fed a 56-year duration (BUG-031). The rule:
 - **Triggered by**: User report: production `/api/proxy/design-system/components` returned HTTP 429 after deploying PR #150.
 - **Tags**: frontend, rate-limiting, proxy, swr, design-system
 - **Issue**: none (predates the GitHub Issues cutover)
+
+### BUG-044: Weekly security fixes must include runtimes and nested tooling dependencies
+- **Date**: 2026-10-24
+- **Commit**: Security upgrade branch (final commit recorded on issue)
+- **File(s)**: pyproject.toml, uv.lock, package manifests/locks, Dockerfiles, CI workflow
+- **Root cause**: Locked packages and floating Node/Bun image tags retained versions affected by newly published security advisories. GitHub dependency alerts omitted some nested frontend tooling advisories.
+- **Fix**: Upgrade affected weekly Python and frontend packages, refresh nested SDK/parser/network tooling, and pin Node/Bun across runtime images and CI. Preserve the existing React Hooks lint plugin version while updating Next's matching ESLint config, avoiding unrelated rule behavior changes.
+- **Lesson**: Check live advisories against every lockfile and runtime, including developer tooling. Verify runtime images separately from application package upgrades.
+- **Triggered by**: self-discovered during user-requested weekly CVE remediation
+- **Tags**: security, dependencies, runtime, supply-chain
+- **Issue**: abhirupghosh/neura#463
