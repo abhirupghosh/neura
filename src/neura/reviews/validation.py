@@ -9,9 +9,11 @@ Two layers, mirroring ``neura_review.schema.validate``:
    fingerprints and coverage paths, and a ``completed`` run with failed
    coverage.
 
-Neura adds ingest bounds on top (finding and coverage counts) so one request
-cannot turn into an unbounded transaction. The taxonomy membership check is not
-repeated: the vendored schema already pins ``taxonomy_class`` to an enum.
+Neura adds ingest bounds on top: finding and coverage counts, so one request
+cannot turn into an unbounded transaction, and the limits of its own storage
+(``pr.number`` and anchor lines must fit a Postgres INTEGER), so a
+contract-valid document Neura cannot store is a 422, not a 500. The taxonomy
+membership check is not repeated: the vendored schema already pins ``taxonomy_class`` to an enum.
 """
 
 from __future__ import annotations
@@ -34,6 +36,10 @@ SCHEMA_FILES = ("finding.schema.json", "review.schema.json")
 # files) but finite, so a single POST stays a bounded transaction.
 MAX_FINDINGS = 500
 MAX_COVERAGE_ENTRIES = 10_000
+
+# Storage bounds. The contract sets only ``minimum: 1`` on these integers; the
+# columns are Postgres INTEGER (migration 087).
+MAX_PG_INTEGER = 2_147_483_647
 
 
 def _schema_text(name: str) -> str:
@@ -77,6 +83,28 @@ def _duplicates(values: Iterable[Any]) -> list[Any]:
             dupes.append(value)
         seen.add(value)
     return dupes
+
+
+def _too_large(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value > MAX_PG_INTEGER
+
+
+def _storage_bounds(review: Mapping[str, Any], findings: list[Mapping[str, Any]]) -> list[str]:
+    errors: list[str] = []
+    pr = review.get("pr")
+    if isinstance(pr, Mapping) and _too_large(pr.get("number")):
+        errors.append(f"pr/number: {pr['number']} exceeds the limit of {MAX_PG_INTEGER}")
+    for i, finding in enumerate(findings):
+        anchor = finding.get("anchor")
+        if not isinstance(anchor, Mapping):
+            continue
+        for key in ("start_line", "end_line"):
+            if _too_large(anchor.get(key)):
+                errors.append(
+                    f"findings/{i}/anchor/{key}: {anchor[key]}"
+                    f" exceeds the limit of {MAX_PG_INTEGER}"
+                )
+    return errors
 
 
 def _finding_semantics(finding: Mapping[str, Any], prefix: str) -> list[str]:
@@ -124,6 +152,7 @@ def review_errors(review: Any) -> list[str]:
     errors += [_format(e) for e in schema_errors]
 
     findings = [f for f in raw_findings or [] if isinstance(f, Mapping)]
+    errors += _storage_bounds(review, findings)
     for i, finding in enumerate(findings):
         errors += _finding_semantics(finding, f"findings/{i}/")
 

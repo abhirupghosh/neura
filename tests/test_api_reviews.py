@@ -197,6 +197,16 @@ def test_invalid_document_is_422_with_located_errors() -> None:
     assert store.ingest_calls == []
 
 
+def test_integers_the_database_cannot_hold_are_422_not_500() -> None:
+    client, store = _client()
+    doc = golden_review()
+    doc["pr"]["number"] = 2**31
+    resp = _post(client, doc)
+    assert resp.status_code == 422
+    assert any(e.startswith("pr/number:") for e in resp.json()["detail"]["errors"])
+    assert store.ingest_calls == []
+
+
 def test_error_messages_that_echo_unencodable_input_still_render() -> None:
     client, _store = _client()
     doc = golden_review()

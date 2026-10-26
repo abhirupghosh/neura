@@ -6,6 +6,7 @@ import pytest
 
 from neura.reviews.validation import (
     MAX_FINDINGS,
+    MAX_PG_INTEGER,
     ReviewValidationError,
     review_errors,
     validate_review,
@@ -84,6 +85,23 @@ def test_inverted_anchor_is_rejected() -> None:
     doc = golden_review()
     doc["findings"][0]["anchor"].update(start_line=10, end_line=9)
     assert any("end_line 9 is before start_line 10" in e for e in review_errors(doc))
+
+
+def test_integers_past_the_storage_columns_are_rejected() -> None:
+    doc = golden_review()
+    doc["pr"]["number"] = MAX_PG_INTEGER + 1
+    doc["findings"][0]["anchor"].update(start_line=MAX_PG_INTEGER, end_line=MAX_PG_INTEGER + 1)
+    assert review_errors(doc) == [
+        f"pr/number: {MAX_PG_INTEGER + 1} exceeds the limit of {MAX_PG_INTEGER}",
+        f"findings/0/anchor/end_line: {MAX_PG_INTEGER + 1} exceeds the limit of {MAX_PG_INTEGER}",
+    ]
+
+
+def test_integers_at_the_storage_limit_are_accepted() -> None:
+    doc = golden_review()
+    doc["pr"]["number"] = MAX_PG_INTEGER
+    doc["findings"][0]["anchor"].update(start_line=MAX_PG_INTEGER, end_line=MAX_PG_INTEGER)
+    assert review_errors(doc) == []
 
 
 def test_completed_run_with_failed_coverage_must_be_degraded() -> None:
