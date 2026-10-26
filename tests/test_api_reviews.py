@@ -419,6 +419,10 @@ def test_routes_are_mounted_and_gated_in_the_assembled_app(
     monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "test-secret")
     monkeypatch.setenv("NEURA_SKIP_DB_LIFESPAN", "1")
     monkeypatch.delenv("DATABASE_URL", raising=False)
+    # create_app() configures structlog with cache_logger_on_first_use=True,
+    # which would freeze every logger touched afterwards and break later
+    # tests that rely on structlog.testing.capture_logs.
+    monkeypatch.setattr("neura.logging_config.setup_logging", lambda *_a, **_k: None)
     get_settings.cache_clear()
     try:
         from neura.main import create_app
