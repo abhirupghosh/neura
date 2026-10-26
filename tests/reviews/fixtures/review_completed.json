@@ -1,0 +1,119 @@
+{
+  "schema_version": "1",
+  "run_id": "run-20261026-1",
+  "pr": {
+    "repo": "abhirupghosh/platform",
+    "number": 195
+  },
+  "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "base_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "reviewer": {
+    "agent": "codex",
+    "model": "gpt-5.5-codex",
+    "tier": "high",
+    "effort": "high"
+  },
+  "mode": "full",
+  "status": "completed",
+  "status_reason": null,
+  "coverage": [
+    {
+      "path": "apps/api/src/app/workers/temporal/__init__.py",
+      "status": "reviewed",
+      "reason": null
+    },
+    {
+      "path": "uv.lock",
+      "status": "excluded",
+      "reason": "lockfile"
+    }
+  ],
+  "findings": [
+    {
+      "severity": "P1",
+      "category": "config",
+      "taxonomy_class": "wrong-config-source",
+      "mechanism_key": "config-key-unset-in-runtime",
+      "title": "Worker reads config.services.cache, which the worker config never defines",
+      "body": "The worker builds its Redis client from `config.services.cache`, absent from the schema.",
+      "suggestion": "redis_url = config.worker.redis_url",
+      "fix_prompt": "In apps/api/src/app/workers/temporal/__init__.py read the Redis URL from config.worker.redis_url.",
+      "anchor": {
+        "path": "apps/api/src/app/workers/temporal/__init__.py",
+        "start_line": 41,
+        "end_line": 41,
+        "side": "RIGHT",
+        "existing_code": "    redis_url = config.services.cache"
+      },
+      "evidence": [
+        {
+          "kind": "code",
+          "repo": null,
+          "path": "packages/neura-config/src/neura_config/schema.py",
+          "start_line": 200,
+          "end_line": 230,
+          "sha": null,
+          "package": null,
+          "version": null,
+          "same_violation": null,
+          "quote": "class WorkerConfig(BaseModel): ...",
+          "note": null
+        }
+      ],
+      "claims_to_check": [
+        {
+          "kind": "config-unset-in-runtime",
+          "args": [
+            {
+              "name": "key",
+              "value": "services.cache"
+            }
+          ]
+        }
+      ],
+      "confidence": 75,
+      "blocking": true,
+      "validation_request": null,
+      "id": "f-run-20261026-1-1",
+      "fingerprint": "595804f895514f90",
+      "prompt_versions": {
+        "generalist": "v1",
+        "lens/config-source": "v1"
+      }
+    },
+    {
+      "severity": "P2",
+      "category": "reliability",
+      "taxonomy_class": "error-swallowed",
+      "mechanism_key": "broad-except-hides-redis-failure",
+      "title": "Redis connection errors are swallowed during worker start-up",
+      "body": "`except Exception: pass` hides a failed Redis connection; the worker starts without a cache.",
+      "suggestion": null,
+      "fix_prompt": "Log and re-raise the connection error in apps/api/src/app/workers/temporal/__init__.py.",
+      "anchor": {
+        "path": "apps/api/src/app/workers/temporal/__init__.py",
+        "start_line": 44,
+        "end_line": 46,
+        "side": "RIGHT",
+        "existing_code": "    try:\n        client.ping()\n    except Exception: pass"
+      },
+      "evidence": [],
+      "claims_to_check": [],
+      "confidence": 50,
+      "blocking": false,
+      "validation_request": null,
+      "id": "f-run-20261026-1-2",
+      "fingerprint": "d9deded9db5d56a6",
+      "prompt_versions": {
+        "generalist": "v1",
+        "lens/config-source": "v1"
+      }
+    }
+  ],
+  "summary": "Moves the worker Redis client to the new config tree.",
+  "confidence_score": 2,
+  "prompt_versions": {
+    "generalist": "v1",
+    "lens/config-source": "v1"
+  }
+}
