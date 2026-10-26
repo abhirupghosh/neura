@@ -1,0 +1,163 @@
+"""Validate a neura-review ``review.json`` against the vendored contract.
+
+Two layers, mirroring ``neura_review.schema.validate``:
+
+1. JSON Schema 2020-12 against the vendored ``review.schema.json`` (which
+   ``$ref``s ``finding.schema.json``): structure, enums, patterns.
+2. Semantic checks JSON Schema cannot express: line ranges, recomputed
+   fingerprints, finding ids that belong to the run, duplicate ids,
+   fingerprints and coverage paths, and a ``completed`` run with failed
+   coverage.
+
+Neura adds ingest bounds on top (finding and coverage counts) so one request
+cannot turn into an unbounded transaction. The taxonomy membership check is not
+repeated: the vendored schema already pins ``taxonomy_class`` to an enum.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Iterable, Mapping
+from functools import cache
+from importlib import resources
+from typing import Any
+
+from jsonschema import Draft202012Validator
+from jsonschema.exceptions import ValidationError
+from referencing import Registry, Resource
+
+from neura.reviews.fingerprint import fingerprint as compute_fingerprint
+
+SCHEMA_FILES = ("finding.schema.json", "review.schema.json")
+
+# Ingest bounds. Generous next to real runs (tens of findings, hundreds of
+# files) but finite, so a single POST stays a bounded transaction.
+MAX_FINDINGS = 500
+MAX_COVERAGE_ENTRIES = 10_000
+
+
+def _schema_text(name: str) -> str:
+    return resources.files("neura.reviews").joinpath("schema", name).read_text(encoding="utf-8")
+
+
+@cache
+def load_schema(name: str) -> dict[str, Any]:
+    """Return one vendored schema (``finding.schema.json`` or ``review.schema.json``)."""
+    if name not in SCHEMA_FILES:
+        raise ValueError(f"unknown review schema {name!r}")
+    return json.loads(_schema_text(name))
+
+
+@cache
+def _registry() -> Registry:
+    resources_by_id = []
+    for name in SCHEMA_FILES:
+        schema = load_schema(name)
+        resources_by_id.append((schema["$id"], Resource.from_contents(schema)))
+    return Registry().with_resources(resources_by_id)
+
+
+@cache
+def _validator() -> Draft202012Validator:
+    schema = load_schema("review.schema.json")
+    Draft202012Validator.check_schema(schema)
+    return Draft202012Validator(schema, registry=_registry())
+
+
+def _format(error: ValidationError) -> str:
+    location = "/".join(str(p) for p in error.absolute_path) or "$"
+    return f"{location}: {error.message}"
+
+
+def _duplicates(values: Iterable[Any]) -> list[Any]:
+    seen: set[Any] = set()
+    dupes: list[Any] = []
+    for value in values:
+        if value in seen and value not in dupes:
+            dupes.append(value)
+        seen.add(value)
+    return dupes
+
+
+def _finding_semantics(finding: Mapping[str, Any], prefix: str) -> list[str]:
+    errors: list[str] = []
+    anchor = finding.get("anchor") or {}
+    start, end = anchor.get("start_line"), anchor.get("end_line")
+    if isinstance(start, int) and isinstance(end, int) and end < start:
+        errors.append(f"{prefix}anchor: end_line {end} is before start_line {start}")
+    for i, ev in enumerate(finding.get("evidence") or []):
+        if not isinstance(ev, Mapping):
+            continue
+        s, e = ev.get("start_line"), ev.get("end_line")
+        if isinstance(s, int) and isinstance(e, int) and e < s:
+            errors.append(f"{prefix}evidence/{i}: end_line {e} is before start_line {s}")
+    try:
+        expected = compute_fingerprint(finding)
+    except (KeyError, TypeError, AttributeError):
+        expected = None  # structural errors are already reported by the schema layer
+    if expected is not None and finding.get("fingerprint") != expected:
+        errors.append(
+            f"{prefix}fingerprint: {finding.get('fingerprint')!r} != computed {expected!r}"
+        )
+    return errors
+
+
+def review_errors(review: Any) -> list[str]:
+    """Every problem with one review document; empty when it can be ingested."""
+    if not isinstance(review, Mapping):
+        return ["$: review must be a JSON object"]
+    errors: list[str] = []
+    raw_findings = review.get("findings")
+    raw_coverage = review.get("coverage")
+    if isinstance(raw_findings, list) and len(raw_findings) > MAX_FINDINGS:
+        errors.append(f"findings: {len(raw_findings)} findings exceeds the limit of {MAX_FINDINGS}")
+    if isinstance(raw_coverage, list) and len(raw_coverage) > MAX_COVERAGE_ENTRIES:
+        errors.append(
+            f"coverage: {len(raw_coverage)} entries exceeds the limit of {MAX_COVERAGE_ENTRIES}"
+        )
+    if errors:
+        return errors  # do not spend schema validation on an oversized document
+
+    schema_errors = sorted(
+        _validator().iter_errors(review), key=lambda e: list(map(str, e.absolute_path))
+    )
+    errors += [_format(e) for e in schema_errors]
+
+    findings = [f for f in raw_findings or [] if isinstance(f, Mapping)]
+    for i, finding in enumerate(findings):
+        errors += _finding_semantics(finding, f"findings/{i}/")
+
+    run_id = review.get("run_id")
+    if isinstance(run_id, str):
+        for i, finding in enumerate(findings):
+            fid = finding.get("id")
+            if isinstance(fid, str) and not fid.startswith(f"f-{run_id}-"):
+                errors.append(f"findings/{i}/id: {fid!r} does not belong to run {run_id!r}")
+    for fid in _duplicates(f.get("id") for f in findings):
+        errors.append(f"findings: duplicate id {fid!r}")
+    for fp in _duplicates(f.get("fingerprint") for f in findings):
+        errors.append(f"findings: duplicate fingerprint {fp!r}")
+
+    coverage = [c for c in raw_coverage or [] if isinstance(c, Mapping)]
+    for path in _duplicates(c.get("path") for c in coverage):
+        errors.append(f"coverage: duplicate path {path!r}")
+    if review.get("status") == "completed" and any(c.get("status") == "failed" for c in coverage):
+        errors.append("status: completed run has failed coverage entries; use degraded")
+    return errors
+
+
+class ReviewValidationError(ValueError):
+    """Raised by :func:`validate_review`; ``errors`` lists every problem found."""
+
+    def __init__(self, errors: list[str]) -> None:
+        self.errors = errors
+        preview = "; ".join(errors[:3]) + (
+            f"; ... {len(errors) - 3} more" if len(errors) > 3 else ""
+        )
+        super().__init__(f"invalid review: {preview}")
+
+
+def validate_review(review: Any) -> None:
+    errors = review_errors(review)
+    if errors:
+        raise ReviewValidationError(errors)
