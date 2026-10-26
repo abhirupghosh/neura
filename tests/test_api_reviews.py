@@ -207,6 +207,14 @@ def test_integers_the_database_cannot_hold_are_422_not_500() -> None:
     assert store.ingest_calls == []
 
 
+def test_repo_the_read_route_cannot_address_is_422() -> None:
+    client, store = _client()
+    resp = _post(client, review_doc(repo="probe/x?y"))
+    assert resp.status_code == 422
+    assert any(e.startswith("pr/repo:") for e in resp.json()["detail"]["errors"])
+    assert store.ingest_calls == []
+
+
 def test_error_messages_that_echo_unencodable_input_still_render() -> None:
     client, _store = _client()
     doc = golden_review()

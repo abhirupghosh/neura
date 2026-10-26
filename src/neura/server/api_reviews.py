@@ -36,7 +36,7 @@ from neura.db.pg_text import sanitize_pg_text
 from neura.db.repositories.review_repo import ReviewRepository, ReviewRunConflictError
 from neura.db.tenant_context import DEFAULT_TENANT_ID
 from neura.reviews.ingest import prepare_ingest
-from neura.reviews.validation import review_errors
+from neura.reviews.validation import GITHUB_NAME_PATTERN, review_errors
 from neura.server.api_auth import rate_limit_dependency, read_rate_limit_dependency
 from neura.server.authz import require_admin, user_value
 
@@ -50,7 +50,8 @@ MAX_REVIEW_BYTES = 8 * 1024 * 1024
 MAX_ERRORS_REPORTED = 50
 MAX_ATTEMPT = 1000
 
-_GITHUB_NAME = r"^[A-Za-z0-9_.-]{1,100}$"
+# The same pattern ingest enforces on pr.repo, so every stored run is readable.
+_GITHUB_NAME = GITHUB_NAME_PATTERN
 
 
 def _require_review_access(request: Request) -> Any:

@@ -11,14 +11,17 @@ Two layers, mirroring ``neura_review.schema.validate``:
 
 Neura adds ingest bounds on top: finding and coverage counts, so one request
 cannot turn into an unbounded transaction, and the limits of its own storage
-(``pr.number`` and anchor lines must fit a Postgres INTEGER), so a
-contract-valid document Neura cannot store is a 422, not a 500. The taxonomy
-membership check is not repeated: the vendored schema already pins ``taxonomy_class`` to an enum.
+(``pr.number`` and anchor lines must fit a Postgres INTEGER, and each half of
+``pr.repo`` must be a GitHub name the read route can address), so a
+contract-valid document Neura cannot store or serve is a 422, not a 500 or a row
+nobody can read back. The taxonomy membership check is not repeated: the
+vendored schema already pins ``taxonomy_class`` to an enum.
 """
 
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Iterable, Mapping
 from functools import cache
 from importlib import resources
@@ -40,6 +43,11 @@ MAX_COVERAGE_ENTRIES = 10_000
 # Storage bounds. The contract sets only ``minimum: 1`` on these integers; the
 # columns are Postgres INTEGER (migration 087).
 MAX_PG_INTEGER = 2_147_483_647
+# One half of ``pr.repo`` (``owner/name``). The contract only forbids slashes and
+# whitespace; ``GET /api/prs/{owner}/{repo}/{n}/review`` accepts exactly this, so
+# ingest refuses any repo that route could never fetch.
+GITHUB_NAME_PATTERN = r"^[A-Za-z0-9_.-]{1,100}$"
+_GITHUB_NAME = re.compile(GITHUB_NAME_PATTERN)
 
 
 def _schema_text(name: str) -> str:
@@ -92,8 +100,17 @@ def _too_large(value: Any) -> bool:
 def _storage_bounds(review: Mapping[str, Any], findings: list[Mapping[str, Any]]) -> list[str]:
     errors: list[str] = []
     pr = review.get("pr")
-    if isinstance(pr, Mapping) and _too_large(pr.get("number")):
+    if not isinstance(pr, Mapping):
+        pr = {}
+    if _too_large(pr.get("number")):
         errors.append(f"pr/number: {pr['number']} exceeds the limit of {MAX_PG_INTEGER}")
+    repo = pr.get("repo")
+    halves = repo.split("/") if isinstance(repo, str) else []
+    if len(halves) == 2 and not all(_GITHUB_NAME.fullmatch(half) for half in halves):
+        errors.append(
+            f"pr/repo: {repo!r} is not a GitHub owner/name"
+            f" (each half must match {GITHUB_NAME_PATTERN})"
+        )
     for i, finding in enumerate(findings):
         anchor = finding.get("anchor")
         if not isinstance(anchor, Mapping):

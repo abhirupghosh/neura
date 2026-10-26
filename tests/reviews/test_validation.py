@@ -104,6 +104,19 @@ def test_integers_at_the_storage_limit_are_accepted() -> None:
     assert review_errors(doc) == []
 
 
+@pytest.mark.parametrize("repo", ["probe/x?y", "own%er/repo", "o/" + "r" * 101, "o/r\u00e9po"])
+def test_repo_must_be_a_github_owner_and_name(repo: str) -> None:
+    doc = review_doc(repo=repo)
+    errors = review_errors(doc)
+    assert len(errors) == 1
+    assert errors[0].startswith(f"pr/repo: {repo!r} is not a GitHub owner/name")
+
+
+@pytest.mark.parametrize("repo", ["abhirupghosh/platform", "a_b/c.d-e", "o/" + "r" * 100])
+def test_github_names_are_accepted(repo: str) -> None:
+    assert review_errors(review_doc(repo=repo)) == []
+
+
 def test_completed_run_with_failed_coverage_must_be_degraded() -> None:
     doc = golden_review()
     doc["coverage"][0] = {"path": doc["coverage"][0]["path"], "status": "failed", "reason": "x"}
