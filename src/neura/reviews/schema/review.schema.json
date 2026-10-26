@@ -1,0 +1,130 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.abhirupghosh.com/review/v1/review.schema.json",
+  "title": "neura-review run",
+  "description": "One review run over one PR head. Canonical contract (v1). Optional properties may be omitted or null; consumers treat both as absent. Properties annotated x-producer=tool are filled in by code; the model-facing strict variants contain only coverage, findings, summary and confidence_score.",
+  "x-model-description": "Your review of this pull request: the coverage manifest (one entry per changed file), the findings, a markdown summary, and a 1-5 confidence score that the PR is safe to merge.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "run_id",
+    "pr",
+    "head_sha",
+    "base_sha",
+    "reviewer",
+    "mode",
+    "status",
+    "coverage",
+    "findings",
+    "summary",
+    "confidence_score"
+  ],
+  "properties": {
+    "schema_version": {
+      "x-producer": "tool",
+      "type": "string",
+      "const": "1"
+    },
+    "run_id": {
+      "x-producer": "tool",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._:-]+$"
+    },
+    "pr": {
+      "x-producer": "tool",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repo", "number"],
+      "properties": {
+        "repo": {"description": "owner/name", "type": "string", "pattern": "^[^/\\s]+/[^/\\s]+$"},
+        "number": {"type": "integer", "minimum": 1}
+      }
+    },
+    "head_sha": {"x-producer": "tool", "type": "string", "pattern": "^[0-9a-f]{40}$"},
+    "base_sha": {"x-producer": "tool", "type": "string", "pattern": "^[0-9a-f]{40}$"},
+    "reviewer": {
+      "x-producer": "tool",
+      "description": "Who reviewed, as decided by the router (D2, D13).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["agent", "model", "tier", "effort"],
+      "properties": {
+        "agent": {"type": "string", "enum": ["claude", "codex", "grok"]},
+        "model": {"type": "string", "minLength": 1},
+        "tier": {"description": "Risk tier (D13).", "type": "string", "enum": ["low", "medium", "high"]},
+        "effort": {"type": "string", "enum": ["minimal", "low", "medium", "high", "xhigh", "max"]}
+      }
+    },
+    "mode": {
+      "x-producer": "tool",
+      "description": "full on opened/ready_for_review or @platform review full; incremental on later pushes (D8).",
+      "type": "string",
+      "enum": ["full", "incremental"]
+    },
+    "status": {
+      "x-producer": "tool",
+      "description": "completed: every in-scope file reviewed. degraded: partial (throttled, a leaf failed, budget); never presented as a clean review. failed: no usable output.",
+      "type": "string",
+      "enum": ["completed", "degraded", "failed"]
+    },
+    "status_reason": {
+      "x-producer": "tool",
+      "description": "Why the run is degraded or failed, for example rate_limited, budget, timeout, invalid_output.",
+      "type": ["string", "null"]
+    },
+    "coverage": {
+      "description": "Coverage manifest: one entry per changed file.",
+      "type": "array",
+      "items": {"$ref": "#/$defs/coverage_entry"}
+    },
+    "findings": {
+      "type": "array",
+      "items": {"$ref": "finding.schema.json"}
+    },
+    "summary": {
+      "description": "Markdown overview of the change and the review, for the sticky summary comment.",
+      "type": "string",
+      "maxLength": 20000
+    },
+    "confidence_score": {
+      "description": "1-5 confidence that the PR is safe to merge (5 = safe). Null only when status is failed.",
+      "x-strict-nonnull": true,
+      "type": ["integer", "null"],
+      "enum": [1, 2, 3, 4, 5, null]
+    },
+    "prompt_versions": {
+      "x-producer": "tool",
+      "description": "Prompt component id to version for the whole run.",
+      "anyOf": [{"type": "null"}, {"$ref": "finding.schema.json#/$defs/prompt_versions"}]
+    }
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"status": {"enum": ["completed", "degraded"]}}},
+      "then": {"properties": {"confidence_score": {"type": "integer"}}}
+    }
+  ],
+  "$defs": {
+    "coverage_entry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "status"],
+      "properties": {
+        "path": {"type": "string", "minLength": 1},
+        "status": {"type": "string", "enum": ["reviewed", "failed", "excluded"]},
+        "reason": {
+          "description": "Required (non-null) for failed and excluded, for example generated, lockfile, too-large, evidence-unavailable.",
+          "type": ["string", "null"],
+          "maxLength": 500
+        }
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"status": {"enum": ["failed", "excluded"]}}},
+          "then": {"required": ["reason"], "properties": {"reason": {"type": "string", "minLength": 1}}}
+        }
+      ]
+    }
+  }
+}

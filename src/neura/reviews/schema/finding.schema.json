@@ -1,0 +1,259 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.abhirupghosh.com/review/v1/finding.schema.json",
+  "title": "neura-review finding",
+  "description": "One review finding. Canonical contract (v1). Optional properties may be omitted or null; consumers treat both as absent. Properties annotated x-producer=tool are filled in by code after the model runs and are not part of the model-facing strict variants.",
+  "x-model-description": "One code review finding: a real defect introduced or exposed by this change, anchored to the exact lines, with evidence. Report defects, not preferences.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "fingerprint",
+    "severity",
+    "category",
+    "taxonomy_class",
+    "mechanism_key",
+    "title",
+    "body",
+    "fix_prompt",
+    "anchor",
+    "evidence",
+    "claims_to_check",
+    "confidence",
+    "blocking"
+  ],
+  "properties": {
+    "id": {
+      "x-producer": "tool",
+      "description": "Run-scoped finding id, f-<run_id>-<n>.",
+      "type": "string",
+      "pattern": "^f-[A-Za-z0-9._:-]+-[0-9]+$"
+    },
+    "fingerprint": {
+      "x-producer": "tool",
+      "description": "Stable identity across pushes: sha256 over taxonomy class, normalized path, normalized anchor code and mechanism key, first 16 hex chars. Computed by neura_review.schema.fingerprint.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{16}$"
+    },
+    "severity": {
+      "description": "P0 outage, data loss or security hole; P1 real bug on a common path; P2 real bug on an edge path; P3 minor or hygiene. D7: P0-P2 non-noise findings are posted inline, P3 summary only.",
+      "type": "string",
+      "enum": ["P0", "P1", "P2", "P3"]
+    },
+    "category": {
+      "description": "Short badge shown next to the severity in the comment header, [P1] [category] **Title**.",
+      "type": "string",
+      "enum": ["logic", "security", "reliability", "data", "config", "performance", "ui", "style", "docs", "tests"]
+    },
+    "taxonomy_class": {
+      "description": "Class id from review-corpus taxonomy/taxonomy.json. Classes in the review-noise family are summary only (D7).",
+      "type": "string",
+      "enum": [
+        "api-contract-mismatch",
+        "missing-wiring",
+        "logic-error",
+        "wrong-data-mapping",
+        "heuristic-prompt-logic",
+        "stale-state",
+        "race-condition",
+        "idempotency",
+        "state-machine",
+        "non-atomic-write",
+        "error-swallowed",
+        "error-misclassification",
+        "timeout-retry",
+        "observability-gap",
+        "missing-authz-check",
+        "tenant-isolation",
+        "injection",
+        "secret-exposure",
+        "fail-open",
+        "supply-chain-ci",
+        "missing-validation",
+        "null-handling",
+        "parsing-normalization",
+        "pagination",
+        "data-loss",
+        "data-integrity",
+        "wrong-config-source",
+        "config-value-error",
+        "migration-deploy-ordering",
+        "build-ci-config",
+        "resource-leak",
+        "performance",
+        "ui-state",
+        "ui-layout-a11y",
+        "docs-drift",
+        "test-gap",
+        "test-flakiness",
+        "dead-code",
+        "convention-design",
+        "other"
+      ]
+    },
+    "mechanism_key": {
+      "description": "Kebab-case slug naming the failure mechanism, for example config-key-unset-in-runtime. Part of the fingerprint, so keep it about the mechanism, not the wording.",
+      "type": "string",
+      "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+      "maxLength": 80
+    },
+    "title": {
+      "description": "One-line claim: trigger, mechanism and consequence. Plain text, no markdown.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 300
+    },
+    "body": {
+      "description": "Markdown explanation shown under the title.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 20000
+    },
+    "suggestion": {
+      "description": "Replacement text for anchor lines start_line..end_line, rendered as a GitHub suggestion block. Null when no mechanical fix applies.",
+      "type": ["string", "null"],
+      "maxLength": 20000
+    },
+    "fix_prompt": {
+      "description": "Self-contained instructions for a coding agent, rendered in the collapsible 'Prompt To Fix With AI' block.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 20000
+    },
+    "anchor": {"$ref": "#/$defs/anchor"},
+    "evidence": {
+      "description": "Supporting evidence. May be empty for in-diff findings.",
+      "type": "array",
+      "maxItems": 20,
+      "items": {"$ref": "#/$defs/evidence"}
+    },
+    "claims_to_check": {
+      "description": "Deterministic checks a verifier can run to confirm the finding.",
+      "type": "array",
+      "maxItems": 10,
+      "items": {"$ref": "#/$defs/claim"}
+    },
+    "confidence": {
+      "description": "Anchored confidence the finding is a real defect: 0, 25, 50, 75 or 100.",
+      "type": "integer",
+      "enum": [0, 25, 50, 75, 100]
+    },
+    "blocking": {
+      "description": "Whether the finding should block merge once gating is on (D12, D16). Policy may override.",
+      "type": "boolean"
+    },
+    "validation_request": {
+      "description": "Reserved for end-to-end validation (later phase). Always null in v1.",
+      "anyOf": [{"type": "null"}, {"$ref": "#/$defs/validation_request"}]
+    },
+    "prompt_versions": {
+      "x-producer": "tool",
+      "description": "Prompt component id to version that produced this finding, for example {\"lens/config-source\": \"v1\"}.",
+      "anyOf": [{"type": "null"}, {"$ref": "#/$defs/prompt_versions"}]
+    }
+  },
+  "$defs": {
+    "anchor": {
+      "description": "Where the finding is posted. existing_code quotes the anchored lines verbatim so the anchor can be re-located after pushes.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "start_line", "end_line", "side", "existing_code"],
+      "properties": {
+        "path": {
+          "description": "Repo-relative path, forward slashes, no leading ./ or /.",
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^(?!/)(?!\\./)[^\\\\]+$"
+        },
+        "start_line": {"type": "integer", "minimum": 1},
+        "end_line": {"type": "integer", "minimum": 1},
+        "side": {
+          "description": "RIGHT for the head version (added or context lines), LEFT for removed lines.",
+          "type": "string",
+          "enum": ["LEFT", "RIGHT"]
+        },
+        "existing_code": {
+          "description": "Verbatim text of lines start_line..end_line on the given side.",
+          "type": "string",
+          "maxLength": 20000
+        }
+      }
+    },
+    "evidence": {
+      "description": "One piece of evidence. Flat object with a kind tag; per-kind required fields are enforced below.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind"],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": ["code", "kb", "pinned_dep", "contract_fixture", "sibling", "corpus", "other"]
+        },
+        "repo": {"description": "owner/name when the evidence is in another repo.", "type": ["string", "null"]},
+        "path": {"description": "Repo path (code, sibling, pinned_dep) or KB document path (kb).", "type": ["string", "null"]},
+        "start_line": {"type": ["integer", "null"], "minimum": 1},
+        "end_line": {"type": ["integer", "null"], "minimum": 1},
+        "sha": {"type": ["string", "null"], "pattern": "^[0-9a-f]{7,40}$"},
+        "package": {"type": ["string", "null"]},
+        "version": {"type": ["string", "null"]},
+        "same_violation": {"description": "For kind=sibling: whether the sibling has the same defect.", "type": ["boolean", "null"]},
+        "quote": {"description": "Verbatim excerpt.", "type": ["string", "null"], "maxLength": 4000},
+        "note": {"type": ["string", "null"], "maxLength": 2000}
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"kind": {"enum": ["code", "kb", "sibling"]}}},
+          "then": {"required": ["path"], "properties": {"path": {"type": "string"}}}
+        },
+        {
+          "if": {"properties": {"kind": {"const": "sibling"}}},
+          "then": {"required": ["same_violation"], "properties": {"same_violation": {"type": "boolean"}}}
+        },
+        {
+          "if": {"properties": {"kind": {"const": "pinned_dep"}}},
+          "then": {
+            "required": ["package", "version"],
+            "properties": {"package": {"type": "string"}, "version": {"type": "string"}}
+          }
+        }
+      ]
+    },
+    "claim": {
+      "description": "A deterministic check, for example {kind: config-unset-in-runtime, args: [{name: key, value: services.cache}]}.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "args"],
+      "properties": {
+        "kind": {"type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"},
+        "args": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "value"],
+            "properties": {
+              "name": {"type": "string", "minLength": 1},
+              "value": {"type": "string"}
+            }
+          }
+        }
+      }
+    },
+    "validation_request": {
+      "description": "Reserved: what to bring up and what to observe to validate the finding end to end.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "description", "expect"],
+      "properties": {
+        "kind": {"type": "string", "enum": ["http_probe", "playwright_flow", "migration_dry_run", "other"]},
+        "description": {"type": "string"},
+        "expect": {"type": "string"}
+      }
+    },
+    "prompt_versions": {
+      "type": "object",
+      "propertyNames": {"pattern": "^[a-z0-9][a-z0-9/_-]*$"},
+      "additionalProperties": {"type": "string", "pattern": "^v[0-9]+[A-Za-z0-9._-]*$"}
+    }
+  }
+}
