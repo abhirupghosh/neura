@@ -3,17 +3,21 @@
 Auth runs for real: the router carries ``api_auth_dependency`` through its rate
 limit dependencies, and only ``UserRepository.get_by_api_token`` is stubbed, so
 a personal token resolves to an admin, a viewer or nobody. Storage is an
-in-memory stand-in for :class:`ReviewRepository`.
+in-memory stand-in for :class:`ReviewRepository`, except for the last test,
+which runs the routes against a real database when ``REVIEW_TEST_DATABASE_URL``
+is set (see ``tests/test_review_repo_integration.py``).
 """
 
 from __future__ import annotations
 
 import json
+import os
 import uuid
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
+from urllib.parse import unquote, urlparse
 
 import pytest
 from fastapi import FastAPI
@@ -22,7 +26,7 @@ from fastapi.testclient import TestClient
 from neura.db.repositories.review_repo import IngestResult, ReviewRunConflictError
 from neura.server.api_auth import get_rate_limiter, get_read_rate_limiter
 from neura.server.api_reviews import MAX_REVIEW_BYTES, reviews_router
-from tests.reviews.helpers import golden_review
+from tests.reviews.helpers import golden_review, review_doc
 
 _SHARED = "shared-api-token"
 _ADMIN = "admin-personal-token"
@@ -120,6 +124,16 @@ def test_ingest_requires_an_admin(token: str | None, status: int) -> None:
     client, store = _client(token=token)
     assert _post(client, golden_review()).status_code == status
     assert store.ingest_calls == []
+
+
+@pytest.mark.parametrize(
+    ("token", "status"),
+    [(None, 401), (_SHARED, 401), (_VIEWER, 403)],
+)
+def test_read_requires_an_admin(token: str | None, status: int) -> None:
+    client, store = _client(token=token)
+    assert client.get("/api/prs/abhirupghosh/platform/195/review").status_code == status
+    assert store.list_calls == []
 
 
 def test_admin_gate_carries_the_review_bot_todo() -> None:
@@ -232,3 +246,166 @@ def test_missing_storage_is_503() -> None:
     ):  # auth still resolves the admin
         client = TestClient(app, headers={"Authorization": f"Bearer {_ADMIN}"})
         assert _post(client, golden_review()).status_code == 503
+
+
+# ----------------------------------------------------------------------- read
+
+
+def _finding_row(**overrides: Any) -> dict[str, Any]:
+    row: dict[str, Any] = {
+        "id": "11111111-1111-1111-1111-111111111111",
+        "tenant_id": "platform",
+        "repo": "abhirupghosh/platform",
+        "pr_number": 195,
+        "fingerprint": "595804f895514f90",
+        "first_run_id": "22222222-2222-2222-2222-222222222222",
+        "last_run_id": "22222222-2222-2222-2222-222222222222",
+        "last_seen_head_sha": "a" * 40,
+        "external_finding_id": "f-run-20261026-1-1",
+        "path": "apps/api/worker.py",
+        "start_line": 41,
+        "end_line": 41,
+        "side": "RIGHT",
+        "existing_code": "x",
+        "taxonomy_class": "wrong-config-source",
+        "mechanism_key": "config-key-unset-in-runtime",
+        "category": "config",
+        "severity": "P1",
+        "confidence": 75,
+        "blocking": True,
+        "title": "t",
+        "body": "b",
+        "suggestion": None,
+        "fix_prompt": "f",
+        "evidence": [],
+        "claims_to_check": [],
+        "prompt_versions": None,
+        "verification": None,
+        "github_comment_id": None,
+        "github_thread_id": None,
+        "status": "open",
+        "status_source": None,
+        "status_actor": None,
+        "status_reason": None,
+        "status_at": None,
+        "created_at": _NOW,
+        "updated_at": _NOW,
+    }
+    row.update(overrides)
+    return row
+
+
+def test_read_returns_runs_and_findings_for_the_pr() -> None:
+    client, store = _client()
+    _post(client, golden_review())
+    store.findings = [_finding_row()]
+    resp = client.get("/api/prs/abhirupghosh/Neura/195/review")
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert (body["repo"], body["pr_number"], body["shadow"]) == ("abhirupghosh/platform", 195, True)
+    assert [r["external_run_id"] for r in body["runs"]] == ["run-20261026-1"]
+    assert "review_doc" not in body["runs"][0]
+    assert body["findings"][0]["fingerprint"] == "595804f895514f90"
+    assert body["findings"][0]["events"] is None
+    assert store.list_calls[-1] == {
+        "repo": "abhirupghosh/platform",
+        "pr_number": 195,
+        "tenant_id": "platform",
+    }
+
+
+def test_read_can_include_event_history() -> None:
+    client, store = _client()
+    store.findings = [_finding_row()]
+    store.events = [
+        {
+            "finding_id": "11111111-1111-1111-1111-111111111111",
+            "seq": seq,
+            "event": kind,
+            "run_id": None,
+            "payload": {"head_sha": "a" * 40},
+            "actor": None,
+            "created_at": _NOW,
+        }
+        for seq, kind in enumerate(["created", "moved"])
+    ]
+    resp = client.get("/api/prs/abhirupghosh/platform/195/review?include_events=true")
+    assert resp.status_code == 200
+    assert [(e["seq"], e["event"]) for e in resp.json()["findings"][0]["events"]] == [
+        (0, "created"),
+        (1, "moved"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/api/prs/abhirupghosh/platform/0/review",
+        "/api/prs/abhirupghosh/platform/abc/review",
+        "/api/prs/Sain%20apse/platform/1/review",
+    ],
+)
+def test_read_rejects_bad_path_parameters(path: str) -> None:
+    client, store = _client()
+    assert client.get(path).status_code == 422
+    assert store.list_calls == []
+
+
+# ------------------------------------------------------------ live round trip
+
+_DSN = os.environ.get("REVIEW_TEST_DATABASE_URL") or None
+
+
+@pytest.mark.skipif(_DSN is None, reason="set REVIEW_TEST_DATABASE_URL for the live round trip")
+def test_round_trip_against_postgres() -> None:
+    import asyncio
+
+    import asyncpg
+
+    from neura.db.connection import DatabasePool
+
+    parsed = urlparse((_DSN or "").replace("postgresql+asyncpg://", "postgresql://"))
+    pool = DatabasePool(
+        host=parsed.hostname or "localhost",
+        port=parsed.port or 5432,
+        user=unquote(parsed.username or "postgres"),
+        password=unquote(parsed.password or ""),
+        db=(parsed.path or "/postgres").lstrip("/"),
+    )
+    name = f"abhirupghosh/api-{uuid.uuid4().hex[:10]}"
+    app = FastAPI()
+    app.include_router(reviews_router)
+
+    async def _cleanup() -> None:
+        conn = await asyncpg.connect(_DSN.replace("postgresql+asyncpg://", "postgresql://"))
+        try:
+            await conn.execute("DELETE FROM review_findings WHERE repo = $1", name.lower())
+            await conn.execute("DELETE FROM review_runs WHERE repo = $1", name.lower())
+        finally:
+            await conn.close()
+
+    with TestClient(app, headers={"Authorization": f"Bearer {_ADMIN}"}) as client:
+        client.portal.call(pool.connect)
+        app.state.ctx = SimpleNamespace(review_repo=None, db_pool=pool)
+        try:
+            assert _post(client, review_doc(repo=name)).status_code == 201
+            assert _post(client, review_doc(repo=name)).status_code == 200
+            second = review_doc(repo=name, run_id="run-2", head_sha="f" * 40, agent="claude")
+            resp = _post(client, second, "?trigger=synchronize")
+            assert resp.status_code == 201
+            assert resp.json()["finding_counts"]["reseen"] == 2
+
+            owner, short = name.split("/")
+            read = client.get(f"/api/prs/{owner}/{short}/195/review?include_events=true")
+            assert read.status_code == 200, read.text
+            body = read.json()
+            assert [r["runner"] for r in body["runs"]] == ["claude", "codex"]
+            assert [f["severity"] for f in body["findings"]] == ["P1", "P2"]
+            for f in body["findings"]:
+                assert [(e["seq"], e["event"]) for e in f["events"]] == [
+                    (0, "created"),
+                    (1, "reseen"),
+                ]
+        finally:
+            client.portal.call(pool.disconnect)
+            asyncio.run(_cleanup())

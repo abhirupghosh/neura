@@ -1,6 +1,6 @@
 """neura-review shadow seam: ingest review runs and read them back per PR.
 
-One route so far (review-corpus ``docs/research/review-agent/DESIGN.md`` section 4.3):
+Two routes (review-corpus ``docs/research/review-agent/DESIGN.md`` section 4.3):
 
 * ``POST /api/reviews/runs`` takes one neura-review ``review.json`` as the
   request body, validates it against the vendored contract
@@ -9,6 +9,9 @@ One route so far (review-corpus ``docs/research/review-agent/DESIGN.md`` section
   when the same document was already recorded, ``409`` when a different
   document holds that key (send a new ``attempt``). ``attempt`` (default 1) and
   ``trigger`` are query parameters because they are not part of the contract.
+* ``GET /api/prs/{owner}/{repo}/{number}/review`` returns the PR's runs (newest
+  first) and its findings (most severe first), optionally with each finding's
+  event history.
 
 Shadow mode: nothing here posts to GitHub, and no webhook or GitHub App path
 calls these routes.
@@ -21,11 +24,12 @@ signed admin user. The shared token alone is not enough.
 from __future__ import annotations
 
 import json
+from datetime import datetime
 from typing import Annotated, Any
 
 import structlog
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response
+from pydantic import BaseModel, ConfigDict
 
 from neura.db.models.review import ReviewTrigger
 from neura.db.pg_text import sanitize_pg_text
@@ -33,7 +37,7 @@ from neura.db.repositories.review_repo import ReviewRepository, ReviewRunConflic
 from neura.db.tenant_context import DEFAULT_TENANT_ID
 from neura.reviews.ingest import prepare_ingest
 from neura.reviews.validation import review_errors
-from neura.server.api_auth import rate_limit_dependency
+from neura.server.api_auth import rate_limit_dependency, read_rate_limit_dependency
 from neura.server.authz import require_admin, user_value
 
 log = structlog.get_logger(__name__)
@@ -45,6 +49,8 @@ reviews_router = APIRouter(tags=["reviews"])
 MAX_REVIEW_BYTES = 8 * 1024 * 1024
 MAX_ERRORS_REPORTED = 50
 MAX_ATTEMPT = 1000
+
+_GITHUB_NAME = r"^[A-Za-z0-9_.-]{1,100}$"
 
 
 def _require_review_access(request: Request) -> Any:
@@ -97,6 +103,95 @@ class IngestReviewRunResponse(BaseModel):
     status: str
     findings_count: int
     finding_counts: FindingCounts | None = None
+
+
+class ReviewRunOut(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    id: str
+    repo: str
+    pr_number: int
+    head_sha: str
+    base_sha: str
+    runner: str
+    attempt: int
+    external_run_id: str
+    schema_version: str
+    trigger: str | None = None
+    model: str
+    tier: str
+    effort: str
+    mode: str
+    status: str
+    status_reason: str | None = None
+    confidence_score: int | None = None
+    summary_md: str
+    coverage: list[dict[str, Any]]
+    files_total: int
+    files_reviewed: int
+    findings_count: int
+    prompt_versions: dict[str, str] | None = None
+    ingested_by: str | None = None
+    created_at: datetime
+
+
+class ReviewFindingEventOut(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    seq: int
+    event: str
+    run_id: str | None = None
+    payload: dict[str, Any]
+    actor: str | None = None
+    created_at: datetime
+
+
+class ReviewFindingOut(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    id: str
+    fingerprint: str
+    first_run_id: str | None = None
+    last_run_id: str | None = None
+    last_seen_head_sha: str
+    external_finding_id: str
+    path: str
+    start_line: int
+    end_line: int
+    side: str
+    existing_code: str
+    taxonomy_class: str
+    mechanism_key: str
+    category: str
+    severity: str
+    confidence: int
+    blocking: bool
+    title: str
+    body: str
+    suggestion: str | None = None
+    fix_prompt: str
+    evidence: list[dict[str, Any]]
+    claims_to_check: list[dict[str, Any]]
+    prompt_versions: dict[str, str] | None = None
+    verification: str | None = None
+    github_comment_id: int | None = None
+    github_thread_id: str | None = None
+    status: str
+    status_source: str | None = None
+    status_actor: str | None = None
+    status_reason: str | None = None
+    status_at: datetime | None = None
+    created_at: datetime
+    updated_at: datetime
+    events: list[ReviewFindingEventOut] | None = None
+
+
+class PrReviewResponse(BaseModel):
+    repo: str
+    pr_number: int
+    shadow: bool = True
+    runs: list[ReviewRunOut]
+    findings: list[ReviewFindingOut]
 
 
 # ---------------------------------------------------------------------- routes
@@ -189,4 +284,37 @@ async def ingest_review_run(
         status=row["status"],
         findings_count=row["findings_count"],
         finding_counts=FindingCounts(**result.finding_counts) if result.created else None,
+    )
+
+
+@reviews_router.get(
+    "/api/prs/{owner}/{repo}/{number}/review",
+    response_model=PrReviewResponse,
+    dependencies=[Depends(read_rate_limit_dependency)],
+)
+async def get_pr_review(
+    request: Request,
+    owner: Annotated[str, Path(pattern=_GITHUB_NAME)],
+    repo: Annotated[str, Path(pattern=_GITHUB_NAME)],
+    number: Annotated[int, Path(ge=1, le=2_147_483_647)],
+    include_events: bool = False,
+) -> PrReviewResponse:
+    """Runs and findings recorded for one PR."""
+    _require_review_access(request)
+    store = _review_repo(request)
+    tenant_id = _tenant_id(request)
+    full_name = f"{owner}/{repo}".lower()
+    runs = await store.list_runs(repo=full_name, pr_number=number, tenant_id=tenant_id)
+    findings = await store.list_findings(repo=full_name, pr_number=number, tenant_id=tenant_id)
+    if include_events and findings:
+        events = await store.list_finding_events([f["id"] for f in findings], tenant_id=tenant_id)
+        by_finding: dict[str, list[dict[str, Any]]] = {f["id"]: [] for f in findings}
+        for event in events:
+            by_finding.setdefault(event["finding_id"], []).append(event)
+        findings = [{**f, "events": by_finding[f["id"]]} for f in findings]
+    return PrReviewResponse(
+        repo=full_name,
+        pr_number=number,
+        runs=[ReviewRunOut.model_validate(r) for r in runs],
+        findings=[ReviewFindingOut.model_validate(f) for f in findings],
     )
