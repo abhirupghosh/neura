@@ -26,6 +26,14 @@ Ingest (:meth:`ReviewRepository.ingest_run`) is one transaction:
    Human outcomes (dismissed, disputed, defended, deferred) are never changed by
    a run; the sighting is still recorded.
 
+A finding row mirrors the most recently *ingested* sighting, not the newest
+head ("last ingested wins"). Neura has no commit order for a PR's heads and
+``review.json`` carries no timestamp, so a late or retried ingest for an older
+head moves the anchor, severity and ``last_seen_head_sha`` back to that head (and
+can reopen a machine-closed finding). The event log stays exact: every sighting
+is an event carrying its own ``head_sha``. Ordering by head needs the PR's
+commit graph and belongs with the phase that starts closing findings.
+
 Findings absent from a run are left as they are: deciding that a finding is
 fixed needs the verifier re-check of later phases (D12), not an absence.
 """

@@ -29,6 +29,7 @@ import pytest_asyncio
 
 from neura.db.connection import DatabasePool
 from neura.db.repositories.review_repo import ReviewRepository, ReviewRunConflictError
+from neura.reviews.fingerprint import fingerprint as compute_fingerprint
 from neura.reviews.ingest import prepare_ingest
 from neura.reviews.validation import validate_review
 from tests.reviews.helpers import finding, review_doc
@@ -163,6 +164,35 @@ async def test_later_runs_track_findings_by_fingerprint(repo, repo_name) -> None
     assert row["first_run_id"] == first.run["id"] and row["last_run_id"] == second.run["id"]
     assert row["last_seen_head_sha"] == "c" * 40
     assert sorted(len(v) for v in kinds.values()) == [1, 2, 2]
+
+
+async def test_last_ingested_run_wins_even_for_an_older_head(repo, repo_name) -> None:
+    """Documented behaviour, not head ordering: a late retry of head A after head B
+    moves the finding back to A, and the event log keeps both sightings."""
+    await _ingest(repo, review_doc(repo=repo_name))  # head a, finding 0 at line 41
+    moved = finding(0, start_line=60, end_line=60)
+    await _ingest(
+        repo,
+        review_doc(repo=repo_name, run_id="run-2", head_sha="c" * 40, findings=[moved]),
+    )
+    retry = await _ingest(repo, review_doc(repo=repo_name), attempt=2)  # head a again, late
+
+    rows = [
+        f
+        for f in await repo.list_findings(repo=repo_name, pr_number=195)
+        if f["fingerprint"] == compute_fingerprint(moved)
+    ]
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["last_run_id"] == retry.run["id"]
+    assert row["last_seen_head_sha"] == "a" * 40
+    assert row["start_line"] == 41
+    events = (await _events(repo, repo_name))[row["fingerprint"]]
+    assert [(e["event"], e["payload"]["head_sha"]) for e in events] == [
+        ("created", "a" * 40),
+        ("moved", "c" * 40),
+        ("moved", "a" * 40),
+    ]
 
 
 async def test_machine_closed_findings_reopen_but_human_outcomes_stand(repo, repo_name, db) -> None:
