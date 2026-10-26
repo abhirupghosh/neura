@@ -74,6 +74,8 @@ def test_findings_are_unique_on_the_fingerprint(monkeypatch: pytest.MonkeyPatch)
     assert "fingerprint ~ '^[0-9a-f]{16}$'" in ddl
     assert "status TEXT NOT NULL DEFAULT 'open'" in ddl
     assert "CHECK (end_line >= start_line)" in ddl
+    assert "first_run_id UUID REFERENCES review_runs(id) ON DELETE SET NULL" in ddl
+    assert "last_run_id UUID REFERENCES review_runs(id) ON DELETE SET NULL" in ddl
 
 
 def test_events_have_a_unique_monotonic_seq(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -83,7 +85,7 @@ def test_events_have_a_unique_monotonic_seq(monkeypatch: pytest.MonkeyPatch) -> 
     assert "REFERENCES review_findings(id) ON DELETE CASCADE" in ddl
 
 
-def test_events_reject_updates(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_events_reject_updates_except_run_retention(monkeypatch: pytest.MonkeyPatch) -> None:
     statements = _run(monkeypatch).statements
     trigger = [s for s in statements if s.startswith("CREATE TRIGGER")]
     assert trigger == [
@@ -91,7 +93,9 @@ def test_events_reject_updates(monkeypatch: pytest.MonkeyPatch) -> None:
         "review_finding_events FOR EACH ROW EXECUTE FUNCTION "
         "review_finding_events_reject_update()"
     ]
-    assert any("RAISE EXCEPTION 'review_finding_events is append-only'" in s for s in statements)
+    function = next(s for s in statements if s.startswith("CREATE FUNCTION"))
+    assert "RAISE EXCEPTION 'review_finding_events is append-only'" in function
+    assert "IF OLD.run_id IS NOT NULL AND NEW.run_id IS NULL" in function
 
 
 @pytest.mark.parametrize("table", ["review_runs", "review_findings", "review_finding_events"])

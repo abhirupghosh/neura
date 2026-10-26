@@ -19,7 +19,9 @@ shown, nothing is posted to GitHub. Design: review-corpus
   not need another migration.
 * ``review_findings``: one logical finding across pushes, unique on
   (tenant, repo, pr, fingerprint). The fingerprint comes from neura-review
-  and excludes line numbers, so a finding that moves keeps its row.
+  and excludes line numbers, so a finding that moves keeps its row. The run
+  links are ``ON DELETE SET NULL``: deleting an old run never deletes a finding
+  that later runs also saw.
 * ``review_finding_events``: append-only history per finding with a
   monotonic 0-based ``seq`` (the ``code_session_events`` pattern). A trigger
   rejects UPDATE; DELETE stays possible so a finding (and its history) can be
@@ -202,8 +204,8 @@ def upgrade() -> None:
             repo TEXT NOT NULL,
             pr_number INTEGER NOT NULL CHECK (pr_number >= 1),
             fingerprint TEXT NOT NULL CHECK (fingerprint ~ '^[0-9a-f]{{16}}$'),
-            first_run_id UUID NOT NULL REFERENCES {RUNS}(id) ON DELETE CASCADE,
-            last_run_id UUID NOT NULL REFERENCES {RUNS}(id) ON DELETE CASCADE,
+            first_run_id UUID REFERENCES {RUNS}(id) ON DELETE SET NULL,
+            last_run_id UUID REFERENCES {RUNS}(id) ON DELETE SET NULL,
             last_seen_head_sha TEXT NOT NULL CHECK (last_seen_head_sha ~ '^[0-9a-f]{{40}}$'),
             external_finding_id TEXT NOT NULL,
             path TEXT NOT NULL,
@@ -258,13 +260,22 @@ def upgrade() -> None:
     op.execute(f"CREATE INDEX ix_review_finding_events_run ON {EVENTS} (run_id)")
 
     # Append-only: history rows are never rewritten. DELETE stays allowed so a
-    # purge (or the cascade from a deleted finding) can remove them. The
-    # ON DELETE SET NULL from review_runs is an UPDATE, so a run is only
-    # deletable together with its findings (which cascade first).
+    # purge (or the cascade from a deleted finding) can remove them. The one
+    # UPDATE let through is the ON DELETE SET NULL of run_id when a run is
+    # deleted (retention): every other column must be unchanged. The payload
+    # keeps external_run_id, so the history still names the run.
     op.execute(f"""
         CREATE FUNCTION {EVENTS}_reject_update() RETURNS trigger
         LANGUAGE plpgsql AS $$
         BEGIN
+            IF OLD.run_id IS NOT NULL AND NEW.run_id IS NULL
+               AND (NEW.id, NEW.tenant_id, NEW.finding_id, NEW.seq, NEW.event,
+                    NEW.payload, NEW.actor, NEW.created_at)
+                   IS NOT DISTINCT FROM
+                   (OLD.id, OLD.tenant_id, OLD.finding_id, OLD.seq, OLD.event,
+                    OLD.payload, OLD.actor, OLD.created_at) THEN
+                RETURN NEW;
+            END IF;
             RAISE EXCEPTION '{EVENTS} is append-only'
                 USING ERRCODE = 'restrict_violation';
         END;
