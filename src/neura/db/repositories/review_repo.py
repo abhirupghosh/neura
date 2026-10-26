@@ -46,6 +46,7 @@ from neura.db.tenant_context import DEFAULT_TENANT_ID, tenant_scope
 
 _RUN_JSON_COLUMNS = frozenset({"coverage", "prompt_versions", "review_doc", "error"})
 _FINDING_JSON_COLUMNS = frozenset({"evidence", "claims_to_check", "prompt_versions"})
+_EVENT_JSON_COLUMNS = frozenset({"payload"})
 
 _RUN_INSERT_COLUMNS = (
     "repo",
@@ -130,6 +131,8 @@ _RUN_READ_COLUMNS = (
     "created_at",
     "updated_at",
 )
+
+_SEVERITY_ORDER = "CASE severity WHEN 'P0' THEN 0 WHEN 'P1' THEN 1 WHEN 'P2' THEN 2 ELSE 3 END"
 
 
 class ReviewRunConflictError(Exception):
@@ -406,3 +409,82 @@ class ReviewRepository(BaseRepository):
             actor,
         )
         return seq
+
+    # ------------------------------------------------------------------- reads
+
+    async def list_runs(
+        self,
+        *,
+        repo: str,
+        pr_number: int,
+        tenant_id: str = DEFAULT_TENANT_ID,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        """Runs for one PR, newest first (without the stored document)."""
+        async with self._scoped(tenant_id) as conn:
+            rows = await self._fetch(
+                conn,
+                f"SELECT {', '.join(_RUN_READ_COLUMNS)} FROM {self.RUNS} "
+                "WHERE tenant_id = %s AND repo = %s AND pr_number = %s "
+                "ORDER BY created_at DESC, id DESC LIMIT %s",
+                tenant_id,
+                repo.lower(),
+                pr_number,
+                limit,
+            )
+        return [_decode(r, _RUN_JSON_COLUMNS) for r in rows]
+
+    async def list_findings(
+        self,
+        *,
+        repo: str,
+        pr_number: int,
+        tenant_id: str = DEFAULT_TENANT_ID,
+    ) -> list[dict[str, Any]]:
+        """Findings for one PR, most severe first, then by location."""
+        async with self._scoped(tenant_id) as conn:
+            rows = await self._fetch(
+                conn,
+                f"SELECT * FROM {self.FINDINGS} "
+                "WHERE tenant_id = %s AND repo = %s AND pr_number = %s "
+                f"ORDER BY {_SEVERITY_ORDER}, path, start_line, fingerprint",
+                tenant_id,
+                repo.lower(),
+                pr_number,
+            )
+        return [_decode(r, _FINDING_JSON_COLUMNS) for r in rows]
+
+    async def list_finding_events(
+        self,
+        finding_ids: Sequence[str],
+        *,
+        tenant_id: str = DEFAULT_TENANT_ID,
+    ) -> list[dict[str, Any]]:
+        """Events for the given findings in replay order (finding, then ``seq``)."""
+        if not finding_ids:
+            return []
+        async with self._scoped(tenant_id) as conn:
+            rows = await self._fetch(
+                conn,
+                f"SELECT * FROM {self.EVENTS} "
+                "WHERE tenant_id = %s AND finding_id = ANY(%s::uuid[]) "
+                "ORDER BY finding_id, seq",
+                tenant_id,
+                list(finding_ids),
+            )
+        return [_decode(r, _EVENT_JSON_COLUMNS) for r in rows]
+
+    async def get_review_doc(
+        self, run_id: str, *, tenant_id: str = DEFAULT_TENANT_ID
+    ) -> dict[str, Any] | None:
+        """The stored review document of one run, for re-derivation."""
+        async with self._scoped(tenant_id) as conn:
+            rows = await self._fetch(
+                conn,
+                f"SELECT review_doc FROM {self.RUNS} WHERE tenant_id = %s AND id = %s::uuid",
+                tenant_id,
+                run_id,
+            )
+        if not rows:
+            return None
+        return _decode(rows[0], ("review_doc",))["review_doc"]
