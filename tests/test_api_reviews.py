@@ -409,3 +409,26 @@ def test_round_trip_against_postgres() -> None:
         finally:
             client.portal.call(pool.disconnect)
             asyncio.run(_cleanup())
+
+
+def test_routes_are_mounted_and_gated_in_the_assembled_app(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from neura.config import get_settings
+
+    monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "test-secret")
+    monkeypatch.setenv("NEURA_SKIP_DB_LIFESPAN", "1")
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    get_settings.cache_clear()
+    try:
+        from neura.main import create_app
+
+        app = create_app()
+        paths = {getattr(r, "path", "") for r in app.routes}
+        assert {"/api/reviews/runs", "/api/prs/{owner}/{repo}/{number}/review"} <= paths
+        # Not a context manager: the lifespan would try to connect real pools.
+        client = TestClient(app)
+        assert _post(client, golden_review()).status_code == 401
+        assert client.get("/api/prs/abhirupghosh/platform/195/review").status_code == 401
+    finally:
+        get_settings.cache_clear()
