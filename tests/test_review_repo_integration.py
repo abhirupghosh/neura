@@ -20,6 +20,7 @@ import asyncio
 import os
 import uuid
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import unquote, urlparse
 
@@ -28,6 +29,7 @@ import pytest
 import pytest_asyncio
 
 from neura.db.connection import DatabasePool
+from neura.db.models.review import QueuedReviewRun
 from neura.db.repositories.review_repo import ReviewRepository, ReviewRunConflictError
 from neura.reviews.fingerprint import fingerprint as compute_fingerprint
 from neura.reviews.ingest import prepare_ingest
@@ -292,3 +294,180 @@ async def test_rows_are_invisible_to_other_tenants(repo, repo_name, db) -> None:
                 f"REVOKE ALL ON review_runs, review_findings, review_finding_events FROM {role}"
             )
             await conn.execute(f"DROP ROLE {role}")
+
+
+# ------------------------------------------------------------- intake (088)
+
+
+def _queued(repo_name: str, head: str = "a", **kwargs: Any) -> QueuedReviewRun:
+    fields: dict[str, Any] = {
+        "repo": repo_name,
+        "pr_number": 195,
+        "head_sha": head * 40,
+        "base_sha": "b" * 40,
+        "trigger": "synchronize",
+        "mode": "incremental",
+        "github_delivery_id": f"delivery-{head}",
+        "github_installation_id": 42,
+    }
+    fields.update(kwargs)
+    return QueuedReviewRun(**fields)
+
+
+async def test_intake_queues_one_row_per_head(repo, repo_name) -> None:
+    first = await repo.enqueue_queued_run(_queued(repo_name))
+    assert first.created is True and first.superseded == 0
+    row = first.run
+    assert row["status"] == "queued" and row["runner"] is None and row["model"] is None
+    assert row["repo"] == repo_name.lower() and row["trigger"] == "synchronize"
+    assert row["github_delivery_id"] == "delivery-a" and row["github_installation_id"] == 42
+
+    again = await repo.enqueue_queued_run(_queued(repo_name, github_delivery_id="redelivery"))
+    assert again.created is False and again.reason == "already_queued"
+    assert again.run["id"] == row["id"]
+    assert len(await repo.list_runs(repo=repo_name, pr_number=195)) == 1
+
+
+async def test_concurrent_intake_for_one_head_creates_one_row(repo, repo_name) -> None:
+    results = await asyncio.gather(*(repo.enqueue_queued_run(_queued(repo_name)) for _ in range(5)))
+    assert sum(r.created for r in results) == 1
+    assert len(await repo.list_runs(repo=repo_name, pr_number=195)) == 1
+
+
+async def test_newer_head_supersedes_the_older_queued_row(repo, repo_name) -> None:
+    old = await repo.enqueue_queued_run(_queued(repo_name, head="a"))
+    new = await repo.enqueue_queued_run(_queued(repo_name, head="c"))
+    assert new.created is True and new.superseded == 1
+    runs = {r["id"]: r for r in await repo.list_runs(repo=repo_name, pr_number=195)}
+    assert runs[old.run["id"]]["status"] == "superseded"
+    assert runs[old.run["id"]]["status_reason"] == "newer_head"
+    assert runs[old.run["id"]]["superseded_by"] == new.run["id"]
+    assert runs[new.run["id"]]["status"] == "queued"
+
+
+async def test_ingest_fulfils_the_queued_row_and_inherits_its_trigger(repo, repo_name) -> None:
+    queued = await repo.enqueue_queued_run(_queued(repo_name))
+    ingested = await _ingest(repo, review_doc(repo=repo_name))
+    assert ingested.created is True
+    assert ingested.run["trigger"] == "synchronize"
+    runs = {r["id"]: r for r in await repo.list_runs(repo=repo_name, pr_number=195)}
+    placeholder = runs[queued.run["id"]]
+    assert placeholder["status"] == "superseded" and placeholder["status_reason"] == "fulfilled"
+    assert placeholder["superseded_by"] == ingested.run["id"]
+
+    # An ingest that names its own trigger keeps it.
+    await repo.enqueue_queued_run(_queued(repo_name, head="c"))
+    explicit = await _ingest(
+        repo, review_doc(repo=repo_name, head_sha="c" * 40, run_id="run-2"), trigger="manual"
+    )
+    assert explicit.run["trigger"] == "manual"
+
+
+async def test_intake_after_a_review_does_not_requeue(repo, repo_name) -> None:
+    ingested = await _ingest(repo, review_doc(repo=repo_name))
+    late = await repo.enqueue_queued_run(_queued(repo_name))
+    assert late.created is False and late.reason == "already_reviewed"
+    assert late.run["id"] == ingested.run["id"]
+    assert len(await repo.list_runs(repo=repo_name, pr_number=195)) == 1
+
+
+async def test_dispatch_outcome_only_touches_a_still_queued_row(repo, repo_name) -> None:
+    queued = await repo.enqueue_queued_run(_queued(repo_name))
+    assert await repo.record_dispatch_outcome(queued.run["id"], "dispatch_disabled") is True
+    [row] = await repo.list_runs(repo=repo_name, pr_number=195)
+    assert row["status"] == "queued" and row["status_reason"] == "dispatch_disabled"
+
+    await _ingest(repo, review_doc(repo=repo_name))
+    assert await repo.record_dispatch_outcome(queued.run["id"], "late") is False
+    runs = {r["id"]: r for r in await repo.list_runs(repo=repo_name, pr_number=195)}
+    assert runs[queued.run["id"]]["status_reason"] == "fulfilled"
+
+
+async def test_document_constraint_rejects_a_completed_run_without_a_document(
+    db, repo_name
+) -> None:
+    assert db.pool is not None
+    async with db.pool.acquire() as conn:
+        with pytest.raises(asyncpg.CheckViolationError):
+            await conn.execute(
+                "INSERT INTO review_runs (repo, pr_number, head_sha, base_sha, mode, status) "
+                "VALUES ($1, 195, $2, $3, 'full', 'completed')",
+                repo_name.lower(),
+                "a" * 40,
+                "b" * 40,
+            )
+        with pytest.raises(asyncpg.CheckViolationError):
+            await conn.execute(
+                "INSERT INTO review_runs (repo, pr_number, head_sha, base_sha, mode, status, "
+                "runner) VALUES ($1, 195, $2, $3, 'full', 'queued', 'codex')",
+                repo_name.lower(),
+                "a" * 40,
+                "b" * 40,
+            )
+
+
+def _at(minute: int) -> datetime:
+    return datetime(2026, 10, 30, 12, minute, tzinfo=UTC)
+
+
+async def test_a_late_older_head_does_not_supersede_the_newer_one(repo, repo_name) -> None:
+    newer = await repo.enqueue_queued_run(_queued(repo_name, head="c", github_pr_updated_at=_at(5)))
+    late = await repo.enqueue_queued_run(_queued(repo_name, head="a", github_pr_updated_at=_at(1)))
+    assert late.created is False and late.reason == "stale_head"
+    assert late.run["id"] == newer.run["id"]
+    [row] = await repo.list_runs(repo=repo_name, pr_number=195)
+    assert row["id"] == newer.run["id"] and row["status"] == "queued"
+
+
+async def test_a_redelivered_older_head_is_refused(repo, repo_name) -> None:
+    old = _queued(repo_name, head="a", github_pr_updated_at=_at(1))
+    await repo.enqueue_queued_run(old)
+    newer = await repo.enqueue_queued_run(_queued(repo_name, head="c", github_pr_updated_at=_at(5)))
+    assert newer.superseded == 1
+    again = await repo.enqueue_queued_run(old)
+    assert again.created is False and again.reason == "stale_head"
+    # Without timestamps the superseded row itself marks the head as stale.
+    untimed = await repo.enqueue_queued_run(_queued(repo_name, head="a"))
+    assert untimed.created is False and untimed.reason == "stale_head"
+    runs = {r["id"]: r for r in await repo.list_runs(repo=repo_name, pr_number=195)}
+    assert runs[newer.run["id"]]["status"] == "queued"
+
+
+async def test_a_head_pushed_again_later_is_queued_afresh(repo, repo_name) -> None:
+    await repo.enqueue_queued_run(_queued(repo_name, head="a", github_pr_updated_at=_at(1)))
+    await repo.enqueue_queued_run(_queued(repo_name, head="c", github_pr_updated_at=_at(5)))
+    back = await repo.enqueue_queued_run(_queued(repo_name, head="a", github_pr_updated_at=_at(9)))
+    assert back.created is True and back.superseded == 1
+
+
+async def test_a_running_row_is_not_superseded(db, repo, repo_name) -> None:
+    running = await repo.enqueue_queued_run(_queued(repo_name, head="a"))
+    assert db.pool is not None
+    async with db.pool.acquire() as conn:
+        await conn.execute(
+            "UPDATE review_runs SET status = 'running' WHERE id = $1::uuid", running.run["id"]
+        )
+    newer = await repo.enqueue_queued_run(_queued(repo_name, head="c"))
+    assert newer.created is True and newer.superseded == 0
+    runs = {r["id"]: r for r in await repo.list_runs(repo=repo_name, pr_number=195)}
+    assert runs[running.run["id"]]["status"] == "running"
+
+
+async def test_concurrent_intake_and_ingest_leave_no_queued_row_on_a_reviewed_head(
+    repo, repo_name
+) -> None:
+    for _ in range(5):
+        await asyncio.gather(
+            repo.enqueue_queued_run(_queued(repo_name)),
+            _ingest(repo, review_doc(repo=repo_name)),
+        )
+    runs = await repo.list_runs(repo=repo_name, pr_number=195)
+    assert [r for r in runs if r["status"] == "queued"] == []
+
+
+async def test_a_timestamp_tie_supersedes_neither_head(repo, repo_name) -> None:
+    newer = await repo.enqueue_queued_run(_queued(repo_name, head="c", github_pr_updated_at=_at(5)))
+    tied = await repo.enqueue_queued_run(_queued(repo_name, head="a", github_pr_updated_at=_at(5)))
+    assert tied.created is True and tied.superseded == 0
+    runs = {r["id"]: r for r in await repo.list_runs(repo=repo_name, pr_number=195)}
+    assert runs[newer.run["id"]]["status"] == "queued"
