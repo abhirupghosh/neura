@@ -13,8 +13,9 @@ Two routes (review-corpus ``docs/research/review-agent/DESIGN.md`` section 4.3):
   first) and its findings (most severe first), optionally with each finding's
   event history.
 
-Shadow mode: nothing here posts to GitHub, and no webhook or GitHub App path
-calls these routes.
+Shadow mode: nothing here posts to GitHub. The read route also lists the
+``queued`` runs the webhook intake records (:mod:`neura.reviews.intake`); those
+carry no document, so their routing fields are null.
 
 Auth: bearer auth plus the stored admin role (:func:`neura.server.authz.require_admin`),
 so callers today are an admin's personal API token or the dashboard proxy with a
@@ -114,14 +115,16 @@ class ReviewRunOut(BaseModel):
     pr_number: int
     head_sha: str
     base_sha: str
-    runner: str
+    # Null on a queued run the webhook intake recorded (migration 088): it has
+    # no review document yet, so no routing or document fields.
+    runner: str | None = None
     attempt: int
-    external_run_id: str
-    schema_version: str
+    external_run_id: str | None = None
+    schema_version: str | None = None
     trigger: str | None = None
-    model: str
-    tier: str
-    effort: str
+    model: str | None = None
+    tier: str | None = None
+    effort: str | None = None
     mode: str
     status: str
     status_reason: str | None = None
@@ -133,6 +136,9 @@ class ReviewRunOut(BaseModel):
     findings_count: int
     prompt_versions: dict[str, str] | None = None
     ingested_by: str | None = None
+    superseded_by: str | None = None
+    github_delivery_id: str | None = None
+    github_installation_id: int | None = None
     created_at: datetime
 
 
