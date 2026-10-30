@@ -97,6 +97,17 @@ def test_integers_past_the_storage_columns_are_rejected() -> None:
     ]
 
 
+def test_integral_floats_are_not_integers() -> None:
+    # JSON Schema alone would accept 5.0 as an integer; storage would then fail.
+    doc = golden_review()
+    doc["pr"]["number"] = 1e10
+    doc["findings"][0]["anchor"].update(start_line=5.0, end_line=6.0)
+    errors = review_errors(doc)
+    assert any(e.startswith("pr/number:") for e in errors)
+    assert any(e.startswith("findings/0/anchor/start_line:") for e in errors)
+    assert any(e.startswith("findings/0/anchor/end_line:") for e in errors)
+
+
 def test_integers_at_the_storage_limit_are_accepted() -> None:
     doc = golden_review()
     doc["pr"]["number"] = MAX_PG_INTEGER

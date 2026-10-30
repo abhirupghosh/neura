@@ -36,7 +36,7 @@ from neura.db.pg_text import sanitize_pg_text
 from neura.db.repositories.review_repo import ReviewRepository, ReviewRunConflictError
 from neura.db.tenant_context import DEFAULT_TENANT_ID
 from neura.reviews.ingest import prepare_ingest
-from neura.reviews.validation import GITHUB_NAME_PATTERN, review_errors
+from neura.reviews.validation import GITHUB_NAME_PATTERN, MAX_PG_INTEGER, review_errors
 from neura.server.api_auth import rate_limit_dependency, read_rate_limit_dependency
 from neura.server.authz import require_admin, user_value
 
@@ -202,9 +202,16 @@ async def _read_review_document(request: Request) -> Any:
     declared = request.headers.get("content-length")
     if declared and declared.isdigit() and int(declared) > MAX_REVIEW_BYTES:
         raise HTTPException(413, f"review.json exceeds {MAX_REVIEW_BYTES} bytes")
-    body = await request.body()
-    if len(body) > MAX_REVIEW_BYTES:
-        raise HTTPException(413, f"review.json exceeds {MAX_REVIEW_BYTES} bytes")
+    # Stream with a running total: a chunked upload has no Content-Length, and
+    # reading it whole first would buffer an unbounded body before the check.
+    chunks: list[bytes] = []
+    size = 0
+    async for chunk in request.stream():
+        size += len(chunk)
+        if size > MAX_REVIEW_BYTES:
+            raise HTTPException(413, f"review.json exceeds {MAX_REVIEW_BYTES} bytes")
+        chunks.append(chunk)
+    body = b"".join(chunks)
     try:
         return json.loads(body)
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
@@ -297,7 +304,7 @@ async def get_pr_review(
     request: Request,
     owner: Annotated[str, Path(pattern=_GITHUB_NAME)],
     repo: Annotated[str, Path(pattern=_GITHUB_NAME)],
-    number: Annotated[int, Path(ge=1, le=2_147_483_647)],
+    number: Annotated[int, Path(ge=1, le=MAX_PG_INTEGER)],
     include_events: bool = False,
 ) -> PrReviewResponse:
     """Runs and findings recorded for one PR."""

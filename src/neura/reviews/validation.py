@@ -29,7 +29,9 @@ from typing import Any
 
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import ValidationError
-from referencing import Registry, Resource
+from jsonschema.validators import extend
+from referencing import Registry
+from referencing.jsonschema import DRAFT202012
 
 from neura.reviews.fingerprint import fingerprint as compute_fingerprint
 
@@ -64,18 +66,37 @@ def load_schema(name: str) -> dict[str, Any]:
 
 @cache
 def _registry() -> Registry:
+    # ``$schema`` is dropped from the registered copies: jsonschema picks the
+    # validator class for a ``$ref`` target from its ``$schema``, which would
+    # swap the strict-integer validator back to the stock one inside
+    # ``finding.schema.json``. The dialect is pinned explicitly instead.
     resources_by_id = []
     for name in SCHEMA_FILES:
         schema = load_schema(name)
-        resources_by_id.append((schema["$id"], Resource.from_contents(schema)))
+        contents = {k: v for k, v in schema.items() if k != "$schema"}
+        resources_by_id.append((schema["$id"], DRAFT202012.create_resource(contents)))
     return Registry().with_resources(resources_by_id)
 
 
+def _is_strict_integer(_checker: Any, value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+# JSON Schema counts an integral float (``5.0``, ``1e10``) as an ``integer``.
+# Python keeps it a float, which the INTEGER columns and the bound checks below
+# would not treat as an int, so it would reach storage and fail there (a 500).
+# Ingest therefore accepts only real JSON integers.
+_StrictIntegerValidator = extend(
+    Draft202012Validator,
+    type_checker=Draft202012Validator.TYPE_CHECKER.redefine("integer", _is_strict_integer),
+)
+
+
 @cache
-def _validator() -> Draft202012Validator:
+def _validator() -> Any:
     schema = load_schema("review.schema.json")
     Draft202012Validator.check_schema(schema)
-    return Draft202012Validator(schema, registry=_registry())
+    return _StrictIntegerValidator(schema, registry=_registry())
 
 
 def _format(error: ValidationError) -> str:

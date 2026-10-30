@@ -248,6 +248,22 @@ def test_oversized_body_is_413() -> None:
     assert store.ingest_calls == []
 
 
+def test_oversized_chunked_body_is_413() -> None:
+    """No Content-Length: the stream is cut off at the cap, not buffered whole."""
+    client, store = _client()
+
+    def chunks():  # noqa: ANN202
+        piece = b" " * (1024 * 1024)
+        for _ in range(MAX_REVIEW_BYTES // len(piece) + 2):
+            yield piece
+
+    resp = client.post(
+        "/api/reviews/runs", content=chunks(), headers={"Content-Type": "application/json"}
+    )
+    assert resp.status_code == 413
+    assert store.ingest_calls == []
+
+
 @pytest.mark.parametrize("query", ["?attempt=0", "?attempt=1001", "?trigger=cron"])
 def test_bad_query_parameters_are_422(query: str) -> None:
     client, store = _client()
