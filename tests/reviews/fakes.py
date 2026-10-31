@@ -1,0 +1,238 @@
+"""In-memory stand-ins for the live review repositories (unit tests only)."""
+
+from __future__ import annotations
+
+import uuid
+from dataclasses import asdict
+from datetime import UTC, datetime
+from typing import Any
+
+from neura.db.models.review import LIVE_JOB_STATUSES, ReviewRepoSettings
+from neura.db.repositories.review_jobs_repo import EnqueueResult
+
+
+class FakeJobsRepo:
+    def __init__(self) -> None:
+        self.jobs: list[dict[str, Any]] = []
+        self.inbox: list[dict[str, Any]] = []
+        self.runs: dict[str, dict[str, Any]] = {}
+        self.findings: list[dict[str, Any]] = []
+        self.settings: dict[str, ReviewRepoSettings] = {}
+        self.post_errors: dict[str, Any] = {}
+        self.reviewed_heads: set[str] = set()
+        self.calls: list[tuple[str, Any]] = []
+
+    async def get_settings(self, repo, *, tenant_id="platform"):
+        return self.settings.get(repo.lower(), ReviewRepoSettings.defaults(repo))
+
+    async def enqueue(self, job, *, tenant_id="platform"):
+        for j in self.jobs:
+            if j["dedupe_key"] == job.dedupe_key and j["status"] in LIVE_JOB_STATUSES:
+                return EnqueueResult(j, False)
+        row = {
+            **asdict(job),
+            "id": str(uuid.uuid4()),
+            "status": "pending",
+            "attempts": 0,
+            "status_reason": None,
+            "created_at": datetime.now(UTC),
+        }
+        self.jobs.append(row)
+        return EnqueueResult(row, True)
+
+    async def supersede_pending(self, repo, pr_number, kind, *, keep_head=None, tenant_id=""):
+        out = []
+        for j in self.jobs:
+            if (j["repo"], j["pr_number"], j["kind"], j["status"]) == (
+                repo,
+                pr_number,
+                kind,
+                "pending",
+            ) and j["head_sha"] != keep_head:
+                j["status"] = "superseded"
+                out.append(j)
+        return out
+
+    async def cancel_pr_jobs(self, repo, pr_number, reason, *, kinds=None, tenant_id=""):
+        out = []
+        for j in self.jobs:
+            if (
+                (j["repo"], j["pr_number"]) == (repo, pr_number)
+                and j["status"] in ("pending", "claimed")
+                and (kinds is None or j["kind"] in kinds)
+            ):
+                j["status"], j["status_reason"] = "cancelled", reason
+                out.append(j)
+        return out
+
+    async def count_jobs_since(
+        self,
+        since,
+        *,
+        kind=None,
+        repo=None,
+        pr_number=None,
+        exclude_job=None,
+        started_only=True,
+        tenant_id="",
+    ):
+        ok = {"claimed", "running", "succeeded", "failed"} | (
+            set() if started_only else {"pending"}
+        )
+        return sum(
+            1
+            for j in self.jobs
+            if j["status"] in ok
+            and (kind is None or j["kind"] == kind)
+            and (repo is None or j["repo"] == repo)
+            and (pr_number is None or j["pr_number"] == pr_number)
+            and j["id"] != exclude_job
+        )
+
+    async def insert_inbox(self, event, *, tenant_id="platform"):
+        for r in self.inbox:
+            if (r["delivery_id"], r["kind"]) == (event.delivery_id, event.kind):
+                return r, False
+        row = {**asdict(event), "id": str(uuid.uuid4())}
+        self.inbox.append(row)
+        return row, True
+
+    async def set_inbox_consumed(self, inbox_id, consumer, *, tenant_id=""):
+        next(r for r in self.inbox if r["id"] == inbox_id)["consumed_by"] = consumer
+
+    async def get_inbox(self, inbox_id, *, tenant_id=""):
+        return next((r for r in self.inbox if r["id"] == inbox_id), None)
+
+    async def open_findings(self, repo, pr_number, *, tenant_id=""):
+        return [f for f in self.findings if f.get("status", "open") == "open"]
+
+    async def finding_for_thread(
+        self, repo, pr_number, *, comment_ids=(), thread_id=None, fingerprint=None, tenant_id=""
+    ):
+        ids = set(comment_ids)
+        for f in self.findings:
+            if (
+                f.get("github_comment_id") in ids
+                or (thread_id and f.get("github_thread_id") == thread_id)
+                or (fingerprint and f.get("fingerprint") == fingerprint)
+            ):
+                return f
+        return None
+
+    async def latest_head(self, repo, pr_number, *, tenant_id=""):
+        heads = [j["head_sha"] for j in self.jobs] + [r["head_sha"] for r in self.runs.values()]
+        return heads[-1] if heads else None
+
+    async def get_run(self, run_id, *, tenant_id=""):
+        return self.runs.get(run_id)
+
+    async def set_run_status(
+        self, run_id, status, *, reason=None, only_from=("queued", "running"), tenant_id=""
+    ):
+        self.calls.append(("set_run_status", (run_id, status, reason)))
+        run = self.runs.get(run_id)
+        if run and run["status"] in only_from:
+            run["status"] = status
+            run["status_reason"] = reason or run.get("status_reason")
+            return True
+        return False
+
+    async def set_run_post_error(self, run_id, error, *, tenant_id=""):
+        self.post_errors[run_id] = error
+
+    async def head_reviewed(self, repo, pr_number, head_sha, *, tenant_id=""):
+        return head_sha in self.reviewed_heads
+
+    async def latest_run_for_head(self, repo, pr_number, head_sha, *, tenant_id=""):
+        return None
+
+    async def latest_installation(self, repo, *, tenant_id=""):
+        return 130437722
+
+    # queue protocol
+    async def requeue_expired(self, *, tenant_id=""):
+        return {"requeued": 0, "failed": 0}
+
+    async def claim(self, worker_id, *, lease_seconds=900, kinds=None, tenant_id=""):
+        for j in self.jobs:
+            if j["status"] == "pending":
+                j.update(status="claimed", claimed_by=worker_id, attempts=j["attempts"] + 1)
+                return j
+        return None
+
+    async def mark_running(self, job_id, worker_id, *, sandbox_id=None, tenant_id=""):
+        self._job(job_id)["status"] = "running"
+        return True
+
+    async def heartbeat(self, job_id, worker_id, *, lease_seconds=900, tenant_id=""):
+        return self._job(job_id)["status"] in ("claimed", "running")
+
+    async def finish(
+        self,
+        job_id,
+        worker_id,
+        status,
+        *,
+        reason=None,
+        usage=None,
+        actions=None,
+        result=None,
+        error=None,
+        tenant_id="",
+    ):
+        j = self._job(job_id)
+        j.update(status=status, status_reason=reason, usage=usage, result=result, error=error)
+        return j
+
+    def _job(self, job_id):
+        return next(j for j in self.jobs if j["id"] == job_id)
+
+
+class FakeSessionsRepo:
+    def __init__(self) -> None:
+        self.rows: list[dict[str, Any]] = []
+        self.rolled: list[tuple[str, int]] = []
+
+    async def roll_over_pr(self, repo, pr_number, *, tenant_id=""):
+        self.rolled.append((repo, pr_number))
+        return 1
+
+    async def start(self, session, *, tenant_id=""):
+        for r in self.rows:
+            if r["status"] == "active" and (r["repo"], r["pr_number"]) == (
+                session.repo,
+                session.pr_number,
+            ):
+                r["status"] = "rolled_over"
+        row = {**asdict(session), "id": str(uuid.uuid4()), "status": "active"}
+        self.rows.append(row)
+        return row
+
+    async def active(self, repo, pr_number, *, tenant_id=""):
+        return next((r for r in self.rows if r["status"] == "active"), None)
+
+    async def advance(
+        self,
+        session_id,
+        *,
+        turn,
+        head_sha,
+        archive_path,
+        archive_sha256,
+        context_tokens,
+        tenant_id="",
+    ):
+        r = next(r for r in self.rows if r["id"] == session_id)
+        if r["status"] != "active" or turn <= r["turn"]:
+            return False
+        r.update(
+            turn=turn,
+            head_sha=head_sha,
+            archive_path=archive_path,
+            archive_sha256=archive_sha256,
+            context_tokens=context_tokens,
+        )
+        return True
+
+    async def set_status(self, session_id, status, *, tenant_id=""):
+        next(r for r in self.rows if r["id"] == session_id)["status"] = status
