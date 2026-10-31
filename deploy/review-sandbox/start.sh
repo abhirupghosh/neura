@@ -5,8 +5,9 @@
 #   bash deploy/review-sandbox/start.sh api|web|worker
 #
 # Secrets come from the environment by name (env.template); nothing here prints
-# a value. Only the API binds 0.0.0.0 (the sandbox is --public); everything
-# else stays on 127.0.0.1 or has no port.
+# a value. The sandbox is private (LIVE-CONTRACT A1): the API binds 0.0.0.0
+# for the private preview only; everything else stays on 127.0.0.1 or has no
+# port. The worker holds no Daytona key (REVIEW_RUNNER=remote).
 set -euo pipefail
 set +x
 
@@ -45,20 +46,17 @@ case "$ROLE" in
       --proxy-headers --forwarded-allow-ips '*'
     ;;
   worker)
-    require DATABASE_URL GITHUB_APP_ID GITHUB_APP_PRIVATE_KEY DAYTONA_API_KEY
+    require DATABASE_URL GITHUB_APP_ID GITHUB_APP_PRIVATE_KEY
+    if [ -n "${DAYTONA_API_KEY:-}" ]; then
+      echo "[review-sandbox] refusing to start: DAYTONA_API_KEY must not enter the app sandbox (A1)" >&2
+      exit 64
+    fi
+    export REVIEW_RUNNER="${REVIEW_RUNNER:-remote}"
     uv sync -q --frozen
     install_review_package
     : "${REVIEW_SESSION_DIR:=/var/lib/neura-review/sessions}"
     export REVIEW_SESSION_DIR
     mkdir -p "$REVIEW_SESSION_DIR" && chmod 700 "$REVIEW_SESSION_DIR"
-    if [ -n "${CODEX_AUTH_JSON_B64:-}" ]; then
-      cred_dir="${XDG_RUNTIME_DIR:-$HOME/.config}/neura-review"
-      mkdir -p "$cred_dir" && chmod 700 "$cred_dir"
-      umask 077
-      printf '%s' "$CODEX_AUTH_JSON_B64" | base64 -d > "$cred_dir/codex-auth.json"
-      export REVIEW_CODEX_AUTH_JSON="$cred_dir/codex-auth.json"
-      unset CODEX_AUTH_JSON_B64
-    fi
     exec uv run python -m neura.reviews.worker
     ;;
   web)

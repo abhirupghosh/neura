@@ -2,21 +2,21 @@
 # (neura-review docs/LIVE-CONTRACT.md section 1). Names and commands only;
 # no secret values live here.
 #
-#   repobox stack up --runtime daytona --public
+#   repobox stack up --runtime daytona
 #
-# --public is required because GitHub cannot send Daytona's preview-token
-# header to the webhook receiver (contract section 0, open question Q1). It is
-# sandbox-wide, so only the API binds 0.0.0.0; Postgres and Redis stay on
-# 127.0.0.1 and the worker has no port.
+# The sandbox is private (LIVE-CONTRACT amendment A1). GitHub reaches the API
+# through a separate public relay sandbox that verifies the webhook HMAC and
+# adds the preview token. Postgres and Redis stay on 127.0.0.1; the worker has
+# no port and no Daytona key: review sandboxes are created by the host
+# launcher `sr-launcher`, which pulls requests from /api/reviews/launcher/*.
 #
 # State is in-sandbox only: a fresh Postgres migrated to head and a local
 # Redis. Never a shared database, never a Xata branch.
 #
 # Secrets arrive as environment variables the founder sets at launch, read by
 # name only (deploy/review-sandbox/env.template lists them):
-#   GITHUB_APP_ID, GITHUB_APP_PRIVATE_KEY, GITHUB_WEBHOOK_SECRET,
-#   DAYTONA_API_KEY, REVIEW_BOT_TOKEN_SEED, CLAUDE_CODE_OAUTH_TOKEN,
-#   CODEX_AUTH_JSON_B64.
+#   GITHUB_APP_ID, GITHUB_APP_PRIVATE_KEY, GITHUB_WEBHOOK_SECRET (e2e-only),
+#   REVIEW_LAUNCHER_TOKEN. No Daytona key and no review seat (A1).
 version: 1
 workspace:
   id: 6f1b2d3e-8a4c-4f5e-9b7a-2c1d0e9f8a71
@@ -58,10 +58,9 @@ state:
     default_mode: local
     local: { image: "redis:8-alpine", host_port: 6379, container_port: 6379, command: [redis-server, --bind, 127.0.0.1] }
     env: { REDIS_URL: url }
-# repobox only knows infisical or railway as a secret source. These are
-# dedicated paths for the e2e proof (never Neura's prod paths); the founder
-# fills them, or exports the same names before `stack up`. Every value is read
-# by name only.
+# Only the dedicated Infisical path /review-e2e (Neura project, env prod; A1),
+# filtered to the names below. Never Neura's production paths. Every value is
+# read by name only.
 secrets:
   source: infisical
   paths:
@@ -71,9 +70,7 @@ secrets:
           - GITHUB_APP_ID
           - GITHUB_APP_PRIVATE_KEY
           - GITHUB_WEBHOOK_SECRET
-          - DAYTONA_API_KEY
-          - CLAUDE_CODE_OAUTH_TOKEN
-          - CODEX_AUTH_JSON_B64
+          - REVIEW_LAUNCHER_TOKEN
         allow_overrides: []
     frontend: /review-e2e-frontend
     tooling: /repobox
@@ -85,6 +82,6 @@ secrets:
     REVIEW_SHADOW_REPOS: abhirupghosh/neura-review-e2e
     REVIEW_LIVE_REPOS: ""
     REVIEW_SESSION_DIR: /var/lib/neura-review/sessions
-    REVIEW_MAX_SANDBOXES: "5"
+    REVIEW_RUNNER: remote
     OUTBOUND_DRY_RUN: "false"
     WEBHOOK_FANOUT_ENABLED: "false"
