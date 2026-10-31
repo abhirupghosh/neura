@@ -11,7 +11,8 @@ The two allowlists below are a judgement call and therefore explicit:
 
 * ``_AI_REVIEWER_LOGINS`` — bots that post *review feedback on the diff*
   (Greptile, CodeRabbit, Cursor Bugbot, Copilot's reviewer, Sourcery,
-  Ellipsis, Codium, Devin). Their comments belong in the corpus.
+  Ellipsis, Codium, Devin, and our own neura-review via
+  ``neura``). Their comments belong in the corpus.
 * ``_CI_BOT_LOGINS`` — bots that post *status/automation chatter*
   (Actions, Codecov, Dependabot, Renovate, deploy-preview bots, Sentry,
   Socket, Linear). Their comments are not review feedback.
@@ -52,6 +53,8 @@ _AI_REVIEWER_LOGINS: frozenset[str] = frozenset(
         "ellipsis-dev",
         "codium-ai",
         "devin-ai-integration",
+        # neura-review posts as the Neura GitHub App (LIVE-CONTRACT F3).
+        "neura",
     }
 )
 
