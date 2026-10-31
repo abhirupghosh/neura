@@ -618,3 +618,71 @@ class SqlPosterStore:
             *args,
             run_id,
         )
+
+
+class InstallationRoutingPoster:
+    """One worker-wide poster: each call posts through the installation of its repo.
+
+    The worker builds a single poster at start (``handlers.build_poster``) while every repo
+    can sit under a different App installation, so the per-installation ``ReviewPoster`` is
+    resolved per call from the run, finding or thread it acts on, and cached.
+    """
+
+    def __init__(
+        self,
+        store: PosterStore,
+        installation_for: Callable[[str], Any],
+        *,
+        make: Callable[[PosterStore, int], ReviewPoster] = ReviewPoster.for_installation,
+    ) -> None:
+        self._store = store
+        self._installation_for = installation_for
+        self._make = make
+        self._posters: dict[int, ReviewPoster] = {}
+
+    async def _for_repo(self, repo: str) -> ReviewPoster:
+        installation = await self._installation_for(repo)
+        if installation is None:
+            raise LookupError(f"no GitHub App installation recorded for {repo}")
+        key = int(installation)
+        if key not in self._posters:
+            self._posters[key] = self._make(self._store, key)
+        return self._posters[key]
+
+    async def _for_run(self, run_id: UUID | str) -> ReviewPoster:
+        run = await self._store.get_run(str(run_id))
+        if run is None:
+            raise LookupError(f"review run {run_id} not found")
+        return await self._for_repo(run["repo"])
+
+    async def _for_finding(self, finding_id: UUID | str) -> ReviewPoster:
+        finding = await self._store.get_finding(str(finding_id))
+        if finding is None:
+            raise LookupError(f"finding {finding_id} not found")
+        return await self._for_repo(finding["repo"])
+
+    async def publish_review(self, run_id: UUID | str) -> PublishResult:
+        return await (await self._for_run(run_id)).publish_review(run_id)
+
+    async def set_check(self, run_id: UUID | str, *args: Any, **kwargs: Any) -> int:
+        return await (await self._for_run(run_id)).set_check(run_id, *args, **kwargs)
+
+    async def update_summary(self, run_id: UUID | str) -> int:
+        return await (await self._for_run(run_id)).update_summary(run_id)
+
+    async def reply(self, thread: ThreadRef, *args: Any, **kwargs: Any) -> int:
+        return await (await self._for_repo(thread.repo)).reply(thread, *args, **kwargs)
+
+    async def suggest(self, *, repo: str, **kwargs: Any) -> int:
+        return await (await self._for_repo(repo)).suggest(repo=repo, **kwargs)
+
+    async def resolve_thread(self, finding_id: UUID | str, **kwargs: Any) -> bool:
+        return await (await self._for_finding(finding_id)).resolve_thread(finding_id, **kwargs)
+
+    async def unresolve_thread(self, finding_id: UUID | str, **kwargs: Any) -> bool:
+        return await (await self._for_finding(finding_id)).unresolve_thread(finding_id, **kwargs)
+
+
+def build_review_poster(*, review_repo: Any, jobs_repo: Any, **_: Any) -> InstallationRoutingPoster:
+    """The worker's poster (``handlers.build_poster`` calls this with its repositories)."""
+    return InstallationRoutingPoster(SqlPosterStore(review_repo), jobs_repo.latest_installation)
