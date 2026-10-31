@@ -503,3 +503,109 @@ def _trailing_bot_replies(comments: Sequence[Mapping[str, Any]]) -> int:
 def _human_after_bot(comments: Sequence[Mapping[str, Any]]) -> bool:
     """True when the newest comment in the thread is from someone other than us."""
     return bool(comments) and len(comments) > 1 and not _is_ours(comments[-1])
+
+
+class SqlPosterStore:
+    """``PosterStore`` over the review tables (087 plus the 089 live columns)."""
+
+    def __init__(self, repo: Any, *, tenant_id: str | None = None) -> None:
+        from neura.db.tenant_context import DEFAULT_TENANT_ID
+
+        self._repo = repo
+        self._tenant = tenant_id or DEFAULT_TENANT_ID
+
+    async def _rows(self, query: str, *args: Any) -> list[dict[str, Any]]:
+        async with self._repo._scoped(self._tenant) as conn:
+            return await self._repo._fetch(conn, query, *args)
+
+    async def _exec(self, query: str, *args: Any) -> None:
+        await self._rows(query + " RETURNING 1", *args)
+
+    async def get_run(self, run_id: str) -> dict[str, Any] | None:
+        from neura.db.repositories.review_repo import _decode
+
+        rows = await self._rows("SELECT * FROM review_runs WHERE id = %s::uuid", run_id)
+        return _decode(rows[0], ("review_doc", "error", "post_error")) if rows else None
+
+    async def list_findings(self, repo: str, pr_number: int) -> list[dict[str, Any]]:
+        return await self._rows(
+            "SELECT * FROM review_findings WHERE repo = %s AND pr_number = %s", repo, pr_number
+        )
+
+    async def get_finding(self, finding_id: str) -> dict[str, Any] | None:
+        rows = await self._rows("SELECT * FROM review_findings WHERE id = %s::uuid", finding_id)
+        return rows[0] if rows else None
+
+    async def _settings(self, repo: str, column: str) -> bool:
+        rows = await self._rows(
+            f"SELECT {column} AS v FROM review_repo_settings WHERE repo = %s", repo
+        )
+        return bool(rows[0]["v"]) if rows else True
+
+    async def posting_enabled(self, repo: str) -> bool:
+        return await self._settings(repo, "posting_enabled")
+
+    async def check_enabled(self, repo: str) -> bool:
+        return await self._settings(repo, "check_enabled")
+
+    async def mark_finding_posted(
+        self,
+        finding_id: str,
+        *,
+        comment_id: int,
+        node_id: str | None,
+        thread_id: str | None,
+        run_id: str,
+    ) -> None:
+        await self._exec(
+            "UPDATE review_findings SET github_comment_id = %s, "
+            "github_review_comment_node_id = %s, "
+            "github_thread_id = COALESCE(%s, github_thread_id), "
+            "posted_at = COALESCE(posted_at, now()), updated_at = now() WHERE id = %s::uuid",
+            comment_id,
+            node_id,
+            thread_id,
+            finding_id,
+        )
+
+    async def set_finding_thread(self, finding_id: str, thread_id: str) -> None:
+        await self._exec(
+            "UPDATE review_findings SET github_thread_id = %s, updated_at = now() "
+            "WHERE id = %s::uuid",
+            thread_id,
+            finding_id,
+        )
+
+    async def mark_finding_resolved(self, finding_id: str, *, sha: str | None) -> None:
+        await self._exec(
+            "UPDATE review_findings SET resolved_by_bot_sha = %s, updated_at = now() "
+            "WHERE id = %s::uuid",
+            sha,
+            finding_id,
+        )
+
+    _RUN_FIELDS = frozenset(
+        {"posted_at", "post_error", "sticky_comment_id", "check_run_id", "github_review_id"}
+    )
+
+    async def update_run_post(self, run_id: str, **fields: Any) -> None:
+        import json
+
+        bad = set(fields) - self._RUN_FIELDS
+        if bad:
+            raise ValueError(f"unknown run fields {sorted(bad)}")
+        if not fields:
+            return
+        sets, args = [], []
+        for name, value in fields.items():
+            if name == "post_error":
+                sets.append("post_error = %s::jsonb")
+                args.append(None if value is None else json.dumps(value))
+            else:
+                sets.append(f"{name} = %s")
+                args.append(value)
+        await self._exec(
+            f"UPDATE review_runs SET {', '.join(sets)}, updated_at = now() WHERE id = %s::uuid",
+            *args,
+            run_id,
+        )
