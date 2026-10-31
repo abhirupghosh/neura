@@ -21,10 +21,12 @@ Rules kept here (LIVE-CONTRACT 3.4, F4):
 
 from __future__ import annotations
 
+import json
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Protocol
 
 from neura_review.feedback.classifier import LexiconClassifier
 from neura_review.feedback.events import (
@@ -49,6 +51,9 @@ from neura_review.feedback.status import (
 )
 from neura_review.feedback.text import claimed_fix_sha
 
+from neura.db.connection import PoolNotConnectedError
+from neura.db.repositories.base import BaseRepository
+from neura.db.tenant_context import DEFAULT_TENANT_ID, tenant_scope
 from neura.github.reviewer_kind import _AI_REVIEWER_LOGINS, _CI_BOT_LOGINS, normalize_login
 
 BOT_LOGIN = "neura"
@@ -348,3 +353,180 @@ def event_from_thread(row: Mapping[str, Any], thread: ThreadState) -> Event | No
     if not thread.is_resolved and status == Status.RESOLVED_UNCHANGED.value:
         return ThreadUnresolved(actor=actor_for(None))
     return None
+
+
+# ------------------------------------------------------------------------------- storage
+
+
+class FindingStatusStore(Protocol):
+    async def apply_change(
+        self, change: StatusChange, *, run_id: str | None = None, tenant_id: str = DEFAULT_TENANT_ID
+    ) -> bool:
+        """Write the change if the row is still in ``from_status``; False if it moved."""
+
+    async def record_event(
+        self,
+        finding_id: str,
+        event: str,
+        payload: dict[str, Any],
+        *,
+        actor: str | None,
+        run_id: str | None = None,
+        tenant_id: str = DEFAULT_TENANT_ID,
+    ) -> None: ...
+
+    async def mark_resolved_by_bot(
+        self, finding_id: str, sha: str, *, tenant_id: str = DEFAULT_TENANT_ID
+    ) -> None: ...
+
+    async def thread_replies(
+        self, finding_id: str, *, limit: int = 20, tenant_id: str = DEFAULT_TENANT_ID
+    ) -> list[dict[str, Any]]:
+        """Inbox ``thread_reply`` rows for one finding, oldest first."""
+
+
+class PgFindingStatusStore(BaseRepository):
+    """Postgres writes for status changes (``review_findings`` + ``review_finding_events``)."""
+
+    @asynccontextmanager
+    async def _scoped(self, tenant_id: str) -> AsyncIterator[Any]:
+        if self._db.pool is None:
+            raise PoolNotConnectedError
+        async with (
+            self._db.pool.acquire() as conn,
+            conn.transaction(),
+            tenant_scope(conn, tenant_id),
+        ):
+            yield conn
+
+    @staticmethod
+    async def _append(
+        conn: Any,
+        tenant_id: str,
+        finding_id: str,
+        run_id: str | None,
+        event: str,
+        payload: dict[str, Any],
+        actor: str | None,
+    ) -> None:
+        await conn.execute(
+            "INSERT INTO review_finding_events "
+            "(tenant_id, finding_id, run_id, seq, event, payload, actor) "
+            "SELECT $1, $2::uuid, $3::uuid, COALESCE(MAX(seq) + 1, 0), $4, $5::jsonb, $6 "
+            "FROM review_finding_events WHERE finding_id = $2::uuid",
+            tenant_id,
+            finding_id,
+            run_id,
+            event,
+            json.dumps(payload),
+            actor,
+        )
+
+    async def apply_change(
+        self, change: StatusChange, *, run_id: str | None = None, tenant_id: str = DEFAULT_TENANT_ID
+    ) -> bool:
+        async with self._scoped(tenant_id) as conn:
+            current = await conn.fetchrow(
+                "SELECT status FROM review_findings WHERE id = $1::uuid FOR UPDATE",
+                change.finding_id,
+            )
+            if current is None or current["status"] != change.from_status:
+                return False
+            if change.changed:
+                await conn.execute(
+                    "UPDATE review_findings SET status = $2, status_source = $3, "
+                    "status_actor = $4, "
+                    "status_reason = $5, status_at = now(), updated_at = now(), "
+                    "disputed_by_human = disputed_by_human OR $6 WHERE id = $1::uuid",
+                    change.finding_id,
+                    change.to_status,
+                    change.source,
+                    change.actor,
+                    change.reason,
+                    change.disputed_by_human,
+                )
+            elif change.disputed_by_human:
+                await conn.execute(
+                    "UPDATE review_findings SET disputed_by_human = TRUE, updated_at = now() "
+                    "WHERE id = $1::uuid",
+                    change.finding_id,
+                )
+            if change.event_kind:
+                await self._append(
+                    conn,
+                    tenant_id,
+                    change.finding_id,
+                    run_id,
+                    change.event_kind,
+                    change.payload,
+                    change.actor,
+                )
+        return True
+
+    async def record_event(
+        self,
+        finding_id: str,
+        event: str,
+        payload: dict[str, Any],
+        *,
+        actor: str | None,
+        run_id: str | None = None,
+        tenant_id: str = DEFAULT_TENANT_ID,
+    ) -> None:
+        async with self._scoped(tenant_id) as conn:
+            await conn.execute(
+                "SELECT 1 FROM review_findings WHERE id = $1::uuid FOR UPDATE", finding_id
+            )
+            await self._append(conn, tenant_id, finding_id, run_id, event, payload, actor)
+
+    async def mark_resolved_by_bot(
+        self, finding_id: str, sha: str, *, tenant_id: str = DEFAULT_TENANT_ID
+    ) -> None:
+        async with self._scoped(tenant_id) as conn:
+            await conn.execute(
+                "UPDATE review_findings SET resolved_by_bot_sha = $2, updated_at = now() "
+                "WHERE id = $1::uuid",
+                finding_id,
+                sha,
+            )
+
+    async def thread_replies(
+        self, finding_id: str, *, limit: int = 20, tenant_id: str = DEFAULT_TENANT_ID
+    ) -> list[dict[str, Any]]:
+        async with self._scoped(tenant_id) as conn:
+            rows = await conn.fetch(
+                "SELECT * FROM (SELECT id, kind, actor_login, actor_association, actor_is_bot, "
+                "actor_is_pr_author, body, created_at FROM review_inbox "
+                "WHERE finding_id = $1::uuid AND kind = 'thread_reply' "
+                "ORDER BY created_at DESC LIMIT $2) recent ORDER BY created_at",
+                finding_id,
+                limit,
+            )
+        return [dict(r) for r in rows]
+
+
+async def consume_inbox_event(
+    inbox: Mapping[str, Any],
+    finding: Mapping[str, Any] | None,
+    store: FindingStatusStore,
+    *,
+    tenant_id: str = DEFAULT_TENANT_ID,
+) -> StatusChange | None:
+    """Feed one inbox row into the status machine (thread replies, resolves, unresolves).
+
+    Returns the change written, or None when the row carries no status event or no finding.
+    The events router (or the reply handler) calls this for ``thread_reply`` and
+    ``thread_resolved``/``thread_unresolved`` rows.
+    """
+    if finding is None:
+        return None
+    event = event_from_inbox(inbox)
+    if event is None:
+        return None
+    change = bridge(finding, event)
+    if not change.event_kind and not change.changed and not change.disputed_by_human:
+        return None
+    payload = {**change.payload, "inbox_id": str(inbox.get("id")) if inbox.get("id") else None}
+    change = StatusChange(**{**change.__dict__, "payload": payload})
+    await store.apply_change(change, tenant_id=tenant_id)
+    return change
