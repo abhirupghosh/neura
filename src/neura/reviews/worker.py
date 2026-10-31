@@ -239,12 +239,23 @@ async def _main() -> None:  # pragma: no cover - process entry point
     await pool.connect()
     jobs = ReviewJobsRepository(pool)
     reviews = ReviewRepository(pool)
+    # LIVE-CONTRACT A1: with REVIEW_RUNNER=remote the host launcher creates and reaps
+    # sandboxes, so this process needs (and holds) no Daytona key.
+    remote = os.environ.get("REVIEW_RUNNER", "local").strip().lower() == "remote"
+    if remote:
+        from neura.db.repositories.review_launcher_repo import ReviewLauncherRepository
+        from neura.reviews.runner_bridge import RemoteRunnerBridge
+
+        runner: RunnerBridge = RemoteRunnerBridge(launcher_repo=ReviewLauncherRepository(pool))
+    else:
+        runner = RunnerBridge()
     worker = ReviewWorker(
         jobs_repo=jobs,
         review_repo=reviews,
         sessions=SessionStore(ReviewSessionsRepository(pool)),
         poster=build_poster(db_pool=pool, jobs_repo=jobs, review_repo=reviews),
-        reaper=SandboxReaper(),
+        runner=runner,
+        reaper=None if remote else SandboxReaper(),
     )
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
