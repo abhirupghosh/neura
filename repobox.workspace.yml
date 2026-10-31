@@ -36,7 +36,8 @@ members:
     stage: required
 
 data:
-  base_environment: daytona-e2e      # label only: every state binding is local
+  # Hosted repobox reads secrets from this Infisical environment; every state binding is local.
+  base_environment: prod
   # `seed` is the only mode the hosted CLI accepts besides clone; no phase is tagged
   # data_modes: [seed], so it is an empty schema migrated to head.
   modes: { seed: {} }
@@ -62,7 +63,7 @@ secrets:
       - path: /review-e2e
         required_keys: [GITHUB_APP_ID, GITHUB_APP_PRIVATE_KEY, GITHUB_WEBHOOK_SECRET, REVIEW_LAUNCHER_TOKEN]
         allow_overrides: []
-    frontend: /review-e2e-frontend
+    frontend: /review-e2e            # same dedicated path; nothing frontend-only exists
     tooling: /repobox
   # Exactly these cross into the sandbox. GITHUB_WEBHOOK_SECRET is an e2e-only value.
   # REVIEW_LAUNCHER_TOKEN is registered into the sandbox DB after boot (its sha256 only).
