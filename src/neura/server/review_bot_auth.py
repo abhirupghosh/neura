@@ -32,6 +32,9 @@ log = structlog.get_logger(__name__)
 
 TOKEN_PREFIX = "srb_"
 INGEST_SCOPE = "reviews:ingest"
+# Host review launcher (LIVE-CONTRACT A1): its token carries only this scope.
+LAUNCHER_SCOPE = "reviews:launcher"
+LAUNCHER_SCOPES: tuple[str, ...] = (LAUNCHER_SCOPE,)
 _ENV = re.compile(r"^[a-z0-9-]{1,32}$")
 _TOKEN = re.compile(r"^srb_[a-z0-9-]{1,32}_[A-Za-z0-9_-]{43}$")
 
@@ -166,3 +169,23 @@ async def require_review_ingest(request: Request) -> ReviewActor:
     user = require_admin(request)
     actor = user_value(user, "id")
     return ReviewActor(kind="user", id=str(actor) if actor else "admin")
+
+
+async def require_review_launcher(request: Request) -> ReviewActor:
+    """FastAPI dependency for ``/api/reviews/launcher/*``: a review-bot token with the
+    ``reviews:launcher`` scope and nothing else. User and admin bearers are refused."""
+    from neura.server.api_auth import _enforce, get_rate_limiter
+
+    token = _bearer(request)
+    if not token or not looks_like_review_bot_token(token):
+        raise HTTPException(status_code=401, detail="Invalid or missing API token")
+    repo = _token_repo(request)
+    row = await repo.lookup(token) if repo else None
+    if row is None:
+        log.warning("reviews.launcher_auth_failed")
+        raise HTTPException(status_code=401, detail="Invalid or missing API token")
+    scopes = tuple(row.get("scopes") or ())
+    if LAUNCHER_SCOPE not in scopes:
+        raise HTTPException(status_code=403, detail="Token lacks the reviews:launcher scope")
+    _enforce(get_rate_limiter(), f"review_launcher:{row['id']}", "api.rate_limited")
+    return ReviewActor(kind="review_bot", id=str(row["id"]), scopes=scopes)

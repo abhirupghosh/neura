@@ -19,7 +19,11 @@ import sys
 from urllib.parse import unquote, urlparse
 
 from neura.db.connection import DatabasePool
-from neura.server.review_bot_auth import ReviewBotTokenRepository, mint_token
+from neura.server.review_bot_auth import (
+    LAUNCHER_SCOPES,
+    ReviewBotTokenRepository,
+    mint_token,
+)
 
 
 def _pool() -> DatabasePool:
@@ -44,6 +48,11 @@ async def _main(argv: list[str]) -> int:
     mint = sub.add_parser("mint")
     mint.add_argument("--env", required=True)
     mint.add_argument("--name")
+    mint.add_argument(
+        "--launcher",
+        action="store_true",
+        help="mint the host launcher token (scope reviews:launcher only)",
+    )
     sub.add_parser("list")
     revoke = sub.add_parser("revoke")
     revoke.add_argument("ident")
@@ -55,7 +64,9 @@ async def _main(argv: list[str]) -> int:
         repo = ReviewBotTokenRepository(pool)
         if args.cmd == "mint":
             token = mint_token(args.env)
-            row = await repo.create(token, name=args.name or f"review-bot {args.env}")
+            kw = {"scopes": LAUNCHER_SCOPES} if args.launcher else {}
+            label = "review-launcher" if args.launcher else "review-bot"
+            row = await repo.create(token, name=args.name or f"{label} {args.env}", **kw)
             print(json.dumps({"id": row["id"], "fingerprint": row["fingerprint"]}), file=sys.stderr)
             print(token)
             return 0
