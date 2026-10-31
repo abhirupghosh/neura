@@ -190,6 +190,7 @@ class EventsRouter:
                 pr_number=issue.get("number"),
                 pr_author=_login(issue.get("user")),
                 review_thread=False,
+                check_fork=True,
             )
         if event_type == "pull_request_review_comment" and action == "created":
             pr = payload.get("pull_request")
@@ -275,6 +276,17 @@ class _Ctx:
             pr = await self.r.fetch_pr(self.repo, pr_number)
             head = _head(pr) if isinstance(pr, Mapping) else None
         return head
+
+    async def _fork_or_unknown(self, pr_number: int) -> bool:
+        """True when the PR's head lives in a fork, or we cannot tell."""
+        if self.r.fetch_pr is not None:
+            pr = await self.r.fetch_pr(self.repo, pr_number)
+            if isinstance(pr, Mapping) and _head(pr):
+                return _is_fork(pr, self.repo)
+        # Intake never records a head for a fork PR, so a stored head is a
+        # same-repo PR; nothing stored and nothing fetched is unknown.
+        stored = await self.r.jobs_repo.latest_head(self.repo, pr_number, tenant_id=self.tenant)
+        return stored is None
 
     async def _reply_job(
         self, row: dict[str, Any], head_sha: str | None, out: RouteOutcome
@@ -409,6 +421,7 @@ class _Ctx:
         pr_author: str,
         review_thread: bool,
         head_sha: str | None = None,
+        check_fork: bool = False,
     ) -> RouteOutcome:
         number = _pr_number(pr_number)
         if not isinstance(comment, Mapping) or number is None:
@@ -478,6 +491,11 @@ class _Ctx:
             out.reason = "duplicate"
             return out
         if kind == "comment":
+            return out
+        if check_fork and await self._fork_or_unknown(number):
+            # issue_comment payloads carry no head repo: never run an agent
+            # (with a CLI credential) on a fork's code (LIVE-CONTRACT 1.2).
+            out.reason = "fork"
             return out
         trusted = (base["actor_association"] or "").upper() in TRUSTED_ASSOCIATIONS
         if is_command and trusted:

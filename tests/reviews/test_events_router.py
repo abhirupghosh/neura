@@ -314,3 +314,22 @@ def test_real_command_parser_when_installed() -> None:
 
     parse = default_command_parser()
     assert command_to_json(parse("@platform rest"))["verb"] == "rest"
+
+
+@pytest.mark.asyncio
+async def test_issue_comment_on_a_fork_pr_queues_nothing() -> None:
+    async def fetch_pr(repo, n):
+        pr = _pr()
+        pr["head"]["repo"] = {"full_name": "mallory/neura-review-e2e"}
+        return pr
+
+    router, jobs, _ = _router(fetch_pr=fetch_pr)
+    out = await _route(router, "issue_comment", _issue_comment("@platform review full"))
+    assert out.reason == "fork" and out.jobs == [] and jobs.jobs == []
+
+
+@pytest.mark.asyncio
+async def test_issue_comment_with_unknown_head_repo_queues_nothing() -> None:
+    router, jobs, _ = _router()
+    out = await _route(router, "issue_comment", _issue_comment("@neura-review hi"))
+    assert out.reason == "fork" and jobs.jobs == []
