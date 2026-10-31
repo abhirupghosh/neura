@@ -26,7 +26,7 @@ from __future__ import annotations
 import importlib
 import re
 import subprocess
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any
 
 import structlog
@@ -252,6 +252,126 @@ def finding_views(findings: Sequence[Mapping[str, Any]]) -> tuple[Any, ...]:
             )
         )
     return tuple(views)
+
+
+async def _apply(
+    ctx: Any,
+    applier: Callable[..., Awaitable[Any]],
+    payload: Mapping[str, Any],
+    *,
+    fp: str | None,
+    diff: Mapping[str, frozenset[int]],
+    stance: str | None,
+) -> Any:
+    extras = ctx.extras or {}
+    aa = extras.get("apply_module") or _apply_module()
+    pm = extras.get("poster_module") or _poster_module()
+    job, inbox = ctx.job, ctx.inbox
+    command = command_of(inbox)
+    body = str(inbox.get("body") or "")
+    actor = aa.ActorContext(
+        login=inbox.get("actor_login"),
+        association=inbox.get("actor_association"),
+        is_bot=bool(inbox.get("actor_is_bot")),
+        is_pr_author=bool(inbox.get("actor_is_pr_author")),
+        owns_authoring_agent=bool((ctx.extras or {}).get("owns_authoring_agent")),
+        inbox_id=str(inbox["id"]) if inbox.get("id") else None,
+        command_verb=str(command["verb"]) if command else None,
+        command_fingerprint=str(command["fingerprint"]).lower()
+        if command and command.get("fingerprint")
+        else None,
+        asked_for_fix=asked_for_fix(body, stance),
+    )
+    thread = None
+    if in_thread(inbox):
+        thread = pm.ThreadRef(
+            job["repo"],
+            int(job["pr_number"]),
+            inbox.get("github_thread_id"),
+            inbox.get("github_comment_id"),
+        )
+    actx = aa.ApplyContext(
+        repo=job["repo"],
+        pr_number=int(job["pr_number"]),
+        head_sha=job["head_sha"],
+        job_id=str(job["id"]),
+        source="reply_agent",
+        actor=actor,
+        findings=list(ctx.findings or []),
+        current_thread=thread,
+        current_fingerprint=fp,
+        diff_lines=dict(diff),
+        set_status=(ctx.extras or {}).get("set_status") or _status_writer(ctx),
+        record_event=(ctx.extras or {}).get("record_event") or _event_writer(ctx),
+        enqueue_review=(ctx.extras or {}).get("enqueue_review"),
+    )
+    return await applier(payload, actx, ctx.poster)
+
+
+# ------------------------------------------------------------------ storage callbacks
+
+_STATUS_EVENT = {
+    "dismissed": "dismissed",
+    "disputed": "disputed",
+    "deferred": "deferred",
+    "withdrawn": "withdrawn",
+}
+
+
+def _event_writer(ctx: Any) -> Callable[..., Awaitable[None]] | None:
+    repo = ctx.review_repo
+    if repo is None or not hasattr(repo, "_append_event"):
+        return None
+
+    async def record_event(
+        *, finding_id: str, event: str, payload: Mapping[str, Any], actor: str | None
+    ) -> None:
+        async with repo._scoped(ctx.tenant_id) as conn:
+            await conn.execute(
+                "SELECT 1 FROM review_findings WHERE id = $1::uuid FOR UPDATE", finding_id
+            )
+            await repo._append_event(
+                conn, ctx.tenant_id, finding_id, _get(ctx.run, "id"), event, dict(payload), actor
+            )
+
+    return record_event
+
+
+def _status_writer(ctx: Any) -> Callable[..., Awaitable[None]] | None:
+    """Writes a status the applier already authorized; WP-D's status bridge wins when it exists."""
+    try:
+        bridge = importlib.import_module("neura.reviews.status_bridge")
+        writer = getattr(bridge, "status_writer", None)
+        if callable(writer):
+            return writer(ctx)
+    except ImportError:
+        pass
+    repo = ctx.review_repo
+    if repo is None or not hasattr(repo, "_append_event"):
+        return None
+
+    async def set_status(
+        *, finding_id: str, status: str, source: str, actor: str, reason: str, inbox_id: str | None
+    ) -> None:
+        async with repo._scoped(ctx.tenant_id) as conn:
+            await conn.execute(
+                "UPDATE review_findings SET status = $2, status_source = $3, "
+                "updated_at = now() WHERE id = $1::uuid",
+                finding_id,
+                status,
+                source,
+            )
+            await repo._append_event(
+                conn,
+                ctx.tenant_id,
+                finding_id,
+                _get(ctx.run, "id"),
+                _STATUS_EVENT.get(status, status),
+                {"reason": reason, "inbox_id": inbox_id, "source": source},
+                actor,
+            )
+
+    return set_status
 
 
 __all__ = ["HELP_TEXT", "KINDS"]
