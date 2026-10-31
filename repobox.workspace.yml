@@ -1,87 +1,139 @@
-# repobox.workspace.yml: the neura-review live stack on Daytona
-# (neura-review docs/LIVE-CONTRACT.md section 1). Names and commands only;
-# no secret values live here.
+# repobox.workspace.yml (manifest v2): the neura-review live stack on Daytona.
 #
-#   repobox stack up --runtime daytona
+# Booted by repobox's generic supervisor (repobox docs/repo-contract.md; shape of
+# crates/repobox-core/tests/fixtures/neura-review.workspace.yml). Topology per neura-review
+# LIVE-CONTRACT section 1 and amendment A1: one PRIVATE sandbox with Postgres, Redis, the Neura
+# API, the review worker, the Better Auth server and the Neura web app. No Daytona key and no
+# review seat enter it: the host launcher `sr-launcher` creates the per-job review sandboxes and
+# pulls work from /api/reviews/launcher/*. GitHub reaches /webhook/github only through a separate
+# public relay that verifies the webhook HMAC and adds the preview token.
 #
-# The sandbox is private (LIVE-CONTRACT amendment A1). GitHub reaches the API
-# through a separate public relay sandbox that verifies the webhook HMAC and
-# adds the preview token. Postgres and Redis stay on 127.0.0.1; the worker has
-# no port and no Daytona key: review sandboxes are created by the host
-# launcher `sr-launcher`, which pulls requests from /api/reviews/launcher/*.
+#   repobox stack up --runtime daytona -e review-e2e --yes \
+#     --root review=<neura-review checkout> --root harness=<neura-harness>/packages/sdk
 #
-# State is in-sandbox only: a fresh Postgres migrated to head and a local
-# Redis. Never a shared database, never a Xata branch.
-#
-# Secrets arrive as environment variables the founder sets at launch, read by
-# name only (deploy/review-sandbox/env.template lists them):
-#   GITHUB_APP_ID, GITHUB_APP_PRIVATE_KEY, GITHUB_WEBHOOK_SECRET (e2e-only),
-#   REVIEW_LAUNCHER_TOKEN. No Daytona key and no review seat (A1).
-version: 1
-workspace:
-  id: 6f1b2d3e-8a4c-4f5e-9b7a-2c1d0e9f8a71
-  name: neura-review
+# No gateway: the API (8080) and the web app (3000) are reached directly on their private
+# preview ports (the repobox gateway has no WebSocket upgrade, which Next dev needs).
+version: 2
+workspace: { id: 6f1b2d3e-8a4c-4f5e-9b7a-2c1d0e9f8a71, name: neura-review }
+
 members:
-  - { name: neura,  repo: abhirupghosh/neura,  path: .,                  git: { base_branch: main } }
-  - { name: review, repo: abhirupghosh/neura-review, path: ../neura-review, git: { base_branch: main } }
+  - name: neura
+    repo: abhirupghosh/neura
+    path: .
+    # Neura's lock pins both as private git sources; they install from the staged checkouts so
+    # no GitHub token is needed in the sandbox.
+    install_over_lock:
+      - { package: neura-review, from: review }
+      - { package: axon-harness, from: harness }
+  - name: review
+    repo: abhirupghosh/neura-review
+    path: ../neura-review
+    stage: sibling_default
+  - name: harness
+    # The axon-harness SDK (packages/sdk of neura-harness at the tag Neura pins, v0.5.0).
+    repo: abhirupghosh/neura-harness
+    path: ../neura-harness/packages/sdk
+    stage: required
+
 data:
-  base_environment: daytona-e2e   # label only: every state binding is local
-bindings:
-  api:
-    member: neura
-    role: http
-    local:
-      exec: [bash, deploy/review-sandbox/start.sh, api]
-      url: http://0.0.0.0:8080
-      health: /health
-    consumes: [postgres, redis]
-  web:
-    member: neura
-    role: http
-    local:
-      exec: [bash, deploy/review-sandbox/start.sh, web]
-      url: http://127.0.0.1:3000
-      health: /
-    consumes: [api]
-  worker:
-    member: neura
-    role: queue_consumer
-    local: { exec: [bash, deploy/review-sandbox/start.sh, worker] }
-    consumes: [postgres, redis]
+  base_environment: daytona-e2e      # label only: every state binding is local
+  modes: { empty: {} }
+  default: empty
+
+bindings: {}
+
 state:
   postgres:
     default_mode: local
     local: { image: "pgvector/pgvector:pg18", host_port: 5432, container_port: 5432, command: [postgres] }
-    env:
-      DATABASE_URL: direct
+    env: { DATABASE_URL: direct }
   redis:
     default_mode: local
-    local: { image: "redis:8-alpine", host_port: 6379, container_port: 6379, command: [redis-server, --bind, 127.0.0.1] }
+    local: { image: "redis:8-alpine", host_port: 6379, container_port: 6379, command: [redis-server] }
     env: { REDIS_URL: url }
-# Only the dedicated Infisical path /review-e2e (Neura project, env prod; A1),
-# filtered to the names below. Never Neura's production paths. Every value is
-# read by name only.
+
 secrets:
   source: infisical
   paths:
+    # D-2: one dedicated path in the Neura project (env prod), never Neura's production paths.
     backend:
       - path: /review-e2e
-        required_keys:
-          - GITHUB_APP_ID
-          - GITHUB_APP_PRIVATE_KEY
-          - GITHUB_WEBHOOK_SECRET
-          - REVIEW_LAUNCHER_TOKEN
+        required_keys: [GITHUB_APP_ID, GITHUB_APP_PRIVATE_KEY, GITHUB_WEBHOOK_SECRET, REVIEW_LAUNCHER_TOKEN]
         allow_overrides: []
     frontend: /review-e2e-frontend
     tooling: /repobox
-  generated_stable:
-    - REVIEW_BOT_TOKEN_SEED
-    - API_AUTH_TOKEN
+  # Exactly these cross into the sandbox. GITHUB_WEBHOOK_SECRET is an e2e-only value.
+  # REVIEW_LAUNCHER_TOKEN is registered into the sandbox DB after boot (its sha256 only).
+  allowlist: [GITHUB_APP_ID, GITHUB_APP_PRIVATE_KEY, GITHUB_WEBHOOK_SECRET, REVIEW_LAUNCHER_TOKEN]
+  generated_stable: [REVIEW_BOT_TOKEN_SEED, API_AUTH_TOKEN, BETTER_AUTH_SECRET]
+  # D-3: under A1 no app-sandbox secret has to be a file (the review seats live on the host).
+  files: []
   overrides:
     REVIEW_DISPATCHER: queue
+    REVIEW_RUNNER: remote                    # the host launcher runs review sandboxes (A1)
     REVIEW_SHADOW_REPOS: abhirupghosh/neura-review-e2e
     REVIEW_LIVE_REPOS: ""
     REVIEW_SESSION_DIR: /var/lib/neura-review/sessions
-    REVIEW_RUNNER: remote
     OUTBOUND_DRY_RUN: "false"
+    # Only the relay delivers webhooks; it and Neura both verify the HMAC. Its egress CIDR:
+    ALLOWED_IPS: 203.0.113.69/32
+    # Side-effect fences (R7): no fan-out to other Neura environments, no Slack socket, no
+    # outbound email from the auth server, no email verification for the proof user.
     WEBHOOK_FANOUT_ENABLED: "false"
+    SLACK_APP_TOKEN: ""
+    SLACK_BOT_TOKEN: ""
+    RESEND_API_KEY: ""
+    AUTH_REQUIRE_EMAIL_VERIFICATION: "false"
+
+toolchain:
+  python: "3.12.13"
+  uv: "0.12.17"
+  bun: "1.3.14"
+  postgres: { major: 18, extensions: [vector] }
+  apt: [redis-server]
+
+phases:
+  - { name: install-web, member: neura, run: [bun, install, --cwd, "{mount}/frontend", --frozen-lockfile] }
+  - { name: install-auth, member: neura, run: [bun, install, --cwd, "{mount}/auth-server", --frozen-lockfile] }
+  - { name: migrate, member: neura, run: [uv, run, --no-sync, alembic, upgrade, head], needs: [postgres] }
+  - name: migrate-auth
+    member: neura
+    run: [bash, -c, "cd {mount}/auth-server && yes | bun x auth@latest migrate"]
+    needs: [postgres]
+  - name: session-dir
+    member: neura
+    run: [bash, -c, "mkdir -p /var/lib/neura-review/sessions && chmod 700 /var/lib/neura-review/sessions"]
+
+services:
+  api:
+    member: neura
+    command: [uv, run, --no-sync, uvicorn, "neura.main:app", --host, 0.0.0.0, --port, "{port}",
+              --proxy-headers, --forwarded-allow-ips, "*"]
+    port: 8080
+    health: /health
+    restart_on_sync: [neura, review]
+  worker:
+    member: neura
+    command: [uv, run, --no-sync, python, -m, neura.reviews.worker]
+    health: { log: reviews.worker_started }
+    restart_on_sync: [neura, review]
+  auth:
+    member: neura
+    command: [bun, run, --cwd, "{mount}/auth-server", start]
+    port: 3001
+    health: /health
+    env: { BETTER_AUTH_URL: "127.0.0.1:3001", FRONTEND_URL: "{public_url:3000}" }
+    restart_on_sync: [neura]
+  web:
+    member: neura
+    command: [bun, run, --cwd, "{mount}/frontend", dev, -H, 0.0.0.0, -p, "{port}"]
+    port: 3000
+    health: /
+    env:
+      AUTH_SERVER_URL: "http://127.0.0.1:3001"
+      BACKEND_URL: "http://127.0.0.1:8080"
+    restart_on_sync: [neura]
+    aliases: [frontend]
+
+hosted:
+  extra_ports: [{ port: 8080, role: api }, { port: 3000, role: web }]
