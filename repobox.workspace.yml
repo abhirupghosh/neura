@@ -37,8 +37,10 @@ members:
 
 data:
   base_environment: daytona-e2e      # label only: every state binding is local
-  modes: { empty: {} }
-  default: empty
+  # `seed` is the only mode the hosted CLI accepts besides clone; no phase is tagged
+  # data_modes: [seed], so it is an empty schema migrated to head.
+  modes: { seed: {} }
+  default: seed
 
 bindings: {}
 
