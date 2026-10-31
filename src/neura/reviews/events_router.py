@@ -32,13 +32,14 @@ import re
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from enum import Enum
 from typing import Any
 
 import structlog
 
-from neura.db.models.review import NewInboxEvent, NewReviewJob
+from neura.db.models.review import NewInboxEvent, NewReviewJob, QueuedReviewRun
 from neura.db.tenant_context import DEFAULT_TENANT_ID
-from neura.reviews.limits import RECHECK_DEBOUNCE_S
+from neura.reviews.limits import RECHECK_DEBOUNCE_S, rate_caps
 
 log = structlog.get_logger(__name__)
 
@@ -65,6 +66,39 @@ def _known_bots() -> frozenset[str]:
         )
     except Exception:  # pragma: no cover - defensive
         return frozenset()
+
+
+def default_command_parser() -> CommandParser | None:
+    """``neura_review.feedback.commands.first_command`` when the package is installed."""
+    try:
+        from neura_review.feedback.commands import first_command
+    except ImportError:
+        return None
+    return first_command
+
+
+def _parse_marker_fingerprint(body: str | None) -> str | None:
+    try:
+        from neura_review.render.markers import parse_finding_marker
+    except ImportError:
+        match = re.search(
+            r'<!-- neura-review:finding \{[^<>]*"fingerprint":"([0-9a-f]{16})"', body or ""
+        )
+        return match.group(1) if match else None
+    marker = parse_finding_marker(body or "")
+    return marker.fingerprint if marker else None
+
+
+def command_to_json(result: Any) -> dict[str, Any] | None:
+    """A parsed ``Command`` (or ``CommandError``) as plain JSON."""
+    if result is None:
+        return None
+    out: dict[str, Any] = {"type": "error" if hasattr(result, "code") else "command"}
+    for name in ("verb", "mode", "fingerprint", "reason", "code", "message", "line", "raw"):
+        if hasattr(result, name):
+            value = getattr(result, name)
+            out[name] = value.value if isinstance(value, Enum) else value
+    return out
 
 
 def is_ours(login: str | None, body: str | None) -> bool:
@@ -147,6 +181,33 @@ class EventsRouter:
             if action == "closed":
                 return await ctx.closed()
             return RouteOutcome("action_ignored")
+        if event_type == "issue_comment" and action == "created":
+            issue = payload.get("issue")
+            if not isinstance(issue, Mapping) or not issue.get("pull_request"):
+                return RouteOutcome("not_a_pr")
+            return await ctx.comment(
+                payload.get("comment"),
+                pr_number=issue.get("number"),
+                pr_author=_login(issue.get("user")),
+                review_thread=False,
+            )
+        if event_type == "pull_request_review_comment" and action == "created":
+            pr = payload.get("pull_request")
+            if not isinstance(pr, Mapping):
+                return RouteOutcome("bad_payload")
+            if _is_fork(pr, repo):
+                return RouteOutcome("fork")
+            return await ctx.comment(
+                payload.get("comment"),
+                pr_number=pr.get("number"),
+                pr_author=_login(pr.get("user")),
+                review_thread=True,
+                head_sha=_head(pr),
+            )
+        if event_type == "pull_request_review" and action == "submitted":
+            return await ctx.review_submitted()
+        if event_type == "pull_request_review_thread" and action in ("resolved", "unresolved"):
+            return await ctx.thread_state(action)
         return RouteOutcome("event_ignored")
 
 
@@ -171,6 +232,23 @@ def _pr_number(value: Any) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) and value >= 1 else None
 
 
+def _trim_comment(comment: Mapping[str, Any]) -> dict[str, Any]:
+    keep = (
+        "id",
+        "node_id",
+        "in_reply_to_id",
+        "path",
+        "line",
+        "start_line",
+        "side",
+        "commit_id",
+        "html_url",
+        "pull_request_review_id",
+        "created_at",
+    )
+    return {k: comment.get(k) for k in keep if k in comment}
+
+
 class _Ctx:
     def __init__(
         self,
@@ -190,6 +268,53 @@ class _Ctx:
 
     async def _insert(self, event: NewInboxEvent) -> tuple[dict[str, Any] | None, bool]:
         return await self.r.jobs_repo.insert_inbox(event, tenant_id=self.tenant)
+
+    async def _latest_head(self, pr_number: int) -> str | None:
+        head = await self.r.jobs_repo.latest_head(self.repo, pr_number, tenant_id=self.tenant)
+        if head is None and self.r.fetch_pr is not None:
+            pr = await self.r.fetch_pr(self.repo, pr_number)
+            head = _head(pr) if isinstance(pr, Mapping) else None
+        return head
+
+    async def _reply_job(
+        self, row: dict[str, Any], head_sha: str | None, out: RouteOutcome
+    ) -> None:
+        settings = await self.r.jobs_repo.get_settings(self.repo, tenant_id=self.tenant)
+        if not settings.conversation_enabled:
+            out.reason = "conversation_disabled"
+            return
+        head = head_sha or row.get("head_sha") or await self._latest_head(row["pr_number"])
+        if head is None:
+            out.reason = "no_head"
+            return
+        caps = rate_caps()
+        since = self.r.now() - timedelta(days=1)
+        replies = await self.r.jobs_repo.count_jobs_since(
+            since,
+            kind="reply",
+            repo=self.repo,
+            pr_number=row["pr_number"],
+            started_only=False,
+            tenant_id=self.tenant,
+        )
+        if replies >= caps.per_pr_day_replies:
+            out.reason = "reply_cap"
+            log.info("reviews.reply_cap", repo=self.repo, pr_number=row["pr_number"])
+            return
+        result = await self.r.jobs_repo.enqueue(
+            NewReviewJob(
+                kind="reply",
+                repo=self.repo,
+                pr_number=row["pr_number"],
+                head_sha=head,
+                inbox_id=row["id"],
+                dedupe_key=f"reply:{row['id']}",
+            ),
+            tenant_id=self.tenant,
+        )
+        if result.created and result.job:
+            out.jobs.append(result.job)
+            await self.r.jobs_repo.set_inbox_consumed(row["id"], "reply", tenant_id=self.tenant)
 
     # --------------------------------------------------------------- events
 
@@ -276,5 +401,219 @@ class _Ctx:
             await self.r.sessions_repo.roll_over_pr(self.repo, number, tenant_id=self.tenant)
         return out
 
+    async def comment(
+        self,
+        comment: Any,
+        *,
+        pr_number: Any,
+        pr_author: str,
+        review_thread: bool,
+        head_sha: str | None = None,
+    ) -> RouteOutcome:
+        number = _pr_number(pr_number)
+        if not isinstance(comment, Mapping) or number is None:
+            return RouteOutcome("bad_payload")
+        user = comment.get("user") if isinstance(comment.get("user"), Mapping) else {}
+        login = _login(user)
+        body = str(comment.get("body") or "")[:MAX_BODY_CHARS]
+        comment_id = comment.get("id") if isinstance(comment.get("id"), int) else None
+        in_reply_to = comment.get("in_reply_to_id")
+        in_reply_to = in_reply_to if isinstance(in_reply_to, int) else None
+        association = comment.get("author_association")
+        base = dict(
+            delivery_id=self.delivery_id,
+            repo=self.repo,
+            pr_number=number,
+            head_sha=head_sha,
+            github_comment_id=comment_id,
+            in_reply_to_id=in_reply_to,
+            actor_login=login or "unknown",
+            actor_association=association if isinstance(association, str) else None,
+            actor_is_bot=is_bot(user) or is_ours(login, body),
+            actor_is_pr_author=bool(login) and login == pr_author,
+            body=body,
+            payload={"comment": _trim_comment(comment), "review_thread": review_thread},
+        )
+        if is_ours(login, body) or is_bot(user):
+            row, _ = await self._insert(
+                NewInboxEvent(kind="comment", consumed_by="ignored", **base)
+            )
+            return RouteOutcome("ignored_bot", inbox=[row] if row else [])
 
-ROUTED_EVENTS = frozenset({"pull_request"})
+        finding = None
+        if review_thread and in_reply_to is not None:
+            finding = await self.r.jobs_repo.finding_for_thread(
+                self.repo, number, comment_ids=[in_reply_to], tenant_id=self.tenant
+            )
+            if finding is None and self.r.fetch_comment is not None:
+                root = await self.r.fetch_comment(self.repo, in_reply_to)
+                fp = _parse_marker_fingerprint(root.get("body") if root else None)
+                if fp:
+                    finding = await self.r.jobs_repo.finding_for_thread(
+                        self.repo, number, fingerprint=fp, tenant_id=self.tenant
+                    )
+        parser = self.r.parse_command or default_command_parser()
+        parsed = parser(body) if parser else None
+        command_json = command_to_json(parsed)
+        is_command = command_json is not None and command_json["type"] == "command"
+        if is_command:
+            kind = "command"
+        elif finding is not None:
+            kind = "thread_reply"
+        elif _MENTION.search(body) or (command_json is not None) or _SUMMARY_MARKER.search(body):
+            kind = "mention"
+        else:
+            kind = "comment"
+        row, created = await self._insert(
+            NewInboxEvent(
+                kind=kind,
+                finding_id=finding["id"] if finding else None,
+                github_thread_id=finding.get("github_thread_id") if finding else None,
+                command=command_json,
+                **base,
+            )
+        )
+        out = RouteOutcome(kind, inbox=[row] if row else [])
+        if not created or row is None:
+            out.reason = "duplicate"
+            return out
+        if kind == "comment":
+            return out
+        trusted = (base["actor_association"] or "").upper() in TRUSTED_ASSOCIATIONS
+        if is_command and trusted:
+            verb = command_json.get("verb")
+            if verb == "rest":
+                cancelled = await self.r.jobs_repo.cancel_pr_jobs(
+                    self.repo, number, "rest", kinds=["review"], tenant_id=self.tenant
+                )
+                out.cancelled = len(cancelled)
+            elif verb == "review":
+                await self._command_review(number, command_json.get("mode"), out)
+        await self._reply_job(row, head_sha, out)
+        return out
+
+    async def _command_review(self, number: int, mode: str | None, out: RouteOutcome) -> None:
+        """``@platform review [full|incremental]``: a review job now, honoured once per head."""
+        head = await self._latest_head(number)
+        pr = await self.r.fetch_pr(self.repo, number) if self.r.fetch_pr else None
+        if isinstance(pr, Mapping) and _head(pr):
+            head = _head(pr)
+        if head is None:
+            return
+        base_sha = None
+        if isinstance(pr, Mapping) and isinstance(pr.get("base"), Mapping):
+            base_sha = pr["base"].get("sha")
+        run_id = None
+        if self.r.review_repo is not None and isinstance(base_sha, str) and _SHA.match(base_sha):
+            result = await self.r.review_repo.enqueue_queued_run(
+                QueuedReviewRun(
+                    repo=self.repo,
+                    pr_number=number,
+                    head_sha=head,
+                    base_sha=base_sha,
+                    trigger="comment_command",
+                    mode="incremental" if mode == "incremental" else "full",
+                    github_delivery_id=self.delivery_id,
+                ),
+                tenant_id=self.tenant,
+            )
+            run_id = result.run["id"] if result.run else None
+        from neura.reviews.dispatch import review_dedupe_key
+
+        job = await self.r.jobs_repo.enqueue(
+            NewReviewJob(
+                kind="review",
+                repo=self.repo,
+                pr_number=number,
+                head_sha=head,
+                run_id=run_id,
+                dedupe_key=review_dedupe_key(self.repo, number, head, command=True),
+            ),
+            tenant_id=self.tenant,
+        )
+        if job.created and job.job:
+            out.jobs.append(job.job)
+
+    async def review_submitted(self) -> RouteOutcome:
+        review = self.payload.get("review")
+        pr = self.payload.get("pull_request")
+        if not isinstance(review, Mapping) or not isinstance(pr, Mapping):
+            return RouteOutcome("bad_payload")
+        user = review.get("user") if isinstance(review.get("user"), Mapping) else {}
+        body = str(review.get("body") or "")[:MAX_BODY_CHARS]
+        if is_ours(_login(user), body) or is_bot(user) or not _MENTION.search(body):
+            return RouteOutcome("review_ignored")
+        number = _pr_number(pr.get("number"))
+        if number is None or _is_fork(pr, self.repo):
+            return RouteOutcome("bad_payload")
+        association = review.get("author_association")
+        row, created = await self._insert(
+            NewInboxEvent(
+                delivery_id=self.delivery_id,
+                kind="review_submitted",
+                repo=self.repo,
+                pr_number=number,
+                head_sha=_head(pr),
+                actor_login=_login(user) or "unknown",
+                actor_association=association if isinstance(association, str) else None,
+                actor_is_bot=False,
+                actor_is_pr_author=_login(user) == _login(pr.get("user")),
+                body=body,
+                payload={"review_id": review.get("id"), "state": review.get("state")},
+            )
+        )
+        out = RouteOutcome("review_submitted", inbox=[row] if row else [])
+        if created and row is not None:
+            await self._reply_job(row, _head(pr), out)
+        else:
+            out.reason = "duplicate"
+        return out
+
+    async def thread_state(self, action: str) -> RouteOutcome:
+        thread = self.payload.get("thread")
+        pr = self.payload.get("pull_request")
+        if not isinstance(thread, Mapping) or not isinstance(pr, Mapping):
+            return RouteOutcome("bad_payload")
+        number = _pr_number(pr.get("number"))
+        if number is None:
+            return RouteOutcome("bad_payload")
+        comments = thread.get("comments") if isinstance(thread.get("comments"), list) else []
+        ids = [c.get("id") for c in comments if isinstance(c, Mapping)]
+        node_id = thread.get("node_id") if isinstance(thread.get("node_id"), str) else None
+        finding = await self.r.jobs_repo.finding_for_thread(
+            self.repo,
+            number,
+            comment_ids=[i for i in ids if isinstance(i, int)],
+            thread_id=node_id,
+            tenant_id=self.tenant,
+        )
+        sender = self.payload.get("sender")
+        row, created = await self._insert(
+            NewInboxEvent(
+                delivery_id=self.delivery_id,
+                kind=f"thread_{action}",
+                repo=self.repo,
+                pr_number=number,
+                head_sha=_head(pr),
+                finding_id=finding["id"] if finding else None,
+                github_thread_id=node_id,
+                actor_login=_login(sender) or "unknown",
+                actor_is_bot=is_bot(sender if isinstance(sender, Mapping) else None),
+                actor_is_pr_author=_login(sender) == _login(pr.get("user")),
+                payload={"thread_node_id": node_id, "comment_ids": ids[:50]},
+            )
+        )
+        return RouteOutcome(
+            f"thread_{action}" if created else "duplicate", inbox=[row] if row else []
+        )
+
+
+ROUTED_EVENTS = frozenset(
+    {
+        "pull_request",
+        "issue_comment",
+        "pull_request_review_comment",
+        "pull_request_review",
+        "pull_request_review_thread",
+    }
+)
