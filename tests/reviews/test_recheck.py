@@ -338,3 +338,20 @@ async def test_concurrent_change_wins() -> None:
 def test_store_needs_db_or_store() -> None:
     with pytest.raises(RuntimeError):
         recheck._store_for(object())
+
+
+async def test_failed_resolve_is_retried_on_the_next_recheck() -> None:
+    r = frow(FP1, 1, status="fixed", resolved_by_bot_sha=None)
+    ctx = ctx_for([r], [fixed(FP1)])
+    res = await recheck.handle(ctx)
+    assert res.actions_applied == 1
+    assert any(c[0] == "resolve" and c[1] == r["id"] for c in ctx.poster.calls)
+    assert ctx.status_store.resolved_by_bot == {r["id"]: HEAD}
+
+
+async def test_retry_resolve_skips_a_disputed_fix() -> None:
+    r = frow(FP1, 1, status="fixed", resolved_by_bot_sha=None, disputed_by_human=True)
+    ctx = ctx_for([r], [fixed(FP1)])
+    res = await recheck.handle(ctx)
+    assert res.status == "succeeded" and res.actions_applied == 0
+    assert not any(c[0] == "resolve" for c in ctx.poster.calls)

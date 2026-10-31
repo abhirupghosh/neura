@@ -122,10 +122,26 @@ def recheck_candidates(
         f
         for f in findings
         if f.get("status") == "fixed"
-        and f.get("resolved_by_bot_sha")
-        and f.get("resolved_by_bot_sha") != head_sha
+        and (
+            (f.get("resolved_by_bot_sha") and f.get("resolved_by_bot_sha") != head_sha)
+            or _resolve_pending(f)
+        )
     ]
     return (live + regress)[:MAX_FINDINGS]
+
+
+def _resolve_pending(row: Mapping[str, Any]) -> bool:
+    """Verified fixed and posted, but the bot never resolved the thread (the resolve call failed).
+
+    Such a finding is re-verified on the next recheck so a transient GitHub error does not leave
+    the thread open forever. A human dispute keeps it out (the thread stays open by design).
+    """
+    return (
+        row.get("status") == "fixed"
+        and not row.get("resolved_by_bot_sha")
+        and bool(row.get("github_thread_id") or row.get("github_comment_id"))
+        and not row.get("disputed_by_human")
+    )
 
 
 def finding_spec(row: Mapping[str, Any]) -> dict[str, Any]:
@@ -345,6 +361,8 @@ async def _apply_verdict(
                     )
                 except Exception as exc:  # noqa: BLE001
                     outcome.errors.append(f"{fp}: unresolve failed: {type(exc).__name__}")
+        elif verdict.confirmed and _resolve_pending(row):
+            await _resolve(ctx, row, head, store, outcome, tenant_id)
         else:
             outcome.unchanged.append(fp)
         return
@@ -379,6 +397,22 @@ async def _apply_verdict(
         return
     if not (row.get("github_thread_id") or row.get("github_comment_id")):
         return  # never posted (P3, or posting off): nothing to resolve
+    await _resolve(ctx, row, head, store, outcome, tenant_id)
+
+
+async def _resolve(
+    ctx: Any,
+    row: Mapping[str, Any],
+    head: str,
+    store: FindingStatusStore,
+    outcome: RecheckOutcome,
+    tenant_id: str,
+) -> None:
+    fp, fid, job_id = row["fingerprint"], str(row["id"]), job_uuid(ctx)
+    replies = await store.thread_replies(fid, tenant_id=tenant_id)
+    if human_dispute_active(row, replies):
+        outcome.kept_open_disputed.append(fp)
+        return
     try:
         ok = await ctx.poster.resolve_thread(row["id"], fixed_sha=head, job_id=job_id)
     except Exception as exc:  # noqa: BLE001
