@@ -47,6 +47,29 @@ def sandbox_labels(repo: str, pr_number: int, job_id: str) -> dict[str, str]:
     return {SANDBOX_LABEL: "1", "repo": slug, "pr": str(pr_number), "job": str(job_id)}
 
 
+def with_session(out: Any) -> Any:
+    """The ``RunResult`` of a review, carrying its session archive as ``result.session``.
+
+    ``run_review_with_session`` returns a ``SessionRun`` (result + archive); the review
+    handler reads ``RunResult`` fields and records ``result.session`` in the SessionStore.
+    A plain ``RunResult`` passes through unchanged.
+    """
+    result = getattr(out, "result", out)
+    archive = getattr(out, "archive", None)
+    if archive is not None and getattr(result, "session", None) is None:
+        result.session = {
+            "reviewer": archive.reviewer,
+            "cli_session_id": archive.cli_session_id,
+            "archive": archive.data,
+            "sha256": archive.sha256,
+            "turn": archive.turn,
+            "format": archive.format,
+        }
+    elif archive is None and getattr(out, "error", None):
+        log.warning("reviews.session_not_archived", reason=str(out.error)[:200])
+    return result
+
+
 def usage_dict(usage: Any) -> dict[str, Any]:
     """A runner ``Usage`` as the ``review_jobs.usage`` JSON (tokens_in excludes cache reads)."""
     if usage is None:
@@ -204,6 +227,11 @@ class RunnerBridge:
         from neura_review.router.policy import choose_reviewer
         from neura_review.runner.job import Budgets, ReviewJob
 
+        try:  # WP-C's session continuity; absent on a neura-review without it
+            from neura_review.runner.session import new_session
+        except ImportError:
+            new_session = None
+
         self.scratch_root.mkdir(parents=True, exist_ok=True)
         workdir = Path(tempfile.mkdtemp(prefix=f"job-{job_id[:8]}-", dir=self.scratch_root))
         try:
@@ -245,6 +273,8 @@ class RunnerBridge:
                 budgets=Budgets(time_s=time_s, tokens=tokens),
                 tier=choice.tier,
                 mode=mode if mode in ("full", "incremental") else "full",
+                # F5 / contract 5.1: the review starts the session every reply continues.
+                **({"session": new_session(reviewer)} if new_session else {}),
             )
         except BaseException:
             shutil.rmtree(workdir, ignore_errors=True)
@@ -269,6 +299,10 @@ class RunnerBridge:
         """Run one review job in a fresh labelled sandbox; returns the runner's ``RunResult``."""
         job = prepared.job if isinstance(prepared, PreparedReview) else prepared
         runner = self._runner(labels)
+        if getattr(job, "persist_session", False):
+            from neura_review.runner.session import run_review_with_session
+
+            return with_session(await asyncio.to_thread(run_review_with_session, runner, job))
         return await asyncio.to_thread(runner.run, job)
 
     # ------------------------------------------------------ WP-C / WP-D seams
@@ -384,20 +418,7 @@ class RemoteRunnerBridge(RunnerBridge):
         out = await self._remote(
             "review", job, repo=job.repo, pr_number=job.pr_number, labels=labels
         )
-        # A persisted review comes back as SessionRun (result + archive); callers read the
-        # RunResult fields, and the archive rides along as ``result.session``.
-        result = getattr(out, "result", out)
-        archive = getattr(out, "archive", None)
-        if archive is not None and getattr(result, "session", None) is None:
-            result.session = {
-                "reviewer": archive.reviewer,
-                "cli_session_id": archive.cli_session_id,
-                "archive": archive.data,
-                "sha256": archive.sha256,
-                "turn": archive.turn,
-                "format": archive.format,
-            }
-        return result
+        return with_session(out)
 
     async def run_turn(self, turn: Any, *, labels: Mapping[str, str] | None = None) -> Any:
         job = turn.job
