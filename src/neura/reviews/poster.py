@@ -33,7 +33,7 @@ from uuid import UUID
 import structlog
 
 from neura.reviews import render_bridge as rb
-from neura.reviews.github_review_client import ReviewGitHubClient
+from neura.reviews.github_review_client import ReviewGitHubClient, ReviewThread
 
 logger = structlog.get_logger(__name__)
 
@@ -310,3 +310,196 @@ class ReviewPoster:
         if not await self._may_post(run["repo"], "update_summary", {"summary": body}):
             return 0
         return await self._upsert_summary(run, body)
+
+    # ------------------------------------------------------------------ replies
+
+    async def _thread(
+        self, repo: str, pr: int, thread_id: str | None, root_id: int | None
+    ) -> ReviewThread | None:
+        for t in await self._gh.list_review_threads(repo, pr):
+            if (thread_id and t.thread_id == thread_id) or (
+                root_id and t.root_comment_id == root_id
+            ):
+                return t
+        return None
+
+    async def reply(
+        self,
+        thread: ThreadRef,
+        body_md: str,
+        *,
+        job_id: UUID | str,
+        finding_fp: str | None,
+        tool: str,
+    ) -> int:
+        body = rb.reply_body(body_md, job_id=str(job_id), finding_fp=finding_fp, tool=tool)
+        if not await self._may_post(
+            thread.repo, "reply", {"thread": thread.__dict__, "body": body}
+        ):
+            return 0
+        key = (str(job_id), tool, finding_fp)
+
+        def matches(c: Mapping[str, Any]) -> bool:
+            m = rb.parse_reply_marker(c.get("body")) if _is_ours(c) else None
+            return bool(m) and (m.get("job"), m.get("tool"), m.get("finding")) == key
+
+        if thread.in_reply_to_comment_id is None and thread.github_thread_id is None:
+            for c in await self._gh.list_issue_comments(thread.repo, thread.pr_number):
+                if matches(c):
+                    return int(c["id"])
+            return int(
+                (await self._gh.create_issue_comment(thread.repo, thread.pr_number, body))["id"]
+            )
+
+        gh_thread = await self._thread(
+            thread.repo, thread.pr_number, thread.github_thread_id, thread.in_reply_to_comment_id
+        )
+        root_id = thread.in_reply_to_comment_id or (
+            gh_thread.root_comment_id if gh_thread else None
+        )
+        if root_id is None:
+            raise LookupError(
+                f"thread {thread.github_thread_id} not found on {thread.repo}#{thread.pr_number}"
+            )
+        if gh_thread is not None:
+            for c in gh_thread.comments:
+                if matches(c):
+                    return int(c["databaseId"])
+            if _trailing_bot_replies(gh_thread.comments) >= MAX_CONSECUTIVE_BOT_REPLIES:
+                logger.warning(
+                    "review_reply_loop_guard", repo=thread.repo, thread=gh_thread.thread_id
+                )
+                return 0
+        created = await self._gh.reply_to_review_comment(
+            thread.repo, thread.pr_number, int(root_id), body
+        )
+        return int(created["id"])
+
+    async def suggest(
+        self,
+        *,
+        repo: str,
+        pr_number: int,
+        head_sha: str,
+        path: str,
+        start_line: int,
+        end_line: int,
+        body_md: str,
+        thread: ThreadRef | None,
+        job_id: UUID | str,
+        finding_fp: str | None,
+    ) -> int:
+        """Post a suggestion: in-thread when the anchor matches, else a new inline comment."""
+        if thread is not None:
+            return await self.reply(
+                thread, body_md, job_id=job_id, finding_fp=finding_fp, tool="suggest_change"
+            )
+        body = rb.reply_body(
+            body_md, job_id=str(job_id), finding_fp=finding_fp, tool="suggest_change"
+        )
+        if not await self._may_post(repo, "suggest", {"path": path, "body": body}):
+            return 0
+        key = (str(job_id), "suggest_change", finding_fp)
+        for c in await self._gh.list_review_comments(repo, pr_number):
+            m = rb.parse_reply_marker(c.get("body")) if _is_ours(c) else None
+            if m and (m.get("job"), m.get("tool"), m.get("finding")) == key:
+                return int(c["id"])
+        created = await self._gh.create_review_comment(
+            repo,
+            pr_number,
+            commit_id=head_sha,
+            path=path,
+            start_line=start_line,
+            end_line=end_line,
+            body=body,
+        )
+        return int(created["id"])
+
+    # ------------------------------------------------------------------ resolve
+
+    async def _finding_thread(self, finding: Mapping[str, Any]) -> ReviewThread | None:
+        thread = await self._thread(
+            finding["repo"],
+            int(finding["pr_number"]),
+            finding.get("github_thread_id"),
+            finding.get("github_comment_id"),
+        )
+        if thread and thread.thread_id != finding.get("github_thread_id"):
+            await self._store.set_finding_thread(str(finding["id"]), thread.thread_id)
+        return thread
+
+    async def resolve_thread(
+        self, finding_id: UUID | str, *, fixed_sha: str, job_id: UUID | str
+    ) -> bool:
+        if len(fixed_sha) != 40 or not set(fixed_sha) <= _SHA40:
+            raise ValueError("fixed_sha must be a 40-character lowercase hex sha")
+        finding = await self._store.get_finding(str(finding_id))
+        if finding is None:
+            raise LookupError(f"finding {finding_id} not found")
+        if finding.get("disputed_by_human") or finding.get("status") == "disputed":
+            logger.info("review_resolve_refused_disputed", finding=str(finding_id))
+            return False
+        repo, pr = finding["repo"], int(finding["pr_number"])
+        if not await self._may_post(
+            repo, "resolve_thread", {"finding": str(finding_id), "sha": fixed_sha}
+        ):
+            return False
+        thread = await self._finding_thread(finding)
+        if thread is None:
+            logger.warning("review_resolve_no_thread", finding=str(finding_id))
+            return False
+        if _human_after_bot(thread.comments):
+            # Someone is talking in the thread; the verifier does not get the last word over them.
+            logger.info("review_resolve_refused_human_reply", finding=str(finding_id))
+            return False
+        await self.reply(
+            ThreadRef(repo, pr, thread.thread_id, thread.root_comment_id),
+            f"Fixed in {fixed_sha}",
+            job_id=job_id,
+            finding_fp=finding["fingerprint"],
+            tool="resolve_thread",
+        )
+        ok = thread.is_resolved or await self._gh.resolve_thread(thread.thread_id)
+        if ok:
+            await self._store.mark_finding_resolved(str(finding_id), sha=fixed_sha)
+        return ok
+
+    async def unresolve_thread(
+        self, finding_id: UUID | str, *, job_id: UUID | str, reason: str
+    ) -> bool:
+        finding = await self._store.get_finding(str(finding_id))
+        if finding is None:
+            raise LookupError(f"finding {finding_id} not found")
+        repo, pr = finding["repo"], int(finding["pr_number"])
+        if not await self._may_post(
+            repo, "unresolve_thread", {"finding": str(finding_id), "reason": reason}
+        ):
+            return False
+        thread = await self._finding_thread(finding)
+        if thread is None:
+            return False
+        await self.reply(
+            ThreadRef(repo, pr, thread.thread_id, thread.root_comment_id),
+            f"Reopened: {reason}",
+            job_id=job_id,
+            finding_fp=finding["fingerprint"],
+            tool="unresolve",
+        )
+        ok = (not thread.is_resolved) or await self._gh.unresolve_thread(thread.thread_id)
+        if ok:
+            await self._store.mark_finding_resolved(str(finding_id), sha=None)
+        return ok
+
+
+def _trailing_bot_replies(comments: Sequence[Mapping[str, Any]]) -> int:
+    n = 0
+    for c in reversed(comments):
+        if not _is_ours(c):
+            break
+        n += 1
+    return n
+
+
+def _human_after_bot(comments: Sequence[Mapping[str, Any]]) -> bool:
+    """True when the newest comment in the thread is from someone other than us."""
+    return bool(comments) and len(comments) > 1 and not _is_ours(comments[-1])
