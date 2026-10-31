@@ -94,9 +94,18 @@ def posting_globally_enabled(env: Mapping[str, str] | None = None) -> bool:
 
 
 def _is_ours(comment: Mapping[str, Any]) -> bool:
+    """True only for the App's bot account.
+
+    REST reports the App as ``neura[bot]`` (a login no human can register). GraphQL
+    drops the ``[bot]`` suffix, so the bare login counts only with ``__typename == "Bot"``;
+    otherwise a human account named ``neura`` could forge our markers.
+    """
     user = comment.get("user") or comment.get("author") or {}
     login = str(user.get("login") or "").lower()
-    return login in {BOT_LOGIN, BOT_LOGIN.removesuffix("[bot]")}
+    if login == BOT_LOGIN:
+        return True
+    kind = user.get("__typename") or user.get("type")
+    return login == BOT_LOGIN.removesuffix("[bot]") and kind == "Bot"
 
 
 def _check_title(score: int | None) -> str:

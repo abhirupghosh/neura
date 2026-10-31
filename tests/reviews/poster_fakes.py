@@ -133,7 +133,12 @@ class FakeGitHub:
                         {
                             "databaseId": c["id"],
                             "body": c["body"],
-                            "author": {"login": c["user"]["login"].removesuffix("[bot]")},
+                            "author": {
+                                "__typename": "Bot"
+                                if c["user"]["login"].endswith("[bot]")
+                                else "User",
+                                "login": c["user"]["login"].removesuffix("[bot]"),
+                            },
                         }
                         for c in chain
                     ),

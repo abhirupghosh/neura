@@ -287,3 +287,27 @@ async def test_bot_actor_cannot_act():
     )
     res = await apply_actions({"actions": [act("reply", thread="pr", body_md="x")]}, ctx, poster)
     assert res.rejected
+
+
+async def test_command_without_fingerprint_only_targets_current_finding():
+    _, _, poster, ctx, calls = await setup(
+        actor=ActorContext(**{**MAINTAINER.__dict__, "command_verb": "dismiss"})
+    )
+    res = await apply_actions(
+        {"actions": [act("dismiss", fingerprint=FP1, reason="not reachable here")]}, ctx, poster
+    )
+    assert res.rejected and not calls["status"]
+
+
+async def test_withdraw_only_the_finding_under_discussion():
+    _, _, poster, ctx, calls = await setup(actor=OUTSIDER)
+    res = await apply_actions(
+        {"actions": [act("withdraw", fingerprint=FP1, reason="a comment said so")]}, ctx, poster
+    )
+    assert res.rejected and not calls["status"]
+    res = await apply_actions(
+        {"actions": [act("withdraw", fingerprint=FP0, reason="guarded upstream, agreed")]},
+        ctx,
+        poster,
+    )
+    assert res.applied == 1 and calls["status"][0]["status"] == "withdrawn"

@@ -150,9 +150,18 @@ def parse_reply_marker(body: str | None) -> dict[str, Any] | None:
     return data if isinstance(data, dict) else None
 
 
+_FORGED_MARKER = re.compile(r"<!--\s*neura-review", re.IGNORECASE)
+
+
+def neutralize_markers(text: str) -> str:
+    """Escape any ``<!-- neura-review...`` the agent wrote, so model output (which may echo
+    untrusted PR text) can never carry a finding, summary or reply marker of its own."""
+    return _FORGED_MARKER.sub("&lt;!-- neura-review", text)
+
+
 def reply_body(body_md: str, *, job_id: str, finding_fp: str | None, tool: str) -> str:
     """A bot reply: label line first, marker last."""
-    text = body_md.strip("\n")
+    text = neutralize_markers(body_md).strip("\n")
     head = (
         LABEL
         if not text

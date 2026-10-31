@@ -211,7 +211,8 @@ def check_actor(tool: str, args: Mapping[str, Any], ctx: ApplyContext) -> None:
     if tool in {"dismiss", "wrong", "defer"}:
         if actor.command_verb != tool:
             raise ActionError(f"{tool} must be issued by the human as a command")
-        if actor.command_fingerprint and actor.command_fingerprint != args["fingerprint"]:
+        target = actor.command_fingerprint or ctx.current_fingerprint
+        if target != args["fingerprint"]:
             raise ActionError("command targets a different finding")
         clears = tool in {"dismiss", "defer"}
         if (
@@ -221,6 +222,13 @@ def check_actor(tool: str, args: Mapping[str, Any], ctx: ApplyContext) -> None:
             and (not actor.trusted or actor.is_pr_author or actor.owns_authoring_agent)
         ):
             raise ActionError("clearing a blocking finding needs a non-author maintainer")
+    if tool == "withdraw" and args["fingerprint"] not in {
+        ctx.current_fingerprint,
+        actor.command_fingerprint,
+    }:
+        # The agent may only concede the finding the human is talking about, never another one a
+        # comment body talked it into.
+        raise ActionError("withdraw must target the finding under discussion")
     if tool == "request_rereview" and not actor.trusted:
         raise ActionError("request_rereview needs a trusted human")
     if tool == "suggest_change":

@@ -52,7 +52,7 @@ query($owner: String!, $repo: String!, $number: Int!, $cursor: String) {
           isResolved
           isOutdated
           comments(first: 100) {
-            nodes { id databaseId body author { login } }
+            nodes { id databaseId body author { __typename login } }
           }
         }
       }

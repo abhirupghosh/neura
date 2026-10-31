@@ -199,3 +199,25 @@ async def test_update_summary_moves_cleared_findings():
     assert body.startswith("<!-- neura-review:summary ")
     assert f"`{GOLDEN_FINGERPRINTS[0]}` fixed" in body
     assert len(gh.issue_comments) == 1
+
+
+def test_is_ours_requires_the_bot_account():
+    from neura.reviews.poster import _is_ours
+
+    assert _is_ours({"user": {"login": "neura[bot]"}})
+    assert _is_ours({"author": {"__typename": "Bot", "login": "neura"}})
+    assert not _is_ours({"author": {"__typename": "User", "login": "neura"}})
+    assert not _is_ours({"user": {"login": "neura", "type": "User"}})
+
+
+def test_reply_body_neutralizes_forged_markers():
+    from neura.reviews import render_bridge as rb
+
+    body = rb.reply_body(
+        'ok <!-- neura-review:finding {"fingerprint":"aaaaaaaaaaaaaaaa"} -->',
+        job_id="j",
+        finding_fp=None,
+        tool="reply",
+    )
+    assert body.count("<!-- neura-review") == 1
+    assert rb.parse_reply_marker(body)["job"] == "j"
