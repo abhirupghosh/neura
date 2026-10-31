@@ -454,6 +454,20 @@ async def test_reply_cap(repo) -> None:
     assert not applier.calls, "the cap notice is posted once"
 
 
+async def test_reply_cap_covers_static_commands(repo) -> None:
+    row = inbox(
+        kind="command",
+        command={"type": "command", "verb": "help", "mode": None},
+        github_thread_id=None,
+        in_reply_to_id=None,
+        finding_id=None,
+    )
+    ctx, runner, applier, _ = ctx_for(repo, inbox_row=row, jobs=Jobs(41))
+    res = await conversation.handle(ctx)
+    assert (res.status, res.reason) == ("failed", "budget") and not runner.turns
+    assert not applier.calls, "no help text past the cap"
+
+
 async def test_mention_without_session_starts_one(repo) -> None:
     row = inbox(
         kind="mention",

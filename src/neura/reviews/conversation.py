@@ -279,28 +279,8 @@ async def handle(ctx: Any) -> Any:  # ctx: neura.reviews.handlers.JobContext
         (ctx.extras or {}).get("apply_module") or _apply_module()
     ).apply_actions
 
-    if verb in STATIC_VERBS:
-        payload = {
-            "actions": [
-                {
-                    "tool": "reply",
-                    "args": {
-                        "thread": "current",
-                        "body_md": static_reply(verb, command or {}, head),
-                    },
-                }
-            ],
-            "notes": f"static:{verb}",
-        }
-        applied = await _apply(ctx, applier, payload, fp=fp, diff={}, stance=None)
-        return _job_result(
-            "succeeded",
-            f"static_{verb}",
-            actions_applied=applied.applied,
-            result={"static": verb},
-            actions=payload,
-        )
-
+    # The per-PR reply cap covers static answers too: otherwise anyone who can comment could make
+    # the bot post one comment per `@platform help` without limit.
     if ctx.jobs_repo is not None:
         replies_today = await ctx.jobs_repo.count_jobs_since(
             ctx.now - timedelta(days=1),
@@ -326,6 +306,28 @@ async def handle(ctx: Any) -> Any:  # ctx: neura.reviews.handlers.JobContext
                 }
                 await _apply(ctx, applier, notice, fp=None, diff={}, stance=None)
             return _job_result("failed", "budget")
+    if verb in STATIC_VERBS:
+        payload = {
+            "actions": [
+                {
+                    "tool": "reply",
+                    "args": {
+                        "thread": "current",
+                        "body_md": static_reply(verb, command or {}, head),
+                    },
+                }
+            ],
+            "notes": f"static:{verb}",
+        }
+        applied = await _apply(ctx, applier, payload, fp=fp, diff={}, stance=None)
+        return _job_result(
+            "succeeded",
+            f"static_{verb}",
+            actions_applied=applied.applied,
+            result={"static": verb},
+            actions=payload,
+        )
+
     if ctx.installation_id is None:
         return _job_result("failed", "no_installation")
 
