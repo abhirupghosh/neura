@@ -26,6 +26,7 @@ from typing import Any
 from neura.db.connection import PoolNotConnectedError
 from neura.db.models.review import (
     LIVE_JOB_STATUSES,
+    NewInboxEvent,
     NewReviewJob,
     ReviewRepoSettings,
 )
@@ -33,6 +34,7 @@ from neura.db.repositories.base import BaseRepository
 from neura.db.tenant_context import DEFAULT_TENANT_ID, tenant_scope
 
 _JOB_JSON = ("usage", "actions", "result", "error")
+_INBOX_JSON = ("command", "payload")
 _UUID_COLUMNS = frozenset(
     {"id", "run_id", "inbox_id", "finding_id", "origin_run_id", "first_run_id", "last_run_id"}
 )
@@ -382,4 +384,211 @@ class ReviewJobsRepository(BaseRepository):
                     pr_number,
                     exclude_job,
                 )
+            )
+
+    # ---------------------------------------------------------------- runs
+
+    async def get_run(
+        self, run_id: str, *, tenant_id: str = DEFAULT_TENANT_ID
+    ) -> dict[str, Any] | None:
+        async with self._scoped(tenant_id) as conn:
+            row = await conn.fetchrow(
+                "SELECT id, repo, pr_number, head_sha, base_sha, status, status_reason, trigger, "
+                "mode, runner, github_installation_id, posted_at, review_doc IS NOT NULL AS "
+                "has_document, created_at FROM review_runs WHERE id = $1",
+                run_id,
+            )
+        return decode_row(row) if row else None
+
+    async def set_run_status(
+        self,
+        run_id: str,
+        status: str,
+        *,
+        reason: str | None = None,
+        only_from: Iterable[str] = ("queued", "running"),
+        tenant_id: str = DEFAULT_TENANT_ID,
+    ) -> bool:
+        """Move a document-less run (``queued``/``running``) to ``status``."""
+        async with self._scoped(tenant_id) as conn:
+            row = await conn.fetchrow(
+                "UPDATE review_runs SET status = $2, status_reason = COALESCE($3, status_reason) "
+                "WHERE id = $1 AND status = ANY($4::text[]) RETURNING id",
+                run_id,
+                status,
+                reason,
+                list(only_from),
+            )
+        return row is not None
+
+    async def set_run_post_error(
+        self, run_id: str, error: Mapping[str, Any], *, tenant_id: str = DEFAULT_TENANT_ID
+    ) -> None:
+        async with self._scoped(tenant_id) as conn:
+            await conn.execute(
+                "UPDATE review_runs SET post_error = $2::jsonb WHERE id = $1",
+                run_id,
+                _json(dict(error)),
+            )
+
+    async def head_reviewed(
+        self, repo: str, pr_number: int, head_sha: str, *, tenant_id: str = DEFAULT_TENANT_ID
+    ) -> bool:
+        async with self._scoped(tenant_id) as conn:
+            return bool(
+                await conn.fetchval(
+                    "SELECT EXISTS (SELECT 1 FROM review_runs WHERE repo = $1 AND pr_number = $2 "
+                    "AND head_sha = $3 AND status IN ('completed', 'degraded'))",
+                    repo.lower(),
+                    pr_number,
+                    head_sha,
+                )
+            )
+
+    async def open_findings(
+        self, repo: str, pr_number: int, *, tenant_id: str = DEFAULT_TENANT_ID
+    ) -> list[dict[str, Any]]:
+        async with self._scoped(tenant_id) as conn:
+            rows = await conn.fetch(
+                "SELECT id, fingerprint, status, severity, github_comment_id, github_thread_id, "
+                "disputed_by_human FROM review_findings WHERE repo = $1 AND pr_number = $2 "
+                "AND status IN ('open', 'disputed', 'defended') ORDER BY fingerprint",
+                repo.lower(),
+                pr_number,
+            )
+        return [decode_row(r) for r in rows]
+
+    async def finding_for_thread(
+        self,
+        repo: str,
+        pr_number: int,
+        *,
+        comment_ids: Iterable[int] = (),
+        thread_id: str | None = None,
+        fingerprint: str | None = None,
+        tenant_id: str = DEFAULT_TENANT_ID,
+    ) -> dict[str, Any] | None:
+        """The finding whose stored comment id, thread id, or fingerprint matches."""
+        ids = [int(c) for c in comment_ids if c is not None]
+        async with self._scoped(tenant_id) as conn:
+            row = await conn.fetchrow(
+                "SELECT id, fingerprint, status, github_comment_id, github_thread_id, "
+                "disputed_by_human FROM review_findings WHERE repo = $1 AND pr_number = $2 AND ("
+                "github_comment_id = ANY($3::bigint[]) OR ($4::text IS NOT NULL AND "
+                "github_thread_id = $4) OR ($5::text IS NOT NULL AND fingerprint = $5)) LIMIT 1",
+                repo.lower(),
+                pr_number,
+                ids,
+                thread_id,
+                fingerprint,
+            )
+        return decode_row(row) if row else None
+
+    # --------------------------------------------------------------- inbox
+
+    async def insert_inbox(
+        self, event: NewInboxEvent, *, tenant_id: str = DEFAULT_TENANT_ID
+    ) -> tuple[dict[str, Any] | None, bool]:
+        """Insert one inbox row; a redelivery (same delivery id and kind) returns created False."""
+        async with self._scoped(tenant_id) as conn:
+            row = await conn.fetchrow(
+                "INSERT INTO review_inbox (tenant_id, delivery_id, kind, repo, pr_number, "
+                "head_sha, finding_id, github_comment_id, github_thread_id, in_reply_to_id, "
+                "actor_login, actor_association, actor_is_bot, actor_is_pr_author, body, "
+                "command, payload, consumed_by) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, "
+                "$10, $11, $12, $13, $14, $15, $16::jsonb, $17::jsonb, $18) "
+                "ON CONFLICT (tenant_id, delivery_id, kind) DO NOTHING RETURNING *",
+                tenant_id,
+                event.delivery_id,
+                event.kind,
+                event.repo.lower(),
+                event.pr_number,
+                event.head_sha,
+                event.finding_id,
+                event.github_comment_id,
+                event.github_thread_id,
+                event.in_reply_to_id,
+                event.actor_login,
+                event.actor_association,
+                event.actor_is_bot,
+                event.actor_is_pr_author,
+                event.body,
+                _json(event.command),
+                _json(event.payload),
+                event.consumed_by,
+            )
+            if row is not None:
+                return decode_row(row, _INBOX_JSON), True
+            existing = await conn.fetchrow(
+                "SELECT * FROM review_inbox WHERE delivery_id = $1 AND kind = $2",
+                event.delivery_id,
+                event.kind,
+            )
+        return (decode_row(existing, _INBOX_JSON) if existing else None), False
+
+    async def get_inbox(
+        self, inbox_id: str, *, tenant_id: str = DEFAULT_TENANT_ID
+    ) -> dict[str, Any] | None:
+        async with self._scoped(tenant_id) as conn:
+            row = await conn.fetchrow("SELECT * FROM review_inbox WHERE id = $1", inbox_id)
+        return decode_row(row, _INBOX_JSON) if row else None
+
+    async def set_inbox_consumed(
+        self, inbox_id: str, consumer: str, *, tenant_id: str = DEFAULT_TENANT_ID
+    ) -> None:
+        async with self._scoped(tenant_id) as conn:
+            await conn.execute(
+                "UPDATE review_inbox SET consumed_by = $2 WHERE id = $1", inbox_id, consumer
+            )
+
+    async def recent_inbox(
+        self, repo: str, pr_number: int, *, limit: int = 10, tenant_id: str = DEFAULT_TENANT_ID
+    ) -> list[dict[str, Any]]:
+        async with self._scoped(tenant_id) as conn:
+            rows = await conn.fetch(
+                "SELECT * FROM review_inbox WHERE repo = $1 AND pr_number = $2 "
+                "ORDER BY created_at DESC LIMIT $3",
+                repo.lower(),
+                pr_number,
+                limit,
+            )
+        return [decode_row(r, _INBOX_JSON) for r in rows]
+
+    async def latest_head(
+        self, repo: str, pr_number: int, *, tenant_id: str = DEFAULT_TENANT_ID
+    ) -> str | None:
+        """The newest head Neura knows for a PR (runs, then jobs), or None."""
+        async with self._scoped(tenant_id) as conn:
+            return await conn.fetchval(
+                "SELECT head_sha FROM (SELECT head_sha, created_at FROM review_runs "
+                "WHERE repo = $1 AND pr_number = $2 UNION ALL SELECT head_sha, created_at "
+                "FROM review_jobs WHERE repo = $1 AND pr_number = $2) h "
+                "ORDER BY created_at DESC LIMIT 1",
+                repo.lower(),
+                pr_number,
+            )
+
+    async def latest_run_for_head(
+        self, repo: str, pr_number: int, head_sha: str, *, tenant_id: str = DEFAULT_TENANT_ID
+    ) -> dict[str, Any] | None:
+        """The newest run of this head (base sha, installation) for jobs without a run."""
+        async with self._scoped(tenant_id) as conn:
+            row = await conn.fetchrow(
+                "SELECT id, base_sha, github_installation_id, mode, trigger FROM review_runs "
+                "WHERE repo = $1 AND pr_number = $2 AND head_sha = $3 "
+                "ORDER BY created_at DESC LIMIT 1",
+                repo.lower(),
+                pr_number,
+                head_sha,
+            )
+        return decode_row(row) if row else None
+
+    async def latest_installation(
+        self, repo: str, *, tenant_id: str = DEFAULT_TENANT_ID
+    ) -> int | None:
+        async with self._scoped(tenant_id) as conn:
+            return await conn.fetchval(
+                "SELECT github_installation_id FROM review_runs WHERE repo = $1 "
+                "AND github_installation_id IS NOT NULL ORDER BY created_at DESC LIMIT 1",
+                repo.lower(),
             )
