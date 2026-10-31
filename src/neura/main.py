@@ -53,6 +53,7 @@ from neura.server.api_projects_members import project_members_router
 from neura.server.api_prompt_coach import prompt_coach_router
 from neura.server.api_repos import repos_router
 from neura.server.api_reviews import reviews_router
+from neura.server.api_reviews_panel import reviews_panel_router
 from neura.server.api_sales import build_sales_router
 from neura.server.api_slack import slack_router
 from neura.server.api_telemetry import telemetry_read_router, telemetry_router
@@ -300,6 +301,8 @@ def create_app() -> FastAPI:
     # per-PR read. Admin-gated until the review-bot auth kind exists; nothing
     # here posts to GitHub.
     application.include_router(reviews_router)
+    # Read-only PR Companion review panel (live contract 3.7).
+    application.include_router(reviews_panel_router)
     application.include_router(project_router)
     application.include_router(deployment_plane_router)
     application.state.deployment_plane_settings = DeploymentPlaneSettings()

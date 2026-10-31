@@ -287,3 +287,25 @@ async def test_jobs_reader_tolerates_missing_table() -> None:
         scope.return_value = _Ctx()
         reader = ReviewJobsReader(SimpleNamespace(pool=_Pool()))
         assert await reader.list_jobs(repo=_REPO, pr_number=7, tenant_id="t") == []
+
+
+def test_panel_router_is_mounted_in_main() -> None:
+    """The panel must be wired into the shipped app, not only a test app.
+
+    Checked on the source because ``create_app()`` needs full Settings env.
+    """
+    import ast
+    from pathlib import Path
+
+    main_py = Path(__file__).resolve().parents[1] / "src" / "neura" / "main.py"
+    tree = ast.parse(main_py.read_text())
+    included = {
+        node.args[0].id
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "include_router"
+        and node.args
+        and isinstance(node.args[0], ast.Name)
+    }
+    assert "reviews_panel_router" in included
