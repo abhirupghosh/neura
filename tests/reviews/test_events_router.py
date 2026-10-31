@@ -1,0 +1,316 @@
+"""Webhook -> review_inbox routing (LIVE-CONTRACT 3.4)."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from neura.db.models.review import ReviewRepoSettings
+from neura.reviews.events_router import EventsRouter, command_to_json, is_ours
+from tests.reviews.fakes import FakeJobsRepo, FakeSessionsRepo
+
+REPO = "abhirupghosh/neura-review-e2e"
+ALLOW = frozenset({REPO})
+HEAD = "c" * 40
+FP = "0123456789abcdef"
+
+
+class _Cmd:
+    def __init__(self, verb: str, mode: str | None = None, fingerprint: str | None = None):
+        self.verb, self.mode, self.fingerprint = verb, mode, fingerprint
+        self.reason, self.line, self.raw = None, 1, f"@platform {verb}"
+
+
+def _parser(body: str | None) -> Any:
+    text = (body or "").strip()
+    if text.startswith("@platform "):
+        verb = text.split()[1]
+        return _Cmd(verb, mode=text.split()[2] if len(text.split()) > 2 else None)
+    return None
+
+
+def _router(**kw: Any) -> tuple[EventsRouter, FakeJobsRepo, FakeSessionsRepo]:
+    jobs, sessions = FakeJobsRepo(), FakeSessionsRepo()
+    router = EventsRouter(jobs_repo=jobs, sessions_repo=sessions, parse_command=_parser, **kw)
+    return router, jobs, sessions
+
+
+def _repo() -> dict[str, Any]:
+    return {"full_name": "abhirupghosh/neura-review-e2e"}
+
+
+def _pr(number: int = 1, author: str = "alice") -> dict[str, Any]:
+    return {
+        "number": number,
+        "user": {"login": author},
+        "head": {"sha": HEAD, "repo": _repo()},
+        "base": {"sha": "b" * 40},
+    }
+
+
+def _issue_comment(
+    body: str, login: str = "bob", association: str = "MEMBER", user_type: str = "User"
+) -> dict[str, Any]:
+    return {
+        "action": "created",
+        "repository": _repo(),
+        "issue": {"number": 1, "pull_request": {"url": "x"}, "user": {"login": "alice"}},
+        "comment": {
+            "id": 11,
+            "body": body,
+            "author_association": association,
+            "user": {"login": login, "type": user_type},
+        },
+    }
+
+
+def _review_comment(body: str, in_reply_to: int | None = 500, login: str = "alice"):
+    return {
+        "action": "created",
+        "repository": _repo(),
+        "pull_request": _pr(),
+        "comment": {
+            "id": 12,
+            "body": body,
+            "in_reply_to_id": in_reply_to,
+            "author_association": "OWNER",
+            "user": {"login": login, "type": "User"},
+        },
+    }
+
+
+async def _route(router, event, payload, delivery="d1"):
+    return await router.route(event, payload, ALLOW, delivery_id=delivery)
+
+
+@pytest.mark.asyncio
+async def test_not_allowlisted_or_no_delivery_is_dropped() -> None:
+    router, jobs, _ = _router()
+    out = await router.route("issue_comment", _issue_comment("hi"), frozenset(), delivery_id="d")
+    assert out.reason == "repo_not_allowlisted" and jobs.inbox == []
+    assert (
+        await router.route("issue_comment", _issue_comment("hi"), ALLOW, delivery_id=None)
+    ).reason == "no_delivery_id"
+
+
+@pytest.mark.asyncio
+async def test_own_and_other_bot_comments_are_ignored() -> None:
+    router, jobs, _ = _router()
+    out = await _route(router, "issue_comment", _issue_comment("x", login="neura[bot]"))
+    assert out.reason == "ignored_bot" and jobs.inbox[0]["consumed_by"] == "ignored"
+    marker = 'ok <!-- neura-review:reply {"v":1} -->'
+    out = await _route(router, "issue_comment", _issue_comment(marker), "d2")
+    assert out.reason == "ignored_bot"
+    out = await _route(
+        router,
+        "issue_comment",
+        _issue_comment("@platform explain", login="greptile-apps[bot]", user_type="Bot"),
+        "d3",
+    )
+    assert out.reason == "ignored_bot" and out.jobs == []
+    assert [j for j in jobs.jobs] == []
+
+
+@pytest.mark.asyncio
+async def test_mention_creates_a_reply_job_and_redelivery_does_not() -> None:
+    router, jobs, _ = _router()
+    jobs.runs["r"] = {"head_sha": HEAD}
+    out = await _route(router, "issue_comment", _issue_comment("hey @neura why?"))
+    assert out.reason == "mention" and len(out.jobs) == 1
+    job = out.jobs[0]
+    assert job["kind"] == "reply" and job["dedupe_key"] == f"reply:{out.inbox[0]['id']}"
+    assert jobs.inbox[0]["consumed_by"] == "reply"
+    again = await _route(router, "issue_comment", _issue_comment("hey @neura why?"))
+    assert again.reason == "duplicate" and len(jobs.jobs) == 1
+
+
+@pytest.mark.asyncio
+async def test_plain_comment_is_stored_without_a_job() -> None:
+    router, jobs, _ = _router()
+    out = await _route(router, "issue_comment", _issue_comment("lgtm"))
+    assert out.reason == "comment" and jobs.jobs == []
+
+
+@pytest.mark.asyncio
+async def test_thread_reply_maps_to_the_finding_by_stored_comment_id() -> None:
+    router, jobs, _ = _router()
+    jobs.findings.append(
+        {"id": "f1", "fingerprint": FP, "github_comment_id": 500, "github_thread_id": "PRRT_1"}
+    )
+    out = await _route(
+        router, "pull_request_review_comment", _review_comment("why is this a problem?")
+    )
+    assert out.reason == "thread_reply"
+    row = jobs.inbox[0]
+    assert (row["finding_id"], row["github_thread_id"], row["actor_is_pr_author"]) == (
+        "f1",
+        "PRRT_1",
+        True,
+    )
+    assert out.jobs[0]["head_sha"] == HEAD
+
+
+@pytest.mark.asyncio
+async def test_thread_reply_falls_back_to_the_root_marker() -> None:
+    async def fetch_comment(repo, cid):
+        return {"body": f'x <!-- neura-review:finding {{"fingerprint":"{FP}","v":1}} -->'}
+
+    router, jobs, _ = _router(fetch_comment=fetch_comment)
+    jobs.findings.append({"id": "f9", "fingerprint": FP, "github_comment_id": None})
+    out = await _route(router, "pull_request_review_comment", _review_comment("why?"))
+    assert out.reason == "thread_reply" and jobs.inbox[0]["finding_id"] == "f9"
+
+
+@pytest.mark.asyncio
+async def test_reply_in_an_unknown_thread_is_just_a_comment() -> None:
+    router, jobs, _ = _router()
+    out = await _route(router, "pull_request_review_comment", _review_comment("ok"))
+    assert out.reason == "comment" and jobs.jobs == []
+
+
+@pytest.mark.asyncio
+async def test_rest_command_cancels_pending_reviews_for_trusted_actors() -> None:
+    router, jobs, _ = _router()
+    from neura.db.models.review import NewReviewJob
+
+    await jobs.enqueue(
+        NewReviewJob(kind="review", repo=REPO, pr_number=1, head_sha=HEAD, dedupe_key="k")
+    )
+    out = await _route(router, "issue_comment", _issue_comment("@platform rest"))
+    assert out.reason == "command" and out.cancelled == 1
+    assert [j["kind"] for j in out.jobs] == ["reply"]
+    router2, jobs2, _ = _router()
+    await jobs2.enqueue(
+        NewReviewJob(kind="review", repo=REPO, pr_number=1, head_sha=HEAD, dedupe_key="k")
+    )
+    out = await _route(
+        router2, "issue_comment", _issue_comment("@platform rest", association="NONE")
+    )
+    assert out.cancelled == 0
+
+
+@pytest.mark.asyncio
+async def test_review_command_queues_an_undebounced_review_once_per_head() -> None:
+    async def fetch_pr(repo, n):
+        return _pr()
+
+    router, jobs, _ = _router(fetch_pr=fetch_pr)
+    out = await _route(router, "issue_comment", _issue_comment("@platform review full"))
+    kinds = sorted(j["kind"] for j in out.jobs)
+    assert kinds == ["reply", "review"]
+    review = next(j for j in out.jobs if j["kind"] == "review")
+    assert review["dedupe_key"].endswith(":command") and review["not_before"] is None
+    again = await _route(router, "issue_comment", _issue_comment("@platform review"), "d2")
+    assert [j["kind"] for j in again.jobs] == ["reply"]
+
+
+@pytest.mark.asyncio
+async def test_conversation_disabled_stores_but_queues_nothing() -> None:
+    router, jobs, _ = _router()
+    jobs.runs["r"] = {"head_sha": HEAD}
+    jobs.settings[REPO] = ReviewRepoSettings(repo=REPO, conversation_enabled=False)
+    out = await _route(router, "issue_comment", _issue_comment("@neura-review hi"))
+    assert out.reason == "conversation_disabled" and jobs.jobs == []
+
+
+@pytest.mark.asyncio
+async def test_push_with_open_findings_queues_a_debounced_recheck() -> None:
+    router, jobs, _ = _router()
+    payload = {
+        "action": "synchronize",
+        "repository": _repo(),
+        "pull_request": _pr(),
+        "sender": {"login": "alice"},
+        "before": "a" * 40,
+        "after": HEAD,
+    }
+    out = await _route(router, "pull_request", payload)
+    assert out.jobs == [] and jobs.inbox[0]["consumed_by"] == "review"
+    jobs.findings.append({"id": "f1", "status": "open"})
+    out = await _route(router, "pull_request", payload, "d2")
+    [job] = out.jobs
+    assert job["kind"] == "recheck" and job["dedupe_key"] == f"recheck:{REPO}#1@{HEAD}"
+    assert job["not_before"] is not None
+
+
+@pytest.mark.asyncio
+async def test_pr_closed_cancels_jobs_and_rolls_the_session() -> None:
+    router, jobs, sessions = _router()
+    from neura.db.models.review import NewReviewJob
+
+    await jobs.enqueue(
+        NewReviewJob(kind="reply", repo=REPO, pr_number=1, head_sha=HEAD, dedupe_key="r")
+    )
+    payload = {
+        "action": "closed",
+        "repository": _repo(),
+        "pull_request": _pr(),
+        "sender": {"login": "alice"},
+    }
+    out = await _route(router, "pull_request", payload)
+    assert out.cancelled == 1 and sessions.rolled == [(REPO, 1)]
+
+
+@pytest.mark.asyncio
+async def test_thread_resolution_is_a_status_event_only() -> None:
+    router, jobs, _ = _router()
+    jobs.findings.append({"id": "f1", "github_thread_id": "PRRT_9", "github_comment_id": 5})
+    payload = {
+        "action": "resolved",
+        "repository": _repo(),
+        "pull_request": _pr(),
+        "thread": {"node_id": "PRRT_9", "comments": [{"id": 5}]},
+        "sender": {"login": "alice"},
+    }
+    out = await _route(router, "pull_request_review_thread", payload)
+    assert out.reason == "thread_resolved" and out.jobs == []
+    assert jobs.inbox[0]["finding_id"] == "f1" and jobs.inbox[0]["consumed_by"] is None
+
+
+@pytest.mark.asyncio
+async def test_review_submitted_mentioning_us_queues_a_reply() -> None:
+    router, jobs, _ = _router()
+    payload = {
+        "action": "submitted",
+        "repository": _repo(),
+        "pull_request": _pr(),
+        "review": {
+            "id": 3,
+            "body": "@platform thoughts?",
+            "state": "commented",
+            "author_association": "MEMBER",
+            "user": {"login": "carol"},
+        },
+    }
+    out = await _route(router, "pull_request_review", payload)
+    assert out.reason == "review_submitted" and len(out.jobs) == 1
+    payload["review"]["body"] = "looks fine"
+    assert (await _route(router, "pull_request_review", payload, "d2")).reason == ("review_ignored")
+
+
+@pytest.mark.asyncio
+async def test_router_never_raises() -> None:
+    class Boom(FakeJobsRepo):
+        async def insert_inbox(self, *a, **k):
+            raise RuntimeError("db down")
+
+    router = EventsRouter(jobs_repo=Boom(), parse_command=_parser)
+    out = await router.route(
+        "issue_comment", _issue_comment("@platform hi"), ALLOW, delivery_id="d"
+    )
+    assert out.reason == "route_error"
+
+
+def test_helpers() -> None:
+    assert is_ours("neura[bot]", "")
+    assert command_to_json(_Cmd("explain", fingerprint=FP))["fingerprint"] == FP
+    assert command_to_json(None) is None
+
+
+def test_real_command_parser_when_installed() -> None:
+    pytest.importorskip("neura_review.feedback.commands")
+    from neura.reviews.events_router import default_command_parser
+
+    parse = default_command_parser()
+    assert command_to_json(parse("@platform rest"))["verb"] == "rest"
