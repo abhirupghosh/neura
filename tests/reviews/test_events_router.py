@@ -154,7 +154,12 @@ async def test_thread_reply_maps_to_the_finding_by_stored_comment_id() -> None:
 @pytest.mark.asyncio
 async def test_thread_reply_falls_back_to_the_root_marker() -> None:
     async def fetch_comment(repo, cid):
-        return {"body": f'x <!-- neura-review:finding {{"fingerprint":"{FP}","v":1}} -->'}
+        return {
+            "body": (
+                'x <!-- neura-review:finding {"category":"logic","class":"null-deref",'
+                f'"fingerprint":"{FP}","head":"{HEAD}","id":"f9","severity":"P1","v":1}} -->'
+            )
+        }
 
     router, jobs, _ = _router(fetch_comment=fetch_comment)
     jobs.findings.append({"id": "f9", "fingerprint": FP, "github_comment_id": None})
