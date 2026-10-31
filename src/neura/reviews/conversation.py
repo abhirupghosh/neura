@@ -23,10 +23,12 @@ are imported lazily, so this module imports on any branch that has the 089 model
 
 from __future__ import annotations
 
+import dataclasses
 import importlib
 import re
 import subprocess
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from datetime import timedelta
 from typing import Any
 
 import structlog
@@ -254,6 +256,309 @@ def finding_views(findings: Sequence[Mapping[str, Any]]) -> tuple[Any, ...]:
     return tuple(views)
 
 
+# ------------------------------------------------------------------ the handler
+
+
+async def handle(ctx: Any) -> Any:  # ctx: neura.reviews.handlers.JobContext
+    job, inbox = ctx.job, ctx.inbox
+    if inbox is None:
+        return _job_result("skipped", "no_inbox")
+    if inbox.get("kind") not in KINDS:
+        return _job_result("skipped", "unsupported_kind")
+    if inbox.get("actor_is_bot") or inbox.get("consumed_by") == "ignored" or is_ours(inbox):
+        return _job_result("skipped", "bot_actor")
+    if not _get(ctx.settings, "conversation_enabled", True):
+        return _job_result("skipped", "conversation_disabled")
+
+    repo, pr, head = job["repo"], int(job["pr_number"]), job["head_sha"]
+    command = command_of(inbox)
+    verb = str(command["verb"]) if command else None
+    findings = list(ctx.findings or [])
+    fp = target_fingerprint(inbox, findings, command)
+    applier = (ctx.extras or {}).get("apply_actions") or (
+        (ctx.extras or {}).get("apply_module") or _apply_module()
+    ).apply_actions
+
+    if verb in STATIC_VERBS:
+        payload = {
+            "actions": [
+                {
+                    "tool": "reply",
+                    "args": {
+                        "thread": "current",
+                        "body_md": static_reply(verb, command or {}, head),
+                    },
+                }
+            ],
+            "notes": f"static:{verb}",
+        }
+        applied = await _apply(ctx, applier, payload, fp=fp, diff={}, stance=None)
+        return _job_result(
+            "succeeded",
+            f"static_{verb}",
+            actions_applied=applied.applied,
+            result={"static": verb},
+            actions=payload,
+        )
+
+    if ctx.jobs_repo is not None:
+        replies_today = await ctx.jobs_repo.count_jobs_since(
+            ctx.now - timedelta(days=1),
+            kind="reply",
+            repo=repo,
+            pr_number=pr,
+            exclude_job=job["id"],
+            tenant_id=ctx.tenant_id,
+        )
+        if replies_today >= _per_pr_day_replies():
+            if replies_today == _per_pr_day_replies():  # one notice per PR per window
+                notice = {
+                    "actions": [
+                        {
+                            "tool": "reply",
+                            "args": {
+                                "thread": "pr",
+                                "body_md": REPLY_CAP_NOTICE,
+                            },
+                        }
+                    ],
+                    "notes": "reply cap",
+                }
+                await _apply(ctx, applier, notice, fp=None, diff={}, stance=None)
+            return _job_result("failed", "budget")
+    if ctx.installation_id is None:
+        return _job_result("failed", "no_installation")
+
+    run = ctx.run
+    base_sha = _get(run, "base_sha") or (ctx.extras or {}).get("base_sha")
+    if not base_sha:
+        return _job_result("failed", "no_base_sha")
+
+    session = await ctx.sessions.active(repo, pr) if ctx.sessions is not None else None
+    archive_bytes = await ctx.sessions.load(session) if session is not None else None
+    over_context = bool(session) and _needs_rollover(ctx.sessions, session)
+    time_s, tokens, max_turns = _reply_caps()
+
+    prepared = await ctx.runner.prepare_review(
+        job_id=str(job["id"]),
+        repo=repo,
+        pr_number=pr,
+        base_sha=base_sha,
+        head_sha=head,
+        installation_id=ctx.installation_id,
+        mode="incremental",
+        time_s=time_s,
+        tokens=tokens,
+    )
+    try:
+        turn, resuming = _build_turn(
+            ctx,
+            prepared,
+            session,
+            archive_bytes,
+            over_context,
+            findings,
+            fp,
+            command,
+            max_turns=max_turns,
+        )
+        mirror = getattr(prepared.job, "mirror", None)
+        diff = diff_lines(mirror, base_sha, head) if mirror else {}
+        result = await ctx.runner.run_turn(turn, labels=turn.labels)
+    finally:
+        cleanup = getattr(prepared, "cleanup", None)
+        if callable(cleanup):
+            cleanup()
+
+    usage = _usage(result)
+    log.info(
+        "reviews.reply_turn",
+        job_id=str(job["id"]),
+        status=result.status,
+        reason=result.reason,
+        resumed=result.resumed,
+        rolled_over=result.rolled_over,
+        cli_session_id=result.cli_session_id,
+        argv=result.argv[:8],
+        turn=turn.job.turn,
+    )
+    await _store_session(ctx, session, resuming, result, run, head)
+    if result.status == "failed":
+        return _job_result("failed", result.reason, usage=usage, result=result.to_dict())
+
+    if result.status == "completed":
+        payload: dict[str, Any] = {
+            "actions": [a.to_dict() for a in result.actions],
+            "notes": result.notes,
+        }
+    else:  # rejected: the applier refuses it as a whole and posts the one apology reply
+        payload = {"actions": None, "notes": result.reason or "rejected"}
+    applied = await _apply(ctx, applier, payload, fp=fp, diff=diff, stance=turn.event.stance)
+    return _job_result(
+        "succeeded",
+        result.reason if result.status != "completed" else None,
+        usage=usage,
+        actions_applied=applied.applied,
+        result=result.to_dict(),
+        actions=payload,
+    )
+
+
+def _needs_rollover(sessions: Any, session: Mapping[str, Any]) -> bool:
+    check = getattr(sessions, "needs_rollover", None)
+    if callable(check):
+        return bool(check(session))
+    from neura_review.agent.turn import needs_rollover
+
+    return needs_rollover(session.get("context_tokens"), session.get("status"))
+
+
+def _build_turn(
+    ctx: Any,
+    prepared: Any,
+    session: Mapping[str, Any] | None,
+    archive_bytes: bytes | None,
+    over_context: bool,
+    findings: list[dict[str, Any]],
+    fp: str | None,
+    command: Mapping[str, Any] | None,
+    *,
+    max_turns: int,
+) -> tuple[Any, bool]:
+    from neura_review.agent.turn import (
+        AgentTurn,
+        TurnEvent,
+        build_rollover_brief,
+        head_delta_from_mirror,
+    )
+    from neura_review.runner.job import Budgets, SessionSpec
+    from neura_review.runner.session import SessionArchive, new_session
+
+    job, inbox = ctx.job, ctx.inbox
+    time_s, tokens, _ = _reply_caps()
+    base_job = prepared.job
+    reviewer = str(session["reviewer"]) if session else base_job.reviewer
+    model = base_job.model
+    if reviewer != base_job.reviewer:
+        # Never switch CLIs mid-session (D2): keep the session's reviewer and the run's model.
+        model = str(_get(ctx.run, "model") or model)
+    resuming = archive_bytes is not None and not over_context and session is not None
+    if resuming:
+        assert session is not None
+        spec = SessionSpec(persist=True, id=str(session["cli_session_id"]), resume=True)
+        turn_no = int(session["turn"]) + 1
+    else:
+        spec = new_session(reviewer)
+        turn_no = 0
+    turn_job = dataclasses.replace(
+        base_job,
+        reviewer=reviewer,
+        model=model,
+        session=spec,
+        turn=turn_no,
+        budgets=Budgets(time_s=time_s, tokens=tokens),
+    )
+    archive = None
+    if resuming:
+        assert session is not None and archive_bytes is not None
+        archive = SessionArchive.from_store(
+            archive_bytes,
+            sha256=str(session["archive_sha256"]),
+            reviewer=reviewer,
+            cli_session_id=str(session["cli_session_id"]),
+            turn=int(session["turn"]),
+            head_sha=str(session["head_sha"]),
+        )
+    views = finding_views(findings)
+    delta = None
+    if session is not None and session.get("head_sha") and session["head_sha"] != job["head_sha"]:
+        mirror = getattr(base_job, "mirror", None)
+        if mirror is not None:
+            open_paths = [
+                str(f.get("path"))
+                for f in findings
+                if f.get("path")
+                and f.get("status") in (None, "open", "disputed", "defended", "stale")
+            ]
+            delta = head_delta_from_mirror(
+                mirror, str(session["head_sha"]), job["head_sha"], open_paths
+            )
+    body = str(inbox.get("body") or "")
+    stance = stance_of(body)
+    event = TurnEvent(
+        kind=inbox["kind"],
+        actor_login=str(inbox.get("actor_login") or ""),
+        body=body,
+        actor_association=inbox.get("actor_association"),
+        actor_is_pr_author=bool(inbox.get("actor_is_pr_author")),
+        stance=stance,
+        command=command,
+        finding_fingerprint=fp,
+        in_thread=in_thread(inbox),
+        inbox_id=str(inbox["id"]) if inbox.get("id") else None,
+    )
+    brief = build_rollover_brief(
+        repo=job["repo"],
+        pr_number=int(job["pr_number"]),
+        title=_get(ctx.run, "title"),
+        findings=views,
+        recent_events=(ctx.extras or {}).get("recent_events") or (),
+    )
+    turn = AgentTurn(
+        job=turn_job,
+        event=event,
+        findings=views,
+        archive=archive,
+        expected_sha256=str(session["archive_sha256"]) if resuming and session else None,
+        head_delta=delta,
+        rollover_brief=brief,
+        max_turns=max_turns,
+        labels=_labels(job["repo"], int(job["pr_number"]), str(job["id"])),
+    )
+    return turn, resuming
+
+
+async def _store_session(
+    ctx: Any, session: Mapping[str, Any] | None, resuming: bool, result: Any, run: Any, head: str
+) -> None:
+    if ctx.sessions is None or result.archive is None:
+        if result.archive_error:
+            log.warning("reviews.reply_session_not_archived", reason=result.archive_error)
+        return
+    job = ctx.job
+    try:
+        if resuming and not result.rolled_over and session is not None:
+            await ctx.sessions.append_turn(
+                session,
+                head_sha=head,
+                archive=result.archive.data,
+                context_tokens=result.context_tokens,
+            )
+        else:
+            await ctx.sessions.start(
+                repo=job["repo"],
+                pr_number=int(job["pr_number"]),
+                reviewer=result.archive.reviewer,
+                cli_session_id=result.archive.cli_session_id,
+                head_sha=head,
+                archive=result.archive.data,
+                origin_run_id=str(_get(run, "id")) if _get(run, "id") else None,
+                context_tokens=result.context_tokens,
+            )
+    except Exception:  # noqa: BLE001 - the answer still goes out; the next turn rolls over
+        log.warning("reviews.reply_session_store_failed", job_id=str(job["id"]), exc_info=True)
+
+
+def _usage(result: Any) -> dict[str, Any]:
+    try:
+        from neura.reviews.runner_bridge import usage_dict
+
+        return usage_dict(result.usage)
+    except ImportError:
+        u = result.usage
+        return {"tokens_in": u.input_tokens, "tokens_out": u.output_tokens, "turns": u.turns}
+
+
 async def _apply(
     ctx: Any,
     applier: Callable[..., Awaitable[Any]],
@@ -374,4 +679,4 @@ def _status_writer(ctx: Any) -> Callable[..., Awaitable[None]] | None:
     return set_status
 
 
-__all__ = ["HELP_TEXT", "KINDS"]
+__all__ = ["HELP_TEXT", "KINDS", "handle"]
