@@ -17,7 +17,14 @@ Which events count (neura-review D8, drafts skipped):
 * anything else, including ``reopened``, is ignored (a reconciler for heads
   with no run is the safety net, PLAN Phase 3).
 
-Which repos: ``REVIEW_SHADOW_REPOS`` (comma-separated ``owner/name``,
+Live mode (``REVIEW_DISPATCHER=queue``, LIVE-CONTRACT 3.5 and 6): when
+``jobs_repo`` is passed a draft PR is recorded as a ``cancelled`` run with
+reason ``draft`` so the skip is visible; a delivery without an
+``installation`` object (repo-level webhooks) has its installation resolved under the App JWT
+(:class:`InstallationResolver`, cached); the PR's size travels on the dispatch
+request so the dispatcher can apply the oversized rule.
+
+Which repos: ``REVIEW_SHADOW_REPOS`` plus ``REVIEW_LIVE_REPOS`` (comma-separated ``owner/name``,
 case-insensitive). Empty, the default, turns the intake off. PRs from forks are
 skipped: their code is untrusted input for a sandbox that would hold a provider
 credential.
@@ -26,7 +33,8 @@ credential.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Mapping
+import time
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -150,6 +158,105 @@ def decide_intake(
     )
 
 
+InstallationLookup = Callable[[str], Awaitable[int | None]]
+
+
+class InstallationResolver:
+    """``GET /repos/{owner}/{repo}/installation`` under the App JWT, cached per repo.
+
+    Repo-level webhooks carry no ``installation`` object (LIVE-CONTRACT 1.2).
+    ``fetch`` is injectable for tests; the default uses the App credentials.
+    A failed lookup is not cached.
+    """
+
+    def __init__(
+        self,
+        fetch: InstallationLookup | None = None,
+        *,
+        ttl_seconds: float = 3600.0,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._fetch = fetch or _fetch_installation_id
+        self._ttl = ttl_seconds
+        self._clock = clock
+        self._cache: dict[str, tuple[float, int]] = {}
+
+    async def resolve(self, repo: str) -> int | None:
+        key = repo.lower()
+        hit = self._cache.get(key)
+        if hit is not None and self._clock() - hit[0] < self._ttl:
+            return hit[1]
+        try:
+            install_id = await self._fetch(key)
+        except Exception:
+            log.warning("reviews.installation_lookup_failed", repo=key, exc_info=True)
+            return None
+        if isinstance(install_id, int) and not isinstance(install_id, bool):
+            self._cache[key] = (self._clock(), install_id)
+            return install_id
+        return None
+
+
+async def _fetch_installation_id(repo: str) -> int | None:
+    import httpx
+
+    from neura.github.app_auth import load_app_credentials, mint_app_jwt
+
+    app_id, private_key = await load_app_credentials()
+    app_jwt = mint_app_jwt(app_id=app_id, private_key=private_key)
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        response = await client.get(
+            f"https://api.github.com/repos/{repo}/installation",
+            headers={
+                "Authorization": f"Bearer {app_jwt}",
+                "Accept": "application/vnd.github+json",
+                "X-GitHub-Api-Version": "2022-11-28",
+            },
+        )
+    if response.status_code != 200:
+        return None
+    value = response.json().get("id")
+    return value if isinstance(value, int) else None
+
+
+_DEFAULT_RESOLVER: InstallationResolver | None = None
+
+
+def default_installation_resolver() -> InstallationResolver:
+    global _DEFAULT_RESOLVER
+    if _DEFAULT_RESOLVER is None:
+        _DEFAULT_RESOLVER = InstallationResolver()
+    return _DEFAULT_RESOLVER
+
+
+async def _record_draft_skip(
+    review_repo: Any,
+    jobs_repo: Any,
+    event_type: str,
+    payload: Mapping[str, Any],
+    allowlist: frozenset[str],
+    *,
+    delivery_id: str | None,
+    tenant_id: str,
+) -> None:
+    """A draft PR head becomes a ``cancelled`` run with reason ``draft`` (live mode)."""
+    pr = payload.get("pull_request")
+    if not isinstance(pr, Mapping):
+        return
+    undrafted = {**payload, "pull_request": {**pr, "draft": False}}
+    decision = decide_intake(event_type, undrafted, allowlist, delivery_id=delivery_id)
+    if decision.queued is None:
+        return
+    try:
+        result = await review_repo.enqueue_queued_run(decision.queued, tenant_id=tenant_id)
+        if result.created:
+            await jobs_repo.set_run_status(
+                result.run["id"], "cancelled", reason="draft", tenant_id=tenant_id
+            )
+    except Exception:
+        log.warning("reviews.intake_draft_record_failed", exc_info=True)
+
+
 async def process_review_intake(
     review_repo: Any,
     dispatcher: ReviewDispatcher,
@@ -159,6 +266,8 @@ async def process_review_intake(
     *,
     delivery_id: str | None = None,
     tenant_id: str = DEFAULT_TENANT_ID,
+    jobs_repo: Any = None,
+    installation_resolver: InstallationResolver | None = None,
 ) -> str:
     """Record and dispatch one delivery; returns the outcome reason. Never raises.
 
@@ -168,7 +277,23 @@ async def process_review_intake(
     decision = decide_intake(event_type, payload, allowlist, delivery_id=delivery_id)
     queued = decision.queued
     if queued is None:
+        if jobs_repo is not None and decision.reason == "draft":
+            await _record_draft_skip(
+                review_repo,
+                jobs_repo,
+                event_type,
+                payload,
+                allowlist,
+                delivery_id=delivery_id,
+                tenant_id=tenant_id,
+            )
         return decision.reason
+    if queued.github_installation_id is None and installation_resolver is not None:
+        from dataclasses import replace
+
+        queued = replace(
+            queued, github_installation_id=await installation_resolver.resolve(queued.repo)
+        )
     try:
         result = await review_repo.enqueue_queued_run(queued, tenant_id=tenant_id)
     except Exception:
@@ -199,6 +324,10 @@ async def process_review_intake(
         trigger=queued.trigger,
         superseded=result.superseded,
     )
+    from neura.reviews.limits import pr_size
+
+    pr_obj = payload.get("pull_request")
+    changed_lines, changed_files = pr_size(pr_obj if isinstance(pr_obj, Mapping) else {})
     request = ReviewDispatchRequest(
         run_id=run_id,
         tenant_id=tenant_id,
@@ -210,6 +339,8 @@ async def process_review_intake(
         mode=queued.mode,
         installation_id=queued.github_installation_id,
         delivery_id=queued.github_delivery_id,
+        changed_lines=changed_lines,
+        changed_files=changed_files,
     )
     try:
         outcome = await dispatcher.dispatch(request)
@@ -222,3 +353,47 @@ async def process_review_intake(
     except Exception:
         log.warning("reviews.dispatch_outcome_unrecorded", run_id=run_id, exc_info=True)
     return reason
+
+
+def github_fetchers(
+    resolver: InstallationResolver,
+) -> tuple[
+    Callable[[str, int], Awaitable[Mapping[str, Any] | None]],
+    Callable[[str, int], Awaitable[Mapping[str, Any] | None]],
+]:
+    """``(fetch_pr, fetch_comment)`` for :class:`neura.reviews.events_router.EventsRouter`.
+
+    Read-only installation tokens; any failure returns None (the router then
+    falls back to what it already knows).
+    """
+    import httpx
+
+    async def _get(repo: str, path: str) -> Mapping[str, Any] | None:
+        from neura.reviews.runner_bridge import read_only_installation_token
+
+        install = await resolver.resolve(repo)
+        if install is None:
+            return None
+        try:
+            token = await read_only_installation_token(install, repo)
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                response = await client.get(
+                    f"https://api.github.com/repos/{repo}/{path}",
+                    headers={
+                        "Authorization": f"Bearer {token}",
+                        "Accept": "application/vnd.github+json",
+                        "X-GitHub-Api-Version": "2022-11-28",
+                    },
+                )
+        except Exception:
+            log.warning("reviews.github_fetch_failed", repo=repo, path=path, exc_info=True)
+            return None
+        return response.json() if response.status_code == 200 else None
+
+    async def fetch_pr(repo: str, number: int) -> Mapping[str, Any] | None:
+        return await _get(repo, f"pulls/{int(number)}")
+
+    async def fetch_comment(repo: str, comment_id: int) -> Mapping[str, Any] | None:
+        return await _get(repo, f"pulls/comments/{int(comment_id)}")
+
+    return fetch_pr, fetch_comment

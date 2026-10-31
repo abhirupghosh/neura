@@ -194,13 +194,25 @@ async def github_webhook(
 
                 background_tasks.add_task(process_installation_repositories_event, payload)
 
-            # neura-review shadow intake: record a queued review run for an
-            # allowlisted repo's PR head and hand it to the (no-op) dispatch
-            # seam. Signed deliveries only; nothing is posted to GitHub.
-            if x_github_event == "pull_request" and settings.REVIEW_SHADOW_REPOS.strip():
+            # neura-review intake: record a queued review run for an
+            # allowlisted repo's PR head and hand it to the dispatch seam
+            # (noop in shadow, the review_jobs queue when live). Live mode also
+            # routes review comments/threads into review_inbox. Signed only.
+            review_repos = f"{settings.REVIEW_SHADOW_REPOS},{settings.REVIEW_LIVE_REPOS}"
+            if x_github_event == "pull_request" and review_repos.strip(", "):
                 _schedule_review_intake(
                     ctx,
                     background_tasks,
+                    payload,
+                    settings,
+                    delivery_id=x_github_delivery,
+                    tenant_id=_get_tenant_id(request),
+                )
+            if settings.REVIEW_DISPATCHER == "queue" and review_repos.strip(", "):
+                _schedule_review_events(
+                    ctx,
+                    background_tasks,
+                    x_github_event,
                     payload,
                     settings,
                     delivery_id=x_github_delivery,
@@ -266,6 +278,24 @@ async def github_webhook(
     return {"status": "accepted", "event_type": event.event_type, "action": event.action}
 
 
+def _review_allowlist(settings: Any) -> frozenset[str]:
+    from neura.reviews.intake import parse_allowlist
+
+    return parse_allowlist(f"{settings.REVIEW_SHADOW_REPOS},{settings.REVIEW_LIVE_REPOS}")
+
+
+def _review_jobs_repo(ctx: Any) -> Any | None:
+    repo = getattr(ctx, "review_jobs_repo", None)
+    if repo is not None:
+        return repo
+    db_pool = getattr(ctx, "db_pool", None)
+    if db_pool is None:
+        return None
+    from neura.db.repositories.review_jobs_repo import ReviewJobsRepository
+
+    return ReviewJobsRepository(db_pool)
+
+
 def _schedule_review_intake(
     ctx: Any,
     background_tasks: BackgroundTasks,
@@ -280,16 +310,63 @@ def _schedule_review_intake(
     if review_repo is None:
         return
     from neura.reviews.dispatch import build_review_dispatcher
-    from neura.reviews.intake import parse_allowlist, process_review_intake
+    from neura.reviews.intake import default_installation_resolver, process_review_intake
 
-    allowlist = parse_allowlist(settings.REVIEW_SHADOW_REPOS)
+    allowlist = _review_allowlist(settings)
     if not allowlist:
+        return
+    live = settings.REVIEW_DISPATCHER == "queue"
+    jobs_repo = _review_jobs_repo(ctx) if live else None
+    if live and jobs_repo is None:
         return
     background_tasks.add_task(
         process_review_intake,
         review_repo,
-        build_review_dispatcher(settings.REVIEW_DISPATCHER),
+        build_review_dispatcher(settings.REVIEW_DISPATCHER, jobs_repo=jobs_repo),
         "pull_request",
+        payload,
+        allowlist,
+        delivery_id=delivery_id,
+        tenant_id=tenant_id,
+        jobs_repo=jobs_repo,
+        installation_resolver=default_installation_resolver() if live else None,
+    )
+
+
+def _schedule_review_events(
+    ctx: Any,
+    background_tasks: BackgroundTasks,
+    event_type: str,
+    payload: dict,
+    settings: Any,
+    *,
+    delivery_id: str | None,
+    tenant_id: str,
+) -> None:
+    """Schedule :class:`neura.reviews.events_router.EventsRouter` (live mode only)."""
+    from neura.reviews.events_router import ROUTED_EVENTS, EventsRouter
+
+    if event_type not in ROUTED_EVENTS:
+        return
+    jobs_repo = _review_jobs_repo(ctx)
+    allowlist = _review_allowlist(settings)
+    if jobs_repo is None or not allowlist:
+        return
+    from neura.db.repositories.review_sessions_repo import ReviewSessionsRepository
+    from neura.reviews.intake import default_installation_resolver, github_fetchers
+
+    db_pool = getattr(ctx, "db_pool", None)
+    fetch_pr, fetch_comment = github_fetchers(default_installation_resolver())
+    router = EventsRouter(
+        jobs_repo=jobs_repo,
+        sessions_repo=ReviewSessionsRepository(db_pool) if db_pool is not None else None,
+        review_repo=getattr(ctx, "review_repo", None),
+        fetch_pr=fetch_pr,
+        fetch_comment=fetch_comment,
+    )
+    background_tasks.add_task(
+        router.route,
+        event_type,
         payload,
         allowlist,
         delivery_id=delivery_id,

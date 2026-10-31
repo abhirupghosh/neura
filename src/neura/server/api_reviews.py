@@ -17,9 +17,11 @@ Shadow mode: nothing here posts to GitHub. The read route also lists the
 ``queued`` runs the webhook intake records (:mod:`neura.reviews.intake`); those
 carry no document, so their routing fields are null.
 
-Auth: bearer auth plus the stored admin role (:func:`neura.server.authz.require_admin`),
-so callers today are an admin's personal API token or the dashboard proxy with a
-signed admin user. The shared token alone is not enough.
+Auth: ingest accepts a ``review_bot`` token with scope ``reviews:ingest``
+(:mod:`neura.server.review_bot_auth`, LIVE-CONTRACT 3.2) or an admin (bearer
+auth plus the stored admin role, kept for local tooling); every ingest records
+``ingested_by`` (``review_bot:<token id>`` or the admin's user id). The read
+route stays admin-only. The shared token alone is never enough.
 """
 
 from __future__ import annotations
@@ -38,8 +40,9 @@ from neura.db.repositories.review_repo import ReviewRepository, ReviewRunConflic
 from neura.db.tenant_context import DEFAULT_TENANT_ID
 from neura.reviews.ingest import prepare_ingest
 from neura.reviews.validation import GITHUB_NAME_PATTERN, MAX_PG_INTEGER, review_errors
-from neura.server.api_auth import rate_limit_dependency, read_rate_limit_dependency
-from neura.server.authz import require_admin, user_value
+from neura.server.api_auth import read_rate_limit_dependency
+from neura.server.authz import require_admin
+from neura.server.review_bot_auth import ReviewActor, require_review_ingest
 
 log = structlog.get_logger(__name__)
 
@@ -56,15 +59,7 @@ _GITHUB_NAME = GITHUB_NAME_PATTERN
 
 
 def _require_review_access(request: Request) -> Any:
-    """Gate every review route.
-
-    TODO(review-bot auth, DESIGN 4.1): replace this admin gate with a dedicated
-    ``review-bot`` auth kind: a scoped, audited token per environment with
-    ``review:read`` (prepare, Companion) and ``review:write`` (record runs)
-    scopes, every write logged with the workflow run id. Deliberately not
-    invented in this change; until it lands, CI cannot call these routes
-    without an admin's personal token, which is acceptable in shadow mode.
-    """
+    """Gate the read route: admin only (ingest uses :func:`require_review_ingest`)."""
     return require_admin(request)
 
 
@@ -228,7 +223,6 @@ async def _read_review_document(request: Request) -> Any:
     "/api/reviews/runs",
     response_model=IngestReviewRunResponse,
     status_code=201,
-    dependencies=[Depends(rate_limit_dependency)],
     responses={
         200: {"description": "Replay: the same document was already recorded."},
         409: {"description": "A different document holds this run key."},
@@ -240,9 +234,9 @@ async def ingest_review_run(
     response: Response,
     attempt: Annotated[int, Query(ge=1, le=MAX_ATTEMPT)] = 1,
     trigger: ReviewTrigger | None = None,
+    actor: ReviewActor = Depends(require_review_ingest),  # noqa: B008
 ) -> IngestReviewRunResponse:
     """Record one neura-review run (shadow mode: nothing is posted)."""
-    user = _require_review_access(request)
     document = await _read_review_document(request)
     errors = review_errors(document)
     if errors:
@@ -256,12 +250,11 @@ async def ingest_review_run(
             },
         )
 
-    actor = user_value(user, "id")
     run, findings = prepare_ingest(
         document,
         attempt=attempt,
         trigger=trigger,
-        ingested_by=str(actor) if actor else None,
+        ingested_by=actor.ingested_by,
     )
     try:
         result = await _review_repo(request).ingest_run(

@@ -423,9 +423,13 @@ class Settings(BaseSettings):
     # queued review run. Empty (the default) turns the intake off. Shadow only:
     # nothing is posted to GitHub.
     REVIEW_SHADOW_REPOS: str = ""
-    # Dispatch seam for queued review runs. Only "noop" exists until a decision
-    # on whose provider subscription runs reviews in Daytona (neura-review D14).
-    REVIEW_DISPATCHER: Literal["noop"] = "noop"
+    # Live repos (LIVE-CONTRACT 1.2, 5): same intake as REVIEW_SHADOW_REPOS; the
+    # two lists are unioned. Posting is governed by review_repo_settings and
+    # the REVIEW_POSTING=off kill switch, not by which list a repo is on.
+    REVIEW_LIVE_REPOS: str = ""
+    # Dispatch seam for queued review runs: "noop" records only (shadow);
+    # "queue" inserts review_jobs rows for neura.reviews.worker (live).
+    REVIEW_DISPATCHER: Literal["noop", "queue"] = "noop"
 
     # API Authentication
     API_AUTH_TOKEN: str = ""  # Bearer token for /api/ routes; empty = auth disabled
