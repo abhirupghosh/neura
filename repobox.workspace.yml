@@ -112,30 +112,70 @@ phases:
   - name: session-dir
     member: neura
     run: [bash, -c, "mkdir -p /var/lib/neura-review/sessions && chmod 700 /var/lib/neura-review/sessions"]
+  # WORKAROUND (repobox b8bc006): the hosted generic boot injects neither secrets.overrides nor
+  # generated_stable into phases and services. Until it does, the generated secrets are minted
+  # here once (0600, never printed) and sourced by the services that need them, and every
+  # override is repeated in the service env below. Remove both when repobox injects them.
+  - name: generated-secrets
+    member: neura
+    run:
+      - bash
+      - -c
+      - >-
+        umask 077; mkdir -p /root/.config/neura-review; f=/root/.config/neura-review/generated.env;
+        [ -s "$f" ] || for n in API_AUTH_TOKEN BETTER_AUTH_SECRET REVIEW_BOT_TOKEN_SEED;
+        do printf '%s=%s\n' "$n" "$(python3 -c 'import secrets;print(secrets.token_urlsafe(32))')" >> "$f"; done
 
 services:
   api:
     member: neura
-    command: [uv, run, --no-sync, uvicorn, "neura.main:app", --host, 0.0.0.0, --port, "{port}",
-              --proxy-headers, --forwarded-allow-ips, "*"]
+    command:
+      - bash
+      - -c
+      - >-
+        set -a; . /root/.config/neura-review/generated.env; set +a; exec uv run --no-sync uvicorn neura.main:app
+        --host 0.0.0.0 --port {port} --proxy-headers --forwarded-allow-ips '*'
     port: 8080
     health: /health
+    env:
+      REVIEW_DISPATCHER: queue
+      REVIEW_SHADOW_REPOS: abhirupghosh/neura-review-e2e
+      REVIEW_LIVE_REPOS: ""
+      REVIEW_SESSION_DIR: /var/lib/neura-review/sessions
+      OUTBOUND_DRY_RUN: "false"
+      ALLOWED_IPS: 203.0.113.69/32
+      WEBHOOK_FANOUT_ENABLED: "false"
+      SLACK_APP_TOKEN: ""
+      SLACK_BOT_TOKEN: ""
     restart_on_sync: [neura, review]
   worker:
     member: neura
     command: [uv, run, --no-sync, python, -m, neura.reviews.worker]
     health: { log: reviews.worker_started }
+    env:
+      REVIEW_RUNNER: remote
+      REVIEW_DISPATCHER: queue
+      REVIEW_SHADOW_REPOS: abhirupghosh/neura-review-e2e
+      REVIEW_LIVE_REPOS: ""
+      REVIEW_SESSION_DIR: /var/lib/neura-review/sessions
+      OUTBOUND_DRY_RUN: "false"
+      SLACK_APP_TOKEN: ""
+      SLACK_BOT_TOKEN: ""
     restart_on_sync: [neura, review]
   auth:
     member: neura
-    command: [bun, run, --cwd, "{mount}/auth-server", start]
+    command: [bash, -c, "set -a; . /root/.config/neura-review/generated.env; set +a; exec bun run --cwd {mount}/auth-server start"]
     port: 3001
     health: /health
-    env: { BETTER_AUTH_URL: "127.0.0.1:3001", FRONTEND_URL: "{public_url:3000}" }
+    env:
+      BETTER_AUTH_URL: "127.0.0.1:3001"
+      FRONTEND_URL: "{public_url:3000}"
+      RESEND_API_KEY: ""
+      AUTH_REQUIRE_EMAIL_VERIFICATION: "false"
     restart_on_sync: [neura]
   web:
     member: neura
-    command: [bun, run, --cwd, "{mount}/frontend", dev, -H, 0.0.0.0, -p, "{port}"]
+    command: [bash, -c, "set -a; . /root/.config/neura-review/generated.env; set +a; exec bun run --cwd {mount}/frontend dev -H 0.0.0.0 -p {port}"]
     port: 3000
     health: /
     env:
