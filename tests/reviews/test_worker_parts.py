@@ -175,16 +175,13 @@ def test_labels_and_usage() -> None:
 
 
 @pytest.mark.asyncio
-async def test_bridge_turn_and_recheck_raise_until_wp_c_and_d(monkeypatch) -> None:
+async def test_bridge_turn_raises_until_wp_c(monkeypatch) -> None:
     import sys
 
     monkeypatch.setitem(sys.modules, "neura_review.agent", None)
-    monkeypatch.setitem(sys.modules, "neura_review.recheck", None)
     bridge = RunnerBridge()
     with pytest.raises(NotImplementedError):
         await bridge.run_turn(object())
-    with pytest.raises(NotImplementedError):
-        await bridge.run_recheck(object())
 
 
 @pytest.mark.asyncio
