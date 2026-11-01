@@ -291,7 +291,9 @@ async def handle(ctx: Any) -> JobResult:
         )
     run = ctx.run if isinstance(getattr(ctx, "run", None), Mapping) else None
     spec = recheck_spec(job, run, candidates)
-    result = await _maybe_await(ctx.runner.run_recheck(spec))
+    result = await _maybe_await(
+        ctx.runner.run_recheck(spec, installation_id=getattr(ctx, "installation_id", None))
+    )
     usage = _usage(result)
     status = _get(result, "status")
     if status != "completed":

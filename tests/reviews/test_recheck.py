@@ -86,9 +86,11 @@ class Runner:
     def __init__(self, result: Result) -> None:
         self.result = result
         self.specs: list[dict[str, Any]] = []
+        self.installations: list[int | None] = []
 
-    async def run_recheck(self, spec: dict[str, Any]) -> Result:
+    async def run_recheck(self, spec: dict[str, Any], *, installation_id=None) -> Result:
         self.specs.append(spec)
+        self.installations.append(installation_id)
         return self.result
 
 
@@ -217,6 +219,8 @@ async def test_confirmed_fix_is_marked_fixed_and_resolved() -> None:
         and spec["head_sha"] == HEAD
     )
     assert [f["fingerprint"] for f in spec["findings"]] == [FP1, FP2]
+    # the bridge clones with the job's installation (live e2e: it had none to clone with)
+    assert ctx.runner.installations == [130437722]
 
 
 async def test_spec_is_a_valid_recheck_request_once_a_mirror_is_added(tmp_path: Any) -> None:
