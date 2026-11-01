@@ -320,15 +320,51 @@ class RunnerBridge:
             raise NotImplementedError("neura_review.agent.turn is not installed") from exc
         return await asyncio.to_thread(agent_turn.run, turn)
 
-    async def run_recheck(self, request: Any, *, labels: Mapping[str, str] | None = None) -> Any:
+    async def run_recheck(
+        self,
+        request: Any,
+        *,
+        labels: Mapping[str, str] | None = None,
+        installation_id: int | None = None,
+    ) -> Any:
+        """Verify findings at a new head (WP-D). ``request`` is a ``RecheckRequest`` or the
+        ``recheck_spec`` mapping; a mapping gets a fresh read-only mirror (like a review) and is
+        built into the request here, then removed afterwards."""
+        workdir: Path | None = None
+        if isinstance(request, Mapping):
+            if installation_id is None:
+                raise ValueError("a recheck spec needs installation_id to clone the repository")
+            token = await self.token_provider(installation_id, str(request["repo"]))
+            request, workdir = await asyncio.to_thread(self._recheck_request, dict(request), token)
         try:
-            from neura_review import recheck  # type: ignore[attr-defined]
-        except ImportError as exc:
-            raise NotImplementedError("neura_review.recheck is not installed") from exc
-        run = getattr(recheck, "run", None)
-        if run is None:
-            raise NotImplementedError("neura_review.recheck has no run()")
-        return await asyncio.to_thread(run, request)
+            labels = labels or sandbox_labels(
+                request.repo, request.pr_number, str(request.job_id or "recheck")
+            )
+            return await self._execute_recheck(request, labels)
+        finally:
+            if workdir is not None:
+                shutil.rmtree(workdir, ignore_errors=True)
+
+    def _recheck_request(self, spec: dict[str, Any], token: str) -> tuple[Any, Path]:
+        from neura_review.recheck.job import RecheckRequest
+
+        self.scratch_root.mkdir(parents=True, exist_ok=True)
+        workdir = Path(tempfile.mkdtemp(prefix="recheck-", dir=self.scratch_root))
+        try:
+            refs = [
+                r
+                for r in (spec["head_sha"], spec.get("base_sha"), spec.get("previous_head_sha"))
+                if r
+            ]
+            mirror = fetch_mirror(str(spec["repo"]), token, workdir, list(dict.fromkeys(refs)))
+            return RecheckRequest.from_mapping({**spec, "mirror": str(mirror)}), workdir
+        except BaseException:
+            shutil.rmtree(workdir, ignore_errors=True)
+            raise
+
+    async def _execute_recheck(self, request: Any, labels: Mapping[str, str]) -> Any:
+        runner = self._runner(labels)
+        return await asyncio.to_thread(runner.run_recheck, request)
 
 
 # ------------------------------------------------------------------ remote runner (A1)
@@ -432,10 +468,7 @@ class RemoteRunnerBridge(RunnerBridge):
             "reply", turn, repo=job.repo, pr_number=job.pr_number, labels=labels or turn.labels
         )
 
-    async def run_recheck(self, request: Any, *, labels: Mapping[str, str] | None = None) -> Any:
-        labels = labels or sandbox_labels(
-            request.repo, request.pr_number, str(request.job_id or "recheck")
-        )
+    async def _execute_recheck(self, request: Any, labels: Mapping[str, str]) -> Any:
         return await self._remote(
             "recheck", request, repo=request.repo, pr_number=request.pr_number, labels=labels
         )

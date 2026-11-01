@@ -117,3 +117,57 @@ def test_with_session_attaches_the_archive_to_the_run_result() -> None:
     assert out.session["archive"] == b"tar"
     plain = SimpleNamespace(status="completed", session=None)
     assert rb.with_session(plain) is plain and plain.session is None
+
+
+@pytest.mark.asyncio
+async def test_recheck_spec_gets_a_mirror_and_becomes_a_request(
+    tmp_path, local_mirror, monkeypatch
+):
+    """Live e2e 2026-11-01: recheck handed the spec dict straight to the runner and failed."""
+    pytest.importorskip("neura_review.recheck.job")
+    work, base, head = local_mirror
+    real = rb.fetch_mirror
+    monkeypatch.setattr(
+        rb,
+        "fetch_mirror",
+        lambda repo, token, dest, refs, *, url=None: real(repo, token, dest, refs, url=str(work)),
+    )
+    seen = {}
+
+    class Runner:
+        def run_recheck(self, req):
+            seen["req"] = req
+            seen["mirror_ok"] = (req.mirror / "HEAD").is_file()
+            return "verdicts"
+
+    async def token(installation_id, repo):
+        seen["installation"] = installation_id
+        return "unused"
+
+    bridge = rb.RunnerBridge(
+        token_provider=token,
+        scratch_root=tmp_path / "s",
+        runner_factory=lambda labels: seen.setdefault("labels", labels) and Runner(),
+    )
+    spec = {
+        "repo": "acme/widget",
+        "pr_number": 3,
+        "base_sha": base,
+        "head_sha": head,
+        "previous_head_sha": base,
+        "findings": [
+            {"fingerprint": "0123456789abcdef", "severity": "P1", "title": "t", "path": "app.py"}
+        ],
+        "reviewer": "claude",
+        "model": "claude-sonnet-5-5",
+        "effort": "medium",
+        "job_id": "job-1",
+        "run_id": "recheck-job-1",
+    }
+    assert await bridge.run_recheck(spec, installation_id=7) == "verdicts"
+    req = seen["req"]
+    assert type(req).__name__ == "RecheckRequest" and req.head_sha == head
+    assert seen["mirror_ok"] and seen["installation"] == 7
+    assert not req.mirror.exists()  # the clone is removed after the run
+    with pytest.raises(ValueError):
+        await bridge.run_recheck(spec)
