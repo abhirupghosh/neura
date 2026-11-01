@@ -340,7 +340,14 @@ class ReviewPoster:
         job_id: UUID | str,
         finding_fp: str | None,
         tool: str,
+        once_per_thread: bool = False,
     ) -> int:
+        """Reply in ``thread``; idempotent on ``(job_id, tool, finding_fp)``.
+
+        ``once_per_thread``: any earlier reply of ours with the same ``tool`` (and finding) in
+        this thread counts as already posted, whatever job wrote it, so a fallback note is
+        posted at most once per thread and never again on a retry or a later failed turn.
+        """
         body = rb.reply_body(body_md, job_id=str(job_id), finding_fp=finding_fp, tool=tool)
         if not await self._may_post(
             thread.repo, "reply", {"thread": thread.__dict__, "body": body}
@@ -350,7 +357,11 @@ class ReviewPoster:
 
         def matches(c: Mapping[str, Any]) -> bool:
             m = rb.parse_reply_marker(c.get("body")) if _is_ours(c) else None
-            return bool(m) and (m.get("job"), m.get("tool"), m.get("finding")) == key
+            if not m:
+                return False
+            if once_per_thread:
+                return (m.get("tool"), m.get("finding")) == (tool, finding_fp)
+            return (m.get("job"), m.get("tool"), m.get("finding")) == key
 
         if thread.in_reply_to_comment_id is None and thread.github_thread_id is None:
             for c in await self._gh.list_issue_comments(thread.repo, thread.pr_number):

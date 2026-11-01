@@ -4,7 +4,8 @@ The reply agent (WP-C) and the verifier (WP-D) return ``{"actions": [...], "note
 Nothing the model says about who asked for what is trusted: the actor comes from the inbox row
 (``ActorContext``) and every action is checked against the actor rules of the section 4 table
 before anything is posted. One invalid or forbidden action rejects the whole turn, which then
-gets a single apology reply.
+gets at most one short public note per thread
+(``APOLOGY``); the details are logged as ``reviews.turn_rejected``.
 """
 
 from __future__ import annotations
@@ -23,7 +24,9 @@ logger = structlog.get_logger(__name__)
 MAX_ACTIONS = 6
 MAX_BODY = 6000
 MIN_REASON = 8
-APOLOGY = "I could not act on this, a maintainer has been notified."
+# The one public note a rejected agent turn may leave, at most once per thread. No person is paged
+# by it; the details go to the worker log (``reviews.turn_rejected``) for the team.
+APOLOGY = "I could not answer this one automatically."
 TRUSTED_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
 BLOCKING_SEVERITIES = frozenset({"P0", "P1"})
 
@@ -269,7 +272,15 @@ async def apply_actions(payload: Any, ctx: ApplyContext, poster: ReviewPoster) -
     except ActionError as exc:
         result.rejected = True
         result.errors.append(str(exc))
-        logger.warning("review_actions_rejected", job=ctx.job_id, error=str(exc))
+        logger.error(
+            "reviews.turn_rejected",
+            job=ctx.job_id,
+            repo=ctx.repo,
+            pr=ctx.pr_number,
+            finding=ctx.current_fingerprint,
+            source=ctx.source,
+            error=str(exc),
+        )
         thread = ctx.current_thread or ThreadRef(ctx.repo, ctx.pr_number, None, None)
         if ctx.source == "reply_agent":
             posted = await poster.reply(
@@ -278,6 +289,7 @@ async def apply_actions(payload: Any, ctx: ApplyContext, poster: ReviewPoster) -
                 job_id=ctx.job_id,
                 finding_fp=ctx.current_fingerprint,
                 tool="apology",
+                once_per_thread=True,
             )
             if posted:
                 result.posted.append(posted)

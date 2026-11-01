@@ -311,3 +311,17 @@ async def test_withdraw_only_the_finding_under_discussion():
         poster,
     )
     assert res.applied == 1 and calls["status"][0]["status"] == "withdrawn"
+
+
+async def test_fallback_note_posts_once_per_thread_across_jobs_and_retries():
+    """Live e2e 2026-11-01: each failed turn posted the fallback again in the same thread."""
+    import dataclasses
+
+    store, gh, poster, ctx, _ = await setup()
+    bad = {"actions": None, "notes": "no_output"}
+    for job in ("job-a", "job-a", "job-b", "job-c"):  # a retry, then two later failed turns
+        res = await apply_actions(bad, dataclasses.replace(ctx, job_id=job), poster)
+        assert res.rejected
+    notes = [c for c in gh.review_comments if APOLOGY in c["body"]]
+    assert len(notes) == 1
+    assert "maintainer has been notified" not in APOLOGY
