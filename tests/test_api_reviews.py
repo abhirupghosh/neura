@@ -136,10 +136,12 @@ def test_read_requires_an_admin(token: str | None, status: int) -> None:
     assert store.list_calls == []
 
 
-def test_admin_gate_carries_the_review_bot_todo() -> None:
+def test_ingest_is_gated_by_the_review_bot_dependency() -> None:
     from neura.server import api_reviews
+    from neura.server.review_bot_auth import require_review_ingest
 
-    assert "TODO(review-bot auth, DESIGN 4.1)" in (api_reviews._require_review_access.__doc__ or "")
+    route = next(r for r in api_reviews.reviews_router.routes if r.path == "/api/reviews/runs")
+    assert any(d.call is require_review_ingest for d in route.dependant.dependencies)
 
 
 # --------------------------------------------------------------------- ingest

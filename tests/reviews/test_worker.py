@@ -1,0 +1,321 @@
+"""Worker loop and the built-in review handler, over in-memory fakes."""
+
+from __future__ import annotations
+
+import asyncio
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from neura.db.models.review import NewInboxEvent, NewReviewJob, ReviewRepoSettings
+from neura.reviews import handlers
+from neura.reviews.handlers import JobResult, NullPoster, resolve_handler
+from neura.reviews.worker import ReviewWorker
+from tests.reviews.fakes import FakeJobsRepo, FakeSessionsRepo
+from tests.reviews.helpers import review_doc
+
+REPO = "abhirupghosh/platform"
+HEAD, BASE = "a" * 40, "b" * 40
+
+
+class _Poster:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, Any]] = []
+
+    async def publish_review(self, run_id):
+        self.calls.append(("publish_review", run_id))
+
+    async def set_check(self, run_id, state, conclusion):
+        self.calls.append(("set_check", (run_id, state)))
+        return 1
+
+
+class _ReviewRepo:
+    def __init__(self) -> None:
+        self.ingested: list[Any] = []
+
+    async def list_findings(self, *, repo, pr_number, tenant_id):
+        return []
+
+    async def ingest_run(self, run, findings, *, tenant_id):
+        self.ingested.append(run)
+        return SimpleNamespace(run={"id": f"ingested-{len(self.ingested)}"}, created=True)
+
+
+class _Runner:
+    def __init__(self, usage=None, session=None, fail: Exception | None = None) -> None:
+        self.prepared: list[dict[str, Any]] = []
+        self.labels: list[dict[str, str]] = []
+        self.usage = usage or SimpleNamespace(
+            input_tokens=1000,
+            output_tokens=100,
+            cache_write_tokens=0,
+            cache_read_tokens=5,
+            turns=3,
+            cost_usd=None,
+        )
+        self.session = session
+        self.fail = fail
+        self.cleaned = 0
+
+    async def prepare_review(self, **kw):
+        self.prepared.append(kw)
+        runner = self
+
+        class P:
+            reviewer = "codex"
+
+            def cleanup(self):
+                runner.cleaned += 1
+
+        return P()
+
+    async def run_review(self, prepared, *, labels):
+        self.labels.append(dict(labels))
+        if self.fail:
+            raise self.fail
+        doc = review_doc(head_sha=HEAD, repo="abhirupghosh/platform", number=1)
+        return SimpleNamespace(
+            status="completed", review=doc, usage=self.usage, session=self.session
+        )
+
+
+async def _setup(run_status="queued", run_reason=None, command=False, **runner_kw):
+    jobs = FakeJobsRepo()
+    jobs.runs["run-1"] = {
+        "id": "run-1",
+        "repo": REPO,
+        "pr_number": 1,
+        "head_sha": HEAD,
+        "base_sha": BASE,
+        "status": run_status,
+        "status_reason": run_reason,
+        "trigger": "opened",
+        "mode": "full",
+        "github_installation_id": 130437722,
+    }
+    key = f"review:{REPO}#1@{HEAD}" + (":command" if command else "")
+    await jobs.enqueue(
+        NewReviewJob(
+            kind="review", repo=REPO, pr_number=1, head_sha=HEAD, run_id="run-1", dedupe_key=key
+        )
+    )
+    poster, reviews, runner = _Poster(), _ReviewRepo(), _Runner(**runner_kw)
+    sessions = SimpleNamespace(started=[])
+
+    async def start(**kw):
+        sessions.started.append(kw)
+
+    sessions.start = start
+    worker = ReviewWorker(
+        jobs_repo=jobs,
+        review_repo=reviews,
+        sessions=sessions,
+        poster=poster,
+        runner=runner,
+        heartbeat_s=0.01,
+    )
+    return worker, jobs, poster, reviews, runner, sessions
+
+
+@pytest.mark.asyncio
+async def test_review_job_end_to_end(monkeypatch) -> None:
+    monkeypatch.delenv("REVIEW_POSTING", raising=False)
+    session = {"cli_session_id": "11111111-1111-4111-8111-111111111111", "archive": b"tar"}
+    worker, jobs, poster, reviews, runner, sessions = await _setup(session=session)
+    result = await worker.poll_once()
+    assert result.status == "succeeded", result
+    job = jobs.jobs[0]
+    assert job["status"] == "succeeded" and job["usage"]["tokens_in"] == 1000
+    assert job["result"]["run_id"] == "ingested-1"
+    assert reviews.ingested[0].ingested_by.startswith("worker:")
+    assert reviews.ingested[0].trigger == "opened"
+    assert ("set_check", ("run-1", "in_progress")) in poster.calls
+    assert ("publish_review", "ingested-1") in poster.calls
+    assert runner.labels[0] == {
+        "neura-review": "1",
+        "repo": "abhirupghosh.neura",
+        "pr": "1",
+        "job": job["id"],
+    }
+    assert runner.cleaned == 1
+    assert sessions.started[0]["origin_run_id"] == "ingested-1"
+    assert jobs.runs["run-1"]["status"] == "running"  # the ingest closes it as fulfilled
+
+
+@pytest.mark.asyncio
+async def test_posting_off_reviews_but_posts_nothing(monkeypatch) -> None:
+    monkeypatch.setenv("REVIEW_POSTING", "off")
+    worker, jobs, poster, *_ = await _setup()
+    assert (await worker.poll_once()).status == "succeeded"
+    assert poster.calls == []
+    assert jobs.post_errors["ingested-1"] == {"reason": "posting_disabled"}
+
+
+@pytest.mark.asyncio
+async def test_already_reviewed_head_is_skipped_unless_commanded() -> None:
+    worker, jobs, *_ = await _setup()
+    jobs.reviewed_heads.add(HEAD)
+    assert (await worker.poll_once()).reason == "already_reviewed"
+    worker, jobs, _, reviews, *_ = await _setup(command=True)
+    jobs.reviewed_heads.add(HEAD)
+    assert (await worker.poll_once()).status == "succeeded"
+
+
+@pytest.mark.asyncio
+async def test_oversized_run_publishes_the_notice_only(monkeypatch) -> None:
+    monkeypatch.delenv("REVIEW_POSTING", raising=False)
+    worker, jobs, poster, reviews, runner, _ = await _setup("cancelled", "oversized")
+    result = await worker.poll_once()
+    assert (result.status, result.reason) == ("skipped", "oversized")
+    assert poster.calls == [("publish_review", "run-1")] and runner.prepared == []
+
+
+@pytest.mark.asyncio
+async def test_superseded_run_is_skipped() -> None:
+    worker, jobs, *_ = await _setup("superseded")
+    assert (await worker.poll_once()).reason == "run_superseded"
+
+
+@pytest.mark.asyncio
+async def test_token_cap_fails_the_job_and_skips_the_run() -> None:
+    usage = SimpleNamespace(
+        input_tokens=500_000,
+        output_tokens=1,
+        cache_write_tokens=0,
+        cache_read_tokens=0,
+        turns=1,
+        cost_usd=None,
+    )
+    worker, jobs, poster, reviews, *_ = await _setup(usage=usage)
+    result = await worker.poll_once()
+    assert (result.status, result.reason) == ("failed", "budget")
+    assert jobs.runs["run-1"]["status"] == "skipped_budget" and reviews.ingested == []
+
+
+@pytest.mark.asyncio
+async def test_per_pr_daily_cap() -> None:
+    worker, jobs, *_ = await _setup()
+    for i in range(6):
+        jobs.jobs.append(
+            {
+                "id": f"old{i}",
+                "kind": "review",
+                "repo": REPO,
+                "pr_number": 1,
+                "status": "succeeded",
+                "dedupe_key": f"o{i}",
+                "head_sha": HEAD,
+            }
+        )
+    assert (await worker.poll_once()).reason == "budget"
+
+
+@pytest.mark.asyncio
+async def test_runner_crash_fails_job_and_run() -> None:
+    worker, jobs, _, _, runner, _ = await _setup(fail=RuntimeError("sandbox died"))
+    result = await worker.poll_once()
+    assert (result.status, result.reason) == ("failed", "error")
+    assert jobs.runs["run-1"]["status"] == "failed" and runner.cleaned == 1
+
+
+@pytest.mark.asyncio
+async def test_missing_handlers_skip_reply_and_recheck() -> None:
+    jobs = FakeJobsRepo()
+    await jobs.enqueue(
+        NewReviewJob(kind="reply", repo=REPO, pr_number=1, head_sha=HEAD, dedupe_key="reply:x")
+    )
+    worker = ReviewWorker(
+        jobs_repo=jobs,
+        review_repo=_ReviewRepo(),
+        sessions=None,
+        poster=NullPoster(),
+        runner=_Runner(),
+        resolve=lambda kind: None,
+    )
+    assert (await worker.poll_once()).reason == "handler_missing"
+    assert jobs.jobs[0]["status"] == "skipped"
+
+
+def test_registry_resolution(monkeypatch) -> None:
+    assert resolve_handler("review") is handlers.handle_review
+    assert resolve_handler("nope") is None
+    import sys
+    import types
+
+    mod = types.ModuleType("neura.reviews.conversation")
+
+    async def handle(ctx):
+        return JobResult("succeeded")
+
+    mod.handle = handle
+    monkeypatch.setitem(sys.modules, "neura.reviews.conversation", mod)
+    assert resolve_handler("reply") is handle
+    monkeypatch.setitem(sys.modules, "neura.reviews.recheck", None)  # ImportError
+    assert resolve_handler("recheck") is None
+
+
+@pytest.mark.asyncio
+async def test_external_handler_receives_the_context_and_heartbeats() -> None:
+    jobs = FakeJobsRepo()
+    jobs.settings[REPO] = ReviewRepoSettings(repo=REPO)
+    row, _ = await jobs.insert_inbox(
+        NewInboxEvent(
+            delivery_id="d",
+            kind="mention",
+            repo=REPO,
+            pr_number=1,
+            actor_login="bob",
+            actor_is_bot=False,
+            actor_is_pr_author=False,
+            payload={},
+        )
+    )
+    await jobs.enqueue(
+        NewReviewJob(
+            kind="reply",
+            repo=REPO,
+            pr_number=1,
+            head_sha=HEAD,
+            inbox_id=row["id"],
+            dedupe_key=f"reply:{row['id']}",
+        )
+    )
+    seen: dict[str, Any] = {}
+
+    async def handle(ctx):
+        seen["inbox"] = ctx.inbox["id"]
+        seen["installation"] = ctx.installation_id
+        await asyncio.sleep(0.05)
+        return JobResult("succeeded", usage={"turns": 1}, actions_applied=2)
+
+    worker = ReviewWorker(
+        jobs_repo=jobs,
+        review_repo=_ReviewRepo(),
+        sessions=FakeSessionsRepo(),
+        poster=NullPoster(),
+        runner=_Runner(),
+        resolve=lambda kind: handle,
+        heartbeat_s=0.01,
+    )
+    result = await worker.poll_once()
+    assert result.actions_applied == 2 and seen == {"inbox": row["id"], "installation": 130437722}
+    assert jobs.jobs[0]["result"]["actions_applied"] == 2
+
+
+@pytest.mark.asyncio
+async def test_run_forever_stops_on_signal() -> None:
+    worker = ReviewWorker(
+        jobs_repo=FakeJobsRepo(),
+        review_repo=_ReviewRepo(),
+        sessions=None,
+        poster=NullPoster(),
+        runner=_Runner(),
+        idle_poll_s=0.01,
+        concurrency=2,
+    )
+    task = asyncio.create_task(worker.run_forever())
+    await asyncio.sleep(0.05)
+    worker.stop()
+    await asyncio.wait_for(task, 1)
