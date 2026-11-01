@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-pytest.importorskip("neura_review")
+pytest.importorskip("neura_review.recheck")
 
 from neura_review.recheck.verdict import FindingVerdict, uncertain  # noqa: E402
 
