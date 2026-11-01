@@ -11,8 +11,9 @@
 #   repobox stack up --runtime daytona -e review-e2e --yes \
 #     --root review=<neura-review checkout> --root harness=<neura-harness>/packages/sdk
 #
-# No gateway: the API (8080) and the web app (3000) are reached directly on their private
-# preview ports (the repobox gateway has no WebSocket upgrade, which Next dev needs).
+# The relay and the launcher use the API's own private preview port (8080), and the panel is
+# viewed on the web app's (3000): the repobox gateway (8000) has no WebSocket upgrade, which
+# Next dev needs. The gateway exists because hosted repobox requires one origin.
 version: 2
 workspace: { id: 6f1b2d3e-8a4c-4f5e-9b7a-2c1d0e9f8a71, name: neura-review }
 
@@ -137,6 +138,15 @@ services:
       BACKEND_URL: "http://127.0.0.1:8080"
     restart_on_sync: [neura]
     aliases: [frontend]
+
+gateway:
+  port: 8000
+  routes:
+    - { path: /webhook/, service: api }
+    - { path: /api/reviews/, service: api }
+    - { path: /health, service: api }
+    - { path: /, service: web }
+  readiness: [{ path: /health }]
 
 hosted:
   extra_ports: [{ port: 8080, role: api }, { port: 3000, role: web }]
