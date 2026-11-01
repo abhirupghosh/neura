@@ -369,3 +369,29 @@ async def test_retry_resolve_skips_a_disputed_fix() -> None:
     res = await recheck.handle(ctx)
     assert res.status == "succeeded" and res.actions_applied == 0
     assert not any(c[0] == "resolve" for c in ctx.poster.calls)
+
+
+async def test_push_recheck_without_a_run_uses_the_latest_reviewed_run() -> None:
+    """Live e2e 2026-11-01: a push's recheck job has no run_id, so base_sha was None."""
+    rows = [frow(FP1, 1)]
+    ctx = ctx_for(rows, [fixed(FP1)])
+    ctx.run = None
+
+    class Reviews:
+        async def list_runs(self, *, repo, pr_number, tenant_id):
+            return [
+                {"status": "queued", "base_sha": None},
+                {
+                    "status": "completed",
+                    "base_sha": "e" * 40,
+                    "head_sha": OLD,
+                    "runner": "claude",
+                    "model": "m",
+                    "effort": "medium",
+                },
+            ]
+
+    ctx.review_repo = Reviews()
+    await recheck.handle(ctx)
+    spec = ctx.runner.specs[0]
+    assert spec["base_sha"] == "e" * 40 and spec["previous_head_sha"] == OLD

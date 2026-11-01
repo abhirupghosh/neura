@@ -215,6 +215,23 @@ def _verdicts(result: Any) -> dict[str, FindingVerdict]:
     return out
 
 
+async def _latest_reviewed_run(
+    ctx: Any, job: Mapping[str, Any], tenant_id: str
+) -> Mapping[str, Any] | None:
+    """A push's recheck job has no run of its own; the newest completed run of the PR gives the
+    base, the previous head and the reviewer CLI (live e2e: base_sha was None)."""
+    repo = getattr(ctx, "review_repo", None)
+    if repo is None or not hasattr(repo, "list_runs"):
+        return None
+    runs = await repo.list_runs(
+        repo=str(job["repo"]), pr_number=int(job["pr_number"]), tenant_id=tenant_id
+    )
+    for r in runs:
+        if r.get("status") in ("completed", "degraded") and r.get("base_sha"):
+            return r
+    return None
+
+
 def _store_for(ctx: Any) -> FindingStatusStore:
     store = getattr(ctx, "status_store", None)
     if store is not None:
@@ -290,6 +307,8 @@ async def handle(ctx: Any) -> JobResult:
             status="succeeded", reason="no_open_findings", usage=None, actions_applied=0
         )
     run = ctx.run if isinstance(getattr(ctx, "run", None), Mapping) else None
+    if run is None:
+        run = await _latest_reviewed_run(ctx, job, tenant_id)
     spec = recheck_spec(job, run, candidates)
     result = await _maybe_await(
         ctx.runner.run_recheck(spec, installation_id=getattr(ctx, "installation_id", None))
