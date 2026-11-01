@@ -11,8 +11,9 @@
 #   repobox stack up --runtime daytona -e review-e2e --yes \
 #     --root review=<neura-review checkout> --root harness=<neura-harness>/packages/sdk
 #
-# No gateway: the API (8080) and the web app (3000) are reached directly on their private
-# preview ports (the repobox gateway has no WebSocket upgrade, which Next dev needs).
+# The relay and the launcher use the API's own private preview port (8080), and the panel is
+# viewed on the web app's (3000): the repobox gateway (8000) has no WebSocket upgrade, which
+# Next dev needs. The gateway exists because hosted repobox requires one origin.
 version: 2
 workspace: { id: 6f1b2d3e-8a4c-4f5e-9b7a-2c1d0e9f8a71, name: neura-review }
 
@@ -36,9 +37,12 @@ members:
     stage: required
 
 data:
-  base_environment: daytona-e2e      # label only: every state binding is local
-  modes: { empty: {} }
-  default: empty
+  # Hosted repobox reads secrets from this Infisical environment; every state binding is local.
+  base_environment: prod
+  # `seed` is the only mode the hosted CLI accepts besides clone; no phase is tagged
+  # data_modes: [seed], so it is an empty schema migrated to head.
+  modes: { seed: {} }
+  default: seed
 
 bindings: {}
 
@@ -60,11 +64,16 @@ secrets:
       - path: /review-e2e
         required_keys: [GITHUB_APP_ID, GITHUB_APP_PRIVATE_KEY, GITHUB_WEBHOOK_SECRET, REVIEW_LAUNCHER_TOKEN]
         allow_overrides: []
-    frontend: /review-e2e-frontend
+    frontend: /review-e2e            # same dedicated path; nothing frontend-only exists
     tooling: /repobox
   # Exactly these cross into the sandbox. GITHUB_WEBHOOK_SECRET is an e2e-only value.
   # REVIEW_LAUNCHER_TOKEN is registered into the sandbox DB after boot (its sha256 only).
-  allowlist: [GITHUB_APP_ID, GITHUB_APP_PRIVATE_KEY, GITHUB_WEBHOOK_SECRET, REVIEW_LAUNCHER_TOKEN]
+  # repobox applies the allowlist to generated and override names too, so they are listed.
+  allowlist: [GITHUB_APP_ID, GITHUB_APP_PRIVATE_KEY, GITHUB_WEBHOOK_SECRET, REVIEW_LAUNCHER_TOKEN,
+              REVIEW_BOT_TOKEN_SEED, API_AUTH_TOKEN, BETTER_AUTH_SECRET,
+              REVIEW_DISPATCHER, REVIEW_RUNNER, REVIEW_SHADOW_REPOS, REVIEW_LIVE_REPOS,
+              REVIEW_SESSION_DIR, OUTBOUND_DRY_RUN, ALLOWED_IPS, WEBHOOK_FANOUT_ENABLED,
+              SLACK_APP_TOKEN, SLACK_BOT_TOKEN, RESEND_API_KEY, AUTH_REQUIRE_EMAIL_VERIFICATION]
   generated_stable: [REVIEW_BOT_TOKEN_SEED, API_AUTH_TOKEN, BETTER_AUTH_SECRET]
   # D-3: under A1 no app-sandbox secret has to be a file (the review seats live on the host).
   files: []
@@ -75,8 +84,8 @@ secrets:
     REVIEW_LIVE_REPOS: ""
     REVIEW_SESSION_DIR: /var/lib/neura-review/sessions
     OUTBOUND_DRY_RUN: "false"
-    # Only the relay delivers webhooks; it and Neura both verify the HMAC. Its egress CIDR:
-    ALLOWED_IPS: 203.0.113.69/32
+    # Only the relay delivers webhooks; it and Neura both verify the HMAC. Its egress CIDR (measured at launch; it changed between Daytona regions):
+    ALLOWED_IPS: 206.223.225.19/32
     # Side-effect fences (R7): no fan-out to other Neura environments, no Slack socket, no
     # outbound email from the auth server, no email verification for the proof user.
     WEBHOOK_FANOUT_ENABLED: "false"
@@ -103,30 +112,70 @@ phases:
   - name: session-dir
     member: neura
     run: [bash, -c, "mkdir -p /var/lib/neura-review/sessions && chmod 700 /var/lib/neura-review/sessions"]
+  # WORKAROUND (repobox b8bc006): the hosted generic boot injects neither secrets.overrides nor
+  # generated_stable into phases and services. Until it does, the generated secrets are minted
+  # here once (0600, never printed) and sourced by the services that need them, and every
+  # override is repeated in the service env below. Remove both when repobox injects them.
+  - name: generated-secrets
+    member: neura
+    run:
+      - bash
+      - -c
+      - >-
+        umask 077; mkdir -p /root/.config/neura-review; f=/root/.config/neura-review/generated.env;
+        [ -s "$f" ] || for n in API_AUTH_TOKEN BETTER_AUTH_SECRET REVIEW_BOT_TOKEN_SEED;
+        do printf '%s=%s\n' "$n" "$(python3 -c 'import secrets;print(secrets.token_urlsafe(32))')" >> "$f"; done
 
 services:
   api:
     member: neura
-    command: [uv, run, --no-sync, uvicorn, "neura.main:app", --host, 0.0.0.0, --port, "{port}",
-              --proxy-headers, --forwarded-allow-ips, "*"]
+    command:
+      - bash
+      - -c
+      - >-
+        set -a; . /root/.config/neura-review/generated.env; set +a; exec uv run --no-sync uvicorn neura.main:app
+        --host 0.0.0.0 --port {port} --proxy-headers --forwarded-allow-ips '*'
     port: 8080
     health: /health
+    env:
+      REVIEW_DISPATCHER: queue
+      REVIEW_SHADOW_REPOS: abhirupghosh/neura-review-e2e
+      REVIEW_LIVE_REPOS: ""
+      REVIEW_SESSION_DIR: /var/lib/neura-review/sessions
+      OUTBOUND_DRY_RUN: "false"
+      ALLOWED_IPS: 206.223.225.19/32
+      WEBHOOK_FANOUT_ENABLED: "false"
+      SLACK_APP_TOKEN: ""
+      SLACK_BOT_TOKEN: ""
     restart_on_sync: [neura, review]
   worker:
     member: neura
     command: [uv, run, --no-sync, python, -m, neura.reviews.worker]
     health: { log: reviews.worker_started }
+    env:
+      REVIEW_RUNNER: remote
+      REVIEW_DISPATCHER: queue
+      REVIEW_SHADOW_REPOS: abhirupghosh/neura-review-e2e
+      REVIEW_LIVE_REPOS: ""
+      REVIEW_SESSION_DIR: /var/lib/neura-review/sessions
+      OUTBOUND_DRY_RUN: "false"
+      SLACK_APP_TOKEN: ""
+      SLACK_BOT_TOKEN: ""
     restart_on_sync: [neura, review]
   auth:
     member: neura
-    command: [bun, run, --cwd, "{mount}/auth-server", start]
+    command: [bash, -c, "set -a; . /root/.config/neura-review/generated.env; set +a; exec bun run --cwd {mount}/auth-server start"]
     port: 3001
     health: /health
-    env: { BETTER_AUTH_URL: "127.0.0.1:3001", FRONTEND_URL: "{public_url:3000}" }
+    env:
+      BETTER_AUTH_URL: "127.0.0.1:3001"
+      FRONTEND_URL: "{public_url:3000}"
+      RESEND_API_KEY: ""
+      AUTH_REQUIRE_EMAIL_VERIFICATION: "false"
     restart_on_sync: [neura]
   web:
     member: neura
-    command: [bun, run, --cwd, "{mount}/frontend", dev, -H, 0.0.0.0, -p, "{port}"]
+    command: [bash, -c, "set -a; . /root/.config/neura-review/generated.env; set +a; exec bun run --cwd {mount}/frontend dev -H 0.0.0.0 -p {port}"]
     port: 3000
     health: /
     env:
@@ -134,6 +183,15 @@ services:
       BACKEND_URL: "http://127.0.0.1:8080"
     restart_on_sync: [neura]
     aliases: [frontend]
+
+gateway:
+  port: 8000
+  routes:
+    - { path: /webhook/, service: api }
+    - { path: /api/reviews/, service: api }
+    - { path: /health, service: api }
+    - { path: /, service: web }
+  readiness: [{ path: /health }]
 
 hosted:
   extra_ports: [{ port: 8080, role: api }, { port: 3000, role: web }]

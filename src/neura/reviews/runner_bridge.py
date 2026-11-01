@@ -273,8 +273,14 @@ class RunnerBridge:
                 budgets=Budgets(time_s=time_s, tokens=tokens),
                 tier=choice.tier,
                 mode=mode if mode in ("full", "incremental") else "full",
-                # F5 / contract 5.1: the review starts the session every reply continues.
-                **({"session": new_session(reviewer)} if new_session else {}),
+                # F5 / contract 5.1: a full review starts the session every reply continues.
+                # An incremental review must not replace it (5.4: a full review rolls it over),
+                # so it runs without a session until incremental reviews can resume one.
+                **(
+                    {"session": new_session(reviewer)}
+                    if new_session and mode not in ("incremental",)
+                    else {}
+                ),
             )
         except BaseException:
             shutil.rmtree(workdir, ignore_errors=True)
