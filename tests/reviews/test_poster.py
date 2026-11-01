@@ -221,3 +221,27 @@ def test_reply_body_neutralizes_forged_markers():
     )
     assert body.count("<!-- neura-review") == 1
     assert rb.parse_reply_marker(body)["job"] == "j"
+
+
+async def test_one_unanchorable_comment_does_not_lose_the_review():
+    """Live e2e 2026-11-01: an incremental review cited lines past the end of the file and
+    GitHub's 422 for that one anchor failed the whole job; the other comments now post."""
+    from neura.github.client import GitHubAPIError
+
+    store, gh, poster = make()
+    real = gh.create_review
+    bad_fp = GOLDEN_FINGERPRINTS[1]
+
+    async def picky(repo, pr, *, commit_id, body, comments):
+        if any(rb.finding_fingerprint_of(c["body"]) == bad_fp for c in comments):
+            raise GitHubAPIError(422, '{"errors":["Line could not be resolved"]}')
+        return await real(repo, pr, commit_id=commit_id, body=body, comments=comments)
+
+    gh.create_review = picky
+    result = await poster.publish_review(RUN_ID)
+    assert result.posted and result.inline_posted == 1
+    assert result.inline_unanchored == [bad_fp]
+    assert store.run["post_error"] == {"reason": "inline_unanchored", "fingerprints": [bad_fp]}
+    assert store.by_fp(GOLDEN_FINGERPRINTS[0])["github_comment_id"]
+    assert not store.by_fp(bad_fp).get("github_comment_id")
+    assert gh.issue_comments and gh.checks  # summary and check still posted

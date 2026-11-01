@@ -60,6 +60,8 @@ class PublishResult:
     review_id: int | None = None
     inline_posted: int = 0
     inline_skipped: int = 0
+    inline_unanchored: list[str] = field(default_factory=list)
+    """Fingerprints GitHub could not anchor (422); kept in the summary and post_error."""
     summary_comment_id: int | None = None
     check_run_id: int | None = None
     reason: str | None = None
@@ -193,16 +195,7 @@ class ReviewPoster:
 
         try:
             if to_post:
-                review = await self._gh.create_review(
-                    repo,
-                    pr,
-                    commit_id=head,
-                    body="",
-                    comments=[p.github_payload() for p in to_post],
-                )
-                result.review_id = review.get("id")
-                result.inline_posted = len(to_post)
-                await self._link_comments(run, to_post, findings, review_id=result.review_id)
+                await self._post_inline(run, head, to_post, findings, result)
             result.summary_comment_id = await self._upsert_summary(run, rendered.summary)
             if await self._store.check_enabled(repo):
                 result.check_run_id = await self._check(run, "completed", "neutral", rendered.score)
@@ -212,11 +205,54 @@ class ReviewPoster:
             )
             raise
         result.posted = True
-        fields: dict[str, Any] = {"posted_at": self._now(), "post_error": None}
+        fields: dict[str, Any] = {
+            "posted_at": self._now(),
+            "post_error": (
+                {"reason": "inline_unanchored", "fingerprints": result.inline_unanchored}
+                if result.inline_unanchored
+                else None
+            ),
+        }
         if result.review_id:
             fields["github_review_id"] = result.review_id
         await self._store.update_run_post(str(run_id), **fields)
         return result
+
+    async def _post_inline(
+        self,
+        run: Mapping[str, Any],
+        head: str,
+        to_post: Sequence[rb.InlinePost],
+        findings: Mapping[str, Mapping[str, Any]],
+        result: PublishResult,
+    ) -> None:
+        """One review with every inline comment; if GitHub cannot anchor one of them (422, e.g. a
+        line outside the PR diff at head), post them one review each and skip only the bad ones,
+        so a single misplaced anchor never loses the rest of the review."""
+        repo, pr = run["repo"], int(run["pr_number"])
+        try:
+            review = await self._gh.create_review(
+                repo, pr, commit_id=head, body="", comments=[p.github_payload() for p in to_post]
+            )
+        except Exception as exc:
+            if getattr(exc, "status_code", None) != 422 or len(to_post) == 1:
+                if getattr(exc, "status_code", None) == 422:
+                    result.inline_unanchored.append(to_post[0].fingerprint)
+                    logger.warning(
+                        "review_inline_unanchored",
+                        repo=repo,
+                        pr=pr,
+                        fp=to_post[0].fingerprint,
+                        error=str(exc)[:300],
+                    )
+                    return
+                raise
+            for post in to_post:
+                await self._post_inline(run, head, [post], findings, result)
+            return
+        result.review_id = result.review_id or review.get("id")
+        result.inline_posted += len(to_post)
+        await self._link_comments(run, to_post, findings, review_id=review.get("id"))
 
     async def _link_comments(
         self,
