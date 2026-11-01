@@ -221,7 +221,13 @@ def _store_for(ctx: Any) -> FindingStatusStore:
         return store
     db = getattr(ctx, "db", None)
     if db is None:
-        raise RuntimeError("JobContext carries neither status_store nor db")
+        # The worker's JobContext (handlers.py) carries the repositories, not the pool.
+        for repo in (getattr(ctx, "review_repo", None), getattr(ctx, "jobs_repo", None)):
+            db = getattr(repo, "_db", None)
+            if db is not None:
+                break
+    if db is None:
+        raise RuntimeError("JobContext carries neither status_store nor a database handle")
     return PgFindingStatusStore(db)
 
 

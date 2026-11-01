@@ -340,6 +340,16 @@ def test_store_needs_db_or_store() -> None:
         recheck._store_for(object())
 
 
+def test_store_falls_back_to_the_worker_repositories_pool() -> None:
+    """The worker's JobContext carries review_repo/jobs_repo, not db (live e2e, 2026-11-01)."""
+    from types import SimpleNamespace
+
+    pool = object()
+    ctx = SimpleNamespace(review_repo=SimpleNamespace(_db=pool), jobs_repo=None)
+    store = recheck._store_for(ctx)
+    assert isinstance(store, recheck.PgFindingStatusStore) and store._db is pool
+
+
 async def test_failed_resolve_is_retried_on_the_next_recheck() -> None:
     r = frow(FP1, 1, status="fixed", resolved_by_bot_sha=None)
     ctx = ctx_for([r], [fixed(FP1)])
