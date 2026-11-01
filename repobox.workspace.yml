@@ -84,8 +84,8 @@ secrets:
     REVIEW_LIVE_REPOS: ""
     REVIEW_SESSION_DIR: /var/lib/neura-review/sessions
     OUTBOUND_DRY_RUN: "false"
-    # Only the relay delivers webhooks; it and Neura both verify the HMAC. Its egress CIDR:
-    ALLOWED_IPS: 203.0.113.69/32
+    # Only the relay delivers webhooks; it and Neura both verify the HMAC. Its egress CIDR (measured at launch; it changed between Daytona regions):
+    ALLOWED_IPS: 206.223.225.19/32
     # Side-effect fences (R7): no fan-out to other Neura environments, no Slack socket, no
     # outbound email from the auth server, no email verification for the proof user.
     WEBHOOK_FANOUT_ENABLED: "false"
@@ -143,7 +143,7 @@ services:
       REVIEW_LIVE_REPOS: ""
       REVIEW_SESSION_DIR: /var/lib/neura-review/sessions
       OUTBOUND_DRY_RUN: "false"
-      ALLOWED_IPS: 203.0.113.69/32
+      ALLOWED_IPS: 206.223.225.19/32
       WEBHOOK_FANOUT_ENABLED: "false"
       SLACK_APP_TOKEN: ""
       SLACK_BOT_TOKEN: ""
