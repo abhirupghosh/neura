@@ -68,7 +68,12 @@ secrets:
     tooling: /repobox
   # Exactly these cross into the sandbox. GITHUB_WEBHOOK_SECRET is an e2e-only value.
   # REVIEW_LAUNCHER_TOKEN is registered into the sandbox DB after boot (its sha256 only).
-  allowlist: [GITHUB_APP_ID, GITHUB_APP_PRIVATE_KEY, GITHUB_WEBHOOK_SECRET, REVIEW_LAUNCHER_TOKEN]
+  # repobox applies the allowlist to generated and override names too, so they are listed.
+  allowlist: [GITHUB_APP_ID, GITHUB_APP_PRIVATE_KEY, GITHUB_WEBHOOK_SECRET, REVIEW_LAUNCHER_TOKEN,
+              REVIEW_BOT_TOKEN_SEED, API_AUTH_TOKEN, BETTER_AUTH_SECRET,
+              REVIEW_DISPATCHER, REVIEW_RUNNER, REVIEW_SHADOW_REPOS, REVIEW_LIVE_REPOS,
+              REVIEW_SESSION_DIR, OUTBOUND_DRY_RUN, ALLOWED_IPS, WEBHOOK_FANOUT_ENABLED,
+              SLACK_APP_TOKEN, SLACK_BOT_TOKEN, RESEND_API_KEY, AUTH_REQUIRE_EMAIL_VERIFICATION]
   generated_stable: [REVIEW_BOT_TOKEN_SEED, API_AUTH_TOKEN, BETTER_AUTH_SECRET]
   # D-3: under A1 no app-sandbox secret has to be a file (the review seats live on the host).
   files: []
