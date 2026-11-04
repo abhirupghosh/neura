@@ -22,6 +22,59 @@ from neura.reviews.poster import SqlPosterStore
 from neura.reviews.validation import validate_review
 from tests.reviews.helpers import review_doc
 
+
+async def test_incremental_drift_reuses_disputed_row_and_thread(db, repo_name) -> None:
+    import copy
+
+    from neura.reviews.poster import ReviewPoster
+    from tests.reviews.helpers import finding
+    from tests.reviews.poster_fakes import FakeGitHub
+
+    repo = ReviewRepository(db)
+    first_doc = review_doc(repo=repo_name, findings=[finding(0)])
+    run, fs = prepare_ingest(first_doc)
+    first = (await repo.ingest_run(run, fs)).run
+    store = SqlPosterStore(repo)
+    gh = FakeGitHub()
+    poster = ReviewPoster(store, gh, env={})
+    posted = await poster.publish_review(str(first["id"]))
+    assert posted.inline_posted == 1
+    original = (await store.list_findings(repo_name, first["pr_number"]))[0]
+    await store._exec(
+        "UPDATE review_findings SET status = 'disputed', disputed_by_human = TRUE "
+        "WHERE id = %s::uuid",
+        str(original["id"]),
+    )
+
+    changed = copy.deepcopy(first_doc["findings"][0])
+    changed["anchor"]["existing_code"] += "\n# surrounding unchanged context"
+    changed["anchor"]["end_line"] += 1
+    changed["mechanism_key"] += "-still"
+    next_doc = review_doc(
+        repo=repo_name, run_id="incremental-2", head_sha="c" * 40, findings=[changed]
+    )
+    next_doc["mode"] = "incremental"
+    validate_review(next_doc)
+    run, fs = prepare_ingest(next_doc)
+    second = await repo.ingest_run(run, fs)
+    assert second.finding_counts == {"created": 0, "reseen": 0, "moved": 1, "reopened": 0}
+    rows = await store.list_findings(repo_name, first["pr_number"])
+    assert len(rows) == 1
+    assert rows[0]["id"] == original["id"]
+    assert rows[0]["status"] == "disputed" and rows[0]["disputed_by_human"]
+    assert rows[0]["github_thread_id"] == original["github_thread_id"]
+    assert rows[0]["last_seen_head_sha"] == "c" * 40
+    # Raw validated input and its hash stay immutable; only the poster's view resolves identity.
+    assert await repo.get_review_doc(str(second.run["id"])) == next_doc
+    presentation = await store.get_run(str(second.run["id"]))
+    assert presentation["review_doc"]["findings"][0]["fingerprint"] == original["fingerprint"]
+    repost = await poster.publish_review(str(second.run["id"]))
+    assert repost.inline_posted == 0 and repost.inline_skipped == 1
+    assert len(gh.review_comments) == 1
+    replay = await repo.ingest_run(run, fs)
+    assert not replay.created
+
+
 _DSN = os.environ.get("REVIEW_TEST_DATABASE_URL") or None
 
 pytestmark = [

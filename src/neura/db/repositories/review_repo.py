@@ -52,7 +52,7 @@ import contextlib
 import json
 from collections.abc import AsyncIterator, Iterable, Sequence
 from contextlib import asynccontextmanager
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from typing import Any
 
 from neura.db.connection import PoolNotConnectedError, translate_placeholders
@@ -64,6 +64,7 @@ from neura.db.models.review import (
 )
 from neura.db.repositories.base import BaseRepository
 from neura.db.tenant_context import DEFAULT_TENANT_ID, tenant_scope
+from neura.reviews.matching import canonical_fingerprints
 
 _RUN_JSON_COLUMNS = frozenset({"coverage", "prompt_versions", "review_doc", "error"})
 _FINDING_JSON_COLUMNS = frozenset({"evidence", "claims_to_check", "prompt_versions"})
@@ -328,8 +329,22 @@ class ReviewRepository(BaseRepository):
 
             run_row = _decode(inserted[0], _RUN_JSON_COLUMNS)
             run_row = await self._fulfil_queued(conn, tenant_id, run, run_row)
+            canonical: dict[str, str] = {}
+            if run.mode == "incremental" and findings:
+                current = await self._fetch(
+                    conn,
+                    f"SELECT fingerprint, taxonomy_class, path, side, start_line, end_line, "
+                    f"existing_code, mechanism_key FROM {self.FINDINGS} "
+                    "WHERE tenant_id = %s AND repo = %s AND pr_number = %s",
+                    tenant_id,
+                    run.repo,
+                    run.pr_number,
+                )
+                canonical = canonical_fingerprints([asdict(f) for f in findings], current)
             counts = {"created": 0, "reseen": 0, "moved": 0, "reopened": 0}
             for finding in sorted(findings, key=lambda f: f.fingerprint):
+                if finding.fingerprint in canonical:
+                    finding = replace(finding, fingerprint=canonical[finding.fingerprint])
                 event = await self._upsert_finding(conn, tenant_id, run, run_row["id"], finding)
                 counts[event] += 1
         return IngestResult(run=run_row, created=True, finding_counts=counts)

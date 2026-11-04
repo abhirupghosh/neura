@@ -581,7 +581,28 @@ class SqlPosterStore:
         from neura.db.repositories.review_repo import _decode
 
         rows = await self._rows("SELECT * FROM review_runs WHERE id = %s::uuid", run_id)
-        return _decode(rows[0], ("review_doc", "error", "post_error")) if rows else None
+        if not rows:
+            return None
+        run = _decode(rows[0], ("review_doc", "error", "post_error"))
+        if run.get("review_doc") and run.get("mode") == "incremental":
+            identities = await self._rows(
+                "SELECT e.payload->>'external_finding_id' AS external_finding_id, f.fingerprint "
+                "FROM review_finding_events e JOIN review_findings f "
+                "ON f.id = e.finding_id AND f.tenant_id = e.tenant_id "
+                "WHERE e.tenant_id = %s AND e.run_id = %s::uuid",
+                self._tenant,
+                run_id,
+            )
+            by_id = {r["external_finding_id"]: r["fingerprint"] for r in identities}
+            doc = run["review_doc"]
+            run["review_doc"] = {
+                **doc,
+                "findings": [
+                    {**f, "fingerprint": by_id.get(f["id"], f["fingerprint"])}
+                    for f in doc.get("findings") or []
+                ],
+            }
+        return run
 
     async def list_findings(self, repo: str, pr_number: int) -> list[dict[str, Any]]:
         return await self._rows(
