@@ -395,3 +395,45 @@ async def test_push_recheck_without_a_run_uses_the_latest_reviewed_run() -> None
     await recheck.handle(ctx)
     spec = ctx.runner.specs[0]
     assert spec["base_sha"] == "e" * 40 and spec["previous_head_sha"] == OLD
+
+
+class ReviewedRuns:
+    async def list_runs(self, *, repo, pr_number, tenant_id):
+        return [
+            {"id": "queued-run", "status": "queued", "base_sha": None},
+            {
+                "id": "reviewed-run",
+                "status": "degraded",
+                "base_sha": "e" * 40,
+                "head_sha": OLD,
+                "runner": "claude",
+                "model": "m",
+                "effort": "medium",
+            },
+        ]
+
+
+async def test_push_fix_refreshes_the_selected_review_summary() -> None:
+    ctx = ctx_for([frow(FP1, 1)], [fixed(FP1)])
+    ctx.run = None
+    ctx.review_repo = ReviewedRuns()
+    await recheck.handle(ctx)
+    assert ("summary", "reviewed-run", {}) in ctx.poster.calls
+    assert not any(c[0] == "summary" and c[1] == "queued-run" for c in ctx.poster.calls)
+
+
+@pytest.mark.parametrize("other_finding", [False, True])
+async def test_retry_after_fix_refreshes_summary_without_resolving_again(other_finding) -> None:
+    rows = [frow(FP1, 1, status="fixed", resolved_by_bot_sha=HEAD)]
+    verdicts = []
+    if other_finding:
+        rows.append(frow(FP2, 2, status="disputed", disputed_by_human=True))
+        verdicts.append(not_fixed(FP2))
+    ctx = ctx_for(rows, verdicts)
+    ctx.run = None
+    ctx.review_repo = ReviewedRuns()
+    result = await recheck.handle(ctx)
+    assert result.status == "succeeded"
+    assert ("summary", "reviewed-run", {}) in ctx.poster.calls
+    assert not any(c[0] == "resolve" for c in ctx.poster.calls)
+    assert len(ctx.runner.specs) == int(other_finding)

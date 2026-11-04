@@ -289,6 +289,18 @@ def _run_id(ctx: Any) -> str | None:
     return str(rid) if rid else None
 
 
+async def _refresh_summary(
+    ctx: Any, run: Mapping[str, Any] | None, outcome: RecheckOutcome
+) -> None:
+    rid = _get(run, "id")
+    if not rid:
+        return
+    try:
+        await ctx.poster.update_summary(str(rid))
+    except Exception as exc:  # noqa: BLE001
+        outcome.errors.append(f"summary update failed: {type(exc).__name__}")
+
+
 async def handle(ctx: Any) -> JobResult:
     """Registered as job kind ``recheck`` (``neura.reviews.handlers`` imports this lazily)."""
     job = ctx.job
@@ -301,14 +313,19 @@ async def handle(ctx: Any) -> JobResult:
 
     await _poll_threads(ctx, findings, store, poller, outcome, tenant_id)
 
-    candidates = recheck_candidates(findings, head)
-    if not candidates:
-        return JobResult(
-            status="succeeded", reason="no_open_findings", usage=None, actions_applied=0
-        )
     run = ctx.run if isinstance(getattr(ctx, "run", None), Mapping) else None
     if run is None:
         run = await _latest_reviewed_run(ctx, job, tenant_id)
+    fixed_at_head = any(
+        f.get("status") == "fixed" and f.get("resolved_by_bot_sha") == head for f in findings
+    )
+    candidates = recheck_candidates(findings, head)
+    if not candidates:
+        if fixed_at_head:
+            await _refresh_summary(ctx, run, outcome)
+        return JobResult(
+            status="succeeded", reason="no_open_findings", usage=None, actions_applied=0
+        )
     spec = recheck_spec(job, run, candidates)
     result = await _maybe_await(
         ctx.runner.run_recheck(spec, installation_id=getattr(ctx, "installation_id", None))
@@ -335,13 +352,14 @@ async def handle(ctx: Any) -> JobResult:
             ctx, row, verdicts.get(row["fingerprint"]), head, store, outcome, tenant_id
         )
 
-    if outcome.fixed or outcome.reopened or outcome.thread_changes:
-        rid = _run_id(ctx)
-        if rid:
-            try:
-                await ctx.poster.update_summary(rid)
-            except Exception as exc:  # noqa: BLE001
-                outcome.errors.append(f"summary update failed: {type(exc).__name__}")
+    if (
+        outcome.fixed
+        or outcome.reopened
+        or outcome.resolved
+        or outcome.thread_changes
+        or fixed_at_head
+    ):
+        await _refresh_summary(ctx, run, outcome)
     logger.info(
         "review.recheck.done",
         job_id=str(job["id"]),
