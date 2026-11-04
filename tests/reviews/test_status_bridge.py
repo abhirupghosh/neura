@@ -205,3 +205,14 @@ async def test_consume_inbox_event_writes_once() -> None:
     assert store.changes == [change]
     assert await consume_inbox_event(inbox(), None, store) is None
     assert await consume_inbox_event(inbox("push"), row(), store) is None
+
+
+async def test_consumer_does_not_report_a_conflicting_unwritten_transition() -> None:
+    class ConflictStore:
+        async def apply_change(self, change, **kwargs):
+            return False
+
+    with pytest.raises(RuntimeError, match="could be persisted"):
+        await consume_inbox_event(
+            inbox(body="This is intentional, it is guarded upstream."), row(), ConflictStore()
+        )

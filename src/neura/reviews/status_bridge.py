@@ -432,36 +432,83 @@ class PgFindingStatusStore(BaseRepository):
             )
             if current is None or current["status"] != change.from_status:
                 return False
-            if change.changed:
-                await conn.execute(
-                    "UPDATE review_findings SET status = $2, status_source = $3, "
-                    "status_actor = $4, "
-                    "status_reason = $5, status_at = now(), updated_at = now(), "
-                    "disputed_by_human = disputed_by_human OR $6 WHERE id = $1::uuid",
-                    change.finding_id,
-                    change.to_status,
-                    change.source,
-                    change.actor,
-                    change.reason,
-                    change.disputed_by_human,
-                )
-            elif change.disputed_by_human:
-                await conn.execute(
-                    "UPDATE review_findings SET disputed_by_human = TRUE, updated_at = now() "
-                    "WHERE id = $1::uuid",
-                    change.finding_id,
-                )
-            if change.event_kind:
-                await self._append(
-                    conn,
-                    tenant_id,
-                    change.finding_id,
-                    run_id,
-                    change.event_kind,
-                    change.payload,
-                    change.actor,
-                )
+            await self._write_change(conn, change, run_id=run_id, tenant_id=tenant_id)
         return True
+
+    async def _write_change(
+        self, conn: Any, change: StatusChange, *, run_id: str | None, tenant_id: str
+    ) -> None:
+        if change.changed:
+            await conn.execute(
+                "UPDATE review_findings SET status = $2, status_source = $3, status_actor = $4, "
+                "status_reason = $5, status_at = now(), updated_at = now(), "
+                "disputed_by_human = disputed_by_human OR $6 WHERE id = $1::uuid",
+                change.finding_id,
+                change.to_status,
+                change.source,
+                change.actor,
+                change.reason,
+                change.disputed_by_human,
+            )
+        elif change.disputed_by_human:
+            await conn.execute(
+                "UPDATE review_findings SET disputed_by_human = TRUE, updated_at = now() "
+                "WHERE id = $1::uuid",
+                change.finding_id,
+            )
+        if change.event_kind:
+            await self._append(
+                conn,
+                tenant_id,
+                change.finding_id,
+                run_id,
+                change.event_kind,
+                change.payload,
+                change.actor,
+            )
+
+    async def get_finding(
+        self, finding_id: str, *, tenant_id: str = DEFAULT_TENANT_ID
+    ) -> dict[str, Any] | None:
+        async with self._scoped(tenant_id) as conn:
+            row = await conn.fetchrow(
+                "SELECT * FROM review_findings WHERE tenant_id = $1 AND id = $2::uuid",
+                tenant_id,
+                finding_id,
+            )
+        return dict(row) if row is not None else None
+
+    async def consume_inbox(
+        self, inbox: Mapping[str, Any], finding_id: str, *, tenant_id: str = DEFAULT_TENANT_ID
+    ) -> StatusChange | None:
+        event = event_from_inbox(inbox)
+        if event is None:
+            return None
+        async with self._scoped(tenant_id) as conn:
+            current = await conn.fetchrow(
+                "SELECT * FROM review_findings WHERE tenant_id = $1 AND id = $2::uuid FOR UPDATE",
+                tenant_id,
+                finding_id,
+            )
+            if current is None:
+                return None
+            inbox_id = str(inbox["id"]) if inbox.get("id") else None
+            if inbox_id and await conn.fetchval(
+                "SELECT EXISTS(SELECT 1 FROM review_finding_events WHERE tenant_id = $1 "
+                "AND finding_id = $2::uuid AND payload->>'inbox_id' = $3)",
+                tenant_id,
+                finding_id,
+                inbox_id,
+            ):
+                return None
+            change = bridge(dict(current), event)
+            if not change.event_kind and not change.changed and not change.disputed_by_human:
+                return None
+            change = StatusChange(
+                **{**change.__dict__, "payload": {**change.payload, "inbox_id": inbox_id}}
+            )
+            await self._write_change(conn, change, run_id=None, tenant_id=tenant_id)
+            return change
 
     async def record_event(
         self,
@@ -520,6 +567,9 @@ async def consume_inbox_event(
     """
     if finding is None:
         return None
+    atomic = getattr(store, "consume_inbox", None)
+    if callable(atomic):
+        return await atomic(inbox, str(finding["id"]), tenant_id=tenant_id)
     event = event_from_inbox(inbox)
     if event is None:
         return None
@@ -528,5 +578,7 @@ async def consume_inbox_event(
         return None
     payload = {**change.payload, "inbox_id": str(inbox.get("id")) if inbox.get("id") else None}
     change = StatusChange(**{**change.__dict__, "payload": payload})
-    await store.apply_change(change, tenant_id=tenant_id)
+    written = await store.apply_change(change, tenant_id=tenant_id)
+    if not written:
+        raise RuntimeError("finding status changed before the inbox event could be persisted")
     return change
