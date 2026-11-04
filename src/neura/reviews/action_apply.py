@@ -304,7 +304,7 @@ async def apply_actions(payload: Any, ctx: ApplyContext, poster: ReviewPoster) -
 
 
 def _thread_for(ctx: ApplyContext, fp: str | None) -> ThreadRef:
-    if fp and fp != ctx.current_fingerprint:
+    if fp:
         f = ctx.finding(fp)
         if f.get("github_comment_id") or f.get("github_thread_id"):
             return ThreadRef(

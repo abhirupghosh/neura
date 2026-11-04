@@ -23,6 +23,55 @@ FP0, FP1 = GOLDEN_FINGERPRINTS
 SHA = "c" * 40
 VRUN = "44444444-4444-4444-8444-444444444444"
 
+
+async def test_explicit_explain_from_pr_uses_existing_finding_thread():
+    from dataclasses import replace
+
+    store, gh, poster, ctx, calls = await setup()
+    ctx = replace(ctx, current_thread=None)
+    before = len(gh.issue_comments)
+    result = await apply_actions(
+        {
+            "actions": [
+                {
+                    "tool": "explain",
+                    "args": {
+                        "fingerprint": FP0,
+                        "explanation_md": "Explanation in the original thread.",
+                    },
+                }
+            ]
+        },
+        ctx,
+        poster,
+    )
+    assert not result.rejected and result.applied == 1
+    assert len(gh.issue_comments) == before
+    assert gh.review_comments[-1]["in_reply_to_id"] == store.by_fp(FP0)["github_comment_id"]
+    assert calls["event"][0]["event"] == "explanation"
+
+
+async def test_explicit_explain_overrides_a_different_incoming_thread():
+    from dataclasses import replace
+
+    store, gh, poster, ctx, _ = await setup(fp=FP1)
+    ctx = replace(ctx, current_fingerprint=FP0)
+    result = await apply_actions(
+        {
+            "actions": [
+                {
+                    "tool": "explain",
+                    "args": {"fingerprint": FP0, "explanation_md": "Targeted explanation."},
+                }
+            ]
+        },
+        ctx,
+        poster,
+    )
+    assert not result.rejected
+    assert gh.review_comments[-1]["in_reply_to_id"] == store.by_fp(FP0)["github_comment_id"]
+
+
 MAINTAINER = ActorContext(
     login="bob", association="MEMBER", is_bot=False, is_pr_author=False, inbox_id="inbox-1"
 )
