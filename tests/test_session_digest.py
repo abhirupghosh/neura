@@ -13,6 +13,7 @@ import json
 import os
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -107,7 +108,7 @@ def test_prompt_matches_the_golden_file() -> None:
 def test_prompt_fingerprint_is_pinned_to_the_version() -> None:
     """Editing the prompt, the selection, the schema or the rendering moves the
     fingerprint: bump ``PROMPT_VERSION`` (stored digests carry it) and repin."""
-    assert (sd.PROMPT_VERSION, prompt_fingerprint()) == ("2", "1e84efeaf06a03b4")
+    assert (sd.PROMPT_VERSION, prompt_fingerprint()) == ("3", "946d81cb01c916d1")
 
 
 def test_prompt_names_facts_and_marks_subagents() -> None:
@@ -409,3 +410,57 @@ def test_rendered_page_has_every_section() -> None:
     assert "Commit `abc1234def` in abhirupghosh/neura" in page
     # No table syntax: the redactor's table pass must not see one.
     assert "|" not in page
+
+
+# ---------------------------------------------------------------- effort fields (v3, project 035)
+
+
+def _effort(**fields: Any) -> str:
+    return json.dumps({"title": "Fix the ingest dedupe", **fields})
+
+
+def test_effort_fields_round_trip() -> None:
+    out = parse_digest(
+        _effort(
+            useful_work=True,
+            useful_work_reason="Merged the fix",
+            complexity="Medium",
+            human_equiv_hours=6,
+        )
+    )
+    digest = redact_digest(out)
+    assert (digest.useful_work, digest.complexity, digest.human_equiv_hours) == (
+        True,
+        "medium",
+        6.0,
+    )
+    assert digest.useful_work_reason == "Merged the fix"
+
+
+def test_hours_are_clamped_to_the_complexity_ceiling() -> None:
+    out = parse_digest(_effort(useful_work=True, complexity="small", human_equiv_hours=30))
+    assert out.human_equiv_hours == 2.0
+
+
+def test_no_useful_work_means_zero_hours() -> None:
+    out = parse_digest(_effort(useful_work=False, complexity="large", human_equiv_hours=12))
+    assert out.human_equiv_hours == 0.0
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"useful_work": True, "human_equiv_hours": 3},  # hours without a size
+        {"useful_work": True, "complexity": "huge", "human_equiv_hours": 3},
+        {"useful_work": True, "complexity": "small", "human_equiv_hours": -1},
+        {"useful_work": True, "complexity": "small", "human_equiv_hours": "3"},
+        {"useful_work": True, "complexity": "small", "human_equiv_hours": True},
+    ],
+)
+def test_untrustworthy_hours_become_null(fields: dict[str, Any]) -> None:
+    assert parse_digest(_effort(**fields)).human_equiv_hours is None
+
+
+def test_v2_answers_without_effort_fields_still_parse() -> None:
+    out = parse_digest(_effort())
+    assert (out.useful_work, out.complexity, out.human_equiv_hours) == (None, None, None)

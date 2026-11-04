@@ -101,6 +101,7 @@ _FACT_COLUMNS: tuple[str, ...] = (
     "is_sidechain",
     "source_event_id",
     "speaker",
+    "gen_ai_response_id",
 )
 
 # Identity columns the harness pins, so a golden record stays a

@@ -91,6 +91,7 @@ All 18 ADRs follow MADR format with numbered §Decision sub-sections, source-pat
 | [0017](0017-ticket-claim-ownership.md) | Ticket Claim Ownership Lives in Neura DB | Postgres single-active partial index owns claim state; Linear comment mirror; heartbeat + reaper | accepted |
 | [0018](0018-long-running-mcp-tools.md) | Long-Running MCP Tools via Streamable HTTP Chunked Keep-Alives | Periodic MCP progress notifications keep `ask_user_question` open across Cloudflare/Railway idle timeouts | accepted |
 | [0029](0029-vercel-ai-gateway-gpt6.md) | Vercel AI Gateway + GPT-6 Model Catalog | Every LLM call goes through the Vercel AI Gateway; only GPT-6.1 Sol (interactive) and GPT-6 Luna (background) | accepted |
+| [0030](0030-agent-cost-in-compute-units.md) | Coding-Agent Cost in Compute Units | List-price CU, each event at its own model, priced at read time per lineage root; unpriced models reported, never zero | accepted |
 
 ## Filing rules
 

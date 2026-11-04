@@ -38,6 +38,7 @@ money; ``scripts/backfill_session_digests.py --regenerate`` does it).
 from __future__ import annotations
 
 import json
+import math
 import re
 import sys
 from collections.abc import Iterable, Mapping, Sequence
@@ -45,17 +46,38 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, Literal, get_args
 
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    PrivateAttr,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 from neura.telemetry.redaction import redact
 from neura.telemetry.rule_fingerprint import fingerprint
 
 #: Bump when the prompt text, unit selection, facts block or output schema
 #: changes; ``tests`` pin :func:`prompt_fingerprint` to it.
-PROMPT_VERSION = "2"
+PROMPT_VERSION = "3"
 
 Outcome = Literal["shipped", "partial", "abandoned", "exploratory", "unknown"]
 OUTCOMES: tuple[Outcome, ...] = get_args(Outcome)
+
+#: Size of the work, for the efficiency score (project 035, prompt version 3).
+Complexity = Literal["trivial", "small", "medium", "large"]
+COMPLEXITIES: tuple[Complexity, ...] = get_args(Complexity)
+#: Ceiling on ``human_equiv_hours`` per complexity bucket. An estimate above its
+#: bucket's ceiling is clamped, so inflating the hours requires also claiming
+#: bigger work, which calibration checks against PR size and self-reports.
+MAX_HOURS_BY_COMPLEXITY: dict[str, float] = {
+    "trivial": 0.5,
+    "small": 2.0,
+    "medium": 8.0,
+    "large": 40.0,
+}
 
 #: Characters of family text the prompt carries (≈25-30k tokens), plus the
 #: facts block and instructions. Leaves a long-context model plenty of room.
@@ -282,6 +304,19 @@ it ended.
 - gotchas: traps a teammate would hit again — [{"symptom", "cause", "fix"}]. \
 Concrete: error messages, wrong assumptions, environment quirks.
 - follow_ups: work left open, as short imperative strings.
+- useful_work: true when the family produced something a teammate would \
+keep — merged or mergeable code, a fix, a decision with evidence, a finished \
+review or analysis. false for abandoned attempts, loops that went nowhere, or \
+work that was thrown away.
+- useful_work_reason: one sentence saying why.
+- complexity: the size of the useful work, judged by the change, not by how \
+long the agent took — "trivial" (a one-line or config change), "small" (one \
+focused change), "medium" (several files or a non-obvious fix), "large" (a \
+feature, migration or multi-system change).
+- human_equiv_hours: how many hours a competent engineer who knows this \
+codebase would need to do the same useful work WITHOUT an agent, including \
+reading and testing. 0 when useful_work is false. Estimate the work, not the \
+session length; do not round up.
 Use empty lists rather than inventing items. Write in English, concisely, in \
 the third person ("the agent", "the user").\
 """
@@ -298,6 +333,10 @@ DIGEST_JSON_SCHEMA: dict[str, Any] = {
         "dead_ends",
         "gotchas",
         "follow_ups",
+        "useful_work",
+        "useful_work_reason",
+        "complexity",
+        "human_equiv_hours",
     ],
     "properties": {
         "title": {"type": "string"},
@@ -340,6 +379,10 @@ DIGEST_JSON_SCHEMA: dict[str, Any] = {
             },
         },
         "follow_ups": {"type": "array", "items": {"type": "string"}},
+        "useful_work": {"type": "boolean"},
+        "useful_work_reason": {"type": "string"},
+        "complexity": {"type": "string", "enum": list(COMPLEXITIES)},
+        "human_equiv_hours": {"type": "number"},
     },
 }
 
@@ -539,6 +582,10 @@ class DigestOutput(BaseModel):
     dead_ends: list[DeadEnd] = Field(default_factory=list)
     gotchas: list[Gotcha] = Field(default_factory=list)
     follow_ups: list[str] = Field(default_factory=list)
+    useful_work: bool | None = None
+    useful_work_reason: str = ""
+    complexity: Complexity | None = None
+    human_equiv_hours: float | None = None
 
     clip_title = field_validator("title", mode="before")(_clip(MAX_TITLE_CHARS))
     clip_goal = field_validator("goal", mode="before")(_clip(MAX_GOAL_CHARS))
@@ -559,6 +606,40 @@ class DigestOutput(BaseModel):
     def _outcome(cls, value: Any) -> str:
         text = str(value or "").strip().lower()
         return text if text in OUTCOMES else "unknown"
+
+    clip_useful_reason = field_validator("useful_work_reason", mode="before")(_clip(MAX_ITEM_CHARS))
+
+    @field_validator("useful_work", mode="before")
+    @classmethod
+    def _useful_work(cls, value: Any) -> bool | None:
+        return value if isinstance(value, bool) else None
+
+    @field_validator("complexity", mode="before")
+    @classmethod
+    def _complexity(cls, value: Any) -> str | None:
+        text = str(value or "").strip().lower()
+        return text if text in COMPLEXITIES else None
+
+    @field_validator("human_equiv_hours", mode="before")
+    @classmethod
+    def _hours(cls, value: Any) -> float | None:
+        if isinstance(value, bool) or not isinstance(value, int | float):
+            return None
+        hours = float(value)
+        return hours if math.isfinite(hours) and hours >= 0 else None
+
+    @model_validator(mode="after")
+    def _consistent_effort(self) -> DigestOutput:
+        """No useful work means no hours; hours are clamped to the complexity ceiling."""
+        if self.useful_work is False:
+            self.human_equiv_hours = 0.0
+        elif self.human_equiv_hours is not None:
+            ceiling = MAX_HOURS_BY_COMPLEXITY.get(self.complexity or "")
+            if ceiling is None:
+                self.human_equiv_hours = None  # no size, no trustworthy hours
+            else:
+                self.human_equiv_hours = min(self.human_equiv_hours, ceiling)
+        return self
 
     @field_validator("decisions", mode="before")
     @classmethod
@@ -666,6 +747,10 @@ class RedactedDigest:
     gotchas: list[dict[str, Any]]
     follow_ups: list[str]
     redaction_hits: int
+    useful_work: bool | None = None
+    useful_work_reason: str = ""
+    complexity: str | None = None
+    human_equiv_hours: float | None = None
 
 
 def redact_digest(output: DigestOutput) -> RedactedDigest:
@@ -686,6 +771,10 @@ def redact_digest(output: DigestOutput) -> RedactedDigest:
         gotchas=data["gotchas"],
         follow_ups=data["follow_ups"],
         redaction_hits=hits,
+        useful_work=data["useful_work"],
+        useful_work_reason=data["useful_work_reason"],
+        complexity=data["complexity"],
+        human_equiv_hours=data["human_equiv_hours"],
     )
 
 
@@ -701,6 +790,7 @@ DIGEST_TEXT_FIELDS = (
     "dead_ends",
     "gotchas",
     "follow_ups",
+    "useful_work_reason",
 )
 
 
@@ -831,7 +921,9 @@ def prompt_fingerprint() -> str:
 
 
 __all__ = [
+    "COMPLEXITIES",
     "DIGEST_JSON_SCHEMA",
+    "MAX_HOURS_BY_COMPLEXITY",
     "OUTCOMES",
     "PROMPT_VERSION",
     "CommitFact",

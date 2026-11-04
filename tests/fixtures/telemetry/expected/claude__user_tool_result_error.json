@@ -30,5 +30,6 @@
   "parent_event_id": "4760be90-3eb2-4f49-8264-0e1e5082e208",
   "is_sidechain": false,
   "source_event_id": "00000000-0000-0000-0000-000000000bbb",
-  "speaker": "tool_result"
+  "speaker": "tool_result",
+  "gen_ai_response_id": null
 }

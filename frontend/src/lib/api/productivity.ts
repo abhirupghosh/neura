@@ -826,3 +826,112 @@ export function useProductivityThemes(
     READ_SWR_OPTS,
   );
 }
+
+// ---------------------------------------------------------------------------
+// Efficiency score + calibration (project 035)
+// ---------------------------------------------------------------------------
+
+/** `scored`, `unknown` (too few useful sessions), or `calibrating` (gate closed). */
+export type EfficiencyGrade = "scored" | "unknown" | "calibrating";
+
+export interface EfficiencyGate {
+  passed: boolean;
+  pairs: number;
+  people: number;
+  bias_share: number | null;
+  median_ratio: number | null;
+  median_abs_error: number | null;
+  reasons: string[];
+}
+
+export interface EfficiencyPerson {
+  user_id: string;
+  email: string | null;
+  grade: EfficiencyGrade;
+  score: number | null;
+  efficiency: number | null;
+  volume: number | null;
+  useful_hours_per_cu: number | null;
+  useful_hours_per_day: number | null;
+  root_sessions: number;
+  useful_sessions: number;
+  useful_hours: number | null;
+  compute_units: number;
+  active_days: number;
+  merged_prs: number;
+  merged_prs_per_day: number | null;
+  cu_per_merged_pr: number | null;
+  stuck_loop_rate: number | null;
+  unpriced_tokens: number;
+  model_mix: Record<string, number>;
+}
+
+export interface EfficiencyResponse {
+  from: string;
+  to: string;
+  min_useful_sessions: number;
+  gate: EfficiencyGate;
+  preview: boolean;
+  github_available: boolean;
+  team: {
+    people_scored: number;
+    median_hours_per_cu: number | null;
+    median_hours_per_day: number | null;
+    distribution: Record<string, number> | null;
+  };
+  people: EfficiencyPerson[];
+}
+
+export interface CalibrationCandidate {
+  root_session_id: string;
+  title: string;
+  tool: string;
+  repo_name: string | null;
+  family_started_at: string | null;
+  family_last_activity_at: string | null;
+}
+
+export function buildEfficiencyUrl(
+  scope: UserScope,
+  opts: { to?: string; preview?: boolean } = {},
+): string {
+  return withQuery("efficiency", [
+    ["user_ids", userIdsParam(scope)],
+    ["to", opts.to],
+    ["preview", opts.preview ? true : undefined],
+  ]);
+}
+
+export function useProductivityEfficiency(
+  scope: UserScope,
+  opts: { to?: string; preview?: boolean },
+  enabled = true,
+): SWRResponse<EfficiencyResponse, ProductivityApiError> {
+  return useSWR<EfficiencyResponse, ProductivityApiError>(
+    enabled ? buildEfficiencyUrl(scope, opts) : null,
+    productivityFetcher,
+    READ_SWR_OPTS,
+  );
+}
+
+export const CALIBRATION_CANDIDATES_URL = proxyPath("calibration/candidates?limit=5");
+
+export function useCalibrationCandidates(
+  enabled = true,
+): SWRResponse<CalibrationCandidate[], ProductivityApiError> {
+  return useSWR<CalibrationCandidate[], ProductivityApiError>(
+    enabled ? CALIBRATION_CANDIDATES_URL : null,
+    productivityFetcher,
+    STATIC_SWR_OPTS,
+  );
+}
+
+/** Record the caller's own estimate for one of their session families. */
+export async function submitCalibration(rootSessionId: string, hours: number): Promise<void> {
+  const res = await fetch(proxyPath("calibration"), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ root_session_id: rootSessionId, hours }),
+  });
+  if (!res.ok) throw makeError(res.status, await res.text());
+}

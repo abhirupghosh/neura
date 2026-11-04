@@ -30,5 +30,6 @@
   "parent_event_id": null,
   "is_sidechain": false,
   "source_event_id": "00000000-0000-0000-0000-000000000bbb",
-  "speaker": "human"
+  "speaker": "human",
+  "gen_ai_response_id": null
 }

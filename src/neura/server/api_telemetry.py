@@ -73,6 +73,7 @@ import dataclasses
 import hashlib
 import json
 import re
+import time
 from collections import OrderedDict
 from dataclasses import asdict
 from datetime import UTC, date, datetime, timedelta
@@ -128,6 +129,7 @@ from neura.telemetry.chat_network import (
 from neura.telemetry.commits import EVENT_TYPE as COMMIT_EVENT_TYPE
 from neura.telemetry.commits import CommitRecord, normalize_commit
 from neura.telemetry.derivation.event import codex_output_error_type
+from neura.telemetry.efficiency import calibration_gate
 from neura.telemetry.git_context import normalize_root_path, parse_remote
 from neura.telemetry.payload_redaction import redact_json_preview, redact_value
 from neura.telemetry.redacted_cut import (
@@ -955,23 +957,64 @@ class SessionDigestResponse(BaseModel):
     source_sessions: int = 0
     family_started_at: datetime | None = None
     family_last_activity_at: datetime | None = None
+    #: Prompt version 3+ (project 035); null on older digests.
+    useful_work: bool | None = None
+    useful_work_reason: str | None = None
+    complexity: str | None = None
+    human_equiv_hours: float | None = None
 
 
-def session_digest_response(session_id: str, row: dict[str, Any]) -> SessionDigestResponse:
+def session_digest_response(
+    session_id: str, row: dict[str, Any], *, reveal_effort: bool = False
+) -> SessionDigestResponse:
     """The one projection of a stored digest row, for REST and the workbench MCP tool.
 
     ``session_id`` must be the canonical (stored) id of the session asked
     about — ``is_root`` compares it with the root the row is keyed by.
+
+    ``human_equiv_hours`` and ``complexity`` (project 035) are withheld unless
+    ``reveal_effort``: shown before the owner self-reports, the estimate would
+    anchor the self-report that calibrates it. :func:`effort_estimate_revealed`
+    decides.
     """
     root = str(row["family_root_session_id"])
-    return SessionDigestResponse.model_validate(
-        {
-            **row,
-            "session_id": session_id,
-            "family_root_session_id": root,
-            "is_root": root == session_id,
-        }
-    )
+    data = {
+        **row,
+        "session_id": session_id,
+        "family_root_session_id": root,
+        "is_root": root == session_id,
+    }
+    if not reveal_effort:
+        data["human_equiv_hours"] = None
+        data["complexity"] = None
+    return SessionDigestResponse.model_validate(data)
+
+
+#: (computed_at monotonic seconds, passed) for the org calibration gate.
+_EFFORT_GATE_CACHE: dict[str, tuple[float, bool]] = {}
+_EFFORT_GATE_TTL_S = 300.0
+
+
+async def effort_estimate_revealed(request: Request, root_id: str) -> bool:
+    """True once the family's owner has self-reported, or the calibration gate passes."""
+    repo = getattr(_ctx(request), "productivity_repo", None)
+    if repo is None:
+        return False
+    try:
+        if await repo.has_calibration(root_id):
+            return True
+        cached = _EFFORT_GATE_CACHE.get("org")
+        now = time.monotonic()
+        if cached is not None and now - cached[0] < _EFFORT_GATE_TTL_S:
+            return cached[1]
+        end = datetime.now(UTC)
+        rows = await repo.calibration_pairs(None, end - timedelta(days=90), end)
+        passed = calibration_gate(rows).passed
+        _EFFORT_GATE_CACHE["org"] = (now, passed)
+        return passed
+    except Exception:
+        log.warning("telemetry.digest.effort_reveal_check_failed", exc_info=True)
+        return False
 
 
 class SessionTreeNode(BaseModel):
@@ -4618,7 +4661,8 @@ async def get_session_digest(request: Request, session_id: str) -> SessionDigest
     row = await repo.get_for_session(sid)
     if row is None:
         raise HTTPException(404, "No digest for this session yet")
-    return session_digest_response(sid, row)
+    reveal = await effort_estimate_revealed(request, str(row["family_root_session_id"]))
+    return session_digest_response(sid, row, reveal_effort=reveal)
 
 
 @telemetry_read_router.get(

@@ -47,7 +47,14 @@ from neura.telemetry.chat_network import (
     classify_speaker,
     extract_cwd_git,
 )
-from neura.telemetry.derivation import FactEvent, TaxonomyEntry, derive
+from neura.telemetry.derivation import (
+    FactEvent,
+    TaxonomyEntry,
+    UsageSeen,
+    carry_usage_model,
+    dedupe_usage,
+    derive,
+)
 from neura.telemetry.file_access import (
     extract_knowledge_touches,
     repo_from_payloads,
@@ -2941,6 +2948,9 @@ class TelemetryEventRepository(BaseRepository):
         if not facts:
             return ([], derivation_failures)
 
+        await self._dedupe_usage(cur, session_id, facts)
+        await self._carry_usage_model(cur, session_id, facts)
+
         await cur.execute("SAVEPOINT telemetry_fact_insert")
         try:
             await self._insert_fact_events(cur, facts)
@@ -3089,6 +3099,77 @@ class TelemetryEventRepository(BaseRepository):
             else:
                 await cur.execute("RELEASE SAVEPOINT telemetry_session_repo_extra")
 
+    async def _dedupe_usage(self, cur: Any, session_id: str, facts: list[FactEvent]) -> None:
+        """Reduce repeated usage records to their increase (see ``dedupe_usage``).
+
+        What is already stored for the session is read first: each record's
+        stored rows sum to the per-field maximum counted so far, so a reply
+        split across upload batches still counts once, at its largest
+        ``output_tokens``. A failed lookup degrades to in-batch dedupe; it
+        never blocks the insert.
+        """
+        ids = sorted({f.gen_ai_response_id for f in facts if f.gen_ai_response_id})
+        if not ids:
+            return
+        seen: UsageSeen = {}
+        await cur.execute("SAVEPOINT telemetry_usage_seen")
+        try:
+            await cur.execute(
+                "SELECT gen_ai_response_id, COALESCE(sum(input_tokens), 0) AS i, "
+                "COALESCE(sum(output_tokens), 0) AS o, COALESCE(sum(cache_read_tokens), 0) AS cr, "
+                "COALESCE(sum(cache_create_tokens), 0) AS cw "
+                f"FROM {self.FACT_TABLE} "
+                "WHERE session_id = %s AND gen_ai_response_id = ANY(%s) GROUP BY 1",
+                (session_id, ids),
+            )
+            seen = {
+                row["gen_ai_response_id"]: (
+                    int(row["i"]),
+                    int(row["o"]),
+                    int(row["cr"]),
+                    int(row["cw"]),
+                )
+                for row in await cur.fetchall()
+            }
+        except Exception:
+            await cur.execute("ROLLBACK TO SAVEPOINT telemetry_usage_seen")
+            logger.warning("telemetry.fact.usage_seen_failed", session_id=session_id, exc_info=True)
+        else:
+            await cur.execute("RELEASE SAVEPOINT telemetry_usage_seen")
+        dedupe_usage(facts, seen)
+
+    async def _carry_usage_model(self, cur: Any, session_id: str, facts: list[FactEvent]) -> None:
+        """Attribute Codex usage facts to their turn's model (see ``carry_usage_model``).
+
+        Seeds the walk with the session's latest stored model so a turn whose
+        ``turn_context`` landed in an earlier batch still prices at its own model.
+        A failed lookup degrades to in-batch carrying, and pricing then falls back
+        to the session's dominant model; it never blocks the insert.
+        """
+        if not any(f.provider == "codex" and f.event_type == "token_usage" for f in facts):
+            return
+        last: str | None = None
+        await cur.execute("SAVEPOINT telemetry_usage_model")
+        try:
+            await cur.execute(
+                "SELECT COALESCE(gen_ai_response_model, gen_ai_request_model) AS model "
+                f"FROM {self.FACT_TABLE} WHERE session_id = %s "
+                "AND event_type IN ('turn_context', 'session_meta') "
+                "AND COALESCE(gen_ai_response_model, gen_ai_request_model) IS NOT NULL "
+                "ORDER BY occurred_at DESC LIMIT 1",
+                (session_id,),
+            )
+            rows = await cur.fetchall()
+            last = rows[0]["model"] if rows else None
+        except Exception:
+            await cur.execute("ROLLBACK TO SAVEPOINT telemetry_usage_model")
+            logger.warning(
+                "telemetry.fact.usage_model_failed", session_id=session_id, exc_info=True
+            )
+        else:
+            await cur.execute("RELEASE SAVEPOINT telemetry_usage_model")
+        carry_usage_model(facts, last)
+
     async def _insert_fact_events(
         self,
         cur: Any,
@@ -3104,11 +3185,11 @@ class TelemetryEventRepository(BaseRepository):
         a fact row violates those, the whole INSERT raises and the
         caller's catch-all logs it.
         """
-        # 32 columns per row — listed once in the ``columns`` string
+        # 33 columns per row — listed once in the ``columns`` string
         # below and once in the values builder below; both lists must
         # stay aligned. The dataclass attribute order intentionally
         # mirrors this column order for grep-ability.
-        row_placeholder = "(" + ", ".join(["%s"] * 32) + ")"
+        row_placeholder = "(" + ", ".join(["%s"] * 33) + ")"
         placeholders: list[str] = []
         args: list[Any] = []
         for f in facts:
@@ -3147,6 +3228,7 @@ class TelemetryEventRepository(BaseRepository):
                     f.is_sidechain,
                     f.source_event_id,
                     f.speaker,
+                    f.gen_ai_response_id,
                 ]
             )
 
@@ -3159,7 +3241,7 @@ class TelemetryEventRepository(BaseRepository):
             "tool_call_input_hash, skill_name, skill_source, error_type, "
             "file_path, bash_command_class, subagent_type, slash_command, "
             "hook_outcome, denied_reason, parent_event_id, is_sidechain, "
-            "source_event_id, speaker"
+            "source_event_id, speaker, gen_ai_response_id"
         )
         await cur.execute(
             f"INSERT INTO {self.FACT_TABLE} ({columns}) "

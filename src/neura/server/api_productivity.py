@@ -44,6 +44,7 @@ import uuid
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
+from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -57,6 +58,16 @@ from neura.server.api_auth import api_auth_dependency, read_rate_limit_dependenc
 from neura.server.api_telemetry import _is_org_admin, _user_id
 from neura.server.authz import require_admin
 from neura.telemetry import insights as ins
+from neura.telemetry.agent_pricing import cost_by_root
+from neura.telemetry.efficiency import (
+    MIN_USEFUL_SESSIONS,
+    PersonInputs,
+    calibration_gate,
+    calibration_stats,
+    mostly_unpriced,
+    score_person,
+    team_medians,
+)
 from neura.telemetry.insights import INSIGHT_METRICS, PREVENTABLE_THRESHOLD, insight_derived
 from neura.telemetry.productivity import (
     EMPTY_PROMPT_STATS,
@@ -356,6 +367,28 @@ class SummaryPerson(BaseModel):
     user_id: str
     email: str | None = None
     metrics: dict[str, float | None]
+
+
+class AgentCostPerson(BaseModel):
+    """Coding-agent spend for one person, in compute units (USD at list price)."""
+
+    user_id: str
+    email: str | None = None
+    compute_units: float
+    root_sessions: int
+    sessions: int
+    cu_per_root: float | None
+    unpriced_tokens: int
+    #: ``provider:model`` -> compute units.
+    model_mix: dict[str, float]
+
+
+class AgentCostResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    from_: datetime = Field(alias="from", serialization_alias="from")
+    to: datetime
+    people: list[AgentCostPerson]
 
 
 class SummaryResponse(BaseModel):
@@ -878,6 +911,46 @@ async def get_summary(
         freshness=Freshness(computed_through=await repo.computed_through()),
         people=people,
     )
+
+
+@productivity_router.get("/agent-cost", response_model=AgentCostResponse)
+async def get_agent_cost(
+    request: Request,
+    user_ids: str | None = None,
+    from_: FromParam = None,
+    to: datetime | None = None,
+) -> AgentCostResponse:
+    """Coding-agent cost per person, priced per lineage root (project 035, phase 1)."""
+    scope = await _resolve_user_ids(request, user_ids)
+    start, end = _window(from_, to)
+    with _db_errors():
+        rows = await _repo(request).agent_cost_rows(scope, start, end)
+    per_user: dict[str, list] = defaultdict(list)
+    for root in cost_by_root(rows).values():
+        per_user[root.user_id].append(root)
+    users = await _users_by_id(request, list(per_user))
+    people: list[AgentCostPerson] = []
+    for uid in sorted(per_user):
+        roots = per_user[uid]
+        cu = sum(r.compute_units for r in roots)
+        mix: dict[str, float] = defaultdict(float)
+        for r in roots:
+            for k, v in r.by_model.items():
+                mix[k] += v
+        priced = sum(1 for r in roots if r.by_model)
+        people.append(
+            AgentCostPerson(
+                user_id=uid,
+                email=users.get(uid, {}).get("email"),
+                compute_units=round(cu, 4),
+                root_sessions=len(roots),
+                sessions=sum(r.sessions for r in roots),
+                cu_per_root=round(cu / priced, 4) if priced else None,
+                unpriced_tokens=sum(r.unpriced_tokens for r in roots),
+                model_mix={k: round(v, 4) for k, v in sorted(mix.items())},
+            )
+        )
+    return AgentCostResponse(from_=start, to=end, people=people)
 
 
 # ---------------------------------------------------------------------------
@@ -1562,6 +1635,374 @@ async def put_github_identity(request: Request, body: GithubIdentityUpdate) -> G
         email=users.get(body.user_id, {}).get("email"),
         github_login=logins.get(body.user_id),
         source="override" if login else ("linked" if body.user_id in logins else None),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Effort calibration (project 035, phase 2)
+# ---------------------------------------------------------------------------
+
+#: Above this, a self-report is a typo, not an estimate (matches the DB CHECK).
+MAX_SELF_REPORTED_HOURS = 400.0
+
+
+class CalibrationReport(BaseModel):
+    root_session_id: uuid.UUID
+    hours: float = Field(ge=0, le=MAX_SELF_REPORTED_HOURS, allow_inf_nan=False)
+    note: str | None = Field(None, max_length=500)
+
+
+class CalibrationEntry(BaseModel):
+    root_session_id: str
+    user_id: str
+    self_reported_hours: float
+    note: str | None = None
+    reported_at: datetime
+
+
+class CalibrationCandidate(BaseModel):
+    """A family to self-report on.
+
+    The digest's estimate is left out so it can't anchor the answer.
+    """
+
+    root_session_id: str
+    title: str
+    tool: str
+    repo_name: str | None = None
+    family_started_at: datetime | None = None
+    family_last_activity_at: datetime | None = None
+
+
+class CalibrationBucketOut(BaseModel):
+    complexity: str
+    n: int
+    mae_hours: float | None
+    bias_hours: float | None
+    median_ratio: float | None
+
+
+class CalibrationPair(BaseModel):
+    root_session_id: str
+    user_id: str
+    title: str | None = None
+    complexity: str | None = None
+    self_reported_hours: float
+    estimated_hours: float | None = None
+    prompt_version: str | None = None
+    reported_at: datetime
+
+
+class CalibrationResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    from_: datetime = Field(alias="from", serialization_alias="from")
+    to: datetime
+    buckets: list[CalibrationBucketOut]
+    pairs: list[CalibrationPair]
+
+
+@productivity_router.post("/calibration", response_model=CalibrationEntry)
+async def post_calibration(request: Request, body: CalibrationReport) -> CalibrationEntry:
+    """Record how long the caller says a family's work would take without an agent.
+
+    Only the family's owner can report on it, admins included: a self-report
+    from anyone else isn't calibration. Write-once (409 on a repeat).
+    """
+    me = _user_id(request)
+    repo = _repo(request)
+    root = str(body.root_session_id)
+    with _db_errors():
+        owner = await repo.family_owner(root)
+        if owner is None:
+            raise HTTPException(404, "Not a session family root")
+        if owner != me:
+            raise HTTPException(403, "Only the family's owner can report its effort")
+        row = await repo.insert_calibration(root, me, float(body.hours), body.note)
+    if row is None:
+        raise HTTPException(409, "This family already has a self-report; reports are write-once")
+    return CalibrationEntry(**row)
+
+
+@productivity_router.get("/calibration/candidates", response_model=list[CalibrationCandidate])
+async def get_calibration_candidates(
+    request: Request, limit: int = Query(10, ge=1, le=50)
+) -> list[CalibrationCandidate]:
+    with _db_errors():
+        rows = await _repo(request).calibration_candidates(_user_id(request), limit)
+    return [CalibrationCandidate(**r) for r in rows]
+
+
+@productivity_router.get("/calibration", response_model=CalibrationResponse)
+async def get_calibration(
+    request: Request,
+    user_ids: str | None = None,
+    from_: FromParam = None,
+    to: datetime | None = None,
+) -> CalibrationResponse:
+    """Digest estimate vs self-report error, per complexity bucket, for the scope."""
+    scope = await _resolve_user_ids(request, user_ids)
+    start, end = _window(from_, to, max_span=MAX_WINDOW)
+    with _db_errors():
+        rows = await _repo(request).calibration_pairs(scope, start, end)
+    return CalibrationResponse(
+        from_=start,
+        to=end,
+        buckets=[CalibrationBucketOut(**asdict(b)) for b in calibration_stats(rows)],
+        pairs=[
+            CalibrationPair(
+                root_session_id=r["root_session_id"],
+                user_id=r["user_id"],
+                title=r.get("title"),
+                complexity=r.get("complexity"),
+                self_reported_hours=float(r["self_reported_hours"]),
+                estimated_hours=r.get("human_equiv_hours"),
+                prompt_version=r.get("prompt_version"),
+                reported_at=r["reported_at"],
+            )
+            for r in rows
+        ],
+    )
+
+
+# ---------------------------------------------------------------------------
+# Efficiency score (project 035, phase 3)
+# ---------------------------------------------------------------------------
+
+SCORE_WINDOW = timedelta(days=30)
+CALIBRATION_WINDOW = timedelta(days=90)
+#: Digest prompt version that first carries effort fields.
+EFFORT_PROMPT_VERSION = 3
+#: A team distribution is only shown over at least this many scored people.
+MIN_DISTRIBUTION_PEOPLE = 5
+SCORE_BANDS = ((0, 20), (20, 40), (40, 60), (60, 80), (80, 101))
+
+
+class GateOut(BaseModel):
+    passed: bool
+    pairs: int
+    people: int
+    bias_share: float | None
+    median_ratio: float | None
+    median_abs_error: float | None = None
+    reasons: list[str]
+
+
+class EfficiencyPerson(BaseModel):
+    user_id: str
+    email: str | None = None
+    #: ``scored`` | ``unknown`` (under the useful-session minimum) | ``calibrating``
+    #: (the gate is closed, so no score is shown yet).
+    grade: str
+    score: float | None
+    efficiency: float | None
+    volume: float | None
+    useful_hours_per_cu: float | None
+    useful_hours_per_day: float | None
+    root_sessions: int
+    useful_sessions: int
+    #: Estimated hours; null while scores are hidden (calibrating).
+    useful_hours: float | None
+    compute_units: float
+    active_days: int
+    merged_prs: int
+    merged_prs_per_day: float | None
+    cu_per_merged_pr: float | None
+    stuck_loop_rate: float | None
+    unpriced_tokens: int
+    model_mix: dict[str, float]
+
+
+class EfficiencyTeam(BaseModel):
+    people_scored: int
+    median_hours_per_cu: float | None
+    median_hours_per_day: float | None
+    #: Count of scored people per band, ``"0-20"`` ... ``"80-100"``. Withheld (null)
+    #: under :data:`MIN_DISTRIBUTION_PEOPLE` so no individual is identifiable.
+    distribution: dict[str, int] | None
+
+
+class EfficiencyResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    from_: datetime = Field(alias="from", serialization_alias="from")
+    to: datetime
+    min_useful_sessions: int
+    gate: GateOut
+    preview: bool
+    github_available: bool
+    team: EfficiencyTeam
+    people: list[EfficiencyPerson]
+
+
+def _version(value: Any) -> int:
+    try:
+        return int(str(value))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _priced_share(root: Any) -> float:
+    """Share of a root's tokens that have a list price; 0 when it has no usage at all."""
+    if root is None:
+        return 0.0
+    total = root.priced_tokens + root.unpriced_tokens
+    return root.priced_tokens / total if total > 0 else 0.0
+
+
+def _per(numerator: float, denominator: float, digits: int = 4) -> float | None:
+    return round(numerator / denominator, digits) if denominator > 0 else None
+
+
+@productivity_router.get("/efficiency", response_model=EfficiencyResponse)
+async def get_efficiency(
+    request: Request,
+    user_ids: str | None = None,
+    to: datetime | None = None,
+    preview: bool = False,
+) -> EfficiencyResponse:
+    """The efficiency score over the 30 days ending at ``to``.
+
+    Team medians are computed org-wide, whatever the scope, so a person's score
+    means the same thing whoever asks. Only the scoped people are returned.
+    Until the calibration gate passes, scores are withheld (``grade =
+    calibrating``) and supporting metrics are still shown. Admins can pass
+    ``preview=true`` to see scores before then.
+    """
+    scope = await _resolve_user_ids(request, user_ids)
+    if preview:
+        if not await _is_org_admin(request):
+            raise HTTPException(403, "preview requires an admin role")
+        # Uncalibrated scores are a privileged read: keep an audit trail of every one.
+        log.info(
+            "productivity.efficiency_preview",
+            admin_user_id=_user_id(request),
+            scope="all" if scope is None else sorted(scope),
+            to=to.isoformat() if to else None,
+        )
+    end = _aware(to) if to else datetime.now(UTC)
+    start = end - SCORE_WINDOW
+    repo = _repo(request)
+    with _db_errors():
+        cost_rows = await repo.agent_cost_rows(None, start, end)
+        signals = await repo.root_signals(None, start, end)
+        days = await repo.active_days(None, start, end)
+        gate = calibration_gate(await repo.calibration_pairs(None, end - CALIBRATION_WINDOW, end))
+
+    merged: set[str] = set()
+    gh = _gh_repo(request)
+    gh_ok = gh is not None
+    keys = sorted({k.lower() for r in signals for k in (r.get("prs") or [])})
+    if gh is not None and keys:
+        try:
+            merged = await gh.merged_pr_keys(keys)
+        except Exception:
+            gh_ok = False
+            log.warning("productivity.efficiency_github_failed", exc_info=True)
+
+    costs = cost_by_root(cost_rows)
+    people: dict[str, PersonInputs] = {}
+    mix: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
+    merged_by_user: dict[str, set[str]] = defaultdict(set)
+
+    def person(uid: str) -> PersonInputs:
+        if uid not in people:
+            people[uid] = PersonInputs(user_id=uid, active_days=days.get(uid, 0))
+        return people[uid]
+
+    for root in costs.values():
+        p = person(root.user_id)
+        p.compute_units += root.compute_units
+        p.unpriced_tokens += root.unpriced_tokens
+        p.priced_tokens += root.priced_tokens
+        for k, v in root.by_model.items():
+            mix[root.user_id][k] += v
+    for row in signals:
+        p = person(row["user_id"])
+        p.root_sessions += 1
+        root_merged = {k.lower() for k in (row.get("prs") or [])} & merged
+        merged_by_user[p.user_id] |= root_merged
+        useful = bool(root_merged) or row.get("useful_work") is True
+        if useful:
+            p.useful_sessions += 1
+            hours = row.get("human_equiv_hours")
+            if _version(row.get("prompt_version")) >= EFFORT_PROMPT_VERSION and isinstance(
+                hours, int | float
+            ):
+                # Hours count only in proportion to the root's priced tokens: hours on
+                # unpriced (or unmeasured) usage against zero CU would read as free work.
+                p.useful_hours += float(hours) * _priced_share(costs.get(row["root_id"]))
+        if row.get("stuck") or row.get("dead_ends"):
+            p.stuck_roots += 1
+    for uid, prs in merged_by_user.items():
+        person(uid).merged_prs = len(prs)
+
+    medians = team_medians(people.values())
+    # Below MIN_DISTRIBUTION_PEOPLE gradeable people a median is close to one
+    # colleague's own figure (with 2 people it IS the mean of theirs), so the team
+    # aggregates are withheld entirely.
+    team_visible = medians.people >= MIN_DISTRIBUTION_PEOPLE
+    scores = {uid: score_person(p, medians) for uid, p in people.items()}
+    show_scores = gate.passed or preview
+    scored = [s.score for s in scores.values() if s.score is not None]
+    distribution = None
+    if show_scores and team_visible and len(scored) >= MIN_DISTRIBUTION_PEOPLE:
+        distribution = {
+            f"{lo}-{min(hi, 100)}": sum(1 for x in scored if lo <= x < hi) for lo, hi in SCORE_BANDS
+        }
+
+    wanted = sorted(people) if scope is None else [u for u in scope if u in people]
+    users = await _users_by_id(request, wanted)
+    out: list[EfficiencyPerson] = []
+    for uid in wanted:
+        sc, p = scores[uid], people[uid]
+        grade = sc.grade if show_scores or sc.grade == "unknown" else "calibrating"
+        if mostly_unpriced(p):
+            grade = "unknown"
+        visible = show_scores and sc.grade == "scored"
+        out.append(
+            EfficiencyPerson(
+                user_id=uid,
+                email=users.get(uid, {}).get("email"),
+                grade=grade,
+                score=sc.score if visible else None,
+                efficiency=sc.efficiency if visible else None,
+                volume=sc.volume if visible else None,
+                # The hour figures are digest estimates. While scores are hidden they
+                # stay hidden too, so they can't anchor the self-reports that calibrate them.
+                useful_hours_per_cu=sc.hours_per_cu if show_scores else None,
+                useful_hours_per_day=sc.hours_per_day if show_scores else None,
+                root_sessions=p.root_sessions,
+                useful_sessions=p.useful_sessions,
+                useful_hours=round(p.useful_hours, 2) if show_scores else None,
+                compute_units=round(p.compute_units, 4),
+                active_days=p.active_days,
+                merged_prs=p.merged_prs,
+                merged_prs_per_day=_per(p.merged_prs, p.active_days, 3),
+                cu_per_merged_pr=_per(p.compute_units, p.merged_prs),
+                stuck_loop_rate=_per(p.stuck_roots, p.root_sessions, 3),
+                unpriced_tokens=p.unpriced_tokens,
+                model_mix={k: round(v, 4) for k, v in sorted(mix[uid].items())},
+            )
+        )
+    return EfficiencyResponse(
+        from_=start,
+        to=end,
+        min_useful_sessions=MIN_USEFUL_SESSIONS,
+        gate=GateOut(**{**asdict(gate), "reasons": list(gate.reasons)}),
+        preview=preview,
+        github_available=gh_ok,
+        team=EfficiencyTeam(
+            people_scored=len(scored) if show_scores and team_visible else 0,
+            median_hours_per_cu=None
+            if not (team_visible and show_scores) or medians.hours_per_cu is None
+            else round(medians.hours_per_cu, 4),
+            median_hours_per_day=None
+            if not (team_visible and show_scores) or medians.hours_per_day is None
+            else round(medians.hours_per_day, 4),
+            distribution=distribution,
+        ),
+        people=out,
     )
 
 

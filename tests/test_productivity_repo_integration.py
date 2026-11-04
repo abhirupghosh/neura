@@ -207,3 +207,182 @@ async def test_session_breakdown_counts_only_activity_inside_the_window(repo):
 async def test_reads_run_under_a_statement_timeout(repo):
     (row,) = await repo._execute("SHOW statement_timeout")
     assert row["statement_timeout"] not in ("0", "0ms")
+
+
+# ---------------------------------------------------------------- project 035
+
+
+async def _root(
+    c,
+    user: str,
+    *,
+    parent: str | None = None,
+    model: str = "claude-opus-4-8",
+    tokens: int = 1_000_000,
+    at: datetime = T0,
+) -> str:
+    sid = await c.fetchval(
+        "INSERT INTO telemetry_sessions (user_id, tool, external_session_id, started_at, "
+        "lineage_root_id) VALUES ($1, 'claude', $2, $3, $4::uuid) RETURNING id::text",
+        user,
+        f"ext-{uuid.uuid4()}",
+        at,
+        parent,
+    )
+    await c.execute(
+        "INSERT INTO telemetry_fact_sessions (session_id, user_id, provider, started_at, "
+        "dominant_model, total_input_tokens, total_cache_read_tokens) "
+        "VALUES ($1::uuid, $2, 'claude', $3, $4, $5, $6)",
+        sid,
+        user,
+        at,
+        model,
+        tokens,
+        tokens,
+    )
+    await _usage_event(c, sid, user, model, tokens, at=at)
+    return sid
+
+
+async def _usage_event(c, sid, user, model, tokens, *, at=T0, provider="claude") -> None:
+    """One priced usage fact. ``model=None`` mimics a Codex ``token_usage`` line."""
+    seq = await c.fetchval(
+        "SELECT COALESCE(max(seq), -1) + 1 FROM telemetry_events WHERE session_id = $1::uuid", sid
+    )
+    event_id = await c.fetchval(
+        "INSERT INTO telemetry_events (session_id, seq, idempotency_key, type, payload, "
+        "occurred_at) VALUES ($1::uuid, $2, $3, 'assistant_message', '{}'::jsonb, $4) "
+        "RETURNING id::text",
+        sid,
+        seq,
+        str(uuid.uuid4()),
+        at,
+    )
+    await c.execute(
+        "INSERT INTO telemetry_fact_events (session_id, user_id, occurred_at, event_type, "
+        "provider, source_event_id, gen_ai_response_model, input_tokens, cache_read_tokens) "
+        "VALUES ($1::uuid, $2, $3, 'assistant_message', $4, $5::uuid, $6, $7, $8)",
+        sid,
+        user,
+        at,
+        provider,
+        event_id,
+        model,
+        tokens,
+        tokens,
+    )
+
+
+async def _digest(c, root: str, user: str, *, hours: float | None, useful: bool = True) -> None:
+    await c.execute(
+        "INSERT INTO telemetry_session_digests (family_root_session_id, user_id, tool, title, "
+        "model, prompt_version, redaction_version, useful_work, complexity, human_equiv_hours, "
+        "family_last_activity_at) VALUES ($1::uuid, $2, 'claude', 'Fix it', 'm', '3', 'r', "
+        "$3, 'medium', $4, $5)",
+        root,
+        user,
+        useful,
+        hours,
+        T0,
+    )
+
+
+async def test_agent_cost_rows_group_children_under_their_root(repo):
+    async with repo._db.pool.acquire() as c:
+        root = await _root(c, "u1")
+        # A child started after the window still counts: the family is selected by
+        # when its ROOT started, the same rule the hours use.
+        child = await _root(
+            c, "u1", parent=root, model="claude-haiku-4-5", tokens=10, at=T0 + timedelta(days=5)
+        )
+        # Per-event pricing: a second model inside the root session, and an event
+        # with no model that falls back to the session's dominant model.
+        await _usage_event(c, root, "u1", "claude-sonnet-4-6", 7)
+        await _usage_event(c, child, "u1", None, 3)
+        await _root(c, "u2")
+    rows = await repo.agent_cost_rows(["u1"], T0 - timedelta(days=1), T0 + timedelta(days=1))
+    assert {(r["root_id"], r["model"], r["sessions"], r["input_tokens"]) for r in rows} == {
+        (root, "claude-opus-4-8", 2, 1_000_000),
+        (root, "claude-sonnet-4-6", 2, 7),
+        (root, "claude-haiku-4-5", 2, 13),
+    }
+    assert all(r["cache_read_tokens"] is not None for r in rows)
+
+
+async def test_calibration_round_trip_and_candidates(repo):
+    async with repo._db.pool.acquire() as c:
+        root = await _root(c, "u1")
+        child = await _root(c, "u1", parent=root)
+        other = await _root(c, "u1")
+        await _digest(c, root, "u1", hours=6.0)
+        await _digest(c, other, "u1", hours=2.0)
+    assert await repo.family_owner(root) == "u1"
+    assert await repo.family_owner(child) is None  # not a family root
+    assert {r["root_session_id"] for r in await repo.calibration_candidates("u1", 10)} == {
+        root,
+        other,
+    }
+    first = await repo.insert_calibration(root, "u1", 4.0, None)
+    again = await repo.insert_calibration(root, "u1", 9.0, "re-thought")
+    assert first["root_session_id"] == root and again is None  # write-once
+    assert await repo.has_calibration(root) and not await repo.has_calibration(other)
+    assert [r["root_session_id"] for r in await repo.calibration_candidates("u1", 10)] == [other]
+    now = datetime.now(UTC)
+    (pair,) = await repo.calibration_pairs(
+        ["u1"], now - timedelta(hours=1), now + timedelta(hours=1)
+    )
+    assert (pair["self_reported_hours"], pair["human_equiv_hours"], pair["complexity"]) == (
+        4.0,
+        6.0,
+        "medium",
+    )
+
+
+async def test_root_signals_fold_family_prs_digest_and_loops(repo):
+    async with repo._db.pool.acquire() as c:
+        root = await _root(c, "u1")
+        child = await _root(c, "u1", parent=root)
+        await c.execute(
+            "UPDATE telemetry_fact_sessions SET stuck_loop_detected = true "
+            "WHERE session_id = $1::uuid",
+            child,
+        )
+        await _digest(c, root, "u1", hours=6.0)
+        for sid, number, confidence in ((root, 7, "high"), (child, 8, "medium"), (child, 9, "low")):
+            await c.execute(
+                "INSERT INTO telemetry_session_prs (session_id, repo_owner, repo_name, pr_number, "
+                "source, confidence, first_seen_at) VALUES ($1::uuid, 'abhirupghosh', 'neura', $2, "
+                "'branch', $3, $4)",
+                sid,
+                number,
+                confidence,
+                T0,
+            )
+        lone = await _root(c, "u1")
+    rows = await repo.root_signals(["u1"], T0 - timedelta(days=1), T0 + timedelta(days=1))
+    by_root = {r["root_id"]: r for r in rows}
+    assert set(by_root) == {root, lone}
+    fam = by_root[root]
+    assert (fam["useful_work"], fam["human_equiv_hours"], fam["prompt_version"]) == (True, 6.0, "3")
+    assert fam["stuck"] is True and fam["dead_ends"] is False
+    assert sorted(fam["prs"]) == ["abhirupghosh/neura#7", "abhirupghosh/neura#8"]  # low dropped
+    assert by_root[lone]["prs"] is None and by_root[lone]["useful_work"] is None
+
+
+async def test_active_days_count_engaged_utc_days(repo):
+    async with repo._db.pool.acquire() as c:
+        # The fixture's TRUNCATE doesn't reach this table.
+        await c.execute("DELETE FROM telemetry_productivity_hourly WHERE user_id = 'u1'")
+        for hour, minutes in (
+            (T0, 5),
+            (T0 + timedelta(hours=3), 9),
+            (T0 + timedelta(days=1), 0),
+            (T0 + timedelta(days=2), 1),
+        ):
+            await c.execute(
+                "INSERT INTO telemetry_productivity_hourly (user_id, hour, engaged_minutes) "
+                "VALUES ('u1', $1, $2)",
+                hour,
+                minutes,
+            )
+    assert await repo.active_days(["u1"], T0, T0 + timedelta(days=3)) == {"u1": 2}

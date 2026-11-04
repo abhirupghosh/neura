@@ -152,6 +152,11 @@ class FactEvent:
     gen_ai_operation_name: str | None = None
     gen_ai_request_model: str | None = None
     gen_ai_response_model: str | None = None
+    #: Identity of the usage record, for de-duplication (project 035). Claude:
+    #: ``message.id`` (Claude Code repeats one reply's usage on every content-block
+    #: line). Codex: ``codex-total:<cumulative total_tokens>`` (a repeated
+    #: ``token_count`` carries the same cumulative total). See :func:`dedupe_usage`.
+    gen_ai_response_id: str | None = None
     # ----- tokens -----
     input_tokens: int | None = None
     output_tokens: int | None = None
@@ -359,6 +364,9 @@ def _extract_claude_assistant(
         fact.gen_ai_request_model = model
         fact.gen_ai_response_model = model
     fact.gen_ai_operation_name = "chat"
+    message_id = message.get("id")
+    if isinstance(message_id, str) and message_id:
+        fact.gen_ai_response_id = message_id
 
     usage = message.get("usage")
     if isinstance(usage, dict):
@@ -510,10 +518,17 @@ def _extract_codex(
     elif event_type == "tool_result":
         _extract_codex_tool_result(inner, fact)
     elif event_type == "assistant_message":
-        # Codex assistant messages don't carry token usage in MVP
-        # payloads (see PR body — only inside stringified tool output).
-        # Mark the operation; tokens stay null.
+        # Codex assistant messages carry no usage; it arrives on the
+        # ``token_usage`` events below.
         pass
+    elif event_type == "token_usage":
+        _extract_codex_token_usage(inner, fact)
+    elif event_type in ("turn_context", "session_meta"):
+        # The model is named here, never on the usage events; a model on
+        # these facts is what lets the session's dominant model resolve.
+        model = inner.get("model")
+        if isinstance(model, str) and model:
+            fact.gen_ai_request_model = model
     elif event_type == "user_message":
         text = _codex_message_text(inner)
         if text:
@@ -531,6 +546,33 @@ def _extract_codex(
             fact.subagent_type = sub_type
     elif event_type == "agent_question":
         fact.gen_ai_operation_name = "assistant.question"
+
+
+def _extract_codex_token_usage(inner: dict[str, Any], fact: FactEvent) -> None:
+    """Per-turn usage from an ``event_msg`` / ``token_count`` line.
+
+    ``last_token_usage`` is the turn's delta; ``total_token_usage`` is the
+    running total, used only as the dedupe identity (Codex re-emits the same
+    ``token_count`` after rate-limit updates). ``input_tokens`` *includes*
+    ``cached_input_tokens`` (OpenAI semantics) and is stored as reported;
+    pricing subtracts the cached part (:mod:`neura.telemetry.agent_pricing`).
+    A ``token_count`` with ``info: null`` (rate limits only) carries no usage.
+    """
+    info = inner.get("info")
+    if not isinstance(info, dict):
+        return
+    last = info.get("last_token_usage")
+    if not isinstance(last, dict):
+        return
+    fact.input_tokens = _safe_int(last.get("input_tokens"))
+    fact.output_tokens = _safe_int(last.get("output_tokens"))
+    fact.cache_read_tokens = _safe_int(last.get("cached_input_tokens"))
+    fact.cache_create_tokens = _safe_int(last.get("cache_write_input_tokens"))
+    total = info.get("total_token_usage")
+    if isinstance(total, dict):
+        cumulative = _safe_int(total.get("total_tokens"))
+        if cumulative is not None:
+            fact.gen_ai_response_id = f"codex-total:{cumulative}"
 
 
 def _extract_codex_tool_call(
@@ -871,3 +913,78 @@ def _fallback_canonical(name: str) -> str:
     if name.startswith("mcp__"):
         return "mcp_call"
     return "other"
+
+
+# ---------------------------------------------------------------------------
+# Usage de-duplication
+# ---------------------------------------------------------------------------
+
+
+#: Token columns, in the order :func:`dedupe_usage` tracks them.
+USAGE_FIELDS = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_create_tokens")
+type UsageSeen = dict[str, tuple[int, int, int, int]]
+
+
+def dedupe_usage(facts: list[FactEvent], seen: UsageSeen) -> int:
+    """Count each usage record at its per-field maximum; returns facts reduced.
+
+    Claude Code writes one transcript line per content block of a reply and
+    repeats the reply's ``usage`` on each. Input and cache counts repeat
+    exactly, but ``output_tokens`` grows across the lines (8, then 278), so
+    neither "keep the first line" nor "sum every line" is right. Facts are
+    walked in ``occurred_at`` order. ``seen`` maps a usage record's
+    :attr:`FactEvent.gen_ai_response_id` to the per-field maximum already
+    counted for the session. A repeat keeps only its increase over that
+    maximum (``None`` where there is none), so summing every fact for the
+    session gives the per-field maximum per reply, across upload batches.
+    ``seen`` is updated in place.
+    """
+    reduced = 0
+    for fact in sorted(facts, key=lambda f: f.occurred_at):
+        rid = fact.gen_ai_response_id
+        if rid is None:
+            continue
+        values = tuple(int(getattr(fact, f) or 0) for f in USAGE_FIELDS)
+        prior = seen.get(rid)
+        if prior is None:
+            seen[rid] = values  # type: ignore[assignment]
+            continue
+        changed = False
+        for name, now, before in zip(USAGE_FIELDS, values, prior, strict=True):
+            delta = now - before
+            new = delta if delta > 0 else None
+            if new != getattr(fact, name):
+                changed = True
+            setattr(fact, name, new)
+        reduced += changed
+        seen[rid] = tuple(max(a, b) for a, b in zip(values, prior, strict=True))  # type: ignore[assignment]
+    return reduced
+
+
+#: Codex event types that name the model the following usage was produced by.
+_CODEX_MODEL_EVENTS = ("turn_context", "session_meta")
+
+
+def carry_usage_model(facts: list[FactEvent], last_model: str | None) -> str | None:
+    """Give Codex usage facts the model of the turn they belong to; returns the last model.
+
+    Codex reports usage on ``token_usage`` lines that name no model; the model is
+    on the preceding ``turn_context`` (or ``session_meta``). Facts are walked in
+    ``occurred_at`` order, and each usage fact without a model takes the latest
+    model seen so far, starting from ``last_model`` (the session's latest stored
+    one, for a turn split across upload batches). Other providers are untouched.
+    """
+    for fact in sorted(facts, key=lambda f: f.occurred_at):
+        if fact.provider != "codex":
+            continue
+        model = fact.gen_ai_response_model or fact.gen_ai_request_model
+        if fact.event_type in _CODEX_MODEL_EVENTS and model:
+            last_model = model
+        elif (
+            fact.event_type == "token_usage"
+            and model is None
+            and last_model is not None
+            and any(getattr(fact, f) is not None for f in USAGE_FIELDS)
+        ):
+            fact.gen_ai_request_model = last_model
+    return last_model

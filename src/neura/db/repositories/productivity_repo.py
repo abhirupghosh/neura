@@ -101,6 +101,26 @@ def _pct(col: str, q: float) -> str:
     )
 
 
+def _family_window(
+    user_ids: Sequence[str] | None, start: datetime, end: datetime
+) -> tuple[str, list[Any]]:
+    """``(root, session_id, user_id)`` for every session of a family whose ROOT started
+    in the window (project 035). Cost and hours both select families this way, so a
+    family's digest hours and its compute units always cover the same sessions.
+    """
+    where: list[str] = []
+    args: list[Any] = []
+    _scope(where, args, user_ids, "r.user_id")
+    _window(where, args, "r.started_at", start, end)
+    return (
+        "SELECT r.id AS root, s.id AS session_id, r.user_id "
+        "FROM telemetry_sessions r JOIN telemetry_sessions s "
+        "ON COALESCE(s.lineage_root_id, s.id) = r.id "
+        f"{_where(where + ['COALESCE(r.lineage_root_id, r.id) = r.id'])}",
+        args,
+    )
+
+
 def _where(where: list[str]) -> str:
     return f"WHERE {' AND '.join(where)} " if where else ""
 
@@ -421,6 +441,159 @@ class ProductivityRepository(_TimeoutMixin, BaseRepository):
             tuple(args),
         )
 
+    # ------------------------------------------------------------------ agent cost (035)
+
+    async def agent_cost_rows(
+        self, user_ids: Sequence[str] | None, start: datetime, end: datetime
+    ) -> list[dict[str, Any]]:
+        """Token totals per ``(lineage root, user, provider, model)``, from the fact events.
+
+        Each usage event is priced at its own model, so a session that hands work
+        to a cheaper subagent model is not priced at its dominant one. An event
+        that names no model (Codex usage arrives on ``token_usage`` lines; the
+        model is on ``turn_context``) falls back to its session's dominant model.
+        Families are selected by when their root session started (see
+        :func:`_family_window`), and every session in a selected family counts.
+        ``sessions`` is the family's session count, repeated on each of its rows.
+        Priced in Python by :mod:`neura.telemetry.agent_pricing`, so a price
+        change never needs a backfill.
+        """
+        fam_sql, args = _family_window(user_ids, start, end)
+        return await self._execute(
+            f"WITH fam AS ({fam_sql}), "
+            "sizes AS (SELECT root, count(*) AS sessions FROM fam GROUP BY root) "
+            "SELECT fam.root::text AS root_id, fam.user_id, e.provider, "
+            "COALESCE(e.gen_ai_response_model, e.gen_ai_request_model, fs.dominant_model) "
+            "AS model, "
+            "max(sizes.sessions) AS sessions, "
+            "sum(e.input_tokens) AS input_tokens, sum(e.output_tokens) AS output_tokens, "
+            "sum(e.cache_read_tokens) AS cache_read_tokens, "
+            "sum(e.cache_create_tokens) AS cache_create_tokens "
+            "FROM fam JOIN sizes ON sizes.root = fam.root "
+            "JOIN telemetry_fact_events e ON e.session_id = fam.session_id "
+            "LEFT JOIN telemetry_fact_sessions fs ON fs.session_id = fam.session_id "
+            "WHERE e.input_tokens IS NOT NULL OR e.output_tokens IS NOT NULL "
+            "OR e.cache_read_tokens IS NOT NULL OR e.cache_create_tokens IS NOT NULL "
+            "GROUP BY 1, 2, 3, 4 ORDER BY 1",
+            tuple(args),
+        )
+
+    # ------------------------------------------------------------------ calibration (035)
+
+    async def family_owner(self, root_id: str) -> str | None:
+        """Owner of ``root_id`` when it is a family root, else ``None``."""
+        rows = await self._execute(
+            "SELECT user_id FROM telemetry_sessions "
+            "WHERE id = %s::uuid AND COALESCE(lineage_root_id, id) = id",
+            (root_id,),
+        )
+        return rows[0]["user_id"] if rows else None
+
+    async def insert_calibration(
+        self, root_id: str, user_id: str, hours: float, note: str | None
+    ) -> dict[str, Any] | None:
+        """Record a self-report, write-once: ``None`` if the family already has one.
+
+        A self-report is calibration ground truth, and seeing the digest's
+        estimate after answering must not let anyone revise toward it.
+        """
+        rows = await self._execute(
+            "INSERT INTO telemetry_effort_calibration "
+            "(family_root_session_id, user_id, self_reported_hours, note) "
+            "VALUES (%s::uuid, %s, %s, %s) "
+            "ON CONFLICT (family_root_session_id) DO NOTHING "
+            "RETURNING family_root_session_id::text AS root_session_id, user_id, "
+            "self_reported_hours, note, reported_at",
+            (root_id, user_id, hours, note),
+        )
+        return rows[0] if rows else None
+
+    async def has_calibration(self, root_id: str) -> bool:
+        rows = await self._execute(
+            "SELECT 1 FROM telemetry_effort_calibration WHERE family_root_session_id = %s::uuid",
+            (root_id,),
+        )
+        return bool(rows)
+
+    async def calibration_pairs(
+        self, user_ids: Sequence[str] | None, start: datetime, end: datetime
+    ) -> list[dict[str, Any]]:
+        """Self-reports in the window with the digest's estimate beside them."""
+        where: list[str] = []
+        args: list[Any] = []
+        _scope(where, args, user_ids, "c.user_id")
+        _window(where, args, "c.reported_at", start, end)
+        return await self._execute(
+            "SELECT c.family_root_session_id::text AS root_session_id, c.user_id, "
+            "c.self_reported_hours, c.reported_at, d.title, d.complexity, "
+            "d.human_equiv_hours, d.useful_work, d.prompt_version "
+            "FROM telemetry_effort_calibration c "
+            "LEFT JOIN telemetry_session_digests d "
+            "ON d.family_root_session_id = c.family_root_session_id "
+            f"{_where(where)}ORDER BY c.reported_at DESC",
+            tuple(args),
+        )
+
+    async def calibration_candidates(self, user_id: str, limit: int) -> list[dict[str, Any]]:
+        """The user's recent useful families with a v3+ digest and no self-report yet.
+
+        Returns titles only. The digest's estimate is left out on purpose so it
+        can't anchor the engineer's answer.
+        """
+        return await self._execute(
+            "SELECT d.family_root_session_id::text AS root_session_id, d.title, d.tool, "
+            "d.repo_name, d.family_started_at, d.family_last_activity_at "
+            "FROM telemetry_session_digests d "
+            "LEFT JOIN telemetry_effort_calibration c "
+            "ON c.family_root_session_id = d.family_root_session_id "
+            "WHERE d.user_id = %s AND c.family_root_session_id IS NULL "
+            "AND d.useful_work IS TRUE AND d.human_equiv_hours IS NOT NULL "
+            "ORDER BY d.family_last_activity_at DESC NULLS LAST LIMIT %s",
+            (user_id, limit),
+        )
+
+    # ------------------------------------------------------------------ efficiency score (035)
+
+    async def root_signals(
+        self, user_ids: Sequence[str] | None, start: datetime, end: datetime
+    ) -> list[dict[str, Any]]:
+        """Per lineage root with a session started in the window: the digest's
+        effort verdict, whether any session stuck in a loop, dead ends, and the
+        PRs linked with ``high`` / ``medium`` confidence (as ``owner/name#n``).
+        """
+        fam_sql, args = _family_window(user_ids, start, end)
+        return await self._execute(
+            f"WITH fam AS ({fam_sql}"
+            ") SELECT fam.root::text AS root_id, min(fam.user_id) AS user_id, "
+            "bool_or(fs.stuck_loop_detected) AS stuck, "
+            "bool_or(d.useful_work) AS useful_work, max(d.human_equiv_hours) AS human_equiv_hours, "
+            "max(d.prompt_version) AS prompt_version, "
+            "bool_or(jsonb_array_length(d.dead_ends) > 0) AS dead_ends, "
+            "array_agg(DISTINCT p.repo_owner || '/' || p.repo_name || '#' || p.pr_number) "
+            "FILTER (WHERE p.pr_number IS NOT NULL) AS prs "
+            "FROM fam LEFT JOIN telemetry_fact_sessions fs ON fs.session_id = fam.session_id "
+            "LEFT JOIN telemetry_session_digests d ON d.family_root_session_id = fam.root "
+            "LEFT JOIN telemetry_session_prs p ON p.session_id = fam.session_id "
+            "AND p.confidence IN ('high', 'medium') "
+            "GROUP BY fam.root",
+            tuple(args),
+        )
+
+    async def active_days(
+        self, user_ids: Sequence[str] | None, start: datetime, end: datetime
+    ) -> dict[str, int]:
+        """``user_id -> UTC days with any engaged minute`` in the window."""
+        where = ["engaged_minutes > 0"]
+        args: list[Any] = []
+        _scope(where, args, user_ids, "user_id")
+        _window(where, args, "hour", start, end)
+        rows = await self._execute(
+            "SELECT user_id, count(DISTINCT (hour AT TIME ZONE 'UTC')::date) AS days "
+            f"FROM telemetry_productivity_hourly {_where(where)}GROUP BY user_id",
+            tuple(args),
+        )
+        return {r["user_id"]: int(r["days"]) for r in rows}
+
     # ------------------------------------------------------------------ insights (033)
 
     async def insight_prompt_rows(
@@ -721,6 +894,24 @@ class ProductivityGithubRepository(_TimeoutMixin, BaseRepository):
         return await self._execute(
             f"SELECT id, email, name FROM users {_where(where)}ORDER BY email", tuple(args)
         )
+
+    async def merged_pr_keys(self, keys: Sequence[str]) -> set[str]:
+        """The subset of ``owner/name#number`` keys (lower-case) whose PR has merged."""
+        pairs = []
+        for key in keys:
+            repo, _, number = key.rpartition("#")
+            if repo and number.isdigit():
+                pairs.append((repo.lower(), int(number)))
+        if not pairs:
+            return set()
+        rows = await self._execute(
+            "SELECT DISTINCT lower(p.repo_full_name) AS repo, p.pr_number "
+            "FROM github_prs p JOIN unnest(%s::text[], %s::int[]) AS k(repo, n) "
+            "ON lower(p.repo_full_name) = k.repo AND p.pr_number = k.n "
+            "WHERE p.merged_at_remote IS NOT NULL",
+            ([r for r, _ in pairs], [n for _, n in pairs]),
+        )
+        return {f"{r['repo']}#{r['pr_number']}" for r in rows}
 
     async def linked_github_logins(self, user_ids: Sequence[str] | None) -> dict[str, str]:
         """``user_id -> github login`` from verified ``user_identity_links`` rows."""

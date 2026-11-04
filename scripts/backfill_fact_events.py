@@ -56,7 +56,14 @@ import asyncpg
 # The script lives at scripts/ and imports the in-tree derivation
 # module; the calling shell is expected to be ``uv run`` so the
 # package is on the path.
-from neura.telemetry.derivation import FactEvent, TaxonomyEntry, derive
+from neura.telemetry.derivation import (
+    FactEvent,
+    TaxonomyEntry,
+    UsageSeen,
+    carry_usage_model,
+    dedupe_usage,
+    derive,
+)
 
 logger = logging.getLogger("backfill_fact_events")
 
@@ -144,7 +151,7 @@ _INSERT_FACT_SQL_HEAD = """
         tool_call_input_hash, skill_name, skill_source, error_type,
         file_path, bash_command_class, subagent_type, slash_command,
         hook_outcome, denied_reason, parent_event_id, is_sidechain,
-        source_event_id, speaker
+        source_event_id, speaker, gen_ai_response_id
     ) VALUES
 """
 
@@ -162,8 +169,8 @@ def _build_insert_values(facts: list[FactEvent]) -> tuple[str, list[Any]]:
     args: list[Any] = []
     arg_idx = 1
     for f in facts:
-        row_placeholder = "(" + ", ".join(f"${arg_idx + i}" for i in range(32)) + ")"
-        arg_idx += 32
+        row_placeholder = "(" + ", ".join(f"${arg_idx + i}" for i in range(33)) + ")"
+        arg_idx += 33
         placeholders.append(row_placeholder)
         args.extend(
             [
@@ -199,6 +206,7 @@ def _build_insert_values(facts: list[FactEvent]) -> tuple[str, list[Any]]:
                 f.is_sidechain,
                 f.source_event_id,
                 f.speaker,
+                f.gen_ai_response_id,
             ]
         )
     return ",\n".join(placeholders), args
@@ -223,6 +231,8 @@ async def _backfill(
     total_failed = 0
     started = time.monotonic()
     last_progress_at = total_inserted
+    usage_seen: dict[str, UsageSeen] = {}
+    usage_model: dict[str, str | None] = {}
 
     while True:
         rows = await conn.fetch(
@@ -275,6 +285,14 @@ async def _backfill(
             total_derived += 1
 
         if facts:
+            # Rows are scanned in occurred_at order across sessions, so one
+            # seen-set per session carries the dedupe across chunks.
+            by_session: dict[str, list[FactEvent]] = {}
+            for fact in facts:
+                by_session.setdefault(fact.session_id, []).append(fact)
+            for sid, session_facts in by_session.items():
+                dedupe_usage(session_facts, usage_seen.setdefault(sid, {}))
+                usage_model[sid] = carry_usage_model(session_facts, usage_model.get(sid))
             values_sql, args = _build_insert_values(facts)
             stmt = _INSERT_FACT_SQL_HEAD + values_sql + _INSERT_FACT_SQL_TAIL
             status = await conn.execute(stmt, *args)

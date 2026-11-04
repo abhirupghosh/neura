@@ -52,7 +52,8 @@ _DIGEST_COLUMNS = (
     "d.dead_ends, d.gotchas, d.artifacts, d.follow_ups, d.summary_md, d.model, "
     "d.prompt_version, d.redaction_version, d.input_tokens, d.output_tokens, "
     "d.source_watermark, d.source_units, d.source_sessions, d.family_started_at, "
-    "d.family_last_activity_at, d.generated_at"
+    "d.family_last_activity_at, d.generated_at, d.useful_work, d.useful_work_reason, "
+    "d.complexity, d.human_equiv_hours"
 )
 
 

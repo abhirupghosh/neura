@@ -35,7 +35,13 @@ from typing import Any
 
 import pytest
 
-from neura.telemetry.derivation import FactEvent, TaxonomyEntry, derive
+from neura.telemetry.derivation import (
+    FactEvent,
+    TaxonomyEntry,
+    carry_usage_model,
+    dedupe_usage,
+    derive,
+)
 
 # ---------------------------------------------------------------------------
 # Test fixtures — taxonomy + canonical IDs
@@ -1090,3 +1096,175 @@ class TestUnknownProvider:
         assert fact.gen_ai_system is None
         assert fact.tool_name_raw is None
         assert fact.session_id == _SESSION_UUID
+
+
+# ---------------------------------------------------------------- usage dedupe (035)
+
+
+def _claude_reply(msg_id: str, block: str) -> dict[str, Any]:
+    return {
+        "type": "assistant",
+        "message": {
+            "id": msg_id,
+            "model": "claude-opus-4-8",
+            "content": [{"type": block}],
+            "usage": {
+                "input_tokens": 2,
+                "output_tokens": 432,
+                "cache_read_input_tokens": 24_999,
+                "cache_creation_input_tokens": 46_963,
+            },
+        },
+    }
+
+
+def _codex_token_count(total: int, last_in: int, cached: int) -> dict[str, Any]:
+    return {
+        "type": "event_msg",
+        "payload": {
+            "type": "token_count",
+            "info": {
+                "total_token_usage": {"total_tokens": total},
+                "last_token_usage": {
+                    "input_tokens": last_in,
+                    "cached_input_tokens": cached,
+                    "cache_write_input_tokens": 0,
+                    "output_tokens": 62,
+                },
+            },
+        },
+    }
+
+
+class TestUsageDedupe:
+    def test_claude_reply_id_is_recorded(self, taxonomy):
+        fact = _derive(
+            event_type="assistant_message",
+            provider="claude",
+            payload=_claude_reply("msg_1", "thinking"),
+            taxonomy=taxonomy,
+        )
+        assert fact.gen_ai_response_id == "msg_1"
+        assert fact.cache_read_tokens == 24_999
+
+    def test_codex_token_count_uses_the_turn_delta(self, taxonomy):
+        fact = _derive(
+            event_type="token_usage",
+            provider="codex",
+            payload=_codex_token_count(68_397, 39_000, 29_000),
+            taxonomy=taxonomy,
+        )
+        assert (fact.input_tokens, fact.cache_read_tokens, fact.output_tokens) == (
+            39_000,
+            29_000,
+            62,
+        )
+        assert fact.cache_create_tokens == 0
+        assert fact.gen_ai_response_id == "codex-total:68397"
+
+    def test_codex_rate_limit_only_token_count_has_no_usage(self, taxonomy):
+        fact = _derive(
+            event_type="token_usage",
+            provider="codex",
+            payload={"type": "event_msg", "payload": {"type": "token_count", "info": None}},
+            taxonomy=taxonomy,
+        )
+        assert fact.input_tokens is None
+        assert fact.gen_ai_response_id is None
+
+    def test_codex_turn_context_names_the_model(self, taxonomy):
+        fact = _derive(
+            event_type="turn_context",
+            provider="codex",
+            payload={"type": "turn_context", "payload": {"model": "gpt-6.1-sol"}},
+            taxonomy=taxonomy,
+        )
+        assert fact.gen_ai_request_model == "gpt-6.1-sol"
+
+    def test_repeated_reply_lines_count_once_across_batches(self, taxonomy):
+        def fact(msg_id: str, block: str, minute: int) -> FactEvent:
+            f = _derive(
+                event_type="assistant_message",
+                provider="claude",
+                payload=_claude_reply(msg_id, block),
+                taxonomy=taxonomy,
+            )
+            f.occurred_at = datetime(2026, 10, 19, 10, minute, tzinfo=UTC)
+            return f
+
+        seen: dict = {}
+        batch1 = [fact("msg_1", "tool_use", 1), fact("msg_1", "thinking", 0)]
+        assert dedupe_usage(batch1, seen) == 1
+        # The earliest line keeps the tokens, whatever the list order.
+        assert batch1[1].cache_read_tokens == 24_999
+        assert batch1[0].cache_read_tokens is None
+        batch2 = [fact("msg_1", "tool_use", 2), fact("msg_2", "text", 3)]
+        assert dedupe_usage(batch2, seen) == 1
+        assert batch2[0].input_tokens is None
+        assert batch2[1].input_tokens == 2
+        assert set(seen) == {"msg_1", "msg_2"}
+
+    def test_growing_output_tokens_count_at_their_maximum(self, taxonomy):
+        """Claude Code's later lines for one reply carry a larger output_tokens."""
+
+        def line(output: int, minute: int) -> FactEvent:
+            payload = _claude_reply("msg_9", "tool_use")
+            payload["message"]["usage"]["output_tokens"] = output
+            f = _derive(
+                event_type="assistant_message",
+                provider="claude",
+                payload=payload,
+                taxonomy=taxonomy,
+            )
+            f.occurred_at = datetime(2026, 10, 19, 11, minute, tzinfo=UTC)
+            return f
+
+        seen: dict = {}
+        first = [line(8, 0)]
+        dedupe_usage(first, seen)
+        later = [line(278, 1), line(150, 2)]  # a smaller repeat adds nothing
+        dedupe_usage(later, seen)
+        facts = first + later
+        assert sum(f.output_tokens or 0 for f in facts) == 278
+        assert sum(f.cache_read_tokens or 0 for f in facts) == 24_999
+        assert later[0].output_tokens == 270 and later[0].input_tokens is None
+        assert later[1].output_tokens is None
+
+
+class TestCodexUsageModel:
+    def _fact(self, taxonomy, event_type, payload, minute):
+        f = _derive(event_type=event_type, provider="codex", payload=payload, taxonomy=taxonomy)
+        f.occurred_at = datetime(2026, 11, 4, 10, minute, tzinfo=UTC)
+        return f
+
+    def test_each_turn_prices_at_its_own_model(self, taxonomy):
+        def turn(model, minute):
+            return self._fact(
+                taxonomy,
+                "turn_context",
+                {"type": "turn_context", "payload": {"model": model}},
+                minute,
+            )
+
+        def usage(total, minute):
+            return self._fact(taxonomy, "token_usage", _codex_token_count(total, 100, 0), minute)
+
+        facts = [usage(300, 5), turn("gpt-6-luna", 4), usage(200, 3), turn("gpt-6.1-sol", 0)]
+        assert carry_usage_model(facts, None) == "gpt-6-luna"
+        assert facts[2].gen_ai_request_model == "gpt-6.1-sol"
+        assert facts[0].gen_ai_request_model == "gpt-6-luna"
+
+    def test_seed_model_covers_a_turn_split_across_batches(self, taxonomy):
+        f = self._fact(taxonomy, "token_usage", _codex_token_count(100, 50, 0), 1)
+        assert carry_usage_model([f], "gpt-6.1-sol") == "gpt-6.1-sol"
+        assert f.gen_ai_request_model == "gpt-6.1-sol"
+
+    def test_claude_facts_are_untouched(self, taxonomy):
+        f = _derive(
+            event_type="assistant_message",
+            provider="claude",
+            payload=_claude_reply("m", "text"),
+            taxonomy=taxonomy,
+        )
+        carry_usage_model([f], "gpt-6.1-sol")
+        assert f.gen_ai_request_model == "claude-opus-4-8"
