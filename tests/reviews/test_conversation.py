@@ -435,6 +435,82 @@ async def test_explain_command_runs_the_agent_with_the_command(repo) -> None:
     assert actor.command_verb == "explain" and actor.command_fingerprint == FP
 
 
+async def test_explicit_explain_resolves_a_posted_target_thread(repo) -> None:
+    _, _, old, _ = repo
+    row = inbox(
+        kind="command",
+        command={"type": "command", "verb": "explain", "fingerprint": FP},
+        body=f"@platform explain {FP}",
+        github_thread_id=None,
+        in_reply_to_id=None,
+        finding_id=None,
+    )
+    ctx, runner, applier, _ = ctx_for(repo, inbox_row=row, session_row=session_row(old))
+    ctx.findings[0].update(github_thread_id="PRRT_TARGET", github_comment_id=501)
+    await conversation.handle(ctx)
+    assert runner.turns[0].event.in_thread
+    assert applier.calls[0][1].current_thread.github_thread_id == "PRRT_TARGET"
+    assert applier.calls[0][1].current_thread.in_reply_to_comment_id == 501
+
+
+async def test_explain_command_target_takes_priority_over_incoming_thread(repo) -> None:
+    _, _, old, _ = repo
+    row = inbox(
+        kind="command",
+        command={"type": "command", "verb": "explain", "fingerprint": FP},
+        body=f"@platform explain {FP}",
+        github_thread_id="PRRT_OTHER",
+        in_reply_to_id=999,
+    )
+    ctx, _, applier, _ = ctx_for(repo, inbox_row=row, session_row=session_row(old))
+    ctx.findings[0].update(github_thread_id="PRRT_TARGET", github_comment_id=501)
+    await conversation.handle(ctx)
+    assert applier.calls[0][1].current_thread.github_thread_id == "PRRT_TARGET"
+
+
+async def test_human_dispute_persists_before_disabled_conversation_or_model(repo) -> None:
+    class Store:
+        def __init__(self):
+            self.changes = []
+
+        async def apply_change(self, change, **kwargs):
+            self.changes.append(change)
+            return True
+
+    ctx, runner, _, _ = ctx_for(
+        repo,
+        inbox_row=inbox(body="This is intentional, it is guarded upstream."),
+        settings=types.SimpleNamespace(conversation_enabled=False),
+    )
+    ctx.inbox["finding_id"] = ctx.findings[0]["id"]
+    store = Store()
+    ctx.extras["status_store"] = store
+    result = await conversation.handle(ctx)
+    assert result.reason == "conversation_disabled" and not runner.turns
+    assert len(store.changes) == 1
+    assert ctx.findings[0]["status"] == "disputed" and ctx.findings[0]["disputed_by_human"]
+
+
+async def test_dispute_replay_refreshes_the_persisted_status_before_reply(repo) -> None:
+    class Store:
+        async def consume_inbox(self, inbox, finding_id, **kwargs):
+            return None
+
+        async def get_finding(self, finding_id, **kwargs):
+            return {"id": finding_id, "status": "defended", "disputed_by_human": True}
+
+    ctx, runner, _, _ = ctx_for(
+        repo,
+        inbox_row=inbox(body="This is intentional, it is guarded upstream."),
+        settings=types.SimpleNamespace(conversation_enabled=False),
+    )
+    ctx.inbox["finding_id"] = ctx.findings[0]["id"]
+    ctx.extras["status_store"] = Store()
+    await conversation.handle(ctx)
+    assert not runner.turns
+    assert ctx.findings[0]["status"] == "defended" and ctx.findings[0]["disputed_by_human"]
+
+
 async def test_fix_request_is_flagged_for_the_actor_rule(repo) -> None:
     _, _, old, _ = repo
     ctx, _, applier, _ = ctx_for(

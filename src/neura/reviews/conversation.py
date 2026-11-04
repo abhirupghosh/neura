@@ -259,6 +259,50 @@ def finding_views(findings: Sequence[Mapping[str, Any]]) -> tuple[Any, ...]:
 # ------------------------------------------------------------------ the handler
 
 
+def _command_finding(ctx: Any, fp: str | None) -> Mapping[str, Any] | None:
+    command = command_of(ctx.inbox)
+    if not command or not command.get("fingerprint") or not fp:
+        return None
+    return next(
+        (
+            f
+            for f in ctx.findings or []
+            if f.get("fingerprint") == fp
+            and (f.get("github_thread_id") or f.get("github_comment_id"))
+        ),
+        None,
+    )
+
+
+async def _consume_human_status(ctx: Any) -> None:
+    inbox = ctx.inbox
+    if inbox.get("kind") != "thread_reply":
+        return
+    finding = finding_by_id(ctx.findings or [], inbox.get("finding_id"))
+    if finding is None:
+        return
+    store = (ctx.extras or {}).get("status_store")
+    if store is None:
+        if ctx.review_repo is None:
+            return
+        from neura.reviews.status_bridge import PgFindingStatusStore
+
+        store = PgFindingStatusStore(ctx.review_repo._db)
+    from neura.reviews.status_bridge import consume_inbox_event
+
+    change = await consume_inbox_event(inbox, finding, store, tenant_id=ctx.tenant_id)
+    refresh = getattr(store, "get_finding", None)
+    if callable(refresh) and isinstance(finding, dict):
+        current = await refresh(str(finding["id"]), tenant_id=ctx.tenant_id)
+        if current is not None:
+            finding.update(current)
+    elif change is not None and isinstance(finding, dict):
+        finding["status"] = change.to_status
+        finding["disputed_by_human"] = (
+            bool(finding.get("disputed_by_human")) or change.disputed_by_human
+        )
+
+
 async def handle(ctx: Any) -> Any:  # ctx: neura.reviews.handlers.JobContext
     job, inbox = ctx.job, ctx.inbox
     if inbox is None:
@@ -267,6 +311,7 @@ async def handle(ctx: Any) -> Any:  # ctx: neura.reviews.handlers.JobContext
         return _job_result("skipped", "unsupported_kind")
     if inbox.get("actor_is_bot") or inbox.get("consumed_by") == "ignored" or is_ours(inbox):
         return _job_result("skipped", "bot_actor")
+    await _consume_human_status(ctx)
     if not _get(ctx.settings, "conversation_enabled", True):
         return _job_result("skipped", "conversation_disabled")
 
@@ -496,7 +541,7 @@ def _build_turn(
         stance=stance,
         command=command,
         finding_fingerprint=fp,
-        in_thread=in_thread(inbox),
+        in_thread=in_thread(inbox) or _command_finding(ctx, fp) is not None,
         inbox_id=str(inbox["id"]) if inbox.get("id") else None,
     )
     brief = build_rollover_brief(
@@ -590,7 +635,14 @@ async def _apply(
         asked_for_fix=asked_for_fix(body, stance),
     )
     thread = None
-    if in_thread(inbox):
+    if target := _command_finding(ctx, fp):
+        thread = pm.ThreadRef(
+            job["repo"],
+            int(job["pr_number"]),
+            target.get("github_thread_id"),
+            target.get("github_comment_id"),
+        )
+    elif in_thread(inbox):
         thread = pm.ThreadRef(
             job["repo"],
             int(job["pr_number"]),
