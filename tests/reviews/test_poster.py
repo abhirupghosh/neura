@@ -44,6 +44,32 @@ async def test_publish_is_idempotent():
     assert gh.calls.count("create_check_run") == 1 and "update_check_run" in gh.calls
 
 
+async def test_oversized_without_review_doc_posts_one_sticky_advisory():
+    store, gh, poster = make()
+    store.run.update(review_doc=None, status="cancelled", status_reason="oversized")
+    result = await poster.publish_review(RUN_ID)
+    assert result.posted and result.reason == "oversized"
+    assert not gh.reviews and not gh.review_comments and not gh.checks
+    assert len(gh.issue_comments) == 1
+    body = gh.issue_comments[0]["body"]
+    assert "too large to review" in body
+    assert rb.summary_locator_of(body) == rb.summary_locator(
+        store.run["repo"], store.run["pr_number"]
+    )
+    again = await poster.publish_review(RUN_ID)
+    assert again.summary_comment_id == result.summary_comment_id
+    assert len(gh.issue_comments) == 1
+
+
+@pytest.mark.parametrize("flag", ["repo", "env"])
+async def test_oversized_summary_obeys_posting_flags(flag):
+    store, gh, poster = make(env={"REVIEW_POSTING": "off"} if flag == "env" else None)
+    store.run.update(review_doc=None, status="cancelled", status_reason="oversized")
+    store.posting = flag != "repo"
+    result = await poster.publish_review(RUN_ID)
+    assert not result.posted and result.reason == "posting_disabled" and not gh.calls
+
+
 async def test_publish_finds_existing_comments_by_marker_when_db_lost_ids():
     store, gh, poster = make()
     await poster.publish_review(RUN_ID)

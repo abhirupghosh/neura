@@ -156,6 +156,8 @@ class ReviewPoster:
         doc = run.get("review_doc")
         result = PublishResult(run_id=str(run_id), posted=False)
         if not doc:
+            if run.get("status") == "cancelled" and run.get("status_reason") == "oversized":
+                return await self._publish_oversized(run, result)
             result.reason = "no_review_doc"
             return result
         rendered = rb.render_review_doc(doc)
@@ -216,6 +218,29 @@ class ReviewPoster:
         if result.review_id:
             fields["github_review_id"] = result.review_id
         await self._store.update_run_post(str(run_id), **fields)
+        return result
+
+    async def _publish_oversized(
+        self, run: Mapping[str, Any], result: PublishResult
+    ) -> PublishResult:
+        body = rb.render_oversized_summary(run["repo"], int(run["pr_number"]), run["head_sha"])
+        result.payload = {"inline": [], "summary": body}
+        if not await self._may_post(run["repo"], "publish_review", result.payload):
+            result.reason = "posting_disabled"
+            await self._store.update_run_post(
+                result.run_id, post_error={"reason": "posting_disabled"}
+            )
+            return result
+        try:
+            result.summary_comment_id = await self._upsert_summary(run, body)
+        except Exception as exc:
+            await self._store.update_run_post(
+                result.run_id, post_error={"reason": "github_error", "error": str(exc)[:500]}
+            )
+            raise
+        await self._store.update_run_post(result.run_id, posted_at=self._now(), post_error=None)
+        result.posted = True
+        result.reason = "oversized"
         return result
 
     async def _post_inline(

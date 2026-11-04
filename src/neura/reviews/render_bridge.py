@@ -115,6 +115,20 @@ def render_updated_summary(doc: Mapping[str, Any], statuses: Mapping[str, str]) 
     return body.rstrip("\n") + "\n\n" + "\n".join(lines) + "\n"
 
 
+def render_oversized_summary(repo: str, pr_number: int, head: str) -> str:
+    """A skipped review still gets the contractual advisory without inventing a review document."""
+    _, markers, _ = _render()
+    prefix = markers.summary_markers(
+        markers.summary_locator(repo, pr_number), {"v": 1, "head": head, "findings": []}, None
+    )
+    return (
+        prefix
+        + "\n\n"
+        + LABEL
+        + " · This PR is too large to review automatically. Split it into smaller PRs.\n"
+    )
+
+
 def summary_locator(repo: str, pr_number: int) -> str:
     _, markers, _ = _render()
     return markers.summary_locator(repo, pr_number)
