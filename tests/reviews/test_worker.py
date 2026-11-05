@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 from types import SimpleNamespace
 from typing import Any
 
@@ -392,7 +393,6 @@ async def test_incremental_rollover_carries_findings_threads_and_recent_events(
     monkeypatch, over_context
 ):
     from neura.github.client import GitHubClient
-    from neura.reviews.github_review_client import ReviewGitHubClient
 
     worker, jobs, poster, reviews, runner, sessions = await _setup()
     jobs.runs["run-1"]["mode"] = "incremental"
@@ -435,7 +435,13 @@ async def test_incremental_rollover_carries_findings_threads_and_recent_events(
     reviews.list_findings = findings
     jobs.recent_inbox = inbox
     monkeypatch.setattr(GitHubClient, "from_installation", lambda *args: object())
-    monkeypatch.setattr(ReviewGitHubClient, "list_review_comments", comments)
+    monkeypatch.setitem(
+        sys.modules,
+        "neura.reviews.github_review_client",
+        SimpleNamespace(
+            ReviewGitHubClient=lambda _client: SimpleNamespace(list_review_comments=comments)
+        ),
+    )
     result = await worker.poll_once()
     assert result.status == "succeeded", result
     brief = runner.prepared[0]["session_brief"]
