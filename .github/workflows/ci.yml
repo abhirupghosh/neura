@@ -63,10 +63,13 @@ jobs:
       - name: Install dependencies
         env:
           HARNESS_REPO_TOKEN: ${{ secrets.HARNESS_REPO_TOKEN }}
+          NEURA_REVIEW_REPO_TOKEN: ${{ secrets.NEURA_REVIEW_REPO_TOKEN }}
         run: |
-          # axon-harness is a private git dependency; authenticate git before uv fetches it.
+          # Each private dependency uses a token with access to that repository.
+          test -n "$NEURA_REVIEW_REPO_TOKEN" || { echo "::error::Set NEURA_REVIEW_REPO_TOKEN with Contents: read on neura-review"; exit 1; }
           git config --global url."https://x-access-token:${HARNESS_REPO_TOKEN}@github.com/".insteadOf "https://github.com/"
-          uv sync --extra dev
+          git config --global url."https://x-access-token:${NEURA_REVIEW_REPO_TOKEN}@github.com/abhirupghosh/neura-review.git".insteadOf "https://github.com/abhirupghosh/neura-review.git"
+          uv sync --locked --extra dev
 
       - name: Ruff check
         run: uv run ruff check src tests
@@ -95,10 +98,13 @@ jobs:
       - name: Install dependencies
         env:
           HARNESS_REPO_TOKEN: ${{ secrets.HARNESS_REPO_TOKEN }}
+          NEURA_REVIEW_REPO_TOKEN: ${{ secrets.NEURA_REVIEW_REPO_TOKEN }}
         run: |
-          # axon-harness is a private git dependency; authenticate git before uv fetches it.
+          # Each private dependency uses a token with access to that repository.
+          test -n "$NEURA_REVIEW_REPO_TOKEN" || { echo "::error::Set NEURA_REVIEW_REPO_TOKEN with Contents: read on neura-review"; exit 1; }
           git config --global url."https://x-access-token:${HARNESS_REPO_TOKEN}@github.com/".insteadOf "https://github.com/"
-          uv sync --extra dev
+          git config --global url."https://x-access-token:${NEURA_REVIEW_REPO_TOKEN}@github.com/abhirupghosh/neura-review.git".insteadOf "https://github.com/abhirupghosh/neura-review.git"
+          uv sync --locked --extra dev
 
       - name: Validate docs frontmatter
         run: uv run neura docs check --format json
@@ -149,10 +155,13 @@ jobs:
       - name: Install dependencies
         env:
           HARNESS_REPO_TOKEN: ${{ secrets.HARNESS_REPO_TOKEN }}
+          NEURA_REVIEW_REPO_TOKEN: ${{ secrets.NEURA_REVIEW_REPO_TOKEN }}
         run: |
-          # axon-harness is a private git dependency; authenticate git before uv fetches it.
+          # Each private dependency uses a token with access to that repository.
+          test -n "$NEURA_REVIEW_REPO_TOKEN" || { echo "::error::Set NEURA_REVIEW_REPO_TOKEN with Contents: read on neura-review"; exit 1; }
           git config --global url."https://x-access-token:${HARNESS_REPO_TOKEN}@github.com/".insteadOf "https://github.com/"
-          uv sync --extra dev
+          git config --global url."https://x-access-token:${NEURA_REVIEW_REPO_TOKEN}@github.com/abhirupghosh/neura-review.git".insteadOf "https://github.com/abhirupghosh/neura-review.git"
+          uv sync --locked --extra dev
 
       - name: Install GitNexus
         run: |
