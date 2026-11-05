@@ -28,7 +28,7 @@ import sys
 import tempfile
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -195,9 +195,12 @@ class RunnerBridge:
         time_s: int = 1200,
         tokens: int | None = None,
         author_agent: str = "unknown",
+        resume_session: Mapping[str, Any] | None = None,
+        resume_archive: bytes | None = None,
+        session_brief: str | None = None,
     ) -> PreparedReview:
         token = await self.token_provider(installation_id, repo)
-        return await asyncio.to_thread(
+        prepared = await asyncio.to_thread(
             self._prepare_sync,
             job_id,
             repo,
@@ -210,6 +213,31 @@ class RunnerBridge:
             tokens,
             author_agent,
         )
+        if session_brief is not None:
+            prepared = replace(prepared, job=replace(prepared.job, session_brief=session_brief))
+        if mode == "incremental" and resume_session is not None and resume_archive is not None:
+            from neura_review.runner.job import SessionSpec
+
+            try:
+                archive_path = prepared.workdir / "resume-session.tar.gz"
+                archive_path.write_bytes(resume_archive)
+                archive_path.chmod(0o600)
+                job = replace(
+                    prepared.job,
+                    reviewer=str(resume_session["reviewer"]),
+                    model=str(resume_session["model"]),
+                    session=SessionSpec(
+                        persist=True, id=str(resume_session["cli_session_id"]), resume=True
+                    ),
+                    turn=int(resume_session["turn"]) + 1,
+                    resume_archive=archive_path,
+                    resume_archive_sha256=str(resume_session["archive_sha256"]),
+                )
+                prepared = replace(prepared, job=job, reviewer=job.reviewer)
+            except BaseException:
+                prepared.cleanup()
+                raise
+        return prepared
 
     def _prepare_sync(
         self,
@@ -273,14 +301,9 @@ class RunnerBridge:
                 budgets=Budgets(time_s=time_s, tokens=tokens),
                 tier=choice.tier,
                 mode=mode if mode in ("full", "incremental") else "full",
-                # F5 / contract 5.1: a full review starts the session every reply continues.
-                # An incremental review must not replace it (5.4: a full review rolls it over),
-                # so it runs without a session until incremental reviews can resume one.
-                **(
-                    {"session": new_session(reviewer)}
-                    if new_session and mode not in ("incremental",)
-                    else {}
-                ),
+                # Full reviews and incremental reviews without a usable archive start a session.
+                # prepare_review replaces this with the active session when resuming.
+                **({"session": new_session(reviewer)} if new_session else {}),
             )
         except BaseException:
             shutil.rmtree(workdir, ignore_errors=True)

@@ -319,3 +319,127 @@ async def test_run_forever_stops_on_signal() -> None:
     await asyncio.sleep(0.05)
     worker.stop()
     await asyncio.wait_for(task, 1)
+
+
+@pytest.mark.asyncio
+async def test_incremental_review_advances_the_active_session():
+    session_id = "11111111-1111-4111-8111-111111111111"
+    worker, jobs, poster, reviews, runner, sessions = await _setup(
+        session={"cli_session_id": session_id, "archive": b"new archive"}
+    )
+    jobs.runs["run-1"]["mode"] = "incremental"
+    active = {
+        "id": "session-row",
+        "cli_session_id": session_id,
+        "reviewer": "codex",
+        "turn": 2,
+        "origin_run_id": "origin",
+        "archive_sha256": "a" * 64,
+    }
+
+    async def get_active(*args):
+        return active
+
+    async def load(row):
+        return b"old archive"
+
+    async def get_doc(*args, **kwargs):
+        return {"reviewer": {"model": "original-model"}}
+
+    advanced = []
+
+    async def append(row, **kwargs):
+        advanced.append((row, kwargs))
+        return True
+
+    sessions.active = get_active
+    sessions.load = load
+    sessions.needs_rollover = lambda row: False
+    sessions.append_turn = append
+    reviews.get_review_doc = get_doc
+    result = await worker.poll_once()
+    assert result.status == "succeeded", result
+    assert sessions.started == []
+    assert runner.prepared[0]["resume_session"]["model"] == "original-model"
+    assert runner.prepared[0]["resume_archive"] == b"old archive"
+    assert advanced == [
+        (
+            {**active, "model": "original-model"},
+            {"head_sha": HEAD, "archive": b"new archive", "context_tokens": 1000},
+        )
+    ]
+
+
+@pytest.mark.asyncio
+async def test_session_storage_failure_does_not_drop_an_ingested_review():
+    worker, jobs, poster, reviews, runner, sessions = await _setup(
+        session={"cli_session_id": "11111111-1111-4111-8111-111111111111", "archive": b"archive"}
+    )
+
+    async def fail_start(**kwargs):
+        raise OSError("disk full")
+
+    sessions.start = fail_start
+    result = await worker.poll_once()
+    assert result.status == "succeeded"
+    assert len(reviews.ingested) == 1
+    assert ("publish_review", "ingested-1") in poster.calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("over_context", [True, False, None])
+async def test_incremental_rollover_carries_findings_threads_and_recent_events(
+    monkeypatch, over_context
+):
+    from neura.github.client import GitHubClient
+    from neura.reviews.github_review_client import ReviewGitHubClient
+
+    worker, jobs, poster, reviews, runner, sessions = await _setup()
+    jobs.runs["run-1"]["mode"] = "incremental"
+
+    async def active(*args):
+        if over_context is None:
+            return None
+        return {"id": "old", "origin_run_id": "origin"}
+
+    async def load(*args):
+        return None
+
+    async def doc(*args, **kwargs):
+        return {"reviewer": {"model": "original"}}
+
+    async def inbox(*args, **kwargs):
+        return [{"kind": "thread_reply", "actor_login": "author", "body": "intentional guard"}]
+
+    async def findings(**kwargs):
+        return [
+            {
+                "fingerprint": "1" * 16,
+                "severity": "P2",
+                "title": "late fee",
+                "status": "disputed",
+                "github_comment_id": 123,
+            }
+        ]
+
+    async def comments(*args):
+        return [
+            {"id": 123, "body": "original finding", "user": {"login": "bot"}},
+            {"in_reply_to_id": 123, "body": "author thread context", "user": {"login": "author"}},
+        ]
+
+    sessions.active = active
+    sessions.needs_rollover = lambda row: over_context
+    sessions.load = load
+    reviews.get_review_doc = doc
+    reviews.list_findings = findings
+    jobs.recent_inbox = inbox
+    monkeypatch.setattr(GitHubClient, "from_installation", lambda *args: object())
+    monkeypatch.setattr(ReviewGitHubClient, "list_review_comments", comments)
+    result = await worker.poll_once()
+    assert result.status == "succeeded", result
+    brief = runner.prepared[0]["session_brief"]
+    assert all(
+        value in brief
+        for value in ["disputed", "late fee", "author thread context", "intentional guard"]
+    )

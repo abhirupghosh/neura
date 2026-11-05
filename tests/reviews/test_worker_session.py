@@ -96,7 +96,7 @@ async def test_incremental_review_does_not_replace_the_session(tmp_path, local_m
         mode="incremental",
     )
     try:
-        assert prepared.job.session is None and not prepared.job.persist_session
+        assert prepared.job.persist_session and not prepared.job.session.resume
     finally:
         prepared.cleanup()
 
@@ -171,3 +171,49 @@ async def test_recheck_spec_gets_a_mirror_and_becomes_a_request(
     assert not req.mirror.exists()  # the clone is removed after the run
     with pytest.raises(ValueError):
         await bridge.run_recheck(spec)
+
+
+@pytest.mark.asyncio
+async def test_incremental_preparation_carries_archive_and_preserves_model(
+    tmp_path, local_mirror, monkeypatch
+):
+    pytest.importorskip("neura_review.runner.session")
+    work, base, head = local_mirror
+    real = rb.fetch_mirror
+    monkeypatch.setattr(
+        rb,
+        "fetch_mirror",
+        lambda repo, token, dest, refs, **kw: real(repo, token, dest, refs, url=str(work)),
+    )
+
+    async def token(*args):
+        return "unused"
+
+    bridge = rb.RunnerBridge(
+        token_provider=token, scratch_root=tmp_path / "s", reviewer_override="claude"
+    )
+    sid = "6f1c2d3e-4b5a-4c6d-8e7f-0123456789ab"
+    prepared = await bridge.prepare_review(
+        job_id=str(uuid.uuid4()),
+        repo="acme/widget",
+        pr_number=3,
+        base_sha=base,
+        head_sha=head,
+        installation_id=1,
+        mode="incremental",
+        resume_session={
+            "reviewer": "claude",
+            "model": "original-model",
+            "cli_session_id": sid,
+            "turn": 4,
+            "archive_sha256": "a" * 64,
+        },
+        resume_archive=b"archive",
+    )
+    try:
+        assert prepared.job.resume_session_id == sid and prepared.job.turn == 5
+        assert prepared.job.model == "original-model"
+        assert prepared.job.resume_archive.read_bytes() == b"archive"
+        assert prepared.job.resume_archive.stat().st_mode & 0o777 == 0o600
+    finally:
+        prepared.cleanup()
