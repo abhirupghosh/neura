@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -468,46 +469,60 @@ async def test_explain_command_target_takes_priority_over_incoming_thread(repo) 
     assert applier.calls[0][1].current_thread.github_thread_id == "PRRT_TARGET"
 
 
-async def test_human_dispute_persists_before_disabled_conversation_or_model(repo) -> None:
-    class Store:
-        def __init__(self):
-            self.changes = []
-
-        async def apply_change(self, change, **kwargs):
-            self.changes.append(change)
-            return True
-
+async def test_human_dispute_persists_before_disabled_conversation_or_model(
+    repo, monkeypatch
+) -> None:
     ctx, runner, _, _ = ctx_for(
         repo,
         inbox_row=inbox(body="This is intentional, it is guarded upstream."),
         settings=types.SimpleNamespace(conversation_enabled=False),
     )
     ctx.inbox["finding_id"] = ctx.findings[0]["id"]
-    store = Store()
+    store = object()
     ctx.extras["status_store"] = store
+    consume = AsyncMock(
+        return_value=types.SimpleNamespace(to_status="disputed", disputed_by_human=True)
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "neura.reviews.status_bridge",
+        types.SimpleNamespace(consume_inbox_event=consume),
+    )
     result = await conversation.handle(ctx)
     assert result.reason == "conversation_disabled" and not runner.turns
-    assert len(store.changes) == 1
+    consume.assert_awaited_once_with(ctx.inbox, ctx.findings[0], store, tenant_id=ctx.tenant_id)
     assert ctx.findings[0]["status"] == "disputed" and ctx.findings[0]["disputed_by_human"]
 
 
-async def test_dispute_replay_refreshes_the_persisted_status_before_reply(repo) -> None:
-    class Store:
-        async def consume_inbox(self, inbox, finding_id, **kwargs):
-            return None
-
-        async def get_finding(self, finding_id, **kwargs):
-            return {"id": finding_id, "status": "defended", "disputed_by_human": True}
-
+async def test_dispute_replay_refreshes_the_persisted_status_before_reply(
+    repo, monkeypatch
+) -> None:
     ctx, runner, _, _ = ctx_for(
         repo,
         inbox_row=inbox(body="This is intentional, it is guarded upstream."),
         settings=types.SimpleNamespace(conversation_enabled=False),
     )
     ctx.inbox["finding_id"] = ctx.findings[0]["id"]
-    ctx.extras["status_store"] = Store()
+    store = types.SimpleNamespace(
+        get_finding=AsyncMock(
+            return_value={
+                "id": ctx.findings[0]["id"],
+                "status": "defended",
+                "disputed_by_human": True,
+            }
+        )
+    )
+    ctx.extras["status_store"] = store
+    consume = AsyncMock(return_value=None)
+    monkeypatch.setitem(
+        sys.modules,
+        "neura.reviews.status_bridge",
+        types.SimpleNamespace(consume_inbox_event=consume),
+    )
     await conversation.handle(ctx)
     assert not runner.turns
+    consume.assert_awaited_once_with(ctx.inbox, ctx.findings[0], store, tenant_id=ctx.tenant_id)
+    store.get_finding.assert_awaited_once_with(str(ctx.findings[0]["id"]), tenant_id=ctx.tenant_id)
     assert ctx.findings[0]["status"] == "defended" and ctx.findings[0]["disputed_by_human"]
 
 
