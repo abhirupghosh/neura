@@ -11,6 +11,7 @@ shapes the ingest path builds from a validated neura-review ``review.json``
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any, Literal
 
 ReviewRunner = Literal["claude", "codex", "grok"]
@@ -27,7 +28,9 @@ ReviewTier = Literal["low", "medium", "high"]
 ReviewEffort = Literal["minimal", "low", "medium", "high", "xhigh", "max"]
 ReviewMode = Literal["full", "incremental"]
 # The ingest only ever writes completed, degraded or failed (the review.json
-# statuses); the rest are reserved for the dispatcher of later phases.
+# statuses). The webhook intake (migration 088) writes ``queued`` rows with no
+# document; ``superseded`` closes one when a newer head arrives or when an
+# ingested run fulfils it. The rest are reserved for the dispatcher.
 ReviewRunStatus = Literal[
     "queued",
     "running",
@@ -145,3 +148,29 @@ class NewReviewFinding:
     evidence: list[dict[str, Any]] = field(default_factory=list)
     claims_to_check: list[dict[str, Any]] = field(default_factory=list)
     prompt_versions: dict[str, str] | None = None
+
+
+# Statuses of a document-less row the intake still considers open (migration
+# 088's ``uq_review_runs_pending_head`` covers exactly these).
+PENDING_RUN_STATUSES: frozenset[str] = frozenset({"queued", "running"})
+
+
+@dataclass(frozen=True)
+class QueuedReviewRun:
+    """One document-less ``review_runs`` insert from the webhook intake (088).
+
+    Everything a runner needs to start a review of one PR head; the routing
+    columns (runner, model, tier, effort) stay NULL until a review document is
+    ingested for this head.
+    """
+
+    repo: str
+    pr_number: int
+    head_sha: str
+    base_sha: str
+    trigger: ReviewTrigger
+    mode: ReviewMode
+    github_delivery_id: str | None = None
+    github_installation_id: int | None = None
+    # ``pull_request.updated_at`` of the delivery: orders a PR's heads.
+    github_pr_updated_at: datetime | None = None

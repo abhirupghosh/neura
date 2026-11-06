@@ -194,6 +194,19 @@ async def github_webhook(
 
                 background_tasks.add_task(process_installation_repositories_event, payload)
 
+            # neura-review shadow intake: record a queued review run for an
+            # allowlisted repo's PR head and hand it to the (no-op) dispatch
+            # seam. Signed deliveries only; nothing is posted to GitHub.
+            if x_github_event == "pull_request" and settings.REVIEW_SHADOW_REPOS.strip():
+                _schedule_review_intake(
+                    ctx,
+                    background_tasks,
+                    payload,
+                    settings,
+                    delivery_id=x_github_delivery,
+                    tenant_id=_get_tenant_id(request),
+                )
+
             # PR + Issues cache update. The processor resolves
             # `repository.full_name` to one or more linked projects,
             # upserts the PR/issue (fetching the PR via the GitHub client
@@ -251,6 +264,37 @@ async def github_webhook(
 
     # TODO: enqueue event for async processing via arq job queue
     return {"status": "accepted", "event_type": event.event_type, "action": event.action}
+
+
+def _schedule_review_intake(
+    ctx: Any,
+    background_tasks: BackgroundTasks,
+    payload: dict,
+    settings: Any,
+    *,
+    delivery_id: str | None,
+    tenant_id: str,
+) -> None:
+    """Schedule :func:`neura.reviews.intake.process_review_intake` when storage exists."""
+    review_repo = getattr(ctx, "review_repo", None)
+    if review_repo is None:
+        return
+    from neura.reviews.dispatch import build_review_dispatcher
+    from neura.reviews.intake import parse_allowlist, process_review_intake
+
+    allowlist = parse_allowlist(settings.REVIEW_SHADOW_REPOS)
+    if not allowlist:
+        return
+    background_tasks.add_task(
+        process_review_intake,
+        review_repo,
+        build_review_dispatcher(settings.REVIEW_DISPATCHER),
+        "pull_request",
+        payload,
+        allowlist,
+        delivery_id=delivery_id,
+        tenant_id=tenant_id,
+    )
 
 
 def _resolve_github_client_for_payload(payload: dict) -> Any | None:

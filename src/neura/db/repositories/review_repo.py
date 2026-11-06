@@ -34,6 +34,14 @@ can reopen a machine-closed finding). The event log stays exact: every sighting
 is an event carrying its own ``head_sha``. Ordering by head needs the PR's
 commit graph and belongs with the phase that starts closing findings.
 
+Webhook intake (migration ``088_review_run_intake``,
+:meth:`ReviewRepository.enqueue_queued_run`) records a document-less ``queued``
+row per PR head before any review exists, collapsing redeliveries onto one row
+and superseding the queued row of an older head. An ingest that creates a run
+for the same head closes that queued row as ``superseded`` (reason
+``fulfilled``) with ``superseded_by`` pointing at the new run, and inherits its
+``trigger`` when the ingest did not name one.
+
 Findings absent from a run are left as they are: deciding that a finding is
 fixed needs the verifier re-check of later phases (D12), not an absence.
 """
@@ -48,7 +56,12 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from neura.db.connection import PoolNotConnectedError, translate_placeholders
-from neura.db.models.review import REOPENABLE_STATUSES, NewReviewFinding, NewReviewRun
+from neura.db.models.review import (
+    REOPENABLE_STATUSES,
+    NewReviewFinding,
+    NewReviewRun,
+    QueuedReviewRun,
+)
 from neura.db.repositories.base import BaseRepository
 from neura.db.tenant_context import DEFAULT_TENANT_ID, tenant_scope
 
@@ -136,9 +149,29 @@ _RUN_READ_COLUMNS = (
     "findings_count",
     "prompt_versions",
     "ingested_by",
+    "superseded_by",
+    "github_delivery_id",
+    "github_installation_id",
+    "github_pr_updated_at",
     "created_at",
     "updated_at",
 )
+
+_QUEUED_INSERT_COLUMNS = (
+    "repo",
+    "pr_number",
+    "head_sha",
+    "base_sha",
+    "trigger",
+    "mode",
+    "github_delivery_id",
+    "github_installation_id",
+    "github_pr_updated_at",
+)
+
+# The predicate of migration 088's ``uq_review_runs_pending_head``; ON CONFLICT
+# must repeat it to infer that partial index.
+_PENDING_PREDICATE = "review_doc IS NULL AND status IN ('queued', 'running')"
 
 _SEVERITY_ORDER = "CASE severity WHEN 'P0' THEN 0 WHEN 'P1' THEN 1 WHEN 'P2' THEN 2 ELSE 3 END"
 
@@ -152,6 +185,26 @@ class ReviewRunConflictError(Exception):
             "a review run with this (repo, pr, head_sha, runner, attempt) already exists "
             "with different content; use a new attempt number"
         )
+
+
+@dataclass(frozen=True)
+class EnqueueResult:
+    """Outcome of :meth:`ReviewRepository.enqueue_queued_run`.
+
+    ``created`` is True only when this call inserted the queued row; then (and
+    only then) the caller dispatches it. ``reason`` explains a False:
+    ``already_queued`` (a pending row holds this head), ``already_reviewed``
+    (an ingested run exists for this head) or ``stale_head`` (a newer head of
+    the PR was already seen; ``run`` is that row). ``run`` is the row that holds the
+    head either way (None only when a concurrent ingest closed the pending row
+    between the conflict and the re-read). ``superseded`` counts older-head
+    queued rows closed.
+    """
+
+    run: dict[str, Any] | None
+    created: bool
+    reason: str | None = None
+    superseded: int = 0
 
 
 @dataclass(frozen=True)
@@ -211,6 +264,19 @@ class ReviewRepository(BaseRepository):
             yield conn
 
     @staticmethod
+    async def _lock_pr(conn: Any, tenant_id: str, repo: str, pr_number: int) -> None:
+        """Serialize intake and ingest per PR for the rest of the transaction.
+
+        Without it, an intake's "already reviewed?" check and an ingest's
+        closing of the queued row can interleave so that a queued row survives
+        on a reviewed head, and two heads' intakes can supersede each other.
+        """
+        await conn.execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+            f"review_runs:{tenant_id}:{repo}#{pr_number}",
+        )
+
+    @staticmethod
     async def _fetch(conn: Any, query: str, *args: Any) -> list[dict[str, Any]]:
         records = await conn.fetch(translate_placeholders(query, len(args)), *args)
         return [dict(r) for r in records]
@@ -233,6 +299,7 @@ class ReviewRepository(BaseRepository):
         cols = ", ".join(("tenant_id", *_RUN_INSERT_COLUMNS))
         placeholders = ", ".join(["%s"] * (len(_RUN_INSERT_COLUMNS) + 1))
         async with self._scoped(tenant_id) as conn:
+            await self._lock_pr(conn, tenant_id, run.repo, run.pr_number)
             inserted = await self._fetch(
                 conn,
                 f"INSERT INTO {self.RUNS} ({cols}) VALUES ({placeholders}) "
@@ -260,11 +327,170 @@ class ReviewRepository(BaseRepository):
                 return IngestResult(run=row, created=False)
 
             run_row = _decode(inserted[0], _RUN_JSON_COLUMNS)
+            run_row = await self._fulfil_queued(conn, tenant_id, run, run_row)
             counts = {"created": 0, "reseen": 0, "moved": 0, "reopened": 0}
             for finding in sorted(findings, key=lambda f: f.fingerprint):
                 event = await self._upsert_finding(conn, tenant_id, run, run_row["id"], finding)
                 counts[event] += 1
         return IngestResult(run=run_row, created=True, finding_counts=counts)
+
+    async def _fulfil_queued(
+        self, conn: Any, tenant_id: str, run: NewReviewRun, run_row: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Close the intake's queued row for this head now that a run exists."""
+        closed = await self._fetch(
+            conn,
+            f"UPDATE {self.RUNS} SET status = 'superseded', status_reason = 'fulfilled', "
+            "superseded_by = %s::uuid, updated_at = CURRENT_TIMESTAMP "
+            "WHERE tenant_id = %s AND repo = %s AND pr_number = %s AND head_sha = %s "
+            f"AND {_PENDING_PREDICATE} RETURNING trigger",
+            run_row["id"],
+            tenant_id,
+            run.repo,
+            run.pr_number,
+            run.head_sha,
+        )
+        inherited = next((r["trigger"] for r in closed if r["trigger"]), None)
+        if run.trigger is not None or inherited is None:
+            return run_row
+        updated = await self._fetch(
+            conn,
+            f"UPDATE {self.RUNS} SET trigger = %s WHERE id = %s::uuid "
+            f"RETURNING {', '.join(_RUN_READ_COLUMNS)}",
+            inherited,
+            run_row["id"],
+        )
+        return _decode(updated[0], _RUN_JSON_COLUMNS)
+
+    # ------------------------------------------------------------------ intake
+
+    async def enqueue_queued_run(
+        self, queued: QueuedReviewRun, *, tenant_id: str = DEFAULT_TENANT_ID
+    ) -> EnqueueResult:
+        """Record that one PR head needs a review (webhook intake, shadow mode).
+
+        Idempotent per head: a pending row or an ingested run for the same
+        (repo, pr, head_sha) wins and nothing is inserted. A head already
+        superseded, or older (by ``pull_request.updated_at``) than another head
+        on the PR, is refused as ``stale_head``. A new row closes the queued
+        rows of the PR's older heads as ``superseded`` (reason ``newer_head``),
+        since only the newest head is worth reviewing. Runs under a per-PR
+        advisory lock shared with :meth:`ingest_run`.
+        """
+        repo = queued.repo.lower()
+        values = {**asdict(queued), "repo": repo}
+        args = [values[c] for c in _QUEUED_INSERT_COLUMNS]
+        cols = ", ".join(("tenant_id", *_QUEUED_INSERT_COLUMNS, "status"))
+        placeholders = ", ".join(["%s"] * (len(_QUEUED_INSERT_COLUMNS) + 1))
+        read = ", ".join(_RUN_READ_COLUMNS)
+        head_key = (tenant_id, repo, queued.pr_number, queued.head_sha)
+        head_where = "tenant_id = %s AND repo = %s AND pr_number = %s AND head_sha = %s"
+        async with self._scoped(tenant_id) as conn:
+            await self._lock_pr(conn, tenant_id, repo, queued.pr_number)
+            reviewed = await self._fetch(
+                conn,
+                f"SELECT {read} FROM {self.RUNS} WHERE {head_where} "
+                "AND review_doc IS NOT NULL ORDER BY created_at DESC, id DESC LIMIT 1",
+                *head_key,
+            )
+            if reviewed:
+                return EnqueueResult(
+                    run=_decode(reviewed[0], _RUN_JSON_COLUMNS),
+                    created=False,
+                    reason="already_reviewed",
+                )
+            stale = await self._newer_head(conn, queued, head_key)
+            if stale is not None:
+                return EnqueueResult(run=stale, created=False, reason="stale_head")
+            inserted = await self._fetch(
+                conn,
+                f"INSERT INTO {self.RUNS} ({cols}) VALUES ({placeholders}, 'queued') "
+                f"ON CONFLICT (tenant_id, repo, pr_number, head_sha) WHERE {_PENDING_PREDICATE} "
+                f"DO NOTHING RETURNING {read}",
+                tenant_id,
+                *args,
+            )
+            if not inserted:
+                pending = await self._fetch(
+                    conn,
+                    f"SELECT {read} FROM {self.RUNS} WHERE {head_where} AND {_PENDING_PREDICATE}",
+                    *head_key,
+                )
+                # Empty only if a concurrent ingest closed that row in between.
+                return EnqueueResult(
+                    run=_decode(pending[0], _RUN_JSON_COLUMNS) if pending else None,
+                    created=False,
+                    reason="already_queued",
+                )
+            row = _decode(inserted[0], _RUN_JSON_COLUMNS)
+            # Only ``queued`` rows: a ``running`` one belongs to a live runner,
+            # whose ingest closes it. Rows stamped later than this delivery are
+            # newer heads and stay (the stale check above makes that rare); so do
+            # rows with the same timestamp, since a tie cannot say which is newer.
+            superseded = await self._fetch(
+                conn,
+                f"UPDATE {self.RUNS} SET status = 'superseded', status_reason = 'newer_head', "
+                "superseded_by = %s::uuid, updated_at = CURRENT_TIMESTAMP "
+                "WHERE tenant_id = %s AND repo = %s AND pr_number = %s AND head_sha <> %s "
+                "AND review_doc IS NULL AND status = 'queued' "
+                "AND (%s::timestamptz IS NULL OR github_pr_updated_at IS NULL "
+                "OR github_pr_updated_at < %s::timestamptz) RETURNING id",
+                row["id"],
+                *head_key,
+                queued.github_pr_updated_at,
+                queued.github_pr_updated_at,
+            )
+        return EnqueueResult(run=row, created=True, superseded=len(superseded))
+
+    async def _newer_head(
+        self, conn: Any, queued: QueuedReviewRun, head_key: tuple[Any, ...]
+    ) -> dict[str, Any] | None:
+        """The row that shows this delivery's head is stale, if any.
+
+        Stale means another head of the PR carries a later
+        ``pull_request.updated_at`` (a late or redelivered webhook). Without a
+        timestamp on this delivery, a head whose own row a newer head already
+        superseded counts as stale. A head pushed again later (force-push back)
+        carries a newer timestamp and is queued afresh.
+        """
+        read = ", ".join(_RUN_READ_COLUMNS)
+        rows = await self._fetch(
+            conn,
+            f"SELECT {read} FROM {self.RUNS} WHERE tenant_id = %s AND repo = %s "
+            "AND pr_number = %s AND ("
+            "(head_sha = %s AND status = 'superseded' AND status_reason = 'newer_head' "
+            "AND %s::timestamptz IS NULL) "
+            "OR (head_sha <> %s AND %s::timestamptz IS NOT NULL "
+            "AND github_pr_updated_at > %s::timestamptz)"
+            ") ORDER BY created_at DESC, id DESC LIMIT 1",
+            *head_key,
+            queued.github_pr_updated_at,
+            queued.head_sha,
+            queued.github_pr_updated_at,
+            queued.github_pr_updated_at,
+        )
+        return _decode(rows[0], _RUN_JSON_COLUMNS) if rows else None
+
+    async def record_dispatch_outcome(
+        self, run_id: str, reason: str, *, tenant_id: str = DEFAULT_TENANT_ID
+    ) -> bool:
+        """Note on a still-queued row what the dispatch seam did with it.
+
+        Only touches a document-less ``queued`` row, so a late outcome can never
+        rewrite a row an ingest or a newer head already closed. Returns whether
+        a row was updated.
+        """
+        async with self._scoped(tenant_id) as conn:
+            rows = await self._fetch(
+                conn,
+                f"UPDATE {self.RUNS} SET status_reason = %s, updated_at = CURRENT_TIMESTAMP "
+                "WHERE tenant_id = %s AND id = %s::uuid AND review_doc IS NULL "
+                "AND status = 'queued' RETURNING id",
+                reason,
+                tenant_id,
+                run_id,
+            )
+        return bool(rows)
 
     async def _upsert_finding(
         self,

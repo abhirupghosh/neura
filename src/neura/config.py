@@ -418,6 +418,15 @@ class Settings(BaseSettings):
     HOOKDECK_SIGNATURE_SECRET: str = ""  # Verify x-hookdeck-signature; empty = disabled
     OUTBOUND_DRY_RUN: bool = False  # Log instead of send for outbound side effects (previews)
 
+    # neura-review shadow intake (migration 088, neura.reviews.intake).
+    # Comma-separated owner/name repos whose pull_request webhooks record a
+    # queued review run. Empty (the default) turns the intake off. Shadow only:
+    # nothing is posted to GitHub.
+    REVIEW_SHADOW_REPOS: str = ""
+    # Dispatch seam for queued review runs. Only "noop" exists until a decision
+    # on whose provider subscription runs reviews in Daytona (neura-review D14).
+    REVIEW_DISPATCHER: Literal["noop"] = "noop"
+
     # API Authentication
     API_AUTH_TOKEN: str = ""  # Bearer token for /api/ routes; empty = auth disabled
     # HMAC key for the dashboard proxy's X-User-Id-Signature. Empty falls back
