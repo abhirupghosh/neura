@@ -26,6 +26,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -44,6 +45,29 @@ def sandbox_labels(repo: str, pr_number: int, job_id: str) -> dict[str, str]:
     """Labels every review sandbox carries (the reaper selects on ``neura-review=1``)."""
     slug = repo.lower().replace("/", ".")[:63]
     return {SANDBOX_LABEL: "1", "repo": slug, "pr": str(pr_number), "job": str(job_id)}
+
+
+def with_session(out: Any) -> Any:
+    """The ``RunResult`` of a review, carrying its session archive as ``result.session``.
+
+    ``run_review_with_session`` returns a ``SessionRun`` (result + archive); the review
+    handler reads ``RunResult`` fields and records ``result.session`` in the SessionStore.
+    A plain ``RunResult`` passes through unchanged.
+    """
+    result = getattr(out, "result", out)
+    archive = getattr(out, "archive", None)
+    if archive is not None and getattr(result, "session", None) is None:
+        result.session = {
+            "reviewer": archive.reviewer,
+            "cli_session_id": archive.cli_session_id,
+            "archive": archive.data,
+            "sha256": archive.sha256,
+            "turn": archive.turn,
+            "format": archive.format,
+        }
+    elif archive is None and getattr(out, "error", None):
+        log.warning("reviews.session_not_archived", reason=str(out.error)[:200])
+    return result
 
 
 def usage_dict(usage: Any) -> dict[str, Any]:
@@ -203,6 +227,11 @@ class RunnerBridge:
         from neura_review.router.policy import choose_reviewer
         from neura_review.runner.job import Budgets, ReviewJob
 
+        try:  # WP-C's session continuity; absent on a neura-review without it
+            from neura_review.runner.session import new_session
+        except ImportError:
+            new_session = None
+
         self.scratch_root.mkdir(parents=True, exist_ok=True)
         workdir = Path(tempfile.mkdtemp(prefix=f"job-{job_id[:8]}-", dir=self.scratch_root))
         try:
@@ -244,6 +273,14 @@ class RunnerBridge:
                 budgets=Budgets(time_s=time_s, tokens=tokens),
                 tier=choice.tier,
                 mode=mode if mode in ("full", "incremental") else "full",
+                # F5 / contract 5.1: a full review starts the session every reply continues.
+                # An incremental review must not replace it (5.4: a full review rolls it over),
+                # so it runs without a session until incremental reviews can resume one.
+                **(
+                    {"session": new_session(reviewer)}
+                    if new_session and mode not in ("incremental",)
+                    else {}
+                ),
             )
         except BaseException:
             shutil.rmtree(workdir, ignore_errors=True)
@@ -268,6 +305,10 @@ class RunnerBridge:
         """Run one review job in a fresh labelled sandbox; returns the runner's ``RunResult``."""
         job = prepared.job if isinstance(prepared, PreparedReview) else prepared
         runner = self._runner(labels)
+        if getattr(job, "persist_session", False):
+            from neura_review.runner.session import run_review_with_session
+
+            return with_session(await asyncio.to_thread(run_review_with_session, runner, job))
         return await asyncio.to_thread(runner.run, job)
 
     # ------------------------------------------------------ WP-C / WP-D seams
@@ -279,12 +320,155 @@ class RunnerBridge:
             raise NotImplementedError("neura_review.agent.turn is not installed") from exc
         return await asyncio.to_thread(agent_turn.run, turn)
 
-    async def run_recheck(self, request: Any, *, labels: Mapping[str, str] | None = None) -> Any:
+    async def run_recheck(
+        self,
+        request: Any,
+        *,
+        labels: Mapping[str, str] | None = None,
+        installation_id: int | None = None,
+    ) -> Any:
+        """Verify findings at a new head (WP-D). ``request`` is a ``RecheckRequest`` or the
+        ``recheck_spec`` mapping; a mapping gets a fresh read-only mirror (like a review) and is
+        built into the request here, then removed afterwards."""
+        workdir: Path | None = None
+        if isinstance(request, Mapping):
+            if installation_id is None:
+                raise ValueError("a recheck spec needs installation_id to clone the repository")
+            token = await self.token_provider(installation_id, str(request["repo"]))
+            request, workdir = await asyncio.to_thread(self._recheck_request, dict(request), token)
         try:
-            from neura_review import recheck  # type: ignore[attr-defined]
-        except ImportError as exc:
-            raise NotImplementedError("neura_review.recheck is not installed") from exc
-        run = getattr(recheck, "run", None)
-        if run is None:
-            raise NotImplementedError("neura_review.recheck has no run()")
-        return await asyncio.to_thread(run, request)
+            labels = labels or sandbox_labels(
+                request.repo, request.pr_number, str(request.job_id or "recheck")
+            )
+            return await self._execute_recheck(request, labels)
+        finally:
+            if workdir is not None:
+                shutil.rmtree(workdir, ignore_errors=True)
+
+    def _recheck_request(self, spec: dict[str, Any], token: str) -> tuple[Any, Path]:
+        from neura_review.recheck.job import RecheckRequest
+
+        self.scratch_root.mkdir(parents=True, exist_ok=True)
+        workdir = Path(tempfile.mkdtemp(prefix="recheck-", dir=self.scratch_root))
+        try:
+            refs = [
+                r
+                for r in (spec["head_sha"], spec.get("base_sha"), spec.get("previous_head_sha"))
+                if r
+            ]
+            mirror = fetch_mirror(str(spec["repo"]), token, workdir, list(dict.fromkeys(refs)))
+            return RecheckRequest.from_mapping({**spec, "mirror": str(mirror)}), workdir
+        except BaseException:
+            shutil.rmtree(workdir, ignore_errors=True)
+            raise
+
+    async def _execute_recheck(self, request: Any, labels: Mapping[str, str]) -> Any:
+        runner = self._runner(labels)
+        return await asyncio.to_thread(runner.run_recheck, request)
+
+
+# ------------------------------------------------------------------ remote runner (A1)
+
+Codec = Callable[[Any], dict[str, Any]]
+Decoder = Callable[[Mapping[str, Any], Path], Any]
+
+
+class LauncherRequestError(RuntimeError):
+    """The host launcher reported a failure, or never answered in time."""
+
+
+def _wire_codec() -> tuple[Codec, Decoder]:
+    from neura_review.launcher import wire
+
+    return wire.encode, wire.decode
+
+
+@dataclass
+class RemoteRunnerBridge(RunnerBridge):
+    """``RunnerBridge`` whose runs execute on the host launcher (LIVE-CONTRACT A1).
+
+    The app sandbox has no Daytona key: preparation (mirror, pack, reviewer
+    choice) still happens here, then the prepared job is encoded with
+    ``neura_review.launcher.wire`` into a ``review_launcher_requests`` row and
+    this waits for ``sr-launcher`` to post the result. A cancelled wait (job
+    cancelled, worker stopping) asks the launcher to stop too.
+    """
+
+    launcher_repo: Any = None
+    poll_s: float = 2.0
+    queue_grace_s: float = 1800.0
+    codec: tuple[Codec, Decoder] | None = None
+
+    def _codec(self) -> tuple[Codec, Decoder]:
+        return self.codec or _wire_codec()
+
+    async def _remote(
+        self, kind: str, obj: Any, *, repo: str, pr_number: int, labels: Mapping[str, str]
+    ) -> Any:
+        if self.launcher_repo is None:
+            raise RuntimeError("RemoteRunnerBridge needs a launcher_repo")
+        encode, decode = self._codec()
+        payload = await asyncio.to_thread(encode, obj)
+        job_id = labels.get("job")
+        try:
+            job_uuid = str(uuid.UUID(str(job_id))) if job_id else None
+        except ValueError:
+            job_uuid = None
+        row = await self.launcher_repo.create(
+            kind=kind,
+            repo=repo,
+            pr_number=pr_number,
+            payload=payload,
+            labels={k: str(v) for k, v in labels.items() if k in ("repo", "pr", "job")},
+            job_id=job_uuid,
+        )
+        rid = str(row["id"])
+        budget = getattr(getattr(obj, "budgets", None), "time_s", None)
+        if budget is None:
+            budget = getattr(getattr(getattr(obj, "job", None), "budgets", None), "time_s", 1200)
+        deadline = asyncio.get_running_loop().time() + float(budget) + self.queue_grace_s
+        log.info("reviews.launcher_requested", request=rid, kind=kind, repo=repo, pr=pr_number)
+        try:
+            while True:
+                current = await self.launcher_repo.get(rid)
+                status = (current or {}).get("status")
+                if status == "succeeded":
+                    break
+                if status in ("failed", "cancelled"):
+                    raise LauncherRequestError(
+                        f"launcher {status}: {(current or {}).get('status_reason') or 'unknown'}"
+                    )
+                if asyncio.get_running_loop().time() > deadline:
+                    await self.launcher_repo.request_cancel(rid)
+                    raise LauncherRequestError("launcher_timeout")
+                await asyncio.sleep(self.poll_s)
+        except asyncio.CancelledError:
+            await self.launcher_repo.request_cancel(rid)
+            raise
+        work = Path(tempfile.mkdtemp(prefix="launcher-result-", dir=self._scratch()))
+        try:
+            return await asyncio.to_thread(decode, current["result"], work)
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+
+    def _scratch(self) -> Path:
+        self.scratch_root.mkdir(parents=True, exist_ok=True)
+        return self.scratch_root
+
+    async def run_review(self, prepared: PreparedReview | Any, *, labels: Mapping[str, str]) -> Any:
+        job = prepared.job if isinstance(prepared, PreparedReview) else prepared
+        out = await self._remote(
+            "review", job, repo=job.repo, pr_number=job.pr_number, labels=labels
+        )
+        return with_session(out)
+
+    async def run_turn(self, turn: Any, *, labels: Mapping[str, str] | None = None) -> Any:
+        job = turn.job
+        return await self._remote(
+            "reply", turn, repo=job.repo, pr_number=job.pr_number, labels=labels or turn.labels
+        )
+
+    async def _execute_recheck(self, request: Any, labels: Mapping[str, str]) -> Any:
+        return await self._remote(
+            "recheck", request, repo=request.repo, pr_number=request.pr_number, labels=labels
+        )
