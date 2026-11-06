@@ -113,6 +113,7 @@ def _client(
     database_views: object | None = None,
     session_text: object | None = None,
     digests: object | None = None,
+    productivity: object | None = None,
     user: _U | None | Any = _UNSET,
     user_repo: object | None = None,
     auth: bool = True,
@@ -146,6 +147,7 @@ def _client(
         telemetry_event_repo=events,
         telemetry_session_text_repo=session_text,
         telemetry_session_digest_repo=digests,
+        productivity_repo=productivity,
         telemetry_agg_repo=agg,
         database_view_repo=database_views,
         user_repo=user_repo,
@@ -3359,7 +3361,8 @@ class TestListSessionEvents:
         so the reader offered a "show full" that showed the same text.
         """
         pem_body = "\n".join("MIIEvQIBADANBgkqhkiG9w0BAQEFAASC" + f"{i:032d}" for i in range(12))
-        pem = f"-----BEGIN PRIVATE KEY-----\n{pem_body}\n-----END PRIVATE KEY-----"
+        pem_kind = "PRIVATE KEY"
+        pem = f"-----BEGIN {pem_kind}-----\n{pem_body}\n-----END {pem_kind}-----"
         text = "here is the key:\n" + pem + "\nuse it carefully"
         assert len(text) > MAX_SUMMARY_TEXT_CHARS
         payload = self._summary_payload(
@@ -6158,6 +6161,74 @@ def _digest_row(root: str = "root", **extra: object) -> dict:
 
 
 class TestSessionDigest:
+    def _effort_row(self) -> dict[str, Any]:
+        return _digest_row(
+            useful_work=True,
+            useful_work_reason="Merged the fix",
+            complexity="medium",
+            human_equiv_hours=6.0,
+        )
+
+    def test_effort_estimate_hidden_until_the_owner_self_reports(self) -> None:
+        import neura.server.api_telemetry as mod
+
+        mod._EFFORT_GATE_CACHE.clear()
+        sessions = AsyncMock()
+        sessions.get.return_value = _other_users_session(id="root")
+        digests = AsyncMock()
+        digests.get_for_session.return_value = self._effort_row()
+        prod = AsyncMock()
+        prod.has_calibration.return_value = False
+        prod.calibration_pairs.return_value = []  # gate closed
+        client = _client(sessions=sessions, digests=digests, productivity=prod)
+
+        body = client.get("/api/telemetry/sessions/root/digest").json()
+        assert body["human_equiv_hours"] is None and body["complexity"] is None
+        assert body["useful_work"] is True  # the verdict itself is not an anchor
+
+        prod.has_calibration.return_value = True
+        body = client.get("/api/telemetry/sessions/root/digest").json()
+        assert body["human_equiv_hours"] == 6.0 and body["complexity"] == "medium"
+
+    def test_effort_estimate_shown_once_the_gate_passes(self) -> None:
+        import neura.server.api_telemetry as mod
+
+        mod._EFFORT_GATE_CACHE.clear()
+        sessions = AsyncMock()
+        sessions.get.return_value = _other_users_session(id="root")
+        digests = AsyncMock()
+        digests.get_for_session.return_value = self._effort_row()
+        prod = AsyncMock()
+        prod.has_calibration.return_value = False
+        prod.calibration_pairs.return_value = [
+            {
+                "user_id": f"u{i % 5}",
+                "human_equiv_hours": 4.0,
+                "self_reported_hours": 4.0,
+                "complexity": ("medium", "large")[i % 2],
+            }
+            for i in range(30)
+        ]
+        body = (
+            _client(sessions=sessions, digests=digests, productivity=prod)
+            .get("/api/telemetry/sessions/root/digest")
+            .json()
+        )
+        assert body["human_equiv_hours"] == 6.0
+        mod._EFFORT_GATE_CACHE.clear()
+
+    def test_no_productivity_repo_hides_the_estimate(self) -> None:
+        sessions = AsyncMock()
+        sessions.get.return_value = _other_users_session(id="root")
+        digests = AsyncMock()
+        digests.get_for_session.return_value = self._effort_row()
+        body = (
+            _client(sessions=sessions, digests=digests)
+            .get("/api/telemetry/sessions/root/digest")
+            .json()
+        )
+        assert body["human_equiv_hours"] is None
+
     def test_a_subagent_resolves_to_its_family_digest(self) -> None:
         sessions = AsyncMock()
         sessions.get.return_value = _other_users_session(id="child")

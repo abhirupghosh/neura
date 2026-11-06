@@ -716,10 +716,12 @@ INSERT INTO telemetry_session_digests (
   title, goal, outcome, decisions, dead_ends, gotchas, artifacts, follow_ups, summary_md,
   model, prompt_version, redaction_version, redaction_hits, input_tokens, output_tokens,
   source_watermark, source_units, source_sessions, source_read_at,
-  family_started_at, family_last_activity_at, generated_at
+  family_started_at, family_last_activity_at, generated_at,
+  useful_work, useful_work_reason, complexity, human_equiv_hours
 ) VALUES (
   $1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11::jsonb, $12::jsonb, $13::jsonb,
-  $14::jsonb, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, clock_timestamp()
+  $14::jsonb, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, clock_timestamp(),
+  $28, $29, $30, $31
 )
 ON CONFLICT (family_root_session_id) DO UPDATE SET
   user_id = EXCLUDED.user_id, tool = EXCLUDED.tool, repo_owner = EXCLUDED.repo_owner,
@@ -732,7 +734,9 @@ ON CONFLICT (family_root_session_id) DO UPDATE SET
   output_tokens = EXCLUDED.output_tokens, source_watermark = EXCLUDED.source_watermark,
   source_units = EXCLUDED.source_units, source_sessions = EXCLUDED.source_sessions,
   source_read_at = EXCLUDED.source_read_at, family_started_at = EXCLUDED.family_started_at,
-  family_last_activity_at = EXCLUDED.family_last_activity_at, generated_at = EXCLUDED.generated_at
+  family_last_activity_at = EXCLUDED.family_last_activity_at, generated_at = EXCLUDED.generated_at,
+  useful_work = EXCLUDED.useful_work, useful_work_reason = EXCLUDED.useful_work_reason,
+  complexity = EXCLUDED.complexity, human_equiv_hours = EXCLUDED.human_equiv_hours
 """
 
 
@@ -782,6 +786,10 @@ async def store_digest(conn: Any, generated: Generated) -> int:
             family.read_at,
             family.facts.started_at,
             family.facts.last_activity_at,
+            digest.useful_work,
+            digest.useful_work_reason or None,
+            digest.complexity,
+            digest.human_equiv_hours,
         )
         await conn.execute(
             "DELETE FROM telemetry_session_digest_state WHERE family_root_session_id = $1::uuid",
@@ -913,7 +921,7 @@ async def rescrub_stale(conn: Any, limit: int = MAX_RESCRUB_PER_RUN) -> int:
     """
     rows = await conn.fetch(
         "SELECT family_root_session_id::text AS root, title, goal, decisions, dead_ends, gotchas, "
-        "follow_ups, artifacts, summary_md FROM telemetry_session_digests "
+        "follow_ups, artifacts, summary_md, useful_work_reason FROM telemetry_session_digests "
         "WHERE redaction_version <> $1 ORDER BY generated_at, family_root_session_id LIMIT $2",
         REDACTION_VERSION,
         limit,
@@ -928,8 +936,8 @@ async def rescrub_stale(conn: Any, limit: int = MAX_RESCRUB_PER_RUN) -> int:
                     "UPDATE telemetry_session_digests SET title = $2, goal = $3, "
                     "summary_md = $4, decisions = $5::jsonb, dead_ends = $6::jsonb, "
                     "gotchas = $7::jsonb, follow_ups = $8::jsonb, redaction_version = $9, "
-                    "redaction_hits = redaction_hits + $10, artifacts = $11::jsonb "
-                    "WHERE family_root_session_id = $1::uuid",
+                    "redaction_hits = redaction_hits + $10, artifacts = $11::jsonb, "
+                    "useful_work_reason = $12 WHERE family_root_session_id = $1::uuid",
                     row["root"],
                     scrubbed["title"],
                     scrubbed["goal"],
@@ -941,6 +949,7 @@ async def rescrub_stale(conn: Any, limit: int = MAX_RESCRUB_PER_RUN) -> int:
                     REDACTION_VERSION,
                     hits,
                     _json(scrubbed["artifacts"]),
+                    scrubbed.get("useful_work_reason"),
                 )
         except Exception as exc:
             if is_connection_error(exc):

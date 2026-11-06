@@ -13,6 +13,10 @@ Answer with one JSON object and nothing else:
 - dead_ends: approaches tried and abandoned — [{"tried", "why_failed"}].
 - gotchas: traps a teammate would hit again — [{"symptom", "cause", "fix"}]. Concrete: error messages, wrong assumptions, environment quirks.
 - follow_ups: work left open, as short imperative strings.
+- useful_work: true when the family produced something a teammate would keep — merged or mergeable code, a fix, a decision with evidence, a finished review or analysis. false for abandoned attempts, loops that went nowhere, or work that was thrown away.
+- useful_work_reason: one sentence saying why.
+- complexity: the size of the useful work, judged by the change, not by how long the agent took — "trivial" (a one-line or config change), "small" (one focused change), "medium" (several files or a non-obvious fix), "large" (a feature, migration or multi-system change).
+- human_equiv_hours: how many hours a competent engineer who knows this codebase would need to do the same useful work WITHOUT an agent, including reading and testing. 0 when useful_work is false. Estimate the work, not the session length; do not round up.
 Use empty lists rather than inventing items. Write in English, concisely, in the third person ("the agent", "the user").
 
 === USER ===

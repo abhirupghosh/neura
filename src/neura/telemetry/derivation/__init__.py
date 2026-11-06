@@ -15,9 +15,21 @@ sub-module path.
 from __future__ import annotations
 
 from neura.telemetry.derivation.event import (
+    USAGE_FIELDS,
     FactEvent,
     TaxonomyEntry,
+    UsageSeen,
+    carry_usage_model,
+    dedupe_usage,
     derive,
 )
 
-__all__ = ["FactEvent", "TaxonomyEntry", "derive"]
+__all__ = [
+    "USAGE_FIELDS",
+    "FactEvent",
+    "TaxonomyEntry",
+    "UsageSeen",
+    "carry_usage_model",
+    "dedupe_usage",
+    "derive",
+]

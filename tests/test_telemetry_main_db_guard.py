@@ -102,6 +102,8 @@ ALLOWLISTED_MODULES: frozenset[str] = frozenset(
         "src/neura/db/migrations_telemetry/versions/029_workflow_run_kind.py",
         "src/neura/db/migrations_telemetry/versions/030_task_notification_speaker.py",
         "src/neura/db/migrations_telemetry/versions/031_session_lineage.py",
+        # 033: the calibration table's FK to telemetry_sessions (telemetry tree).
+        "src/neura/db/migrations_telemetry/versions/033_efficiency_inputs.py",
         # --- Main-tree migrations that created/widened the duplicate copies.
         #     Historical; retirement plan in docs/telemetry-analytics.md §8.
         "src/neura/db/migrations/versions/053_telemetry_ingestion.py",

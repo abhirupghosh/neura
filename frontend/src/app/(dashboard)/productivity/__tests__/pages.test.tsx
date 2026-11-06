@@ -39,6 +39,7 @@ import QuestionsPage from "../questions/page";
 import OutputPage from "../output/page";
 import PromptsPage from "../prompts/page";
 import SessionsPage from "../sessions/page";
+import EfficiencyPage from "../efficiency/page";
 
 // happy-dom gaps used by Base UI / chart hooks.
 if (typeof Element.prototype.getAnimations !== "function") {
@@ -320,5 +321,39 @@ describe("other tabs render from fixtures", () => {
     caps = adminCaps;
     await render(SessionsPage, { path: "/productivity/sessions" });
     expect(container.querySelector("[data-testid=drilldown-sessions] thead")?.textContent).toContain("Person");
+  });
+});
+
+describe("efficiency", () => {
+  it("non-admin: own metrics, score withheld behind the calibration gate", async () => {
+    await render(EfficiencyPage, { path: "/productivity/efficiency" });
+    expect(container.querySelector('[data-testid="calibration-gate"]')?.textContent).toContain(
+      "12 of 30",
+    );
+    expect(container.querySelector('[data-testid="efficiency-score"]')?.textContent).toContain(
+      "Waiting on calibration",
+    );
+    expect(container.textContent).toContain("Model mix");
+    expect(container.textContent).toContain("Dedupe Claude usage records");
+    const [req] = productivityRequests("efficiency");
+    expect(req).not.toContain("user_ids");
+    expect(req).not.toContain("preview");
+    expect(container.textContent).toContain("14 useful sessions");
+    // The calibration list must never carry the digest's estimate.
+    const check = container.querySelector('section[aria-label="Check our estimates"]');
+    expect(check?.textContent).not.toMatch(/\d+(\.\d+)?\s*h\b|hours?:/i);
+  });
+
+  it("admin: everyone gets a table, and preview shows scores", async () => {
+    caps = adminCaps;
+    await render(EfficiencyPage, { path: "/productivity/efficiency", search: "u=all" });
+    expect(productivityRequests("efficiency").at(-1)).toContain("user_ids=all");
+    expect(container.querySelector("table")?.textContent).toContain("Waiting on calibration");
+    const toggle = container.querySelector('[aria-label="Preview scores"]') as HTMLElement;
+    await act(async () => toggle.click());
+    await flush();
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    expect(productivityRequests("efficiency").at(-1)).toContain("preview=true");
+    expect(container.querySelector("table")?.textContent).toContain("62");
   });
 });

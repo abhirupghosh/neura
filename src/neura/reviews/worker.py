@@ -1,0 +1,270 @@
+"""The live review worker: ``python -m neura.reviews.worker`` (LIVE-CONTRACT 1, 3.5).
+
+``REVIEW_MAX_SANDBOXES`` (5) slots each loop: requeue expired leases, claim a
+job (``FOR UPDATE SKIP LOCKED``, at most one live job per PR), mark it running,
+heartbeat every 60 s while the handler runs, then close it. A handler that
+raises fails the job (its lease is gone, so nothing retries it twice); a worker
+that dies leaves the lease to expire and :meth:`requeue_expired` returns the
+job to ``pending`` while attempts remain. A reaper deletes leaked sandboxes
+every 10 minutes. SIGTERM / SIGINT stop claiming and let running jobs finish.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import os
+import signal
+import socket
+import uuid
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from typing import Any
+
+import structlog
+
+from neura.db.tenant_context import DEFAULT_TENANT_ID
+from neura.reviews.handlers import JobContext, JobResult, resolve_handler
+from neura.reviews.limits import rate_caps
+from neura.reviews.reaper import INTERVAL_S, SandboxReaper
+from neura.reviews.runner_bridge import RunnerBridge
+
+log = structlog.get_logger(__name__)
+
+HEARTBEAT_S = 60
+LEASE_S = 15 * 60
+IDLE_POLL_S = 5.0
+
+
+@dataclass
+class ReviewWorker:
+    jobs_repo: Any
+    review_repo: Any
+    sessions: Any
+    poster: Any
+    runner: RunnerBridge = field(default_factory=RunnerBridge)
+    reaper: SandboxReaper | None = None
+    worker_id: str = field(
+        default_factory=lambda: f"{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:6]}"
+    )
+    tenant_id: str = DEFAULT_TENANT_ID
+    concurrency: int = field(default_factory=lambda: rate_caps().max_sandboxes)
+    heartbeat_s: float = HEARTBEAT_S
+    lease_s: int = LEASE_S
+    idle_poll_s: float = IDLE_POLL_S
+    reaper_interval_s: float = INTERVAL_S
+    resolve: Callable[[str], Any] = resolve_handler
+    now: Callable[[], datetime] = field(default_factory=lambda: lambda: datetime.now(UTC))
+    _stop: asyncio.Event = field(default_factory=asyncio.Event)
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    # ------------------------------------------------------------ one job
+
+    async def _context(self, job: dict[str, Any]) -> JobContext:
+        tenant = self.tenant_id
+        run = None
+        if job.get("run_id"):
+            run = await self.jobs_repo.get_run(job["run_id"], tenant_id=tenant)
+        extras: dict[str, Any] = {}
+        installation = run.get("github_installation_id") if run else None
+        if run is None:
+            latest = await self.jobs_repo.latest_run_for_head(
+                job["repo"], job["pr_number"], job["head_sha"], tenant_id=tenant
+            )
+            if latest:
+                extras["base_sha"] = latest.get("base_sha")
+                installation = latest.get("github_installation_id")
+        if installation is None:
+            installation = await self.jobs_repo.latest_installation(job["repo"], tenant_id=tenant)
+        inbox = None
+        if job.get("inbox_id"):
+            inbox = await self.jobs_repo.get_inbox(job["inbox_id"], tenant_id=tenant)
+        findings = await self.review_repo.list_findings(
+            repo=job["repo"], pr_number=job["pr_number"], tenant_id=tenant
+        )
+        settings = await self.jobs_repo.get_settings(job["repo"], tenant_id=tenant)
+        return JobContext(
+            job=job,
+            run=run,
+            findings=findings,
+            inbox=inbox,
+            settings=settings,
+            installation_id=installation,
+            runner=self.runner,
+            poster=self.poster,
+            sessions=self.sessions,
+            now=self.now(),
+            jobs_repo=self.jobs_repo,
+            review_repo=self.review_repo,
+            tenant_id=tenant,
+            worker_id=self.worker_id,
+            extras=extras,
+        )
+
+    async def _heartbeat(self, job_id: str, lost: asyncio.Event) -> None:
+        while True:
+            await asyncio.sleep(self.heartbeat_s)
+            try:
+                ok = await self.jobs_repo.heartbeat(
+                    job_id, self.worker_id, lease_seconds=self.lease_s, tenant_id=self.tenant_id
+                )
+            except Exception:
+                log.warning("reviews.worker_heartbeat_failed", job_id=job_id, exc_info=True)
+                continue
+            if not ok:
+                lost.set()
+                return
+
+    async def run_job(self, job: dict[str, Any]) -> JobResult:
+        """Run one claimed job to a terminal state. Never raises."""
+        job_id, kind = job["id"], job["kind"]
+        bound = log.bind(job_id=job_id, kind=kind, repo=job["repo"], pr_number=job["pr_number"])
+        handler = self.resolve(kind)
+        if handler is None:
+            result = JobResult("skipped", "handler_missing")
+            await self._finish(job, result)
+            bound.info("reviews.worker_job_skipped", reason=result.reason)
+            return result
+        await self.jobs_repo.mark_running(job_id, self.worker_id, tenant_id=self.tenant_id)
+        lost = asyncio.Event()
+        beat = asyncio.create_task(self._heartbeat(job_id, lost))
+        try:
+            ctx = await self._context(job)
+            result = await handler(ctx)
+        except NotImplementedError as exc:
+            result = JobResult("skipped", "handler_missing", result={"detail": str(exc)[:300]})
+        except Exception as exc:
+            bound.warning("reviews.worker_job_crashed", exc_info=True)
+            result = JobResult("failed", "error", result={"error": type(exc).__name__})
+            if kind == "review" and job.get("run_id"):
+                with contextlib.suppress(Exception):
+                    await self.jobs_repo.set_run_status(
+                        job["run_id"], "failed", reason="worker_error", tenant_id=self.tenant_id
+                    )
+        finally:
+            beat.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await beat
+        if lost.is_set():
+            bound.warning("reviews.worker_lease_lost")
+        await self._finish(job, result)
+        bound.info(
+            "reviews.worker_job_done",
+            status=result.status,
+            reason=result.reason,
+            usage=dict(result.usage or {}),
+        )
+        return result
+
+    async def _finish(self, job: dict[str, Any], result: JobResult) -> None:
+        error = None
+        if result.status == "failed":
+            error = {"reason": result.reason, **dict(result.result or {})}
+        try:
+            await self.jobs_repo.finish(
+                job["id"],
+                self.worker_id,
+                result.status,
+                reason=result.reason,
+                usage=result.usage,
+                actions=result.actions,
+                result=dict(result.result or {}) | {"actions_applied": result.actions_applied},
+                error=error,
+                tenant_id=self.tenant_id,
+            )
+        except Exception:
+            log.warning("reviews.worker_finish_failed", job_id=job["id"], exc_info=True)
+
+    # ---------------------------------------------------------------- loop
+
+    async def poll_once(self) -> JobResult | None:
+        """Requeue expired leases, claim one job and run it. None when idle."""
+        try:
+            await self.jobs_repo.requeue_expired(tenant_id=self.tenant_id)
+            job = await self.jobs_repo.claim(
+                self.worker_id, lease_seconds=self.lease_s, tenant_id=self.tenant_id
+            )
+        except Exception:
+            log.warning("reviews.worker_claim_failed", exc_info=True)
+            return None
+        if job is None:
+            return None
+        return await self.run_job(job)
+
+    async def _slot(self, n: int) -> None:
+        while not self._stop.is_set():
+            result = await self.poll_once()
+            if result is None:
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(self._stop.wait(), timeout=self.idle_poll_s)
+
+    async def _reap_loop(self) -> None:
+        if self.reaper is None:
+            return
+        while not self._stop.is_set():
+            await self.reaper.reap()
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self._stop.wait(), timeout=self.reaper_interval_s)
+
+    async def run_forever(self) -> None:
+        log.info("reviews.worker_started", worker_id=self.worker_id, slots=self.concurrency)
+        await asyncio.gather(
+            *(self._slot(i) for i in range(max(1, self.concurrency))), self._reap_loop()
+        )
+        log.info("reviews.worker_stopped", worker_id=self.worker_id)
+
+
+async def _main() -> None:  # pragma: no cover - process entry point
+    from neura.config import get_settings
+    from neura.db.connection import DatabasePool
+    from neura.db.repositories.review_jobs_repo import ReviewJobsRepository
+    from neura.db.repositories.review_repo import ReviewRepository
+    from neura.db.repositories.review_sessions_repo import ReviewSessionsRepository
+    from neura.reviews.handlers import build_poster
+    from neura.reviews.session_store import SessionStore
+
+    settings = get_settings()
+    pool = DatabasePool(
+        host=settings.POSTGRES_HOST,
+        port=settings.POSTGRES_PORT,
+        user=settings.POSTGRES_USER,
+        password=settings.POSTGRES_PASSWORD,
+        db=settings.POSTGRES_DATABASE,
+        dialect="postgres",
+        ssl=settings.postgres_ssl_mode,
+    )
+    await pool.connect()
+    jobs = ReviewJobsRepository(pool)
+    reviews = ReviewRepository(pool)
+    # LIVE-CONTRACT A1: with REVIEW_RUNNER=remote the host launcher creates and reaps
+    # sandboxes, so this process needs (and holds) no Daytona key.
+    remote = os.environ.get("REVIEW_RUNNER", "local").strip().lower() == "remote"
+    if remote:
+        from neura.db.repositories.review_launcher_repo import ReviewLauncherRepository
+        from neura.reviews.runner_bridge import RemoteRunnerBridge
+
+        runner: RunnerBridge = RemoteRunnerBridge(launcher_repo=ReviewLauncherRepository(pool))
+    else:
+        runner = RunnerBridge()
+    worker = ReviewWorker(
+        jobs_repo=jobs,
+        review_repo=reviews,
+        sessions=SessionStore(ReviewSessionsRepository(pool)),
+        poster=build_poster(db_pool=pool, jobs_repo=jobs, review_repo=reviews),
+        runner=runner,
+        reaper=None if remote else SandboxReaper(),
+    )
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        loop.add_signal_handler(sig, worker.stop)
+    try:
+        await worker.run_forever()
+    finally:
+        await pool.disconnect()
+
+
+if __name__ == "__main__":  # pragma: no cover
+    asyncio.run(_main())

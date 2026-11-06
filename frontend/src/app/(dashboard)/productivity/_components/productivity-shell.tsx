@@ -69,8 +69,8 @@ export function ProductivityShell({ show = NO_SHOW, children }: Props) {
         <h1 className="font-serif text-2xl font-medium">Productivity</h1>
         <p className="text-sm text-muted-foreground [text-wrap:pretty]">
           {api.canViewOthers
-            ? "AI-assisted engineering effort and output, for you or anyone on the team. Measures, not scores."
-            : "Your AI-assisted engineering effort and output over time. Measures, not scores."}
+            ? "AI-assisted engineering effort and output, for you or anyone on the team."
+            : "Your AI-assisted engineering effort and output over time."}
         </p>
       </header>
 

@@ -12,6 +12,7 @@ export const PRODUCTIVITY_TABS = [
   { href: "/productivity/repos", label: "Repos" },
   { href: "/productivity/questions", label: "Agent questions" },
   { href: "/productivity/output", label: "Output" },
+  { href: "/productivity/efficiency", label: "Efficiency" },
   { href: "/productivity/prompts", label: "Prompts" },
   { href: "/productivity/sessions", label: "Sessions" },
 ] as const;

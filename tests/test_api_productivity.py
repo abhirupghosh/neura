@@ -812,3 +812,337 @@ def test_scoped_lookup_never_takes_a_login_owned_outside_the_scope():
     body = _client(repo, gh=gh).get("/api/productivity/summary").json()
     # OTHER's verified link owns "shared"; ME's override does not map.
     assert body["people"][0]["metrics"]["prs_opened"] is None
+
+
+# ---------------------------------------------------------------- agent cost (035)
+
+
+class _CostRepo(FakeRepo):
+    def __init__(self) -> None:
+        super().__init__()
+        self.cost_rows: list[dict[str, Any]] = []
+
+    async def agent_cost_rows(self, user_ids, start, end):
+        self.calls.append(("agent_cost_rows", user_ids))
+        return [r for r in self.cost_rows if user_ids is None or r["user_id"] in user_ids]
+
+
+def _cost_row(root: str, user: str, model: str | None, tokens: int) -> dict[str, Any]:
+    return {
+        "root_id": root,
+        "user_id": user,
+        "provider": "claude",
+        "model": model,
+        "sessions": 2,
+        "input_tokens": tokens,
+        "output_tokens": 0,
+        "cache_read_tokens": 0,
+        "cache_create_tokens": 0,
+    }
+
+
+class TestAgentCost:
+    def test_viewer_sees_only_self_priced_per_root(self):
+        repo = _CostRepo()
+        repo.cost_rows = [
+            _cost_row("r1", ME, "claude-opus-4-8", 1_000_000),
+            _cost_row("r2", ME, "claude-sonnet-4-6", 1_000_000),
+            _cost_row("r3", ME, "mystery-model", 50),
+            _cost_row("r4", OTHER, "claude-opus-4-8", 1_000_000),
+        ]
+        resp = _client(repo).get("/api/productivity/agent-cost")
+        assert resp.status_code == 200
+        assert ("agent_cost_rows", [ME]) in repo.calls
+        (person,) = resp.json()["people"]
+        assert person["user_id"] == ME
+        assert person["compute_units"] == pytest.approx(8.0)
+        assert person["root_sessions"] == 3
+        assert person["sessions"] == 6
+        assert person["cu_per_root"] == pytest.approx(4.0)
+        assert person["unpriced_tokens"] == 50
+        assert person["model_mix"] == {
+            "claude:claude-opus-4-8": 5.0,
+            "claude:claude-sonnet-4-6": 3.0,
+        }
+
+    def test_admin_org_wide_and_empty_is_ok(self):
+        repo = _CostRepo()
+        resp = _client(repo, user=ADMIN).get("/api/productivity/agent-cost?user_ids=all")
+        assert resp.status_code == 200
+        assert resp.json()["people"] == []
+        assert ("agent_cost_rows", None) in repo.calls
+
+
+# ---------------------------------------------------------------- calibration (035)
+
+ROOT = "11111111-1111-1111-1111-111111111111"
+
+
+class _CalRepo(FakeRepo):
+    def __init__(self) -> None:
+        super().__init__()
+        self.owners: dict[str, str] = {ROOT: ME}
+        self.saved: list[tuple[str, str, float, str | None]] = []
+        self.pair_rows: list[dict[str, Any]] = []
+        self.candidate_rows: list[dict[str, Any]] = []
+
+    async def family_owner(self, root_id):
+        return self.owners.get(root_id)
+
+    async def insert_calibration(self, root_id, user_id, hours, note):
+        if any(s[0] == root_id for s in self.saved):
+            return None
+        self.saved.append((root_id, user_id, hours, note))
+        return {
+            "root_session_id": root_id,
+            "user_id": user_id,
+            "self_reported_hours": hours,
+            "note": note,
+            "reported_at": datetime(2026, 10, 19, tzinfo=UTC),
+        }
+
+    async def calibration_pairs(self, user_ids, start, end):
+        self.calls.append(("calibration_pairs", user_ids))
+        return [r for r in self.pair_rows if user_ids is None or r["user_id"] in user_ids]
+
+    async def calibration_candidates(self, user_id, limit):
+        self.calls.append(("calibration_candidates", user_id))
+        return self.candidate_rows[:limit]
+
+
+class TestCalibration:
+    def test_owner_reports_hours(self):
+        repo = _CalRepo()
+        resp = _client(repo).post(
+            "/api/productivity/calibration",
+            json={"root_session_id": ROOT, "hours": 3.5, "note": "two files"},
+        )
+        assert resp.status_code == 200
+        assert repo.saved == [(ROOT, ME, 3.5, "two files")]
+        again = _client(repo).post(
+            "/api/productivity/calibration", json={"root_session_id": ROOT, "hours": 9}
+        )
+        assert again.status_code == 409  # write-once
+        assert repo.saved == [(ROOT, ME, 3.5, "two files")]
+
+    def test_admin_cannot_report_for_someone_else(self):
+        repo = _CalRepo()
+        repo.owners[ROOT] = OTHER
+        resp = _client(repo, user=ADMIN).post(
+            "/api/productivity/calibration", json={"root_session_id": ROOT, "hours": 1}
+        )
+        assert resp.status_code == 403
+        assert repo.saved == []
+
+    @pytest.mark.parametrize(
+        ("body", "status"),
+        [
+            ({"root_session_id": "22222222-2222-2222-2222-222222222222", "hours": 1}, 404),
+            ({"root_session_id": ROOT, "hours": -1}, 422),
+            ({"root_session_id": ROOT, "hours": 401}, 422),
+            ({"root_session_id": "not-a-uuid", "hours": 1}, 422),
+        ],
+    )
+    def test_rejects_bad_reports(self, body, status):
+        repo = _CalRepo()
+        assert _client(repo).post("/api/productivity/calibration", json=body).status_code == status
+        assert repo.saved == []
+
+    def test_candidates_are_the_callers_and_carry_no_estimate(self):
+        repo = _CalRepo()
+        repo.candidate_rows = [
+            {"root_session_id": ROOT, "title": "Fix dedupe", "tool": "claude", "repo_name": "n"}
+        ]
+        resp = _client(repo).get("/api/productivity/calibration/candidates")
+        assert resp.status_code == 200
+        assert ("calibration_candidates", ME) in repo.calls
+        (item,) = resp.json()
+        assert "human_equiv_hours" not in item and "estimated_hours" not in item
+
+    def test_stats_are_scoped_and_bucketed(self):
+        repo = _CalRepo()
+        repo.pair_rows = [
+            {
+                "root_session_id": ROOT,
+                "user_id": ME,
+                "self_reported_hours": 4.0,
+                "human_equiv_hours": 6.0,
+                "complexity": "medium",
+                "title": "t",
+                "prompt_version": "3",
+                "reported_at": datetime(2026, 10, 19, tzinfo=UTC),
+            }
+        ] * 5 + [
+            {
+                "root_session_id": ROOT,
+                "user_id": OTHER,
+                "self_reported_hours": 1.0,
+                "human_equiv_hours": 1.0,
+                "complexity": "small",
+                "reported_at": datetime(2026, 10, 19, tzinfo=UTC),
+            }
+        ]
+        resp = _client(repo).get("/api/productivity/calibration")
+        assert resp.status_code == 200
+        assert ("calibration_pairs", [ME]) in repo.calls
+        body = resp.json()
+        buckets = {b["complexity"]: b for b in body["buckets"]}
+        assert buckets["medium"]["bias_hours"] == 2.0
+        assert buckets["small"]["n"] == 0
+        assert len(body["pairs"]) == 5
+        assert body["pairs"][0]["estimated_hours"] == 6.0
+
+
+# ---------------------------------------------------------------- efficiency score (035)
+
+
+class _EffRepo(_CalRepo):
+    def __init__(self) -> None:
+        super().__init__()
+        self.cost: list[dict[str, Any]] = []
+        self.signals: list[dict[str, Any]] = []
+        self.days: dict[str, int] = {}
+
+    async def agent_cost_rows(self, user_ids, start, end):
+        self.calls.append(("agent_cost_rows", user_ids))
+        return self.cost
+
+    async def root_signals(self, user_ids, start, end):
+        self.calls.append(("root_signals", user_ids))
+        return self.signals
+
+    async def active_days(self, user_ids, start, end):
+        return self.days
+
+
+class _Gh:
+    def __init__(self, merged: set[str]) -> None:
+        self.merged = merged
+
+    async def merged_pr_keys(self, keys):
+        return {k for k in keys if k in self.merged}
+
+    async def users(self, user_ids):
+        return []
+
+
+def _eff_repo(*, gate_open: bool) -> _EffRepo:
+    repo = _EffRepo()
+    for uid, hours in ((ME, 2.0), (OTHER, 4.0)):
+        repo.days[uid] = 10
+        for i in range(MIN_USEFUL):
+            root = f"{uid}-r{i}"
+            repo.cost.append(_cost_row(root, uid, "claude-sonnet-4-6", 100_000))  # 0.3 CU
+            repo.signals.append(
+                {
+                    "root_id": root,
+                    "user_id": uid,
+                    "useful_work": i > 0 or uid == OTHER,  # ME root 0: useful via its PR
+                    "human_equiv_hours": hours,
+                    "prompt_version": "3",
+                    "stuck": i == 1,
+                    "dead_ends": False,
+                    "prs": ["abhirupghosh/neura#1"] if i == 0 and uid == ME else None,
+                }
+            )
+    if gate_open:
+        repo.pair_rows = [
+            {
+                "user_id": f"u{i % 5}",
+                "human_equiv_hours": 4.0,
+                "self_reported_hours": 4.0,
+                "complexity": ("medium", "large")[i % 2],
+            }
+            for i in range(30)
+        ]
+    return repo
+
+
+MIN_USEFUL = 10
+
+
+class TestEfficiency:
+    def test_closed_gate_withholds_scores_but_shows_metrics(self):
+        repo = _eff_repo(gate_open=False)
+        resp = _client(repo, gh=_Gh({"abhirupghosh/neura#1"})).get("/api/productivity/efficiency")
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["gate"]["passed"] is False and body["gate"]["reasons"]
+        (me,) = body["people"]  # a viewer sees only themself
+        assert me["user_id"] == ME
+        assert me["grade"] == "calibrating" and me["score"] is None
+        assert me["useful_sessions"] == MIN_USEFUL and me["merged_prs"] == 1
+        # Estimated hours stay hidden with the scores, so they can't anchor self-reports.
+        assert me["useful_hours"] is None
+        assert me["useful_hours_per_cu"] is None and me["useful_hours_per_day"] is None
+        assert me["stuck_loop_rate"] == pytest.approx(0.1)
+        assert body["team"]["distribution"] is None
+        # Medians are org-wide even for a self-scoped viewer.
+        assert ("root_signals", None) in repo.calls
+
+    def test_open_gate_scores_against_org_medians(self):
+        repo = _eff_repo(gate_open=True)
+        body = (
+            _client(repo, user=ADMIN, gh=_Gh({"abhirupghosh/neura#1"}))
+            .get("/api/productivity/efficiency?user_ids=all")
+            .json()
+        )
+        people = {p["user_id"]: p for p in body["people"]}
+        assert body["gate"]["passed"] is True
+        assert people[ME]["grade"] == "scored" and people[OTHER]["grade"] == "scored"
+        # OTHER gets twice the hours for the same spend, so ranks higher.
+        assert people[OTHER]["score"] > people[ME]["score"]
+        # Two gradeable people: medians would leak the other person's figure.
+        assert body["team"]["people_scored"] == 0
+        assert body["team"]["median_hours_per_cu"] is None
+        assert body["team"]["median_hours_per_day"] is None
+        assert body["team"]["distribution"] is None
+
+    def test_preview_calls_are_logged(self, monkeypatch):
+        from neura.server import api_productivity as mod
+
+        seen: list[tuple[str, dict]] = []
+        monkeypatch.setattr(mod.log, "info", lambda event, **kw: seen.append((event, kw)))
+        repo = _eff_repo(gate_open=False)
+        _client(repo, user=ADMIN).get("/api/productivity/efficiency?preview=true&user_ids=all")
+        assert seen and seen[0][0] == "productivity.efficiency_preview"
+        assert seen[0][1]["scope"] == "all"
+
+    def test_mostly_unpriced_person_is_unknown(self):
+        repo = _eff_repo(gate_open=True)
+        for i in range(MIN_USEFUL):
+            row = _cost_row(f"{ME}-r{i}", ME, "grok-9", 10_000_000)
+            row["provider"] = "grok"
+            repo.cost.append(row)
+        body = _client(repo, user=ADMIN).get("/api/productivity/efficiency?user_ids=all").json()
+        me = next(p for p in body["people"] if p["user_id"] == ME)
+        assert me["grade"] == "unknown" and me["score"] is None
+
+    def test_preview_is_admin_only(self):
+        repo = _eff_repo(gate_open=False)
+        assert _client(repo).get("/api/productivity/efficiency?preview=true").status_code == 403
+        body = _client(repo, user=ADMIN).get("/api/productivity/efficiency?preview=true").json()
+        assert body["preview"] is True
+        (me,) = body["people"]
+        # Without GitHub the PR-only root isn't useful: under the minimum, so unknown.
+        assert me["grade"] == "unknown" and body["github_available"] is False
+
+
+class TestEfficiencyPricedShare:
+    def test_hours_on_unpriced_usage_do_not_count_as_free(self):
+        repo = _eff_repo(gate_open=True)
+        # Without GitHub, ME's root 0 isn't useful: 9 useful roots x 2h = 18h. Give
+        # root 2 as many unpriced tokens as priced ones, so half of its 2h count.
+        row = _cost_row(f"{ME}-r2", ME, "grok-9", 100_000)
+        row["provider"] = "grok"
+        repo.cost.append(row)
+        body = _client(repo, user=ADMIN).get("/api/productivity/efficiency?user_ids=all").json()
+        me = next(p for p in body["people"] if p["user_id"] == ME)
+        assert me["useful_hours"] == pytest.approx(18.0 - 1.0)
+
+    def test_root_without_any_usage_adds_no_hours(self):
+        repo = _eff_repo(gate_open=True)
+        repo.cost = [c for c in repo.cost if c["root_id"] != f"{ME}-r1"]
+        body = _client(repo, user=ADMIN).get("/api/productivity/efficiency?user_ids=all").json()
+        me = next(p for p in body["people"] if p["user_id"] == ME)
+        assert me["useful_hours"] == pytest.approx(18.0 - 2.0)  # root 1 has no usage

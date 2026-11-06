@@ -444,7 +444,73 @@ export function respond(url: string, caps: ProductivityCapabilities): unknown {
       return examplesFor(u.searchParams.get("panel") ?? "", u.searchParams.get("lens") ?? "");
     case "themes":
       return { items: [theme] };
+    case "efficiency":
+      return efficiencyFor(scopeIds, u.searchParams.get("preview") === "true");
+    case "calibration/candidates":
+      return calibrationCandidates;
     default:
       return null;
   }
+}
+
+// ---------------------------------------------------------------- efficiency (035)
+
+export const calibrationCandidates = [
+  {
+    root_session_id: "11111111-1111-1111-1111-111111111111",
+    title: "Dedupe Claude usage records",
+    tool: "claude",
+    repo_name: "neura",
+    family_started_at: "2026-10-18T09:00:00Z",
+    family_last_activity_at: "2026-10-18T11:00:00Z",
+  },
+];
+
+function efficiencyPerson(id: string, scored: boolean) {
+  return {
+    user_id: id,
+    email: `${id}@x.ai`,
+    grade: scored ? "scored" : "calibrating",
+    score: scored ? 62 : null,
+    efficiency: scored ? 0.6 : null,
+    volume: scored ? 0.7 : null,
+    useful_hours_per_cu: 3.1,
+    useful_hours_per_day: 2.4,
+    root_sessions: 20,
+    useful_sessions: 14,
+    useful_hours: 31,
+    compute_units: 10,
+    active_days: 13,
+    merged_prs: 6,
+    merged_prs_per_day: 0.46,
+    cu_per_merged_pr: 1.67,
+    stuck_loop_rate: 0.15,
+    unpriced_tokens: 0,
+    model_mix: { "claude:claude-opus-4-8": 8, "codex:gpt-6.1-sol": 2 },
+  };
+}
+
+export function efficiencyFor(ids: string[], preview: boolean) {
+  return {
+    from: "2026-09-19T00:00:00Z",
+    to: "2026-10-19T00:00:00Z",
+    min_useful_sessions: 10,
+    gate: {
+      passed: false,
+      pairs: 12,
+      people: 3,
+      bias_share: 0.3,
+      median_ratio: 1.4,
+      reasons: ["needs 30 self-reports, has 12"],
+    },
+    preview,
+    github_available: true,
+    team: {
+      people_scored: preview ? ids.length : 0,
+      median_hours_per_cu: 2.5,
+      median_hours_per_day: 2.0,
+      distribution: null,
+    },
+    people: ids.map((id) => efficiencyPerson(id, preview)),
+  };
 }

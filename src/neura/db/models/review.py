@@ -174,3 +174,129 @@ class QueuedReviewRun:
     github_installation_id: int | None = None
     # ``pull_request.updated_at`` of the delivery: orders a PR's heads.
     github_pr_updated_at: datetime | None = None
+
+
+# --- Live review (migration ``089_review_live``, LIVE-CONTRACT section 3.1) ---
+
+ReviewJobKind = Literal["review", "reply", "recheck"]
+ReviewJobStatus = Literal[
+    "pending",
+    "claimed",
+    "running",
+    "succeeded",
+    "failed",
+    "cancelled",
+    "skipped",
+    "superseded",
+]
+# A job in one of these holds its dedupe key (``review_jobs_live_dedupe``).
+LIVE_JOB_STATUSES: frozenset[str] = frozenset({"pending", "claimed", "running"})
+TERMINAL_JOB_STATUSES: frozenset[str] = frozenset(
+    {"succeeded", "failed", "cancelled", "skipped", "superseded"}
+)
+InboxKind = Literal[
+    "push",
+    "command",
+    "thread_reply",
+    "mention",
+    "thread_resolved",
+    "thread_unresolved",
+    "review_submitted",
+    "pr_closed",
+    "comment",
+]
+InboxConsumer = Literal["reply", "recheck", "status", "review", "ignored"]
+SessionReviewer = Literal["claude", "codex"]
+SessionStatus = Literal["active", "rolled_over", "broken"]
+ApiTokenKind = Literal["user", "review_bot"]
+# Finding event kinds added by 089 (the 087 kinds stay valid).
+LiveFindingEventKind = Literal[
+    "explanation", "replied", "suggested", "resolved", "unresolved", "recheck_failed"
+]
+# Run skip reasons recorded on ``review_runs.status_reason`` with status ``cancelled``.
+RunSkipReason = Literal["draft", "oversized", "repo_disabled", "fork"]
+
+REVIEW_BOT_SCOPES: tuple[str, ...] = ("reviews:ingest", "reviews:jobs")
+
+
+@dataclass(frozen=True)
+class ReviewRepoSettings:
+    """``review_repo_settings``; an absent row is :meth:`defaults`."""
+
+    repo: str
+    posting_enabled: bool = True
+    check_enabled: bool = True
+    conversation_enabled: bool = True
+    max_changed_lines: int = 3000
+    max_changed_files: int = 150
+    debounce_seconds: int = 600
+
+    @classmethod
+    def defaults(cls, repo: str) -> ReviewRepoSettings:
+        return cls(repo=repo.lower())
+
+    @classmethod
+    def from_row(cls, row: dict[str, Any]) -> ReviewRepoSettings:
+        return cls(
+            repo=row["repo"],
+            posting_enabled=bool(row["posting_enabled"]),
+            check_enabled=bool(row["check_enabled"]),
+            conversation_enabled=bool(row["conversation_enabled"]),
+            max_changed_lines=int(row["max_changed_lines"]),
+            max_changed_files=int(row["max_changed_files"]),
+            debounce_seconds=int(row["debounce_seconds"]),
+        )
+
+
+@dataclass(frozen=True)
+class NewReviewJob:
+    """One ``review_jobs`` insert."""
+
+    kind: ReviewJobKind
+    repo: str
+    pr_number: int
+    head_sha: str
+    dedupe_key: str
+    run_id: str | None = None
+    inbox_id: str | None = None
+    not_before: datetime | None = None  # None = now()
+    max_attempts: int = 2
+
+
+@dataclass(frozen=True)
+class NewInboxEvent:
+    """One ``review_inbox`` insert (normalized GitHub event, contract 3.4)."""
+
+    delivery_id: str
+    kind: InboxKind
+    repo: str
+    pr_number: int
+    actor_login: str
+    actor_is_bot: bool
+    actor_is_pr_author: bool
+    payload: dict[str, Any]
+    head_sha: str | None = None
+    finding_id: str | None = None
+    github_comment_id: int | None = None
+    github_thread_id: str | None = None
+    in_reply_to_id: int | None = None
+    actor_association: str | None = None
+    body: str | None = None
+    command: dict[str, Any] | None = None
+    consumed_by: InboxConsumer | None = None
+
+
+@dataclass(frozen=True)
+class NewReviewSession:
+    """One ``review_sessions`` insert (turn 0 of a CLI session)."""
+
+    repo: str
+    pr_number: int
+    reviewer: SessionReviewer
+    cli_session_id: str
+    head_sha: str
+    archive_path: str
+    archive_sha256: str
+    origin_run_id: str | None = None
+    turn: int = 0
+    context_tokens: int | None = None

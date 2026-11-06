@@ -5283,3 +5283,270 @@ class TestPlaceholderStarts:
                 [real_id, none_id],
             )
         return real_id, none_id, fine_id, t0
+
+
+# ---------------------------------------------------------------------------
+# Usage de-duplication + re-derive (project 035)
+# ---------------------------------------------------------------------------
+
+
+def _claude_line(msg_id: str, block: str) -> dict[str, Any]:
+    return {
+        "type": "assistant",
+        "message": {
+            "id": msg_id,
+            "model": "claude-opus-4-8",
+            "content": [{"type": block}],
+            "usage": {
+                "input_tokens": 2,
+                "output_tokens": 400,
+                "cache_read_input_tokens": 25_000,
+                "cache_creation_input_tokens": 1_000,
+            },
+        },
+    }
+
+
+def _codex_count(total: int, info: bool = True) -> dict[str, Any]:
+    body: dict[str, Any] = {"type": "token_count", "info": None}
+    if info:
+        body["info"] = {
+            "total_token_usage": {"total_tokens": total},
+            "last_token_usage": {
+                "input_tokens": 1_000,
+                "cached_input_tokens": 600,
+                "cache_write_input_tokens": 0,
+                "output_tokens": 50,
+            },
+        }
+    return {"type": "event_msg", "payload": body}
+
+
+def _at(minute: int) -> datetime:
+    return datetime(2026, 10, 19, 10, minute, tzinfo=UTC)
+
+
+async def _session_tokens(pool: asyncpg.Pool, sid: str) -> tuple[Any, ...]:
+    row = await pool.fetchrow(
+        "SELECT total_input_tokens, total_output_tokens, total_cache_read_tokens, "
+        "total_cache_create_tokens, dominant_model "
+        "FROM telemetry_fact_sessions WHERE session_id = $1::uuid",
+        sid,
+    )
+    return tuple(row)
+
+
+@requires_db
+class TestUsageDedupeIngest:
+    async def test_claude_reply_split_across_batches_counts_once(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        _devices, sessions, events_repo = repos
+        user_id = await _seed_user(pool)
+        session = await sessions.upsert(user_id=user_id, tool="claude", external_session_id="u1")
+        sid = str(session["id"])
+        await events_repo.insert_batch(
+            [
+                _ev(
+                    sid,
+                    "a",
+                    type="assistant_message",
+                    occurred_at=_at(0),
+                    payload=_claude_line("msg_1", "thinking"),
+                ),
+                _ev(
+                    sid,
+                    "b",
+                    type="assistant_message",
+                    occurred_at=_at(1),
+                    payload=_claude_line("msg_1", "tool_use"),
+                ),
+            ]
+        )
+        await events_repo.insert_batch(
+            [
+                _ev(
+                    sid,
+                    "c",
+                    type="assistant_message",
+                    occurred_at=_at(2),
+                    payload=_claude_line("msg_1", "tool_use"),
+                ),
+                _ev(
+                    sid,
+                    "d",
+                    type="assistant_message",
+                    occurred_at=_at(3),
+                    payload=_claude_line("msg_2", "text"),
+                ),
+            ]
+        )
+        assert await _session_tokens(pool, sid) == (4, 800, 50_000, 2_000, "claude-opus-4-8")
+
+    async def test_growing_output_tokens_count_at_their_maximum_across_batches(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        _devices, sessions, events_repo = repos
+        user_id = await _seed_user(pool)
+        session = await sessions.upsert(user_id=user_id, tool="claude", external_session_id="g1")
+        sid = str(session["id"])
+
+        def grown(key: str, minute: int, output: int):
+            payload = _claude_line("msg_g", "tool_use")
+            payload["message"]["usage"]["output_tokens"] = output
+            return _ev(sid, key, type="assistant_message", occurred_at=_at(minute), payload=payload)
+
+        await events_repo.insert_batch([grown("g0", 0, 8)])
+        await events_repo.insert_batch([grown("g1", 1, 278), grown("g2", 2, 150)])
+        assert await _session_tokens(pool, sid) == (2, 278, 25_000, 1_000, "claude-opus-4-8")
+
+    async def test_codex_usage_and_model_are_captured(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        _devices, sessions, events_repo = repos
+        user_id = await _seed_user(pool)
+        session = await sessions.upsert(user_id=user_id, tool="codex", external_session_id="u2")
+        sid = str(session["id"])
+        await events_repo.insert_batch(
+            [
+                _ev(
+                    sid,
+                    "t",
+                    type="turn_context",
+                    occurred_at=_at(0),
+                    payload={"type": "turn_context", "payload": {"model": "gpt-6.1-sol"}},
+                ),
+                _ev(sid, "u1", type="token_usage", occurred_at=_at(1), payload=_codex_count(1_050)),
+                _ev(
+                    sid, "u2", type="token_usage", occurred_at=_at(2), payload=_codex_count(1_050)
+                ),  # repeat after a rate-limit update
+                _ev(
+                    sid,
+                    "u3",
+                    type="token_usage",
+                    occurred_at=_at(3),
+                    payload=_codex_count(0, info=False),
+                ),
+                _ev(sid, "u4", type="token_usage", occurred_at=_at(4), payload=_codex_count(2_100)),
+            ]
+        )
+        assert await _session_tokens(pool, sid) == (2_000, 100, 1_200, 0, "gpt-6.1-sol")
+
+    async def test_codex_usage_is_priced_at_its_turns_model_across_batches(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        _devices, sessions, events_repo = repos
+        user_id = await _seed_user(pool)
+        session = await sessions.upsert(user_id=user_id, tool="codex", external_session_id="u9")
+        sid = str(session["id"])
+        await events_repo.insert_batch(
+            [
+                _ev(
+                    sid,
+                    "t1",
+                    type="turn_context",
+                    occurred_at=_at(0),
+                    payload={"type": "turn_context", "payload": {"model": "gpt-6.1-sol"}},
+                ),
+            ]
+        )
+        await events_repo.insert_batch(
+            [
+                _ev(sid, "u1", type="token_usage", occurred_at=_at(1), payload=_codex_count(1_050)),
+                _ev(
+                    sid,
+                    "t2",
+                    type="turn_context",
+                    occurred_at=_at(2),
+                    payload={"type": "turn_context", "payload": {"model": "gpt-6-luna"}},
+                ),
+                _ev(sid, "u2", type="token_usage", occurred_at=_at(3), payload=_codex_count(2_100)),
+            ]
+        )
+        rows = await pool.fetch(
+            "SELECT gen_ai_request_model FROM telemetry_fact_events "
+            "WHERE session_id = $1::uuid AND event_type = 'token_usage' ORDER BY occurred_at",
+            sid,
+        )
+        assert [r["gen_ai_request_model"] for r in rows] == ["gpt-6.1-sol", "gpt-6-luna"]
+
+    async def test_rederive_fixes_rows_ingested_before_the_fix(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        import importlib
+        import sys
+
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+        rederive = importlib.import_module("rederive_token_usage")
+
+        _devices, sessions, events_repo = repos
+        user_id = await _seed_user(pool)
+        session = await sessions.upsert(user_id=user_id, tool="claude", external_session_id="u3")
+        sid = str(session["id"])
+        await events_repo.insert_batch(
+            [
+                _ev(
+                    sid,
+                    f"k{i}",
+                    type="assistant_message",
+                    occurred_at=_at(i),
+                    payload=_claude_line("msg_1", "tool_use"),
+                )
+                for i in range(3)
+            ]
+        )
+        # Simulate the old ingest: every line carries the tokens, no id, 3x totals.
+        await pool.execute(
+            "UPDATE telemetry_fact_events SET gen_ai_response_id = NULL, input_tokens = 2, "
+            "output_tokens = 400, cache_read_tokens = 25000, cache_create_tokens = 1000 "
+            "WHERE session_id = $1::uuid",
+            sid,
+        )
+        await pool.execute(
+            "UPDATE telemetry_fact_sessions SET total_input_tokens = 6, "
+            "total_output_tokens = 1200, total_cache_read_tokens = 75000, "
+            "total_cache_create_tokens = 3000 "
+            "WHERE session_id = $1::uuid",
+            sid,
+        )
+        async with pool.acquire() as conn:
+            dry = await rederive.run(conn, since=None, until=None, limit=None, dry_run=True)
+            assert dry == {"sessions": 1, "failed": 0}
+            assert (await _session_tokens(pool, sid))[2] == 75_000  # dry run wrote nothing
+            assert await rederive.run(conn, since=None, until=None, limit=None, dry_run=False) == {
+                "sessions": 1,
+                "failed": 0,
+            }
+            # Idempotent.
+            await rederive.run(conn, since=None, until=None, limit=None, dry_run=False)
+        assert await _session_tokens(pool, sid) == (2, 400, 25_000, 1_000, "claude-opus-4-8")

@@ -109,3 +109,8 @@ class TestKindsMatchMigrationCheckConstraint:
         kind, is_bot = classify_author(login, user_type)
         assert kind in REVIEWER_KINDS
         assert isinstance(is_bot, bool)
+
+
+def test_neura_review_bot_is_an_ai_reviewer() -> None:
+    assert classify_author("neura[bot]", "Bot") == ("ai_reviewer", True)
+    assert classify_author("neura", None) == ("ai_reviewer", False)
