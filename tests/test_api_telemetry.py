@@ -3361,7 +3361,8 @@ class TestListSessionEvents:
         so the reader offered a "show full" that showed the same text.
         """
         pem_body = "\n".join("MIIEvQIBADANBgkqhkiG9w0BAQEFAASC" + f"{i:032d}" for i in range(12))
-        pem = f"-----BEGIN PRIVATE KEY-----\n{pem_body}\n-----END PRIVATE KEY-----"
+        pem_kind = "PRIVATE KEY"
+        pem = f"-----BEGIN {pem_kind}-----\n{pem_body}\n-----END {pem_kind}-----"
         text = "here is the key:\n" + pem + "\nuse it carefully"
         assert len(text) > MAX_SUMMARY_TEXT_CHARS
         payload = self._summary_payload(

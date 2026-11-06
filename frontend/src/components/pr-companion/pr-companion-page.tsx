@@ -88,6 +88,13 @@ const PrChecksPanel = dynamic(
   { ssr: false }
 );
 
+// neura-review panel (live contract 3.7): run, findings, explanations,
+// jobs. Self-hides when the PR was never reviewed.
+const ReviewPanel = dynamic(
+  () => import("./review/review-panel").then((mod) => mod.ReviewPanel),
+  { ssr: false }
+);
+
 // Stacked-PR sidebar (Phase 9) renders in the right rail when the
 // current PR is part of a stack. Self-hides for lone PRs; lazy-loaded
 // for parity with the other islands above.
@@ -395,6 +402,14 @@ function PrCompanionSurfaceInner({
 
           {diffTarget ? (
             <PrChecksPanel
+              owner={diffTarget.owner}
+              repo={diffTarget.repo}
+              prNumber={diffTarget.number}
+            />
+          ) : null}
+
+          {diffTarget ? (
+            <ReviewPanel
               owner={diffTarget.owner}
               repo={diffTarget.repo}
               prNumber={diffTarget.number}
