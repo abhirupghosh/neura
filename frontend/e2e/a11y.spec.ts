@@ -41,7 +41,10 @@ test.describe("source evidence accessibility gate", () => {
 
     await expectNoA11yViolations(page, "source-pill fixture");
 
-    await page.getByRole("button", { name: "Open 1 more evidence sources" }).click();
+    // Hover also opens the sheet, whose overlay can intercept the following click.
+    // Keyboard activation exercises the accessible trigger without that pointer race.
+    await page.getByRole("button", { name: "Open 1 more evidence sources" }).focus();
+    await page.keyboard.press("Enter");
     const drawer = page.getByRole("dialog", { name: "Fixture evidence" });
     await expect(drawer).toBeVisible();
     // Sheet enter uses opacity + transform transitions. Scanning mid-animation

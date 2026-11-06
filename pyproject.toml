@@ -46,6 +46,9 @@ dependencies = [
     # import root `axon`, dist `axon-harness`).
     "axon-harness",
     "temporalio>=1.7.0",
+    # Live review worker and poster import neura_review (runner, render, feedback).
+    # Pinned via [tool.uv.sources]; integration branches repin to their own ref.
+    "neura-review",
 ]
 
 [project.scripts]
@@ -72,6 +75,7 @@ dev = [
 # GTM sales vertical pins the harness SDK to the cut tag v0.5.0.
 # Swap `tag` to bump the harness version; `uv lock` repins.
 axon-harness = { git = "https://github.com/abhirupghosh/neura-harness.git", tag = "v0.5.0", subdirectory = "packages/sdk" }
+neura-review = { git = "https://github.com/abhirupghosh/neura-review.git", rev = "17871f7d4fa714d1e7da2f0d355f79ca969fd3b0" }
 
 [build-system]
 requires = ["hatchling"]

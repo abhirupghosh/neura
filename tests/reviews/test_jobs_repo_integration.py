@@ -1,0 +1,246 @@
+"""Live-Postgres tests for the review queue, inbox and sessions (migration 089).
+
+Opt-in like ``tests/test_review_repo_integration.py``: set
+``REVIEW_TEST_DATABASE_URL`` to a Postgres DSN at Alembic head.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import uuid
+from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
+from urllib.parse import unquote, urlparse
+
+import pytest
+import pytest_asyncio
+
+from neura.db.connection import DatabasePool
+from neura.db.models.review import (
+    NewInboxEvent,
+    NewReviewJob,
+    NewReviewSession,
+    QueuedReviewRun,
+    ReviewRepoSettings,
+)
+from neura.db.repositories.review_jobs_repo import ReviewJobsRepository
+from neura.db.repositories.review_repo import ReviewRepository
+from neura.db.repositories.review_sessions_repo import ReviewSessionsRepository
+from neura.reviews.dispatch import QueueReviewDispatcher, ReviewDispatchRequest
+
+_DSN = os.environ.get("REVIEW_TEST_DATABASE_URL") or None
+
+pytestmark = [
+    pytest.mark.skipif(_DSN is None, reason="needs REVIEW_TEST_DATABASE_URL at Alembic head"),
+    pytest.mark.asyncio,
+]
+
+H1, H2, BASE = "1" * 40, "2" * 40, "b" * 40
+
+
+@pytest_asyncio.fixture
+async def db() -> AsyncIterator[DatabasePool]:
+    parsed = urlparse((_DSN or "").replace("postgresql+asyncpg://", "postgresql://"))
+    pool = DatabasePool(
+        host=parsed.hostname or "localhost",
+        port=parsed.port or 5432,
+        user=unquote(parsed.username or "postgres"),
+        password=unquote(parsed.password or ""),
+        db=(parsed.path or "/postgres").lstrip("/"),
+        minsize=1,
+        maxsize=10,
+    )
+    await pool.connect()
+    try:
+        yield pool
+    finally:
+        await pool.disconnect()
+
+
+@pytest_asyncio.fixture
+async def repo_name(db: DatabasePool) -> AsyncIterator[str]:
+    name = f"abhirupghosh/jobs-{uuid.uuid4().hex[:12]}"
+    yield name
+    assert db.pool is not None
+    async with db.pool.acquire() as conn:
+        for table in ("review_jobs", "review_inbox", "review_sessions", "review_repo_settings"):
+            await conn.execute(f"DELETE FROM {table} WHERE repo = $1", name)  # noqa: S608
+        await conn.execute("DELETE FROM review_findings WHERE repo = $1", name)
+        await conn.execute("DELETE FROM review_runs WHERE repo = $1", name)
+
+
+def _job(repo: str, pr: int = 1, head: str = H1, key: str | None = None, **kw) -> NewReviewJob:
+    return NewReviewJob(
+        kind=kw.pop("kind", "review"),
+        repo=repo,
+        pr_number=pr,
+        head_sha=head,
+        dedupe_key=key or f"review:{repo}#{pr}@{head}",
+        **kw,
+    )
+
+
+async def test_settings_default_and_upsert(db, repo_name) -> None:
+    jobs = ReviewJobsRepository(db)
+    assert (await jobs.get_settings(repo_name)).posting_enabled is True
+    await jobs.upsert_settings(ReviewRepoSettings(repo=repo_name, posting_enabled=False))
+    assert (await jobs.get_settings(repo_name)).posting_enabled is False
+
+
+async def test_dedupe_among_live_jobs_only(db, repo_name) -> None:
+    jobs = ReviewJobsRepository(db)
+    first = await jobs.enqueue(_job(repo_name))
+    again = await jobs.enqueue(_job(repo_name))
+    assert first.created and not again.created and again.job["id"] == first.job["id"]
+    claimed = await jobs.claim("w1")
+    assert claimed["id"] == first.job["id"] and claimed["attempts"] == 1
+    await jobs.finish(claimed["id"], "w1", "succeeded")
+    assert (await jobs.enqueue(_job(repo_name))).created  # terminal frees the key
+
+
+async def test_one_live_job_per_pr_under_concurrency(db, repo_name) -> None:
+    jobs = ReviewJobsRepository(db)
+    for i in range(4):
+        await jobs.enqueue(_job(repo_name, key=f"k{i}-{repo_name}"))
+    await jobs.enqueue(_job(repo_name, pr=2))
+    results = await asyncio.gather(*(jobs.claim(f"w{i}") for i in range(6)))
+    claimed = [r for r in results if r]
+    assert sorted(r["pr_number"] for r in claimed) == [1, 2]
+
+
+async def test_not_before_and_supersede(db, repo_name) -> None:
+    jobs = ReviewJobsRepository(db)
+    later = datetime.now(UTC) + timedelta(minutes=10)
+    await jobs.enqueue(_job(repo_name, head=H1, not_before=later))
+    assert await jobs.claim("w") is None
+    gone = await jobs.supersede_pending(repo_name, 1, "review", keep_head=H2)
+    assert [g["status"] for g in gone] == ["superseded"]
+
+
+async def test_lease_expiry_requeues_then_fails(db, repo_name) -> None:
+    jobs = ReviewJobsRepository(db)
+    await jobs.enqueue(_job(repo_name, max_attempts=2))
+    job = await jobs.claim("w1", lease_seconds=1)
+    assert await jobs.mark_running(job["id"], "w1")
+    await asyncio.sleep(1.2)
+    assert await jobs.heartbeat(job["id"], "w1", lease_seconds=1)  # still ours: not yet requeued
+    await asyncio.sleep(1.2)
+    await jobs.requeue_expired()
+    assert not await jobs.heartbeat(job["id"], "w1")
+    job2 = await jobs.claim("w2", lease_seconds=1)
+    assert job2["id"] == job["id"] and job2["attempts"] == 2
+    assert await jobs.finish(job["id"], "w1", "succeeded") is None  # stale worker refused
+    await asyncio.sleep(1.2)
+    await jobs.requeue_expired()
+    row = await jobs.get_job(job["id"])
+    assert (row["status"], row["status_reason"]) == ("failed", "lease_expired")
+
+
+async def test_cancel_and_counts(db, repo_name) -> None:
+    jobs = ReviewJobsRepository(db)
+    await jobs.enqueue(_job(repo_name))
+    await jobs.enqueue(_job(repo_name, kind="reply", key=f"reply:{uuid.uuid4()}"))
+    since = datetime.now(UTC) - timedelta(minutes=1)
+    assert await jobs.count_jobs_since(since, repo=repo_name, started_only=False) == 2
+    cancelled = await jobs.cancel_pr_jobs(repo_name, 1, "rest", kinds=["review"])
+    assert [c["kind"] for c in cancelled] == ["review"]
+
+
+async def test_inbox_redelivery_and_queue_dispatcher(db, repo_name) -> None:
+    jobs = ReviewJobsRepository(db)
+    reviews = ReviewRepository(db)
+    event = NewInboxEvent(
+        delivery_id="d-1",
+        kind="push",
+        repo=repo_name,
+        pr_number=1,
+        actor_login="a",
+        actor_is_bot=False,
+        actor_is_pr_author=True,
+        payload={"x": 1},
+        head_sha=H1,
+    )
+    row, created = await jobs.insert_inbox(event)
+    row2, created2 = await jobs.insert_inbox(event)
+    assert created and not created2 and row2["id"] == row["id"] and row["payload"] == {"x": 1}
+
+    queued = await reviews.enqueue_queued_run(
+        QueuedReviewRun(
+            repo=repo_name,
+            pr_number=1,
+            head_sha=H1,
+            base_sha=BASE,
+            trigger="synchronize",
+            mode="incremental",
+        )
+    )
+    run_id = queued.run["id"]
+    dispatcher = QueueReviewDispatcher(jobs)
+    req = ReviewDispatchRequest(
+        run_id=run_id,
+        tenant_id="platform",
+        repo=repo_name,
+        pr_number=1,
+        head_sha=H1,
+        base_sha=BASE,
+        trigger="synchronize",
+        mode="incremental",
+    )
+    out = await dispatcher.dispatch(req)
+    assert out.dispatched
+    [job] = await jobs.list_jobs(repo_name, 1)
+    assert job["not_before"] > datetime.now(UTC) + timedelta(minutes=9)
+    assert (await dispatcher.dispatch(req)).reason == "job_deduplicated"
+    big = ReviewDispatchRequest(**{**req.__dict__, "head_sha": H2, "changed_lines": 99999})
+    q2 = await reviews.enqueue_queued_run(
+        QueuedReviewRun(
+            repo=repo_name,
+            pr_number=1,
+            head_sha=H2,
+            base_sha=BASE,
+            trigger="synchronize",
+            mode="incremental",
+        )
+    )
+    big = ReviewDispatchRequest(**{**big.__dict__, "run_id": q2.run["id"]})
+    assert (await dispatcher.dispatch(big)).reason == "oversized"
+    run = await jobs.get_run(q2.run["id"])
+    assert (run["status"], run["status_reason"]) == ("cancelled", "oversized")
+    statuses = {j["head_sha"]: j["status"] for j in await jobs.list_jobs(repo_name, 1)}
+    assert statuses == {H1: "superseded", H2: "pending"}
+    assert await jobs.latest_head(repo_name, 1) == H2
+
+
+async def test_sessions_one_active_and_advance(db, repo_name) -> None:
+    sessions = ReviewSessionsRepository(db)
+    s = NewReviewSession(
+        repo=repo_name,
+        pr_number=1,
+        reviewer="claude",
+        cli_session_id=str(uuid.uuid4()),
+        head_sha=H1,
+        archive_path="/x/0.tar.zst",
+        archive_sha256="0" * 64,
+    )
+    first = await sessions.start(s)
+    second = await sessions.start(s)
+    assert (await sessions.active(repo_name, 1))["id"] == second["id"] != first["id"]
+    assert await sessions.advance(
+        second["id"],
+        turn=1,
+        head_sha=H2,
+        archive_path="/x/1",
+        archive_sha256="1" * 64,
+        context_tokens=10,
+    )
+    assert not await sessions.advance(
+        second["id"],
+        turn=1,
+        head_sha=H2,
+        archive_path="/x/1",
+        archive_sha256="1" * 64,
+        context_tokens=10,
+    )
+    assert await sessions.roll_over_pr(repo_name, 1) == 1
+    assert await sessions.active(repo_name, 1) is None
