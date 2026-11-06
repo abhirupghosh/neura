@@ -195,6 +195,23 @@ async def handle_review(ctx: JobContext) -> JobResult:
         if ctx.posting and ctx.settings.check_enabled:
             await ctx.poster.set_check(run["id"], "in_progress", None)
 
+    resume_session = None
+    resume_archive = None
+    session_brief = None
+    if (run or {}).get("mode") == "incremental" and ctx.sessions is not None:
+        active = await ctx.sessions.active(job["repo"], job["pr_number"])
+        if active is not None and not ctx.sessions.needs_rollover(active):
+            origin = await ctx.review_repo.get_review_doc(
+                active["origin_run_id"], tenant_id=ctx.tenant_id
+            )
+            model = ((origin or {}).get("reviewer") or {}).get("model")
+            if model:
+                resume_archive = await ctx.sessions.load(active)
+                if resume_archive is not None:
+                    resume_session = {**active, "model": model}
+        if resume_session is None:
+            session_brief = await _rollover_brief(ctx)
+
     prepared = await ctx.runner.prepare_review(
         job_id=job["id"],
         repo=job["repo"],
@@ -205,6 +222,12 @@ async def handle_review(ctx: JobContext) -> JobResult:
         mode=(run or {}).get("mode") or "full",
         time_s=caps.time_s,
         tokens=caps.tokens_in + caps.tokens_out,
+        **(
+            {"resume_session": resume_session, "resume_archive": resume_archive}
+            if resume_session
+            else {}
+        ),
+        **({"session_brief": session_brief} if session_brief else {}),
     )
     try:
         result = await ctx.runner.run_review(
@@ -232,16 +255,30 @@ async def handle_review(ctx: JobContext) -> JobResult:
     session = getattr(result, "session", None)
     if session is not None and ctx.sessions is not None:
         try:
-            await ctx.sessions.start(
-                repo=job["repo"],
-                pr_number=job["pr_number"],
-                reviewer=getattr(prepared, "reviewer", None) or session.get("reviewer"),
-                cli_session_id=session["cli_session_id"],
-                head_sha=job["head_sha"],
-                archive=session["archive"],
-                origin_run_id=new_run_id,
-                context_tokens=usage.get("tokens_in"),
-            )
+            if resume_session is not None:
+                if session["cli_session_id"] != resume_session["cli_session_id"]:
+                    raise RuntimeError("incremental review changed its CLI session")
+                advanced = await ctx.sessions.append_turn(
+                    resume_session,
+                    head_sha=job["head_sha"],
+                    archive=session["archive"],
+                    context_tokens=usage.get("tokens_in"),
+                )
+                if not advanced:
+                    raise RuntimeError(
+                        "incremental review session advance lost its compare-and-swap"
+                    )
+            else:
+                await ctx.sessions.start(
+                    repo=job["repo"],
+                    pr_number=job["pr_number"],
+                    reviewer=getattr(prepared, "reviewer", None) or session.get("reviewer"),
+                    cli_session_id=session["cli_session_id"],
+                    head_sha=job["head_sha"],
+                    archive=session["archive"],
+                    origin_run_id=new_run_id,
+                    context_tokens=usage.get("tokens_in"),
+                )
         except Exception:
             log.warning("reviews.session_record_failed", job_id=job["id"], exc_info=True)
 
@@ -256,4 +293,50 @@ async def handle_review(ctx: JobContext) -> JobResult:
         getattr(result, "status", None),
         usage=usage,
         result={"run_id": new_run_id, "runner_status": getattr(result, "status", None)},
+    )
+
+
+async def _rollover_brief(ctx: JobContext) -> str:
+    """Seed a replacement review session with persisted findings and real thread history."""
+    from neura_review.agent.turn import FindingView, build_rollover_brief
+
+    from neura.github.client import GitHubClient
+    from neura.reviews.github_review_client import ReviewGitHubClient
+
+    repo, pr = ctx.job["repo"], ctx.job["pr_number"]
+    recent = await ctx.jobs_repo.recent_inbox(repo, pr, limit=10, tenant_id=ctx.tenant_id)
+    github = ReviewGitHubClient(GitHubClient.from_installation(ctx.installation_id))
+    comments = await github.list_review_comments(repo, pr)
+    views = []
+    for f in ctx.findings:
+        root = f.get("github_comment_id")
+        thread = tuple(
+            {
+                "author": str((c.get("user") or {}).get("login") or "?"),
+                "body": str(c.get("body") or ""),
+            }
+            for c in comments
+            if root is not None and (c.get("id") == root or c.get("in_reply_to_id") == root)
+        )
+        views.append(
+            FindingView(
+                fingerprint=f["fingerprint"],
+                severity=f["severity"],
+                title=f["title"],
+                status=f["status"],
+                path=f.get("path"),
+                start_line=f.get("start_line"),
+                body=str(f.get("body_md") or f.get("body") or ""),
+                thread=thread,
+            )
+        )
+    return build_rollover_brief(
+        repo=repo,
+        pr_number=pr,
+        title=(ctx.run or {}).get("title"),
+        findings=views,
+        recent_events=[
+            {"kind": e["kind"], "actor": e.get("actor_login"), "body": e.get("body")}
+            for e in reversed(recent)
+        ],
     )
