@@ -52,6 +52,7 @@ from neura.server.api_projects import project_router
 from neura.server.api_projects_members import project_members_router
 from neura.server.api_prompt_coach import prompt_coach_router
 from neura.server.api_repos import repos_router
+from neura.server.api_reviews import reviews_router
 from neura.server.api_sales import build_sales_router
 from neura.server.api_slack import slack_router
 from neura.server.api_telemetry import telemetry_read_router, telemetry_router
@@ -295,6 +296,10 @@ def create_app() -> FastAPI:
     application.include_router(github_project_router)
     application.include_router(github_router)
     application.include_router(repos_router)
+    # neura-review shadow seam (DESIGN 4.3): review.json ingest and the
+    # per-PR read. Admin-gated until the review-bot auth kind exists; nothing
+    # here posts to GitHub.
+    application.include_router(reviews_router)
     application.include_router(project_router)
     application.include_router(deployment_plane_router)
     application.state.deployment_plane_settings = DeploymentPlaneSettings()

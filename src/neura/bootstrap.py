@@ -154,6 +154,9 @@ class AppContext:
     # Website inquiries (project 030) — marketing-form lead ingest
     website_inquiry_repo: Any | None = None
 
+    # neura-review shadow seam: review runs, findings and finding events
+    review_repo: Any | None = None
+
     # File storage (S3 / MinIO)
     s3_storage: Any | None = None
 
@@ -284,6 +287,7 @@ def create_app_context(settings: Settings) -> AppContext:
     github_issue_comment_repo = None
     database_view_repo = None
     website_inquiry_repo = None
+    review_repo = None
     s3_storage = None
 
     # Boot the Postgres DB pool when connection settings are configured.
@@ -535,6 +539,11 @@ def create_app_context(settings: Settings) -> AppContext:
             )
 
             website_inquiry_repo = WebsiteInquiryRepository(db_pool)
+
+            # neura-review shadow seam (main app DB, migration 087).
+            from neura.db.repositories.review_repo import ReviewRepository
+
+            review_repo = ReviewRepository(db_pool)
             logger.info("bootstrap.repos_created")
         except Exception:
             logger.warning("bootstrap.repos_failed", exc_info=True)
@@ -643,6 +652,7 @@ def create_app_context(settings: Settings) -> AppContext:
         github_issue_comment_repo=github_issue_comment_repo,
         database_view_repo=database_view_repo,
         website_inquiry_repo=website_inquiry_repo,
+        review_repo=review_repo,
         s3_storage=s3_storage,
     )
 
