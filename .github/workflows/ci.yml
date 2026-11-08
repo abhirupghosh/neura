@@ -374,18 +374,37 @@ jobs:
     # Measured 30d: ~1.5 busy cores avg, ~1.5 GB memory peak; x64 matches the deploy image.
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 20
-    # Merge-to-main only. The production image build is NOT exercised by the
-    # other jobs (they run pytest, not `docker build`), so a Dockerfile/context
-    # break only surfaced at Railway deploy time. A real case: deleting every
-    # file under a directory left it empty, git stopped tracking it, and a
-    # `COPY <dir>/ <dir>/` then failed on the clean build context. actions/checkout
-    # restores tracked files only (no empty dirs), so this reproduces Railway's
-    # context exactly.
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    # Build before merge when production inputs change, and always on main.
+    # Fork PRs cannot receive the private dependency credentials.
+    if: >-
+      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Detect production image inputs
+        id: build_inputs
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = push ] || ! git diff --quiet "$BASE_SHA" HEAD -- \
+            Dockerfile .dockerignore pyproject.toml uv.lock alembic_telemetry.ini src scripts mcp_servers \
+            .github/workflows/ci.yml; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Build production image
+        if: steps.build_inputs.outputs.build == 'true'
         env:
           GH_TOKEN: ${{ secrets.HARNESS_REPO_TOKEN }}
-        run: docker build --build-arg GH_TOKEN="$GH_TOKEN" -t neura-api:ci .
+          NEURA_REVIEW_REPO_TOKEN: ${{ secrets.NEURA_REVIEW_REPO_TOKEN }}
+        run: |
+          docker build \
+            --secret id=GH_TOKEN,env=GH_TOKEN \
+            --secret id=NEURA_REVIEW_REPO_TOKEN,env=NEURA_REVIEW_REPO_TOKEN \
+            -t neura-api:ci .

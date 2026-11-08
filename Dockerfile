@@ -1,8 +1,7 @@
-# ---- builder: resolve Python deps, including the private git-hosted axon-harness ----
-# axon-harness is a private git dependency; uv shells out to `git` to fetch it, so this
-# stage needs both git and a read-scoped token. The token is consumed ONLY in this stage
-# (via the GH_TOKEN build arg) and the stage is discarded, so it never appears in the
-# deployed image or its `docker history` — unlike a single-stage ARG, which would.
+# syntax=docker/dockerfile:1
+# ---- builder: resolve Python deps, including both private git dependencies ----
+# CI supplies BuildKit secrets. Railway supplies the same names as builder ARGs.
+# Credentials are returned to Git over its helper protocol, never embedded in URLs.
 FROM python:3.12-slim AS builder
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
 WORKDIR /app
@@ -11,24 +10,35 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends git \
     && rm -rf /var/lib/apt/lists/*
 
-# GH_TOKEN: read-scoped token for the private harness repo. Railway injects it as a
-# build variable (an `ARG` declaration is what picks the service var up); CI passes it
-# via `--build-arg`. Empty by default so a fully-cached build can still succeed without it.
+# GH_TOKEN retains harness access. A separately scoped reviewer token can be provided
+# without widening that token's permissions. These ARGs are Railway's compatibility
+# path; CI uses the ephemeral mounts below instead of putting tokens in build args.
 ARG GH_TOKEN=""
-RUN if [ -n "$GH_TOKEN" ]; then \
-        git config --global url."https://x-access-token:${GH_TOKEN}@github.com/".insteadOf "https://github.com/"; \
-    fi
+ARG NEURA_REVIEW_REPO_TOKEN=""
+COPY --chmod=755 scripts/git-credential-build.sh /usr/local/bin/neura-build-credentials
+ENV GIT_TERMINAL_PROMPT=0 \
+    GIT_CONFIG_COUNT=3 \
+    GIT_CONFIG_KEY_0=credential.helper \
+    GIT_CONFIG_VALUE_0="" \
+    GIT_CONFIG_KEY_1=credential.helper \
+    GIT_CONFIG_VALUE_1=/usr/local/bin/neura-build-credentials \
+    GIT_CONFIG_KEY_2=credential.useHttpPath \
+    GIT_CONFIG_VALUE_2=true
 
 # Install dependencies first (cached layer)
 COPY pyproject.toml uv.lock* ./
-RUN uv sync --no-dev --no-editable --no-install-project
+RUN --mount=type=secret,id=GH_TOKEN \
+    --mount=type=secret,id=NEURA_REVIEW_REPO_TOKEN \
+    uv sync --no-dev --no-editable --no-install-project
 
 # Copy source and install project
 COPY src/ src/
 COPY mcp_servers/ mcp_servers/
 COPY alembic_telemetry.ini ./
 COPY scripts/ scripts/
-RUN uv sync --no-dev --no-editable
+RUN --mount=type=secret,id=GH_TOKEN \
+    --mount=type=secret,id=NEURA_REVIEW_REPO_TOKEN \
+    uv sync --no-dev --no-editable
 
 # ---- runtime: no GH_TOKEN. git + gitnexus CLI are required for nightly analyze. ----
 FROM node:22.23.4-slim AS node
