@@ -1,6 +1,7 @@
 # syntax=docker/dockerfile:1
 # ---- builder: resolve Python deps, including both private git dependencies ----
-# CI supplies BuildKit secrets. Railway supplies the same names as builder ARGs.
+# Railway supplies builder ARGs. CI adds ephemeral secret mounts with
+# scripts/dockerfile-ci.py because Railway's parser rejects secret mounts.
 # Credentials are returned to Git over its helper protocol, never embedded in URLs.
 FROM python:3.12-slim AS builder
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
@@ -12,7 +13,7 @@ RUN apt-get update \
 
 # GH_TOKEN retains harness access. A separately scoped reviewer token can be provided
 # without widening that token's permissions. These ARGs are Railway's compatibility
-# path; CI uses the ephemeral mounts below instead of putting tokens in build args.
+# path; CI uses ephemeral mounts instead of putting tokens in build args.
 ARG GH_TOKEN=""
 ARG NEURA_REVIEW_REPO_TOKEN=""
 COPY --chmod=755 scripts/git-credential-build.sh /usr/local/bin/neura-build-credentials
@@ -27,18 +28,14 @@ ENV GIT_TERMINAL_PROMPT=0 \
 
 # Install dependencies first (cached layer)
 COPY pyproject.toml uv.lock* ./
-RUN --mount=type=secret,id=GH_TOKEN \
-    --mount=type=secret,id=NEURA_REVIEW_REPO_TOKEN \
-    uv sync --no-dev --no-editable --no-install-project
+RUN uv sync --no-dev --no-editable --no-install-project
 
 # Copy source and install project
 COPY src/ src/
 COPY mcp_servers/ mcp_servers/
 COPY alembic_telemetry.ini ./
 COPY scripts/ scripts/
-RUN --mount=type=secret,id=GH_TOKEN \
-    --mount=type=secret,id=NEURA_REVIEW_REPO_TOKEN \
-    uv sync --no-dev --no-editable
+RUN uv sync --no-dev --no-editable
 
 # ---- runtime: no GH_TOKEN. git + gitnexus CLI are required for nightly analyze. ----
 FROM node:22.23.4-slim AS node

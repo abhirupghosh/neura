@@ -596,3 +596,13 @@ session start, which then fed a 56-year duration (BUG-031). The rule:
 - **Triggered by**: self-discovered during user-requested weekly CVE remediation
 - **Tags**: security, dependencies, runtime, supply-chain
 - **Issue**: abhirupghosh/neura#463
+
+### Railway parser rejects BuildKit secret mounts
+- Date: 2026-11-08
+- Files: Dockerfile, .github/workflows/ci.yml, scripts/dockerfile-ci.py
+- Root cause: GitHub Docker accepts RUN secret mounts, but Railway rejects every non-cache mount during its pre-build parser stage, even when ARG credentials are available.
+- Fix: keep the canonical Railway Dockerfile mount-free and generate a CI-only copy adding ephemeral secrets to both builder dependency installs. Reject unsupported install drift.
+- Lesson: a successful generic Docker build does not validate Railway's Dockerfile parser. Check platform build output and preserve separate credential delivery paths.
+- Triggered by: production API and worker deployment failures after PR 472.
+- Tags: railway, docker, build, credentials
+- Issue: abhirupghosh/neura#473

@@ -404,7 +404,9 @@ jobs:
           GH_TOKEN: ${{ secrets.HARNESS_REPO_TOKEN }}
           NEURA_REVIEW_REPO_TOKEN: ${{ secrets.NEURA_REVIEW_REPO_TOKEN }}
         run: |
+          python scripts/dockerfile-ci.py > "$RUNNER_TEMP/Dockerfile.ci"
           docker build \
+            --file "$RUNNER_TEMP/Dockerfile.ci" \
             --secret id=GH_TOKEN,env=GH_TOKEN \
             --secret id=NEURA_REVIEW_REPO_TOKEN,env=NEURA_REVIEW_REPO_TOKEN \
             -t neura-api:ci .
