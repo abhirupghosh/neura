@@ -606,3 +606,13 @@ session start, which then fed a 56-year duration (BUG-031). The rule:
 - Triggered by: production API and worker deployment failures after PR 472.
 - Tags: railway, docker, build, credentials
 - Issue: abhirupghosh/neura#473
+
+### Standalone review worker omitted database-backed GitHub App bootstrap
+- Date: 2026-11-08
+- Files: src/neura/reviews/worker.py, railway.review-worker.toml
+- Root cause: the standalone consumer never executes API bootstrap, which registers the encrypted GitHub App config repository. Production stores App signing credentials in the DB and has no env fallback, so standalone preparation/posting cannot authenticate.
+- Fix: register the same database-backed getter before jobs can be claimed, validate credential resolution at startup, and clear it while closing the pool on setup/run failures. Add a dedicated no-port Railway worker config with DB, Redis, encryption-key and persistent-session prerequisites.
+- Lesson: each process entry point must wire shared authentication and dependencies explicitly; API startup does not initialize a separate consumer process.
+- Triggered by: dedicated reviewer production rollout, before first consumer activation.
+- Tags: reviews, worker, startup, github-app, credentials, railway
+- Issue: abhirupghosh/neura#475

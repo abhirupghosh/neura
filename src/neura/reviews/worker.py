@@ -220,9 +220,11 @@ class ReviewWorker:
 async def _main() -> None:  # pragma: no cover - process entry point
     from neura.config import get_settings
     from neura.db.connection import DatabasePool
+    from neura.db.repositories.github_app_config_repo import GitHubAppConfigRepo
     from neura.db.repositories.review_jobs_repo import ReviewJobsRepository
     from neura.db.repositories.review_repo import ReviewRepository
     from neura.db.repositories.review_sessions_repo import ReviewSessionsRepository
+    from neura.github.app_auth import load_app_credentials, set_config_repo_getter
     from neura.reviews.handlers import build_poster
     from neura.reviews.session_store import SessionStore
 
@@ -237,32 +239,39 @@ async def _main() -> None:  # pragma: no cover - process entry point
         ssl=settings.postgres_ssl_mode,
     )
     await pool.connect()
-    jobs = ReviewJobsRepository(pool)
-    reviews = ReviewRepository(pool)
-    # LIVE-CONTRACT A1: with REVIEW_RUNNER=remote the host launcher creates and reaps
-    # sandboxes, so this process needs (and holds) no Daytona key.
-    remote = os.environ.get("REVIEW_RUNNER", "local").strip().lower() == "remote"
-    if remote:
-        from neura.db.repositories.review_launcher_repo import ReviewLauncherRepository
-        from neura.reviews.runner_bridge import RemoteRunnerBridge
-
-        runner: RunnerBridge = RemoteRunnerBridge(launcher_repo=ReviewLauncherRepository(pool))
-    else:
-        runner = RunnerBridge()
-    worker = ReviewWorker(
-        jobs_repo=jobs,
-        review_repo=reviews,
-        sessions=SessionStore(ReviewSessionsRepository(pool)),
-        poster=build_poster(db_pool=pool, jobs_repo=jobs, review_repo=reviews),
-        runner=runner,
-        reaper=None if remote else SandboxReaper(),
-    )
-    loop = asyncio.get_running_loop()
-    for sig in (signal.SIGTERM, signal.SIGINT):
-        loop.add_signal_handler(sig, worker.stop)
     try:
+        # The standalone process does not run API bootstrap. Register its own
+        # DB-backed App config so the manifest's encrypted key remains the
+        # source of truth, with the existing environment fallback preserved.
+        app_config = GitHubAppConfigRepo(pool)
+        set_config_repo_getter(lambda: app_config)
+        await load_app_credentials()
+        jobs = ReviewJobsRepository(pool)
+        reviews = ReviewRepository(pool)
+        # LIVE-CONTRACT A1: the host launcher creates and reaps sandboxes in
+        # remote mode, so this process holds no Daytona key or model seats.
+        remote = os.environ.get("REVIEW_RUNNER", "local").strip().lower() == "remote"
+        if remote:
+            from neura.db.repositories.review_launcher_repo import ReviewLauncherRepository
+            from neura.reviews.runner_bridge import RemoteRunnerBridge
+
+            runner: RunnerBridge = RemoteRunnerBridge(launcher_repo=ReviewLauncherRepository(pool))
+        else:
+            runner = RunnerBridge()
+        worker = ReviewWorker(
+            jobs_repo=jobs,
+            review_repo=reviews,
+            sessions=SessionStore(ReviewSessionsRepository(pool)),
+            poster=build_poster(db_pool=pool, jobs_repo=jobs, review_repo=reviews),
+            runner=runner,
+            reaper=None if remote else SandboxReaper(),
+        )
+        loop = asyncio.get_running_loop()
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            loop.add_signal_handler(sig, worker.stop)
         await worker.run_forever()
     finally:
+        set_config_repo_getter(None)
         await pool.disconnect()
 
 

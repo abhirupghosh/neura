@@ -1,0 +1,21 @@
+# Dedicated review queue consumer. Configure this service's config-as-code
+# path to railway.review-worker.toml; keep the existing arq worker unchanged.
+# Set REVIEW_RUNNER=remote: only review-agent creates model sandboxes in Daytona.
+# Reference DATABASE_URL, REDIS_URL, GITHUB_TOKEN_ENCRYPTION_KEY and
+# GITHUB_WEBHOOK_SECRET from neura-api, plus the private build credentials.
+# App signing credentials stay in Neura's encrypted database.
+#
+# Session continuity requires a persistent volume. Mount it at the existing
+# entrypoint-managed /var/lib/neura/gitnexus path and set REVIEW_SESSION_DIR
+# to /var/lib/neura/gitnexus/review-sessions. The entrypoint fixes ownership
+# before running the consumer as the non-root neura user.
+[build]
+builder = "DOCKERFILE"
+dockerfilePath = "Dockerfile"
+
+[deploy]
+startCommand = "python -m neura.reviews.worker"
+# No HTTP listener or healthcheck: an uncaught startup failure exits nonzero.
+# Avoid permanently parking this queue after a temporary database outage.
+restartPolicyType = "ON_FAILURE"
+restartPolicyMaxRetries = 10000000
