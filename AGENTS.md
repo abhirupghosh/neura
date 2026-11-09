@@ -38,6 +38,16 @@ See `CLAUDE.md` for lint (`uv run ruff check/format`), test (`uv run pytest`), a
 - Start at `docs/index.md` and the `CLAUDE.md` in the relevant `docs/` subdirectory, then follow links and `related_docs` in the page frontmatter. Search with `rg` rather than loading whole doc trees.
 - After changing docs or their frontmatter, run `uv run neura docs check --format json` (the CI `Docs` job runs the same check).
 
+## Before opening a pull request
+
+Before any PR, including a draft, run the shared
+[`ce-code-review`](https://github.com/abhirupghosh/agent-skills#pr-review-workflow)
+skill against the intended base and final diff. Resolve blocking findings and
+record the reviewed base, HEAD, verdict, and coverage limits in the PR description.
+Run the complete installed skill, including its referenced files. Keep all
+existing repository validation and independent review requirements.
+
+
 <!-- gitnexus:start -->
 # GitNexus — Code Intelligence
 

@@ -2,6 +2,15 @@
 
 > **Skills:** This repo's Claude/Codex skills come from [agent-skills](https://github.com/abhirupghosh/agent-skills). Run `~/code/agent-skills/scripts/setup.sh` once per machine; per-repo install is automatic via the SessionStart hook.
 
+## Before opening a pull request
+
+Before any PR, including a draft, run the shared
+[`ce-code-review`](https://github.com/abhirupghosh/agent-skills#pr-review-workflow)
+skill against the intended base and final diff. Resolve blocking findings and
+record the reviewed base, HEAD, verdict, and coverage limits in the PR description.
+Run the complete installed skill, including its referenced files. Keep all
+existing repository validation and independent review requirements.
+
 ## Quick Reference
 
 ```bash
