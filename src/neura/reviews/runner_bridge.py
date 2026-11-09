@@ -7,8 +7,8 @@ installs it. Everything blocking runs in a worker thread.
 * :meth:`RunnerBridge.prepare_review` builds a ``ReviewJob``: a bare mirror
   fetched with a short-lived **read-only** installation token (passed to git
   through ``GIT_ASKPASS``, never on argv or in a remote URL that is persisted),
-  the context pack (``python -m neura_review.packer pack``), and the D2/D13
-  reviewer choice.
+  the context pack (``python -m neura_review.packer pack``), and the live
+  Opus/Sol reviewer choice (separate from the frozen accuracy model map).
 * :meth:`RunnerBridge.run_review` runs it in a fresh Daytona sandbox labelled
   ``neura-review=1 repo=<slug> pr=<n> job=<job_id>``; the sandbox is deleted
   by ``DaytonaExecutor.close`` in a ``finally``.
@@ -33,6 +33,8 @@ from pathlib import Path
 from typing import Any
 
 import structlog
+
+from neura.reviews.live_model_policy import LiveReviewChoice, choose_live_review
 
 log = structlog.get_logger(__name__)
 
@@ -122,6 +124,8 @@ class PreparedReview:
     job: Any
     workdir: Path
     reviewer: str
+    choice: LiveReviewChoice | None = None
+    resumed: bool = False
 
     def cleanup(self) -> None:
         shutil.rmtree(self.workdir, ignore_errors=True)
@@ -170,6 +174,31 @@ def fetch_mirror(
     return mirror
 
 
+def _author_commits(
+    mirror: Path, base_sha: str, head_sha: str
+) -> tuple[list[tuple[str, str]], bool]:
+    """Read PR-only non-merge trailers from the existing mirror, capped at 250 commits."""
+    out = subprocess.run(  # noqa: S603 - fixed argv, object ids from the queued review
+        [
+            "git",
+            "log",
+            "--no-merges",
+            "--max-count=251",
+            "-z",
+            "--format=%H%x00%B",
+            f"{base_sha}..{head_sha}",
+            "--",
+        ],
+        cwd=mirror,
+        check=True,
+        capture_output=True,
+        timeout=30,
+    )
+    fields = out.stdout.decode("utf-8", errors="replace").split("\0")
+    commits = [(fields[i].strip(), fields[i + 1]) for i in range(0, len(fields) - 1, 2)]
+    return commits[:250], len(commits) > 250
+
+
 @dataclass
 class RunnerBridge:
     """Builds and runs neura-review jobs for the worker."""
@@ -216,6 +245,17 @@ class RunnerBridge:
         if session_brief is not None:
             prepared = replace(prepared, job=replace(prepared.job, session_brief=session_brief))
         if mode == "incremental" and resume_session is not None and resume_archive is not None:
+            if (
+                resume_session.get("reviewer") != prepared.job.reviewer
+                or resume_session.get("model") != prepared.job.model
+            ):
+                log.info(
+                    "reviews.model_policy_session_rollover",
+                    job_id=job_id,
+                    reviewer=prepared.job.reviewer,
+                    model=prepared.job.model,
+                )
+                return prepared
             from neura_review.runner.job import SessionSpec
 
             try:
@@ -224,8 +264,6 @@ class RunnerBridge:
                 archive_path.chmod(0o600)
                 job = replace(
                     prepared.job,
-                    reviewer=str(resume_session["reviewer"]),
-                    model=str(resume_session["model"]),
                     session=SessionSpec(
                         persist=True, id=str(resume_session["cli_session_id"]), resume=True
                     ),
@@ -233,7 +271,7 @@ class RunnerBridge:
                     resume_archive=archive_path,
                     resume_archive_sha256=str(resume_session["archive_sha256"]),
                 )
-                prepared = replace(prepared, job=job, reviewer=job.reviewer)
+                prepared = replace(prepared, job=job, resumed=True)
             except BaseException:
                 prepared.cleanup()
                 raise
@@ -252,7 +290,6 @@ class RunnerBridge:
         tokens: int | None,
         author_agent: str,
     ) -> PreparedReview:
-        from neura_review.router.policy import choose_reviewer
         from neura_review.runner.job import Budgets, ReviewJob
 
         try:  # WP-C's session continuity; absent on a neura-review without it
@@ -286,8 +323,13 @@ class RunnerBridge:
                 capture_output=True,
                 timeout=900,
             )
-            choice = choose_reviewer(author_agent, "medium")  # type: ignore[arg-type]
-            reviewer = self.reviewer_override or choice.agent
+            commits, truncated = _author_commits(mirror, base_sha, head_sha)
+            # The coarse legacy author_agent hint cannot prove a particular Claude model.
+            choice = choose_live_review(
+                commits, truncated=truncated, reviewer_override=self.reviewer_override
+            )
+            reviewer = choice.reviewer
+            log.info("reviews.live_model_choice", job_id=job_id, **choice.record())
             job = ReviewJob(
                 repo=repo,
                 pr_number=pr_number,
@@ -299,7 +341,7 @@ class RunnerBridge:
                 effort=choice.effort,
                 mirror=mirror,
                 budgets=Budgets(time_s=time_s, tokens=tokens),
-                tier=choice.tier,
+                tier="medium",
                 mode=mode if mode in ("full", "incremental") else "full",
                 # Full reviews and incremental reviews without a usable archive start a session.
                 # prepare_review replaces this with the active session when resuming.
@@ -308,7 +350,7 @@ class RunnerBridge:
         except BaseException:
             shutil.rmtree(workdir, ignore_errors=True)
             raise
-        return PreparedReview(job=job, workdir=workdir, reviewer=reviewer)
+        return PreparedReview(job=job, workdir=workdir, reviewer=reviewer, choice=choice)
 
     def _runner(self, labels: Mapping[str, str]) -> Any:
         if self.runner_factory is not None:

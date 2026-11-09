@@ -18,7 +18,7 @@ import signal
 import socket
 import uuid
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -133,6 +133,7 @@ class ReviewWorker:
         beat = asyncio.create_task(self._heartbeat(job_id, lost))
         try:
             ctx = await self._context(job)
+            ctx = replace(ctx, extras={**ctx.extras, "lease_lost": lost})
             result = await handler(ctx)
         except NotImplementedError as exc:
             result = JobResult("skipped", "handler_missing", result={"detail": str(exc)[:300]})

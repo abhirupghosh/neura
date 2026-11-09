@@ -203,7 +203,7 @@ async def test_incremental_preparation_carries_archive_and_preserves_model(
         mode="incremental",
         resume_session={
             "reviewer": "claude",
-            "model": "original-model",
+            "model": "claude-opus-5-5",
             "cli_session_id": sid,
             "turn": 4,
             "archive_sha256": "a" * 64,
@@ -212,8 +212,161 @@ async def test_incremental_preparation_carries_archive_and_preserves_model(
     )
     try:
         assert prepared.job.resume_session_id == sid and prepared.job.turn == 5
-        assert prepared.job.model == "original-model"
+        assert prepared.job.model == "claude-opus-5-5"
+        assert prepared.resumed
         assert prepared.job.resume_archive.read_bytes() == b"archive"
         assert prepared.job.resume_archive.stat().st_mode & 0o777 == 0o600
+    finally:
+        prepared.cleanup()
+
+
+@pytest.fixture
+def policy_bridge(tmp_path, local_mirror, monkeypatch):
+    pytest.importorskip("neura_review.runner.session")
+    work, _, _ = local_mirror
+    real = rb.fetch_mirror
+    monkeypatch.setattr(
+        rb,
+        "fetch_mirror",
+        lambda repo, token, dest, refs, **kw: real(repo, token, dest, refs, url=str(work)),
+    )
+
+    async def token(*args):
+        return "unused"
+
+    return rb.RunnerBridge(token_provider=token, scratch_root=tmp_path / "policy")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("opus_authored", [False, True])
+async def test_mirror_author_evidence_selects_live_model(
+    local_mirror, policy_bridge, opus_authored
+):
+    work, base, head = local_mirror
+    if opus_authored:
+        _git(
+            work,
+            "commit",
+            "--amend",
+            "-q",
+            "-m",
+            "Implement change\n\nAgent-Model: claude-opus-5-5",
+        )
+        head = _git(work, "rev-parse", "HEAD")
+    prepared = await policy_bridge.prepare_review(
+        job_id=str(uuid.uuid4()),
+        repo="acme/widget",
+        pr_number=3,
+        base_sha=base,
+        head_sha=head,
+        installation_id=1,
+        author_agent="claude",
+    )
+    try:
+        expected = ("codex", "gpt-6.1-sol") if opus_authored else ("claude", "claude-opus-5-5")
+        assert (prepared.job.reviewer, prepared.job.model) == expected
+        assert prepared.job.effort == "medium"
+        assert prepared.choice.commits_seen == 1
+        assert prepared.choice.attributed_commits == int(opus_authored)
+        assert prepared.choice.record()["model"] == prepared.job.model
+    finally:
+        prepared.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_mirror_ignores_model_markers_on_merge_commits(local_mirror, policy_bridge):
+    work, base, _ = local_mirror
+    _git(work, "checkout", "-q", "-b", "topic", base)
+    _git(work, "commit", "-q", "--allow-empty", "-m", "Human topic change")
+    _git(work, "checkout", "-q", "main")
+    _git(
+        work, "merge", "-q", "--no-ff", "topic", "-m", "Merge topic\n\nAgent-Model: claude-opus-5-5"
+    )
+    head = _git(work, "rev-parse", "HEAD")
+    prepared = await policy_bridge.prepare_review(
+        job_id=str(uuid.uuid4()),
+        repo="acme/widget",
+        pr_number=3,
+        base_sha=base,
+        head_sha=head,
+        installation_id=1,
+    )
+    try:
+        assert (prepared.job.reviewer, prepared.job.model) == ("claude", "claude-opus-5-5")
+        assert prepared.choice.commits_seen == 2
+        assert prepared.choice.attributed_commits == 0
+    finally:
+        prepared.cleanup()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("total_commits", [250, 251])
+async def test_mirror_history_cap_falls_back_only_when_truncated(
+    local_mirror, policy_bridge, total_commits
+):
+    work, base, _ = local_mirror
+    for _ in range(total_commits - 1):
+        _git(work, "commit", "-q", "--allow-empty", "-m", "Change\n\nAgent: claude/opus-5.5")
+    head = _git(work, "rev-parse", "HEAD")
+    prepared = await policy_bridge.prepare_review(
+        job_id=str(uuid.uuid4()),
+        repo="acme/widget",
+        pr_number=3,
+        base_sha=base,
+        head_sha=head,
+        installation_id=1,
+    )
+    try:
+        expected = (
+            ("codex", "gpt-6.1-sol") if total_commits == 250 else ("claude", "claude-opus-5-5")
+        )
+        assert (prepared.job.reviewer, prepared.job.model) == expected
+        assert prepared.choice.commits_seen == 250
+    finally:
+        prepared.cleanup()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("old_reviewer", "old_model", "opus_authored"),
+    [
+        ("claude", "claude-sonnet-4-6", False),
+        ("codex", "gpt-6.1-sol", False),
+        ("claude", "claude-opus-5-5", True),
+    ],
+)
+async def test_mismatched_model_or_provider_starts_fresh_without_old_archive(
+    local_mirror, policy_bridge, old_reviewer, old_model, opus_authored
+):
+    work, base, head = local_mirror
+    if opus_authored:
+        _git(work, "commit", "--amend", "-q", "-m", "Change\n\nAgent: claude/opus-5.5")
+        head = _git(work, "rev-parse", "HEAD")
+    sid = "6f1c2d3e-4b5a-4c6d-8e7f-0123456789ab"
+    prepared = await policy_bridge.prepare_review(
+        job_id=str(uuid.uuid4()),
+        repo="acme/widget",
+        pr_number=3,
+        base_sha=base,
+        head_sha=head,
+        installation_id=1,
+        mode="incremental",
+        resume_session={
+            "reviewer": old_reviewer,
+            "model": old_model,
+            "cli_session_id": sid,
+            "turn": 4,
+            "archive_sha256": "a" * 64,
+        },
+        resume_archive=b"old archive",
+    )
+    try:
+        expected = ("codex", "gpt-6.1-sol") if opus_authored else ("claude", "claude-opus-5-5")
+        assert (prepared.job.reviewer, prepared.job.model) == expected
+        assert not prepared.resumed
+        assert prepared.job.persist_session and not prepared.job.session.resume
+        assert prepared.job.session.id != sid and prepared.job.turn == 0
+        assert prepared.job.resume_archive is None
+        assert not (prepared.workdir / "resume-session.tar.gz").exists()
     finally:
         prepared.cleanup()

@@ -150,6 +150,31 @@ class ReviewPoster:
 
     # ------------------------------------------------------------------ publish
 
+    async def set_review_reaction(
+        self,
+        repo: str,
+        pr_number: int,
+        state: Literal["in_progress", "completed", "failed"],
+        *,
+        head_sha: str | None = None,
+    ) -> bool:
+        """PR-body status, touching only this App's eyes and thumbs-up reactions."""
+        desired = {"in_progress": "eyes", "completed": "+1", "failed": None}[state]
+        if not await self._may_post(repo, "set_review_reaction", {"pr": pr_number, "state": state}):
+            return False
+        if state == "completed" and (
+            head_sha is None or await self._gh.get_pr_head(repo, pr_number) != head_sha
+        ):
+            desired = None
+        reactions = await self._gh.list_pr_reactions(repo, pr_number)
+        ours = [r for r in reactions if _is_ours(r) and r.get("content") in {"eyes", "+1"}]
+        for reaction in ours:
+            if reaction["content"] != desired:
+                await self._gh.delete_pr_reaction(repo, pr_number, int(reaction["id"]))
+        if desired is not None and not any(r["content"] == desired for r in ours):
+            await self._gh.add_pr_reaction(repo, pr_number, desired)
+        return True
+
     async def publish_review(self, run_id: UUID | str) -> PublishResult:
         run = await self._run(run_id)
         repo, pr, head = run["repo"], int(run["pr_number"]), run["head_sha"]
@@ -756,6 +781,13 @@ class InstallationRoutingPoster:
 
     async def publish_review(self, run_id: UUID | str) -> PublishResult:
         return await (await self._for_run(run_id)).publish_review(run_id)
+
+    async def set_review_reaction(
+        self, repo: str, pr_number: int, state: str, *, head_sha: str | None = None
+    ) -> bool:
+        return await (await self._for_repo(repo)).set_review_reaction(
+            repo, pr_number, state, head_sha=head_sha
+        )
 
     async def set_check(self, run_id: UUID | str, *args: Any, **kwargs: Any) -> int:
         return await (await self._for_run(run_id)).set_check(run_id, *args, **kwargs)

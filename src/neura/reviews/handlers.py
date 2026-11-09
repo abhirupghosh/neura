@@ -14,14 +14,15 @@ from __future__ import annotations
 
 import importlib
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Any, Protocol
 
 import structlog
 
 from neura.db.models.review import ReviewRepoSettings
-from neura.reviews.limits import caps_for, over_budget, posting_allowed, rate_caps
+from neura.reviews.limits import JobCaps, caps_for, over_budget, posting_allowed, rate_caps
+from neura.reviews.reaction_status import review_reactions
 from neura.reviews.runner_bridge import RunnerBridge, sandbox_labels, usage_dict
 
 log = structlog.get_logger(__name__)
@@ -188,6 +189,19 @@ async def handle_review(ctx: JobContext) -> JobResult:
     if not base_sha:
         return JobResult("failed", "no_base_sha")
 
+    async with review_reactions(ctx) as progress:
+        result = await _execute_review(ctx, base_sha, command, caps)
+        progress.completed = (
+            result.status == "succeeded"
+            and (result.result or {}).get("runner_status") == "completed"
+        )
+        return result
+
+
+async def _execute_review(
+    ctx: JobContext, base_sha: str, command: bool, caps: JobCaps
+) -> JobResult:
+    job, run = ctx.job, ctx.run
     if run is not None:
         await ctx.jobs_repo.set_run_status(
             run["id"], "running", only_from=("queued",), tenant_id=ctx.tenant_id
@@ -230,6 +244,13 @@ async def handle_review(ctx: JobContext) -> JobResult:
         **({"session_brief": session_brief} if session_brief else {}),
     )
     try:
+        if resume_session is not None and not getattr(prepared, "resumed", True):
+            # A new model/provider must start a new CLI session, seeded with the
+            # existing rollover brief, rather than append to the old archive.
+            resume_session = None
+            prepared = replace(
+                prepared, job=replace(prepared.job, session_brief=await _rollover_brief(ctx))
+            )
         result = await ctx.runner.run_review(
             prepared, labels=sandbox_labels(job["repo"], job["pr_number"], job["id"])
         )
@@ -292,7 +313,15 @@ async def handle_review(ctx: JobContext) -> JobResult:
         "succeeded",
         getattr(result, "status", None),
         usage=usage,
-        result={"run_id": new_run_id, "runner_status": getattr(result, "status", None)},
+        result={
+            "run_id": new_run_id,
+            "runner_status": getattr(result, "status", None),
+            **(
+                {"model_choice": prepared.choice.record()}
+                if getattr(prepared, "choice", None) is not None
+                else {}
+            ),
+        },
     )
 
 

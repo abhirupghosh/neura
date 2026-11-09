@@ -484,12 +484,22 @@ def _build_turn(
     job, inbox = ctx.job, ctx.inbox
     time_s, tokens, _ = _reply_caps()
     base_job = prepared.job
-    reviewer = str(session["reviewer"]) if session else base_job.reviewer
+    policy_rollover = (
+        session is not None
+        and getattr(prepared, "choice", None) is not None
+        and session["reviewer"] != base_job.reviewer
+    )
+    reviewer = str(session["reviewer"]) if session and not policy_rollover else base_job.reviewer
     model = base_job.model
     if reviewer != base_job.reviewer:
         # Never switch CLIs mid-session (D2): keep the session's reviewer and the run's model.
         model = str(_get(ctx.run, "model") or model)
-    resuming = archive_bytes is not None and not over_context and session is not None
+    resuming = (
+        archive_bytes is not None
+        and not over_context
+        and session is not None
+        and not policy_rollover
+    )
     if resuming:
         assert session is not None
         spec = SessionSpec(persist=True, id=str(session["cli_session_id"]), resume=True)

@@ -182,6 +182,31 @@ class ReviewGitHubClient:
 
     # ------------------------------------------------------------------ issue comments
 
+    async def get_pr_head(self, repo: str, pr_number: int) -> str | None:
+        owner, name = split_repo(repo)
+        result = await self._json("GET", f"/repos/{owner}/{name}/pulls/{pr_number}")
+        head = (result.get("head") or {}).get("sha") if isinstance(result, dict) else None
+        return head if isinstance(head, str) else None
+
+    async def list_pr_reactions(self, repo: str, pr_number: int) -> list[dict[str, Any]]:
+        owner, name = split_repo(repo)
+        return await self._paginate(f"/repos/{owner}/{name}/issues/{pr_number}/reactions")
+
+    async def add_pr_reaction(self, repo: str, pr_number: int, content: str) -> dict[str, Any]:
+        if content not in {"eyes", "+1"}:
+            raise ValueError("review status reactions must be eyes or +1")
+        owner, name = split_repo(repo)
+        result = await self._json(
+            "POST", f"/repos/{owner}/{name}/issues/{pr_number}/reactions", json={"content": content}
+        )
+        return result if isinstance(result, dict) else {}
+
+    async def delete_pr_reaction(self, repo: str, pr_number: int, reaction_id: int) -> None:
+        owner, name = split_repo(repo)
+        await self._json(
+            "DELETE", f"/repos/{owner}/{name}/issues/{pr_number}/reactions/{reaction_id}"
+        )
+
     async def list_issue_comments(self, repo: str, pr_number: int) -> list[dict[str, Any]]:
         owner, name = split_repo(repo)
         return await self._paginate(f"/repos/{owner}/{name}/issues/{pr_number}/comments")
