@@ -14,8 +14,10 @@ Two dispatchers (``REVIEW_DISPATCHER``):
   worker (:mod:`neura.reviews.worker`). ``synchronize`` is debounced
   (``not_before = now() + debounce_seconds``) and supersedes the PR's pending
   review jobs for older heads; ``opened``, ``ready_for_review`` and commands
-  start now. An oversized PR still gets a job (its run is ``cancelled`` /
-  ``oversized`` and the handler posts the one "too large" summary).
+  start now. Changed-line and changed-file counts do not gate admission. The
+  legacy ``review_repo_settings.max_changed_lines`` / ``max_changed_files``
+  columns remain for storage compatibility; their values no longer reject a PR.
+  Worker time, token, turn and rate budgets still apply (:mod:`neura.reviews.limits`).
 """
 
 from __future__ import annotations
@@ -111,16 +113,7 @@ class QueueReviewDispatcher:
 
         tenant = request.tenant_id
         settings = await self._jobs.get_settings(request.repo, tenant_id=tenant)
-        oversized = (
-            request.changed_lines is not None and request.changed_lines > settings.max_changed_lines
-        ) or (
-            request.changed_files is not None and request.changed_files > settings.max_changed_files
-        )
-        if oversized:
-            await self._jobs.set_run_status(
-                request.run_id, "cancelled", reason="oversized", tenant_id=tenant
-            )
-        debounce = request.trigger == "synchronize" and not oversized
+        debounce = request.trigger == "synchronize"
         not_before = self._now() + timedelta(seconds=settings.debounce_seconds if debounce else 0)
         await self._jobs.supersede_pending(
             request.repo,
@@ -153,12 +146,13 @@ class QueueReviewDispatcher:
             pr_number=request.pr_number,
             head_sha=request.head_sha,
             created=result.created,
-            oversized=oversized,
+            changed_lines=request.changed_lines,
+            changed_files=request.changed_files,
             not_before=not_before.isoformat(),
         )
         if not result.created:
             return DispatchOutcome(dispatched=False, reason="job_deduplicated")
-        return DispatchOutcome(dispatched=True, reason="oversized" if oversized else self.REASON)
+        return DispatchOutcome(dispatched=True, reason=self.REASON)
 
 
 def build_review_dispatcher(

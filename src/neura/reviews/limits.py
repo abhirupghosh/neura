@@ -115,10 +115,3 @@ def pr_size(pr: Mapping[str, Any]) -> tuple[int | None, int | None]:
     adds, dels, files = pr.get("additions"), pr.get("deletions"), pr.get("changed_files")
     lines = adds + dels if isinstance(adds, int) and isinstance(dels, int) else None
     return lines, files if isinstance(files, int) else None
-
-
-def is_oversized(pr: Mapping[str, Any], settings: ReviewRepoSettings) -> bool:
-    lines, files = pr_size(pr)
-    return (lines is not None and lines > settings.max_changed_lines) or (
-        files is not None and files > settings.max_changed_files
-    )

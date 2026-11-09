@@ -41,27 +41,57 @@ def _req(trigger="synchronize", head="a" * 40, **kw) -> ReviewDispatchRequest:
     )
 
 
+@pytest.mark.parametrize(
+    "size",
+    [{}, {"changed_lines": 10**12, "changed_files": 10**6}],
+    ids=["ordinary", "large"],
+)
 @pytest.mark.asyncio
-async def test_queue_dispatcher_debounces_pushes_only() -> None:
+async def test_queue_dispatcher_debounces_pushes_only(size: dict[str, int]) -> None:
     jobs = FakeJobsRepo()
     jobs.settings[REPO] = ReviewRepoSettings(repo=REPO, debounce_seconds=600)
     d = QueueReviewDispatcher(jobs, now=lambda: NOW)
-    out = await d.dispatch(_req())
+    out = await d.dispatch(_req(**size))
     assert (out.dispatched, out.reason) == (True, "queued_for_worker")
     assert jobs.jobs[0]["not_before"] == NOW + timedelta(seconds=600)
-    await d.dispatch(_req("opened", head="c" * 40))
+    await d.dispatch(_req("opened", head="c" * 40, **size))
     assert jobs.jobs[1]["not_before"] == NOW
     assert jobs.jobs[0]["status"] == "superseded"  # newer head supersedes
-    assert (await d.dispatch(_req("opened", head="c" * 40))).reason == "job_deduplicated"
+    assert (await d.dispatch(_req("opened", head="c" * 40, **size))).reason == "job_deduplicated"
+
+
+@pytest.mark.parametrize(
+    ("changed_lines", "changed_files"),
+    [(3001, 1), (1, 151), (3001, 151), (10**12, 10**6), (None, None)],
+    ids=["former-line-limit", "former-file-limit", "both", "very-large", "unknown"],
+)
+@pytest.mark.asyncio
+async def test_queue_dispatcher_admits_prs_without_size_limits(
+    changed_lines: int | None, changed_files: int | None
+) -> None:
+    jobs = FakeJobsRepo()
+    jobs.runs["run-1"] = {"status": "queued"}
+    out = await QueueReviewDispatcher(jobs, now=lambda: NOW).dispatch(
+        _req("opened", changed_lines=changed_lines, changed_files=changed_files)
+    )
+    assert (out.dispatched, out.reason) == (True, "queued_for_worker")
+    [job] = jobs.jobs
+    assert (job["kind"], job["status"], job["run_id"]) == ("review", "pending", "run-1")
+    assert job["not_before"] == NOW
+    assert jobs.runs["run-1"] == {"status": "queued"}
 
 
 @pytest.mark.asyncio
-async def test_queue_dispatcher_oversized_cancels_run_but_queues_notice() -> None:
+async def test_queue_dispatcher_ignores_legacy_size_settings() -> None:
     jobs = FakeJobsRepo()
+    jobs.settings[REPO] = ReviewRepoSettings(repo=REPO, max_changed_lines=1, max_changed_files=1)
     jobs.runs["run-1"] = {"status": "queued"}
-    out = await QueueReviewDispatcher(jobs, now=lambda: NOW).dispatch(_req(changed_files=151))
-    assert out.reason == "oversized" and jobs.jobs[0]["not_before"] == NOW
-    assert jobs.runs["run-1"] == {"status": "cancelled", "status_reason": "oversized"}
+    out = await QueueReviewDispatcher(jobs, now=lambda: NOW).dispatch(
+        _req("opened", changed_lines=2, changed_files=2)
+    )
+    assert (out.dispatched, out.reason) == (True, "queued_for_worker")
+    assert jobs.jobs[0]["status"] == "pending"
+    assert jobs.runs["run-1"] == {"status": "queued"}
 
 
 def test_dispatcher_factory() -> None:

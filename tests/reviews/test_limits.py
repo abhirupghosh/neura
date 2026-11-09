@@ -34,11 +34,3 @@ def test_posting_kill_switch_beats_the_table() -> None:
     assert limits.posting_allowed(on, {})
     assert not limits.posting_allowed(on, {"REVIEW_POSTING": "off"})
     assert not limits.posting_allowed(ReviewRepoSettings(repo="a/b", posting_enabled=False), {})
-
-
-def test_oversized() -> None:
-    s = ReviewRepoSettings.defaults("a/b")
-    assert limits.is_oversized({"additions": 2000, "deletions": 1001, "changed_files": 1}, s)
-    assert limits.is_oversized({"additions": 1, "deletions": 1, "changed_files": 151}, s)
-    assert not limits.is_oversized({"additions": 1, "deletions": 1, "changed_files": 2}, s)
-    assert not limits.is_oversized({}, s)

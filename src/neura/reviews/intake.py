@@ -22,7 +22,7 @@ Live mode (``REVIEW_DISPATCHER=queue``, LIVE-CONTRACT 3.5 and 6): when
 reason ``draft`` so the skip is visible; a delivery without an
 ``installation`` object (repo-level webhooks) has its installation resolved under the App JWT
 (:class:`InstallationResolver`, cached); the PR's size travels on the dispatch
-request so the dispatcher can apply the oversized rule.
+request as metadata; changed-line and changed-file counts do not reject a review.
 
 Which repos: ``REVIEW_SHADOW_REPOS`` plus ``REVIEW_LIVE_REPOS`` (comma-separated ``owner/name``,
 case-insensitive). Empty, the default, turns the intake off. PRs from forks are

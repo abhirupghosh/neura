@@ -192,7 +192,12 @@ async def test_inbox_redelivery_and_queue_dispatcher(db, repo_name) -> None:
     [job] = await jobs.list_jobs(repo_name, 1)
     assert job["not_before"] > datetime.now(UTC) + timedelta(minutes=9)
     assert (await dispatcher.dispatch(req)).reason == "job_deduplicated"
-    big = ReviewDispatchRequest(**{**req.__dict__, "head_sha": H2, "changed_lines": 99999})
+    await jobs.upsert_settings(
+        ReviewRepoSettings(repo=repo_name, max_changed_lines=1, max_changed_files=1)
+    )
+    big = ReviewDispatchRequest(
+        **{**req.__dict__, "head_sha": H2, "changed_lines": 99999, "changed_files": 1000}
+    )
     q2 = await reviews.enqueue_queued_run(
         QueuedReviewRun(
             repo=repo_name,
@@ -204,11 +209,14 @@ async def test_inbox_redelivery_and_queue_dispatcher(db, repo_name) -> None:
         )
     )
     big = ReviewDispatchRequest(**{**big.__dict__, "run_id": q2.run["id"]})
-    assert (await dispatcher.dispatch(big)).reason == "oversized"
+    assert (await dispatcher.dispatch(big)).reason == "queued_for_worker"
     run = await jobs.get_run(q2.run["id"])
-    assert (run["status"], run["status_reason"]) == ("cancelled", "oversized")
-    statuses = {j["head_sha"]: j["status"] for j in await jobs.list_jobs(repo_name, 1)}
+    assert (run["status"], run["status_reason"]) == ("queued", None)
+    queued_jobs = await jobs.list_jobs(repo_name, 1)
+    statuses = {j["head_sha"]: j["status"] for j in queued_jobs}
     assert statuses == {H1: "superseded", H2: "pending"}
+    new_job = next(j for j in queued_jobs if j["head_sha"] == H2)
+    assert new_job["not_before"] > datetime.now(UTC) + timedelta(minutes=9)
     assert await jobs.latest_head(repo_name, 1) == H2
 
 
