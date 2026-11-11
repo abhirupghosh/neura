@@ -5,7 +5,7 @@ import { cva, type VariantProps } from "class-variance-authority"
 import { cn } from "@/lib/utils"
 
 const inputVariants = cva(
-  "w-full min-w-0 border border-border-default bg-bg-surface px-3 text-text-primary transition-colors outline-none file:inline-flex file:h-6 file:border-0 file:bg-transparent file:text-body-sm file:font-medium file:text-text-primary placeholder:text-text-tertiary focus-visible:ring-1 focus-visible:ring-button-border-focus disabled:pointer-events-none disabled:cursor-not-allowed disabled:bg-bg-surface-pressed disabled:text-text-disabled disabled:opacity-50 aria-invalid:border-tone-danger-text aria-invalid:ring-1 aria-invalid:ring-tone-danger-text/40",
+  "w-full min-w-0 border border-border-default bg-bg-field-area px-3 text-text-primary transition-colors outline-none file:inline-flex file:h-6 file:border-0 file:bg-transparent file:text-body-sm file:font-medium file:text-text-primary placeholder:text-text-tertiary focus-visible:ring-1 focus-visible:ring-button-border-focus disabled:pointer-events-none disabled:cursor-not-allowed disabled:bg-bg-surface-pressed disabled:text-text-disabled disabled:opacity-50 aria-invalid:border-tone-danger-text aria-invalid:ring-1 aria-invalid:ring-tone-danger-text/40",
   {
     variants: {
       variant: {

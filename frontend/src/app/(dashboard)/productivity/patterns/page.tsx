@@ -51,9 +51,6 @@ const PARALLEL_SERIES = [
 
 const PARALLEL_MINUTES = [{ key: "parallel_minutes_2plus", label: "Minutes with 2+ steered sessions" }];
 
-/** Clay hue (DESIGN.md brand anchor) for the activity heatmap ramp. */
-const CLAY_HUE = 45;
-
 function Patterns({ ctx }: { ctx: ProductivityContext }) {
   const { filters, window: win, ready, labelFor } = ctx;
   const scope = filters.people;
@@ -102,7 +99,7 @@ function Patterns({ ctx }: { ctx: ProductivityContext }) {
         onRetry={() => void heat.mutate()}
         empty={!!heat.data && gridEmpty}
       >
-        <Heatmap data={undefined} metricKeys={[]} grid={grid} hue={CLAY_HUE} />
+        <Heatmap data={undefined} metricKeys={[]} grid={grid} neutral />
       </Panel>
 
       <Panel

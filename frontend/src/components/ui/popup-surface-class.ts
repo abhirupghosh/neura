@@ -11,14 +11,14 @@
 // The surface is the platform token family Select already used:
 //   edge   — border border-border-default  (a 1px solid platform divider)
 //   fill   — bg-bg-surface                 (white / dark grey)
-//   text   — text-text-primary             (#343434 / near-white)
+//   text   — text-text-primary             (#2c2c2c / near-white)
 //   lift   — shadow-md                     (the one popup elevation)
 //   radius — square (no `rounded-*` — the anchored-popup family is square-edged)
 //
 // Why this is the safe convergence: `bg-popover`/`text-popover-foreground`
 // resolve to the SAME token values as `bg-bg-surface`/`text-text-primary` in
 // BOTH themes (`--popover` === `--bg-surface` = oklch(1 0 0)/oklch(0.205 0 0);
-// `--popover-foreground` === `--foreground` = #343434/oklch(0.985 0 0)), so the
+// `--popover-foreground` === `--foreground` = #2c2c2c/oklch(0.985 0 0)), so the
 // fill/text change on the combobox + dropdown is a pure token-name
 // normalization (0px). The only visible convergence is the EDGE:
 // `ring-1 ring-foreground/10` → `border border-border-default`, plus dropping

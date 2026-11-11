@@ -127,7 +127,7 @@ function EmptyTitle({ className, ...props }: React.ComponentProps<"div">) {
     <div
       data-slot="empty-title"
       className={cn(
-        "font-heading text-body-sm font-medium tracking-tight",
+        "font-heading text-body-sm tracking-tight",
         className
       )}
       {...props}

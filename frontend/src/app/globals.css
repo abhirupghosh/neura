@@ -2,8 +2,8 @@
 @import "tw-animate-css";
 
 /*
- * Platform greyscale tokens (from neura-frontend). Brand is greyscale —
- * not Neura clay. Optional generated design-system tokens stay as a stub.
+ * Platform greyscale tokens, vendored from the Neura product app.
+ * Optional generated design-system tokens stay as a stub.
  */
 @import "./neura-tokens.css";
 @import "../styles/tokens.generated.css";
@@ -40,6 +40,23 @@
   font-display: swap;
 }
 
+/* IBM Plex Mono (SIL OFL 1.1). Files + license: public/fonts/ibm-plex-mono/.
+   Replaces Geist Mono for code, logs, IDs, and labels. */
+@font-face {
+  font-family: "IBM Plex Mono";
+  src: url("/fonts/ibm-plex-mono/IBMPlexMono-400.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "IBM Plex Mono";
+  src: url("/fonts/ibm-plex-mono/IBMPlexMono-500.woff2") format("woff2");
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+
 /* Neura src-layout: paths relative to src/app/globals.css */
 @source "../**/*.{ts,tsx}";
 @source "../components/**/*.{ts,tsx}";
@@ -58,13 +75,12 @@
 @theme {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans, var(--font-sans, ui-sans-serif)), system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  --font-mono: var(--font-geist-mono, ui-monospace), Menlo, Monaco, Consolas, monospace;
-  /* Headings render in the display face (Ronzino), matching the h1-h6 base
-     layer — so component titles that use `font-heading` (Dialog / Drawer /
-     Sheet / Empty / AlertDialog) get the display font too, not Geist. */
+  --font-sans: var(--fx-font-body);
+  --font-mono: var(--fx-font-mono);
+  /* Headings render in the display face (Ronzino 400), matching the h1-h6 base
+     layer — so component titles that use `font-heading` get Ronzino, not Geist. */
   --font-heading: var(--font-display);
-  --font-display: "Ronzino", var(--font-geist-sans, var(--font-sans, ui-sans-serif)), system-ui, sans-serif;
+  --font-display: var(--fx-font-display);
   --color-sidebar-ring: var(--sidebar-ring);
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
@@ -110,6 +126,11 @@
   --color-bg-surface: var(--bg-surface);
   --color-bg-surface-hover: var(--bg-surface-hover);
   --color-bg-surface-pressed: var(--bg-surface-pressed);
+  --color-bg-hover: var(--bg-hover);
+  --color-bg-hover-on-surface: var(--bg-hover-on-surface);
+  --color-bg-hover-on-canvas: var(--bg-hover-on-canvas);
+  --color-bg-selected: var(--bg-selected);
+  --color-bg-field-area: var(--bg-field-area);
   --color-bg-muted: var(--muted);
   --color-bg-inverse: var(--foreground);
 
@@ -214,12 +235,10 @@
   --color-brand-accent-foreground: var(--brand-accent-foreground, var(--background));
   --color-interactive: var(--interactive, var(--text-danger));
 
-  /* Component-specific tokens — sourced from Pepper Master-File.
-     CTA bg + label bridge the theme-aware raw tokens in neura-tokens.css
-     (:root/.dark) rather than hardcoding a light-only literal. F-034 (decision
-     1A) darkened the CTA fill to a dark neutral, so this bridge must resolve
-     per-theme (light 0.32→0.40→0.48, dark 0.36→0.43→0.50) and the label must
-     flip to near-white. */
+  /* Component-specific tokens. CTA bg + label bridge the theme-aware raw
+     tokens in neura-tokens.css. Light fill is ink #2c2c2c with a near-white
+     label; dark mode inverts to a light fill (#e5e5e5) and dark label
+     (#171717). */
   --color-button-cta-bg: var(--button-cta-bg);
   --color-button-cta-bg-hover: var(--button-cta-bg-hover);
   --color-button-cta-bg-active: var(--button-cta-bg-active);
@@ -232,12 +251,9 @@
   --color-button-secondary-bg-active: var(--button-secondary-bg-active);
   --color-button-ghost-bg-hover: var(--button-ghost-bg-hover);
   --color-button-ghost-bg-active: var(--button-ghost-bg-active);
-  /* --color-button-text is the label for filled buttons ON the dark CTA fill.
-     It now tracks --button-cta-fg (near-white) so the raw `text-button-text`
-     class stays readable wherever it is paired with `bg-button-cta-bg`
-     (Button's default/cta variants and the agent message bubble in
-     ticket-conversation.tsx). Filled buttons on a LIGHT fill (secondary) use
-     text-text-primary instead. */
+  /* --color-button-text tracks --button-cta-fg, which flips with the CTA:
+     near-white on the light-mode ink fill, dark ink on the dark-mode light
+     fill. Ghost, outline, and secondary variants set their own text color. */
   --color-button-text: var(--button-cta-fg);
   --color-button-text-disabled: var(--button-text-disabled);
   --color-button-border-focus: var(--button-border-focus);
@@ -248,70 +264,72 @@
 
   --color-bullet-inactive: var(--bullet-inactive);
 
-  /* Pepper typography scale */
-  --text-display: 48px;
-  --text-display--line-height: 1.1;
-  --text-display--letter-spacing: -0.03em;
-  --text-display--font-weight: 500;
+  /* Type ladder. Values live on the --fx-* foundations in neura-tokens.css
+     so a utility and the raw custom property resolve to the same role. */
+  --text-display: var(--fx-display-size);
+  --text-display--line-height: var(--fx-display-lh);
+  --text-display--letter-spacing: var(--fx-display-ls);
+  --text-display--font-weight: var(--fx-display-w);
 
-  --text-h1: 36px;
-  --text-h1--line-height: 1.15;
-  --text-h1--letter-spacing: -0.05em;
-  --text-h1--font-weight: 500;
+  --text-h1: var(--fx-headline-size);
+  --text-h1--line-height: var(--fx-headline-lh);
+  --text-h1--letter-spacing: var(--fx-headline-ls);
+  --text-h1--font-weight: var(--fx-headline-w);
 
-  --text-h2: 30px;
-  --text-h2--line-height: 1.2;
-  --text-h2--letter-spacing: -0.04em;
-  --text-h2--font-weight: 500;
+  --text-h2: var(--fx-h2-size);
+  --text-h2--line-height: var(--fx-h2-lh);
+  --text-h2--letter-spacing: var(--fx-h2-ls);
+  --text-h2--font-weight: var(--fx-h2-w);
 
-  --text-h3: 24px;
-  --text-h3--line-height: 1.25;
-  --text-h3--letter-spacing: -0.03em;
-  --text-h3--font-weight: 500;
+  --text-h3: var(--fx-title-size);
+  --text-h3--line-height: var(--fx-title-lh);
+  --text-h3--letter-spacing: var(--fx-title-ls);
+  --text-h3--font-weight: var(--fx-title-w);
 
-  --text-h4: 20px;
-  --text-h4--line-height: 1.3;
-  --text-h4--letter-spacing: -0.02em;
-  --text-h4--font-weight: 500;
+  --text-h4: var(--fx-ui-h4-size);
+  --text-h4--line-height: var(--fx-ui-h4-lh);
+  --text-h4--letter-spacing: var(--fx-ui-h4-ls);
+  --text-h4--font-weight: var(--fx-ui-h4-w);
 
-  --text-h5: 18px;
-  --text-h5--line-height: 1.35;
-  --text-h5--font-weight: 500;
+  --text-h5: var(--fx-label-lg-size);
+  --text-h5--line-height: var(--fx-label-lg-lh);
+  --text-h5--letter-spacing: var(--fx-label-lg-ls);
+  --text-h5--font-weight: var(--fx-label-lg-w);
 
-  --text-h6: 16px;
-  --text-h6--line-height: 1.4;
-  --text-h6--font-weight: 400;
+  --text-h6: var(--fx-ui-h6-size);
+  --text-h6--line-height: var(--fx-ui-h6-lh);
+  --text-h6--letter-spacing: var(--fx-ui-h6-ls);
+  --text-h6--font-weight: var(--fx-ui-h6-w);
 
   --text-body-lg: 18px;
   --text-body-lg--line-height: 1.6;
   --text-body-lg--letter-spacing: -0.025em;
   --text-body-lg--font-weight: 400;
 
-  --text-body: 16px;
-  --text-body--line-height: 1.6;
-  --text-body--letter-spacing: 0.005em;
-  --text-body--font-weight: 400;
+  --text-body: var(--fx-ui-body-size);
+  --text-body--line-height: var(--fx-ui-body-lh);
+  --text-body--letter-spacing: var(--fx-ui-body-ls);
+  --text-body--font-weight: var(--fx-ui-body-w);
 
-  --text-body-sm: 14px;
-  --text-body-sm--line-height: 1.5;
-  --text-body-sm--letter-spacing: 0.015em;
-  --text-body-sm--font-weight: 400;
+  --text-body-sm: var(--fx-ui-body-sm-size);
+  --text-body-sm--line-height: var(--fx-ui-body-sm-lh);
+  --text-body-sm--letter-spacing: var(--fx-ui-body-sm-ls);
+  --text-body-sm--font-weight: var(--fx-ui-body-sm-w);
 
-  --text-label: 14px;
-  --text-label--line-height: 1.4;
-  --text-label--letter-spacing: 0.02em;
-  --text-label--font-weight: 400;
+  --text-label: var(--fx-ui-label-size);
+  --text-label--line-height: var(--fx-ui-label-lh);
+  --text-label--letter-spacing: var(--fx-ui-label-ls);
+  --text-label--font-weight: var(--fx-ui-label-w);
 
+  --text-caption: var(--fx-ui-caption-size);
+  --text-caption--line-height: var(--fx-ui-caption-lh);
+  --text-caption--letter-spacing: var(--fx-ui-caption-ls);
+  --text-caption--font-weight: var(--fx-ui-caption-w);
 
-  --text-caption: 12px;
-  --text-caption--line-height: 1.4;
-  --text-caption--letter-spacing: 0.015em;
-  --text-caption--font-weight: 400;
-
-  --text-overline: 11px;
-  --text-overline--line-height: 1.4;
-  --text-overline--letter-spacing: 0.02em;
-  --text-overline--font-weight: 400;
+  --text-overline: var(--fx-ui-overline-size);
+  --text-overline--line-height: var(--fx-ui-overline-lh);
+  --text-overline--letter-spacing: var(--fx-ui-overline-ls);
+  --text-overline--font-weight: var(--fx-ui-overline-w);
 
 
   --text-link: 16px;
@@ -419,10 +437,9 @@
 /*
  * Categorical "person" series (productivity dashboard). The generated
  * --chart-1..5 are a greyscale ramp — fine for one series, unreadable for
- * three people on one chart. DESIGN.md §2.4 names the intended categorical
- * scale (clay → teal → sage → slate-blue → kraft); these are that scale,
- * each ≥3:1 against the card surface in its theme. Literal values, not
- * var(--primary)/var(--brand-accent): the live theme maps those to greys.
+ * three people on one chart. These six hues (warm, teal, sage, slate, kraft,
+ * plum) each clear 3:1 against the card surface in its theme. Literal values,
+ * not var(--primary): the live theme maps that to grey.
  */
 :root {
   --chart-person-1: oklch(0.62 0.12 40);
@@ -486,8 +503,7 @@ body {
 body {
   background: var(--background, #ffffff);
   color: var(--foreground, #111111);
-  font-family: var(--font-sans, ui-sans-serif), system-ui, -apple-system, "Segoe UI", Roboto,
-    sans-serif;
+  font-family: var(--font-sans, ui-sans-serif), system-ui, sans-serif;
 }
 
 @layer base {
@@ -502,7 +518,16 @@ body {
   h5,
   h6 {
     font-family: var(--font-display);
+    font-weight: 400;
   }
+}
+
+/* Solid black logo assets. Opacity and filter flip with the theme
+   (--logo-mark-* in neura-tokens.css). Do not put this class on a
+   currentColor wordmark — invert would fight the inherited ink. */
+.logo-mark {
+  opacity: var(--logo-mark-opacity);
+  filter: var(--logo-mark-filter);
 }
 
 /* ─── Neura app utilities (safe areas, feel polish) ─────────────────────── */

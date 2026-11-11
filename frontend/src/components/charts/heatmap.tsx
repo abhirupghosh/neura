@@ -45,6 +45,11 @@ export interface HeatmapProps<
   /** OKLCH hue of the ramp. Defaults to the failure red (27). */
   hue?: number;
   /**
+   * Neutral grey ramp (chroma 0). Use for activity density, where a brand
+   * hue would read as a status color.
+   */
+  neutral?: boolean;
+  /**
    * Optional title shown above the grid. Renders with
    * `text-wrap: balance` so even short titles don't orphan.
    */
@@ -55,7 +60,7 @@ export interface HeatmapProps<
 export function Heatmap<
   D extends Record<string, unknown>,
   M extends Record<string, number>,
->({ data, metricKeys, grid: gridOverride, hue = 27, title, className }: HeatmapProps<D, M>) {
+>({ data, metricKeys, grid: gridOverride, hue = 27, neutral = false, title, className }: HeatmapProps<D, M>) {
   const { ref, width } = useResizeWidth();
   const [hovered, setHovered] = useState<{ day: number; hour: number } | null>(null);
 
@@ -100,9 +105,10 @@ export function Heatmap<
   function colorFor(v: number): string {
     if (v <= 0) return "var(--muted)";
     const t = grid.max === 0 ? 0 : Math.sqrt(v / grid.max); // sqrt softens the bottom
-    // OKLCH along the failure-coloured ramp: lightness 0.96 -> 0.55,
-    // chroma 0.02 -> 0.21, hue parked at 27 (warm red).
+    // Lightness 0.96 -> 0.55. The default ramp adds chroma toward the
+    // failure red (hue 27). A neutral ramp stays grey.
     const L = (0.96 - 0.41 * t).toFixed(3);
+    if (neutral) return `oklch(${L} 0 0)`;
     const C = (0.02 + 0.19 * t).toFixed(3);
     return `oklch(${L} ${C} ${hue})`;
   }

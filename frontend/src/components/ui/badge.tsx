@@ -19,7 +19,7 @@ const badgeVariants = cva(
         ghost:
           "hover:bg-muted hover:text-muted-foreground dark:hover:bg-muted/50",
         link: "text-primary underline-offset-4 hover:underline",
-        // Square uppercase Geist Mono tag chip used on ticket cards (e.g. "6 DAYS AGO").
+        // Square uppercase IBM Plex Mono tag chip used on ticket cards (e.g. "6 DAYS AGO").
         meta: "bg-bg-surface text-foreground uppercase font-mono text-overline leading-[1.4] tracking-[0.22px] rounded-none px-1 py-1.5 border-0",
         // Quiet metadata badge: transparent, tertiary text, borderless (base border
         // stays transparent); keeps the base sans caption + font-medium + rounded-4xl.

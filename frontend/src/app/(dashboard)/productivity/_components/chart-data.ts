@@ -23,7 +23,7 @@ export function wallClockKey(t: string): string {
 }
 
 /**
- * Categorical series colours (`--chart-person-*` in globals.css): clay,
+ * Categorical series colours (`--chart-person-*` in globals.css): warm,
  * teal, sage, slate-blue, kraft, plum. The app's `--chart-1..5` are a grey
  * ramp, which cannot tell three people apart.
  */
