@@ -634,7 +634,9 @@ class SqlPosterStore:
         if not rows:
             return None
         run = _decode(rows[0], ("review_doc", "error", "post_error"))
-        if run.get("review_doc") and run.get("mode") == "incremental":
+        # Ingest may have mapped a drifted fingerprint onto an existing row (any run mode);
+        # present the doc under the row's fingerprint so the poster skips what is posted.
+        if run.get("review_doc"):
             identities = await self._rows(
                 "SELECT e.payload->>'external_finding_id' AS external_finding_id, f.fingerprint "
                 "FROM review_finding_events e JOIN review_findings f "

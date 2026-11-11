@@ -75,6 +75,47 @@ async def test_incremental_drift_reuses_disputed_row_and_thread(db, repo_name) -
     assert not replay.created
 
 
+async def test_full_re_review_restating_a_posted_finding_does_not_repost(db, repo_name) -> None:
+    """Live Nov 2026: same title at a new head, new mechanism key and anchor, full mode."""
+    import copy
+
+    from neura.reviews.poster import ReviewPoster
+    from tests.reviews.helpers import finding
+    from tests.reviews.poster_fakes import FakeGitHub
+
+    repo = ReviewRepository(db)
+    first_doc = review_doc(repo=repo_name, findings=[finding(0)])
+    run, fs = prepare_ingest(first_doc)
+    first = (await repo.ingest_run(run, fs)).run
+    store = SqlPosterStore(repo)
+    gh = FakeGitHub()
+    poster = ReviewPoster(store, gh, env={})
+    assert (await poster.publish_review(str(first["id"]))).inline_posted == 1
+    original = (await store.list_findings(repo_name, first["pr_number"]))[0]
+
+    restated = copy.deepcopy(first_doc["findings"][0])
+    restated["mechanism_key"] = "worker-cache-setting-missing"
+    restated["anchor"].update(
+        start_line=70, end_line=71, existing_code="    cache = Redis.from_url(redis_url)\n"
+    )
+    next_doc = review_doc(repo=repo_name, run_id="full-2", head_sha="c" * 40, findings=[restated])
+    assert next_doc["mode"] == "full"
+    assert next_doc["findings"][0]["fingerprint"] != original["fingerprint"]
+    validate_review(next_doc)
+    run, fs = prepare_ingest(next_doc)
+    second = await repo.ingest_run(run, fs)
+    assert second.finding_counts == {"created": 0, "reseen": 0, "moved": 1, "reopened": 0}
+    rows = await store.list_findings(repo_name, first["pr_number"])
+    assert [r["id"] for r in rows] == [original["id"]]
+    assert rows[0]["fingerprint"] == original["fingerprint"]
+    assert rows[0]["last_seen_head_sha"] == "c" * 40
+    presentation = await store.get_run(str(second.run["id"]))
+    assert presentation["review_doc"]["findings"][0]["fingerprint"] == original["fingerprint"]
+    repost = await poster.publish_review(str(second.run["id"]))
+    assert repost.inline_posted == 0 and repost.inline_skipped == 1
+    assert len(gh.review_comments) == 1
+
+
 _DSN = os.environ.get("REVIEW_TEST_DATABASE_URL") or None
 
 pytestmark = [

@@ -15,8 +15,12 @@ Ingest (:meth:`ReviewRepository.ingest_run`) is one transaction:
    ``review_sha256`` the call is a replay and changes nothing; with a different
    hash it raises :class:`ReviewRunConflictError` (a new attempt must use a new
    ``attempt`` number).
-2. Upsert each finding by fingerprint, in fingerprint order so two concurrent
-   ingests for the same PR lock rows in the same order and cannot deadlock.
+2. Reconcile drifted fingerprints with the PR's existing rows
+   (:func:`neura.reviews.matching.canonical_fingerprints`, every run mode), so a
+   re-review that restates a known finding updates that row instead of creating
+   (and posting) a new one. Then upsert each finding by fingerprint, in
+   fingerprint order so two concurrent ingests for the same PR lock rows in the
+   same order and cannot deadlock.
    The finding row is locked (``FOR UPDATE``) before its next ``seq`` is read,
    which keeps the per-finding event sequence gap-free under concurrency; the
    unique ``(finding_id, seq)`` constraint is the backstop.
@@ -330,11 +334,14 @@ class ReviewRepository(BaseRepository):
             run_row = _decode(inserted[0], _RUN_JSON_COLUMNS)
             run_row = await self._fulfil_queued(conn, tenant_id, run, run_row)
             canonical: dict[str, str] = {}
-            if run.mode == "incremental" and findings:
+            # Every re-review, incremental or full, re-derives fingerprints from model text;
+            # reconcile them with the PR's rows so a restated finding is not posted again.
+            if findings:
                 current = await self._fetch(
                     conn,
                     f"SELECT fingerprint, taxonomy_class, path, side, start_line, end_line, "
-                    f"existing_code, mechanism_key FROM {self.FINDINGS} "
+                    f"existing_code, mechanism_key, title, github_comment_id, created_at "
+                    f"FROM {self.FINDINGS} "
                     "WHERE tenant_id = %s AND repo = %s AND pr_number = %s",
                     tenant_id,
                     run.repo,
