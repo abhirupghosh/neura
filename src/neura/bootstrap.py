@@ -154,6 +154,9 @@ class AppContext:
     # Website inquiries (project 030) — marketing-form lead ingest
     website_inquiry_repo: Any | None = None
 
+    # Outreach leads — shared company tracker. No per-owner access scope.
+    lead_repo: Any | None = None
+
     # neura-review shadow seam: review runs, findings and finding events
     review_repo: Any | None = None
 
@@ -287,6 +290,7 @@ def create_app_context(settings: Settings) -> AppContext:
     github_issue_comment_repo = None
     database_view_repo = None
     website_inquiry_repo = None
+    lead_repo = None
     review_repo = None
     s3_storage = None
 
@@ -540,6 +544,10 @@ def create_app_context(settings: Settings) -> AppContext:
 
             website_inquiry_repo = WebsiteInquiryRepository(db_pool)
 
+            from neura.db.repositories.outreach_lead_repo import OutreachLeadRepository
+
+            lead_repo = OutreachLeadRepository(db_pool)
+
             # neura-review shadow seam (main app DB, migration 087).
             from neura.db.repositories.review_repo import ReviewRepository
 
@@ -652,6 +660,7 @@ def create_app_context(settings: Settings) -> AppContext:
         github_issue_comment_repo=github_issue_comment_repo,
         database_view_repo=database_view_repo,
         website_inquiry_repo=website_inquiry_repo,
+        lead_repo=lead_repo,
         review_repo=review_repo,
         s3_storage=s3_storage,
     )

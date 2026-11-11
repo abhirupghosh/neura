@@ -44,6 +44,7 @@ from neura.server.api_files import file_router
 from neura.server.api_github import github_project_router, github_router
 from neura.server.api_github_app import github_app_public_router, github_app_router
 from neura.server.api_identities import identities_public_router, identities_router
+from neura.server.api_leads import leads_router
 from neura.server.api_me import register_api_me
 from neura.server.api_notion import notion_router
 from neura.server.api_productivity import productivity_router
@@ -267,6 +268,8 @@ def create_app() -> FastAPI:
     # Bearer-auth read surface behind the same feature (project 030) —
     # backs the dashboard's inquiries table via the Next /api/proxy shim.
     application.include_router(website_inquiries_router)
+    # Shared outreach leads. Any active company account; no owner-row filter.
+    application.include_router(leads_router)
     # Generic evidence player (browser-video uploads PR 1). Bearer-auth
     # JSON + media stream so the dashboard never redirects to private R2.
     application.include_router(evidence_router)
