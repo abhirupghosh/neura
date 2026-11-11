@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import AsyncIterator, Iterable
 from contextlib import asynccontextmanager
+from contextvars import ContextVar, Token
 from typing import TYPE_CHECKING
 
 from neura.db.connection import (
@@ -17,6 +18,9 @@ if TYPE_CHECKING:
     from neura.db.connection import DatabasePool
 
 _SAFE_COLUMN_RE = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]*$")
+# Set for the duration of BaseRepository.transaction so _execute joins that
+# transaction instead of autocommitting each statement.
+_tx_cursor: ContextVar[object | None] = ContextVar("neura_repo_tx_cursor", default=None)
 
 
 def _validate_column_names(names: Iterable[str]) -> None:
@@ -36,7 +40,27 @@ class BaseRepository:
     def _dialect(self) -> str:
         return self._db.dialect
 
+    @asynccontextmanager
+    async def transaction(self) -> AsyncIterator[None]:
+        """Run the enclosed repository calls in one database transaction.
+
+        A raised exception rolls the whole block back, including writes that
+        already returned. Callers outside a transaction keep the usual
+        autocommit ``_execute`` behaviour.
+        """
+        async with self._transaction() as (_conn, cur):
+            token: Token[object | None] = _tx_cursor.set(cur)
+            try:
+                yield
+            finally:
+                _tx_cursor.reset(token)
+
     async def _execute(self, query: str, args: tuple = ()) -> list[dict]:
+        cursor = _tx_cursor.get()
+        if cursor is not None:
+            await cursor.execute(query, args)  # type: ignore[attr-defined]
+            rows = await cursor.fetchall()  # type: ignore[attr-defined]
+            return list(rows or [])
         return await self._db.execute(query, args)
 
     async def _execute_insert(self, query: str, args: tuple = ()) -> int:
