@@ -6,6 +6,7 @@ Set ``REVIEW_TEST_DATABASE_URL`` to run; skipped otherwise.
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import uuid
 from collections.abc import AsyncIterator
@@ -220,3 +221,142 @@ async def test_remote_bridge_round_trip_through_the_queue(db, repo_name) -> None
             bridge._remote("recheck", job, repo=repo_name, pr_number=9, labels=labels),
             failing_side(),
         )
+
+
+async def _raw_payload(db: DatabasePool, row_id: object) -> str:
+    assert db.pool is not None
+    async with db.pool.acquire() as conn:
+        return await conn.fetchval(
+            "SELECT payload FROM review_launcher_requests WHERE id = $1", row_id
+        )
+
+
+async def _claim_ours(repo: ReviewLauncherRepository, repo_name: str, **kw) -> dict:
+    for _ in range(50):
+        row = await repo.claim("fake", **kw)
+        if row is not None and row["repo"] == repo_name:
+            return row
+        if row is not None:  # an earlier test's leftover: finish it
+            await repo.complete(
+                str(row["id"]), str(row["claim_token"]), status="failed", result=None, error=None
+            )
+    raise AssertionError("no claimable row")
+
+
+async def test_every_terminal_transition_prunes_the_payload(db, repo_name) -> None:
+    repo = ReviewLauncherRepository(db)
+    big = {"tar": "x" * 4096}
+    pruned = '{"pruned": true}'
+
+    async def make() -> dict:
+        return await repo.create(kind="review", repo=repo_name, pr_number=5, payload=big, labels={})
+
+    # completed (each terminal status), result kept
+    for status in ("succeeded", "failed", "cancelled"):
+        row = await make()
+        claimed = await _claim_ours(repo, repo_name)
+        assert claimed["id"] == row["id"] and claimed["payload"] == big
+        assert await repo.complete(
+            str(row["id"]),
+            str(claimed["claim_token"]),
+            status=status,
+            result={"r": status},
+            error=None,
+        )
+        assert await _raw_payload(db, row["id"]) == pruned
+        assert (await repo.get(str(row["id"])))["result"] == {"r": status}
+
+    # cancel of a pending request prunes; cancel of a claimed one waits for the end
+    row = await make()
+    await repo.request_cancel(str(row["id"]))
+    assert (await repo.get(str(row["id"])))["status"] == "cancelled"
+    assert await _raw_payload(db, row["id"]) == pruned
+
+    row = await make()
+    claimed = await _claim_ours(repo, repo_name)
+    await repo.request_cancel(str(row["id"]))
+    assert json.loads(await _raw_payload(db, row["id"])) == big
+    # a release of a cancel-requested claim cancels it instead of stranding it
+    assert await repo.release(str(row["id"]), str(claimed["claim_token"]), "quota")
+    done = await repo.get(str(row["id"]))
+    assert (done["status"], done["status_reason"]) == ("cancelled", "cancelled")
+    assert await _raw_payload(db, row["id"]) == pruned
+
+    # a plain release keeps the payload for the next claim
+    row = await make()
+    claimed = await _claim_ours(repo, repo_name)
+    assert await repo.release(str(row["id"]), str(claimed["claim_token"]), "quota")
+    assert (await repo.get(str(row["id"])))["status"] == "pending"
+    assert json.loads(await _raw_payload(db, row["id"])) == big
+
+    # lease expiry: requeued keeps it, the final expiry prunes it
+    first = await _claim_ours(repo, repo_name, lease_seconds=1)
+    assert first["id"] == row["id"]
+    await asyncio.sleep(1.2)
+    await repo.requeue_expired()
+    assert (await repo.get(str(row["id"])))["status"] == "pending"
+    assert json.loads(await _raw_payload(db, row["id"])) == big
+    await _claim_ours(repo, repo_name, lease_seconds=1)
+    await asyncio.sleep(1.2)
+    await repo.requeue_expired()
+    final = await repo.get(str(row["id"]))
+    assert (final["status"], final["status_reason"]) == ("failed", "lease_expired")
+    assert await _raw_payload(db, row["id"]) == pruned
+
+
+async def test_migration_092_blanks_finished_rows_idempotently(db, repo_name) -> None:
+    import importlib
+
+    import sqlalchemy as sa
+
+    migration = importlib.import_module("neura.db.migrations.versions.092_launcher_prune_payload")
+    repo = ReviewLauncherRepository(db)
+    assert db.pool is not None
+    ids = {}
+    for status in ("pending", "claimed", "succeeded", "failed", "cancelled"):
+        row = await repo.create(
+            kind="review", repo=repo_name, pr_number=6, payload={"s": status}, labels={}
+        )
+        ids[status] = row["id"]
+        async with db.pool.acquire() as conn:  # rows from before the repository pruned
+            await conn.execute(
+                "UPDATE review_launcher_requests SET status = $2 WHERE id = $1",
+                row["id"],
+                status,
+            )
+    async with db.pool.acquire() as conn:
+        await conn.execute(
+            "UPDATE review_launcher_requests SET payload = '{\"pruned\":true}' WHERE id = $1",
+            ids["failed"],
+        )
+
+    statements: list[object] = []
+    migration_op = SimpleNamespace(
+        get_bind=lambda: SimpleNamespace(dialect=SimpleNamespace(name="postgresql")),
+        execute=statements.append,
+    )
+    original = migration.op
+    migration.op = migration_op
+    try:
+        migration.upgrade()
+    finally:
+        migration.op = original
+
+    from sqlalchemy.dialects import postgresql
+
+    def render(s: object) -> str:
+        if isinstance(s, str):
+            return s
+        return str(s.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
+
+    for _ in range(2):  # idempotent
+        async with db.pool.acquire() as conn, conn.transaction():
+            for s in statements:
+                await conn.execute(render(s))
+    assert isinstance(statements[-1], sa.TextClause)
+
+    payloads = {s: await _raw_payload(db, rid) for s, rid in ids.items()}
+    assert json.loads(payloads["pending"]) == {"s": "pending"}
+    assert json.loads(payloads["claimed"]) == {"s": "claimed"}
+    assert payloads["succeeded"] == payloads["cancelled"] == '{"pruned": true}'
+    assert payloads["failed"] == '{"pruned":true}'  # already pruned: left alone

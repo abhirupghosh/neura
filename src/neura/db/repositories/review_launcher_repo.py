@@ -5,6 +5,12 @@ creates a request and waits on it; the host launcher claims it through
 ``/api/reviews/launcher/next`` with a lease, heartbeats and posts the result.
 Every write that comes from the launcher carries the claim token it was given,
 so a result or heartbeat from a stale claim changes nothing.
+
+``payload`` is the prepared job as ``neura_review.launcher.wire`` JSON, which
+carries the PR checkout (often 100 MB or more). Only :meth:`claim` reads it, and
+only from a pending row, so every write that moves a row to a terminal status
+replaces it with :data:`PRUNED_PAYLOAD` in the same UPDATE. Without that the
+table grows by the size of every job ever run.
 """
 
 from __future__ import annotations
@@ -15,11 +21,20 @@ from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from typing import Any
 
+import structlog
+
 from neura.db.connection import PoolNotConnectedError
 from neura.db.repositories.base import BaseRepository
 from neura.db.tenant_context import DEFAULT_TENANT_ID, tenant_scope
 
+log = structlog.get_logger(__name__)
+
 TERMINAL = ("succeeded", "failed", "cancelled")
+# What a terminal row keeps in ``payload`` (the column is NOT NULL). Migration
+# 092 writes the same marker into rows that finished before this existed.
+PRUNED_PAYLOAD = json.dumps({"pruned": True})
+# A payload above this logs a warning at create; the row is still written.
+PAYLOAD_WARN_BYTES = 64 * 1024 * 1024
 _PUBLIC = (
     "id, job_id, kind, repo, pr_number, labels, status, status_reason, attempts, "
     "claim_token, claimed_by, lease_expires_at, cancel_requested, error, created_at, updated_at"
@@ -63,6 +78,15 @@ class ReviewLauncherRepository(BaseRepository):
         job_id: str | None = None,
         tenant_id: str = DEFAULT_TENANT_ID,
     ) -> dict[str, Any]:
+        encoded = json.dumps(payload)
+        size = len(encoded)
+        (log.warning if size > PAYLOAD_WARN_BYTES else log.info)(
+            "reviews.launcher_payload_size",
+            kind=kind,
+            repo=repo.lower(),
+            pr=pr_number,
+            bytes=size,
+        )
         async with self._scoped(tenant_id) as conn:
             record = await conn.fetchrow(
                 f"INSERT INTO {self.TABLE} (tenant_id, job_id, kind, repo, pr_number, labels, "
@@ -73,7 +97,7 @@ class ReviewLauncherRepository(BaseRepository):
                 repo.lower(),
                 pr_number,
                 json.dumps(dict(labels)),
-                json.dumps(payload),
+                encoded,
             )
         return _row(record) or {}
 
@@ -90,14 +114,21 @@ class ReviewLauncherRepository(BaseRepository):
         return row
 
     async def request_cancel(self, request_id: str, *, tenant_id: str = DEFAULT_TENANT_ID) -> None:
-        """Ask the launcher to stop; a still-pending request is cancelled outright."""
+        """Ask the launcher to stop; a still-pending request is cancelled outright.
+
+        A claimed request keeps its payload until the launcher's result, a lease
+        expiry or a release ends it; each of those prunes it.
+        """
         async with self._scoped(tenant_id) as conn:
             await conn.execute(
                 f"UPDATE {self.TABLE} SET cancel_requested = TRUE, "
                 "status = CASE WHEN status = 'pending' THEN 'cancelled' ELSE status END, "
                 "status_reason = CASE WHEN status = 'pending' THEN 'cancelled' "
-                "ELSE status_reason END, updated_at = now() WHERE id = $1",
+                "ELSE status_reason END, "
+                "payload = CASE WHEN status = 'pending' THEN $2 ELSE payload END, "
+                "updated_at = now() WHERE id = $1",
                 uuid.UUID(str(request_id)),
+                PRUNED_PAYLOAD,
             )
 
     # ----------------------------------------------------------- launcher side
@@ -110,8 +141,11 @@ class ReviewLauncherRepository(BaseRepository):
                 "THEN 'pending' ELSE 'failed' END, "
                 "status_reason = CASE WHEN attempts < max_attempts AND NOT cancel_requested "
                 "THEN status_reason ELSE 'lease_expired' END, "
+                "payload = CASE WHEN attempts < max_attempts AND NOT cancel_requested "
+                "THEN payload ELSE $1 END, "
                 "claim_token = NULL, lease_expires_at = NULL, updated_at = now() "
-                "WHERE status = 'claimed' AND lease_expires_at < now()"
+                "WHERE status = 'claimed' AND lease_expires_at < now()",
+                PRUNED_PAYLOAD,
             )
         return int(str(result).split()[-1]) if result else 0
 
@@ -162,16 +196,25 @@ class ReviewLauncherRepository(BaseRepository):
     async def release(
         self, request_id: str, claim_token: str, reason: str, *, tenant_id: str = DEFAULT_TENANT_ID
     ) -> bool:
-        """Give a claim back without spending an attempt (launcher-side quota)."""
+        """Give a claim back without spending an attempt (launcher-side quota).
+
+        A request the worker already asked to cancel is cancelled (and pruned)
+        instead: :meth:`claim` skips cancel-requested rows, so returning it to
+        ``pending`` would strand it, payload and all, forever.
+        """
         async with self._scoped(tenant_id) as conn:
             record = await conn.fetchrow(
-                f"UPDATE {self.TABLE} SET status = 'pending', status_reason = $3, "
+                f"UPDATE {self.TABLE} SET "
+                "status = CASE WHEN cancel_requested THEN 'cancelled' ELSE 'pending' END, "
+                "status_reason = CASE WHEN cancel_requested THEN 'cancelled' ELSE $3 END, "
+                "payload = CASE WHEN cancel_requested THEN $4 ELSE payload END, "
                 "attempts = GREATEST(attempts - 1, 0), claim_token = NULL, "
                 "lease_expires_at = NULL, claimed_by = NULL, updated_at = now() "
                 "WHERE id = $1 AND claim_token = $2 AND status = 'claimed' RETURNING id",
                 uuid.UUID(str(request_id)),
                 uuid.UUID(str(claim_token)),
                 reason[:200],
+                PRUNED_PAYLOAD,
             )
         return record is not None
 
@@ -191,7 +234,7 @@ class ReviewLauncherRepository(BaseRepository):
         async with self._scoped(tenant_id) as conn:
             record = await conn.fetchrow(
                 f"UPDATE {self.TABLE} SET status = $3, result = $4, error = $5::jsonb, "
-                "status_reason = $6, claim_token = NULL, lease_expires_at = NULL, "
+                "status_reason = $6, payload = $7, claim_token = NULL, lease_expires_at = NULL, "
                 "updated_at = now() WHERE id = $1 AND claim_token = $2 AND status = 'claimed' "
                 "RETURNING id",
                 uuid.UUID(str(request_id)),
@@ -200,5 +243,6 @@ class ReviewLauncherRepository(BaseRepository):
                 None if result is None else json.dumps(result),
                 None if error is None else json.dumps(dict(error)),
                 (error or {}).get("reason") if error else None,
+                PRUNED_PAYLOAD,
             )
         return record is not None
