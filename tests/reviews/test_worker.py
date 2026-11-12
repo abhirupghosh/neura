@@ -45,7 +45,9 @@ class _ReviewRepo:
 
 
 class _Runner:
-    def __init__(self, usage=None, session=None, fail: Exception | None = None) -> None:
+    def __init__(
+        self, usage=None, session=None, fail: Exception | None = None, sandbox=None
+    ) -> None:
         self.prepared: list[dict[str, Any]] = []
         self.labels: list[dict[str, str]] = []
         self.usage = usage or SimpleNamespace(
@@ -57,6 +59,7 @@ class _Runner:
             cost_usd=None,
         )
         self.session = session
+        self.sandbox = sandbox if sandbox is not None else {}
         self.fail = fail
         self.cleaned = 0
 
@@ -78,7 +81,11 @@ class _Runner:
             raise self.fail
         doc = review_doc(head_sha=HEAD, repo="abhirupghosh/platform", number=1)
         return SimpleNamespace(
-            status="completed", review=doc, usage=self.usage, session=self.session
+            status="completed",
+            review=doc,
+            usage=self.usage,
+            session=self.session,
+            sandbox=self.sandbox,
         )
 
 
@@ -193,6 +200,65 @@ async def test_token_cap_fails_the_job_and_skips_the_run() -> None:
     result = await worker.poll_once()
     assert (result.status, result.reason) == ("failed", "budget")
     assert jobs.runs["run-1"]["status"] == "skipped_budget" and reviews.ingested == []
+
+
+def _usage(tokens_in: int, tokens_out: int, turns: int) -> SimpleNamespace:
+    return SimpleNamespace(
+        input_tokens=tokens_in,
+        output_tokens=tokens_out,
+        cache_write_tokens=0,
+        cache_read_tokens=0,
+        turns=turns,
+        cost_usd=None,
+    )
+
+
+def _sharded(shards: int) -> dict[str, Any]:
+    return {"shards": {"plan": {}, "recommended_budgets": {"shards": shards, "turns": None}}}
+
+
+@pytest.mark.asyncio
+async def test_three_shard_review_may_use_three_times_the_caps() -> None:
+    # 3 shards x (400k in, 40k out, 60 turns); each sum is over the 1x cap.
+    usage = _usage(1_150_000, 110_000, 170)
+    worker, jobs, poster, reviews, *_ = await _setup(usage=usage, sandbox=_sharded(3))
+    result = await worker.poll_once()
+    assert result.status == "succeeded" and len(reviews.ingested) == 1
+
+
+@pytest.mark.asyncio
+async def test_three_shard_review_over_three_times_fails_as_budget() -> None:
+    worker, jobs, poster, reviews, *_ = await _setup(
+        usage=_usage(1000, 120_001, 3), sandbox=_sharded(3)
+    )
+    result = await worker.poll_once()
+    assert (result.status, result.reason) == ("failed", "budget")
+    assert reviews.ingested == []
+
+
+@pytest.mark.asyncio
+async def test_unsharded_review_keeps_the_one_run_caps() -> None:
+    worker, jobs, poster, reviews, *_ = await _setup(usage=_usage(1000, 40_001, 3))
+    assert (await worker.poll_once()).reason == "budget"
+    worker, jobs, poster, reviews, *_ = await _setup(
+        usage=_usage(1000, 40_001, 3), sandbox={"shards": {"recommended_budgets": "x"}}
+    )
+    assert (await worker.poll_once()).reason == "budget"
+
+
+@pytest.mark.asyncio
+async def test_shard_count_above_the_ceiling_is_clamped() -> None:
+    worker, jobs, poster, reviews, *_ = await _setup(
+        usage=_usage(1000, 160_001, 3), sandbox=_sharded(10)
+    )
+    assert (await worker.poll_once()).reason == "budget"
+
+
+@pytest.mark.asyncio
+async def test_sharded_review_time_cap_is_not_scaled() -> None:
+    worker, jobs, poster, reviews, runner, _ = await _setup(sandbox=_sharded(3))
+    await worker.poll_once()
+    assert runner.prepared[0]["time_s"] == 1200
 
 
 @pytest.mark.asyncio

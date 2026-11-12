@@ -21,7 +21,15 @@ from typing import Any, Protocol
 import structlog
 
 from neura.db.models.review import ReviewRepoSettings
-from neura.reviews.limits import JobCaps, caps_for, over_budget, posting_allowed, rate_caps
+from neura.reviews.limits import (
+    JobCaps,
+    caps_for,
+    over_budget,
+    posting_allowed,
+    rate_caps,
+    scaled_for_shards,
+    shard_count,
+)
 from neura.reviews.reaction_status import review_reactions
 from neura.reviews.runner_bridge import RunnerBridge, sandbox_labels, usage_dict
 
@@ -260,7 +268,9 @@ async def _execute_review(
             cleanup()
 
     usage = usage_dict(getattr(result, "usage", None))
-    if over_budget(usage, caps):
+    # A sharded review sums usage over up to MAX_SHARDS parallel CLI runs (A3).
+    shards = shard_count(getattr(result, "sandbox", None))
+    if over_budget(usage, scaled_for_shards(caps, shards)):
         await _fail_run(ctx, "skipped_budget", "budget")
         return JobResult("failed", "budget", usage=usage)
 

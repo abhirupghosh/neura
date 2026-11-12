@@ -5,13 +5,18 @@ Every number is env-overridable (``REVIEW_<KIND>_TIME_S``, ``..._TOKENS_IN``,
 ``REVIEW_PER_PR_DAY_REPLIES``, ``REVIEW_PER_REPO_HOUR_SANDBOXES``,
 ``REVIEW_MAX_SANDBOXES``). ``REVIEW_POSTING=off`` is the global kill switch and
 beats ``review_repo_settings.posting_enabled``.
+
+A review the runner splits into parallel shard runs (neura-review LIVE-CONTRACT
+amendment A3) reports usage summed over its shards; :func:`shard_count` reads the
+count from the run's sandbox evidence and :func:`scaled_for_shards` multiplies the
+token and turn caps by it, never more than :data:`MAX_SHARDS` times.
 """
 
 from __future__ import annotations
 
 import os
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from neura.db.models.review import ReviewRepoSettings
@@ -40,6 +45,8 @@ REVIEW_DEBOUNCE_S = 600
 RECHECK_DEBOUNCE_S = 60
 SESSION_MAX_CONTEXT = 160_000
 LOOP_GUARD_BOT_REPLIES = 3
+# neura-review ``router.shards.ShardPolicy.max_shards``: the most CLI runs one job makes.
+MAX_SHARDS = 4
 
 
 def _env_int(env: Mapping[str, str], name: str, default: int) -> int:
@@ -100,6 +107,51 @@ def over_budget(usage: Mapping[str, Any] | None, caps: JobCaps) -> str | None:
         if isinstance(value, int) and not isinstance(value, bool) and value > limit:
             return key
     return None
+
+
+def _positive_int(value: Any) -> int | None:
+    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+        return value
+    return None
+
+
+def shard_count(sandbox: Any) -> int:
+    """How many shard runs a review's usage sums over, from ``RunResult.sandbox``.
+
+    Reads ``sandbox["shards"]["recommended_budgets"]["shards"]`` (set once the shards
+    ran), else the length of the plan's ``shards`` list (``sandbox["shards"]["plan"]``
+    after the run, or ``sandbox["shards"]`` itself when the run stopped before the
+    report). Anything absent or malformed is 1 (an unsharded run); the count is
+    clamped to :data:`MAX_SHARDS`.
+    """
+    report = sandbox.get("shards") if isinstance(sandbox, Mapping) else None
+    if not isinstance(report, Mapping):
+        return 1
+    count: int | None = None
+    recommended = report.get("recommended_budgets")
+    if isinstance(recommended, Mapping):
+        count = _positive_int(recommended.get("shards"))
+    if count is None:
+        plan = report.get("plan")
+        plan = plan if isinstance(plan, Mapping) else report
+        runs = plan.get("shards")
+        if isinstance(runs, list) and runs:
+            count = len(runs)
+    return min(count or 1, MAX_SHARDS)
+
+
+def scaled_for_shards(caps: JobCaps, shards: int) -> JobCaps:
+    """``caps`` with ``tokens_in``, ``tokens_out`` and ``turns`` times ``shards``.
+
+    ``time_s`` is unchanged: the shards run side by side in one sandbox within the
+    job's wall clock. ``shards`` is clamped to ``1..MAX_SHARDS``.
+    """
+    n = max(1, min(shards, MAX_SHARDS))
+    if n == 1:
+        return caps
+    return replace(
+        caps, tokens_in=caps.tokens_in * n, tokens_out=caps.tokens_out * n, turns=caps.turns * n
+    )
 
 
 def posting_allowed(settings: ReviewRepoSettings, env: Mapping[str, str] | None = None) -> bool:
