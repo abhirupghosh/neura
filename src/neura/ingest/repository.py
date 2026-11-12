@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from neura.db.connection import looks_like_select, translate_placeholders
-from neura.db.repositories.base import BaseRepository
+from neura.db.repositories.base import BaseRepository, _rowcount_from_asyncpg_status
 from neura.db.sql_dialect import upsert_sql
 from neura.db.tenant_context import set_tenant_context, with_tenant
 from neura.entities.compiled_truth import compiled_truth_regen_metadata
@@ -551,6 +551,45 @@ class IngestEventRepository(BaseRepository):
             (tenant_id, recent_after),
             tenant_id=tenant_id,
         )
+
+    async def delete_created_before(
+        self,
+        *,
+        tenant_id: str,
+        cutoff: datetime,
+        limit: int,
+    ) -> int:
+        """Delete up to ``limit`` of the tenant's oldest rows created before ``cutoff``.
+
+        Oldest first by ``id``: the bigserial key follows insert order, so the
+        primary-key index serves the ordering without a ``created_at`` index.
+        ``= ANY(ARRAY(...))`` keeps the outer delete on primary-key lookups; an
+        ``IN (subquery)`` can plan as a hash join over a full table scan.
+        Runs in one tenant-scoped transaction so FORCE row-level security
+        applies. ``enrich_queue.ingest_event_id`` is ON DELETE SET NULL, so no
+        child row blocks the delete. Returns the number of rows deleted.
+        """
+        if limit <= 0:
+            return 0
+        async with with_tenant(self._db, tenant_id) as conn:
+            if conn is None:
+                return 0
+            status = await conn.execute(
+                """
+                DELETE FROM ingest_events
+                WHERE id = ANY(ARRAY(
+                    SELECT id
+                    FROM ingest_events
+                    WHERE tenant_id = $1 AND created_at < $2
+                    ORDER BY id
+                    LIMIT $3
+                ))
+                """,
+                tenant_id,
+                cutoff,
+                limit,
+            )
+        return _rowcount_from_asyncpg_status(status)
 
     async def _execute_scoped(
         self,

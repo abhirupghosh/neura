@@ -20,6 +20,7 @@ from neura.ingest.event_processor import EventProcessor
 from neura.queue.jobs.comment_objective import process_comment_objective
 from neura.queue.jobs.evidence_transcode import process_evidence_transcode
 from neura.queue.jobs.gitnexus_nightly import run_gitnexus_nightly
+from neura.queue.jobs.ingest_events_retention import process_ingest_events_retention
 from neura.queue.jobs.lineage_roots import process_lineage_roots
 from neura.queue.jobs.native_session_cleanup import (
     process_native_session_orphan_sweep,
@@ -352,6 +353,8 @@ class WorkerSettings:
         process_evidence_transcode,
         process_evidence_github_comment,
         sweep_failed_github_comments,
+        # Also a daily cron below; registered so an operator can enqueue a run.
+        func(process_ingest_events_retention, timeout=3600, max_tries=1),
         process_gitnexus_nightly,
         process_native_session_upload_cleanup,
         process_native_session_orphan_sweep,
@@ -511,6 +514,18 @@ class WorkerSettings:
             run_at_startup=False,
             keep_result=300,
             timeout=1800,
+            max_tries=1,
+        ),
+        # ingest_events retention: daily at 05:30 UTC (low webhook traffic),
+        # after the 05:00 GitNexus tick. Batched deletes with a per-run cap;
+        # gated by INGEST_EVENTS_RETENTION_ENABLED.
+        cron(
+            process_ingest_events_retention,
+            hour={5},
+            minute={30},
+            run_at_startup=False,
+            keep_result=300,
+            timeout=3600,
             max_tries=1,
         ),
         cron(

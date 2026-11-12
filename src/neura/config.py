@@ -362,6 +362,15 @@ class Settings(BaseSettings):
     # Kill switch for the worker cron jobs that delete abandoned/orphaned objects under
     # employee-sessions/ (never objects referenced by a snapshot row).
     SESSION_OBJECT_CLEANUP_ENABLED: bool = True
+    # Daily worker cron (process_ingest_events_retention) that deletes ingest_events
+    # rows older than INGEST_EVENTS_RETENTION_DAYS. Nothing reads a row back after
+    # the webhook request that wrote it. Deletes run in batches, oldest first, with
+    # a pause between batches and a per-run row cap; False turns the cron off.
+    INGEST_EVENTS_RETENTION_ENABLED: bool = True
+    INGEST_EVENTS_RETENTION_DAYS: int = Field(default=30, ge=1)
+    INGEST_EVENTS_RETENTION_BATCH_SIZE: int = Field(default=5000, ge=1, le=50_000)
+    INGEST_EVENTS_RETENTION_MAX_ROWS_PER_RUN: int = Field(default=500_000, ge=1)
+    INGEST_EVENTS_RETENTION_BATCH_PAUSE_SECONDS: float = Field(default=0.5, ge=0, le=60)
     # Version-two finalize runs as an arq worker job (the worker then needs
     # SESSION_STATE_ENCRYPTION_KEY and R2 credentials); False finishes it in-request.
     SESSION_FINALIZE_ASYNC: bool = True

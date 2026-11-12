@@ -113,6 +113,7 @@ Neura's operational runbooks. Each follows the 4-section template (Scope / Alert
 |---|---|
 | [rls-verification.md](rls-verification.md) | You need to confirm row-level security policies are active and correctly scoped on tenant tables. |
 | [seed-preview-postgres.md](seed-preview-postgres.md) | A preview env needs default users, an agent-slot user, or a production-replay seed. |
+| [ingest-events-retention.md](ingest-events-retention.md) | The `ingest_events` retention cron reports failures or caps, or the table needs its disk space returned with `VACUUM FULL` / `pg_repack`. |
 | [railway-preview-postgres-seeding.md](railway-preview-postgres-seeding.md) | You're running the production-dump-and-restore flow into a preview Postgres. |
 
 ### Preview environments
