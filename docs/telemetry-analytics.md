@@ -9,7 +9,7 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-31'
-last_updated: '2026-10-13'
+last_updated: '2026-11-12'
 last_reviewed_at: '2026-05-31'
 review_due_at: '2026-08-30'
 review_cadence: 90d
@@ -56,6 +56,15 @@ metadata_quality:
   - related_docs
   - machine_summary
 changelog:
+- date: '2026-11-12'
+  author: claude
+  change_type: updated
+  summary: Added 7.6, migration 034 (telemetry_fact_events compression after 30 days,
+    two redundant indexes dropped, live CAGG refresh every 10 minutes), the late-write
+    analysis and the decompress path.
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-10-13'
   author: claude
   change_type: updated
@@ -209,7 +218,7 @@ raw log is the source of truth for anything.
 | 2 | `telemetry_fact_sessions`  | Regular table       | Per-session shape: turn count, tool-call count, error rate, stuck-loop flag.                     | Per-batch UPSERT in `EventRepository._update_session_shape`, after fact derivation (same tx). | `telemetry_fact_events` (`scripts/backfill_fact_sessions.py`) |
 | 3 | `telemetry_fact_parallelism` | Regular table     | Per-user-per-day session-overlap rollup. Peak concurrent sessions, total overlap minutes.        | **Not** written on the ingest path. Daily arq cron `process_parallelism_rollup` (`src/neura/queue/jobs/telemetry_rollups.py`, 04:00 UTC, trailing 30-day UPSERT window), gated on `TELEMETRY_ROLLUPS_ENABLED` — **off by default**. See [§7.1](#71-enabling-the-phase-5-rollups). | `telemetry_sessions` (`scripts/backfill_fact_parallelism.py` — the manual one-shot, not the cron) |
 | 3 | `telemetry_fact_transitions` | Regular table     | Per-session adjacent-event edges with `gap_seconds` and `is_identical_repeat`.                   | **Not** written on the ingest path. Daily arq cron `process_transitions_rollup` (same module, 04:30 UTC, per-session atomic DELETE+INSERT over a 24h lookback), gated on `TELEMETRY_ROLLUPS_ENABLED` — **off by default**. See [§7.1](#71-enabling-the-phase-5-rollups). | `telemetry_fact_events` (`scripts/backfill_fact_transitions.py` — the manual one-shot, not the cron) |
-| 4 | `agg_*_hourly` (5 CAGGs)   | Continuous aggregates | Hour-grain `time_bucket` rollups over `telemetry_fact_events` (sessions, tool_calls, skill_invocations, tokens, failures). | Two Timescale policies per CAGG: a **live** one (`start_offset` 7 days, `end_offset` 1 hour, `schedule_interval` **1 minute**) and a **historical** one (`start_offset` NULL, `end_offset` 7 days, `schedule_interval` 1 day). | The CAGG materialisation SQL (`scripts/refresh_telemetry_caggs.py` for manual catch-up) |
+| 4 | `agg_*_hourly` (5 CAGGs)   | Continuous aggregates | Hour-grain `time_bucket` rollups over `telemetry_fact_events` (sessions, tool_calls, skill_invocations, tokens, failures). | Two Timescale policies per CAGG: a **live** one (`start_offset` 7 days, `end_offset` 1 hour, `schedule_interval` **10 minutes** since migration 034, 1 minute before) and a **historical** one (`start_offset` NULL, `end_offset` 7 days, `schedule_interval` 1 day). | The CAGG materialisation SQL (`scripts/refresh_telemetry_caggs.py` for manual catch-up) |
 
 Read the columns on each `agg_*_hourly` view in
 `src/neura/db/migrations_telemetry/versions/005_continuous_aggregates.py`
@@ -686,14 +695,14 @@ Healthy thresholds:
   window is 24h so a long-historical gap doesn't dominate.
 - `caggs.<name>.lag_minutes` is bounded by the **live policy's
   `end_offset`, not its `schedule_interval`**: the policy refreshes
-  every minute but deliberately never materialises the most recent
+  every 10 minutes (migration 034) but deliberately never materialises the most recent
   hour, so the latest bucket trails `now` by roughly 60–120 minutes
   even when everything is healthy. Sustained lag well past ~120
   minutes is the signal that a Timescale refresh policy has stalled —
   run `scripts/refresh_telemetry_caggs.py` and check the policies with
   `SELECT * FROM timescaledb_information.continuous_aggregates;` and
   `SELECT * FROM timescaledb_information.jobs;` (expect **two** policy
-  rows per CAGG — the 1-minute live one and the 1-day historical one).
+  rows per CAGG: the 10-minute live one and the 1-day historical one).
 - **Drift:** `unknown_event_rate_24h` is the share of the trailing 24h
   of raw events whose `type` the ingest route did not recognise — it
   rewrites them to `event_msg` and stamps the original under
@@ -1301,6 +1310,132 @@ state-family index is valid.
 3. **Never `alembic stamp` past 025 by hand.** Stamping back to 024 leaves the
    tables in place, and 025's `create_table` then fails with
    `DuplicateTable` on the next forward deploy — which also refuses to boot.
+
+### 7.6 Migration 034: fact compression and index trim (operator steps)
+
+**What it changes.** Telemetry revision `034_fact_compression`
+(file `034_fact_compression_and_index_trim.py`):
+
+* enables Timescale compression on `telemetry_fact_events`
+  (`compress_segmentby = 'session_id'`, `compress_orderby = 'occurred_at
+  DESC, source_event_id'`) and adds a compression policy that compresses
+  weekly chunks once they are older than **30 days**;
+* moves the live refresh policy of the five `agg_*_hourly` CAGGs from every
+  minute to every **10 minutes** (the daily historical policies are
+  unchanged; freshness was already bounded by the 1 hour `end_offset`);
+* drops `ix_telemetry_events_session_seq` (1.4 GB, a duplicate of the
+  unique index behind `uq_telemetry_events_seq`) and
+  `ix_telemetry_fact_transitions_node_pair_time` (323 MB, never scanned),
+  `CONCURRENTLY`, bounded and non-fatal like 014.
+
+The ALTER, the policy and the `alter_job` calls are catalog changes. The
+compression itself happens in the background job, one chunk per
+transaction, after the deploy. Expected effect: the two drops return about
+1.7 GB at once; compression shrinks the ~10 GB of fact chunks older than 30
+days to a fraction of that (Timescale typically reaches several-fold on
+this kind of low-cardinality data, and compressed chunks do not carry the
+6.3 GB of row indexes). Measure it rather than trusting the estimate:
+
+```sql
+SELECT pg_size_pretty(before_compression_total_bytes) AS before,
+       pg_size_pretty(after_compression_total_bytes)  AS after
+FROM hypertable_compression_stats('telemetry_fact_events');
+```
+
+**Before the deploy.** 034 was rehearsed on 2026-11-12 against the
+production schema and Timescale catalog (same image, extension 2.27.1) with
+sampled and synthetic fact rows: the ALTER is accepted with the stored
+generated column `is_error`, the policy compressed a 1.2M-row weekly chunk
+from 602 MB to 70 MB in about 7 s (its rows were copies of two real
+sessions, so expect a lower ratio on production data), and the downgrade and a second upgrade
+round trip cleanly. Two things the rehearsal changed: the revision id is
+`034_fact_compression` (alembic's `version_num` is `varchar(32)`), and the
+live CAGG jobs are found by the CAGG view name.
+
+**The first compression run.** A new compression policy runs as soon as it
+commits, which would put the first pass (every chunk older than 30 days,
+roughly 10 GB of reads and writes) at deploy time. 034 therefore creates the
+policy on a fixed daily schedule at 04:00 UTC, with its first run the next
+04:00 UTC after the deploy, inside the quiet 03:00 to 16:00 UTC window. No
+pause is needed. To watch the first pass, run it by hand earlier in the
+window instead:
+
+```sql
+SELECT job_id, next_start FROM timescaledb_information.jobs
+WHERE proc_name = 'policy_compression' AND hypertable_name = 'telemetry_fact_events';
+CALL run_job(<job_id>);  -- in the 03:00 to 16:00 UTC window
+```
+
+**Late writes.** Facts can land in compressed chunks: a laptop's daemon
+uploads its whole history on first run and catches up after being offline,
+and repository attribution re-stamps a session's facts
+(`UPDATE … WHERE session_id = …`). Timescale 2.11+ handles both; the update
+filters on the `segmentby` column, so only that session's batches are
+decompressed. The insert is the weaker case: neither unique key
+(`(event_id, occurred_at)`, `(source_event_id, occurred_at)`) contains
+`session_id`, so the uniqueness check can only narrow compressed batches by
+their `occurred_at` range, and a history walk over a busy old window may need
+more than `timescaledb.max_tuples_decompressed_per_dml_transaction` (100000)
+decompressed rows. A fact insert that fails there stays inside its SAVEPOINT:
+the raw event still lands, `telemetry.fact.insert_failed` is logged and
+`/health` shows `derivation_gap_count`. Watch for that after a new laptop or
+a reinstall starts uploading; close the gap by decompressing the affected
+window (below) and running `scripts/backfill_fact_events.py --since … --until …`.
+In the rehearsal a 1000-fact batch spread over a compressed 1.2M-row week, and its full `ON CONFLICT` replay, each took about 0.5 s and stayed under the limit. Bulk rewrite scripts over old windows
+(`rederive_token_usage.py`, `restamp_task_notification_speaker.py`,
+`backfill_telemetry_repo_attribution.py`) should decompress the window
+first, or set `timescaledb.max_tuples_decompressed_per_dml_transaction = 0`
+for their session:
+
+```sql
+SELECT decompress_chunk(c, if_compressed => true)
+FROM show_chunks('telemetry_fact_events', newer_than => '<from>', older_than => '<to>') c;
+```
+
+The policy recompresses them on its next run.
+
+**Deleting old sessions.** No application path deletes `telemetry_sessions`
+or `telemetry_events` rows, but an operator purge cascades into the facts on
+`source_event_id`, which is not the `segmentby` column, so it decompresses the
+session's whole chunk. In the rehearsal deleting one old session failed at the
+100000 limit (also after deleting its facts by `session_id` first); with the
+limit at 0 it took about two minutes and left the chunk decompressed until
+the next policy run. Purge in the quiet window:
+
+```sql
+BEGIN;
+SET LOCAL timescaledb.max_tuples_decompressed_per_dml_transaction = 0;
+DELETE FROM telemetry_sessions WHERE id = '<session id>';
+COMMIT;
+```
+
+A future CHECK widening on
+`telemetry_fact_events` (the 030 pattern) must be tried on a copy with
+compressed chunks first.
+
+**After the deploy.** The migration logs a warning when it re-times other
+than five live jobs. Check by hand that each view has one 10 minute and one
+1 day refresh job:
+
+```sql
+SELECT c.view_name, j.schedule_interval FROM timescaledb_information.jobs j
+JOIN timescaledb_information.continuous_aggregates c
+  ON c.view_schema = j.hypertable_schema
+ AND c.view_name = j.hypertable_name
+WHERE j.proc_name = 'policy_refresh_continuous_aggregate' ORDER BY 1, 2;
+```
+
+Also check the boot log for `telemetry migration 034: could not drop`; a
+skipped drop is finished by hand with `DROP INDEX CONCURRENTLY IF EXISTS`.
+
+**Rollback.** The cheap one is pausing the compression job
+(`alter_job(<job_id>, scheduled => false)`). The full one is
+`alembic -c alembic_telemetry.ini downgrade 033_efficiency_inputs` from the
+current release, by hand, not at boot: it restores the 1 minute cadence,
+decompresses every chunk (needs free disk about the size of the uncompressed
+table, and time), turns compression off and rebuilds both indexes
+`CONCURRENTLY` with no lock or statement timeout (minutes on a 21M-row
+table). It can be rerun after a partial run.
 
 ### Structlog signals
 

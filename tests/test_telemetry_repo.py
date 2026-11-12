@@ -182,8 +182,8 @@ CREATE TABLE IF NOT EXISTS public.telemetry_events (
     CONSTRAINT uq_telemetry_events_session_idempotency
         UNIQUE (session_id, idempotency_key)
 );
-CREATE INDEX IF NOT EXISTS ix_telemetry_events_session_seq
-    ON public.telemetry_events (session_id, seq);
+-- No separate (session_id, seq) index: migration 034 dropped it as a
+-- duplicate of uq_telemetry_events_seq.
 """
 
 # Everything migrations 004-011 added on top of `001_initial`, expressed

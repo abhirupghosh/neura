@@ -9,7 +9,7 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-30'
-last_updated: '2026-05-30'
+last_updated: '2026-11-12'
 last_reviewed_at: '2026-05-30'
 review_due_at: '2027-05-30'
 review_cadence: 365d
@@ -71,6 +71,14 @@ changelog:
   content_changed: false
   reviewers: []
   related_pr: '407'
+- date: '2026-11-12'
+  author: claude
+  change_type: updated
+  summary: Migration 034 compresses telemetry_fact_events chunks after 30 days and moves
+    the live CAGG refresh to every 10 minutes.
+  content_changed: true
+  reviewers: []
+  related_pr: null
 date: '2026-05-30'
 deciders: Abhirup Ghosh
 consulted: Neura engineering
@@ -314,6 +322,8 @@ Each CAGG gets two policies:
 
 1. **Live window** — `start_offset INTERVAL '7 days'`, `end_offset INTERVAL '1 hour'`, `schedule_interval INTERVAL '1 minute'`. Keeps the last 7 days hot; the 1h end-offset stops Timescale from refreshing the current (still-filling) hour bucket.
 2. **Historical backfill** — `start_offset NULL` (all time), `end_offset INTERVAL '7 days'`, `schedule_interval INTERVAL '1 day'`. Catches late-arriving rows older than the live window.
+
+Amendment (2026-11-12, telemetry migration 034): the live policy now runs every 10 minutes. The 1 hour `end_offset` already bounded freshness, so this costs at most 10 minutes of lag for a tenth of the refresh work. The same migration turns on compression for `telemetry_fact_events` (segment by `session_id`, compress after 30 days); see docs/telemetry-analytics.md section 7.6.
 
 ### Backfill at deploy
 

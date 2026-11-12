@@ -100,7 +100,7 @@ SELECT
 """
 
 #: Pass 1, read half: the next batch of placeholder sessions and the earliest
-#: real event time of each (``ix_telemetry_events_session_seq``, one
+#: real event time of each (``uq_telemetry_events_seq``'s index, one
 #: session's rows at a time). No row locks.
 SESSIONS_READ_SQL = f"""
 SELECT b.id::text AS id, (
