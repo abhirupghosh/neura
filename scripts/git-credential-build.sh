@@ -33,7 +33,7 @@ if [ "$kind" = reviewer ]; then
     if [ -s "$secret_dir/NEURA_REVIEW_REPO_TOKEN" ]; then
         reviewer=$(cat "$secret_dir/NEURA_REVIEW_REPO_TOKEN")
     fi
-    # Preserve builds whose existing GH_TOKEN can read these private repositories.
+    # Without a reviewer token, fall back to GH_TOKEN (older builds whose GH_TOKEN reads these).
     token=${reviewer:-$token}
 fi
 [ -n "$token" ] || exit 0
