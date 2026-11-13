@@ -76,11 +76,11 @@ def test_flags_name_every_input_and_require_the_ones_present(tmp_path: Path) -> 
 
 
 def test_a_missing_kb_checkout_or_taxonomy_is_refused(tmp_path: Path) -> None:
-    with pytest.raises(rb.PackInputsMissing, match="knowledge base checkout missing"):
+    with pytest.raises(rb.PackInputsMissingError, match="knowledge base checkout missing"):
         rb.pack_input_args("acme/widget", tmp_path)
     make_review_inputs(tmp_path)
     (tmp_path / rb.TAXONOMY_REL).unlink()
-    with pytest.raises(rb.PackInputsMissing, match="taxonomy missing"):
+    with pytest.raises(rb.PackInputsMissingError, match="taxonomy missing"):
         rb.pack_input_args("acme/widget", tmp_path)
 
 
@@ -99,7 +99,8 @@ def test_the_dockerfile_bakes_the_inputs_where_the_worker_reads_them() -> None:
     assert f"NEURA_REVIEW_INPUTS={rb.DEFAULT_REVIEW_INPUTS}" in runtime
     assert f"NEURA_REVIEW_TAXONOMY={rb.DEFAULT_REVIEW_INPUTS / rb.TAXONOMY_REL}" in runtime
     script = (root / "scripts/fetch-review-inputs.sh").read_text()
-    assert f'"$out/review-corpus/$TAXONOMY"' in script and "TAXONOMY=taxonomy/taxonomy.json" in script
+    assert '"$out/review-corpus/$TAXONOMY"' in script
+    assert "TAXONOMY=taxonomy/taxonomy.json" in script
 
 
 # ------------------------------------------------------- the real packer
@@ -133,8 +134,10 @@ async def test_the_pack_uses_the_kb_and_taxonomy_and_records_them(
             "commit": kb_commit,
         }
         assert inputs["taxonomy"]["state"] == "used"
-        for name, flag in (("bugs", "--no-corpus"), ("split", "--no-corpus"), ("themes", "--no-themes")):
-            assert inputs[name] == {"state": "disabled", "path": None, "reason": f"disabled by {flag}"}
+        disabled = {"bugs": "--no-corpus", "split": "--no-corpus", "themes": "--no-themes"}
+        for name, flag in disabled.items():
+            reason = f"disabled by {flag}"
+            assert inputs[name] == {"state": "disabled", "path": None, "reason": reason}
         assert prepared.pack_inputs["pins"]["codebase-knowledge"] == kb_commit
         pack = (prepared.job.pack_dir / "context-pack.md").read_text()
         assert "The f function" in pack  # the KB section that references app.py
@@ -164,13 +167,16 @@ async def test_a_repo_without_a_kb_folder_is_packed_and_recorded_absent(
 
 def _fake_python(tmp_path: Path, stderr: str, code: int = 2) -> str:
     script = tmp_path / "fake-python"
-    script.write_text(f"#!{sys.executable}\nimport sys\nsys.stderr.write({stderr!r})\nsys.exit({code})\n")
+    body = f"import sys\nsys.stderr.write({stderr!r})\nsys.exit({code})\n"
+    script.write_text(f"#!{sys.executable}\n{body}")
     script.chmod(0o755)
     return str(script)
 
 
 @pytest.mark.asyncio
-async def test_a_required_input_the_packer_refuses_fails_the_prepare(tmp_path, local_mirror) -> None:
+async def test_a_required_input_the_packer_refuses_fails_the_prepare(
+    tmp_path, local_mirror
+) -> None:
     base, head = local_mirror
     error = "error: required pack input not used: kb is absent at /x/widget (not found)"
     bridge = rb.RunnerBridge(
@@ -178,7 +184,7 @@ async def test_a_required_input_the_packer_refuses_fails_the_prepare(tmp_path, l
         scratch_root=tmp_path / "s",
         python=_fake_python(tmp_path, "note: something\n" + error + "\n"),
     )
-    with pytest.raises(rb.PackInputsMissing) as exc:
+    with pytest.raises(rb.PackInputsMissingError) as exc:
         await _prepare(bridge, "acme/widget", base, head)
     assert str(exc.value) == error
     assert list((tmp_path / "s").iterdir()) == []  # the scratch directory is removed
@@ -192,7 +198,7 @@ async def test_other_packer_errors_surface_their_message(tmp_path, local_mirror)
         scratch_root=tmp_path / "s",
         python=_fake_python(tmp_path, "error: taxonomy at /t is not valid JSON\n"),
     )
-    with pytest.raises(rb.PackFailed, match="not valid JSON"):
+    with pytest.raises(rb.PackFailedError, match="not valid JSON"):
         await _prepare(bridge, "acme/widget", base, head)
 
 

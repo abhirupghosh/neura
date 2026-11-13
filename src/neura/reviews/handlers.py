@@ -32,7 +32,7 @@ from neura.reviews.limits import (
 )
 from neura.reviews.reaction_status import review_reactions
 from neura.reviews.runner_bridge import (
-    PackInputsMissing,
+    PackInputsMissingError,
     RunnerBridge,
     sandbox_labels,
     usage_dict,
@@ -263,7 +263,7 @@ async def _execute_review(
             ),
             **({"session_brief": session_brief} if session_brief else {}),
         )
-    except PackInputsMissing as exc:
+    except PackInputsMissingError as exc:
         # A review without its knowledge inputs is a different review; fail it visibly
         # (run status_reason, job error) rather than post one built without them.
         log.error("reviews.pack_inputs_missing", job_id=job["id"], error=str(exc))

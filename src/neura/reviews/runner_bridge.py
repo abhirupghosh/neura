@@ -16,7 +16,7 @@ installs it. Everything blocking runs in a worker thread.
   taxonomy at pinned commits (``scripts/fetch-review-inputs.sh``, under
   ``$NEURA_REVIEW_INPUTS``). Every pack gets explicit paths for them and
   ``--require``s them, so a missing input fails the prepare with
-  :class:`PackInputsMissing` instead of silently packing without it. Corpus
+  :class:`PackInputsMissingError` instead of silently packing without it. Corpus
   history and the themes report are packed off (``--no-corpus --no-themes``):
   the packer limits them to the date split's dev units, which hold golden-v1
   val gold bugs, and the bugs file is not committed to review-corpus. The
@@ -64,11 +64,11 @@ REQUIRED_INPUT_ERROR = "required pack input not used"
 _STDERR_TAIL = 2000
 
 
-class PackInputsMissing(RuntimeError):
+class PackInputsMissingError(RuntimeError):
     """A pack input the live review requires is missing; the review must not run without it."""
 
 
-class PackFailed(RuntimeError):
+class PackFailedError(RuntimeError):
     """The packer exited nonzero for another reason; carries its last error line."""
 
 
@@ -83,7 +83,7 @@ def _codebase(repo: str) -> str:
 
 
 def pack_input_args(repo: str, root: Path) -> list[str]:
-    """The packer flags for the baked inputs; raises :class:`PackInputsMissing` when absent.
+    """The packer flags for the baked inputs; raises :class:`PackInputsMissingError` when absent.
 
     The KB root and the taxonomy must exist for every repo, because their absence means a
     broken image. ``kb`` is required only when the KB has a folder for this repo: a repo
@@ -93,9 +93,9 @@ def pack_input_args(repo: str, root: Path) -> list[str]:
     kb = root / KB_DIR
     taxonomy = root / TAXONOMY_REL
     if not (kb / ".git").exists():
-        raise PackInputsMissing(f"knowledge base checkout missing at {kb}")
+        raise PackInputsMissingError(f"knowledge base checkout missing at {kb}")
     if not taxonomy.is_file():
-        raise PackInputsMissing(f"taxonomy missing at {taxonomy}")
+        raise PackInputsMissingError(f"taxonomy missing at {taxonomy}")
     args = [
         "--kb-root",
         str(kb),
@@ -426,8 +426,8 @@ class RunnerBridge:
                 error = _error_line(packed.stderr)
                 log.error("reviews.pack_failed", job_id=job_id, repo=repo, error=error)
                 if REQUIRED_INPUT_ERROR in error:
-                    raise PackInputsMissing(error)
-                raise PackFailed(error)
+                    raise PackInputsMissingError(error)
+                raise PackFailedError(error)
             pack_inputs = read_pack_inputs(pack_dir, self.review_inputs)
             log.info("reviews.pack_inputs", job_id=job_id, repo=repo, pack_inputs=pack_inputs)
             commits, truncated = _author_commits(mirror, base_sha, head_sha)

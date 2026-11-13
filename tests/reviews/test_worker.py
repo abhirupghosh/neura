@@ -289,13 +289,13 @@ async def test_runner_crash_fails_job_and_run() -> None:
 
 @pytest.mark.asyncio
 async def test_missing_pack_inputs_fail_the_run_visibly_and_review_nothing() -> None:
-    from neura.reviews.runner_bridge import PackInputsMissing
+    from neura.reviews.runner_bridge import PackInputsMissingError
 
     worker, jobs, poster, reviews, runner, _ = await _setup()
     error = "error: required pack input not used: kb is absent at /app/review-inputs/x"
 
     async def prepare_review(**kw):
-        raise PackInputsMissing(error)
+        raise PackInputsMissingError(error)
 
     runner.prepare_review = prepare_review
     result = await worker.poll_once()

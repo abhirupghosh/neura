@@ -124,8 +124,12 @@ async def test_first_ingest_creates_run_findings_and_events(repo, repo_name) -> 
 async def test_pack_inputs_round_trip_and_default_to_null(repo, repo_name) -> None:
     pack_inputs = {
         "inputs": {
-            "kb": {"state": "used", "path": "/app/review-inputs/codebase-knowledge",
-                   "reason": None, "commit": "a" * 40},
+            "kb": {
+                "state": "used",
+                "path": "/app/review-inputs/codebase-knowledge",
+                "reason": None,
+                "commit": "a" * 40,
+            },
             "bugs": {"state": "disabled", "path": None, "reason": "disabled by --no-corpus"},
         },
         "pins": {"codebase-knowledge": "a" * 40, "review-corpus": "b" * 40},

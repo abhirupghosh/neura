@@ -386,7 +386,7 @@ async def handle(ctx: Any) -> Any:  # ctx: neura.reviews.handlers.JobContext
     over_context = bool(session) and _needs_rollover(ctx.sessions, session)
     time_s, tokens, max_turns = _reply_caps()
 
-    from neura.reviews.runner_bridge import PackInputsMissing
+    from neura.reviews.runner_bridge import PackInputsMissingError
 
     try:
         prepared = await ctx.runner.prepare_review(
@@ -400,7 +400,7 @@ async def handle(ctx: Any) -> Any:  # ctx: neura.reviews.handlers.JobContext
             time_s=time_s,
             tokens=tokens,
         )
-    except PackInputsMissing as exc:
+    except PackInputsMissingError as exc:
         log.error("reviews.pack_inputs_missing", job_id=str(job["id"]), error=str(exc))
         return _job_result("failed", "pack_inputs_missing", result={"detail": str(exc)[:500]})
     try:
