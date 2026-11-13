@@ -130,6 +130,7 @@ class ReviewRunOut(BaseModel):
     files_reviewed: int
     findings_count: int
     prompt_versions: dict[str, str] | None = None
+    pack_inputs: dict[str, Any] | None = None
     ingested_by: str | None = None
     superseded_by: str | None = None
     github_delivery_id: str | None = None

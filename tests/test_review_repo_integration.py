@@ -121,6 +121,23 @@ async def test_first_ingest_creates_run_findings_and_events(repo, repo_name) -> 
     ]
 
 
+async def test_pack_inputs_round_trip_and_default_to_null(repo, repo_name) -> None:
+    pack_inputs = {
+        "inputs": {
+            "kb": {"state": "used", "path": "/app/review-inputs/codebase-knowledge",
+                   "reason": None, "commit": "a" * 40},
+            "bugs": {"state": "disabled", "path": None, "reason": "disabled by --no-corpus"},
+        },
+        "pins": {"codebase-knowledge": "a" * 40, "review-corpus": "b" * 40},
+    }
+    with_inputs = await _ingest(repo, review_doc(repo=repo_name), pack_inputs=pack_inputs)
+    assert with_inputs.run["pack_inputs"] == pack_inputs
+    listed = await repo.list_runs(repo=repo_name, pr_number=195)
+    assert listed[0]["pack_inputs"] == pack_inputs
+    without = await _ingest(repo, review_doc(repo=repo_name), attempt=2)
+    assert without.run["pack_inputs"] is None
+
+
 async def test_replay_is_a_no_op_and_a_changed_document_conflicts(repo, repo_name) -> None:
     doc = review_doc(repo=repo_name)
     first = await _ingest(repo, doc)

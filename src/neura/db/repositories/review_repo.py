@@ -70,7 +70,9 @@ from neura.db.repositories.base import BaseRepository
 from neura.db.tenant_context import DEFAULT_TENANT_ID, tenant_scope
 from neura.reviews.matching import canonical_fingerprints
 
-_RUN_JSON_COLUMNS = frozenset({"coverage", "prompt_versions", "review_doc", "error"})
+_RUN_JSON_COLUMNS = frozenset(
+    {"coverage", "prompt_versions", "review_doc", "error", "pack_inputs"}
+)
 _FINDING_JSON_COLUMNS = frozenset({"evidence", "claims_to_check", "prompt_versions"})
 _EVENT_JSON_COLUMNS = frozenset({"payload"})
 
@@ -100,6 +102,7 @@ _RUN_INSERT_COLUMNS = (
     "prompt_versions",
     "review_doc",
     "ingested_by",
+    "pack_inputs",
 )
 
 # Content columns a later sighting refreshes (latest run wins).
@@ -153,6 +156,7 @@ _RUN_READ_COLUMNS = (
     "files_reviewed",
     "findings_count",
     "prompt_versions",
+    "pack_inputs",
     "ingested_by",
     "superseded_by",
     "github_delivery_id",
