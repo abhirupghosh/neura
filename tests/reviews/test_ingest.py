@@ -68,19 +68,3 @@ def test_text_postgres_cannot_store_is_dropped_after_hashing() -> None:
 def test_attempt_must_be_positive() -> None:
     with pytest.raises(ValueError):
         prepare_ingest(golden_review(), attempt=0)
-
-
-def test_pack_inputs_ride_beside_the_document_without_changing_its_hash() -> None:
-    pack_inputs = {
-        "inputs": {"kb": {"state": "used", "path": "/kb\x00", "reason": None, "commit": None}},
-        "pins": {"codebase-knowledge": "c" * 40},
-    }
-    run, _ = prepare_ingest(golden_review(), pack_inputs=pack_inputs)
-    bare, _ = prepare_ingest(golden_review())
-    assert run.pack_inputs == {
-        "inputs": {"kb": {"state": "used", "path": "/kb", "reason": None, "commit": None}},
-        "pins": {"codebase-knowledge": "c" * 40},
-    }
-    assert "pack_inputs" not in run.review_doc
-    assert run.review_sha256 == bare.review_sha256
-    assert bare.pack_inputs is None

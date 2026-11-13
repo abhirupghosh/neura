@@ -54,7 +54,7 @@ from __future__ import annotations
 
 import contextlib
 import json
-from collections.abc import AsyncIterator, Iterable, Sequence
+from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass, field, replace
 from typing import Any
@@ -66,11 +66,12 @@ from neura.db.models.review import (
     NewReviewRun,
     QueuedReviewRun,
 )
+from neura.db.pg_text import sanitize_pg_text
 from neura.db.repositories.base import BaseRepository
 from neura.db.tenant_context import DEFAULT_TENANT_ID, tenant_scope
 from neura.reviews.matching import canonical_fingerprints
 
-_RUN_JSON_COLUMNS = frozenset({"coverage", "prompt_versions", "review_doc", "error", "pack_inputs"})
+_RUN_JSON_COLUMNS = frozenset({"coverage", "prompt_versions", "review_doc", "error"})
 _FINDING_JSON_COLUMNS = frozenset({"evidence", "claims_to_check", "prompt_versions"})
 _EVENT_JSON_COLUMNS = frozenset({"payload"})
 
@@ -100,7 +101,6 @@ _RUN_INSERT_COLUMNS = (
     "prompt_versions",
     "review_doc",
     "ingested_by",
-    "pack_inputs",
 )
 
 # Content columns a later sighting refreshes (latest run wins).
@@ -154,7 +154,6 @@ _RUN_READ_COLUMNS = (
     "files_reviewed",
     "findings_count",
     "prompt_versions",
-    "pack_inputs",
     "ingested_by",
     "superseded_by",
     "github_delivery_id",
@@ -731,6 +730,40 @@ class ReviewRepository(BaseRepository):
                 list(finding_ids),
             )
         return [_decode(r, _EVENT_JSON_COLUMNS) for r in rows]
+
+    # ``pack_inputs`` (migration 093) is written and read only through the two methods
+    # below, never in the shared run projections: the review worker does not run Alembic,
+    # so ingest and run reads must keep working before neura-api applies 093.
+
+    async def set_pack_inputs(
+        self, run_id: str, pack_inputs: Mapping[str, Any], *, tenant_id: str = DEFAULT_TENANT_ID
+    ) -> bool:
+        """Record what the run's context pack used (the manifest ``inputs`` and image pins)."""
+        value = _encode_json(sanitize_pg_text(dict(pack_inputs)))
+        async with self._scoped(tenant_id) as conn:
+            rows = await self._fetch(
+                conn,
+                f"UPDATE {self.RUNS} SET pack_inputs = %s::jsonb "
+                "WHERE tenant_id = %s AND id = %s::uuid RETURNING id",
+                value,
+                tenant_id,
+                run_id,
+            )
+        return bool(rows)
+
+    async def get_pack_inputs(
+        self, run_id: str, *, tenant_id: str = DEFAULT_TENANT_ID
+    ) -> dict[str, Any] | None:
+        async with self._scoped(tenant_id) as conn:
+            rows = await self._fetch(
+                conn,
+                f"SELECT pack_inputs FROM {self.RUNS} WHERE tenant_id = %s AND id = %s::uuid",
+                tenant_id,
+                run_id,
+            )
+        if not rows:
+            return None
+        return _decode(rows[0], ("pack_inputs",))["pack_inputs"]
 
     async def get_review_doc(
         self, run_id: str, *, tenant_id: str = DEFAULT_TENANT_ID

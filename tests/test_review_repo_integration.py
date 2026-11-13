@@ -134,12 +134,13 @@ async def test_pack_inputs_round_trip_and_default_to_null(repo, repo_name) -> No
         },
         "pins": {"codebase-knowledge": "a" * 40, "review-corpus": "b" * 40},
     }
-    with_inputs = await _ingest(repo, review_doc(repo=repo_name), pack_inputs=pack_inputs)
-    assert with_inputs.run["pack_inputs"] == pack_inputs
-    listed = await repo.list_runs(repo=repo_name, pr_number=195)
-    assert listed[0]["pack_inputs"] == pack_inputs
-    without = await _ingest(repo, review_doc(repo=repo_name), attempt=2)
-    assert without.run["pack_inputs"] is None
+    first = await _ingest(repo, review_doc(repo=repo_name))
+    second = await _ingest(repo, review_doc(repo=repo_name), attempt=2)
+    assert "pack_inputs" not in first.run  # the shared projections never name the column
+    assert await repo.set_pack_inputs(first.run["id"], pack_inputs) is True
+    assert await repo.get_pack_inputs(first.run["id"]) == pack_inputs
+    assert await repo.get_pack_inputs(second.run["id"]) is None
+    assert await repo.set_pack_inputs(str(uuid.uuid4()), pack_inputs) is False
 
 
 async def test_replay_is_a_no_op_and_a_changed_document_conflicts(repo, repo_name) -> None:

@@ -7,7 +7,7 @@ The review worker builds the context pack itself
 (``neura.reviews.runner_bridge``). Until now nothing recorded whether the pack
 had the knowledge base, the taxonomy or the corpus inputs, so a worker image
 without them reviewed with none, unobserved. ``review_runs.pack_inputs`` stores
-what the pack used, set once at ingest and never updated:
+what the pack used, written by the review worker right after ingest:
 
 ``{"inputs": {<name>: {"state", "path", "reason"}, ...}, "pins": {...}}``
 
@@ -19,7 +19,11 @@ review-corpus commits it baked. NULL for rows ingested before this column, for
 document-less (queued) rows, and for packs whose manifest has no ``inputs``.
 
 Nullable with no default, so ``ADD COLUMN`` is a catalog-only change that does
-not rewrite or scan the table. Postgres-only, like every migration in this
+not rewrite or scan the table. The review worker does not run Alembic, so the
+column is kept out of the shared run projections and written by a separate,
+best-effort UPDATE (``ReviewRepository.set_pack_inputs``): a worker that starts
+before neura-api has applied this migration still ingests and posts, and only
+loses ``pack_inputs`` for those runs. Postgres-only, like every migration in this
 tree. Downgrade drops the column.
 """
 

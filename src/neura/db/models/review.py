@@ -122,8 +122,6 @@ class NewReviewRun:
     prompt_versions: dict[str, str] | None = None
     trigger: ReviewTrigger | None = None
     ingested_by: str | None = None
-    pack_inputs: dict[str, Any] | None = None
-    """The context pack's ``inputs`` manifest block and the image pins (migration 093)."""
 
 
 @dataclass(frozen=True)

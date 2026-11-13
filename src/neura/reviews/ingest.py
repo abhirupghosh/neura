@@ -66,14 +66,8 @@ def prepare_ingest(
     attempt: int = 1,
     trigger: ReviewTrigger | None = None,
     ingested_by: str | None = None,
-    pack_inputs: Mapping[str, Any] | None = None,
 ) -> tuple[NewReviewRun, list[NewReviewFinding]]:
-    """Build the run insert and the finding upserts for one validated document.
-
-    ``pack_inputs`` is what the context pack used (``RunnerBridge`` reads it from the pack
-    manifest); it is stored beside the document, not in it, so ``review_sha256`` and the
-    idempotency check are unchanged.
-    """
+    """Build the run insert and the finding upserts for one validated document."""
     if attempt < 1:
         raise ValueError("attempt must be >= 1")
     review_sha256 = canonical_sha256(review)
@@ -107,6 +101,5 @@ def prepare_ingest(
         review_doc=doc,
         trigger=trigger,
         ingested_by=ingested_by,
-        pack_inputs=sanitize_pg_text(dict(pack_inputs)) if pack_inputs is not None else None,
     )
     return run, findings
