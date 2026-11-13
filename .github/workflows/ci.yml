@@ -400,6 +400,8 @@ jobs:
 
       - name: Build production image
         if: steps.build_inputs.outputs.build == 'true'
+        # NEURA_REVIEW_REPO_TOKEN also reads codebase-knowledge and review-corpus: the
+        # builder bakes the review packer's inputs (scripts/fetch-review-inputs.sh).
         env:
           GH_TOKEN: ${{ secrets.HARNESS_REPO_TOKEN }}
           NEURA_REVIEW_REPO_TOKEN: ${{ secrets.NEURA_REVIEW_REPO_TOKEN }}

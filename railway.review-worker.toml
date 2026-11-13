@@ -5,6 +5,11 @@
 # GITHUB_WEBHOOK_SECRET from neura-api, plus the private build credentials.
 # App signing credentials stay in Neura's encrypted database.
 #
+# The image bakes the review packer's inputs (scripts/fetch-review-inputs.sh):
+# NEURA_REVIEW_REPO_TOKEN (or GH_TOKEN) must also read codebase-knowledge and
+# review-corpus, or the build fails. A review whose inputs are missing fails with
+# status_reason pack_inputs_missing instead of posting.
+#
 # Session continuity requires a persistent volume. Mount it at the existing
 # entrypoint-managed /var/lib/neura/gitnexus path and set REVIEW_SESSION_DIR
 # to /var/lib/neura/gitnexus/review-sessions. The entrypoint fixes ownership

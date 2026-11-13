@@ -26,6 +26,11 @@ ENV GIT_TERMINAL_PROMPT=0 \
     GIT_CONFIG_KEY_2=credential.useHttpPath \
     GIT_CONFIG_VALUE_2=true
 
+# Review packer inputs: codebase-knowledge and the review-corpus taxonomy at pinned commits,
+# fetched with the same helper credentials. The runtime stage gets them through /app.
+COPY --chmod=755 scripts/fetch-review-inputs.sh /usr/local/bin/neura-fetch-review-inputs
+RUN neura-fetch-review-inputs /app/review-inputs
+
 # Install dependencies first (cached layer)
 COPY pyproject.toml uv.lock* ./
 RUN uv sync --no-dev --no-editable --no-install-project
@@ -71,6 +76,10 @@ RUN chmod +x /usr/local/bin/docker-entrypoint.sh
 # Use venv directly — avoids uv run re-sync at startup
 ENV PATH="/app/.venv/bin:$PATH"
 ENV PYTHONUNBUFFERED=1
+# Where the review worker's packer inputs live (scripts/fetch-review-inputs.sh). The taxonomy
+# variable is the one neura_review.schema.taxonomy reads, so every consumer finds it.
+ENV NEURA_REVIEW_INPUTS=/app/review-inputs \
+    NEURA_REVIEW_TAXONOMY=/app/review-inputs/review-corpus/taxonomy/taxonomy.json
 # Railway private networking can require IPv6 listeners in older environments.
 # Keep the default public-compatible bind, but allow deploys to opt into "::".
 ENV UVICORN_HOST=0.0.0.0
