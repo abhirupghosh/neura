@@ -31,7 +31,12 @@ from neura.reviews.limits import (
     shard_count,
 )
 from neura.reviews.reaction_status import review_reactions
-from neura.reviews.runner_bridge import RunnerBridge, sandbox_labels, usage_dict
+from neura.reviews.runner_bridge import (
+    PackInputsMissing,
+    RunnerBridge,
+    sandbox_labels,
+    usage_dict,
+)
 
 log = structlog.get_logger(__name__)
 
@@ -124,7 +129,12 @@ def build_poster(**deps: Any) -> Any:
 # --------------------------------------------------------------------- review
 
 
-async def _ingest(ctx: JobContext, document: dict[str, Any], trigger: str | None) -> str | None:
+async def _ingest(
+    ctx: JobContext,
+    document: dict[str, Any],
+    trigger: str | None,
+    pack_inputs: dict[str, Any] | None = None,
+) -> str | None:
     """Record ``review.json``; a new attempt number on a conflicting key. Returns the run id."""
     from neura.db.repositories.review_repo import ReviewRunConflictError
     from neura.reviews.ingest import prepare_ingest
@@ -140,6 +150,7 @@ async def _ingest(ctx: JobContext, document: dict[str, Any], trigger: str | None
             attempt=attempt,
             trigger=trigger,  # type: ignore[arg-type]
             ingested_by=f"worker:{ctx.worker_id}",
+            pack_inputs=pack_inputs,
         )
         try:
             result = await ctx.review_repo.ingest_run(run, findings, tenant_id=ctx.tenant_id)
@@ -234,23 +245,30 @@ async def _execute_review(
         if resume_session is None:
             session_brief = await _rollover_brief(ctx)
 
-    prepared = await ctx.runner.prepare_review(
-        job_id=job["id"],
-        repo=job["repo"],
-        pr_number=job["pr_number"],
-        base_sha=base_sha,
-        head_sha=job["head_sha"],
-        installation_id=ctx.installation_id,
-        mode=(run or {}).get("mode") or "full",
-        time_s=caps.time_s,
-        tokens=caps.tokens_in + caps.tokens_out,
-        **(
-            {"resume_session": resume_session, "resume_archive": resume_archive}
-            if resume_session
-            else {}
-        ),
-        **({"session_brief": session_brief} if session_brief else {}),
-    )
+    try:
+        prepared = await ctx.runner.prepare_review(
+            job_id=job["id"],
+            repo=job["repo"],
+            pr_number=job["pr_number"],
+            base_sha=base_sha,
+            head_sha=job["head_sha"],
+            installation_id=ctx.installation_id,
+            mode=(run or {}).get("mode") or "full",
+            time_s=caps.time_s,
+            tokens=caps.tokens_in + caps.tokens_out,
+            **(
+                {"resume_session": resume_session, "resume_archive": resume_archive}
+                if resume_session
+                else {}
+            ),
+            **({"session_brief": session_brief} if session_brief else {}),
+        )
+    except PackInputsMissing as exc:
+        # A review without its knowledge inputs is a different review; fail it visibly
+        # (run status_reason, job error) rather than post one built without them.
+        log.error("reviews.pack_inputs_missing", job_id=job["id"], error=str(exc))
+        await _fail_run(ctx, "failed", "pack_inputs_missing")
+        return JobResult("failed", "pack_inputs_missing", result={"detail": str(exc)[:500]})
     try:
         if resume_session is not None and not getattr(prepared, "resumed", True):
             # A new model/provider must start a new CLI session, seeded with the
@@ -278,6 +296,7 @@ async def _execute_review(
         ctx,
         getattr(result, "review", None) or {},
         (run or {}).get("trigger") or ("comment_command" if command else None),
+        getattr(prepared, "pack_inputs", None),
     )
     if new_run_id is None:
         await _fail_run(ctx, "failed", "ingest_failed")

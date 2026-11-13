@@ -288,6 +288,44 @@ async def test_runner_crash_fails_job_and_run() -> None:
 
 
 @pytest.mark.asyncio
+async def test_missing_pack_inputs_fail_the_run_visibly_and_review_nothing() -> None:
+    from neura.reviews.runner_bridge import PackInputsMissing
+
+    worker, jobs, poster, reviews, runner, _ = await _setup()
+    error = "error: required pack input not used: kb is absent at /app/review-inputs/x"
+
+    async def prepare_review(**kw):
+        raise PackInputsMissing(error)
+
+    runner.prepare_review = prepare_review
+    result = await worker.poll_once()
+    assert (result.status, result.reason) == ("failed", "pack_inputs_missing")
+    run = jobs.runs["run-1"]
+    assert (run["status"], run["status_reason"]) == ("failed", "pack_inputs_missing")
+    job = jobs.jobs[0]
+    assert job["error"] == {"reason": "pack_inputs_missing", "detail": error}
+    assert runner.labels == [] and reviews.ingested == []
+    assert not any(call[0] == "publish_review" for call in poster.calls)
+
+
+@pytest.mark.asyncio
+async def test_the_ingested_run_records_the_pack_inputs() -> None:
+    worker, _, _, reviews, runner, _ = await _setup()
+    pack_inputs = {"inputs": {"kb": {"state": "used"}}, "pins": {"codebase-knowledge": "c" * 40}}
+    real = runner.prepare_review
+
+    async def prepare_review(**kw):
+        prepared = await real(**kw)
+        prepared.pack_inputs = pack_inputs
+        return prepared
+
+    runner.prepare_review = prepare_review
+    result = await worker.poll_once()
+    assert result.status == "succeeded", result
+    assert reviews.ingested[0].pack_inputs == pack_inputs
+
+
+@pytest.mark.asyncio
 async def test_missing_handlers_skip_reply_and_recheck() -> None:
     jobs = FakeJobsRepo()
     await jobs.enqueue(
