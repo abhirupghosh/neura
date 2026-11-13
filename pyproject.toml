@@ -75,7 +75,9 @@ dev = [
 # GTM sales vertical pins the harness SDK to the cut tag v0.5.0.
 # Swap `tag` to bump the harness version; `uv lock` repins.
 axon-harness = { git = "https://github.com/abhirupghosh/neura-harness.git", tag = "v0.5.0", subdirectory = "packages/sdk" }
-neura-review = { git = "https://github.com/abhirupghosh/neura-review.git", rev = "17871f7d4fa714d1e7da2f0d355f79ca969fd3b0" }
+# neura-review PR #17 head (pack input provenance and `--require`). Repin to its merge commit
+# on main once #17 merges; the branch commit is not on main.
+neura-review = { git = "https://github.com/abhirupghosh/neura-review.git", rev = "2a703f66c262c3c97fc5727a5a3bbf3e9c86dbc8" }
 
 [build-system]
 requires = ["hatchling"]
