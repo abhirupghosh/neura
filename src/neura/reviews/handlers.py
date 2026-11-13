@@ -12,6 +12,7 @@ worker uses :class:`NullPoster`, which posts nothing and logs what it would do.
 
 from __future__ import annotations
 
+import contextlib
 import importlib
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field, replace
@@ -32,6 +33,7 @@ from neura.reviews.limits import (
 )
 from neura.reviews.reaction_status import review_reactions
 from neura.reviews.runner_bridge import (
+    PackFailedError,
     PackInputsMissingError,
     RunnerBridge,
     sandbox_labels,
@@ -129,11 +131,27 @@ def build_poster(**deps: Any) -> Any:
 # --------------------------------------------------------------------- review
 
 
+async def _record_pack_inputs(
+    ctx: JobContext, run_id: str, pack_inputs: Mapping[str, Any] | None
+) -> None:
+    """Store what the pack used; best effort, after the run is safely ingested.
+
+    The worker does not run Alembic, so it may start before neura-api has applied
+    migration 093. Writing ``pack_inputs`` separately keeps ingest working in that
+    window; the value is only lost for runs ingested before the column exists.
+    """
+    if pack_inputs is None:
+        return
+    try:
+        await ctx.review_repo.set_pack_inputs(run_id, pack_inputs, tenant_id=ctx.tenant_id)
+    except Exception:
+        log.warning("reviews.pack_inputs_record_failed", run_id=run_id, exc_info=True)
+
+
 async def _ingest(
     ctx: JobContext,
     document: dict[str, Any],
     trigger: str | None,
-    pack_inputs: dict[str, Any] | None = None,
 ) -> str | None:
     """Record ``review.json``; a new attempt number on a conflicting key. Returns the run id."""
     from neura.db.repositories.review_repo import ReviewRunConflictError
@@ -150,7 +168,6 @@ async def _ingest(
             attempt=attempt,
             trigger=trigger,  # type: ignore[arg-type]
             ingested_by=f"worker:{ctx.worker_id}",
-            pack_inputs=pack_inputs,
         )
         try:
             result = await ctx.review_repo.ingest_run(run, findings, tenant_id=ctx.tenant_id)
@@ -263,12 +280,17 @@ async def _execute_review(
             ),
             **({"session_brief": session_brief} if session_brief else {}),
         )
-    except PackInputsMissingError as exc:
+    except (PackInputsMissingError, PackFailedError) as exc:
         # A review without its knowledge inputs is a different review; fail it visibly
-        # (run status_reason, job error) rather than post one built without them.
-        log.error("reviews.pack_inputs_missing", job_id=job["id"], error=str(exc))
-        await _fail_run(ctx, "failed", "pack_inputs_missing")
-        return JobResult("failed", "pack_inputs_missing", result={"detail": str(exc)[:500]})
+        # (run status_reason, job error, a neutral check) rather than post one built
+        # without them. Other packer failures surface the packer's error line the same way.
+        reason = "pack_inputs_missing" if isinstance(exc, PackInputsMissingError) else "pack_failed"
+        log.error(f"reviews.{reason}", job_id=job["id"], error=str(exc))
+        await _fail_run(ctx, "failed", reason)
+        if run is not None and ctx.posting and ctx.settings.check_enabled:
+            with contextlib.suppress(Exception):
+                await ctx.poster.set_check(run["id"], "completed", "neutral")
+        return JobResult("failed", reason, result={"detail": str(exc)[:500]})
     try:
         if resume_session is not None and not getattr(prepared, "resumed", True):
             # A new model/provider must start a new CLI session, seeded with the
@@ -296,11 +318,11 @@ async def _execute_review(
         ctx,
         getattr(result, "review", None) or {},
         (run or {}).get("trigger") or ("comment_command" if command else None),
-        getattr(prepared, "pack_inputs", None),
     )
     if new_run_id is None:
         await _fail_run(ctx, "failed", "ingest_failed")
         return JobResult("failed", "ingest_failed", usage=usage)
+    await _record_pack_inputs(ctx, new_run_id, getattr(prepared, "pack_inputs", None))
 
     session = getattr(result, "session", None)
     if session is not None and ctx.sessions is not None:

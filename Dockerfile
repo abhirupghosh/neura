@@ -12,8 +12,10 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 # GH_TOKEN retains harness access. A separately scoped reviewer token can be provided
-# without widening that token's permissions. These ARGs are Railway's compatibility
-# path; CI uses ephemeral mounts instead of putting tokens in build args.
+# without widening that token's permissions; when set, it must read neura-review,
+# codebase-knowledge and review-corpus (scripts/fetch-review-inputs.sh). These ARGs are
+# Railway's compatibility path; CI uses ephemeral mounts instead of putting tokens in
+# build args.
 ARG GH_TOKEN=""
 ARG NEURA_REVIEW_REPO_TOKEN=""
 COPY --chmod=755 scripts/git-credential-build.sh /usr/local/bin/neura-build-credentials
