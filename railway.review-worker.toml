@@ -9,6 +9,16 @@
 # entrypoint-managed /var/lib/neura/gitnexus path and set REVIEW_SESSION_DIR
 # to /var/lib/neura/gitnexus/review-sessions. The entrypoint fixes ownership
 # before running the consumer as the non-root neura user.
+#
+# Staging ensemble (neura-review LIVE-CONTRACT A4, neura.reviews.staging): on by default.
+# Deploy the A4 launcher first. Knobs, all optional:
+#   REVIEW_STAGING_ENSEMBLE=off          kill switch (every PR gets today's review)
+#   REVIEW_ENSEMBLE_BASES=staging        comma-separated base branches that get the policy
+#   REVIEW_STAGING_DAILY_TOKENS=300000000  rolling 24 h ensemble token budget, then fallback
+#   REVIEW_STAGING_TOKENS_ESTIMATE=12000000  reserved per running ensemble
+#   REVIEW_STAGING_MAX_CONCURRENT=2      ensembles at once; more are deferred
+#   REVIEW_STAGING_DEFER_S=120 / REVIEW_STAGING_MAX_WAIT_S=3600  deferral step and cap
+#   REVIEW_LAUNCHER_QUEUE_GRACE_S=1800 / REVIEW_LAUNCHER_RUN_GRACE_S=900  bridge waits
 [build]
 builder = "DOCKERFILE"
 dockerfilePath = "Dockerfile"

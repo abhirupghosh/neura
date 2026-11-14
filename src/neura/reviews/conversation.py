@@ -385,6 +385,11 @@ async def handle(ctx: Any) -> Any:  # ctx: neura.reviews.handlers.JobContext
     archive_bytes = await ctx.sessions.load(session) if session is not None else None
     over_context = bool(session) and _needs_rollover(ctx.sessions, session)
     time_s, tokens, max_turns = _reply_caps()
+    from neura.reviews.staging import reply_pin
+
+    # A PR that had the staging ensemble (A4) keeps its pinned reviewer, so the reply continues
+    # the ensemble's codex session instead of rolling over to today's authorship choice.
+    pin = await reply_pin(ctx)
 
     prepared = await ctx.runner.prepare_review(
         job_id=str(job["id"]),
@@ -396,6 +401,7 @@ async def handle(ctx: Any) -> Any:  # ctx: neura.reviews.handlers.JobContext
         mode="incremental",
         time_s=time_s,
         tokens=tokens,
+        **({"reviewer_pin": pin} if pin is not None else {}),
     )
     try:
         turn, resuming = _build_turn(

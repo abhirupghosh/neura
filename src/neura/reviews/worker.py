@@ -151,6 +151,9 @@ class ReviewWorker:
                 await beat
         if lost.is_set():
             bound.warning("reviews.worker_lease_lost")
+        if result.status == "deferred" and await self._defer(job, result):
+            bound.info("reviews.worker_job_deferred", reason=result.reason)
+            return result
         await self._finish(job, result)
         bound.info(
             "reviews.worker_job_done",
@@ -160,15 +163,36 @@ class ReviewWorker:
         )
         return result
 
+    async def _defer(self, job: dict[str, Any], result: JobResult) -> bool:
+        """Back to ``pending`` for ``result.result["defer_s"]``; False ends the job instead."""
+        defer = getattr(self.jobs_repo, "defer", None)
+        if not callable(defer):
+            return False
+        seconds = int((result.result or {}).get("defer_s") or 120)
+        try:
+            return bool(
+                await defer(
+                    job["id"],
+                    self.worker_id,
+                    seconds=seconds,
+                    reason=result.reason or "deferred",
+                    tenant_id=self.tenant_id,
+                )
+            )
+        except Exception:
+            log.warning("reviews.worker_defer_failed", job_id=job["id"], exc_info=True)
+            return False
+
     async def _finish(self, job: dict[str, Any], result: JobResult) -> None:
         error = None
+        status = "skipped" if result.status == "deferred" else result.status
         if result.status == "failed":
             error = {"reason": result.reason, **dict(result.result or {})}
         try:
             await self.jobs_repo.finish(
                 job["id"],
                 self.worker_id,
-                result.status,
+                status,
                 reason=result.reason,
                 usage=result.usage,
                 actions=result.actions,

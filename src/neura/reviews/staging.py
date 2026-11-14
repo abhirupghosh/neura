@@ -1,0 +1,356 @@
+"""Staging ensemble rollout: when a review runs the A4 policy, and how its result is posted.
+
+Owner decisions of 2026-11-14 (neura-review LIVE-CONTRACT amendment A4):
+
+1. **Once per PR.** The ensemble runs for the first review of a PR whose base branch is a
+   policy base (``staging``): no earlier review of the PR produced a run and none started an
+   ensemble. Every later review and every reply of that PR is today's review, with the
+   policy's reviewer pinned (codex, ``gpt-6.1-sol``, ``high``) so the CLI session continues.
+2. **Daily token budget** (``REVIEW_STAGING_DAILY_TOKENS``, rolling 24 h, all tokens the runs
+   report, cache reads included). A start that would exceed it, counting each running ensemble
+   at ``REVIEW_STAGING_TOKENS_ESTIMATE``, falls back to today's review and logs
+   ``reviews.staging_budget_spent``.
+3. **Concurrency** (``REVIEW_STAGING_MAX_CONCURRENT``). An eligible review over the limit is
+   deferred (back to ``pending`` for ``REVIEW_STAGING_DEFER_S``, no attempt spent) instead of
+   holding a worker slot. After ``REVIEW_STAGING_MAX_WAIT_S`` of deferral it falls back to
+   today's review.
+4. **A push while the ensemble runs.** The ensemble finishes; its run is ingested and
+   **held** (``post_error.reason = held_for_newer_head``, nothing posted) when a live review job
+   exists for a newer head. That review is today's incremental review, packed on the smaller
+   diff from the held head to the new head (the ensemble's session resumes). When it finishes,
+   :func:`combine` carries the held findings forward (``neura.reviews.combine``: dropped where the
+   newer push changed their code or the newer review restated them, re-anchored otherwise),
+   ingests one combined run at the newest head and posts only that. A follow-up that itself
+   goes stale is held too, so the chain always ends with one post on the newest head. If the
+   follow-up fails or is skipped and no newer review is queued, the held runs are posted as
+   they are (:func:`release_orphans`), which is today's behavior.
+
+The ensemble's start is recorded in the job's ``result`` (``review_policy``) before it runs, so
+the rules above survive a worker restart and see running ensembles.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import structlog
+
+from neura.reviews import review_policy
+from neura.reviews.review_policy import ReviewerPin
+
+log = structlog.get_logger(__name__)
+
+HELD = "held_for_newer_head"
+COMBINED = "combined_into"
+POLICY_RESULT_KEY = "review_policy"
+
+
+def _env_int(env: Mapping[str, str], name: str, default: int) -> int:
+    raw = env.get(name)
+    try:
+        value = int(raw) if raw is not None and raw.strip() else default
+    except ValueError:
+        return default
+    return value if value > 0 else default
+
+
+@dataclass(frozen=True)
+class StagingSettings:
+    daily_tokens: int = 300_000_000
+    """About 26 ensembles a day at the holdout mean (11.56M): the p90 day of staging PRs."""
+    tokens_estimate: int = 12_000_000
+    """Reserved per running ensemble (holdout mean 11.56M, rounded up)."""
+    max_concurrent: int = 2
+    """At most 2 ensembles at once: 4 Codex sessions (2 per ensemble)."""
+    defer_s: int = 120
+    max_wait_s: int = 3600
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str] | None = None) -> StagingSettings:
+        env = os.environ if env is None else env
+        d = cls()
+        return cls(
+            daily_tokens=_env_int(env, "REVIEW_STAGING_DAILY_TOKENS", d.daily_tokens),
+            tokens_estimate=_env_int(env, "REVIEW_STAGING_TOKENS_ESTIMATE", d.tokens_estimate),
+            max_concurrent=_env_int(env, "REVIEW_STAGING_MAX_CONCURRENT", d.max_concurrent),
+            defer_s=_env_int(env, "REVIEW_STAGING_DEFER_S", d.defer_s),
+            max_wait_s=_env_int(env, "REVIEW_STAGING_MAX_WAIT_S", d.max_wait_s),
+        )
+
+
+@dataclass(frozen=True)
+class Plan:
+    """What one review job runs: the ensemble ``policy``, only a reviewer ``pin``, or today's."""
+
+    policy: Any = None
+    pin: ReviewerPin | None = None
+    defer: str | None = None
+    defer_s: int = 0
+    note: Mapping[str, Any] = field(default_factory=dict)
+
+    def record(self) -> dict[str, Any]:
+        out: dict[str, Any] = dict(self.note)
+        if self.policy is not None:
+            out[POLICY_RESULT_KEY] = str(self.policy.id)
+        if self.pin is not None:
+            out["reviewer_pin"] = self.pin.record()
+        return out
+
+
+# One worker process runs every slot; this keeps the load check and the start record atomic
+# between its slots. A second worker replica would need a database lock here.
+_START_LOCK = asyncio.Lock()
+
+
+def _job_id(ctx: Any) -> str:
+    return str(ctx.job["id"])
+
+
+def _age_s(job: Mapping[str, Any], now: datetime) -> float:
+    created = job.get("created_at")
+    if isinstance(created, datetime):
+        created = created if created.tzinfo else created.replace(tzinfo=UTC)
+        return (now - created).total_seconds()
+    return 0.0
+
+
+async def plan_review(ctx: Any, settings: StagingSettings | None = None) -> Plan:
+    """Decide the policy for one review job (see the module docstring)."""
+    jobs = ctx.jobs_repo
+    if not review_policy.enabled() or not hasattr(jobs, "ensemble_history"):
+        return Plan()
+    job = ctx.job
+    repo, pr = job["repo"], job["pr_number"]
+    history = await jobs.ensemble_history(
+        repo, pr, exclude_job=_job_id(ctx), tenant_id=ctx.tenant_id
+    )
+    own = (job.get("result") or {}).get(POLICY_RESULT_KEY)
+    if history["ensembles"] and not own:
+        pin = review_policy.reviewer_pin(review_policy.default_policy())
+        return Plan(pin=pin, note={"staging": "pinned_after_ensemble"})
+    if history["reviewed"] and not own:
+        return Plan()
+    lookup = getattr(ctx.runner, "pr_base_ref", None)
+    if ctx.installation_id is None or not callable(lookup):
+        return Plan()
+    base_ref = await lookup(ctx.installation_id, repo, pr)
+    policy = review_policy.policy_for_base_ref(base_ref)
+    if policy is None:
+        return Plan()
+    pin = review_policy.reviewer_pin(policy)
+    note: dict[str, Any] = {"base_ref": base_ref, "policy": review_policy.policy_record(policy)}
+    if own:
+        # A retried attempt of an ensemble that already started: same decision, no new budget.
+        return Plan(policy=policy, pin=pin, note={**note, "staging": "ensemble_retry"})
+    settings = settings or StagingSettings.from_env()
+    async with _START_LOCK:
+        load = await jobs.ensemble_load(
+            ctx.now - timedelta(days=1), exclude_job=_job_id(ctx), tenant_id=ctx.tenant_id
+        )
+        committed = load["tokens"] + (load["inflight"] + 1) * settings.tokens_estimate
+        if committed > settings.daily_tokens:
+            log.warning(
+                "reviews.staging_budget_spent",
+                repo=repo,
+                pr=pr,
+                spent=load["tokens"],
+                inflight=load["inflight"],
+                budget=settings.daily_tokens,
+            )
+            return Plan(note={**note, "staging": "daily_budget_spent"})
+        if load["inflight"] >= settings.max_concurrent:
+            if _age_s(job, ctx.now) < settings.max_wait_s:
+                log.info("reviews.staging_deferred", repo=repo, pr=pr, inflight=load["inflight"])
+                return Plan(defer="staging_concurrency", defer_s=settings.defer_s, note=note)
+            log.warning("reviews.staging_wait_exceeded", repo=repo, pr=pr)
+            return Plan(note={**note, "staging": "concurrency_wait_exceeded"})
+        record = {
+            POLICY_RESULT_KEY: str(policy.id),
+            "base_ref": base_ref,
+            "staging_started_at": ctx.now.isoformat(),
+        }
+        if not await jobs.annotate_result(
+            _job_id(ctx), ctx.worker_id, record, tenant_id=ctx.tenant_id
+        ):
+            return Plan()  # the job is no longer ours
+    log.info("reviews.staging_ensemble", repo=repo, pr=pr, policy=str(policy.id))
+    return Plan(policy=policy, pin=pin, note={**note, "staging": "ensemble"})
+
+
+async def reply_pin(ctx: Any) -> ReviewerPin | None:
+    """The reviewer pin a reply keeps: the policy's, when this PR had an ensemble review."""
+    jobs = ctx.jobs_repo
+    if not review_policy.enabled() or not hasattr(jobs, "ensemble_history"):
+        return None
+    history = await jobs.ensemble_history(
+        ctx.job["repo"], ctx.job["pr_number"], tenant_id=ctx.tenant_id
+    )
+    if not history["ensembles"]:
+        return None
+    return review_policy.reviewer_pin(review_policy.default_policy())
+
+
+# ------------------------------------------------------------------ hold and combine
+
+
+async def held_runs(ctx: Any) -> list[dict[str, Any]]:
+    jobs = ctx.jobs_repo
+    if not hasattr(jobs, "held_runs"):
+        return []
+    return await jobs.held_runs(ctx.job["repo"], ctx.job["pr_number"], tenant_id=ctx.tenant_id)
+
+
+async def newer_head(ctx: Any) -> str | None:
+    jobs = ctx.jobs_repo
+    if not hasattr(jobs, "newer_live_review"):
+        return None
+    job = ctx.job
+    return await jobs.newer_live_review(
+        job["repo"], job["pr_number"], job["head_sha"], job_id=_job_id(ctx), tenant_id=ctx.tenant_id
+    )
+
+
+async def hold(ctx: Any, run_id: str, newer: str, *, policy: Any = None) -> None:
+    """Keep ``run_id`` unposted until the review of ``newer`` combines it."""
+    await ctx.jobs_repo.set_run_post_error(
+        run_id,
+        {
+            "reason": HELD,
+            "newer_head": newer,
+            **({"policy": str(policy.id)} if policy is not None else {}),
+        },
+        tenant_id=ctx.tenant_id,
+    )
+    log.info("reviews.review_held", run_id=run_id, newer_head=newer)
+    if ctx.posting and ctx.settings.check_enabled:
+        set_check = getattr(ctx.poster, "set_check", None)
+        if callable(set_check):
+            try:
+                await set_check(run_id, "completed", "neutral")
+            except Exception:
+                log.warning("reviews.held_check_failed", run_id=run_id, exc_info=True)
+
+
+@dataclass(frozen=True)
+class Combination:
+    run_id: str | None
+    carried: int = 0
+    dropped: list[dict[str, str]] = field(default_factory=list)
+    released: list[str] = field(default_factory=list)
+    """Held runs that could not be diffed (their head is gone) and were posted as they are."""
+
+
+def _carry_sync(
+    mirror: Path,
+    rows: Sequence[Mapping[str, Any]],
+    docs: Sequence[Mapping[str, Any]],
+    newest: Mapping[str, Any],
+    head: str,
+    base: str | None,
+) -> tuple[list[Any], list[str]]:
+    from neura.reviews.combine import HeldPart, carry_forward, git_delta, git_reader
+
+    read = git_reader(mirror, head)
+    parts: list[Any] = []
+    undiffable: list[str] = []
+    for row, doc in zip(rows, docs, strict=True):
+        try:
+            delta = git_delta(mirror, str(row["head_sha"]), head)
+        except Exception:
+            undiffable.append(str(row["id"]))
+            continue
+        report = carry_forward(
+            doc.get("findings") or [],
+            delta,
+            read,
+            newer=newest.get("findings") or [],
+            same_base=(row.get("base_sha") or base) == base,
+        )
+        parts.append(HeldPart(run_id=str(row["id"]), doc=doc, report=report))
+    return parts, undiffable
+
+
+async def combine(
+    ctx: Any,
+    prepared: Any,
+    new_run_id: str,
+    newest: Mapping[str, Any],
+    held: Sequence[Mapping[str, Any]],
+    *,
+    ingest: Any,
+    trigger: str | None,
+) -> Combination:
+    """Ingest one combined run at this head from ``newest`` and the ``held`` runs."""
+    from neura.reviews.combine import combined_document
+
+    job = getattr(prepared, "job", None)
+    mirror = getattr(job, "mirror", None)
+    if mirror is None:
+        return Combination(run_id=None)
+    docs = []
+    rows = []
+    for row in held:
+        doc = await ctx.review_repo.get_review_doc(str(row["id"]), tenant_id=ctx.tenant_id)
+        if doc:
+            rows.append(row)
+            docs.append(doc)
+    head = ctx.job["head_sha"]
+    parts, undiffable = await asyncio.to_thread(
+        _carry_sync, Path(mirror), rows, docs, newest, head, newest.get("base_sha")
+    )
+    released = []
+    for rid in undiffable:
+        await _publish_standalone(ctx, rid)
+        released.append(rid)
+    if not parts:
+        return Combination(run_id=None, released=released)
+    combined = combined_document(newest, parts, run_id=f"{newest['run_id']}.combined")
+    combined_id = await ingest(ctx, combined, trigger)
+    if combined_id is None:
+        return Combination(run_id=None, released=released)
+    for rid in [*(p.run_id for p in parts), new_run_id]:
+        await ctx.jobs_repo.set_run_post_error(
+            rid, {"reason": COMBINED, "run_id": combined_id}, tenant_id=ctx.tenant_id
+        )
+    dropped = [d for p in parts for d in p.report.dropped]
+    carried = sum(len(p.report.kept) for p in parts)
+    log.info(
+        "reviews.review_combined",
+        run_id=combined_id,
+        held=[p.run_id for p in parts],
+        carried=carried,
+        dropped=len(dropped),
+    )
+    return Combination(run_id=combined_id, carried=carried, dropped=dropped, released=released)
+
+
+async def _publish_standalone(ctx: Any, run_id: str) -> None:
+    if ctx.posting:
+        await ctx.poster.publish_review(run_id)
+    else:
+        await ctx.jobs_repo.set_run_post_error(
+            run_id, {"reason": "posting_disabled"}, tenant_id=ctx.tenant_id
+        )
+
+
+async def release_orphans(ctx: Any) -> list[str]:
+    """Post held runs as they are when no review of a newer head is left to combine them."""
+    try:
+        held = await held_runs(ctx)
+        if not held or await newer_head(ctx):
+            return []
+        released = []
+        for row in held:
+            await _publish_standalone(ctx, str(row["id"]))
+            released.append(str(row["id"]))
+        log.warning("reviews.held_released", job_id=_job_id(ctx), runs=released)
+        return released
+    except Exception:
+        log.warning("reviews.held_release_failed", job_id=_job_id(ctx), exc_info=True)
+        return []

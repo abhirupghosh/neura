@@ -21,6 +21,7 @@ class FakeJobsRepo:
         self.post_errors: dict[str, Any] = {}
         self.reviewed_heads: set[str] = set()
         self.calls: list[tuple[str, Any]] = []
+        self.extra_ensemble_tokens = 0
 
     async def get_settings(self, repo, *, tenant_id="platform"):
         return self.settings.get(repo.lower(), ReviewRepoSettings.defaults(repo))
@@ -181,8 +182,79 @@ class FakeJobsRepo:
         tenant_id="",
     ):
         j = self._job(job_id)
-        j.update(status=status, status_reason=reason, usage=usage, result=result, error=error)
+        merged = j.get("result") if result is None else {**(j.get("result") or {}), **result}
+        j.update(status=status, status_reason=reason, usage=usage, result=merged, error=error)
         return j
+
+    # staging rollout (LIVE-CONTRACT A4)
+    async def annotate_result(self, job_id, worker_id, patch, *, tenant_id=""):
+        j = self._job(job_id)
+        if j["status"] not in ("claimed", "running"):
+            return False
+        j["result"] = {**(j.get("result") or {}), **dict(patch)}
+        return True
+
+    async def defer(self, job_id, worker_id, *, seconds, reason, tenant_id=""):
+        j = self._job(job_id)
+        if j["status"] not in ("claimed", "running"):
+            return False
+        j.update(status="pending", status_reason=reason, deferred_s=seconds)
+        j["attempts"] = max(j["attempts"] - 1, 0)
+        return True
+
+    async def ensemble_history(self, repo, pr_number, *, exclude_job=None, tenant_id=""):
+        mine = [
+            j
+            for j in self.jobs
+            if (j["repo"], j["pr_number"], j["kind"]) == (repo, pr_number, "review")
+            and j["id"] != exclude_job
+        ]
+        return {
+            "ensembles": sum(1 for j in mine if "review_policy" in (j.get("result") or {})),
+            "reviewed": sum(
+                1
+                for j in mine
+                if j["status"] == "succeeded" and "run_id" in (j.get("result") or {})
+            ),
+        }
+
+    async def ensemble_load(self, since, *, exclude_job=None, tenant_id=""):
+        tokens = inflight = 0
+        for j in self.jobs:
+            if j["id"] == exclude_job or "review_policy" not in (j.get("result") or {}):
+                continue
+            if j["status"] in ("claimed", "running"):
+                inflight += 1
+            else:
+                u = j.get("usage") or {}
+                tokens += sum(
+                    int(u.get(k) or 0) for k in ("tokens_in", "tokens_out", "cache_read_tokens")
+                )
+        return {"tokens": tokens + self.extra_ensemble_tokens, "inflight": inflight}
+
+    async def newer_live_review(self, repo, pr_number, head_sha, *, job_id=None, tenant_id=""):
+        seen_me = job_id is None
+        newest = None
+        for j in self.jobs:
+            if j["id"] == job_id:
+                seen_me = True
+                continue
+            if (
+                seen_me
+                and (j["repo"], j["pr_number"], j["kind"]) == (repo, pr_number, "review")
+                and j["status"] in LIVE_JOB_STATUSES
+                and j["head_sha"] != head_sha
+            ):
+                newest = j["head_sha"]
+        return newest
+
+    async def held_runs(self, repo, pr_number, *, tenant_id=""):
+        return [
+            {"id": rid, **{k: r.get(k) for k in ("head_sha", "base_sha", "status")}}
+            for rid, r in self.runs.items()
+            if (self.post_errors.get(rid) or {}).get("reason") == "held_for_newer_head"
+            and not r.get("posted_at")
+        ]
 
     def _job(self, job_id):
         return next(j for j in self.jobs if j["id"] == job_id)

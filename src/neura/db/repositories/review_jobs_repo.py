@@ -275,11 +275,17 @@ class ReviewJobsRepository(BaseRepository):
         error: Any = None,
         tenant_id: str = DEFAULT_TENANT_ID,
     ) -> dict[str, Any] | None:
-        """Close a job we hold. None when it was taken away (e.g. cancelled meanwhile)."""
+        """Close a job we hold. None when it was taken away (e.g. cancelled meanwhile).
+
+        ``result`` is merged into what :meth:`annotate_result` recorded, not replaced.
+        """
         async with self._scoped(tenant_id) as conn:
             row = await conn.fetchrow(
                 "UPDATE review_jobs SET status = $3, status_reason = $4, usage = $5::jsonb, "
-                "actions = $6::jsonb, result = $7::jsonb, error = $8::jsonb, "
+                "actions = $6::jsonb, "
+                # Merge: a start record (``annotate_result``) outlives the job's last word.
+                "result = CASE WHEN $7::jsonb IS NULL THEN result "
+                "ELSE COALESCE(result, '{}'::jsonb) || $7::jsonb END, error = $8::jsonb, "
                 "lease_expires_at = NULL, updated_at = now() "
                 "WHERE id = $1 AND claimed_by = $2 AND status IN ('claimed', 'running') "
                 "RETURNING *",
@@ -293,6 +299,140 @@ class ReviewJobsRepository(BaseRepository):
                 _json(error),
             )
         return decode_row(row, _JOB_JSON) if row else None
+
+    async def annotate_result(
+        self,
+        job_id: str,
+        worker_id: str,
+        patch: Mapping[str, Any],
+        *,
+        tenant_id: str = DEFAULT_TENANT_ID,
+    ) -> bool:
+        """Merge ``patch`` into the result of a job we still hold (before ``finish``).
+
+        The staging ensemble records its policy here when it starts, so the once-per-PR rule,
+        the daily token budget and the concurrency limit see it while it runs and after a
+        worker restart.
+        """
+        async with self._scoped(tenant_id) as conn:
+            row = await conn.fetchrow(
+                "UPDATE review_jobs SET result = COALESCE(result, '{}'::jsonb) || $3::jsonb, "
+                "updated_at = now() WHERE id = $1 AND claimed_by = $2 "
+                "AND status IN ('claimed', 'running') RETURNING id",
+                job_id,
+                worker_id,
+                _json(dict(patch)),
+            )
+        return row is not None
+
+    async def defer(
+        self,
+        job_id: str,
+        worker_id: str,
+        *,
+        seconds: int,
+        reason: str,
+        tenant_id: str = DEFAULT_TENANT_ID,
+    ) -> bool:
+        """Give a held job back to ``pending`` for ``seconds`` without spending an attempt."""
+        async with self._scoped(tenant_id) as conn:
+            row = await conn.fetchrow(
+                "UPDATE review_jobs SET status = 'pending', status_reason = $4, "
+                "not_before = now() + make_interval(secs => $3), "
+                "attempts = GREATEST(attempts - 1, 0), claimed_by = NULL, "
+                "lease_expires_at = NULL, updated_at = now() "
+                "WHERE id = $1 AND claimed_by = $2 AND status IN ('claimed', 'running') "
+                "RETURNING id",
+                job_id,
+                worker_id,
+                float(seconds),
+                reason[:200],
+            )
+        return row is not None
+
+    async def ensemble_history(
+        self,
+        repo: str,
+        pr_number: int,
+        *,
+        exclude_job: str | None = None,
+        tenant_id: str = DEFAULT_TENANT_ID,
+    ) -> dict[str, int]:
+        """Earlier review jobs of a PR: ``ensembles`` started, ``reviewed`` that produced a run."""
+        async with self._scoped(tenant_id) as conn:
+            row = await conn.fetchrow(
+                "SELECT count(*) FILTER (WHERE result ? 'review_policy') AS ensembles, "
+                "count(*) FILTER (WHERE status = 'succeeded' AND result ? 'run_id') AS reviewed "
+                "FROM review_jobs WHERE repo = $1 AND pr_number = $2 AND kind = 'review' "
+                "AND ($3::uuid IS NULL OR id <> $3)",
+                repo.lower(),
+                pr_number,
+                exclude_job,
+            )
+        return {"ensembles": int(row["ensembles"] or 0), "reviewed": int(row["reviewed"] or 0)}
+
+    async def ensemble_load(
+        self,
+        since: datetime,
+        *,
+        exclude_job: str | None = None,
+        tenant_id: str = DEFAULT_TENANT_ID,
+    ) -> dict[str, int]:
+        """Ensemble token spend since ``since`` (finished jobs) and ensembles running now.
+
+        Tokens are everything the runs reported: uncached input and cache writes
+        (``tokens_in``), output and cache reads.
+        """
+        async with self._scoped(tenant_id) as conn:
+            row = await conn.fetchrow(
+                "SELECT COALESCE(sum(COALESCE((usage->>'tokens_in')::bigint, 0) "
+                "+ COALESCE((usage->>'tokens_out')::bigint, 0) "
+                "+ COALESCE((usage->>'cache_read_tokens')::bigint, 0)) "
+                "FILTER (WHERE status NOT IN ('claimed', 'running') AND updated_at >= $1), 0) "
+                "AS tokens, count(*) FILTER (WHERE status IN ('claimed', 'running')) AS inflight "
+                "FROM review_jobs WHERE kind = 'review' AND result ? 'review_policy' "
+                "AND ($2::uuid IS NULL OR id <> $2)",
+                since,
+                exclude_job,
+            )
+        return {"tokens": int(row["tokens"] or 0), "inflight": int(row["inflight"] or 0)}
+
+    async def newer_live_review(
+        self,
+        repo: str,
+        pr_number: int,
+        head_sha: str,
+        *,
+        job_id: str | None = None,
+        tenant_id: str = DEFAULT_TENANT_ID,
+    ) -> str | None:
+        """The head of a live review job for another, newer head of this PR, or None."""
+        async with self._scoped(tenant_id) as conn:
+            return await conn.fetchval(
+                "SELECT head_sha FROM review_jobs j WHERE repo = $1 AND pr_number = $2 "
+                f"AND kind = 'review' AND status IN ({_LIVE}) AND head_sha <> $3 "
+                "AND ($4::uuid IS NULL OR (id <> $4 AND created_at >= "
+                "(SELECT created_at FROM review_jobs WHERE id = $4))) "
+                "ORDER BY created_at DESC LIMIT 1",
+                repo.lower(),
+                pr_number,
+                head_sha,
+                job_id,
+            )
+
+    async def held_runs(
+        self, repo: str, pr_number: int, *, tenant_id: str = DEFAULT_TENANT_ID
+    ) -> list[dict[str, Any]]:
+        """Runs whose results wait for a newer head's review (oldest first)."""
+        async with self._scoped(tenant_id) as conn:
+            rows = await conn.fetch(
+                "SELECT id, head_sha, base_sha, status, created_at FROM review_runs "
+                "WHERE repo = $1 AND pr_number = $2 AND posted_at IS NULL "
+                "AND post_error->>'reason' = 'held_for_newer_head' ORDER BY created_at",
+                repo.lower(),
+                pr_number,
+            )
+        return [decode_row(r) for r in rows]
 
     async def requeue_expired(self, *, tenant_id: str = DEFAULT_TENANT_ID) -> dict[str, int]:
         """Expired leases go back to pending, or fail when attempts are exhausted."""

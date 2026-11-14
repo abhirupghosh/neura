@@ -10,6 +10,12 @@ A review the runner splits into parallel shard runs (neura-review LIVE-CONTRACT
 amendment A3) reports usage summed over its shards; :func:`shard_count` reads the
 count from the run's sandbox evidence and :func:`scaled_for_shards` multiplies the
 token and turn caps by it, never more than :data:`MAX_SHARDS` times.
+
+An ensemble review (amendment A4) sums usage over every generation pass and gate batch;
+:func:`ensemble_runs` reads ``sandbox["ensemble"]["cost"]["cli_runs"]`` and
+:func:`run_count` takes the larger of the two counts, clamped to :data:`MAX_ENSEMBLE_RUNS`.
+:func:`primary_context_tokens` is the archived session's own context (pass 0), which session
+rollover compares, rather than the sum over every run.
 """
 
 from __future__ import annotations
@@ -47,6 +53,8 @@ SESSION_MAX_CONTEXT = 160_000
 LOOP_GUARD_BOT_REPLIES = 3
 # neura-review ``router.shards.ShardPolicy.max_shards``: the most CLI runs one job makes.
 MAX_SHARDS = 4
+# LIVE-CONTRACT A4: the most CLI runs (passes plus gate batches) of any ensemble Neura accepts.
+MAX_ENSEMBLE_RUNS = 12
 
 
 def _env_int(env: Mapping[str, str], name: str, default: int) -> int:
@@ -152,6 +160,52 @@ def scaled_for_shards(caps: JobCaps, shards: int) -> JobCaps:
     return replace(
         caps, tokens_in=caps.tokens_in * n, tokens_out=caps.tokens_out * n, turns=caps.turns * n
     )
+
+
+def ensemble_runs(sandbox: Any) -> int | None:
+    """CLI runs an ensemble review made, from ``sandbox["ensemble"]["cost"]["cli_runs"]``.
+
+    None when the run was not an ensemble. An ensemble report without ``cost`` (a job that
+    failed before or while the ensemble ran) counts as one run, as A4 says.
+    """
+    report = sandbox.get("ensemble") if isinstance(sandbox, Mapping) else None
+    if not isinstance(report, Mapping):
+        return None
+    cost = report.get("cost")
+    runs = _positive_int(cost.get("cli_runs")) if isinstance(cost, Mapping) else None
+    return min(runs or 1, MAX_ENSEMBLE_RUNS)
+
+
+def run_count(sandbox: Any) -> int:
+    """How many CLI runs a review's usage sums over: shards (A3) or ensemble runs (A4)."""
+    return max(shard_count(sandbox), ensemble_runs(sandbox) or 1)
+
+
+def scaled_for_runs(caps: JobCaps, runs: int) -> JobCaps:
+    """``caps`` with ``tokens_in``, ``tokens_out`` and ``turns`` times ``runs`` (1..12)."""
+    n = max(1, min(runs, MAX_ENSEMBLE_RUNS))
+    if n == 1:
+        return caps
+    return replace(
+        caps, tokens_in=caps.tokens_in * n, tokens_out=caps.tokens_out * n, turns=caps.turns * n
+    )
+
+
+def primary_context_tokens(sandbox: Any) -> int | None:
+    """Pass 0's context tokens (uncached input plus cache writes) for session rollover.
+
+    None when the run was not an ensemble or pass 0 left no usage; the caller then keeps the
+    summed ``tokens_in``.
+    """
+    report = sandbox.get("ensemble") if isinstance(sandbox, Mapping) else None
+    cost = report.get("cost") if isinstance(report, Mapping) else None
+    primary = cost.get("primary") if isinstance(cost, Mapping) else None
+    if not isinstance(primary, Mapping):
+        return None
+    inp, cache_w = primary.get("input_tokens"), primary.get("cache_write_tokens")
+    if not isinstance(inp, int) and not isinstance(cache_w, int):
+        return None
+    return (inp if isinstance(inp, int) else 0) + (cache_w if isinstance(cache_w, int) else 0)
 
 
 def posting_allowed(settings: ReviewRepoSettings, env: Mapping[str, str] | None = None) -> bool:
