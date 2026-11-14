@@ -397,11 +397,14 @@ async def _run_and_publish(
             log.warning("reviews.combine_failed", job_id=job["id"], exc_info=True)
             combo = staging.Combination(run_id=None)
         if combo.run_id is not None:
-            posted_run = combo.run_id
+            # Post first, mark after: a failure in between leaves the held runs held.
+            await staging.publish_run(ctx, combo.run_id)
+            await staging.mark_combined(ctx, [*combo.combined_from, new_run_id], combo.run_id)
+            posted_run = None
             extra.update(
                 staging_post=staging.POST_COMBINED,
                 combined_run_id=combo.run_id,
-                combined_from=[str(h["id"]) for h in held],
+                combined_from=combo.combined_from,
                 carried=combo.carried,
                 dropped=combo.dropped,
             )

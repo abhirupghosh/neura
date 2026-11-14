@@ -225,7 +225,7 @@ class FakeJobsRepo:
                 continue
             if j["status"] in ("claimed", "running"):
                 inflight += 1
-            elif not (j.get("usage") or {}).get("tokens_in"):
+            elif (j.get("usage") or {}).get("tokens_in") is None:
                 unmetered += 1
             else:
                 u = j.get("usage") or {}

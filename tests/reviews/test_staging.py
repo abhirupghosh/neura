@@ -642,3 +642,41 @@ async def test_the_ensemble_session_starts_with_pass_zero_context() -> None:
     assert result.status == "succeeded", result
     assert started[0]["context_tokens"] == 90_000  # pass 0, not the 1.3M summed over 7 runs
     assert "resume_session" not in runner.prepared[0]
+
+
+@pytest.mark.asyncio
+async def test_a_failure_after_the_combined_ingest_still_posts_every_run(pushed_repo) -> None:
+    worker, jobs, runner, poster, a, b = await _push_during_ensemble(pushed_repo)
+    await worker.poll_once()
+    real_ingest = worker.review_repo.ingest_run
+    calls = {"n": 0}
+
+    async def ingest_then_fail(run, findings, *, tenant_id):
+        calls["n"] += 1
+        if calls["n"] == 2:  # the combined run (after the follow-up): stored, then a failure
+            await real_ingest(run, findings, tenant_id=tenant_id)
+            raise ConnectionError("db blip after the combined insert")
+        return await real_ingest(run, findings, tenant_id=tenant_id)
+
+    worker.review_repo.ingest_run = ingest_then_fail
+    second = await worker.poll_once()
+    assert second.result["staging_post"] == "released"
+    assert poster.published == ["ingested-1", "ingested-2"]  # held first, newest last
+    assert await jobs.held_runs(REPO, 1) == []
+
+
+@pytest.mark.asyncio
+async def test_a_failed_combined_mark_does_not_fail_the_post(pushed_repo) -> None:
+    worker, jobs, runner, poster, a, b = await _push_during_ensemble(pushed_repo)
+    await worker.poll_once()
+    real = jobs.set_run_post_error
+
+    async def flaky(run_id, error, *, tenant_id=""):
+        if error.get("reason") == "combined_into":
+            raise ConnectionError("db blip")
+        await real(run_id, error, tenant_id=tenant_id)
+
+    jobs.set_run_post_error = flaky
+    second = await worker.poll_once()
+    assert second.status == "succeeded" and second.result["staging_post"] == "combined"
+    assert poster.published == [second.result["combined_run_id"]]  # posted exactly once

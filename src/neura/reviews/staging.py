@@ -252,6 +252,8 @@ class Combination:
     carried: int = 0
     dropped: list[dict[str, str]] = field(default_factory=list)
     released: list[str] = field(default_factory=list)
+    combined_from: list[str] = field(default_factory=list)
+    """Held runs the combined run carries; :func:`mark_combined` marks them once it is posted."""
     """Held runs that could not be diffed (their head is gone) and were posted as they are."""
 
 
@@ -295,7 +297,11 @@ async def combine(
     ingest: Any,
     trigger: str | None,
 ) -> Combination:
-    """Ingest one combined run at this head from ``newest`` and the ``held`` runs."""
+    """Ingest one combined run at this head from ``newest`` and the ``held`` runs.
+
+    Nothing is marked here: the caller posts the combined run, then :func:`mark_combined`.
+    A failure before that leaves every held run held, so the fallback posts them all.
+    """
     from neura.reviews.combine import combined_document
 
     job = getattr(prepared, "job", None)
@@ -324,10 +330,6 @@ async def combine(
     combined_id = await ingest(ctx, combined, trigger)
     if combined_id is None:
         return Combination(run_id=None, released=released)
-    for rid in [*(p.run_id for p in parts), new_run_id]:
-        await ctx.jobs_repo.set_run_post_error(
-            rid, {"reason": COMBINED, "run_id": combined_id}, tenant_id=ctx.tenant_id
-        )
     dropped = [d for p in parts for d in p.report.dropped]
     carried = sum(len(p.report.kept) for p in parts)
     log.info(
@@ -337,7 +339,28 @@ async def combine(
         carried=carried,
         dropped=len(dropped),
     )
-    return Combination(run_id=combined_id, carried=carried, dropped=dropped, released=released)
+    return Combination(
+        run_id=combined_id,
+        carried=carried,
+        dropped=dropped,
+        released=released,
+        combined_from=[p.run_id for p in parts],
+    )
+
+
+async def mark_combined(ctx: Any, run_ids: Sequence[str], combined_id: str) -> None:
+    """Record that ``run_ids`` were posted through ``combined_id`` (after it is posted).
+
+    Best effort: a run left marked held is carried again by the next review, and the poster
+    never reposts a finding it already posted.
+    """
+    for rid in run_ids:
+        try:
+            await ctx.jobs_repo.set_run_post_error(
+                rid, {"reason": COMBINED, "run_id": combined_id}, tenant_id=ctx.tenant_id
+            )
+        except Exception:
+            log.warning("reviews.combined_mark_failed", run_id=rid, exc_info=True)
 
 
 async def publish_run(ctx: Any, run_id: str) -> None:
