@@ -165,9 +165,9 @@ async def handle_review(ctx: JobContext) -> JobResult:
     except Exception:
         await staging.release_orphans(ctx)
         raise
-    if result.status != "deferred" and (result.result or {}).get("staging_post") not in (
-        "held",
-        "combined",
+    if (
+        result.status != "deferred"
+        and (result.result or {}).get("staging_post") not in staging.DONE_WITH_HELD
     ):
         await staging.release_orphans(ctx)
     return result
@@ -386,27 +386,33 @@ async def _run_and_publish(
     newer = await staging.newer_head(ctx) if (policy is not None or held) else None
     if newer:
         await staging.hold(ctx, new_run_id, newer, policy=policy)
-        extra["staging_post"] = "held"
+        extra["staging_post"] = staging.POST_HELD
         posted_run = None
     elif held:
-        combo = await staging.combine(
-            ctx, prepared, new_run_id, document, held, ingest=_ingest, trigger=trigger
-        )
+        try:
+            combo = await staging.combine(
+                ctx, prepared, new_run_id, document, held, ingest=_ingest, trigger=trigger
+            )
+        except Exception:
+            log.warning("reviews.combine_failed", job_id=job["id"], exc_info=True)
+            combo = staging.Combination(run_id=None)
         if combo.run_id is not None:
             posted_run = combo.run_id
             extra.update(
-                staging_post="combined",
+                staging_post=staging.POST_COMBINED,
                 combined_run_id=combo.run_id,
                 combined_from=[str(h["id"]) for h in held],
                 carried=combo.carried,
                 dropped=combo.dropped,
             )
-    if posted_run is not None and ctx.posting:
-        await ctx.poster.publish_review(posted_run)
-    elif posted_run is not None:
-        await ctx.jobs_repo.set_run_post_error(
-            posted_run, {"reason": "posting_disabled"}, tenant_id=ctx.tenant_id
-        )
+        else:
+            # No combined run: post what is still held as it is, then this run last, so the
+            # sticky summary and check end on the newest head.
+            still_held = await staging.held_runs(ctx)
+            extra["released"] = await staging.publish_held(ctx, still_held)
+            extra["staging_post"] = staging.POST_RELEASED
+    if posted_run is not None:
+        await staging.publish_run(ctx, posted_run)
     return JobResult(
         "succeeded",
         getattr(result, "status", None),

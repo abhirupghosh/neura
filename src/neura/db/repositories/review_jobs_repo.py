@@ -381,7 +381,9 @@ class ReviewJobsRepository(BaseRepository):
         """Ensemble token spend since ``since`` (finished jobs) and ensembles running now.
 
         Tokens are everything the runs reported: uncached input and cache writes
-        (``tokens_in``), output and cache reads.
+        (``tokens_in``), output and cache reads. ``unmetered`` counts finished ensembles that
+        recorded no usage (a launcher timeout or failure); the caller charges them at its
+        per-ensemble estimate, since they ran but reported nothing.
         """
         async with self._scoped(tenant_id) as conn:
             row = await conn.fetchrow(
@@ -389,13 +391,19 @@ class ReviewJobsRepository(BaseRepository):
                 "+ COALESCE((usage->>'tokens_out')::bigint, 0) "
                 "+ COALESCE((usage->>'cache_read_tokens')::bigint, 0)) "
                 "FILTER (WHERE status NOT IN ('claimed', 'running') AND updated_at >= $1), 0) "
-                "AS tokens, count(*) FILTER (WHERE status IN ('claimed', 'running')) AS inflight "
+                "AS tokens, count(*) FILTER (WHERE status IN ('claimed', 'running')) AS inflight, "
+                "count(*) FILTER (WHERE status NOT IN ('claimed', 'running') AND updated_at >= $1 "
+                "AND (usage IS NULL OR usage->>'tokens_in' IS NULL)) AS unmetered "
                 "FROM review_jobs WHERE kind = 'review' AND result ? 'review_policy' "
                 "AND ($2::uuid IS NULL OR id <> $2)",
                 since,
                 exclude_job,
             )
-        return {"tokens": int(row["tokens"] or 0), "inflight": int(row["inflight"] or 0)}
+        return {
+            "tokens": int(row["tokens"] or 0),
+            "inflight": int(row["inflight"] or 0),
+            "unmetered": int(row["unmetered"] or 0),
+        }
 
     async def newer_live_review(
         self,

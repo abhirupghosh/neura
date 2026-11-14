@@ -8,8 +8,8 @@ Owner decisions of 2026-11-14 (neura-review LIVE-CONTRACT amendment A4):
    policy's reviewer pinned (codex, ``gpt-6.1-sol``, ``high``) so the CLI session continues.
 2. **Daily token budget** (``REVIEW_STAGING_DAILY_TOKENS``, rolling 24 h, all tokens the runs
    report, cache reads included). A start that would exceed it, counting each running ensemble
-   at ``REVIEW_STAGING_TOKENS_ESTIMATE``, falls back to today's review and logs
-   ``reviews.staging_budget_spent``.
+   and each finished one that reported no usage at ``REVIEW_STAGING_TOKENS_ESTIMATE``, falls
+   back to today's review and logs ``reviews.staging_budget_spent``.
 3. **Concurrency** (``REVIEW_STAGING_MAX_CONCURRENT``). An eligible review over the limit is
    deferred (back to ``pending`` for ``REVIEW_STAGING_DEFER_S``, no attempt spent) instead of
    holding a worker slot. After ``REVIEW_STAGING_MAX_WAIT_S`` of deferral it falls back to
@@ -49,6 +49,12 @@ log = structlog.get_logger(__name__)
 HELD = "held_for_newer_head"
 COMBINED = "combined_into"
 POLICY_RESULT_KEY = "review_policy"
+# ``JobResult.result["staging_post"]``: what a review job did with held runs, so
+# ``handlers.handle_review`` knows they are already dealt with.
+POST_HELD = "held"
+POST_COMBINED = "combined"
+POST_RELEASED = "released"
+DONE_WITH_HELD = frozenset({POST_HELD, POST_COMBINED, POST_RELEASED})
 
 
 def _env_int(env: Mapping[str, str], name: str, default: int) -> int:
@@ -153,7 +159,9 @@ async def plan_review(ctx: Any, settings: StagingSettings | None = None) -> Plan
         load = await jobs.ensemble_load(
             ctx.now - timedelta(days=1), exclude_job=_job_id(ctx), tenant_id=ctx.tenant_id
         )
-        committed = load["tokens"] + (load["inflight"] + 1) * settings.tokens_estimate
+        # Running ensembles and finished ones that reported no usage count at the estimate.
+        estimated = load["inflight"] + load.get("unmetered", 0) + 1
+        committed = load["tokens"] + estimated * settings.tokens_estimate
         if committed > settings.daily_tokens:
             log.warning(
                 "reviews.staging_budget_spent",
@@ -161,6 +169,7 @@ async def plan_review(ctx: Any, settings: StagingSettings | None = None) -> Plan
                 pr=pr,
                 spent=load["tokens"],
                 inflight=load["inflight"],
+                unmetered=load.get("unmetered", 0),
                 budget=settings.daily_tokens,
             )
             return Plan(note={**note, "staging": "daily_budget_spent"})
@@ -300,14 +309,15 @@ async def combine(
         if doc:
             rows.append(row)
             docs.append(doc)
+        else:  # nothing to carry; never leave it held for a later, unrelated head
+            await ctx.jobs_repo.set_run_post_error(
+                str(row["id"]), {"reason": "held_without_document"}, tenant_id=ctx.tenant_id
+            )
     head = ctx.job["head_sha"]
     parts, undiffable = await asyncio.to_thread(
         _carry_sync, Path(mirror), rows, docs, newest, head, newest.get("base_sha")
     )
-    released = []
-    for rid in undiffable:
-        await _publish_standalone(ctx, rid)
-        released.append(rid)
+    released = await publish_held(ctx, [{"id": rid} for rid in undiffable])
     if not parts:
         return Combination(run_id=None, released=released)
     combined = combined_document(newest, parts, run_id=f"{newest['run_id']}.combined")
@@ -330,7 +340,8 @@ async def combine(
     return Combination(run_id=combined_id, carried=carried, dropped=dropped, released=released)
 
 
-async def _publish_standalone(ctx: Any, run_id: str) -> None:
+async def publish_run(ctx: Any, run_id: str) -> None:
+    """Post one run, or record ``posting_disabled`` when this repo does not post."""
     if ctx.posting:
         await ctx.poster.publish_review(run_id)
     else:
@@ -339,16 +350,29 @@ async def _publish_standalone(ctx: Any, run_id: str) -> None:
         )
 
 
+async def publish_held(ctx: Any, held: Sequence[Mapping[str, Any]]) -> list[str]:
+    """Post held runs as they are, oldest first; one failure never stops the rest.
+
+    Callers post the newest run after these, so the sticky summary ends on the newest head.
+    """
+    released = []
+    for row in held:
+        rid = str(row["id"])
+        try:
+            await publish_run(ctx, rid)
+            released.append(rid)
+        except Exception:
+            log.warning("reviews.held_publish_failed", run_id=rid, exc_info=True)
+    return released
+
+
 async def release_orphans(ctx: Any) -> list[str]:
     """Post held runs as they are when no review of a newer head is left to combine them."""
     try:
         held = await held_runs(ctx)
         if not held or await newer_head(ctx):
             return []
-        released = []
-        for row in held:
-            await _publish_standalone(ctx, str(row["id"]))
-            released.append(str(row["id"]))
+        released = await publish_held(ctx, held)
         log.warning("reviews.held_released", job_id=_job_id(ctx), runs=released)
         return released
     except Exception:

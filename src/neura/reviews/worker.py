@@ -151,9 +151,16 @@ class ReviewWorker:
                 await beat
         if lost.is_set():
             bound.warning("reviews.worker_lease_lost")
-        if result.status == "deferred" and await self._defer(job, result):
-            bound.info("reviews.worker_job_deferred", reason=result.reason)
-            return result
+        if result.status == "deferred":
+            deferred = await self._defer(job, result)
+            if deferred is None:
+                # The deferral write failed: leave the job claimed so its lease expires and
+                # requeue_expired retries it, rather than ending a PR's first review skipped.
+                bound.warning("reviews.worker_defer_left_to_lease")
+                return result
+            if deferred:
+                bound.info("reviews.worker_job_deferred", reason=result.reason)
+                return result
         await self._finish(job, result)
         bound.info(
             "reviews.worker_job_done",
@@ -163,8 +170,12 @@ class ReviewWorker:
         )
         return result
 
-    async def _defer(self, job: dict[str, Any], result: JobResult) -> bool:
-        """Back to ``pending`` for ``result.result["defer_s"]``; False ends the job instead."""
+    async def _defer(self, job: dict[str, Any], result: JobResult) -> bool | None:
+        """Back to ``pending`` for ``result.result["defer_s"]``.
+
+        False (the job is no longer ours, or the repository cannot defer) ends the job as
+        ``skipped``; None means the write failed and the lease is left to expire.
+        """
         defer = getattr(self.jobs_repo, "defer", None)
         if not callable(defer):
             return False
@@ -181,7 +192,7 @@ class ReviewWorker:
             )
         except Exception:
             log.warning("reviews.worker_defer_failed", job_id=job["id"], exc_info=True)
-            return False
+            return None
 
     async def _finish(self, job: dict[str, Any], result: JobResult) -> None:
         error = None

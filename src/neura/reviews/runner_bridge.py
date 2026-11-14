@@ -601,9 +601,10 @@ class RemoteRunnerBridge(RunnerBridge):
     )
     """Longest wait for the launcher to claim a request (it waits behind other jobs)."""
     run_grace_s: float = field(
-        default_factory=lambda: float(_env_seconds("REVIEW_LAUNCHER_RUN_GRACE_S", 900))
+        default_factory=lambda: float(_env_seconds("REVIEW_LAUNCHER_RUN_GRACE_S", 1800))
     )
-    """Beyond ``budgets.time_s`` once claimed: sandbox create, upload, download, delete."""
+    """Beyond ``budgets.time_s`` once claimed: sandbox create (up to 900 s with retries),
+    upload, download, delete. As generous as the old single ``time_s + 1800`` deadline."""
     codec: tuple[Codec, Decoder] | None = None
 
     def _codec(self) -> tuple[Codec, Decoder]:

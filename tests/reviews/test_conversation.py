@@ -137,6 +137,7 @@ class Runner:
         self.cleaned = False
 
     async def prepare_review(self, **kw: Any) -> Any:
+        self.prepared_kw = kw
         job = ReviewJob(
             repo="acme/w",
             pr_number=7,
@@ -189,11 +190,17 @@ class Sessions:
 
 
 class Jobs:
-    def __init__(self, n: int = 0) -> None:
+    def __init__(self, n: int = 0, ensembles: int | None = None) -> None:
         self.n = n
+        if ensembles is not None:  # a jobs repo with the staging rollout's history query
+            self.ensemble_history = self._history
+            self._ensembles = ensembles
 
     async def count_jobs_since(self, *a: Any, **kw: Any) -> int:
         return self.n
+
+    async def _history(self, *a: Any, **kw: Any) -> dict[str, int]:
+        return {"ensembles": self._ensembles, "reviewed": 1}
 
 
 def inbox(**kw: Any) -> dict:
@@ -571,3 +578,35 @@ async def test_mention_without_session_starts_one(repo) -> None:
     await conversation.handle(ctx)
     turn = runner.turns[0]
     assert turn.archive is None and turn.head_delta is None and turn.event.kind == "mention"
+
+
+@pytest.mark.parametrize(("ensembles", "pinned"), [(1, True), (0, False)])
+async def test_replies_on_an_ensemble_pr_keep_the_codex_reviewer(
+    repo, ensembles, pinned, monkeypatch
+) -> None:
+    pytest.importorskip("neura_review.packer.review_policy")
+    monkeypatch.delenv("REVIEW_STAGING_ENSEMBLE", raising=False)
+    r, base, old, head = repo
+    archive = SessionArchive(b"next", "cd" * 32, "claude", SID, 1, head)
+    result = TurnResult(
+        status="completed",
+        reason=None,
+        notes="n",
+        archive=archive,
+        cli_session_id=SID,
+        resumed=True,
+        actions=[Action("reply", {"thread": "current", "body_md": "a"})],
+    )
+    ctx, runner, _, _ = ctx_for(
+        repo,
+        inbox_row=inbox(),
+        session_row=session_row(old),
+        result=result,
+        jobs=Jobs(ensembles=ensembles),
+    )
+    await conversation.handle(ctx)
+    pin = runner.prepared_kw.get("reviewer_pin")
+    if pinned:
+        assert (pin.agent, pin.model, pin.effort) == ("codex", "gpt-6.1-sol", "high")
+    else:
+        assert pin is None

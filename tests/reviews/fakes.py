@@ -219,18 +219,24 @@ class FakeJobsRepo:
         }
 
     async def ensemble_load(self, since, *, exclude_job=None, tenant_id=""):
-        tokens = inflight = 0
+        tokens = inflight = unmetered = 0
         for j in self.jobs:
             if j["id"] == exclude_job or "review_policy" not in (j.get("result") or {}):
                 continue
             if j["status"] in ("claimed", "running"):
                 inflight += 1
+            elif not (j.get("usage") or {}).get("tokens_in"):
+                unmetered += 1
             else:
                 u = j.get("usage") or {}
                 tokens += sum(
                     int(u.get(k) or 0) for k in ("tokens_in", "tokens_out", "cache_read_tokens")
                 )
-        return {"tokens": tokens + self.extra_ensemble_tokens, "inflight": inflight}
+        return {
+            "tokens": tokens + self.extra_ensemble_tokens,
+            "inflight": inflight,
+            "unmetered": unmetered,
+        }
 
     async def newer_live_review(self, repo, pr_number, head_sha, *, job_id=None, tenant_id=""):
         seen_me = job_id is None

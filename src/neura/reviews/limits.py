@@ -8,12 +8,12 @@ beats ``review_repo_settings.posting_enabled``.
 
 A review the runner splits into parallel shard runs (neura-review LIVE-CONTRACT
 amendment A3) reports usage summed over its shards; :func:`shard_count` reads the
-count from the run's sandbox evidence and :func:`scaled_for_shards` multiplies the
-token and turn caps by it, never more than :data:`MAX_SHARDS` times.
+count from the run's sandbox evidence (never more than :data:`MAX_SHARDS`).
 
 An ensemble review (amendment A4) sums usage over every generation pass and gate batch;
-:func:`ensemble_runs` reads ``sandbox["ensemble"]["cost"]["cli_runs"]`` and
-:func:`run_count` takes the larger of the two counts, clamped to :data:`MAX_ENSEMBLE_RUNS`.
+:func:`ensemble_runs` reads ``sandbox["ensemble"]["cost"]["cli_runs"]``. :func:`run_count`
+takes the larger of the two counts and :func:`scaled_for_runs` multiplies the token and turn
+caps by it, never more than :data:`MAX_ENSEMBLE_RUNS` times.
 :func:`primary_context_tokens` is the archived session's own context (pass 0), which session
 rollover compares, rather than the sum over every run.
 """
@@ -149,17 +149,12 @@ def shard_count(sandbox: Any) -> int:
 
 
 def scaled_for_shards(caps: JobCaps, shards: int) -> JobCaps:
-    """``caps`` with ``tokens_in``, ``tokens_out`` and ``turns`` times ``shards``.
+    """``caps`` scaled for an A3 sharded run (``shards`` clamped to ``1..MAX_SHARDS``).
 
     ``time_s`` is unchanged: the shards run side by side in one sandbox within the
-    job's wall clock. ``shards`` is clamped to ``1..MAX_SHARDS``.
+    job's wall clock. Kept for callers of the A3 name; see :func:`scaled_for_runs`.
     """
-    n = max(1, min(shards, MAX_SHARDS))
-    if n == 1:
-        return caps
-    return replace(
-        caps, tokens_in=caps.tokens_in * n, tokens_out=caps.tokens_out * n, turns=caps.turns * n
-    )
+    return scaled_for_runs(caps, max(1, min(shards, MAX_SHARDS)))
 
 
 def ensemble_runs(sandbox: Any) -> int | None:

@@ -113,6 +113,7 @@ class Runner:
         self.usage: dict[str, Any] = {}
         self.on_run = None
         self.fail_heads: set[str] = set()
+        self.session: dict[str, Any] | None = None
 
     async def pr_base_ref(self, installation_id, repo, pr_number):
         self.base_lookups += 1
@@ -145,7 +146,7 @@ class Runner:
                 turns=2,
                 cost_usd=None,
             ),
-            session=None,
+            session=self.session,
             sandbox=self.sandboxes.get(head, {}),
         )
 
@@ -542,3 +543,102 @@ async def test_a_chain_of_pushes_ends_in_one_combined_post_on_the_newest_head(
     (carried,) = worker.review_repo.docs[combined_id]["findings"]
     assert carried["anchor"]["start_line"] == 44 and carried["anchor"]["path"] == PATH
     assert worker.review_repo.docs[combined_id]["head_sha"] == c
+
+
+# ----------------------------------------------------------------- review fixes (ce-code-review)
+
+
+@pytest.mark.asyncio
+async def test_a_combine_error_posts_the_held_run_first_and_the_newest_run_last(
+    pushed_repo, monkeypatch
+) -> None:
+    worker, jobs, runner, poster, a, b = await _push_during_ensemble(pushed_repo)
+    assert (await worker.poll_once()).result["staging_post"] == "held"
+
+    async def broken(*args, **kwargs):
+        raise TimeoutError("git show timed out")
+
+    monkeypatch.setattr(staging, "combine", broken)
+    second = await worker.poll_once()
+    assert second.status == "succeeded" and second.result["staging_post"] == "released"
+    assert poster.published == ["ingested-1", "ingested-2"]  # newest head posts last
+    assert await jobs.held_runs(REPO, 1) == []
+
+
+@pytest.mark.asyncio
+async def test_a_held_run_without_a_document_is_not_left_held(pushed_repo) -> None:
+    worker, jobs, runner, poster, a, b = await _push_during_ensemble(pushed_repo)
+    await worker.poll_once()
+    worker.review_repo.docs["ingested-1"] = None  # the stored document is gone
+    second = await worker.poll_once()
+    assert jobs.post_errors["ingested-1"] == {"reason": "held_without_document"}
+    assert second.result["staging_post"] == "released"
+    assert poster.published == ["ingested-2"]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_deferral_leaves_the_job_to_its_lease() -> None:
+    jobs, runner = FakeJobsRepo(), Runner()
+    for n in range(2):
+        other = await _queue(jobs, f"other-{n}", str(n) * 40)
+        other.update(pr_number=100 + n, status="running", result={"review_policy": "e3-staging-v1"})
+    job = await _queue(jobs, "run-1", "a" * 40)
+
+    async def broken_defer(*args, **kwargs):
+        raise ConnectionError("db blip")
+
+    jobs.defer = broken_defer
+    job.update(status="claimed", attempts=1)
+    result = await _worker(jobs, runner).run_job(job)
+    assert result.status == "deferred"
+    assert job["status"] == "running"  # not finished: the lease expires and it is retried
+
+    async def not_ours(*args, **kwargs):
+        return False
+
+    jobs.defer = not_ours
+    again = await _queue(jobs, "run-9", "9" * 40)
+    again.update(pr_number=9, status="claimed", attempts=1)
+    await _worker(jobs, runner).run_job(again)
+    assert again["status"] == "skipped"  # the job was taken away: end it
+
+
+@pytest.mark.asyncio
+async def test_finished_ensembles_without_usage_count_at_the_estimate() -> None:
+    jobs, runner = FakeJobsRepo(), Runner()
+    crashed = await _queue(jobs, "crashed", "c" * 40)
+    crashed.update(pr_number=50, status="failed", usage=None, result={"review_policy": "x"})
+    jobs.extra_ensemble_tokens = 280_000_000  # + 12M (crashed) + 12M (this one) > 300M
+    job = await _queue(jobs, "run-1", "a" * 40)
+    job["status"] = "running"
+    plan = await staging.plan_review(_ctx(jobs, job, runner))
+    assert plan.policy is None and plan.note["staging"] == "daily_budget_spent"
+    crashed["usage"] = {"tokens_in": 1, "tokens_out": 1, "cache_read_tokens": 0}
+    plan = await staging.plan_review(_ctx(jobs, job, runner))
+    assert plan.policy is not None
+
+
+@pytest.mark.asyncio
+async def test_the_ensemble_session_starts_with_pass_zero_context() -> None:
+    jobs, runner = FakeJobsRepo(), Runner()
+    head = "a" * 40
+    runner.docs[head] = review_doc(head_sha=head, number=1, run_id="run-a")
+    runner.sandboxes[head] = ENSEMBLE_SANDBOX
+    runner.usage[head] = ENSEMBLE_USAGE
+    runner.session = {"cli_session_id": "11111111-1111-4111-8111-111111111111", "archive": b"t"}
+    await _queue(jobs, "run-1", head, mode="incremental", trigger="synchronize")
+    started: list[dict[str, Any]] = []
+
+    class Sessions:
+        async def active(self, repo, pr):
+            raise AssertionError("an ensemble never resumes a session")
+
+        async def start(self, **kw):
+            started.append(kw)
+
+    worker = _worker(jobs, runner)
+    worker.sessions = Sessions()
+    result = await worker.poll_once()
+    assert result.status == "succeeded", result
+    assert started[0]["context_tokens"] == 90_000  # pass 0, not the 1.3M summed over 7 runs
+    assert "resume_session" not in runner.prepared[0]

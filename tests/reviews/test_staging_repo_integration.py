@@ -119,6 +119,12 @@ async def test_ensemble_load_counts_running_and_recent_spend(db, repo_name) -> N
     assert mine["inflight"] == after["inflight"] - 1
     later = await jobs.ensemble_load(datetime.now(UTC) + timedelta(minutes=1))
     assert later["tokens"] == 0
+    crashed = await _claimed(jobs, repo_name, H1, pr=4)
+    await jobs.annotate_result(crashed["id"], "w", POLICY)
+    await jobs.finish(crashed["id"], "w", "failed", result={"error": "LauncherRequestError"})
+    final = await jobs.ensemble_load(since)
+    assert final["unmetered"] - after["unmetered"] == 1
+    assert final["tokens"] == after["tokens"]
 
 
 async def test_defer_returns_the_job_without_spending_an_attempt(db, repo_name) -> None:
