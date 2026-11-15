@@ -25,6 +25,7 @@ from neura.db.telemetry_pool import (
 from neura.deployment_plane.api import deployment_plane_router
 from neura.deployment_plane.settings import DeploymentPlaneSettings
 from neura.documents.mcp import register_docs_mcp
+from neura.sales_mcp import register_sales_mcp
 from neura.security_headers import SecurityHeadersMiddleware
 from neura.server.api import api_router
 from neura.server.api_agent_orchestrator import agent_orchestrator_router
@@ -368,6 +369,11 @@ def create_app() -> FastAPI:
     # s3_storage + project RBAC) at call time, no pool of its own. The
     # agent-native twin of the dashboard Docs tab + the public share service.
     register_docs_mcp(application)
+
+    # Sales leads MCP. Personal tokens only — the shared service token is
+    # rejected. Tools call the /api/leads routes, so they cannot do more
+    # than the dashboard. Mounted at /mcp/neura.
+    register_sales_mcp(application)
 
     # Slack event callback — defined here so it captures the ``ctx`` closure.
     # The actual Bolt app is created lazily in ``_init_slack_bolt`` after the
