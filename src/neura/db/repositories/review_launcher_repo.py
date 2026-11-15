@@ -113,6 +113,26 @@ class ReviewLauncherRepository(BaseRepository):
             row["result"] = json.loads(row["result"])
         return row
 
+    async def find_for_job(
+        self, job_id: str, kind: str, *, tenant_id: str = DEFAULT_TENANT_ID
+    ) -> dict[str, Any] | None:
+        """The newest request of ``job_id`` a retried job can wait on instead of a new run.
+
+        A worker that stops while it waits (a deploy, a crash) leaves its request running on
+        the launcher; the job's next attempt reattaches to it, or reads its stored result,
+        rather than starting the same review twice. Failed and cancelled requests are not
+        reused. ``result`` is not read here (:meth:`get` reads it when the wait ends).
+        """
+        async with self._scoped(tenant_id) as conn:
+            record = await conn.fetchrow(
+                f"SELECT {_PUBLIC} FROM {self.TABLE} WHERE job_id = $1 AND kind = $2 "
+                "AND status IN ('pending', 'claimed', 'succeeded') AND NOT cancel_requested "
+                "ORDER BY created_at DESC LIMIT 1",
+                uuid.UUID(str(job_id)),
+                kind,
+            )
+        return _row(record)
+
     async def request_cancel(self, request_id: str, *, tenant_id: str = DEFAULT_TENANT_ID) -> None:
         """Ask the launcher to stop; a still-pending request is cancelled outright.
 

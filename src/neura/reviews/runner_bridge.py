@@ -9,6 +9,11 @@ installs it. Everything blocking runs in a worker thread.
   through ``GIT_ASKPASS``, never on argv or in a remote URL that is persisted),
   the context pack (``python -m neura_review.packer pack``), and the live
   Opus/Sol reviewer choice (separate from the frozen accuracy model map).
+  A review policy (LIVE-CONTRACT A4, ``neura.reviews.review_policy``) adds
+  ``--policy <name>`` to the packer, pins the reviewer and sets the budgets; a
+  reviewer pin alone (later reviews and replies of a policy PR) keeps the CLI
+  session. ``since_sha`` builds the pack on the smaller diff from a held review's
+  head to this head when it is an ancestor (``neura.reviews.staging``).
 * :meth:`RunnerBridge.run_review` runs it in a fresh Daytona sandbox labelled
   ``neura-review=1 repo=<slug> pr=<n> job=<job_id>``; the sandbox is deleted
   by ``DaytonaExecutor.close`` in a ``finally``.
@@ -27,7 +32,7 @@ import subprocess
 import sys
 import tempfile
 import uuid
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -35,10 +40,16 @@ from typing import Any
 import structlog
 
 from neura.reviews.live_model_policy import LiveReviewChoice, choose_live_review
+from neura.reviews.review_policy import ReviewerPin, reviewer_pin
 
 log = structlog.get_logger(__name__)
 
 TokenProvider = Callable[[int, str], Awaitable[str]]
+BaseRefFetch = Callable[[str, int, str], Awaitable[str | None]]
+
+PACKER_TIMEOUT_S = 900
+POLICY_PACKER_TIMEOUT_S = 1800
+"""A policy pack is six packs (main plus five passes), each with the fix log's git walk."""
 
 SANDBOX_LABEL = "neura-review"
 
@@ -117,6 +128,25 @@ async def read_only_installation_token(installation_id: int, repo: str) -> str:
     return str(response.json()["token"])
 
 
+async def fetch_base_ref(repo: str, pr_number: int, token: str) -> str | None:
+    """``pull_request.base.ref`` (the base branch name) from GitHub, or None."""
+    import httpx
+
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        response = await client.get(
+            f"https://api.github.com/repos/{repo}/pulls/{int(pr_number)}",
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Accept": "application/vnd.github+json",
+                "X-GitHub-Api-Version": "2022-11-28",
+            },
+        )
+    if response.status_code != 200:
+        return None
+    ref = ((response.json() or {}).get("base") or {}).get("ref")
+    return ref if isinstance(ref, str) and ref else None
+
+
 @dataclass(frozen=True)
 class PreparedReview:
     """A built ``ReviewJob`` plus the scratch directory that holds its inputs."""
@@ -126,6 +156,10 @@ class PreparedReview:
     reviewer: str
     choice: LiveReviewChoice | None = None
     resumed: bool = False
+    policy: Any = None
+    """The neura-review ``ReviewPolicy`` the pack was built under (A4), or None."""
+    pack_base: str | None = None
+    """The base the pack's diff starts from: ``since_sha`` for a follow-up, else the PR base."""
 
     def cleanup(self) -> None:
         shutil.rmtree(self.workdir, ignore_errors=True)
@@ -149,9 +183,19 @@ def _git(
 
 
 def fetch_mirror(
-    repo: str, token: str, dest: Path, refs: list[str], *, url: str | None = None
+    repo: str,
+    token: str,
+    dest: Path,
+    refs: list[str],
+    *,
+    url: str | None = None,
+    optional_refs: Sequence[str] = (),
 ) -> Path:
-    """Bare mirror of ``repo`` holding ``refs``; the token reaches git only via GIT_ASKPASS."""
+    """Bare mirror of ``repo`` holding ``refs``; the token reaches git only via GIT_ASKPASS.
+
+    ``optional_refs`` (a held review's head, which a force push may have orphaned) are fetched
+    one by one after ``refs``; one that cannot be fetched is skipped, never fatal.
+    """
     mirror = dest / "mirror.git"
     askpass = dest / "askpass.sh"
     askpass.write_text(
@@ -169,9 +213,25 @@ def fetch_mirror(
     }
     _git(["init", "--bare", "-q", str(mirror)], env=env)
     url = url or f"https://github.com/{repo}.git"
-    _git(["fetch", "-q", "--no-tags", url, *refs], cwd=mirror, env=env, timeout=900)
-    askpass.unlink(missing_ok=True)
+    try:
+        _git(["fetch", "-q", "--no-tags", url, *refs], cwd=mirror, env=env, timeout=900)
+        for ref in optional_refs:
+            if ref in refs:
+                continue
+            try:
+                _git(["fetch", "-q", "--no-tags", url, ref], cwd=mirror, env=env, timeout=300)
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+                log.info("reviews.optional_ref_unavailable", repo=repo, ref=ref)
+    finally:
+        askpass.unlink(missing_ok=True)
     return mirror
+
+
+def _has_commit(mirror: Path, sha: str) -> bool:
+    r = subprocess.run(  # noqa: S603 - fixed argv
+        ["git", "cat-file", "-e", f"{sha}^{{commit}}"], cwd=mirror, capture_output=True, timeout=30
+    )
+    return r.returncode == 0
 
 
 def _author_commits(
@@ -204,12 +264,22 @@ class RunnerBridge:
     """Builds and runs neura-review jobs for the worker."""
 
     token_provider: TokenProvider = read_only_installation_token
+    base_ref_fetch: BaseRefFetch = fetch_base_ref
     scratch_root: Path = field(default_factory=lambda: Path(tempfile.gettempdir()) / "neura-review")
     runner_factory: Callable[[Mapping[str, str]], Any] | None = None
     reviewer_override: str | None = None
     python: str = sys.executable
 
     # ------------------------------------------------------------- review
+
+    async def pr_base_ref(self, installation_id: int, repo: str, pr_number: int) -> str | None:
+        """The PR's base branch name, or None when GitHub cannot say (logged)."""
+        try:
+            token = await self.token_provider(installation_id, repo)
+            return await self.base_ref_fetch(repo, pr_number, token)
+        except Exception:
+            log.warning("reviews.base_ref_unknown", repo=repo, pr=pr_number, exc_info=True)
+            return None
 
     async def prepare_review(
         self,
@@ -227,6 +297,10 @@ class RunnerBridge:
         resume_session: Mapping[str, Any] | None = None,
         resume_archive: bytes | None = None,
         session_brief: str | None = None,
+        policy: Any = None,
+        reviewer_pin: ReviewerPin | None = None,
+        since_sha: str | None = None,
+        extra_refs: Sequence[str] = (),
     ) -> PreparedReview:
         token = await self.token_provider(installation_id, repo)
         prepared = await asyncio.to_thread(
@@ -241,6 +315,10 @@ class RunnerBridge:
             time_s,
             tokens,
             author_agent,
+            policy=policy,
+            pin=reviewer_pin,
+            since_sha=since_sha,
+            extra_refs=tuple(extra_refs),
         )
         if session_brief is not None:
             prepared = replace(prepared, job=replace(prepared.job, session_brief=session_brief))
@@ -289,8 +367,15 @@ class RunnerBridge:
         time_s: int,
         tokens: int | None,
         author_agent: str,
+        *,
+        policy: Any = None,
+        pin: ReviewerPin | None = None,
+        since_sha: str | None = None,
+        extra_refs: tuple[str, ...] = (),
     ) -> PreparedReview:
         from neura_review.runner.job import Budgets, ReviewJob
+
+        from neura.reviews.combine import is_ancestor
 
         try:  # WP-C's session continuity; absent on a neura-review without it
             from neura_review.runner.session import new_session
@@ -300,34 +385,63 @@ class RunnerBridge:
         self.scratch_root.mkdir(parents=True, exist_ok=True)
         workdir = Path(tempfile.mkdtemp(prefix=f"job-{job_id[:8]}-", dir=self.scratch_root))
         try:
-            mirror = fetch_mirror(repo, token, workdir, [head_sha, base_sha])
+            extra = [r for r in dict.fromkeys((since_sha, *extra_refs)) if r]
+            mirror = fetch_mirror(
+                repo,
+                token,
+                workdir,
+                [head_sha, base_sha],
+                **({"optional_refs": extra} if extra else {}),
+            )
+            pack_base = base_sha
+            if since_sha and since_sha != head_sha:
+                if _has_commit(mirror, since_sha) and is_ancestor(mirror, since_sha, head_sha):
+                    pack_base = since_sha
+                else:
+                    log.info("reviews.follow_up_not_ancestor", job_id=job_id, since=since_sha)
             pack_dir = workdir / "pack"
+            argv = [
+                self.python,
+                "-m",
+                "neura_review.packer",
+                "pack",
+                "--repo",
+                repo,
+                "--repo-path",
+                str(mirror),
+                "--base",
+                pack_base,
+                "--head",
+                head_sha,
+                "--out",
+                str(pack_dir),
+            ]
+            if policy is not None:
+                argv += ["--policy", str(policy.name)]
             subprocess.run(  # noqa: S603 - fixed argv
-                [
-                    self.python,
-                    "-m",
-                    "neura_review.packer",
-                    "pack",
-                    "--repo",
-                    repo,
-                    "--repo-path",
-                    str(mirror),
-                    "--base",
-                    base_sha,
-                    "--head",
-                    head_sha,
-                    "--out",
-                    str(pack_dir),
-                ],
+                argv,
                 check=True,
                 capture_output=True,
-                timeout=900,
+                timeout=POLICY_PACKER_TIMEOUT_S if policy is not None else PACKER_TIMEOUT_S,
             )
             commits, truncated = _author_commits(mirror, base_sha, head_sha)
+            pin = pin or reviewer_pin(policy)
             # The coarse legacy author_agent hint cannot prove a particular Claude model.
             choice = choose_live_review(
-                commits, truncated=truncated, reviewer_override=self.reviewer_override
+                commits,
+                truncated=truncated,
+                reviewer_override=pin.agent if pin is not None else self.reviewer_override,
             )
+            if pin is not None:
+                choice = replace(
+                    choice,
+                    model=pin.model,
+                    effort=pin.effort,
+                    reason="review_policy_pin",
+                    policy=f"review-policy:{policy.id}"
+                    if policy is not None
+                    else "review-policy-pin",
+                )
             reviewer = choice.reviewer
             log.info("reviews.live_model_choice", job_id=job_id, **choice.record())
             job = ReviewJob(
@@ -340,9 +454,13 @@ class RunnerBridge:
                 model=choice.model,
                 effort=choice.effort,
                 mirror=mirror,
-                budgets=Budgets(time_s=time_s, tokens=tokens),
+                budgets=policy.budgets()
+                if policy is not None
+                else Budgets(time_s=time_s, tokens=tokens),
                 tier="medium",
-                mode=mode if mode in ("full", "incremental") else "full",
+                mode="full"
+                if policy is not None
+                else (mode if mode in ("full", "incremental") else "full"),
                 # Full reviews and incremental reviews without a usable archive start a session.
                 # prepare_review replaces this with the active session when resuming.
                 **({"session": new_session(reviewer)} if new_session else {}),
@@ -350,7 +468,14 @@ class RunnerBridge:
         except BaseException:
             shutil.rmtree(workdir, ignore_errors=True)
             raise
-        return PreparedReview(job=job, workdir=workdir, reviewer=reviewer, choice=choice)
+        return PreparedReview(
+            job=job,
+            workdir=workdir,
+            reviewer=reviewer,
+            choice=choice,
+            policy=policy,
+            pack_base=pack_base,
+        )
 
     def _runner(self, labels: Mapping[str, str]) -> Any:
         if self.runner_factory is not None:
@@ -434,6 +559,16 @@ class RunnerBridge:
 
 # ------------------------------------------------------------------ remote runner (A1)
 
+
+def _env_seconds(name: str, default: int) -> int:
+    raw = os.environ.get(name, "").strip()
+    try:
+        value = int(raw) if raw else default
+    except ValueError:
+        return default
+    return value if value > 0 else default
+
+
 Codec = Callable[[Any], dict[str, Any]]
 Decoder = Callable[[Mapping[str, Any], Path], Any]
 
@@ -461,25 +596,49 @@ class RemoteRunnerBridge(RunnerBridge):
 
     launcher_repo: Any = None
     poll_s: float = 2.0
-    queue_grace_s: float = 1800.0
+    queue_grace_s: float = field(
+        default_factory=lambda: float(_env_seconds("REVIEW_LAUNCHER_QUEUE_GRACE_S", 1800))
+    )
+    """Longest wait for the launcher to claim a request (it waits behind other jobs)."""
+    run_grace_s: float = field(
+        default_factory=lambda: float(_env_seconds("REVIEW_LAUNCHER_RUN_GRACE_S", 1800))
+    )
+    """Beyond ``budgets.time_s`` once claimed: sandbox create (up to 900 s with retries),
+    upload, download, delete. As generous as the old single ``time_s + 1800`` deadline."""
     codec: tuple[Codec, Decoder] | None = None
 
     def _codec(self) -> tuple[Codec, Decoder]:
         return self.codec or _wire_codec()
 
-    async def _remote(
-        self, kind: str, obj: Any, *, repo: str, pr_number: int, labels: Mapping[str, str]
-    ) -> Any:
-        if self.launcher_repo is None:
-            raise RuntimeError("RemoteRunnerBridge needs a launcher_repo")
-        encode, decode = self._codec()
+    async def _attach_or_create(
+        self,
+        kind: str,
+        obj: Any,
+        *,
+        repo: str,
+        pr_number: int,
+        labels: Mapping[str, str],
+        job_uuid: str | None,
+    ) -> dict[str, Any]:
+        """Reattach to this job's live (or finished, unread) request, else create one."""
+        finder = getattr(self.launcher_repo, "find_for_job", None)
+        if job_uuid and callable(finder):
+            try:
+                existing = await finder(job_uuid, kind)
+            except Exception:
+                log.warning("reviews.launcher_reattach_failed", job=job_uuid, exc_info=True)
+                existing = None
+            if existing:
+                log.info(
+                    "reviews.launcher_reattached",
+                    request=str(existing["id"]),
+                    kind=kind,
+                    status=existing.get("status"),
+                )
+                return existing
+        encode, _ = self._codec()
         payload = await asyncio.to_thread(encode, obj)
-        job_id = labels.get("job")
-        try:
-            job_uuid = str(uuid.UUID(str(job_id))) if job_id else None
-        except ValueError:
-            job_uuid = None
-        row = await self.launcher_repo.create(
+        return await self.launcher_repo.create(
             kind=kind,
             repo=repo,
             pr_number=pr_number,
@@ -487,11 +646,30 @@ class RemoteRunnerBridge(RunnerBridge):
             labels={k: str(v) for k, v in labels.items() if k in ("repo", "pr", "job")},
             job_id=job_uuid,
         )
+
+    async def _remote(
+        self, kind: str, obj: Any, *, repo: str, pr_number: int, labels: Mapping[str, str]
+    ) -> Any:
+        if self.launcher_repo is None:
+            raise RuntimeError("RemoteRunnerBridge needs a launcher_repo")
+        _, decode = self._codec()
+        job_id = labels.get("job")
+        try:
+            job_uuid = str(uuid.UUID(str(job_id))) if job_id else None
+        except ValueError:
+            job_uuid = None
+        row = await self._attach_or_create(
+            kind, obj, repo=repo, pr_number=pr_number, labels=labels, job_uuid=job_uuid
+        )
         rid = str(row["id"])
         budget = getattr(getattr(obj, "budgets", None), "time_s", None)
         if budget is None:
             budget = getattr(getattr(getattr(obj, "job", None), "budgets", None), "time_s", 1200)
-        deadline = asyncio.get_running_loop().time() + float(budget) + self.queue_grace_s
+        loop = asyncio.get_running_loop()
+        # Two deadlines: the queue wait (pending) and the run itself (from the first time this
+        # wait sees the request claimed), so a long queue never eats an hour-long run's budget.
+        queue_deadline = loop.time() + float(self.queue_grace_s)
+        run_deadline: float | None = None
         log.info("reviews.launcher_requested", request=rid, kind=kind, repo=repo, pr=pr_number)
         try:
             while True:
@@ -503,9 +681,15 @@ class RemoteRunnerBridge(RunnerBridge):
                     raise LauncherRequestError(
                         f"launcher {status}: {(current or {}).get('status_reason') or 'unknown'}"
                     )
-                if asyncio.get_running_loop().time() > deadline:
+                now = loop.time()
+                if status == "claimed" and run_deadline is None:
+                    run_deadline = now + float(budget) + float(self.run_grace_s)
+                expired = now > run_deadline if run_deadline is not None else now > queue_deadline
+                if expired:
                     await self.launcher_repo.request_cancel(rid)
-                    raise LauncherRequestError("launcher_timeout")
+                    raise LauncherRequestError(
+                        "launcher_timeout" if run_deadline is not None else "launcher_queue_timeout"
+                    )
                 await asyncio.sleep(self.poll_s)
         except asyncio.CancelledError:
             await self.launcher_repo.request_cancel(rid)
