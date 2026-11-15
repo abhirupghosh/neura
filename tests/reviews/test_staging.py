@@ -260,7 +260,7 @@ async def test_a_pr_already_reviewed_without_an_ensemble_keeps_todays_review() -
 @pytest.mark.asyncio
 async def test_a_spent_daily_budget_falls_back_to_todays_review() -> None:
     jobs, runner = FakeJobsRepo(), Runner()
-    jobs.extra_ensemble_tokens = 290_000_000  # + 12M reserved for this one > 300M
+    jobs.extra_ensemble_tokens = 440_000_000  # + 12M reserved for this one > 450M
     job = await _queue(jobs, "run-1", "a" * 40)
     job["status"] = "running"
     plan = await staging.plan_review(_ctx(jobs, job, runner))
@@ -608,7 +608,7 @@ async def test_finished_ensembles_without_usage_count_at_the_estimate() -> None:
     jobs, runner = FakeJobsRepo(), Runner()
     crashed = await _queue(jobs, "crashed", "c" * 40)
     crashed.update(pr_number=50, status="failed", usage=None, result={"review_policy": "x"})
-    jobs.extra_ensemble_tokens = 280_000_000  # + 12M (crashed) + 12M (this one) > 300M
+    jobs.extra_ensemble_tokens = 430_000_000  # + 12M (crashed) + 12M (this one) > 450M
     job = await _queue(jobs, "run-1", "a" * 40)
     job["status"] = "running"
     plan = await staging.plan_review(_ctx(jobs, job, runner))

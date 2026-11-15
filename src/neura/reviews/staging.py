@@ -68,7 +68,7 @@ def _env_int(env: Mapping[str, str], name: str, default: int) -> int:
 
 @dataclass(frozen=True)
 class StagingSettings:
-    daily_tokens: int = 300_000_000
+    daily_tokens: int = 450_000_000
     """About 26 ensembles a day at the holdout mean (11.56M): the p90 day of staging PRs."""
     tokens_estimate: int = 12_000_000
     """Reserved per running ensemble (holdout mean 11.56M, rounded up)."""
