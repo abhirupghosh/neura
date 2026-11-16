@@ -101,6 +101,13 @@ class ReviewRepo:
     async def get_review_doc(self, run_id, *, tenant_id=""):
         return self.docs.get(run_id)
 
+    async def set_pr_base_ref(
+        self, repo, pr_number, base_ref, *, at=None, only_null=False, tenant_id=""
+    ):
+        return await self.jobs.set_pr_base_ref(
+            repo, pr_number, base_ref, at=at, only_null=only_null
+        )
+
 
 class Runner:
     def __init__(self, *, base_ref="staging", mirror: Path | None = None) -> None:
@@ -116,8 +123,12 @@ class Runner:
         self.session: dict[str, Any] | None = None
 
     async def pr_base_ref(self, installation_id, repo, pr_number):
+        from neura.reviews.runner_bridge import BaseRefLookup
+
         self.base_lookups += 1
-        return self.base_ref
+        if self.base_ref is None:
+            return BaseRefLookup(None, 403, "non_200")
+        return BaseRefLookup(self.base_ref, 200)
 
     async def prepare_review(self, **kw):
         self.prepared.append(kw)
@@ -151,8 +162,11 @@ class Runner:
         )
 
 
-async def _queue(jobs: FakeJobsRepo, run_id: str, head: str, *, mode="full", trigger="opened"):
+async def _queue(
+    jobs: FakeJobsRepo, run_id: str, head: str, *, mode="full", trigger="opened", base_ref=None
+):
     jobs.runs[run_id] = {
+        "base_ref": base_ref,
         "id": run_id,
         "repo": REPO,
         "pr_number": 1,
@@ -199,6 +213,7 @@ def _ctx(jobs, job, runner, *, now=None):
         tenant_id="platform",
         worker_id="w",
         now=now or datetime.now(UTC),
+        review_repo=ReviewRepo(jobs),
     )
 
 
@@ -237,13 +252,14 @@ async def test_other_bases_and_the_kill_switch_get_todays_review(monkeypatch) ->
 @pytest.mark.asyncio
 async def test_the_ensemble_runs_once_per_pr_and_later_reviews_keep_the_pin() -> None:
     jobs, runner = FakeJobsRepo(), Runner()
-    first = await _queue(jobs, "run-1", "a" * 40)
+    first = await _queue(jobs, "run-1", "a" * 40, base_ref="staging")
     first.update(status="succeeded", result={"review_policy": "e3-staging-v1", "run_id": "x"})
     later = await _queue(jobs, "run-2", "c" * 40, mode="incremental", trigger="synchronize")
     later["status"] = "running"
     plan = await staging.plan_review(_ctx(jobs, later, runner))
     assert plan.policy is None and plan.pin is not None and plan.pin.agent == "codex"
-    assert runner.base_lookups == 0
+    assert runner.base_lookups == 0  # intake recorded the base: GitHub is not asked
+    assert plan.note["staging"] == "pinned_after_ensemble"
 
 
 @pytest.mark.asyncio
@@ -680,3 +696,147 @@ async def test_a_failed_combined_mark_does_not_fail_the_post(pushed_repo) -> Non
     second = await worker.poll_once()
     assert second.status == "succeeded" and second.result["staging_post"] == "combined"
     assert poster.published == [second.result["combined_run_id"]]  # posted exactly once
+
+
+# ----------------------------------------------------------------- no silent skips
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("setup", "reason"),
+    [
+        ("disabled", "disabled"),
+        ("reviewed", "not_first_review"),
+        ("no_policy", "policy_unavailable"),
+        ("budget", "daily_budget_spent"),
+        ("not_ours", "job_not_ours"),
+    ],
+)
+async def test_every_staging_skip_is_logged_and_noted(monkeypatch, setup, reason) -> None:
+    import structlog
+
+    from neura.reviews import review_policy
+
+    jobs, runner = FakeJobsRepo(), Runner()
+    if setup == "disabled":
+        monkeypatch.setenv("REVIEW_STAGING_ENSEMBLE", "off")
+    if setup == "reviewed":
+        first = await _queue(jobs, "run-0", "0" * 40, base_ref="staging")
+        first.update(status="succeeded", result={"run_id": "x"})
+    if setup == "no_policy":
+        monkeypatch.setattr(review_policy, "policy_for_base_ref", lambda ref, env=None: None)
+    if setup == "budget":
+        jobs.extra_ensemble_tokens = 10**12
+    job = await _queue(jobs, "run-1", "a" * 40, base_ref="staging")
+    job["status"] = "claimed" if setup != "not_ours" else "superseded"
+    with structlog.testing.capture_logs() as logs:
+        plan = await staging.plan_review(_ctx(jobs, job, runner))
+    assert plan.policy is None and plan.note["staging"] == reason
+    assert plan.record()["staging"] == reason and plan.note["base_ref"] == "staging"
+    assert any(e["event"] == "reviews.staging_skipped" and e["reason"] == reason for e in logs)
+    assert runner.base_lookups == 0  # the base came from intake
+
+
+@pytest.mark.asyncio
+async def test_a_deferred_staging_review_records_why_it_waits() -> None:
+    jobs, runner = FakeJobsRepo(), Runner()
+    for n in range(2):
+        other = await _queue(jobs, f"other-{n}", str(n) * 40)
+        other.update(pr_number=100 + n, status="running", result={"review_policy": "e3-staging-v1"})
+    job = await _queue(jobs, "run-1", "a" * 40, base_ref="staging")
+    job["status"] = "claimed"
+    plan = await staging.plan_review(_ctx(jobs, job, runner))
+    assert plan.defer == "staging_concurrency"
+    assert job["result"] == {"staging": "deferred_concurrency", "base_ref": "staging"}
+    assert (await jobs.ensemble_history(REPO, 1))["ensembles"] == 0  # waiting is not starting
+
+
+@pytest.mark.asyncio
+async def test_an_unknown_base_is_noted_with_the_github_status() -> None:
+    jobs, runner = FakeJobsRepo(), Runner(base_ref=None)  # the lookup answers 403
+    job = await _queue(jobs, "run-1", "a" * 40)
+    job["status"] = "claimed"
+    plan = await staging.plan_review(_ctx(jobs, job, runner))
+    assert plan.policy is None
+    assert plan.note == {
+        "staging": "base_ref_unknown",
+        "base_ref_status": 403,
+        "base_ref_error": "non_200",
+    }
+
+
+@pytest.mark.asyncio
+async def test_backfill_notes_say_whether_the_write_landed(monkeypatch) -> None:
+    import structlog
+
+    jobs, runner = FakeJobsRepo(), Runner()  # GitHub answers staging
+    job = await _queue(jobs, "run-1", "a" * 40)
+    job["status"] = "claimed"
+    ctx = _ctx(jobs, job, runner)
+    plan = await staging.plan_review(ctx)
+    assert plan.note["base_ref_source"] == "github" and plan.note["base_ref_backfill"] == 1
+
+    async def broken(*args, **kwargs):
+        raise ConnectionError("db blip")
+
+    for run in jobs.runs.values():
+        run["base_ref"] = None
+    ctx.review_repo.set_pr_base_ref = broken
+    with structlog.testing.capture_logs() as logs:
+        plan = await staging.plan_review(ctx)
+    assert plan.note["base_ref_backfill"] == "failed:ConnectionError"
+    assert not any(e["event"] == "reviews.staging_base_ref_backfilled" for e in logs)
+
+    jobs.runs.clear()  # a job whose PR has no run row
+    ctx = _ctx(jobs, job, runner)
+    plan = await staging.plan_review(ctx)
+    assert plan.note["base_ref_backfill"] == 0
+
+
+@pytest.mark.asyncio
+async def test_no_installation_means_no_lookup_and_a_note() -> None:
+    jobs, runner = FakeJobsRepo(), Runner()
+    job = await _queue(jobs, "run-1", "a" * 40)
+    job["status"] = "claimed"
+    ctx = _ctx(jobs, job, runner)
+    ctx.installation_id = None
+    plan = await staging.plan_review(ctx)
+    assert plan.note == {"staging": "base_ref_unknown", "base_ref_error": "no_lookup"}
+    assert runner.base_lookups == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("base", ["main", None])
+async def test_a_pr_that_had_its_ensemble_keeps_the_pin_whatever_its_base_now(base) -> None:
+    jobs, runner = FakeJobsRepo(), Runner(base_ref=None)  # and GitHub cannot say
+    first = await _queue(jobs, "run-1", "a" * 40, base_ref="staging")
+    first.update(status="succeeded", result={"review_policy": "e3-staging-v1", "run_id": "x"})
+    await jobs.set_pr_base_ref(REPO, 1, base) if base else None  # retargeted, or unknown
+    if base is None:
+        for run in jobs.runs.values():
+            run["base_ref"] = None
+    later = await _queue(jobs, "run-2", "c" * 40, mode="incremental", trigger="synchronize")
+    later["status"] = "running"
+    plan = await staging.plan_review(_ctx(jobs, later, runner))
+    assert plan.policy is None and plan.pin is not None and plan.pin.agent == "codex"
+    assert plan.note == {"staging": "pinned_after_ensemble"}
+    assert runner.base_lookups == 0
+
+
+@pytest.mark.asyncio
+async def test_a_store_error_and_a_failed_lookup_are_both_noted() -> None:
+    jobs, runner = FakeJobsRepo(), Runner(base_ref=None)  # the lookup answers 403
+
+    async def no_column(*args, **kwargs):
+        raise RuntimeError("no column")
+
+    jobs.pr_base_ref = no_column
+    job = await _queue(jobs, "run-1", "a" * 40)
+    job["status"] = "claimed"
+    plan = await staging.plan_review(_ctx(jobs, job, runner))
+    assert plan.note == {
+        "staging": "base_ref_unknown",
+        "base_ref_status": 403,
+        "base_ref_error": "non_200",
+        "base_ref_store_error": "RuntimeError",
+    }

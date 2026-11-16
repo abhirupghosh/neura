@@ -57,6 +57,7 @@ import json
 from collections.abc import AsyncIterator, Iterable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass, field, replace
+from datetime import datetime
 from typing import Any
 
 from neura.db.connection import PoolNotConnectedError, translate_placeholders
@@ -172,6 +173,8 @@ _QUEUED_INSERT_COLUMNS = (
     "github_delivery_id",
     "github_installation_id",
     "github_pr_updated_at",
+    "base_ref",
+    "base_ref_at",
 )
 
 # The predicate of migration 088's ``uq_review_runs_pending_head``; ON CONFLICT
@@ -463,6 +466,45 @@ class ReviewRepository(BaseRepository):
                 queued.github_pr_updated_at,
             )
         return EnqueueResult(run=row, created=True, superseded=len(superseded))
+
+    async def set_pr_base_ref(
+        self,
+        repo: str,
+        pr_number: int,
+        base_ref: str,
+        *,
+        at: datetime | None = None,
+        only_null: bool = False,
+        tenant_id: str = DEFAULT_TENANT_ID,
+    ) -> int:
+        """Record a PR's base branch, as of ``at``, on the PR's run rows; returns rows changed.
+
+        The base ref is PR state: a retarget (``pull_request.edited``) or a backfill updates
+        the PR's rows. A row whose ``base_ref_at`` is later than ``at`` is never changed, so an
+        old snapshot delivered late cannot undo a newer value (a tie goes to this write: an
+        edit stamped in the same second as the snapshot it changes); ``at=None`` is oldest.
+        ``only_null`` fills rows that have no value yet. Readers take the latest
+        ``base_ref_at`` (:meth:`ReviewJobsRepository.pr_base_ref`).
+        """
+        null_only = "AND base_ref IS NULL " if only_null else ""
+        async with self._scoped(tenant_id) as conn:
+            rows = await self._fetch(
+                conn,
+                f"UPDATE {self.RUNS} SET base_ref = %s, base_ref_at = %s "
+                "WHERE tenant_id = %s AND repo = %s AND pr_number = %s "
+                "AND base_ref IS DISTINCT FROM %s "
+                "AND (base_ref_at IS NULL OR (%s::timestamptz IS NOT NULL "
+                f"AND base_ref_at <= %s::timestamptz)) {null_only}RETURNING id",
+                base_ref,
+                at,
+                tenant_id,
+                repo.lower(),
+                pr_number,
+                base_ref,
+                at,
+                at,
+            )
+        return len(rows)
 
     async def _newer_head(
         self, conn: Any, queued: QueuedReviewRun, head_key: tuple[Any, ...]

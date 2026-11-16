@@ -144,6 +144,37 @@ class FakeJobsRepo:
     async def head_reviewed(self, repo, pr_number, head_sha, *, tenant_id=""):
         return head_sha in self.reviewed_heads
 
+    async def pr_base_ref(self, repo, pr_number, *, tenant_id=""):
+        rows = [
+            (i, r)
+            for i, r in enumerate(self.runs.values())
+            if r.get("base_ref") and r.get("repo") == repo and r.get("pr_number") == pr_number
+        ]
+        if not rows:
+            return None
+        floor = datetime.min.replace(tzinfo=UTC)
+
+        def newest(item):
+            at = item[1].get("base_ref_at")
+            return (at is not None, at or floor, item[0])
+
+        return max(rows, key=newest)[1]["base_ref"]
+
+    async def set_pr_base_ref(
+        self, repo, pr_number, base_ref, *, at=None, only_null=False, tenant_id=""
+    ):
+        n = 0
+        for r in self.runs.values():
+            if (r.get("repo"), r.get("pr_number")) != (repo, pr_number):
+                continue
+            if r.get("base_ref") == base_ref or (only_null and r.get("base_ref") is not None):
+                continue
+            cur = r.get("base_ref_at")
+            if cur is not None and (at is None or cur > at):
+                continue
+            r["base_ref"], r["base_ref_at"], n = base_ref, at, n + 1
+        return n
+
     async def latest_run_for_head(self, repo, pr_number, head_sha, *, tenant_id=""):
         return None
 

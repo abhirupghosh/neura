@@ -221,3 +221,84 @@ async def test_a_combined_run_ingests_beside_the_follow_up_and_moves_the_carried
     assert rows[first["fingerprint"]]["start_line"] == 43
     runs = {str(r["id"]): r for r in await reviews.list_runs(repo=repo_name, pr_number=1)}
     assert runs[combined_id]["head_sha"] == H2 and runs[combined_id]["attempt"] == 2
+
+
+async def test_intake_records_the_base_ref_and_a_retarget_updates_every_row(db, repo_name) -> None:
+    from neura.db.models.review import QueuedReviewRun
+
+    jobs, reviews = ReviewJobsRepository(db), ReviewRepository(db)
+    assert await jobs.pr_base_ref(repo_name, 1) is None
+
+    def queued(head: str, ref: str | None, when: str) -> QueuedReviewRun:
+        return QueuedReviewRun(
+            repo=repo_name,
+            pr_number=1,
+            head_sha=head,
+            base_sha="b" * 40,
+            trigger="opened",
+            mode="full",
+            github_pr_updated_at=datetime.fromisoformat(when),
+            base_ref=ref,
+        )
+
+    first = await reviews.enqueue_queued_run(queued(H1, "main", "2026-11-15T10:00:00+00:00"))
+    assert first.created and "base_ref" not in first.run  # run reads never name the column
+    assert await jobs.pr_base_ref(repo_name, 1) == "main"
+    await reviews.enqueue_queued_run(queued(H2, None, "2026-11-15T11:00:00+00:00"))
+    assert await jobs.pr_base_ref(repo_name, 1) == "main"  # newest non-null wins
+    assert await reviews.set_pr_base_ref(repo_name, 1, "staging") == 2
+    assert await jobs.pr_base_ref(repo_name, 1) == "staging"
+    assert await reviews.set_pr_base_ref(repo_name, 1, "staging") == 0  # idempotent
+    assert await jobs.pr_base_ref(repo_name, 2) is None
+    # A redelivery fills only NULLs: it can never undo the retarget above.
+    assert await reviews.set_pr_base_ref(repo_name, 1, "main", only_null=True) == 0
+    assert await jobs.pr_base_ref(repo_name, 1) == "staging"
+
+
+async def test_the_latest_reported_base_wins_whatever_the_delivery_order(db, repo_name) -> None:
+    from neura.db.models.review import QueuedReviewRun
+
+    jobs, reviews = ReviewJobsRepository(db), ReviewRepository(db)
+
+    def t(minute: int) -> datetime:
+        return datetime.fromisoformat(f"2026-11-15T10:{minute:02d}:00+00:00")
+
+    def queued(head: str, ref: str | None, at: datetime | None) -> QueuedReviewRun:
+        return QueuedReviewRun(
+            repo=repo_name,
+            pr_number=1,
+            head_sha=head,
+            base_sha="b" * 40,
+            trigger="opened",
+            mode="full",
+            github_pr_updated_at=at,
+            base_ref=ref,
+            base_ref_at=at,
+        )
+
+    await reviews.enqueue_queued_run(queued(H1, "main", t(0)))
+    assert await reviews.set_pr_base_ref(repo_name, 1, "staging", at=t(30)) == 1  # retarget
+    await reviews.enqueue_queued_run(queued(H2, "main", t(10)))  # late push, old snapshot
+    assert await jobs.pr_base_ref(repo_name, 1) == "staging"
+    # An older edit, delivered last: the newer row is protected, H2's already says main.
+    assert await reviews.set_pr_base_ref(repo_name, 1, "main", at=t(20)) == 0
+    assert await jobs.pr_base_ref(repo_name, 1) == "staging"
+    assert await reviews.set_pr_base_ref(repo_name, 1, "release", at=None) == 0  # undated
+    # A tie goes to the write: an edit in the same second as the snapshot it changes.
+    assert await reviews.set_pr_base_ref(repo_name, 1, "release", at=t(30)) >= 1
+    assert await jobs.pr_base_ref(repo_name, 1) == "release"
+    assert await reviews.set_pr_base_ref(repo_name, 1, "staging", at=t(31)) >= 1
+    await reviews.enqueue_queued_run(queued(H3, None, None))  # a row with no base yet
+    assert await reviews.set_pr_base_ref(repo_name, 1, "staging", at=t(40), only_null=True) == 1
+    assert await jobs.pr_base_ref(repo_name, 1) == "staging"
+
+
+async def test_the_base_ref_check_rejects_an_overlong_value(db, repo_name) -> None:
+    import asyncpg
+
+    reviews = ReviewRepository(db)
+    doc = review_doc(run_id="run-long", head_sha=H1, repo=repo_name, number=1)
+    run, findings = prepare_ingest(doc, attempt=1, trigger="opened", ingested_by="t")
+    await reviews.ingest_run(run, findings)
+    with pytest.raises(asyncpg.CheckViolationError):
+        await reviews.set_pr_base_ref(repo_name, 1, "x" * 256)

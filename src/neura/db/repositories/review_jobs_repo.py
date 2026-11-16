@@ -716,6 +716,23 @@ class ReviewJobsRepository(BaseRepository):
                 pr_number,
             )
 
+    async def pr_base_ref(
+        self, repo: str, pr_number: int, *, tenant_id: str = DEFAULT_TENANT_ID
+    ) -> str | None:
+        """The PR's base branch as intake recorded it (migration 094), or None.
+
+        The value GitHub reported latest (``base_ref_at``) wins, not the newest row: a
+        late delivery for a new head carries an older snapshot.
+        """
+        async with self._scoped(tenant_id) as conn:
+            return await conn.fetchval(
+                "SELECT base_ref FROM review_runs WHERE repo = $1 AND pr_number = $2 "
+                "AND base_ref IS NOT NULL "
+                "ORDER BY base_ref_at DESC NULLS LAST, created_at DESC LIMIT 1",
+                repo.lower(),
+                pr_number,
+            )
+
     async def latest_run_for_head(
         self, repo: str, pr_number: int, head_sha: str, *, tenant_id: str = DEFAULT_TENANT_ID
     ) -> dict[str, Any] | None:
