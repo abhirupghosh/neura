@@ -763,3 +763,43 @@ async def test_an_unknown_base_is_noted_with_the_github_status() -> None:
         "base_ref_status": 403,
         "base_ref_error": "non_200",
     }
+
+
+@pytest.mark.asyncio
+async def test_backfill_notes_say_whether_the_write_landed(monkeypatch) -> None:
+    import structlog
+
+    jobs, runner = FakeJobsRepo(), Runner()  # GitHub answers staging
+    job = await _queue(jobs, "run-1", "a" * 40)
+    job["status"] = "claimed"
+    ctx = _ctx(jobs, job, runner)
+    plan = await staging.plan_review(ctx)
+    assert plan.note["base_ref_source"] == "github" and plan.note["base_ref_backfill"] == 1
+
+    async def broken(*args, **kwargs):
+        raise ConnectionError("db blip")
+
+    for run in jobs.runs.values():
+        run["base_ref"] = None
+    ctx.review_repo.set_pr_base_ref = broken
+    with structlog.testing.capture_logs() as logs:
+        plan = await staging.plan_review(ctx)
+    assert plan.note["base_ref_backfill"] == "failed:ConnectionError"
+    assert not any(e["event"] == "reviews.staging_base_ref_backfilled" for e in logs)
+
+    jobs.runs.clear()  # a job whose PR has no run row
+    ctx = _ctx(jobs, job, runner)
+    plan = await staging.plan_review(ctx)
+    assert plan.note["base_ref_backfill"] == 0
+
+
+@pytest.mark.asyncio
+async def test_no_installation_means_no_lookup_and_a_note() -> None:
+    jobs, runner = FakeJobsRepo(), Runner()
+    job = await _queue(jobs, "run-1", "a" * 40)
+    job["status"] = "claimed"
+    ctx = _ctx(jobs, job, runner)
+    ctx.installation_id = None
+    plan = await staging.plan_review(ctx)
+    assert plan.note == {"staging": "base_ref_unknown", "base_ref_error": "no_lookup"}
+    assert runner.base_lookups == 0

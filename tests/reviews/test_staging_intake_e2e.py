@@ -94,8 +94,8 @@ class IntakeRepo:
     async def record_dispatch_outcome(self, run_id, reason, *, tenant_id):
         return True
 
-    async def set_pr_base_ref(self, repo, pr_number, base_ref, *, tenant_id=""):
-        return await self.jobs.set_pr_base_ref(repo, pr_number, base_ref)
+    async def set_pr_base_ref(self, repo, pr_number, base_ref, *, only_null=False, tenant_id=""):
+        return await self.jobs.set_pr_base_ref(repo, pr_number, base_ref, only_null=only_null)
 
     async def list_findings(self, *, repo, pr_number, tenant_id):
         return []
@@ -291,3 +291,88 @@ async def test_the_events_fetchers_read_pull_requests_with_a_pull_request_token(
         assert await fetch_pr(REPO, 8) is None
     assert github.pull_statuses == [200, 404]
     assert [e["status"] for e in logs if e["event"] == "reviews.github_fetch_status"] == [404]
+
+
+@pytest.mark.asyncio
+async def test_a_redelivery_after_a_retarget_never_undoes_it() -> None:
+    jobs, repo, bridge, poster, worker = _world()
+    await _intake(repo, jobs, pr_event(base_ref="main"))
+    edited = pr_event("edited", base_ref="staging", changes={"base": {"ref": {"from": "main"}}})
+    await _intake(repo, jobs, edited)
+    await _intake(repo, jobs, pr_event(base_ref="main"))  # the old opened, redelivered
+    await _intake(repo, jobs, pr_event("synchronize", base_ref="main"))  # a late snapshot
+    assert await jobs.pr_base_ref(REPO, 7) == "staging"
+
+
+@pytest.mark.asyncio
+async def test_a_worker_on_a_schema_without_the_column_still_reviews(monkeypatch) -> None:
+    """Deploy skew: the worker runs before neura-api applied 094 (the read raises)."""
+    github = FakeGitHub(prs={(REPO, 7): {"number": 7, "base": {"ref": "staging"}}})
+    jobs, repo, bridge, poster, worker = _world()
+
+    async def no_column(*args, **kwargs):
+        raise RuntimeError('column "base_ref" does not exist')
+
+    with respx.mock(assert_all_called=False) as router:
+        github.install(router, monkeypatch)
+        await _intake(repo, jobs, pr_event())
+        jobs.pr_base_ref = no_column
+        result = await worker.poll_once()
+    assert result.status == "succeeded"  # every PR keeps being reviewed
+    assert bridge.prepared[0]["policy"].id == "e3-staging-v1"  # found through GitHub
+    monkeypatch.setenv("REVIEW_STAGING_ENSEMBLE", "off")
+    jobs2, repo2, bridge2, _, worker2 = _world()
+    await _intake(repo2, jobs2, pr_event())
+    jobs2.pr_base_ref = no_column
+    assert (await worker2.poll_once()).status == "succeeded"  # kill switch path too
+    assert "policy" not in bridge2.prepared[0]
+
+
+@pytest.mark.parametrize(
+    ("pr", "expected"),
+    [
+        ({"base": {"ref": "staging"}}, "staging"),
+        ({"base": {"ref": "x" * 256}}, None),
+        ({"base": {"ref": " staging"}}, None),
+        ({"base": {"ref": ""}}, None),
+        ({"base": {"ref": 7}}, None),
+        ({"base": {}}, None),
+        ({}, None),
+    ],
+)
+def test_base_branch_accepts_only_plausible_branch_names(pr, expected) -> None:
+    from neura.reviews.intake import base_branch
+
+    assert base_branch(pr) == expected
+
+
+@pytest.mark.parametrize(
+    ("payload", "expected"),
+    [
+        (pr_event("edited", changes={"base": {"ref": {"from": "main"}}}), (REPO, 7, "staging")),
+        (pr_event("edited", changes={"title": {"from": "x"}}), None),
+        (pr_event("opened", changes={"base": {}}), None),
+        ({**pr_event("edited", changes={"base": {}}), "repository": {"full_name": "a/b"}}, None),
+        (pr_event("edited", number=True, changes={"base": {}}), None),
+    ],
+)
+def test_base_change_needs_an_allowlisted_edit_of_the_base(payload, expected) -> None:
+    from neura.reviews.intake import base_change
+
+    if expected is None and payload.get("number") is True:
+        payload["pull_request"]["number"] = True
+    assert base_change("pull_request", payload, ALLOW) == expected
+
+
+@pytest.mark.asyncio
+async def test_a_failing_base_ref_write_never_breaks_intake() -> None:
+    jobs, repo, bridge, poster, worker = _world()
+
+    async def broken(*args, **kwargs):
+        raise ConnectionError("db blip")
+
+    await _intake(repo, jobs, pr_event())
+    repo.set_pr_base_ref = broken
+    edited = pr_event("edited", base_ref="main", changes={"base": {"ref": {"from": "staging"}}})
+    assert await _intake(repo, jobs, edited) == "base_ref_update_failed"
+    assert await _intake(repo, jobs, pr_event("synchronize")) in ("already_queued", "deduplicated")

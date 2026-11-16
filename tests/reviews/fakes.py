@@ -152,11 +152,14 @@ class FakeJobsRepo:
         ]
         return refs[-1] if refs else None
 
-    async def set_pr_base_ref(self, repo, pr_number, base_ref, *, tenant_id=""):
+    async def set_pr_base_ref(self, repo, pr_number, base_ref, *, only_null=False, tenant_id=""):
         n = 0
         for r in self.runs.values():
-            if (r.get("repo"), r.get("pr_number")) == (repo, pr_number):
-                r["base_ref"], n = base_ref, n + 1
+            if (r.get("repo"), r.get("pr_number")) != (repo, pr_number):
+                continue
+            if r.get("base_ref") == base_ref or (only_null and r.get("base_ref") is not None):
+                continue
+            r["base_ref"], n = base_ref, n + 1
         return n
 
     async def latest_run_for_head(self, repo, pr_number, head_sha, *, tenant_id=""):

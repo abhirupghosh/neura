@@ -242,7 +242,7 @@ async def test_intake_records_the_base_ref_and_a_retarget_updates_every_row(db, 
         )
 
     first = await reviews.enqueue_queued_run(queued(H1, "main", "2026-11-15T10:00:00+00:00"))
-    assert first.created and first.run["base_ref"] == "main"
+    assert first.created and "base_ref" not in first.run  # run reads never name the column
     assert await jobs.pr_base_ref(repo_name, 1) == "main"
     await reviews.enqueue_queued_run(queued(H2, None, "2026-11-15T11:00:00+00:00"))
     assert await jobs.pr_base_ref(repo_name, 1) == "main"  # newest non-null wins
@@ -250,6 +250,9 @@ async def test_intake_records_the_base_ref_and_a_retarget_updates_every_row(db, 
     assert await jobs.pr_base_ref(repo_name, 1) == "staging"
     assert await reviews.set_pr_base_ref(repo_name, 1, "staging") == 0  # idempotent
     assert await jobs.pr_base_ref(repo_name, 2) is None
+    # A redelivery fills only NULLs: it can never undo the retarget above.
+    assert await reviews.set_pr_base_ref(repo_name, 1, "main", only_null=True) == 0
+    assert await jobs.pr_base_ref(repo_name, 1) == "staging"
 
 
 async def test_the_base_ref_check_rejects_an_overlong_value(db, repo_name) -> None:

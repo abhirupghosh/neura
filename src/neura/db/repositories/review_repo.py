@@ -134,7 +134,6 @@ _RUN_READ_COLUMNS = (
     "pr_number",
     "head_sha",
     "base_sha",
-    "base_ref",
     "runner",
     "attempt",
     "external_run_id",
@@ -467,18 +466,27 @@ class ReviewRepository(BaseRepository):
         return EnqueueResult(run=row, created=True, superseded=len(superseded))
 
     async def set_pr_base_ref(
-        self, repo: str, pr_number: int, base_ref: str, *, tenant_id: str = DEFAULT_TENANT_ID
+        self,
+        repo: str,
+        pr_number: int,
+        base_ref: str,
+        *,
+        only_null: bool = False,
+        tenant_id: str = DEFAULT_TENANT_ID,
     ) -> int:
-        """Record a PR's base branch on every run row of the PR; returns rows changed.
+        """Record a PR's base branch on the PR's run rows; returns rows changed.
 
-        The base ref is PR state, so a retarget (``pull_request.edited``) or a backfill
-        updates all of the PR's rows and the newest row always carries the current value.
+        The base ref is PR state, so a retarget (``pull_request.edited``) or a GitHub backfill
+        updates all of the PR's rows. ``only_null`` fills rows that have no value yet and
+        never changes one: a redelivered or late delivery carries an old snapshot and must
+        not undo a newer retarget.
         """
+        null_only = "AND base_ref IS NULL " if only_null else ""
         async with self._scoped(tenant_id) as conn:
             rows = await self._fetch(
                 conn,
                 f"UPDATE {self.RUNS} SET base_ref = %s WHERE tenant_id = %s AND repo = %s "
-                "AND pr_number = %s AND base_ref IS DISTINCT FROM %s RETURNING id",
+                f"AND pr_number = %s AND base_ref IS DISTINCT FROM %s {null_only}RETURNING id",
                 base_ref,
                 tenant_id,
                 repo.lower(),

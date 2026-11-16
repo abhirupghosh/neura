@@ -130,16 +130,29 @@ async def resolve_base_ref(ctx: Any, *, lookup_allowed: bool = True) -> tuple[st
     """The PR's base branch: as intake recorded it, else from GitHub (then recorded).
 
     Returns ``(base_ref, note)``. ``note`` says where the value came from, or, when there is
-    none, why (with the GitHub HTTP status), and is merged into the job result.
+    none, why (with the GitHub HTTP status), and is merged into the job result. Never
+    raises: a store error (for example a worker running before migration 094) is noted.
     """
     job, jobs = ctx.job, ctx.jobs_repo
     repo, pr = job["repo"], job["pr_number"]
-    stored = await jobs.pr_base_ref(repo, pr, tenant_id=ctx.tenant_id)
+    try:
+        stored = await jobs.pr_base_ref(repo, pr, tenant_id=ctx.tenant_id)
+    except Exception as exc:
+        log.warning(
+            "reviews.staging_base_ref_unknown",
+            repo=repo,
+            pr=pr,
+            reason="store_unavailable",
+            error=type(exc).__name__,
+        )
+        stored, store_error = None, type(exc).__name__
+    else:
+        store_error = None
     if stored:
         return stored, {"base_ref": stored, "base_ref_source": "intake"}
-    lookup = getattr(ctx.runner, "pr_base_ref", None)
     if not lookup_allowed:
         return None, {"base_ref_source": "none"}
+    lookup = getattr(ctx.runner, "pr_base_ref", None)
     if ctx.installation_id is None or not callable(lookup):
         log.warning("reviews.staging_base_ref_unknown", repo=repo, pr=pr, reason="no_lookup")
         return None, {"staging": "base_ref_unknown", "base_ref_error": "no_lookup"}
@@ -152,13 +165,33 @@ async def resolve_base_ref(ctx: Any, *, lookup_allowed: bool = True) -> tuple[st
             status=found.status,
             error=found.error,
         )
-        return None, {"staging": "base_ref_unknown", **found.record()}
-    try:  # backfill: one lookup per PR whose rows predate migration 094
-        await ctx.review_repo.set_pr_base_ref(repo, pr, found.ref, tenant_id=ctx.tenant_id)
-    except Exception:
-        log.warning("reviews.staging_base_ref_backfill_failed", repo=repo, pr=pr, exc_info=True)
-    log.info("reviews.staging_base_ref_backfilled", repo=repo, pr=pr, base_ref=found.ref)
-    return found.ref, {"base_ref": found.ref, "base_ref_source": "github"}
+        return None, {
+            "staging": "base_ref_unknown",
+            **found.record(),
+            **({"base_ref_store_error": store_error} if store_error else {}),
+        }
+    note: dict[str, Any] = {"base_ref": found.ref, "base_ref_source": "github"}
+    if store_error is None:  # backfill: one lookup per PR whose rows predate migration 094
+        try:
+            rows = await ctx.review_repo.set_pr_base_ref(
+                repo, pr, found.ref, tenant_id=ctx.tenant_id
+            )
+        except Exception as exc:
+            log.warning("reviews.staging_base_ref_backfill_failed", repo=repo, pr=pr, exc_info=True)
+            note["base_ref_backfill"] = f"failed:{type(exc).__name__}"
+        else:
+            note["base_ref_backfill"] = rows
+            if rows:
+                log.info(
+                    "reviews.staging_base_ref_backfilled",
+                    repo=repo,
+                    pr=pr,
+                    base_ref=found.ref,
+                    rows=rows,
+                )
+            else:  # no run row to hold it: the next job asks GitHub again
+                log.warning("reviews.staging_base_ref_backfill_no_rows", repo=repo, pr=pr)
+    return found.ref, note
 
 
 def _skip(repo: str, pr: int, reason: str, note: Mapping[str, Any], **extra: Any) -> Plan:

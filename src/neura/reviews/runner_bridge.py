@@ -105,27 +105,7 @@ def usage_dict(usage: Any) -> dict[str, Any]:
 
 async def read_only_installation_token(installation_id: int, repo: str) -> str:
     """A ``contents: read`` installation token scoped to one repository (about an hour)."""
-    import httpx
-
-    from neura.github.app_auth import load_app_credentials, mint_app_jwt
-
-    app_id, private_key = await load_app_credentials()
-    app_jwt = mint_app_jwt(app_id=app_id, private_key=private_key)
-    async with httpx.AsyncClient(timeout=20.0) as client:
-        response = await client.post(
-            f"https://api.github.com/app/installations/{installation_id}/access_tokens",
-            headers={
-                "Authorization": f"Bearer {app_jwt}",
-                "Accept": "application/vnd.github+json",
-                "X-GitHub-Api-Version": "2022-11-28",
-            },
-            json={
-                "repositories": [repo.split("/", 1)[1]],
-                "permissions": {"contents": "read", "metadata": "read"},
-            },
-        )
-    response.raise_for_status()
-    return str(response.json()["token"])
+    return await _installation_token(installation_id, repo, CONTENTS_READ_PERMISSIONS)
 
 
 async def _installation_token(
@@ -151,14 +131,18 @@ async def _installation_token(
     return str(response.json()["token"])
 
 
+CONTENTS_READ_PERMISSIONS: Mapping[str, str] = {"contents": "read", "metadata": "read"}
+"""Mirrors: ``git fetch`` of the PR's commits. Cannot read pull requests."""
 PR_READ_PERMISSIONS: Mapping[str, str] = {"pull_requests": "read", "metadata": "read"}
 """What ``GET /repos/{repo}/pulls/{n}`` needs. ``contents: read`` alone gets 403/404."""
 
 
 async def pr_read_installation_token(installation_id: int, repo: str) -> str:
-    """A ``pull_requests: read`` token for one repository, minted for one base-ref lookup.
+    """A ``pull_requests: read`` token for one repository, minted per call.
 
-    Used only by :meth:`RunnerBridge.pr_base_ref`; it is never put in a job, a pack, a
+    Callers: :meth:`RunnerBridge.pr_base_ref` (a PR's base branch when intake has none) and
+    ``neura.reviews.intake.github_fetchers`` (the events router's PR and review-comment
+    reads). Both use it server side for one request; it is never put in a job, a pack, a
     mirror or a launcher request, so it never reaches a sandbox.
     """
     return await _installation_token(installation_id, repo, PR_READ_PERMISSIONS)

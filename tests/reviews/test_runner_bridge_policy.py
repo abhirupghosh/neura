@@ -200,12 +200,17 @@ async def test_fetch_base_ref_reads_the_pull_request_and_keeps_the_status() -> N
     )
     assert await rb.fetch_base_ref("o/r", 7, "tok") == rb.BaseRefLookup("staging", 200)
     assert route.calls[0].request.headers["Authorization"] == "Bearer tok"
+    respx.get("https://api.github.com/repos/o/r/pulls/9").mock(
+        return_value=httpx.Response(200, json={"base": {}})
+    )
+    assert await rb.fetch_base_ref("o/r", 9, "tok") == rb.BaseRefLookup(None, 200, "no_base_ref")
     respx.get("https://api.github.com/repos/o/r/pulls/8").mock(return_value=httpx.Response(403))
     assert await rb.fetch_base_ref("o/r", 8, "tok") == rb.BaseRefLookup(None, 403, "non_200")
 
 
 def test_the_lookup_token_asks_only_for_pull_request_read() -> None:
     assert dict(rb.PR_READ_PERMISSIONS) == {"pull_requests": "read", "metadata": "read"}
+    assert dict(rb.CONTENTS_READ_PERMISSIONS) == {"contents": "read", "metadata": "read"}
 
 
 # ----------------------------------------------------------------- remote waits

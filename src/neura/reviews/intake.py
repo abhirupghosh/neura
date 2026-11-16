@@ -318,11 +318,15 @@ async def process_review_intake(
             updated = await review_repo.set_pr_base_ref(repo, number, ref, tenant_id=tenant_id)
         except Exception:
             log.warning(
-                "reviews.intake_base_ref_update_failed", repo=repo, pr=number, exc_info=True
+                "reviews.intake_base_ref_update_failed", repo=repo, pr_number=number, exc_info=True
             )
             return "base_ref_update_failed"
         log.info(
-            "reviews.intake_base_ref_changed", repo=repo, pr=number, base_ref=ref, rows=updated
+            "reviews.intake_base_ref_changed",
+            repo=repo,
+            pr_number=number,
+            base_ref=ref,
+            rows=updated,
         )
         return "base_ref_updated"
     decision = decide_intake(event_type, payload, allowlist, delivery_id=delivery_id)
@@ -358,16 +362,21 @@ async def process_review_intake(
         return "enqueue_failed"
     if not result.created:
         if queued.base_ref is not None:
-            # Rows from before migration 094 have no base ref; any delivery for the PR fills it.
+            # Rows from before migration 094 have no base ref; any delivery for the PR fills
+            # them. Only NULLs: a redelivery is an old snapshot and must not undo a retarget.
             try:
                 await review_repo.set_pr_base_ref(
-                    queued.repo, queued.pr_number, queued.base_ref, tenant_id=tenant_id
+                    queued.repo,
+                    queued.pr_number,
+                    queued.base_ref,
+                    only_null=True,
+                    tenant_id=tenant_id,
                 )
             except Exception:
                 log.warning(
                     "reviews.intake_base_ref_update_failed",
                     repo=queued.repo,
-                    pr=queued.pr_number,
+                    pr_number=queued.pr_number,
                     exc_info=True,
                 )
         log.info(
