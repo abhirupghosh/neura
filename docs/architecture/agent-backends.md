@@ -9,12 +9,12 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-23'
-last_updated: '2026-10-04'
+last_updated: '2026-11-16'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-06-23'
 review_cadence: 90d
-human_summary: "Architecture of Neura's LLM path — ChatAgent streaming over the Vercel AI Gateway with a two-model GPT-6 catalog (Sol interactive, Luna background); request shaping, usage/cost, errors, and the retired multi-backend design."
-machine_summary: "ChatAgent (agents/chat_agent.py) -> gateway_chat.stream_completion -> neura.llm.gateway.gateway_client() (AsyncOpenAI at https://ai-gateway.vercel.sh/v1, AI_GATEWAY_API_KEY). Catalog neura.llm.models: openai/gpt-6.1-sol (chat + Slack default), openai/gpt-6-luna (titles, to-do capture, sales extraction, automations). Tool loop with max tool calls, usage recorded per turn in llm_usage_events with gateway-reported cost. Claude SDK/CLI/Codex backends and the OpenRouter proxy were removed; agents/providers keeps only a cursor stub."
+human_summary: "Architecture of Neura's LLM path — ChatAgent streaming over the Vercel AI Gateway. Sol stays the chat default and Luna the background model; the interactive catalog is the gateway ids in CHAT_MODELS. Request shaping, usage/cost, errors, and the retired multi-backend design."
+machine_summary: "ChatAgent (agents/chat_agent.py) -> gateway_chat.stream_completion -> neura.llm.gateway.gateway_client() (AsyncOpenAI at https://ai-gateway.vercel.sh/v1, AI_GATEWAY_API_KEY). Catalog neura.llm.models.CHAT_MODELS; default openai/gpt-6.1-sol (chat + Slack); background openai/gpt-6-luna (titles, to-do capture, sales extraction, automations). Selected chat model id is sent unchanged. Tool loop with max tool calls, usage recorded per turn in llm_usage_events with gateway-reported cost. Claude SDK/CLI/Codex backends and the OpenRouter proxy were removed; agents/providers keeps only a cursor stub."
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -48,6 +48,13 @@ metadata_quality:
   inferred_from: []
   review_required_fields: []
 changelog:
+- date: '2026-11-16'
+  author: cursor
+  change_type: updated
+  summary: Interactive catalog is CHAT_MODELS. Sol stays the default and Luna the background model. The selected chat model id is sent to the gateway unchanged.
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-10-04'
   author: vercel-gateway-gpt6
   change_type: updated
@@ -91,7 +98,7 @@ here.
 | `stream_completion` | [`agents/gateway_chat.py`][gateway_chat] | One streamed gateway completion as typed events (`message.created`, `message.delta`, `tool.start`, `done`, `error`). |
 | `summarize_title_with_usage` | [`agents/gateway_chat.py`][gateway_chat] | Non-streaming 4-6 word title on Luna. |
 | `gateway_client`, `request_options`, `error_detail` | [`llm/gateway.py`][gateway] | The single `AsyncOpenAI` client and the only place gateway request extensions are built. |
-| Model catalog | [`llm/models.py`][models] | `openai/gpt-6.1-sol`, `openai/gpt-6-luna`; read-time fallback for retired ids; list prices. |
+| Model catalog | [`llm/models.py`][models] | `CHAT_MODELS` (Sol default, Luna background, plus the rest of the interactive gateway list); read-time fallback for retired ids; list prices. |
 | `LLMUsage` | [`llm_usage.py`][usage] | Normalizes usage + gateway-reported cost from a response or final stream chunk. |
 | `SlackChatHarness` | [`slack/chat_harness.py`][harness] | Runs the same `ChatAgent` for Slack mentions and thread replies. |
 | `extract_todos` | [`agents/todo_extraction.py`][todo] | One JSON-mode completion on Luna for Slack to-do capture. |

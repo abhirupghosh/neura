@@ -413,6 +413,56 @@ async def test_reasoning_effort_is_sent_as_standard_field(effort: str) -> None:
 
 
 @respx.mock
+async def test_stream_sends_the_selected_gateway_model_id() -> None:
+    model = "anthropic/claude-sonnet-5.5"
+    route = respx.post(GATEWAY_CHAT_URL).mock(
+        return_value=_stream_response(_chunk(model=model, finish_reason="stop"))
+    )
+
+    events = await _collect_events(model=model, reasoning_effort="high")
+
+    request = route.calls.last.request
+    body = json.loads(request.content)
+    assert str(request.url) == GATEWAY_CHAT_URL
+    assert body["model"] == model
+    assert body["stream"] is True
+    assert body["reasoning_effort"] == "high"
+    assert body["stream_options"] == {"include_usage": True}
+    assert body["providerOptions"] == {"gateway": {"zeroDataRetention": True}}
+    assert isinstance(events[-1], DoneEvent)
+    assert events[-1].model == model
+
+
+@respx.mock
+async def test_stream_omits_reasoning_effort_when_the_model_has_none() -> None:
+    model = "meta/llama-4-maverick"
+    route = respx.post(GATEWAY_CHAT_URL).mock(
+        return_value=_stream_response(_chunk(model=model, finish_reason="stop"))
+    )
+
+    await _collect_events(model=model, reasoning_effort="medium")
+
+    body = json.loads(route.calls.last.request.content)
+    assert body["model"] == model
+    assert body["stream"] is True
+    assert "reasoning_effort" not in body
+
+
+@respx.mock
+async def test_stream_snaps_medium_effort_for_models_that_reject_it() -> None:
+    model = "deepseek/deepseek-v4.1-flash"
+    route = respx.post(GATEWAY_CHAT_URL).mock(
+        return_value=_stream_response(_chunk(model=model, finish_reason="stop"))
+    )
+
+    await _collect_events(model=model, reasoning_effort="medium")
+
+    body = json.loads(route.calls.last.request.content)
+    assert body["model"] == model
+    assert body["reasoning_effort"] == "high"
+
+
+@respx.mock
 async def test_unsupported_reasoning_effort_is_clamped_to_medium() -> None:
     route = respx.post(GATEWAY_CHAT_URL).mock(
         return_value=_stream_response(_chunk(model=LUNA, finish_reason="stop"))

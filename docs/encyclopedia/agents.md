@@ -9,7 +9,7 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-23'
-last_updated: '2026-10-04'
+last_updated: '2026-11-16'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-06-23'
 review_cadence: 90d
@@ -41,6 +41,13 @@ metadata_quality:
   inferred_from: []
   review_required_fields: []
 changelog:
+- date: '2026-11-16'
+  author: cursor
+  change_type: updated
+  summary: Model catalog now lists the interactive gateway ids in CHAT_MODELS. Sol stays the default, Luna stays background, and Fable models stay excluded.
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-10-04'
   author: vercel-gateway-gpt6
   change_type: updated
@@ -89,11 +96,15 @@ extraction all use it. See
 
 ## Model catalog
 
-The only models Neura sends, in [`llm/models.py`][models]: **GPT-6.1 Sol**
-(`openai/gpt-6.1-sol`, interactive chat and Slack default) and **GPT-6
-Luna** (`openai/gpt-6-luna`, background work). The chat and automations
-APIs reject other ids; stored choices naming a retired model fall back to
-the default when read.
+The only models Neura sends are the gateway ids in [`llm/models.py`][models]
+`CHAT_MODELS`. **GPT-6.1 Sol** (`openai/gpt-6.1-sol`) is the interactive chat
+and Slack default. **GPT-6 Luna** (`openai/gpt-6-luna`) is background work
+(titles, to-do capture, sales extraction, automations). The same catalog also
+offers Astra, GPT-6.1 Terra, the Gemini 4 suite, Claude Sonnet 5.5, Opus 5.5,
+and Haiku 5.5, plus a current open-weight set (DeepSeek, Qwen, Llama, Kimi,
+GLM, Mistral, GPT OSS). Claude Fable models are excluded. The chat and
+automations APIs reject other ids; stored choices naming a retired model fall
+back to the default when read.
 
 ## Reasoning effort
 
