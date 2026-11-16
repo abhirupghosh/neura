@@ -101,8 +101,12 @@ class ReviewRepo:
     async def get_review_doc(self, run_id, *, tenant_id=""):
         return self.docs.get(run_id)
 
-    async def set_pr_base_ref(self, repo, pr_number, base_ref, *, tenant_id=""):
-        return await self.jobs.set_pr_base_ref(repo, pr_number, base_ref)
+    async def set_pr_base_ref(
+        self, repo, pr_number, base_ref, *, at=None, only_null=False, tenant_id=""
+    ):
+        return await self.jobs.set_pr_base_ref(
+            repo, pr_number, base_ref, at=at, only_null=only_null
+        )
 
 
 class Runner:

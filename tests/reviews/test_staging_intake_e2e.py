@@ -8,6 +8,7 @@ whose token could not read pull requests; these tests fail on a build that still
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -42,7 +43,15 @@ def _env(monkeypatch):
         monkeypatch.delenv(name, raising=False)
 
 
-def pr_event(action: str = "opened", *, base_ref: str = "staging", number: int = 7, **extra):
+def pr_event(
+    action: str = "opened",
+    *,
+    base_ref: str = "staging",
+    number: int = 7,
+    head: str = HEAD,
+    updated_at: str = "2026-11-15T11:30:00Z",
+    **extra,
+):
     return {
         "action": action,
         "number": number,
@@ -51,9 +60,9 @@ def pr_event(action: str = "opened", *, base_ref: str = "staging", number: int =
         "pull_request": {
             "number": number,
             "state": "open",
-            "updated_at": "2026-11-15T11:30:00Z",
+            "updated_at": updated_at,
             "draft": False,
-            "head": {"sha": HEAD, "repo": {"full_name": "abhirupghosh/platform"}},
+            "head": {"sha": head, "repo": {"full_name": "abhirupghosh/platform"}},
             "base": {"sha": BASE, "ref": base_ref, "repo": {"full_name": "abhirupghosh/platform"}},
         },
         **extra,
@@ -83,6 +92,7 @@ class IntakeRepo:
             "head_sha": queued.head_sha,
             "base_sha": queued.base_sha,
             "base_ref": getattr(queued, "base_ref", None),
+            "base_ref_at": getattr(queued, "base_ref_at", None),
             "status": "queued",
             "status_reason": None,
             "trigger": queued.trigger,
@@ -94,8 +104,12 @@ class IntakeRepo:
     async def record_dispatch_outcome(self, run_id, reason, *, tenant_id):
         return True
 
-    async def set_pr_base_ref(self, repo, pr_number, base_ref, *, only_null=False, tenant_id=""):
-        return await self.jobs.set_pr_base_ref(repo, pr_number, base_ref, only_null=only_null)
+    async def set_pr_base_ref(
+        self, repo, pr_number, base_ref, *, at=None, only_null=False, tenant_id=""
+    ):
+        return await self.jobs.set_pr_base_ref(
+            repo, pr_number, base_ref, at=at, only_null=only_null
+        )
 
     async def list_findings(self, *, repo, pr_number, tenant_id):
         return []
@@ -320,6 +334,9 @@ async def test_a_worker_on_a_schema_without_the_column_still_reviews(monkeypatch
         result = await worker.poll_once()
     assert result.status == "succeeded"  # every PR keeps being reviewed
     assert bridge.prepared[0]["policy"].id == "e3-staging-v1"  # found through GitHub
+    note = jobs.jobs[0]["result"]
+    assert note["base_ref_store_error"] == "RuntimeError"
+    assert note["base_ref_backfill"] == "skipped:store_error"
     monkeypatch.setenv("REVIEW_STAGING_ENSEMBLE", "off")
     jobs2, repo2, bridge2, _, worker2 = _world()
     await _intake(repo2, jobs2, pr_event())
@@ -349,7 +366,10 @@ def test_base_branch_accepts_only_plausible_branch_names(pr, expected) -> None:
 @pytest.mark.parametrize(
     ("payload", "expected"),
     [
-        (pr_event("edited", changes={"base": {"ref": {"from": "main"}}}), (REPO, 7, "staging")),
+        (
+            pr_event("edited", changes={"base": {"ref": {"from": "main"}}}),
+            (REPO, 7, "staging", datetime(2026, 11, 15, 11, 30, tzinfo=UTC)),
+        ),
         (pr_event("edited", changes={"title": {"from": "x"}}), None),
         (pr_event("opened", changes={"base": {}}), None),
         ({**pr_event("edited", changes={"base": {}}), "repository": {"full_name": "a/b"}}, None),
@@ -376,3 +396,61 @@ async def test_a_failing_base_ref_write_never_breaks_intake() -> None:
     edited = pr_event("edited", base_ref="main", changes={"base": {"ref": {"from": "staging"}}})
     assert await _intake(repo, jobs, edited) == "base_ref_update_failed"
     assert await _intake(repo, jobs, pr_event("synchronize")) in ("already_queued", "deduplicated")
+
+
+@pytest.mark.asyncio
+async def test_a_late_delivery_for_a_new_head_never_undoes_a_retarget() -> None:
+    jobs, repo, bridge, poster, worker = _world()
+    await _intake(repo, jobs, pr_event(base_ref="main", updated_at="2026-11-15T10:00:00Z"))
+    edited = pr_event(
+        "edited",
+        base_ref="staging",
+        updated_at="2026-11-15T10:30:00Z",
+        changes={"base": {"ref": {"from": "main"}}},
+    )
+    await _intake(repo, jobs, edited)
+    # A push from before the retarget, delivered after it, for a new head: a new row whose
+    # snapshot still says main.
+    late = pr_event(
+        "synchronize", base_ref="main", head="c" * 40, updated_at="2026-11-15T10:10:00Z"
+    )
+    await _intake(repo, jobs, late)
+    assert any(r["base_ref"] == "main" for r in jobs.runs.values())  # stale snapshot stored
+    assert await jobs.pr_base_ref(REPO, 7) == "staging"  # but the latest report wins
+    older_edit = pr_event(
+        "edited",
+        base_ref="main",
+        updated_at="2026-11-15T10:20:00Z",
+        changes={"base": {"ref": {"from": "release"}}},
+    )
+    await _intake(repo, jobs, older_edit)  # an earlier edit, delivered last
+    assert await jobs.pr_base_ref(REPO, 7) == "staging"
+
+
+@pytest.mark.asyncio
+async def test_the_worker_backfill_keeps_a_retarget_that_lands_during_the_lookup(
+    monkeypatch,
+) -> None:
+    github = FakeGitHub(prs={(REPO, 7): {"number": 7, "base": {"ref": "main"}}})
+    jobs, repo, bridge, poster, worker = _world()
+    await _intake(repo, jobs, pr_event())
+    for run in jobs.runs.values():
+        run["base_ref"], run["base_ref_at"] = None, None
+    real_lookup = bridge.pr_base_ref
+
+    async def lookup_then_retarget(installation_id, repo_name, number):
+        found = await real_lookup(installation_id, repo_name, number)  # GitHub says main
+        retarget = pr_event(
+            "edited",
+            base_ref="staging",
+            updated_at="2099-01-01T00:00:00Z",
+            changes={"base": {"ref": {"from": "main"}}},
+        )
+        await _intake(repo, jobs, retarget)  # intake records staging meanwhile
+        return found
+
+    bridge.pr_base_ref = lookup_then_retarget
+    with respx.mock(assert_all_called=False) as router:
+        github.install(router, monkeypatch)
+        await worker.poll_once()
+    assert await jobs.pr_base_ref(REPO, 7) == "staging"

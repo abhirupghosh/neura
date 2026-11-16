@@ -171,10 +171,15 @@ async def resolve_base_ref(ctx: Any, *, lookup_allowed: bool = True) -> tuple[st
             **({"base_ref_store_error": store_error} if store_error else {}),
         }
     note: dict[str, Any] = {"base_ref": found.ref, "base_ref_source": "github"}
-    if store_error is None:  # backfill: one lookup per PR whose rows predate migration 094
+    if store_error is not None:
+        note["base_ref_store_error"] = store_error
+        note["base_ref_backfill"] = "skipped:store_error"
+    else:  # backfill: one lookup per PR whose rows predate migration 094
         try:
+            # Only NULL rows, stamped now: a retarget that intake records while this lookup
+            # runs keeps the newer value.
             rows = await ctx.review_repo.set_pr_base_ref(
-                repo, pr, found.ref, tenant_id=ctx.tenant_id
+                repo, pr, found.ref, at=ctx.now, only_null=True, tenant_id=ctx.tenant_id
             )
         except Exception as exc:
             log.warning("reviews.staging_base_ref_backfill_failed", repo=repo, pr=pr, exc_info=True)

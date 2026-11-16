@@ -177,6 +177,8 @@ class QueuedReviewRun:
     # ``pull_request.base.ref``: the base branch name (migration 094), which selects a
     # review policy (neura-review LIVE-CONTRACT A4, ``neura.reviews.staging``).
     base_ref: str | None = None
+    # When GitHub reported that base (``pull_request.updated_at``): orders base refs.
+    base_ref_at: datetime | None = None
 
 
 # --- Live review (migration ``089_review_live``, LIVE-CONTRACT section 3.1) ---

@@ -110,8 +110,8 @@ def base_branch(pr: Mapping[str, Any]) -> str | None:
 
 def base_change(
     event_type: str, payload: Mapping[str, Any], allowlist: frozenset[str]
-) -> tuple[str, int, str] | None:
-    """``(repo, pr, new base ref)`` for a ``pull_request.edited`` that changed the base."""
+) -> tuple[str, int, str, datetime | None] | None:
+    """``(repo, pr, new base ref, when)`` for a ``pull_request.edited`` that changed the base."""
     if event_type != "pull_request" or payload.get("action") != "edited":
         return None
     changes = payload.get("changes")
@@ -128,7 +128,7 @@ def base_change(
         return None
     if not isinstance(number, int) or isinstance(number, bool) or not 1 <= number <= MAX_PG_INTEGER:
         return None
-    return repo, number, ref
+    return repo, number, ref, _timestamp(pr.get("updated_at"))
 
 
 def decide_intake(
@@ -190,6 +190,7 @@ def decide_intake(
             github_installation_id=install_id,
             github_pr_updated_at=_timestamp(pr.get("updated_at")),
             base_ref=base_ref,
+            base_ref_at=_timestamp(pr.get("updated_at")) if base_ref else None,
         ),
         reason="queued",
     )
@@ -313,9 +314,11 @@ async def process_review_intake(
     """
     change = base_change(event_type, payload, allowlist)
     if change is not None:
-        repo, number, ref = change
+        repo, number, ref, at = change
         try:
-            updated = await review_repo.set_pr_base_ref(repo, number, ref, tenant_id=tenant_id)
+            updated = await review_repo.set_pr_base_ref(
+                repo, number, ref, at=at, tenant_id=tenant_id
+            )
         except Exception:
             log.warning(
                 "reviews.intake_base_ref_update_failed", repo=repo, pr_number=number, exc_info=True
@@ -369,6 +372,7 @@ async def process_review_intake(
                     queued.repo,
                     queued.pr_number,
                     queued.base_ref,
+                    at=queued.base_ref_at,
                     only_null=True,
                     tenant_id=tenant_id,
                 )
