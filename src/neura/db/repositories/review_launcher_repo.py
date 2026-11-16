@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -174,24 +174,52 @@ class ReviewLauncherRepository(BaseRepository):
         launcher: str,
         *,
         lease_seconds: int = 900,
+        caps: Sequence[str] = (),
         tenant_id: str = DEFAULT_TENANT_ID,
     ) -> dict[str, Any] | None:
-        """Claim the oldest pending request (with its payload), or None."""
+        """Claim the oldest pending request this launcher can run (with its payload), or None.
+
+        ``caps`` are the capabilities the launcher advertised on ``GET /next`` (neura-review
+        LIVE-CONTRACT A5). A request labelled ``requires`` (a shallow wire mirror) goes only to a
+        launcher that advertised that capability, and every claim records ``launcher_caps`` in
+        the row's labels, which :meth:`latest_launcher_caps` reads back for the worker.
+        """
         async with self._scoped(tenant_id) as conn:
             record = await conn.fetchrow(
                 f"UPDATE {self.TABLE} SET status = 'claimed', claimed_by = $1, "
                 "claim_token = gen_random_uuid(), attempts = attempts + 1, "
-                "lease_expires_at = now() + make_interval(secs => $2), updated_at = now() "
+                "lease_expires_at = now() + make_interval(secs => $2), updated_at = now(), "
+                "labels = labels || jsonb_build_object('launcher_caps', to_jsonb($3::text[])) "
                 f"WHERE id = (SELECT id FROM {self.TABLE} WHERE status = 'pending' "
-                "AND NOT cancel_requested ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED) "
+                "AND NOT cancel_requested "
+                "AND (NOT (labels ? 'requires') OR labels->>'requires' = ANY($3::text[])) "
+                "ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED) "
                 f"RETURNING {_PUBLIC}, payload",
                 launcher,
                 float(lease_seconds),
+                sorted(set(caps)),
             )
         row = _row(record)
         if row is not None:
             row["payload"] = json.loads(row["payload"])
         return row
+
+    async def latest_launcher_caps(self, *, tenant_id: str = DEFAULT_TENANT_ID) -> list[str] | None:
+        """Capabilities of the launcher that most recently claimed a request, or None.
+
+        None when no claim has recorded ``launcher_caps`` yet (rows claimed before this
+        change, or no claim at all): the caller then assumes no capability.
+        """
+        async with self._scoped(tenant_id) as conn:
+            record = await conn.fetchrow(
+                f"SELECT labels->'launcher_caps' AS caps FROM {self.TABLE} "
+                "WHERE claimed_by IS NOT NULL ORDER BY updated_at DESC LIMIT 1"
+            )
+        if not record or record["caps"] is None:
+            return None
+        caps = record["caps"]
+        caps = json.loads(caps) if isinstance(caps, str) else caps
+        return [str(c) for c in caps] if isinstance(caps, list) else None
 
     async def heartbeat(
         self,

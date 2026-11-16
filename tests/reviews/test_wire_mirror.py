@@ -15,6 +15,8 @@ import uuid
 from pathlib import Path
 
 import pytest
+import structlog
+import structlog.testing
 
 from neura.reviews import runner_bridge as rb
 from neura.reviews import wire_mirror as wm
@@ -23,6 +25,7 @@ job_mod = pytest.importorskip("neura_review.runner.job")
 pytest.importorskip("neura_review.runner.mirror_trim")
 
 REPO = "abhirupghosh/neura-frontend"
+CAPS = ["shallow-mirror"]
 BIG = 300_000
 
 
@@ -129,7 +132,7 @@ def test_trim_repos_default_env_and_case() -> None:
 def test_a_listed_review_ships_a_shallow_copy(full_copy: History, tmp_path, monkeypatch) -> None:
     monkeypatch.delenv(wm.TRIM_REPOS_ENV, raising=False)
     job = _job(full_copy, tmp_path)
-    out, copy = wm.trimmed_object("review", job, REPO)
+    out, copy = wm.trimmed_object("review", job, REPO, launcher_caps=CAPS)
     assert copy == full_copy.full.parent / wm.WIRE_MIRROR_DIR and out.mirror == copy
     assert job.mirror == full_copy.full, "the caller's job keeps the full mirror"
     assert (copy / "shallow").is_file()
@@ -142,7 +145,7 @@ def test_a_listed_review_ships_a_shallow_copy(full_copy: History, tmp_path, monk
 def test_an_unlisted_repo_ships_the_full_mirror(full_copy: History, tmp_path, monkeypatch) -> None:
     monkeypatch.setenv(wm.TRIM_REPOS_ENV, "abhirupghosh/platform")
     job = _job(full_copy, tmp_path)
-    out, copy = wm.trimmed_object("review", job, REPO)
+    out, copy = wm.trimmed_object("review", job, REPO, launcher_caps=CAPS)
     assert out is job and copy is None
     assert not (full_copy.full.parent / wm.WIRE_MIRROR_DIR).exists()
 
@@ -156,7 +159,7 @@ def test_a_reply_turn_gets_the_copy_in_its_job(full_copy: History, tmp_path, mon
         event: str
 
     turn = Turn(_job(full_copy, tmp_path), "reply")
-    out, copy = wm.trimmed_object("reply", turn, REPO)
+    out, copy = wm.trimmed_object("reply", turn, REPO, launcher_caps=CAPS)
     assert copy is not None and out.job.mirror == copy and out.event == "reply"
     assert turn.job.mirror == full_copy.full
 
@@ -172,7 +175,7 @@ def test_a_recheck_keeps_the_previous_head(full_copy: History, tmp_path, monkeyp
         previous_head_sha: str | None
 
     req = Recheck(full_copy.full, full_copy.base, full_copy.head, full_copy.previous_head)
-    out, copy = wm.trimmed_object("recheck", req, REPO)
+    out, copy = wm.trimmed_object("recheck", req, REPO, launcher_caps=CAPS)
     assert copy is not None and out.mirror == copy and _has(copy, full_copy.previous_head)
 
 
@@ -189,14 +192,14 @@ def test_a_previous_head_behind_the_window_ships_the_full_mirror(
         previous_head_sha: str | None
 
     req = Recheck(full_copy.full, full_copy.base, full_copy.head, full_copy.old)
-    out, copy = wm.trimmed_object("recheck", req, REPO)
+    out, copy = wm.trimmed_object("recheck", req, REPO, launcher_caps=CAPS)
     assert out is req and copy is None
 
 
 def test_a_trim_failure_ships_the_full_mirror(full_copy: History, tmp_path, monkeypatch) -> None:
     monkeypatch.delenv(wm.TRIM_REPOS_ENV, raising=False)
     job = dataclasses.replace(_job(full_copy, tmp_path), head_sha="e" * 40)
-    out, copy = wm.trimmed_object("review", job, REPO)
+    out, copy = wm.trimmed_object("review", job, REPO, launcher_caps=CAPS)
     assert out is job and copy is None
     assert not (full_copy.full.parent / wm.WIRE_MIRROR_DIR).exists()
 
@@ -211,7 +214,7 @@ def test_a_young_repo_ships_the_full_mirror(tmp_path, monkeypatch) -> None:
     head = _git(full, "commit-tree", tree, "-p", base, "-m", "pr")
     h = History(full, base, head, head, base, base)
     job = _job(h, tmp_path)
-    out, copy = wm.trimmed_object("review", job, REPO)
+    out, copy = wm.trimmed_object("review", job, REPO, launcher_caps=CAPS)
     assert out is job and copy is None
 
 
@@ -226,7 +229,9 @@ def test_encode_for_wire_encodes_the_copy_then_removes_it(
         assert (Path(obj.mirror) / "shallow").is_file()
         return {"ok": True}
 
-    assert wm.encode_for_wire(encode, "review", _job(full_copy, tmp_path), REPO) == {"ok": True}
+    assert wm.encode_for_wire(
+        encode, "review", _job(full_copy, tmp_path), REPO, launcher_caps=CAPS
+    ) == ({"ok": True}, True)
     assert seen == [full_copy.full.parent / wm.WIRE_MIRROR_DIR]
     assert not seen[0].exists() and full_copy.full.exists()
 
@@ -236,7 +241,8 @@ def test_the_wire_payload_fits_and_round_trips(full_copy: History, tmp_path, mon
     monkeypatch.delenv(wm.TRIM_REPOS_ENV, raising=False)
     job = _job(full_copy, tmp_path)
     full_payload = wire.encode(job)
-    payload = wm.encode_for_wire(wire.encode, "review", job, REPO)
+    payload, shallow = wm.encode_for_wire(wire.encode, "review", job, REPO, launcher_caps=CAPS)
+    assert shallow
 
     def size(p: dict) -> int:
         return sum(len(v) for v in p["files"].values())
@@ -263,6 +269,9 @@ async def test_the_remote_bridge_queues_the_trimmed_mirror(
         async def find_for_job(self, job_id, kind):
             return None
 
+        async def latest_launcher_caps(self):
+            return ["shallow-mirror"]
+
         async def create(self, **kw):
             self.created.append(kw)
             return {"id": "new", "status": "pending"}
@@ -274,6 +283,7 @@ async def test_the_remote_bridge_queues_the_trimmed_mirror(
         "review", job, repo=REPO, pr_number=1, labels=labels, job_uuid=labels["job"]
     )
     assert row["id"] == "new" and Queue.created[0]["payload"] == {"encoded": True}
+    assert Queue.created[0]["labels"]["requires"] == "shallow-mirror"
     assert seen == [full_copy.full.parent / wm.WIRE_MIRROR_DIR]
     assert job.mirror == full_copy.full
 
@@ -285,7 +295,7 @@ def test_a_failing_encode_still_removes_the_copy(full_copy: History, tmp_path, m
         raise RuntimeError("boom")
 
     with pytest.raises(RuntimeError, match="boom"):
-        wm.encode_for_wire(encode, "review", _job(full_copy, tmp_path), REPO)
+        wm.encode_for_wire(encode, "review", _job(full_copy, tmp_path), REPO, launcher_caps=CAPS)
     assert not (full_copy.full.parent / wm.WIRE_MIRROR_DIR).exists()
 
 
@@ -301,7 +311,7 @@ def test_a_trim_that_fails_midway_leaves_no_copy(full_copy: History, tmp_path, m
 
     monkeypatch.setattr(mt, "trim_mirror", half_trim)
     job = _job(full_copy, tmp_path)
-    out, copy = wm.trimmed_object("review", job, REPO)
+    out, copy = wm.trimmed_object("review", job, REPO, launcher_caps=CAPS)
     assert out is job and copy is None
     assert not (full_copy.full.parent / wm.WIRE_MIRROR_DIR).exists()
 
@@ -326,3 +336,125 @@ async def test_the_remote_bridge_queues_the_full_mirror_for_an_unlisted_repo(
     job = _job(full_copy, tmp_path)
     await bridge._attach_or_create("review", job, repo=REPO, pr_number=1, labels={}, job_uuid=None)
     assert seen == [job]
+
+
+def test_without_the_capability_the_full_mirror_ships(
+    full_copy: History, tmp_path, monkeypatch
+) -> None:
+    monkeypatch.delenv(wm.TRIM_REPOS_ENV, raising=False)
+    job = _job(full_copy, tmp_path)
+    for caps in (None, [], ["something-else"]):
+        with structlog.testing.capture_logs() as logs:
+            out, copy = wm.trimmed_object("review", job, REPO, launcher_caps=caps)
+        assert out is job and copy is None
+        assert not (full_copy.full.parent / wm.WIRE_MIRROR_DIR).exists()
+        [entry] = [e for e in logs if e["event"] == "reviews.wire_mirror"]
+        assert entry["reason"] == "launcher_lacks_shallow_mirror" and entry["trimmed"] is False
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        subprocess.TimeoutExpired(["git"], 900),
+        subprocess.CalledProcessError(128, ["git"]),
+        OSError(28, "No space left on device"),
+        ValueError("dest overlaps"),
+        RuntimeError("anything"),
+    ],
+)
+def test_any_trim_exception_ships_the_full_mirror(
+    full_copy: History, tmp_path, monkeypatch, exc: BaseException
+) -> None:
+    import neura_review.runner.mirror_trim as mt
+
+    monkeypatch.delenv(wm.TRIM_REPOS_ENV, raising=False)
+
+    def boom(full, dest, **kw):
+        Path(dest).mkdir()
+        raise exc
+
+    monkeypatch.setattr(mt, "trim_mirror", boom)
+    job = _job(full_copy, tmp_path)
+    with structlog.testing.capture_logs() as logs:
+        payload, shallow = wm.encode_for_wire(
+            lambda o: o.mirror, "review", job, REPO, launcher_caps=CAPS
+        )
+    assert (payload, shallow) == (job.mirror, False)
+    assert not (full_copy.full.parent / wm.WIRE_MIRROR_DIR).exists()
+    assert [e["error"] for e in logs if e["event"] == "reviews.wire_mirror_trim_failed"] == [
+        type(exc).__name__
+    ]
+
+
+@pytest.mark.parametrize(
+    "size, reason, loud",
+    [
+        (10, "fits", False),
+        (wm.NEAR_CAP_BYTES, "fits", True),
+        (200 * 1024 * 1024, "over_budget", True),
+        (10, "error: MirrorTrimError: git fetch failed", True),
+    ],
+)
+def test_large_or_failed_trims_log_a_warning(
+    full_copy: History, tmp_path, monkeypatch, size: int, reason: str, loud: bool
+) -> None:
+    import neura_review.runner.mirror_trim as mt
+
+    monkeypatch.delenv(wm.TRIM_REPOS_ENV, raising=False)
+    trimmed = not reason.startswith("error")
+
+    def fake(full, dest, **kw):
+        if trimmed:
+            Path(dest).mkdir()
+        return mt.TrimResult(
+            Path(dest) if trimmed else Path(full),
+            trimmed,
+            200 if trimmed else None,
+            reason,
+            size,
+            size * 3,
+            7,
+            "m" * 40,
+        )
+
+    monkeypatch.setattr(mt, "trim_mirror", fake)
+    with structlog.testing.capture_logs() as logs:
+        wm.trimmed_object("review", _job(full_copy, tmp_path), REPO, launcher_caps=CAPS)
+    [entry] = [e for e in logs if e["event"] == "reviews.wire_mirror"]
+    assert entry["log_level"] == ("warning" if loud else "info")
+    assert entry["bytes"] == size and entry["reason"] == reason
+    assert entry["near_wire_cap"] is (size >= wm.NEAR_CAP_BYTES)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reader", ["none", "missing", "raises", "old-launcher"])
+async def test_the_bridge_ships_the_full_mirror_unless_the_launcher_advertised(
+    full_copy: History, tmp_path, monkeypatch, reader: str
+) -> None:
+    monkeypatch.delenv(wm.TRIM_REPOS_ENV, raising=False)
+    seen: list[object] = []
+    created: list[dict] = []
+
+    class Queue:
+        async def find_for_job(self, job_id, kind):
+            return None
+
+        async def create(self, **kw):
+            created.append(kw)
+            return {"id": "new"}
+
+    if reader != "missing":
+
+        async def latest_launcher_caps(self):
+            if reader == "raises":
+                raise RuntimeError("db down")
+            return None if reader == "none" else []
+
+        Queue.latest_launcher_caps = latest_launcher_caps
+
+    bridge = rb.RemoteRunnerBridge(
+        launcher_repo=Queue(), codec=(lambda obj: seen.append(obj) or {}, lambda r, w: r)
+    )
+    job = _job(full_copy, tmp_path)
+    await bridge._attach_or_create("review", job, repo=REPO, pr_number=1, labels={}, job_uuid=None)
+    assert seen == [job] and "requires" not in created[0]["labels"]

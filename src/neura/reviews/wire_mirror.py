@@ -17,11 +17,15 @@ which is exactly the behaviour before this module.
 Per-repository switch: ``REVIEW_TRIM_MIRROR_REPOS``, a comma-separated list of ``owner/name``
 (case-insensitive). Unset means neura-frontend only; an empty value turns trimming off.
 
-Deploy order: the launcher must run a neura-review with A5 (``build_replay_bundle`` fetching
-with ``--update-shallow``) before any repository is listed here. An older launcher builds a bundle
-with dangling parents from a shallow mirror (``git merge-base`` or ``git log`` fail). The launcher
-advertises no capability Neura could check when it encodes a request, so this order is the only
-guard.
+Capability gate (A5): a shallow mirror goes only to a launcher that builds a whole bundle from one
+(``build_replay_bundle`` fetching with ``--update-shallow``). Such a launcher sends
+``caps=shallow-mirror`` on ``GET /next``; every claim records the advertised list in the row's
+``labels.launcher_caps``. ``RemoteRunnerBridge`` reads the most recent claim's list
+(``ReviewLauncherRepository.latest_launcher_caps``) and passes it here: without ``shallow-mirror``
+the full mirror is shipped (logged with reason ``launcher_lacks_shallow_mirror``). A request
+that does carry a shallow mirror is labelled ``requires: shallow-mirror``, and ``GET /next``
+hands it only to a launcher that advertised the capability, so a launcher rolled back
+afterwards never runs it.
 """
 
 from __future__ import annotations
@@ -29,7 +33,7 @@ from __future__ import annotations
 import dataclasses
 import os
 import shutil
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -37,6 +41,10 @@ import structlog
 
 log = structlog.get_logger(__name__)
 
+SHALLOW_MIRROR_CAP = "shallow-mirror"
+WIRE_CAP_BYTES = 256 * 1024 * 1024
+"""``neura_review.launcher.wire.MAX_FILE_BYTES``: one encoded ``Path``, compressed."""
+NEAR_CAP_BYTES = int(WIRE_CAP_BYTES * 0.9)
 TRIM_REPOS_ENV = "REVIEW_TRIM_MIRROR_REPOS"
 DEFAULT_TRIM_REPOS: tuple[str, ...] = ("abhirupghosh/neura-frontend",)
 WIRE_MIRROR_DIR = "wire-mirror.git"
@@ -75,16 +83,30 @@ def _tips(holder: Any) -> tuple[str, str, tuple[str, ...]]:
     return base, head, extra
 
 
-def trimmed_object(kind: str, obj: Any, repo: str) -> tuple[Any, Path | None]:
+def trimmed_object(
+    kind: str, obj: Any, repo: str, *, launcher_caps: Collection[str] | None = None
+) -> tuple[Any, Path | None]:
     """``obj`` with its mirror replaced by a shallow copy, and the copy to delete after encoding.
 
     Returns ``(obj, None)`` unchanged when the repository is not listed, the object has no
-    mirror, the pinned neura-review has no ``mirror_trim``, or trimming fails (logged).
+    mirror, the launcher did not advertise ``shallow-mirror`` (``launcher_caps``), the pinned
+    neura-review has no ``mirror_trim``, or trimming fails in any way (all logged).
     """
     if not trim_enabled(repo):
         return obj, None
     found = _mirror_holder(obj)
     if found is None:
+        return obj, None
+    if SHALLOW_MIRROR_CAP not in (launcher_caps or ()):
+        log.info(
+            "reviews.wire_mirror",
+            repo=repo,
+            kind=kind,
+            trimmed=False,
+            keep="full",
+            reason="launcher_lacks_shallow_mirror",
+            launcher_caps=sorted(launcher_caps) if launcher_caps is not None else None,
+        )
         return obj, None
     holder, rebuild = found
     full = Path(holder.mirror)
@@ -104,17 +126,38 @@ def trimmed_object(kind: str, obj: Any, repo: str) -> tuple[Any, Path | None]:
             detail=str(exc)[:300],
         )
         return obj, None
-    log.info("reviews.wire_mirror", repo=repo, kind=kind, **result.record())
+    record = result.record()
+    near_cap = result.bytes >= NEAR_CAP_BYTES
+    loud = near_cap or result.reason == "over_budget" or result.reason.startswith("error")
+    (log.warning if loud else log.info)(
+        "reviews.wire_mirror",
+        repo=repo,
+        kind=kind,
+        near_wire_cap=near_cap,
+        wire_cap_bytes=WIRE_CAP_BYTES,
+        **record,
+    )
     if not result.trimmed:
         return obj, None
     return rebuild(dataclasses.replace(holder, mirror=result.path)), result.path
 
 
-def encode_for_wire(encode: Callable[[Any], Any], kind: str, obj: Any, repo: str) -> Any:
-    """``encode(obj)`` with a trimmed mirror for listed repositories; the copy is removed after."""
-    wire_obj, copy = trimmed_object(kind, obj, repo)
+def encode_for_wire(
+    encode: Callable[[Any], Any],
+    kind: str,
+    obj: Any,
+    repo: str,
+    *,
+    launcher_caps: Collection[str] | None = None,
+) -> tuple[Any, bool]:
+    """``(encode(obj), shallow)``: a trimmed mirror for listed repositories and a capable launcher.
+
+    ``shallow`` says the payload carries a shallow mirror; the caller labels the request
+    ``requires: shallow-mirror``. The copy is removed after encoding, whatever happens.
+    """
+    wire_obj, copy = trimmed_object(kind, obj, repo, launcher_caps=launcher_caps)
     try:
-        return encode(wire_obj)
+        return encode(wire_obj), copy is not None
     finally:
         if copy is not None:
             shutil.rmtree(copy, ignore_errors=True)
@@ -122,6 +165,7 @@ def encode_for_wire(encode: Callable[[Any], Any], kind: str, obj: Any, repo: str
 
 __all__ = [
     "DEFAULT_TRIM_REPOS",
+    "SHALLOW_MIRROR_CAP",
     "TRIM_REPOS_ENV",
     "encode_for_wire",
     "trim_enabled",

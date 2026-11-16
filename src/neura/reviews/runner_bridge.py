@@ -700,19 +700,37 @@ class RemoteRunnerBridge(RunnerBridge):
                     status=existing.get("status"),
                 )
                 return existing
-        from neura.reviews.wire_mirror import encode_for_wire
+        from neura.reviews.wire_mirror import SHALLOW_MIRROR_CAP, encode_for_wire
 
         encode, _ = self._codec()
-        # A5: listed repositories ship a shallow mirror; everything Neura reads keeps the full one.
-        payload = await asyncio.to_thread(encode_for_wire, encode, kind, obj, repo)
+        # A5: listed repositories ship a shallow mirror, only to a launcher that advertised it;
+        # everything Neura reads keeps the full mirror.
+        caps = await self._launcher_caps()
+        payload, shallow = await asyncio.to_thread(
+            encode_for_wire, encode, kind, obj, repo, launcher_caps=caps
+        )
+        row_labels = {k: str(v) for k, v in labels.items() if k in ("repo", "pr", "job")}
+        if shallow:
+            row_labels["requires"] = SHALLOW_MIRROR_CAP
         return await self.launcher_repo.create(
             kind=kind,
             repo=repo,
             pr_number=pr_number,
             payload=payload,
-            labels={k: str(v) for k, v in labels.items() if k in ("repo", "pr", "job")},
+            labels=row_labels,
             job_id=job_uuid,
         )
+
+    async def _launcher_caps(self) -> list[str] | None:
+        """What the most recent claiming launcher advertised (A5), or None when unknown."""
+        reader = getattr(self.launcher_repo, "latest_launcher_caps", None)
+        if not callable(reader):
+            return None
+        try:
+            return await reader()
+        except Exception:
+            log.warning("reviews.launcher_caps_unknown", exc_info=True)
+            return None
 
     async def _remote(
         self, kind: str, obj: Any, *, repo: str, pr_number: int, labels: Mapping[str, str]
