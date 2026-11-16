@@ -134,6 +134,7 @@ _RUN_READ_COLUMNS = (
     "pr_number",
     "head_sha",
     "base_sha",
+    "base_ref",
     "runner",
     "attempt",
     "external_run_id",
@@ -172,6 +173,7 @@ _QUEUED_INSERT_COLUMNS = (
     "github_delivery_id",
     "github_installation_id",
     "github_pr_updated_at",
+    "base_ref",
 )
 
 # The predicate of migration 088's ``uq_review_runs_pending_head``; ON CONFLICT
@@ -463,6 +465,27 @@ class ReviewRepository(BaseRepository):
                 queued.github_pr_updated_at,
             )
         return EnqueueResult(run=row, created=True, superseded=len(superseded))
+
+    async def set_pr_base_ref(
+        self, repo: str, pr_number: int, base_ref: str, *, tenant_id: str = DEFAULT_TENANT_ID
+    ) -> int:
+        """Record a PR's base branch on every run row of the PR; returns rows changed.
+
+        The base ref is PR state, so a retarget (``pull_request.edited``) or a backfill
+        updates all of the PR's rows and the newest row always carries the current value.
+        """
+        async with self._scoped(tenant_id) as conn:
+            rows = await self._fetch(
+                conn,
+                f"UPDATE {self.RUNS} SET base_ref = %s WHERE tenant_id = %s AND repo = %s "
+                "AND pr_number = %s AND base_ref IS DISTINCT FROM %s RETURNING id",
+                base_ref,
+                tenant_id,
+                repo.lower(),
+                pr_number,
+                base_ref,
+            )
+        return len(rows)
 
     async def _newer_head(
         self, conn: Any, queued: QueuedReviewRun, head_key: tuple[Any, ...]

@@ -96,6 +96,41 @@ def _skip(reason: str) -> IntakeDecision:
     return IntakeDecision(queued=None, reason=reason)
 
 
+MAX_REF_LENGTH = 255
+
+
+def base_branch(pr: Mapping[str, Any]) -> str | None:
+    """``pull_request.base.ref`` when it is a plausible branch name, else None."""
+    base = pr.get("base") if isinstance(pr.get("base"), Mapping) else {}
+    ref = base.get("ref")
+    if not isinstance(ref, str) or not ref or len(ref) > MAX_REF_LENGTH or ref != ref.strip():
+        return None
+    return ref
+
+
+def base_change(
+    event_type: str, payload: Mapping[str, Any], allowlist: frozenset[str]
+) -> tuple[str, int, str] | None:
+    """``(repo, pr, new base ref)`` for a ``pull_request.edited`` that changed the base."""
+    if event_type != "pull_request" or payload.get("action") != "edited":
+        return None
+    changes = payload.get("changes")
+    if not isinstance(changes, Mapping) or not isinstance(changes.get("base"), Mapping):
+        return None
+    repository, pr = payload.get("repository"), payload.get("pull_request")
+    if not isinstance(repository, Mapping) or not isinstance(pr, Mapping):
+        return None
+    full_name = repository.get("full_name")
+    repo = full_name.lower() if isinstance(full_name, str) else ""
+    number = pr.get("number", payload.get("number"))
+    ref = base_branch(pr)
+    if repo not in allowlist or ref is None:
+        return None
+    if not isinstance(number, int) or isinstance(number, bool) or not 1 <= number <= MAX_PG_INTEGER:
+        return None
+    return repo, number, ref
+
+
 def decide_intake(
     event_type: str,
     payload: Mapping[str, Any],
@@ -133,6 +168,7 @@ def decide_intake(
     if not isinstance(number, int) or isinstance(number, bool) or not 1 <= number <= MAX_PG_INTEGER:
         return _skip("bad_payload")
     head_sha, base_sha = head.get("sha"), base.get("sha")
+    base_ref = base_branch(pr)
     if not (isinstance(head_sha, str) and _SHA.match(head_sha)):
         return _skip("bad_payload")
     if not (isinstance(base_sha, str) and _SHA.match(base_sha)):
@@ -153,6 +189,7 @@ def decide_intake(
             github_delivery_id=delivery_id or None,
             github_installation_id=install_id,
             github_pr_updated_at=_timestamp(pr.get("updated_at")),
+            base_ref=base_ref,
         ),
         reason="queued",
     )
@@ -274,6 +311,20 @@ async def process_review_intake(
     Dispatch happens only when this call created the queued row, so a webhook
     redelivery never dispatches the same head twice.
     """
+    change = base_change(event_type, payload, allowlist)
+    if change is not None:
+        repo, number, ref = change
+        try:
+            updated = await review_repo.set_pr_base_ref(repo, number, ref, tenant_id=tenant_id)
+        except Exception:
+            log.warning(
+                "reviews.intake_base_ref_update_failed", repo=repo, pr=number, exc_info=True
+            )
+            return "base_ref_update_failed"
+        log.info(
+            "reviews.intake_base_ref_changed", repo=repo, pr=number, base_ref=ref, rows=updated
+        )
+        return "base_ref_updated"
     decision = decide_intake(event_type, payload, allowlist, delivery_id=delivery_id)
     queued = decision.queued
     if queued is None:
@@ -306,6 +357,19 @@ async def process_review_intake(
         )
         return "enqueue_failed"
     if not result.created:
+        if queued.base_ref is not None:
+            # Rows from before migration 094 have no base ref; any delivery for the PR fills it.
+            try:
+                await review_repo.set_pr_base_ref(
+                    queued.repo, queued.pr_number, queued.base_ref, tenant_id=tenant_id
+                )
+            except Exception:
+                log.warning(
+                    "reviews.intake_base_ref_update_failed",
+                    repo=queued.repo,
+                    pr=queued.pr_number,
+                    exc_info=True,
+                )
         log.info(
             "reviews.intake_deduplicated",
             reason=result.reason,
@@ -369,13 +433,15 @@ def github_fetchers(
     import httpx
 
     async def _get(repo: str, path: str) -> Mapping[str, Any] | None:
-        from neura.reviews.runner_bridge import read_only_installation_token
+        # Pull requests and their review comments need ``pull_requests: read``; the
+        # ``contents: read`` mirror token gets 403 here (the 2026-11-15 staging miss).
+        from neura.reviews.runner_bridge import pr_read_installation_token
 
         install = await resolver.resolve(repo)
         if install is None:
             return None
         try:
-            token = await read_only_installation_token(install, repo)
+            token = await pr_read_installation_token(install, repo)
             async with httpx.AsyncClient(timeout=15.0) as client:
                 response = await client.get(
                     f"https://api.github.com/repos/{repo}/{path}",
@@ -388,7 +454,12 @@ def github_fetchers(
         except Exception:
             log.warning("reviews.github_fetch_failed", repo=repo, path=path, exc_info=True)
             return None
-        return response.json() if response.status_code == 200 else None
+        if response.status_code != 200:
+            log.warning(
+                "reviews.github_fetch_status", repo=repo, path=path, status=response.status_code
+            )
+            return None
+        return response.json()
 
     async def fetch_pr(repo: str, number: int) -> Mapping[str, Any] | None:
         return await _get(repo, f"pulls/{int(number)}")

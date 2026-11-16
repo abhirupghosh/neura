@@ -166,34 +166,46 @@ async def test_follow_up_packs_the_smaller_diff_only_from_an_ancestor(
 
 
 @pytest.mark.asyncio
-async def test_pr_base_ref_lookup_and_failure() -> None:
-    async def token(installation_id, repo):
-        return "t"
+async def test_pr_base_ref_uses_the_pull_request_token_and_reports_failures() -> None:
+    minted: list[str] = []
+
+    async def mirror_token(installation_id, repo):
+        raise AssertionError("the contents:read mirror token must not read pull requests")
+
+    async def pr_token(installation_id, repo):
+        minted.append(repo)
+        return "pr-token"
 
     async def fetch(repo, number, tok):
-        return "staging" if tok == "t" else None
+        assert tok == "pr-token"
+        return rb.BaseRefLookup("staging", 200)
 
-    assert (
-        await rb.RunnerBridge(token_provider=token, base_ref_fetch=fetch).pr_base_ref(1, "o/r", 2)
-        == "staging"
+    bridge = rb.RunnerBridge(
+        token_provider=mirror_token, base_ref_token_provider=pr_token, base_ref_fetch=fetch
     )
+    assert (await bridge.pr_base_ref(1, "o/r", 2)).ref == "staging" and minted == ["o/r"]
 
     async def broken(installation_id, repo):
         raise RuntimeError("no app key")
 
-    assert await rb.RunnerBridge(token_provider=broken).pr_base_ref(1, "o/r", 2) is None
+    failed = await rb.RunnerBridge(base_ref_token_provider=broken).pr_base_ref(1, "o/r", 2)
+    assert (failed.ref, failed.status, failed.error) == (None, None, "RuntimeError")
 
 
 @pytest.mark.asyncio
 @respx.mock
-async def test_fetch_base_ref_reads_the_pull_request() -> None:
+async def test_fetch_base_ref_reads_the_pull_request_and_keeps_the_status() -> None:
     route = respx.get("https://api.github.com/repos/o/r/pulls/7").mock(
         return_value=httpx.Response(200, json={"base": {"ref": "staging", "sha": "x"}})
     )
-    assert await rb.fetch_base_ref("o/r", 7, "tok") == "staging"
+    assert await rb.fetch_base_ref("o/r", 7, "tok") == rb.BaseRefLookup("staging", 200)
     assert route.calls[0].request.headers["Authorization"] == "Bearer tok"
-    respx.get("https://api.github.com/repos/o/r/pulls/8").mock(return_value=httpx.Response(404))
-    assert await rb.fetch_base_ref("o/r", 8, "tok") is None
+    respx.get("https://api.github.com/repos/o/r/pulls/8").mock(return_value=httpx.Response(403))
+    assert await rb.fetch_base_ref("o/r", 8, "tok") == rb.BaseRefLookup(None, 403, "non_200")
+
+
+def test_the_lookup_token_asks_only_for_pull_request_read() -> None:
+    assert dict(rb.PR_READ_PERMISSIONS) == {"pull_requests": "read", "metadata": "read"}
 
 
 # ----------------------------------------------------------------- remote waits

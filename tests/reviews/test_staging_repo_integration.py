@@ -221,3 +221,43 @@ async def test_a_combined_run_ingests_beside_the_follow_up_and_moves_the_carried
     assert rows[first["fingerprint"]]["start_line"] == 43
     runs = {str(r["id"]): r for r in await reviews.list_runs(repo=repo_name, pr_number=1)}
     assert runs[combined_id]["head_sha"] == H2 and runs[combined_id]["attempt"] == 2
+
+
+async def test_intake_records_the_base_ref_and_a_retarget_updates_every_row(db, repo_name) -> None:
+    from neura.db.models.review import QueuedReviewRun
+
+    jobs, reviews = ReviewJobsRepository(db), ReviewRepository(db)
+    assert await jobs.pr_base_ref(repo_name, 1) is None
+
+    def queued(head: str, ref: str | None, when: str) -> QueuedReviewRun:
+        return QueuedReviewRun(
+            repo=repo_name,
+            pr_number=1,
+            head_sha=head,
+            base_sha="b" * 40,
+            trigger="opened",
+            mode="full",
+            github_pr_updated_at=datetime.fromisoformat(when),
+            base_ref=ref,
+        )
+
+    first = await reviews.enqueue_queued_run(queued(H1, "main", "2026-11-15T10:00:00+00:00"))
+    assert first.created and first.run["base_ref"] == "main"
+    assert await jobs.pr_base_ref(repo_name, 1) == "main"
+    await reviews.enqueue_queued_run(queued(H2, None, "2026-11-15T11:00:00+00:00"))
+    assert await jobs.pr_base_ref(repo_name, 1) == "main"  # newest non-null wins
+    assert await reviews.set_pr_base_ref(repo_name, 1, "staging") == 2
+    assert await jobs.pr_base_ref(repo_name, 1) == "staging"
+    assert await reviews.set_pr_base_ref(repo_name, 1, "staging") == 0  # idempotent
+    assert await jobs.pr_base_ref(repo_name, 2) is None
+
+
+async def test_the_base_ref_check_rejects_an_overlong_value(db, repo_name) -> None:
+    import asyncpg
+
+    reviews = ReviewRepository(db)
+    doc = review_doc(run_id="run-long", head_sha=H1, repo=repo_name, number=1)
+    run, findings = prepare_ingest(doc, attempt=1, trigger="opened", ingested_by="t")
+    await reviews.ingest_run(run, findings)
+    with pytest.raises(asyncpg.CheckViolationError):
+        await reviews.set_pr_base_ref(repo_name, 1, "x" * 256)

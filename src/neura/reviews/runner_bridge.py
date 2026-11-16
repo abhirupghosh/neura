@@ -45,7 +45,7 @@ from neura.reviews.review_policy import ReviewerPin, reviewer_pin
 log = structlog.get_logger(__name__)
 
 TokenProvider = Callable[[int, str], Awaitable[str]]
-BaseRefFetch = Callable[[str, int, str], Awaitable[str | None]]
+BaseRefFetch = Callable[[str, int, str], Awaitable["BaseRefLookup"]]
 
 PACKER_TIMEOUT_S = 900
 POLICY_PACKER_TIMEOUT_S = 1800
@@ -128,8 +128,57 @@ async def read_only_installation_token(installation_id: int, repo: str) -> str:
     return str(response.json()["token"])
 
 
-async def fetch_base_ref(repo: str, pr_number: int, token: str) -> str | None:
-    """``pull_request.base.ref`` (the base branch name) from GitHub, or None."""
+async def _installation_token(
+    installation_id: int, repo: str, permissions: Mapping[str, str]
+) -> str:
+    import httpx
+
+    from neura.github.app_auth import load_app_credentials, mint_app_jwt
+
+    app_id, private_key = await load_app_credentials()
+    app_jwt = mint_app_jwt(app_id=app_id, private_key=private_key)
+    async with httpx.AsyncClient(timeout=20.0) as client:
+        response = await client.post(
+            f"https://api.github.com/app/installations/{installation_id}/access_tokens",
+            headers={
+                "Authorization": f"Bearer {app_jwt}",
+                "Accept": "application/vnd.github+json",
+                "X-GitHub-Api-Version": "2022-11-28",
+            },
+            json={"repositories": [repo.split("/", 1)[1]], "permissions": dict(permissions)},
+        )
+    response.raise_for_status()
+    return str(response.json()["token"])
+
+
+PR_READ_PERMISSIONS: Mapping[str, str] = {"pull_requests": "read", "metadata": "read"}
+"""What ``GET /repos/{repo}/pulls/{n}`` needs. ``contents: read`` alone gets 403/404."""
+
+
+async def pr_read_installation_token(installation_id: int, repo: str) -> str:
+    """A ``pull_requests: read`` token for one repository, minted for one base-ref lookup.
+
+    Used only by :meth:`RunnerBridge.pr_base_ref`; it is never put in a job, a pack, a
+    mirror or a launcher request, so it never reaches a sandbox.
+    """
+    return await _installation_token(installation_id, repo, PR_READ_PERMISSIONS)
+
+
+@dataclass(frozen=True)
+class BaseRefLookup:
+    """The outcome of asking GitHub for a PR's base branch."""
+
+    ref: str | None
+    status: int | None = None
+    """HTTP status of the pulls request (None when no request completed)."""
+    error: str | None = None
+
+    def record(self) -> dict[str, Any]:
+        return {"base_ref_status": self.status, "base_ref_error": self.error}
+
+
+async def fetch_base_ref(repo: str, pr_number: int, token: str) -> BaseRefLookup:
+    """``pull_request.base.ref`` (the base branch name) from GitHub, with the HTTP status."""
     import httpx
 
     async with httpx.AsyncClient(timeout=15.0) as client:
@@ -142,9 +191,11 @@ async def fetch_base_ref(repo: str, pr_number: int, token: str) -> str | None:
             },
         )
     if response.status_code != 200:
-        return None
+        return BaseRefLookup(None, response.status_code, "non_200")
     ref = ((response.json() or {}).get("base") or {}).get("ref")
-    return ref if isinstance(ref, str) and ref else None
+    if not isinstance(ref, str) or not ref:
+        return BaseRefLookup(None, 200, "no_base_ref")
+    return BaseRefLookup(ref, 200)
 
 
 @dataclass(frozen=True)
@@ -265,6 +316,9 @@ class RunnerBridge:
 
     token_provider: TokenProvider = read_only_installation_token
     base_ref_fetch: BaseRefFetch = fetch_base_ref
+    base_ref_token_provider: TokenProvider = pr_read_installation_token
+    """Separate from ``token_provider`` (``contents: read``, used for mirrors): reading a
+    pull request needs ``pull_requests: read``."""
     scratch_root: Path = field(default_factory=lambda: Path(tempfile.gettempdir()) / "neura-review")
     runner_factory: Callable[[Mapping[str, str]], Any] | None = None
     reviewer_override: str | None = None
@@ -272,14 +326,26 @@ class RunnerBridge:
 
     # ------------------------------------------------------------- review
 
-    async def pr_base_ref(self, installation_id: int, repo: str, pr_number: int) -> str | None:
-        """The PR's base branch name, or None when GitHub cannot say (logged)."""
+    async def pr_base_ref(self, installation_id: int, repo: str, pr_number: int) -> BaseRefLookup:
+        """The PR's base branch from GitHub; a failure is logged with its HTTP status."""
+        import httpx
+
         try:
-            token = await self.token_provider(installation_id, repo)
-            return await self.base_ref_fetch(repo, pr_number, token)
-        except Exception:
-            log.warning("reviews.base_ref_unknown", repo=repo, pr=pr_number, exc_info=True)
-            return None
+            token = await self.base_ref_token_provider(installation_id, repo)
+            lookup = await self.base_ref_fetch(repo, pr_number, token)
+        except httpx.HTTPStatusError as exc:
+            lookup = BaseRefLookup(None, exc.response.status_code, "token_mint_failed")
+        except Exception as exc:
+            lookup = BaseRefLookup(None, None, type(exc).__name__)
+        if lookup.ref is None:
+            log.warning(
+                "reviews.base_ref_lookup_failed",
+                repo=repo,
+                pr=pr_number,
+                status=lookup.status,
+                error=lookup.error,
+            )
+        return lookup
 
     async def prepare_review(
         self,

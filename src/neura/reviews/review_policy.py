@@ -70,6 +70,11 @@ def _efforts(value: Any) -> Iterable[str]:
             yield from _efforts(item)
 
 
+def is_policy_base(base_ref: str | None, env: Mapping[str, str] | None = None) -> bool:
+    """True when ``base_ref`` is a configured policy base (exact match), switch or not."""
+    return bool(base_ref) and base_ref in ensemble_bases(env)
+
+
 def forbidden_efforts(policy: Any) -> list[str]:
     """Efforts above ``high`` anywhere in ``policy.to_dict()`` (empty when the policy is safe)."""
     try:

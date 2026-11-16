@@ -126,31 +126,81 @@ def _age_s(job: Mapping[str, Any], now: datetime) -> float:
     return 0.0
 
 
+async def resolve_base_ref(ctx: Any, *, lookup_allowed: bool = True) -> tuple[str | None, dict]:
+    """The PR's base branch: as intake recorded it, else from GitHub (then recorded).
+
+    Returns ``(base_ref, note)``. ``note`` says where the value came from, or, when there is
+    none, why (with the GitHub HTTP status), and is merged into the job result.
+    """
+    job, jobs = ctx.job, ctx.jobs_repo
+    repo, pr = job["repo"], job["pr_number"]
+    stored = await jobs.pr_base_ref(repo, pr, tenant_id=ctx.tenant_id)
+    if stored:
+        return stored, {"base_ref": stored, "base_ref_source": "intake"}
+    lookup = getattr(ctx.runner, "pr_base_ref", None)
+    if not lookup_allowed:
+        return None, {"base_ref_source": "none"}
+    if ctx.installation_id is None or not callable(lookup):
+        log.warning("reviews.staging_base_ref_unknown", repo=repo, pr=pr, reason="no_lookup")
+        return None, {"staging": "base_ref_unknown", "base_ref_error": "no_lookup"}
+    found = await lookup(ctx.installation_id, repo, pr)
+    if found.ref is None:
+        log.warning(
+            "reviews.staging_base_ref_unknown",
+            repo=repo,
+            pr=pr,
+            status=found.status,
+            error=found.error,
+        )
+        return None, {"staging": "base_ref_unknown", **found.record()}
+    try:  # backfill: one lookup per PR whose rows predate migration 094
+        await ctx.review_repo.set_pr_base_ref(repo, pr, found.ref, tenant_id=ctx.tenant_id)
+    except Exception:
+        log.warning("reviews.staging_base_ref_backfill_failed", repo=repo, pr=pr, exc_info=True)
+    log.info("reviews.staging_base_ref_backfilled", repo=repo, pr=pr, base_ref=found.ref)
+    return found.ref, {"base_ref": found.ref, "base_ref_source": "github"}
+
+
+def _skip(repo: str, pr: int, reason: str, note: Mapping[str, Any], **extra: Any) -> Plan:
+    """A staging-base PR that does not get the ensemble: logged, and noted on the job."""
+    log.info("reviews.staging_skipped", repo=repo, pr=pr, reason=reason, **extra)
+    return Plan(note={**note, "staging": reason})
+
+
 async def plan_review(ctx: Any, settings: StagingSettings | None = None) -> Plan:
-    """Decide the policy for one review job (see the module docstring)."""
+    """Decide the policy for one review job (see the module docstring).
+
+    Every outcome for a staging-base PR (or a PR whose base is unknown) is logged and
+    recorded under ``staging`` in the job result, so a review that did not get the
+    ensemble always says why.
+    """
     jobs = ctx.jobs_repo
-    if not review_policy.enabled() or not hasattr(jobs, "ensemble_history"):
+    if not hasattr(jobs, "ensemble_history"):  # a jobs repository without the A4 queries
         return Plan()
     job = ctx.job
     repo, pr = job["repo"], job["pr_number"]
+    enabled = review_policy.enabled()
+    base_ref, note = await resolve_base_ref(ctx, lookup_allowed=enabled)
+    if base_ref is None:
+        return Plan(note=note) if enabled else Plan()
+    if not review_policy.is_policy_base(base_ref):
+        return Plan()  # not a policy base: today's review, nothing to record
+    if not enabled:
+        return _skip(repo, pr, "disabled", note)
     history = await jobs.ensemble_history(
         repo, pr, exclude_job=_job_id(ctx), tenant_id=ctx.tenant_id
     )
     own = (job.get("result") or {}).get(POLICY_RESULT_KEY)
     if history["ensembles"] and not own:
         pin = review_policy.reviewer_pin(review_policy.default_policy())
-        return Plan(pin=pin, note={"staging": "pinned_after_ensemble"})
+        return Plan(pin=pin, note={**note, "staging": "pinned_after_ensemble"})
     if history["reviewed"] and not own:
-        return Plan()
-    lookup = getattr(ctx.runner, "pr_base_ref", None)
-    if ctx.installation_id is None or not callable(lookup):
-        return Plan()
-    base_ref = await lookup(ctx.installation_id, repo, pr)
+        return _skip(repo, pr, "not_first_review", note, reviewed=history["reviewed"])
     policy = review_policy.policy_for_base_ref(base_ref)
     if policy is None:
-        return Plan()
+        return _skip(repo, pr, "policy_unavailable", note)
     pin = review_policy.reviewer_pin(policy)
-    note: dict[str, Any] = {"base_ref": base_ref, "policy": review_policy.policy_record(policy)}
+    note = {**note, "policy": review_policy.policy_record(policy)}
     if own:
         # A retried attempt of an ensemble that already started: same decision, no new budget.
         return Plan(policy=policy, pin=pin, note={**note, "staging": "ensemble_retry"})
@@ -172,13 +222,19 @@ async def plan_review(ctx: Any, settings: StagingSettings | None = None) -> Plan
                 unmetered=load.get("unmetered", 0),
                 budget=settings.daily_tokens,
             )
-            return Plan(note={**note, "staging": "daily_budget_spent"})
+            return _skip(repo, pr, "daily_budget_spent", note)
         if load["inflight"] >= settings.max_concurrent:
             if _age_s(job, ctx.now) < settings.max_wait_s:
                 log.info("reviews.staging_deferred", repo=repo, pr=pr, inflight=load["inflight"])
+                # A deferred job writes no result; record why it is waiting.
+                await jobs.annotate_result(
+                    _job_id(ctx),
+                    ctx.worker_id,
+                    {"staging": "deferred_concurrency", "base_ref": base_ref},
+                    tenant_id=ctx.tenant_id,
+                )
                 return Plan(defer="staging_concurrency", defer_s=settings.defer_s, note=note)
-            log.warning("reviews.staging_wait_exceeded", repo=repo, pr=pr)
-            return Plan(note={**note, "staging": "concurrency_wait_exceeded"})
+            return _skip(repo, pr, "concurrency_wait_exceeded", note)
         record = {
             POLICY_RESULT_KEY: str(policy.id),
             "base_ref": base_ref,
@@ -187,7 +243,7 @@ async def plan_review(ctx: Any, settings: StagingSettings | None = None) -> Plan
         if not await jobs.annotate_result(
             _job_id(ctx), ctx.worker_id, record, tenant_id=ctx.tenant_id
         ):
-            return Plan()  # the job is no longer ours
+            return _skip(repo, pr, "job_not_ours", note)
     log.info("reviews.staging_ensemble", repo=repo, pr=pr, policy=str(policy.id))
     return Plan(policy=policy, pin=pin, note={**note, "staging": "ensemble"})
 
