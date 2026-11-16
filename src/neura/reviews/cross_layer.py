@@ -38,7 +38,7 @@ from typing import Any
 import structlog
 
 from neura.db.models.review import REOPENABLE_STATUSES
-from neura.reviews.combine import git_delta, git_reader, shift_span
+from neura.reviews.combine import append_note, git_delta, git_reader, shift_span
 from neura.reviews.fingerprint import fingerprint, normalize_code
 from neura.reviews.rebase import has_commit
 
@@ -46,7 +46,6 @@ log = structlog.get_logger(__name__)
 
 _OFF = frozenset({"off", "0", "false", "no", "disabled"})
 REVIEWED = frozenset({"completed", "degraded"})
-SUMMARY_MAX = 20_000
 MAX_LISTED = 30
 
 
@@ -268,6 +267,27 @@ def classify(
 # ----------------------------------------------------------------- posting
 
 
+def _drifted_statuses(
+    parent_doc: Mapping[str, Any], rows: Sequence[Mapping[str, Any]], statuses: Mapping[str, str]
+) -> dict[str, str]:
+    from neura.reviews.combine import _flat
+    from neura.reviews.matching import canonical_fingerprints
+
+    flat_rows = [{**dict(r), "fingerprint": str(r.get("fingerprint"))} for r in rows]
+    incoming = [
+        {**_flat(f), "fingerprint": str(f.get("fingerprint"))}
+        for f in parent_doc.get("findings") or []
+        if str(f.get("fingerprint")) not in statuses
+    ]
+    out: dict[str, str] = {}
+    for doc_fp, row_fp in canonical_fingerprints(incoming, flat_rows).items():
+        out[doc_fp] = statuses.get(row_fp, "open")
+    # A document finding with no row at all cannot be shown open: leave it out.
+    for f in incoming:
+        out.setdefault(f["fingerprint"], "superseded")
+    return out
+
+
 async def _parent_moved(ctx: Any, parent: ParentLayer) -> str | None:
     """Why the parent can no longer take a post (fresh reads), or None when it still can."""
     repo = ctx.job["repo"]
@@ -340,7 +360,7 @@ def parent_document(
         f"**From the review of #{child}** (stacked on this PR): {len(new)} finding(s) on this "
         "PR's code, posted inline here."
     )
-    doc["summary"] = _append(parent_doc.get("summary"), note)
+    doc["summary"] = append_note(parent_doc.get("summary"), note)
     return doc
 
 
@@ -370,6 +390,9 @@ async def post_to_parent(
         repo=ctx.job["repo"], pr_number=parent.number, tenant_id=ctx.tenant_id
     )
     statuses = {str(r.get("fingerprint")): str(r.get("status") or "open") for r in rows}
+    # The parent's document may carry a fingerprint the ingest reconciled onto another row
+    # (re-derived wording): look its status up under that row, so a closed one stays closed.
+    statuses.update(_drifted_statuses(parent_doc, rows, statuses))
     # Only a finding already posted on the parent counts as raised there: a row an earlier
     # post ingested but failed to publish is posted again (the poster dedupes by marker).
     known = {str(r.get("fingerprint")) for r in rows if r.get("github_comment_id")}
@@ -413,14 +436,6 @@ async def post_to_parent(
 # ----------------------------------------------------------------- the child's document
 
 
-def _append(summary: Any, note: str) -> str:
-    text = str(summary or "").rstrip()
-    out = f"{text}\n\n{note}" if text else note
-    if len(out) > SUMMARY_MAX:
-        out = out[: SUMMARY_MAX - 40].rstrip() + "\n\n[summary truncated]"
-    return out
-
-
 def _where(f: Mapping[str, Any]) -> str:
     a = f.get("anchor") or {}
     return f"`{a.get('path')}:{a.get('start_line')}`"
@@ -444,9 +459,7 @@ _REASONS = {
 }
 
 
-def child_summary(
-    summary: Any, parent: ParentLayer, outcome: CrossOutcome, original: Mapping[str, Any]
-) -> str:
+def child_summary(summary: Any, parent: ParentLayer, outcome: CrossOutcome) -> str:
     """The child's summary with one line per finding moved to (or kept for) the parent."""
     link = f"[#{parent.number}]({parent.html_url})" if parent.html_url else f"#{parent.number}"
     lines = [f"**Findings on the code of {link}** (this PR is stacked on it):"]
@@ -464,7 +477,7 @@ def child_summary(
     if len(lines) > MAX_LISTED + 1:
         extra = len(lines) - MAX_LISTED - 1
         lines = lines[: MAX_LISTED + 1] + [f"- and {extra} more"]
-    return _append(summary, "\n".join(lines))
+    return append_note(summary, "\n".join(lines))
 
 
 async def apply(
@@ -507,7 +520,7 @@ async def apply(
     taken = {p.index for p in placements}
     doc = dict(document)
     doc["findings"] = [f for i, f in enumerate(document["findings"]) if i not in taken]
-    doc["summary"] = child_summary(document.get("summary"), parent, outcome, document)
+    doc["summary"] = child_summary(document.get("summary"), parent, outcome)
     record = {**parent.record(), **outcome.record(), "how": [p.how for p in placements]}
     log.info("reviews.cross_layer", job_id=ctx.job["id"], **record)
     return doc, record

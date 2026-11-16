@@ -227,7 +227,12 @@ async def _handle_review(ctx: JobContext) -> JobResult:
     if not base_sha:
         return JobResult("failed", "no_base_sha")
 
-    plan = await staging.plan_review(ctx)
+    if retarget:
+        # A retarget job only rescopes an already reviewed PR: it never starts the once-per-PR
+        # ensemble, and keeps the ensemble's reviewer pin when the PR had one.
+        plan = staging.Plan(pin=await staging.reply_pin(ctx), note={"staging": "retarget"})
+    else:
+        plan = await staging.plan_review(ctx)
     if plan.defer:
         return JobResult("deferred", plan.defer, result={"defer_s": plan.defer_s})
     if plan.policy is not None:
@@ -238,7 +243,7 @@ async def _handle_review(ctx: JobContext) -> JobResult:
         progress.completed = (
             result.status == "succeeded"
             and (result.result or {}).get("runner_status") == "completed"
-        )
+        ) or rebase.is_noop_skip(result.status, result.reason)
         return result
 
 

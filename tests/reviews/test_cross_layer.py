@@ -190,9 +190,9 @@ def _parent_doc() -> dict:
 async def test_post_to_parent_posts_new_findings_and_dedupes_known_ones() -> None:
     parent_doc = _parent_doc()
     known = parent_doc["findings"][0]
-    reviews = _fresh_reviews(
-        parent_doc, rows=[{"fingerprint": known["fingerprint"], "github_comment_id": 1}]
-    )
+    rows = [{"fingerprint": f["fingerprint"], "status": "open"} for f in parent_doc["findings"]]
+    rows[0]["github_comment_id"] = 1  # only the first is posted on the parent
+    reviews = _fresh_reviews(parent_doc, rows=rows)
     ingested: list[dict] = []
 
     async def ingest(ctx, doc, trigger):
@@ -545,3 +545,45 @@ async def test_a_staging_pr_never_takes_a_release_pr_as_its_parent(merged_releas
     ]
     runner = SimpleNamespace(stack_resolver=Resolver(entries))
     assert await cl.plan(_ctx(reviews, Poster(), runner=runner, jobs=jobs)) is None
+
+
+async def test_ingest_failure_and_a_missing_parent_document_keep_findings_in_the_child() -> None:
+    async def no_ingest(ctx, doc, trigger):
+        return None
+
+    parent = cl.ParentLayer(6, "open", "1" * 40, "0" * 40, run_id="parent-run")
+    new = _f("a.py", 5, "a parent change")
+    out = await cl.post_to_parent(
+        _ctx(_fresh_reviews(_parent_doc()), Poster()), parent, [new], ingest=no_ingest
+    )
+    assert out.reason == "parent_ingest_failed" and len(out.kept) == 1
+
+    async def never(ctx, doc, trigger):
+        raise AssertionError
+
+    reviews = _fresh_reviews(_parent_doc())
+    reviews.docs.clear()
+    out = await cl.post_to_parent(_ctx(reviews, Poster()), parent, [new], ingest=never)
+    assert out.reason == "parent_document_missing" and out.kept == [new]
+
+
+def test_parent_document_keeps_closed_a_finding_reconciled_onto_a_closed_row() -> None:
+    parent_doc = _parent_doc()
+    drifted = parent_doc["findings"][0]
+    a = drifted["anchor"]
+    row = {
+        "fingerprint": "f" * 16,  # the row the ingest reconciled the drifted copy onto
+        "status": "withdrawn",
+        "path": a["path"],
+        "side": a["side"],
+        "start_line": a["start_line"],
+        "end_line": a["end_line"],
+        "existing_code": a["existing_code"],
+        "taxonomy_class": drifted["taxonomy_class"],
+        "mechanism_key": drifted["mechanism_key"],
+        "title": drifted["title"],
+    }
+    statuses = {"f" * 16: "withdrawn"}
+    statuses.update(cl._drifted_statuses(parent_doc, [row], statuses))
+    doc = cl.parent_document(parent_doc, statuses, [_f("a.py", 5, "x")], run_id="r.y", child=7)
+    assert drifted["fingerprint"] not in [f["fingerprint"] for f in doc["findings"]]

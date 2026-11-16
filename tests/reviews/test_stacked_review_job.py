@@ -466,3 +466,19 @@ async def test_the_review_job_posts_parent_layer_findings_on_the_parent(stack: S
     await handle_review(ctx2)
     [child_only] = reviews.ingested
     assert "kept here: the parent changed during this review" in child_only["summary"]
+
+
+async def test_a_retarget_job_never_starts_the_ensemble(stack: Stack) -> None:
+    new_base = stack.squash_parent()
+    runner = Runner(stack.repo)
+    ctx, jobs, _ = await _context(
+        stack,
+        head=stack.child,
+        base=new_base,
+        runner=runner,
+        reviews=Reviews(_previous(stack)),
+        retarget=True,
+    )
+    await handle_review(ctx)
+    assert "review_policy" not in (ctx.job.get("result") or {})
+    assert "policy" not in runner.prepared[0]

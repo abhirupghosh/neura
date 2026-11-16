@@ -244,3 +244,10 @@ def test_a_changed_path_with_a_space_is_kept_in_scope(stack) -> None:
     head = git(stack.repo, "rev-parse", "HEAD")
     d = rb.decide_scope(stack.repo, stack.prev, new_base, head)
     assert d.files == ("dir/a b.py",)
+
+
+def test_noop_skips_keep_the_pr_reviewed() -> None:
+    assert rb.is_noop_skip("skipped", rb.NO_OWN_CHANGE)
+    assert rb.is_noop_skip("skipped", "retarget_no_previous_review")
+    assert not rb.is_noop_skip("skipped", "already_reviewed")
+    assert not rb.is_noop_skip("failed", rb.NO_OWN_CHANGE)

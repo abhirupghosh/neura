@@ -41,7 +41,7 @@ from typing import Any
 
 import structlog
 
-from neura.reviews.combine import FileReader, git_delta, git_reader, shift_span
+from neura.reviews.combine import FileReader, append_note, git_delta, git_reader, shift_span
 from neura.reviews.fingerprint import normalize_code
 
 log = structlog.get_logger(__name__)
@@ -59,6 +59,17 @@ def enabled(env: Mapping[str, str] | None = None) -> bool:
     """``REVIEW_RETARGET`` (default on): handle base changes and rebases as described above."""
     env = os.environ if env is None else env
     return env.get("REVIEW_RETARGET", "on").strip().lower() not in _OFF
+
+
+def is_noop_skip(status: str | None, reason: str | None) -> bool:
+    """A review job that ended without reviewing because nothing of the PR's own changed.
+
+    The PR stays reviewed (its earlier review still holds), so its status reaction keeps the
+    completed state instead of the failed one.
+    """
+    return status == "skipped" and (
+        reason == NO_OWN_CHANGE or str(reason or "").startswith("retarget_")
+    )
 
 
 def is_retarget_job(job: Mapping[str, Any]) -> bool:
@@ -405,7 +416,7 @@ def filter_findings(
             "update did not change, or code from the base branch or a merged parent PR) were "
             "not raised again."
         )
-        doc["summary"] = _append_summary(doc.get("summary"), note)
+        doc["summary"] = append_note(doc.get("summary"), note)
     return doc, dropped
 
 
@@ -416,18 +427,7 @@ def scope_summary(doc: Mapping[str, Any], decision: ScopeDecision) -> dict[str, 
         f"{len(decision.files)} file(s) whose changes differ from the earlier review; the rest of "
         "the PR was reviewed before."
     )
-    return {**doc, "summary": _append_summary(doc.get("summary"), note)}
-
-
-SUMMARY_MAX = 20_000
-
-
-def _append_summary(summary: Any, note: str) -> str:
-    text = str(summary or "").rstrip()
-    out = f"{text}\n\n{note}" if text else note
-    if len(out) > SUMMARY_MAX:
-        out = out[: SUMMARY_MAX - 40].rstrip() + "\n\n[summary truncated]"
-    return out
+    return {**doc, "summary": append_note(doc.get("summary"), note)}
 
 
 # ----------------------------------------------------------------- stored findings
