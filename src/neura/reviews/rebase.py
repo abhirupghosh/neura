@@ -565,6 +565,9 @@ def carry_out_of_scope(
     for n, f in enumerate(findings, start=1):
         f["id"] = f"f-{run_id}-{n}"  # the schema ties every finding id to its run
     doc["findings"] = findings
+    scores = [d.get("confidence_score") for d in (doc, previous)]
+    if carried and all(isinstance(x, int) for x in scores):
+        doc["confidence_score"] = min(scores)  # as a combined document does
     if carried:
         doc["summary"] = append_note(
             doc.get("summary"),

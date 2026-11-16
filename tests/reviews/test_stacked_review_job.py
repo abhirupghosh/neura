@@ -706,4 +706,7 @@ async def test_a_narrowed_review_keeps_open_out_of_scope_findings_in_its_summary
     assert result.result["rescope"]["carried"] == [carried_fp]
     assert poster.skipped_inline == [carried_fp]  # never posted inline again
     assert "carried forward" in doc["summary"]
+    assert doc["confidence_score"] == min(
+        previous["confidence_score"], runner.doc["confidence_score"]
+    )
     assert rows[1]["status"] == "dismissed"

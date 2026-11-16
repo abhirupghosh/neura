@@ -795,8 +795,13 @@ class InstallationRoutingPoster:
             raise LookupError(f"finding {finding_id} not found")
         return await self._for_repo(finding["repo"])
 
-    async def publish_review(self, run_id: UUID | str) -> PublishResult:
-        return await (await self._for_run(run_id)).publish_review(run_id)
+    async def publish_review(self, run_id: UUID | str, **kwargs: Any) -> PublishResult:
+        """``check`` and ``skip_inline`` reach the per-installation poster unchanged."""
+        return await (await self._for_run(run_id)).publish_review(run_id, **kwargs)
+
+    async def publish_stacked(self, run_id: UUID | str) -> PublishResult:
+        """A cross-layer run on a parent PR: published without a check run."""
+        return await (await self._for_run(run_id)).publish_stacked(run_id)
 
     async def set_review_reaction(
         self, repo: str, pr_number: int, state: str, *, head_sha: str | None = None

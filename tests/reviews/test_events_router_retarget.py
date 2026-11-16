@@ -191,3 +191,17 @@ async def test_a_live_reply_or_recheck_alone_queues_no_retarget_job() -> None:
         )
     out = await router.route("pull_request", _edited(), ALLOW, delivery_id="d1")
     assert out.jobs == []
+
+
+async def test_a_fork_or_a_bad_base_sha_is_not_retargeted() -> None:
+    router, jobs = _router()
+    _reviewed(jobs)
+    fork = _edited()
+    fork["pull_request"]["head"]["repo"] = {"full_name": "someone/platform"}
+    out = await router.route("pull_request", fork, ALLOW, delivery_id="d1")
+    assert out.reason == "fork_or_bad_payload"
+    bad = _edited()
+    bad["pull_request"]["base"]["sha"] = "not-a-sha"
+    out = await router.route("pull_request", bad, ALLOW, delivery_id="d2")
+    assert out.reason == "bad_payload"
+    assert not any(c[0] == "retarget_runs" for c in jobs.calls)
