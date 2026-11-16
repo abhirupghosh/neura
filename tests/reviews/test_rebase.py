@@ -65,6 +65,10 @@ def test_a_retarget_onto_a_branch_without_the_parent_reviews_the_new_code(stack:
         stack.repo, rb.ScopeRequest(stack.parent, stack.child, True), stack.base0, stack.child
     )
     assert d.files == ("a.py",)
+    # The unmerged parent's code is new to this PR: a finding on it is kept, not dropped.
+    doc = {"head_sha": stack.child, "findings": [_finding("a.py", 5, "a parent change", "fp")]}
+    out, dropped = rb.filter_findings(stack.repo, doc, d)
+    assert [f["fingerprint"] for f in out["findings"]] == ["fp"] and dropped == []
 
 
 def test_a_plain_push_on_the_same_base_keeps_todays_review(stack: Stack) -> None:

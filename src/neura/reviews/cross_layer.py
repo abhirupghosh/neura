@@ -308,8 +308,11 @@ async def _parent_moved(ctx: Any, parent: ParentLayer) -> str | None:
     if fresh.get("state") != "open":
         return "parent_closed"
     head = fresh.get("head") if isinstance(fresh.get("head"), Mapping) else {}
+    base = fresh.get("base") if isinstance(fresh.get("base"), Mapping) else {}
     if head.get("sha") != parent.head_sha:
         return "parent_moved"
+    if base.get("ref") and base.get("sha") and base.get("sha") != parent.base_sha:
+        return "parent_moved"  # retargeted or its base advanced: the cached base is stale
     reviewed = await _latest_reviewed(ctx, parent.number)
     if reviewed is None or str(reviewed.get("id")) != str(parent.run_id):
         return "parent_moved"

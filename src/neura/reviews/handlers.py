@@ -618,6 +618,14 @@ async def _stack_document(
         return document
     mirror = _mirror_of(prepared)
     decision = getattr(prepared, "scope", None)
+    # Cross-layer first: a finding on an open parent's code goes to the parent, which the
+    # rescope filter below would otherwise drop as code this PR's earlier review covered.
+    if parent is not None and base_sha:
+        document, record = await cross_layer.apply(
+            ctx, mirror, document, parent, base_sha=base_sha, ingest=_ingest
+        )
+        if record is not None:
+            extra["cross_layer"] = record
     if decision is not None and decision.applies:
         try:
             document, dropped = await asyncio.to_thread(
@@ -627,12 +635,6 @@ async def _stack_document(
             extra["rescope"] = {**extra.get("rescope", {}), "dropped": dropped}
         except Exception:
             log.warning("reviews.rescope_filter_failed", job_id=ctx.job["id"], exc_info=True)
-    if parent is not None and base_sha:
-        document, record = await cross_layer.apply(
-            ctx, mirror, document, parent, base_sha=base_sha, ingest=_ingest
-        )
-        if record is not None:
-            extra["cross_layer"] = record
     return document
 
 

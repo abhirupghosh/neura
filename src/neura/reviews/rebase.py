@@ -41,7 +41,14 @@ from typing import Any
 
 import structlog
 
-from neura.reviews.combine import FileReader, append_note, git_delta, git_reader, shift_span
+from neura.reviews.combine import (
+    FileReader,
+    append_note,
+    git_delta,
+    git_reader,
+    is_ancestor,
+    shift_span,
+)
 from neura.reviews.fingerprint import normalize_code
 
 log = structlog.get_logger(__name__)
@@ -101,6 +108,10 @@ class ScopeDecision:
     ancestor: bool = True
     prev_head: str = ""
     prev_lines: Mapping[str, frozenset[int]] = field(default_factory=dict)
+    base: str = ""
+    """The new base: code of the PR diff that sits unchanged on it came from the base branch
+    (a merged parent's included); code that does not (an unmerged parent's, after a retarget
+    onto a branch without it) is new to this PR and keeps its findings."""
     """The child's own changed lines at the previous head (``+`` side of its previous diff)."""
 
     def record(self) -> dict[str, Any]:
@@ -136,10 +147,6 @@ def merge_base(mirror: Path, a: str, b: str) -> str | None:
     r = _git(mirror, "merge-base", a, b, check=False)
     out = r.stdout.decode().strip()
     return out or None
-
-
-def is_ancestor(mirror: Path, old: str, new: str) -> bool:
-    return _git(mirror, "merge-base", "--is-ancestor", old, new, check=False).returncode == 0
 
 
 @dataclass
@@ -289,6 +296,7 @@ def decide_scope(mirror: Path, req: ScopeRequest, base: str, head: str) -> Scope
         ancestor=ancestor,
         prev_head=req.prev_head,
         prev_lines=prev_lines,
+        base=base,
     )
     log.info("reviews.rescope_decided", **decision.record())
     return decision
@@ -364,6 +372,7 @@ def _already_reviewed_sync(
     """Per finding: True when its anchor sits on code that was already reviewed."""
     scope = set(decision.files)
     back = git_delta(mirror, head, decision.prev_head) if decision.prev_head != head else {}
+    to_base = git_delta(mirror, head, decision.base) if decision.base else None
     out = []
     for f in findings:
         anchor = f.get("anchor") or {}
@@ -384,7 +393,15 @@ def _already_reviewed_sync(
             out.append(False)  # these lines changed since the previous review: new code
             continue
         own = decision.prev_lines.get(path, frozenset())
-        out.append(not any(line in own for line in range(prev[0], prev[1] + 1)))
+        if any(line in own for line in range(prev[0], prev[1] + 1)):
+            out.append(False)  # the PR's own code, re-reviewed because its file changed
+            continue
+        if to_base is None:
+            out.append(True)
+            continue
+        fb = to_base.get(path)
+        on_base = fb is None or (not fb.deleted and shift_span(start, end, fb) is not None)
+        out.append(on_base)  # base (or merged parent) code; else new to this PR, kept
     return out
 
 

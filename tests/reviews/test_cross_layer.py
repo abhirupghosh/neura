@@ -151,6 +151,12 @@ class Fresh:
         return self.pr
 
 
+def _retargeted() -> Fresh:
+    fresh = Fresh()
+    fresh.pr["base"] = {"ref": "staging", "sha": "e" * 40}  # not the planned base 0...0
+    return fresh
+
+
 def _fresh_reviews(parent_doc: dict, head: str = "1" * 40, rows=None) -> Reviews:
     reviews = Reviews(parent_doc, rows)
     reviews.runs[6] = [{"id": "parent-run", "status": "completed", "head_sha": head}]
@@ -453,6 +459,7 @@ async def test_plan_lone_pr_has_no_parent() -> None:
             "parent_moved",
         ),
         (Fresh(), None, True, "parent_job_running"),
+        (_retargeted(), None, False, "parent_moved"),
     ],
 )
 async def test_a_parent_that_changed_during_the_review_gets_nothing(fresh, runs, jobs_live, reason):
