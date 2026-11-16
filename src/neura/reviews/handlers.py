@@ -283,8 +283,11 @@ async def _execute_review(
     resume_archive = None
     session_brief = None
     held = [] if policy is not None else await staging.held_runs(ctx)
-    scope = await _scope_request(ctx, mode, retarget, policy, held)
-    if retarget and scope is None:
+    scope, why = await _scope_request(ctx, mode, retarget, policy, held)
+    unscoped = why == rebase.BASELINE_DEGRADED
+    if unscoped:
+        extra["rescope"] = {"applies": False, "reason": why}
+    if retarget and scope is None and not unscoped:
         # Today a base change triggers no review; without a previous review to compare with,
         # (or with the kill switch on) a retarget job keeps it that way.
         return await _skip_rescoped(ctx, "retarget_no_previous_review", extra)
@@ -335,11 +338,21 @@ async def _execute_review(
             await _reanchor_open_findings(ctx, prepared, decision)
         if getattr(prepared, "skip", None):
             return await _skip_rescoped(ctx, prepared.skip, extra)
-        if retarget and (decision is None or not decision.applies):
+        if retarget and not unscoped and (decision is None or not decision.applies):
             reason = getattr(decision, "reason", None) or "undecided"
             return await _skip_rescoped(ctx, f"retarget_{reason}", extra)
         return await _run_and_publish(
-            ctx, prepared, command, caps, plan, held, resume_session, extra, base_sha, parent
+            ctx,
+            prepared,
+            command,
+            caps,
+            plan,
+            held,
+            resume_session,
+            extra,
+            base_sha,
+            parent,
+            scope,
         )
     finally:
         cleanup = getattr(prepared, "cleanup", None)
@@ -358,6 +371,7 @@ async def _run_and_publish(
     extra: dict[str, Any],
     base_sha: str | None = None,
     parent: cross_layer.ParentLayer | None = None,
+    scope: rebase.ScopeRequest | None = None,
 ) -> JobResult:
     job, run = ctx.job, ctx.run
     policy = plan.policy
@@ -394,7 +408,7 @@ async def _run_and_publish(
 
     trigger = (run or {}).get("trigger") or ("comment_command" if command else None)
     document = getattr(result, "review", None) or {}
-    document = await _stack_document(ctx, prepared, document, extra, base_sha, parent)
+    document = await _stack_document(ctx, prepared, document, extra, base_sha, parent, scope)
     new_run_id = await _ingest(ctx, document, trigger)
     if new_run_id is None:
         await _fail_run(ctx, "failed", "ingest_failed")
@@ -466,7 +480,8 @@ async def _run_and_publish(
             extra["released"] = await staging.publish_held(ctx, still_held)
             extra["staging_post"] = staging.POST_RELEASED
     if posted_run is not None:
-        await staging.publish_run(ctx, posted_run)
+        carried = (extra.get("rescope") or {}).get("carried") or []
+        await staging.publish_run(ctx, posted_run, skip_inline=carried)
     return JobResult(
         "succeeded",
         getattr(result, "status", None),
@@ -493,35 +508,54 @@ async def _scope_request(
     retarget: bool,
     policy: Any,
     held: list[dict[str, Any]],
-) -> rebase.ScopeRequest | None:
+) -> tuple[rebase.ScopeRequest | None, str | None]:
     """The previous review to rescope against (owner decision 3), or None for today's review.
+
+    The second value says why there is none when that matters: ``BASELINE_DEGRADED`` when the
+    previous review at the old head is degraded or failed or stored no coverage, so it may have
+    missed files and the next review must not be narrowed (a retarget job then runs unscoped).
 
     Incremental reviews and retarget jobs, ensemble policies included (every pass pack is
     narrowed the same way); never a follow-up that combines held runs (the staging rollout owns
     those), and never an explicit ``@platform review`` command, which reviews what was asked.
     """
     if not rebase.enabled() or held or str(ctx.job.get("dedupe_key", "")).endswith(":command"):
-        return None
+        return None, None
     if mode != "incremental" and not retarget:
-        return None
+        return None, None
     repo = ctx.review_repo
     if repo is None or not hasattr(repo, "list_runs"):
-        return None
+        return None, None
     try:
         runs = await repo.list_runs(
             repo=ctx.job["repo"], pr_number=ctx.job["pr_number"], tenant_id=ctx.tenant_id
         )
-        previous = next((r for r in runs if r.get("status") in ("completed", "degraded")), None)
+        previous = next(
+            (r for r in runs if r.get("status") in ("completed", "degraded", "failed")), None
+        )
         if previous is None:
-            return None
-        doc = await repo.get_review_doc(str(previous["id"]), tenant_id=ctx.tenant_id)
+            return None, None
+        doc = (
+            await repo.get_review_doc(str(previous["id"]), tenant_id=ctx.tenant_id)
+            if previous.get("status") != "failed"
+            else None
+        )
     except Exception:
         log.warning("reviews.rescope_previous_unknown", job_id=ctx.job["id"], exc_info=True)
-        return None
+        return None, None
+    if previous.get("status") != "completed" or not (doc or {}).get("coverage"):
+        log.info(
+            rebase.BASELINE_DEGRADED,
+            job_id=ctx.job["id"],
+            previous_run=str(previous.get("id")),
+            previous_status=previous.get("status"),
+            coverage=bool((doc or {}).get("coverage")),
+        )
+        return None, rebase.BASELINE_DEGRADED
     base, head = (doc or {}).get("base_sha"), (doc or {}).get("head_sha")
     if not (isinstance(base, str) and isinstance(head, str) and base and head):
-        return None
-    return rebase.ScopeRequest(prev_base=base, prev_head=head, force=retarget)
+        return None, None
+    return rebase.ScopeRequest(prev_base=base, prev_head=head, force=retarget, previous=doc), None
 
 
 async def _current_base_sha(ctx: JobContext) -> str | None:
@@ -639,6 +673,7 @@ async def _stack_document(
     extra: dict[str, Any],
     base_sha: str | None,
     parent: cross_layer.ParentLayer | None,
+    scope: rebase.ScopeRequest | None = None,
 ) -> dict[str, Any]:
     """The review document after the stacked-PR rules (decisions 3 and 4)."""
     if not document:
@@ -662,6 +697,22 @@ async def _stack_document(
             extra["rescope"] = {**extra.get("rescope", {}), "dropped": dropped}
         except Exception:
             log.warning("reviews.rescope_filter_failed", job_id=ctx.job["id"], exc_info=True)
+        # The narrowed review restates only its files: keep the earlier review's still-open
+        # findings elsewhere in the summary and score (never posted inline again).
+        try:
+            statuses = {str(f.get("fingerprint")): str(f.get("status")) for f in ctx.findings}
+            document, carried = await asyncio.to_thread(
+                rebase.carry_out_of_scope,
+                mirror,
+                decision,
+                getattr(scope, "previous", None),
+                statuses,
+                document,
+            )
+            if carried:
+                extra["rescope"] = {**extra.get("rescope", {}), "carried": carried}
+        except Exception:
+            log.warning("reviews.rescope_carry_failed", job_id=ctx.job["id"], exc_info=True)
     return document
 
 

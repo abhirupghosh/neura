@@ -98,13 +98,14 @@ class FreshPR:
 
 
 class Reviews:
-    def __init__(self, previous: dict) -> None:
+    def __init__(self, previous: dict, status: str = "completed") -> None:
         self.previous = previous
+        self.status = status
         self.ingested: list[dict] = []
         self.moved: list[tuple[str, int, int, str]] = []
 
     async def list_runs(self, *, repo, pr_number, tenant_id=""):
-        return [{"id": "prev-run", "status": "completed"}]
+        return [{"id": "prev-run", "status": self.status}]
 
     async def get_review_doc(self, run_id, *, tenant_id=""):
         return self.previous if run_id == "prev-run" else None
@@ -128,8 +129,9 @@ class Poster:
         self.published: list[str] = []
         self.checks: list[tuple] = []
 
-    async def publish_review(self, run_id):
+    async def publish_review(self, run_id, *, skip_inline=()):
         self.published.append(run_id)
+        self.skipped_inline = list(skip_inline)
 
     async def set_check(self, run_id, state, conclusion):
         self.checks.append((run_id, state, conclusion))
@@ -615,3 +617,93 @@ async def test_a_retarget_whose_rescope_failed_ends_skipped_and_keeps_the_reacti
     result = await handle_review(ctx)
     assert (result.status, result.reason) == ("skipped", "retarget_rescope_failed")
     assert runner.ran == 0 and poster.reactions[-1] == "completed"
+
+
+@pytest.mark.parametrize("baseline", ["degraded", "failed", "no_coverage"])
+async def test_a_rebase_after_an_incomplete_review_is_not_narrowed(stack: Stack, baseline) -> None:
+    from structlog.testing import capture_logs
+
+    new_base = stack.squash_parent()
+    head = stack.rebase_child_onto(new_base)
+    previous = _previous(stack)
+    if baseline == "no_coverage":
+        previous = {**previous, "coverage": []}
+    reviews = Reviews(previous, status="completed" if baseline == "no_coverage" else baseline)
+    runner = Runner(stack.repo, review_doc(run_id="run-full", head_sha=head, number=7, findings=[]))
+    ctx, _, _ = await _context(stack, head=head, base=new_base, runner=runner, reviews=reviews)
+    with capture_logs() as logs:
+        result = await handle_review(ctx)
+    assert result.status == "succeeded" and runner.ran == 1
+    assert "scope" not in runner.prepared[0]  # the files the earlier review missed get covered
+    assert result.result["rescope"]["reason"] == rebase.BASELINE_DEGRADED
+    assert any(e["event"] == rebase.BASELINE_DEGRADED for e in logs)
+
+
+async def test_a_retarget_after_a_degraded_review_runs_unscoped(stack: Stack) -> None:
+    new_base = stack.squash_parent()
+    runner = Runner(
+        stack.repo, review_doc(run_id="run-full", head_sha=stack.child, number=7, findings=[])
+    )
+    ctx, _, _ = await _context(
+        stack,
+        head=stack.child,
+        base=new_base,
+        runner=runner,
+        reviews=Reviews(_previous(stack), status="degraded"),
+        retarget=True,
+    )
+    result = await handle_review(ctx)
+    assert result.status == "succeeded" and runner.ran == 1
+    assert "scope" not in runner.prepared[0]
+
+
+def _row(f: dict, status: str) -> dict:
+    a = f["anchor"]
+    return {
+        "id": f"row-{status}",
+        "fingerprint": f["fingerprint"],
+        "status": status,
+        "path": a["path"],
+        "start_line": a["start_line"],
+        "end_line": a["end_line"],
+        "side": "RIGHT",
+        "existing_code": a["existing_code"],
+        "last_seen_head_sha": "0" * 40,
+    }
+
+
+async def test_a_narrowed_review_keeps_open_out_of_scope_findings_in_its_summary(
+    stack: Stack,
+) -> None:
+    new_base = stack.squash_parent()
+    stack.rebase_child_onto(new_base)
+    head = commit(stack.repo, "fix", b__py=edit(stack.child_lines, 20, "b more"))
+    still_open = _f("a.py", 20, "a line 20")  # a.py is outside the narrowed scope (b.py)
+    dismissed = _f("a.py", 22, "a line 22")
+    previous = {
+        **review_doc(head_sha=stack.child, number=7, findings=[still_open, dismissed]),
+        "base_sha": stack.parent,
+    }
+    new_finding = _f("b.py", 20, "b more")
+    runner = Runner(
+        stack.repo, review_doc(run_id="run-narrow", head_sha=head, number=7, findings=[new_finding])
+    )
+    reviews = Reviews(previous)
+    rows = [_row(previous["findings"][0], "open"), _row(previous["findings"][1], "dismissed")]
+    ctx, _, poster = await _context(
+        stack, head=head, base=new_base, runner=runner, reviews=reviews, findings=rows
+    )
+    result = await handle_review(ctx)
+    assert result.status == "succeeded"
+    [doc] = reviews.ingested
+    fps = [f["fingerprint"] for f in doc["findings"]]
+    carried_fp = previous["findings"][0]["fingerprint"]
+    assert carried_fp in fps  # still open: kept in the summary and score
+    assert previous["findings"][1]["fingerprint"] not in fps  # cleared stays cleared
+    assert new_finding["fingerprint"] in fps
+    carried = next(f for f in doc["findings"] if f["fingerprint"] == carried_fp)
+    assert carried["anchor"]["start_line"] == 20  # re-anchored through the shift logic
+    assert result.result["rescope"]["carried"] == [carried_fp]
+    assert poster.skipped_inline == [carried_fp]  # never posted inline again
+    assert "carried forward" in doc["summary"]
+    assert rows[1]["status"] == "dismissed"

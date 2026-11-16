@@ -483,10 +483,17 @@ async def mark_combined(ctx: Any, run_ids: Sequence[str], combined_id: str) -> N
             log.warning("reviews.combined_mark_failed", run_id=rid, exc_info=True)
 
 
-async def publish_run(ctx: Any, run_id: str) -> None:
-    """Post one run, or record ``posting_disabled`` when this repo does not post."""
+async def publish_run(ctx: Any, run_id: str, *, skip_inline: Sequence[str] = ()) -> None:
+    """Post one run, or record ``posting_disabled`` when this repo does not post.
+
+    ``skip_inline``: fingerprints kept in the summary only (findings a narrowed review carried
+    forward from the earlier review, never posted inline again).
+    """
     if ctx.posting:
-        await ctx.poster.publish_review(run_id)
+        if skip_inline:
+            await ctx.poster.publish_review(run_id, skip_inline=tuple(skip_inline))
+        else:
+            await ctx.poster.publish_review(run_id)
     else:
         await ctx.jobs_repo.set_run_post_error(
             run_id, {"reason": "posting_disabled"}, tenant_id=ctx.tenant_id

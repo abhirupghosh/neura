@@ -61,6 +61,10 @@ log = structlog.get_logger(__name__)
 RETARGET_SUFFIX = ":retarget"
 """``review_jobs.dedupe_key`` suffix of the review job a base change enqueues."""
 NO_OWN_CHANGE = "no_own_change"
+BASELINE_DEGRADED = "rescope_baseline_degraded"
+"""The previous review did not cover the whole PR (degraded, failed, or no coverage stored):
+the next review is not narrowed, so the files it missed get covered."""
+OPEN_STATUSES = frozenset({"open", "disputed", "defended"})
 NOOP_SKIPS = frozenset(
     {
         NO_OWN_CHANGE,
@@ -110,6 +114,8 @@ class ScopeRequest:
     prev_head: str
     force: bool = False
     """A retarget job: decide the scope even when the history looks linear."""
+    previous: Mapping[str, Any] | None = field(default=None, compare=False, repr=False)
+    """The previous review document: its open findings outside the scope are carried forward."""
 
 
 @dataclass(frozen=True)
@@ -510,6 +516,64 @@ def scope_summary(doc: Mapping[str, Any], decision: ScopeDecision) -> dict[str, 
         "the PR was reviewed before."
     )
     return {**doc, "summary": append_note(doc.get("summary"), note)}
+
+
+def carry_out_of_scope(
+    mirror: Path,
+    decision: ScopeDecision,
+    previous: Mapping[str, Any] | None,
+    statuses: Mapping[str, str],
+    document: Mapping[str, Any],
+) -> tuple[dict[str, Any], list[str]]:
+    """The narrowed review's document plus the previous review's still-open findings outside
+    the scope, re-anchored at this head (``combine.carry_forward``, the shift logic the staging
+    rollout uses). Returns the document and the carried fingerprints.
+
+    Only findings whose row is still open (``OPEN_STATUSES``) are carried, so a cleared one stays
+    cleared and none is reopened by the ingest. Fingerprints exclude lines, so a carried finding
+    keeps its row, status and thread; the caller never posts it inline again.
+    """
+    from neura.reviews.combine import carry_forward
+
+    doc = dict(document)
+    if not previous or not decision.applies:
+        return doc, []
+    head = str(doc.get("head_sha") or "")
+    scope = set(decision.files)
+    have = {str(f.get("fingerprint")) for f in doc.get("findings") or []}
+    candidates = [
+        f
+        for f in previous.get("findings") or []
+        if str((f.get("anchor") or {}).get("path") or "") not in scope
+        and statuses.get(str(f.get("fingerprint"))) in OPEN_STATUSES
+        and str(f.get("fingerprint")) not in have
+    ]
+    if not candidates or not head:
+        return doc, []
+    old = str(previous.get("head_sha") or decision.prev_head)
+    delta = git_delta(mirror, old, head) if old != head else {}
+    report = carry_forward(
+        candidates,
+        delta,
+        git_reader(mirror, head),
+        newer=doc.get("findings") or [],
+        same_base=previous.get("base_sha") == doc.get("base_sha"),
+    )
+    carried = [str(f["fingerprint"]) for f in report.kept]
+    findings = [dict(f) for f in doc.get("findings") or []] + [dict(f) for f in report.kept]
+    run_id = str(doc.get("run_id") or "run")
+    for n, f in enumerate(findings, start=1):
+        f["id"] = f"f-{run_id}-{n}"  # the schema ties every finding id to its run
+    doc["findings"] = findings
+    if carried:
+        doc["summary"] = append_note(
+            doc.get("summary"),
+            f"{len(carried)} still-open finding(s) from the earlier review in files this update "
+            "did not change are carried forward.",
+        )
+    if report.dropped:
+        log.info("reviews.rescope_carry_dropped", dropped=report.dropped[:20])
+    return doc, carried
 
 
 # ----------------------------------------------------------------- stored findings

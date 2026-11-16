@@ -183,7 +183,9 @@ class ReviewPoster:
         """
         return await self.publish_review(run_id, check=False)
 
-    async def publish_review(self, run_id: UUID | str, *, check: bool = True) -> PublishResult:
+    async def publish_review(
+        self, run_id: UUID | str, *, check: bool = True, skip_inline: Sequence[str] = ()
+    ) -> PublishResult:
         run = await self._run(run_id)
         repo, pr, head = run["repo"], int(run["pr_number"]), run["head_sha"]
         doc = run.get("review_doc")
@@ -212,8 +214,12 @@ class ReviewPoster:
             if _is_ours(c) and (fp := rb.finding_fingerprint_of(c.get("body")))
         }
         to_post = []
+        summary_only = set(skip_inline)
         for post in rendered.inline:
             row = findings.get(post.fingerprint)
+            if post.fingerprint in summary_only:
+                result.inline_skipped += 1  # carried forward: in the summary, never re-posted
+                continue
             if post.fingerprint in existing or (row and row.get("github_comment_id")):
                 result.inline_skipped += 1
                 if row and not row.get("github_comment_id") and post.fingerprint in existing:

@@ -286,3 +286,12 @@ async def test_publish_stacked_respects_the_posting_flag():
     result = await poster.publish_stacked(RUN_ID)
     assert not result.posted and result.reason == "posting_disabled"
     assert gh.calls == []
+
+
+async def test_carried_findings_are_never_posted_inline_again():
+    """A narrowed review's carried-forward findings stay in the summary only (decision 3)."""
+    store, gh, poster = make()
+    fps = [f["fingerprint"] for f in store.findings.values()]
+    result = await poster.publish_review(RUN_ID, skip_inline=fps[:1])
+    assert result.inline_posted == 1 and result.inline_skipped == 1
+    assert gh.issue_comments  # the summary still lists every finding
