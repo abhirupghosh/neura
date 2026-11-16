@@ -3,6 +3,7 @@ over fakes and a real git stack."""
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -83,6 +84,19 @@ class Runner:
         )
 
 
+class FreshPR:
+    """The uncached PR read a retarget job makes for the PR's current base."""
+
+    def __init__(self, head: str, base: str) -> None:
+        self.pr = {"state": "open", "head": {"sha": head}, "base": {"sha": base, "ref": "staging"}}
+
+    async def resolve(self, install, repo, number):
+        return None  # no stack known: no parent layer
+
+    async def pull(self, install, repo, number):
+        return self.pr
+
+
 class Reviews:
     def __init__(self, previous: dict) -> None:
         self.previous = previous
@@ -136,6 +150,8 @@ async def _context(
     run = None
     if retarget:
         key = rebase.retarget_dedupe_key(REPO, 7, head, base)
+        if getattr(runner, "stack_resolver", None) is None:
+            runner.stack_resolver = FreshPR(head, base)
     else:
         key = f"review:{REPO}#7@{head}"
         run = {
@@ -443,8 +459,6 @@ async def test_the_review_job_posts_parent_layer_findings_on_the_parent(stack: S
         stack, head=stack.child, base=stack.parent, runner=runner, reviews=reviews
     )
     poster = StackedPoster()
-    from dataclasses import replace
-
     ctx = replace(ctx, poster=poster)
     result = await handle_review(ctx)
     assert result.status == "succeeded"
@@ -482,3 +496,44 @@ async def test_a_retarget_job_never_starts_the_ensemble(stack: Stack) -> None:
     await handle_review(ctx)
     assert "review_policy" not in (ctx.job.get("result") or {})
     assert "policy" not in runner.prepared[0]
+
+
+async def test_a_retarget_job_takes_the_current_base_over_a_stale_row(stack: Stack) -> None:
+    """A review running when the base changed re-created the head's run with the old base."""
+    new_base = stack.squash_parent()
+    runner = Runner(stack.repo)
+    ctx, jobs, _ = await _context(
+        stack,
+        head=stack.child,
+        base=new_base,
+        runner=runner,
+        reviews=Reviews(_previous(stack)),
+        retarget=True,
+    )
+    jobs.runs["stale"] = {"id": "stale", "head_sha": stack.child, "base_sha": stack.parent}
+    ctx = replace(ctx, extras={"base_sha": stack.parent})  # what latest_run_for_head returned
+    result = await handle_review(ctx)
+    assert (result.status, result.reason) == ("skipped", rebase.NO_OWN_CHANGE)
+    assert runner.prepared[0]["base_sha"] == new_base
+    assert jobs.runs["stale"]["base_sha"] == new_base
+
+
+async def test_a_retarget_job_without_a_fresh_base_runs_nothing(stack: Stack) -> None:
+    runner = Runner(stack.repo)
+
+    class Unknown(FreshPR):
+        async def pull(self, install, repo, number):
+            return None
+
+    runner.stack_resolver = Unknown(stack.child, "x")
+    ctx, _, _ = await _context(
+        stack,
+        head=stack.child,
+        base=stack.squash_parent(),
+        runner=runner,
+        reviews=Reviews(_previous(stack)),
+        retarget=True,
+    )
+    result = await handle_review(ctx)
+    assert (result.status, result.reason) == ("skipped", "retarget_base_unknown")
+    assert runner.prepared == []

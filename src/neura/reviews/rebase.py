@@ -108,11 +108,11 @@ class ScopeDecision:
     ancestor: bool = True
     prev_head: str = ""
     prev_lines: Mapping[str, frozenset[int]] = field(default_factory=dict)
+    """The child's own changed lines at the previous head (``+`` side of its previous diff)."""
     base: str = ""
     """The new base: code of the PR diff that sits unchanged on it came from the base branch
     (a merged parent's included); code that does not (an unmerged parent's, after a retarget
     onto a branch without it) is new to this PR and keeps its findings."""
-    """The child's own changed lines at the previous head (``+`` side of its previous diff)."""
 
     def record(self) -> dict[str, Any]:
         return {

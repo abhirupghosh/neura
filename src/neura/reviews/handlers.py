@@ -224,6 +224,18 @@ async def _handle_review(ctx: JobContext) -> JobResult:
         await _fail_run(ctx, "failed", "no_installation")
         return JobResult("failed", "no_installation")
     base_sha = run["base_sha"] if run else ctx.extras.get("base_sha")
+    if retarget:
+        # The stored rows can lag the retarget: a review of this head that was running when
+        # the base changed ingests a run with the old base after the router moved the rows.
+        # Read the PR's base now and point the head's runs at it again.
+        fresh = await _current_base_sha(ctx)
+        if fresh is None:
+            return JobResult("skipped", "retarget_base_unknown")
+        if fresh != base_sha:
+            await ctx.jobs_repo.retarget_runs(
+                job["repo"], job["pr_number"], job["head_sha"], fresh, tenant_id=ctx.tenant_id
+            )
+        base_sha = fresh
     if not base_sha:
         return JobResult("failed", "no_base_sha")
 
@@ -509,6 +521,20 @@ async def _scope_request(
     if not (isinstance(base, str) and isinstance(head, str) and base and head):
         return None
     return rebase.ScopeRequest(prev_base=base, prev_head=head, force=retarget)
+
+
+async def _current_base_sha(ctx: JobContext) -> str | None:
+    """The PR's base commit as GitHub reports it now (uncached), or None when unknown."""
+    pull = getattr(getattr(ctx.runner, "stack_resolver", None), "pull", None)
+    if not callable(pull) or ctx.installation_id is None:
+        return None
+    pr = await pull(ctx.installation_id, ctx.job["repo"], ctx.job["pr_number"])
+    base = (pr or {}).get("base") if isinstance(pr, Mapping) else None
+    sha = base.get("sha") if isinstance(base, Mapping) else None
+    head = (pr or {}).get("head") if isinstance(pr, Mapping) else None
+    if isinstance(head, Mapping) and head.get("sha") not in (None, ctx.job["head_sha"]):
+        return None  # a push moved the PR on; its own review takes the new base
+    return sha if isinstance(sha, str) and len(sha) == 40 else None
 
 
 async def _parent_layer(ctx: JobContext) -> cross_layer.ParentLayer | None:
