@@ -4,8 +4,12 @@ Revision ID: 094_review_run_base_ref
 Revises: 093_sales_mcp_audit
 
 ``review_runs.base_ref`` is ``pull_request.base.ref`` as the webhook intake saw it
-(``neura.reviews.intake``). The review worker reads it to choose a review policy
-(neura-review LIVE-CONTRACT A4: PRs whose base is ``staging`` get the ensemble).
+(``neura.reviews.intake``), and ``base_ref_at`` is when GitHub said so (the delivery's
+``pull_request.updated_at``; the lookup time for a worker backfill). Readers take the base
+with the latest ``base_ref_at``, and writes never move a row back in time, so a late or
+redelivered webhook can never undo a newer retarget. The review worker reads the base to
+choose a review policy (neura-review LIVE-CONTRACT A4: PRs whose base is ``staging``
+get the ensemble).
 Before this column the worker asked GitHub with a ``contents:read`` installation
 token, which cannot read pull requests, so no staging PR ever got the policy.
 
@@ -50,6 +54,7 @@ def upgrade() -> None:
         return
     op.execute("SET LOCAL lock_timeout = '5s'")
     op.execute(f"ALTER TABLE {TABLE} ADD COLUMN IF NOT EXISTS base_ref TEXT")
+    op.execute(f"ALTER TABLE {TABLE} ADD COLUMN IF NOT EXISTS base_ref_at TIMESTAMPTZ")
     op.execute(
         f"DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = '{CHECK}') "
         f"THEN ALTER TABLE {TABLE} ADD CONSTRAINT {CHECK} "
@@ -63,4 +68,5 @@ def downgrade() -> None:
         return
     op.execute("SET LOCAL lock_timeout = '5s'")
     op.execute(f"ALTER TABLE {TABLE} DROP CONSTRAINT IF EXISTS {CHECK}")
+    op.execute(f"ALTER TABLE {TABLE} DROP COLUMN IF EXISTS base_ref_at")
     op.execute(f"ALTER TABLE {TABLE} DROP COLUMN IF EXISTS base_ref")
