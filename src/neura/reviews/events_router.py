@@ -230,6 +230,11 @@ def _refs(pr: Mapping[str, Any]) -> dict[str, str]:
         ref = part.get("ref") if isinstance(part, Mapping) else None
         if isinstance(ref, str) and 1 <= len(ref) <= 255:
             out[f"{side}_ref"] = ref
+    head = pr.get("head") if isinstance(pr.get("head"), Mapping) else {}
+    head_repo = head.get("repo") if isinstance(head.get("repo"), Mapping) else {}
+    name = head_repo.get("full_name")
+    if isinstance(name, str) and name:
+        out["head_repo"] = name.lower()  # a fork's PR can reuse one of our branch names
     return out
 
 
@@ -487,7 +492,7 @@ class _Ctx:
             self.repo, number, head, tenant_id=self.tenant
         )
         if not reviewed and not await self.r.jobs_repo.has_live_job(
-            self.repo, number, tenant_id=self.tenant
+            self.repo, number, kinds=("review",), tenant_id=self.tenant
         ):
             return out  # nothing reviewed or running at this head; a queued review uses the base
         # A review running now read the old base at claim time: the retarget job runs after it

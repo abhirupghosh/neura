@@ -357,3 +357,17 @@ async def test_a_pr_into_main_is_not_resolved() -> None:
     resolver = Resolver(_stack((10, "main", "feat/a"), current=10))
     decided = await sp.stack_base_ref(_ctx(resolver), REPO, 10, "main")
     assert (decided.base_ref, resolver.calls) == ("main", 0)
+
+
+def test_the_walk_stops_at_a_fork_so_the_own_base_decides() -> None:
+    from dataclasses import replace
+
+    res = _stack((10, "staging", "feat/a"), (11, "feat/a", "feat/b"), current=11)
+    fork = replace(res.entries[0], head_repo="someone/platform")
+    own = replace(res.entries[1], head_repo=REPO)
+    res = StackResolution([fork, own], "main", False, False)
+    decided = sp.policy_base_ref(res, ("staging",), REPO)
+    assert decided is not None and (decided.base_ref, decided.root) == ("feat/a", None)
+    assert sp.parent_entry(res, ("staging",), REPO) is None
+    # Without the repo to compare (legacy callers), the walk is as before.
+    assert sp.policy_base_ref(res, ("staging",)).root == 10

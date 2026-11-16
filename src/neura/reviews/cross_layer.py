@@ -17,8 +17,13 @@ on the child (the line is not in its diff), and it belongs to the parent's autho
   published without a check run. A fingerprint the parent already has is not posted again. The
   child's summary gets one line per finding pointing at the parent PR.
 * **Fallback.** When the parent has merged or is closed, has no review at its current head, has
-  a job running, or posting is off, the finding stays in the child's summary only (never inline
-  on the child), with the reason.
+  a job queued or running or a run waiting for review, changed during the child's review, or
+  nothing was published (posting off), the finding stays in the child's summary only (never
+  inline on the child), with the reason. Posts onto one parent are serialized (a Postgres
+  advisory lock), so sibling children never post the same fingerprint twice.
+* **Forks.** A PR from another repository that shares a branch name is never a parent, and a
+  closed PR counts as the merged parent only when it was ours and closed after the child's first
+  review.
 
 The parent is the open PR below the child in :mod:`neura.github.stack` (cached by
 :mod:`neura.reviews.stack_policy`), else, for a merged or closed parent, the newest ``pr_closed``
@@ -41,11 +46,15 @@ from neura.db.models.review import REOPENABLE_STATUSES
 from neura.reviews.combine import append_note, git_delta, git_reader, shift_span
 from neura.reviews.fingerprint import fingerprint, normalize_code
 from neura.reviews.rebase import has_commit
+from neura.reviews.render_bridge import CLEARED_STATUSES
 
 log = structlog.get_logger(__name__)
 
 _OFF = frozenset({"off", "0", "false", "no", "disabled"})
 REVIEWED = frozenset({"completed", "degraded"})
+CLOSED_STATUSES = REOPENABLE_STATUSES | CLEARED_STATUSES
+"""Parent findings left out of a cross-layer document: one that would reopen on ingest, and
+one the parent's summary no longer shows as open (dismissed, deferred, ...)."""
 MAX_LISTED = 30
 
 
@@ -123,7 +132,7 @@ async def plan(ctx: Any) -> ParentLayer | None:
         # A PR on a long-lived branch (staging, the default branch) has no parent layer, even
         # while a release PR from that branch is open or merged.
         return None
-    parent = parent_entry(resolution, bases)
+    parent = parent_entry(resolution, bases, repo)
     if parent is not None:
         if not (parent.head_sha and parent.base_sha):
             return None
@@ -131,9 +140,7 @@ async def plan(ctx: Any) -> ParentLayer | None:
         blocked = None
         if reviewed is None or reviewed.get("head_sha") != parent.head_sha:
             blocked = "parent_not_reviewed_at_head"
-        elif hasattr(ctx.jobs_repo, "has_live_job") and await ctx.jobs_repo.has_live_job(
-            repo, parent.number, tenant_id=ctx.tenant_id
-        ):
+        elif await _parent_busy(ctx, parent.number):
             blocked = "parent_job_running"
         elif not ctx.posting:
             blocked = "posting_disabled"
@@ -149,7 +156,15 @@ async def plan(ctx: Any) -> ParentLayer | None:
     lookup = getattr(ctx.jobs_repo, "closed_pr_for_branch", None)
     if not current.base_ref or not callable(lookup):
         return None
-    closed = await lookup(repo, current.base_ref, tenant_id=ctx.tenant_id)
+    # Same repository only (never a fork), and closed after this PR was first reviewed, so an
+    # old PR that reused the branch name is not taken for the merged parent.
+    closed = await lookup(
+        repo,
+        current.base_ref,
+        head_repo=repo,
+        closed_after=await _first_reviewed_at(ctx, pr),
+        tenant_id=ctx.tenant_id,
+    )
     if not closed or int(closed.get("pr_number") or 0) in (0, pr):
         return None
     number = int(closed["pr_number"])
@@ -165,6 +180,25 @@ async def plan(ctx: Any) -> ParentLayer | None:
         base_sha=str(reviewed["base_sha"]),
         blocked=f"parent_{state}",
     )
+
+
+async def _first_reviewed_at(ctx: Any, pr: int) -> Any:
+    repo = getattr(ctx, "review_repo", None)
+    if repo is None or not hasattr(repo, "list_runs"):
+        return None
+    runs = await repo.list_runs(repo=ctx.job["repo"], pr_number=pr, tenant_id=ctx.tenant_id)
+    stamps = [r.get("created_at") for r in runs if r.get("created_at") is not None]
+    return min(stamps) if stamps else None
+
+
+async def _parent_busy(ctx: Any, pr: int) -> bool:
+    """A queued, claimed or running job, or a run waiting for its review, on the parent."""
+    jobs = ctx.jobs_repo
+    busy = getattr(jobs, "parent_busy", None)
+    if callable(busy):
+        return bool(await busy(ctx.job["repo"], pr, tenant_id=ctx.tenant_id))
+    live = getattr(jobs, "has_live_job", None)
+    return bool(callable(live) and await live(ctx.job["repo"], pr, tenant_id=ctx.tenant_id))
 
 
 # ----------------------------------------------------------------- classification (git)
@@ -316,8 +350,7 @@ async def _parent_moved(ctx: Any, parent: ParentLayer) -> str | None:
     reviewed = await _latest_reviewed(ctx, parent.number)
     if reviewed is None or str(reviewed.get("id")) != str(parent.run_id):
         return "parent_moved"
-    live = getattr(ctx.jobs_repo, "has_live_job", None)
-    if callable(live) and await live(repo, parent.number, tenant_id=ctx.tenant_id):
+    if await _parent_busy(ctx, parent.number):
         return "parent_job_running"
     return None
 
@@ -358,7 +391,7 @@ def parent_document(
     keep = [
         dict(f)
         for f in parent_doc.get("findings") or []
-        if statuses.get(str(f.get("fingerprint")), "open") not in REOPENABLE_STATUSES
+        if statuses.get(str(f.get("fingerprint")), "open") not in CLOSED_STATUSES
         and str(f.get("fingerprint")) not in fresh
     ]
     findings = keep + [dict(f) for f in new]
@@ -382,6 +415,30 @@ async def post_to_parent(
     ingest: Ingest,
 ) -> CrossOutcome:
     """Post ``findings`` (already re-anchored) on the open parent; see the module docstring."""
+    lock = getattr(ctx.jobs_repo, "parent_post_lock", None)
+    guard = (
+        lock(ctx.job["repo"], parent.number, tenant_id=ctx.tenant_id)
+        if callable(lock)
+        else _local_lock(ctx.job["repo"], parent.number)
+    )
+    async with guard:
+        return await _post_locked(ctx, parent, findings, ingest=ingest)
+
+
+_LOCAL_LOCKS: dict[tuple[str, int], asyncio.Lock] = {}
+
+
+def _local_lock(repo: str, pr: int) -> asyncio.Lock:
+    return _LOCAL_LOCKS.setdefault((repo.lower(), int(pr)), asyncio.Lock())
+
+
+async def _post_locked(
+    ctx: Any,
+    parent: ParentLayer,
+    findings: Sequence[dict[str, Any]],
+    *,
+    ingest: Ingest,
+) -> CrossOutcome:
     outcome = CrossOutcome()
     child = int(ctx.job["pr_number"])
     moved = await _parent_moved(ctx, parent)
@@ -418,26 +475,40 @@ async def post_to_parent(
         return outcome
     base_id = str(parent_doc.get("run_id") or "run")
     run_id = f"{base_id}.from-{child}-{str(ctx.job['head_sha'])[:12]}"
+    # The document keeps the base the parent's review was made against (a later rescope of the
+    # parent compares with it); the run rows get the parent's current base for rechecks.
     doc = parent_document(parent_doc, statuses, new, run_id=run_id, child=child)
-    # The parent's current base (a retarget may have moved it since its document was made), so
-    # rechecks and replies that read this run's base diff against the right one.
-    doc["base_sha"] = parent.base_sha or doc.get("base_sha")
     rid = await ingest(ctx, doc, None)
     if rid is None:
         outcome.kept = new
         outcome.reason = "parent_ingest_failed"
         return outcome
     outcome.parent_run_id = rid
+    if parent.base_sha and parent.base_sha != doc.get("base_sha"):
+        retarget = getattr(ctx.jobs_repo, "retarget_runs", None)
+        if callable(retarget):
+            await retarget(
+                ctx.job["repo"],
+                parent.number,
+                parent.head_sha,
+                parent.base_sha,
+                tenant_id=ctx.tenant_id,
+            )
     publish = getattr(ctx.poster, "publish_stacked", None)
     try:
-        if callable(publish):
-            await publish(rid)
-        else:
-            await ctx.poster.publish_review(rid)
+        result = await (publish(rid) if callable(publish) else ctx.poster.publish_review(rid))
     except Exception:
         log.warning("reviews.cross_layer_post_failed", parent=parent.number, exc_info=True)
         outcome.kept = new
         outcome.reason = "parent_post_failed"
+        return outcome
+    if not getattr(result, "posted", False):
+        # Posting off (REVIEW_POSTING, the repo flag) or nothing published: the findings stay
+        # with the child, which must not claim they were posted.
+        why = getattr(result, "reason", None)
+        log.info("reviews.cross_layer_not_posted", parent=parent.number, reason=why)
+        outcome.kept = new
+        outcome.reason = "posting_disabled" if why == "posting_disabled" else "parent_not_posted"
         return outcome
     outcome.posted = new
     return outcome
@@ -466,6 +537,7 @@ _REASONS = {
     "parent_post_failed": "posting on the parent failed",
     "parent_moved": "the parent changed during this review",
     "parent_unverified": "the parent's current state could not be read",
+    "parent_not_posted": "nothing was posted on the parent",
 }
 
 

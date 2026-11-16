@@ -288,7 +288,12 @@ async def test_stacked_pr_queries(db, repo_name) -> None:
                 actor_is_bot=False,
                 actor_is_pr_author=True,
                 head_sha=H2,
-                payload={"merged": merged, "head_ref": "feat/parent", "base_ref": "staging"},
+                payload={
+                    "merged": merged,
+                    "head_ref": "feat/parent",
+                    "base_ref": "staging",
+                    "head_repo": repo_name,
+                },
             )
         )
         await asyncio.sleep(0.01)
@@ -297,6 +302,10 @@ async def test_stacked_pr_queries(db, repo_name) -> None:
     parent = await jobs.closed_pr_for_branch(repo_name, "feat/parent")
     assert parent is not None and (parent["pr_number"], parent["head_sha"]) == (1, H2)
     assert await jobs.closed_pr_for_branch(repo_name, "feat/other") is None
+    # A fork's PR (another head repo) and one closed before the cutoff never match.
+    assert await jobs.closed_pr_for_branch(repo_name, "feat/parent", head_repo="x/fork") is None
+    later = datetime.now(UTC) + timedelta(minutes=5)
+    assert await jobs.closed_pr_for_branch(repo_name, "feat/parent", closed_after=later) is None
 
     assert not await jobs.has_live_job(repo_name, 2)
     await jobs.enqueue(_job(repo_name, pr=2))
@@ -307,6 +316,39 @@ async def test_stacked_pr_queries(db, repo_name) -> None:
             repo_name,
         )
     assert await jobs.has_live_job(repo_name, 2)
+    assert await jobs.has_live_job(repo_name, 2, kinds=("review",))
+    assert not await jobs.has_live_job(repo_name, 2, kinds=("reply",))
+
+
+async def test_parent_busy_and_the_parent_post_lock(db, repo_name) -> None:
+    jobs = ReviewJobsRepository(db)
+    reviews = ReviewRepository(db)
+    assert not await jobs.parent_busy(repo_name, 4)
+    await reviews.enqueue_queued_run(
+        QueuedReviewRun(
+            repo=repo_name,
+            pr_number=4,
+            head_sha=H1,
+            base_sha=BASE,
+            trigger="opened",
+            mode="full",
+        )
+    )
+    assert await jobs.parent_busy(repo_name, 4)  # a run waiting for its review
+    assert not await jobs.parent_busy(repo_name, 5)
+    await jobs.enqueue(_job(repo_name, pr=5))
+    assert await jobs.parent_busy(repo_name, 5)  # a pending job
+
+    order: list[str] = []
+
+    async def post(name: str) -> None:
+        async with jobs.parent_post_lock(repo_name, 4):
+            order.append(f"{name}:in")
+            await asyncio.sleep(0.05)
+            order.append(f"{name}:out")
+
+    await asyncio.gather(post("a"), post("b"))
+    assert order in (["a:in", "a:out", "b:in", "b:out"], ["b:in", "b:out", "a:in", "a:out"])
 
 
 async def test_move_finding_anchor_shifts_lines_and_logs_moved(db, repo_name) -> None:

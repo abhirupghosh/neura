@@ -792,32 +792,93 @@ class ReviewJobsRepository(BaseRepository):
         return decode_row(row, _INBOX_JSON) if row else None
 
     async def closed_pr_for_branch(
-        self, repo: str, head_ref: str, *, tenant_id: str = DEFAULT_TENANT_ID
+        self,
+        repo: str,
+        head_ref: str,
+        *,
+        head_repo: str | None = None,
+        closed_after: Any = None,
+        tenant_id: str = DEFAULT_TENANT_ID,
     ) -> dict[str, Any] | None:
-        """The newest closed PR whose head branch was ``head_ref`` (from ``pr_closed`` events)."""
+        """The newest closed PR whose head was ``head_ref`` in ``head_repo`` (default: this repo).
+
+        ``closed_after`` (a timestamp) skips PRs closed before it, so an old PR that reused the
+        branch name is not taken for a newer stack's parent. Events from before head repos were
+        recorded do not match.
+        """
         async with self._scoped(tenant_id) as conn:
             row = await conn.fetchrow(
                 "SELECT pr_number, created_at, head_sha, payload FROM review_inbox "
                 "WHERE repo = $1 AND kind = 'pr_closed' AND payload->>'head_ref' = $2 "
+                "AND payload->>'head_repo' = $3 "
+                "AND ($4::timestamptz IS NULL OR created_at >= $4::timestamptz) "
                 "ORDER BY created_at DESC LIMIT 1",
                 repo.lower(),
                 head_ref,
+                (head_repo or repo).lower(),
+                closed_after,
             )
         return decode_row(row, _INBOX_JSON) if row else None
 
     async def has_live_job(
-        self, repo: str, pr_number: int, *, tenant_id: str = DEFAULT_TENANT_ID
+        self,
+        repo: str,
+        pr_number: int,
+        *,
+        kinds: Iterable[str] | None = None,
+        tenant_id: str = DEFAULT_TENANT_ID,
     ) -> bool:
-        """True while any job of the PR is claimed or running."""
+        """True while a job of the PR (of ``kinds``, default any) is claimed or running."""
         async with self._scoped(tenant_id) as conn:
             return bool(
                 await conn.fetchval(
                     "SELECT EXISTS (SELECT 1 FROM review_jobs WHERE repo = $1 AND pr_number = $2 "
-                    "AND status IN ('claimed', 'running'))",
+                    "AND status IN ('claimed', 'running') "
+                    "AND ($3::text[] IS NULL OR kind = ANY($3::text[])))",
+                    repo.lower(),
+                    pr_number,
+                    list(kinds) if kinds is not None else None,
+                )
+            )
+
+    async def parent_busy(
+        self, repo: str, pr_number: int, *, tenant_id: str = DEFAULT_TENANT_ID
+    ) -> bool:
+        """True while the PR has any live job (pending included) or a run waiting for a review.
+
+        A cross-layer post must not land then: its ingest would close the queued run of the
+        PR's own head, or race the summary of the review that is about to run.
+        """
+        async with self._scoped(tenant_id) as conn:
+            return bool(
+                await conn.fetchval(
+                    "SELECT EXISTS (SELECT 1 FROM review_jobs WHERE repo = $1 AND pr_number = $2 "
+                    "AND status IN ('pending', 'claimed', 'running')) OR EXISTS (SELECT 1 FROM "
+                    "review_runs WHERE repo = $1 AND pr_number = $2 AND review_doc IS NULL "
+                    "AND status IN ('queued', 'running'))",
                     repo.lower(),
                     pr_number,
                 )
             )
+
+    @asynccontextmanager
+    async def parent_post_lock(
+        self, repo: str, pr_number: int, *, tenant_id: str = DEFAULT_TENANT_ID
+    ) -> AsyncIterator[None]:
+        """Serialize cross-layer posts onto one parent PR, across workers (advisory lock).
+
+        Held on its own connection for the check, ingest and publish of one post, so two
+        children never both post the same fingerprint.
+        """
+        if self._db.pool is None:
+            raise PoolNotConnectedError
+        key = f"review_parent_post:{tenant_id}:{repo.lower()}#{pr_number}"
+        async with self._db.pool.acquire() as conn:
+            await conn.execute("SELECT pg_advisory_lock(hashtextextended($1, 0))", key)
+            try:
+                yield
+            finally:
+                await conn.execute("SELECT pg_advisory_unlock(hashtextextended($1, 0))", key)
 
     async def latest_installation(
         self, repo: str, *, tenant_id: str = DEFAULT_TENANT_ID

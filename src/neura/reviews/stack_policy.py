@@ -186,14 +186,24 @@ def stack_roots(resolution: StackResolution, bases: Sequence[str] = ()) -> froze
     return frozenset({resolution.default_branch, *bases})
 
 
-def parent_entry(resolution: StackResolution, bases: Sequence[str] = ()) -> StackEntry | None:
-    """The open PR directly below the current one, or None (also on a long-lived base)."""
+def _foreign(entry: StackEntry, repo: str | None) -> bool:
+    """A PR from another repository (a fork) whose head branch name matches ours."""
+    return bool(repo and entry.head_repo and entry.head_repo != repo.lower())
+
+
+def parent_entry(
+    resolution: StackResolution, bases: Sequence[str] = (), repo: str | None = None
+) -> StackEntry | None:
+    """The open PR directly below the current one, or None (also on a long-lived base, and for
+    a fork's PR that only shares the base's branch name)."""
     current = current_entry(resolution)
     if current is None or current.position == 0:
         return None
     if current.base_ref in stack_roots(resolution, bases):
         return None
     below = resolution.entries[current.position - 1]
+    if _foreign(below, repo):
+        return None
     return below if below.head_ref and below.head_ref == current.base_ref else None
 
 
@@ -214,12 +224,20 @@ class PolicyBase:
         return out
 
 
-def policy_base_ref(resolution: StackResolution, bases: Sequence[str]) -> PolicyBase | None:
-    """The base branch that decides the policy, or None when the stack cannot say."""
+def policy_base_ref(
+    resolution: StackResolution, bases: Sequence[str], repo: str | None = None
+) -> PolicyBase | None:
+    """The base branch that decides the policy, or None when the stack cannot say.
+
+    The walk stops at a PR from another repository (a fork sharing a branch name): from there
+    down the stack is not ours, so the PR's own base decides.
+    """
     current = current_entry(resolution)
     if current is None or resolution.truncated_parents:
         return None
     below = resolution.entries[: current.position + 1]
+    if any(_foreign(e, repo) for e in below[:-1]):
+        return _base(current, current, len(resolution.entries))
     wanted = set(bases)
     for entry in reversed(below):
         if entry.base_ref in wanted:
@@ -248,7 +266,7 @@ async def stack_base_ref(ctx: Any, repo: str, pr_number: int, own_base: str) -> 
         return PolicyBase(base_ref=own_base)
     resolution = await resolver.resolve(ctx.installation_id, repo, pr_number)
     decided = (
-        policy_base_ref(resolution, review_policy.ensemble_bases())
+        policy_base_ref(resolution, review_policy.ensemble_bases(), repo)
         if resolution is not None
         else None
     )

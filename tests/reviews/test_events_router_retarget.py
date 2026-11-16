@@ -134,13 +134,22 @@ async def test_closed_events_record_the_head_and_base_branches() -> None:
             "number": 6,
             "merged": True,
             "user": {"login": "dev"},
-            "head": {"sha": HEAD, "ref": "feat/parent"},
+            "head": {
+                "sha": HEAD,
+                "ref": "feat/parent",
+                "repo": {"full_name": "abhirupghosh/platform"},
+            },
             "base": {"sha": OLD_BASE, "ref": "staging"},
         },
     }
     await router.route("pull_request", payload, ALLOW, delivery_id="d1")
     [row] = jobs.inbox
-    assert row["payload"] == {"merged": True, "head_ref": "feat/parent", "base_ref": "staging"}
+    assert row["payload"] == {
+        "merged": True,
+        "head_ref": "feat/parent",
+        "base_ref": "staging",
+        "head_repo": REPO,
+    }
     found = await jobs.closed_pr_for_branch(REPO, "feat/parent")
     assert found is not None and found["pr_number"] == 6
 
@@ -162,3 +171,23 @@ async def test_a_base_change_during_a_running_first_review_queues_a_retarget_job
     out = await router.route("pull_request", _edited(), ALLOW, delivery_id="d1")
     [job] = out.jobs
     assert rebase.is_retarget_job(job)
+
+
+async def test_a_live_reply_or_recheck_alone_queues_no_retarget_job() -> None:
+    """Only a running review reads the old base; a reply or recheck does not need a rerun."""
+    router, jobs = _router()
+    jobs.runs["q"] = {"id": "q", "head_sha": HEAD, "base_sha": OLD_BASE, "status": "queued"}
+    for kind in ("reply", "recheck"):
+        jobs.jobs.append(
+            {
+                "id": kind,
+                "repo": REPO,
+                "pr_number": 7,
+                "head_sha": HEAD,
+                "status": "running",
+                "kind": kind,
+                "dedupe_key": kind,
+            }
+        )
+    out = await router.route("pull_request", _edited(), ALLOW, delivery_id="d1")
+    assert out.jobs == []
