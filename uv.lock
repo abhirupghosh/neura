@@ -2729,7 +2729,7 @@ requires-dist = [
     { name = "redis", extras = ["hiredis"], specifier = ">=5.0.0" },
     { name = "respx", marker = "extra == 'dev'", specifier = ">=0.22.0" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.9.0" },
-    { name = "neura-review", git = "https://github.com/abhirupghosh/neura-review.git?rev=02059dd40ef8189ac82a86495687e5ab694d58cb" },
+    { name = "neura-review", git = "https://github.com/abhirupghosh/neura-review.git?rev=d5bc4efea4d52ea91b88ddefdf25bb4441e17c7c" },
     { name = "slack-bolt", specifier = ">=1.20.0" },
     { name = "slack-sdk", specifier = ">=3.33.0" },
     { name = "sqlalchemy", specifier = ">=2.0.0" },
@@ -2743,7 +2743,7 @@ provides-extras = ["dev"]
 [[package]]
 name = "neura-review"
 version = "0.1.0"
-source = { git = "https://github.com/abhirupghosh/neura-review.git?rev=02059dd40ef8189ac82a86495687e5ab694d58cb#02059dd40ef8189ac82a86495687e5ab694d58cb" }
+source = { git = "https://github.com/abhirupghosh/neura-review.git?rev=d5bc4efea4d52ea91b88ddefdf25bb4441e17c7c#d5bc4efea4d52ea91b88ddefdf25bb4441e17c7c" }
 dependencies = [
     { name = "daytona" },
     { name = "jsonschema" },
