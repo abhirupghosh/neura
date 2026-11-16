@@ -708,6 +708,58 @@ class ReviewRepository(BaseRepository):
         )
         return seq
 
+    async def move_finding_anchor(
+        self,
+        finding_id: str,
+        *,
+        start_line: int,
+        end_line: int,
+        head_sha: str,
+        source: str,
+        tenant_id: str = DEFAULT_TENANT_ID,
+    ) -> bool:
+        """Shift one finding's lines to ``head_sha`` (a rebase moved its code) and log ``moved``.
+
+        Path, side and code stay; the fingerprint excludes lines, so the row keeps its history.
+        False when the row is gone or already there.
+        """
+        async with self._scoped(tenant_id) as conn:
+            rows = await self._fetch(
+                conn,
+                f"SELECT id, path, start_line, end_line, side FROM {self.FINDINGS} "
+                "WHERE tenant_id = %s AND id = %s::uuid FOR UPDATE",
+                tenant_id,
+                finding_id,
+            )
+            if not rows or (rows[0]["start_line"], rows[0]["end_line"]) == (start_line, end_line):
+                return False
+            previous = rows[0]
+            await conn.execute(
+                translate_placeholders(
+                    f"UPDATE {self.FINDINGS} SET start_line = %s, end_line = %s, "
+                    "last_seen_head_sha = %s, updated_at = CURRENT_TIMESTAMP WHERE id = %s::uuid",
+                    4,
+                ),
+                start_line,
+                end_line,
+                head_sha,
+                finding_id,
+            )
+            await self._append_event(
+                conn,
+                tenant_id,
+                finding_id,
+                None,
+                "moved",
+                {
+                    "source": source,
+                    "head_sha": head_sha,
+                    "previous_anchor": _anchor(previous),
+                    "anchor": {**_anchor(previous), "start_line": start_line, "end_line": end_line},
+                },
+            )
+        return True
+
     # ------------------------------------------------------------------- reads
 
     async def list_runs(

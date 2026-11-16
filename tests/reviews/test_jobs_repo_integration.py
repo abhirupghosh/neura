@@ -252,3 +252,82 @@ async def test_sessions_one_active_and_advance(db, repo_name) -> None:
     )
     assert await sessions.roll_over_pr(repo_name, 1) == 1
     assert await sessions.active(repo_name, 1) is None
+
+
+async def test_stacked_pr_queries(db, repo_name) -> None:
+    """Stacked PRs (decisions 1, 3, 4): retarget, closed-PR lookups, live jobs (migration 094)."""
+    jobs = ReviewJobsRepository(db)
+    reviews = ReviewRepository(db)
+    queued = await reviews.enqueue_queued_run(
+        QueuedReviewRun(
+            repo=repo_name,
+            pr_number=2,
+            head_sha=H1,
+            base_sha=BASE,
+            trigger="opened",
+            mode="full",
+        )
+    )
+    new_base = "d" * 40
+    assert await jobs.retarget_runs(repo_name, 2, H1, new_base) == 1
+    assert await jobs.retarget_runs(repo_name, 2, H1, new_base) == 0
+    assert await jobs.retarget_runs(repo_name, 2, H2, BASE) == 0
+    run = await jobs.get_run(queued.run["id"])
+    assert run["base_sha"] == new_base
+    assert db.pool is not None
+
+    assert await jobs.latest_pr_closed(repo_name, 1) is None
+    for delivery, merged in (("c-1", False), ("c-2", True)):
+        await jobs.insert_inbox(
+            NewInboxEvent(
+                delivery_id=f"{delivery}-{uuid.uuid4().hex[:6]}",
+                kind="pr_closed",
+                repo=repo_name,
+                pr_number=1,
+                actor_login="a",
+                actor_is_bot=False,
+                actor_is_pr_author=True,
+                head_sha=H2,
+                payload={"merged": merged, "head_ref": "feat/parent", "base_ref": "staging"},
+            )
+        )
+        await asyncio.sleep(0.01)
+    closed = await jobs.latest_pr_closed(repo_name, 1)
+    assert closed is not None and closed["payload"]["merged"] is True
+    parent = await jobs.closed_pr_for_branch(repo_name, "feat/parent")
+    assert parent is not None and (parent["pr_number"], parent["head_sha"]) == (1, H2)
+    assert await jobs.closed_pr_for_branch(repo_name, "feat/other") is None
+
+    assert not await jobs.has_live_job(repo_name, 2)
+    await jobs.enqueue(_job(repo_name, pr=2))
+    assert not await jobs.has_live_job(repo_name, 2)
+    async with db.pool.acquire() as conn:
+        await conn.execute(
+            "UPDATE review_jobs SET status = 'running', claimed_by = 'w-1' WHERE repo = $1",
+            repo_name,
+        )
+    assert await jobs.has_live_job(repo_name, 2)
+
+
+async def test_move_finding_anchor_shifts_lines_and_logs_moved(db, repo_name) -> None:
+    from neura.reviews.ingest import prepare_ingest
+    from tests.reviews.helpers import review_doc
+
+    reviews = ReviewRepository(db)
+    owner, name = repo_name.split("/")
+    run, findings = prepare_ingest(review_doc(head_sha=H1, repo=f"{owner}/{name}", number=3))
+    await reviews.ingest_run(run, findings)
+    [row, *_] = await reviews.list_findings(repo=repo_name, pr_number=3)
+    start, end = row["start_line"] + 2, row["end_line"] + 2
+    assert await reviews.move_finding_anchor(
+        row["id"], start_line=start, end_line=end, head_sha=H2, source="rebase"
+    )
+    assert not await reviews.move_finding_anchor(
+        row["id"], start_line=start, end_line=end, head_sha=H2, source="rebase"
+    )
+    moved = next(
+        f for f in await reviews.list_findings(repo=repo_name, pr_number=3) if f["id"] == row["id"]
+    )
+    assert (moved["start_line"], moved["end_line"], moved["last_seen_head_sha"]) == (start, end, H2)
+    events = await reviews.list_finding_events([row["id"]])
+    assert events[-1]["event"] == "moved" and events[-1]["payload"]["source"] == "rebase"

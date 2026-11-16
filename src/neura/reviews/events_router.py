@@ -8,7 +8,11 @@ Inbox kind, source, job:
 * ``push``: ``pull_request.synchronize``; a ``recheck`` job (debounced 60 s)
   when the PR has open findings.
 * ``pr_closed``: ``pull_request.closed``; cancels pending jobs, rolls the
-  session over.
+  session over. The payload keeps the head and base branch names, so a
+  stacked child can find its merged parent (``neura.reviews.cross_layer``).
+* no inbox row: ``pull_request.edited`` with ``changes.base`` (a retarget,
+  ``neura.reviews.rebase``); the head's runs move to the new base and a
+  reviewed head gets a debounced retarget review job.
 * ``command``: a comment that parses as an ``@platform`` command; a ``reply``
   job, plus the ``review`` / ``rest`` side effects for trusted actors.
 * ``thread_reply``: a review comment in one of our finding threads; ``reply``.
@@ -180,6 +184,9 @@ class EventsRouter:
                 return await ctx.push()
             if action == "closed":
                 return await ctx.closed()
+            changes = payload.get("changes")
+            if action == "edited" and isinstance(changes, Mapping) and "base" in changes:
+                return await ctx.retarget()
             return RouteOutcome("action_ignored")
         if event_type == "issue_comment" and action == "created":
             issue = payload.get("issue")
@@ -210,6 +217,20 @@ class EventsRouter:
         if event_type == "pull_request_review_thread" and action in ("resolved", "unresolved"):
             return await ctx.thread_state(action)
         return RouteOutcome("event_ignored")
+
+
+RETARGET_DEBOUNCE_S = 60
+"""A retarget is usually followed by a rebase push within a minute; that push's review wins."""
+
+
+def _refs(pr: Mapping[str, Any]) -> dict[str, str]:
+    out = {}
+    for side in ("head", "base"):
+        part = pr.get(side)
+        ref = part.get("ref") if isinstance(part, Mapping) else None
+        if isinstance(ref, str) and 1 <= len(ref) <= 255:
+            out[f"{side}_ref"] = ref
+    return out
 
 
 def _login(user: Any) -> str:
@@ -397,7 +418,8 @@ class _Ctx:
                 actor_login=_login(sender) or "unknown",
                 actor_is_bot=is_bot(sender if isinstance(sender, Mapping) else None),
                 actor_is_pr_author=_login(sender) == _login(pr.get("user")),
-                payload={"merged": bool(pr.get("merged"))},
+                # head_ref lets a stacked child find its merged parent (owner decision 4).
+                payload={"merged": bool(pr.get("merged")), **_refs(pr)},
                 consumed_by="review",
             )
         )
@@ -411,6 +433,78 @@ class _Ctx:
         out.cancelled = len(cancelled)
         if self.r.sessions_repo is not None:
             await self.r.sessions_repo.roll_over_pr(self.repo, number, tenant_id=self.tenant)
+        return out
+
+    async def retarget(self) -> RouteOutcome:
+        """``pull_request.edited`` with ``changes.base``: the PR now targets another branch.
+
+        Owner decision 3 of 2026-11-16 (``neura.reviews.rebase``): every run of the current head
+        points at the new base, so rechecks and replies diff against it, and when the PR was
+        reviewed a debounced retarget review job decides with git which files changed against
+        that review (none, when only the merged parent came in; the job then ends skipped).
+        """
+        from neura.reviews import rebase
+
+        if not rebase.enabled():
+            return RouteOutcome("retarget_disabled")
+        pr = self.payload.get("pull_request")
+        if not isinstance(pr, Mapping) or _is_fork(pr, self.repo):
+            return RouteOutcome("fork_or_bad_payload")
+        number, head = _pr_number(pr.get("number")), _head(pr)
+        base = pr.get("base") if isinstance(pr.get("base"), Mapping) else {}
+        base_sha, base_ref = base.get("sha"), base.get("ref")
+        valid_base = isinstance(base_sha, str) and bool(_SHA.match(base_sha))
+        if number is None or head is None or not valid_base:
+            return RouteOutcome("bad_payload")
+        if not (isinstance(base_ref, str) and 1 <= len(base_ref) <= 255):
+            base_ref = None
+        if pr.get("state") != "open":
+            return RouteOutcome("not_open")
+        latest = await self.r.jobs_repo.latest_head(self.repo, number, tenant_id=self.tenant)
+        if latest is not None and latest != head:
+            # A push already moved the PR on; its own review sees the new base.
+            log.info("reviews.retarget_stale_head", repo=self.repo, pr=number, head=head)
+            return RouteOutcome("stale_head")
+        moved = await self.r.jobs_repo.retarget_runs(
+            self.repo, number, head, base_sha, tenant_id=self.tenant
+        )
+        changes = self.payload.get("changes") or {}
+        old = changes.get("base") if isinstance(changes.get("base"), Mapping) else {}
+        old_ref = old.get("ref").get("from") if isinstance(old.get("ref"), Mapping) else None
+        log.info(
+            "reviews.retargeted",
+            repo=self.repo,
+            pr=number,
+            head=head,
+            base_ref=base_ref,
+            from_ref=old_ref if isinstance(old_ref, str) else None,
+            runs_updated=moved,
+        )
+        out = RouteOutcome("retargeted")
+        if pr.get("draft") is True:
+            return out
+        reviewed = await self.r.jobs_repo.head_reviewed(
+            self.repo, number, head, tenant_id=self.tenant
+        )
+        if not reviewed and not await self.r.jobs_repo.has_live_job(
+            self.repo, number, tenant_id=self.tenant
+        ):
+            return out  # nothing reviewed or running at this head; a queued review uses the base
+        # A review running now read the old base at claim time: the retarget job runs after it
+        # (one live job per PR) and rescopes against what it produced.
+        result = await self.r.jobs_repo.enqueue(
+            NewReviewJob(
+                kind="review",
+                repo=self.repo,
+                pr_number=number,
+                head_sha=head,
+                dedupe_key=rebase.retarget_dedupe_key(self.repo, number, head, base_sha),
+                not_before=self.r.now() + timedelta(seconds=RETARGET_DEBOUNCE_S),
+            ),
+            tenant_id=self.tenant,
+        )
+        if result.created and result.job:
+            out.jobs.append(result.job)
         return out
 
     async def comment(

@@ -748,6 +748,77 @@ class ReviewJobsRepository(BaseRepository):
             )
         return decode_row(row) if row else None
 
+    # ------------------------------------------------------ stacked PRs
+
+    async def retarget_runs(
+        self,
+        repo: str,
+        pr_number: int,
+        head_sha: str,
+        base_sha: str,
+        *,
+        tenant_id: str = DEFAULT_TENANT_ID,
+    ) -> int:
+        """Point every run of this head at a new base commit (a ``pull_request.edited`` retarget).
+
+        Rechecks and replies read ``base_sha`` from these rows; the base a review document was
+        made against stays in the document. The branch name (``base_ref``, migration 094) is
+        recorded by the intake with its own ordering (``ReviewRepository.set_pr_base_ref``).
+        """
+        async with self._scoped(tenant_id) as conn:
+            rows = await conn.fetch(
+                "UPDATE review_runs SET base_sha = $4, updated_at = now() "
+                "WHERE repo = $1 AND pr_number = $2 AND head_sha = $3 "
+                "AND base_sha IS DISTINCT FROM $4 RETURNING id",
+                repo.lower(),
+                pr_number,
+                head_sha,
+                base_sha,
+            )
+        return len(rows)
+
+    async def latest_pr_closed(
+        self, repo: str, pr_number: int, *, tenant_id: str = DEFAULT_TENANT_ID
+    ) -> dict[str, Any] | None:
+        """The newest ``pr_closed`` inbox event of a PR (``created_at``, ``payload``), or None."""
+        async with self._scoped(tenant_id) as conn:
+            row = await conn.fetchrow(
+                "SELECT id, created_at, head_sha, payload FROM review_inbox "
+                "WHERE repo = $1 AND pr_number = $2 AND kind = 'pr_closed' "
+                "ORDER BY created_at DESC LIMIT 1",
+                repo.lower(),
+                pr_number,
+            )
+        return decode_row(row, _INBOX_JSON) if row else None
+
+    async def closed_pr_for_branch(
+        self, repo: str, head_ref: str, *, tenant_id: str = DEFAULT_TENANT_ID
+    ) -> dict[str, Any] | None:
+        """The newest closed PR whose head branch was ``head_ref`` (from ``pr_closed`` events)."""
+        async with self._scoped(tenant_id) as conn:
+            row = await conn.fetchrow(
+                "SELECT pr_number, created_at, head_sha, payload FROM review_inbox "
+                "WHERE repo = $1 AND kind = 'pr_closed' AND payload->>'head_ref' = $2 "
+                "ORDER BY created_at DESC LIMIT 1",
+                repo.lower(),
+                head_ref,
+            )
+        return decode_row(row, _INBOX_JSON) if row else None
+
+    async def has_live_job(
+        self, repo: str, pr_number: int, *, tenant_id: str = DEFAULT_TENANT_ID
+    ) -> bool:
+        """True while any job of the PR is claimed or running."""
+        async with self._scoped(tenant_id) as conn:
+            return bool(
+                await conn.fetchval(
+                    "SELECT EXISTS (SELECT 1 FROM review_jobs WHERE repo = $1 AND pr_number = $2 "
+                    "AND status IN ('claimed', 'running'))",
+                    repo.lower(),
+                    pr_number,
+                )
+            )
+
     async def latest_installation(
         self, repo: str, *, tenant_id: str = DEFAULT_TENANT_ID
     ) -> int | None:

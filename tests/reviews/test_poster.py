@@ -271,3 +271,18 @@ async def test_one_unanchorable_comment_does_not_lose_the_review():
     assert store.by_fp(GOLDEN_FINGERPRINTS[0])["github_comment_id"]
     assert not store.by_fp(bad_fp).get("github_comment_id")
     assert gh.issue_comments and gh.checks  # summary and check still posted
+
+
+async def test_publish_stacked_posts_inline_and_summary_without_a_check():
+    """A stacked child's findings on its parent PR (decision 4): no second check run."""
+    store, gh, poster = make()
+    result = await poster.publish_stacked(RUN_ID)
+    assert result.posted and result.inline_posted == 2
+    assert gh.issue_comments and result.check_run_id is None and not gh.checks
+
+
+async def test_publish_stacked_respects_the_posting_flag():
+    store, gh, poster = make(env={"REVIEW_POSTING": "off"})
+    result = await poster.publish_stacked(RUN_ID)
+    assert not result.posted and result.reason == "posting_disabled"
+    assert gh.calls == []

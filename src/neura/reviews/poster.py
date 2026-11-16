@@ -175,7 +175,15 @@ class ReviewPoster:
             await self._gh.add_pr_reaction(repo, pr_number, desired)
         return True
 
-    async def publish_review(self, run_id: UUID | str) -> PublishResult:
+    async def publish_stacked(self, run_id: UUID | str) -> PublishResult:
+        """Publish a run that carries a stacked child's findings onto its parent PR.
+
+        Like :meth:`publish_review` (posting flags, fingerprint dedupe, sticky summary) but with
+        no check run: the parent's own review already reported on its head.
+        """
+        return await self.publish_review(run_id, check=False)
+
+    async def publish_review(self, run_id: UUID | str, *, check: bool = True) -> PublishResult:
         run = await self._run(run_id)
         repo, pr, head = run["repo"], int(run["pr_number"]), run["head_sha"]
         doc = run.get("review_doc")
@@ -224,7 +232,7 @@ class ReviewPoster:
             if to_post:
                 await self._post_inline(run, head, to_post, findings, result)
             result.summary_comment_id = await self._upsert_summary(run, rendered.summary)
-            if await self._store.check_enabled(repo):
+            if check and await self._store.check_enabled(repo):
                 result.check_run_id = await self._check(run, "completed", "neutral", rendered.score)
         except Exception as exc:
             await self._store.update_run_post(
