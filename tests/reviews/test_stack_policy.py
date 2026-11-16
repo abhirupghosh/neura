@@ -344,3 +344,16 @@ async def test_resolve_stack_entries_carry_head_and_base_shas() -> None:
         (1, "11", "e"),
         (2, "22", "e"),
     ]
+
+
+def test_long_lived_branches_need_no_stack_lookup() -> None:
+    assert sp.long_lived("staging", {}) and sp.long_lived("main", {})
+    assert not sp.long_lived("feat/a", {}) and not sp.long_lived(None, {})
+    env = {"REVIEW_STACK_ROOT_BRANCHES": "trunk"}
+    assert sp.long_lived("trunk", env) and not sp.long_lived("main", env)
+
+
+async def test_a_pr_into_main_is_not_resolved() -> None:
+    resolver = Resolver(_stack((10, "main", "feat/a"), current=10))
+    decided = await sp.stack_base_ref(_ctx(resolver), REPO, 10, "main")
+    assert (decided.base_ref, resolver.calls) == ("main", 0)

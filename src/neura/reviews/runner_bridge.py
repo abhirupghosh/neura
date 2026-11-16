@@ -288,10 +288,9 @@ def fetch_mirror(
 
 
 def _has_commit(mirror: Path, sha: str) -> bool:
-    r = subprocess.run(  # noqa: S603 - fixed argv
-        ["git", "cat-file", "-e", f"{sha}^{{commit}}"], cwd=mirror, capture_output=True, timeout=30
-    )
-    return r.returncode == 0
+    from neura.reviews.rebase import has_commit
+
+    return has_commit(mirror, sha)
 
 
 def _author_commits(

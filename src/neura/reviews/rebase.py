@@ -49,6 +49,9 @@ log = structlog.get_logger(__name__)
 RETARGET_SUFFIX = ":retarget"
 """``review_jobs.dedupe_key`` suffix of the review job a base change enqueues."""
 NO_OWN_CHANGE = "no_own_change"
+NOOP_SKIPS = frozenset({NO_OWN_CHANGE})
+"""Skips after which the earlier review still holds. Others (no previous review, a previous
+state that cannot be read) leave the PR's status reaction as the failure path sets it."""
 MAX_SCOPE_LISTED = 200
 _OFF = frozenset({"off", "0", "false", "no", "disabled"})
 _HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
@@ -67,9 +70,7 @@ def is_noop_skip(status: str | None, reason: str | None) -> bool:
     The PR stays reviewed (its earlier review still holds), so its status reaction keeps the
     completed state instead of the failed one.
     """
-    return status == "skipped" and (
-        reason == NO_OWN_CHANGE or str(reason or "").startswith("retarget_")
-    )
+    return status == "skipped" and reason in NOOP_SKIPS
 
 
 def is_retarget_job(job: Mapping[str, Any]) -> bool:

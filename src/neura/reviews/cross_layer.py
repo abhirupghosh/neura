@@ -104,14 +104,21 @@ async def plan(ctx: Any) -> ParentLayer | None:
     if resolver is None:
         return None
     from neura.reviews.review_policy import ensemble_bases
-    from neura.reviews.stack_policy import current_entry, parent_entry, stack_roots
+    from neura.reviews.stack_policy import current_entry, long_lived, parent_entry, stack_roots
 
     repo, pr = ctx.job["repo"], int(ctx.job["pr_number"])
+    bases = ensemble_bases()
+    own = getattr(ctx.jobs_repo, "pr_base_ref", None)
+    try:
+        own_base = await own(repo, pr, tenant_id=ctx.tenant_id) if callable(own) else None
+    except Exception:  # unknown here: the stack below decides
+        own_base = None
+    if long_lived(own_base):
+        return None  # on a long-lived branch: no parent layer, and no GitHub call
     resolution = await resolver.resolve(ctx.installation_id, repo, pr)
     if resolution is None:
         return None
     current = current_entry(resolution)
-    bases = ensemble_bases()
     if current is None or current.base_ref in stack_roots(resolution, bases):
         # A PR on a long-lived branch (staging, the default branch) has no parent layer, even
         # while a release PR from that branch is open or merged.

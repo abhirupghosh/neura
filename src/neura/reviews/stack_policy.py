@@ -47,6 +47,28 @@ def enabled(env: Mapping[str, str] | None = None) -> bool:
     return env.get("REVIEW_STACK_POLICY", "on").strip().lower() not in _OFF
 
 
+DEFAULT_ROOT_BRANCHES = ("main", "master")
+
+
+def long_lived(base_ref: str | None, env: Mapping[str, str] | None = None) -> bool:
+    """True for a branch a stack sits on, never a stacked PR's head: the policy bases and
+    ``REVIEW_STACK_ROOT_BRANCHES`` (default ``main,master``). A PR on one needs no stack
+    lookup (no GitHub call): it has no parent layer and its own base picks its policy.
+    """
+    from neura.reviews.review_policy import ensemble_bases
+
+    if not base_ref:
+        return False
+    env = os.environ if env is None else env
+    raw = env.get("REVIEW_STACK_ROOT_BRANCHES")
+    roots = (
+        tuple(b.strip() for b in raw.split(",") if b.strip())
+        if raw is not None and raw.strip()
+        else DEFAULT_ROOT_BRANCHES
+    )
+    return base_ref in roots or base_ref in ensemble_bases(env)
+
+
 def _cache_s(env: Mapping[str, str] | None = None) -> float:
     env = os.environ if env is None else env
     try:
@@ -222,7 +244,7 @@ async def stack_base_ref(ctx: Any, repo: str, pr_number: int, own_base: str) -> 
     from neura.reviews import review_policy
 
     resolver = getattr(ctx.runner, "stack_resolver", None)
-    if not enabled() or ctx.installation_id is None or resolver is None:
+    if not enabled() or ctx.installation_id is None or resolver is None or long_lived(own_base):
         return PolicyBase(base_ref=own_base)
     resolution = await resolver.resolve(ctx.installation_id, repo, pr_number)
     decided = (

@@ -587,3 +587,21 @@ def test_parent_document_keeps_closed_a_finding_reconciled_onto_a_closed_row() -
     statuses.update(cl._drifted_statuses(parent_doc, [row], statuses))
     doc = cl.parent_document(parent_doc, statuses, [_f("a.py", 5, "x")], run_id="r.y", child=7)
     assert drifted["fingerprint"] not in [f["fingerprint"] for f in doc["findings"]]
+
+
+async def test_plan_skips_the_stack_lookup_for_a_pr_on_a_policy_base() -> None:
+    jobs = FakeJobsRepo()
+    jobs.runs["r"] = {"id": "r", "repo": REPO, "pr_number": 7, "base_ref": "staging"}
+    resolver = Resolver([_entry(7, "staging", "feat/b", 0, True)])
+    calls = 0
+    real = resolver.resolve
+
+    async def counted(*a):
+        nonlocal calls
+        calls += 1
+        return await real(*a)
+
+    resolver.resolve = counted
+    runner = SimpleNamespace(stack_resolver=resolver)
+    assert await cl.plan(_ctx(Reviews(_parent_doc()), Poster(), runner=runner, jobs=jobs)) is None
+    assert calls == 0
