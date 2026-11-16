@@ -27,6 +27,11 @@ Owner decisions of 2026-11-14 (neura-review LIVE-CONTRACT amendment A4):
 
 The ensemble's start is recorded in the job's ``result`` (``review_policy``) before it runs, so
 the rules above survive a worker restart and see running ensembles.
+
+Stacked PRs (owner decision 2 of 2026-11-16, ``neura.reviews.stack_policy``): when a PR's own
+base is not a policy base, the base of its stack root decides, so a child of a ``staging`` PR
+gets the ensemble under the same rules; the job result records ``stack_root`` and
+``policy_base_source``.
 """
 
 from __future__ import annotations
@@ -237,6 +242,17 @@ async def plan_review(ctx: Any, settings: StagingSettings | None = None) -> Plan
     base_ref, note = await resolve_base_ref(ctx, lookup_allowed=enabled)
     if base_ref is None:
         return Plan(note=note) if enabled else Plan()
+    stack: dict[str, Any] = {}
+    if enabled and not review_policy.is_policy_base(base_ref):
+        # Stack mode (owner decision 2 of 2026-11-16): a stacked PR follows its stack root's
+        # base, so a child of a staging PR is reviewed like any staging PR.
+        from neura.reviews import stack_policy
+
+        decided = await stack_policy.stack_base_ref(ctx, repo, pr, base_ref)
+        if decided.root is not None and decided.base_ref:
+            stack = decided.record()
+            note = {**note, **stack, "own_base_ref": base_ref, "base_ref": decided.base_ref}
+            base_ref = decided.base_ref
     if not review_policy.is_policy_base(base_ref):
         return Plan()  # not a policy base: today's review, nothing to record
     if not enabled or history is None:
@@ -286,6 +302,7 @@ async def plan_review(ctx: Any, settings: StagingSettings | None = None) -> Plan
             POLICY_RESULT_KEY: str(policy.id),
             "base_ref": base_ref,
             "staging_started_at": ctx.now.isoformat(),
+            **stack,
         }
         if not await jobs.annotate_result(
             _job_id(ctx), ctx.worker_id, record, tenant_id=ctx.tenant_id

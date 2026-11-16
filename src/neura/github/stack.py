@@ -38,6 +38,8 @@ class StackEntry:
     html_url: str
     is_current: bool
     position: int
+    head_sha: str = ""
+    base_sha: str = ""
 
 
 @dataclass(frozen=True)
@@ -85,6 +87,8 @@ def _entry_from_pr(
         html_url=html_url if isinstance(html_url, str) else "",
         is_current=is_current,
         position=position,
+        head_sha=head.get("sha") if isinstance(head.get("sha"), str) else "",
+        base_sha=base.get("sha") if isinstance(base.get("sha"), str) else "",
     )
 
 
