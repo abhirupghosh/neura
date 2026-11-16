@@ -16,8 +16,14 @@ delivery for the PR fills it too, so no backfill runs here. A retarget
 
 Adding a nullable column with no default is a catalog-only change in Postgres
 (no table rewrite); ``lock_timeout`` bounds the wait for the brief exclusive lock.
-The CHECK is added ``NOT VALID`` and validated separately, so it does not hold that
-lock while it scans existing rows (all NULL).
+The length CHECK is added ``NOT VALID`` and deliberately not validated: Alembic runs
+the whole migration in one transaction, so a VALIDATE would scan ``review_runs`` while
+that lock is still held. A ``NOT VALID`` check is still enforced on every insert and
+update, and every existing row is NULL, so it already holds for the whole table.
+
+Deploy order: ``neura-api`` applies this at startup, the review worker does not. The
+worker tolerates the column being absent (its base-ref read fails soft and is noted),
+but deploy the API first so intake starts recording base refs.
 
 Postgres-only.
 """
@@ -50,7 +56,6 @@ def upgrade() -> None:
         "CHECK (base_ref IS NULL OR char_length(base_ref) BETWEEN 1 AND 255) NOT VALID; "
         "END IF; END $$"
     )
-    op.execute(f"ALTER TABLE {TABLE} VALIDATE CONSTRAINT {CHECK}")
 
 
 def downgrade() -> None:
