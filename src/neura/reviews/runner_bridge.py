@@ -700,8 +700,11 @@ class RemoteRunnerBridge(RunnerBridge):
                     status=existing.get("status"),
                 )
                 return existing
+        from neura.reviews.wire_mirror import encode_for_wire
+
         encode, _ = self._codec()
-        payload = await asyncio.to_thread(encode, obj)
+        # A5: listed repositories ship a shallow mirror; everything Neura reads keeps the full one.
+        payload = await asyncio.to_thread(encode_for_wire, encode, kind, obj, repo)
         return await self.launcher_repo.create(
             kind=kind,
             repo=repo,
