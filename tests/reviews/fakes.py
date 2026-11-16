@@ -293,6 +293,41 @@ class FakeJobsRepo:
             and not r.get("posted_at")
         ]
 
+    # stacked PRs
+    async def retarget_runs(self, repo, pr_number, head_sha, base_sha, *, tenant_id=""):
+        self.calls.append(("retarget_runs", (repo, pr_number, head_sha, base_sha)))
+        moved = 0
+        for r in self.runs.values():
+            if r.get("head_sha") == head_sha and r.get("base_sha") != base_sha:
+                r["base_sha"] = base_sha
+                moved += 1
+        return moved
+
+    async def latest_pr_closed(self, repo, pr_number, *, tenant_id=""):
+        rows = [
+            r
+            for r in self.inbox
+            if r["kind"] == "pr_closed" and (r["repo"], r["pr_number"]) == (repo, pr_number)
+        ]
+        return rows[-1] if rows else None
+
+    async def closed_pr_for_branch(self, repo, head_ref, *, tenant_id=""):
+        rows = [
+            r
+            for r in self.inbox
+            if r["kind"] == "pr_closed"
+            and r["repo"] == repo
+            and (r.get("payload") or {}).get("head_ref") == head_ref
+        ]
+        return rows[-1] if rows else None
+
+    async def has_live_job(self, repo, pr_number, *, tenant_id=""):
+        return any(
+            (j["repo"], j["pr_number"]) == (repo, pr_number)
+            and j["status"] in ("claimed", "running")
+            for j in self.jobs
+        )
+
     def _job(self, job_id):
         return next(j for j in self.jobs if j["id"] == job_id)
 

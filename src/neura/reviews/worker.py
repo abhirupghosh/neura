@@ -37,6 +37,50 @@ LEASE_S = 15 * 60
 IDLE_POLL_S = 5.0
 
 
+def _aware(value: Any) -> datetime | None:
+    if not isinstance(value, datetime):
+        return None
+    return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+
+
+async def log_review_after_close(
+    jobs_repo: Any, job: dict[str, Any], result: JobResult, now: datetime, tenant_id: str
+) -> None:
+    """``reviews.review_finished_after_close``: a review that ended after its PR closed.
+
+    Owner decision 1 of 2026-11-16: a PR that merges or closes while its review runs keeps
+    today's behaviour (the review still posts; running jobs are never cancelled). This line only
+    measures how often that happens and what it costs. Logged when the PR's newest
+    ``pr_closed`` event is later than the job's creation. Never raises.
+    """
+    lookup = getattr(jobs_repo, "latest_pr_closed", None)
+    if not callable(lookup):
+        return
+    try:
+        closed = await lookup(job["repo"], job["pr_number"], tenant_id=tenant_id)
+        closed_at = _aware((closed or {}).get("created_at"))
+        created_at = _aware(job.get("created_at"))
+        if closed_at is None or (created_at is not None and closed_at < created_at):
+            return
+        usage = dict(result.usage or {})
+        log.info(
+            "reviews.review_finished_after_close",
+            job_id=str(job["id"]),
+            repo=job["repo"],
+            pr=job["pr_number"],
+            merged=bool(((closed or {}).get("payload") or {}).get("merged")),
+            seconds_after_close=round((now - closed_at).total_seconds(), 1),
+            job_status=result.status,
+            job_reason=result.reason,
+            tokens_in=usage.get("tokens_in"),
+            tokens_out=usage.get("tokens_out"),
+            cache_read_tokens=usage.get("cache_read_tokens"),
+            cost_usd=usage.get("cost_usd"),
+        )
+    except Exception:
+        log.warning("reviews.close_race_log_failed", job_id=str(job.get("id")), exc_info=True)
+
+
 @dataclass
 class ReviewWorker:
     jobs_repo: Any
@@ -162,6 +206,8 @@ class ReviewWorker:
                 bound.info("reviews.worker_job_deferred", reason=result.reason)
                 return result
         await self._finish(job, result)
+        if kind == "review":
+            await log_review_after_close(self.jobs_repo, job, result, self.now(), self.tenant_id)
         bound.info(
             "reviews.worker_job_done",
             status=result.status,
