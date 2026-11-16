@@ -22,8 +22,8 @@ from neura.llm.gateway import error_detail, gateway_client, request_options
 from neura.llm.models import (
     BACKGROUND_MODEL,
     ReasoningEffort,
+    gateway_reasoning_effort,
     resolve_model,
-    resolve_reasoning_effort,
 )
 from neura.llm_usage import LLMUsage
 
@@ -183,8 +183,9 @@ async def stream_completion(
 ) -> AsyncIterator[ChatEvent]:
     """Stream a single gateway chat completion as typed chat events.
 
-    ``model`` must already be a catalog id (callers resolve stored preferences);
-    ``reasoning_effort`` is clamped to what the model accepts.
+    ``model`` must already be a catalog id (callers resolve stored preferences).
+    It is sent to the gateway unchanged. ``reasoning_effort`` is snapped to an
+    effort that model accepts, and omitted when the model has no effort control.
     """
     message_id = str(uuid4())
     created = False
@@ -205,7 +206,7 @@ async def stream_completion(
             "messages": messages,
             "stream": True,
             **request_options(
-                reasoning_effort=resolve_reasoning_effort(model, reasoning_effort),
+                reasoning_effort=gateway_reasoning_effort(model, reasoning_effort),
                 stream=True,
             ),
         }
