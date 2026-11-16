@@ -1,0 +1,500 @@
+"""Retargets and rebases of a reviewed PR (stacked PRs, owner decision 3 of 2026-11-16).
+
+A stacked child PR is reviewed on its own layer: its base is the parent's branch, so its diff is
+``parent...child``. When the parent merges, GitHub retargets the child to the parent's base
+(``pull_request.edited`` with ``changes.base``) and the author usually rebases the child onto
+it (``pull_request.synchronize``). This module decides, with git alone, what the next review of
+the child must look at:
+
+* **When it applies.** A retarget review job always; an incremental review when its history
+  was rewritten (the previous reviewed head is not an ancestor of the new head) or its merge
+  base moved. A plain push on top of the same base keeps today's incremental review.
+* **Which files.** A file is reviewed again only when its PR diff changed compared with the
+  previous review: the ``+``/``-`` lines of ``git diff <merge-base> <head>`` for that file
+  differ (hunk headers and context ignored, so a clean replay onto a new base is unchanged),
+  unless the change is entirely the merged parent's: the child's version of the file is the same
+  as at the previous review, and the parent's version of it (the previous base) is now what the
+  new base holds. Squash, merge-commit and rebase merges of the parent all satisfy that, so a
+  retarget or rebase that only brings the parent in reviews nothing.
+* **No review.** When no file is left the job ends ``skipped`` / ``no_own_change``.
+* **Already reviewed code.** :func:`filter_findings` drops findings of the scoped review that
+  sit outside the scoped files, or on lines that were already at the previous head outside the
+  child's previous diff (base or merged-parent code). They are never raised again.
+* **Open findings.** :func:`reanchor_rows` shifts the stored anchors of open findings from the
+  previous head to the new one with :func:`neura.reviews.combine.shift_span` (the same
+  re-anchoring the staging rollout uses), which works whether or not the old head is an
+  ancestor of the new one: ``git diff old new`` compares trees.
+
+Nothing here talks to GitHub or the database.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import structlog
+
+from neura.reviews.combine import FileReader, git_delta, git_reader, shift_span
+from neura.reviews.fingerprint import normalize_code
+
+log = structlog.get_logger(__name__)
+
+RETARGET_SUFFIX = ":retarget"
+"""``review_jobs.dedupe_key`` suffix of the review job a base change enqueues."""
+NO_OWN_CHANGE = "no_own_change"
+MAX_SCOPE_LISTED = 200
+_OFF = frozenset({"off", "0", "false", "no", "disabled"})
+_HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
+_GIT_ENV = {"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "HOME": "/nonexistent"}
+
+
+def enabled(env: Mapping[str, str] | None = None) -> bool:
+    """``REVIEW_RETARGET`` (default on): handle base changes and rebases as described above."""
+    env = os.environ if env is None else env
+    return env.get("REVIEW_RETARGET", "on").strip().lower() not in _OFF
+
+
+def is_retarget_job(job: Mapping[str, Any]) -> bool:
+    return str(job.get("dedupe_key") or "").endswith(RETARGET_SUFFIX)
+
+
+def retarget_dedupe_key(repo: str, pr_number: int, head_sha: str, base_sha: str) -> str:
+    return f"review:{repo}#{pr_number}@{head_sha}:{base_sha[:12]}{RETARGET_SUFFIX}"
+
+
+@dataclass(frozen=True)
+class ScopeRequest:
+    """The previous review: the base its document was made against and its head."""
+
+    prev_base: str
+    prev_head: str
+    force: bool = False
+    """A retarget job: decide the scope even when the history looks linear."""
+
+
+@dataclass(frozen=True)
+class ScopeDecision:
+    applies: bool
+    """False: today's review (a plain push, or the previous state could not be read)."""
+    reason: str = ""
+    files: tuple[str, ...] = ()
+    skip: str | None = None
+    ancestor: bool = True
+    prev_head: str = ""
+    prev_lines: Mapping[str, frozenset[int]] = field(default_factory=dict)
+    """The child's own changed lines at the previous head (``+`` side of its previous diff)."""
+
+    def record(self) -> dict[str, Any]:
+        return {
+            "applies": self.applies,
+            "reason": self.reason,
+            "files": list(self.files[:MAX_SCOPE_LISTED]),
+            "files_count": len(self.files),
+            "skip": self.skip,
+            "ancestor": self.ancestor,
+        }
+
+
+# ----------------------------------------------------------------- git (blocking)
+
+
+def _git(mirror: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[bytes]:
+    return subprocess.run(  # noqa: S603 - fixed argv, object ids from stored runs
+        ["git", "-c", "core.quotepath=off", *args],
+        cwd=mirror,
+        check=check,
+        capture_output=True,
+        timeout=180,
+        env=_GIT_ENV,
+    )
+
+
+def has_commit(mirror: Path, sha: str) -> bool:
+    return _git(mirror, "cat-file", "-e", f"{sha}^{{commit}}", check=False).returncode == 0
+
+
+def merge_base(mirror: Path, a: str, b: str) -> str | None:
+    r = _git(mirror, "merge-base", a, b, check=False)
+    out = r.stdout.decode().strip()
+    return out or None
+
+
+def is_ancestor(mirror: Path, old: str, new: str) -> bool:
+    return _git(mirror, "merge-base", "--is-ancestor", old, new, check=False).returncode == 0
+
+
+@dataclass
+class FilePatch:
+    lines: list[str] = field(default_factory=list)
+    binary: bool = False
+
+    def signature(self) -> tuple[bool, tuple[str, ...]]:
+        return self.binary, tuple(self.lines)
+
+
+def parse_patches(text: str) -> dict[str, FilePatch]:
+    """Per-file ``+``/``-`` lines of ``git diff -U0`` (headers and hunk positions dropped).
+
+    Keyed by the new path, or the old one for a deleted file.
+    """
+    out: dict[str, FilePatch] = {}
+    current: FilePatch | None = None
+    old_path: str | None = None
+    in_header = False
+    for line in text.splitlines():
+        if line.startswith("diff --git "):
+            current, old_path, in_header = FilePatch(), None, True
+            continue
+        if current is None:
+            continue
+        if line.startswith("@@"):
+            in_header = False  # a removed "-- x" or added "++ x" line is content from here on
+            continue
+        if not in_header:
+            if line.startswith(("+", "-")):
+                current.lines.append(line)
+            continue
+        if line.startswith("--- "):
+            name = line[4:].rstrip("\t")  # git appends a TAB to a name with a space
+            old_path = None if name == "/dev/null" else name.removeprefix("a/")
+            if old_path is not None:
+                out[old_path] = current
+        elif line.startswith("+++ "):
+            name = line[4:].rstrip("\t")  # git appends a TAB to a name with a space
+            if name != "/dev/null":
+                new_path = name.removeprefix("b/")
+                if old_path is not None and old_path != new_path:
+                    out.pop(old_path, None)
+                out[new_path] = current
+        elif line.startswith("Binary files "):
+            current.binary = True
+            # ``Binary files a/x and b/y differ``: no ---/+++ lines follow.
+            m = re.match(r"^Binary files (?:a/)?(.+?) and (?:b/)?(.+?) differ$", line)
+            if m:
+                path = m.group(2) if m.group(2) != "/dev/null" else m.group(1)
+                out[path] = current
+    return out
+
+
+def file_patches(mirror: Path, old: str, new: str) -> dict[str, FilePatch]:
+    out = _git(mirror, "diff", "-U0", "--no-renames", "--no-color", "--no-ext-diff", old, new, "--")
+    return parse_patches(out.stdout.decode("utf-8", errors="replace"))
+
+
+def added_lines(mirror: Path, old: str, new: str) -> dict[str, frozenset[int]]:
+    """Lines at ``new`` that ``git diff -U0 old new`` adds or changes, per new path."""
+    out = _git(mirror, "diff", "-U0", "--no-renames", "--no-color", "--no-ext-diff", old, new, "--")
+    lines: dict[str, set[int]] = {}
+    path: str | None = None
+    in_header = False
+    for line in out.stdout.decode("utf-8", errors="replace").splitlines():
+        if line.startswith("diff --git "):
+            path, in_header = None, True
+            continue
+        if in_header and line.startswith("+++ "):
+            path = line[6:].rstrip("\t") if line.startswith("+++ b/") else None
+            continue
+        m = _HUNK.match(line)
+        if m:
+            in_header = False
+        if m and path:
+            start, count = int(m.group(1)), int(m.group(2) or "1")
+            if count:
+                lines.setdefault(path, set()).update(range(start, start + count))
+    return {p: frozenset(v) for p, v in lines.items()}
+
+
+def blob_ids(mirror: Path, rev: str, paths: Sequence[str]) -> dict[str, str]:
+    """``path -> blob id`` at ``rev`` (absent paths are missing from the result)."""
+    if not paths:
+        return {}
+    out: dict[str, str] = {}
+    chunk = 200
+    for i in range(0, len(paths), chunk):
+        r = _git(mirror, "ls-tree", "-z", "--full-tree", rev, "--", *paths[i : i + chunk])
+        for entry in r.stdout.decode("utf-8", errors="replace").split("\0"):
+            meta, sep, path = entry.partition("\t")
+            if sep:
+                parts = meta.split()
+                if len(parts) == 3:
+                    out[path] = parts[2]
+    return out
+
+
+def decide_scope(mirror: Path, req: ScopeRequest, base: str, head: str) -> ScopeDecision:
+    """Which files the review of ``base...head`` must look at again (see the module docstring)."""
+    for sha in (req.prev_base, req.prev_head, base, head):
+        if not has_commit(mirror, sha):
+            log.info("reviews.rescope_commit_missing", sha=sha)
+            return ScopeDecision(applies=False, reason="previous_state_unavailable")
+    mb_prev = merge_base(mirror, req.prev_base, req.prev_head)
+    mb_new = merge_base(mirror, base, head)
+    if mb_prev is None or mb_new is None:
+        return ScopeDecision(applies=False, reason="no_merge_base")
+    ancestor = req.prev_head == head or is_ancestor(mirror, req.prev_head, head)
+    if req.force:
+        reason = "retarget"
+    elif not ancestor:
+        reason = "rebased"
+    elif mb_prev != mb_new:
+        reason = "base_moved"
+    else:
+        return ScopeDecision(applies=False, reason="linear_push", ancestor=True)
+
+    before = file_patches(mirror, mb_prev, req.prev_head)
+    after = file_patches(mirror, mb_new, head)
+    # A binary patch carries no lines to compare, so its blobs decide below.
+    changed = sorted(
+        p
+        for p, patch in after.items()
+        if patch.binary or before.get(p) is None or before[p].signature() != patch.signature()
+    )
+    files: list[str] = []
+    if changed:
+        heads_new = blob_ids(mirror, head, changed)
+        heads_old = blob_ids(mirror, req.prev_head, changed)
+        bases_new = blob_ids(mirror, base, changed)
+        bases_old = blob_ids(mirror, req.prev_base, changed)
+        for p in changed:
+            same_child = heads_new.get(p) == heads_old.get(p)
+            parent_landed = bases_old.get(p) == bases_new.get(p)
+            if same_child and parent_landed:
+                continue  # only the merged parent's code moved into this file's diff
+            files.append(p)
+    prev_lines = added_lines(mirror, mb_prev, req.prev_head)
+    decision = ScopeDecision(
+        applies=True,
+        reason=reason,
+        files=tuple(files),
+        skip=None if files else NO_OWN_CHANGE,
+        ancestor=ancestor,
+        prev_head=req.prev_head,
+        prev_lines=prev_lines,
+    )
+    log.info("reviews.rescope_decided", **decision.record())
+    return decision
+
+
+# ----------------------------------------------------------------- the pack
+
+
+PACK_MD = "context-pack.md"
+PACK_MANIFEST = "context-pack.manifest.json"
+
+
+def scope_markdown(pack_md: str, files: Sequence[str], reason: str) -> str:
+    """``context-pack.md`` with the rescoped review's scope in front (the rest unchanged)."""
+    why = {
+        "retarget": "This PR's base branch changed",
+        "rebased": "This PR was rebased",
+        "base_moved": "This PR's merge base moved",
+    }.get(reason, "This PR's base changed")
+    lines = [
+        "## 0. Review scope (read first)",
+        "",
+        f"{why}, for example after the PR it was stacked on merged. An earlier review already "
+        f"covered this PR. Only the {len(files)} files below changed compared with what that "
+        "review saw, so this review covers only them; the manifest lists only these, so "
+        "`coverage` must list exactly them.",
+        "",
+        "- Review these files. Read other files as evidence when you need to, but anchor every "
+        "finding on a changed line of one of these files.",
+        "- Code that came from the base branch, including a merged parent PR, was reviewed "
+        "already: do not report on it.",
+        "- Section 1 below still lists the whole PR. Its scope column describes the PR, not "
+        "this run.",
+        "",
+        "| # | File |",
+        "|---|---|",
+    ]
+    lines += [f"| {i} | `{p}` |" for i, p in enumerate(files, start=1)]
+    return "\n".join(lines) + "\n\n" + pack_md
+
+
+def restrict_pack(pack_dir: Path, files: Sequence[str], reason: str) -> int:
+    """Limit the pack's manifest to ``files`` and put the scope in front; returns files kept."""
+    manifest_path = pack_dir / PACK_MANIFEST
+    md_path = pack_dir / PACK_MD
+    manifest = json.loads(manifest_path.read_text("utf-8"))
+    keep = set(files)
+    entries = [
+        f for f in manifest.get("files") or [] if isinstance(f, Mapping) and f.get("path") in keep
+    ]
+    manifest["files"] = entries
+    manifest["rescope"] = {"reason": reason, "files": list(files)}
+    kept = [str(f["path"]) for f in entries]
+    manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True), "utf-8")
+    md_path.write_text(scope_markdown(md_path.read_text("utf-8"), kept, reason), "utf-8")
+    return len(kept)
+
+
+# ----------------------------------------------------------------- findings
+
+
+def _span(anchor: Mapping[str, Any]) -> tuple[str, int, int] | None:
+    path = anchor.get("path")
+    start, end = anchor.get("start_line"), anchor.get("end_line")
+    if not isinstance(path, str) or not isinstance(start, int) or not isinstance(end, int):
+        return None
+    return path, start, end
+
+
+def _already_reviewed_sync(
+    mirror: Path, findings: Sequence[Mapping[str, Any]], decision: ScopeDecision, head: str
+) -> list[bool]:
+    """Per finding: True when its anchor sits on code that was already reviewed."""
+    scope = set(decision.files)
+    back = git_delta(mirror, head, decision.prev_head) if decision.prev_head != head else {}
+    out = []
+    for f in findings:
+        anchor = f.get("anchor") or {}
+        span = _span(anchor)
+        if span is None:
+            out.append(False)
+            continue
+        path, start, end = span
+        if path not in scope:
+            out.append(True)
+            continue
+        if anchor.get("side") == "LEFT":
+            out.append(False)
+            continue
+        fd = back.get(path)
+        prev = shift_span(start, end, fd) if fd is not None else (start, end)
+        if prev is None:
+            out.append(False)  # these lines changed since the previous review: new code
+            continue
+        own = decision.prev_lines.get(path, frozenset())
+        out.append(not any(line in own for line in range(prev[0], prev[1] + 1)))
+    return out
+
+
+def filter_findings(
+    mirror: Path | None, document: Mapping[str, Any], decision: ScopeDecision
+) -> tuple[dict[str, Any], list[dict[str, str]]]:
+    """The scoped review's document without findings on already reviewed code, and the dropped."""
+    doc = dict(document)
+    findings = list(doc.get("findings") or [])
+    if not findings or mirror is None:
+        return doc, []
+    flags = _already_reviewed_sync(mirror, findings, decision, str(doc.get("head_sha") or ""))
+    kept, dropped = [], []
+    for f, reviewed in zip(findings, flags, strict=True):
+        if reviewed:
+            dropped.append(
+                {
+                    "fingerprint": str(f.get("fingerprint") or ""),
+                    "title": str(f.get("title") or "")[:200],
+                    "path": str((f.get("anchor") or {}).get("path") or ""),
+                    "reason": "already_reviewed",
+                }
+            )
+        else:
+            kept.append(f)
+    if dropped:
+        doc["findings"] = kept
+        note = (
+            f"{len(dropped)} finding(s) on code the earlier review already covered (files this "
+            "update did not change, or code from the base branch or a merged parent PR) were "
+            "not raised again."
+        )
+        doc["summary"] = _append_summary(doc.get("summary"), note)
+    return doc, dropped
+
+
+def scope_summary(doc: Mapping[str, Any], decision: ScopeDecision) -> dict[str, Any]:
+    """The document with one line saying what the rescoped review covered."""
+    note = (
+        f"Base change ({decision.reason.replace('_', ' ')}): reviewed the "
+        f"{len(decision.files)} file(s) whose changes differ from the earlier review; the rest of "
+        "the PR was reviewed before."
+    )
+    return {**doc, "summary": _append_summary(doc.get("summary"), note)}
+
+
+SUMMARY_MAX = 20_000
+
+
+def _append_summary(summary: Any, note: str) -> str:
+    text = str(summary or "").rstrip()
+    out = f"{text}\n\n{note}" if text else note
+    if len(out) > SUMMARY_MAX:
+        out = out[: SUMMARY_MAX - 40].rstrip() + "\n\n[summary truncated]"
+    return out
+
+
+# ----------------------------------------------------------------- stored findings
+
+
+@dataclass(frozen=True)
+class RowMove:
+    finding_id: str
+    start_line: int
+    end_line: int
+
+
+@dataclass
+class ReanchorReport:
+    moved: list[RowMove] = field(default_factory=list)
+    unchanged: int = 0
+    lost: list[str] = field(default_factory=list)
+    """Fingerprints whose anchored code changed or left the file; recheck decides those."""
+
+
+def _code_at(read: FileReader, path: str, start: int, end: int, code: str) -> bool:
+    want = normalize_code(code)
+    if not want:
+        return True
+    text = read(path)
+    if text is None:
+        return False
+    lines = text.splitlines()
+    if start < 1 or end > len(lines):
+        return False
+    window = normalize_code("\n".join(lines[start - 1 : end]))
+    return want in window or window in want
+
+
+def reanchor_rows(
+    mirror: Path, rows: Sequence[Mapping[str, Any]], old_head: str, new_head: str
+) -> ReanchorReport:
+    """New anchors at ``new_head`` for open finding rows anchored at ``old_head`` (RIGHT side).
+
+    LEFT anchors are on the base side, which a base change moves without a usable mapping;
+    they stay as they are, like rows whose code changed (``lost``).
+    """
+    report = ReanchorReport()
+    if old_head == new_head:
+        report.unchanged = len(rows)
+        return report
+    delta = git_delta(mirror, old_head, new_head)
+    read = git_reader(mirror, new_head)
+    for row in rows:
+        path, start, end = row.get("path"), row.get("start_line"), row.get("end_line")
+        fp = str(row.get("fingerprint") or "")
+        if row.get("side") == "LEFT" or not isinstance(path, str):
+            report.unchanged += 1
+            continue
+        if not isinstance(start, int) or not isinstance(end, int):
+            report.unchanged += 1
+            continue
+        fd = delta.get(path)
+        if fd is not None and (fd.deleted or fd.renamed):
+            report.lost.append(fp)
+            continue
+        span = shift_span(start, end, fd) if fd is not None else (start, end)
+        if span is None or not _code_at(read, path, *span, str(row.get("existing_code") or "")):
+            report.lost.append(fp)
+            continue
+        if span == (start, end):
+            report.unchanged += 1
+            continue
+        report.moved.append(RowMove(str(row["id"]), span[0], span[1]))
+    return report

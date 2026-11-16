@@ -1,0 +1,513 @@
+"""Findings a stacked child's review raises on its parent's code (owner decision 4 of 2026-11-16).
+
+A child PR's review reads the parent's code as context and sometimes reports on it: the anchor
+is a line of the parent's diff, or the finding is anchored off the child's diff with ``code``
+evidence pointing into the parent's diff (rooted there). Such a finding cannot be posted inline
+on the child (the line is not in its diff), and it belongs to the parent's author.
+
+* **Which findings.** A RIGHT-side finding whose anchor does not touch the child's diff, and
+  whose anchor (else the first ``code`` evidence span in this repo) maps unchanged from the
+  child's head to the parent's head (:func:`neura.reviews.combine.shift_span` over
+  ``git diff child parent``) onto lines inside the parent's diff, with the anchored code still
+  there. A finding anchored in the child's diff stays the child's, whatever its evidence.
+* **Open parent.** The finding is re-anchored on the parent's head and posted on the parent PR
+  with the poster (posting flags, the loop guard of our own comments and fingerprint dedupe
+  apply): one new run on the parent carries the parent's latest review document (findings a
+  human or the verifier closed are left out, so none is reopened) plus the new findings, and is
+  published without a check run. A fingerprint the parent already has is not posted again. The
+  child's summary gets one line per finding pointing at the parent PR.
+* **Fallback.** When the parent has merged or is closed, has no review at its current head, has
+  a job running, or posting is off, the finding stays in the child's summary only (never inline
+  on the child), with the reason.
+
+The parent is the open PR below the child in :mod:`neura.github.stack` (cached by
+:mod:`neura.reviews.stack_policy`), else, for a merged or closed parent, the newest ``pr_closed``
+event whose head branch is the child's base branch. ``REVIEW_CROSS_LAYER=off`` turns this off.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import copy
+import os
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import structlog
+
+from neura.db.models.review import REOPENABLE_STATUSES
+from neura.reviews.combine import git_delta, git_reader, shift_span
+from neura.reviews.fingerprint import fingerprint, normalize_code
+from neura.reviews.rebase import has_commit
+
+log = structlog.get_logger(__name__)
+
+_OFF = frozenset({"off", "0", "false", "no", "disabled"})
+REVIEWED = frozenset({"completed", "degraded"})
+SUMMARY_MAX = 20_000
+MAX_LISTED = 30
+
+
+def enabled(env: Mapping[str, str] | None = None) -> bool:
+    env = os.environ if env is None else env
+    return env.get("REVIEW_CROSS_LAYER", "on").strip().lower() not in _OFF
+
+
+@dataclass(frozen=True)
+class ParentLayer:
+    number: int
+    state: str
+    """``open``, ``merged`` or ``closed``."""
+    head_sha: str
+    base_sha: str
+    html_url: str = ""
+    run_id: str | None = None
+    """The parent's latest reviewed run at ``head_sha`` (what a post builds on)."""
+    blocked: str | None = None
+    """Why nothing can be posted on the parent (None: it can)."""
+
+    @property
+    def refs(self) -> tuple[str, ...]:
+        return tuple(r for r in (self.head_sha, self.base_sha) if r)
+
+    def record(self) -> dict[str, Any]:
+        return {"parent": self.number, "parent_state": self.state, "blocked": self.blocked}
+
+
+@dataclass(frozen=True)
+class Placement:
+    index: int
+    """Position of the finding in the child's document."""
+    finding: dict[str, Any]
+    """The finding re-anchored on the parent's head."""
+    how: str
+    """``anchored`` (its anchor is in the parent's diff) or ``rooted`` (its evidence is)."""
+
+
+# ----------------------------------------------------------------- the parent
+
+
+async def _latest_reviewed(ctx: Any, pr: int) -> Mapping[str, Any] | None:
+    repo = getattr(ctx, "review_repo", None)
+    if repo is None or not hasattr(repo, "list_runs"):
+        return None
+    runs = await repo.list_runs(repo=ctx.job["repo"], pr_number=pr, tenant_id=ctx.tenant_id)
+    return next((r for r in runs if r.get("status") in REVIEWED), None)
+
+
+async def plan(ctx: Any) -> ParentLayer | None:
+    """The child's parent layer, or None (no parent, stack unknown, or turned off)."""
+    if not enabled() or ctx.installation_id is None:
+        return None
+    resolver = getattr(ctx.runner, "stack_resolver", None)
+    if resolver is None:
+        return None
+    from neura.reviews.review_policy import ensemble_bases
+    from neura.reviews.stack_policy import current_entry, parent_entry, stack_roots
+
+    repo, pr = ctx.job["repo"], int(ctx.job["pr_number"])
+    resolution = await resolver.resolve(ctx.installation_id, repo, pr)
+    if resolution is None:
+        return None
+    current = current_entry(resolution)
+    bases = ensemble_bases()
+    if current is None or current.base_ref in stack_roots(resolution, bases):
+        # A PR on a long-lived branch (staging, the default branch) has no parent layer, even
+        # while a release PR from that branch is open or merged.
+        return None
+    parent = parent_entry(resolution, bases)
+    if parent is not None:
+        if not (parent.head_sha and parent.base_sha):
+            return None
+        reviewed = await _latest_reviewed(ctx, parent.number)
+        blocked = None
+        if reviewed is None or reviewed.get("head_sha") != parent.head_sha:
+            blocked = "parent_not_reviewed_at_head"
+        elif hasattr(ctx.jobs_repo, "has_live_job") and await ctx.jobs_repo.has_live_job(
+            repo, parent.number, tenant_id=ctx.tenant_id
+        ):
+            blocked = "parent_job_running"
+        elif not ctx.posting:
+            blocked = "posting_disabled"
+        return ParentLayer(
+            number=parent.number,
+            state="open",
+            head_sha=parent.head_sha,
+            base_sha=parent.base_sha,
+            html_url=parent.html_url,
+            run_id=str(reviewed["id"]) if reviewed is not None and not blocked else None,
+            blocked=blocked,
+        )
+    lookup = getattr(ctx.jobs_repo, "closed_pr_for_branch", None)
+    if not current.base_ref or not callable(lookup):
+        return None
+    closed = await lookup(repo, current.base_ref, tenant_id=ctx.tenant_id)
+    if not closed or int(closed.get("pr_number") or 0) in (0, pr):
+        return None
+    number = int(closed["pr_number"])
+    reviewed = await _latest_reviewed(ctx, number)
+    if reviewed is None or not reviewed.get("base_sha"):
+        return None
+    merged = bool((closed.get("payload") or {}).get("merged"))
+    state = "merged" if merged else "closed"
+    return ParentLayer(
+        number=number,
+        state=state,
+        head_sha=str(closed.get("head_sha") or reviewed["head_sha"]),
+        base_sha=str(reviewed["base_sha"]),
+        blocked=f"parent_{state}",
+    )
+
+
+# ----------------------------------------------------------------- classification (git)
+
+
+def _overlaps(lines: frozenset[int], start: int, end: int) -> bool:
+    return any(n in lines for n in range(start, end + 1))
+
+
+def _diff_lines(mirror: Path, base: str, head: str) -> dict[str, frozenset[int]]:
+    from neura.reviews.conversation import diff_lines
+
+    return diff_lines(mirror, base, head)
+
+
+def classify(
+    mirror: Path,
+    findings: Sequence[Mapping[str, Any]],
+    *,
+    repo: str,
+    child_base: str,
+    child_head: str,
+    parent: ParentLayer,
+) -> list[Placement]:
+    """The child's findings that belong on the parent's diff (see the module docstring)."""
+    if not findings:
+        return []
+    for sha in (child_base, child_head, parent.base_sha, parent.head_sha):
+        if not has_commit(mirror, sha):
+            log.info("reviews.cross_layer_commit_missing", sha=sha, parent=parent.number)
+            return []
+    child_lines = _diff_lines(mirror, child_base, child_head)
+    parent_lines = _diff_lines(mirror, parent.base_sha, parent.head_sha)
+    if not parent_lines:
+        return []
+    delta = git_delta(mirror, child_head, parent.head_sha)
+    read = git_reader(mirror, parent.head_sha)
+
+    def onto_parent(path: str, start: int, end: int, code: str) -> tuple[int, int] | None:
+        fd = delta.get(path)
+        if fd is not None and (fd.deleted or fd.renamed):
+            return None
+        span = shift_span(start, end, fd) if fd is not None else (start, end)
+        if span is None:
+            return None  # the child changed these lines: they are the child's code
+        lines = parent_lines.get(path, frozenset())
+        if not all(n in lines for n in range(span[0], span[1] + 1)):
+            return None
+        text = read(path)
+        if text is None:
+            return None
+        rows = text.splitlines()
+        if span[1] > len(rows):
+            return None
+        want = normalize_code(code)
+        window = normalize_code("\n".join(rows[span[0] - 1 : span[1]]))
+        if want and want not in window and window not in want:
+            return None
+        return span
+
+    out: list[Placement] = []
+    for i, f in enumerate(findings):
+        anchor = f.get("anchor") or {}
+        path, start, end = anchor.get("path"), anchor.get("start_line"), anchor.get("end_line")
+        if anchor.get("side") == "LEFT" or not isinstance(path, str):
+            continue
+        if not isinstance(start, int) or not isinstance(end, int):
+            continue
+        if _overlaps(child_lines.get(path, frozenset()), start, end):
+            continue
+        span = onto_parent(path, start, end, str(anchor.get("existing_code") or ""))
+        if span is not None:
+            moved = copy.deepcopy(dict(f))
+            moved["anchor"] = {**anchor, "start_line": span[0], "end_line": span[1]}
+            out.append(Placement(i, moved, "anchored"))
+            continue
+        for ev in f.get("evidence") or []:
+            if not isinstance(ev, Mapping) or ev.get("kind") != "code":
+                continue
+            ev_repo = ev.get("repo")
+            if ev_repo and str(ev_repo).lower() != repo.lower():
+                continue
+            ev_path, ev_start = ev.get("path"), ev.get("start_line")
+            if not isinstance(ev_path, str) or not isinstance(ev_start, int):
+                continue
+            ev_end = ev.get("end_line") if isinstance(ev.get("end_line"), int) else ev_start
+            if ev_end < ev_start:
+                continue
+            span = onto_parent(ev_path, ev_start, ev_end, str(ev.get("quote") or ""))
+            if span is None:
+                continue
+            text = read(ev_path) or ""
+            code = "\n".join(text.splitlines()[span[0] - 1 : span[1]])
+            moved = copy.deepcopy(dict(f))
+            moved["anchor"] = {
+                "path": ev_path,
+                "start_line": span[0],
+                "end_line": span[1],
+                "side": "RIGHT",
+                "existing_code": code,
+            }
+            out.append(Placement(i, moved, "rooted"))
+            break
+    return out
+
+
+# ----------------------------------------------------------------- posting
+
+
+async def _parent_moved(ctx: Any, parent: ParentLayer) -> str | None:
+    """Why the parent can no longer take a post (fresh reads), or None when it still can."""
+    repo = ctx.job["repo"]
+    resolver = getattr(ctx.runner, "stack_resolver", None)
+    pull = getattr(resolver, "pull", None)
+    fresh = await pull(ctx.installation_id, repo, parent.number) if callable(pull) else None
+    if not isinstance(fresh, Mapping):
+        return "parent_unverified"
+    if fresh.get("merged") or fresh.get("merged_at"):
+        return "parent_merged"
+    if fresh.get("state") != "open":
+        return "parent_closed"
+    head = fresh.get("head") if isinstance(fresh.get("head"), Mapping) else {}
+    if head.get("sha") != parent.head_sha:
+        return "parent_moved"
+    reviewed = await _latest_reviewed(ctx, parent.number)
+    if reviewed is None or str(reviewed.get("id")) != str(parent.run_id):
+        return "parent_moved"
+    live = getattr(ctx.jobs_repo, "has_live_job", None)
+    if callable(live) and await live(repo, parent.number, tenant_id=ctx.tenant_id):
+        return "parent_job_running"
+    return None
+
+
+Ingest = Callable[[Any, dict[str, Any], str | None], Awaitable[str | None]]
+
+
+@dataclass
+class CrossOutcome:
+    posted: list[dict[str, Any]] = field(default_factory=list)
+    already: list[dict[str, Any]] = field(default_factory=list)
+    kept: list[dict[str, Any]] = field(default_factory=list)
+    reason: str | None = None
+    parent_run_id: str | None = None
+
+    def record(self) -> dict[str, Any]:
+        return {
+            "posted": [f["fingerprint"] for f in self.posted],
+            "already_on_parent": [f["fingerprint"] for f in self.already],
+            "summary_only": [f["fingerprint"] for f in self.kept],
+            "reason": self.reason,
+            "parent_run_id": self.parent_run_id,
+        }
+
+
+def parent_document(
+    parent_doc: Mapping[str, Any],
+    statuses: Mapping[str, str],
+    new: Sequence[Mapping[str, Any]],
+    *,
+    run_id: str,
+    child: int,
+) -> dict[str, Any]:
+    """The parent's latest document plus ``new`` (closed findings left out so none reopens)."""
+    doc = copy.deepcopy(dict(parent_doc))
+    doc["run_id"] = run_id
+    fresh = {fingerprint(f) for f in new}
+    keep = [
+        dict(f)
+        for f in parent_doc.get("findings") or []
+        if statuses.get(str(f.get("fingerprint")), "open") not in REOPENABLE_STATUSES
+        and str(f.get("fingerprint")) not in fresh
+    ]
+    findings = keep + [dict(f) for f in new]
+    for n, f in enumerate(findings, start=1):
+        f["id"] = f"f-{run_id}-{n}"
+        f["fingerprint"] = fingerprint(f)
+    doc["findings"] = findings
+    note = (
+        f"**From the review of #{child}** (stacked on this PR): {len(new)} finding(s) on this "
+        "PR's code, posted inline here."
+    )
+    doc["summary"] = _append(parent_doc.get("summary"), note)
+    return doc
+
+
+async def post_to_parent(
+    ctx: Any,
+    parent: ParentLayer,
+    findings: Sequence[dict[str, Any]],
+    *,
+    ingest: Ingest,
+) -> CrossOutcome:
+    """Post ``findings`` (already re-anchored) on the open parent; see the module docstring."""
+    outcome = CrossOutcome()
+    child = int(ctx.job["pr_number"])
+    moved = await _parent_moved(ctx, parent)
+    if moved is not None:
+        # The plan was made before the child's review ran (and from a cached stack): a parent
+        # that merged, closed, pushed or started a job since gets nothing posted.
+        outcome.kept = list(findings)
+        outcome.reason = moved
+        return outcome
+    parent_doc = await ctx.review_repo.get_review_doc(str(parent.run_id), tenant_id=ctx.tenant_id)
+    if not parent_doc:
+        outcome.kept = list(findings)
+        outcome.reason = "parent_document_missing"
+        return outcome
+    rows = await ctx.review_repo.list_findings(
+        repo=ctx.job["repo"], pr_number=parent.number, tenant_id=ctx.tenant_id
+    )
+    statuses = {str(r.get("fingerprint")): str(r.get("status") or "open") for r in rows}
+    # Only a finding already posted on the parent counts as raised there: a row an earlier
+    # post ingested but failed to publish is posted again (the poster dedupes by marker).
+    known = {str(r.get("fingerprint")) for r in rows if r.get("github_comment_id")}
+    new: list[dict[str, Any]] = []
+    for f in findings:
+        f = {**f, "fingerprint": fingerprint(f)}
+        if f["fingerprint"] in known:
+            outcome.already.append(f)
+        else:
+            known.add(f["fingerprint"])
+            new.append(f)
+    if not new:
+        return outcome
+    base_id = str(parent_doc.get("run_id") or "run")
+    run_id = f"{base_id}.from-{child}-{str(ctx.job['head_sha'])[:12]}"
+    doc = parent_document(parent_doc, statuses, new, run_id=run_id, child=child)
+    # The parent's current base (a retarget may have moved it since its document was made), so
+    # rechecks and replies that read this run's base diff against the right one.
+    doc["base_sha"] = parent.base_sha or doc.get("base_sha")
+    rid = await ingest(ctx, doc, None)
+    if rid is None:
+        outcome.kept = new
+        outcome.reason = "parent_ingest_failed"
+        return outcome
+    outcome.parent_run_id = rid
+    publish = getattr(ctx.poster, "publish_stacked", None)
+    try:
+        if callable(publish):
+            await publish(rid)
+        else:
+            await ctx.poster.publish_review(rid)
+    except Exception:
+        log.warning("reviews.cross_layer_post_failed", parent=parent.number, exc_info=True)
+        outcome.kept = new
+        outcome.reason = "parent_post_failed"
+        return outcome
+    outcome.posted = new
+    return outcome
+
+
+# ----------------------------------------------------------------- the child's document
+
+
+def _append(summary: Any, note: str) -> str:
+    text = str(summary or "").rstrip()
+    out = f"{text}\n\n{note}" if text else note
+    if len(out) > SUMMARY_MAX:
+        out = out[: SUMMARY_MAX - 40].rstrip() + "\n\n[summary truncated]"
+    return out
+
+
+def _where(f: Mapping[str, Any]) -> str:
+    a = f.get("anchor") or {}
+    return f"`{a.get('path')}:{a.get('start_line')}`"
+
+
+def _title(f: Mapping[str, Any]) -> str:
+    return str(f.get("title") or "").replace("\n", " ").replace("<", "&lt;")[:160]
+
+
+_REASONS = {
+    "parent_merged": "the parent is merged",
+    "parent_closed": "the parent is closed",
+    "parent_not_reviewed_at_head": "the parent has no review at its current head",
+    "parent_job_running": "a job is running on the parent",
+    "posting_disabled": "posting is off",
+    "parent_document_missing": "the parent's review document is missing",
+    "parent_ingest_failed": "it could not be recorded on the parent",
+    "parent_post_failed": "posting on the parent failed",
+    "parent_moved": "the parent changed during this review",
+    "parent_unverified": "the parent's current state could not be read",
+}
+
+
+def child_summary(
+    summary: Any, parent: ParentLayer, outcome: CrossOutcome, original: Mapping[str, Any]
+) -> str:
+    """The child's summary with one line per finding moved to (or kept for) the parent."""
+    link = f"[#{parent.number}]({parent.html_url})" if parent.html_url else f"#{parent.number}"
+    lines = [f"**Findings on the code of {link}** (this PR is stacked on it):"]
+    for f in outcome.posted:
+        lines.append(f"- Posted on {link}: [{f.get('severity')}] {_title(f)} at {_where(f)}")
+    for f in outcome.already:
+        lines.append(f"- Already raised on {link}: [{f.get('severity')}] {_title(f)}")
+    why = _REASONS.get(outcome.reason or "", outcome.reason or "")
+    for f in outcome.kept:
+        body = str(f.get("body") or "").strip().splitlines()
+        first = body[0][:300].replace("<", "&lt;") if body else ""
+        lines.append(
+            f"- [{f.get('severity')}] {_title(f)} at {_where(f)} (kept here: {why}). {first}"
+        )
+    if len(lines) > MAX_LISTED + 1:
+        extra = len(lines) - MAX_LISTED - 1
+        lines = lines[: MAX_LISTED + 1] + [f"- and {extra} more"]
+    return _append(summary, "\n".join(lines))
+
+
+async def apply(
+    ctx: Any,
+    mirror: Path | None,
+    document: dict[str, Any],
+    parent: ParentLayer | None,
+    *,
+    base_sha: str,
+    ingest: Ingest,
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """The child's document after moving its parent-layer findings; and what happened."""
+    if parent is None or mirror is None or not document.get("findings"):
+        return document, None
+    try:
+        placements = await asyncio.to_thread(
+            classify,
+            mirror,
+            document["findings"],
+            repo=ctx.job["repo"],
+            child_base=base_sha,
+            child_head=ctx.job["head_sha"],
+            parent=parent,
+        )
+    except Exception:
+        log.warning("reviews.cross_layer_classify_failed", job_id=ctx.job["id"], exc_info=True)
+        return document, None
+    if not placements:
+        return document, None
+    moved = [p.finding for p in placements]
+    if parent.blocked is None:
+        try:
+            outcome = await post_to_parent(ctx, parent, moved, ingest=ingest)
+        except Exception:
+            # The child's review is already paid for: never fail it over the parent's post.
+            log.warning("reviews.cross_layer_post_failed", parent=parent.number, exc_info=True)
+            outcome = CrossOutcome(kept=moved, reason="parent_post_failed")
+    else:
+        outcome = CrossOutcome(kept=moved, reason=parent.blocked)
+    taken = {p.index for p in placements}
+    doc = dict(document)
+    doc["findings"] = [f for i, f in enumerate(document["findings"]) if i not in taken]
+    doc["summary"] = child_summary(document.get("summary"), parent, outcome, document)
+    record = {**parent.record(), **outcome.record(), "how": [p.how for p in placements]}
+    log.info("reviews.cross_layer", job_id=ctx.job["id"], **record)
+    return doc, record

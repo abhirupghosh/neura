@@ -1,0 +1,468 @@
+"""The review job after a retarget or a rebase of a stacked PR (owner decision 3), end to end
+over fakes and a real git stack."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from neura.db.models.review import NewReviewJob, ReviewRepoSettings
+from neura.reviews import rebase
+from neura.reviews.fingerprint import fingerprint
+from neura.reviews.handlers import JobContext, handle_review
+from tests.reviews.fakes import FakeJobsRepo
+from tests.reviews.git_stack import B, Stack, commit, edit
+from tests.reviews.helpers import finding, review_doc
+
+REPO = "abhirupghosh/platform"
+
+
+@pytest.fixture(autouse=True)
+def _env(monkeypatch):
+    for name in ("REVIEW_RETARGET", "REVIEW_CROSS_LAYER", "REVIEW_STAGING_ENSEMBLE"):
+        monkeypatch.delenv(name, raising=False)
+
+
+def _f(path: str, line: int, code: str) -> dict:
+    f = finding(0, path=path, start_line=line, end_line=line, side="RIGHT", existing_code=code)
+    f["fingerprint"] = fingerprint(f)
+    return f
+
+
+class Runner:
+    """Decides the rescope for real (``rebase.decide_scope`` on the git stack)."""
+
+    def __init__(self, mirror: Path, doc: dict | None = None) -> None:
+        self.mirror = mirror
+        self.doc = doc
+        self.prepared: list[dict[str, Any]] = []
+        self.ran = 0
+
+    async def pr_base_ref(self, installation_id, repo, pr_number):
+        from neura.reviews.runner_bridge import BaseRefLookup
+
+        return BaseRefLookup(ref="feat/parent", status=200)
+
+    async def prepare_review(self, **kw):
+        self.prepared.append(kw)
+        scope = kw.get("scope")
+        decision = (
+            rebase.decide_scope(self.mirror, scope, kw["base_sha"], kw["head_sha"])
+            if scope is not None
+            else None
+        )
+        return SimpleNamespace(
+            job=SimpleNamespace(mirror=self.mirror, head_sha=kw["head_sha"]),
+            mirror=self.mirror,
+            reviewer="codex",
+            choice=None,
+            scope=decision,
+            skip=decision.skip if decision is not None else None,
+            cleanup=lambda: None,
+        )
+
+    async def run_review(self, prepared, *, labels):
+        self.ran += 1
+        return SimpleNamespace(
+            status="completed",
+            review=self.doc,
+            usage=SimpleNamespace(
+                input_tokens=10,
+                output_tokens=5,
+                cache_write_tokens=0,
+                cache_read_tokens=0,
+                turns=1,
+                cost_usd=None,
+            ),
+            session=None,
+            sandbox={},
+        )
+
+
+class Reviews:
+    def __init__(self, previous: dict) -> None:
+        self.previous = previous
+        self.ingested: list[dict] = []
+        self.moved: list[tuple[str, int, int, str]] = []
+
+    async def list_runs(self, *, repo, pr_number, tenant_id=""):
+        return [{"id": "prev-run", "status": "completed"}]
+
+    async def get_review_doc(self, run_id, *, tenant_id=""):
+        return self.previous if run_id == "prev-run" else None
+
+    async def list_findings(self, *, repo, pr_number, tenant_id=""):
+        return []
+
+    async def ingest_run(self, run, findings, *, tenant_id):
+        self.ingested.append(run.review_doc)
+        return SimpleNamespace(run={"id": f"new-{len(self.ingested)}"}, created=True)
+
+    async def move_finding_anchor(
+        self, finding_id, *, start_line, end_line, head_sha, source, tenant_id=""
+    ):
+        self.moved.append((finding_id, start_line, end_line, source))
+        return True
+
+
+class Poster:
+    def __init__(self) -> None:
+        self.published: list[str] = []
+        self.checks: list[tuple] = []
+
+    async def publish_review(self, run_id):
+        self.published.append(run_id)
+
+    async def set_check(self, run_id, state, conclusion):
+        self.checks.append((run_id, state, conclusion))
+        return 1
+
+
+async def _context(
+    stack: Stack,
+    *,
+    head: str,
+    base: str,
+    runner: Runner,
+    reviews: Reviews,
+    retarget: bool = False,
+    findings: list[dict] | None = None,
+) -> tuple[JobContext, FakeJobsRepo, Poster]:
+    jobs = FakeJobsRepo()
+    run = None
+    if retarget:
+        key = rebase.retarget_dedupe_key(REPO, 7, head, base)
+    else:
+        key = f"review:{REPO}#7@{head}"
+        run = {
+            "id": "run-new",
+            "repo": REPO,
+            "pr_number": 7,
+            "head_sha": head,
+            "base_sha": base,
+            "status": "queued",
+            "mode": "incremental",
+            "trigger": "synchronize",
+        }
+        jobs.runs["run-new"] = run
+    created = await jobs.enqueue(
+        NewReviewJob(
+            kind="review",
+            repo=REPO,
+            pr_number=7,
+            head_sha=head,
+            dedupe_key=key,
+            run_id=run["id"] if run else None,
+        )
+    )
+    job = created.job
+    job["status"] = "running"
+    poster = Poster()
+    ctx = JobContext(
+        job=job,
+        run=run,
+        findings=findings or [],
+        inbox=None,
+        settings=ReviewRepoSettings.defaults(REPO),
+        installation_id=1,
+        runner=runner,  # type: ignore[arg-type]
+        poster=poster,
+        sessions=None,
+        now=datetime.now(UTC),
+        jobs_repo=jobs,
+        review_repo=reviews,
+        tenant_id="platform",
+        worker_id="w",
+        extras={"base_sha": base},
+    )
+    return ctx, jobs, poster
+
+
+@pytest.fixture
+def stack(tmp_path: Path) -> Stack:
+    return Stack(tmp_path)
+
+
+def _previous(stack: Stack) -> dict:
+    return {**review_doc(head_sha=stack.child, number=7), "base_sha": stack.parent}
+
+
+async def test_a_retarget_with_no_change_of_its_own_runs_no_review(stack: Stack) -> None:
+    new_base = stack.squash_parent()
+    runner = Runner(stack.repo)
+    reviews = Reviews(_previous(stack))
+    ctx, jobs, poster = await _context(
+        stack, head=stack.child, base=new_base, runner=runner, reviews=reviews, retarget=True
+    )
+    jobs.reviewed_heads.add(stack.child)  # the head dedupe must not stop a retarget job
+    result = await handle_review(ctx)
+    assert (result.status, result.reason) == ("skipped", rebase.NO_OWN_CHANGE)
+    assert runner.ran == 0 and reviews.ingested == [] and poster.published == []
+    [kw] = runner.prepared
+    assert kw["mode"] == "incremental"
+    assert kw["scope"] == rebase.ScopeRequest(stack.parent, stack.child, force=True)
+    assert result.result["rescope"]["reason"] == "retarget"
+
+
+async def test_a_retarget_job_after_a_newer_push_is_superseded(stack: Stack) -> None:
+    runner = Runner(stack.repo)
+    ctx, jobs, _ = await _context(
+        stack,
+        head=stack.child,
+        base="d" * 40,
+        runner=runner,
+        reviews=Reviews(_previous(stack)),
+        retarget=True,
+    )
+    jobs.runs["later"] = {"id": "later", "head_sha": "e" * 40}
+    result = await handle_review(ctx)
+    assert (result.status, result.reason) == ("skipped", "superseded_by_push")
+    assert runner.prepared == []
+
+
+async def test_the_rebase_push_after_a_squash_merge_reviews_nothing_and_moves_findings(
+    stack: Stack,
+) -> None:
+    stack.checkout("staging")
+    commit(stack.repo, "insert above the child's line", b__py=["new 1", *B])
+    new_base = stack.squash_parent()
+    head = stack.rebase_child_onto(new_base)
+    runner = Runner(stack.repo)
+    reviews = Reviews(_previous(stack))
+    row = {
+        "id": "row-1",
+        "fingerprint": "f1",
+        "status": "open",
+        "path": "b.py",
+        "start_line": 10,
+        "end_line": 10,
+        "side": "RIGHT",
+        "existing_code": "b child change",
+        "last_seen_head_sha": stack.child,
+    }
+    ctx, jobs, poster = await _context(
+        stack, head=head, base=new_base, runner=runner, reviews=reviews, findings=[row]
+    )
+    result = await handle_review(ctx)
+    assert (result.status, result.reason) == ("skipped", rebase.NO_OWN_CHANGE)
+    assert runner.ran == 0
+    assert jobs.runs["run-new"]["status"] == "superseded"
+    assert poster.checks[-1] == ("run-new", "completed", "neutral")
+    assert reviews.moved == [("row-1", 11, 11, "rebase")]
+
+
+async def test_a_rebase_with_own_changes_reviews_only_them(stack: Stack) -> None:
+    new_base = stack.squash_parent()
+    stack.rebase_child_onto(new_base)
+    head = commit(stack.repo, "fix", b__py=edit(stack.child_lines, 20, "b more"))
+    doc = review_doc(
+        run_id="run-rescoped",
+        head_sha=head,
+        number=7,
+        findings=[_f("b.py", 20, "b more"), _f("a.py", 5, "a parent change")],
+    )
+    runner = Runner(stack.repo, doc)
+    reviews = Reviews(_previous(stack))
+    ctx, _, poster = await _context(stack, head=head, base=new_base, runner=runner, reviews=reviews)
+    result = await handle_review(ctx)
+    assert result.status == "succeeded" and runner.ran == 1
+    [ingested] = reviews.ingested
+    assert [f["anchor"]["path"] for f in ingested["findings"]] == ["b.py"]
+    assert "not raised again" in ingested["summary"]
+    assert "reviewed the 1 file(s)" in ingested["summary"]
+    assert result.result["rescope"]["files"] == ["b.py"]
+    assert [d["path"] for d in result.result["rescope"]["dropped"]] == ["a.py"]
+    assert poster.published == ["new-1"]
+
+
+async def test_a_plain_push_keeps_todays_incremental_review(stack: Stack) -> None:
+    head = commit(stack.repo, "more", b__py=edit(stack.child_lines, 25, "b push"))
+    doc = review_doc(run_id="run-plain", head_sha=head, number=7, findings=[])
+    runner = Runner(stack.repo, doc)
+    reviews = Reviews(_previous(stack))
+    ctx, _, _ = await _context(stack, head=head, base=stack.parent, runner=runner, reviews=reviews)
+    result = await handle_review(ctx)
+    assert result.status == "succeeded"
+    assert result.result["rescope"]["applies"] is False
+    assert "Base change" not in reviews.ingested[0]["summary"]
+
+
+async def test_the_kill_switch_keeps_todays_review(stack: Stack, monkeypatch) -> None:
+    monkeypatch.setenv("REVIEW_RETARGET", "off")
+    head = commit(stack.repo, "more", b__py=edit(stack.child_lines, 25, "b push"))
+    runner = Runner(stack.repo, review_doc(run_id="r", head_sha=head, number=7, findings=[]))
+    ctx, _, _ = await _context(
+        stack, head=head, base=stack.parent, runner=runner, reviews=Reviews(_previous(stack))
+    )
+    await handle_review(ctx)
+    assert "scope" not in runner.prepared[0]
+
+
+async def test_a_retarget_job_never_falls_back_to_a_full_review(stack: Stack) -> None:
+    # The previous review's base can no longer be fetched: the rescope cannot decide.
+    previous = {**_previous(stack), "base_sha": "f" * 40}
+    runner = Runner(stack.repo)
+    ctx, _, _ = await _context(
+        stack,
+        head=stack.child,
+        base=stack.squash_parent(),
+        runner=runner,
+        reviews=Reviews(previous),
+        retarget=True,
+    )
+    result = await handle_review(ctx)
+    assert (result.status, result.reason) == ("skipped", "retarget_previous_state_unavailable")
+    assert runner.ran == 0
+
+
+async def test_a_retarget_job_without_a_previous_review_runs_nothing(stack: Stack) -> None:
+    class NoRuns(Reviews):
+        async def list_runs(self, **kw):
+            return []
+
+    runner = Runner(stack.repo)
+    ctx, _, _ = await _context(
+        stack,
+        head=stack.child,
+        base=stack.squash_parent(),
+        runner=runner,
+        reviews=NoRuns({}),
+        retarget=True,
+    )
+    result = await handle_review(ctx)
+    assert (result.status, result.reason) == ("skipped", "retarget_no_previous_review")
+    assert runner.prepared == []
+
+
+async def test_a_rebase_reanchors_findings_last_seen_before_the_previous_head(
+    stack: Stack,
+) -> None:
+    # Finding raised at the child's first head; a later incremental review (prev_head) did not
+    # restate it, so its row still holds the first head's lines.
+    first = stack.child
+    later = commit(stack.repo, "unrelated", c__py=["c"])
+    stack.child = later
+    stack.checkout("staging")
+    commit(stack.repo, "insert above the child's line", b__py=["new 1", *B])
+    new_base = stack.squash_parent()
+    head = stack.rebase_child_onto(new_base)
+    previous = {**review_doc(head_sha=later, number=7), "base_sha": stack.parent}
+    reviews = Reviews(previous)
+    row = {
+        "id": "row-old",
+        "fingerprint": "f-old",
+        "status": "open",
+        "path": "b.py",
+        "start_line": 10,
+        "end_line": 10,
+        "side": "RIGHT",
+        "existing_code": "b child change",
+        "last_seen_head_sha": first,
+    }
+    runner = Runner(stack.repo)
+    ctx, _, _ = await _context(
+        stack, head=head, base=new_base, runner=runner, reviews=reviews, findings=[row]
+    )
+    await handle_review(ctx)
+    assert reviews.moved == [("row-old", 11, 11, "rebase")]
+    assert first in runner.prepared[0]["extra_refs"]
+
+
+class StackResolver:
+    def __init__(self, stack: Stack) -> None:
+        from neura.github.stack import StackEntry, StackResolution
+
+        def entry(number, base, head, pos, sha, current=False):
+            return StackEntry(
+                number,
+                "",
+                "open",
+                head,
+                base,
+                "dev",
+                f"https://github.com/{REPO}/pull/{number}",
+                current,
+                pos,
+                sha,
+                stack.base0 if number == 6 else stack.parent,
+            )
+
+        self.res = StackResolution(
+            [
+                entry(6, "staging", "parent", 0, stack.parent),
+                entry(7, "parent", "child", 1, stack.child, True),
+            ],
+            "main",
+            False,
+            False,
+        )
+        self.head = stack.parent
+
+    async def resolve(self, install, repo, number):
+        return self.res
+
+    async def pull(self, install, repo, number):
+        return {"state": "open", "head": {"sha": self.head}}
+
+
+async def test_the_review_job_posts_parent_layer_findings_on_the_parent(stack: Stack) -> None:
+    """Decision 4 end to end through handle_review: refs fetched, finding moved, summary line."""
+    doc = review_doc(
+        run_id="run-child",
+        head_sha=stack.child,
+        number=7,
+        findings=[_f("a.py", 5, "a parent change"), _f("b.py", 10, "b child change")],
+    )
+    parent_doc = review_doc(run_id="run-parent", head_sha=stack.parent, number=6, findings=[])
+
+    class Both(Reviews):
+        async def list_runs(self, *, repo, pr_number, tenant_id=""):
+            if pr_number == 6:
+                return [{"id": "parent-run", "status": "completed", "head_sha": stack.parent}]
+            return await super().list_runs(repo=repo, pr_number=pr_number)
+
+        async def get_review_doc(self, run_id, *, tenant_id=""):
+            return parent_doc if run_id == "parent-run" else await super().get_review_doc(run_id)
+
+    class StackedPoster(Poster):
+        def __init__(self) -> None:
+            super().__init__()
+            self.stacked: list[str] = []
+
+        async def publish_stacked(self, run_id):
+            self.stacked.append(run_id)
+
+    runner = Runner(stack.repo, doc)
+    runner.stack_resolver = StackResolver(stack)
+    reviews = Both(_previous(stack))
+    ctx, _, _ = await _context(
+        stack, head=stack.child, base=stack.parent, runner=runner, reviews=reviews
+    )
+    poster = StackedPoster()
+    from dataclasses import replace
+
+    ctx = replace(ctx, poster=poster)
+    result = await handle_review(ctx)
+    assert result.status == "succeeded"
+    assert stack.base0 in runner.prepared[0]["extra_refs"]
+    parent_run, child_run = reviews.ingested
+    assert parent_run["pr"]["number"] == 6 and child_run["pr"]["number"] == 7
+    assert [f["anchor"]["path"] for f in child_run["findings"]] == ["b.py"]
+    assert "Posted on [#6]" in child_run["summary"]
+    assert poster.stacked == ["new-1"] and poster.published == ["new-2"]
+    assert result.result["cross_layer"]["posted"]
+
+    # A parent that moved on since the plan keeps the finding in the child's summary only.
+    runner.stack_resolver.head = "9" * 40
+    reviews.ingested.clear()
+    ctx2, _, _ = await _context(
+        stack, head=stack.child, base=stack.parent, runner=runner, reviews=reviews
+    )
+    ctx2 = replace(ctx2, poster=StackedPoster())
+    await handle_review(ctx2)
+    [child_only] = reviews.ingested
+    assert "kept here: the parent changed during this review" in child_only["summary"]

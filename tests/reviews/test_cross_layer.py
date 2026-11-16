@@ -1,0 +1,547 @@
+"""A stacked child's findings on its parent's code (owner decision 4)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from neura.db.models.review import NewInboxEvent, ReviewRepoSettings
+from neura.github.stack import StackEntry, StackResolution
+from neura.reviews import cross_layer as cl
+from neura.reviews.fingerprint import fingerprint
+from neura.reviews.validation import review_errors
+from tests.reviews.fakes import FakeJobsRepo
+from tests.reviews.git_stack import Stack
+from tests.reviews.helpers import finding, review_doc
+
+REPO = "abhirupghosh/platform"
+
+
+@pytest.fixture(autouse=True)
+def _env(monkeypatch):
+    for name in ("REVIEW_CROSS_LAYER", "REVIEW_POSTING"):
+        monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture
+def stack(tmp_path: Path) -> Stack:
+    return Stack(tmp_path)
+
+
+def _f(path: str, line: int, code: str, *, side: str = "RIGHT", evidence=None) -> dict:
+    f = finding(0, path=path, start_line=line, end_line=line, side=side, existing_code=code)
+    f["evidence"] = evidence or []
+    f["fingerprint"] = fingerprint(f)
+    return f
+
+
+def _parent(stack: Stack, **kw: Any) -> cl.ParentLayer:
+    return cl.ParentLayer(
+        number=6,
+        state=kw.pop("state", "open"),
+        head_sha=stack.parent,
+        base_sha=stack.base0,
+        html_url=f"https://github.com/{REPO}/pull/6",
+        **kw,
+    )
+
+
+# ----------------------------------------------------------------- classify
+
+
+def test_classify_moves_anchored_and_rooted_findings_only(stack: Stack) -> None:
+    findings = [
+        _f("a.py", 5, "a parent change"),  # anchored in the parent's diff
+        _f("b.py", 10, "b child change"),  # the child's own diff
+        _f(
+            "a.py",
+            20,
+            "a line 20",
+            evidence=[
+                {"kind": "code", "path": "a.py", "start_line": 5, "quote": "a parent change"}
+            ],
+        ),  # rooted in the parent's diff
+        _f("a.py", 20, "a line 20"),  # neither
+        _f("a.py", 5, "a line 5", side="LEFT"),
+        _f(
+            "a.py",
+            20,
+            "a line 20",
+            evidence=[{"kind": "code", "repo": "other/repo", "path": "a.py", "start_line": 5}],
+        ),  # evidence in another repo
+    ]
+    out = cl.classify(
+        stack.repo,
+        findings,
+        repo=REPO,
+        child_base=stack.parent,
+        child_head=stack.child,
+        parent=_parent(stack),
+    )
+    assert [(p.index, p.how) for p in out] == [(0, "anchored"), (2, "rooted")]
+    assert out[0].finding["anchor"]["start_line"] == 5
+    rooted = out[1].finding["anchor"]
+    assert (rooted["path"], rooted["start_line"], rooted["existing_code"]) == (
+        "a.py",
+        5,
+        "a parent change",
+    )
+
+
+def test_classify_maps_lines_the_child_shifted(stack: Stack) -> None:
+    from tests.reviews.git_stack import commit
+
+    # The child inserts two lines at the top of a.py: the parent's line 5 is the child's line 7.
+    lines = ["c new 1", "c new 2", *stack.parent_lines]
+    head = commit(stack.repo, "child edits a.py", a__py=lines)
+    findings = [_f("a.py", 7, "a parent change"), _f("a.py", 1, "c new 1")]
+    out = cl.classify(
+        stack.repo,
+        findings,
+        repo=REPO,
+        child_base=stack.parent,
+        child_head=head,
+        parent=_parent(stack),
+    )
+    assert [(p.index, p.finding["anchor"]["start_line"]) for p in out] == [(0, 5)]
+
+
+def test_classify_without_the_parent_commits_moves_nothing(stack: Stack) -> None:
+    parent = cl.ParentLayer(number=6, state="open", head_sha="f" * 40, base_sha=stack.base0)
+    out = cl.classify(
+        stack.repo,
+        [_f("a.py", 5, "a parent change")],
+        repo=REPO,
+        child_base=stack.parent,
+        child_head=stack.child,
+        parent=parent,
+    )
+    assert out == []
+
+
+# ----------------------------------------------------------------- posting
+
+
+class Reviews:
+    def __init__(self, parent_doc: dict, rows: list[dict] | None = None) -> None:
+        self.docs = {"parent-run": parent_doc}
+        self.rows = rows or []
+        self.runs: dict[int, list[dict]] = {}
+
+    async def get_review_doc(self, run_id, *, tenant_id=""):
+        return self.docs.get(run_id)
+
+    async def list_findings(self, *, repo, pr_number, tenant_id=""):
+        return self.rows
+
+    async def list_runs(self, *, repo, pr_number, tenant_id=""):
+        return self.runs.get(pr_number, [])
+
+
+class Fresh:
+    """The uncached parent read ``post_to_parent`` makes right before it posts."""
+
+    def __init__(self, head: str = "1" * 40, state: str = "open", merged: bool = False) -> None:
+        self.pr = {"state": state, "merged": merged, "head": {"sha": head}}
+
+    async def pull(self, install, repo, number):
+        return self.pr
+
+
+def _fresh_reviews(parent_doc: dict, head: str = "1" * 40, rows=None) -> Reviews:
+    reviews = Reviews(parent_doc, rows)
+    reviews.runs[6] = [{"id": "parent-run", "status": "completed", "head_sha": head}]
+    return reviews
+
+
+class Poster:
+    def __init__(self, fail: bool = False) -> None:
+        self.stacked: list[str] = []
+        self.fail = fail
+
+    async def publish_stacked(self, run_id):
+        if self.fail:
+            raise RuntimeError("github 502")
+        self.stacked.append(run_id)
+
+
+def _ctx(reviews: Reviews, poster: Poster, **kw: Any) -> SimpleNamespace:
+    jobs = kw.pop("jobs", FakeJobsRepo())
+    return SimpleNamespace(
+        job={"id": "job-9", "repo": REPO, "pr_number": 7, "head_sha": "c" * 40},
+        review_repo=reviews,
+        jobs_repo=jobs,
+        poster=poster,
+        tenant_id="platform",
+        installation_id=1,
+        settings=ReviewRepoSettings.defaults(REPO),
+        posting=kw.pop("posting", True),
+        runner=kw.pop("runner", SimpleNamespace(stack_resolver=Fresh(kw.pop("head", "1" * 40)))),
+    )
+
+
+def _parent_doc() -> dict:
+    return review_doc(run_id="run-parent-1", head_sha="1" * 40, number=6)
+
+
+async def test_post_to_parent_posts_new_findings_and_dedupes_known_ones() -> None:
+    parent_doc = _parent_doc()
+    known = parent_doc["findings"][0]
+    reviews = _fresh_reviews(
+        parent_doc, rows=[{"fingerprint": known["fingerprint"], "github_comment_id": 1}]
+    )
+    ingested: list[dict] = []
+
+    async def ingest(ctx, doc, trigger):
+        assert not review_errors(doc)
+        ingested.append(doc)
+        return "parent-run-2"
+
+    new = _f("a.py", 5, "a parent change")
+    poster = Poster()
+    out = await cl.post_to_parent(
+        _ctx(reviews, poster),
+        cl.ParentLayer(6, "open", "1" * 40, "0" * 40, run_id="parent-run"),
+        [new, dict(known)],
+        ingest=ingest,
+    )
+    assert [f["fingerprint"] for f in out.posted] == [new["fingerprint"]]
+    assert [f["fingerprint"] for f in out.already] == [known["fingerprint"]]
+    assert poster.stacked == ["parent-run-2"] and out.parent_run_id == "parent-run-2"
+    [doc] = ingested
+    assert doc["pr"]["number"] == 6 and doc["head_sha"] == "1" * 40
+    assert doc["run_id"].startswith("run-parent-1.from-7-")
+    assert doc["base_sha"] == "0" * 40  # the parent's current base, not its document's
+    assert "From the review of #7" in doc["summary"]
+    assert len(doc["findings"]) == len(parent_doc["findings"]) + 1
+
+
+async def test_a_finding_ingested_but_never_posted_on_the_parent_is_posted_again() -> None:
+    """An earlier post ingested it and then failed to publish: its row has no comment."""
+    parent_doc = _parent_doc()
+    unposted = dict(parent_doc["findings"][0])
+    reviews = _fresh_reviews(
+        parent_doc, rows=[{"fingerprint": unposted["fingerprint"], "status": "open"}]
+    )
+    ingested: list[dict] = []
+
+    async def ingest(ctx, doc, trigger):
+        assert not review_errors(doc)
+        ingested.append(doc)
+        return "parent-run-3"
+
+    poster = Poster()
+    out = await cl.post_to_parent(
+        _ctx(reviews, poster),
+        cl.ParentLayer(6, "open", "1" * 40, "0" * 40, run_id="parent-run"),
+        [unposted],
+        ingest=ingest,
+    )
+    assert [f["fingerprint"] for f in out.posted] == [unposted["fingerprint"]]
+    assert poster.stacked == ["parent-run-3"]
+    fps = [f["fingerprint"] for f in ingested[0]["findings"]]
+    assert fps.count(unposted["fingerprint"]) == 1  # carried once, not twice
+
+
+async def test_nothing_new_posts_nothing() -> None:
+    parent_doc = _parent_doc()
+    known = dict(parent_doc["findings"][0])
+
+    async def ingest(ctx, doc, trigger):
+        raise AssertionError("no ingest")
+
+    poster = Poster()
+    out = await cl.post_to_parent(
+        _ctx(
+            _fresh_reviews(
+                parent_doc, rows=[{"fingerprint": known["fingerprint"], "github_comment_id": 1}]
+            ),
+            poster,
+        ),
+        cl.ParentLayer(6, "open", "1" * 40, "0" * 40, run_id="parent-run"),
+        [known],
+        ingest=ingest,
+    )
+    assert out.posted == [] and len(out.already) == 1 and poster.stacked == []
+
+
+async def test_a_failed_parent_post_keeps_the_findings_for_the_child_summary() -> None:
+    async def ingest(ctx, doc, trigger):
+        return "parent-run-2"
+
+    out = await cl.post_to_parent(
+        _ctx(_fresh_reviews(_parent_doc()), Poster(fail=True)),
+        cl.ParentLayer(6, "open", "1" * 40, "0" * 40, run_id="parent-run"),
+        [_f("a.py", 5, "a parent change")],
+        ingest=ingest,
+    )
+    assert out.posted == [] and len(out.kept) == 1 and out.reason == "parent_post_failed"
+
+
+def test_parent_document_leaves_closed_findings_out_so_none_reopens() -> None:
+    parent_doc = _parent_doc()
+    fixed, still = parent_doc["findings"][0], parent_doc["findings"][1]
+    statuses = {fixed["fingerprint"]: "fixed", still["fingerprint"]: "open"}
+    doc = cl.parent_document(
+        parent_doc, statuses, [_f("a.py", 5, "a parent change")], run_id="r.x", child=7
+    )
+    fps = [f["fingerprint"] for f in doc["findings"]]
+    assert fixed["fingerprint"] not in fps and still["fingerprint"] in fps
+    assert not review_errors(doc)
+
+
+async def test_apply_blocked_parent_keeps_the_finding_in_the_child_summary_only(
+    stack: Stack,
+) -> None:
+    doc = review_doc(
+        run_id="run-child-1",
+        head_sha=stack.child,
+        number=7,
+        findings=[_f("a.py", 5, "a parent change"), _f("b.py", 10, "b child change")],
+    )
+
+    async def ingest(ctx, doc, trigger):
+        raise AssertionError("a merged parent gets nothing posted")
+
+    ctx = _ctx(Reviews(_parent_doc()), Poster())
+    ctx.job = {**ctx.job, "head_sha": stack.child}
+    out, record = await cl.apply(
+        ctx,
+        stack.repo,
+        doc,
+        _parent(stack, state="merged", blocked="parent_merged"),
+        base_sha=stack.parent,
+        ingest=ingest,
+    )
+    assert [f["anchor"]["path"] for f in out["findings"]] == ["b.py"]
+    assert "kept here: the parent is merged" in out["summary"]
+    assert record is not None and record["summary_only"] and record["parent_state"] == "merged"
+    assert not review_errors(out)
+
+
+async def test_apply_open_parent_posts_and_points_the_child_summary_at_it(stack: Stack) -> None:
+    moved = _f("a.py", 5, "a parent change")
+    doc = review_doc(run_id="run-child-1", head_sha=stack.child, number=7, findings=[moved])
+
+    async def ingest(ctx, doc, trigger):
+        return "parent-run-2"
+
+    poster = Poster()
+    ctx = _ctx(_fresh_reviews(_parent_doc(), head=stack.parent), poster, head=stack.parent)
+    ctx.job = {**ctx.job, "head_sha": stack.child}
+    out, record = await cl.apply(
+        ctx,
+        stack.repo,
+        doc,
+        _parent(stack, run_id="parent-run"),
+        base_sha=stack.parent,
+        ingest=ingest,
+    )
+    assert out["findings"] == [] and poster.stacked == ["parent-run-2"]
+    assert f"Posted on [#6](https://github.com/{REPO}/pull/6)" in out["summary"]
+    assert record is not None and record["posted"] == [moved["fingerprint"]]
+
+
+async def test_apply_without_a_parent_or_when_off_changes_nothing(monkeypatch) -> None:
+    doc = {"findings": [{"x": 1}], "summary": "s"}
+
+    async def ingest(ctx, doc, trigger):
+        raise AssertionError
+
+    out, record = await cl.apply(SimpleNamespace(), None, doc, None, base_sha="b", ingest=ingest)
+    assert out is doc and record is None
+    monkeypatch.setenv("REVIEW_CROSS_LAYER", "off")
+    assert await cl.plan(SimpleNamespace(installation_id=1)) is None
+
+
+# ----------------------------------------------------------------- plan
+
+
+def _entry(number, base, head, position, current=False, sha="1"):
+    return StackEntry(
+        number=number,
+        title="",
+        state="open",
+        head_ref=head,
+        base_ref=base,
+        author_login="dev",
+        html_url=f"https://github.com/{REPO}/pull/{number}",
+        is_current=current,
+        position=position,
+        head_sha=sha * 40,
+        base_sha="0" * 40,
+    )
+
+
+class Resolver:
+    def __init__(self, entries):
+        self.res = StackResolution(entries, "main", False, False)
+
+    async def resolve(self, install, repo, number):
+        return self.res
+
+
+async def test_plan_open_parent_is_postable_when_reviewed_at_its_head() -> None:
+    reviews = Reviews(_parent_doc())
+    reviews.runs[6] = [{"id": "p-run", "status": "completed", "head_sha": "1" * 40}]
+    runner = SimpleNamespace(
+        stack_resolver=Resolver(
+            [_entry(6, "staging", "feat/a", 0), _entry(7, "feat/a", "feat/b", 1, True, "2")]
+        )
+    )
+    layer = await cl.plan(_ctx(reviews, Poster(), runner=runner))
+    assert layer is not None and (layer.number, layer.state, layer.blocked) == (6, "open", None)
+    assert layer.run_id == "p-run" and layer.refs == ("1" * 40, "0" * 40)
+
+    reviews.runs[6] = [{"id": "p-run", "status": "completed", "head_sha": "9" * 40}]
+    layer = await cl.plan(_ctx(reviews, Poster(), runner=runner))
+    assert layer is not None and layer.blocked == "parent_not_reviewed_at_head"
+
+    reviews.runs[6] = [{"id": "p-run", "status": "completed", "head_sha": "1" * 40}]
+    jobs = FakeJobsRepo()
+    jobs.jobs.append({"repo": REPO, "pr_number": 6, "status": "running", "id": "x"})
+    layer = await cl.plan(_ctx(reviews, Poster(), runner=runner, jobs=jobs))
+    assert layer is not None and layer.blocked == "parent_job_running"
+
+    layer = await cl.plan(_ctx(reviews, Poster(), runner=runner, posting=False))
+    assert layer is not None and layer.blocked == "posting_disabled"
+
+
+async def test_plan_finds_a_merged_parent_from_its_closed_event() -> None:
+    jobs = FakeJobsRepo()
+    await jobs.insert_inbox(
+        NewInboxEvent(
+            delivery_id="d",
+            kind="pr_closed",
+            repo=REPO,
+            pr_number=6,
+            actor_login="dev",
+            actor_is_bot=False,
+            actor_is_pr_author=True,
+            head_sha="1" * 40,
+            payload={"merged": True, "head_ref": "feat/a", "base_ref": "staging"},
+        )
+    )
+    reviews = Reviews(_parent_doc())
+    reviews.runs[6] = [
+        {"id": "p", "status": "completed", "head_sha": "1" * 40, "base_sha": "0" * 40}
+    ]
+    runner = SimpleNamespace(stack_resolver=Resolver([_entry(7, "feat/a", "feat/b", 0, True)]))
+    layer = await cl.plan(_ctx(reviews, Poster(), runner=runner, jobs=jobs))
+    assert layer is not None
+    assert (layer.number, layer.state, layer.blocked) == (6, "merged", "parent_merged")
+
+
+async def test_plan_lone_pr_has_no_parent() -> None:
+    runner = SimpleNamespace(stack_resolver=Resolver([_entry(7, "staging", "feat/b", 0, True)]))
+    assert await cl.plan(_ctx(Reviews(_parent_doc()), Poster(), runner=runner)) is None
+
+
+@pytest.mark.parametrize(
+    ("fresh", "runs", "jobs_live", "reason"),
+    [
+        (Fresh(merged=True, state="closed"), None, False, "parent_merged"),
+        (Fresh(state="closed"), None, False, "parent_closed"),
+        (Fresh(head="9" * 40), None, False, "parent_moved"),
+        (
+            Fresh(),
+            [{"id": "newer-run", "status": "completed", "head_sha": "1" * 40}],
+            False,
+            "parent_moved",
+        ),
+        (Fresh(), None, True, "parent_job_running"),
+    ],
+)
+async def test_a_parent_that_changed_during_the_review_gets_nothing(fresh, runs, jobs_live, reason):
+    async def ingest(ctx, doc, trigger):
+        raise AssertionError("nothing is posted on a parent that moved")
+
+    reviews = _fresh_reviews(_parent_doc())
+    if runs is not None:
+        reviews.runs[6] = runs
+    jobs = FakeJobsRepo()
+    if jobs_live:
+        jobs.jobs.append({"repo": REPO, "pr_number": 6, "status": "running", "id": "x"})
+    poster = Poster()
+    out = await cl.post_to_parent(
+        _ctx(reviews, poster, runner=SimpleNamespace(stack_resolver=fresh), jobs=jobs),
+        cl.ParentLayer(6, "open", "1" * 40, "0" * 40, run_id="parent-run"),
+        [_f("a.py", 5, "a parent change")],
+        ingest=ingest,
+    )
+    assert out.reason == reason and len(out.kept) == 1 and poster.stacked == []
+
+
+async def test_an_unreadable_parent_is_not_posted_on() -> None:
+    async def ingest(ctx, doc, trigger):
+        raise AssertionError
+
+    out = await cl.post_to_parent(
+        _ctx(_fresh_reviews(_parent_doc()), Poster(), runner=SimpleNamespace()),
+        cl.ParentLayer(6, "open", "1" * 40, "0" * 40, run_id="parent-run"),
+        [_f("a.py", 5, "a parent change")],
+        ingest=ingest,
+    )
+    assert out.reason == "parent_unverified"
+
+
+async def test_apply_keeps_the_child_review_when_the_parent_post_raises(stack: Stack) -> None:
+    class Broken(Reviews):
+        async def list_findings(self, **kw):
+            raise RuntimeError("db down")
+
+    doc = review_doc(
+        run_id="run-child-1",
+        head_sha=stack.child,
+        number=7,
+        findings=[_f("a.py", 5, "a parent change")],
+    )
+
+    async def ingest(ctx, doc, trigger):
+        raise AssertionError
+
+    reviews = Broken(_parent_doc())
+    reviews.runs[6] = [{"id": "parent-run", "status": "completed", "head_sha": stack.parent}]
+    ctx = _ctx(reviews, Poster(), head=stack.parent)
+    ctx.job = {**ctx.job, "head_sha": stack.child}
+    out, record = await cl.apply(
+        ctx,
+        stack.repo,
+        doc,
+        _parent(stack, run_id="parent-run"),
+        base_sha=stack.parent,
+        ingest=ingest,
+    )
+    assert out["findings"] == [] and "posting on the parent failed" in out["summary"]
+    assert record is not None and record["reason"] == "parent_post_failed"
+
+
+@pytest.mark.parametrize("merged_release", [False, True])
+async def test_a_staging_pr_never_takes_a_release_pr_as_its_parent(merged_release) -> None:
+    jobs = FakeJobsRepo()
+    if merged_release:
+        await jobs.insert_inbox(
+            NewInboxEvent(
+                delivery_id="d",
+                kind="pr_closed",
+                repo=REPO,
+                pr_number=5,
+                actor_login="dev",
+                actor_is_bot=False,
+                actor_is_pr_author=True,
+                head_sha="5" * 40,
+                payload={"merged": True, "head_ref": "staging", "base_ref": "main"},
+            )
+        )
+        entries = [_entry(10, "staging", "feat/a", 0, True)]
+    else:
+        entries = [_entry(5, "main", "staging", 0), _entry(10, "staging", "feat/a", 1, True)]
+    reviews = Reviews(_parent_doc())
+    reviews.runs[5] = [
+        {"id": "r", "status": "completed", "head_sha": "1" * 40, "base_sha": "0" * 40}
+    ]
+    runner = SimpleNamespace(stack_resolver=Resolver(entries))
+    assert await cl.plan(_ctx(reviews, Poster(), runner=runner, jobs=jobs)) is None
