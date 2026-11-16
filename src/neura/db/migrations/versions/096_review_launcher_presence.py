@@ -7,9 +7,10 @@ neura-review LIVE-CONTRACT amendment A5. ``sr-launcher`` sends
 ``caps=<comma-separated>`` on every ``GET /api/reviews/launcher/next`` poll; a
 launcher that can build a whole replay bundle from a shallow wire mirror sends
 ``shallow-mirror``. The endpoint upserts one row per launcher here on every poll,
-claim or not, and the review worker ships a shallow mirror only when the most
-recently seen launcher advertised it. A rollback to an older launcher is
-therefore seen on its first poll, not only after its next claim.
+claim or not, and a heartbeat refreshes ``last_seen_at``. The review worker
+ships a shallow mirror only when a launcher seen in the last 120 seconds
+advertised it, so a rollback to an older launcher is seen on its first poll
+and a launcher that went quiet stops counting.
 
 One row per launcher (``launcher:<review-bot token id>``), so the table stays a
 handful of rows. Tenant-scoped with forced row-level security, like
@@ -38,7 +39,7 @@ def upgrade() -> None:
             tenant_id VARCHAR(64) NOT NULL DEFAULT 'platform',
             launcher TEXT NOT NULL,
             caps TEXT[] NOT NULL DEFAULT '{{}}',
-            seen_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+            last_seen_at TIMESTAMPTZ NOT NULL DEFAULT now(),
             PRIMARY KEY (tenant_id, launcher)
         )
     """)

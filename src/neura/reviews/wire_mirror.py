@@ -19,10 +19,11 @@ Per-repository switch: ``REVIEW_TRIM_MIRROR_REPOS``, a comma-separated list of `
 
 Capability gate (A5): a shallow mirror goes only to a launcher that builds a whole bundle from
 one (``build_replay_bundle`` fetching with ``--update-shallow``). Such a launcher sends
-``caps=shallow-mirror`` on every ``GET /next`` poll, and the endpoint records each poll in
-``review_launcher_presence`` (migration 096). ``RemoteRunnerBridge`` reads what the most
-recently polling launcher advertised (``ReviewLauncherRepository.latest_launcher_caps``) and
-passes it here: without ``shallow-mirror`` the full mirror is shipped (logged with reason
+``caps=shallow-mirror`` on every ``GET /next`` poll; the endpoint upserts it into
+``review_launcher_presence`` (migration 096) and heartbeats refresh ``last_seen_at``.
+``RemoteRunnerBridge`` reads the capabilities of every launcher seen in the last 120 seconds
+(``ReviewLauncherRepository.latest_launcher_caps``) and passes them here: without
+``shallow-mirror`` (none seen, or none capable) the full mirror is shipped (logged with reason
 ``launcher_lacks_shallow_mirror``). A request that does carry a shallow mirror is labelled
 ``requires: shallow-mirror``, and ``GET /next`` hands it only to a launcher that advertised the
 capability, so a launcher rolled back afterwards never runs it.

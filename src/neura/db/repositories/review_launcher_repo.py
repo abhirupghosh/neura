@@ -205,6 +205,9 @@ class ReviewLauncherRepository(BaseRepository):
         return row
 
     PRESENCE_TABLE = "review_launcher_presence"
+    PRESENCE_FRESH_SECONDS = 120
+    """A launcher counts for the shallow-mirror gate while seen this recently (A5): four
+    ``GET /next`` waits (30 s) and two launcher heartbeats (60 s)."""
 
     async def record_presence(
         self, launcher: str, caps: Sequence[str], *, tenant_id: str = DEFAULT_TENANT_ID
@@ -212,28 +215,45 @@ class ReviewLauncherRepository(BaseRepository):
         """Upsert what ``launcher`` advertised on this ``GET /next`` poll (A5, migration 096)."""
         async with self._scoped(tenant_id) as conn:
             await conn.execute(
-                f"INSERT INTO {self.PRESENCE_TABLE} (tenant_id, launcher, caps, seen_at) "
+                f"INSERT INTO {self.PRESENCE_TABLE} (tenant_id, launcher, caps, last_seen_at) "
                 "VALUES ($1, $2, $3::text[], now()) ON CONFLICT (tenant_id, launcher) "
-                "DO UPDATE SET caps = EXCLUDED.caps, seen_at = EXCLUDED.seen_at",
+                "DO UPDATE SET caps = EXCLUDED.caps, last_seen_at = EXCLUDED.last_seen_at",
                 tenant_id,
                 launcher,
                 sorted(set(caps)),
             )
 
-    async def latest_launcher_caps(self, *, tenant_id: str = DEFAULT_TENANT_ID) -> list[str] | None:
-        """What the most recently polling launcher advertised, or None when none has polled.
+    async def touch_presence(self, launcher: str, *, tenant_id: str = DEFAULT_TENANT_ID) -> None:
+        """Refresh ``launcher``'s ``last_seen_at`` (a heartbeat: the launcher is busy, not gone)."""
+        async with self._scoped(tenant_id) as conn:
+            await conn.execute(
+                f"UPDATE {self.PRESENCE_TABLE} SET last_seen_at = now() "
+                "WHERE tenant_id = $1 AND launcher = $2",
+                tenant_id,
+                launcher,
+            )
 
-        Read from ``review_launcher_presence``, which every ``GET /next`` poll updates, so a
-        launcher redeploy or rollback shows here within one poll. A busy launcher (no free
-        slot, so no poll) keeps its last record.
+    async def latest_launcher_caps(
+        self, *, fresh_seconds: float | None = None, tenant_id: str = DEFAULT_TENANT_ID
+    ) -> list[str] | None:
+        """The capabilities of every launcher seen recently (their union), or None when none is.
+
+        None (no launcher polled or heartbeated within ``PRESENCE_FRESH_SECONDS``) means
+        unknown, and the caller ships the full mirror.
         """
+        window = float(self.PRESENCE_FRESH_SECONDS if fresh_seconds is None else fresh_seconds)
         async with self._scoped(tenant_id) as conn:
             record = await conn.fetchrow(
-                f"SELECT caps FROM {self.PRESENCE_TABLE} ORDER BY seen_at DESC LIMIT 1"
+                "SELECT count(*) AS launchers, "
+                "coalesce(array_agg(DISTINCT c ORDER BY c) FILTER (WHERE c IS NOT NULL), "
+                "'{}'::text[]) AS caps "
+                f"FROM {self.PRESENCE_TABLE} p LEFT JOIN LATERAL unnest(p.caps) AS c ON true "
+                "WHERE p.last_seen_at > now() - make_interval(secs => $1)",
+                window,
             )
-        if not record or record["caps"] is None:
+        if not record or not record["launchers"]:
             return None
-        return [str(c) for c in record["caps"]]
+        return [str(c) for c in record["caps"] or []]
 
     async def heartbeat(
         self,

@@ -113,9 +113,16 @@ async def heartbeat(
     actor: LauncherActor,
 ) -> dict[str, bool]:
     row_id, claim = _split(request_id)
-    row = await _repo(request).heartbeat(row_id, claim, lease_seconds=LEASE_SECONDS)
+    repo = _repo(request)
+    row = await repo.heartbeat(row_id, claim, lease_seconds=LEASE_SECONDS)
     if row is None:
         raise HTTPException(status_code=410, detail="claim is no longer held")
+    try:  # a busy launcher (no free slot, so no poll) stays fresh for the A5 gate
+        await repo.touch_presence(f"launcher:{actor.id}")
+    except Exception:
+        log.warning(
+            "reviews.launcher_presence_failed", launcher=f"launcher:{actor.id}", exc_info=True
+        )
     return {"cancel": bool(row.get("cancel_requested"))}
 
 

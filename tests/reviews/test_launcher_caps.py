@@ -78,35 +78,65 @@ async def test_an_old_launcher_claims_with_no_caps() -> None:
     "row, caps",
     [
         (None, None),
-        ({"caps": None}, None),
-        ({"caps": ["shallow-mirror"]}, ["shallow-mirror"]),
-        ({"caps": []}, []),
+        ({"launchers": 0, "caps": []}, None),
+        ({"launchers": 1, "caps": ["shallow-mirror"]}, ["shallow-mirror"]),
+        ({"launchers": 2, "caps": []}, []),
     ],
 )
-async def test_latest_launcher_caps_reads_the_last_poll(row, caps) -> None:
+async def test_latest_launcher_caps_reads_fresh_presence(row, caps) -> None:
     repo, conn = _repo(row)
     assert await repo.latest_launcher_caps() == caps
-    assert conn.calls[0][0] == (
-        "SELECT caps FROM review_launcher_presence ORDER BY seen_at DESC LIMIT 1"
-    )
+    sql, args = conn.calls[0]
+    assert "FROM review_launcher_presence p" in sql
+    assert "WHERE p.last_seen_at > now() - make_interval(secs => $1)" in sql
+    assert args == (120.0,)
 
 
-async def test_record_presence_upserts_one_row_per_launcher() -> None:
+async def test_record_and_touch_presence() -> None:
     repo, conn = _repo()
     executed: list[tuple[str, tuple[Any, ...]]] = []
 
     async def execute(sql: str, *args: Any) -> str:
         executed.append((" ".join(sql.split()), args))
-        return "INSERT 0 1"
+        return "OK"
 
     conn.execute = execute  # type: ignore[method-assign]
     await repo.record_presence("launcher:l1", ["shallow-mirror", "b", "shallow-mirror"])
-    [(sql, args)] = executed
-    assert sql.startswith(
-        "INSERT INTO review_launcher_presence (tenant_id, launcher, caps, seen_at)"
+    await repo.touch_presence("launcher:l1")
+    (ins, ins_args), (upd, upd_args) = executed
+    assert ins.startswith(
+        "INSERT INTO review_launcher_presence (tenant_id, launcher, caps, last_seen_at)"
     )
-    assert "ON CONFLICT (tenant_id, launcher) DO UPDATE SET caps = EXCLUDED.caps" in sql
-    assert args[1:] == ("launcher:l1", ["b", "shallow-mirror"])
+    assert "DO UPDATE SET caps = EXCLUDED.caps, last_seen_at = EXCLUDED.last_seen_at" in ins
+    assert ins_args[1:] == ("launcher:l1", ["b", "shallow-mirror"])
+    assert upd.startswith("UPDATE review_launcher_presence SET last_seen_at = now()")
+    assert upd_args[1:] == ("launcher:l1",)
+
+
+async def test_a_heartbeat_refreshes_presence_and_a_failed_refresh_still_answers() -> None:
+    touched: list[str] = []
+
+    class Repo:
+        def __init__(self, fail: bool) -> None:
+            self.fail = fail
+
+        async def heartbeat(self, row_id, claim, *, lease_seconds):
+            return {"cancel_requested": False}
+
+        async def touch_presence(self, launcher):
+            if self.fail:
+                raise RuntimeError("table missing")
+            touched.append(launcher)
+
+    for fail in (False, True):
+        request = SimpleNamespace(
+            app=SimpleNamespace(
+                state=SimpleNamespace(ctx=SimpleNamespace(review_launcher_repo=Repo(fail)))
+            )
+        )
+        rid = f"{uuid.uuid4()}.{uuid.uuid4()}"
+        assert await api.heartbeat(rid, request, SimpleNamespace(id="l3")) == {"cancel": False}
+    assert touched == ["launcher:l3"]
 
 
 async def test_next_passes_the_advertised_caps_to_the_claim() -> None:

@@ -722,7 +722,7 @@ class RemoteRunnerBridge(RunnerBridge):
         )
 
     async def _launcher_caps(self) -> list[str] | None:
-        """What the most recent claiming launcher advertised (A5), or None when unknown."""
+        """Capabilities of the launchers seen recently (A5), or None when none is (full mirror)."""
         reader = getattr(self.launcher_repo, "latest_launcher_caps", None)
         if not callable(reader):
             return None
