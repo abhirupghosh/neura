@@ -284,6 +284,10 @@ async def test_the_latest_reported_base_wins_whatever_the_delivery_order(db, rep
     assert await reviews.set_pr_base_ref(repo_name, 1, "main", at=t(20)) == 0
     assert await jobs.pr_base_ref(repo_name, 1) == "staging"
     assert await reviews.set_pr_base_ref(repo_name, 1, "release", at=None) == 0  # undated
+    # A tie goes to the write: an edit in the same second as the snapshot it changes.
+    assert await reviews.set_pr_base_ref(repo_name, 1, "release", at=t(30)) >= 1
+    assert await jobs.pr_base_ref(repo_name, 1) == "release"
+    assert await reviews.set_pr_base_ref(repo_name, 1, "staging", at=t(31)) >= 1
     await reviews.enqueue_queued_run(queued(H3, None, None))  # a row with no base yet
     assert await reviews.set_pr_base_ref(repo_name, 1, "staging", at=t(40), only_null=True) == 1
     assert await jobs.pr_base_ref(repo_name, 1) == "staging"

@@ -34,6 +34,7 @@ import tempfile
 import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -156,6 +157,8 @@ class BaseRefLookup:
     status: int | None = None
     """HTTP status of the pulls request (None when no request completed)."""
     error: str | None = None
+    updated_at: datetime | None = None
+    """``pull_request.updated_at`` of the answer: orders it against intake's records."""
 
     def record(self) -> dict[str, Any]:
         return {"base_ref_status": self.status, "base_ref_error": self.error}
@@ -176,10 +179,21 @@ async def fetch_base_ref(repo: str, pr_number: int, token: str) -> BaseRefLookup
         )
     if response.status_code != 200:
         return BaseRefLookup(None, response.status_code, "non_200")
-    ref = ((response.json() or {}).get("base") or {}).get("ref")
+    body = response.json() or {}
+    ref = (body.get("base") or {}).get("ref")
     if not isinstance(ref, str) or not ref:
         return BaseRefLookup(None, 200, "no_base_ref")
-    return BaseRefLookup(ref, 200)
+    return BaseRefLookup(ref, 200, updated_at=_github_time(body.get("updated_at")))
+
+
+def _github_time(value: Any) -> datetime | None:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
 
 
 @dataclass(frozen=True)

@@ -176,10 +176,15 @@ async def resolve_base_ref(ctx: Any, *, lookup_allowed: bool = True) -> tuple[st
         note["base_ref_backfill"] = "skipped:store_error"
     else:  # backfill: one lookup per PR whose rows predate migration 094
         try:
-            # Only NULL rows, stamped now: a retarget that intake records while this lookup
-            # runs keeps the newer value.
+            # Only NULL rows, stamped with GitHub's own updated_at (not the worker clock): a
+            # retarget that intake records while this lookup runs keeps the newer value.
             rows = await ctx.review_repo.set_pr_base_ref(
-                repo, pr, found.ref, at=ctx.now, only_null=True, tenant_id=ctx.tenant_id
+                repo,
+                pr,
+                found.ref,
+                at=found.updated_at or ctx.now,
+                only_null=True,
+                tenant_id=ctx.tenant_id,
             )
         except Exception as exc:
             log.warning("reviews.staging_base_ref_backfill_failed", repo=repo, pr=pr, exc_info=True)
@@ -218,20 +223,24 @@ async def plan_review(ctx: Any, settings: StagingSettings | None = None) -> Plan
     job = ctx.job
     repo, pr = job["repo"], job["pr_number"]
     enabled = review_policy.enabled()
+    own = (job.get("result") or {}).get(POLICY_RESULT_KEY)
+    history = None
+    if enabled:
+        history = await jobs.ensemble_history(
+            repo, pr, exclude_job=_job_id(ctx), tenant_id=ctx.tenant_id
+        )
+        if history["ensembles"] and not own:
+            # Whatever the base is now (a retarget, a failed lookup): the ensemble's CLI
+            # session continues, as replies do (reply_pin).
+            pin = review_policy.reviewer_pin(review_policy.default_policy())
+            return Plan(pin=pin, note={"staging": "pinned_after_ensemble"})
     base_ref, note = await resolve_base_ref(ctx, lookup_allowed=enabled)
     if base_ref is None:
         return Plan(note=note) if enabled else Plan()
     if not review_policy.is_policy_base(base_ref):
         return Plan()  # not a policy base: today's review, nothing to record
-    if not enabled:
+    if not enabled or history is None:
         return _skip(repo, pr, "disabled", note)
-    history = await jobs.ensemble_history(
-        repo, pr, exclude_job=_job_id(ctx), tenant_id=ctx.tenant_id
-    )
-    own = (job.get("result") or {}).get(POLICY_RESULT_KEY)
-    if history["ensembles"] and not own:
-        pin = review_policy.reviewer_pin(review_policy.default_policy())
-        return Plan(pin=pin, note={**note, "staging": "pinned_after_ensemble"})
     if history["reviewed"] and not own:
         return _skip(repo, pr, "not_first_review", note, reviewed=history["reviewed"])
     policy = review_policy.policy_for_base_ref(base_ref)

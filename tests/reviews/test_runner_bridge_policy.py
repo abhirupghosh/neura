@@ -196,9 +196,16 @@ async def test_pr_base_ref_uses_the_pull_request_token_and_reports_failures() ->
 @respx.mock
 async def test_fetch_base_ref_reads_the_pull_request_and_keeps_the_status() -> None:
     route = respx.get("https://api.github.com/repos/o/r/pulls/7").mock(
-        return_value=httpx.Response(200, json={"base": {"ref": "staging", "sha": "x"}})
+        return_value=httpx.Response(
+            200,
+            json={"base": {"ref": "staging", "sha": "x"}, "updated_at": "2026-11-15T10:30:00Z"},
+        )
     )
-    assert await rb.fetch_base_ref("o/r", 7, "tok") == rb.BaseRefLookup("staging", 200)
+    found = await rb.fetch_base_ref("o/r", 7, "tok")
+    assert (found.ref, found.status) == ("staging", 200)
+    assert found.updated_at is not None and found.updated_at.isoformat().startswith(
+        "2026-11-15T10:30"
+    )
     assert route.calls[0].request.headers["Authorization"] == "Bearer tok"
     respx.get("https://api.github.com/repos/o/r/pulls/9").mock(
         return_value=httpx.Response(200, json={"base": {}})

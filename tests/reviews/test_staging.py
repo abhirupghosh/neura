@@ -733,11 +733,7 @@ async def test_every_staging_skip_is_logged_and_noted(monkeypatch, setup, reason
         plan = await staging.plan_review(_ctx(jobs, job, runner))
     assert plan.policy is None and plan.note["staging"] == reason
     assert plan.record()["staging"] == reason and plan.note["base_ref"] == "staging"
-    assert any(
-        e["event"] in ("reviews.staging_skipped", "reviews.staging_budget_spent")
-        and e.get("reason", reason) == reason
-        for e in logs
-    )
+    assert any(e["event"] == "reviews.staging_skipped" and e["reason"] == reason for e in logs)
     assert runner.base_lookups == 0  # the base came from intake
 
 
@@ -807,3 +803,40 @@ async def test_no_installation_means_no_lookup_and_a_note() -> None:
     plan = await staging.plan_review(ctx)
     assert plan.note == {"staging": "base_ref_unknown", "base_ref_error": "no_lookup"}
     assert runner.base_lookups == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("base", ["main", None])
+async def test_a_pr_that_had_its_ensemble_keeps_the_pin_whatever_its_base_now(base) -> None:
+    jobs, runner = FakeJobsRepo(), Runner(base_ref=None)  # and GitHub cannot say
+    first = await _queue(jobs, "run-1", "a" * 40, base_ref="staging")
+    first.update(status="succeeded", result={"review_policy": "e3-staging-v1", "run_id": "x"})
+    await jobs.set_pr_base_ref(REPO, 1, base) if base else None  # retargeted, or unknown
+    if base is None:
+        for run in jobs.runs.values():
+            run["base_ref"] = None
+    later = await _queue(jobs, "run-2", "c" * 40, mode="incremental", trigger="synchronize")
+    later["status"] = "running"
+    plan = await staging.plan_review(_ctx(jobs, later, runner))
+    assert plan.policy is None and plan.pin is not None and plan.pin.agent == "codex"
+    assert plan.note == {"staging": "pinned_after_ensemble"}
+    assert runner.base_lookups == 0
+
+
+@pytest.mark.asyncio
+async def test_a_store_error_and_a_failed_lookup_are_both_noted() -> None:
+    jobs, runner = FakeJobsRepo(), Runner(base_ref=None)  # the lookup answers 403
+
+    async def no_column(*args, **kwargs):
+        raise RuntimeError("no column")
+
+    jobs.pr_base_ref = no_column
+    job = await _queue(jobs, "run-1", "a" * 40)
+    job["status"] = "claimed"
+    plan = await staging.plan_review(_ctx(jobs, job, runner))
+    assert plan.note == {
+        "staging": "base_ref_unknown",
+        "base_ref_status": 403,
+        "base_ref_error": "non_200",
+        "base_ref_store_error": "RuntimeError",
+    }

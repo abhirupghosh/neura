@@ -216,13 +216,21 @@ async def test_a_staging_pr_opened_by_webhook_gets_the_ensemble(monkeypatch) -> 
 async def test_a_pr_from_before_the_column_is_looked_up_once_with_a_pull_request_token(
     monkeypatch,
 ) -> None:
-    github = FakeGitHub(prs={(REPO, 7): {"number": 7, "base": {"ref": "staging"}}})
+    github = FakeGitHub(
+        prs={
+            (REPO, 7): {
+                "number": 7,
+                "base": {"ref": "staging"},
+                "updated_at": "2026-11-15T09:00:00Z",
+            }
+        }
+    )
     jobs, repo, bridge, poster, worker = _world()
     with respx.mock(assert_all_called=False) as router:
         github.install(router, monkeypatch)
         await _intake(repo, jobs, pr_event())
         for run in jobs.runs.values():
-            run["base_ref"] = None  # a row written before migration 094
+            run["base_ref"], run["base_ref_at"] = None, None  # written before migration 094
         result = await worker.poll_once()
     assert result.status == "succeeded"
     assert bridge.prepared[0]["policy"].id == "e3-staging-v1"
@@ -231,6 +239,8 @@ async def test_a_pr_from_before_the_column_is_looked_up_once_with_a_pull_request
     assert granted == {"pull_requests": "read", "metadata": "read"}
     assert jobs.jobs[0]["result"]["base_ref_source"] == "github"
     assert all(r["base_ref"] == "staging" for r in jobs.runs.values())  # backfilled
+    stamps = {r["base_ref_at"] for r in jobs.runs.values()}
+    assert stamps == {datetime(2026, 11, 15, 9, 0, tzinfo=UTC)}  # GitHub's time, not ours
 
 
 @pytest.mark.asyncio
