@@ -496,10 +496,11 @@ async def _scope_request(
 ) -> rebase.ScopeRequest | None:
     """The previous review to rescope against (owner decision 3), or None for today's review.
 
-    Only incremental reviews and retarget jobs; never an ensemble (first review) or a follow-up
-    that combines held runs (the staging rollout owns those).
+    Incremental reviews and retarget jobs, ensemble policies included (every pass pack is
+    narrowed the same way); never a follow-up that combines held runs (the staging rollout owns
+    those), and never an explicit ``@platform review`` command, which reviews what was asked.
     """
-    if not rebase.enabled() or policy is not None or held:
+    if not rebase.enabled() or held or str(ctx.job.get("dedupe_key", "")).endswith(":command"):
         return None
     if mode != "incremental" and not retarget:
         return None

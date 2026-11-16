@@ -55,6 +55,12 @@ POLICY_PACKER_TIMEOUT_S = 1800
 SANDBOX_LABEL = "neura-review"
 
 
+def _rescope_failed() -> Any:
+    from neura.reviews.rebase import ScopeDecision
+
+    return ScopeDecision(applies=False, reason="rescope_failed")
+
+
 def _default_stack_resolver() -> Any:
     from neura.reviews.stack_policy import default_resolver
 
@@ -485,7 +491,15 @@ class RunnerBridge:
             if scope is not None:
                 from neura.reviews.rebase import decide_scope
 
-                decision = decide_scope(mirror, scope, base_sha, head_sha)
+                try:
+                    decision = decide_scope(mirror, scope, base_sha, head_sha)
+                except Exception:
+                    # Rescoping only narrows a review: on any failure the review runs unscoped
+                    # (a retarget job then ends skipped, retarget_rescope_failed).
+                    log.warning(
+                        "reviews.rescope_failed", job_id=job_id, step="decide_scope", exc_info=True
+                    )
+                    decision = _rescope_failed()
                 if decision.skip is not None:
                     log.info("reviews.rescope_skip", job_id=job_id, reason=decision.skip)
                     return PreparedReview(
@@ -524,7 +538,14 @@ class RunnerBridge:
             if decision is not None and decision.applies:
                 from neura.reviews.rebase import NO_OWN_CHANGE, restrict_pack
 
-                if restrict_pack(pack_dir, decision.files, decision.reason) == 0:
+                try:
+                    kept = restrict_pack(pack_dir, decision.files, decision.reason)
+                except Exception:
+                    log.warning(
+                        "reviews.rescope_failed", job_id=job_id, step="restrict_pack", exc_info=True
+                    )
+                    decision, kept = _rescope_failed(), None
+                if kept == 0:
                     log.info("reviews.rescope_pack_empty", job_id=job_id)
                     return PreparedReview(
                         job=None,

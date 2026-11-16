@@ -17,6 +17,11 @@ the child must look at:
   new base holds. Squash, merge-commit and rebase merges of the parent all satisfy that, so a
   retarget or rebase that only brings the parent in reviews nothing.
 * **No review.** When no file is left the job ends ``skipped`` / ``no_own_change``.
+* **The pack.** Every manifest of the pack (an ensemble policy's pass packs included) lists only
+  those files. The "Review scope" note in front of the pack text is behind
+  ``REVIEW_RESCOPE_NOTE`` (default off): it is unmeasured prompt text, to be measured as a
+  neura-review ``-draft`` prompt in a HILLCLIMB cycle first. Any failure while rescoping
+  falls back to the unscoped review (``reviews.rescope_failed``).
 * **Already reviewed code.** :func:`filter_findings` drops findings of the scoped review that
   sit outside the scoped files, or on lines that were already at the previous head outside the
   child's previous diff (base or merged-parent code). They are never raised again.
@@ -56,9 +61,18 @@ log = structlog.get_logger(__name__)
 RETARGET_SUFFIX = ":retarget"
 """``review_jobs.dedupe_key`` suffix of the review job a base change enqueues."""
 NO_OWN_CHANGE = "no_own_change"
-NOOP_SKIPS = frozenset({NO_OWN_CHANGE})
-"""Skips after which the earlier review still holds. Others (no previous review, a previous
-state that cannot be read) leave the PR's status reaction as the failure path sets it."""
+NOOP_SKIPS = frozenset(
+    {
+        NO_OWN_CHANGE,
+        "retarget_previous_state_unavailable",
+        "retarget_no_merge_base",
+        "retarget_rescope_failed",
+        "retarget_undecided",
+    }
+)
+"""Skips after which the PR's earlier review still holds: a retarget job reaches these only
+after it found a completed review to compare with. Without one (``retarget_no_previous_review``,
+or a base it could not read) the status reaction is left to the failure path."""
 MAX_SCOPE_LISTED = 200
 _OFF = frozenset({"off", "0", "false", "no", "disabled"})
 _HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
@@ -338,21 +352,65 @@ def scope_markdown(pack_md: str, files: Sequence[str], reason: str) -> str:
     return "\n".join(lines) + "\n\n" + pack_md
 
 
-def restrict_pack(pack_dir: Path, files: Sequence[str], reason: str) -> int:
-    """Limit the pack's manifest to ``files`` and put the scope in front; returns files kept."""
-    manifest_path = pack_dir / PACK_MANIFEST
-    md_path = pack_dir / PACK_MD
-    manifest = json.loads(manifest_path.read_text("utf-8"))
+def scope_note_enabled(env: Mapping[str, str] | None = None) -> bool:
+    """``REVIEW_RESCOPE_NOTE`` (default **off**): put the "Review scope" section in front of the
+    pack text. It is new prompt text whose effect on accuracy is unmeasured; a neura-review
+    ``-draft`` prompt and a HILLCLIMB cycle are to measure it before it is turned on. The manifest
+    narrowing (what the reviewer must cover) is live either way."""
+    env = os.environ if env is None else env
+    return env.get("REVIEW_RESCOPE_NOTE", "off").strip().lower() not in _OFF
+
+
+ENSEMBLE_DIR = "ensemble"
+"""neura-review writes an ensemble policy's pass packs under ``<pack>/ensemble/<i>/``."""
+
+
+def _pack_dirs(pack_dir: Path) -> list[Path]:
+    """The main pack and, for an ensemble policy, every pass pack."""
+    dirs = [pack_dir]
+    passes = pack_dir / ENSEMBLE_DIR
+    if passes.is_dir():
+        dirs += sorted(
+            (d for d in passes.iterdir() if (d / PACK_MANIFEST).is_file()),
+            key=lambda d: (len(d.name), d.name),
+        )
+    return dirs
+
+
+def restrict_pack(
+    pack_dir: Path, files: Sequence[str], reason: str, *, note: bool | None = None
+) -> int:
+    """Limit every manifest of the pack (main and ensemble passes) to ``files``.
+
+    Returns the files the main manifest keeps. Everything is built in memory first and written
+    only when every manifest parsed, so a failure leaves the pack as the packer wrote it. The
+    scope note goes in front of each pack's markdown only when :func:`scope_note_enabled`.
+    """
+    note = scope_note_enabled() if note is None else note
     keep = set(files)
-    entries = [
-        f for f in manifest.get("files") or [] if isinstance(f, Mapping) and f.get("path") in keep
-    ]
-    manifest["files"] = entries
-    manifest["rescope"] = {"reason": reason, "files": list(files)}
-    kept = [str(f["path"]) for f in entries]
-    manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True), "utf-8")
-    md_path.write_text(scope_markdown(md_path.read_text("utf-8"), kept, reason), "utf-8")
-    return len(kept)
+    writes: list[tuple[Path, str]] = []
+    kept_main: list[str] | None = None
+    for d in _pack_dirs(pack_dir):
+        manifest = json.loads((d / PACK_MANIFEST).read_text("utf-8"))
+        if not isinstance(manifest, dict):
+            raise ValueError(f"{d / PACK_MANIFEST} is not a JSON object")
+        entries = [
+            f
+            for f in manifest.get("files") or []
+            if isinstance(f, Mapping) and f.get("path") in keep
+        ]
+        kept = [str(f["path"]) for f in entries]
+        manifest["files"] = entries
+        manifest["rescope"] = {"reason": reason, "files": list(files), "note": note}
+        writes.append((d / PACK_MANIFEST, json.dumps(manifest, indent=2, sort_keys=True)))
+        if note:
+            md = (d / PACK_MD).read_text("utf-8")
+            writes.append((d / PACK_MD, scope_markdown(md, kept, reason)))
+        if kept_main is None:
+            kept_main = kept
+    for path, text in writes:
+        path.write_text(text, "utf-8")
+    return len(kept_main or [])
 
 
 # ----------------------------------------------------------------- findings

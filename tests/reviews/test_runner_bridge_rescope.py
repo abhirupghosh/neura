@@ -98,7 +98,8 @@ async def test_a_scoped_pack_lists_only_the_changed_files(bridge, stack) -> None
         assert prepared.skip is None and prepared.scope.files == ("b.py",)
         manifest = json.loads((prepared.job.pack_dir / "context-pack.manifest.json").read_text())
         assert manifest["files"] == [{"path": "b.py"}]
-        assert (prepared.job.pack_dir / "context-pack.md").read_text().startswith("## 0. Review")
+        # The scope note is off by default (REVIEW_RESCOPE_NOTE): the text is the packer's.
+        assert (prepared.job.pack_dir / "context-pack.md").read_text() == "# pack\n"
     finally:
         prepared.cleanup()
 
@@ -128,5 +129,94 @@ async def test_a_linear_push_packs_the_whole_pr_as_today(bridge, stack) -> None:
         assert prepared.skip is None and not prepared.scope.applies
         manifest = json.loads((prepared.job.pack_dir / "context-pack.manifest.json").read_text())
         assert "rescope" not in manifest
+    finally:
+        prepared.cleanup()
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        subprocess.TimeoutExpired(["git", "diff"], 180),
+        subprocess.CalledProcessError(128, ["git", "ls-tree"]),
+        RuntimeError("boom"),
+    ],
+)
+async def test_a_failing_scope_decision_falls_back_to_the_unscoped_review(
+    bridge, stack, monkeypatch, error
+) -> None:
+    from neura.reviews import rebase as rebase_mod
+
+    def boom(*a, **kw):
+        raise error
+
+    monkeypatch.setattr(rebase_mod, "decide_scope", boom)
+    new_base = stack.squash_parent()
+    head = stack.rebase_child_onto(new_base)
+    bridge.manifest_files.extend(["a.py", "b.py"])
+    prepared = await _prepare(
+        bridge, new_base, head, rebase.ScopeRequest(stack.parent, stack.child)
+    )
+    try:
+        assert prepared.skip is None and prepared.job is not None
+        assert (prepared.scope.applies, prepared.scope.reason) == (False, "rescope_failed")
+        manifest = json.loads((prepared.job.pack_dir / "context-pack.manifest.json").read_text())
+        assert len(manifest["files"]) == 2 and "rescope" not in manifest
+    finally:
+        prepared.cleanup()
+
+
+async def test_a_failing_pack_narrowing_leaves_the_pack_whole(bridge, stack, monkeypatch) -> None:
+    from neura.reviews import rebase as rebase_mod
+
+    def boom(*a, **kw):
+        raise ValueError("bad manifest")
+
+    monkeypatch.setattr(rebase_mod, "restrict_pack", boom)
+    new_base = stack.squash_parent()
+    stack.rebase_child_onto(new_base)
+    head = commit(stack.repo, "fix", b__py=edit(stack.child_lines, 20, "b more"))
+    bridge.manifest_files.extend(["a.py", "b.py"])
+    prepared = await _prepare(
+        bridge, new_base, head, rebase.ScopeRequest(stack.parent, stack.child)
+    )
+    try:
+        assert prepared.skip is None and prepared.scope.reason == "rescope_failed"
+        manifest = json.loads((prepared.job.pack_dir / "context-pack.manifest.json").read_text())
+        assert len(manifest["files"]) == 2
+    finally:
+        prepared.cleanup()
+
+
+async def test_an_ensemble_pack_has_every_pass_narrowed(bridge, stack, monkeypatch) -> None:
+    """A stacked staging child rebased under an ensemble policy: all pass packs are scoped."""
+    real = rb.subprocess.run
+
+    def with_passes(argv, *a, **kw):
+        out = real(argv, *a, **kw)
+        if "neura_review.packer" in argv:
+            root = Path(argv[argv.index("--out") + 1])
+            for i in range(2):
+                d = root / "ensemble" / str(i)
+                d.mkdir(parents=True, exist_ok=True)
+                (d / "context-pack.md").write_text("# pass\n")
+                (d / "context-pack.manifest.json").write_text(
+                    json.dumps({"files": [{"path": "a.py"}, {"path": "b.py"}]})
+                )
+        return out
+
+    monkeypatch.setattr(rb.subprocess, "run", with_passes)
+    new_base = stack.squash_parent()
+    stack.rebase_child_onto(new_base)
+    head = commit(stack.repo, "fix", b__py=edit(stack.child_lines, 20, "b more"))
+    bridge.manifest_files.extend(["a.py", "b.py"])
+    prepared = await _prepare(
+        bridge, new_base, head, rebase.ScopeRequest(stack.parent, stack.child)
+    )
+    try:
+        for i in range(2):
+            d = prepared.job.pack_dir / "ensemble" / str(i)
+            assert json.loads((d / "context-pack.manifest.json").read_text())["files"] == [
+                {"path": "b.py"}
+            ]
     finally:
         prepared.cleanup()

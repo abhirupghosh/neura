@@ -451,6 +451,7 @@ async def test_the_review_job_posts_parent_layer_findings_on_the_parent(stack: S
 
         async def publish_stacked(self, run_id):
             self.stacked.append(run_id)
+            return SimpleNamespace(posted=True, reason=None)
 
     runner = Runner(stack.repo, doc)
     runner.stack_resolver = StackResolver(stack)
@@ -537,3 +538,80 @@ async def test_a_retarget_job_without_a_fresh_base_runs_nothing(stack: Stack) ->
     result = await handle_review(ctx)
     assert (result.status, result.reason) == ("skipped", "retarget_base_unknown")
     assert runner.prepared == []
+
+
+async def test_an_explicit_review_command_is_never_rescoped(stack: Stack) -> None:
+    """After '@platform review' the bot replied 'Queued': it must review, not skip."""
+    new_base = stack.squash_parent()
+    head = stack.rebase_child_onto(new_base)
+    doc = review_doc(run_id="run-cmd", head_sha=head, number=7, findings=[])
+    runner = Runner(stack.repo, doc)
+    ctx, _, _ = await _context(
+        stack, head=head, base=new_base, runner=runner, reviews=Reviews(_previous(stack))
+    )
+    ctx = replace(ctx, job={**ctx.job, "dedupe_key": ctx.job["dedupe_key"] + ":command"})
+    result = await handle_review(ctx)
+    assert result.status == "succeeded" and runner.ran == 1
+    assert "scope" not in runner.prepared[0]
+
+
+async def test_an_ensemble_review_of_a_rebased_stacked_child_is_rescoped(
+    stack: Stack, monkeypatch
+) -> None:
+    """A staging-bound stacked child under the ensemble gets the same file restriction."""
+    from neura.reviews import staging
+
+    policy = SimpleNamespace(
+        id="e3-staging-v1", name="e3-staging", job_caps=lambda: {"time_s": 3600}
+    )
+
+    async def ensemble(ctx, settings=None):
+        return staging.Plan(policy=policy, note={"staging": "ensemble"})
+
+    monkeypatch.setattr(staging, "plan_review", ensemble)
+    new_base = stack.squash_parent()
+    stack.rebase_child_onto(new_base)
+    head = commit(stack.repo, "fix", b__py=edit(stack.child_lines, 20, "b more"))
+    doc = review_doc(run_id="run-ens", head_sha=head, number=7, findings=[])
+    runner = Runner(stack.repo, doc)
+    ctx, _, _ = await _context(
+        stack, head=head, base=new_base, runner=runner, reviews=Reviews(_previous(stack))
+    )
+    await handle_review(ctx)
+    kw = runner.prepared[0]
+    assert kw["policy"] is policy and kw["scope"] == rebase.ScopeRequest(stack.parent, stack.child)
+
+
+async def test_a_retarget_whose_rescope_failed_ends_skipped_and_keeps_the_reaction(
+    stack: Stack,
+) -> None:
+    class Failing(Runner):
+        async def prepare_review(self, **kw):
+            prepared = await super().prepare_review(**kw)
+            prepared.scope = rebase.ScopeDecision(applies=False, reason="rescope_failed")
+            prepared.skip = None
+            return prepared
+
+    class Reacting(Poster):
+        def __init__(self) -> None:
+            super().__init__()
+            self.reactions: list[str] = []
+
+        async def set_review_reaction(self, repo, pr, state, *, head_sha=None):
+            self.reactions.append(state)
+
+    new_base = stack.squash_parent()
+    runner = Failing(stack.repo)
+    ctx, _, _ = await _context(
+        stack,
+        head=stack.child,
+        base=new_base,
+        runner=runner,
+        reviews=Reviews(_previous(stack)),
+        retarget=True,
+    )
+    poster = Reacting()
+    ctx = replace(ctx, poster=poster)
+    result = await handle_review(ctx)
+    assert (result.status, result.reason) == ("skipped", "retarget_rescope_failed")
+    assert runner.ran == 0 and poster.reactions[-1] == "completed"

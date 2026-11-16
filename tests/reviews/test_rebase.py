@@ -189,18 +189,57 @@ def test_reanchor_rows_is_a_no_op_for_the_same_head(stack: Stack) -> None:
 # ----------------------------------------------------------------- pack and parsing
 
 
-def test_restrict_pack_keeps_only_scoped_files_and_puts_the_scope_first(tmp_path: Path) -> None:
-    (tmp_path / rb.PACK_MANIFEST).write_text(
-        json.dumps({"files": [{"path": "a.py"}, {"path": "b.py"}], "diff": {"head": "x"}})
+def _pack(root: Path, files=("a.py", "b.py")) -> None:
+    root.mkdir(parents=True, exist_ok=True)
+    (root / rb.PACK_MANIFEST).write_text(
+        json.dumps({"files": [{"path": p} for p in files], "diff": {"head": "x"}})
     )
-    (tmp_path / rb.PACK_MD).write_text("# Context pack\n")
+    (root / rb.PACK_MD).write_text("# Context pack\n")
+
+
+def test_restrict_pack_narrows_the_manifest_and_leaves_the_text_by_default(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.delenv("REVIEW_RESCOPE_NOTE", raising=False)
+    _pack(tmp_path)
     assert rb.restrict_pack(tmp_path, ["b.py", "gone.py"], "rebased") == 1
     manifest = json.loads((tmp_path / rb.PACK_MANIFEST).read_text())
     assert manifest["files"] == [{"path": "b.py"}]
-    assert manifest["rescope"] == {"reason": "rebased", "files": ["b.py", "gone.py"]}
+    assert manifest["rescope"] == {"reason": "rebased", "files": ["b.py", "gone.py"], "note": False}
+    assert (tmp_path / rb.PACK_MD).read_text() == "# Context pack\n"  # unmeasured text off
+
+
+def test_the_scope_note_is_behind_a_flag(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("REVIEW_RESCOPE_NOTE", "on")
+    _pack(tmp_path)
+    rb.restrict_pack(tmp_path, ["b.py"], "rebased")
     md = (tmp_path / rb.PACK_MD).read_text()
     assert md.startswith("## 0. Review scope") and "| 1 | `b.py` |" in md
     assert md.rstrip().endswith("# Context pack")
+
+
+def test_every_ensemble_pass_pack_is_narrowed(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.delenv("REVIEW_RESCOPE_NOTE", raising=False)
+    _pack(tmp_path)
+    for i in range(3):
+        _pack(tmp_path / "ensemble" / str(i))
+    assert rb.restrict_pack(tmp_path, ["b.py"], "retarget") == 1
+    for d in [tmp_path, *(tmp_path / "ensemble" / str(i) for i in range(3))]:
+        assert json.loads((d / rb.PACK_MANIFEST).read_text())["files"] == [{"path": "b.py"}]
+
+
+def test_a_broken_pass_manifest_leaves_every_pack_untouched(tmp_path: Path) -> None:
+    _pack(tmp_path)
+    _pack(tmp_path / "ensemble" / "0")
+    (tmp_path / "ensemble" / "1").mkdir(parents=True)
+    (tmp_path / "ensemble" / "1" / rb.PACK_MANIFEST).write_text("{not json")
+    before = (tmp_path / rb.PACK_MANIFEST).read_text()
+    with pytest.raises(json.JSONDecodeError):
+        rb.restrict_pack(tmp_path, ["b.py"], "rebased")
+    assert (tmp_path / rb.PACK_MANIFEST).read_text() == before
+    assert (
+        len(json.loads((tmp_path / "ensemble" / "0" / rb.PACK_MANIFEST).read_text())["files"]) == 2
+    )
 
 
 def test_parse_patches_ignores_positions_and_context() -> None:
@@ -253,6 +292,8 @@ def test_a_changed_path_with_a_space_is_kept_in_scope(stack) -> None:
 def test_noop_skips_keep_the_pr_reviewed() -> None:
     assert rb.is_noop_skip("skipped", rb.NO_OWN_CHANGE)
     assert not rb.is_noop_skip("skipped", "retarget_no_previous_review")
-    assert not rb.is_noop_skip("skipped", "retarget_previous_state_unavailable")
+    assert rb.is_noop_skip("skipped", "retarget_previous_state_unavailable")
+    assert rb.is_noop_skip("skipped", "retarget_rescope_failed")
+    assert not rb.is_noop_skip("skipped", "retarget_base_unknown")
     assert not rb.is_noop_skip("skipped", "already_reviewed")
     assert not rb.is_noop_skip("failed", rb.NO_OWN_CHANGE)
