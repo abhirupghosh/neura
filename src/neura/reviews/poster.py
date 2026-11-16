@@ -217,9 +217,6 @@ class ReviewPoster:
         summary_only = set(skip_inline)
         for post in rendered.inline:
             row = findings.get(post.fingerprint)
-            if post.fingerprint in summary_only:
-                result.inline_skipped += 1  # carried forward: in the summary, never re-posted
-                continue
             if post.fingerprint in existing or (row and row.get("github_comment_id")):
                 result.inline_skipped += 1
                 if row and not row.get("github_comment_id") and post.fingerprint in existing:
@@ -231,6 +228,9 @@ class ReviewPoster:
                         thread_id=None,
                         run_id=str(run_id),
                     )
+                continue
+            if post.fingerprint in summary_only:
+                result.inline_skipped += 1  # carried forward: in the summary, never posted again
                 continue
             to_post.append(post)
 

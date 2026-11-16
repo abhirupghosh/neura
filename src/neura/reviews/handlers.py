@@ -639,7 +639,7 @@ MAX_ANCHOR_HEADS = 10
 
 
 def _open_rows(ctx: JobContext) -> list[dict[str, Any]]:
-    return [f for f in ctx.findings if f.get("status") in ("open", "disputed", "defended")]
+    return [f for f in ctx.findings if f.get("status") in rebase.OPEN_STATUSES]
 
 
 def _anchor_heads(ctx: JobContext, prev_head: str) -> list[str]:

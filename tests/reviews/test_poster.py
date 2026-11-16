@@ -295,3 +295,13 @@ async def test_carried_findings_are_never_posted_inline_again():
     result = await poster.publish_review(RUN_ID, skip_inline=fps[:1])
     assert result.inline_posted == 1 and result.inline_skipped == 1
     assert gh.issue_comments  # the summary still lists every finding
+
+
+async def test_a_carried_finding_already_on_github_still_links_its_row():
+    store, gh, poster = make()
+    await poster.publish_review(RUN_ID)
+    fp, row = next(iter((f["fingerprint"], f) for f in store.findings.values()))
+    row["github_comment_id"] = None  # the link was lost; the comment is on GitHub
+    result = await poster.publish_review(RUN_ID, skip_inline=[fp])
+    assert result.inline_posted == 0
+    assert row["github_comment_id"]  # linked through the existing marker, not skipped first
