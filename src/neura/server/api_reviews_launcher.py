@@ -78,7 +78,7 @@ async def next_request(
     launcher = f"launcher:{actor.id}"
     try:
         await repo.record_presence(launcher, advertised)
-    except Exception:  # the gate then falls back to the full mirror; claiming must go on
+    except Exception:  # the gate keeps the previous record (none: full mirror); claim anyway
         log.warning("reviews.launcher_presence_failed", launcher=launcher, exc_info=True)
     deadline = asyncio.get_running_loop().time() + wait
     while True:
