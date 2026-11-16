@@ -5,7 +5,6 @@ Recorded SQL and a fake repository only; the live behaviour needs ``REVIEW_TEST_
 
 from __future__ import annotations
 
-import json
 import uuid
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
@@ -80,23 +79,46 @@ async def test_an_old_launcher_claims_with_no_caps() -> None:
     [
         (None, None),
         ({"caps": None}, None),
-        ({"caps": json.dumps(["shallow-mirror"])}, ["shallow-mirror"]),
         ({"caps": ["shallow-mirror"]}, ["shallow-mirror"]),
-        ({"caps": json.dumps([])}, []),
-        ({"caps": json.dumps("odd")}, None),
+        ({"caps": []}, []),
     ],
 )
-async def test_latest_launcher_caps(row, caps) -> None:
+async def test_latest_launcher_caps_reads_the_last_poll(row, caps) -> None:
     repo, conn = _repo(row)
     assert await repo.latest_launcher_caps() == caps
-    assert "WHERE claimed_by IS NOT NULL ORDER BY updated_at DESC LIMIT 1" in conn.calls[0][0]
+    assert conn.calls[0][0] == (
+        "SELECT caps FROM review_launcher_presence ORDER BY seen_at DESC LIMIT 1"
+    )
+
+
+async def test_record_presence_upserts_one_row_per_launcher() -> None:
+    repo, conn = _repo()
+    executed: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def execute(sql: str, *args: Any) -> str:
+        executed.append((" ".join(sql.split()), args))
+        return "INSERT 0 1"
+
+    conn.execute = execute  # type: ignore[method-assign]
+    await repo.record_presence("launcher:l1", ["shallow-mirror", "b", "shallow-mirror"])
+    [(sql, args)] = executed
+    assert sql.startswith(
+        "INSERT INTO review_launcher_presence (tenant_id, launcher, caps, seen_at)"
+    )
+    assert "ON CONFLICT (tenant_id, launcher) DO UPDATE SET caps = EXCLUDED.caps" in sql
+    assert args[1:] == ("launcher:l1", ["b", "shallow-mirror"])
 
 
 async def test_next_passes_the_advertised_caps_to_the_claim() -> None:
     rid, token = str(uuid.uuid4()), str(uuid.uuid4())
     seen: list[Any] = []
 
+    presence: list[tuple[str, list[str]]] = []
+
     class Repo:
+        async def record_presence(self, launcher, caps):
+            presence.append((launcher, caps))
+
         async def requeue_expired(self):
             return 0
 
@@ -121,3 +143,35 @@ async def test_next_passes_the_advertised_caps_to_the_claim() -> None:
     assert seen == [["shallow-mirror"]] and out["request_id"] == f"{rid}.{token}"
     await api.next_request(request, SimpleNamespace(id="l1"), wait=0, caps="")
     assert seen[-1] == []
+    assert presence == [("launcher:l1", ["shallow-mirror"]), ("launcher:l1", [])]
+
+
+async def test_an_idle_poll_still_records_presence_and_a_failed_record_still_claims() -> None:
+    presence: list[Any] = []
+    claims: list[Any] = []
+
+    class Repo:
+        def __init__(self, fail: bool) -> None:
+            self.fail = fail
+
+        async def record_presence(self, launcher, caps):
+            if self.fail:
+                raise RuntimeError("table missing")
+            presence.append((launcher, caps))
+
+        async def requeue_expired(self):
+            return 0
+
+        async def claim(self, launcher, *, lease_seconds, caps):
+            claims.append(caps)
+            return None
+
+    for fail in (False, True):
+        request = SimpleNamespace(
+            app=SimpleNamespace(
+                state=SimpleNamespace(ctx=SimpleNamespace(review_launcher_repo=Repo(fail)))
+            )
+        )
+        out = await api.next_request(request, SimpleNamespace(id="l2"), wait=0, caps="")
+        assert out.status_code == 204
+    assert presence == [("launcher:l2", [])] and claims == [[], []]

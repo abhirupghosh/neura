@@ -17,15 +17,15 @@ which is exactly the behaviour before this module.
 Per-repository switch: ``REVIEW_TRIM_MIRROR_REPOS``, a comma-separated list of ``owner/name``
 (case-insensitive). Unset means neura-frontend only; an empty value turns trimming off.
 
-Capability gate (A5): a shallow mirror goes only to a launcher that builds a whole bundle from one
-(``build_replay_bundle`` fetching with ``--update-shallow``). Such a launcher sends
-``caps=shallow-mirror`` on ``GET /next``; every claim records the advertised list in the row's
-``labels.launcher_caps``. ``RemoteRunnerBridge`` reads the most recent claim's list
-(``ReviewLauncherRepository.latest_launcher_caps``) and passes it here: without ``shallow-mirror``
-the full mirror is shipped (logged with reason ``launcher_lacks_shallow_mirror``). A request
-that does carry a shallow mirror is labelled ``requires: shallow-mirror``, and ``GET /next``
-hands it only to a launcher that advertised the capability, so a launcher rolled back
-afterwards never runs it.
+Capability gate (A5): a shallow mirror goes only to a launcher that builds a whole bundle from
+one (``build_replay_bundle`` fetching with ``--update-shallow``). Such a launcher sends
+``caps=shallow-mirror`` on every ``GET /next`` poll, and the endpoint records each poll in
+``review_launcher_presence`` (migration 096). ``RemoteRunnerBridge`` reads what the most
+recently polling launcher advertised (``ReviewLauncherRepository.latest_launcher_caps``) and
+passes it here: without ``shallow-mirror`` the full mirror is shipped (logged with reason
+``launcher_lacks_shallow_mirror``). A request that does carry a shallow mirror is labelled
+``requires: shallow-mirror``, and ``GET /next`` hands it only to a launcher that advertised the
+capability, so a launcher rolled back afterwards never runs it.
 """
 
 from __future__ import annotations

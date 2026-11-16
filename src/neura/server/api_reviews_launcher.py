@@ -75,10 +75,15 @@ async def next_request(
 ) -> Any:
     repo = _repo(request)
     advertised = parse_caps(caps)
+    launcher = f"launcher:{actor.id}"
+    try:
+        await repo.record_presence(launcher, advertised)
+    except Exception:  # the gate then falls back to the full mirror; claiming must go on
+        log.warning("reviews.launcher_presence_failed", launcher=launcher, exc_info=True)
     deadline = asyncio.get_running_loop().time() + wait
     while True:
         await repo.requeue_expired()
-        row = await repo.claim(f"launcher:{actor.id}", lease_seconds=LEASE_SECONDS, caps=advertised)
+        row = await repo.claim(launcher, lease_seconds=LEASE_SECONDS, caps=advertised)
         if row is not None:
             log.info(
                 "reviews.launcher_claimed",

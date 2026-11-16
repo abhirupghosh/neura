@@ -181,8 +181,8 @@ class ReviewLauncherRepository(BaseRepository):
 
         ``caps`` are the capabilities the launcher advertised on ``GET /next`` (neura-review
         LIVE-CONTRACT A5). A request labelled ``requires`` (a shallow wire mirror) goes only to a
-        launcher that advertised that capability, and every claim records ``launcher_caps`` in
-        the row's labels, which :meth:`latest_launcher_caps` reads back for the worker.
+        launcher that advertised that capability. Every claim also records ``launcher_caps`` in
+        the row's labels, for audit; the worker's gate reads :meth:`latest_launcher_caps`.
         """
         async with self._scoped(tenant_id) as conn:
             record = await conn.fetchrow(
@@ -204,22 +204,36 @@ class ReviewLauncherRepository(BaseRepository):
             row["payload"] = json.loads(row["payload"])
         return row
 
-    async def latest_launcher_caps(self, *, tenant_id: str = DEFAULT_TENANT_ID) -> list[str] | None:
-        """Capabilities of the launcher that most recently claimed a request, or None.
+    PRESENCE_TABLE = "review_launcher_presence"
 
-        None when no claim has recorded ``launcher_caps`` yet (rows claimed before this
-        change, or no claim at all): the caller then assumes no capability.
+    async def record_presence(
+        self, launcher: str, caps: Sequence[str], *, tenant_id: str = DEFAULT_TENANT_ID
+    ) -> None:
+        """Upsert what ``launcher`` advertised on this ``GET /next`` poll (A5, migration 096)."""
+        async with self._scoped(tenant_id) as conn:
+            await conn.execute(
+                f"INSERT INTO {self.PRESENCE_TABLE} (tenant_id, launcher, caps, seen_at) "
+                "VALUES ($1, $2, $3::text[], now()) ON CONFLICT (tenant_id, launcher) "
+                "DO UPDATE SET caps = EXCLUDED.caps, seen_at = EXCLUDED.seen_at",
+                tenant_id,
+                launcher,
+                sorted(set(caps)),
+            )
+
+    async def latest_launcher_caps(self, *, tenant_id: str = DEFAULT_TENANT_ID) -> list[str] | None:
+        """What the most recently polling launcher advertised, or None when none has polled.
+
+        Read from ``review_launcher_presence``, which every ``GET /next`` poll updates, so a
+        launcher redeploy or rollback shows here within one poll. A busy launcher (no free
+        slot, so no poll) keeps its last record.
         """
         async with self._scoped(tenant_id) as conn:
             record = await conn.fetchrow(
-                f"SELECT labels->'launcher_caps' AS caps FROM {self.TABLE} "
-                "WHERE claimed_by IS NOT NULL ORDER BY updated_at DESC LIMIT 1"
+                f"SELECT caps FROM {self.PRESENCE_TABLE} ORDER BY seen_at DESC LIMIT 1"
             )
         if not record or record["caps"] is None:
             return None
-        caps = record["caps"]
-        caps = json.loads(caps) if isinstance(caps, str) else caps
-        return [str(c) for c in caps] if isinstance(caps, list) else None
+        return [str(c) for c in record["caps"]]
 
     async def heartbeat(
         self,
