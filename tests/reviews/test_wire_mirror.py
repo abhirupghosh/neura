@@ -276,3 +276,53 @@ async def test_the_remote_bridge_queues_the_trimmed_mirror(
     assert row["id"] == "new" and Queue.created[0]["payload"] == {"encoded": True}
     assert seen == [full_copy.full.parent / wm.WIRE_MIRROR_DIR]
     assert job.mirror == full_copy.full
+
+
+def test_a_failing_encode_still_removes_the_copy(full_copy: History, tmp_path, monkeypatch) -> None:
+    monkeypatch.delenv(wm.TRIM_REPOS_ENV, raising=False)
+
+    def encode(obj):
+        raise RuntimeError("boom")
+
+    with pytest.raises(RuntimeError, match="boom"):
+        wm.encode_for_wire(encode, "review", _job(full_copy, tmp_path), REPO)
+    assert not (full_copy.full.parent / wm.WIRE_MIRROR_DIR).exists()
+
+
+def test_a_trim_that_fails_midway_leaves_no_copy(full_copy: History, tmp_path, monkeypatch) -> None:
+    import neura_review.runner.mirror_trim as mt
+
+    monkeypatch.delenv(wm.TRIM_REPOS_ENV, raising=False)
+
+    def half_trim(full, dest, **kw):
+        Path(dest).mkdir()
+        (Path(dest) / "partial").write_text("x")
+        raise mt.MirrorTrimError("git fetch failed")
+
+    monkeypatch.setattr(mt, "trim_mirror", half_trim)
+    job = _job(full_copy, tmp_path)
+    out, copy = wm.trimmed_object("review", job, REPO)
+    assert out is job and copy is None
+    assert not (full_copy.full.parent / wm.WIRE_MIRROR_DIR).exists()
+
+
+@pytest.mark.asyncio
+async def test_the_remote_bridge_queues_the_full_mirror_for_an_unlisted_repo(
+    full_copy: History, tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setenv(wm.TRIM_REPOS_ENV, "")
+    seen: list[object] = []
+
+    class Queue:
+        async def find_for_job(self, job_id, kind):
+            return None
+
+        async def create(self, **kw):
+            return {"id": "new", "status": "pending"}
+
+    bridge = rb.RemoteRunnerBridge(
+        launcher_repo=Queue(), codec=(lambda obj: seen.append(obj) or {}, lambda r, w: r)
+    )
+    job = _job(full_copy, tmp_path)
+    await bridge._attach_or_create("review", job, repo=REPO, pr_number=1, labels={}, job_uuid=None)
+    assert seen == [job]
