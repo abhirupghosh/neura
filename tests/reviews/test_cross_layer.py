@@ -461,7 +461,7 @@ async def test_plan_lone_pr_has_no_parent() -> None:
         (Fresh(head="9" * 40), None, False, "parent_moved"),
         (
             Fresh(),
-            [{"id": "newer-run", "status": "completed", "head_sha": "1" * 40}],
+            [{"id": "newer-run", "status": "completed", "head_sha": "9" * 40}],
             False,
             "parent_moved",
         ),
@@ -790,3 +790,59 @@ async def test_a_closed_pr_is_not_the_merged_parent_unless_ours_and_recent(case)
     reviews.runs[7] = [{"id": "c", "status": "completed", "created_at": now - timedelta(days=1)}]
     runner = SimpleNamespace(stack_resolver=Resolver([_entry(7, "feat/a", "feat/b", 0, True)]))
     assert await cl.plan(_ctx(reviews, Poster(), runner=runner, jobs=jobs)) is None
+
+
+async def test_a_second_sibling_posts_on_top_of_the_first_siblings_run() -> None:
+    parent_doc = _parent_doc()
+    first = _f("a.py", 5, "a parent change")
+    sibling_doc = cl.parent_document(
+        parent_doc, {}, [first], run_id="run-parent-1.from-8-x", child=8
+    )
+    reviews = _fresh_reviews(parent_doc)
+    reviews.docs["sibling-run"] = sibling_doc
+    reviews.runs[6] = [
+        {"id": "sibling-run", "status": "completed", "head_sha": "1" * 40},
+        {"id": "parent-run", "status": "completed", "head_sha": "1" * 40},
+    ]
+    reviews.rows = [
+        {"fingerprint": f["fingerprint"], "status": "open", "github_comment_id": 3}
+        for f in sibling_doc["findings"]
+    ]
+    ingested: list[dict] = []
+
+    async def ingest(ctx, doc, trigger):
+        ingested.append(doc)
+        return "run-3"
+
+    second = _f("a.py", 6, "a line 6")
+    out = await cl.post_to_parent(
+        _ctx(reviews, Poster()),
+        cl.ParentLayer(6, "open", "1" * 40, "0" * 40, run_id="parent-run"),  # planned earlier
+        [first, second],
+        ingest=ingest,
+    )
+    assert [f["fingerprint"] for f in out.posted] == [fingerprint(second)]
+    assert [f["fingerprint"] for f in out.already] == [first["fingerprint"]]
+    fps = [f["fingerprint"] for f in ingested[0]["findings"]]
+    assert first["fingerprint"] in fps  # the first sibling's finding stays in the document
+
+
+async def test_findings_github_could_not_anchor_on_the_parent_stay_with_the_child() -> None:
+    a, b = _f("a.py", 5, "a parent change"), _f("a.py", 6, "a line 6")
+
+    class Partial(Poster):
+        async def publish_stacked(self, run_id):
+            return SimpleNamespace(posted=True, reason=None, inline_unanchored=[fingerprint(b)])
+
+    async def ingest(ctx, doc, trigger):
+        return "run-2"
+
+    out = await cl.post_to_parent(
+        _ctx(_fresh_reviews(_parent_doc()), Partial()),
+        cl.ParentLayer(6, "open", "1" * 40, "0" * 40, run_id="parent-run"),
+        [a, b],
+        ingest=ingest,
+    )
+    assert [f["fingerprint"] for f in out.posted] == [fingerprint(a)]
+    assert [f["fingerprint"] for f in out.kept] == [fingerprint(b)]
+    assert out.reason == "parent_unanchorable"

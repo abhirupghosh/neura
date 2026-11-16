@@ -63,7 +63,7 @@ def enabled(env: Mapping[str, str] | None = None) -> bool:
     return env.get("REVIEW_CROSS_LAYER", "on").strip().lower() not in _OFF
 
 
-@dataclass(frozen=True)
+@dataclass
 class ParentLayer:
     number: int
     state: str
@@ -75,6 +75,8 @@ class ParentLayer:
     """The parent's latest reviewed run at ``head_sha`` (what a post builds on)."""
     blocked: str | None = None
     """Why nothing can be posted on the parent (None: it can)."""
+    latest_run_id: str | None = field(default=None, compare=False)
+    """Set right before posting: the parent's newest reviewed run at ``head_sha``."""
 
     @property
     def refs(self) -> tuple[str, ...]:
@@ -348,10 +350,13 @@ async def _parent_moved(ctx: Any, parent: ParentLayer) -> str | None:
     if base.get("ref") and base.get("sha") and base.get("sha") != parent.base_sha:
         return "parent_moved"  # retargeted or its base advanced: the cached base is stale
     reviewed = await _latest_reviewed(ctx, parent.number)
-    if reviewed is None or str(reviewed.get("id")) != str(parent.run_id):
+    if reviewed is None or reviewed.get("head_sha") != parent.head_sha:
         return "parent_moved"
     if await _parent_busy(ctx, parent.number):
         return "parent_job_running"
+    # The newest reviewed run at that head may be a sibling child's cross-layer run, posted
+    # after this plan: build on it, so its findings stay in the parent's document.
+    parent.latest_run_id = str(reviewed["id"])
     return None
 
 
@@ -448,7 +453,8 @@ async def _post_locked(
         outcome.kept = list(findings)
         outcome.reason = moved
         return outcome
-    parent_doc = await ctx.review_repo.get_review_doc(str(parent.run_id), tenant_id=ctx.tenant_id)
+    run_id = parent.latest_run_id or parent.run_id
+    parent_doc = await ctx.review_repo.get_review_doc(str(run_id), tenant_id=ctx.tenant_id)
     if not parent_doc:
         outcome.kept = list(findings)
         outcome.reason = "parent_document_missing"
@@ -510,7 +516,12 @@ async def _post_locked(
         outcome.kept = new
         outcome.reason = "posting_disabled" if why == "posting_disabled" else "parent_not_posted"
         return outcome
-    outcome.posted = new
+    unanchored = set(getattr(result, "inline_unanchored", None) or ())
+    if unanchored:
+        # GitHub refused these anchors on the parent: they stay with the child.
+        outcome.kept = [f for f in new if f["fingerprint"] in unanchored]
+        outcome.reason = "parent_unanchorable"
+    outcome.posted = [f for f in new if f["fingerprint"] not in unanchored]
     return outcome
 
 
@@ -538,6 +549,7 @@ _REASONS = {
     "parent_moved": "the parent changed during this review",
     "parent_unverified": "the parent's current state could not be read",
     "parent_not_posted": "nothing was posted on the parent",
+    "parent_unanchorable": "GitHub could not anchor it on the parent's diff",
 }
 
 

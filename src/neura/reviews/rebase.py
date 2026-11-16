@@ -408,8 +408,14 @@ def restrict_pack(
             writes.append((d / PACK_MD, scope_markdown(md, kept, reason)))
         if kept_main is None:
             kept_main = kept
-    for path, text in writes:
-        path.write_text(text, "utf-8")
+    originals = {path: path.read_text("utf-8") for path, _ in writes}
+    try:
+        for path, text in writes:
+            path.write_text(text, "utf-8")
+    except Exception:
+        for path, text in originals.items():  # never leave a half-narrowed pack behind
+            path.write_text(text, "utf-8")
+        raise
     return len(kept_main or [])
 
 

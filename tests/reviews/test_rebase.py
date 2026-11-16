@@ -297,3 +297,31 @@ def test_noop_skips_keep_the_pr_reviewed() -> None:
     assert not rb.is_noop_skip("skipped", "retarget_base_unknown")
     assert not rb.is_noop_skip("skipped", "already_reviewed")
     assert not rb.is_noop_skip("failed", rb.NO_OWN_CHANGE)
+
+
+def test_a_failed_write_restores_every_pack_file(tmp_path: Path, monkeypatch) -> None:
+    _pack(tmp_path)
+    _pack(tmp_path / "ensemble" / "0")
+    before = {p: p.read_text() for p in tmp_path.rglob("*.json")}
+    real = Path.write_text
+    calls = {"n": 0}
+
+    def flaky(self, text, *a, **kw):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise OSError("disk full")
+        return real(self, text, *a, **kw)
+
+    monkeypatch.setattr(Path, "write_text", flaky)
+    with pytest.raises(OSError):
+        rb.restrict_pack(tmp_path, ["b.py"], "rebased", note=False)
+    monkeypatch.setattr(Path, "write_text", real)
+    assert {p: p.read_text() for p in tmp_path.rglob("*.json")} == before
+
+
+def test_append_note_keeps_the_note_when_the_summary_is_full() -> None:
+    from neura.reviews.combine import SUMMARY_MAX, append_note
+
+    out = append_note("x" * SUMMARY_MAX, "the note")
+    assert out.endswith("the note") and len(out) <= SUMMARY_MAX
+    assert "[summary truncated]" in out
