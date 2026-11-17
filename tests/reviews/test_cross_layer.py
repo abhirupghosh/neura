@@ -228,11 +228,11 @@ async def test_post_to_parent_posts_new_findings_and_dedupes_known_ones() -> Non
 
 
 async def test_a_finding_ingested_but_never_posted_on_the_parent_is_posted_again() -> None:
-    """An earlier post ingested it and then failed to publish: its row has no comment."""
+    """An earlier post failed and its repair retired the row (superseded, no comment)."""
     parent_doc = _parent_doc()
     unposted = dict(parent_doc["findings"][0])
     reviews = _fresh_reviews(
-        parent_doc, rows=[{"fingerprint": unposted["fingerprint"], "status": "open"}]
+        parent_doc, rows=[{"fingerprint": unposted["fingerprint"], "status": "superseded"}]
     )
     ingested: list[dict] = []
 
@@ -1078,3 +1078,13 @@ async def test_a_failed_retry_of_a_reworded_finding_restores_the_reconciled_row(
         _ctx(reviews, Scripted(RuntimeError("502"))), PARENT, [f], ingest=reviews.ingest
     )
     assert reviews.restored == {"d" * 16: "superseded"}  # keyed by the row the ingest reopened
+
+
+async def test_a_summary_only_finding_already_on_the_parent_is_not_added_again() -> None:
+    """A P3 (or noise-class) post never gets a GitHub comment; its open row is enough."""
+    reviews = Repairing(_parent_doc())
+    f = _f("a.py", 5, "a parent change")
+    reviews.rows = [{"fingerprint": fingerprint(f), "status": "open"}]
+    poster = Scripted()
+    out = await cl.post_to_parent(_ctx(reviews, poster), PARENT, [f], ingest=reviews.ingest)
+    assert out.posted == [] and len(out.already) == 1 and reviews.ingested == []

@@ -52,6 +52,7 @@ log = structlog.get_logger(__name__)
 
 _OFF = frozenset({"off", "0", "false", "no", "disabled"})
 REVIEWED = frozenset({"completed", "degraded"})
+OPEN_ON_PARENT = frozenset({"open", "disputed", "defended"})
 CLOSED_STATUSES = REOPENABLE_STATUSES | CLEARED_STATUSES
 """Parent findings left out of a cross-layer document: one that would reopen on ingest, and
 one the parent's summary no longer shows as open (dismissed, deferred, ...)."""
@@ -493,9 +494,14 @@ async def _post_locked(
     # The parent's document may carry a fingerprint the ingest reconciled onto another row
     # (re-derived wording): look its status up under that row, so a closed one stays closed.
     statuses.update(_drifted_statuses(parent_doc, rows, statuses))
-    # Only a finding already posted on the parent counts as raised there: a row an earlier
-    # post ingested but failed to publish is posted again (the poster dedupes by marker).
-    known = {str(r.get("fingerprint")) for r in rows if r.get("github_comment_id")}
+    # Raised on the parent already: a row with a GitHub comment, or an open row (the parent's
+    # own finding, a summary-only one, or a reworded copy the ingest linked to it). A row an
+    # earlier post failed to publish was retired by its repair, so that finding is tried again.
+    known = {
+        str(r.get("fingerprint"))
+        for r in rows
+        if r.get("github_comment_id") or str(r.get("status") or "open") in OPEN_ON_PARENT
+    }
     candidates = [{**f, "fingerprint": fingerprint(f)} for f in findings]
     # The ingest folds a reworded finding onto the parent row it continues (another
     # fingerprint): resolve that row first, so dedupe and repair both act on it.
