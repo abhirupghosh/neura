@@ -23,7 +23,7 @@ from typing import Any, Protocol
 import structlog
 
 from neura.db.models.review import ReviewRepoSettings
-from neura.reviews import cross_layer, rebase, staging
+from neura.reviews import rebase, staging
 from neura.reviews.limits import (
     JobCaps,
     caps_for,
@@ -291,8 +291,7 @@ async def _execute_review(
         # Today a base change triggers no review; without a previous review to compare with,
         # (or with the kill switch on) a retarget job keeps it that way.
         return await _skip_rescoped(ctx, "retarget_no_previous_review", extra)
-    parent = await _parent_layer(ctx)
-    extra_refs = [h["head_sha"] for h in held] + list(parent.refs if parent is not None else ())
+    extra_refs = [h["head_sha"] for h in held]
     if scope is not None:
         extra_refs += _anchor_heads(ctx, scope.prev_head)
     if mode == "incremental" and ctx.sessions is not None and policy is None:
@@ -337,9 +336,7 @@ async def _execute_review(
             extra["rescope"] = decision.record()
             await _reanchor_open_findings(ctx, prepared, decision)
         if getattr(prepared, "skip", None):
-            return await _skip_rescoped(
-                ctx, prepared.skip, extra, prepared=prepared, scope=scope, base_sha=base_sha
-            )
+            return await _skip_rescoped(ctx, prepared.skip, extra)
         if retarget and not unscoped and (decision is None or not decision.applies):
             reason = getattr(decision, "reason", None) or "undecided"
             return await _skip_rescoped(ctx, f"retarget_{reason}", extra)
@@ -352,8 +349,6 @@ async def _execute_review(
             held,
             resume_session,
             extra,
-            base_sha,
-            parent,
             scope,
         )
     finally:
@@ -371,8 +366,6 @@ async def _run_and_publish(
     held: list[dict[str, Any]],
     resume_session: Mapping[str, Any] | None,
     extra: dict[str, Any],
-    base_sha: str | None = None,
-    parent: cross_layer.ParentLayer | None = None,
     scope: rebase.ScopeRequest | None = None,
 ) -> JobResult:
     job, run = ctx.job, ctx.run
@@ -410,7 +403,7 @@ async def _run_and_publish(
 
     trigger = (run or {}).get("trigger") or ("comment_command" if command else None)
     document = getattr(result, "review", None) or {}
-    document = await _stack_document(ctx, prepared, document, extra, base_sha, parent, scope)
+    document = await _stack_document(ctx, prepared, document, extra, scope)
     new_run_id = await _ingest(ctx, document, trigger)
     if new_run_id is None:
         await _fail_run(ctx, "failed", "ingest_failed")
@@ -574,14 +567,6 @@ async def _current_base_sha(ctx: JobContext) -> str | None:
     return sha if isinstance(sha, str) and len(sha) == 40 else None
 
 
-async def _parent_layer(ctx: JobContext) -> cross_layer.ParentLayer | None:
-    try:
-        return await cross_layer.plan(ctx)
-    except Exception:
-        log.warning("reviews.cross_layer_plan_failed", job_id=ctx.job["id"], exc_info=True)
-        return None
-
-
 def _mirror_of(prepared: Any) -> Path | None:
     mirror = getattr(prepared, "mirror", None) or getattr(
         getattr(prepared, "job", None), "mirror", None
@@ -655,27 +640,9 @@ def _anchor_heads(ctx: JobContext, prev_head: str) -> list[str]:
     return sorted(heads)[:MAX_ANCHOR_HEADS]
 
 
-async def _skip_rescoped(
-    ctx: JobContext,
-    reason: str,
-    extra: dict[str, Any],
-    *,
-    prepared: Any = None,
-    scope: rebase.ScopeRequest | None = None,
-    base_sha: str | None = None,
-) -> JobResult:
-    """No file of the PR changed against its last review: nothing is reviewed or posted.
-
-    For a push with no change of its own (a restack), the earlier review is recorded as a
-    completed run at the new head, so the head counts as reviewed (and a stacked child can
-    post on it); it fulfils the queued run. Nothing is published.
-    """
-    carried = None
-    if reason == rebase.NO_OWN_CHANGE and scope is not None and base_sha:
-        carried = await _record_restack(ctx, prepared, scope, base_sha)
-        if carried:
-            extra["restack_run_id"] = carried
-    if ctx.run is not None and carried is None:
+async def _skip_rescoped(ctx: JobContext, reason: str, extra: dict[str, Any]) -> JobResult:
+    """No file of the PR changed against its last review: nothing is reviewed or posted."""
+    if ctx.run is not None:
         await _fail_run(ctx, "superseded", reason)
     if ctx.run is not None and ctx.posting and ctx.settings.check_enabled:
         try:
@@ -686,58 +653,18 @@ async def _skip_rescoped(
     return JobResult("skipped", reason, result=extra or None)
 
 
-async def _record_restack(
-    ctx: JobContext, prepared: Any, scope: rebase.ScopeRequest, base_sha: str
-) -> str | None:
-    """Ingest the previous review as a completed run at the new head (best effort)."""
-    head = str(ctx.job["head_sha"])
-    previous = scope.previous
-    mirror = _mirror_of(prepared)
-    if not previous or mirror is None or scope.prev_head == head:
-        return None  # a retarget at the same head is reviewed already
-    try:
-        statuses = {str(f.get("fingerprint")): str(f.get("status")) for f in ctx.findings}
-        run_id = f"{previous.get('run_id') or 'run'}.restack-{head[:12]}"
-        doc = await asyncio.to_thread(
-            rebase.restacked_document,
-            mirror,
-            previous,
-            statuses,
-            head=head,
-            base=base_sha,
-            run_id=run_id,
-        )
-        rid = await _ingest(ctx, doc, (ctx.run or {}).get("trigger"))
-    except Exception:
-        log.warning("reviews.restack_record_failed", job_id=ctx.job["id"], exc_info=True)
-        return None
-    if rid is not None:
-        log.info("reviews.restack_recorded", job_id=ctx.job["id"], run_id=rid)
-    return rid
-
-
 async def _stack_document(
     ctx: JobContext,
     prepared: Any,
     document: dict[str, Any],
     extra: dict[str, Any],
-    base_sha: str | None,
-    parent: cross_layer.ParentLayer | None,
     scope: rebase.ScopeRequest | None = None,
 ) -> dict[str, Any]:
-    """The review document after the stacked-PR rules (decisions 3 and 4)."""
+    """The review document after the rescope rules (owner decision 3)."""
     if not document:
         return document
     mirror = _mirror_of(prepared)
     decision = getattr(prepared, "scope", None)
-    # Cross-layer first: a finding on an open parent's code goes to the parent, which the
-    # rescope filter below would otherwise drop as code this PR's earlier review covered.
-    if parent is not None and base_sha:
-        document, record = await cross_layer.apply(
-            ctx, mirror, document, parent, base_sha=base_sha, ingest=_ingest
-        )
-        if record is not None:
-            extra["cross_layer"] = record
     if decision is not None and decision.applies:
         try:
             document, dropped = await asyncio.to_thread(

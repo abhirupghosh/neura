@@ -8,8 +8,7 @@ Inbox kind, source, job:
 * ``push``: ``pull_request.synchronize``; a ``recheck`` job (debounced 60 s)
   when the PR has open findings.
 * ``pr_closed``: ``pull_request.closed``; cancels pending jobs, rolls the
-  session over. The payload keeps the head and base branch names, so a
-  stacked child can find its merged parent (``neura.reviews.cross_layer``).
+  session over.
 * no inbox row: ``pull_request.edited`` with ``changes.base`` (a retarget,
   ``neura.reviews.rebase``); the head's runs move to the new base and a
   reviewed head gets a debounced retarget review job.
@@ -223,21 +222,6 @@ RETARGET_DEBOUNCE_S = 60
 """A retarget is usually followed by a rebase push within a minute; that push's review wins."""
 
 
-def _refs(pr: Mapping[str, Any]) -> dict[str, str]:
-    out = {}
-    for side in ("head", "base"):
-        part = pr.get(side)
-        ref = part.get("ref") if isinstance(part, Mapping) else None
-        if isinstance(ref, str) and 1 <= len(ref) <= 255:
-            out[f"{side}_ref"] = ref
-    head = pr.get("head") if isinstance(pr.get("head"), Mapping) else {}
-    head_repo = head.get("repo") if isinstance(head.get("repo"), Mapping) else {}
-    name = head_repo.get("full_name")
-    if isinstance(name, str) and name:
-        out["head_repo"] = name.lower()  # a fork's PR can reuse one of our branch names
-    return out
-
-
 def _login(user: Any) -> str:
     return str(user.get("login") or "") if isinstance(user, Mapping) else ""
 
@@ -423,8 +407,7 @@ class _Ctx:
                 actor_login=_login(sender) or "unknown",
                 actor_is_bot=is_bot(sender if isinstance(sender, Mapping) else None),
                 actor_is_pr_author=_login(sender) == _login(pr.get("user")),
-                # head_ref lets a stacked child find its merged parent (owner decision 4).
-                payload={"merged": bool(pr.get("merged")), **_refs(pr)},
+                payload={"merged": bool(pr.get("merged"))},
                 consumed_by="review",
             )
         )

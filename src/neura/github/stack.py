@@ -38,8 +38,6 @@ class StackEntry:
     html_url: str
     is_current: bool
     position: int
-    head_sha: str = ""
-    base_sha: str = ""
     head_repo: str = ""
     """``head.repo.full_name``, lowercased: a fork's PR can share a branch name with ours."""
 
@@ -89,8 +87,6 @@ def _entry_from_pr(
         html_url=html_url if isinstance(html_url, str) else "",
         is_current=is_current,
         position=position,
-        head_sha=head.get("sha") if isinstance(head.get("sha"), str) else "",
-        base_sha=base.get("sha") if isinstance(base.get("sha"), str) else "",
         head_repo=_head_repo(head),
     )
 

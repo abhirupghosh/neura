@@ -26,8 +26,6 @@ def _entry(number: int, base: str, head: str, position: int, current: bool = Fal
         html_url=f"https://github.com/{REPO}/pull/{number}",
         is_current=current,
         position=position,
-        head_sha=f"{number:040d}"[-40:],
-        base_sha="b" * 40,
     )
 
 
@@ -91,16 +89,6 @@ def test_children_above_the_pr_never_decide() -> None:
 def test_a_truncated_parent_walk_cannot_decide() -> None:
     res = _stack((10, "feat/z", "feat/a"), (11, "feat/a", "feat/b"), current=11, truncated=True)
     assert sp.policy_base_ref(res, ("staging",)) is None
-
-
-def test_parent_entry_is_the_pr_below() -> None:
-    res = _stack((10, "staging", "feat/a"), (11, "feat/a", "feat/b"), current=11)
-    parent = sp.parent_entry(res)
-    assert parent is not None and parent.number == 10
-    assert sp.parent_entry(_stack((10, "staging", "feat/a"), current=10)) is None
-
-
-# ----------------------------------------------------------------- the resolver cache
 
 
 class Clock:
@@ -203,15 +191,6 @@ async def test_pull_failure_is_none_and_logged() -> None:
     assert any(e["event"] == "reviews.stack_pull_failed" for e in logs)
 
 
-def test_parent_entry_stops_at_long_lived_bases() -> None:
-    res = _stack((5, "main", "staging"), (10, "staging", "feat/a"), current=10)
-    assert sp.parent_entry(res, ("staging",)) is None
-    assert sp.parent_entry(_stack((5, "x", "main"), (10, "main", "feat/a"), current=10)) is None
-
-
-# ----------------------------------------------------------------- stack_base_ref
-
-
 class Resolver:
     def __init__(self, resolution: StackResolution | None) -> None:
         self.resolution = resolution
@@ -312,40 +291,6 @@ async def test_a_child_of_a_staging_pr_gets_the_staging_ensemble() -> None:
     assert lone.policy is None
 
 
-# ----------------------------------------------------------------- resolve_stack shas
-
-
-async def test_resolve_stack_entries_carry_head_and_base_shas() -> None:
-    from neura.github.client import OpenPRsIndex
-
-    def pr(number, base, head):
-        return {
-            "number": number,
-            "state": "open",
-            "head": {"ref": head, "sha": f"{number}" * 40},
-            "base": {"ref": base, "sha": "e" * 40, "repo": {"default_branch": "main"}},
-        }
-
-    parent, child = pr(1, "staging", "feat/a"), pr(2, "feat/a", "feat/b")
-
-    class Client:
-        async def get_pr_status(self, owner, repo, number):
-            return child
-
-        async def list_open_prs_index(self, owner, repo):
-            return OpenPRsIndex(
-                by_head_ref={"feat/a": parent, "feat/b": child},
-                by_base_ref={"staging": [parent], "feat/a": [child]},
-                has_more=False,
-            )
-
-    res = await resolve_stack(Client(), "o", "r", 2)
-    assert [(e.number, e.head_sha[:2], e.base_sha[:1]) for e in res.entries] == [
-        (1, "11", "e"),
-        (2, "22", "e"),
-    ]
-
-
 def test_long_lived_branches_need_no_stack_lookup() -> None:
     assert sp.long_lived("staging", {}) and sp.long_lived("main", {})
     assert not sp.long_lived("feat/a", {}) and not sp.long_lived(None, {})
@@ -368,6 +313,5 @@ def test_the_walk_stops_at_a_fork_so_the_own_base_decides() -> None:
     res = StackResolution([fork, own], "main", False, False)
     decided = sp.policy_base_ref(res, ("staging",), REPO)
     assert decided is not None and (decided.base_ref, decided.root) == ("feat/a", None)
-    assert sp.parent_entry(res, ("staging",), REPO) is None
     # Without the repo to compare (legacy callers), the walk is as before.
     assert sp.policy_base_ref(res, ("staging",)).root == 10
