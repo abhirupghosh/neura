@@ -496,13 +496,17 @@ async def _post_locked(
     # Only a finding already posted on the parent counts as raised there: a row an earlier
     # post ingested but failed to publish is posted again (the poster dedupes by marker).
     known = {str(r.get("fingerprint")) for r in rows if r.get("github_comment_id")}
+    candidates = [{**f, "fingerprint": fingerprint(f)} for f in findings]
+    # The ingest folds a reworded finding onto the parent row it continues (another
+    # fingerprint): resolve that row first, so dedupe and repair both act on it.
+    row_of = _row_fingerprints(candidates, rows)
     new: list[dict[str, Any]] = []
-    for f in findings:
-        f = {**f, "fingerprint": fingerprint(f)}
-        if f["fingerprint"] in known:
+    for f in candidates:
+        row = row_of.get(f["fingerprint"], f["fingerprint"])
+        if row in known:
             outcome.already.append(f)
         else:
-            known.add(f["fingerprint"])
+            known.add(row)
             new.append(f)
     if anchorable is not None:
         # The poster's rule: an inline comment needs every anchored line inside the parent's
@@ -536,8 +540,11 @@ async def _post_locked(
         # a row that now has a GitHub comment was posted.
         landed = await _commented(ctx, parent.number)
         unposted = {
-            f["fingerprint"]: "parent_post_failed" for f in new if f["fingerprint"] not in landed
+            f["fingerprint"]: "parent_post_failed"
+            for f in new
+            if row_of.get(f["fingerprint"], f["fingerprint"]) not in landed
         }
+
     else:
         if not getattr(result, "posted", False):
             # Posting off (REVIEW_POSTING, the repo flag) or nothing published.
@@ -561,7 +568,11 @@ async def _post_locked(
             statuses,
             posted,
             unposted,
-            retire={fp: statuses.get(fp) for fp in unposted if statuses.get(fp) != "open"},
+            retire={
+                row: statuses.get(row)
+                for row in (row_of.get(fp, fp) for fp in unposted)
+                if statuses.get(row) != "open"
+            },
             ingest=ingest,
             child=child,
             republish=republish,
@@ -631,6 +642,22 @@ async def _repair_parent(
         )
 
 
+def _row_fingerprints(
+    candidates: Sequence[Mapping[str, Any]], rows: Sequence[Mapping[str, Any]]
+) -> dict[str, str]:
+    """Candidate fingerprint -> the existing row fingerprint the ingest will reconcile it onto."""
+    from neura.reviews.combine import _flat
+    from neura.reviews.matching import canonical_fingerprints
+
+    flat_rows = [{**dict(r), "fingerprint": str(r.get("fingerprint"))} for r in rows]
+    incoming = [{**_flat(f), "fingerprint": str(f["fingerprint"])} for f in candidates]
+    try:
+        return canonical_fingerprints(incoming, flat_rows)
+    except Exception:  # rows without the matching fields: exact fingerprints only
+        log.warning("reviews.cross_layer_reconcile_unknown", exc_info=True)
+        return {}
+
+
 async def _commented(ctx: Any, pr: int) -> set[str]:
     try:
         rows = await ctx.review_repo.list_findings(
@@ -647,7 +674,9 @@ async def _current_base_on_rows(ctx: Any, parent: ParentLayer, doc: Mapping[str,
     if not parent.base_sha or parent.base_sha == doc.get("base_sha"):
         return
     retarget = getattr(ctx.jobs_repo, "retarget_runs", None)
-    if callable(retarget):
+    if not callable(retarget):
+        return
+    try:
         await retarget(
             ctx.job["repo"],
             parent.number,
@@ -655,6 +684,8 @@ async def _current_base_on_rows(ctx: Any, parent: ParentLayer, doc: Mapping[str,
             parent.base_sha,
             tenant_id=ctx.tenant_id,
         )
+    except Exception:  # never let the base update skip the publish or its repair
+        log.warning("reviews.cross_layer_base_update_failed", parent=parent.number, exc_info=True)
 
 
 def _renumbered(

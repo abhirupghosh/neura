@@ -1041,3 +1041,40 @@ async def test_the_repaired_run_gets_the_parent_s_current_base() -> None:
         ingest=reviews.ingest,
     )
     assert calls == ["0" * 40, "0" * 40]  # after the post's ingest and after the repair's
+
+
+def _drifted_row(f: dict, **kw) -> dict:
+    """A parent row the ingest would reconcile ``f`` onto (same title, nearby lines)."""
+    a = f["anchor"]
+    return {
+        "fingerprint": "d" * 16,
+        "path": a["path"],
+        "side": a["side"],
+        "start_line": a["start_line"],
+        "end_line": a["end_line"],
+        "existing_code": a["existing_code"],
+        "taxonomy_class": f["taxonomy_class"],
+        "mechanism_key": "an-earlier-wording",
+        "title": f["title"],
+        **kw,
+    }
+
+
+async def test_a_reworded_finding_already_posted_on_the_parent_is_not_posted_again() -> None:
+    reviews = Repairing(_parent_doc())
+    f = _f("a.py", 5, "a parent change")
+    reviews.rows = [_drifted_row(f, status="open", github_comment_id=11)]
+    poster = Scripted()
+    out = await cl.post_to_parent(_ctx(reviews, poster), PARENT, [f], ingest=reviews.ingest)
+    assert out.posted == [] and len(out.already) == 1
+    assert reviews.ingested == [] and poster.stacked == []
+
+
+async def test_a_failed_retry_of_a_reworded_finding_restores_the_reconciled_row() -> None:
+    reviews = Repairing(_parent_doc())
+    f = _f("a.py", 5, "a parent change")
+    reviews.rows = [_drifted_row(f, status="superseded")]  # retired by an earlier repair
+    await cl.post_to_parent(
+        _ctx(reviews, Scripted(RuntimeError("502"))), PARENT, [f], ingest=reviews.ingest
+    )
+    assert reviews.restored == {"d" * 16: "superseded"}  # keyed by the row the ingest reopened
