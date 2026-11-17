@@ -255,7 +255,7 @@ async def test_sessions_one_active_and_advance(db, repo_name) -> None:
 
 
 async def test_stacked_pr_queries(db, repo_name) -> None:
-    """Stacked PRs (decisions 1 and 3): retarget, the closed-PR lookup and live jobs."""
+    """Stacked PRs (decisions 1, 3, 4): retarget, closed-PR lookups, live jobs (migration 094)."""
     jobs = ReviewJobsRepository(db)
     reviews = ReviewRepository(db)
     queued = await reviews.enqueue_queued_run(
@@ -288,12 +288,24 @@ async def test_stacked_pr_queries(db, repo_name) -> None:
                 actor_is_bot=False,
                 actor_is_pr_author=True,
                 head_sha=H2,
-                payload={"merged": merged},
+                payload={
+                    "merged": merged,
+                    "head_ref": "feat/parent",
+                    "base_ref": "staging",
+                    "head_repo": repo_name,
+                },
             )
         )
         await asyncio.sleep(0.01)
     closed = await jobs.latest_pr_closed(repo_name, 1)
     assert closed is not None and closed["payload"]["merged"] is True
+    parent = await jobs.closed_pr_for_branch(repo_name, "feat/parent")
+    assert parent is not None and (parent["pr_number"], parent["head_sha"]) == (1, H2)
+    assert await jobs.closed_pr_for_branch(repo_name, "feat/other") is None
+    # A fork's PR (another head repo) and one closed before the cutoff never match.
+    assert await jobs.closed_pr_for_branch(repo_name, "feat/parent", head_repo="x/fork") is None
+    later = datetime.now(UTC) + timedelta(minutes=5)
+    assert await jobs.closed_pr_for_branch(repo_name, "feat/parent", closed_after=later) is None
 
     assert not await jobs.has_live_job(repo_name, 2)
     await jobs.enqueue(_job(repo_name, pr=2))
@@ -306,6 +318,68 @@ async def test_stacked_pr_queries(db, repo_name) -> None:
     assert await jobs.has_live_job(repo_name, 2)
     assert await jobs.has_live_job(repo_name, 2, kinds=("review",))
     assert not await jobs.has_live_job(repo_name, 2, kinds=("reply",))
+
+
+async def test_parent_busy_and_the_parent_post_lock(db, repo_name) -> None:
+    jobs = ReviewJobsRepository(db)
+    reviews = ReviewRepository(db)
+    assert not await jobs.parent_busy(repo_name, 4)
+    await reviews.enqueue_queued_run(
+        QueuedReviewRun(
+            repo=repo_name,
+            pr_number=4,
+            head_sha=H1,
+            base_sha=BASE,
+            trigger="opened",
+            mode="full",
+        )
+    )
+    assert await jobs.parent_busy(repo_name, 4)  # a run waiting for its review
+    assert not await jobs.parent_busy(repo_name, 5)
+    await jobs.enqueue(_job(repo_name, pr=5, kind="reply", key="reply-5"))
+    assert await jobs.parent_busy(repo_name, 5)  # a pending job
+    assert not await jobs.parent_busy(repo_name, 5, kinds=("review",))  # not a review
+    await jobs.enqueue(_job(repo_name, pr=5))
+    assert await jobs.parent_busy(repo_name, 5, kinds=("review",))
+    assert await jobs.parent_busy(repo_name, 4, kinds=("review",))  # the queued run counts
+
+    order: list[str] = []
+
+    async def post(name: str) -> None:
+        async with jobs.parent_post_lock(repo_name, 4):
+            order.append(f"{name}:in")
+            await asyncio.sleep(0.05)
+            order.append(f"{name}:out")
+
+    await asyncio.gather(post("a"), post("b"))
+    assert order in (["a:in", "a:out", "b:in", "b:out"], ["b:in", "b:out", "a:in", "a:out"])
+
+
+async def test_carry_run_post_and_the_post_error_on_get_run(db, repo_name) -> None:
+    from neura.reviews.ingest import prepare_ingest
+    from tests.reviews.helpers import review_doc
+
+    jobs = ReviewJobsRepository(db)
+    reviews = ReviewRepository(db)
+    ids = []
+    for head in (H1, H2):
+        run, findings = prepare_ingest(review_doc(head_sha=head, repo=repo_name, number=8))
+        ids.append(str((await reviews.ingest_run(run, findings)).run["id"]))
+    published, restack = ids
+    assert not await jobs.carry_run_post(restack, published)  # the source was never posted
+    assert db.pool is not None
+    async with db.pool.acquire() as conn:
+        await conn.execute("UPDATE review_runs SET posted_at = now() WHERE id = $1", published)
+    assert await jobs.carry_run_post(restack, published)
+    assert not await jobs.carry_run_post(restack, published)  # already posted
+    source, copy = await jobs.get_run(published), await jobs.get_run(restack)
+    assert source and copy and copy["posted_at"] == source["posted_at"]
+    await jobs.set_run_post_error(restack, {"reason": "cross_layer_repair_pending", "child": 9})
+    run = await jobs.get_run(restack)
+    assert run is not None and run["post_error"] == {
+        "reason": "cross_layer_repair_pending",
+        "child": 9,
+    }
 
 
 async def test_move_finding_anchor_shifts_lines_and_logs_moved(db, repo_name) -> None:
@@ -330,3 +404,37 @@ async def test_move_finding_anchor_shifts_lines_and_logs_moved(db, repo_name) ->
     assert (moved["start_line"], moved["end_line"], moved["last_seen_head_sha"]) == (start, end, H2)
     events = await reviews.list_finding_events([row["id"]])
     assert events[-1]["event"] == "moved" and events[-1]["payload"]["source"] == "rebase"
+
+
+async def test_retire_unposted_findings_closes_only_open_unposted_rows(db, repo_name) -> None:
+    from neura.reviews.ingest import prepare_ingest
+    from tests.reviews.helpers import review_doc
+
+    reviews = ReviewRepository(db)
+    run, findings = prepare_ingest(review_doc(head_sha=H1, repo=repo_name, number=8))
+    await reviews.ingest_run(run, findings)
+    rows = await reviews.list_findings(repo=repo_name, pr_number=8)
+    posted, unposted = rows[0], rows[1]
+    assert db.pool is not None
+    async with db.pool.acquire() as conn:
+        await conn.execute(
+            "UPDATE review_findings SET github_comment_id = 99 WHERE id = $1::uuid", posted["id"]
+        )
+    previous = {posted["fingerprint"]: None, unposted["fingerprint"]: None}
+    retired = await reviews.retire_unposted_findings(
+        repo_name, 8, previous, reason="cross_layer_unposted"
+    )
+    assert retired == 1
+    by_id = {r["id"]: r for r in await reviews.list_findings(repo=repo_name, pr_number=8)}
+    assert by_id[unposted["id"]]["status"] == "superseded"
+    assert by_id[posted["id"]]["status"] == "open"
+    async with db.pool.acquire() as conn:  # reopened by a retry that failed again
+        await conn.execute(
+            "UPDATE review_findings SET status = 'open' WHERE id = $1::uuid", unposted["id"]
+        )
+    retired = await reviews.retire_unposted_findings(
+        repo_name, 8, {unposted["fingerprint"]: "withdrawn"}, reason="cross_layer_unposted"
+    )
+    assert retired == 1
+    by_id = {r["id"]: r for r in await reviews.list_findings(repo=repo_name, pr_number=8)}
+    assert by_id[unposted["id"]]["status"] == "withdrawn"

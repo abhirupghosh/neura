@@ -1,4 +1,4 @@
-"""``pull_request.edited`` base changes of stacked PRs (owner decision 3)."""
+"""``pull_request.edited`` base changes, and closed-PR refs (stacked PRs, decisions 3 and 4)."""
 
 from __future__ import annotations
 
@@ -122,6 +122,36 @@ async def test_the_kill_switch_ignores_base_changes(monkeypatch) -> None:
     out = await router.route("pull_request", _edited(), ALLOW, delivery_id="d1")
     assert out.reason == "retarget_disabled"
     assert jobs.runs["r1"]["base_sha"] == OLD_BASE
+
+
+async def test_closed_events_record_the_head_and_base_branches() -> None:
+    router, jobs = _router()
+    payload = {
+        "action": "closed",
+        "repository": {"full_name": "abhirupghosh/platform"},
+        "sender": {"login": "dev"},
+        "pull_request": {
+            "number": 6,
+            "merged": True,
+            "user": {"login": "dev"},
+            "head": {
+                "sha": HEAD,
+                "ref": "feat/parent",
+                "repo": {"full_name": "abhirupghosh/platform"},
+            },
+            "base": {"sha": OLD_BASE, "ref": "staging"},
+        },
+    }
+    await router.route("pull_request", payload, ALLOW, delivery_id="d1")
+    [row] = jobs.inbox
+    assert row["payload"] == {
+        "merged": True,
+        "head_ref": "feat/parent",
+        "base_ref": "staging",
+        "head_repo": REPO,
+    }
+    found = await jobs.closed_pr_for_branch(REPO, "feat/parent")
+    assert found is not None and found["pr_number"] == 6
 
 
 async def test_a_base_change_during_a_running_first_review_queues_a_retarget_job() -> None:

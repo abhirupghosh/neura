@@ -121,7 +121,12 @@ class FakeJobsRepo:
         return None
 
     async def latest_head(self, repo, pr_number, *, tenant_id=""):
-        heads = [j["head_sha"] for j in self.jobs] + [r["head_sha"] for r in self.runs.values()]
+        rows = [*self.jobs, *self.runs.values()]
+        heads = [
+            r["head_sha"]
+            for r in rows
+            if r.get("head_sha") and r.get("pr_number", pr_number) == pr_number
+        ]
         return heads[-1] if heads else None
 
     async def get_run(self, run_id, *, tenant_id=""):
@@ -140,6 +145,8 @@ class FakeJobsRepo:
 
     async def set_run_post_error(self, run_id, error, *, tenant_id=""):
         self.post_errors[run_id] = error
+        if run_id in self.runs:
+            self.runs[run_id]["post_error"] = error
 
     async def head_reviewed(self, repo, pr_number, head_sha, *, tenant_id=""):
         return head_sha in self.reviewed_heads
@@ -303,11 +310,37 @@ class FakeJobsRepo:
                 moved += 1
         return moved
 
+    async def carry_run_post(self, run_id, from_run_id, *, tenant_id=""):
+        self.calls.append(("carry_run_post", (run_id, from_run_id)))
+        run, source = self.runs.get(run_id), self.runs.get(from_run_id)
+        if run is None or source is None or run.get("posted_at") or not source.get("posted_at"):
+            return False
+        run["posted_at"] = source["posted_at"]
+        return True
+
     async def latest_pr_closed(self, repo, pr_number, *, tenant_id=""):
         rows = [
             r
             for r in self.inbox
             if r["kind"] == "pr_closed" and (r["repo"], r["pr_number"]) == (repo, pr_number)
+        ]
+        return rows[-1] if rows else None
+
+    async def closed_pr_for_branch(
+        self, repo, head_ref, *, head_repo=None, closed_after=None, tenant_id=""
+    ):
+        rows = [
+            r
+            for r in self.inbox
+            if r["kind"] == "pr_closed"
+            and r["repo"] == repo
+            and (r.get("payload") or {}).get("head_ref") == head_ref
+            and (r.get("payload") or {}).get("head_repo") == (head_repo or repo).lower()
+            and (
+                closed_after is None
+                or r.get("created_at") is None
+                or r["created_at"] >= closed_after
+            )
         ]
         return rows[-1] if rows else None
 
@@ -318,6 +351,21 @@ class FakeJobsRepo:
             and (kinds is None or j.get("kind") in kinds)
             for j in self.jobs
         )
+
+    async def parent_busy(self, repo, pr_number, *, kinds=None, tenant_id=""):
+        jobs = any(
+            (j["repo"], j["pr_number"]) == (repo, pr_number)
+            and j["status"] in ("pending", "claimed", "running")
+            and (kinds is None or j.get("kind", "review") in kinds)
+            for j in self.jobs
+        )
+        runs = any(
+            (r.get("repo"), r.get("pr_number")) == (repo, pr_number)
+            and r.get("status") in ("queued", "running")
+            and not r.get("has_document")
+            for r in self.runs.values()
+        )
+        return jobs or runs
 
     def _job(self, job_id):
         return next(j for j in self.jobs if j["id"] == job_id)
