@@ -175,6 +175,33 @@ class ReviewPoster:
             await self._gh.add_pr_reaction(repo, pr_number, desired)
         return True
 
+    async def link_landed_comments(
+        self, repo: str, pr_number: int, *, run_id: UUID | str
+    ) -> list[str]:
+        """Fingerprints of our finding comments live on the PR, each linked to its row.
+
+        For a publish that failed after GitHub accepted the review: the comments exist but the
+        poster never linked them. Matched by the finding marker, as ``publish_review`` finds
+        existing comments; a row with no ``github_comment_id`` gets the comment's id.
+        """
+        rows = {f["fingerprint"]: f for f in await self._store.list_findings(repo, pr_number)}
+        landed: list[str] = []
+        for c in await self._gh.list_review_comments(repo, pr_number):
+            fp = rb.finding_fingerprint_of(c.get("body")) if _is_ours(c) else None
+            if not fp:
+                continue
+            landed.append(fp)
+            row = rows.get(fp)
+            if row is not None and not row.get("github_comment_id"):
+                await self._store.mark_finding_posted(
+                    str(row["id"]),
+                    comment_id=int(c["id"]),
+                    node_id=c.get("node_id"),
+                    thread_id=None,
+                    run_id=str(run_id),
+                )
+        return landed
+
     async def publish_stacked(self, run_id: UUID | str) -> PublishResult:
         """Publish a run that carries a stacked child's findings onto its parent PR.
 
@@ -802,6 +829,13 @@ class InstallationRoutingPoster:
     async def publish_stacked(self, run_id: UUID | str) -> PublishResult:
         """A cross-layer run on a parent PR: published without a check run."""
         return await (await self._for_run(run_id)).publish_stacked(run_id)
+
+    async def link_landed_comments(
+        self, repo: str, pr_number: int, *, run_id: UUID | str
+    ) -> list[str]:
+        return await (await self._for_repo(repo)).link_landed_comments(
+            repo, pr_number, run_id=run_id
+        )
 
     async def set_review_reaction(
         self, repo: str, pr_number: int, state: str, *, head_sha: str | None = None

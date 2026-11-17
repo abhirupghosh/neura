@@ -305,3 +305,15 @@ async def test_a_carried_finding_already_on_github_still_links_its_row():
     result = await poster.publish_review(RUN_ID, skip_inline=[fp])
     assert result.inline_posted == 0
     assert row["github_comment_id"]  # linked through the existing marker, not skipped first
+
+
+async def test_link_landed_comments_links_rows_to_live_comments_by_marker():
+    """A publish that failed after GitHub accepted the review: rows get their comment ids."""
+    store, gh, poster = make()
+    await poster.publish_review(RUN_ID)
+    for f in store.findings.values():
+        f["github_comment_id"] = None  # the link step never ran
+    run = store.run
+    landed = await poster.link_landed_comments(run["repo"], int(run["pr_number"]), run_id=RUN_ID)
+    assert sorted(landed) == sorted(f["fingerprint"] for f in store.findings.values())
+    assert all(f["github_comment_id"] for f in store.findings.values())

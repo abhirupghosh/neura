@@ -544,11 +544,14 @@ async def _post_locked(
         log.warning("reviews.cross_layer_post_failed", parent=parent.number, exc_info=True)
         # Some inline comments may have landed before the failure (the summary upsert, say):
         # a row that now has a GitHub comment was posted.
-        landed = await _commented(ctx, parent.number)
+        landed = await _commented(ctx, parent.number) | await _landed_by_marker(
+            ctx, parent.number, rid
+        )
         unposted = {
             f["fingerprint"]: "parent_post_failed"
             for f in new
-            if row_of.get(f["fingerprint"], f["fingerprint"]) not in landed
+            if f["fingerprint"] not in landed
+            and row_of.get(f["fingerprint"], f["fingerprint"]) not in landed
         }
 
     else:
@@ -662,6 +665,20 @@ def _row_fingerprints(
     except Exception:  # rows without the matching fields: exact fingerprints only
         log.warning("reviews.cross_layer_reconcile_unknown", exc_info=True)
         return {}
+
+
+async def _landed_by_marker(ctx: Any, pr: int, run_id: str) -> set[str]:
+    """Our finding comments live on the parent (GitHub accepted the review, then the poster
+    failed before linking them): their fingerprints, with the rows linked. Empty when the
+    lookup fails, which leaves the repair as it was (logged)."""
+    link = getattr(ctx.poster, "link_landed_comments", None)
+    if not callable(link):
+        return set()
+    try:
+        return set(await link(ctx.job["repo"], pr, run_id=run_id))
+    except Exception:
+        log.warning("reviews.cross_layer_marker_lookup_failed", parent=pr, exc_info=True)
+        return set()
 
 
 async def _commented(ctx: Any, pr: int) -> set[str]:

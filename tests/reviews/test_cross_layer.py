@@ -1088,3 +1088,56 @@ async def test_a_summary_only_finding_already_on_the_parent_is_not_added_again()
     poster = Scripted()
     out = await cl.post_to_parent(_ctx(reviews, poster), PARENT, [f], ingest=reviews.ingest)
     assert out.posted == [] and len(out.already) == 1 and reviews.ingested == []
+
+
+class AcceptedThenFails(Scripted):
+    """GitHub accepted the review (comments live), then linking failed in the poster."""
+
+    def __init__(self, live: list[str] | None, lookup_fails: bool = False) -> None:
+        super().__init__(RuntimeError("link failed"))
+        self.live = live
+        self.lookup_fails = lookup_fails
+        self.linked: list[tuple[int, str]] = []
+
+    async def link_landed_comments(self, repo, pr_number, *, run_id):
+        if self.lookup_fails:
+            raise RuntimeError("github 502 listing comments")
+        self.linked.append((pr_number, run_id))
+        return list(self.live or [])
+
+
+async def test_comments_live_after_a_link_failure_are_kept_on_the_parent() -> None:
+    reviews = Repairing(_parent_doc())
+    a, b = _f("a.py", 5, "a parent change"), _f("a.py", 6, "a line 6")
+    poster = AcceptedThenFails([fingerprint(a), fingerprint(b)])
+    out = await cl.post_to_parent(_ctx(reviews, poster), PARENT, [a, b], ingest=reviews.ingest)
+    assert sorted(f["fingerprint"] for f in out.posted) == sorted([fingerprint(a), fingerprint(b)])
+    assert out.kept == [] and reviews.retired == []
+    assert len(reviews.ingested) == 1  # no repair run
+    assert poster.linked == [(6, "run-2")]  # rows linked to the live comments
+
+
+async def test_a_partial_batch_keeps_what_landed_and_repairs_the_rest() -> None:
+    reviews = Repairing(_parent_doc())
+    a, b = _f("a.py", 5, "a parent change"), _f("a.py", 6, "a line 6")
+    poster = AcceptedThenFails([fingerprint(a)])
+    out = await cl.post_to_parent(_ctx(reviews, poster), PARENT, [a, b], ingest=reviews.ingest)
+    assert [f["fingerprint"] for f in out.posted] == [fingerprint(a)]
+    assert out.kept_reasons == {fingerprint(b): "parent_post_failed"}
+    repaired = reviews.ingested[-1]
+    fps = [x["fingerprint"] for x in repaired["findings"]]
+    assert fingerprint(a) in fps and fingerprint(b) not in fps
+    assert reviews.retired == [[fingerprint(b)]]
+
+
+async def test_a_failed_marker_lookup_falls_back_to_the_repair_and_logs() -> None:
+    from structlog.testing import capture_logs
+
+    reviews = Repairing(_parent_doc())
+    f = _f("a.py", 5, "a parent change")
+    poster = AcceptedThenFails(None, lookup_fails=True)
+    with capture_logs() as logs:
+        out = await cl.post_to_parent(_ctx(reviews, poster), PARENT, [f], ingest=reviews.ingest)
+    assert out.posted == [] and [k["fingerprint"] for k in out.kept] == [fingerprint(f)]
+    assert reviews.retired == [[fingerprint(f)]]
+    assert any(e["event"] == "reviews.cross_layer_marker_lookup_failed" for e in logs)
