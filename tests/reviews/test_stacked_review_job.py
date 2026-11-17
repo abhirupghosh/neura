@@ -268,7 +268,11 @@ async def test_the_rebase_push_after_a_squash_merge_reviews_nothing_and_moves_fi
     result = await handle_review(ctx)
     assert (result.status, result.reason) == ("skipped", rebase.NO_OWN_CHANGE)
     assert runner.ran == 0
-    assert jobs.runs["run-new"]["status"] == "superseded"
+    # The earlier review is recorded at the new head (its ingest fulfils the queued run).
+    [restack] = reviews.ingested
+    assert restack["head_sha"] == head and restack["base_sha"] == new_base
+    assert result.result["restack_run_id"] == "new-1"
+    assert jobs.runs["run-new"]["status"] != "superseded"
     assert poster.checks[-1] == ("run-new", "completed", "neutral")
     assert reviews.moved == [("row-1", 11, 11, "rebase")]
 
@@ -709,3 +713,59 @@ async def test_a_narrowed_review_keeps_open_out_of_scope_findings_in_its_summary
     # The narrowed review keeps its own score (as an incremental review does today).
     assert doc["confidence_score"] == runner.doc["confidence_score"]
     assert rows[1]["status"] == "dismissed"
+
+
+async def test_a_child_can_post_on_a_parent_after_its_no_own_change_restack(stack: Stack) -> None:
+    """A Graphite restack of the parent reviews nothing; its head must still count as reviewed."""
+    from neura.github.stack import StackEntry, StackResolution
+    from neura.reviews import cross_layer as cl
+
+    new_base = stack.squash_parent()
+    head = stack.rebase_child_onto(new_base)  # PR 7 restacked, nothing of its own changed
+
+    class Recording(Reviews):
+        async def list_runs(self, *, repo, pr_number, tenant_id=""):
+            runs = [{"id": "prev-run", "status": "completed"}]
+            if self.ingested:
+                runs.insert(0, {"id": "new-1", "status": "completed", "head_sha": head})
+            return runs
+
+    reviews = Recording(_previous(stack))
+    ctx, jobs, _ = await _context(
+        stack, head=head, base=new_base, runner=Runner(stack.repo), reviews=reviews
+    )
+    result = await handle_review(ctx)
+    assert (result.status, result.reason) == ("skipped", rebase.NO_OWN_CHANGE)
+    assert result.result["restack_run_id"] == "new-1"
+    # As the worker and the real ingest do: the job ends, and the ingest at the new head
+    # fulfils the queued run.
+    ctx.job["status"] = "skipped"
+    jobs.runs["run-new"]["status"] = "superseded"
+
+    def entry(number, base, ref, pos, sha, current=False):
+        return StackEntry(number, "", "open", ref, base, "dev", "", current, pos, sha, new_base)
+
+    class Resolver:
+        async def resolve(self, install, repo, number):
+            return StackResolution(
+                [
+                    entry(7, "staging", "child", 0, head),
+                    entry(8, "child", "grandchild", 1, "9" * 40, True),
+                ],
+                "main",
+                False,
+                False,
+            )
+
+    child_ctx = SimpleNamespace(
+        job={"id": "j8", "repo": REPO, "pr_number": 8, "head_sha": "9" * 40},
+        runner=SimpleNamespace(stack_resolver=Resolver()),
+        installation_id=1,
+        jobs_repo=jobs,
+        review_repo=reviews,
+        tenant_id="platform",
+        posting=True,
+    )
+    layer = await cl.plan(child_ctx)
+    assert layer is not None and layer.number == 7 and layer.blocked is None
+    assert layer.run_id == "new-1"

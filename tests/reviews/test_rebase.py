@@ -205,7 +205,8 @@ def test_restrict_pack_narrows_the_manifest_and_leaves_the_text_by_default(
     assert rb.restrict_pack(tmp_path, ["b.py", "gone.py"], "rebased") == 1
     manifest = json.loads((tmp_path / rb.PACK_MANIFEST).read_text())
     assert manifest["files"] == [{"path": "b.py"}]
-    assert manifest["rescope"] == {"reason": "rebased", "files": ["b.py", "gone.py"], "note": False}
+    # Nothing but the narrowed list reaches the pack (the decision is in the job result).
+    assert "rescope" not in manifest and set(manifest) == {"files", "diff"}
     assert (tmp_path / rb.PACK_MD).read_text() == "# Context pack\n"  # unmeasured text off
 
 

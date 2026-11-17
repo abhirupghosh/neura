@@ -337,7 +337,9 @@ async def _execute_review(
             extra["rescope"] = decision.record()
             await _reanchor_open_findings(ctx, prepared, decision)
         if getattr(prepared, "skip", None):
-            return await _skip_rescoped(ctx, prepared.skip, extra)
+            return await _skip_rescoped(
+                ctx, prepared.skip, extra, prepared=prepared, scope=scope, base_sha=base_sha
+            )
         if retarget and not unscoped and (decision is None or not decision.applies):
             reason = getattr(decision, "reason", None) or "undecided"
             return await _skip_rescoped(ctx, f"retarget_{reason}", extra)
@@ -653,17 +655,65 @@ def _anchor_heads(ctx: JobContext, prev_head: str) -> list[str]:
     return sorted(heads)[:MAX_ANCHOR_HEADS]
 
 
-async def _skip_rescoped(ctx: JobContext, reason: str, extra: dict[str, Any]) -> JobResult:
-    """No file of the PR changed against its last review: nothing is reviewed or posted."""
-    if ctx.run is not None:
+async def _skip_rescoped(
+    ctx: JobContext,
+    reason: str,
+    extra: dict[str, Any],
+    *,
+    prepared: Any = None,
+    scope: rebase.ScopeRequest | None = None,
+    base_sha: str | None = None,
+) -> JobResult:
+    """No file of the PR changed against its last review: nothing is reviewed or posted.
+
+    For a push with no change of its own (a restack), the earlier review is recorded as a
+    completed run at the new head, so the head counts as reviewed (and a stacked child can
+    post on it); it fulfils the queued run. Nothing is published.
+    """
+    carried = None
+    if reason == rebase.NO_OWN_CHANGE and scope is not None and base_sha:
+        carried = await _record_restack(ctx, prepared, scope, base_sha)
+        if carried:
+            extra["restack_run_id"] = carried
+    if ctx.run is not None and carried is None:
         await _fail_run(ctx, "superseded", reason)
-        if ctx.posting and ctx.settings.check_enabled:
-            try:
-                await ctx.poster.set_check(ctx.run["id"], "completed", "neutral")
-            except Exception:
-                log.warning("reviews.rescope_check_failed", job_id=ctx.job["id"], exc_info=True)
+    if ctx.run is not None and ctx.posting and ctx.settings.check_enabled:
+        try:
+            await ctx.poster.set_check(ctx.run["id"], "completed", "neutral")
+        except Exception:
+            log.warning("reviews.rescope_check_failed", job_id=ctx.job["id"], exc_info=True)
     log.info("reviews.rescope_no_review", job_id=ctx.job["id"], reason=reason)
     return JobResult("skipped", reason, result=extra or None)
+
+
+async def _record_restack(
+    ctx: JobContext, prepared: Any, scope: rebase.ScopeRequest, base_sha: str
+) -> str | None:
+    """Ingest the previous review as a completed run at the new head (best effort)."""
+    head = str(ctx.job["head_sha"])
+    previous = scope.previous
+    mirror = _mirror_of(prepared)
+    if not previous or mirror is None or scope.prev_head == head:
+        return None  # a retarget at the same head is reviewed already
+    try:
+        statuses = {str(f.get("fingerprint")): str(f.get("status")) for f in ctx.findings}
+        run_id = f"{previous.get('run_id') or 'run'}.restack-{head[:12]}"
+        doc = await asyncio.to_thread(
+            rebase.restacked_document,
+            mirror,
+            previous,
+            statuses,
+            head=head,
+            base=base_sha,
+            run_id=run_id,
+        )
+        rid = await _ingest(ctx, doc, (ctx.run or {}).get("trigger"))
+    except Exception:
+        log.warning("reviews.restack_record_failed", job_id=ctx.job["id"], exc_info=True)
+        return None
+    if rid is not None:
+        log.info("reviews.restack_recorded", job_id=ctx.job["id"], run_id=rid)
+    return rid
 
 
 async def _stack_document(

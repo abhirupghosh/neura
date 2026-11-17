@@ -497,11 +497,7 @@ async def _post_locked(
     # Raised on the parent already: a row with a GitHub comment, or an open row (the parent's
     # own finding, a summary-only one, or a reworded copy the ingest linked to it). A row an
     # earlier post failed to publish was retired by its repair, so that finding is tried again.
-    known = {
-        str(r.get("fingerprint"))
-        for r in rows
-        if r.get("github_comment_id") or str(r.get("status") or "open") in OPEN_ON_PARENT
-    }
+    known = await _raised_on_parent(ctx, rows)
     candidates = [{**f, "fingerprint": fingerprint(f)} for f in findings]
     # The ingest folds a reworded finding onto the parent row it continues (another
     # fingerprint): resolve that row first, so dedupe and repair both act on it.
@@ -538,10 +534,12 @@ async def _post_locked(
     publish = getattr(ctx.poster, "publish_stacked", None)
     unposted: dict[str, str] = {}
     republish = True
+    failed_late = False
     try:
         result = await (publish(rid) if callable(publish) else ctx.poster.publish_review(rid))
     except Exception:
         log.warning("reviews.cross_layer_post_failed", parent=parent.number, exc_info=True)
+        failed_late = True
         # Some inline comments may have landed before the failure (the summary upsert, say):
         # a row that now has a GitHub comment was posted.
         landed = await _commented(ctx, parent.number) | await _landed_by_marker(
@@ -567,6 +565,15 @@ async def _post_locked(
                 if any(f["fingerprint"] == fp for f in new):
                     unposted[fp] = "parent_unanchorable"  # GitHub refused the anchor
     posted = [f for f in new if f["fingerprint"] not in unposted]
+    if failed_late and not unposted:
+        # Every comment is live, but the publish failed before the sticky summary: refresh it
+        # once (the poster skips comments already on GitHub); success clears github_error.
+        try:
+            await (publish(rid) if callable(publish) else ctx.poster.publish_review(rid))
+        except Exception:
+            log.warning(
+                "reviews.cross_layer_summary_refresh_failed", parent=parent.number, exc_info=True
+            )
     if unposted:
         # Repair under the same lock, so a sibling never builds on an unrepaired parent run:
         # the parent's newest run and summary lose what was not posted; the child keeps it.
@@ -614,14 +621,21 @@ async def _repair_parent(
     the findings either way.
     """
     try:
-        if posted:
-            doc = parent_document(parent_doc, statuses, posted, run_id=run_id, child=child)
+        rid = None
+        if await _parent_busy(ctx, parent.number):
+            # A review of the parent was queued meanwhile (an '@platform review', say): an
+            # ingest at its head would close that queued run as fulfilled. Leave the run to it.
+            log.info("reviews.cross_layer_repair_deferred", parent=parent.number)
+            republish = False
         else:
-            doc = _renumbered(parent_doc, statuses, run_id)
-        rid = await ingest(ctx, doc, None)
-        if rid is None:
-            raise RuntimeError("the repaired parent run could not be recorded")
-        await _current_base_on_rows(ctx, parent, doc)
+            if posted:
+                doc = parent_document(parent_doc, statuses, posted, run_id=run_id, child=child)
+            else:
+                doc = _renumbered(parent_doc, statuses, run_id)
+            rid = await ingest(ctx, doc, None)
+            if rid is None:
+                raise RuntimeError("the repaired parent run could not be recorded")
+            await _current_base_on_rows(ctx, parent, doc)
         retire_rows = getattr(ctx.review_repo, "retire_unposted_findings", None)
         if retire and callable(retire_rows):
             # Rows this post created go to superseded; rows it reopened (an earlier failed
@@ -633,7 +647,7 @@ async def _repair_parent(
                 reason="cross_layer_unposted",
                 tenant_id=ctx.tenant_id,
             )
-        if republish:  # refresh the parent's sticky summary from the repaired run
+        if republish and rid is not None:  # refresh the sticky summary from the repaired run
             publish = getattr(ctx.poster, "publish_stacked", None)
             await (publish(rid) if callable(publish) else ctx.poster.publish_review(rid))
         log.info(
@@ -679,6 +693,34 @@ async def _landed_by_marker(ctx: Any, pr: int, run_id: str) -> set[str]:
     except Exception:
         log.warning("reviews.cross_layer_marker_lookup_failed", parent=pr, exc_info=True)
         return set()
+
+
+async def _raised_on_parent(ctx: Any, rows: Sequence[Mapping[str, Any]]) -> set[str]:
+    """Fingerprints already raised on the parent: a row with a GitHub comment, or an open row
+    whose last run was published (a summary-only finding). An open row whose run never posted
+    (a crash between the ingest and the publish, a failed repair) is posted again."""
+    posted_runs: dict[str, bool] = {}
+    get_run = getattr(ctx.jobs_repo, "get_run", None)
+    out: set[str] = set()
+    for r in rows:
+        if r.get("github_comment_id"):
+            out.add(str(r.get("fingerprint")))
+            continue
+        if str(r.get("status") or "open") not in OPEN_ON_PARENT or not callable(get_run):
+            continue
+        run_id = str(r.get("last_run_id") or "")
+        if not run_id:
+            continue
+        if run_id not in posted_runs:
+            try:
+                run = await get_run(run_id, tenant_id=ctx.tenant_id)
+            except Exception:
+                log.warning("reviews.cross_layer_run_unknown", run_id=run_id, exc_info=True)
+                run = None
+            posted_runs[run_id] = bool((run or {}).get("posted_at"))
+        if posted_runs[run_id]:
+            out.add(str(r.get("fingerprint")))
+    return out
 
 
 async def _commented(ctx: Any, pr: int) -> set[str]:

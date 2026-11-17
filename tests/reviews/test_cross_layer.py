@@ -1082,11 +1082,17 @@ async def test_a_failed_retry_of_a_reworded_finding_restores_the_reconciled_row(
 
 async def test_a_summary_only_finding_already_on_the_parent_is_not_added_again() -> None:
     """A P3 (or noise-class) post never gets a GitHub comment; its open row is enough."""
+    from datetime import UTC, datetime
+
     reviews = Repairing(_parent_doc())
     f = _f("a.py", 5, "a parent change")
-    reviews.rows = [{"fingerprint": fingerprint(f), "status": "open"}]
+    reviews.rows = [{"fingerprint": fingerprint(f), "status": "open", "last_run_id": "posted"}]
+    jobs = FakeJobsRepo()
+    jobs.runs["posted"] = {"id": "posted", "posted_at": datetime.now(UTC)}
     poster = Scripted()
-    out = await cl.post_to_parent(_ctx(reviews, poster), PARENT, [f], ingest=reviews.ingest)
+    out = await cl.post_to_parent(
+        _ctx(reviews, poster, jobs=jobs), PARENT, [f], ingest=reviews.ingest
+    )
     assert out.posted == [] and len(out.already) == 1 and reviews.ingested == []
 
 
@@ -1141,3 +1147,83 @@ async def test_a_failed_marker_lookup_falls_back_to_the_repair_and_logs() -> Non
     assert out.posted == [] and [k["fingerprint"] for k in out.kept] == [fingerprint(f)]
     assert reviews.retired == [[fingerprint(f)]]
     assert any(e["event"] == "reviews.cross_layer_marker_lookup_failed" for e in logs)
+
+
+async def test_a_child_retried_after_a_crash_before_the_publish_posts_the_finding() -> None:
+    """The parent run was ingested but never published: its rows are open, with no comment."""
+    reviews = Repairing(_parent_doc())
+    f = _f("a.py", 5, "a parent change")
+    reviews.rows = [{"fingerprint": fingerprint(f), "status": "open", "last_run_id": "crashed"}]
+    jobs = FakeJobsRepo()
+    jobs.runs["crashed"] = {"id": "crashed", "posted_at": None}
+    poster = Scripted()
+    out = await cl.post_to_parent(
+        _ctx(reviews, poster, jobs=jobs), PARENT, [f], ingest=reviews.ingest
+    )
+    assert [x["fingerprint"] for x in out.posted] == [fingerprint(f)] and out.already == []
+    assert poster.stacked == ["run-2"]
+
+
+async def test_a_sibling_after_a_failed_repair_posts_the_finding_once() -> None:
+    from datetime import UTC, datetime
+
+    reviews = Repairing(_parent_doc())
+    f = _f("a.py", 5, "a parent change")
+    # The first child's post failed and its repair failed too: the row is open on an
+    # unposted run. The sibling posts it, and a third child then sees it as raised.
+    reviews.rows = [{"fingerprint": fingerprint(f), "status": "open", "last_run_id": "broken"}]
+    jobs = FakeJobsRepo()
+    jobs.runs["broken"] = {"id": "broken", "posted_at": None}
+    first = Scripted()
+    out = await cl.post_to_parent(
+        _ctx(reviews, first, jobs=jobs), PARENT, [f], ingest=reviews.ingest
+    )
+    assert len(out.posted) == 1
+    jobs.runs["run-2"] = {"id": "run-2", "posted_at": datetime.now(UTC)}
+    reviews.rows = [{"fingerprint": fingerprint(f), "status": "open", "last_run_id": "run-2"}]
+    again = await cl.post_to_parent(
+        _ctx(reviews, Scripted(), jobs=jobs), PARENT, [f], ingest=reviews.ingest
+    )
+    assert again.posted == [] and len(again.already) == 1
+
+
+async def test_a_parent_review_queued_meanwhile_defers_the_repair_ingest() -> None:
+    """An '@platform review' queued on the parent: the repair must not fulfil its run."""
+    reviews = Repairing(_parent_doc())
+    jobs = FakeJobsRepo()
+    f = _f("a.py", 5, "a parent change")
+
+    class QueuesThenFails(Scripted):
+        async def publish_stacked(self, run_id):
+            self.stacked.append(run_id)
+            jobs.jobs.append({"repo": REPO, "pr_number": 6, "status": "pending", "id": "cmd"})
+            raise RuntimeError("502")
+
+    out = await cl.post_to_parent(
+        _ctx(reviews, QueuesThenFails(), jobs=jobs), PARENT, [f], ingest=reviews.ingest
+    )
+    assert [k["fingerprint"] for k in out.kept] == [fingerprint(f)]
+    assert len(reviews.ingested) == 1  # no repair ingest while the parent is busy
+    assert reviews.retired == [[fingerprint(f)]]
+
+
+async def test_all_comments_live_after_a_late_failure_refresh_the_summary_once() -> None:
+    reviews = Repairing(_parent_doc())
+    a = _f("a.py", 5, "a parent change")
+    poster = AcceptedThenFails([fingerprint(a)])
+    out = await cl.post_to_parent(_ctx(reviews, poster), PARENT, [a], ingest=reviews.ingest)
+    assert [f["fingerprint"] for f in out.posted] == [fingerprint(a)]
+    assert poster.stacked == ["run-2", "run-2"]  # the failed publish, then one refresh
+
+
+async def test_a_failed_summary_refresh_is_logged_and_changes_nothing_else() -> None:
+    from structlog.testing import capture_logs
+
+    reviews = Repairing(_parent_doc())
+    a = _f("a.py", 5, "a parent change")
+    poster = AcceptedThenFails([fingerprint(a)])
+    poster.results = [RuntimeError("502"), RuntimeError("502 again")]
+    with capture_logs() as logs:
+        out = await cl.post_to_parent(_ctx(reviews, poster), PARENT, [a], ingest=reviews.ingest)
+    assert len(out.posted) == 1 and out.kept == []
+    assert any(e["event"] == "reviews.cross_layer_summary_refresh_failed" for e in logs)
