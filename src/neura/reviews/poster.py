@@ -175,8 +175,43 @@ class ReviewPoster:
             await self._gh.add_pr_reaction(repo, pr_number, desired)
         return True
 
+    async def link_landed_comments(
+        self, repo: str, pr_number: int, *, run_id: UUID | str
+    ) -> list[str]:
+        """Fingerprints of our finding comments live on the PR, each linked to its row.
+
+        For a publish that failed after GitHub accepted the review: the comments exist but the
+        poster never linked them. Matched by the finding marker, as ``publish_review`` finds
+        existing comments; a row with no ``github_comment_id`` gets the comment's id.
+        """
+        rows = {f["fingerprint"]: f for f in await self._store.list_findings(repo, pr_number)}
+        landed: list[str] = []
+        for c in await self._gh.list_review_comments(repo, pr_number):
+            fp = rb.finding_fingerprint_of(c.get("body")) if _is_ours(c) else None
+            if not fp:
+                continue
+            landed.append(fp)
+            row = rows.get(fp)
+            if row is not None and not row.get("github_comment_id"):
+                await self._store.mark_finding_posted(
+                    str(row["id"]),
+                    comment_id=int(c["id"]),
+                    node_id=c.get("node_id"),
+                    thread_id=None,
+                    run_id=str(run_id),
+                )
+        return landed
+
+    async def publish_stacked(self, run_id: UUID | str) -> PublishResult:
+        """Publish a run that carries a stacked child's findings onto its parent PR.
+
+        Like :meth:`publish_review` (posting flags, fingerprint dedupe, sticky summary) but with
+        no check run: the parent's own review already reported on its head.
+        """
+        return await self.publish_review(run_id, check=False)
+
     async def publish_review(
-        self, run_id: UUID | str, *, skip_inline: Sequence[str] = ()
+        self, run_id: UUID | str, *, check: bool = True, skip_inline: Sequence[str] = ()
     ) -> PublishResult:
         run = await self._run(run_id)
         repo, pr, head = run["repo"], int(run["pr_number"]), run["head_sha"]
@@ -230,7 +265,7 @@ class ReviewPoster:
             if to_post:
                 await self._post_inline(run, head, to_post, findings, result)
             result.summary_comment_id = await self._upsert_summary(run, rendered.summary)
-            if await self._store.check_enabled(repo):
+            if check and await self._store.check_enabled(repo):
                 result.check_run_id = await self._check(run, "completed", "neutral", rendered.score)
         except Exception as exc:
             await self._store.update_run_post(
@@ -788,8 +823,19 @@ class InstallationRoutingPoster:
         return await self._for_repo(finding["repo"])
 
     async def publish_review(self, run_id: UUID | str, **kwargs: Any) -> PublishResult:
-        """``skip_inline`` reaches the per-installation poster unchanged."""
+        """``check`` and ``skip_inline`` reach the per-installation poster unchanged."""
         return await (await self._for_run(run_id)).publish_review(run_id, **kwargs)
+
+    async def publish_stacked(self, run_id: UUID | str) -> PublishResult:
+        """A cross-layer run on a parent PR: published without a check run."""
+        return await (await self._for_run(run_id)).publish_stacked(run_id)
+
+    async def link_landed_comments(
+        self, repo: str, pr_number: int, *, run_id: UUID | str
+    ) -> list[str]:
+        return await (await self._for_repo(repo)).link_landed_comments(
+            repo, pr_number, run_id=run_id
+        )
 
     async def set_review_reaction(
         self, repo: str, pr_number: int, state: str, *, head_sha: str | None = None

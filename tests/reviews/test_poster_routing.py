@@ -65,13 +65,17 @@ def test_factory_accepts_the_worker_dependencies() -> None:
 
 
 @pytest.mark.asyncio
-async def test_publish_options_reach_the_installation_poster() -> None:
-    """Carried findings (skip_inline) go through the router to the installation's poster."""
+async def test_publish_options_and_stacked_posts_reach_the_installation_poster() -> None:
+    """Carried findings (skip_inline) and cross-layer posts (no check) go through the router."""
 
     class _Full(_Poster):
-        async def publish_review(self, run_id, *, skip_inline=()):
-            self.calls.append(("publish", run_id, tuple(skip_inline)))
+        async def publish_review(self, run_id, *, check=True, skip_inline=()):
+            self.calls.append(("publish", run_id, check, tuple(skip_inline)))
             return "published"
+
+        async def publish_stacked(self, run_id):
+            self.calls.append(("stacked", run_id))
+            return "stacked"
 
     made: dict[int, _Full] = {}
 
@@ -84,4 +88,26 @@ async def test_publish_options_reach_the_installation_poster() -> None:
 
     poster = InstallationRoutingPoster(_Store(), installation_for, make=make)
     await poster.publish_review("r1", skip_inline=("fp1",))
-    assert made[1].calls == [("publish", "r1", ("fp1",))]
+    assert await poster.publish_stacked("r1") == "stacked"
+    assert made[1].calls == [("publish", "r1", True, ("fp1",)), ("stacked", "r1")]
+
+
+@pytest.mark.asyncio
+async def test_link_landed_comments_goes_through_the_repo_installation() -> None:
+    class _Linking(_Poster):
+        async def link_landed_comments(self, repo, pr_number, *, run_id):
+            self.calls.append(("link", repo, pr_number, run_id))
+            return ["fp"]
+
+    made: dict[int, _Linking] = {}
+
+    def make(store, installation):
+        made[installation] = _Linking(installation)
+        return made[installation]
+
+    async def installation_for(repo):
+        return 3
+
+    poster = InstallationRoutingPoster(_Store(), installation_for, make=make)
+    assert await poster.link_landed_comments("o/a", 4, run_id="r1") == ["fp"]
+    assert made[3].calls == [("link", "o/a", 4, "r1")]

@@ -24,7 +24,7 @@ REPO = "abhirupghosh/platform"
 
 @pytest.fixture(autouse=True)
 def _env(monkeypatch):
-    for name in ("REVIEW_RETARGET", "REVIEW_STAGING_ENSEMBLE"):
+    for name in ("REVIEW_RETARGET", "REVIEW_CROSS_LAYER", "REVIEW_STAGING_ENSEMBLE"):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -91,7 +91,7 @@ class FreshPR:
         self.pr = {"state": "open", "head": {"sha": head}, "base": {"sha": base, "ref": "staging"}}
 
     async def resolve(self, install, repo, number):
-        return None  # no stack known
+        return None  # no stack known: no parent layer
 
     async def pull(self, install, repo, number):
         return self.pr
@@ -268,7 +268,11 @@ async def test_the_rebase_push_after_a_squash_merge_reviews_nothing_and_moves_fi
     result = await handle_review(ctx)
     assert (result.status, result.reason) == ("skipped", rebase.NO_OWN_CHANGE)
     assert runner.ran == 0
-    assert jobs.runs["run-new"]["status"] == "superseded"
+    # The earlier review is recorded at the new head (its ingest fulfils the queued run).
+    [restack] = reviews.ingested
+    assert restack["head_sha"] == head and restack["base_sha"] == new_base
+    assert result.result["restack_run_id"] == "new-1"
+    assert jobs.runs["run-new"]["status"] != "superseded"
     assert poster.checks[-1] == ("run-new", "completed", "neutral")
     assert reviews.moved == [("row-1", 11, 11, "rebase")]
 
@@ -388,6 +392,101 @@ async def test_a_rebase_reanchors_findings_last_seen_before_the_previous_head(
     await handle_review(ctx)
     assert reviews.moved == [("row-old", 11, 11, "rebase")]
     assert first in runner.prepared[0]["extra_refs"]
+
+
+class StackResolver:
+    def __init__(self, stack: Stack) -> None:
+        from neura.github.stack import StackEntry, StackResolution
+
+        def entry(number, base, head, pos, sha, current=False):
+            return StackEntry(
+                number,
+                "",
+                "open",
+                head,
+                base,
+                "dev",
+                f"https://github.com/{REPO}/pull/{number}",
+                current,
+                pos,
+                sha,
+                stack.base0 if number == 6 else stack.parent,
+            )
+
+        self.res = StackResolution(
+            [
+                entry(6, "staging", "parent", 0, stack.parent),
+                entry(7, "parent", "child", 1, stack.child, True),
+            ],
+            "main",
+            False,
+            False,
+        )
+        self.head = stack.parent
+
+    async def resolve(self, install, repo, number):
+        return self.res
+
+    async def pull(self, install, repo, number):
+        return {"state": "open", "head": {"sha": self.head}}
+
+
+async def test_the_review_job_posts_parent_layer_findings_on_the_parent(stack: Stack) -> None:
+    """Decision 4 end to end through handle_review: refs fetched, finding moved, summary line."""
+    doc = review_doc(
+        run_id="run-child",
+        head_sha=stack.child,
+        number=7,
+        findings=[_f("a.py", 5, "a parent change"), _f("b.py", 10, "b child change")],
+    )
+    parent_doc = review_doc(run_id="run-parent", head_sha=stack.parent, number=6, findings=[])
+
+    class Both(Reviews):
+        async def list_runs(self, *, repo, pr_number, tenant_id=""):
+            if pr_number == 6:
+                return [{"id": "parent-run", "status": "completed", "head_sha": stack.parent}]
+            return await super().list_runs(repo=repo, pr_number=pr_number)
+
+        async def get_review_doc(self, run_id, *, tenant_id=""):
+            return parent_doc if run_id == "parent-run" else await super().get_review_doc(run_id)
+
+    class StackedPoster(Poster):
+        def __init__(self) -> None:
+            super().__init__()
+            self.stacked: list[str] = []
+
+        async def publish_stacked(self, run_id):
+            self.stacked.append(run_id)
+            return SimpleNamespace(posted=True, reason=None)
+
+    runner = Runner(stack.repo, doc)
+    runner.stack_resolver = StackResolver(stack)
+    reviews = Both(_previous(stack))
+    ctx, _, _ = await _context(
+        stack, head=stack.child, base=stack.parent, runner=runner, reviews=reviews
+    )
+    poster = StackedPoster()
+    ctx = replace(ctx, poster=poster)
+    result = await handle_review(ctx)
+    assert result.status == "succeeded"
+    assert stack.base0 in runner.prepared[0]["extra_refs"]
+    parent_run, child_run = reviews.ingested
+    assert parent_run["pr"]["number"] == 6 and child_run["pr"]["number"] == 7
+    assert [f["anchor"]["path"] for f in child_run["findings"]] == ["b.py"]
+    assert "Posted on [#6]" in child_run["summary"]
+    assert poster.stacked == ["new-1"] and poster.published == ["new-2"]
+    assert result.result["cross_layer"]["posted"]
+
+    # A parent that moved on since the plan keeps the finding in the child's summary only.
+    runner.stack_resolver.head = "9" * 40
+    reviews.ingested.clear()
+    ctx2, _, _ = await _context(
+        stack, head=stack.child, base=stack.parent, runner=runner, reviews=reviews
+    )
+    ctx2 = replace(ctx2, poster=StackedPoster())
+    await handle_review(ctx2)
+    [child_only] = reviews.ingested
+    assert "kept here: the parent changed during this review" in child_only["summary"]
 
 
 async def test_a_retarget_job_never_starts_the_ensemble(stack: Stack) -> None:
@@ -735,4 +834,60 @@ async def test_a_failed_check_update_still_ends_the_restack_skipped(stack: Stack
     poster.set_check = fail  # type: ignore[method-assign]
     result = await handle_review(ctx)
     assert (result.status, result.reason) == ("skipped", rebase.NO_OWN_CHANGE)
-    assert jobs.runs["run-new"]["status"] == "superseded"
+    assert result.result["restack_run_id"] == "new-1"  # the earlier review, at the new head
+
+
+async def test_a_child_can_post_on_a_parent_after_its_no_own_change_restack(stack: Stack) -> None:
+    """A Graphite restack of the parent reviews nothing; its head must still count as reviewed."""
+    from neura.github.stack import StackEntry, StackResolution
+    from neura.reviews import cross_layer as cl
+
+    new_base = stack.squash_parent()
+    head = stack.rebase_child_onto(new_base)  # PR 7 restacked, nothing of its own changed
+
+    class Recording(Reviews):
+        async def list_runs(self, *, repo, pr_number, tenant_id=""):
+            runs = [{"id": "prev-run", "status": "completed"}]
+            if self.ingested:
+                runs.insert(0, {"id": "new-1", "status": "completed", "head_sha": head})
+            return runs
+
+    reviews = Recording(_previous(stack))
+    ctx, jobs, _ = await _context(
+        stack, head=head, base=new_base, runner=Runner(stack.repo), reviews=reviews
+    )
+    result = await handle_review(ctx)
+    assert (result.status, result.reason) == ("skipped", rebase.NO_OWN_CHANGE)
+    assert result.result["restack_run_id"] == "new-1"
+    # As the worker and the real ingest do: the job ends, and the ingest at the new head
+    # fulfils the queued run.
+    ctx.job["status"] = "skipped"
+    jobs.runs["run-new"]["status"] = "superseded"
+
+    def entry(number, base, ref, pos, sha, current=False):
+        return StackEntry(number, "", "open", ref, base, "dev", "", current, pos, sha, new_base)
+
+    class Resolver:
+        async def resolve(self, install, repo, number):
+            return StackResolution(
+                [
+                    entry(7, "staging", "child", 0, head),
+                    entry(8, "child", "grandchild", 1, "9" * 40, True),
+                ],
+                "main",
+                False,
+                False,
+            )
+
+    child_ctx = SimpleNamespace(
+        job={"id": "j8", "repo": REPO, "pr_number": 8, "head_sha": "9" * 40},
+        runner=SimpleNamespace(stack_resolver=Resolver()),
+        installation_id=1,
+        jobs_repo=jobs,
+        review_repo=reviews,
+        tenant_id="platform",
+        posting=True,
+    )
+    layer = await cl.plan(child_ctx)
+    assert layer is not None and layer.number == 7 and layer.blocked is None
+    assert layer.run_id == "new-1"

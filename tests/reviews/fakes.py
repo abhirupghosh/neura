@@ -311,6 +311,24 @@ class FakeJobsRepo:
         ]
         return rows[-1] if rows else None
 
+    async def closed_pr_for_branch(
+        self, repo, head_ref, *, head_repo=None, closed_after=None, tenant_id=""
+    ):
+        rows = [
+            r
+            for r in self.inbox
+            if r["kind"] == "pr_closed"
+            and r["repo"] == repo
+            and (r.get("payload") or {}).get("head_ref") == head_ref
+            and (r.get("payload") or {}).get("head_repo") == (head_repo or repo).lower()
+            and (
+                closed_after is None
+                or r.get("created_at") is None
+                or r["created_at"] >= closed_after
+            )
+        ]
+        return rows[-1] if rows else None
+
     async def has_live_job(self, repo, pr_number, *, kinds=None, tenant_id=""):
         return any(
             (j["repo"], j["pr_number"]) == (repo, pr_number)
@@ -318,6 +336,20 @@ class FakeJobsRepo:
             and (kinds is None or j.get("kind") in kinds)
             for j in self.jobs
         )
+
+    async def parent_busy(self, repo, pr_number, *, tenant_id=""):
+        jobs = any(
+            (j["repo"], j["pr_number"]) == (repo, pr_number)
+            and j["status"] in ("pending", "claimed", "running")
+            for j in self.jobs
+        )
+        runs = any(
+            (r.get("repo"), r.get("pr_number")) == (repo, pr_number)
+            and r.get("status") in ("queued", "running")
+            and not r.get("has_document")
+            for r in self.runs.values()
+        )
+        return jobs or runs
 
     def _job(self, job_id):
         return next(j for j in self.jobs if j["id"] == job_id)

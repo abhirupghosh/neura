@@ -177,9 +177,34 @@ def current_entry(resolution: StackResolution) -> StackEntry | None:
     return next((e for e in resolution.entries if e.is_current), None)
 
 
+def stack_roots(resolution: StackResolution, bases: Sequence[str] = ()) -> frozenset[str]:
+    """Long-lived branches a stack sits on: the default branch and the policy bases.
+
+    A PR whose base is one of these has no stack parent, even when an open PR (a release PR
+    ``staging -> main``) has that branch as its head.
+    """
+    return frozenset({resolution.default_branch, *bases})
+
+
 def _foreign(entry: StackEntry, repo: str | None) -> bool:
     """A PR from another repository (a fork) whose head branch name matches ours."""
     return bool(repo and entry.head_repo and entry.head_repo != repo.lower())
+
+
+def parent_entry(
+    resolution: StackResolution, bases: Sequence[str] = (), repo: str | None = None
+) -> StackEntry | None:
+    """The open PR directly below the current one, or None (also on a long-lived base, and for
+    a fork's PR that only shares the base's branch name)."""
+    current = current_entry(resolution)
+    if current is None or current.position == 0:
+        return None
+    if current.base_ref in stack_roots(resolution, bases):
+        return None
+    below = resolution.entries[current.position - 1]
+    if _foreign(below, repo):
+        return None
+    return below if below.head_ref and below.head_ref == current.base_ref else None
 
 
 @dataclass(frozen=True)

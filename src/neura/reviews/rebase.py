@@ -65,6 +65,10 @@ BASELINE_DEGRADED = "rescope_baseline_degraded"
 """The previous review did not cover the whole PR (degraded, failed, or no coverage stored):
 the next review is not narrowed, so the files it missed get covered."""
 OPEN_STATUSES = frozenset({"open", "disputed", "defended"})
+CLOSED_FOR_CARRY = frozenset(
+    {"fixed", "dismissed", "withdrawn", "deferred", "resolved_unchanged", "stale", "superseded"}
+)
+"""Rows a carried review must not list (the ingest would reopen the machine-closed ones)."""
 NOOP_SKIPS = frozenset(
     {
         NO_OWN_CHANGE,
@@ -596,6 +600,55 @@ def carry_out_of_scope(
     if report.dropped:
         log.info("reviews.rescope_carry_dropped", dropped=report.dropped[:20])
     return doc, carried
+
+
+def restacked_document(
+    mirror: Path,
+    previous: Mapping[str, Any],
+    statuses: Mapping[str, str],
+    *,
+    head: str,
+    base: str,
+    run_id: str,
+) -> dict[str, Any]:
+    """The previous review as a review of ``head`` (a restack with no change of the PR's own).
+
+    Recorded as a completed run at the new head, so the head counts as reviewed (a stacked
+    child can post on it). Findings are re-anchored through the shift logic; one whose row was
+    closed is left out, so the ingest reopens nothing, and one whose code moved away drops.
+    """
+    from neura.reviews.combine import carry_forward
+
+    old = str(previous.get("head_sha") or "")
+    keep = [
+        f
+        for f in previous.get("findings") or []
+        if statuses.get(str(f.get("fingerprint")), "open") not in CLOSED_FOR_CARRY
+    ]
+    delta = git_delta(mirror, old, head) if old and old != head else {}
+    report = carry_forward(
+        keep,
+        delta,
+        git_reader(mirror, head),
+        same_base=previous.get("base_sha") == base,
+    )
+    doc = {
+        **dict(previous),
+        "run_id": run_id,
+        "head_sha": head,
+        "base_sha": base,
+        "mode": "incremental",
+    }
+    findings = [dict(f) for f in report.kept]
+    for n, f in enumerate(findings, start=1):
+        f["id"] = f"f-{run_id}-{n}"
+    doc["findings"] = findings
+    doc["summary"] = append_note(
+        previous.get("summary"),
+        f"No change of this PR's own since the review of `{old[:12]}`: that review carries "
+        f"over to `{head[:12]}`.",
+    )
+    return doc
 
 
 # ----------------------------------------------------------------- stored findings
