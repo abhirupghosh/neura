@@ -38,6 +38,8 @@ class StackEntry:
     html_url: str
     is_current: bool
     position: int
+    head_repo: str = ""
+    """``head.repo.full_name``, lowercased: a fork's PR can share a branch name with ours."""
 
 
 @dataclass(frozen=True)
@@ -85,7 +87,14 @@ def _entry_from_pr(
         html_url=html_url if isinstance(html_url, str) else "",
         is_current=is_current,
         position=position,
+        head_repo=_head_repo(head),
     )
+
+
+def _head_repo(head: dict[str, Any]) -> str:
+    repo = head.get("repo")
+    name = repo.get("full_name") if isinstance(repo, dict) else None
+    return name.lower() if isinstance(name, str) else ""
 
 
 async def resolve_stack(

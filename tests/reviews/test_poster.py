@@ -271,3 +271,22 @@ async def test_one_unanchorable_comment_does_not_lose_the_review():
     assert store.by_fp(GOLDEN_FINGERPRINTS[0])["github_comment_id"]
     assert not store.by_fp(bad_fp).get("github_comment_id")
     assert gh.issue_comments and gh.checks  # summary and check still posted
+
+
+async def test_carried_findings_are_never_posted_inline_again():
+    """A narrowed review's carried-forward findings stay in the summary only (decision 3)."""
+    store, gh, poster = make()
+    fps = [f["fingerprint"] for f in store.findings.values()]
+    result = await poster.publish_review(RUN_ID, skip_inline=fps[:1])
+    assert result.inline_posted == 1 and result.inline_skipped == 1
+    assert gh.issue_comments  # the summary still lists every finding
+
+
+async def test_a_carried_finding_already_on_github_still_links_its_row():
+    store, gh, poster = make()
+    await poster.publish_review(RUN_ID)
+    fp, row = next(iter((f["fingerprint"], f) for f in store.findings.values()))
+    row["github_comment_id"] = None  # the link was lost; the comment is on GitHub
+    result = await poster.publish_review(RUN_ID, skip_inline=[fp])
+    assert result.inline_posted == 0
+    assert row["github_comment_id"]  # linked through the existing marker, not skipped first

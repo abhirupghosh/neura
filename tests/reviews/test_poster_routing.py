@@ -62,3 +62,26 @@ def test_factory_accepts_the_worker_dependencies() -> None:
 
     poster = build_review_poster(db_pool=object(), jobs_repo=_Jobs(), review_repo=object())
     assert isinstance(poster, InstallationRoutingPoster)
+
+
+@pytest.mark.asyncio
+async def test_publish_options_reach_the_installation_poster() -> None:
+    """Carried findings (skip_inline) go through the router to the installation's poster."""
+
+    class _Full(_Poster):
+        async def publish_review(self, run_id, *, skip_inline=()):
+            self.calls.append(("publish", run_id, tuple(skip_inline)))
+            return "published"
+
+    made: dict[int, _Full] = {}
+
+    def make(store, installation):
+        made[installation] = _Full(installation)
+        return made[installation]
+
+    async def installation_for(repo):
+        return 1
+
+    poster = InstallationRoutingPoster(_Store(), installation_for, make=make)
+    await poster.publish_review("r1", skip_inline=("fp1",))
+    assert made[1].calls == [("publish", "r1", ("fp1",))]

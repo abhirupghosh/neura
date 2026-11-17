@@ -317,6 +317,16 @@ def combined_document(
     return doc
 
 
+def append_note(summary: Any, note: str) -> str:
+    """``summary`` with ``note`` as a new paragraph, kept within the schema's summary cap."""
+    text = str(summary or "").rstrip()
+    note = note[: SUMMARY_MAX - 80]
+    room = SUMMARY_MAX - len(note) - 2
+    if len(text) > room:  # cut the old summary, never the note just added
+        text = text[: max(room - 40, 0)].rstrip() + "\n\n[summary truncated]"
+    return f"{text}\n\n{note}" if text else note
+
+
 def combined_summary(newest: Mapping[str, Any], held: Sequence[HeldPart]) -> str:
     head = _short(newest.get("head_sha"))
     parts = [

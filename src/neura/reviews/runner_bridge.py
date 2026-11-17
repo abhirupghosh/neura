@@ -55,6 +55,18 @@ POLICY_PACKER_TIMEOUT_S = 1800
 SANDBOX_LABEL = "neura-review"
 
 
+def _rescope_failed() -> Any:
+    from neura.reviews.rebase import ScopeDecision
+
+    return ScopeDecision(applies=False, reason="rescope_failed")
+
+
+def _default_stack_resolver() -> Any:
+    from neura.reviews.stack_policy import default_resolver
+
+    return default_resolver()
+
+
 def sandbox_labels(repo: str, pr_number: int, job_id: str) -> dict[str, str]:
     """Labels every review sandbox carries (the reaper selects on ``neura-review=1``)."""
     slug = repo.lower().replace("/", ".")[:63]
@@ -209,6 +221,11 @@ class PreparedReview:
     """The neura-review ``ReviewPolicy`` the pack was built under (A4), or None."""
     pack_base: str | None = None
     """The base the pack's diff starts from: ``since_sha`` for a follow-up, else the PR base."""
+    scope: Any = None
+    """The rescope decision (``neura.reviews.rebase.ScopeDecision``) when one was asked for."""
+    skip: str | None = None
+    """Set when no review should run (a rescope left no file); ``job`` is then None."""
+    mirror: Path | None = None
 
     def cleanup(self) -> None:
         shutil.rmtree(self.workdir, ignore_errors=True)
@@ -277,10 +294,9 @@ def fetch_mirror(
 
 
 def _has_commit(mirror: Path, sha: str) -> bool:
-    r = subprocess.run(  # noqa: S603 - fixed argv
-        ["git", "cat-file", "-e", f"{sha}^{{commit}}"], cwd=mirror, capture_output=True, timeout=30
-    )
-    return r.returncode == 0
+    from neura.reviews.rebase import has_commit
+
+    return has_commit(mirror, sha)
 
 
 def _author_commits(
@@ -321,6 +337,8 @@ class RunnerBridge:
     runner_factory: Callable[[Mapping[str, str]], Any] | None = None
     reviewer_override: str | None = None
     python: str = sys.executable
+    stack_resolver: Any = field(default_factory=lambda: _default_stack_resolver())
+    """Bounded, cached stack resolution (``neura.reviews.stack_policy``)."""
 
     # ------------------------------------------------------------- review
 
@@ -365,6 +383,7 @@ class RunnerBridge:
         reviewer_pin: ReviewerPin | None = None,
         since_sha: str | None = None,
         extra_refs: Sequence[str] = (),
+        scope: Any = None,
     ) -> PreparedReview:
         token = await self.token_provider(installation_id, repo)
         prepared = await asyncio.to_thread(
@@ -383,7 +402,10 @@ class RunnerBridge:
             pin=reviewer_pin,
             since_sha=since_sha,
             extra_refs=tuple(extra_refs),
+            scope=scope,
         )
+        if prepared.skip is not None:
+            return prepared
         if session_brief is not None:
             prepared = replace(prepared, job=replace(prepared.job, session_brief=session_brief))
         if mode == "incremental" and resume_session is not None and resume_archive is not None:
@@ -436,6 +458,7 @@ class RunnerBridge:
         pin: ReviewerPin | None = None,
         since_sha: str | None = None,
         extra_refs: tuple[str, ...] = (),
+        scope: Any = None,
     ) -> PreparedReview:
         from neura_review.runner.job import Budgets, ReviewJob
 
@@ -449,7 +472,8 @@ class RunnerBridge:
         self.scratch_root.mkdir(parents=True, exist_ok=True)
         workdir = Path(tempfile.mkdtemp(prefix=f"job-{job_id[:8]}-", dir=self.scratch_root))
         try:
-            extra = [r for r in dict.fromkeys((since_sha, *extra_refs)) if r]
+            scope_refs = (scope.prev_base, scope.prev_head) if scope is not None else ()
+            extra = [r for r in dict.fromkeys((since_sha, *extra_refs, *scope_refs)) if r]
             mirror = fetch_mirror(
                 repo,
                 token,
@@ -463,6 +487,29 @@ class RunnerBridge:
                     pack_base = since_sha
                 else:
                     log.info("reviews.follow_up_not_ancestor", job_id=job_id, since=since_sha)
+            decision = None
+            if scope is not None:
+                from neura.reviews.rebase import decide_scope
+
+                try:
+                    decision = decide_scope(mirror, scope, base_sha, head_sha)
+                except Exception:
+                    # Rescoping only narrows a review: on any failure the review runs unscoped
+                    # (a retarget job then ends skipped, retarget_rescope_failed).
+                    log.warning(
+                        "reviews.rescope_failed", job_id=job_id, step="decide_scope", exc_info=True
+                    )
+                    decision = _rescope_failed()
+                if decision.skip is not None:
+                    log.info("reviews.rescope_skip", job_id=job_id, reason=decision.skip)
+                    return PreparedReview(
+                        job=None,
+                        workdir=workdir,
+                        reviewer="",
+                        scope=decision,
+                        skip=decision.skip,
+                        mirror=mirror,
+                    )
             pack_dir = workdir / "pack"
             argv = [
                 self.python,
@@ -488,6 +535,26 @@ class RunnerBridge:
                 capture_output=True,
                 timeout=POLICY_PACKER_TIMEOUT_S if policy is not None else PACKER_TIMEOUT_S,
             )
+            if decision is not None and decision.applies:
+                from neura.reviews.rebase import NO_OWN_CHANGE, restrict_pack
+
+                try:
+                    kept = restrict_pack(pack_dir, decision.files, decision.reason)
+                except Exception:
+                    log.warning(
+                        "reviews.rescope_failed", job_id=job_id, step="restrict_pack", exc_info=True
+                    )
+                    decision, kept = _rescope_failed(), None
+                if kept == 0:
+                    log.info("reviews.rescope_pack_empty", job_id=job_id)
+                    return PreparedReview(
+                        job=None,
+                        workdir=workdir,
+                        reviewer="",
+                        scope=decision,
+                        skip=NO_OWN_CHANGE,
+                        mirror=mirror,
+                    )
             commits, truncated = _author_commits(mirror, base_sha, head_sha)
             pin = pin or reviewer_pin(policy)
             # The coarse legacy author_agent hint cannot prove a particular Claude model.
@@ -539,6 +606,8 @@ class RunnerBridge:
             choice=choice,
             policy=policy,
             pack_base=pack_base,
+            scope=decision,
+            mirror=mirror,
         )
 
     def _runner(self, labels: Mapping[str, str]) -> Any:

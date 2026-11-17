@@ -175,7 +175,9 @@ class ReviewPoster:
             await self._gh.add_pr_reaction(repo, pr_number, desired)
         return True
 
-    async def publish_review(self, run_id: UUID | str) -> PublishResult:
+    async def publish_review(
+        self, run_id: UUID | str, *, skip_inline: Sequence[str] = ()
+    ) -> PublishResult:
         run = await self._run(run_id)
         repo, pr, head = run["repo"], int(run["pr_number"]), run["head_sha"]
         doc = run.get("review_doc")
@@ -204,6 +206,7 @@ class ReviewPoster:
             if _is_ours(c) and (fp := rb.finding_fingerprint_of(c.get("body")))
         }
         to_post = []
+        summary_only = set(skip_inline)
         for post in rendered.inline:
             row = findings.get(post.fingerprint)
             if post.fingerprint in existing or (row and row.get("github_comment_id")):
@@ -217,6 +220,9 @@ class ReviewPoster:
                         thread_id=None,
                         run_id=str(run_id),
                     )
+                continue
+            if post.fingerprint in summary_only:
+                result.inline_skipped += 1  # carried forward: in the summary, never posted again
                 continue
             to_post.append(post)
 
@@ -781,8 +787,9 @@ class InstallationRoutingPoster:
             raise LookupError(f"finding {finding_id} not found")
         return await self._for_repo(finding["repo"])
 
-    async def publish_review(self, run_id: UUID | str) -> PublishResult:
-        return await (await self._for_run(run_id)).publish_review(run_id)
+    async def publish_review(self, run_id: UUID | str, **kwargs: Any) -> PublishResult:
+        """``skip_inline`` reaches the per-installation poster unchanged."""
+        return await (await self._for_run(run_id)).publish_review(run_id, **kwargs)
 
     async def set_review_reaction(
         self, repo: str, pr_number: int, state: str, *, head_sha: str | None = None
