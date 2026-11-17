@@ -542,11 +542,11 @@ class ReviewJobsRepository(BaseRepository):
         async with self._scoped(tenant_id) as conn:
             row = await conn.fetchrow(
                 "SELECT id, repo, pr_number, head_sha, base_sha, status, status_reason, trigger, "
-                "mode, runner, github_installation_id, posted_at, review_doc IS NOT NULL AS "
-                "has_document, created_at FROM review_runs WHERE id = $1",
+                "mode, runner, github_installation_id, posted_at, post_error, "
+                "review_doc IS NOT NULL AS has_document, created_at FROM review_runs WHERE id = $1",
                 run_id,
             )
-        return decode_row(row) if row else None
+        return decode_row(row, ("post_error",)) if row else None
 
     async def set_run_status(
         self,
@@ -777,6 +777,21 @@ class ReviewJobsRepository(BaseRepository):
             )
         return len(rows)
 
+    async def carry_run_post(
+        self, run_id: str, from_run_id: str, *, tenant_id: str = DEFAULT_TENANT_ID
+    ) -> bool:
+        """Give ``run_id`` the ``posted_at`` of ``from_run_id`` (a restack record: what it carries
+        is already on the PR). Only an unposted run takes it; False when nothing changed."""
+        async with self._scoped(tenant_id) as conn:
+            row = await conn.fetchrow(
+                "UPDATE review_runs AS r SET posted_at = p.posted_at, updated_at = now() "
+                "FROM review_runs AS p WHERE r.id = $1 AND p.id = $2 "
+                "AND r.posted_at IS NULL AND p.posted_at IS NOT NULL RETURNING r.id",
+                run_id,
+                from_run_id,
+            )
+        return row is not None
+
     async def latest_pr_closed(
         self, repo: str, pr_number: int, *, tenant_id: str = DEFAULT_TENANT_ID
     ) -> dict[str, Any] | None:
@@ -842,9 +857,15 @@ class ReviewJobsRepository(BaseRepository):
             )
 
     async def parent_busy(
-        self, repo: str, pr_number: int, *, tenant_id: str = DEFAULT_TENANT_ID
+        self,
+        repo: str,
+        pr_number: int,
+        *,
+        kinds: Iterable[str] | None = None,
+        tenant_id: str = DEFAULT_TENANT_ID,
     ) -> bool:
-        """True while the PR has any live job (pending included) or a run waiting for a review.
+        """True while the PR has a live job (pending included; of ``kinds``, default any) or a
+        run waiting for a review.
 
         A cross-layer post must not land then: its ingest would close the queued run of the
         PR's own head, or race the summary of the review that is about to run.
@@ -853,11 +874,13 @@ class ReviewJobsRepository(BaseRepository):
             return bool(
                 await conn.fetchval(
                     "SELECT EXISTS (SELECT 1 FROM review_jobs WHERE repo = $1 AND pr_number = $2 "
-                    "AND status IN ('pending', 'claimed', 'running')) OR EXISTS (SELECT 1 FROM "
-                    "review_runs WHERE repo = $1 AND pr_number = $2 AND review_doc IS NULL "
+                    "AND status IN ('pending', 'claimed', 'running') "
+                    "AND ($3::text[] IS NULL OR kind = ANY($3::text[]))) OR EXISTS (SELECT 1 "
+                    "FROM review_runs WHERE repo = $1 AND pr_number = $2 AND review_doc IS NULL "
                     "AND status IN ('queued', 'running'))",
                     repo.lower(),
                     pr_number,
+                    list(kinds) if kinds is not None else None,
                 )
             )
 

@@ -597,8 +597,10 @@ def test_parent_document_keeps_closed_a_finding_reconciled_onto_a_closed_row() -
         "mechanism_key": drifted["mechanism_key"],
         "title": drifted["title"],
     }
-    statuses = {"f" * 16: "withdrawn"}
-    statuses.update(cl._drifted_statuses(parent_doc, [row], statuses))
+    from neura.reviews.rebase import doc_statuses
+
+    statuses = doc_statuses(parent_doc, [row])
+    assert statuses[drifted["fingerprint"]] == "withdrawn"
     doc = cl.parent_document(parent_doc, statuses, [_f("a.py", 5, "x")], run_id="r.y", child=7)
     assert drifted["fingerprint"] not in [f["fingerprint"] for f in doc["findings"]]
 
@@ -1196,7 +1198,9 @@ async def test_a_parent_review_queued_meanwhile_defers_the_repair_ingest() -> No
     class QueuesThenFails(Scripted):
         async def publish_stacked(self, run_id):
             self.stacked.append(run_id)
-            jobs.jobs.append({"repo": REPO, "pr_number": 6, "status": "pending", "id": "cmd"})
+            jobs.jobs.append(
+                {"repo": REPO, "pr_number": 6, "status": "pending", "id": "cmd", "kind": "review"}
+            )
             raise RuntimeError("502")
 
     out = await cl.post_to_parent(
@@ -1205,6 +1209,180 @@ async def test_a_parent_review_queued_meanwhile_defers_the_repair_ingest() -> No
     assert [k["fingerprint"] for k in out.kept] == [fingerprint(f)]
     assert len(reviews.ingested) == 1  # no repair ingest while the parent is busy
     assert reviews.retired == [[fingerprint(f)]]
+    # The run the post recorded waits for the repair.
+    marker = jobs.post_errors["run-2"]
+    assert marker["reason"] == cl.REPAIR_PENDING and marker["unposted"] == [fingerprint(f)]
+    assert marker["child"] == 7
+
+
+@pytest.mark.parametrize("kind", ["reply", "recheck"])
+async def test_a_live_reply_or_recheck_on_the_parent_never_defers_the_repair(kind) -> None:
+    """Only a review ingests a new parent run: anything else would leave the repair undone."""
+    reviews = Repairing(_parent_doc())
+    jobs = FakeJobsRepo()
+    f = _f("a.py", 5, "a parent change")
+
+    class StartsAJobThenFails(Scripted):
+        async def publish_stacked(self, run_id):
+            self.stacked.append(run_id)
+            if len(self.stacked) == 1:
+                jobs.jobs.append(
+                    {"repo": REPO, "pr_number": 6, "status": "running", "id": "j", "kind": kind}
+                )
+                raise RuntimeError("502")
+            return SimpleNamespace(posted=True, reason=None)
+
+    poster = StartsAJobThenFails()
+    out = await cl.post_to_parent(
+        _ctx(reviews, poster, jobs=jobs), PARENT, [f], ingest=reviews.ingest
+    )
+    assert [k["fingerprint"] for k in out.kept] == [fingerprint(f)]
+    assert len(reviews.ingested) == 2  # the post, then its repair
+    assert fingerprint(f) not in [x["fingerprint"] for x in reviews.ingested[1]["findings"]]
+    assert poster.stacked == ["run-2", "run-3"]  # the repaired summary is republished
+    assert "run-2" not in jobs.post_errors
+
+
+async def _deferred(jobs: FakeJobsRepo, reviews: Repairing, f: dict) -> None:
+    """A post whose publish failed while a review of the parent was queued (repair waits)."""
+
+    class QueuesThenFails(Scripted):
+        async def publish_stacked(self, run_id):
+            self.stacked.append(run_id)
+            jobs.jobs.append(
+                {"repo": REPO, "pr_number": 6, "status": "pending", "id": "rv", "kind": "review"}
+            )
+            raise RuntimeError("502")
+
+    await cl.post_to_parent(
+        _ctx(reviews, QueuesThenFails(), jobs=jobs), PARENT, [f], ingest=reviews.ingest
+    )
+    jobs.runs["run-2"] = {"id": "run-2", "post_error": jobs.post_errors["run-2"]}
+
+
+def _parent_job_ctx(reviews: Repairing, poster: Poster, jobs: FakeJobsRepo) -> SimpleNamespace:
+    ctx = _ctx(reviews, poster, jobs=jobs)
+    ctx.job = {"id": "rv", "repo": REPO, "pr_number": 6, "head_sha": "1" * 40}
+    return ctx
+
+
+async def test_a_deferred_repair_runs_once_the_parent_review_ends_without_a_new_run() -> None:
+    reviews = Repairing(_parent_doc())
+    jobs = FakeJobsRepo()
+    f = _f("a.py", 5, "a parent change")
+    await _deferred(jobs, reviews, f)
+    poster = Scripted()
+    # Still queued: nothing yet.
+    assert (
+        await cl.resume_repair(_parent_job_ctx(reviews, poster, jobs), 6, ingest=reviews.ingest)
+        is None
+    )
+    # The parent's review ended skipped (say, already reviewed): it recorded no run.
+    jobs.jobs[-1]["status"] = "skipped"
+    rid = await cl.resume_repair(_parent_job_ctx(reviews, poster, jobs), 6, ingest=reviews.ingest)
+    assert rid == "run-3"
+    repaired = reviews.ingested[-1]
+    assert fingerprint(f) not in [x["fingerprint"] for x in repaired["findings"]]
+    assert len(repaired["findings"]) == len(reviews.ingested[0]["findings"]) - 1
+    assert "could not be posted here" in repaired["summary"]
+    assert not review_errors(repaired)
+    assert poster.stacked == ["run-3"]  # the failed publish may have left a summary: refresh
+    assert jobs.post_errors["run-2"]["reason"] == "cross_layer_repaired"
+    # Applied once.
+    jobs.runs["run-3"] = {"id": "run-3"}
+    assert (
+        await cl.resume_repair(_parent_job_ctx(reviews, poster, jobs), 6, ingest=reviews.ingest)
+        is None
+    )
+
+
+async def test_a_deferred_repair_republishes_when_the_post_had_published() -> None:
+    reviews = Repairing(_parent_doc())
+    jobs = FakeJobsRepo()
+    f = _f("a.py", 5, "a parent change")
+
+    class QueuesThenRefused(Scripted):
+        async def publish_stacked(self, run_id):
+            self.stacked.append(run_id)
+            jobs.jobs.append(
+                {"repo": REPO, "pr_number": 6, "status": "pending", "id": "rv", "kind": "review"}
+            )
+            return SimpleNamespace(posted=True, reason=None, inline_unanchored=[fingerprint(f)])
+
+    await cl.post_to_parent(
+        _ctx(reviews, QueuesThenRefused(), jobs=jobs), PARENT, [f], ingest=reviews.ingest
+    )
+    jobs.runs["run-2"] = {"id": "run-2", "post_error": jobs.post_errors["run-2"]}
+    jobs.jobs[-1]["status"] = "failed"
+    poster = Scripted()
+    assert (
+        await cl.resume_repair(_parent_job_ctx(reviews, poster, jobs), 6, ingest=reviews.ingest)
+        == "run-3"
+    )
+    assert poster.stacked == ["run-3"]  # the sticky summary loses the unanchorable finding
+
+
+async def test_a_parent_review_that_records_a_run_makes_the_pending_repair_moot() -> None:
+    reviews = Repairing(_parent_doc())
+    jobs = FakeJobsRepo()
+    f = _f("a.py", 5, "a parent change")
+    await _deferred(jobs, reviews, f)
+    jobs.jobs[-1]["status"] = "succeeded"
+    await reviews.ingest(None, _parent_doc(), None)  # the parent's own review: run-3
+    jobs.runs["run-3"] = {"id": "run-3"}
+    before = len(reviews.ingested)
+    assert (
+        await cl.resume_repair(_parent_job_ctx(reviews, Scripted(), jobs), 6, ingest=reviews.ingest)
+        is None
+    )
+    assert len(reviews.ingested) == before
+
+
+async def test_a_sibling_post_applies_a_pending_repair_before_building_on_the_run() -> None:
+    reviews = Repairing(_parent_doc())
+    jobs = FakeJobsRepo()
+    first = _f("a.py", 5, "a parent change")
+    await _deferred(jobs, reviews, first)
+    jobs.jobs[-1]["status"] = "skipped"
+    other = _f("a.py", 6, "another parent line")
+    poster = Scripted()
+    out = await cl.post_to_parent(
+        _ctx(reviews, poster, jobs=jobs), PARENT, [other], ingest=reviews.ingest
+    )
+    assert [x["fingerprint"] for x in out.posted] == [fingerprint(other)]
+    repaired, sibling = reviews.ingested[-2:]
+    assert fingerprint(first) not in [x["fingerprint"] for x in repaired["findings"]]
+    fps = [x["fingerprint"] for x in sibling["findings"]]
+    assert fingerprint(other) in fps and fingerprint(first) not in fps
+    assert poster.stacked == ["run-3", "run-4"]  # the repaired summary, then the sibling's
+
+
+async def test_resume_repair_never_raises() -> None:
+    class Broken(FakeJobsRepo):
+        async def get_run(self, run_id, *, tenant_id=""):
+            raise RuntimeError("db down")
+
+    reviews = Repairing(_parent_doc())
+    ctx = _parent_job_ctx(reviews, Scripted(), Broken())
+    assert await cl.resume_repair(ctx, 6, ingest=reviews.ingest) is None
+
+
+async def test_a_summary_only_parent_finding_on_a_restack_record_counts_as_raised() -> None:
+    """A parent restack carries its run's posted_at: its summary-only rows stay raised."""
+    from datetime import UTC, datetime
+
+    reviews = Repairing(_parent_doc())
+    f = _f("a.py", 5, "a parent change")
+    reviews.rows = [{"fingerprint": fingerprint(f), "status": "open", "last_run_id": "restack"}]
+    jobs = FakeJobsRepo()
+    jobs.runs["published"] = {"id": "published", "posted_at": datetime.now(UTC)}
+    jobs.runs["restack"] = {"id": "restack", "posted_at": None}
+    assert await jobs.carry_run_post("restack", "published")
+    out = await cl.post_to_parent(
+        _ctx(reviews, Scripted(), jobs=jobs), PARENT, [f], ingest=reviews.ingest
+    )
+    assert out.posted == [] and len(out.already) == 1
+    assert reviews.ingested == []
 
 
 async def test_all_comments_live_after_a_late_failure_refresh_the_summary_once() -> None:
@@ -1227,3 +1405,40 @@ async def test_a_failed_summary_refresh_is_logged_and_changes_nothing_else() -> 
         out = await cl.post_to_parent(_ctx(reviews, poster), PARENT, [a], ingest=reviews.ingest)
     assert len(out.posted) == 1 and out.kept == []
     assert any(e["event"] == "reviews.cross_layer_summary_refresh_failed" for e in logs)
+
+
+async def test_the_worker_resumes_a_pending_repair_after_a_review_job(monkeypatch) -> None:
+    from neura.db.models.review import NewReviewJob
+    from neura.reviews.handlers import JobResult
+    from neura.reviews.worker import ReviewWorker
+
+    jobs = FakeJobsRepo()
+    await jobs.enqueue(
+        NewReviewJob(kind="review", repo=REPO, pr_number=6, head_sha="1" * 40, dedupe_key="k")
+    )
+    calls: list[tuple] = []
+
+    async def resume(ctx, pr, *, ingest):
+        calls.append((ctx.job["pr_number"], pr, jobs.jobs[0]["status"]))
+        raise RuntimeError("never escapes")
+
+    monkeypatch.setattr(cl, "resume_repair", resume)
+
+    async def handler(ctx):
+        return JobResult("skipped", "already_reviewed")
+
+    class Rows:
+        async def list_findings(self, **kw):
+            return []
+
+    worker = ReviewWorker(
+        jobs_repo=jobs,
+        review_repo=Rows(),
+        sessions=None,
+        poster=None,
+        resolve=lambda kind: handler,
+    )
+    claimed = await jobs.claim(worker.worker_id)
+    result = await worker.run_job(claimed)
+    assert result.status == "skipped"
+    assert calls == [(6, 6, "skipped")]  # after the job ended, so it no longer counts as pending

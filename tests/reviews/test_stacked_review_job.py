@@ -837,6 +837,44 @@ async def test_a_failed_check_update_still_ends_the_restack_skipped(stack: Stack
     assert result.result["restack_run_id"] == "new-1"  # the earlier review, at the new head
 
 
+async def test_a_restack_record_carries_only_open_rows_and_the_posted_time(stack: Stack) -> None:
+    """A reworded fingerprint finds its row: a machine-closed one is never carried (reopened)."""
+    new_base = stack.squash_parent()
+    head = stack.rebase_child_onto(new_base)
+    previous = {
+        **review_doc(
+            head_sha=stack.child,
+            number=7,
+            findings=[
+                _f("a.py", 20, "a line 20"),
+                _f("a.py", 22, "a line 22"),
+                _f("a.py", 24, "a line 24"),
+            ],
+        ),
+        "base_sha": stack.parent,
+    }
+    still_open, reworded, fixed = previous["findings"]
+    drifted = {
+        **_row(reworded, "withdrawn"),
+        "id": "row-drifted",
+        "fingerprint": "f" * 16,  # the row the ingest reconciled the reworded copy onto
+        "taxonomy_class": reworded["taxonomy_class"],
+        "mechanism_key": reworded["mechanism_key"],
+        "title": reworded["title"],
+    }
+    rows = [_row(still_open, "open"), drifted, _row(fixed, "fixed")]
+    reviews = Reviews(previous)
+    ctx, jobs, _ = await _context(
+        stack, head=head, base=new_base, runner=Runner(stack.repo), reviews=reviews, findings=rows
+    )
+    result = await handle_review(ctx)
+    assert (result.status, result.reason) == ("skipped", rebase.NO_OWN_CHANGE)
+    [restack] = reviews.ingested
+    assert [f["fingerprint"] for f in restack["findings"]] == [still_open["fingerprint"]]
+    # What the record carries is on the PR already: it takes the previous run's posted time.
+    assert ("carry_run_post", ("new-1", "prev-run")) in jobs.calls
+
+
 async def test_a_child_can_post_on_a_parent_after_its_no_own_change_restack(stack: Stack) -> None:
     """A Graphite restack of the parent reviews nothing; its head must still count as reviewed."""
     from neura.github.stack import StackEntry, StackResolution

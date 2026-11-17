@@ -336,8 +336,12 @@ async def test_parent_busy_and_the_parent_post_lock(db, repo_name) -> None:
     )
     assert await jobs.parent_busy(repo_name, 4)  # a run waiting for its review
     assert not await jobs.parent_busy(repo_name, 5)
-    await jobs.enqueue(_job(repo_name, pr=5))
+    await jobs.enqueue(_job(repo_name, pr=5, kind="reply", key="reply-5"))
     assert await jobs.parent_busy(repo_name, 5)  # a pending job
+    assert not await jobs.parent_busy(repo_name, 5, kinds=("review",))  # not a review
+    await jobs.enqueue(_job(repo_name, pr=5))
+    assert await jobs.parent_busy(repo_name, 5, kinds=("review",))
+    assert await jobs.parent_busy(repo_name, 4, kinds=("review",))  # the queued run counts
 
     order: list[str] = []
 
@@ -349,6 +353,33 @@ async def test_parent_busy_and_the_parent_post_lock(db, repo_name) -> None:
 
     await asyncio.gather(post("a"), post("b"))
     assert order in (["a:in", "a:out", "b:in", "b:out"], ["b:in", "b:out", "a:in", "a:out"])
+
+
+async def test_carry_run_post_and_the_post_error_on_get_run(db, repo_name) -> None:
+    from neura.reviews.ingest import prepare_ingest
+    from tests.reviews.helpers import review_doc
+
+    jobs = ReviewJobsRepository(db)
+    reviews = ReviewRepository(db)
+    ids = []
+    for head in (H1, H2):
+        run, findings = prepare_ingest(review_doc(head_sha=head, repo=repo_name, number=8))
+        ids.append(str((await reviews.ingest_run(run, findings)).run["id"]))
+    published, restack = ids
+    assert not await jobs.carry_run_post(restack, published)  # the source was never posted
+    assert db.pool is not None
+    async with db.pool.acquire() as conn:
+        await conn.execute("UPDATE review_runs SET posted_at = now() WHERE id = $1", published)
+    assert await jobs.carry_run_post(restack, published)
+    assert not await jobs.carry_run_post(restack, published)  # already posted
+    source, copy = await jobs.get_run(published), await jobs.get_run(restack)
+    assert source and copy and copy["posted_at"] == source["posted_at"]
+    await jobs.set_run_post_error(restack, {"reason": "cross_layer_repair_pending", "child": 9})
+    run = await jobs.get_run(restack)
+    assert run is not None and run["post_error"] == {
+        "reason": "cross_layer_repair_pending",
+        "child": 9,
+    }
 
 
 async def test_move_finding_anchor_shifts_lines_and_logs_moved(db, repo_name) -> None:

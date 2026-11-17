@@ -65,10 +65,6 @@ BASELINE_DEGRADED = "rescope_baseline_degraded"
 """The previous review did not cover the whole PR (degraded, failed, or no coverage stored):
 the next review is not narrowed, so the files it missed get covered."""
 OPEN_STATUSES = frozenset({"open", "disputed", "defended"})
-CLOSED_FOR_CARRY = frozenset(
-    {"fixed", "dismissed", "withdrawn", "deferred", "resolved_unchanged", "stale", "superseded"}
-)
-"""Rows a carried review must not list (the ingest would reopen the machine-closed ones)."""
 NOOP_SKIPS = frozenset(
     {
         NO_OWN_CHANGE,
@@ -120,6 +116,8 @@ class ScopeRequest:
     """A retarget job: decide the scope even when the history looks linear."""
     previous: Mapping[str, Any] | None = field(default=None, compare=False, repr=False)
     """The previous review document: its open findings outside the scope are carried forward."""
+    previous_run_id: str | None = field(default=None, compare=False)
+    """The stored run of that review (a restack record copies its ``posted_at``)."""
 
 
 @dataclass(frozen=True)
@@ -602,6 +600,30 @@ def carry_out_of_scope(
     return doc, carried
 
 
+def doc_statuses(doc: Mapping[str, Any], rows: Sequence[Mapping[str, Any]]) -> dict[str, str]:
+    """Row status by fingerprint, plus each of ``doc``'s fingerprints the ingest reconciled
+    onto another row (re-derived wording), under that row's status.
+
+    A document finding with no row at all maps to ``superseded``: it cannot be shown open.
+    """
+    from neura.reviews.combine import _flat
+    from neura.reviews.matching import canonical_fingerprints
+
+    statuses = {str(r.get("fingerprint")): str(r.get("status") or "open") for r in rows}
+    flat_rows = [{**dict(r), "fingerprint": str(r.get("fingerprint"))} for r in rows]
+    incoming = [
+        {**_flat(f), "fingerprint": str(f.get("fingerprint"))}
+        for f in doc.get("findings") or []
+        if str(f.get("fingerprint")) not in statuses
+    ]
+    drifted: dict[str, str] = {}
+    for doc_fp, row_fp in canonical_fingerprints(incoming, flat_rows).items():
+        drifted[doc_fp] = statuses.get(row_fp, "open")
+    for f in incoming:
+        drifted.setdefault(f["fingerprint"], "superseded")
+    return {**statuses, **drifted}
+
+
 def restacked_document(
     mirror: Path,
     previous: Mapping[str, Any],
@@ -614,8 +636,10 @@ def restacked_document(
     """The previous review as a review of ``head`` (a restack with no change of the PR's own).
 
     Recorded as a completed run at the new head, so the head counts as reviewed (a stacked
-    child can post on it). Findings are re-anchored through the shift logic; one whose row was
-    closed is left out, so the ingest reopens nothing, and one whose code moved away drops.
+    child can post on it). Findings are re-anchored through the shift logic. Only findings
+    whose row is still open (``OPEN_STATUSES``, looked up through :func:`doc_statuses`, so a
+    reworded fingerprint finds its row) are carried: the ingest then reopens nothing, and a row
+    left out keeps its status. One whose code moved away drops.
     """
     from neura.reviews.combine import carry_forward
 
@@ -623,7 +647,7 @@ def restacked_document(
     keep = [
         f
         for f in previous.get("findings") or []
-        if statuses.get(str(f.get("fingerprint")), "open") not in CLOSED_FOR_CARRY
+        if statuses.get(str(f.get("fingerprint"))) in OPEN_STATUSES
     ]
     delta = git_delta(mirror, old, head) if old and old != head else {}
     report = carry_forward(

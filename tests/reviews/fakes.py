@@ -140,6 +140,8 @@ class FakeJobsRepo:
 
     async def set_run_post_error(self, run_id, error, *, tenant_id=""):
         self.post_errors[run_id] = error
+        if run_id in self.runs:
+            self.runs[run_id]["post_error"] = error
 
     async def head_reviewed(self, repo, pr_number, head_sha, *, tenant_id=""):
         return head_sha in self.reviewed_heads
@@ -303,6 +305,14 @@ class FakeJobsRepo:
                 moved += 1
         return moved
 
+    async def carry_run_post(self, run_id, from_run_id, *, tenant_id=""):
+        self.calls.append(("carry_run_post", (run_id, from_run_id)))
+        run, source = self.runs.get(run_id), self.runs.get(from_run_id)
+        if run is None or source is None or run.get("posted_at") or not source.get("posted_at"):
+            return False
+        run["posted_at"] = source["posted_at"]
+        return True
+
     async def latest_pr_closed(self, repo, pr_number, *, tenant_id=""):
         rows = [
             r
@@ -337,10 +347,11 @@ class FakeJobsRepo:
             for j in self.jobs
         )
 
-    async def parent_busy(self, repo, pr_number, *, tenant_id=""):
+    async def parent_busy(self, repo, pr_number, *, kinds=None, tenant_id=""):
         jobs = any(
             (j["repo"], j["pr_number"]) == (repo, pr_number)
             and j["status"] in ("pending", "claimed", "running")
+            and (kinds is None or j.get("kind", "review") in kinds)
             for j in self.jobs
         )
         runs = any(

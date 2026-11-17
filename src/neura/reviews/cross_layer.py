@@ -21,6 +21,11 @@ on the child (the line is not in its diff), and it belongs to the parent's autho
   nothing was published (posting off), the finding stays in the child's summary only (never
   inline on the child), with the reason. Posts onto one parent are serialized (a Postgres
   advisory lock), so sibling children never post the same fingerprint twice.
+* **Repair.** A finding that was saved on the parent but not posted is taken out of the
+  parent's newest run again (a repaired run). While a review of the parent is queued or running
+  that repair waits (its ingest would fulfil the queued run): the run is marked
+  ``cross_layer_repair_pending`` and :func:`resume_repair` applies it once no review is pending,
+  after the parent's review job ends, or before the next post onto the parent.
 * **Forks.** A PR from another repository that shares a branch name is never a parent, and a
   closed PR counts as the merged parent only when it was ours and closed after the child's first
   review.
@@ -45,7 +50,7 @@ import structlog
 from neura.db.models.review import REOPENABLE_STATUSES
 from neura.reviews.combine import append_note, git_delta, git_reader, shift_span
 from neura.reviews.fingerprint import fingerprint, normalize_code
-from neura.reviews.rebase import has_commit
+from neura.reviews.rebase import doc_statuses, has_commit
 from neura.reviews.render_bridge import CLEARED_STATUSES
 
 log = structlog.get_logger(__name__)
@@ -57,6 +62,8 @@ CLOSED_STATUSES = REOPENABLE_STATUSES | CLEARED_STATUSES
 """Parent findings left out of a cross-layer document: one that would reopen on ingest, and
 one the parent's summary no longer shows as open (dismissed, deferred, ...)."""
 MAX_LISTED = 30
+REPAIR_PENDING = "cross_layer_repair_pending"
+"""``post_error.reason`` of a parent run whose repair waits for the parent's pending review."""
 
 
 def enabled(env: Mapping[str, str] | None = None) -> bool:
@@ -194,6 +201,22 @@ async def _first_reviewed_at(ctx: Any, pr: int) -> Any:
     return min(stamps) if stamps else None
 
 
+async def _review_pending(ctx: Any, pr: int) -> bool:
+    """A review job of the parent queued, claimed or running, or a run waiting for its review.
+
+    Only those ingest a new parent run (a reply or recheck never does): a repair waits for them.
+    """
+    jobs = ctx.jobs_repo
+    busy = getattr(jobs, "parent_busy", None)
+    if callable(busy):
+        return bool(await busy(ctx.job["repo"], pr, kinds=("review",), tenant_id=ctx.tenant_id))
+    live = getattr(jobs, "has_live_job", None)
+    return bool(
+        callable(live)
+        and await live(ctx.job["repo"], pr, kinds=("review",), tenant_id=ctx.tenant_id)
+    )
+
+
 async def _parent_busy(ctx: Any, pr: int) -> bool:
     """A queued, claimed or running job, or a run waiting for its review, on the parent."""
     jobs = ctx.jobs_repo
@@ -325,28 +348,7 @@ def anchoring_check(lines: Mapping[str, frozenset[int]]) -> Anchorable:
     return ok
 
 
-def _drifted_statuses(
-    parent_doc: Mapping[str, Any], rows: Sequence[Mapping[str, Any]], statuses: Mapping[str, str]
-) -> dict[str, str]:
-    from neura.reviews.combine import _flat
-    from neura.reviews.matching import canonical_fingerprints
-
-    flat_rows = [{**dict(r), "fingerprint": str(r.get("fingerprint"))} for r in rows]
-    incoming = [
-        {**_flat(f), "fingerprint": str(f.get("fingerprint"))}
-        for f in parent_doc.get("findings") or []
-        if str(f.get("fingerprint")) not in statuses
-    ]
-    out: dict[str, str] = {}
-    for doc_fp, row_fp in canonical_fingerprints(incoming, flat_rows).items():
-        out[doc_fp] = statuses.get(row_fp, "open")
-    # A document finding with no row at all cannot be shown open: leave it out.
-    for f in incoming:
-        out.setdefault(f["fingerprint"], "superseded")
-    return out
-
-
-async def _parent_moved(ctx: Any, parent: ParentLayer) -> str | None:
+async def _parent_moved(ctx: Any, parent: ParentLayer, ingest: Ingest | None = None) -> str | None:
     """Why the parent can no longer take a post (fresh reads), or None when it still can."""
     repo = ctx.job["repo"]
     resolver = getattr(ctx.runner, "stack_resolver", None)
@@ -370,8 +372,13 @@ async def _parent_moved(ctx: Any, parent: ParentLayer) -> str | None:
     if await _parent_busy(ctx, parent.number):
         return "parent_job_running"
     # The newest reviewed run at that head may be a sibling child's cross-layer run, posted
-    # after this plan: build on it, so its findings stay in the parent's document.
+    # after this plan: build on it, so its findings stay in the parent's document. A repair
+    # that waited for a parent review is applied first, so nothing unposted is built on.
     parent.latest_run_id = str(reviewed["id"])
+    if ingest is not None:
+        repaired = await _resume_locked(ctx, parent.number, reviewed, ingest=ingest)
+        if repaired is not None:
+            parent.latest_run_id = repaired
     return None
 
 
@@ -474,7 +481,7 @@ async def _post_locked(
 ) -> CrossOutcome:
     outcome = CrossOutcome()
     child = int(ctx.job["pr_number"])
-    moved = await _parent_moved(ctx, parent)
+    moved = await _parent_moved(ctx, parent, ingest)
     if moved is not None:
         # The plan was made before the child's review ran (and from a cached stack): a parent
         # that merged, closed, pushed or started a job since gets nothing posted.
@@ -490,10 +497,9 @@ async def _post_locked(
     rows = await ctx.review_repo.list_findings(
         repo=ctx.job["repo"], pr_number=parent.number, tenant_id=ctx.tenant_id
     )
-    statuses = {str(r.get("fingerprint")): str(r.get("status") or "open") for r in rows}
     # The parent's document may carry a fingerprint the ingest reconciled onto another row
     # (re-derived wording): look its status up under that row, so a closed one stays closed.
-    statuses.update(_drifted_statuses(parent_doc, rows, statuses))
+    statuses = doc_statuses(parent_doc, rows)
     # Raised on the parent already: a row with a GitHub comment, or an open row (the parent's
     # own finding, a summary-only one, or a reworded copy the ingest linked to it). A row an
     # earlier post failed to publish was retired by its repair, so that finding is tried again.
@@ -593,6 +599,7 @@ async def _post_locked(
             child=child,
             republish=republish,
             run_id=f"{run_id}.repair",
+            pending_on=rid,
         )
         for f in new:
             if f["fingerprint"] in unposted:
@@ -614,17 +621,21 @@ async def _repair_parent(
     child: int,
     republish: bool,
     run_id: str,
+    pending_on: str | None = None,
 ) -> None:
     """Record a parent run without the unposted findings; retire the rows this post created.
 
     Best effort: a failure is logged (``reviews.cross_layer_repair_failed``) and the child keeps
-    the findings either way.
+    the findings either way. While a review of the parent is pending, ``pending_on`` (the run
+    this post recorded) is marked instead, and :func:`resume_repair` repairs it later.
     """
     try:
         rid = None
-        if await _parent_busy(ctx, parent.number):
+        if await _review_pending(ctx, parent.number):
             # A review of the parent was queued meanwhile (an '@platform review', say): an
-            # ingest at its head would close that queued run as fulfilled. Leave the run to it.
+            # ingest at its head would close that queued run as fulfilled. Mark the run, so
+            # the repair runs once that review is over (when it records no newer run).
+            await _mark_pending(ctx, pending_on, unposted, child=child, republish=republish)
             log.info("reviews.cross_layer_repair_deferred", parent=parent.number)
             republish = False
         else:
@@ -663,6 +674,107 @@ async def _repair_parent(
             unposted=sorted(unposted),
             exc_info=True,
         )
+
+
+async def _mark_pending(
+    ctx: Any,
+    run_id: str | None,
+    unposted: Mapping[str, str],
+    *,
+    child: int,
+    republish: bool,
+) -> None:
+    mark = getattr(ctx.jobs_repo, "set_run_post_error", None)
+    if not run_id or not callable(mark):
+        return
+    await mark(
+        run_id,
+        {
+            "reason": REPAIR_PENDING,
+            "unposted": sorted(unposted),
+            "child": child,
+            "republish": republish,
+        },
+        tenant_id=ctx.tenant_id,
+    )
+
+
+async def _pending_marker(ctx: Any, run_id: str) -> Mapping[str, Any] | None:
+    get_run = getattr(ctx.jobs_repo, "get_run", None)
+    if not callable(get_run):
+        return None
+    run = await get_run(run_id, tenant_id=ctx.tenant_id)
+    error = (run or {}).get("post_error")
+    if isinstance(error, Mapping) and error.get("reason") == REPAIR_PENDING:
+        return error
+    return None
+
+
+async def resume_repair(ctx: Any, pr: int, *, ingest: Ingest) -> str | None:
+    """Apply a repair that waited for a review of PR ``pr`` (see the module docstring).
+
+    Called when a review job of ``pr`` ends. Under the parent's post lock: when the PR's newest
+    reviewed run still carries the pending mark and no review is pending any more, a repaired
+    run without the unposted findings is recorded and, when posting, its summary republished.
+    Returns the repaired run id, or None. Never raises (``reviews.cross_layer_resume_failed``).
+    """
+    try:
+        lock = getattr(ctx.jobs_repo, "parent_post_lock", None)
+        repo = ctx.job["repo"]
+        guard = lock(repo, pr, tenant_id=ctx.tenant_id) if callable(lock) else _local_lock(repo, pr)
+        async with guard:
+            reviewed = await _latest_reviewed(ctx, pr)
+            if reviewed is None:
+                return None
+            return await _resume_locked(ctx, pr, reviewed, ingest=ingest)
+    except Exception:
+        log.warning("reviews.cross_layer_resume_failed", parent=pr, exc_info=True)
+        return None
+
+
+async def _resume_locked(
+    ctx: Any, pr: int, reviewed: Mapping[str, Any], *, ingest: Ingest
+) -> str | None:
+    """The repair of ``reviewed`` when it is marked pending and no review of ``pr`` is."""
+    pending_id = str(reviewed["id"])
+    try:
+        marker = await _pending_marker(ctx, pending_id)
+        if marker is None or await _review_pending(ctx, pr):
+            return None
+        doc = await ctx.review_repo.get_review_doc(pending_id, tenant_id=ctx.tenant_id)
+        if not doc:
+            return None
+        unposted = {str(fp) for fp in marker.get("unposted") or ()}
+        repaired = copy.deepcopy(dict(doc))
+        repaired["run_id"] = f"{doc.get('run_id') or 'run'}.repair"
+        findings = [
+            dict(f) for f in doc.get("findings") or [] if str(f.get("fingerprint")) not in unposted
+        ]
+        for n, f in enumerate(findings, start=1):
+            f["id"] = f"f-{repaired['run_id']}-{n}"
+        repaired["findings"] = findings
+        child = marker.get("child")
+        repaired["summary"] = append_note(
+            doc.get("summary"),
+            f"{len(unposted)} finding(s) from #{child} could not be posted here; they stay in "
+            f"#{child}'s review.",
+        )
+        rid = await ingest(ctx, repaired, None)
+        if rid is None:
+            raise RuntimeError("the repaired parent run could not be recorded")
+        await ctx.jobs_repo.set_run_post_error(
+            pending_id,
+            {"reason": "cross_layer_repaired", "repaired_run_id": rid},
+            tenant_id=ctx.tenant_id,
+        )
+        if marker.get("republish") and getattr(ctx, "posting", True):
+            publish = getattr(ctx.poster, "publish_stacked", None)
+            await (publish(rid) if callable(publish) else ctx.poster.publish_review(rid))
+    except Exception:
+        log.warning("reviews.cross_layer_resume_failed", parent=pr, exc_info=True)
+        return None
+    log.info("reviews.cross_layer_repair_resumed", parent=pr, run_id=rid, unposted=sorted(unposted))
+    return rid
 
 
 def _row_fingerprints(

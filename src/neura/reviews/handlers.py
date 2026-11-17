@@ -558,7 +558,16 @@ async def _scope_request(
     base, head = (doc or {}).get("base_sha"), (doc or {}).get("head_sha")
     if not (isinstance(base, str) and isinstance(head, str) and base and head):
         return None, None
-    return rebase.ScopeRequest(prev_base=base, prev_head=head, force=retarget, previous=doc), None
+    return (
+        rebase.ScopeRequest(
+            prev_base=base,
+            prev_head=head,
+            force=retarget,
+            previous=doc,
+            previous_run_id=str(previous["id"]) if previous.get("id") else None,
+        ),
+        None,
+    )
 
 
 async def _current_base_sha(ctx: JobContext) -> str | None:
@@ -690,14 +699,18 @@ async def _skip_rescoped(
 async def _record_restack(
     ctx: JobContext, prepared: Any, scope: rebase.ScopeRequest, base_sha: str
 ) -> str | None:
-    """Ingest the previous review as a completed run at the new head (best effort)."""
+    """Ingest the previous review as a completed run at the new head (best effort).
+
+    The record takes the previous run's ``posted_at``: what it carries is already on the PR, so
+    its open summary-only findings still count as raised (``cross_layer._raised_on_parent``).
+    """
     head = str(ctx.job["head_sha"])
     previous = scope.previous
     mirror = _mirror_of(prepared)
     if not previous or mirror is None or scope.prev_head == head:
         return None  # a retarget at the same head is reviewed already
     try:
-        statuses = {str(f.get("fingerprint")): str(f.get("status")) for f in ctx.findings}
+        statuses = rebase.doc_statuses(previous, ctx.findings)
         run_id = f"{previous.get('run_id') or 'run'}.restack-{head[:12]}"
         doc = await asyncio.to_thread(
             rebase.restacked_document,
@@ -712,8 +725,15 @@ async def _record_restack(
     except Exception:
         log.warning("reviews.restack_record_failed", job_id=ctx.job["id"], exc_info=True)
         return None
-    if rid is not None:
-        log.info("reviews.restack_recorded", job_id=ctx.job["id"], run_id=rid)
+    if rid is None:
+        return None
+    carry = getattr(ctx.jobs_repo, "carry_run_post", None)
+    if scope.previous_run_id and callable(carry):
+        try:
+            await carry(rid, scope.previous_run_id, tenant_id=ctx.tenant_id)
+        except Exception:
+            log.warning("reviews.restack_post_carry_failed", job_id=ctx.job["id"], exc_info=True)
+    log.info("reviews.restack_recorded", job_id=ctx.job["id"], run_id=rid)
     return rid
 
 

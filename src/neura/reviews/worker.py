@@ -81,6 +81,19 @@ async def log_review_after_close(
         log.warning("reviews.close_race_log_failed", job_id=str(job.get("id")), exc_info=True)
 
 
+async def resume_cross_layer_repair(ctx: JobContext) -> None:
+    """A cross-layer repair that waited for this PR's review runs now (owner decision 4).
+
+    ``neura.reviews.cross_layer.resume_repair``: nothing happens unless the PR's newest reviewed
+    run is marked ``cross_layer_repair_pending``. Never raises.
+    """
+    from neura.reviews import cross_layer
+    from neura.reviews.handlers import _ingest
+
+    with contextlib.suppress(Exception):
+        await cross_layer.resume_repair(ctx, int(ctx.job["pr_number"]), ingest=_ingest)
+
+
 @dataclass
 class ReviewWorker:
     jobs_repo: Any
@@ -175,6 +188,7 @@ class ReviewWorker:
         await self.jobs_repo.mark_running(job_id, self.worker_id, tenant_id=self.tenant_id)
         lost = asyncio.Event()
         beat = asyncio.create_task(self._heartbeat(job_id, lost))
+        ctx: JobContext | None = None
         try:
             ctx = await self._context(job)
             ctx = replace(ctx, extras={**ctx.extras, "lease_lost": lost})
@@ -208,6 +222,8 @@ class ReviewWorker:
         await self._finish(job, result)
         if kind == "review":
             await log_review_after_close(self.jobs_repo, job, result, self.now(), self.tenant_id)
+            if ctx is not None:
+                await resume_cross_layer_repair(ctx)
         bound.info(
             "reviews.worker_job_done",
             status=result.status,
