@@ -744,11 +744,32 @@ async def _resume_locked(
         doc = await ctx.review_repo.get_review_doc(pending_id, tenant_id=ctx.tenant_id)
         if not doc:
             return None
+        latest = getattr(ctx.jobs_repo, "latest_head", None)
+        head = (
+            await latest(ctx.job["repo"], pr, tenant_id=ctx.tenant_id) if callable(latest) else None
+        )
+        if head and head != reviewed.get("head_sha"):
+            # The parent moved on: a repair at the old head would rewind its rows. Its next
+            # review replaces the run anyway.
+            await ctx.jobs_repo.set_run_post_error(
+                pending_id, {"reason": "cross_layer_repair_moot"}, tenant_id=ctx.tenant_id
+            )
+            log.info("reviews.cross_layer_repair_moot", parent=pr, run_id=pending_id)
+            return None
         unposted = {str(fp) for fp in marker.get("unposted") or ()}
+        # Rows may have closed while the repair waited (a recheck's fix, a withdraw): leave
+        # them out as the immediate repair does, so the ingest reopens none.
+        rows = await ctx.review_repo.list_findings(
+            repo=ctx.job["repo"], pr_number=pr, tenant_id=ctx.tenant_id
+        )
+        statuses = doc_statuses(doc, rows)
         repaired = copy.deepcopy(dict(doc))
         repaired["run_id"] = f"{doc.get('run_id') or 'run'}.repair"
         findings = [
-            dict(f) for f in doc.get("findings") or [] if str(f.get("fingerprint")) not in unposted
+            dict(f)
+            for f in doc.get("findings") or []
+            if str(f.get("fingerprint")) not in unposted
+            and statuses.get(str(f.get("fingerprint")), "open") not in CLOSED_STATUSES
         ]
         for n, f in enumerate(findings, start=1):
             f["id"] = f"f-{repaired['run_id']}-{n}"

@@ -121,7 +121,12 @@ class FakeJobsRepo:
         return None
 
     async def latest_head(self, repo, pr_number, *, tenant_id=""):
-        heads = [j["head_sha"] for j in self.jobs] + [r["head_sha"] for r in self.runs.values()]
+        rows = [*self.jobs, *self.runs.values()]
+        heads = [
+            r["head_sha"]
+            for r in rows
+            if r.get("head_sha") and r.get("pr_number", pr_number) == pr_number
+        ]
         return heads[-1] if heads else None
 
     async def get_run(self, run_id, *, tenant_id=""):

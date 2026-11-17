@@ -1357,6 +1357,42 @@ async def test_a_sibling_post_applies_a_pending_repair_before_building_on_the_ru
     assert poster.stacked == ["run-3", "run-4"]  # the repaired summary, then the sibling's
 
 
+async def test_a_parent_row_closed_while_the_repair_waited_stays_closed() -> None:
+    """A recheck (fixed) or a withdraw during the wait: the resumed repair must not reopen it."""
+    parent_doc = _parent_doc()
+    reviews = Repairing(parent_doc)
+    reviews.rows = [
+        {"fingerprint": x["fingerprint"], "status": "open"} for x in parent_doc["findings"]
+    ]
+    jobs = FakeJobsRepo()
+    f = _f("a.py", 5, "a parent change")
+    await _deferred(jobs, reviews, f)
+    jobs.jobs[-1]["status"] = "skipped"
+    still_open, closed = (x["fingerprint"] for x in parent_doc["findings"][:2])
+    assert {still_open, closed} <= {x["fingerprint"] for x in reviews.ingested[0]["findings"]}
+    reviews.rows[1]["status"] = "fixed"  # a recheck fixed it while the repair waited
+    rid = await cl.resume_repair(
+        _parent_job_ctx(reviews, Scripted(), jobs), 6, ingest=reviews.ingest
+    )
+    assert rid == "run-3"
+    fps = [x["fingerprint"] for x in reviews.ingested[-1]["findings"]]
+    assert fps == [still_open]
+
+
+async def test_a_parent_that_moved_on_makes_the_pending_repair_moot() -> None:
+    reviews = Repairing(_parent_doc())
+    jobs = FakeJobsRepo()
+    f = _f("a.py", 5, "a parent change")
+    await _deferred(jobs, reviews, f)
+    jobs.jobs[-1].update(status="skipped", head_sha="2" * 40)  # a push's review, no run
+    jobs.jobs.append({"repo": REPO, "pr_number": 6, "status": "succeeded", "head_sha": "2" * 40})
+    before = len(reviews.ingested)
+    ctx = _parent_job_ctx(reviews, Scripted(), jobs)
+    assert await cl.resume_repair(ctx, 6, ingest=reviews.ingest) is None
+    assert len(reviews.ingested) == before
+    assert jobs.post_errors["run-2"] == {"reason": "cross_layer_repair_moot"}
+
+
 async def test_resume_repair_never_raises() -> None:
     class Broken(FakeJobsRepo):
         async def get_run(self, run_id, *, tenant_id=""):
