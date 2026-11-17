@@ -389,11 +389,21 @@ async def test_retire_unposted_findings_closes_only_open_unposted_rows(db, repo_
         await conn.execute(
             "UPDATE review_findings SET github_comment_id = 99 WHERE id = $1::uuid", posted["id"]
         )
-    fps = [posted["fingerprint"], unposted["fingerprint"]]
-    assert (
-        await reviews.retire_unposted_findings(repo_name, 8, fps, reason="cross_layer_unposted")
-        == 1
+    previous = {posted["fingerprint"]: None, unposted["fingerprint"]: None}
+    retired = await reviews.retire_unposted_findings(
+        repo_name, 8, previous, reason="cross_layer_unposted"
     )
+    assert retired == 1
     by_id = {r["id"]: r for r in await reviews.list_findings(repo=repo_name, pr_number=8)}
     assert by_id[unposted["id"]]["status"] == "superseded"
     assert by_id[posted["id"]]["status"] == "open"
+    async with db.pool.acquire() as conn:  # reopened by a retry that failed again
+        await conn.execute(
+            "UPDATE review_findings SET status = 'open' WHERE id = $1::uuid", unposted["id"]
+        )
+    retired = await reviews.retire_unposted_findings(
+        repo_name, 8, {unposted["fingerprint"]: "withdrawn"}, reason="cross_layer_unposted"
+    )
+    assert retired == 1
+    by_id = {r["id"]: r for r in await reviews.list_findings(repo=repo_name, pr_number=8)}
+    assert by_id[unposted["id"]]["status"] == "withdrawn"

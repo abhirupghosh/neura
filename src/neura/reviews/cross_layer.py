@@ -513,7 +513,6 @@ async def _post_locked(
             new = [f for f in new if anchorable(f)]
     if not new:
         return outcome
-    before = set(statuses)
     base_id = str(parent_doc.get("run_id") or "run")
     run_id = f"{base_id}.from-{child}-{str(ctx.job['head_sha'])[:12]}"
     # The document keeps the base the parent's review was made against (a later rescope of the
@@ -525,16 +524,7 @@ async def _post_locked(
         outcome.reason = "parent_ingest_failed"
         return outcome
     outcome.parent_run_id = rid
-    if parent.base_sha and parent.base_sha != doc.get("base_sha"):
-        retarget = getattr(ctx.jobs_repo, "retarget_runs", None)
-        if callable(retarget):
-            await retarget(
-                ctx.job["repo"],
-                parent.number,
-                parent.head_sha,
-                parent.base_sha,
-                tenant_id=ctx.tenant_id,
-            )
+    await _current_base_on_rows(ctx, parent, doc)
     publish = getattr(ctx.poster, "publish_stacked", None)
     unposted: dict[str, str] = {}
     republish = True
@@ -542,7 +532,12 @@ async def _post_locked(
         result = await (publish(rid) if callable(publish) else ctx.poster.publish_review(rid))
     except Exception:
         log.warning("reviews.cross_layer_post_failed", parent=parent.number, exc_info=True)
-        unposted = {f["fingerprint"]: "parent_post_failed" for f in new}
+        # Some inline comments may have landed before the failure (the summary upsert, say):
+        # a row that now has a GitHub comment was posted.
+        landed = await _commented(ctx, parent.number)
+        unposted = {
+            f["fingerprint"]: "parent_post_failed" for f in new if f["fingerprint"] not in landed
+        }
     else:
         if not getattr(result, "posted", False):
             # Posting off (REVIEW_POSTING, the repo flag) or nothing published.
@@ -566,7 +561,7 @@ async def _post_locked(
             statuses,
             posted,
             unposted,
-            created=set(unposted) - before,
+            retire={fp: statuses.get(fp) for fp in unposted if statuses.get(fp) != "open"},
             ingest=ingest,
             child=child,
             republish=republish,
@@ -587,7 +582,7 @@ async def _repair_parent(
     posted: Sequence[Mapping[str, Any]],
     unposted: Mapping[str, str],
     *,
-    created: set[str],
+    retire: Mapping[str, str | None],
     ingest: Ingest,
     child: int,
     republish: bool,
@@ -606,12 +601,15 @@ async def _repair_parent(
         rid = await ingest(ctx, doc, None)
         if rid is None:
             raise RuntimeError("the repaired parent run could not be recorded")
-        retire = getattr(ctx.review_repo, "retire_unposted_findings", None)
-        if created and callable(retire):
-            await retire(
+        await _current_base_on_rows(ctx, parent, doc)
+        retire_rows = getattr(ctx.review_repo, "retire_unposted_findings", None)
+        if retire and callable(retire_rows):
+            # Rows this post created go to superseded; rows it reopened (an earlier failed
+            # post retired them, say) go back to the status they had.
+            await retire_rows(
                 ctx.job["repo"],
                 parent.number,
-                sorted(created),
+                dict(retire),
                 reason="cross_layer_unposted",
                 tenant_id=ctx.tenant_id,
             )
@@ -630,6 +628,32 @@ async def _repair_parent(
             parent=parent.number,
             unposted=sorted(unposted),
             exc_info=True,
+        )
+
+
+async def _commented(ctx: Any, pr: int) -> set[str]:
+    try:
+        rows = await ctx.review_repo.list_findings(
+            repo=ctx.job["repo"], pr_number=pr, tenant_id=ctx.tenant_id
+        )
+    except Exception:
+        log.warning("reviews.cross_layer_rows_unknown", parent=pr, exc_info=True)
+        return set()
+    return {str(r.get("fingerprint")) for r in rows if r.get("github_comment_id")}
+
+
+async def _current_base_on_rows(ctx: Any, parent: ParentLayer, doc: Mapping[str, Any]) -> None:
+    """The parent's runs at its head (this one included) point at its current base."""
+    if not parent.base_sha or parent.base_sha == doc.get("base_sha"):
+        return
+    retarget = getattr(ctx.jobs_repo, "retarget_runs", None)
+    if callable(retarget):
+        await retarget(
+            ctx.job["repo"],
+            parent.number,
+            parent.head_sha,
+            parent.base_sha,
+            tenant_id=ctx.tenant_id,
         )
 
 

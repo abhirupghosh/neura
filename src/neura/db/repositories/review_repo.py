@@ -54,7 +54,7 @@ from __future__ import annotations
 
 import contextlib
 import json
-from collections.abc import AsyncIterator, Iterable, Sequence
+from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
@@ -764,31 +764,37 @@ class ReviewRepository(BaseRepository):
         self,
         repo: str,
         pr_number: int,
-        fingerprints: Sequence[str],
+        previous: Mapping[str, str | None],
         *,
         reason: str,
         tenant_id: str = DEFAULT_TENANT_ID,
     ) -> int:
-        """Close open rows that a cross-layer post created but never got onto GitHub.
+        """Close open rows that a cross-layer post put up but never got onto GitHub.
 
-        Only rows with no GitHub comment are touched; they become ``superseded`` (a later
-        sighting reopens them through the ingest as usual).
+        ``previous`` maps each fingerprint to the status its row had before the post (None: the
+        post created the row). A created row becomes ``superseded``; a row the post reopened
+        goes back to its earlier status. Rows with a GitHub comment are never touched.
         """
-        if not fingerprints:
+        if not previous:
             return 0
+        fps = list(previous)
+        restore = [previous[fp] or "superseded" for fp in fps]
         async with self._scoped(tenant_id) as conn:
             rows = await self._fetch(
                 conn,
-                f"UPDATE {self.FINDINGS} SET status = 'superseded', status_source = 'review_run', "
+                f"UPDATE {self.FINDINGS} AS f SET status = v.st, status_source = 'review_run', "
                 "status_actor = NULL, status_reason = %s, status_at = CURRENT_TIMESTAMP, "
-                "updated_at = CURRENT_TIMESTAMP WHERE tenant_id = %s AND repo = %s "
-                "AND pr_number = %s AND fingerprint = ANY(%s) AND github_comment_id IS NULL "
-                "AND status = 'open' RETURNING id",
+                "updated_at = CURRENT_TIMESTAMP "
+                "FROM (SELECT unnest(%s::text[]) AS fp, unnest(%s::text[]) AS st) AS v "
+                "WHERE f.tenant_id = %s AND f.repo = %s AND f.pr_number = %s "
+                "AND f.fingerprint = v.fp AND f.github_comment_id IS NULL AND f.status = 'open' "
+                "RETURNING f.id",
                 reason,
+                fps,
+                restore,
                 tenant_id,
                 repo.lower(),
                 pr_number,
-                list(fingerprints),
             )
         return len(rows)
 

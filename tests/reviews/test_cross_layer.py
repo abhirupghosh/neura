@@ -867,11 +867,10 @@ class Repairing(Reviews):
         self.runs[6].insert(0, {"id": rid, "status": "completed", "head_sha": "1" * 40})
         return rid
 
-    async def retire_unposted_findings(
-        self, repo, pr_number, fingerprints, *, reason, tenant_id=""
-    ):
-        self.retired.append(list(fingerprints))
-        return len(fingerprints)
+    async def retire_unposted_findings(self, repo, pr_number, previous, *, reason, tenant_id=""):
+        self.retired.append(list(previous))
+        self.restored = dict(previous)
+        return len(previous)
 
 
 class Scripted(Poster):
@@ -975,3 +974,70 @@ async def test_a_failed_repair_is_logged_and_the_child_keeps_the_finding() -> No
         )
     assert [k["fingerprint"] for k in out.kept] == [fingerprint(f)]
     assert any(e["event"] == "reviews.cross_layer_repair_failed" for e in logs)
+
+
+async def test_a_second_failed_post_puts_the_reopened_row_back() -> None:
+    """The first repair retired the row (superseded); the retry reopens it and fails again."""
+    reviews = Repairing(_parent_doc())
+    f = _f("a.py", 5, "a parent change")
+    reviews.rows = [{"fingerprint": fingerprint(f), "status": "superseded"}]
+    out = await cl.post_to_parent(
+        _ctx(reviews, Scripted(RuntimeError("502"))), PARENT, [f], ingest=reviews.ingest
+    )
+    assert [k["fingerprint"] for k in out.kept] == [fingerprint(f)]
+    assert reviews.restored == {fingerprint(f): "superseded"}
+
+
+async def test_a_parent_s_own_open_row_is_never_retired() -> None:
+    reviews = Repairing(_parent_doc())
+    f = _f("a.py", 5, "a parent change")
+    reviews.rows = [{"fingerprint": fingerprint(f), "status": "open"}]  # the parent's own
+    await cl.post_to_parent(
+        _ctx(reviews, Scripted(RuntimeError("502"))), PARENT, [f], ingest=reviews.ingest
+    )
+    assert reviews.retired == []
+
+
+async def test_comments_that_landed_before_a_failure_count_as_posted() -> None:
+    reviews = Repairing(_parent_doc())
+    a, b = _f("a.py", 5, "a parent change"), _f("a.py", 6, "a line 6")
+
+    class LandsThenFails(Scripted):
+        async def publish_stacked(self, run_id):
+            if not self.stacked:
+                self.stacked.append(run_id)
+                reviews.rows = [
+                    {"fingerprint": fingerprint(a), "status": "open", "github_comment_id": 7}
+                ]
+                raise RuntimeError("summary upsert failed")
+            self.stacked.append(run_id)
+            return SimpleNamespace(posted=True, reason=None)
+
+    out = await cl.post_to_parent(
+        _ctx(reviews, LandsThenFails()), PARENT, [a, b], ingest=reviews.ingest
+    )
+    assert [f["fingerprint"] for f in out.posted] == [fingerprint(a)]
+    assert [f["fingerprint"] for f in out.kept] == [fingerprint(b)]
+    repaired = reviews.ingested[-1]
+    assert fingerprint(a) in [x["fingerprint"] for x in repaired["findings"]]
+
+
+async def test_the_repaired_run_gets_the_parent_s_current_base() -> None:
+    reviews = Repairing(_parent_doc())
+    jobs = FakeJobsRepo()
+    f = _f("a.py", 5, "a parent change")
+    calls: list[str] = []
+    real = jobs.retarget_runs
+
+    async def retarget(*a, **kw):
+        calls.append(a[3])
+        return await real(*a, **kw)
+
+    jobs.retarget_runs = retarget
+    await cl.post_to_parent(
+        _ctx(reviews, Scripted(RuntimeError("502")), jobs=jobs),
+        PARENT,
+        [f],
+        ingest=reviews.ingest,
+    )
+    assert calls == ["0" * 40, "0" * 40]  # after the post's ingest and after the repair's
