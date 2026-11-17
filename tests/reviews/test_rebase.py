@@ -326,3 +326,17 @@ def test_append_note_keeps_the_note_when_the_summary_is_full() -> None:
     out = append_note("x" * SUMMARY_MAX, "the note")
     assert out.endswith("the note") and len(out) <= SUMMARY_MAX
     assert "[summary truncated]" in out
+
+
+def test_keep_base_code_keeps_findings_on_an_open_parents_lines(stack: Stack) -> None:
+    new_base = stack.squash_parent()
+    new_base = commit(stack.repo, "other work", a__py=edit(stack.parent_lines, 25, "a other"))
+    req = rb.ScopeRequest(stack.parent, stack.child, force=True)
+    d = rb.decide_scope(stack.repo, req, new_base, stack.child)
+    doc = {
+        "head_sha": stack.child,
+        "summary": "review",
+        "findings": [_finding("a.py", 5, "a parent change", "fp-parent")],
+    }
+    out, dropped = rb.filter_findings(stack.repo, doc, d, keep_base_code=True)
+    assert [f["fingerprint"] for f in out["findings"]] == ["fp-parent"] and dropped == []

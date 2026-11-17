@@ -614,3 +614,125 @@ async def test_a_narrowed_review_keeps_open_out_of_scope_findings_in_its_summary
     # The narrowed review keeps its own score (as an incremental review does today).
     assert doc["confidence_score"] == runner.doc["confidence_score"]
     assert rows[1]["status"] == "dismissed"
+
+
+@pytest.mark.parametrize(("base_ref", "kept"), [("parent", True), ("staging", False), (None, True)])
+async def test_a_restack_onto_an_open_parent_keeps_findings_on_the_parents_code(
+    stack: Stack, base_ref, kept
+) -> None:
+    """Stacked on an open parent, code on the base is the parent's: as before, the child keeps
+    its findings there. Only on a long-lived base is base code already reviewed."""
+    stack.checkout("parent")
+    new_parent = commit(stack.repo, "parent more", a__py=edit(stack.parent_lines, 25, "a more"))
+    stack.rebase_child_onto(new_parent)
+    lines = edit(edit(stack.parent_lines, 25, "a more"), 28, "a child edit")
+    head = commit(stack.repo, "child edits a.py", a__py=lines)
+    on_parent = _f("a.py", 5, "a parent change")
+    doc = review_doc(
+        run_id="run-restacked",
+        head_sha=head,
+        number=7,
+        findings=[_f("a.py", 28, "a child edit"), on_parent],
+    )
+    runner = Runner(stack.repo, doc)
+    reviews = Reviews(_previous(stack))
+    ctx, jobs, _ = await _context(stack, head=head, base=new_parent, runner=runner, reviews=reviews)
+    if base_ref:
+        jobs.runs["run-new"]["base_ref"] = base_ref
+    result = await handle_review(ctx)
+    assert result.status == "succeeded" and runner.ran == 1
+    assert "a.py" in result.result["rescope"]["files"]
+    [ingested] = reviews.ingested
+    lines_kept = [f["anchor"]["start_line"] for f in ingested["findings"]]
+    assert 28 in lines_kept
+    assert (5 in lines_kept) is kept
+
+
+async def test_rescope_failures_never_fail_the_review(stack: Stack, monkeypatch) -> None:
+    """The filter and the carry are best effort: a raise keeps the unfiltered review."""
+    new_base = stack.squash_parent()
+    stack.rebase_child_onto(new_base)
+    head = commit(stack.repo, "fix", b__py=edit(stack.child_lines, 20, "b more"))
+    doc = review_doc(
+        run_id="run-rescoped",
+        head_sha=head,
+        number=7,
+        findings=[_f("b.py", 20, "b more"), _f("a.py", 5, "a parent change")],
+    )
+
+    def boom(*a, **kw):
+        raise RuntimeError("git failed")
+
+    monkeypatch.setattr(rebase, "filter_findings", boom)
+    monkeypatch.setattr(rebase, "carry_out_of_scope", boom)
+    runner = Runner(stack.repo, doc)
+    reviews = Reviews(_previous(stack))
+    ctx, _, poster = await _context(stack, head=head, base=new_base, runner=runner, reviews=reviews)
+    result = await handle_review(ctx)
+    assert result.status == "succeeded" and poster.published == ["new-1"]
+    [ingested] = reviews.ingested
+    assert len(ingested["findings"]) == 2  # unfiltered
+
+
+async def test_an_unreadable_run_history_runs_the_review_unscoped(stack: Stack) -> None:
+    class Broken(Reviews):
+        async def list_runs(self, *, repo, pr_number, tenant_id=""):
+            raise RuntimeError("db down")
+
+    new_base = stack.squash_parent()
+    head = stack.rebase_child_onto(new_base)
+    runner = Runner(stack.repo, review_doc(run_id="run-unscoped", head_sha=head, number=7))
+    ctx, _, _ = await _context(
+        stack, head=head, base=new_base, runner=runner, reviews=Broken(_previous(stack))
+    )
+    result = await handle_review(ctx)
+    assert result.status == "succeeded" and runner.ran == 1
+    assert "scope" not in runner.prepared[0]
+
+
+async def test_a_finding_last_seen_at_a_missing_head_is_logged_lost(stack: Stack) -> None:
+    from structlog.testing import capture_logs
+
+    new_base = stack.squash_parent()
+    head = stack.rebase_child_onto(new_base)
+    row = {
+        "id": "row-gone",
+        "fingerprint": "f9",
+        "status": "open",
+        "path": "b.py",
+        "start_line": 10,
+        "end_line": 10,
+        "side": "RIGHT",
+        "existing_code": "b child change",
+        "last_seen_head_sha": "e" * 40,  # not in the mirror
+    }
+    reviews = Reviews(_previous(stack))
+    ctx, _, _ = await _context(
+        stack, head=head, base=new_base, runner=Runner(stack.repo), reviews=reviews, findings=[row]
+    )
+    with capture_logs() as logs:
+        result = await handle_review(ctx)
+    assert (result.status, result.reason) == ("skipped", rebase.NO_OWN_CHANGE)
+    [event] = [e for e in logs if e["event"] == "reviews.findings_reanchored"]
+    assert event["lost"] == ["f9"] and reviews.moved == []
+
+
+async def test_a_failed_check_update_still_ends_the_restack_skipped(stack: Stack) -> None:
+    new_base = stack.squash_parent()
+    head = stack.rebase_child_onto(new_base)
+    reviews = Reviews(_previous(stack))
+    ctx, jobs, poster = await _context(
+        stack, head=head, base=new_base, runner=Runner(stack.repo), reviews=reviews
+    )
+
+    real = poster.set_check
+
+    async def fail(run_id, state, conclusion):
+        if state == "completed":
+            raise RuntimeError("github 502")
+        return await real(run_id, state, conclusion)
+
+    poster.set_check = fail  # type: ignore[method-assign]
+    result = await handle_review(ctx)
+    assert (result.status, result.reason) == ("skipped", rebase.NO_OWN_CHANGE)
+    assert jobs.runs["run-new"]["status"] == "superseded"

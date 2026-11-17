@@ -53,7 +53,7 @@ DEFAULT_ROOT_BRANCHES = ("main", "master")
 def long_lived(base_ref: str | None, env: Mapping[str, str] | None = None) -> bool:
     """True for a branch a stack sits on, never a stacked PR's head: the policy bases and
     ``REVIEW_STACK_ROOT_BRANCHES`` (default ``main,master``). A PR on one needs no stack
-    lookup (no GitHub call): it has no parent layer and its own base picks its policy.
+    lookup (no GitHub call): its own base picks its policy.
     """
     from neura.reviews.review_policy import ensemble_bases
 

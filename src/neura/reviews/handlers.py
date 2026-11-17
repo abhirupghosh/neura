@@ -17,6 +17,7 @@ import importlib
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -667,8 +668,12 @@ async def _stack_document(
     decision = getattr(prepared, "scope", None)
     if decision is not None and decision.applies:
         try:
+            on_parent = await _stacked_on_open_branch(ctx)
             document, dropped = await asyncio.to_thread(
-                rebase.filter_findings, mirror, document, decision
+                partial(rebase.filter_findings, keep_base_code=on_parent),
+                mirror,
+                document,
+                decision,
             )
             document = rebase.scope_summary(document, decision)
             extra["rescope"] = {**extra.get("rescope", {}), "dropped": dropped}
@@ -691,6 +696,26 @@ async def _stack_document(
         except Exception:
             log.warning("reviews.rescope_carry_failed", job_id=ctx.job["id"], exc_info=True)
     return document
+
+
+async def _stacked_on_open_branch(ctx: JobContext) -> bool:
+    """True unless the PR's base (as intake recorded it) is a long-lived branch.
+
+    A PR based on a feature branch is stacked on a parent that may still be open: code on its
+    base is the parent's, so the rescope filter keeps findings there, as before stacked-PR
+    support. An unknown base keeps them too.
+    """
+    from neura.reviews.stack_policy import long_lived
+
+    lookup = getattr(ctx.jobs_repo, "pr_base_ref", None)
+    if not callable(lookup):
+        return True
+    try:
+        base_ref = await lookup(ctx.job["repo"], ctx.job["pr_number"], tenant_id=ctx.tenant_id)
+    except Exception:
+        log.warning("reviews.rescope_base_ref_unknown", job_id=ctx.job["id"], exc_info=True)
+        return True
+    return not long_lived(base_ref)
 
 
 def _ensemble_digest(report: Mapping[str, Any]) -> dict[str, Any]:

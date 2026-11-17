@@ -32,7 +32,7 @@ async def _closed(jobs: FakeJobsRepo, at: datetime, *, merged: bool) -> None:
             actor_login="dev",
             actor_is_bot=False,
             actor_is_pr_author=True,
-            payload={"merged": merged, "head_ref": "feat/x", "base_ref": "staging"},
+            payload={"merged": merged},
         )
     )
     row["created_at"] = at

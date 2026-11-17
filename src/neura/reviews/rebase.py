@@ -65,10 +65,6 @@ BASELINE_DEGRADED = "rescope_baseline_degraded"
 """The previous review did not cover the whole PR (degraded, failed, or no coverage stored):
 the next review is not narrowed, so the files it missed get covered."""
 OPEN_STATUSES = frozenset({"open", "disputed", "defended"})
-CLOSED_FOR_CARRY = frozenset(
-    {"fixed", "dismissed", "withdrawn", "deferred", "resolved_unchanged", "stale", "superseded"}
-)
-"""Rows a carried review must not list (the ingest would reopen the machine-closed ones)."""
 NOOP_SKIPS = frozenset(
     {
         NO_OWN_CHANGE,
@@ -442,9 +438,18 @@ def _span(anchor: Mapping[str, Any]) -> tuple[str, int, int] | None:
 
 
 def _already_reviewed_sync(
-    mirror: Path, findings: Sequence[Mapping[str, Any]], decision: ScopeDecision, head: str
+    mirror: Path,
+    findings: Sequence[Mapping[str, Any]],
+    decision: ScopeDecision,
+    head: str,
+    keep_base_code: bool = False,
 ) -> list[bool]:
-    """Per finding: True when its anchor sits on code that was already reviewed."""
+    """Per finding: True when its anchor sits on code that was already reviewed.
+
+    ``keep_base_code``: the PR is stacked on a branch that is not long-lived (an open parent),
+    so code on its base is the parent's, which the child's review never covered as its own:
+    such findings stay with the child, as before stacked-PR support.
+    """
     scope = set(decision.files)
     back = git_delta(mirror, head, decision.prev_head) if decision.prev_head != head else {}
     to_base = git_delta(mirror, head, decision.base) if decision.base else None
@@ -474,6 +479,9 @@ def _already_reviewed_sync(
         if to_base is None:
             out.append(True)
             continue
+        if keep_base_code:
+            out.append(False)
+            continue
         fb = to_base.get(path)
         on_base = fb is None or (not fb.deleted and shift_span(start, end, fb) is not None)
         out.append(on_base)  # base (or merged parent) code; else new to this PR, kept
@@ -481,14 +489,23 @@ def _already_reviewed_sync(
 
 
 def filter_findings(
-    mirror: Path | None, document: Mapping[str, Any], decision: ScopeDecision
+    mirror: Path | None,
+    document: Mapping[str, Any],
+    decision: ScopeDecision,
+    *,
+    keep_base_code: bool = False,
 ) -> tuple[dict[str, Any], list[dict[str, str]]]:
-    """The scoped review's document without findings on already reviewed code, and the dropped."""
+    """The scoped review's document without findings on already reviewed code, and the dropped.
+
+    ``keep_base_code`` keeps findings on the base's code (see :func:`_already_reviewed_sync`).
+    """
     doc = dict(document)
     findings = list(doc.get("findings") or [])
     if not findings or mirror is None:
         return doc, []
-    flags = _already_reviewed_sync(mirror, findings, decision, str(doc.get("head_sha") or ""))
+    flags = _already_reviewed_sync(
+        mirror, findings, decision, str(doc.get("head_sha") or ""), keep_base_code
+    )
     kept, dropped = [], []
     for f, reviewed in zip(findings, flags, strict=True):
         if reviewed:
