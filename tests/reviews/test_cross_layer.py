@@ -846,3 +846,132 @@ async def test_findings_github_could_not_anchor_on_the_parent_stay_with_the_chil
     assert [f["fingerprint"] for f in out.posted] == [fingerprint(a)]
     assert [f["fingerprint"] for f in out.kept] == [fingerprint(b)]
     assert out.reason == "parent_unanchorable"
+
+
+# ----------------------------------------------------------------- repair after a failed post
+
+
+class Repairing(Reviews):
+    """Ingest records the run as the parent's newest; rows retire like the real repository."""
+
+    def __init__(self, parent_doc: dict) -> None:
+        super().__init__(parent_doc)
+        self.runs[6] = [{"id": "parent-run", "status": "completed", "head_sha": "1" * 40}]
+        self.retired: list[list[str]] = []
+        self.ingested: list[dict] = []
+
+    async def ingest(self, ctx, doc, trigger):
+        rid = f"run-{len(self.ingested) + 2}"
+        self.ingested.append(doc)
+        self.docs[rid] = doc
+        self.runs[6].insert(0, {"id": rid, "status": "completed", "head_sha": "1" * 40})
+        return rid
+
+    async def retire_unposted_findings(
+        self, repo, pr_number, fingerprints, *, reason, tenant_id=""
+    ):
+        self.retired.append(list(fingerprints))
+        return len(fingerprints)
+
+
+class Scripted(Poster):
+    def __init__(self, *results) -> None:
+        super().__init__()
+        self.results = list(results)
+
+    async def publish_stacked(self, run_id):
+        self.stacked.append(run_id)
+        r = self.results.pop(0) if self.results else SimpleNamespace(posted=True, reason=None)
+        if isinstance(r, Exception):
+            raise r
+        return r
+
+
+PARENT = cl.ParentLayer(6, "open", "1" * 40, "0" * 40, run_id="parent-run")
+
+
+async def test_an_unanchorable_span_is_never_saved_on_the_parent() -> None:
+    reviews = Repairing(_parent_doc())
+    poster = Scripted()
+    f = _f("a.py", 5, "a parent change")
+    out = await cl.post_to_parent(
+        _ctx(reviews, poster), PARENT, [f], ingest=reviews.ingest, anchorable=lambda f: False
+    )
+    assert out.kept_reasons == {fingerprint(f): "parent_unanchorable"}
+    assert reviews.ingested == [] and poster.stacked == []
+
+
+def test_the_anchoring_check_follows_the_parents_diff_lines() -> None:
+    ok = cl.anchoring_check({"a.py": frozenset({4, 5, 6})})
+    assert ok(_f("a.py", 5, "x"))
+    assert not ok(_f("a.py", 9, "x")) and not ok(_f("b.py", 5, "x"))
+    assert not ok(_f("a.py", 5, "x") | {"anchor": {**_f("a.py", 5, "x")["anchor"], "side": "LEFT"}})
+
+
+@pytest.mark.parametrize(
+    "first",
+    [RuntimeError("github 502"), SimpleNamespace(posted=False, reason="posting_disabled")],
+)
+async def test_a_failed_or_disabled_post_is_repaired_on_the_parent(first) -> None:
+    reviews = Repairing(_parent_doc())
+    poster = Scripted(first)
+    f = _f("a.py", 5, "a parent change")
+    out = await cl.post_to_parent(_ctx(reviews, poster), PARENT, [f], ingest=reviews.ingest)
+    assert out.posted == [] and [k["fingerprint"] for k in out.kept] == [fingerprint(f)]
+    broken, repaired = reviews.ingested
+    assert fingerprint(f) in [x["fingerprint"] for x in broken["findings"]]
+    assert fingerprint(f) not in [x["fingerprint"] for x in repaired["findings"]]
+    assert "From the review of" not in str(repaired.get("summary"))
+    assert reviews.retired == [[fingerprint(f)]]
+    assert reviews.runs[6][0]["id"] == "run-3"  # the repaired run is the parent's newest
+    disabled = isinstance(first, SimpleNamespace)
+    assert len(poster.stacked) == (1 if disabled else 2)  # no republish while posting is off
+
+
+async def test_an_unanchored_comment_is_repaired_and_the_rest_stays_posted() -> None:
+    reviews = Repairing(_parent_doc())
+    a, b = _f("a.py", 5, "a parent change"), _f("a.py", 6, "a line 6")
+    poster = Scripted(SimpleNamespace(posted=True, reason=None, inline_unanchored=[fingerprint(b)]))
+    out = await cl.post_to_parent(_ctx(reviews, poster), PARENT, [a, b], ingest=reviews.ingest)
+    assert [f["fingerprint"] for f in out.posted] == [fingerprint(a)]
+    assert out.kept_reasons == {fingerprint(b): "parent_unanchorable"}
+    repaired = reviews.ingested[-1]
+    fps = [x["fingerprint"] for x in repaired["findings"]]
+    assert fingerprint(a) in fps and fingerprint(b) not in fps
+    assert reviews.retired == [[fingerprint(b)]]
+
+
+async def test_a_sibling_after_a_repaired_failure_never_carries_the_dropped_finding() -> None:
+    reviews = Repairing(_parent_doc())
+    a, b = _f("a.py", 5, "a parent change"), _f("a.py", 6, "a line 6")
+    first = Scripted(SimpleNamespace(posted=True, reason=None, inline_unanchored=[fingerprint(b)]))
+    await cl.post_to_parent(_ctx(reviews, first), PARENT, [a, b], ingest=reviews.ingest)
+    reviews.rows = [
+        {"fingerprint": fingerprint(a), "status": "open", "github_comment_id": 1},
+        {"fingerprint": fingerprint(b), "status": "superseded"},
+    ]
+    sibling = _f("a.py", 7, "a line 7")
+    await cl.post_to_parent(_ctx(reviews, Scripted()), PARENT, [sibling], ingest=reviews.ingest)
+    latest = reviews.ingested[-1]
+    fps = [x["fingerprint"] for x in latest["findings"]]
+    assert fingerprint(sibling) in fps and fingerprint(a) in fps
+    assert fingerprint(b) not in fps  # built on the repaired run, not the broken one
+
+
+async def test_a_failed_repair_is_logged_and_the_child_keeps_the_finding() -> None:
+    from structlog.testing import capture_logs
+
+    reviews = Repairing(_parent_doc())
+    calls = {"n": 0}
+
+    async def ingest(ctx, doc, trigger):
+        calls["n"] += 1
+        return await reviews.ingest(ctx, doc, trigger) if calls["n"] == 1 else None
+
+    f = _f("a.py", 5, "a parent change")
+    with capture_logs() as logs:
+        out = await cl.post_to_parent(
+            _ctx(reviews, Scripted(RuntimeError("502"))), PARENT, [f], ingest=ingest
+        )
+    assert [k["fingerprint"] for k in out.kept] == [fingerprint(f)]
+    assert any(e["event"] == "reviews.cross_layer_repair_failed" for e in logs)

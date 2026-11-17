@@ -373,3 +373,27 @@ async def test_move_finding_anchor_shifts_lines_and_logs_moved(db, repo_name) ->
     assert (moved["start_line"], moved["end_line"], moved["last_seen_head_sha"]) == (start, end, H2)
     events = await reviews.list_finding_events([row["id"]])
     assert events[-1]["event"] == "moved" and events[-1]["payload"]["source"] == "rebase"
+
+
+async def test_retire_unposted_findings_closes_only_open_unposted_rows(db, repo_name) -> None:
+    from neura.reviews.ingest import prepare_ingest
+    from tests.reviews.helpers import review_doc
+
+    reviews = ReviewRepository(db)
+    run, findings = prepare_ingest(review_doc(head_sha=H1, repo=repo_name, number=8))
+    await reviews.ingest_run(run, findings)
+    rows = await reviews.list_findings(repo=repo_name, pr_number=8)
+    posted, unposted = rows[0], rows[1]
+    assert db.pool is not None
+    async with db.pool.acquire() as conn:
+        await conn.execute(
+            "UPDATE review_findings SET github_comment_id = 99 WHERE id = $1::uuid", posted["id"]
+        )
+    fps = [posted["fingerprint"], unposted["fingerprint"]]
+    assert (
+        await reviews.retire_unposted_findings(repo_name, 8, fps, reason="cross_layer_unposted")
+        == 1
+    )
+    by_id = {r["id"]: r for r in await reviews.list_findings(repo=repo_name, pr_number=8)}
+    assert by_id[unposted["id"]]["status"] == "superseded"
+    assert by_id[posted["id"]]["status"] == "open"

@@ -310,6 +310,20 @@ def classify(
 # ----------------------------------------------------------------- posting
 
 
+def anchoring_check(lines: Mapping[str, frozenset[int]]) -> Anchorable:
+    """GitHub's rule as the poster meets it: a RIGHT-side comment on lines of the PR diff."""
+
+    def ok(f: Mapping[str, Any]) -> bool:
+        a = f.get("anchor") or {}
+        start, end = a.get("start_line"), a.get("end_line")
+        if a.get("side") == "LEFT" or not isinstance(start, int) or not isinstance(end, int):
+            return False
+        have = lines.get(str(a.get("path") or ""), frozenset())
+        return all(n in have for n in range(start, end + 1))
+
+    return ok
+
+
 def _drifted_statuses(
     parent_doc: Mapping[str, Any], rows: Sequence[Mapping[str, Any]], statuses: Mapping[str, str]
 ) -> dict[str, str]:
@@ -370,6 +384,14 @@ class CrossOutcome:
     kept: list[dict[str, Any]] = field(default_factory=list)
     reason: str | None = None
     parent_run_id: str | None = None
+    kept_reasons: dict[str, str] = field(default_factory=dict)
+
+    def hold(self, findings: Sequence[dict[str, Any]], reason: str) -> None:
+        """Keep ``findings`` with the child (summary only), each with its reason."""
+        for f in findings:
+            self.kept.append(f)
+            self.kept_reasons[str(f.get("fingerprint"))] = reason
+        self.reason = self.reason or reason
 
     def record(self) -> dict[str, Any]:
         return {
@@ -412,12 +434,16 @@ def parent_document(
     return doc
 
 
+Anchorable = Callable[[Mapping[str, Any]], bool]
+
+
 async def post_to_parent(
     ctx: Any,
     parent: ParentLayer,
     findings: Sequence[dict[str, Any]],
     *,
     ingest: Ingest,
+    anchorable: Anchorable | None = None,
 ) -> CrossOutcome:
     """Post ``findings`` (already re-anchored) on the open parent; see the module docstring."""
     lock = getattr(ctx.jobs_repo, "parent_post_lock", None)
@@ -427,7 +453,7 @@ async def post_to_parent(
         else _local_lock(ctx.job["repo"], parent.number)
     )
     async with guard:
-        return await _post_locked(ctx, parent, findings, ingest=ingest)
+        return await _post_locked(ctx, parent, findings, ingest=ingest, anchorable=anchorable)
 
 
 _LOCAL_LOCKS: dict[tuple[str, int], asyncio.Lock] = {}
@@ -443,6 +469,7 @@ async def _post_locked(
     findings: Sequence[dict[str, Any]],
     *,
     ingest: Ingest,
+    anchorable: Anchorable | None = None,
 ) -> CrossOutcome:
     outcome = CrossOutcome()
     child = int(ctx.job["pr_number"])
@@ -477,8 +504,16 @@ async def _post_locked(
         else:
             known.add(f["fingerprint"])
             new.append(f)
+    if anchorable is not None:
+        # The poster's rule: an inline comment needs every anchored line inside the parent's
+        # diff. A finding that cannot be anchored there is never saved on the parent.
+        held = [f for f in new if not anchorable(f)]
+        if held:
+            outcome.hold(held, "parent_unanchorable")
+            new = [f for f in new if anchorable(f)]
     if not new:
         return outcome
+    before = set(statuses)
     base_id = str(parent_doc.get("run_id") or "run")
     run_id = f"{base_id}.from-{child}-{str(ctx.job['head_sha'])[:12]}"
     # The document keeps the base the parent's review was made against (a later rescope of the
@@ -501,28 +536,119 @@ async def _post_locked(
                 tenant_id=ctx.tenant_id,
             )
     publish = getattr(ctx.poster, "publish_stacked", None)
+    unposted: dict[str, str] = {}
+    republish = True
     try:
         result = await (publish(rid) if callable(publish) else ctx.poster.publish_review(rid))
     except Exception:
         log.warning("reviews.cross_layer_post_failed", parent=parent.number, exc_info=True)
-        outcome.kept = new
-        outcome.reason = "parent_post_failed"
-        return outcome
-    if not getattr(result, "posted", False):
-        # Posting off (REVIEW_POSTING, the repo flag) or nothing published: the findings stay
-        # with the child, which must not claim they were posted.
-        why = getattr(result, "reason", None)
-        log.info("reviews.cross_layer_not_posted", parent=parent.number, reason=why)
-        outcome.kept = new
-        outcome.reason = "posting_disabled" if why == "posting_disabled" else "parent_not_posted"
-        return outcome
-    unanchored = set(getattr(result, "inline_unanchored", None) or ())
-    if unanchored:
-        # GitHub refused these anchors on the parent: they stay with the child.
-        outcome.kept = [f for f in new if f["fingerprint"] in unanchored]
-        outcome.reason = "parent_unanchorable"
-    outcome.posted = [f for f in new if f["fingerprint"] not in unanchored]
+        unposted = {f["fingerprint"]: "parent_post_failed" for f in new}
+    else:
+        if not getattr(result, "posted", False):
+            # Posting off (REVIEW_POSTING, the repo flag) or nothing published.
+            why = getattr(result, "reason", None)
+            log.info("reviews.cross_layer_not_posted", parent=parent.number, reason=why)
+            reason = "posting_disabled" if why == "posting_disabled" else "parent_not_posted"
+            unposted = {f["fingerprint"]: reason for f in new}
+            republish = False
+        else:
+            for fp in getattr(result, "inline_unanchored", None) or ():
+                if any(f["fingerprint"] == fp for f in new):
+                    unposted[fp] = "parent_unanchorable"  # GitHub refused the anchor
+    posted = [f for f in new if f["fingerprint"] not in unposted]
+    if unposted:
+        # Repair under the same lock, so a sibling never builds on an unrepaired parent run:
+        # the parent's newest run and summary lose what was not posted; the child keeps it.
+        await _repair_parent(
+            ctx,
+            parent,
+            parent_doc,
+            statuses,
+            posted,
+            unposted,
+            created=set(unposted) - before,
+            ingest=ingest,
+            child=child,
+            republish=republish,
+            run_id=f"{run_id}.repair",
+        )
+        for f in new:
+            if f["fingerprint"] in unposted:
+                outcome.hold([f], unposted[f["fingerprint"]])
+    outcome.posted = posted
     return outcome
+
+
+async def _repair_parent(
+    ctx: Any,
+    parent: ParentLayer,
+    parent_doc: Mapping[str, Any],
+    statuses: Mapping[str, str],
+    posted: Sequence[Mapping[str, Any]],
+    unposted: Mapping[str, str],
+    *,
+    created: set[str],
+    ingest: Ingest,
+    child: int,
+    republish: bool,
+    run_id: str,
+) -> None:
+    """Record a parent run without the unposted findings; retire the rows this post created.
+
+    Best effort: a failure is logged (``reviews.cross_layer_repair_failed``) and the child keeps
+    the findings either way.
+    """
+    try:
+        if posted:
+            doc = parent_document(parent_doc, statuses, posted, run_id=run_id, child=child)
+        else:
+            doc = _renumbered(parent_doc, statuses, run_id)
+        rid = await ingest(ctx, doc, None)
+        if rid is None:
+            raise RuntimeError("the repaired parent run could not be recorded")
+        retire = getattr(ctx.review_repo, "retire_unposted_findings", None)
+        if created and callable(retire):
+            await retire(
+                ctx.job["repo"],
+                parent.number,
+                sorted(created),
+                reason="cross_layer_unposted",
+                tenant_id=ctx.tenant_id,
+            )
+        if republish:  # refresh the parent's sticky summary from the repaired run
+            publish = getattr(ctx.poster, "publish_stacked", None)
+            await (publish(rid) if callable(publish) else ctx.poster.publish_review(rid))
+        log.info(
+            "reviews.cross_layer_repaired",
+            parent=parent.number,
+            run_id=rid,
+            unposted=sorted(unposted),
+        )
+    except Exception:
+        log.warning(
+            "reviews.cross_layer_repair_failed",
+            parent=parent.number,
+            unposted=sorted(unposted),
+            exc_info=True,
+        )
+
+
+def _renumbered(
+    parent_doc: Mapping[str, Any], statuses: Mapping[str, str], run_id: str
+) -> dict[str, Any]:
+    """The parent's document again, under a new run id (nothing of the child's was posted)."""
+    doc = copy.deepcopy(dict(parent_doc))
+    doc["run_id"] = run_id
+    findings = [
+        dict(f)
+        for f in parent_doc.get("findings") or []
+        if statuses.get(str(f.get("fingerprint")), "open") not in CLOSED_STATUSES
+    ]
+    for n, f in enumerate(findings, start=1):
+        f["id"] = f"f-{run_id}-{n}"
+        f["fingerprint"] = fingerprint(f)
+    doc["findings"] = findings
+    return doc
 
 
 # ----------------------------------------------------------------- the child's document
@@ -561,8 +687,9 @@ def child_summary(summary: Any, parent: ParentLayer, outcome: CrossOutcome) -> s
         lines.append(f"- Posted on {link}: [{f.get('severity')}] {_title(f)} at {_where(f)}")
     for f in outcome.already:
         lines.append(f"- Already raised on {link}: [{f.get('severity')}] {_title(f)}")
-    why = _REASONS.get(outcome.reason or "", outcome.reason or "")
     for f in outcome.kept:
+        reason = outcome.kept_reasons.get(str(f.get("fingerprint"))) or outcome.reason or ""
+        why = _REASONS.get(reason, reason)
         body = str(f.get("body") or "").strip().splitlines()
         first = body[0][:300].replace("<", "&lt;") if body else ""
         lines.append(
@@ -604,7 +731,10 @@ async def apply(
     moved = [p.finding for p in placements]
     if parent.blocked is None:
         try:
-            outcome = await post_to_parent(ctx, parent, moved, ingest=ingest)
+            lines = await asyncio.to_thread(_diff_lines, mirror, parent.base_sha, parent.head_sha)
+            outcome = await post_to_parent(
+                ctx, parent, moved, ingest=ingest, anchorable=anchoring_check(lines)
+            )
         except Exception:
             # The child's review is already paid for: never fail it over the parent's post.
             log.warning("reviews.cross_layer_post_failed", parent=parent.number, exc_info=True)

@@ -760,6 +760,38 @@ class ReviewRepository(BaseRepository):
             )
         return True
 
+    async def retire_unposted_findings(
+        self,
+        repo: str,
+        pr_number: int,
+        fingerprints: Sequence[str],
+        *,
+        reason: str,
+        tenant_id: str = DEFAULT_TENANT_ID,
+    ) -> int:
+        """Close open rows that a cross-layer post created but never got onto GitHub.
+
+        Only rows with no GitHub comment are touched; they become ``superseded`` (a later
+        sighting reopens them through the ingest as usual).
+        """
+        if not fingerprints:
+            return 0
+        async with self._scoped(tenant_id) as conn:
+            rows = await self._fetch(
+                conn,
+                f"UPDATE {self.FINDINGS} SET status = 'superseded', status_source = 'review_run', "
+                "status_actor = NULL, status_reason = %s, status_at = CURRENT_TIMESTAMP, "
+                "updated_at = CURRENT_TIMESTAMP WHERE tenant_id = %s AND repo = %s "
+                "AND pr_number = %s AND fingerprint = ANY(%s) AND github_comment_id IS NULL "
+                "AND status = 'open' RETURNING id",
+                reason,
+                tenant_id,
+                repo.lower(),
+                pr_number,
+                list(fingerprints),
+            )
+        return len(rows)
+
     # ------------------------------------------------------------------- reads
 
     async def list_runs(
