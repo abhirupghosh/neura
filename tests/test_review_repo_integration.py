@@ -445,6 +445,9 @@ async def test_a_redelivered_older_head_is_refused(repo, repo_name) -> None:
     assert untimed.created is False and untimed.reason == "stale_head"
     runs = {r["id"]: r for r in await repo.list_runs(repo=repo_name, pr_number=195)}
     assert runs[newer.run["id"]]["status"] == "queued"
+    # An explicit command on that head (pushed back over the newer one) still queues it.
+    command = await repo.enqueue_queued_run(_queued(repo_name, head="a"), rerun=True)
+    assert command.created is True and command.run["head_sha"] == "a" * 40
 
 
 async def test_a_head_pushed_again_later_is_queued_afresh(repo, repo_name) -> None:

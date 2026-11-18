@@ -400,8 +400,9 @@ class ReviewRepository(BaseRepository):
 
         Idempotent per head: a pending row or an ingested run for the same
         (repo, pr, head_sha) wins and nothing is inserted. ``rerun`` (an explicit
-        ``@platform review``) ignores the ingested runs, so a head whose run failed
-        or already completed is queued again; a pending row still wins. A head already
+        ``@platform review`` of the current head) ignores the ingested runs and the
+        stale-head check, so a head whose run failed or already completed, or one pushed
+        back over a newer head, is queued again; a pending row still wins. A head already
         superseded, or older (by ``pull_request.updated_at``) than another head
         on the PR, is refused as ``stale_head``. A new row closes the queued
         rows of the PR's older heads as ``superseded`` (reason ``newer_head``),
@@ -434,7 +435,8 @@ class ReviewRepository(BaseRepository):
                     created=False,
                     reason="already_reviewed",
                 )
-            stale = await self._newer_head(conn, queued, head_key)
+            # An explicit command names the PR's current head, so no late delivery is in play.
+            stale = None if rerun else await self._newer_head(conn, queued, head_key)
             if stale is not None:
                 return EnqueueResult(run=stale, created=False, reason="stale_head")
             inserted = await self._fetch(

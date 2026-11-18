@@ -624,7 +624,9 @@ async def test_replies_on_an_ensemble_pr_keep_the_codex_reviewer(
         ("no_head", "no review was queued"),
     ],
 )
-def test_review_reply_says_what_the_router_did(outcome, expected) -> None:
+def test_review_reply_says_what_the_router_did(outcome, expected, monkeypatch) -> None:
+    monkeypatch.delenv("REVIEW_PER_PR_DAY_REVIEWS", raising=False)
+    monkeypatch.delenv("REVIEW_PER_REPO_HOUR_SANDBOXES", raising=False)
     body = conversation.static_reply("review", {"mode": None}, "c" * 40, outcome)
     assert expected in body
     if outcome not in (None, "queued"):
