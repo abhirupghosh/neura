@@ -20,6 +20,7 @@ from typing import Any, Literal
 
 import structlog
 
+from neura.config import get_settings
 from neura.errors import CredentialDecryptionError
 from neura.github import user_auth
 from neura.github.crypto import decrypt_token, encrypt_token
@@ -336,6 +337,12 @@ class GitHubUserTokenService:
     # ------------------------------------------------------------------ disconnect
 
     async def _revoke_row_best_effort(self, row: dict[str, Any]) -> bool:
+        if get_settings().OUTBOUND_DRY_RUN:
+            # Preview databases can be production restores: never revoke a real grant.
+            logger.info(
+                "outbound.dry_run", suppressed="github_grant_revoke", user_id=row.get("user_id")
+            )
+            return False
         try:
             token = decrypt_token(row["access_token_encrypted"])
             creds = await self._load_credentials()
@@ -348,12 +355,17 @@ class GitHubUserTokenService:
         """Revoke the grant on GitHub (best effort), then delete the local row.
 
         The row is deleted even when GitHub cannot be reached, so Neura never keeps
-        a token after the user asked to disconnect.
+        a token after the user asked to disconnect. Under ``OUTBOUND_DRY_RUN`` GitHub
+        is not called at all (no refresh, no revoke); only the local row is deleted.
         """
         row = await self._repo.get(user_id)
         if not row:
             return DisconnectResult(had_connection=False, revoked_on_github=False)
-        if row.get("status") == "active" and self._needs_refresh(row):
+        if (
+            not get_settings().OUTBOUND_DRY_RUN
+            and row.get("status") == "active"
+            and self._needs_refresh(row)
+        ):
             # An expired access token cannot authorize the revoke; refresh first.
             try:
                 await self.credential(user_id)

@@ -1092,3 +1092,21 @@ async def test_live_responses_are_not_flagged_dry_run(repo, audit) -> None:
         response = client.post(f"{PR}/comments", json={"body": "hi"})
     assert response.json()["dry_run"] is False
     assert "dry_run" not in audit.rows[-1]["detail"]
+
+
+def test_dry_run_keeps_auth_gates_in_front(repo, audit, dry_run, monkeypatch) -> None:
+    """A dry run must not answer before the web-session, identity-key and verified checks."""
+    from neura.config import get_settings
+
+    with respx.mock(assert_all_mocked=True), _client(repo, audit, auth_value="user-1") as client:
+        personal = client.post(f"{PR}/close")
+    with respx.mock(assert_all_mocked=True), _client(repo, audit, unverified=True) as client:
+        unverified = client.post(f"{PR}/close")
+    monkeypatch.setenv("PROXY_IDENTITY_SIGNING_KEY", "")
+    get_settings.cache_clear()
+    with respx.mock(assert_all_mocked=True), _client(repo, audit) as client:
+        shared_key = client.post(f"{PR}/close")
+    assert personal.json()["detail"]["code"] == "web_session_required"
+    assert unverified.status_code == 403
+    assert shared_key.json()["detail"]["code"] == "dedicated_identity_key_required"
+    assert audit.rows == []

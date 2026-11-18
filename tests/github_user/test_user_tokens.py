@@ -382,3 +382,24 @@ async def test_unrelated_store_errors_propagate() -> None:
         await _service(repo).store(
             user_id="u1", client_id=CLIENT_ID, identity=IDENTITY, tokens=_tokens()
         )
+
+
+async def test_dry_run_disconnect_and_account_switch_never_call_github(monkeypatch) -> None:
+    from neura.config import get_settings
+
+    monkeypatch.setenv("OUTBOUND_DRY_RUN", "true")
+    get_settings.cache_clear()
+    repo = FakeTokenRepo()
+    service = await _connected(repo, access_in=timedelta(minutes=-1))
+    with respx.mock(assert_all_mocked=True) as mock:
+        await service.store(
+            user_id="u1",
+            client_id=CLIENT_ID,
+            identity=user_auth.GitHubUserIdentity(id=7, login="other"),
+            tokens=_tokens("ghu_other", "ghr_other"),
+        )
+        result = await service.disconnect("u1")
+        assert mock.calls.call_count == 0
+    assert result.had_connection is True
+    assert result.revoked_on_github is False
+    assert "u1" not in repo.rows

@@ -129,7 +129,9 @@ no token refresh, no read, no write. The connection is still checked from the da
 still validated, and the action is audited (`outcome: ok`, `detail.dry_run: true`) and
 logged as `outbound.dry_run` with metadata only. Checks that need GitHub (head SHA
 match, thread belongs to the PR, mergeability) are not performed. Every real response
-carries `dry_run: false`. Connect and disconnect are not affected.
+carries `dry_run: false`. Connect (the OAuth code exchange) still runs. Disconnect and
+switching GitHub accounts delete the local row but do not revoke the grant on GitHub,
+because a preview database can be a production restore.
 
 ## Errors
 
