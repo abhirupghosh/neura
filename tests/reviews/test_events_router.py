@@ -206,8 +206,183 @@ async def test_review_command_queues_an_undebounced_review_once_per_head() -> No
     assert kinds == ["reply", "review"]
     review = next(j for j in out.jobs if j["kind"] == "review")
     assert review["dedupe_key"].endswith(":command") and review["not_before"] is None
+    assert jobs.inbox[0]["payload"]["review_command"] == "queued"
     again = await _route(router, "issue_comment", _issue_comment("@platform review"), "d2")
     assert [j["kind"] for j in again.jobs] == ["reply"]
+    assert jobs.inbox[1]["payload"]["review_command"] == "already_queued"
+
+
+class _RerunReviewRepo:
+    """Records how the command path asks for a queued run; answers like the real repository."""
+
+    def __init__(self, pending: dict[str, Any] | None = None, reason: str = "already_queued"):
+        self.calls: list[tuple[Any, bool]] = []
+        self.pending, self.reason = pending, reason
+
+    async def enqueue_queued_run(self, queued, *, rerun=False, tenant_id=""):
+        from types import SimpleNamespace
+
+        self.calls.append((queued, rerun))
+        if self.pending is not None:
+            return SimpleNamespace(run=self.pending, created=False, reason=self.reason)
+        return SimpleNamespace(
+            run={"id": f"run-{len(self.calls)}", "mode": queued.mode}, created=True, reason=None
+        )
+
+
+async def _fetch_pr(repo, n):
+    return {**_pr(), "updated_at": "2026-11-18T18:24:00Z"}
+
+
+@pytest.mark.asyncio
+async def test_review_command_reruns_a_head_whose_review_finished_or_failed() -> None:
+    reviews = _RerunReviewRepo()
+    router, jobs, _ = _router(fetch_pr=_fetch_pr, review_repo=reviews)
+    first = await _route(router, "issue_comment", _issue_comment("@platform review full"))
+    review = next(j for j in first.jobs if j["kind"] == "review")
+    review["status"] = "failed"  # e.g. the run ended auth_failed
+    again = await _route(router, "issue_comment", _issue_comment("@platform review"), "d2")
+    retry = next(j for j in again.jobs if j["kind"] == "review")
+    assert retry["id"] != review["id"] and retry["run_id"] == "run-2"
+    assert [rerun for _, rerun in reviews.calls] == [True, True]
+    queued = reviews.calls[0][0]
+    assert queued.trigger == "comment_command"
+    assert queued.github_pr_updated_at is not None  # orders the command against newer heads
+    assert queued.github_pr_updated_at.isoformat() == "2026-11-18T18:24:00+00:00"
+    note = jobs.inbox[1]["payload"]
+    assert (note["review_command"], note["review_mode"]) == ("queued", "full")
+
+
+@pytest.mark.asyncio
+async def test_review_command_never_shares_a_run_another_live_job_works_on() -> None:
+    from neura.db.models.review import NewReviewJob
+
+    for status in ("pending", "running"):
+        pending = {"id": "run-webhook", "mode": "incremental", "status": "queued"}
+        reviews = _RerunReviewRepo(pending=pending)
+        router, jobs, _ = _router(fetch_pr=_fetch_pr, review_repo=reviews)
+        webhook = await jobs.enqueue(
+            NewReviewJob(
+                kind="review",
+                repo=REPO,
+                pr_number=1,
+                head_sha=HEAD,
+                run_id="run-webhook",
+                dedupe_key=f"review:{REPO}#1@{HEAD}",
+            )
+        )
+        webhook.job["status"] = status
+        out = await _route(router, "issue_comment", _issue_comment("@platform review full"))
+        assert [j["kind"] for j in out.jobs] == ["reply"]
+        assert jobs.inbox[0]["payload"]["review_command"] == "already_queued"
+
+
+@pytest.mark.parametrize(
+    ("body", "mode"),
+    [("@platform review full", "full"), ("@platform review", "incremental")],
+)
+@pytest.mark.asyncio
+async def test_review_command_takes_over_an_orphaned_queued_row(body, mode) -> None:
+    pending = {"id": "run-orphan", "mode": "incremental", "status": "queued"}
+    reviews = _RerunReviewRepo(pending=pending)
+    router, jobs, _ = _router(fetch_pr=_fetch_pr, review_repo=reviews)
+    jobs.runs["run-orphan"] = pending
+    out = await _route(router, "issue_comment", _issue_comment(body))
+    review = next(j for j in out.jobs if j["kind"] == "review")
+    assert review["run_id"] == "run-orphan"
+    # An explicit mode is applied to the row; with none the row keeps its own.
+    assert jobs.runs["run-orphan"]["mode"] == mode
+    note = jobs.inbox[0]["payload"]
+    assert (note["review_command"], note["review_mode"]) == ("queued", mode)
+
+
+@pytest.mark.parametrize("pr", [None, {**_pr(), "base": {"sha": "not-a-sha"}}])
+@pytest.mark.asyncio
+async def test_review_command_without_a_readable_pr_is_refused(pr) -> None:
+    async def fetch_pr(repo, n):
+        return pr
+
+    reviews = _RerunReviewRepo()
+    router, jobs, _ = _router(fetch_pr=fetch_pr, review_repo=reviews)
+    jobs.runs["seen"] = {"head_sha": HEAD, "pr_number": 1}  # a head is known from the store
+    out = await _route(router, "issue_comment", _issue_comment("@platform review full"))
+    assert [j["kind"] for j in out.jobs] == ["reply"] and reviews.calls == []
+    assert jobs.inbox[0]["payload"]["review_command"] == "pr_unreadable"
+
+
+@pytest.mark.asyncio
+async def test_review_command_on_a_lagging_head_is_refused_as_stale() -> None:
+    newer = {"id": "run-newer", "mode": "full", "status": "queued"}
+    reviews = _RerunReviewRepo(pending=newer, reason="stale_head")
+    router, jobs, _ = _router(fetch_pr=_fetch_pr, review_repo=reviews)
+    out = await _route(router, "issue_comment", _issue_comment("@platform review"))
+    assert [j["kind"] for j in out.jobs] == ["reply"]
+    assert jobs.inbox[0]["payload"]["review_command"] == "stale_head"
+
+
+@pytest.mark.asyncio
+async def test_review_command_over_budget_queues_nothing_and_says_so(monkeypatch) -> None:
+    from neura.db.models.review import NewReviewJob
+
+    monkeypatch.setenv("REVIEW_PER_PR_DAY_REVIEWS", "2")
+    reviews = _RerunReviewRepo()
+    router, jobs, _ = _router(fetch_pr=_fetch_pr, review_repo=reviews)
+    for i in range(2):
+        done = await jobs.enqueue(
+            NewReviewJob(kind="review", repo=REPO, pr_number=1, head_sha=HEAD, dedupe_key=f"k{i}")
+        )
+        done.job["status"] = "failed"
+    out = await _route(router, "issue_comment", _issue_comment("@platform review full"))
+    assert [j["kind"] for j in out.jobs] == ["reply"] and reviews.calls == []
+    assert jobs.inbox[0]["payload"]["review_command"] == "budget_pr_day"
+
+
+@pytest.mark.asyncio
+async def test_static_command_replies_do_not_use_up_the_sandbox_cap(monkeypatch) -> None:
+    monkeypatch.setenv("REVIEW_PER_REPO_HOUR_SANDBOXES", "2")
+    monkeypatch.setenv("REVIEW_PER_PR_DAY_REVIEWS", "50")
+    router, jobs, _ = _router(fetch_pr=_fetch_pr, review_repo=_RerunReviewRepo())
+    # Two refused commands from outsiders: each leaves a static reply job that ran.
+    for d in ("o1", "o2"):
+        await _route(
+            router, "issue_comment", _issue_comment("@platform review", association="NONE"), d
+        )
+    for j in jobs.jobs:
+        j["status"] = "succeeded"
+    out = await _route(router, "issue_comment", _issue_comment("@platform review"), "d3")
+    assert sorted(j["kind"] for j in out.jobs) == ["reply", "review"]
+    assert jobs.inbox[-1]["payload"]["review_command"] == "queued"
+
+
+@pytest.mark.asyncio
+async def test_review_command_reply_names_the_head_the_command_acted_on(monkeypatch) -> None:
+    from neura.db.models.review import NewReviewJob
+
+    monkeypatch.setenv("REVIEW_PER_PR_DAY_REVIEWS", "1")
+    router, jobs, _ = _router(fetch_pr=_fetch_pr)
+    old = await jobs.enqueue(
+        NewReviewJob(kind="review", repo=REPO, pr_number=1, head_sha="d" * 40, dedupe_key="k")
+    )
+    old.job["status"] = "failed"  # latest_head in the store now says "ddd...", GitHub says HEAD
+    payload = _issue_comment("@platform review")
+    payload["issue"]["pull_request"] = {"url": "x"}
+    out = await _route(router, "issue_comment", payload)
+    reply = next(j for j in out.jobs if j["kind"] == "reply")
+    assert jobs.inbox[0]["payload"]["review_command"] == "budget_pr_day"
+    assert reply["head_sha"] == HEAD
+
+
+@pytest.mark.asyncio
+async def test_review_command_from_an_outsider_is_noted_not_queued() -> None:
+    async def fetch_pr(repo, n):
+        return _pr()
+
+    router, jobs, _ = _router(fetch_pr=fetch_pr)
+    out = await _route(
+        router, "issue_comment", _issue_comment("@platform review", association="NONE")
+    )
+    assert [j["kind"] for j in out.jobs] == ["reply"]
+    assert jobs.inbox[0]["payload"]["review_command"] == "not_allowed"
 
 
 @pytest.mark.asyncio

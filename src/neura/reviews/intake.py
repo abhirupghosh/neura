@@ -59,7 +59,7 @@ _SHA = re.compile(r"^[0-9a-f]{40}$")
 _NAME = re.compile(GITHUB_NAME_PATTERN)
 
 
-def _timestamp(value: Any) -> datetime | None:
+def github_timestamp(value: Any) -> datetime | None:
     """An ISO-8601 ``updated_at`` as an aware datetime, or None when unusable."""
     if not isinstance(value, str) or not value:
         return None
@@ -128,7 +128,7 @@ def base_change(
         return None
     if not isinstance(number, int) or isinstance(number, bool) or not 1 <= number <= MAX_PG_INTEGER:
         return None
-    return repo, number, ref, _timestamp(pr.get("updated_at"))
+    return repo, number, ref, github_timestamp(pr.get("updated_at"))
 
 
 def decide_intake(
@@ -188,9 +188,9 @@ def decide_intake(
             mode=mode,
             github_delivery_id=delivery_id or None,
             github_installation_id=install_id,
-            github_pr_updated_at=_timestamp(pr.get("updated_at")),
+            github_pr_updated_at=github_timestamp(pr.get("updated_at")),
             base_ref=base_ref,
-            base_ref_at=_timestamp(pr.get("updated_at")) if base_ref else None,
+            base_ref_at=github_timestamp(pr.get("updated_at")) if base_ref else None,
         ),
         reason="queued",
     )

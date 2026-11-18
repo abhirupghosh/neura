@@ -371,6 +371,20 @@ async def test_intake_after_a_review_does_not_requeue(repo, repo_name) -> None:
     assert len(await repo.list_runs(repo=repo_name, pr_number=195)) == 1
 
 
+async def test_rerun_queues_a_reviewed_head_again_until_it_is_pending(repo, repo_name) -> None:
+    ingested = await _ingest(repo, review_doc(repo=repo_name))
+    command = _queued(repo_name, trigger="comment_command", mode="full", github_delivery_id="c1")
+    again = await repo.enqueue_queued_run(command, rerun=True)
+    assert again.created is True and again.run["id"] != ingested.run["id"]
+    assert again.run["status"] == "queued"
+    twice = await repo.enqueue_queued_run(command, rerun=True)
+    assert twice.created is False and twice.reason == "already_queued"
+    assert twice.run["id"] == again.run["id"]
+    # The automatic path still treats the head as reviewed.
+    late = await repo.enqueue_queued_run(_queued(repo_name))
+    assert late.created is False and late.reason == "already_reviewed"
+
+
 async def test_dispatch_outcome_only_touches_a_still_queued_row(repo, repo_name) -> None:
     queued = await repo.enqueue_queued_run(_queued(repo_name))
     assert await repo.record_dispatch_outcome(queued.run["id"], "dispatch_disabled") is True
@@ -431,6 +445,70 @@ async def test_a_redelivered_older_head_is_refused(repo, repo_name) -> None:
     assert untimed.created is False and untimed.reason == "stale_head"
     runs = {r["id"]: r for r in await repo.list_runs(repo=repo_name, pr_number=195)}
     assert runs[newer.run["id"]]["status"] == "queued"
+
+
+async def test_a_command_respects_a_newer_head_but_not_its_own_stale_row(repo, repo_name) -> None:
+    await repo.enqueue_queued_run(_queued(repo_name, head="a", github_pr_updated_at=_at(1)))
+    newer = await repo.enqueue_queued_run(_queued(repo_name, head="c", github_pr_updated_at=_at(5)))
+    # A lagging PR read (old head, old timestamp): the newer head's run stays queued.
+    lagging = _queued(repo_name, head="a", trigger="comment_command", github_pr_updated_at=_at(2))
+    refused = await repo.enqueue_queued_run(lagging, rerun=True)
+    assert refused.created is False and refused.reason == "stale_head"
+    runs = {r["id"]: r for r in await repo.list_runs(repo=repo_name, pr_number=195)}
+    assert runs[newer.run["id"]]["status"] == "queued"
+    # Untimed (no PR read): queued, and it leaves the newer head's row alone.
+    untimed = await repo.enqueue_queued_run(_queued(repo_name, head="a"), rerun=True)
+    assert untimed.created is True
+    runs = {r["id"]: r for r in await repo.list_runs(repo=repo_name, pr_number=195)}
+    assert runs[newer.run["id"]]["status"] == "queued"
+
+
+async def test_a_command_after_a_push_back_queues_and_supersedes(repo, repo_name) -> None:
+    await repo.enqueue_queued_run(_queued(repo_name, head="a", github_pr_updated_at=_at(1)))
+    newer = await repo.enqueue_queued_run(_queued(repo_name, head="c", github_pr_updated_at=_at(5)))
+    pushed_back = _queued(
+        repo_name, head="a", trigger="comment_command", github_pr_updated_at=_at(9)
+    )
+    command = await repo.enqueue_queued_run(pushed_back, rerun=True)
+    assert command.created is True and command.run["head_sha"] == "a" * 40
+    runs = {r["id"]: r for r in await repo.list_runs(repo=repo_name, pr_number=195)}
+    assert runs[newer.run["id"]]["status"] == "superseded"
+
+
+async def test_a_command_leaves_an_unstamped_row_of_another_head_alone(repo, repo_name) -> None:
+    # The newer head's row carries no updated_at (e.g. queued by a path without one).
+    newer = await repo.enqueue_queued_run(_queued(repo_name, head="c"))
+    lagging = _queued(repo_name, head="a", trigger="comment_command", github_pr_updated_at=_at(2))
+    command = await repo.enqueue_queued_run(lagging, rerun=True)
+    assert command.created is True and command.superseded == 0
+    runs = {r["id"]: r for r in await repo.list_runs(repo=repo_name, pr_number=195)}
+    assert runs[newer.run["id"]]["status"] == "queued"
+
+
+async def test_set_run_mode_only_changes_a_pending_row(db, repo, repo_name) -> None:
+    from neura.db.repositories.review_jobs_repo import ReviewJobsRepository
+
+    jobs = ReviewJobsRepository(db)
+    pending = await repo.enqueue_queued_run(_queued(repo_name))
+    assert await jobs.set_run_mode(pending.run["id"], "full") is True
+    [row] = await repo.list_runs(repo=repo_name, pr_number=195)
+    assert row["mode"] == "full"
+    ingested = await _ingest(repo, review_doc(repo=repo_name))
+    assert await jobs.set_run_mode(ingested.run["id"], "incremental") is False
+
+
+async def test_a_command_returns_the_pending_row_queued_or_running(db, repo, repo_name) -> None:
+    webhook = await repo.enqueue_queued_run(_queued(repo_name))
+    command = _queued(repo_name, trigger="comment_command", mode="full", github_delivery_id="c")
+    for status in ("queued", "running"):
+        assert db.pool is not None
+        async with db.pool.acquire() as conn:
+            await conn.execute(
+                "UPDATE review_runs SET status = $1 WHERE id = $2::uuid", status, webhook.run["id"]
+            )
+        again = await repo.enqueue_queued_run(command, rerun=True)
+        assert again.created is False and again.reason == "already_queued"
+        assert again.run["id"] == webhook.run["id"] and again.run["mode"] == "incremental"
 
 
 async def test_a_head_pushed_again_later_is_queued_afresh(repo, repo_name) -> None:
