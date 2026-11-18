@@ -218,6 +218,8 @@ ApiTokenKind = Literal["user", "review_bot"]
 LiveFindingEventKind = Literal[
     "explanation", "replied", "suggested", "resolved", "unresolved", "recheck_failed"
 ]
+# Finding event kinds added by 098 for the review MCP (``neura.reviews_mcp``).
+ReviewMcpFindingEventKind = Literal["fix_claimed", "rereview_requested", "reaction"]
 # Run skip reasons recorded on ``review_runs.status_reason`` with status ``cancelled``.
 RunSkipReason = Literal["draft", "oversized", "repo_disabled", "fork"]
 

@@ -22,6 +22,7 @@ refused, like the other PR Companion reads.
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Annotated, Any, Protocol
 
@@ -630,6 +631,62 @@ def inbox_item(row: dict[str, Any]) -> InboxItem:
     )
 
 
+@dataclass(frozen=True)
+class PanelRows:
+    """Everything the panel is built from, as stored (one PR)."""
+
+    repo: str
+    pr_number: int
+    runs: list[dict[str, Any]]
+    findings: list[dict[str, Any]]
+    events: list[dict[str, Any]]
+    jobs: list[dict[str, Any]]
+    replies: list[dict[str, Any]]
+    pr_meta: dict[str, Any] | None
+
+    def build(self, runs: list[dict[str, Any]] | None = None) -> ReviewPanelResponse:
+        """The panel; ``runs`` narrows which run is "latest" (``review_count`` keeps them all)."""
+        panel = build_panel(
+            repo=self.repo,
+            pr_number=self.pr_number,
+            runs=self.runs if runs is None else runs,
+            findings=self.findings,
+            events=self.events,
+            jobs=self.jobs,
+            replies=self.replies,
+            pr_meta=self.pr_meta,
+        )
+        if runs is not None:
+            panel.review_count = count_reviews(self.runs)
+        return panel
+
+
+async def load_panel_rows(
+    store: Any, jobs_reader: JobsReader, *, repo: str, pr_number: int, tenant_id: str
+) -> PanelRows:
+    """Read one PR's runs, findings, events, jobs, replies and cached metadata.
+
+    Shared by the panel route and the review MCP (``neura.reviews_mcp``), so both read the same
+    rows the same way. ``repo`` is ``owner/name``; it is lowercased here.
+    """
+    full_name = repo.lower()
+    runs = await store.list_runs(repo=full_name, pr_number=pr_number, tenant_id=tenant_id)
+    findings = await store.list_findings(repo=full_name, pr_number=pr_number, tenant_id=tenant_id)
+    events = (
+        await store.list_finding_events([f["id"] for f in findings], tenant_id=tenant_id)
+        if findings
+        else []
+    )
+    jobs = await jobs_reader.list_jobs(repo=full_name, pr_number=pr_number, tenant_id=tenant_id)
+    replies = (
+        await store.list_finding_replies(repo=full_name, pr_number=pr_number, tenant_id=tenant_id)
+        if findings
+        else []
+    )
+    pr_meta = await store.get_pr_meta(repo=full_name, pr_number=pr_number, tenant_id=tenant_id)
+    return PanelRows(full_name, pr_number, runs, findings, events, jobs, replies, pr_meta)
+
+
 # ----------------------------------------------------------------------- route
 
 
@@ -646,35 +703,17 @@ async def get_review_panel(
 ) -> ReviewPanelResponse:
     """Latest run, findings with events and explanations, and jobs for one PR."""
     _require_user(request)
-    tenant_id = _tenant_id(request)
     full_name = f"{owner}/{repo}".lower()
-    store = _review_repo(request)
-    runs = await store.list_runs(repo=full_name, pr_number=pr, tenant_id=tenant_id)
-    findings = await store.list_findings(repo=full_name, pr_number=pr, tenant_id=tenant_id)
-    events = (
-        await store.list_finding_events([f["id"] for f in findings], tenant_id=tenant_id)
-        if findings
-        else []
-    )
-    jobs = await _jobs_reader(request).list_jobs(repo=full_name, pr_number=pr, tenant_id=tenant_id)
-    replies = (
-        await store.list_finding_replies(repo=full_name, pr_number=pr, tenant_id=tenant_id)
-        if findings
-        else []
-    )
-    pr_meta = await store.get_pr_meta(repo=full_name, pr_number=pr, tenant_id=tenant_id)
-    if pr_meta is None and (runs or findings):
-        _schedule_backfill(request, [(full_name, pr)])
-    return build_panel(
+    rows = await load_panel_rows(
+        _review_repo(request),
+        _jobs_reader(request),
         repo=full_name,
         pr_number=pr,
-        runs=runs,
-        findings=findings,
-        events=events,
-        jobs=jobs,
-        replies=replies,
-        pr_meta=pr_meta,
+        tenant_id=_tenant_id(request),
     )
+    if rows.pr_meta is None and (rows.runs or rows.findings):
+        _schedule_backfill(request, [(full_name, pr)])
+    return rows.build()
 
 
 _REPO_FILTER_PATTERN = r"^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$"

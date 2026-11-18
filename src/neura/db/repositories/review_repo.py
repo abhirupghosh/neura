@@ -1107,8 +1107,8 @@ class ReviewRepository(BaseRepository):
             rows = await self._fetch(
                 conn,
                 "SELECT id, kind, finding_id, github_comment_id, in_reply_to_id, "
-                "github_thread_id, actor_login, actor_is_bot, actor_is_pr_author, body, "
-                "head_sha, created_at FROM review_inbox "
+                "github_thread_id, actor_login, actor_association, actor_is_bot, "
+                "actor_is_pr_author, body, head_sha, created_at FROM review_inbox "
                 "WHERE tenant_id = %s AND repo = %s AND pr_number = %s "
                 f"AND kind IN ({kinds}) AND body IS NOT NULL "
                 "AND (finding_id IS NOT NULL OR in_reply_to_id IS NOT NULL "

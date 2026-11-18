@@ -25,6 +25,7 @@ from neura.db.telemetry_pool import (
 from neura.deployment_plane.api import deployment_plane_router
 from neura.deployment_plane.settings import DeploymentPlaneSettings
 from neura.documents.mcp import register_docs_mcp
+from neura.reviews_mcp import register_reviews_mcp
 from neura.sales_mcp import register_sales_mcp
 from neura.security_headers import SecurityHeadersMiddleware
 from neura.server.api import api_router
@@ -54,6 +55,7 @@ from neura.server.api_projects import project_router
 from neura.server.api_projects_members import project_members_router
 from neura.server.api_prompt_coach import prompt_coach_router
 from neura.server.api_repos import repos_router
+from neura.server.api_review_mcp_feedback import review_mcp_feedback_router
 from neura.server.api_reviews import reviews_router
 from neura.server.api_reviews_launcher import launcher_router as review_launcher_router
 from neura.server.api_reviews_panel import reviews_panel_router
@@ -309,6 +311,7 @@ def create_app() -> FastAPI:
     application.include_router(review_launcher_router)
     # Read-only PR Companion review panel (live contract 3.7).
     application.include_router(reviews_panel_router)
+    application.include_router(review_mcp_feedback_router)
     application.include_router(project_router)
     application.include_router(deployment_plane_router)
     application.state.deployment_plane_settings = DeploymentPlaneSettings()
@@ -374,6 +377,11 @@ def create_app() -> FastAPI:
     # rejected. Tools call the /api/leads routes, so they cannot do more
     # than the dashboard. Mounted at /mcp/neura.
     register_sales_mcp(application)
+
+    # Review MCP for coding agents (neura-review LIVE-CONTRACT A6.3). Personal tokens
+    # only; reads reviews and acts on findings inside Neura, never on GitHub. Mounted at
+    # /mcp/reviews; reuses app.state.ctx (main DB) at call time.
+    register_reviews_mcp(application)
 
     # Slack event callback — defined here so it captures the ``ctx`` closure.
     # The actual Bolt app is created lazily in ``_init_slack_bolt`` after the
