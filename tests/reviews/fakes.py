@@ -75,11 +75,21 @@ class FakeJobsRepo:
         pr_number=None,
         exclude_job=None,
         started_only=True,
+        exclude_command_verbs=None,
         tenant_id="",
     ):
         ok = {"claimed", "running", "succeeded", "failed"} | (
             set() if started_only else {"pending"}
         )
+        verbs = set(exclude_command_verbs or ())
+
+        def static_reply(j):
+            if j["kind"] != "reply" or not verbs:
+                return False
+            row = next((r for r in self.inbox if r["id"] == j.get("inbox_id")), None)
+            command = (row or {}).get("command") or {}
+            return bool(row) and row["kind"] == "command" and command.get("verb") in verbs
+
         return sum(
             1
             for j in self.jobs
@@ -88,6 +98,7 @@ class FakeJobsRepo:
             and (repo is None or j["repo"] == repo)
             and (pr_number is None or j["pr_number"] == pr_number)
             and j["id"] != exclude_job
+            and not static_reply(j)
         )
 
     async def insert_inbox(self, event, *, tenant_id="platform"):
@@ -104,6 +115,12 @@ class FakeJobsRepo:
     async def annotate_inbox(self, inbox_id, note, *, tenant_id=""):
         row = next(r for r in self.inbox if r["id"] == inbox_id)
         row["payload"] = {**(row.get("payload") or {}), **note}
+
+    async def has_live_run_job(self, run_id, *, tenant_id=""):
+        return any(
+            j.get("run_id") == run_id and j["kind"] == "review" and j["status"] in LIVE_JOB_STATUSES
+            for j in self.jobs
+        )
 
     async def has_live_key(self, dedupe_key, *, tenant_id=""):
         return any(

@@ -400,9 +400,10 @@ class ReviewRepository(BaseRepository):
 
         Idempotent per head: a pending row or an ingested run for the same
         (repo, pr, head_sha) wins and nothing is inserted. ``rerun`` (an explicit
-        ``@platform review`` of the current head) ignores the ingested runs and the
-        stale-head check, so a head whose run failed or already completed, or one pushed
-        back over a newer head, is queued again; a pending row still wins. A head already
+        ``@platform review`` of the current head) ignores the ingested runs, so a head whose
+        run failed or already completed, or one pushed back over a newer head, is queued
+        again; a pending row still wins, and so does a newer head with a later
+        ``pull_request.updated_at``. A head already
         superseded, or older (by ``pull_request.updated_at``) than another head
         on the PR, is refused as ``stale_head``. A new row closes the queued
         rows of the PR's older heads as ``superseded`` (reason ``newer_head``),
@@ -435,8 +436,11 @@ class ReviewRepository(BaseRepository):
                     created=False,
                     reason="already_reviewed",
                 )
-            # An explicit command names the PR's current head, so no late delivery is in play.
-            stale = None if rerun else await self._newer_head(conn, queued, head_key)
+            # A command's head is the PR's current head as of ``github_pr_updated_at``: a newer
+            # head stamped later still wins. Only the untimed check (this head's row superseded
+            # by a newer head) is skipped, since a force-push back makes that row stale itself.
+            untimed_rerun = rerun and queued.github_pr_updated_at is None
+            stale = None if untimed_rerun else await self._newer_head(conn, queued, head_key)
             if stale is not None:
                 return EnqueueResult(run=stale, created=False, reason="stale_head")
             inserted = await self._fetch(
@@ -460,6 +464,9 @@ class ReviewRepository(BaseRepository):
                     reason="already_queued",
                 )
             row = _decode(inserted[0], _RUN_JSON_COLUMNS)
+            if untimed_rerun:
+                # No timestamp says which head is newer: leave the other heads' rows alone.
+                return EnqueueResult(run=row, created=True)
             # Only ``queued`` rows: a ``running`` one belongs to a live runner,
             # whose ingest closes it. Rows stamped later than this delivery are
             # newer heads and stay (the stale check above makes that rare); so do

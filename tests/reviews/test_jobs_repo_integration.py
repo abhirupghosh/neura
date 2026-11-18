@@ -117,6 +117,57 @@ async def test_live_key_and_inbox_annotation(db, repo_name) -> None:
     assert stored["payload"] == {"x": 1, "review_command": "budget_pr_day"}
 
 
+async def test_run_job_lookup_and_static_replies_left_out_of_the_sandbox_count(
+    db, repo_name
+) -> None:
+    jobs, reviews = ReviewJobsRepository(db), ReviewRepository(db)
+    queued = await reviews.enqueue_queued_run(
+        QueuedReviewRun(
+            repo=repo_name,
+            pr_number=1,
+            head_sha=H1,
+            base_sha=BASE,
+            trigger="synchronize",
+            mode="incremental",
+        )
+    )
+    run_id = queued.run["id"]
+    assert await jobs.has_live_run_job(run_id) is False
+    first = await jobs.enqueue(_job(repo_name, run_id=run_id))
+    assert await jobs.has_live_run_job(run_id) is True
+    claimed = await jobs.claim("w1")
+    await jobs.finish(claimed["id"], "w1", "failed")
+    assert first.job["id"] == claimed["id"] and await jobs.has_live_run_job(run_id) is False
+
+    since = datetime.now(UTC) - timedelta(hours=1)
+    for verb, delivery in (("review", "static"), ("explain", "agent")):
+        row, _ = await jobs.insert_inbox(
+            NewInboxEvent(
+                delivery_id=f"{delivery}-{uuid.uuid4().hex[:6]}",
+                kind="command",
+                repo=repo_name,
+                pr_number=1,
+                actor_login="a",
+                actor_is_bot=False,
+                actor_is_pr_author=False,
+                payload={},
+                head_sha=H1,
+                command={"type": "command", "verb": verb},
+            )
+        )
+        reply = await jobs.enqueue(
+            _job(repo_name, kind="reply", key=f"reply:{row['id']}", inbox_id=row["id"])
+        )
+        got = await jobs.claim("w1")
+        assert got["id"] == reply.job["id"]
+        await jobs.finish(got["id"], "w1", "succeeded")
+    everything = await jobs.count_jobs_since(since, repo=repo_name)
+    sandboxes = await jobs.count_jobs_since(
+        since, repo=repo_name, exclude_command_verbs={"review", "help"}
+    )
+    assert (everything, sandboxes) == (3, 2)  # the failed review, both replies; minus static
+
+
 async def test_dedupe_among_live_jobs_only(db, repo_name) -> None:
     jobs = ReviewJobsRepository(db)
     first = await jobs.enqueue(_job(repo_name))

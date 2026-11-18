@@ -23,6 +23,7 @@ from __future__ import annotations
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
+from datetime import datetime, timedelta
 from typing import Any
 
 from neura.db.models.review import ReviewRepoSettings
@@ -55,6 +56,8 @@ LOOP_GUARD_BOT_REPLIES = 3
 MAX_SHARDS = 4
 # LIVE-CONTRACT A4: the most CLI runs (passes plus gate batches) of any ensemble Neura accepts.
 MAX_ENSEMBLE_RUNS = 12
+# Command verbs answered with a fixed text: their reply jobs never start a sandbox.
+SANDBOX_FREE_VERBS = frozenset({"help", "review", "rest", "waive"})
 
 
 def _env_int(env: Mapping[str, str], name: str, default: int) -> int:
@@ -201,6 +204,44 @@ def primary_context_tokens(sandbox: Any) -> int | None:
     if not isinstance(inp, int) and not isinstance(cache_w, int):
         return None
     return (inp if isinstance(inp, int) else 0) + (cache_w if isinstance(cache_w, int) else 0)
+
+
+async def review_cap_hit(
+    jobs_repo: Any,
+    repo: str,
+    pr_number: int,
+    now: datetime,
+    *,
+    exclude_job: str | None = None,
+    tenant_id: str,
+    env: Mapping[str, str] | None = None,
+) -> str | None:
+    """The rate cap a review of the PR would hit now: ``pr_day`` or ``repo_hour``, else None.
+
+    One count for the review job and for the router answering ``@platform review``, so the two
+    agree. The repo-hour count leaves out static command replies, which use no sandbox.
+    """
+    rates = rate_caps(env)
+    reviews_today = await jobs_repo.count_jobs_since(
+        now - timedelta(days=1),
+        kind="review",
+        repo=repo,
+        pr_number=pr_number,
+        exclude_job=exclude_job,
+        tenant_id=tenant_id,
+    )
+    if reviews_today >= rates.per_pr_day_reviews:
+        return "pr_day"
+    sandboxes_hour = await jobs_repo.count_jobs_since(
+        now - timedelta(hours=1),
+        repo=repo,
+        exclude_job=exclude_job,
+        exclude_command_verbs=SANDBOX_FREE_VERBS,
+        tenant_id=tenant_id,
+    )
+    if sandboxes_hour >= rates.per_repo_hour_sandboxes:
+        return "repo_hour"
+    return None
 
 
 def posting_allowed(settings: ReviewRepoSettings, env: Mapping[str, str] | None = None) -> bool:

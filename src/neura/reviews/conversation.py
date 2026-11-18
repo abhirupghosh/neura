@@ -33,12 +33,12 @@ from typing import Any
 
 import structlog
 
-from neura.reviews.limits import rate_caps
+from neura.reviews.limits import SANDBOX_FREE_VERBS, rate_caps
 
 log = structlog.get_logger(__name__)
 
 KINDS = frozenset({"command", "thread_reply", "mention", "review_submitted"})
-STATIC_VERBS = frozenset({"help", "review", "rest", "waive"})
+STATIC_VERBS = SANDBOX_FREE_VERBS  # answered with fixed text, no sandbox
 AGENT_VERBS = frozenset({"explain", "dismiss", "wrong", "defer"})
 PER_PR_DAY_REPLIES = 40
 REPLY_TIME_S = 300
@@ -177,9 +177,9 @@ def stance_of(body: str) -> str | None:
     return str(getattr(c.cls, "value", c.cls))
 
 
-def _review_reply(command: Mapping[str, Any], head: str, outcome: str | None) -> str:
-    # The router queues a full review unless ``incremental`` was asked for.
-    mode = "incremental" if command.get("mode") == "incremental" else "full"
+def _review_reply(note: Mapping[str, Any], head: str) -> str:
+    """The answer to ``@platform review`` from what the router recorded on the inbox row."""
+    outcome = note.get("review_command")
     if outcome == "already_queued":
         return (
             f"**neura-review** A review of `{head}` is already queued or running; "
@@ -193,8 +193,13 @@ def _review_reply(command: Mapping[str, Any], head: str, outcome: str | None) ->
     if outcome == "budget_repo_hour":
         return (
             f"**neura-review** Did not queue a review of `{head}`: this repository reached its "
-            f"limit of {rate_caps().per_repo_hour_sandboxes} review sandboxes an hour. "
+            f"limit of {rate_caps().per_repo_hour_sandboxes} agent sandboxes an hour. "
             "Ask again later."
+        )
+    if outcome == "stale_head":
+        return (
+            f"**neura-review** Did not queue a review of `{head}`: a newer head of this PR is "
+            "already recorded. Ask again if the PR's head is still this commit."
         )
     if outcome == "not_allowed":
         return (
@@ -203,6 +208,9 @@ def _review_reply(command: Mapping[str, Any], head: str, outcome: str | None) ->
         )
     if outcome == "no_head":
         return "**neura-review** Could not find this PR's head commit, so no review was queued."
+    if outcome is None:
+        return f"**neura-review** Queued a review of `{head}`."  # a row from before notes
+    mode = "incremental" if note.get("review_mode") == "incremental" else "full"
     article = "an" if mode == "incremental" else "a"
     return f"**neura-review** Queued {article} {mode} review of `{head}`."
 
@@ -215,13 +223,16 @@ def asked_for_fix(body: str, stance: str | None) -> bool:
 
 
 def static_reply(
-    verb: str, command: Mapping[str, Any], head_sha: str, outcome: str | None = None
+    verb: str,
+    command: Mapping[str, Any],
+    head_sha: str,
+    note: Mapping[str, Any] | None = None,
 ) -> str:
-    """The fixed answer to a command; ``outcome`` is what the router did with a ``review``."""
+    """The fixed answer to a command; ``note`` is the inbox payload the router annotated."""
     if verb == "help":
         return HELP_TEXT
     if verb == "review":
-        return _review_reply(command, head_sha[:12], outcome)
+        return _review_reply(note or {}, head_sha[:12])
     if verb == "rest":
         return "**neura-review** Queued the files the last review did not reach."
     return (
@@ -393,7 +404,7 @@ async def handle(ctx: Any) -> Any:  # ctx: neura.reviews.handlers.JobContext
                             verb,
                             command or {},
                             head,
-                            (inbox.get("payload") or {}).get("review_command"),
+                            inbox.get("payload") or {},
                         ),
                     },
                 }

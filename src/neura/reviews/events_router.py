@@ -43,7 +43,7 @@ import structlog
 
 from neura.db.models.review import NewInboxEvent, NewReviewJob, QueuedReviewRun
 from neura.db.tenant_context import DEFAULT_TENANT_ID
-from neura.reviews.limits import RECHECK_DEBOUNCE_S, rate_caps
+from neura.reviews.limits import RECHECK_DEBOUNCE_S, rate_caps, review_cap_hit
 
 log = structlog.get_logger(__name__)
 
@@ -58,6 +58,15 @@ MAX_BODY_CHARS = 20_000
 CommentFetcher = Callable[[str, int], Awaitable[Mapping[str, Any] | None]]
 PrFetcher = Callable[[str, int], Awaitable[Mapping[str, Any] | None]]
 CommandParser = Callable[[str | None], Any]
+
+
+@dataclass(frozen=True)
+class CommandReview:
+    """What ``@platform review`` did: the reply's outcome, the head it acted on, the mode run."""
+
+    outcome: str
+    head: str | None = None
+    mode: str | None = None
 
 
 def _known_bots() -> frozenset[str]:
@@ -605,57 +614,52 @@ class _Ctx:
                 )
                 out.cancelled = len(cancelled)
             elif verb == "review":
-                outcome = await self._command_review(number, command_json.get("mode"), out)
-                await self._note_command(row, outcome)
+                command = await self._command_review(number, command_json.get("mode"), out)
+                await self._note_command(row, command)
+                head_sha = command.head or head_sha
         elif is_command and command_json.get("verb") == "review":
-            await self._note_command(row, "not_allowed")
+            await self._note_command(row, CommandReview("not_allowed"))
         await self._reply_job(row, head_sha, out)
         return out
 
-    async def _note_command(self, row: dict[str, Any], outcome: str) -> None:
+    async def _note_command(self, row: dict[str, Any], command: CommandReview) -> None:
         """Record what a ``review`` command did, so the static reply says it truthfully."""
-        note = {"review_command": outcome}
+        note: dict[str, Any] = {"review_command": command.outcome}
+        if command.mode is not None:
+            note["review_mode"] = command.mode
         await self.r.jobs_repo.annotate_inbox(row["id"], note, tenant_id=self.tenant)
         row["payload"] = {**(row.get("payload") or {}), **note}
 
-    async def _review_budget_hit(self, number: int) -> str | None:
-        """The cap a new review of the PR would hit now (the job checks the same caps)."""
-        caps, now = rate_caps(), self.r.now()
-        reviews_today = await self.r.jobs_repo.count_jobs_since(
-            now - timedelta(days=1),
-            kind="review",
-            repo=self.repo,
-            pr_number=number,
-            tenant_id=self.tenant,
-        )
-        if reviews_today >= caps.per_pr_day_reviews:
-            return "budget_pr_day"
-        sandboxes_hour = await self.r.jobs_repo.count_jobs_since(
-            now - timedelta(hours=1), repo=self.repo, tenant_id=self.tenant
-        )
-        if sandboxes_hour >= caps.per_repo_hour_sandboxes:
-            return "budget_repo_hour"
-        return None
+    async def _command_review(
+        self, number: int, mode: str | None, out: RouteOutcome
+    ) -> CommandReview:
+        """``@platform review [full|incremental]``: review the current head again now, whatever
+        its earlier runs did (a failed run must not block a retry).
 
-    async def _command_review(self, number: int, mode: str | None, out: RouteOutcome) -> str:
-        """``@platform review [full|incremental]``: review the head again now, whatever its
-        earlier runs did (a failed run must not block a retry). One command job per head is live
-        at a time; the per-PR and per-repo caps still apply. Returns the outcome for the reply."""
+        Never a second job on a run another live job is working on (that job's outcome would
+        decide this one's, and two workers would review one head): the command then answers
+        ``already_queued``. A queued row nobody works on is taken over. The per-PR and per-repo
+        caps are checked with the job's own count (:func:`review_cap_hit`).
+        """
+        from neura.reviews.dispatch import review_dedupe_key
+        from neura.reviews.intake import github_timestamp
+
         head = await self._latest_head(number)
         pr = await self.r.fetch_pr(self.repo, number) if self.r.fetch_pr else None
         if isinstance(pr, Mapping) and _head(pr):
             head = _head(pr)
         if head is None:
-            return "no_head"
-        from neura.reviews.dispatch import review_dedupe_key
-
+            return CommandReview("no_head")
+        mode = "incremental" if mode == "incremental" else "full"
         dedupe_key = review_dedupe_key(self.repo, number, head, command=True)
         if await self.r.jobs_repo.has_live_key(dedupe_key, tenant_id=self.tenant):
-            return "already_queued"
-        budget = await self._review_budget_hit(number)
-        if budget is not None:
-            log.info("reviews.command_review_budget", repo=self.repo, pr_number=number, cap=budget)
-            return budget
+            return CommandReview("already_queued", head)
+        cap = await review_cap_hit(
+            self.r.jobs_repo, self.repo, number, self.r.now(), tenant_id=self.tenant
+        )
+        if cap is not None:
+            log.info("reviews.command_review_budget", repo=self.repo, pr_number=number, cap=cap)
+            return CommandReview(f"budget_{cap}", head)
         base_sha = None
         if isinstance(pr, Mapping) and isinstance(pr.get("base"), Mapping):
             base_sha = pr["base"].get("sha")
@@ -668,13 +672,26 @@ class _Ctx:
                     head_sha=head,
                     base_sha=base_sha,
                     trigger="comment_command",
-                    mode="incremental" if mode == "incremental" else "full",
+                    mode=mode,
                     github_delivery_id=self.delivery_id,
+                    github_pr_updated_at=github_timestamp(
+                        pr.get("updated_at") if isinstance(pr, Mapping) else None
+                    ),
                 ),
                 rerun=True,
                 tenant_id=self.tenant,
             )
-            run_id = result.run["id"] if result.run else None
+            run = result.run
+            if not result.created:
+                if result.reason == "stale_head":
+                    return CommandReview("stale_head", head)
+                if run is None or await self.r.jobs_repo.has_live_run_job(
+                    run["id"], tenant_id=self.tenant
+                ):
+                    return CommandReview("already_queued", head)
+                # An orphaned queued row (its job gone): run it, in its own mode.
+                mode = run.get("mode") or mode
+            run_id = run["id"] if run else None
         job = await self.r.jobs_repo.enqueue(
             NewReviewJob(
                 kind="review",
@@ -688,8 +705,8 @@ class _Ctx:
         )
         if job.created and job.job:
             out.jobs.append(job.job)
-            return "queued"
-        return "already_queued"
+            return CommandReview("queued", head, mode)
+        return CommandReview("already_queued", head)
 
     async def review_submitted(self) -> RouteOutcome:
         review = self.payload.get("review")
