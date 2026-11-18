@@ -482,6 +482,17 @@ class ReviewJobsRepository(BaseRepository):
             )
         return [decode_row(r, _JOB_JSON) for r in rows]
 
+    async def has_live_key(self, dedupe_key: str, *, tenant_id: str = DEFAULT_TENANT_ID) -> bool:
+        """True while a job with ``dedupe_key`` is live (the key :meth:`enqueue` would lose to)."""
+        async with self._scoped(tenant_id) as conn:
+            return bool(
+                await conn.fetchval(
+                    "SELECT EXISTS (SELECT 1 FROM review_jobs WHERE dedupe_key = $1 "
+                    f"AND status IN ({_LIVE}))",
+                    dedupe_key,
+                )
+            )
+
     async def get_job(
         self, job_id: str, *, tenant_id: str = DEFAULT_TENANT_ID
     ) -> dict[str, Any] | None:
@@ -687,6 +698,18 @@ class ReviewJobsRepository(BaseRepository):
         async with self._scoped(tenant_id) as conn:
             await conn.execute(
                 "UPDATE review_inbox SET consumed_by = $2 WHERE id = $1", inbox_id, consumer
+            )
+
+    async def annotate_inbox(
+        self, inbox_id: str, note: Mapping[str, Any], *, tenant_id: str = DEFAULT_TENANT_ID
+    ) -> None:
+        """Merge ``note`` into the row's ``payload`` (what the router did with the event)."""
+        async with self._scoped(tenant_id) as conn:
+            await conn.execute(
+                "UPDATE review_inbox SET payload = COALESCE(payload, '{}'::jsonb) || $2::jsonb "
+                "WHERE id = $1",
+                inbox_id,
+                _json(dict(note)),
             )
 
     async def recent_inbox(

@@ -371,6 +371,20 @@ async def test_intake_after_a_review_does_not_requeue(repo, repo_name) -> None:
     assert len(await repo.list_runs(repo=repo_name, pr_number=195)) == 1
 
 
+async def test_rerun_queues_a_reviewed_head_again_until_it_is_pending(repo, repo_name) -> None:
+    ingested = await _ingest(repo, review_doc(repo=repo_name))
+    command = _queued(repo_name, trigger="comment_command", mode="full", github_delivery_id="c1")
+    again = await repo.enqueue_queued_run(command, rerun=True)
+    assert again.created is True and again.run["id"] != ingested.run["id"]
+    assert again.run["status"] == "queued"
+    twice = await repo.enqueue_queued_run(command, rerun=True)
+    assert twice.created is False and twice.reason == "already_queued"
+    assert twice.run["id"] == again.run["id"]
+    # The automatic path still treats the head as reviewed.
+    late = await repo.enqueue_queued_run(_queued(repo_name))
+    assert late.created is False and late.reason == "already_reviewed"
+
+
 async def test_dispatch_outcome_only_touches_a_still_queued_row(repo, repo_name) -> None:
     queued = await repo.enqueue_queued_run(_queued(repo_name))
     assert await repo.record_dispatch_outcome(queued.run["id"], "dispatch_disabled") is True

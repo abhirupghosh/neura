@@ -390,12 +390,18 @@ class ReviewRepository(BaseRepository):
     # ------------------------------------------------------------------ intake
 
     async def enqueue_queued_run(
-        self, queued: QueuedReviewRun, *, tenant_id: str = DEFAULT_TENANT_ID
+        self,
+        queued: QueuedReviewRun,
+        *,
+        rerun: bool = False,
+        tenant_id: str = DEFAULT_TENANT_ID,
     ) -> EnqueueResult:
         """Record that one PR head needs a review (webhook intake, shadow mode).
 
         Idempotent per head: a pending row or an ingested run for the same
-        (repo, pr, head_sha) wins and nothing is inserted. A head already
+        (repo, pr, head_sha) wins and nothing is inserted. ``rerun`` (an explicit
+        ``@platform review``) ignores the ingested runs, so a head whose run failed
+        or already completed is queued again; a pending row still wins. A head already
         superseded, or older (by ``pull_request.updated_at``) than another head
         on the PR, is refused as ``stale_head``. A new row closes the queued
         rows of the PR's older heads as ``superseded`` (reason ``newer_head``),
@@ -412,11 +418,15 @@ class ReviewRepository(BaseRepository):
         head_where = "tenant_id = %s AND repo = %s AND pr_number = %s AND head_sha = %s"
         async with self._scoped(tenant_id) as conn:
             await self._lock_pr(conn, tenant_id, repo, queued.pr_number)
-            reviewed = await self._fetch(
-                conn,
-                f"SELECT {read} FROM {self.RUNS} WHERE {head_where} "
-                "AND review_doc IS NOT NULL ORDER BY created_at DESC, id DESC LIMIT 1",
-                *head_key,
+            reviewed = (
+                []
+                if rerun
+                else await self._fetch(
+                    conn,
+                    f"SELECT {read} FROM {self.RUNS} WHERE {head_where} "
+                    "AND review_doc IS NOT NULL ORDER BY created_at DESC, id DESC LIMIT 1",
+                    *head_key,
+                )
             )
             if reviewed:
                 return EnqueueResult(

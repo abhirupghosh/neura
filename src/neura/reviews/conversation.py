@@ -33,6 +33,8 @@ from typing import Any
 
 import structlog
 
+from neura.reviews.limits import rate_caps
+
 log = structlog.get_logger(__name__)
 
 KINDS = frozenset({"command", "thread_reply", "mention", "review_submitted"})
@@ -175,6 +177,36 @@ def stance_of(body: str) -> str | None:
     return str(getattr(c.cls, "value", c.cls))
 
 
+def _review_reply(command: Mapping[str, Any], head: str, outcome: str | None) -> str:
+    # The router queues a full review unless ``incremental`` was asked for.
+    mode = "incremental" if command.get("mode") == "incremental" else "full"
+    if outcome == "already_queued":
+        return (
+            f"**neura-review** A review of `{head}` is already queued or running; "
+            "this command did not start another."
+        )
+    if outcome == "budget_pr_day":
+        return (
+            f"**neura-review** Did not queue a review of `{head}`: this PR reached its limit "
+            f"of {rate_caps().per_pr_day_reviews} reviews a day. Ask again later."
+        )
+    if outcome == "budget_repo_hour":
+        return (
+            f"**neura-review** Did not queue a review of `{head}`: this repository reached its "
+            f"limit of {rate_caps().per_repo_hour_sandboxes} review sandboxes an hour. "
+            "Ask again later."
+        )
+    if outcome == "not_allowed":
+        return (
+            "**neura-review** Only repository owners, members and collaborators can start "
+            "a review; this command did not queue one."
+        )
+    if outcome == "no_head":
+        return "**neura-review** Could not find this PR's head commit, so no review was queued."
+    article = "an" if mode == "incremental" else "a"
+    return f"**neura-review** Queued {article} {mode} review of `{head}`."
+
+
 def asked_for_fix(body: str, stance: str | None) -> bool:
     return bool(_FIX_ASK.search(body or "")) or (stance or "").replace("-", "_") in {
         "fix_request",
@@ -182,15 +214,14 @@ def asked_for_fix(body: str, stance: str | None) -> bool:
     }
 
 
-def static_reply(verb: str, command: Mapping[str, Any], head_sha: str) -> str:
+def static_reply(
+    verb: str, command: Mapping[str, Any], head_sha: str, outcome: str | None = None
+) -> str:
+    """The fixed answer to a command; ``outcome`` is what the router did with a ``review``."""
     if verb == "help":
         return HELP_TEXT
     if verb == "review":
-        mode = command.get("mode") or "incremental"
-        return (
-            f"**neura-review** Queued a {mode} review of `{head_sha[:12]}`. "
-            "One review runs per head."
-        )
+        return _review_reply(command, head_sha[:12], outcome)
     if verb == "rest":
         return "**neura-review** Queued the files the last review did not reach."
     return (
@@ -358,7 +389,12 @@ async def handle(ctx: Any) -> Any:  # ctx: neura.reviews.handlers.JobContext
                     "tool": "reply",
                     "args": {
                         "thread": "current",
-                        "body_md": static_reply(verb, command or {}, head),
+                        "body_md": static_reply(
+                            verb,
+                            command or {},
+                            head,
+                            (inbox.get("payload") or {}).get("review_command"),
+                        ),
                     },
                 }
             ],

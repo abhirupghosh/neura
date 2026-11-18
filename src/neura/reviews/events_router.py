@@ -605,18 +605,57 @@ class _Ctx:
                 )
                 out.cancelled = len(cancelled)
             elif verb == "review":
-                await self._command_review(number, command_json.get("mode"), out)
+                outcome = await self._command_review(number, command_json.get("mode"), out)
+                await self._note_command(row, outcome)
+        elif is_command and command_json.get("verb") == "review":
+            await self._note_command(row, "not_allowed")
         await self._reply_job(row, head_sha, out)
         return out
 
-    async def _command_review(self, number: int, mode: str | None, out: RouteOutcome) -> None:
-        """``@platform review [full|incremental]``: a review job now, honoured once per head."""
+    async def _note_command(self, row: dict[str, Any], outcome: str) -> None:
+        """Record what a ``review`` command did, so the static reply says it truthfully."""
+        note = {"review_command": outcome}
+        await self.r.jobs_repo.annotate_inbox(row["id"], note, tenant_id=self.tenant)
+        row["payload"] = {**(row.get("payload") or {}), **note}
+
+    async def _review_budget_hit(self, number: int) -> str | None:
+        """The cap a new review of the PR would hit now (the job checks the same caps)."""
+        caps, now = rate_caps(), self.r.now()
+        reviews_today = await self.r.jobs_repo.count_jobs_since(
+            now - timedelta(days=1),
+            kind="review",
+            repo=self.repo,
+            pr_number=number,
+            tenant_id=self.tenant,
+        )
+        if reviews_today >= caps.per_pr_day_reviews:
+            return "budget_pr_day"
+        sandboxes_hour = await self.r.jobs_repo.count_jobs_since(
+            now - timedelta(hours=1), repo=self.repo, tenant_id=self.tenant
+        )
+        if sandboxes_hour >= caps.per_repo_hour_sandboxes:
+            return "budget_repo_hour"
+        return None
+
+    async def _command_review(self, number: int, mode: str | None, out: RouteOutcome) -> str:
+        """``@platform review [full|incremental]``: review the head again now, whatever its
+        earlier runs did (a failed run must not block a retry). One command job per head is live
+        at a time; the per-PR and per-repo caps still apply. Returns the outcome for the reply."""
         head = await self._latest_head(number)
         pr = await self.r.fetch_pr(self.repo, number) if self.r.fetch_pr else None
         if isinstance(pr, Mapping) and _head(pr):
             head = _head(pr)
         if head is None:
-            return
+            return "no_head"
+        from neura.reviews.dispatch import review_dedupe_key
+
+        dedupe_key = review_dedupe_key(self.repo, number, head, command=True)
+        if await self.r.jobs_repo.has_live_key(dedupe_key, tenant_id=self.tenant):
+            return "already_queued"
+        budget = await self._review_budget_hit(number)
+        if budget is not None:
+            log.info("reviews.command_review_budget", repo=self.repo, pr_number=number, cap=budget)
+            return budget
         base_sha = None
         if isinstance(pr, Mapping) and isinstance(pr.get("base"), Mapping):
             base_sha = pr["base"].get("sha")
@@ -632,11 +671,10 @@ class _Ctx:
                     mode="incremental" if mode == "incremental" else "full",
                     github_delivery_id=self.delivery_id,
                 ),
+                rerun=True,
                 tenant_id=self.tenant,
             )
             run_id = result.run["id"] if result.run else None
-        from neura.reviews.dispatch import review_dedupe_key
-
         job = await self.r.jobs_repo.enqueue(
             NewReviewJob(
                 kind="review",
@@ -644,12 +682,14 @@ class _Ctx:
                 pr_number=number,
                 head_sha=head,
                 run_id=run_id,
-                dedupe_key=review_dedupe_key(self.repo, number, head, command=True),
+                dedupe_key=dedupe_key,
             ),
             tenant_id=self.tenant,
         )
         if job.created and job.job:
             out.jobs.append(job.job)
+            return "queued"
+        return "already_queued"
 
     async def review_submitted(self) -> RouteOutcome:
         review = self.payload.get("review")

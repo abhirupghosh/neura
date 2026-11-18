@@ -101,6 +101,15 @@ class FakeJobsRepo:
     async def set_inbox_consumed(self, inbox_id, consumer, *, tenant_id=""):
         next(r for r in self.inbox if r["id"] == inbox_id)["consumed_by"] = consumer
 
+    async def annotate_inbox(self, inbox_id, note, *, tenant_id=""):
+        row = next(r for r in self.inbox if r["id"] == inbox_id)
+        row["payload"] = {**(row.get("payload") or {}), **note}
+
+    async def has_live_key(self, dedupe_key, *, tenant_id=""):
+        return any(
+            j["dedupe_key"] == dedupe_key and j["status"] in LIVE_JOB_STATUSES for j in self.jobs
+        )
+
     async def get_inbox(self, inbox_id, *, tenant_id=""):
         return next((r for r in self.inbox if r["id"] == inbox_id), None)
 

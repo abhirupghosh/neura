@@ -88,6 +88,35 @@ async def test_settings_default_and_upsert(db, repo_name) -> None:
     assert (await jobs.get_settings(repo_name)).posting_enabled is False
 
 
+async def test_live_key_and_inbox_annotation(db, repo_name) -> None:
+    jobs = ReviewJobsRepository(db)
+    key = f"review:{repo_name}#1@{H1}:command"
+    assert await jobs.has_live_key(key) is False
+    first = await jobs.enqueue(_job(repo_name, key=key))
+    assert await jobs.has_live_key(key) is True
+    claimed = await jobs.claim("w1")
+    assert claimed["id"] == first.job["id"] and await jobs.has_live_key(key) is True
+    await jobs.finish(claimed["id"], "w1", "failed")
+    assert await jobs.has_live_key(key) is False
+
+    row, _ = await jobs.insert_inbox(
+        NewInboxEvent(
+            delivery_id=f"d-{uuid.uuid4().hex[:6]}",
+            kind="command",
+            repo=repo_name,
+            pr_number=1,
+            actor_login="a",
+            actor_is_bot=False,
+            actor_is_pr_author=True,
+            payload={"x": 1},
+            head_sha=H1,
+        )
+    )
+    await jobs.annotate_inbox(row["id"], {"review_command": "budget_pr_day"})
+    stored = await jobs.get_inbox(row["id"])
+    assert stored["payload"] == {"x": 1, "review_command": "budget_pr_day"}
+
+
 async def test_dedupe_among_live_jobs_only(db, repo_name) -> None:
     jobs = ReviewJobsRepository(db)
     first = await jobs.enqueue(_job(repo_name))
