@@ -672,3 +672,16 @@ def test_bot_replies_join_the_thread_once_and_in_order() -> None:
         ("neura[bot]", "Here is why.", True),
     ]
     assert thread[1]["kind"] == "bot_reply" and thread[1]["github_comment_id"] == 902
+
+
+def test_inbox_backfill_budget_counts_only_pr_fetches_actually_queued() -> None:
+    class _Cooling(_FakeBackfill):
+        def schedule(self, repo: str, pr_number: int) -> bool:
+            self.scheduled.append((repo, pr_number))
+            return pr_number > 10  # the first ten are cooling down (e.g. unfetchable)
+
+    rows = [_inbox_row(pr_number=n, title=None) for n in range(1, 31)]
+    backfill = _Cooling()
+    _client(_FakeRepo([], [], [], inbox=(rows, 30)), backfill=backfill).get(_INBOX)
+    queued = [n for _, n in backfill.scheduled if n > 10]
+    assert queued == list(range(11, 21))  # ten real fetches, past the cooling rows

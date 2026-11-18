@@ -1,0 +1,150 @@
+/**
+ * PrDiffView review-mode wiring: the file stepper, the file filter, hiding a
+ * finding's own GitHub thread, tree badges (most severe finding wins),
+ * Reviewed marks keyed by head, and the unchanged PR Companion default.
+ * Fetches and the per-file renderer are stubbed.
+ */
+import React, { act } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createRoot, type Root } from "react-dom/client";
+import { SWRConfig } from "swr";
+
+import type { DiffReviewOptions } from "../pr-diff-view";
+import { PrDiffView } from "../pr-diff-view";
+
+const FILES = [
+  { filename: "a/one.py", status: "modified", additions: 1, deletions: 0, changes: 1, patch: "@@ -1 +1 @@\n+x" },
+  { filename: "b/two.py", status: "modified", additions: 1, deletions: 0, changes: 1, patch: "@@ -1 +1 @@\n+y" },
+];
+const THREADS = [
+  { rootId: 555, path: "a/one.py", resolved: false, outdated: false },
+  { rootId: 777, path: "a/one.py", resolved: false, outdated: false },
+];
+
+vi.mock("@/lib/api/pr-diff", () => ({
+  fetchPRFiles: vi.fn(async () => ({ files: FILES, has_more: false })),
+  fetchPRComments: vi.fn(async () => ({ inline: THREADS })),
+  groupCommentsIntoThreads: (inline: unknown[]) => inline,
+}));
+vi.mock("../use-media-query", () => ({ useMediaQuery: () => false }));
+vi.mock("../../stack/pr-stack-nav-bar", () => ({ PRStackNavBar: () => null }));
+vi.mock("../../stack/use-originating-pr-files", () => ({ useOriginatingPRFiles: () => new Map() }));
+vi.mock("../pr-diff-file", () => ({
+  PrDiffFile: (props: {
+    fileId: string;
+    file: { filename: string };
+    threads?: { rootId: number }[];
+    findings?: { id: string }[];
+    reviewed?: boolean;
+    anchorFindings?: boolean;
+    onReviewedChange?: (f: string, next: boolean) => void;
+  }) => (
+    <section
+      id={props.fileId}
+      data-testid={`file-${props.file.filename}`}
+      data-threads={(props.threads ?? []).map((t) => t.rootId).join(",")}
+      data-findings={(props.findings ?? []).map((f) => f.id).join(",")}
+      data-reviewed={props.reviewed ? "yes" : "no"}
+      data-anchor={String(props.anchorFindings)}
+    >
+      {props.onReviewedChange ? (
+        <button type="button" onClick={() => props.onReviewedChange!(props.file.filename, true)}>
+          mark
+        </button>
+      ) : null}
+    </section>
+  ),
+}));
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+let container: HTMLDivElement;
+let root: Root;
+beforeEach(() => {
+  window.localStorage.clear();
+  container = document.createElement("div");
+  document.body.appendChild(container);
+  root = createRoot(container);
+});
+afterEach(() => {
+  act(() => root.unmount());
+  container.remove();
+});
+const q = (sel: string) => container.querySelector(sel) as HTMLElement | null;
+
+async function render(review?: DiffReviewOptions) {
+  await act(async () => {
+    root.render(
+      <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+        <PrDiffView owner="o" repo="r" prNumber={7} review={review} />
+      </SWRConfig>
+    );
+  });
+  await act(async () => {
+    await new Promise((r) => setTimeout(r, 0));
+  });
+}
+
+function review(over: Partial<DiffReviewOptions> = {}): DiffReviewOptions {
+  return {
+    findings: [
+      { id: "f1", path: "a/one.py", side: "RIGHT", line: 1, severity: "P2" },
+      { id: "f2", path: "a/one.py", side: "RIGHT", line: 1, severity: "P0" },
+    ],
+    renderFinding: (id) => <span>{id}</span>,
+    hiddenThreadRootIds: new Set([555]),
+    reviewedKey: "neura.reviews.reviewed-files.v1:o/r#7@head1",
+    ...over,
+  };
+}
+
+describe("PrDiffView review mode", () => {
+  it("keeps the PR Companion default: every thread, no stepper, no filter, no findings", async () => {
+    await render();
+    expect(q('[data-testid="file-a/one.py"]')?.dataset.threads).toBe("555,777");
+    expect(q('[data-testid="pr-diff-file-stepper"]')).toBeNull();
+    expect(q('[data-testid="pr-diff-file-filter"]')).toBeNull();
+    expect(q('[data-testid="file-a/one.py"]')?.dataset.findings).toBe("");
+  });
+
+  it("wires findings, hides the finding's own thread and badges the worst severity", async () => {
+    await render(review());
+    const one = q('[data-testid="file-a/one.py"]')!;
+    expect(one.dataset.threads).toBe("777");
+    expect(one.dataset.findings).toBe("f1,f2");
+    expect(one.dataset.anchor).toBe("true");
+    expect(q('[data-testid="pr-file-tree-findings-file-0"]')?.textContent).toBe("P0×2");
+    expect(q('[data-testid="pr-diff-file-stepper"]')?.textContent).toContain("File 1 of 2");
+    const prev = container.querySelector('button[aria-label="Previous file"]') as HTMLButtonElement;
+    expect(prev.disabled).toBe(true);
+  });
+
+  it("filters files out of the tree, the body and the stepper", async () => {
+    await render(review());
+    const input = q('[data-testid="pr-diff-file-filter"]') as HTMLInputElement;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    act(() => {
+      setter.call(input, "two");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(q('[data-testid="file-a/one.py"]')).toBeNull();
+    expect(q('[data-testid="file-b/two.py"]')).not.toBeNull();
+    expect(q('[data-testid="pr-diff-file-stepper"]')?.textContent).toContain("of 1");
+  });
+
+  it("stores Reviewed marks under the given key and starts clean on a new head", async () => {
+    await render(review());
+    act(() => (container.querySelector('[data-testid="file-a/one.py"] button') as HTMLButtonElement).click());
+    expect(q('[data-testid="file-a/one.py"]')?.dataset.reviewed).toBe("yes");
+    expect(window.localStorage.getItem("neura.reviews.reviewed-files.v1:o/r#7@head1")).toBe(
+      JSON.stringify(["a/one.py"])
+    );
+    await render(review({ reviewedKey: "neura.reviews.reviewed-files.v1:o/r#7@head2" }));
+    expect(q('[data-testid="file-a/one.py"]')?.dataset.reviewed).toBe("no");
+  });
+
+  it("passes the stale flag through so findings are not placed on lines", async () => {
+    await render(review({ anchorFindings: false }));
+    expect(q('[data-testid="file-a/one.py"]')?.dataset.anchor).toBe("false");
+  });
+});

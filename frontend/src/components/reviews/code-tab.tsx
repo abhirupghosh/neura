@@ -9,7 +9,7 @@ import dynamic from "next/dynamic";
 
 import type { ReviewPanelResponse } from "@/lib/api/reviews";
 import { reviewedFilesKey } from "@/lib/reviews/reviewed-files";
-import { isUnresolved } from "@/lib/reviews/verdict";
+import { headMoved, isUnresolved } from "@/lib/reviews/verdict";
 import { PrDiffLoading } from "@/components/pr-companion/diff/pr-diff-loading";
 import type {
   DiffReviewFinding,
@@ -81,16 +81,36 @@ export function CodeTab({
     [focused]
   );
 
+  // The diff always shows the PR's current head. When that moved past the
+  // reviewed commit, the findings' line numbers belong to another file version.
+  const runHead = panel.run?.head_sha ?? null;
+  const prHead = panel.pr?.head_sha ?? null;
+  const stale = headMoved({ runHeadSha: runHead, prHeadSha: prHead });
   const review = useMemo<DiffReviewOptions>(
     () => ({
       findings,
       renderFinding,
       hiddenThreadRootIds,
-      reviewedKey: reviewedFilesKey(panel.repo, prNumber, panel.run?.head_sha ?? null),
+      // Marks belong to the diff on screen, so a new push starts clean.
+      reviewedKey: reviewedFilesKey(panel.repo, prNumber, prHead ?? runHead),
       focus,
+      anchorFindings: !stale,
     }),
-    [findings, renderFinding, hiddenThreadRootIds, panel.repo, prNumber, panel.run?.head_sha, focus]
+    [findings, renderFinding, hiddenThreadRootIds, panel.repo, prNumber, prHead, runHead, focus, stale]
   );
 
-  return <PrDiffView owner={owner} repo={repo} prNumber={prNumber} review={review} />;
+  return (
+    <div className="space-y-3">
+      {stale ? (
+        <p
+          className="rounded-md border border-surface-warning-border bg-surface-warning px-3 py-2 text-sm text-surface-warning-foreground"
+          data-testid="review-code-stale"
+        >
+          The review ran on {runHead!.slice(0, 7)}; this diff is the current head {prHead!.slice(0, 7)}.
+          Findings are listed under their files instead of on line numbers.
+        </p>
+      ) : null}
+      <PrDiffView owner={owner} repo={repo} prNumber={prNumber} review={review} />
+    </div>
+  );
 }

@@ -127,6 +127,11 @@ interface PrDiffFileProps {
   /** Review mode: findings on this file, rendered by `renderFinding`. */
   findings?: InlineDiffFinding[];
   renderFinding?: (findingId: string) => ReactNode;
+  /**
+   * Review mode: false when the findings come from an older commit than the diff
+   * shows; they are then listed under the file instead of placed on line numbers.
+   */
+  anchorFindings?: boolean;
   /** Review mode: the per-file Reviewed checkbox. Shown when the handler is set. */
   reviewed?: boolean;
   onReviewedChange?: (filename: string, next: boolean) => void;
@@ -194,6 +199,7 @@ function PrDiffFileImpl({
   originatingPR,
   findings,
   renderFinding,
+  anchorFindings = true,
   reviewed = false,
   onReviewedChange,
   ref,
@@ -253,10 +259,10 @@ function PrDiffFileImpl({
     const unanchored: InlineDiffFinding[] = [];
     for (const f of findings ?? []) {
       const lines = f.side === "LEFT" ? leftLines : rightLines;
-      (lines.has(f.line) ? anchored : unanchored).push(f);
+      (anchorFindings && lines.has(f.line) ? anchored : unanchored).push(f);
     }
     return { anchoredFindings: anchored, unanchoredFindings: unanchored };
-  }, [findings, leftLines, rightLines]);
+  }, [findings, leftLines, rightLines, anchorFindings]);
 
   const annotations = useMemo<DiffLineAnnotation<AnnotationMeta>[]>(() => {
     const out: DiffLineAnnotation<AnnotationMeta>[] = [];
@@ -424,9 +430,11 @@ function PrDiffFileImpl({
         {unanchoredFindings.length > 0 && renderFinding ? (
           <div className="space-y-2 border-t px-3 py-2" data-testid="pr-diff-unanchored-findings">
             <p className="text-xs text-muted-foreground">
-              {unanchoredFindings.length === 1
-                ? "1 finding is on a line outside the changed hunks."
-                : `${unanchoredFindings.length} findings are on lines outside the changed hunks.`}
+              {!anchorFindings
+                ? `${unanchoredFindings.length === 1 ? "1 finding" : `${unanchoredFindings.length} findings`} from the reviewed commit, not placed on this diff.`
+                : unanchoredFindings.length === 1
+                  ? "1 finding is on a line outside the changed hunks."
+                  : `${unanchoredFindings.length} findings are on lines outside the changed hunks.`}
             </p>
             {unanchoredFindings.map((f) => (
               <div key={f.id}>{renderFinding(f.id)}</div>

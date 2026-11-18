@@ -72,6 +72,8 @@ export function useInboxQuery() {
     state,
     setTokens: (t: FilterToken[]) => write({ tokens: t }),
     setState: (s: InboxState) => write({ state: s }),
+    /** One URL write for tokens and state together (two writes in one tick would race). */
+    setFilters: (next: { tokens?: FilterToken[]; state?: InboxState }) => write(next),
     carry,
   };
 }

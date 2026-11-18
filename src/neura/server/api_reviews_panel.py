@@ -307,8 +307,14 @@ def _schedule_backfill(request: Request, prs: list[tuple[str, int]]) -> None:
         backfill = _pr_backfill(request)
         if backfill is None:
             return
-        for repo, number in prs[:MAX_BACKFILL_PER_REQUEST]:
-            backfill.schedule(repo, number)
+        # Count PRs actually queued: ones cooling down (e.g. unfetchable) must not
+        # use up the budget and starve the rows below them.
+        queued = 0
+        for repo, number in prs:
+            if queued >= MAX_BACKFILL_PER_REQUEST:
+                break
+            if backfill.schedule(repo, number):
+                queued += 1
     except Exception:
         log.warning("reviews.pr_backfill_schedule_failed", exc_info=True)
 

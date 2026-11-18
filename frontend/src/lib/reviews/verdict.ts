@@ -159,6 +159,10 @@ export function deriveVerdict(input: VerdictInput): Verdict {
   if (input.score != null && input.score < READY_MIN_SCORE) {
     return { kind: "blocked", label: "Blocked", short: "Low confidence", reason };
   }
+  // Ready needs a score of at least READY_MIN_SCORE; a finished run without one cannot clear it.
+  if (input.score == null && finished) {
+    return { kind: "blocked", label: "Blocked", short: "No confidence score", reason };
+  }
   // Ready needs a finished latest review: a failed, cancelled or skipped run
   // on the newest head says nothing about it, even if older reviews passed.
   if (!finished) {

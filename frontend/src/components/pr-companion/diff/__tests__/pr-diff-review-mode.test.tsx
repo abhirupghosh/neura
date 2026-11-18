@@ -86,6 +86,27 @@ describe("PrDiffFile review mode", () => {
     expect(fallback.querySelector('[data-finding="far"]')).not.toBeNull();
   });
 
+  it("lists every finding under the file when they come from an older commit", () => {
+    act(() =>
+      root.render(
+        <PrDiffFile
+          fileId="file-0"
+          file={FILE}
+          diffStyle="unified"
+          themeType="dark"
+          expanded
+          findings={[{ id: "r", side: "RIGHT", line: 11 }]}
+          renderFinding={renderFinding}
+          anchorFindings={false}
+        />
+      )
+    );
+    expect(q('[data-anchor="additions:11"]')).toBeNull();
+    const fallback = q('[data-testid="pr-diff-unanchored-findings"]')!;
+    expect(fallback.textContent).toContain("1 finding from the reviewed commit, not placed on this diff.");
+    expect(fallback.querySelector('[data-finding="r"]')).not.toBeNull();
+  });
+
   it("collapses a file marked Reviewed and reopens it when unmarked", () => {
     const onReviewed = vi.fn();
     const render = (reviewed: boolean) =>

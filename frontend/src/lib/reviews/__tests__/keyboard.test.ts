@@ -35,6 +35,15 @@ describe("keyAction", () => {
     expect(keyAction({ key: "x" })).toBeNull();
   });
 
+  it("leaves arrow keys to page scrolling in the PR view", () => {
+    expect(keyAction({ key: "ArrowDown", surface: "pr" })).toBeNull();
+    expect(keyAction({ key: "ArrowUp", surface: "pr" })).toBeNull();
+    expect(keyAction({ key: "j", surface: "pr" })).toBe("next");
+    expect(keyAction({ key: "k", surface: "pr" })).toBe("prev");
+    expect(keyAction({ key: "1", surface: "pr" })).toBe("tab-overview");
+    expect(keyAction({ key: "3", surface: "pr" })).toBe("tab-pr");
+  });
+
   it("leaves Space and Enter to a focused button or link", () => {
     expect(keyAction({ key: " ", interactive: true })).toBeNull();
     expect(keyAction({ key: "Enter", interactive: true })).toBeNull();

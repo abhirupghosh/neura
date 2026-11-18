@@ -30,6 +30,11 @@ export interface KeyEventLike {
   editable?: boolean;
   /** True when focus is on a button, link or summary, which own Space and Enter. */
   interactive?: boolean;
+  /**
+   * `list` (default): the inbox table, where arrows move the cursor too. `pr`: the
+   * PR view, where arrows scroll the page and only J/K move between PRs.
+   */
+  surface?: "list" | "pr";
 }
 
 export function isEditableTarget(target: EventTarget | null): boolean {
@@ -54,11 +59,13 @@ export function keyAction(e: KeyEventLike): KeyAction | null {
   if (e.interactive && (e.key === " " || e.key === "Enter")) return null;
   switch (e.key) {
     case "j":
-    case "ArrowDown":
       return "next";
     case "k":
-    case "ArrowUp":
       return "prev";
+    case "ArrowDown":
+      return e.surface === "pr" ? null : "next";
+    case "ArrowUp":
+      return e.surface === "pr" ? null : "prev";
     case " ":
       return "toggle-select";
     case "Enter":

@@ -234,10 +234,12 @@ describe("FilterBar", () => {
     return (
       <FilterBar
         tokens={tokens}
-        onTokensChange={setTokens}
+        onTokensChange={(next, state) => {
+          setTokens(next);
+          if (state) onState(state);
+        }}
         draft={draft}
         onDraftChange={setDraft}
-        onStateChange={onState}
         known={{ authors: ["dev"], repos: ["o/r"] }}
       />
     );
@@ -265,6 +267,8 @@ describe("FilterBar", () => {
     const chips = container.querySelectorAll('[data-testid="review-filter-chip"]');
     expect(chips).toHaveLength(1);
     expect(chips[0].textContent).toContain("author is");
+    // State and tokens arrive in one call, so one URL write carries both.
+    expect(onState).toHaveBeenCalledTimes(1);
     expect(onState).toHaveBeenCalledWith("closed");
     expect(input.value).toBe("imap");
 

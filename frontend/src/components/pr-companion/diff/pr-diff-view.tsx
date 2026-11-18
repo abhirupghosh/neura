@@ -83,6 +83,8 @@ export interface DiffReviewOptions {
   reviewedKey: string;
   /** Scroll to this file (and finding) once the diff has loaded. */
   focus?: { path: string; findingId?: string } | null;
+  /** False when the findings were made on an older head than the diff shows. */
+  anchorFindings?: boolean;
 }
 
 interface PrDiffViewProps {
@@ -626,6 +628,7 @@ function DiffBody({
               originatingPR={originatingPRByFile.get(file.filename)}
               findings={review?.findingsByPath.get(file.filename)}
               renderFinding={review?.renderFinding}
+              anchorFindings={review?.anchorFindings}
               reviewed={review?.reviewed.has(file.filename)}
               onReviewedChange={review?.setReviewed}
             />
@@ -795,6 +798,7 @@ interface ReviewDiffState {
   findingsByPath: Map<string, InlineDiffFinding[]>;
   findingBadges: Map<string, FileFindingBadge>;
   renderFinding: (findingId: string) => ReactNode;
+  anchorFindings: boolean;
   visible: (file: PRFileT) => boolean;
   filter: string;
   setFilter: (value: string) => void;
@@ -894,6 +898,7 @@ function useReviewDiffState(
     findingsByPath,
     findingBadges,
     renderFinding: review.renderFinding,
+    anchorFindings: review.anchorFindings ?? true,
     visible,
     filter,
     setFilter,

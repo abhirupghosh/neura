@@ -51,9 +51,13 @@ describe("deriveVerdict", () => {
     expect(v.label).toBe("Ready to merge");
   });
 
-  it("is ready with no score and nothing open", () => {
+  it("is never Ready without a score, even with nothing open", () => {
     const v = deriveVerdict(input({ score: null, reviewCount: 2 }));
-    expect(v).toMatchObject({ kind: "ready", reason: "0 open issues · reviewed 2 times" });
+    expect(v).toMatchObject({
+      kind: "blocked",
+      short: "No confidence score",
+      reason: "0 open issues · reviewed 2 times",
+    });
   });
 
   it("is reviewing while a run is queued or a job is live, whatever the findings", () => {

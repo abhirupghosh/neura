@@ -100,6 +100,7 @@ export function ReviewPrView() {
         shiftKey: e.shiftKey,
         editable: isEditableTarget(e.target),
         interactive: isInteractiveTarget(e.target),
+        surface: "pr",
       });
       if (!action || sheetOpen) return;
       const index = entries.findIndex((en) => `${en.item.repo}#${en.item.pr_number}` === activeKey);

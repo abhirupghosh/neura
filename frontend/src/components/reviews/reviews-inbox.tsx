@@ -195,10 +195,9 @@ export function ReviewsInbox() {
       <div className="flex flex-wrap items-start gap-2">
         <FilterBar
           tokens={query.tokens}
-          onTokensChange={query.setTokens}
+          onTokensChange={(tokens, state) => query.setFilters({ tokens, state })}
           draft={draft}
           onDraftChange={setDraft}
-          onStateChange={query.setState}
           known={known}
           inputRef={inputRef}
         />

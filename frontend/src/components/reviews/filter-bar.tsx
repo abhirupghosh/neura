@@ -35,16 +35,15 @@ export function FilterBar({
   onTokensChange,
   draft,
   onDraftChange,
-  onStateChange,
   known,
   inputRef,
   placeholder = "Filter pull requests",
 }: {
   tokens: FilterToken[];
-  onTokensChange: (tokens: FilterToken[]) => void;
+  /** New tokens, plus the state a typed `state:` token set (applied in the same write). */
+  onTokensChange: (tokens: FilterToken[], state?: InboxState) => void;
   draft: string;
   onDraftChange: (draft: string) => void;
-  onStateChange: (state: InboxState) => void;
   known: { authors: string[]; repos: string[] };
   inputRef?: RefObject<HTMLInputElement | null>;
   placeholder?: string;
@@ -64,11 +63,12 @@ export function FilterBar({
 
   const commit = (newTokens: FilterToken[], rest: string) => {
     let next = tokens;
+    let state: InboxState | undefined;
     for (const t of newTokens) {
-      if (t.field === "state") onStateChange(t.value as InboxState);
+      if (t.field === "state") state = t.value as InboxState;
       else next = addToken(next, t);
     }
-    if (next !== tokens) onTokensChange(next);
+    if (next !== tokens || state !== undefined) onTokensChange(next, state);
     onDraftChange(rest);
     setHighlight(0);
   };
