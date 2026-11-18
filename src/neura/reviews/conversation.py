@@ -206,6 +206,11 @@ def _review_reply(note: Mapping[str, Any], head: str) -> str:
             "**neura-review** Only repository owners, members and collaborators can start "
             "a review; this command did not queue one."
         )
+    if outcome == "pr_unreadable":
+        return (
+            f"**neura-review** Could not read this PR from GitHub, so no review of `{head}` "
+            "was queued. Try again in a moment."
+        )
     if outcome == "no_head":
         return "**neura-review** Could not find this PR's head commit, so no review was queued."
     if outcome is None:

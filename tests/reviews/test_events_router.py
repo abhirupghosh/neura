@@ -277,16 +277,37 @@ async def test_review_command_never_shares_a_run_another_live_job_works_on() -> 
         assert jobs.inbox[0]["payload"]["review_command"] == "already_queued"
 
 
+@pytest.mark.parametrize(
+    ("body", "mode"),
+    [("@platform review full", "full"), ("@platform review", "incremental")],
+)
 @pytest.mark.asyncio
-async def test_review_command_takes_over_an_orphaned_queued_row_in_its_mode() -> None:
+async def test_review_command_takes_over_an_orphaned_queued_row(body, mode) -> None:
     pending = {"id": "run-orphan", "mode": "incremental", "status": "queued"}
     reviews = _RerunReviewRepo(pending=pending)
     router, jobs, _ = _router(fetch_pr=_fetch_pr, review_repo=reviews)
-    out = await _route(router, "issue_comment", _issue_comment("@platform review full"))
+    jobs.runs["run-orphan"] = pending
+    out = await _route(router, "issue_comment", _issue_comment(body))
     review = next(j for j in out.jobs if j["kind"] == "review")
     assert review["run_id"] == "run-orphan"
+    # An explicit mode is applied to the row; with none the row keeps its own.
+    assert jobs.runs["run-orphan"]["mode"] == mode
     note = jobs.inbox[0]["payload"]
-    assert (note["review_command"], note["review_mode"]) == ("queued", "incremental")
+    assert (note["review_command"], note["review_mode"]) == ("queued", mode)
+
+
+@pytest.mark.parametrize("pr", [None, {**_pr(), "base": {"sha": "not-a-sha"}}])
+@pytest.mark.asyncio
+async def test_review_command_without_a_readable_pr_is_refused(pr) -> None:
+    async def fetch_pr(repo, n):
+        return pr
+
+    reviews = _RerunReviewRepo()
+    router, jobs, _ = _router(fetch_pr=fetch_pr, review_repo=reviews)
+    jobs.runs["seen"] = {"head_sha": HEAD, "pr_number": 1}  # a head is known from the store
+    out = await _route(router, "issue_comment", _issue_comment("@platform review full"))
+    assert [j["kind"] for j in out.jobs] == ["reply"] and reviews.calls == []
+    assert jobs.inbox[0]["payload"]["review_command"] == "pr_unreadable"
 
 
 @pytest.mark.asyncio

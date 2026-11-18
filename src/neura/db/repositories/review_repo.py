@@ -477,11 +477,14 @@ class ReviewRepository(BaseRepository):
                 "superseded_by = %s::uuid, updated_at = CURRENT_TIMESTAMP "
                 "WHERE tenant_id = %s AND repo = %s AND pr_number = %s AND head_sha <> %s "
                 "AND review_doc IS NULL AND status = 'queued' "
-                "AND (%s::timestamptz IS NULL OR github_pr_updated_at IS NULL "
+                "AND (%s::timestamptz IS NULL OR (github_pr_updated_at IS NULL AND NOT %s) "
                 "OR github_pr_updated_at < %s::timestamptz) RETURNING id",
                 row["id"],
                 *head_key,
                 queued.github_pr_updated_at,
+                # A command only supersedes rows it can order itself after: an unstamped row
+                # of another head may be the newer head.
+                rerun,
                 queued.github_pr_updated_at,
             )
         return EnqueueResult(run=row, created=True, superseded=len(superseded))

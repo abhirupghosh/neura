@@ -116,6 +116,13 @@ class FakeJobsRepo:
         row = next(r for r in self.inbox if r["id"] == inbox_id)
         row["payload"] = {**(row.get("payload") or {}), **note}
 
+    async def set_run_mode(self, run_id, mode, *, tenant_id=""):
+        run = self.runs.get(run_id)
+        if run is None or run.get("status") not in ("queued", "running"):
+            return False
+        run["mode"] = mode
+        return True
+
     async def has_live_run_job(self, run_id, *, tenant_id=""):
         return any(
             j.get("run_id") == run_id and j["kind"] == "review" and j["status"] in LIVE_JOB_STATUSES

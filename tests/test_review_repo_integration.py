@@ -475,6 +475,28 @@ async def test_a_command_after_a_push_back_queues_and_supersedes(repo, repo_name
     assert runs[newer.run["id"]]["status"] == "superseded"
 
 
+async def test_a_command_leaves_an_unstamped_row_of_another_head_alone(repo, repo_name) -> None:
+    # The newer head's row carries no updated_at (e.g. queued by a path without one).
+    newer = await repo.enqueue_queued_run(_queued(repo_name, head="c"))
+    lagging = _queued(repo_name, head="a", trigger="comment_command", github_pr_updated_at=_at(2))
+    command = await repo.enqueue_queued_run(lagging, rerun=True)
+    assert command.created is True and command.superseded == 0
+    runs = {r["id"]: r for r in await repo.list_runs(repo=repo_name, pr_number=195)}
+    assert runs[newer.run["id"]]["status"] == "queued"
+
+
+async def test_set_run_mode_only_changes_a_pending_row(db, repo, repo_name) -> None:
+    from neura.db.repositories.review_jobs_repo import ReviewJobsRepository
+
+    jobs = ReviewJobsRepository(db)
+    pending = await repo.enqueue_queued_run(_queued(repo_name))
+    assert await jobs.set_run_mode(pending.run["id"], "full") is True
+    [row] = await repo.list_runs(repo=repo_name, pr_number=195)
+    assert row["mode"] == "full"
+    ingested = await _ingest(repo, review_doc(repo=repo_name))
+    assert await jobs.set_run_mode(ingested.run["id"], "incremental") is False
+
+
 async def test_a_command_returns_the_pending_row_queued_or_running(db, repo, repo_name) -> None:
     webhook = await repo.enqueue_queued_run(_queued(repo_name))
     command = _queued(repo_name, trigger="comment_command", mode="full", github_delivery_id="c")

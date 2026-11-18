@@ -650,7 +650,8 @@ class _Ctx:
             head = _head(pr)
         if head is None:
             return CommandReview("no_head")
-        mode = "incremental" if mode == "incremental" else "full"
+        asked = mode if mode in ("full", "incremental") else None
+        mode = asked or "full"
         dedupe_key = review_dedupe_key(self.repo, number, head, command=True)
         if await self.r.jobs_repo.has_live_key(dedupe_key, tenant_id=self.tenant):
             return CommandReview("already_queued", head)
@@ -663,8 +664,13 @@ class _Ctx:
         base_sha = None
         if isinstance(pr, Mapping) and isinstance(pr.get("base"), Mapping):
             base_sha = pr["base"].get("sha")
+        base_ok = isinstance(base_sha, str) and bool(_SHA.match(base_sha))
+        if self.r.review_repo is not None and not base_ok:
+            # Without the PR's base there is no run row to carry the mode and base: say so
+            # rather than queue a job that would review something else than was asked.
+            return CommandReview("pr_unreadable", head)
         run_id = None
-        if self.r.review_repo is not None and isinstance(base_sha, str) and _SHA.match(base_sha):
+        if self.r.review_repo is not None:
             result = await self.r.review_repo.enqueue_queued_run(
                 QueuedReviewRun(
                     repo=self.repo,
@@ -689,8 +695,17 @@ class _Ctx:
                     run["id"], tenant_id=self.tenant
                 ):
                     return CommandReview("already_queued", head)
-                # An orphaned queued row (its job gone): run it, in its own mode.
-                mode = run.get("mode") or mode
+                # An orphaned queued row (its job gone): run it. An explicit mode wins over the
+                # row's; with none given the row keeps its own.
+                if (
+                    asked is not None
+                    and run.get("mode") != asked
+                    and not await self.r.jobs_repo.set_run_mode(
+                        run["id"], asked, tenant_id=self.tenant
+                    )
+                ):
+                    return CommandReview("already_queued", head)  # the row moved on meanwhile
+                mode = asked or run.get("mode") or mode
             run_id = run["id"] if run else None
         job = await self.r.jobs_repo.enqueue(
             NewReviewJob(

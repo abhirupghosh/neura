@@ -578,6 +578,22 @@ class ReviewJobsRepository(BaseRepository):
             )
         return decode_row(row, ("post_error",)) if row else None
 
+    async def set_run_mode(
+        self, run_id: str, mode: str, *, tenant_id: str = DEFAULT_TENANT_ID
+    ) -> bool:
+        """Change the mode of a pending (document-less ``queued``/``running``) run.
+
+        Only for a row no live job works on: the router checks that first."""
+        async with self._scoped(tenant_id) as conn:
+            row = await conn.fetchrow(
+                "UPDATE review_runs SET mode = $2, updated_at = CURRENT_TIMESTAMP "
+                "WHERE id = $1 AND review_doc IS NULL AND status IN ('queued', 'running') "
+                "RETURNING id",
+                run_id,
+                mode,
+            )
+        return row is not None
+
     async def set_run_status(
         self,
         run_id: str,

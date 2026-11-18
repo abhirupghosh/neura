@@ -623,6 +623,7 @@ async def test_replies_on_an_ensemble_pr_keep_the_codex_reviewer(
         ({"review_command": "stale_head"}, "a newer head of this PR is already recorded"),
         ({"review_command": "not_allowed"}, "did not queue one"),
         ({"review_command": "no_head"}, "no review was queued"),
+        ({"review_command": "pr_unreadable"}, "Could not read this PR from GitHub"),
     ],
 )
 def test_review_reply_says_what_the_router_did(note, expected, monkeypatch) -> None:
