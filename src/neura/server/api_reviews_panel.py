@@ -159,6 +159,8 @@ class PanelPullRequest(BaseModel):
     deletions: int | None = None
     url: str | None = None
     updated_at: datetime | None = None
+    # The PR's current head per the GitHub cache; a review of another head is stale.
+    head_sha: str | None = None
 
 
 class ReviewPanelResponse(BaseModel):
@@ -202,6 +204,8 @@ class InboxItem(BaseModel):
     blocking_count: int = 0
     job_active: bool = False
     updated_at: datetime | None = None
+    # The PR's current head per the GitHub cache (None when unknown).
+    pr_head_sha: str | None = None
 
 
 class InboxResponse(BaseModel):
@@ -276,6 +280,37 @@ def _jobs_reader(request: Request) -> JobsReader:
     ctx = _ctx(request)
     reader = getattr(ctx, "review_jobs_reader", None) if ctx else None
     return reader if reader is not None else ReviewJobsReader(_db_pool(request))
+
+
+# PRs a single inbox page may queue for a metadata backfill.
+MAX_BACKFILL_PER_REQUEST = 10
+
+
+def _pr_backfill(request: Request) -> Any:
+    """The PR metadata backfill (``ctx.review_pr_backfill`` in tests), or None."""
+    ctx = _ctx(request)
+    if ctx is None:
+        return None
+    injected = getattr(ctx, "review_pr_backfill", None)
+    if injected is not None:
+        return injected
+    from neura.reviews.pr_meta_backfill import default_pr_meta_backfill
+
+    return default_pr_meta_backfill(getattr(ctx, "github_pr_repo", None))
+
+
+def _schedule_backfill(request: Request, prs: list[tuple[str, int]]) -> None:
+    """Queue background fetches for PRs the GitHub cache lacks; never raises."""
+    if not prs:
+        return
+    try:
+        backfill = _pr_backfill(request)
+        if backfill is None:
+            return
+        for repo, number in prs[:MAX_BACKFILL_PER_REQUEST]:
+            backfill.schedule(repo, number)
+    except Exception:
+        log.warning("reviews.pr_backfill_schedule_failed", exc_info=True)
 
 
 def _require_user(request: Request) -> Any:
@@ -382,7 +417,54 @@ def panel_pull_request(meta: dict[str, Any] | None) -> PanelPullRequest | None:
         deletions=_int_or_none(meta.get("deletions")),
         url=meta.get("url") or None,
         updated_at=meta.get("updated_at_remote"),
+        head_sha=meta.get("head_sha") or None,
     )
+
+
+# The ``replied`` finding event the reply worker writes for its own posts
+# (``neura.reviews.action_apply``); a human's ``replied`` event carries no body.
+BOT_REPLY_EVENT = "replied"
+
+
+def bot_replies(finding_events: list[dict[str, Any]]) -> list[PanelReply]:
+    """The bot's own posted replies on one finding, from its ``replied`` events."""
+    out: list[PanelReply] = []
+    for e in finding_events:
+        if e.get("event") != BOT_REPLY_EVENT:
+            continue
+        payload = _as_dict(e.get("payload"))
+        body = payload.get("body_md")
+        if payload.get("source") != "bot" or not isinstance(body, str) or not body.strip():
+            continue
+        comment_id = payload.get("comment_id")
+        out.append(
+            PanelReply(
+                id=f"event:{e.get('finding_id')}:{e.get('seq', 0)}",
+                kind="bot_reply",
+                author=str(e.get("actor") or "neura-review"),
+                author_is_bot=True,
+                body=body,
+                github_comment_id=comment_id if isinstance(comment_id, int) else None,
+                created_at=e.get("created_at"),
+            )
+        )
+    return out
+
+
+def merge_replies(*groups: list[PanelReply]) -> list[PanelReply]:
+    """One thread, oldest first; a comment seen twice (retried job, inbox echo) shows once."""
+    seen: set[int] = set()
+    merged: list[PanelReply] = []
+    for reply in sorted(
+        (r for g in groups for r in g),
+        key=lambda r: (r.created_at is None, r.created_at or datetime.min, r.id),
+    ):
+        if reply.github_comment_id is not None:
+            if reply.github_comment_id in seen:
+                continue
+            seen.add(reply.github_comment_id)
+        merged.append(reply)
+    return merged
 
 
 def count_reviews(runs: list[dict[str, Any]]) -> int:
@@ -482,7 +564,10 @@ def build_panel(
                 claims_to_check=_as_list(f.get("claims_to_check")),
                 taxonomy_class=f.get("taxonomy_class"),
                 verification=f.get("verification"),
-                replies=[panel_reply(r) for r in replies_by_finding.get(fid, [])],
+                replies=merge_replies(
+                    [panel_reply(r) for r in replies_by_finding.get(fid, [])],
+                    bot_replies(f_events),
+                ),
             )
         )
 
@@ -535,6 +620,7 @@ def inbox_item(row: dict[str, Any]) -> InboxItem:
         blocking_count=int(row.get("blocking_open") or 0),
         job_active=bool(row.get("job_active")),
         updated_at=row.get("activity_at") or row.get("run_updated_at"),
+        pr_head_sha=row.get("pr_head_sha") or None,
     )
 
 
@@ -571,6 +657,8 @@ async def get_review_panel(
         else []
     )
     pr_meta = await store.get_pr_meta(repo=full_name, pr_number=pr, tenant_id=tenant_id)
+    if pr_meta is None and (runs or findings):
+        _schedule_backfill(request, [(full_name, pr)])
     return build_panel(
         repo=full_name,
         pr_number=pr,
@@ -625,6 +713,9 @@ async def get_review_inbox(
         offset=offset,
     )
     rows, total = await _review_repo(request).list_inbox(filters, tenant_id=_tenant_id(request))
+    _schedule_backfill(
+        request, [(str(r["repo"]), int(r["pr_number"])) for r in rows if r.get("title") is None]
+    )
     return InboxResponse(
         items=[inbox_item(r) for r in rows], total=total, limit=limit, offset=offset
     )

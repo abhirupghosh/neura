@@ -113,11 +113,25 @@ class _FakeJobs:
         return list(self.jobs)
 
 
-def _client(repo, jobs=(), *, token: str | None = _VIEWER) -> TestClient:
+class _FakeBackfill:
+    def __init__(self) -> None:
+        self.scheduled: list[tuple[str, int]] = []
+
+    def schedule(self, repo: str, pr_number: int) -> bool:
+        self.scheduled.append((repo, pr_number))
+        return True
+
+
+def _client(
+    repo, jobs=(), *, token: str | None = _VIEWER, backfill: _FakeBackfill | None = None
+) -> TestClient:
     app = FastAPI()
     app.include_router(reviews_panel_router)
     app.state.ctx = SimpleNamespace(
-        review_repo=repo, review_jobs_reader=_FakeJobs(list(jobs)), db_pool=object()
+        review_repo=repo,
+        review_jobs_reader=_FakeJobs(list(jobs)),
+        db_pool=object(),
+        review_pr_backfill=backfill,
     )
     headers = {"Authorization": f"Bearer {token}"} if token else {}
     return TestClient(app, headers=headers)
@@ -560,3 +574,101 @@ def test_inbox_rejects_bad_filters(query: str) -> None:
     repo = _FakeRepo([], [], [])
     assert _client(repo).get(f"{_INBOX}?{query}").status_code == 422
     assert repo.calls == []
+
+
+# ------------------------------------------------- PR metadata backfill and bot replies
+
+
+def test_panel_backfills_a_pr_the_github_cache_lacks() -> None:
+    backfill = _FakeBackfill()
+    _client(_FakeRepo([_run()], [], []), backfill=backfill).get(_URL)
+    assert backfill.scheduled == [(_REPO, 7)]
+
+    backfill = _FakeBackfill()
+    _client(_FakeRepo([_run()], [], [], pr_meta={"title": "t"}), backfill=backfill).get(_URL)
+    _client(_FakeRepo([], [], []), backfill=backfill).get(_URL)  # never reviewed
+    assert backfill.scheduled == []
+
+
+def test_inbox_backfills_rows_without_metadata_and_survives_a_broken_backfill() -> None:
+    rows = [_inbox_row(pr_number=n, title=None) for n in range(1, 14)] + [_inbox_row(pr_number=99)]
+    backfill = _FakeBackfill()
+    body = _client(_FakeRepo([], [], [], inbox=(rows, 14)), backfill=backfill).get(_INBOX).json()
+    assert len(body["items"]) == 14
+    assert backfill.scheduled == [(_REPO, n) for n in range(1, 11)]  # capped per request
+
+    class _Broken:
+        def schedule(self, repo: str, pr_number: int) -> bool:
+            raise RuntimeError("boom")
+
+    resp = _client(_FakeRepo([], [], [], inbox=(rows, 14)), backfill=_Broken()).get(_INBOX)
+    assert resp.status_code == 200
+
+
+def test_inbox_and_panel_carry_the_prs_current_head() -> None:
+    repo = _FakeRepo([], [], [], inbox=([_inbox_row(pr_head_sha="e" * 40)], 1))
+    assert _client(repo).get(_INBOX).json()["items"][0]["pr_head_sha"] == "e" * 40
+    meta = {"title": "t", "head_sha": "e" * 40, "state": "merged"}
+    body = _client(_FakeRepo([_run()], [], [], pr_meta=meta)).get(_URL).json()
+    assert body["pr"]["head_sha"] == "e" * 40 and body["pr"]["state"] == "merged"
+
+
+def test_bot_replies_join_the_thread_once_and_in_order() -> None:
+    f1 = _finding("f1", "1" * 16, github_comment_id=555)
+    t1 = datetime(2026, 11, 1, 10, tzinfo=UTC)
+    t2 = datetime(2026, 11, 1, 11, tzinfo=UTC)
+    events = [
+        {
+            "finding_id": "f1",
+            "seq": 1,
+            "event": "replied",
+            "actor": "neura[bot]",
+            "payload": {
+                "source": "bot",
+                "tool": "reply",
+                "body_md": "Here is why.",
+                "comment_id": 902,
+            },
+            "created_at": t2,
+        },
+        # A retried job records the same comment again; it shows once.
+        {
+            "finding_id": "f1",
+            "seq": 2,
+            "event": "replied",
+            "actor": "neura[bot]",
+            "payload": {
+                "source": "bot",
+                "tool": "reply",
+                "body_md": "Here is why.",
+                "comment_id": 902,
+            },
+            "created_at": t2,
+        },
+        # A human's replied event (status bridge) has no body and is not a bot reply.
+        {
+            "finding_id": "f1",
+            "seq": 3,
+            "event": "replied",
+            "actor": "dev",
+            "payload": {"stance": "ack"},
+        },
+    ]
+    replies = [
+        {
+            "id": "i1",
+            "kind": "thread_reply",
+            "finding_id": "f1",
+            "actor_login": "dev",
+            "body": "Why?",
+            "github_comment_id": 901,
+            "created_at": t1,
+        }
+    ]
+    repo = _FakeRepo([_run()], [f1], events, replies=replies)
+    thread = _client(repo).get(_URL).json()["findings"][0]["replies"]
+    assert [(r["author"], r["body"], r["author_is_bot"]) for r in thread] == [
+        ("dev", "Why?", False),
+        ("neura[bot]", "Here is why.", True),
+    ]
+    assert thread[1]["kind"] == "bot_reply" and thread[1]["github_comment_id"] == 902

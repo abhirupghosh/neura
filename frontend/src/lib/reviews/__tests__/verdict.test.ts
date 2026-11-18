@@ -86,6 +86,25 @@ describe("deriveVerdict", () => {
     expect(deriveVerdict(input({ runStatus: "cancelled", reviewCount: 1 })).kind).toBe("unreviewed");
   });
 
+  it("is Stale when the PR head moved past the reviewed commit, whatever the findings", () => {
+    const moved = { runHeadSha: "a".repeat(40), prHeadSha: "B".repeat(40) };
+    const v = deriveVerdict(input({ ...moved, score: 5 }));
+    expect(v).toMatchObject({ kind: "stale", label: "Stale", short: "Stale review" });
+    expect(v.reason).toBe(
+      "head moved past the reviewed aaaaaaa to BBBBBBB · confidence 5/5 · 0 open issues · reviewed 1 time"
+    );
+    expect(deriveVerdict(input({ ...moved, blockingCount: 2, openTotal: 2 })).kind).toBe("stale");
+    // A review already running on the new head shows Reviewing instead.
+    expect(deriveVerdict(input({ ...moved, jobActive: true })).kind).toBe("reviewing");
+  });
+
+  it("is Ready only on the current head (same SHA, any case, or head unknown)", () => {
+    expect(deriveVerdict(input({ runHeadSha: "a".repeat(40), prHeadSha: "A".repeat(40) })).kind).toBe(
+      "ready"
+    );
+    expect(deriveVerdict(input({ runHeadSha: "a".repeat(40), prHeadSha: null })).kind).toBe("ready");
+  });
+
   it("notes a partial (degraded) review", () => {
     expect(deriveVerdict(input({ runStatus: "degraded" })).reason).toContain("partial review");
   });

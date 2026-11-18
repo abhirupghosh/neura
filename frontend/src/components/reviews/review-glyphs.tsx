@@ -6,6 +6,7 @@
 import {
   CheckCircle2,
   CircleSlash,
+  History,
   LoaderCircle,
   ShieldAlert,
   XCircle,
@@ -57,6 +58,7 @@ const VERDICT_ICON: Record<VerdictKind, { Icon: typeof XCircle; className: strin
   blocked: { Icon: XCircle, className: "text-text-danger" },
   ready: { Icon: CheckCircle2, className: "text-surface-success-foreground" },
   reviewing: { Icon: LoaderCircle, className: "animate-spin text-muted-foreground motion-reduce:animate-none" },
+  stale: { Icon: History, className: "text-surface-warning-foreground" },
   unreviewed: { Icon: CircleSlash, className: "text-muted-foreground" },
 };
 
@@ -68,5 +70,6 @@ export function VerdictIcon({ kind, className }: { kind: VerdictKind; className?
 export function verdictTextClass(kind: VerdictKind): string {
   if (kind === "blocked") return "text-text-danger";
   if (kind === "ready") return "text-surface-success-foreground";
+  if (kind === "stale") return "text-surface-warning-foreground";
   return "text-muted-foreground";
 }

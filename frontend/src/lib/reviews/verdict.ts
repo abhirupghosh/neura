@@ -12,7 +12,7 @@ import type {
   ReviewSeverity,
 } from "@/lib/api/reviews";
 
-export type VerdictKind = "blocked" | "ready" | "reviewing" | "unreviewed";
+export type VerdictKind = "blocked" | "ready" | "reviewing" | "stale" | "unreviewed";
 
 export const SEVERITIES: readonly ReviewSeverity[] = ["P0", "P1", "P2", "P3"];
 
@@ -33,6 +33,10 @@ export interface VerdictInput {
   openTotal: number;
   blockingCount: number;
   reviewCount: number;
+  /** Head the latest run reviewed. */
+  runHeadSha?: string | null;
+  /** The PR's current head (GitHub cache); unknown means "assume current". */
+  prHeadSha?: string | null;
 }
 
 export interface Verdict {
@@ -63,6 +67,8 @@ export function verdictInputFromInbox(item: ReviewInboxItem): VerdictInput {
     openTotal: item.open_total,
     blockingCount: item.blocking_count,
     reviewCount: item.review_count,
+    runHeadSha: item.head_sha,
+    prHeadSha: item.pr_head_sha ?? null,
   };
 }
 
@@ -85,7 +91,16 @@ export function verdictInputFromPanel(panel: ReviewPanelResponse): VerdictInput 
     openTotal: total,
     blockingCount: blocking,
     reviewCount: panel.review_count ?? 0,
+    runHeadSha: panel.run?.head_sha ?? null,
+    prHeadSha: panel.pr?.head_sha ?? null,
   };
+}
+
+/** True when the PR's head has moved past the commit its latest run reviewed. */
+export function headMoved(input: Pick<VerdictInput, "runHeadSha" | "prHeadSha">): boolean {
+  return Boolean(
+    input.runHeadSha && input.prHeadSha && input.runHeadSha.toLowerCase() !== input.prHeadSha.toLowerCase()
+  );
 }
 
 /** "P1 ×6, P2 ×1" for the non-zero severities, most severe first. */
@@ -119,6 +134,17 @@ export function deriveVerdict(input: VerdictInput): Verdict {
   const reason = verdictReason(input);
   if (input.jobActive || (input.runStatus != null && ACTIVE_RUN.has(input.runStatus))) {
     return { kind: "reviewing", label: "Reviewing", short: "Reviewing", reason };
+  }
+  // New commits since the latest review: whatever it found may already be fixed
+  // or joined by new problems, so it decides nothing about the current head.
+  if (headMoved(input)) {
+    const moved = `head moved past the reviewed ${input.runHeadSha!.slice(0, 7)} to ${input.prHeadSha!.slice(0, 7)}`;
+    return {
+      kind: "stale",
+      label: "Stale",
+      short: "Stale review",
+      reason: reason ? `${moved} · ${reason}` : moved,
+    };
   }
   // A newer review that failed or was skipped still leaves earlier findings
   // standing; only call the PR unreviewed when nothing was ever finished.

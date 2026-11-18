@@ -212,6 +212,7 @@ _PR_META_COLUMNS = (
     "url",
     "merged_at_remote",
     "updated_at_remote",
+    "head_sha",
 )
 
 
@@ -221,7 +222,7 @@ def _like_escape(value: str) -> str:
 
 def pr_state(row: Mapping[str, Any]) -> str | None:
     """``open`` / ``closed`` / ``merged`` from a ``github_prs`` row, ``None`` when unknown."""
-    if row.get("merged_at_remote") is not None:
+    if row.get("merged_at_remote") is not None or row.get("state") == "merged":
         return "merged"
     state = row.get("state")
     return state if state in ("open", "closed") else None
@@ -318,8 +319,8 @@ def inbox_query(tenant_id: str, filters: InboxFilters) -> tuple[str, list[Any]]:
         "COALESCE(o.blocking_open, 0) AS blocking_open, "
         "(lj.repo IS NOT NULL) AS job_active, "
         "gh.title, gh.author_login, gh.head_branch, gh.base_branch, gh.draft, gh.additions, "
-        "gh.deletions, gh.url, gh.updated_at_remote, "
-        "CASE WHEN gh.merged_at_remote IS NOT NULL THEN 'merged' "
+        "gh.deletions, gh.url, gh.updated_at_remote, gh.head_sha AS pr_head_sha, "
+        "CASE WHEN gh.merged_at_remote IS NOT NULL OR gh.state = 'merged' THEN 'merged' "
         "WHEN gh.state IN ('open', 'closed') THEN gh.state END AS pr_state, "
         "GREATEST(l.run_updated_at, gh.updated_at_remote) AS activity_at "
         "FROM latest l "

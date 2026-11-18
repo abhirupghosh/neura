@@ -21,6 +21,7 @@ const GROUPS: { kind: VerdictKind; label: string }[] = [
   { kind: "blocked", label: "Needs fixes" },
   { kind: "ready", label: "Ready" },
   { kind: "reviewing", label: "Reviewing" },
+  { kind: "stale", label: "Stale" },
   { kind: "unreviewed", label: "Not reviewed" },
 ];
 

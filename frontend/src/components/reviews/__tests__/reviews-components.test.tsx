@@ -175,6 +175,29 @@ describe("OverviewTab", () => {
     expect(q("review-fix-all")).toBeNull();
   });
 
+  it("shows Stale when the PR moved past the reviewed head", () => {
+    const p = panel([finding({ status: "fixed" })], {
+      run: { ...panel([]).run!, score: 5 },
+      pr: {
+        title: "t",
+        body: null,
+        author: null,
+        head_branch: null,
+        base_branch: null,
+        state: "open",
+        draft: false,
+        additions: null,
+        deletions: null,
+        url: null,
+        updated_at: null,
+        head_sha: "b".repeat(40),
+      },
+    });
+    render(p);
+    expect(q("review-merge-status-card")?.textContent).toContain("Stale");
+    expect(q("review-verdict-headline")?.textContent).toBe("New commits since the last review");
+  });
+
   it("shows Reviewing while a review job runs", () => {
     render(
       panel([], {
@@ -301,6 +324,7 @@ describe("helpers", () => {
         item(1, {}),
         item(2, { job_active: true }),
         item(3, { blocking_count: 1, open_total: 1 }),
+        item(4, { head_sha: "a".repeat(40), pr_head_sha: "b".repeat(40) }),
       ] as never,
       ""
     );
@@ -308,6 +332,7 @@ describe("helpers", () => {
       [3, "blocked"],
       [1, "ready"],
       [2, "reviewing"],
+      [4, "stale"],
     ]);
     expect(queueEntries([item(1, {}), item(9, { title: "other" })] as never, "other")).toHaveLength(1);
   });

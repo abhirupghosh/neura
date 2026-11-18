@@ -503,6 +503,7 @@ async def _github_pr(db: DatabasePool, repo_name: str, **over: Any) -> None:
         "deletions": 2,
         "url": f"https://github.com/{repo_name}/pull/195",
         "updated_at_remote": datetime(2026, 11, 1, tzinfo=UTC),
+        "head_sha": "f" * 40,
     }
     fields.update(over)
     cols = ", ".join(fields)
@@ -533,6 +534,7 @@ async def test_inbox_row_combines_latest_run_counts_and_pr_metadata(repo, repo_n
         assert row["blocking_open"] == 1
         assert row["title"] == "feat: inbox" and row["author_login"] == "Dev-One"
         assert row["pr_state"] == "open" and row["job_active"] is False
+        assert row["pr_head_sha"] == "f" * 40
 
         # Severity, score, author and state filters.
         assert (await repo.list_inbox(InboxFilters(repo=repo_name, severities=("P0",))))[1] == 0

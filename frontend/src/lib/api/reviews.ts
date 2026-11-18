@@ -139,6 +139,8 @@ export interface ReviewPanelPullRequest {
   deletions: number | null;
   url: string | null;
   updated_at: string | null;
+  /** The PR's current head per Neura's GitHub cache; null when unknown. */
+  head_sha?: string | null;
 }
 
 export interface ReviewPanelResponse {
@@ -177,6 +179,8 @@ export interface ReviewInboxItem {
   blocking_count: number;
   job_active: boolean;
   updated_at: string | null;
+  /** The PR's current head per Neura's GitHub cache; null when unknown. */
+  pr_head_sha?: string | null;
 }
 
 export interface ReviewInboxResponse {

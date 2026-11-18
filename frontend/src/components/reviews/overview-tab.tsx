@@ -128,7 +128,9 @@ function MergeStatus({
                 ? `Ready to merge · ${reviews} ${reviews === 1 ? "review" : "reviews"} · ${unresolved.length} open ${unresolved.length === 1 ? "issue" : "issues"}`
                 : verdict.kind === "reviewing"
                   ? "Review in progress"
-                  : "This pull request has no finished review"}
+                  : verdict.kind === "stale"
+                    ? "New commits since the last review"
+                    : "This pull request has no finished review"}
             {verdict.kind === "ready" ? (
               <PartyPopper
                 className="ml-2 inline size-4 text-surface-success-foreground feel-fade-in-up"
