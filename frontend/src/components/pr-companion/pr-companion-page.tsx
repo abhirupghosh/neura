@@ -336,7 +336,7 @@ function PrCompanionSurfaceInner({
             {companion.state || "unknown"}
           </Badge>
           {diffTarget ? (
-            <Button asChild variant="outline" size="sm">
+            <Button asChild nativeButton={false} variant="outline" size="sm">
               <Link
                 href={`/reviews/${encodeURIComponent(diffTarget.owner)}/${encodeURIComponent(
                   diffTarget.repo

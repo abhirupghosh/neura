@@ -160,7 +160,7 @@ export function ReviewPrView() {
       </aside>
       <section className="min-w-0 flex-1 overflow-y-auto p-4 md:p-6" aria-label="Pull request review">
         <div className="mx-auto max-w-[1200px] space-y-5">
-          <Button asChild variant="ghost" size="xs" className="-ml-2 lg:hidden">
+          <Button asChild nativeButton={false} variant="ghost" size="xs" className="-ml-2 lg:hidden">
             <Link href={`/reviews${query.carry}`}>
               <ArrowLeft aria-hidden />
               Reviews
@@ -270,14 +270,14 @@ function PrBody({
           </p>
         </div>
         <div className="flex shrink-0 flex-wrap items-center gap-2">
-          <Button asChild variant="ghost" size="sm">
+          <Button asChild nativeButton={false} variant="ghost" size="sm">
             <Link href={`/pr/r/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${prNumber}`}>
               <PanelsTopLeft aria-hidden />
               Companion
             </Link>
           </Button>
           {meta?.url ? (
-            <Button asChild variant="outline" size="sm">
+            <Button asChild nativeButton={false} variant="outline" size="sm">
               <a href={meta.url} target="_blank" rel="noopener noreferrer">
                 GitHub
                 <ExternalLink aria-hidden />
@@ -298,7 +298,11 @@ function PrBody({
         </div>
       </header>
 
-      <Tabs value={tab} onValueChange={(v) => onTab(parseTab(String(v)))}>
+      <Tabs
+        value={tab}
+        onValueChange={(v) => onTab(parseTab(String(v)))}
+        className="flex-col"
+      >
         <TabsList variant="panel">
           {TABS.map((t) => (
             <TabsTrigger key={t.value} value={t.value} data-testid={`review-tab-${t.value}`}>

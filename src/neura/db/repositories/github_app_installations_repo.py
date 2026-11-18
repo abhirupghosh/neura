@@ -102,9 +102,11 @@ class GitHubAppInstallationsRepo(BaseRepository):
         webhook-driven flows where the only repo identifier in the payload is
         ``repository.owner.login``.
         """
+        # GitHub logins are case-insensitive; callers pass whatever casing a URL
+        # or a lowercased repo key carries (e.g. the Reviews view's ``abhirupghosh``).
         rows = await self._execute(
             f"SELECT * FROM {self.TABLE}"
-            " WHERE account_login = %s"
+            " WHERE lower(account_login) = lower(%s)"
             " ORDER BY (suspended_at IS NULL) DESC, created_at DESC",
             (account_login,),
         )
