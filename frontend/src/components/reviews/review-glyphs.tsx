@@ -13,23 +13,14 @@ import {
 
 import { cn } from "@/lib/utils";
 import type { VerdictKind } from "@/lib/reviews/verdict";
-
-export function severityClass(severity: string): string {
-  if (severity === "P0" || severity === "P1") {
-    return "border-surface-error-border bg-surface-error text-surface-error-foreground";
-  }
-  if (severity === "P2") {
-    return "border-surface-warning-border bg-surface-warning text-surface-warning-foreground";
-  }
-  return "border-border bg-muted text-muted-foreground";
-}
+import { severityChipClass } from "@/components/pr-companion/review/review-format";
 
 export function SeverityChip({ severity, className }: { severity: string; className?: string }) {
   return (
     <span
       className={cn(
         "inline-flex h-4 shrink-0 items-center rounded border px-1 font-mono text-[10px] leading-none font-medium",
-        severityClass(severity),
+        severityChipClass(severity),
         className
       )}
     >

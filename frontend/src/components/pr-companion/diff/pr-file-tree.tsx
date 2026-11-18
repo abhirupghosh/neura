@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 
 import { cn } from "@/lib/utils";
+import { severityChipClass } from "../review/review-format";
 import type { PRFile, PRFileStatus } from "@/lib/api/pr-diff";
 import { PROriginatingPill } from "../stack/pr-originating-pill";
 
@@ -181,11 +182,7 @@ function FileRow({
             data-testid={`pr-file-tree-findings-${node.id}`}
             className={cn(
               "inline-flex shrink-0 items-center gap-0.5 rounded border px-1 font-mono text-[10px] leading-4",
-              findingBadge.severity === "P0" || findingBadge.severity === "P1"
-                ? "border-surface-error-border bg-surface-error text-surface-error-foreground"
-                : findingBadge.severity === "P2"
-                  ? "border-surface-warning-border bg-surface-warning text-surface-warning-foreground"
-                  : "border-border bg-muted text-muted-foreground"
+              severityChipClass(findingBadge.severity)
             )}
             aria-label={`${findingBadge.count} review finding${findingBadge.count === 1 ? "" : "s"}, most severe ${findingBadge.severity}`}
           >

@@ -77,6 +77,15 @@ describe("deriveVerdict", () => {
     expect(v.kind).toBe("blocked");
   });
 
+  it("is not Ready when the latest run failed, even after earlier clean reviews", () => {
+    const v = deriveVerdict(
+      input({ runStatus: "failed", runStatusReason: "runner crashed", reviewCount: 2, score: 5 })
+    );
+    expect(v).toMatchObject({ kind: "unreviewed", label: "Review failed", short: "Review failed" });
+    expect(v.reason).toBe("runner crashed · confidence 5/5 · 0 open issues · reviewed 2 times");
+    expect(deriveVerdict(input({ runStatus: "cancelled", reviewCount: 1 })).kind).toBe("unreviewed");
+  });
+
   it("notes a partial (degraded) review", () => {
     expect(deriveVerdict(input({ runStatus: "degraded" })).reason).toContain("partial review");
   });

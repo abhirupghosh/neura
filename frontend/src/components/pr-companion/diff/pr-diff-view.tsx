@@ -875,7 +875,18 @@ function useReviewDiffState(
         target?.scrollIntoView({ block: "start" });
       }, ms)
     );
-    return () => timers.forEach((id) => window.clearTimeout(id));
+    // The user taking over the scroll ends the re-snapping.
+    const stop = () => timers.forEach((id) => window.clearTimeout(id));
+    const opts = { capture: true, passive: true } as const;
+    window.addEventListener("wheel", stop, opts);
+    window.addEventListener("touchstart", stop, opts);
+    window.addEventListener("keydown", stop, opts);
+    return () => {
+      stop();
+      window.removeEventListener("wheel", stop, opts);
+      window.removeEventListener("touchstart", stop, opts);
+      window.removeEventListener("keydown", stop, opts);
+    };
   }, [fileIndex, focusFinding]);
 
   if (!review) return null;

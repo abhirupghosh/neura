@@ -9,6 +9,8 @@
  */
 import type { ReviewInboxParams, ReviewSeverity } from "@/lib/api/reviews";
 
+import { SEVERITIES } from "./verdict";
+
 export type FilterField = "author" | "repo" | "state" | "severity" | "confidence";
 export type FilterOp = ":" | ">" | ">=" | "<" | "<=";
 export type InboxState = "open" | "closed" | "all";
@@ -33,7 +35,7 @@ export const FILTER_FIELDS: readonly FilterField[] = [
   "confidence",
 ];
 
-const SEVERITY_VALUES: readonly ReviewSeverity[] = ["P0", "P1", "P2", "P3"];
+const SEVERITY_VALUES = SEVERITIES;
 const STATE_VALUES: readonly InboxState[] = ["open", "closed", "all"];
 const REPO_RE = /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/;
 const TOKEN_RE = /^(author|repo|state|severity|confidence)(>=|<=|:|>|<)(.*)$/i;

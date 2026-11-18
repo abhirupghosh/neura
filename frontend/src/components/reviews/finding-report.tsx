@@ -195,7 +195,7 @@ export function FindingThread({ finding }: { finding: ReviewPanelFinding }) {
         {body ? <ReviewMarkdown>{body}</ReviewMarkdown> : null}
         {finding.suggestion ? (
           <section>
-            <h4 className="text-xs font-medium">Suggested change</h4>
+            <h4 className="text-xs">Suggested change</h4>
             <pre className="mt-1 overflow-x-auto rounded-md border bg-muted/40 p-2 font-mono text-xs">
               {finding.suggestion}
             </pre>
@@ -204,7 +204,7 @@ export function FindingThread({ finding }: { finding: ReviewPanelFinding }) {
         {evidence.length > 0 ? <EvidenceList evidence={evidence} /> : null}
         {claims.length > 0 ? (
           <section>
-            <h4 className="text-xs font-medium">Claims to check</h4>
+            <h4 className="text-xs">Claims to check</h4>
             <ul className="mt-1 space-y-1">
               {claims.map((c, i) => (
                 <li key={i} className="font-mono text-xs">
@@ -237,7 +237,7 @@ export function FindingThread({ finding }: { finding: ReviewPanelFinding }) {
 function EvidenceList({ evidence }: { evidence: ReviewEvidence[] }) {
   return (
     <section>
-      <h4 className="text-xs font-medium">Evidence</h4>
+      <h4 className="text-xs">Evidence</h4>
       <ul className="mt-1 space-y-2">
         {evidence.map((e, i) => {
           const where = [

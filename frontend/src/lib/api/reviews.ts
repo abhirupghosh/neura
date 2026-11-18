@@ -227,7 +227,8 @@ export function reviewInboxPath(params: ReviewInboxParams = {}): string {
   if (params.state) q.set("state", params.state);
   if (params.minScore != null) q.set("min_score", String(params.minScore));
   if (params.maxScore != null) q.set("max_score", String(params.maxScore));
-  for (const s of params.severities ?? []) q.append("severity", s);
+  // One comma-separated value: the dashboard proxy forwards a single value per key.
+  if (params.severities?.length) q.set("severity", params.severities.join(","));
   if (params.limit != null) q.set("limit", String(params.limit));
   if (params.offset != null) q.set("offset", String(params.offset));
   const qs = q.toString();

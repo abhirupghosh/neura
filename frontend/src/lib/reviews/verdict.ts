@@ -19,8 +19,8 @@ export const SEVERITIES: readonly ReviewSeverity[] = ["P0", "P1", "P2", "P3"];
 /** A score below this blocks the merge even with no open blocking finding. */
 export const READY_MIN_SCORE = 4;
 
-/** Finding statuses that still need attention (the backend's `UNRESOLVED_FINDING_STATUSES`). */
-const UNRESOLVED = new Set(["open", "disputed"]);
+import { ACTIVE_JOB_STATUSES, isUnresolvedStatus } from "@/components/pr-companion/review/review-format";
+
 const ACTIVE_RUN = new Set(["queued", "running"]);
 const FINISHED_RUN = new Set(["completed", "degraded"]);
 
@@ -46,7 +46,7 @@ export interface Verdict {
 }
 
 export function isUnresolved(finding: Pick<ReviewPanelFinding, "status">): boolean {
-  return UNRESOLVED.has(finding.status);
+  return isUnresolvedStatus(finding.status);
 }
 
 export function emptyCounts(): Record<ReviewSeverity, number> {
@@ -66,8 +66,6 @@ export function verdictInputFromInbox(item: ReviewInboxItem): VerdictInput {
   };
 }
 
-const ACTIVE_JOB = new Set(["pending", "claimed", "running"]);
-
 export function verdictInputFromPanel(panel: ReviewPanelResponse): VerdictInput {
   const counts = emptyCounts();
   let total = 0;
@@ -81,7 +79,7 @@ export function verdictInputFromPanel(panel: ReviewPanelResponse): VerdictInput 
   return {
     runStatus: panel.run?.status ?? null,
     runStatusReason: panel.run?.status_reason ?? null,
-    jobActive: panel.jobs.some((j) => j.kind === "review" && ACTIVE_JOB.has(j.status)),
+    jobActive: panel.jobs.some((j) => j.kind === "review" && ACTIVE_JOB_STATUSES.has(j.status)),
     score: panel.run?.score ?? null,
     openCounts: counts,
     openTotal: total,
@@ -134,6 +132,13 @@ export function deriveVerdict(input: VerdictInput): Verdict {
   }
   if (input.score != null && input.score < READY_MIN_SCORE) {
     return { kind: "blocked", label: "Blocked", short: "Low confidence", reason };
+  }
+  // Ready needs a finished latest review: a failed, cancelled or skipped run
+  // on the newest head says nothing about it, even if older reviews passed.
+  if (!finished) {
+    const why = input.runStatusReason || input.runStatus || "no review yet";
+    const short = input.runStatus === "failed" ? "Review failed" : "Not reviewed";
+    return { kind: "unreviewed", label: short, short, reason: reason ? `${why} · ${reason}` : why };
   }
   return { kind: "ready", label: "Ready to merge", short: "Ready to merge", reason };
 }

@@ -605,7 +605,12 @@ async def get_review_inbox(
 ) -> InboxResponse:
     """PRs with a review run, newest activity first, with merge-relevant counts."""
     _require_user(request)
-    severities = tuple(dict.fromkeys(s.upper() for s in severity or ()))
+    # Repeated (?severity=P0&severity=P1) or comma-separated (?severity=P0,P1).
+    severities = tuple(
+        dict.fromkeys(
+            part.strip().upper() for s in severity or () for part in s.split(",") if part.strip()
+        )
+    )
     unknown = [s for s in severities if s not in INBOX_SEVERITIES]
     if unknown:
         raise HTTPException(422, f"unknown severity: {', '.join(unknown)}")

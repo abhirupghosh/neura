@@ -535,10 +535,17 @@ def test_inbox_passes_filters_to_the_repository() -> None:
     assert tenant
 
 
+def test_inbox_accepts_comma_separated_severities() -> None:
+    repo = _FakeRepo([], [], [])
+    assert _client(repo).get(f"{_INBOX}?severity=p2,P0&severity=P2").status_code == 200
+    assert repo.calls[0][1][0].severities == ("P2", "P0")
+
+
 @pytest.mark.parametrize(
     "query",
     [
         "severity=P9",
+        "severity=P1,P7",
         "state=merged",
         "min_score=0",
         "max_score=6",

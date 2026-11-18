@@ -79,13 +79,24 @@ export function useInboxQuery() {
 export function useReviewInbox(params: ReviewInboxParams | null) {
   const skip = params == null || paramsMatchNothing(params);
   const key = skip ? null : (["review-inbox", JSON.stringify(params)] as const);
-  return useSWR<ReviewInboxResponse>(key, () => fetchReviewInbox(params ?? {}), {
+  const res = useSWR<ReviewInboxResponse>(key, () => fetchReviewInbox(params ?? {}), {
     keepPreviousData: true,
     refreshInterval: (latest) =>
       latest?.items.some((i) => i.job_active || i.run_status === "queued" || i.run_status === "running")
         ? LIVE_REFRESH_MS
         : INBOX_REFRESH_MS,
   });
+  // A filter that can match nothing (e.g. confidence>5) shows an empty list,
+  // not the previous rows `keepPreviousData` would hold.
+  if (params != null && skip) {
+    return {
+      ...res,
+      data: { items: [], total: 0, limit: params.limit ?? 50, offset: 0 } as ReviewInboxResponse,
+      error: undefined,
+      isLoading: false,
+    };
+  }
+  return res;
 }
 
 export function inboxParams(tokens: FilterToken[], state: InboxState, extra: Partial<ReviewInboxParams> = {}) {

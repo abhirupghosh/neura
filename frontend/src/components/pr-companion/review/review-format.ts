@@ -69,17 +69,30 @@ export function jobTone(status: string): Tone {
   return "muted";
 }
 
-const ACTIVE_JOB = new Set(["pending", "claimed", "running"]);
+/** Job statuses that mean work is still in flight. */
+export const ACTIVE_JOB_STATUSES: ReadonlySet<string> = new Set(["pending", "claimed", "running"]);
+
+/** Finding statuses that still need attention (the backend's `UNRESOLVED_FINDING_STATUSES`). */
+const UNRESOLVED_STATUSES: ReadonlySet<string> = new Set(["open", "disputed"]);
+
+export function isUnresolvedStatus(status: string): boolean {
+  return UNRESOLVED_STATUSES.has(status);
+}
 
 export function hasActiveWork(
   jobs: ReviewPanelJob[],
   runStatus: string | null | undefined
 ): boolean {
-  return jobs.some((j) => ACTIVE_JOB.has(j.status)) || runStatus === "queued" || runStatus === "running";
+  return jobs.some((j) => ACTIVE_JOB_STATUSES.has(j.status)) || runStatus === "queued" || runStatus === "running";
 }
 
 export function countOpen(findings: ReviewPanelFinding[]): number {
-  return findings.filter((f) => f.status === "open" || f.status === "disputed").length;
+  return findings.filter((f) => isUnresolvedStatus(f.status)).length;
+}
+
+/** Chip classes for a finding severity (P0/P1 danger, P2 warning, else muted). */
+export function severityChipClass(severity: string): string {
+  return TONE_CLASS[severityTone(severity)];
 }
 
 export function shortSha(sha: string | null | undefined): string {

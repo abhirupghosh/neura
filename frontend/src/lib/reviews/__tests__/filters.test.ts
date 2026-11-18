@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 
+import { reviewInboxPath } from "@/lib/api/reviews";
+
 import {
   addToken,
   filterSuggestions,
@@ -115,6 +117,15 @@ describe("filterSuggestions", () => {
     expect(filterSuggestions("repo:b", known).map((s) => s.insert)).toEqual(["repo:o/b"]);
     expect(filterSuggestions("state:", known).every((s) => s.complete)).toBe(true);
     expect(filterSuggestions("confidence>", known).map((s) => s.insert)).toContain("confidence>3");
+  });
+});
+
+describe("reviewInboxPath", () => {
+  it("sends several severities as one comma-separated value", () => {
+    expect(reviewInboxPath({ state: "open", severities: ["P0", "P1"], minScore: 4 })).toBe(
+      "/api/proxy/reviews/inbox?state=open&min_score=4&severity=P0%2CP1"
+    );
+    expect(reviewInboxPath()).toBe("/api/proxy/reviews/inbox");
   });
 });
 

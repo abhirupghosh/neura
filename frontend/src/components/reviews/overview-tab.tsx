@@ -59,7 +59,7 @@ export function OverviewTab({
       />
       {panel.run?.summary_md ? (
         <section aria-labelledby="review-summary-heading">
-          <h2 id="review-summary-heading" className="text-sm font-medium">
+          <h2 id="review-summary-heading" className="text-sm">
             Review summary
           </h2>
           <div className="mt-2 rounded-lg border p-4">
@@ -224,7 +224,7 @@ function IssuesPanel({
   const selected = list.find((f) => f.id === selectedId) ?? list[0] ?? null;
   return (
     <section aria-labelledby="review-issues-heading">
-      <h2 id="review-issues-heading" className="text-sm font-medium">
+      <h2 id="review-issues-heading" className="text-sm">
         Issues
       </h2>
       <div className="mt-2 overflow-hidden rounded-lg border">
