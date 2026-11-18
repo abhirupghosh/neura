@@ -44,6 +44,13 @@ metadata_quality:
 changelog:
 - date: '2026-11-18'
   author: claude-code
+  change_type: updated
+  summary: Documented OUTBOUND_DRY_RUN simulated responses for PR actions.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-11-18'
+  author: claude-code
   change_type: created
   summary: Authored with the GitHub user-action API and migration 097.
   content_changed: true
@@ -112,6 +119,17 @@ dedicated `PROXY_IDENTITY_SIGNING_KEY`).
 A personal Neura API token can read the status and disconnect, but cannot act on
 GitHub as its owner. Thread routes check that the thread belongs to the PR in the
 path before writing.
+
+## Dry run (`OUTBOUND_DRY_RUN`)
+
+When `OUTBOUND_DRY_RUN` is true (preview environments), every PR action route
+answers with a simulated success and `dry_run: true`, and **nothing reaches GitHub**:
+no token refresh, no read, no write. The connection is still checked from the database
+(409 `github_not_connected` / `github_reconnect_required` as usual), request bodies are
+still validated, and the action is audited (`outcome: ok`, `detail.dry_run: true`) and
+logged as `outbound.dry_run` with metadata only. Checks that need GitHub (head SHA
+match, thread belongs to the PR, mergeability) are not performed. Every real response
+carries `dry_run: false`. Connect and disconnect are not affected.
 
 ## Errors
 

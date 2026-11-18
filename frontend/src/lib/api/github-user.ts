@@ -7,6 +7,10 @@
  * reviews. The token never reaches the browser: the backend only returns the
  * connection status and GitHub ids/URLs.
  *
+ * Dry run: when the backend runs with `OUTBOUND_DRY_RUN` (preview
+ * environments), every PR action returns a simulated success with
+ * `dry_run: true` and nothing reaches GitHub. Show that to the user.
+ *
  * Errors: a non-2xx response throws {@link GitHubUserActionError} with the
  * backend's stable `code` (for example `github_not_connected`,
  * `github_reconnect_required`, `head_sha_mismatch`, `github_forbidden`).
@@ -56,6 +60,8 @@ export interface MergeResult {
   merged: boolean;
   sha: string | null;
   message: string | null;
+  /** True when the backend ran with OUTBOUND_DRY_RUN: nothing was sent to GitHub. */
+  dry_run: boolean;
 }
 
 export interface ReviewResult {
@@ -63,30 +69,42 @@ export interface ReviewResult {
   state: string | null;
   commit_id: string | null;
   html_url: string | null;
+  /** True when the backend ran with OUTBOUND_DRY_RUN: nothing was sent to GitHub. */
+  dry_run: boolean;
 }
 
 export interface CommentResult {
   comment_id: number | null;
   node_id: string | null;
   html_url: string | null;
+  /** True when the backend ran with OUTBOUND_DRY_RUN: nothing was sent to GitHub. */
+  dry_run: boolean;
 }
 
 export interface ThreadResult {
   thread_id: string;
   is_resolved: boolean;
+  /** True when the backend ran with OUTBOUND_DRY_RUN: nothing was sent to GitHub. */
+  dry_run: boolean;
 }
 
 export interface ReviewersResult {
   requested_reviewers: string[];
   requested_teams: string[];
+  /** True when the backend ran with OUTBOUND_DRY_RUN: nothing was sent to GitHub. */
+  dry_run: boolean;
 }
 
 export interface DraftResult {
   is_draft: boolean;
+  /** True when the backend ran with OUTBOUND_DRY_RUN: nothing was sent to GitHub. */
+  dry_run: boolean;
 }
 
 export interface PullStateResult {
   state: string;
+  /** True when the backend ran with OUTBOUND_DRY_RUN: nothing was sent to GitHub. */
+  dry_run: boolean;
 }
 
 /** Stable error codes the backend returns in `detail.code`. */

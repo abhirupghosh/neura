@@ -194,6 +194,7 @@ class MergeResponse(BaseModel):
     merged: bool
     sha: str | None = None
     message: str | None = None
+    dry_run: bool = False  # True: OUTBOUND_DRY_RUN, nothing was sent to GitHub
 
 
 class ReviewResponse(BaseModel):
@@ -201,30 +202,36 @@ class ReviewResponse(BaseModel):
     state: str | None = None
     commit_id: str | None = None
     html_url: str | None = None
+    dry_run: bool = False  # True: OUTBOUND_DRY_RUN, nothing was sent to GitHub
 
 
 class CommentResponse(BaseModel):
     comment_id: int | None = None
     node_id: str | None = None
     html_url: str | None = None
+    dry_run: bool = False  # True: OUTBOUND_DRY_RUN, nothing was sent to GitHub
 
 
 class ThreadResponse(BaseModel):
     thread_id: str
     is_resolved: bool
+    dry_run: bool = False  # True: OUTBOUND_DRY_RUN, nothing was sent to GitHub
 
 
 class ReviewersResponse(BaseModel):
     requested_reviewers: list[str]
     requested_teams: list[str]
+    dry_run: bool = False  # True: OUTBOUND_DRY_RUN, nothing was sent to GitHub
 
 
 class DraftResponse(BaseModel):
     is_draft: bool
+    dry_run: bool = False  # True: OUTBOUND_DRY_RUN, nothing was sent to GitHub
 
 
 class StateResponse(BaseModel):
     state: str
+    dry_run: bool = False  # True: OUTBOUND_DRY_RUN, nothing was sent to GitHub
 
 
 # ---------------------------------------------------------------------------
@@ -664,6 +671,7 @@ Number = Annotated[int, Path(ge=1, le=10_000_000)]
 ThreadId = Annotated[str, Path(pattern=_NODE_ID_RE.pattern)]
 
 ActionFn = Callable[[GitHubUserClient], Awaitable[tuple[BaseModel, dict[str, Any]]]]
+SimulateFn = Callable[[], BaseModel]
 
 
 def _check_names(owner: str, repo: str) -> None:
@@ -700,8 +708,15 @@ async def _run_action(
     target: str | None,
     base_detail: dict[str, Any],
     fn: ActionFn,
+    simulate: SimulateFn,
 ) -> BaseModel:
-    """Load the user's token, run ``fn`` as them, audit the outcome, map errors."""
+    """Load the user's token, run ``fn`` as them, audit the outcome, map errors.
+
+    Under ``OUTBOUND_DRY_RUN`` (preview environments) nothing reaches GitHub, not
+    even a token refresh: the connection is checked from the database, the action
+    is audited and logged (metadata only), and ``simulate()`` is returned with
+    ``dry_run: true``.
+    """
     require_verified_identity(request)
     _check_names(owner, repo)
     user_id = _user_attr(user, "id")
@@ -722,6 +737,30 @@ async def _run_action(
             status_code=status_code,
             detail={**base_detail, **extra},
         )
+
+    if get_settings().OUTBOUND_DRY_RUN:
+        status = await service.status(user_id)
+        if status.state != "active":
+            code = (
+                "github_not_connected"
+                if status.state == "not_connected"
+                else "github_reconnect_required"
+            )
+            message = NOT_CONNECTED_MESSAGE if code == "github_not_connected" else RECONNECT_MESSAGE
+            await audit("rejected", 409, code=code, dry_run=True)
+            raise _error(409, code, message)
+        login = status.github_login
+        response = simulate()
+        await audit("ok", 200, dry_run=True)
+        logger.info(
+            "outbound.dry_run",
+            suppressed="github_user_action",
+            action=action,
+            repo=full_repo,
+            pr_number=number,
+            user_id=user_id,
+        )
+        return response
 
     force_refresh = False
     for attempt in range(2):
@@ -865,6 +904,9 @@ async def merge_pr(
             "expected_head_sha": payload.expected_head_sha,
         },
         fn=fn,
+        simulate=lambda: MergeResponse(
+            merged=True, message="Dry run: not merged on GitHub", dry_run=True
+        ),
     )
 
 
@@ -916,6 +958,9 @@ async def approve_pr(
             "body_chars": len(payload.body or ""),
         },
         fn=fn,
+        simulate=lambda: ReviewResponse(
+            state="APPROVED", commit_id=payload.expected_head_sha, dry_run=True
+        ),
     )
 
 
@@ -957,6 +1002,9 @@ async def request_changes(
             "body_chars": len(payload.body),
         },
         fn=fn,
+        simulate=lambda: ReviewResponse(
+            state="CHANGES_REQUESTED", commit_id=payload.expected_head_sha, dry_run=True
+        ),
     )
 
 
@@ -992,6 +1040,7 @@ async def comment_on_pr(
         target=None,
         base_detail={"body_chars": len(payload.body)},
         fn=fn,
+        simulate=lambda: CommentResponse(dry_run=True),
     )
 
 
@@ -1031,6 +1080,7 @@ async def reply_to_thread(
         target=thread_id,
         base_detail={"body_chars": len(payload.body)},
         fn=fn,
+        simulate=lambda: CommentResponse(dry_run=True),
     )
 
 
@@ -1061,6 +1111,7 @@ async def _set_thread(
         target=thread_id,
         base_detail={},
         fn=fn,
+        simulate=lambda: ThreadResponse(thread_id=thread_id, is_resolved=resolved, dry_run=True),
     )
 
 
@@ -1125,6 +1176,11 @@ async def request_reviewers(
         target=None,
         base_detail={"reviewers": payload.reviewers, "team_reviewers": payload.team_reviewers},
         fn=fn,
+        simulate=lambda: ReviewersResponse(
+            requested_reviewers=payload.reviewers,
+            requested_teams=payload.team_reviewers,
+            dry_run=True,
+        ),
     )
 
 
@@ -1151,6 +1207,7 @@ async def _set_draft(
         target=None,
         base_detail={},
         fn=fn,
+        simulate=lambda: DraftResponse(is_draft=draft, dry_run=True),
     )
 
 
@@ -1190,6 +1247,7 @@ async def _set_state(
         target=None,
         base_detail={},
         fn=fn,
+        simulate=lambda: StateResponse(state=state, dry_run=True),
     )
 
 

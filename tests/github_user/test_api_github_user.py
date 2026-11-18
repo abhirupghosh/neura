@@ -480,7 +480,7 @@ async def test_merge_success_pins_sha_and_audits(repo, audit) -> None:
             json={"merge_method": "rebase", "expected_head_sha": HEAD.upper()},
         )
     assert response.status_code == 200
-    assert response.json() == {"merged": True, "sha": "c" * 40, "message": "ok"}
+    assert response.json() == {"merged": True, "sha": "c" * 40, "message": "ok", "dry_run": False}
     sent = json.loads(merge.calls.last.request.content)
     assert sent == {"merge_method": "rebase", "sha": HEAD}
     assert merge.calls.last.request.headers["Authorization"] == f"Bearer {ACCESS}"
@@ -588,7 +588,12 @@ async def test_comment_success(repo, audit) -> None:
     )
     with _client(repo, audit) as client:
         response = client.post(f"{PR}/comments", json={"body": "LGTM"})
-    assert response.json() == {"comment_id": 5, "node_id": "IC_5", "html_url": "u"}
+    assert response.json() == {
+        "comment_id": 5,
+        "node_id": "IC_5",
+        "html_url": "u",
+        "dry_run": False,
+    }
 
 
 def _thread_node(number: int = 7, repo_name: str = "abhirupghosh/neura") -> dict:
@@ -660,8 +665,8 @@ async def test_resolve_and_unresolve(repo, audit) -> None:
     with _client(repo, audit) as client:
         resolved = client.post(f"{PR}/threads/PRRT_1/resolve")
         unresolved = client.post(f"{PR}/threads/PRRT_1/unresolve")
-    assert resolved.json() == {"thread_id": "PRRT_1", "is_resolved": True}
-    assert unresolved.json() == {"thread_id": "PRRT_1", "is_resolved": False}
+    assert resolved.json() == {"thread_id": "PRRT_1", "is_resolved": True, "dry_run": False}
+    assert unresolved.json() == {"thread_id": "PRRT_1", "is_resolved": False, "dry_run": False}
     assert [r["action"] for r in audit.rows[-2:]] == ["resolve_thread", "unresolve_thread"]
 
 
@@ -685,7 +690,11 @@ async def test_request_reviewers(repo, audit) -> None:
         )
     assert none.status_code == 422
     assert bad.status_code == 422
-    assert ok.json() == {"requested_reviewers": ["alice"], "requested_teams": ["core"]}
+    assert ok.json() == {
+        "requested_reviewers": ["alice"],
+        "requested_teams": ["core"],
+        "dry_run": False,
+    }
     assert json.loads(route.calls.last.request.content) == {
         "reviewers": ["alice"],
         "team_reviewers": ["core"],
@@ -708,8 +717,8 @@ async def test_draft_and_ready_for_review(repo, audit) -> None:
     with _client(repo, audit) as client:
         draft = client.post(f"{PR}/draft")
         ready = client.post(f"{PR}/ready-for-review")
-    assert draft.json() == {"is_draft": True}
-    assert ready.json() == {"is_draft": False}
+    assert draft.json() == {"is_draft": True, "dry_run": False}
+    assert ready.json() == {"is_draft": False, "dry_run": False}
     assert json.loads(gql.calls[0].request.content)["variables"] == {"id": "PR_node7"}
 
 
@@ -723,8 +732,8 @@ async def test_close_and_reopen(repo, audit) -> None:
     with _client(repo, audit) as client:
         closed = client.post(f"{PR}/close")
         reopened = client.post(f"{PR}/reopen")
-    assert closed.json() == {"state": "closed"}
-    assert reopened.json() == {"state": "open"}
+    assert closed.json() == {"state": "closed", "dry_run": False}
+    assert reopened.json() == {"state": "open", "dry_run": False}
     assert [json.loads(c.request.content) for c in route.calls] == [
         {"state": "closed"},
         {"state": "open"},
@@ -976,3 +985,110 @@ async def test_transient_refresh_failure_is_502_and_keeps_connection(repo, audit
     assert response.json()["detail"]["code"] == "github_unavailable"
     assert repo.rows["user-1"]["status"] == "active"
     assert audit.rows[-1]["outcome"] == "rejected"
+
+
+# ---------------------------------------------------------------------------
+# OUTBOUND_DRY_RUN: act-as-user actions never reach GitHub
+# ---------------------------------------------------------------------------
+
+_DRY_RUN_ACTIONS = [
+    (
+        "merge",
+        "merge",
+        {"merge_method": "squash", "expected_head_sha": HEAD},
+        {"merged": True, "dry_run": True},
+    ),
+    ("approve", "approve", {"expected_head_sha": HEAD}, {"state": "APPROVED", "commit_id": HEAD}),
+    ("request-changes", "request_changes", {"body": "fix"}, {"state": "CHANGES_REQUESTED"}),
+    ("comments", "comment", {"body": "hi"}, {"comment_id": None}),
+    ("threads/PRRT_1/replies", "reply", {"body": "ok"}, {"comment_id": None}),
+    (
+        "threads/PRRT_1/resolve",
+        "resolve_thread",
+        None,
+        {"thread_id": "PRRT_1", "is_resolved": True},
+    ),
+    ("threads/PRRT_1/unresolve", "unresolve_thread", None, {"is_resolved": False}),
+    (
+        "reviewers",
+        "request_reviewers",
+        {"reviewers": ["alice"], "team_reviewers": ["core"]},
+        {"requested_reviewers": ["alice"], "requested_teams": ["core"]},
+    ),
+    ("draft", "convert_to_draft", None, {"is_draft": True}),
+    ("ready-for-review", "ready_for_review", None, {"is_draft": False}),
+    ("close", "close", None, {"state": "closed"}),
+    ("reopen", "reopen", None, {"state": "open"}),
+]
+
+
+@pytest.fixture
+def dry_run(monkeypatch: pytest.MonkeyPatch):
+    from neura.config import get_settings
+
+    monkeypatch.setenv("OUTBOUND_DRY_RUN", "true")
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
+@pytest.mark.parametrize(("path", "action", "body", "expected"), _DRY_RUN_ACTIONS)
+async def test_dry_run_simulates_every_action_without_github(
+    repo, audit, dry_run, path, action, body, expected
+) -> None:
+    # Expired token on purpose: a dry run must not even refresh it.
+    await _connect(repo, access_in=timedelta(minutes=-5))
+    before = dict(repo.rows["user-1"])
+    # respx with no routes: any outbound HTTP request fails the test.
+    with (
+        respx.mock(assert_all_mocked=True) as mock,
+        structlog.testing.capture_logs() as logs,
+        _client(repo, audit) as client,
+    ):
+        response = client.post(f"{PR}/{path}", json=body) if body else client.post(f"{PR}/{path}")
+        assert mock.calls.call_count == 0
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data["dry_run"] is True
+    for key, value in expected.items():
+        assert data[key] == value
+    assert repo.rows["user-1"] == before  # no refresh write-back
+    row = audit.rows[-1]
+    assert (row["action"], row["outcome"], row["detail"]["dry_run"]) == (action, "ok", True)
+    assert row["github_login"] == "octocat"
+    events = [e for e in logs if e.get("event") == "outbound.dry_run"]
+    assert events and events[-1]["action"] == action
+    _assert_no_secrets(response.text, repr(logs), json.dumps(audit.rows, default=str))
+
+
+async def test_dry_run_still_requires_a_connection(repo, audit, dry_run) -> None:
+    with respx.mock(assert_all_mocked=True), _client(repo, audit) as client:
+        response = client.post(f"{PR}/comments", json={"body": "hi"})
+    assert response.status_code == 409
+    assert response.json()["detail"]["code"] == "github_not_connected"
+    assert audit.rows[-1]["detail"] == {
+        "body_chars": 2,
+        "code": "github_not_connected",
+        "dry_run": True,
+    }
+
+
+async def test_dry_run_reports_reconnect_required(repo, audit, dry_run) -> None:
+    await _connect(repo)
+    await repo.mark_reconnect_required("user-1", "refresh_rejected")
+    with respx.mock(assert_all_mocked=True), _client(repo, audit) as client:
+        response = client.post(f"{PR}/close")
+    assert response.status_code == 409
+    assert response.json()["detail"]["code"] == "github_reconnect_required"
+
+
+@respx.mock
+async def test_live_responses_are_not_flagged_dry_run(repo, audit) -> None:
+    await _connect(repo)
+    respx.post(f"{API}/repos/abhirupghosh/neura/issues/7/comments").mock(
+        return_value=httpx.Response(201, json={"id": 1})
+    )
+    with _client(repo, audit) as client:
+        response = client.post(f"{PR}/comments", json={"body": "hi"})
+    assert response.json()["dry_run"] is False
+    assert "dry_run" not in audit.rows[-1]["detail"]

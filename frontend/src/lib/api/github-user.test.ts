@@ -130,6 +130,15 @@ describe("PR actions", () => {
     expect(lastCall()).toEqual({ url, method: "POST", body });
   });
 
+  it("passes the dry-run flag through", async () => {
+    respond(200, { merged: true, sha: null, message: "Dry run: not merged on GitHub", dry_run: true });
+    const result = await mergePullRequest(ref, {
+      merge_method: "merge",
+      expected_head_sha: "a".repeat(40),
+    });
+    expect(result.dry_run).toBe(true);
+  });
+
   it("turns a structured 409 into a typed error", async () => {
     respond(409, {
       detail: {
