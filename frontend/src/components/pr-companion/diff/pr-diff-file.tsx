@@ -361,7 +361,7 @@ function PrDiffFileImpl({
             <span className="text-surface-error-foreground">-{file.deletions}</span>
           </span>
           {file.blob_url ? (
-            <Button asChild variant="ghost" size="xs">
+            <Button asChild nativeButton={false} variant="ghost" size="xs">
               <a href={file.blob_url} target="_blank" rel="noreferrer">
                 GitHub
                 <ExternalLink className="size-3" aria-hidden />
