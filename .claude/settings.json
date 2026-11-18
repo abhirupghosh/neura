@@ -90,9 +90,7 @@
       "WebFetch(*)",
       "WebSearch(*)",
       "Task(*)",
-      "mcp__greptile__*",
       "mcp__claude_ai_Sentry__*",
-      "mcp__plugin_greptile_greptile__*",
       "Bash(npx gitnexus*)",
       "Bash(gitnexus *)",
       "mcp__gitnexus__*"

@@ -68,7 +68,8 @@ class TestMCPConfig:
 
     def test_existing_servers_preserved(self, mcp_config: dict) -> None:
         servers = mcp_config["mcpServers"]
-        assert "greptile" in servers, "Greptile MCP server missing after GitNexus addition"
+        assert "neura-agent-workbench" in servers, "agent-workbench MCP server missing"
+        assert "greptile" not in servers, "Greptile MCP server must stay removed"
 
 
 class TestClaudeSettings:
@@ -93,7 +94,8 @@ class TestClaudeSettings:
     def test_existing_permissions_preserved(self, settings: dict) -> None:
         allow = settings["permissions"]["allow"]
         assert "Bash(git *)" in allow, "Git permission missing"
-        assert "mcp__greptile__*" in allow, "Greptile MCP permission missing"
+        greptile = [entry for entry in allow if "greptile" in entry]
+        assert not greptile, "Greptile MCP permissions must stay removed"
 
     def test_reindex_hook_in_post_tool_use(self, settings: dict) -> None:
         post_hooks = settings["hooks"]["PostToolUse"]
