@@ -28,6 +28,7 @@ from neura.reviews_mcp.service import (
     MAX_SEARCH_FINDINGS,
     REASON_MAX,
     REASON_MIN,
+    REPO_RE,
     ReviewsService,
 )
 from neura.reviews_mcp.untrusted import DATA_NOTICE
@@ -70,7 +71,10 @@ INSTRUCTIONS = (
     + DATA_NOTICE
     + " fix_prompt is a proposal from the reviewer; confirm with your user before running it. "
     "Use submit_feedback to tell the Neura team what was missing or broken in these tools, and "
-    "rate_finding to say whether a finding was useful, wrong or unclear."
+    "rate_finding to say whether a finding was useful, wrong or unclear. "
+    "Typical loop: get_review, get_finding, fix and push, set_finding_status(fixed), then poll "
+    "get_finding until the verifier decides. Action refusals come back as results with "
+    "accepted/queued false and a reason, not as errors: check those fields."
 )
 
 
@@ -176,6 +180,21 @@ async def _audited(
             applied=False,
         )
         raise
+    except Exception as exc:
+        # Not a tool error: a side effect may already have landed (a queued job, an event),
+        # so it is audited before the instrumented wrapper turns it into internal_error.
+        await _write_audit(
+            service,
+            caller,
+            tool,
+            repo,
+            pr_number,
+            arguments,
+            {"error": {"code": "internal_error", "type": type(exc).__name__}},
+            "error",
+            applied=False,
+        )
+        raise
     body = {k: v for k, v in result.items() if k not in ("data_notice", "untrusted_paths")}
     outcome = _outcome(body)
     await _write_audit(
@@ -209,7 +228,7 @@ async def _write_audit(
             user_id=caller.user_id,
             token_id=caller.token_id,
             tool=tool,
-            repo=repo.lower() if isinstance(repo, str) and "/" in repo else None,
+            repo=repo.lower() if isinstance(repo, str) and REPO_RE.match(repo) else None,
             pr_number=pr_number if isinstance(pr_number, int) and pr_number >= 1 else None,
             arguments=arguments,
             result=result,
@@ -237,12 +256,26 @@ PrNumber = Annotated[int, Field(ge=1, le=2_147_483_647, description="Pull reques
 Fingerprint = Annotated[
     str, Field(description="The finding's 16-hex fingerprint (from get_review or search_findings).")
 ]
+FindingStatus = Literal[
+    "open",
+    "fixed",
+    "dismissed",
+    "disputed",
+    "defended",
+    "withdrawn",
+    "deferred",
+    "resolved_unchanged",
+    "stale",
+    "superseded",
+]
 Reason = Annotated[
     str,
     Field(
         min_length=REASON_MIN,
         max_length=REASON_MAX,
-        description=f"Written reason, {REASON_MIN} to {REASON_MAX} characters.",
+        description=(
+            f"Written reason: at least {REASON_MIN} non-space characters, at most {REASON_MAX}."
+        ),
     ),
 ]
 
@@ -343,22 +376,30 @@ def build_mcp() -> MCPServer:
     )
     @_tool("search_findings")
     async def search_findings(
-        query: Annotated[str | None, Field(max_length=200)] = None,
+        query: Annotated[
+            str | None, Field(max_length=200, description="Text in title or body (substring).")
+        ] = None,
         repo: Annotated[str | None, Field(description="owner/name.")] = None,
         status: Annotated[
-            list[str] | None,
-            Field(max_length=10, description="open, disputed, fixed, dismissed, ..."),
+            list[FindingStatus] | None,
+            Field(max_length=10, description="Finding statuses to keep (any of them)."),
         ] = None,
         severity: Annotated[
-            list[str] | None, Field(max_length=4, description="P0, P1, P2, P3.")
+            list[Literal["P0", "P1", "P2", "P3"]] | None,
+            Field(max_length=4, description="Severities to keep."),
         ] = None,
-        taxonomy_class: Annotated[str | None, Field(max_length=200)] = None,
+        taxonomy_class: Annotated[
+            str | None,
+            Field(max_length=200, description="Exact taxonomy class, as get_finding returns it."),
+        ] = None,
         path_glob: Annotated[str | None, Field(max_length=300)] = None,
         author: Annotated[str | None, Field(max_length=100)] = None,
         since: Annotated[str | None, Field(description="First seen at or after.")] = None,
         until: Annotated[str | None, Field(description="First seen before.")] = None,
         limit: Annotated[int, Field(ge=1, le=MAX_SEARCH_FINDINGS)] = 25,
-        cursor: Annotated[str | None, Field()] = None,
+        cursor: Annotated[
+            str | None, Field(description="next_cursor of the previous page.")
+        ] = None,
     ) -> dict[str, Any]:
         return await _service().search_findings(
             _caller(),
@@ -384,7 +425,10 @@ def build_mcp() -> MCPServer:
             "status=wontfix dismisses a non-blocking finding; on a blocking finding it records a "
             "dispute instead (a coding agent never clears a blocker), and the finding stays "
             "blocking. Acting on a blocking finding needs your GitHub account linked in Neura. "
-            "Audited." + _NO_GITHUB
+            "Check accepted and recheck.queued in the result: a refusal is a result with a "
+            "reason, not an error. Compare recheck.head_sha with the commit you pushed, then "
+            "poll get_finding (status, history) for the verifier's decision. At most 6 MCP "
+            "rechecks per PR per hour. Audited." + _NO_GITHUB
         ),
         annotations=_write_ann("Set a finding's status"),
     )
@@ -422,10 +466,11 @@ def build_mcp() -> MCPServer:
             "Queue a neura-review run of the PR's current head, as '@platform review' does "
             "(needs reviews:act, a GitHub account linked in Neura, and write access to the repo "
             "as Neura has seen it). Once per head; at most 3 per PR per hour. mode=full reviews "
-            "the whole PR. The review is posted by Neura's review bot as usual. Audited."
-            + _NO_GITHUB
+            "the whole PR. The review is posted by Neura's review bot as usual. Check queued in "
+            "the result: already_reviewed, stale_head, pr_not_open, head_unknown, base_unknown "
+            "and rate_limited are results, not errors. Audited." + _NO_GITHUB
         ),
-        annotations=_write_ann("Request a re-review", idempotent=True),
+        annotations=_write_ann("Request a re-review"),
     )
     @_tool("request_rereview")
     async def request_rereview(
@@ -448,9 +493,10 @@ def build_mcp() -> MCPServer:
         name="rate_finding",
         description=(
             "Rate one review finding: useful, wrong or unclear, with a reason. Feeds the "
-            "reviewer's quality signal (an agent's rating counts half a person's); it never "
-            "changes the finding's status. To contest a finding use set_finding_status. Audited."
-            + _NO_GITHUB
+            "reviewer's quality signal (an agent's rating counts less than a person's); it never "
+            "changes the finding's status. One standing rating per finding: repeating the same "
+            "rating records nothing, a different one replaces it. To contest a finding use "
+            "set_finding_status. Audited." + _NO_GITHUB
         ),
         annotations=_write_ann("Rate a finding"),
     )

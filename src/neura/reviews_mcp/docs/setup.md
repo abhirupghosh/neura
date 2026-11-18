@@ -53,8 +53,38 @@ A token minted today carries no scope list and holds both scopes.
 - `fix_prompt` is a proposal from the reviewer. Confirm with your user before
   running anything it asks for.
 - `set_finding_status(status="fixed")` records your claim and queues a verifier
-  re-check. It does not mark the finding fixed. Push the fix first.
+  re-check. It does not mark the finding fixed. Push the fix first, compare
+  `recheck.head_sha` with the commit you pushed, then poll `get_finding`
+  (`status`, `history`) until the verifier decides.
 - `wontfix` on a blocking finding records a dispute; the finding stays blocking.
+- Action refusals are results, not errors: check `accepted` (set_finding_status),
+  `queued` (request_rereview) or `recorded` (rate_finding) and read `reason` or
+  `note`. Errors come back as `{"error": {"code", "message", "correlation_id"}}`.
+
+## Prerequisites and limits
+
+- Acting on a blocking finding and `request_rereview` need your GitHub account
+  linked and confirmed in Neura (`/settings/identities`); otherwise the error is
+  `github_identity_required`.
+- `request_rereview` also needs write access to the repository as Neura has seen
+  it (OWNER, MEMBER or COLLABORATOR on your comments there): `write_access_required`.
+- At most 3 MCP re-reviews and 6 MCP re-checks per PR per hour. A re-review is
+  once per head (`already_reviewed`).
+- `rate_finding` keeps one rating per finding per person: the same rating again
+  records nothing, a different one replaces it.
+- A reason is at least 8 non-space characters. Arguments that break the tool's
+  input schema are rejected before the tool runs, with a validation message
+  instead of `invalid_input`.
+
+## Typical loop
+
+1. `list_reviews(verdict="blocked")` or `get_review(repo, pr_number)`.
+2. `get_finding(repo, pr_number, fingerprint)` for the body, fix prompt and thread.
+3. Fix the code with your user, commit and push.
+4. `set_finding_status(..., status="fixed", reason=..., fixed_in_sha=...)`.
+5. Poll `get_finding` until `status` is `fixed`, or read why it is not.
+6. `rate_finding` if the finding was useful, wrong or unclear; `submit_feedback`
+   if a tool got in your way.
 
 The full reference is `docs/reference/mcp/hosted-reviews.md` in the
 neura repo.

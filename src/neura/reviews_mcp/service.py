@@ -204,7 +204,7 @@ class ReviewsService:
             break
         if next_offset is not None and next_offset >= total:
             next_offset = None
-        fields = ("title", "head_branch", "base_branch")
+        fields = ("title", "head_branch", "base_branch", "run_status_reason")
         return envelope(
             _jsonify(
                 {
@@ -451,7 +451,11 @@ class ReviewsService:
             s for s in severities if s not in SEVERITIES
         ]
         if bad:
-            raise _err("invalid_input", f"unknown status or severity: {', '.join(bad)}")
+            raise _err(
+                "invalid_input",
+                f"unknown status or severity: {', '.join(bad)}. Statuses: "
+                f"{', '.join(FINDING_STATUSES)}. Severities: {', '.join(SEVERITIES)}.",
+            )
         limit = max(1, min(int(limit), MAX_SEARCH_FINDINGS))
         offset = decode_cursor(cursor)
         search = FindingSearch(
@@ -578,15 +582,34 @@ class ReviewsService:
     async def _wontfix(
         self, caller: ReviewsCaller, row: dict[str, Any], actor: Any, reason: str
     ) -> dict[str, Any]:
+        from dataclasses import replace
+
         from neura_review.feedback.events import Channel, DismissRequested
 
-        from neura.reviews.status_bridge import StatusChange, bridge
+        from neura.reviews.status_bridge import bridge
 
         event = DismissRequested(
             actor=actor, reason=reason, channel=Channel.COMPANION_UI, finding_valid=True
         )
-        change = bridge(row, event)
-        if not change.accepted or not change.changed:
+        extra = {
+            "via": "review_mcp",
+            "channel": "companion_ui",
+            "user_id": caller.user_id,
+            "token_id": caller.token_id,
+        }
+
+        def decide(locked: dict[str, Any]) -> Any:
+            # Bridged on the row under its lock: a run that made the finding blocking since
+            # it was read cannot be dismissed by an agent (D12).
+            change = bridge(locked, event)
+            return replace(change, payload={**change.payload, **extra})
+
+        change = await self.status_store.apply_locked(
+            str(row["id"]), decide, tenant_id=self.tenant_id
+        )
+        if change is None:
+            raise _err("not_found", "The finding no longer exists.")
+        if not change.accepted:
             return envelope(
                 {
                     "accepted": False,
@@ -597,26 +620,12 @@ class ReviewsService:
                 },
                 [],
             )
-        change = StatusChange(
-            **{
-                **change.__dict__,
-                "payload": {
-                    **change.payload,
-                    "via": "review_mcp",
-                    "channel": "companion_ui",
-                    "user_id": caller.user_id,
-                    "token_id": caller.token_id,
-                },
-            }
-        )
-        written = await self.status_store.apply_change(change, tenant_id=self.tenant_id)
-        if not written:
-            raise MCPToolError(
-                category="client",
-                code="conflict",
-                message="The finding's status changed while this call ran. Read it and retry.",
+        if not change.changed:
+            note = (
+                f"The finding is already {change.to_status}; nothing changed. A coding agent "
+                "cannot clear a blocking finding (D12)."
             )
-        if change.to_status == "disputed":
+        elif change.to_status == "disputed":
             note = (
                 "A coding agent cannot clear a blocking finding (D12). Recorded as a dispute; "
                 "the finding stays blocking until a verified fix or a maintainer's decision."
@@ -795,7 +804,7 @@ class ReviewsService:
             repo=repo_l,
             pr_number=pr_number,
             since=self.now() - timedelta(hours=1),
-            result_flag="queued",
+            result_flag="created",
             tenant_id=self.tenant_id,
         )
         if recent >= REREVIEWS_PER_PR_HOUR:
@@ -847,6 +856,7 @@ class ReviewsService:
         return envelope(
             {
                 "queued": True,
+                "created": bool(job.created),
                 "job_id": str(job.job.get("id")),
                 "head_sha": head,
                 "mode": mode,
@@ -882,6 +892,22 @@ class ReviewsService:
             raise _err("invalid_input", "rating must be useful, wrong or unclear.")
         text = check_reason(reason)
         row = await self._finding_row(repo_l, pr_number, fp)
+        previous = await self.store.latest_rating(
+            caller.user_id, str(row["id"]), tenant_id=self.tenant_id
+        )
+        if previous == rating:
+            # One standing rating per person and finding, as one reaction per person on GitHub.
+            return envelope(
+                {
+                    "recorded": False,
+                    "feedback_id": None,
+                    "rating": rating,
+                    "signal": None,
+                    "status": str(row.get("status") or "open"),
+                    "note": f"You already rated this finding {rating}; nothing new was recorded.",
+                },
+                [],
+            )
         login = await self.store.github_login(caller.user_id)
         actor = self._actor(caller, login, is_pr_author=False, write=False)
         content = RATING_REACTIONS[rating]
@@ -922,6 +948,8 @@ class ReviewsService:
                 "polarity": signal.polarity,
                 "weight": signal.weight,
                 "rating": rating,
+                "replaces": previous,
+                "replaces_content": RATING_REACTIONS.get(previous or ""),
                 "feedback_id": saved["id"],
                 "note": transition.note,
             },
@@ -940,7 +968,10 @@ class ReviewsService:
                     "weight": signal.weight,
                 },
                 "status": str(row.get("status") or "open"),
-                "note": "A rating is a weak signal for review quality; it never changes status.",
+                "note": (
+                    "A rating is a weak signal for review quality; it never changes status. "
+                    + (f"It replaces your earlier rating ({previous})." if previous else "")
+                ).strip(),
             },
             [],
         )

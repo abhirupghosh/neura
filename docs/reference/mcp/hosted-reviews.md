@@ -1,6 +1,6 @@
 ---
 doc_id: reference.mcp.hosted-reviews
-title: Hosted MCP: Reviews
+title: 'Hosted MCP: Reviews'
 section: reference
 type: module
 doc_kind: api_reference
@@ -60,6 +60,20 @@ Cursor, or one of Neura's own agents) read neura-review results and act on
 findings **inside Neura**. It implements neura-review LIVE-CONTRACT
 amendment A6.3 (proposed), except the knowledge-base tools, which wait for
 Neura KB delivery (#491) and pack KB provenance (A6.6 item 4).
+
+**Where this server differs from A6.3 as proposed** (to be folded into the
+amendment before it is approved):
+
+- The verdict values are the Reviews UI's five (`blocked`, `ready`,
+  `reviewing`, `stale`, `unreviewed`), not A6.3's `blocked`,
+  `needs_attention`, `ready`: the owner asked for the UI's Ready rule, and one
+  rule serves both.
+- Two feedback tools, `rate_finding` and `submit_feedback`, are added under
+  `reviews:read`. They never change a finding's status; `rate_finding` adds a
+  weak signal through the existing `ReactionAdded` event.
+- Additive outputs: `search_findings` takes lists for `status` and `severity`;
+  `get_review` takes `include_threads` and returns recent `jobs`;
+  `list_reviews` rows carry more fields than A6.3 lists.
 
 **It never writes to GitHub.** No tool posts, reacts, resolves or approves, as
 the user or as the bot. A re-check or re-review an agent queues is run by the
@@ -288,10 +302,10 @@ does (a `manual` queued run plus a job with the command dedupe key). Needs a
 linked GitHub login with write access. Refused (`queued: false` with a
 `reason`) when the PR is not open, the head was already reviewed
 (`already_reviewed`), a newer head exists (`stale_head`), the head or base is
-unknown, or the PR already had 3 accepted MCP re-reviews in the last hour
+unknown, or the PR already had 3 MCP re-reviews that created a job in the last hour
 (`rate_limited`).
 
-Output: `queued`, `job_id`, `head_sha`, `mode`, `reason`, `note`.
+Output: `queued`, `created` (false when an equal job was already queued), `job_id`, `head_sha`, `mode`, `reason`, `note`.
 
 ## Feedback tools (`reviews:read`)
 
@@ -314,7 +328,9 @@ as a `feedback.events.ReactionAdded` by an `ActorKind.AGENT` actor:
 | `wrong` | `-1` (`THUMBS_DOWN`) | `not_helpful` | -1 | 0.5 |
 | `unclear` | `confused` (`CONFUSED`) | `unclear` | -1 | 0.25 |
 
-A rating never changes a finding's status (to contest one, use
+Each person keeps one standing rating per finding: the same rating again
+returns `recorded: false`, and a different one replaces the earlier one (the
+event records `replaces`). A rating never changes a finding's status (to contest one, use
 `set_finding_status(wontfix)`). It is stored in `review_mcp_feedback`
 (`kind = 'finding_rating'`, with the reason) and as a `reaction` finding event.
 The reason is Neura-only: `ReactionAdded` has no reason field.
@@ -342,8 +358,13 @@ Admins read both kinds at `GET /api/admin/review-mcp/feedback?kind=tool|finding_
 
 ## Errors
 
-Tool errors come back as `{"error": {"category", "code", "message",
-"correlation_id"}}`.
+Tool errors come back as a normal tool result holding `{"error": {"category",
+"code", "message", "correlation_id"}}`: check for an `error` key. Refusals
+of an action (`accepted: false`, `queued: false`, `recorded: false`) are
+results with a `reason` or `note`, not errors. Arguments that break a tool's
+input schema (a reason under 8 characters, an unknown `status` literal) are
+rejected by the MCP layer before the tool runs, with a validation message
+instead of `invalid_input`.
 
 | code | When |
 |---|---|
@@ -354,7 +375,7 @@ Tool errors come back as `{"error": {"category", "code", "message",
 | `github_identity_required` | an action that needs a linked GitHub login |
 | `write_access_required` | `request_rereview` without write access as Neura has seen it |
 | `conflict` | the finding's status changed during `wontfix`; read and retry |
-| `audit_failed` | the action applied but its audit row was not written; do not retry blindly |
+| `audit_failed` | the action applied (`details.applied: true`) but its audit row was not written; read the finding with `get_finding` instead of retrying |
 | `db_unavailable` | review storage is down (`retry_after_s`) |
 | `internal_error` | anything else; quote `correlation_id` |
 

@@ -211,12 +211,19 @@ class FakeJobsRepo:
 
 
 class FakeStatusStore:
-    def __init__(self) -> None:
+    def __init__(self, review: FakeReviewRepo) -> None:
+        self.review = review
         self.changes: list[Any] = []
+        self.locked_override: dict[str, Any] = {}
 
-    async def apply_change(self, change: Any, *, tenant_id: str) -> bool:
-        self.changes.append(change)
-        return True
+    async def apply_locked(self, finding_id: str, decide: Any, *, tenant_id: str) -> Any:
+        row = next((f for f in self.review.findings if f["id"] == finding_id), None)
+        if row is None:
+            return None
+        change = decide({**copy.deepcopy(row), **self.locked_override})
+        if change.accepted and (change.changed or change.event_kind):
+            self.changes.append(change)
+        return change
 
 
 class FakeStore:
@@ -229,6 +236,8 @@ class FakeStore:
         self.feedback: list[dict[str, Any]] = []
         self.searches: list[FindingSearch] = []
         self.search_rows: list[dict[str, Any]] = []
+        self.fail_audit = False
+        self.fail_event = False
 
     async def github_login(self, user_id: str) -> str | None:
         return self.login
@@ -249,10 +258,22 @@ class FakeStore:
         return self.search_rows[search.offset : search.offset + search.limit]
 
     async def append_finding_event(self, finding_id, event, payload, *, actor, tenant_id):
+        if self.fail_event:
+            raise RuntimeError("event insert failed")
         self.events.append((finding_id, event, payload, actor))
 
     async def record_audit(self, **row: Any) -> None:
+        if self.fail_audit:
+            raise RuntimeError("audit insert failed")
         self.audit.append(row)
+
+    async def latest_rating(self, user_id: str, finding_id: str, *, tenant_id: str):
+        rows = [
+            f
+            for f in self.feedback
+            if f.get("finding_id") == finding_id and f["user_id"] == user_id
+        ]
+        return rows[-1]["rating"] if rows else None
 
     async def count_audit(self, *, tool, repo, pr_number, since, result_flag, tenant_id) -> int:
         def flag(result: dict, path: str) -> Any:
@@ -281,7 +302,7 @@ def world() -> SimpleNamespace:
     review = FakeReviewRepo()
     store = FakeStore(review)
     jobs = FakeJobsRepo()
-    status = FakeStatusStore()
+    status = FakeStatusStore(review)
     reader = FakeJobsReader()
     service = ReviewsService(
         review_repo=review,
@@ -525,6 +546,7 @@ async def test_list_reviews_derives_the_ui_verdict_and_filters_by_it(tools, worl
     out = await _call(tools, world, "list_reviews")
     assert out["data_notice"] == DATA_NOTICE
     assert "$.reviews[*].title" in out["untrusted_paths"]
+    assert "$.reviews[*].run_status_reason" in out["untrusted_paths"]
     states = [r["verdict"]["state"] for r in out["reviews"]]
     assert states == ["ready", "blocked", "stale", "reviewing", "blocked"]
     assert out["reviews"][1]["verdict"]["short"] == "Issues to fix"
@@ -1103,3 +1125,211 @@ def test_search_query_binds_every_filter() -> None:
     assert "LEFT JOIN LATERAL" in sql and f"${len(args)}" in sql
     with pytest.raises(ValueError):
         FindingSearch(statuses=("closed",))
+
+
+# ------------------------------------------------------------- review fixes
+
+
+async def test_wontfix_decides_on_the_locked_row(tools, world) -> None:
+    """A run that made the finding blocking after it was read: the agent cannot dismiss it."""
+    world.status.locked_override = {"blocking": True}
+    out = await _call(
+        tools,
+        world,
+        "set_finding_status",
+        repo=REPO,
+        pr_number=7,
+        fingerprint=FP_ADVISORY,
+        status="wontfix",
+        reason="Style nit, not worth the churn",
+    )
+    assert out["status"] == "disputed"
+    [change] = world.status.changes
+    assert change.to_status == "disputed"
+
+
+async def test_wontfix_on_an_already_disputed_blocker_changes_nothing(tools, world) -> None:
+    world.review.findings[0]["status"] = "disputed"
+    out = await _call(
+        tools,
+        world,
+        "set_finding_status",
+        repo=REPO,
+        pr_number=7,
+        fingerprint=FP_BLOCK,
+        status="wontfix",
+        reason="Still not a real problem here",
+    )
+    assert out["accepted"] is True and out["status"] == "disputed"
+    assert "already disputed" in out["note"]
+    assert world.status.changes == []
+
+
+async def test_recheck_head_unknown(tools, world, monkeypatch) -> None:
+    world.review.meta = {**world.review.meta, "head_sha": None}
+
+    async def no_head(*a: Any, **k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(world.jobs, "latest_head", no_head)
+    out = await _call(
+        tools,
+        world,
+        "set_finding_status",
+        repo=REPO,
+        pr_number=7,
+        fingerprint=FP_BLOCK,
+        status="fixed",
+        reason="Fixed in the latest push",
+    )
+    assert out["recheck"]["reason"] == "head_unknown" and world.jobs.jobs == {}
+    rr = await _call(
+        tools, world, "request_rereview", repo=REPO, pr_number=7, reason="Please look again"
+    )
+    assert rr["queued"] is False and rr["reason"] == "head_unknown"
+
+
+async def test_rereview_base_unknown_and_stale_head(tools, world) -> None:
+    world.review.runs[0]["base_sha"] = None
+    out = await _call(
+        tools, world, "request_rereview", repo=REPO, pr_number=7, reason="Please look again"
+    )
+    assert out["reason"] == "base_unknown"
+    world.review.runs[0]["base_sha"] = BASE
+    world.review.queued_reason = "stale_head"
+    out = await _call(
+        tools, world, "request_rereview", repo=REPO, pr_number=7, reason="Please look again"
+    )
+    assert out["reason"] == "stale_head" and world.jobs.jobs == {}
+
+
+async def test_dedupe_race(tools, world, monkeypatch) -> None:
+    async def no_job(job: Any, *, tenant_id: str) -> Any:
+        return SimpleNamespace(job=None, created=False)
+
+    monkeypatch.setattr(world.jobs, "enqueue", no_job)
+    out = await _call(
+        tools,
+        world,
+        "set_finding_status",
+        repo=REPO,
+        pr_number=7,
+        fingerprint=FP_BLOCK,
+        status="fixed",
+        reason="Fixed in the latest push",
+    )
+    assert out["recheck"]["reason"] == "dedupe_race"
+    rr = await _call(
+        tools, world, "request_rereview", repo=REPO, pr_number=7, reason="Please look again"
+    )
+    assert rr["reason"] == "dedupe_race"
+
+
+async def test_rereview_cap_counts_only_created_jobs(tools, world) -> None:
+    for _ in range(5):
+        out = await _call(
+            tools, world, "request_rereview", repo=REPO, pr_number=7, reason="Please look again"
+        )
+        assert out["queued"] is True
+    assert [a["result"]["created"] for a in world.store.audit] == [True, False, False, False, False]
+    assert len(world.jobs.jobs) == 1
+
+
+async def test_audit_failure_after_an_applied_action(tools, world) -> None:
+    world.store.fail_audit = True
+    out = await _call(
+        tools,
+        world,
+        "set_finding_status",
+        repo=REPO,
+        pr_number=7,
+        fingerprint=FP_BLOCK,
+        status="fixed",
+        reason="Fixed in the latest push",
+    )
+    assert out["error"]["code"] == "audit_failed"
+    assert world.jobs.jobs  # the action landed
+    # A refused call whose audit fails still returns its refusal.
+    world.review.findings[0]["status"] = "fixed"
+    refused = await _call(
+        tools,
+        world,
+        "set_finding_status",
+        repo=REPO,
+        pr_number=7,
+        fingerprint=FP_BLOCK,
+        status="fixed",
+        reason="Fixed in the latest push",
+    )
+    assert refused["accepted"] is False
+
+
+async def test_unexpected_failure_is_audited(tools, world) -> None:
+    world.store.fail_event = True
+    out = await _call(
+        tools,
+        world,
+        "set_finding_status",
+        repo=REPO,
+        pr_number=7,
+        fingerprint=FP_BLOCK,
+        status="fixed",
+        reason="Fixed in the latest push",
+    )
+    assert out["error"]["code"] == "internal_error"
+    [row] = world.store.audit
+    assert row["outcome"] == "error"
+    assert row["result"]["error"] == {"code": "internal_error", "type": "RuntimeError"}
+
+
+async def test_audit_drops_a_repo_the_table_would_reject(tools, world) -> None:
+    out = await _call(
+        tools, world, "request_rereview", repo="a/b/c", pr_number=7, reason="Please look again"
+    )
+    assert out["error"]["code"] == "invalid_input"
+    assert world.store.audit[-1]["repo"] is None
+
+
+async def test_rate_finding_keeps_one_standing_rating(tools, world) -> None:
+    args = {"repo": REPO, "pr_number": 7, "fingerprint": FP_BLOCK, "reason": "Checked the code"}
+    first = await _call(tools, world, "rate_finding", rating="useful", **args)
+    again = await _call(tools, world, "rate_finding", rating="useful", **args)
+    changed = await _call(tools, world, "rate_finding", rating="wrong", **args)
+    assert first["recorded"] is True and again["recorded"] is False
+    assert changed["recorded"] is True and "replaces" in changed["note"]
+    assert [f["rating"] for f in world.store.feedback] == ["useful", "wrong"]
+    assert world.store.events[-1][2]["replaces"] == "useful"
+    assert world.store.audit[1]["outcome"] == "refused"
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"tool_name": "x", "problem": "ok then", "severity": "urgent"},
+        {"tool_name": "x", "problem": "no", "severity": "low"},
+        {"tool_name": "x", "problem": "y" * 4001, "severity": "low"},
+        {"tool_name": "x" * 101, "problem": "ok then", "severity": "low"},
+    ],
+)
+async def test_submit_feedback_rejects_bad_input(world, kwargs) -> None:
+    from neura.server.mcp_auth import MCPToolError
+
+    with pytest.raises(MCPToolError) as exc:
+        await world.service.submit_feedback(ReviewsCaller(user_id=USER, email="a@b"), **kwargs)
+    assert exc.value.code == "invalid_input"
+    assert world.store.feedback == []
+
+
+async def test_rate_finding_rejects_an_unknown_rating(world) -> None:
+    from neura.server.mcp_auth import MCPToolError
+
+    with pytest.raises(MCPToolError):
+        await world.service.rate_finding(
+            ReviewsCaller(user_id=USER, email="a@b"),
+            repo=REPO,
+            pr_number=7,
+            fingerprint=FP_BLOCK,
+            rating="bogus",
+            reason="Checked the code",
+        )
+    assert world.store.feedback == []

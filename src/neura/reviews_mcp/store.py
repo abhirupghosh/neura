@@ -327,6 +327,21 @@ class ReviewMcpStore(BaseRepository):
             )
         return {"id": str(created["id"]), "created_at": created["created_at"]}
 
+    async def latest_rating(
+        self, user_id: str, finding_id: str, *, tenant_id: str = DEFAULT_TENANT_ID
+    ) -> str | None:
+        """This user's newest rating of one finding, or None."""
+        async with self._scoped(tenant_id) as conn:
+            value = await conn.fetchval(
+                "SELECT rating FROM review_mcp_feedback WHERE tenant_id = $1 "
+                "AND kind = 'finding_rating' AND user_id = $2 AND finding_id = $3::uuid "
+                "ORDER BY created_at DESC, id DESC LIMIT 1",
+                tenant_id,
+                user_id,
+                finding_id,
+            )
+        return str(value) if value else None
+
     async def list_feedback(
         self,
         *,
