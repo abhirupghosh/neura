@@ -99,6 +99,9 @@ class AppContext:
     github_app_config_repo: Any | None = None
     github_app_installations_repo: Any | None = None
     user_github_installations_repo: Any | None = None
+    # Act on GitHub as the signed-in user (GitHub App user access tokens)
+    user_github_token_repo: Any | None = None
+    github_user_action_audit_repo: Any | None = None
 
     # Automations primitive (project 014)
     automation_repo: Any | None = None
@@ -262,6 +265,8 @@ def create_app_context(settings: Settings) -> AppContext:
     github_app_config_repo = None
     github_app_installations_repo = None
     user_github_installations_repo = None
+    user_github_token_repo = None
+    github_user_action_audit_repo = None
     automation_repo = None
     automation_run_repo = None
     telemetry_device_repo = None
@@ -374,6 +379,17 @@ def create_app_context(settings: Settings) -> AppContext:
             github_app_config_repo = GitHubAppConfigRepo(db_pool)
             github_app_installations_repo = GitHubAppInstallationsRepo(db_pool)
             user_github_installations_repo = UserGithubInstallationsRepo(db_pool)
+
+            # GitHub App user access tokens + audit log (act as the user)
+            from neura.db.repositories.github_user_action_audit_repo import (
+                GitHubUserActionAuditRepository,
+            )
+            from neura.db.repositories.user_github_token_repo import (
+                UserGitHubTokenRepository,
+            )
+
+            user_github_token_repo = UserGitHubTokenRepository(db_pool)
+            github_user_action_audit_repo = GitHubUserActionAuditRepository(db_pool)
 
             # Automations primitive (project 014) — repos wired
             # unconditionally so the route layer can present a 503 when
@@ -585,9 +601,13 @@ def create_app_context(settings: Settings) -> AppContext:
     # take precedence over env-var fallback in app_auth.load_app_credentials.
     if github_app_config_repo is not None:
         from neura.github.app_auth import set_config_repo_getter
+        from neura.github.user_auth import (
+            set_config_repo_getter as set_user_auth_config_repo_getter,
+        )
 
         _resolved_app_config_repo = github_app_config_repo
         set_config_repo_getter(lambda: _resolved_app_config_repo)
+        set_user_auth_config_repo_getter(lambda: _resolved_app_config_repo)
 
     # Wire DB-backed installations repo so webhook flows can resolve a
     # GitHubClient lazily from the event's repo owner login.
@@ -631,6 +651,8 @@ def create_app_context(settings: Settings) -> AppContext:
         github_app_config_repo=github_app_config_repo,
         github_app_installations_repo=github_app_installations_repo,
         user_github_installations_repo=user_github_installations_repo,
+        user_github_token_repo=user_github_token_repo,
+        github_user_action_audit_repo=github_user_action_audit_repo,
         automation_repo=automation_repo,
         automation_run_repo=automation_run_repo,
         telemetry_device_repo=telemetry_device_repo,

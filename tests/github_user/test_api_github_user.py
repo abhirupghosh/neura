@@ -1,0 +1,825 @@
+"""Route tests for ``/api/github-user`` (connect flow, PR actions, audit, secrecy).
+
+Harness mirrors :mod:`tests.test_api_identities`: a small FastAPI app per test,
+``api_auth_dependency`` + ``rate_limit_dependency`` overridden, a middleware that
+pins ``request.state.user``, in-memory repos on ``app.state.ctx``, Redis replaced
+by a dict, and GitHub mocked with respx. Nothing touches the network.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from urllib.parse import parse_qs, urlparse
+
+import httpx
+import pytest
+import respx
+import structlog
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from starlette.middleware.base import BaseHTTPMiddleware
+
+from neura.github import user_auth
+from neura.github.user_tokens import GitHubUserTokenService
+from neura.server import api_github_user
+from neura.server.api_auth import api_auth_dependency, rate_limit_dependency
+from neura.server.api_github_user import github_user_public_router, github_user_router
+from tests.github_user.conftest import CLIENT_ID, SHARED_TOKEN
+from tests.github_user.fakes import FakeAuditRepo, FakeRedis, FakeTokenRepo
+
+API = "https://api.github.com"
+HEAD = "a" * 40
+OTHER_HEAD = "b" * 40
+ACCESS = "ghu_route_access_token_value"
+REFRESH = "ghr_route_refresh_token_value"
+PR = "/api/github-user/prs/abhirupghosh/neura/7"
+
+
+@dataclass
+class _U:
+    id: str = "user-1"
+    email: str | None = "dev@abhirupghosh.com"
+    role: str = "member"
+    is_active: bool = True
+
+
+@pytest.fixture
+def redis(monkeypatch: pytest.MonkeyPatch) -> FakeRedis:
+    fake = FakeRedis()
+    monkeypatch.setattr(api_github_user, "_redis_setex", fake.setex)
+    monkeypatch.setattr(api_github_user, "_redis_read", fake.read)
+    return fake
+
+
+@pytest.fixture
+def repo() -> FakeTokenRepo:
+    return FakeTokenRepo()
+
+
+@pytest.fixture
+def audit() -> FakeAuditRepo:
+    return FakeAuditRepo()
+
+
+def _client(
+    repo: FakeTokenRepo | None,
+    audit: FakeAuditRepo,
+    *,
+    user: _U | None = None,
+    auth_value: str = SHARED_TOKEN,
+    unverified: bool = False,
+) -> TestClient:
+    app = FastAPI()
+    app.include_router(github_user_router)
+    app.include_router(github_user_public_router)
+    app.dependency_overrides[api_auth_dependency] = lambda: auth_value
+    app.dependency_overrides[rate_limit_dependency] = lambda: None
+    effective = user if user is not None else _U()
+
+    class UserMiddleware(BaseHTTPMiddleware):
+        async def dispatch(self, request, call_next):
+            if not request.url.path.endswith(("/launch", "/callback")):
+                request.state.user = effective
+                request.state.identity_link_unverified = unverified
+            return await call_next(request)
+
+    app.add_middleware(UserMiddleware)
+    app.state.ctx = SimpleNamespace(
+        user_github_token_repo=repo, github_user_action_audit_repo=audit
+    )
+    return TestClient(app)
+
+
+async def _connect(
+    repo: FakeTokenRepo,
+    *,
+    access_in: timedelta = timedelta(hours=8),
+    user_id: str = "user-1",
+) -> None:
+    now = datetime.now(UTC)
+    await GitHubUserTokenService(repo).store(
+        user_id=user_id,
+        client_id=CLIENT_ID,
+        identity=user_auth.GitHubUserIdentity(id=42, login="octocat"),
+        tokens=user_auth.UserTokenSet(
+            access_token=ACCESS,
+            access_token_expires_at=now + access_in,
+            refresh_token=REFRESH,
+            refresh_token_expires_at=now + timedelta(days=180),
+        ),
+    )
+
+
+def _pull(head: str = HEAD, **extra) -> httpx.Response:
+    body = {
+        "number": 7,
+        "state": "open",
+        "merged": False,
+        "node_id": "PR_node7",
+        "head": {"sha": head},
+    }
+    body.update(extra)
+    return httpx.Response(200, json=body)
+
+
+def _assert_no_secrets(*texts: str) -> None:
+    for text in texts:
+        assert ACCESS not in text
+        assert REFRESH not in text
+        assert "ghu_" not in text
+        assert "ghr_" not in text
+
+
+# ---------------------------------------------------------------------------
+# Connection status
+# ---------------------------------------------------------------------------
+
+
+def test_status_not_connected(repo, audit) -> None:
+    with _client(repo, audit) as client:
+        response = client.get("/api/github-user/connection")
+    assert response.status_code == 200
+    assert response.json()["state"] == "not_connected"
+    assert response.json()["connected"] is False
+
+
+async def test_status_connected_never_serializes_tokens(repo, audit) -> None:
+    await _connect(repo)
+    with _client(repo, audit) as client:
+        response = client.get("/api/github-user/connection")
+    body = response.json()
+    assert body["connected"] is True
+    assert body["github_login"] == "octocat"
+    _assert_no_secrets(response.text)
+    assert not any("token" in key and "expires" not in key for key in body)
+
+
+def test_status_503_without_storage(audit) -> None:
+    with _client(None, audit) as client:
+        response = client.get("/api/github-user/connection")
+    assert response.status_code == 503
+
+
+# ---------------------------------------------------------------------------
+# Connect flow
+# ---------------------------------------------------------------------------
+
+
+@respx.mock
+def test_full_connect_flow_binds_pending_connection(repo, audit, redis) -> None:
+    respx.post(user_auth.GITHUB_TOKEN_URL).mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "access_token": ACCESS,
+                "expires_in": 28800,
+                "refresh_token": REFRESH,
+                "refresh_token_expires_in": 15897600,
+            },
+        )
+    )
+    respx.get(f"{API}/user").mock(
+        return_value=httpx.Response(200, json={"login": "octocat", "id": 42})
+    )
+    with structlog.testing.capture_logs() as logs, _client(repo, audit) as client:
+        started = client.post("/api/github-user/connect")
+        assert started.status_code == 200
+        launch = urlparse(started.json()["launch_url"])
+        assert f"{launch.scheme}://{launch.netloc}" == "https://api.neura.test"
+        state = parse_qs(launch.query)["state"][0]
+        stored_state = next(iter(redis.store.values()))
+        assert "verifier" in json.loads(stored_state)
+
+        hop = client.get(f"/api/github-user/connect/launch?state={state}", follow_redirects=False)
+        assert hop.status_code == 302
+        github = urlparse(hop.headers["location"])
+        assert github.netloc == "github.com"
+        query = parse_qs(github.query)
+        verifier = json.loads(stored_state)["verifier"]
+        assert query["code_challenge"] == [user_auth.pkce_challenge(verifier)]
+        assert query["client_id"] == [CLIENT_ID]
+        cookie = hop.headers["set-cookie"]
+        assert "neura_gh_user_oauth=" in cookie
+        assert "HttpOnly" in cookie
+        assert "Secure" in cookie
+        assert "Path=/api/github-user/connect" in cookie
+
+        client.cookies.set("neura_gh_user_oauth", state)
+        callback = client.get(
+            f"/api/github-user/connect/callback?code=abc123&state={state}",
+            follow_redirects=False,
+        )
+        assert callback.status_code == 302
+        landing = callback.headers["location"]
+        assert landing.startswith("https://neura.test/settings#github_user_pending=")
+        handle = landing.split("=", 1)[1]
+        # Pending tokens sit in Redis encrypted, never in plaintext.
+        _assert_no_secrets(*redis.store.values())
+        assert repo.rows == {}
+
+        done = client.post("/api/github-user/connect/complete", json={"token": handle})
+        assert done.status_code == 200
+        assert done.json()["github_login"] == "octocat"
+        _assert_no_secrets(done.text)
+
+        status = client.get("/api/github-user/connection")
+    assert status.json()["state"] == "active"
+    assert repo.rows["user-1"]["github_user_id"] == 42
+    assert audit.rows[-1]["action"] == "connect"
+    assert audit.rows[-1]["outcome"] == "ok"
+    # State and pending handles are single use.
+    assert redis.store == {}
+    _assert_no_secrets(repr(logs), json.dumps(audit.rows, default=str))
+
+
+def test_connect_requires_web_session_not_personal_token(repo, audit, redis) -> None:
+    with _client(repo, audit, auth_value="user-1") as client:
+        response = client.post("/api/github-user/connect")
+    assert response.status_code == 403
+    assert response.json()["detail"]["code"] == "web_session_required"
+
+
+def test_connect_requires_company_email(repo, audit, redis) -> None:
+    with _client(repo, audit, user=_U(email="someone@gmail.com")) as client:
+        response = client.post("/api/github-user/connect")
+    assert response.status_code == 403
+
+
+def test_connect_requires_verified_identity(repo, audit, redis) -> None:
+    with _client(repo, audit, unverified=True) as client:
+        response = client.post("/api/github-user/connect")
+    assert response.status_code == 403
+
+
+def test_connect_503_when_app_not_configured(repo, audit, redis, monkeypatch) -> None:
+    from neura.config import get_settings
+
+    monkeypatch.setenv("GITHUB_APP_CLIENT_SECRET", "")
+    get_settings.cache_clear()
+    with _client(repo, audit) as client:
+        response = client.post("/api/github-user/connect")
+    assert response.status_code == 503
+    assert response.json()["detail"]["code"] == "app_not_configured"
+
+
+def test_launch_with_unknown_state_lands_on_settings_error(repo, audit, redis) -> None:
+    with _client(repo, audit) as client:
+        response = client.get("/api/github-user/connect/launch?state=nope", follow_redirects=False)
+    assert response.status_code == 302
+    assert response.headers["location"] == "https://neura.test/settings#github_user_error=expired"
+
+
+def test_callback_rejects_other_browser(repo, audit, redis) -> None:
+    redis.store["github:user:oauth:state:s1"] = json.dumps(
+        {"user_id": "user-1", "client_id": CLIENT_ID, "verifier": "v"}
+    )
+    with _client(repo, audit) as client:
+        client.cookies.set("neura_gh_user_oauth", "different")
+        response = client.get(
+            "/api/github-user/connect/callback?code=c&state=s1", follow_redirects=False
+        )
+    assert response.headers["location"].endswith("#github_user_error=browser_mismatch")
+    assert "github:user:oauth:state:s1" in redis.store  # not consumed by a mismatched browser
+
+
+def test_callback_error_param_is_not_echoed(repo, audit, redis) -> None:
+    with _client(repo, audit) as client:
+        response = client.get(
+            "/api/github-user/connect/callback?error=<script>&state=s1", follow_redirects=False
+        )
+    assert response.headers["location"].endswith("#github_user_error=denied")
+    assert "script" not in response.headers["location"]
+
+
+@respx.mock
+def test_callback_exchange_failure(repo, audit, redis) -> None:
+    redis.store["github:user:oauth:state:s1"] = json.dumps(
+        {"user_id": "user-1", "client_id": CLIENT_ID, "verifier": "v"}
+    )
+    respx.post(user_auth.GITHUB_TOKEN_URL).mock(
+        return_value=httpx.Response(200, json={"error": "bad_verification_code"})
+    )
+    with _client(repo, audit) as client:
+        client.cookies.set("neura_gh_user_oauth", "s1")
+        response = client.get(
+            "/api/github-user/connect/callback?code=c&state=s1", follow_redirects=False
+        )
+    assert response.headers["location"].endswith("#github_user_error=exchange_failed")
+
+
+def test_complete_by_different_user_is_forbidden(repo, audit, redis) -> None:
+    redis.store["github:user:oauth:pending:h1"] = json.dumps({"user_id": "attacker"})
+    with _client(repo, audit) as client:
+        response = client.post("/api/github-user/connect/complete", json={"token": "h1"})
+    assert response.status_code == 403
+    assert response.json()["detail"]["code"] == "wrong_user"
+    assert "github:user:oauth:pending:h1" in redis.store
+    assert repo.rows == {}
+
+
+def test_complete_expired(repo, audit, redis) -> None:
+    with _client(repo, audit) as client:
+        response = client.post("/api/github-user/connect/complete", json={"token": "gone"})
+    assert response.status_code == 400
+
+
+async def test_complete_refuses_github_account_of_another_user(repo, audit, redis) -> None:
+    await _connect(repo, user_id="someone-else")
+    from neura.github.crypto import encrypt_token
+
+    redis.store["github:user:oauth:pending:h1"] = json.dumps(
+        {
+            "user_id": "user-1",
+            "client_id": CLIENT_ID,
+            "github_user_id": 42,
+            "github_login": "octocat",
+            "access_token_enc": encrypt_token("ghu_x"),
+            "refresh_token_enc": None,
+        }
+    )
+    with _client(repo, audit) as client:
+        response = client.post("/api/github-user/connect/complete", json={"token": "h1"})
+    assert response.status_code == 409
+    assert response.json()["detail"]["code"] == "github_account_in_use"
+    assert audit.rows[-1]["outcome"] == "rejected"
+
+
+# ---------------------------------------------------------------------------
+# Disconnect
+# ---------------------------------------------------------------------------
+
+
+@respx.mock
+async def test_disconnect_revokes_on_github_and_deletes(repo, audit) -> None:
+    await _connect(repo)
+    route = respx.delete(f"{API}/applications/{CLIENT_ID}/grant").mock(
+        return_value=httpx.Response(204)
+    )
+    with _client(repo, audit) as client:
+        response = client.delete("/api/github-user/connection")
+        status = client.get("/api/github-user/connection")
+    assert response.json() == {"disconnected": True, "revoked_on_github": True}
+    assert ACCESS.encode() in route.calls.last.request.content
+    assert repo.rows == {}
+    assert status.json()["state"] == "not_connected"
+    assert audit.rows[-1]["action"] == "disconnect"
+
+
+def test_disconnect_when_not_connected(repo, audit) -> None:
+    with _client(repo, audit) as client:
+        response = client.delete("/api/github-user/connection")
+    assert response.json() == {"disconnected": False, "revoked_on_github": False}
+    assert audit.rows == []
+
+
+# ---------------------------------------------------------------------------
+# PR actions
+# ---------------------------------------------------------------------------
+
+
+def test_action_when_not_connected_is_409_with_reason(repo, audit) -> None:
+    with _client(repo, audit) as client:
+        response = client.post(f"{PR}/comments", json={"body": "hi"})
+    assert response.status_code == 409
+    detail = response.json()["detail"]
+    assert detail["code"] == "github_not_connected"
+    assert "Connect it to comment, reply, resolve and approve as yourself" in detail["message"]
+    assert audit.rows[-1]["outcome"] == "rejected"
+    assert audit.rows[-1]["action"] == "comment"
+
+
+async def test_action_requires_web_session(repo, audit) -> None:
+    await _connect(repo)
+    with _client(repo, audit, auth_value="user-1") as client:
+        response = client.post(f"{PR}/comments", json={"body": "hi"})
+    assert response.status_code == 403
+
+
+async def test_action_requires_verified_identity(repo, audit) -> None:
+    await _connect(repo)
+    with _client(repo, audit, unverified=True) as client:
+        response = client.post(f"{PR}/comments", json={"body": "hi"})
+    assert response.status_code == 403
+
+
+@pytest.mark.parametrize("path", ["/api/github-user/prs/../x/7/close", f"{PR}/threads/a b/resolve"])
+def test_path_validation(repo, audit, path) -> None:
+    with _client(repo, audit) as client:
+        response = client.post(path)
+    assert response.status_code in (404, 422)
+
+
+@respx.mock
+async def test_merge_head_sha_mismatch_never_calls_merge(repo, audit) -> None:
+    await _connect(repo)
+    respx.get(f"{API}/repos/abhirupghosh/neura/pulls/7").mock(
+        return_value=_pull(head=OTHER_HEAD)
+    )
+    merge = respx.put(f"{API}/repos/abhirupghosh/neura/pulls/7/merge")
+    with _client(repo, audit) as client:
+        response = client.post(
+            f"{PR}/merge", json={"merge_method": "squash", "expected_head_sha": HEAD}
+        )
+    assert response.status_code == 409
+    detail = response.json()["detail"]
+    assert detail["code"] == "head_sha_mismatch"
+    assert detail["expected_head_sha"] == HEAD
+    assert detail["actual_head_sha"] == OTHER_HEAD
+    assert merge.call_count == 0
+    assert audit.rows[-1]["outcome"] == "rejected"
+    assert audit.rows[-1]["detail"]["code"] == "head_sha_mismatch"
+
+
+@respx.mock
+async def test_merge_race_after_precheck_maps_github_409(repo, audit) -> None:
+    await _connect(repo)
+    respx.get(f"{API}/repos/abhirupghosh/neura/pulls/7").mock(return_value=_pull())
+    respx.put(f"{API}/repos/abhirupghosh/neura/pulls/7/merge").mock(
+        return_value=httpx.Response(409, json={"message": "Head branch was modified."})
+    )
+    with _client(repo, audit) as client:
+        response = client.post(
+            f"{PR}/merge", json={"merge_method": "merge", "expected_head_sha": HEAD}
+        )
+    assert response.status_code == 409
+    assert response.json()["detail"]["code"] == "head_sha_mismatch"
+
+
+@respx.mock
+async def test_merge_success_pins_sha_and_audits(repo, audit) -> None:
+    await _connect(repo)
+    respx.get(f"{API}/repos/abhirupghosh/neura/pulls/7").mock(return_value=_pull())
+    merge = respx.put(f"{API}/repos/abhirupghosh/neura/pulls/7/merge").mock(
+        return_value=httpx.Response(200, json={"merged": True, "sha": "c" * 40, "message": "ok"})
+    )
+    with structlog.testing.capture_logs() as logs, _client(repo, audit) as client:
+        response = client.post(
+            f"{PR}/merge",
+            json={"merge_method": "rebase", "expected_head_sha": HEAD.upper()},
+        )
+    assert response.status_code == 200
+    assert response.json() == {"merged": True, "sha": "c" * 40, "message": "ok"}
+    sent = json.loads(merge.calls.last.request.content)
+    assert sent == {"merge_method": "rebase", "sha": HEAD}
+    assert merge.calls.last.request.headers["Authorization"] == f"Bearer {ACCESS}"
+    row = audit.rows[-1]
+    assert row["action"] == "merge"
+    assert row["outcome"] == "ok"
+    assert row["repo"] == "abhirupghosh/neura"
+    assert row["pr_number"] == 7
+    assert row["github_login"] == "octocat"
+    assert row["detail"]["merge_sha"] == "c" * 40
+    _assert_no_secrets(response.text, repr(logs), json.dumps(audit.rows, default=str))
+
+
+@respx.mock
+async def test_merge_not_mergeable_and_closed(repo, audit) -> None:
+    await _connect(repo)
+    pulls = respx.get(f"{API}/repos/abhirupghosh/neura/pulls/7").mock(return_value=_pull())
+    respx.put(f"{API}/repos/abhirupghosh/neura/pulls/7/merge").mock(
+        return_value=httpx.Response(405, json={"message": "Pull Request is not mergeable"})
+    )
+    body = {"merge_method": "merge", "expected_head_sha": HEAD}
+    with _client(repo, audit) as client:
+        not_mergeable = client.post(f"{PR}/merge", json=body)
+        pulls.mock(return_value=_pull(state="closed"))
+        closed = client.post(f"{PR}/merge", json=body)
+    assert not_mergeable.status_code == 409
+    assert not_mergeable.json()["detail"]["code"] == "not_mergeable"
+    assert closed.json()["detail"]["code"] == "pr_not_open"
+
+
+def test_merge_validates_body(repo, audit) -> None:
+    with _client(repo, audit) as client:
+        bad_sha = client.post(
+            f"{PR}/merge", json={"merge_method": "merge", "expected_head_sha": "x"}
+        )
+        bad_method = client.post(
+            f"{PR}/merge", json={"merge_method": "octopus", "expected_head_sha": HEAD}
+        )
+        missing = client.post(f"{PR}/merge", json={"merge_method": "merge"})
+    assert bad_sha.status_code == bad_method.status_code == missing.status_code == 422
+
+
+@respx.mock
+async def test_approve_pins_commit_and_rejects_moved_head(repo, audit) -> None:
+    await _connect(repo)
+    pulls = respx.get(f"{API}/repos/abhirupghosh/neura/pulls/7").mock(return_value=_pull())
+    review = respx.post(f"{API}/repos/abhirupghosh/neura/pulls/7/reviews").mock(
+        return_value=httpx.Response(
+            200, json={"id": 11, "state": "APPROVED", "commit_id": HEAD, "html_url": "u"}
+        )
+    )
+    with _client(repo, audit) as client:
+        ok = client.post(f"{PR}/approve", json={"expected_head_sha": HEAD})
+        pulls.mock(return_value=_pull(head=OTHER_HEAD))
+        moved = client.post(f"{PR}/approve", json={"expected_head_sha": HEAD})
+    assert ok.status_code == 200
+    assert ok.json()["state"] == "APPROVED"
+    assert json.loads(review.calls.last.request.content) == {
+        "event": "APPROVE",
+        "commit_id": HEAD,
+    }
+    assert moved.status_code == 409
+    assert review.call_count == 1
+
+
+@respx.mock
+async def test_request_changes_requires_body_and_sends_it(repo, audit) -> None:
+    await _connect(repo)
+    respx.get(f"{API}/repos/abhirupghosh/neura/pulls/7").mock(return_value=_pull())
+    review = respx.post(f"{API}/repos/abhirupghosh/neura/pulls/7/reviews").mock(
+        return_value=httpx.Response(200, json={"id": 12, "state": "CHANGES_REQUESTED"})
+    )
+    with _client(repo, audit) as client:
+        empty = client.post(f"{PR}/request-changes", json={"body": ""})
+        ok = client.post(f"{PR}/request-changes", json={"body": "Please add tests"})
+    assert empty.status_code == 422
+    assert ok.status_code == 200
+    assert json.loads(review.calls.last.request.content) == {
+        "event": "REQUEST_CHANGES",
+        "body": "Please add tests",
+    }
+    assert audit.rows[-1]["detail"]["body_chars"] == len("Please add tests")
+    assert "Please add tests" not in json.dumps(audit.rows, default=str)
+
+
+@respx.mock
+async def test_github_forbidden_is_403_with_reason(repo, audit) -> None:
+    await _connect(repo)
+    respx.post(f"{API}/repos/abhirupghosh/neura/issues/7/comments").mock(
+        return_value=httpx.Response(403, json={"message": "Resource not accessible by integration"})
+    )
+    with _client(repo, audit) as client:
+        response = client.post(f"{PR}/comments", json={"body": "hi"})
+    assert response.status_code == 403
+    detail = response.json()["detail"]
+    assert detail["code"] == "github_forbidden"
+    assert "Resource not accessible by integration" in detail["message"]
+
+
+@respx.mock
+async def test_comment_success(repo, audit) -> None:
+    await _connect(repo)
+    respx.post(f"{API}/repos/abhirupghosh/neura/issues/7/comments").mock(
+        return_value=httpx.Response(201, json={"id": 5, "node_id": "IC_5", "html_url": "u"})
+    )
+    with _client(repo, audit) as client:
+        response = client.post(f"{PR}/comments", json={"body": "LGTM"})
+    assert response.json() == {"comment_id": 5, "node_id": "IC_5", "html_url": "u"}
+
+
+def _thread_node(number: int = 7, repo_name: str = "abhirupghosh/neura") -> dict:
+    return {
+        "data": {
+            "node": {
+                "id": "PRRT_1",
+                "isResolved": False,
+                "pullRequest": {"number": number, "repository": {"nameWithOwner": repo_name}},
+            }
+        }
+    }
+
+
+@respx.mock
+async def test_reply_to_thread(repo, audit) -> None:
+    await _connect(repo)
+    responses = iter(
+        [
+            _thread_node(),
+            {
+                "data": {
+                    "addPullRequestReviewThreadReply": {
+                        "comment": {"id": "PRRC_3", "databaseId": 3, "url": "u"}
+                    }
+                }
+            },
+        ]
+    )
+    respx.post(f"{API}/graphql").mock(
+        side_effect=lambda r: httpx.Response(200, json=next(responses))
+    )
+    with _client(repo, audit) as client:
+        response = client.post(f"{PR}/threads/PRRT_1/replies", json={"body": "done"})
+    assert response.status_code == 200
+    assert response.json()["comment_id"] == 3
+    assert audit.rows[-1]["target"] == "PRRT_1"
+
+
+@respx.mock
+async def test_thread_from_another_pr_is_refused(repo, audit) -> None:
+    await _connect(repo)
+    route = respx.post(f"{API}/graphql").mock(
+        return_value=httpx.Response(200, json=_thread_node(number=8))
+    )
+    with _client(repo, audit) as client:
+        response = client.post(f"{PR}/threads/PRRT_1/resolve")
+        other_repo = client.post(f"{PR}/threads/PRRT_1/unresolve")
+    assert response.status_code == 404
+    assert response.json()["detail"]["code"] == "thread_not_found"
+    assert other_repo.status_code == 404
+    assert route.call_count == 2  # lookups only, no mutation
+
+
+@respx.mock
+async def test_resolve_and_unresolve(repo, audit) -> None:
+    await _connect(repo)
+    responses = iter(
+        [
+            _thread_node(),
+            {"data": {"resolveReviewThread": {"thread": {"isResolved": True}}}},
+            _thread_node(),
+            {"data": {"unresolveReviewThread": {"thread": {"isResolved": False}}}},
+        ]
+    )
+    respx.post(f"{API}/graphql").mock(
+        side_effect=lambda r: httpx.Response(200, json=next(responses))
+    )
+    with _client(repo, audit) as client:
+        resolved = client.post(f"{PR}/threads/PRRT_1/resolve")
+        unresolved = client.post(f"{PR}/threads/PRRT_1/unresolve")
+    assert resolved.json() == {"thread_id": "PRRT_1", "is_resolved": True}
+    assert unresolved.json() == {"thread_id": "PRRT_1", "is_resolved": False}
+    assert [r["action"] for r in audit.rows[-2:]] == ["resolve_thread", "unresolve_thread"]
+
+
+@respx.mock
+async def test_request_reviewers(repo, audit) -> None:
+    await _connect(repo)
+    route = respx.post(f"{API}/repos/abhirupghosh/neura/pulls/7/requested_reviewers").mock(
+        return_value=httpx.Response(
+            201,
+            json={
+                "requested_reviewers": [{"login": "alice"}],
+                "requested_teams": [{"slug": "core"}],
+            },
+        )
+    )
+    with _client(repo, audit) as client:
+        none = client.post(f"{PR}/reviewers", json={})
+        bad = client.post(f"{PR}/reviewers", json={"reviewers": ["not a login"]})
+        ok = client.post(
+            f"{PR}/reviewers", json={"reviewers": ["alice"], "team_reviewers": ["core"]}
+        )
+    assert none.status_code == 422
+    assert bad.status_code == 422
+    assert ok.json() == {"requested_reviewers": ["alice"], "requested_teams": ["core"]}
+    assert json.loads(route.calls.last.request.content) == {
+        "reviewers": ["alice"],
+        "team_reviewers": ["core"],
+    }
+
+
+@respx.mock
+async def test_draft_and_ready_for_review(repo, audit) -> None:
+    await _connect(repo)
+    respx.get(f"{API}/repos/abhirupghosh/neura/pulls/7").mock(return_value=_pull())
+    responses = iter(
+        [
+            {"data": {"convertPullRequestToDraft": {"pullRequest": {"isDraft": True}}}},
+            {"data": {"markPullRequestReadyForReview": {"pullRequest": {"isDraft": False}}}},
+        ]
+    )
+    gql = respx.post(f"{API}/graphql").mock(
+        side_effect=lambda r: httpx.Response(200, json=next(responses))
+    )
+    with _client(repo, audit) as client:
+        draft = client.post(f"{PR}/draft")
+        ready = client.post(f"{PR}/ready-for-review")
+    assert draft.json() == {"is_draft": True}
+    assert ready.json() == {"is_draft": False}
+    assert json.loads(gql.calls[0].request.content)["variables"] == {"id": "PR_node7"}
+
+
+@respx.mock
+async def test_close_and_reopen(repo, audit) -> None:
+    await _connect(repo)
+    states = iter(["closed", "open"])
+    route = respx.patch(f"{API}/repos/abhirupghosh/neura/pulls/7").mock(
+        side_effect=lambda r: httpx.Response(200, json={"state": next(states)})
+    )
+    with _client(repo, audit) as client:
+        closed = client.post(f"{PR}/close")
+        reopened = client.post(f"{PR}/reopen")
+    assert closed.json() == {"state": "closed"}
+    assert reopened.json() == {"state": "open"}
+    assert [json.loads(c.request.content) for c in route.calls] == [
+        {"state": "closed"},
+        {"state": "open"},
+    ]
+
+
+# ---------------------------------------------------------------------------
+# Refresh + revocation during actions
+# ---------------------------------------------------------------------------
+
+
+@respx.mock
+async def test_expired_token_is_refreshed_before_the_action(repo, audit) -> None:
+    await _connect(repo, access_in=timedelta(minutes=-5))
+    refresh = respx.post(user_auth.GITHUB_TOKEN_URL).mock(
+        return_value=httpx.Response(
+            200,
+            json={"access_token": "ghu_rotated", "expires_in": 28800, "refresh_token": "ghr_new"},
+        )
+    )
+    comment = respx.post(f"{API}/repos/abhirupghosh/neura/issues/7/comments").mock(
+        return_value=httpx.Response(201, json={"id": 1})
+    )
+    with _client(repo, audit) as client:
+        response = client.post(f"{PR}/comments", json={"body": "hi"})
+    assert response.status_code == 200
+    assert refresh.call_count == 1
+    assert comment.calls.last.request.headers["Authorization"] == "Bearer ghu_rotated"
+    _assert_no_secrets(response.text)
+
+
+@respx.mock
+async def test_401_retries_once_with_refreshed_token(repo, audit) -> None:
+    await _connect(repo)
+    respx.post(user_auth.GITHUB_TOKEN_URL).mock(
+        return_value=httpx.Response(
+            200,
+            json={"access_token": "ghu_rotated", "expires_in": 28800, "refresh_token": "ghr_new"},
+        )
+    )
+    calls = iter([httpx.Response(401, json={"message": "Bad credentials"})])
+    comment = respx.post(f"{API}/repos/abhirupghosh/neura/issues/7/comments").mock(
+        side_effect=lambda r: next(calls, httpx.Response(201, json={"id": 1}))
+    )
+    with _client(repo, audit) as client:
+        response = client.post(f"{PR}/comments", json={"body": "hi"})
+    assert response.status_code == 200
+    assert comment.call_count == 2
+    assert comment.calls.last.request.headers["Authorization"] == "Bearer ghu_rotated"
+
+
+@respx.mock
+async def test_repeated_401_marks_reconnect_required(repo, audit) -> None:
+    await _connect(repo)
+    respx.post(user_auth.GITHUB_TOKEN_URL).mock(
+        return_value=httpx.Response(
+            200,
+            json={"access_token": "ghu_rotated", "expires_in": 28800, "refresh_token": "ghr_new"},
+        )
+    )
+    respx.post(f"{API}/repos/abhirupghosh/neura/issues/7/comments").mock(
+        return_value=httpx.Response(401, json={"message": "Bad credentials"})
+    )
+    with _client(repo, audit) as client:
+        response = client.post(f"{PR}/comments", json={"body": "hi"})
+        status = client.get("/api/github-user/connection")
+    assert response.status_code == 409
+    assert response.json()["detail"]["code"] == "github_reconnect_required"
+    assert status.json()["state"] == "reconnect_required"
+    assert status.json()["reason"] == "token_rejected"
+
+
+@respx.mock
+async def test_dead_refresh_token_is_409_reconnect(repo, audit) -> None:
+    await _connect(repo, access_in=timedelta(minutes=-5))
+    respx.post(user_auth.GITHUB_TOKEN_URL).mock(
+        return_value=httpx.Response(200, json={"error": "bad_refresh_token"})
+    )
+    with _client(repo, audit) as client:
+        response = client.post(f"{PR}/comments", json={"body": "hi"})
+    assert response.status_code == 409
+    assert response.json()["detail"]["code"] == "github_reconnect_required"
+
+
+@respx.mock
+async def test_no_token_in_std_logs_across_actions(repo, audit, caplog) -> None:
+    await _connect(repo, access_in=timedelta(minutes=-5))
+    respx.post(user_auth.GITHUB_TOKEN_URL).mock(
+        return_value=httpx.Response(
+            200, json={"access_token": ACCESS, "expires_in": 28800, "refresh_token": REFRESH}
+        )
+    )
+    respx.post(f"{API}/repos/abhirupghosh/neura/issues/7/comments").mock(
+        return_value=httpx.Response(500, text=f"echo {ACCESS}")
+    )
+    caplog.set_level(logging.DEBUG)
+    with structlog.testing.capture_logs() as logs, _client(repo, audit) as client:
+        response = client.post(f"{PR}/comments", json={"body": "hi"})
+    assert response.status_code == 502
+    _assert_no_secrets(response.text, caplog.text, repr(logs), json.dumps(audit.rows, default=str))
+
+
+async def test_audit_failure_does_not_fail_the_action(repo) -> None:
+    await _connect(repo)
+
+    class Broken:
+        async def record(self, **kwargs):
+            raise RuntimeError("db down")
+
+    with respx.mock:
+        respx.post(f"{API}/repos/abhirupghosh/neura/issues/7/comments").mock(
+            return_value=httpx.Response(201, json={"id": 1})
+        )
+        with _client(repo, Broken()) as client:  # type: ignore[arg-type]
+            response = client.post(f"{PR}/comments", json={"body": "hi"})
+    assert response.status_code == 200

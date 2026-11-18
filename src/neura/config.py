@@ -29,6 +29,10 @@ class Settings(BaseSettings):
     GITHUB_APP_ID: str = ""
     GITHUB_APP_PRIVATE_KEY: str = ""
     GITHUB_APP_CLIENT_ID: str = ""
+    # GitHub App client secret, env fallback for the user access token flow
+    # (``/api/github-user``) when the App was not registered through the manifest
+    # flow (which stores it encrypted in ``github_app_config``).
+    GITHUB_APP_CLIENT_SECRET: str = ""
     GITHUB_APP_WEBHOOK_SECRET: str = ""
     # User-to-server identity OAuth (read:user + user:email). Not the App JWT.
     GITHUB_OAUTH_CLIENT_ID: str = ""
@@ -248,7 +252,8 @@ class Settings(BaseSettings):
     # neura.abhirupghosh.com and break the handshake).
     IDENTITY_OAUTH_PUBLIC_BASE: str = "https://api.neura.abhirupghosh.com"
 
-    # GitHub App secrets encryption (Fernet, used for client_secret/private_key/webhook_secret)
+    # GitHub App secrets encryption (Fernet, used for client_secret/private_key/webhook_secret
+    # and for per-user GitHub App user access tokens in ``user_github_tokens``)
     GITHUB_TOKEN_ENCRYPTION_KEY: str = ""
 
     # Sentry
