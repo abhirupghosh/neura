@@ -11,6 +11,7 @@ import type { ReviewPanelResponse } from "@/lib/api/reviews";
 import { reviewedFilesKey } from "@/lib/reviews/reviewed-files";
 import { headMoved, isUnresolved } from "@/lib/reviews/verdict";
 import { PrDiffLoading } from "@/components/pr-companion/diff/pr-diff-loading";
+import { PRStackProvider } from "@/components/pr-companion/stack/pr-stack-context";
 import type {
   DiffReviewFinding,
   DiffReviewOptions,
@@ -110,7 +111,10 @@ export function CodeTab({
           Findings are listed under their files instead of on line numbers.
         </p>
       ) : null}
-      <PrDiffView owner={owner} repo={repo} prNumber={prNumber} review={review} />
+      {/* The diff's stack nav bar and "from #N" pills read the PR stack context. */}
+      <PRStackProvider owner={owner} repo={repo} number={prNumber}>
+        <PrDiffView owner={owner} repo={repo} prNumber={prNumber} review={review} />
+      </PRStackProvider>
     </div>
   );
 }
