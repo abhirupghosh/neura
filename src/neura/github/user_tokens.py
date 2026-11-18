@@ -29,10 +29,11 @@ logger = structlog.get_logger(__name__)
 # Refresh this long before GitHub's stated expiry so an action never races it.
 REFRESH_SKEW = timedelta(minutes=5)
 
-# OAuth error codes after which a refresh token is dead for good.
-_DEAD_REFRESH_CODES = frozenset(
-    {"bad_refresh_token", "unauthorized", "incorrect_client_credentials"}
-)
+# OAuth error codes after which this user's refresh token is dead for good.
+# ``incorrect_client_credentials`` is deliberately absent: it means Neura's App
+# secret is wrong (an operator problem), not that the user's grant is gone, so it
+# is treated as transient and fixing the secret restores every user.
+_DEAD_REFRESH_CODES = frozenset({"bad_refresh_token", "unauthorized"})
 
 ConnectionState = Literal["not_connected", "active", "reconnect_required"]
 
@@ -221,9 +222,13 @@ class GitHubUserTokenService:
             except CredentialDecryptionError:
                 # Key rotated or ciphertext corrupt: the user has to authorize again.
                 raise await self._dead(user_id, "decrypt_failed") from None
-        return await self._refresh(user_id, seen_ciphertext=row["access_token_encrypted"])
+        return await self._refresh(
+            user_id, seen_ciphertext=row["access_token_encrypted"], forced=force_refresh
+        )
 
-    async def _refresh(self, user_id: str, *, seen_ciphertext: str) -> ActiveCredential:
+    async def _refresh(
+        self, user_id: str, *, seen_ciphertext: str, forced: bool = False
+    ) -> ActiveCredential:
         failure: GitHubUserTokenError | None = None
         result: ActiveCredential | None = None
         async with self._repo.transaction():
@@ -235,7 +240,7 @@ class GitHubUserTokenService:
                 except CredentialDecryptionError:
                     failure = await self._dead(user_id, "decrypt_failed")
             else:
-                failure, result = await self._refresh_locked(user_id, row)
+                failure, result = await self._refresh_locked(user_id, row, forced=forced)
         # Raise only after the transaction committed the reconnect mark.
         if failure is not None:
             raise failure
@@ -243,7 +248,7 @@ class GitHubUserTokenService:
         return result
 
     async def _refresh_locked(
-        self, user_id: str, row: dict[str, Any]
+        self, user_id: str, row: dict[str, Any], *, forced: bool = False
     ) -> tuple[GitHubUserTokenError | None, ActiveCredential | None]:
         now = self._now()
         encrypted_refresh = row.get("refresh_token_encrypted")
@@ -260,7 +265,9 @@ class GitHubUserTokenService:
             creds = await self._load_credentials()
         except user_auth.GitHubUserAuthNotConfigured:
             return self._still_valid_or(
-                row, GitHubUserTokenUnavailable("GitHub App user authorization is not configured")
+                row,
+                GitHubUserTokenUnavailable("GitHub App user authorization is not configured"),
+                forced=forced,
             )
         if creds.client_id != row.get("client_id"):
             return await self._dead(user_id, "app_changed"), None
@@ -277,7 +284,7 @@ class GitHubUserTokenService:
                 return await self._dead(user_id, "refresh_rejected"), None
             logger.warning("github_user_tokens.refresh_failed", user_id=user_id, code=exc.code)
             return self._still_valid_or(
-                row, GitHubUserTokenUnavailable("Could not refresh the GitHub token")
+                row, GitHubUserTokenUnavailable("Could not refresh the GitHub token"), forced=forced
             )
         updated = await self._repo.update_tokens(
             user_id=user_id,
@@ -301,11 +308,14 @@ class GitHubUserTokenService:
         )
 
     def _still_valid_or(
-        self, row: dict[str, Any], failure: GitHubUserTokenError
+        self, row: dict[str, Any], failure: GitHubUserTokenError, *, forced: bool = False
     ) -> tuple[GitHubUserTokenError | None, ActiveCredential | None]:
-        """After a transient refresh failure, keep using a token that has not expired yet."""
+        """After a transient refresh failure, keep using a token that has not expired yet.
+
+        Not after a forced refresh: GitHub just rejected that token.
+        """
         expires = _aware(row.get("access_token_expires_at"))
-        if expires is not None and expires > self._now():
+        if not forced and expires is not None and expires > self._now():
             try:
                 return None, self._credential(row)
             except CredentialDecryptionError:

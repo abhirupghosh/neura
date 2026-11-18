@@ -243,6 +243,24 @@ def test_connect_requires_web_session_not_personal_token(repo, audit, redis) -> 
     assert response.json()["detail"]["code"] == "web_session_required"
 
 
+@pytest.mark.parametrize("signing_key", ["", SHARED_TOKEN])
+def test_act_as_user_needs_dedicated_identity_signing_key(
+    repo, audit, redis, monkeypatch, signing_key
+) -> None:
+    """Shared-bearer-signed identities must not reach GitHub writes (any MCP client has it)."""
+    from neura.config import get_settings
+
+    monkeypatch.setenv("PROXY_IDENTITY_SIGNING_KEY", signing_key)
+    get_settings.cache_clear()
+    with _client(repo, audit) as client:
+        connect = client.post("/api/github-user/connect")
+        complete = client.post("/api/github-user/connect/complete", json={"token": "h1"})
+        action = client.post(f"{PR}/comments", json={"body": "hi"})
+    for response in (connect, complete, action):
+        assert response.status_code == 403
+        assert response.json()["detail"]["code"] == "dedicated_identity_key_required"
+
+
 def test_connect_requires_company_email(repo, audit, redis) -> None:
     with _client(repo, audit, user=_U(email="someone@gmail.com")) as client:
         response = client.post("/api/github-user/connect")
@@ -823,3 +841,138 @@ async def test_audit_failure_does_not_fail_the_action(repo) -> None:
         with _client(repo, Broken()) as client:  # type: ignore[arg-type]
             response = client.post(f"{PR}/comments", json={"body": "hi"})
     assert response.status_code == 200
+
+
+# ---------------------------------------------------------------------------
+# Connect-flow failure branches
+# ---------------------------------------------------------------------------
+
+
+def _park_state(redis: FakeRedis, state: str = "s1", client_id: str = CLIENT_ID) -> None:
+    redis.store[f"github:user:oauth:state:{state}"] = json.dumps(
+        {"user_id": "user-1", "client_id": client_id, "verifier": "v"}
+    )
+
+
+def _callback(client: TestClient, state: str = "s1"):
+    client.cookies.set("neura_gh_user_oauth", state)
+    return client.get(
+        f"/api/github-user/connect/callback?code=c&state={state}", follow_redirects=False
+    )
+
+
+def test_callback_state_from_a_different_app_is_expired(repo, audit, redis) -> None:
+    _park_state(redis, client_id="Iv1.oldapp")
+    with _client(repo, audit) as client:
+        response = _callback(client)
+    assert response.headers["location"].endswith("#github_user_error=expired")
+
+
+def test_callback_app_not_configured(repo, audit, redis, monkeypatch) -> None:
+    from neura.config import get_settings
+
+    _park_state(redis)
+    monkeypatch.setenv("GITHUB_APP_CLIENT_SECRET", "")
+    get_settings.cache_clear()
+    with _client(repo, audit) as client:
+        response = _callback(client)
+    assert response.headers["location"].endswith("#github_user_error=not_configured")
+
+
+@respx.mock
+def test_callback_without_encryption_key_is_not_configured(repo, audit, redis, monkeypatch) -> None:
+    from neura.config import get_settings
+
+    _park_state(redis)
+    respx.post(user_auth.GITHUB_TOKEN_URL).mock(
+        return_value=httpx.Response(200, json={"access_token": ACCESS})
+    )
+    respx.get(f"{API}/user").mock(
+        return_value=httpx.Response(200, json={"login": "octocat", "id": 42})
+    )
+    monkeypatch.setenv("GITHUB_TOKEN_ENCRYPTION_KEY", "")
+    get_settings.cache_clear()
+    with _client(repo, audit) as client:
+        response = _callback(client)
+    assert response.headers["location"].endswith("#github_user_error=not_configured")
+    _assert_no_secrets(*redis.store.values())
+
+
+@respx.mock
+def test_callback_pending_store_failure(repo, audit, redis, monkeypatch) -> None:
+    _park_state(redis)
+    respx.post(user_auth.GITHUB_TOKEN_URL).mock(
+        return_value=httpx.Response(200, json={"access_token": ACCESS})
+    )
+    respx.get(f"{API}/user").mock(
+        return_value=httpx.Response(200, json={"login": "octocat", "id": 42})
+    )
+
+    async def broken_setex(key, payload):
+        raise ConnectionError("redis down")
+
+    monkeypatch.setattr(api_github_user, "_redis_setex", broken_setex)
+    with _client(repo, audit) as client:
+        response = _callback(client)
+    assert response.headers["location"].endswith("#github_user_error=exchange_failed")
+
+
+def test_connect_state_store_failure_is_503(repo, audit, redis, monkeypatch) -> None:
+    async def broken_setex(key, payload):
+        raise ConnectionError("redis down")
+
+    monkeypatch.setattr(api_github_user, "_redis_setex", broken_setex)
+    with _client(repo, audit) as client:
+        response = client.post("/api/github-user/connect")
+    assert response.status_code == 503
+    assert response.json()["detail"]["code"] == "unavailable"
+
+
+def test_redis_read_failures_land_on_fixed_errors(repo, audit, redis, monkeypatch) -> None:
+    async def broken_read(key, *, delete):
+        raise ConnectionError("redis down")
+
+    monkeypatch.setattr(api_github_user, "_redis_read", broken_read)
+    with _client(repo, audit) as client:
+        launch = client.get("/api/github-user/connect/launch?state=s1", follow_redirects=False)
+        callback = _callback(client)
+        complete = client.post("/api/github-user/connect/complete", json={"token": "h1"})
+    assert launch.headers["location"].endswith("#github_user_error=exchange_failed")
+    assert callback.headers["location"].endswith("#github_user_error=exchange_failed")
+    assert complete.status_code == 503
+
+
+async def test_complete_keeps_pending_when_store_fails(repo, audit, redis) -> None:
+    from neura.github.crypto import encrypt_token
+
+    redis.store["github:user:oauth:pending:h1"] = json.dumps(
+        {
+            "user_id": "user-1",
+            "client_id": CLIENT_ID,
+            "github_user_id": 42,
+            "github_login": "octocat",
+            "access_token_enc": encrypt_token("ghu_x"),
+            "refresh_token_enc": None,
+        }
+    )
+
+    async def broken_upsert(**kwargs):
+        raise ConnectionError("db down")
+
+    repo.upsert = broken_upsert  # type: ignore[method-assign]
+    with _client(repo, audit) as client, pytest.raises(ConnectionError):
+        client.post("/api/github-user/connect/complete", json={"token": "h1"})
+    # The handle survives so the user can retry without re-authorizing on GitHub.
+    assert "github:user:oauth:pending:h1" in redis.store
+
+
+@respx.mock
+async def test_transient_refresh_failure_is_502_and_keeps_connection(repo, audit) -> None:
+    await _connect(repo, access_in=timedelta(minutes=-5))
+    respx.post(user_auth.GITHUB_TOKEN_URL).mock(return_value=httpx.Response(503))
+    with _client(repo, audit) as client:
+        response = client.post(f"{PR}/comments", json={"body": "hi"})
+    assert response.status_code == 502
+    assert response.json()["detail"]["code"] == "github_unavailable"
+    assert repo.rows["user-1"]["status"] == "active"
+    assert audit.rows[-1]["outcome"] == "rejected"

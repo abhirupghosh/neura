@@ -20,6 +20,7 @@ def _github_user_settings(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("GITHUB_APP_CLIENT_ID", CLIENT_ID)
     monkeypatch.setenv("GITHUB_APP_CLIENT_SECRET", CLIENT_SECRET)
     monkeypatch.setenv("API_AUTH_TOKEN", SHARED_TOKEN)
+    monkeypatch.setenv("PROXY_IDENTITY_SIGNING_KEY", "fake-dedicated-signing-placeholder")
     monkeypatch.setenv("IDENTITY_OAUTH_PUBLIC_BASE", "https://api.neura.test")
     monkeypatch.setenv("FRONTEND_PUBLIC_URL", "https://neura.test")
     monkeypatch.setenv("REDIS_KEY_PREFIX", "")

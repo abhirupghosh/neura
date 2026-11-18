@@ -274,6 +274,18 @@ async def require_web_session(
             "web_session_required",
             "GitHub actions as yourself are only available from the Neura web app.",
         )
+    settings = get_settings()
+    signing_key = settings.PROXY_IDENTITY_SIGNING_KEY
+    if not signing_key or signing_key == settings.API_AUTH_TOKEN:
+        # Without a dedicated key, X-User-Id is signed with the shared bearer, so any
+        # holder of API_AUTH_TOKEN (MCP clients included) could claim any user and act
+        # as them on GitHub. Same rule as neura.deployment_plane.api.
+        raise _error(
+            403,
+            "dedicated_identity_key_required",
+            "Acting on GitHub as yourself needs PROXY_IDENTITY_SIGNING_KEY configured "
+            "separately from API_AUTH_TOKEN. Ask an admin.",
+        )
     return user
 
 
@@ -444,7 +456,11 @@ async def launch_connect(state: str = "") -> RedirectResponse:
     """Bind this browser to ``state`` with an API-host cookie, then go to GitHub."""
     if not _valid_handle(state):
         return _error_landing("expired")
-    stored = await _redis_read(_state_key(state), delete=False)
+    try:
+        stored = await _redis_read(_state_key(state), delete=False)
+    except Exception:  # noqa: BLE001
+        logger.warning("github_user_oauth.state_read_failed", exc_info=True)
+        return _error_landing("exchange_failed")
     if not stored or not stored.get("verifier") or not stored.get("client_id"):
         return _error_landing("expired")
     challenge = user_auth.pkce_challenge(str(stored["verifier"]))
@@ -481,7 +497,11 @@ async def connect_callback(
     cookie = request.cookies.get(_COOKIE)
     if not cookie or not secrets.compare_digest(cookie, state or ""):
         return _error_landing("browser_mismatch")
-    stored = await _redis_read(_state_key(state or ""), delete=True)
+    try:
+        stored = await _redis_read(_state_key(state or ""), delete=True)
+    except Exception:  # noqa: BLE001
+        logger.warning("github_user_oauth.state_read_failed", exc_info=True)
+        return _error_landing("exchange_failed")
     if not stored or not stored.get("user_id") or not stored.get("verifier"):
         return _error_landing("expired")
     try:
@@ -543,14 +563,15 @@ async def complete_connect(
     token = body.token.strip()
     if not _valid_handle(token):
         raise _error(400, "expired", "GitHub connection expired. Try connecting again.")
-    pending = await _redis_read(_pending_key(token), delete=False)
+    try:
+        pending = await _redis_read(_pending_key(token), delete=False)
+    except Exception as exc:
+        logger.warning("github_user_oauth.pending_read_failed", exc_info=True)
+        raise _error(503, "unavailable", "Cannot finish connecting GitHub right now") from exc
     if pending is None:
         raise _error(400, "expired", "GitHub connection expired. Try connecting again.")
     if str(pending.get("user_id") or "") != user_id:
         raise _error(403, "wrong_user", "This connection was started by a different Neura account.")
-    pending = await _redis_read(_pending_key(token), delete=True)
-    if pending is None:
-        raise _error(400, "expired", "GitHub connection expired. Try connecting again.")
     service = _service(request)
     try:
         refresh_enc = pending.get("refresh_token_enc")
@@ -583,6 +604,12 @@ async def complete_connect(
             detail={"code": exc.code},
         )
         raise _error(409, exc.code, str(exc)) from None
+    try:
+        # Consumed only after the store succeeded, so a transient DB error lets the
+        # user retry /complete instead of redoing the GitHub authorization.
+        await _redis_read(_pending_key(token), delete=True)
+    except Exception:  # noqa: BLE001 - the handle still expires with its TTL
+        logger.warning("github_user_oauth.pending_delete_failed", exc_info=True)
     await _audit(
         request,
         user_id=user_id,

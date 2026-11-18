@@ -288,3 +288,97 @@ async def test_disconnect_when_not_connected() -> None:
     result = await _service(FakeTokenRepo()).disconnect("u1")
     assert result.had_connection is False
     assert result.revoked_on_github is False
+
+
+@respx.mock
+async def test_wrong_app_secret_is_transient_not_a_dead_grant() -> None:
+    repo = FakeTokenRepo()
+    await _connected(repo, access_in=timedelta(minutes=-1))
+    respx.post(user_auth.GITHUB_TOKEN_URL).mock(
+        return_value=httpx.Response(200, json={"error": "incorrect_client_credentials"})
+    )
+    with pytest.raises(GitHubUserTokenUnavailable):
+        await _service(repo).credential("u1")
+    assert repo.rows["u1"]["status"] == "active"
+
+
+@respx.mock
+async def test_forced_refresh_does_not_fall_back_to_the_rejected_token() -> None:
+    repo = FakeTokenRepo()
+    await _connected(repo, access_in=timedelta(hours=2))
+    respx.post(user_auth.GITHUB_TOKEN_URL).mock(return_value=httpx.Response(502))
+    with pytest.raises(GitHubUserTokenUnavailable):
+        await _service(repo).credential("u1", force_refresh=True)
+    assert repo.rows["u1"]["status"] == "active"
+
+
+@respx.mock
+async def test_refresh_without_rotated_refresh_token_keeps_the_old_one() -> None:
+    repo = FakeTokenRepo()
+    await _connected(repo, access_in=timedelta(minutes=-1))
+    old_cipher = repo.rows["u1"]["refresh_token_encrypted"]
+    old_expiry = repo.rows["u1"]["refresh_token_expires_at"]
+    respx.post(user_auth.GITHUB_TOKEN_URL).mock(
+        return_value=httpx.Response(200, json={"access_token": "ghu_only", "expires_in": 28800})
+    )
+    assert (await _service(repo).credential("u1")).access_token == "ghu_only"
+    assert repo.rows["u1"]["refresh_token_encrypted"] == old_cipher
+    assert repo.rows["u1"]["refresh_token_expires_at"] == old_expiry
+
+
+async def test_expiring_token_without_refresh_token_requires_reconnect() -> None:
+    repo = FakeTokenRepo()
+    await _connected(repo, refresh=None, access_in=timedelta(minutes=-1), refresh_in=None)
+    with pytest.raises(GitHubUserReconnectRequired) as info:
+        await _service(repo).credential("u1")
+    assert info.value.reason == "no_refresh_token"
+
+
+@respx.mock
+async def test_row_deleted_during_refresh_is_not_connected() -> None:
+    repo = FakeTokenRepo()
+    await _connected(repo, access_in=timedelta(minutes=-1))
+    respx.post(user_auth.GITHUB_TOKEN_URL).mock(return_value=_refresh_ok())
+
+    async def gone(**kwargs):
+        return None
+
+    repo.update_tokens = gone  # type: ignore[method-assign]
+    with pytest.raises(GitHubUserNotConnected):
+        await _service(repo).credential("u1")
+
+
+async def test_status_reports_refresh_expired() -> None:
+    repo = FakeTokenRepo()
+    await _connected(repo, access_in=timedelta(minutes=-1), refresh_in=timedelta(seconds=-1))
+    status = await _service(repo).status("u1")
+    assert status.state == "reconnect_required"
+    assert status.reason == "refresh_expired"
+
+
+async def test_unique_violation_race_maps_to_account_in_use() -> None:
+    repo = FakeTokenRepo()
+
+    async def racing_upsert(**kwargs):
+        raise RuntimeError(
+            'duplicate key value violates unique constraint "uq_user_github_tokens_github_user"'
+        )
+
+    repo.upsert = racing_upsert  # type: ignore[method-assign]
+    with pytest.raises(GitHubAccountInUse):
+        await _service(repo).store(
+            user_id="u1", client_id=CLIENT_ID, identity=IDENTITY, tokens=_tokens()
+        )
+
+
+async def test_unrelated_store_errors_propagate() -> None:
+    repo = FakeTokenRepo()
+
+    async def broken_upsert(**kwargs):
+        raise ConnectionError("db down")
+
+    repo.upsert = broken_upsert  # type: ignore[method-assign]
+    with pytest.raises(ConnectionError):
+        await _service(repo).store(
+            user_id="u1", client_id=CLIENT_ID, identity=IDENTITY, tokens=_tokens()
+        )

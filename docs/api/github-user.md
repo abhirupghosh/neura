@@ -107,7 +107,8 @@ encrypted) and fall back to `GITHUB_APP_CLIENT_ID` / `GITHUB_APP_CLIENT_SECRET`.
 | `POST` | `/prs/{owner}/{repo}/{number}/close` | web session | Close without merging |
 | `POST` | `/prs/{owner}/{repo}/{number}/reopen` | web session | Reopen |
 
-"Web session" means the dashboard proxy (shared bearer plus a signed `X-User-Id`).
+"Web session" means the dashboard proxy (shared bearer plus an `X-User-Id` signed with the
+dedicated `PROXY_IDENTITY_SIGNING_KEY`).
 A personal Neura API token can read the status and disconnect, but cannot act on
 GitHub as its owner. Thread routes check that the thread belongs to the PR in the
 path before writing.
@@ -124,6 +125,7 @@ Errors carry `detail: {code, message, ...}`.
 | 409 | `not_mergeable`, `already_merged`, `pr_not_open` | Merge or state preconditions. |
 | 403 | `github_forbidden` | GitHub refused (permission, branch protection, App not installed). |
 | 403 | `web_session_required` | Called with a personal API token. |
+| 403 | `dedicated_identity_key_required` | `PROXY_IDENTITY_SIGNING_KEY` is unset or equals `API_AUTH_TOKEN`. |
 | 404 | `github_not_found`, `thread_not_found` | Not visible to the user through the App, or thread not on this PR. |
 | 422 | `github_validation` | GitHub rejected the input (for example approving your own PR). |
 | 429 | `github_rate_limited` | User rate limit. |
@@ -166,6 +168,10 @@ On the GitHub App settings page (not changed by code):
    `github_app_config`, or `GITHUB_APP_CLIENT_ID` + `GITHUB_APP_CLIENT_SECRET` in
    Infisical (prod).
 5. `GITHUB_TOKEN_ENCRYPTION_KEY` must be set (it already protects the App secrets).
+6. `PROXY_IDENTITY_SIGNING_KEY` must be set on the backend and the dashboard proxy, to a
+   value different from `API_AUTH_TOKEN`. Without it the act-as-user routes answer 403
+   `dedicated_identity_key_required`, because a shared-bearer-signed `X-User-Id` could be
+   minted by any holder of `API_AUTH_TOKEN` (MCP clients included).
 
 ## Backing tables
 
