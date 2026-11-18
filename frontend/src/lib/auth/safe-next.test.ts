@@ -28,6 +28,12 @@ describe("destinationAfterLogin", () => {
     );
   });
 
+  it("preserves github_user_pending on the settings complete hop", () => {
+    expect(destinationAfterLogin("?next=/settings", "#github_user_pending=tok")).toBe(
+      "/settings#github_user_pending=tok",
+    );
+  });
+
   it("falls back to /projects when next is missing", () => {
     expect(destinationAfterLogin("", "")).toBe(DEFAULT_AFTER_LOGIN);
   });
