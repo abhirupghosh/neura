@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  extractPatchLeftLineNumbers,
   extractPatchRightLineNumbers,
   isThreadAnchoredInPatch,
   stripEmptyFencedCodeBlocks,
@@ -121,5 +122,26 @@ describe("stripEmptyFencedCodeBlocks", () => {
 
   it("returns falsy body unchanged", () => {
     expect(stripEmptyFencedCodeBlocks("")).toBe("");
+  });
+});
+
+describe("extractPatchLeftLineNumbers", () => {
+  it("returns empty set for null/empty patch", () => {
+    expect(extractPatchLeftLineNumbers(null).size).toBe(0);
+    expect(extractPatchLeftLineNumbers("").size).toBe(0);
+  });
+
+  it("collects old-file line numbers across context and deletions", () => {
+    const patch = [
+      "@@ -10,4 +10,3 @@",
+      " keep-10",
+      "-gone-11",
+      "--- also-gone-12",
+      "+added",
+      "+++ added-too",
+      " keep-13",
+      "\\ No newline at end of file",
+    ].join("\n");
+    expect([...extractPatchLeftLineNumbers(patch)].sort((a, b) => a - b)).toEqual([10, 11, 12, 13]);
   });
 });

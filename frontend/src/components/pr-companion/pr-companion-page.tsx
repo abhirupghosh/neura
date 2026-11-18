@@ -16,6 +16,7 @@ import {
   GitBranch,
   Github,
   GitPullRequest,
+  GitPullRequestArrow,
   Info,
   Layers3,
   Link2,
@@ -334,6 +335,19 @@ function PrCompanionSurfaceInner({
           <Badge variant="outline" className="capitalize">
             {companion.state || "unknown"}
           </Badge>
+          {diffTarget ? (
+            <Button asChild variant="outline" size="sm">
+              <Link
+                href={`/reviews/${encodeURIComponent(diffTarget.owner)}/${encodeURIComponent(
+                  diffTarget.repo
+                )}/${diffTarget.number}`}
+                data-testid="pr-companion-open-review"
+              >
+                <GitPullRequestArrow className="size-4" aria-hidden />
+                Open review
+              </Link>
+            </Button>
+          ) : null}
           {companion.github_url ? (
             <Button asChild variant="outline" size="sm">
               <a href={companion.github_url} target="_blank" rel="noreferrer">

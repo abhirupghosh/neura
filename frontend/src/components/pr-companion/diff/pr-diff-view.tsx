@@ -1,8 +1,18 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useReducer, useRef } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import useSWR, { useSWRConfig } from "swr";
 import {
+  ChevronLeft,
+  ChevronRight,
   Columns2,
   FileText,
   ListTree,
@@ -13,6 +23,8 @@ import {
   Sun,
   SunMoon,
 } from "lucide-react";
+import { severityRank } from "@/lib/reviews/verdict";
+import { loadReviewedFiles, saveReviewedFiles } from "@/lib/reviews/reviewed-files";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -39,17 +51,45 @@ import {
 import { PrWriteToasts, usePrWriteToastBus } from "@/components/pr-companion/comments/pr-write-toasts";
 
 import { PrDiffError } from "./pr-diff-error";
-import { PrDiffFile, type DiffStyle, type ThemeType } from "./pr-diff-file";
+import {
+  PrDiffFile,
+  type DiffStyle,
+  type InlineDiffFinding,
+  type ThemeType,
+} from "./pr-diff-file";
 import { PrDiffLoading } from "./pr-diff-loading";
-import { PrFileTree } from "./pr-file-tree";
+import { PrFileTree, type FileFindingBadge } from "./pr-file-tree";
 import { useMediaQuery } from "./use-media-query";
 import { PRStackNavBar } from "../stack/pr-stack-nav-bar";
 import { useOriginatingPRFiles } from "../stack/use-originating-pr-files";
+
+/** A review finding placed on the diff (review mode). */
+export interface DiffReviewFinding extends InlineDiffFinding {
+  path: string;
+  severity: string;
+}
+
+/**
+ * Review mode (the Reviews Code tab): findings inline under their lines,
+ * finding badges and a filter in the file tree, a file N of M stepper, and a
+ * per-file Reviewed mark kept in this browser. Absent on the PR Companion.
+ */
+export interface DiffReviewOptions {
+  findings: DiffReviewFinding[];
+  renderFinding: (findingId: string) => ReactNode;
+  /** GitHub review threads already shown as findings (root comment ids). */
+  hiddenThreadRootIds?: ReadonlySet<number>;
+  /** localStorage key for the Reviewed marks; see `reviewedFilesKey`. */
+  reviewedKey: string;
+  /** Scroll to this file (and finding) once the diff has loaded. */
+  focus?: { path: string; findingId?: string } | null;
+}
 
 interface PrDiffViewProps {
   owner: string;
   repo: string;
   prNumber: number;
+  review?: DiffReviewOptions;
 }
 
 interface DiffUiState {
@@ -102,7 +142,7 @@ function fileRefMap(
   return ref.current;
 }
 
-export function PrDiffView({ owner, repo, prNumber }: PrDiffViewProps) {
+export function PrDiffView({ owner, repo, prNumber, review }: PrDiffViewProps) {
   const { data, error, isLoading } = useSWR(
     ["pr-files", owner, repo, prNumber],
     () => fetchPRFiles(owner, repo, prNumber),
@@ -257,11 +297,20 @@ export function PrDiffView({ owner, repo, prNumber }: PrDiffViewProps) {
   }, [threads]);
 
   // Filter threads after computing summary so the counts always reflect the
-  // full server state, not the local toggle.
+  // full server state, not the local toggle. Review mode also drops the
+  // GitHub threads that are a finding's own posted comment (shown as the
+  // finding card instead).
+  const hiddenThreadRootIds = review?.hiddenThreadRootIds;
   const visibleThreads = useMemo(
-    () => (showResolved ? threads : threads.filter((t) => !t.resolved)),
-    [threads, showResolved]
+    () =>
+      threads.filter(
+        (t) =>
+          (showResolved || !t.resolved) && !(hiddenThreadRootIds?.has(t.rootId) ?? false)
+      ),
+    [threads, showResolved, hiddenThreadRootIds]
   );
+
+  const reviewState = useReviewDiffState(review, files);
 
   const threadsByPath = useMemo(() => {
     const map = new Map<string, PRCommentThread[]>();
@@ -329,6 +378,16 @@ export function PrDiffView({ owner, repo, prNumber }: PrDiffViewProps) {
           activeFileId={activeFileId}
           onSelect={handleSelect}
           originatingPRByFile={originatingPRByFile}
+          review={reviewState}
+        />
+      ) : null}
+
+      {reviewState ? (
+        <FileStepper
+          files={files}
+          visible={reviewState.visible}
+          activeFileId={activeFileId}
+          onSelect={handleSelect}
         />
       ) : null}
 
@@ -342,6 +401,7 @@ export function PrDiffView({ owner, repo, prNumber }: PrDiffViewProps) {
         expanded={expanded}
         threadsByPath={threadsByPath}
         registerRef={registerRef}
+        review={reviewState}
       />
     </section>
     </PRWriteProvider>
@@ -441,6 +501,7 @@ interface MobileFileTreeSheetProps {
   activeFileId: string | undefined;
   onSelect: (fileId: string) => void;
   originatingPRByFile: Map<string, number>;
+  review?: ReviewDiffState | null;
 }
 
 function MobileFileTreeSheet({
@@ -450,6 +511,7 @@ function MobileFileTreeSheet({
   activeFileId,
   onSelect,
   originatingPRByFile,
+  review,
 }: MobileFileTreeSheetProps) {
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
@@ -498,6 +560,7 @@ function MobileFileTreeSheet({
             activeFileId={activeFileId}
             onSelect={onSelect}
             originatingPRByFile={originatingPRByFile}
+            {...reviewTreeProps(review)}
           />
         </div>
       </SheetContent>
@@ -519,6 +582,7 @@ interface DiffBodyProps {
   expanded: boolean;
   threadsByPath: Map<string, PRCommentThread[]>;
   registerRef: (fileId: string) => (node: HTMLElement | null) => void;
+  review?: ReviewDiffState | null;
 }
 
 function DiffBody({
@@ -531,6 +595,7 @@ function DiffBody({
   expanded,
   threadsByPath,
   registerRef,
+  review,
 }: DiffBodyProps) {
   return (
     <div className="mt-4 grid min-w-0 max-w-full gap-4 lg:grid-cols-[260px_minmax(0,1fr)]">
@@ -541,11 +606,13 @@ function DiffBody({
           activeFileId={activeFileId}
           onSelect={onSelect}
           originatingPRByFile={originatingPRByFile}
+          {...reviewTreeProps(review)}
         />
       </aside>
       <div className="min-w-0 max-w-full space-y-3">
         {files.map((file, index) => {
           const fileId = `file-${index}`;
+          if (review && !review.visible(file)) return null;
           return (
             <PrDiffFile
               key={fileId}
@@ -557,6 +624,10 @@ function DiffBody({
               expanded={expanded}
               threads={threadsByPath.get(file.filename)}
               originatingPR={originatingPRByFile.get(file.filename)}
+              findings={review?.findingsByPath.get(file.filename)}
+              renderFinding={review?.renderFinding}
+              reviewed={review?.reviewed.has(file.filename)}
+              onReviewedChange={review?.setReviewed}
             />
           );
         })}
@@ -711,5 +782,193 @@ function ThemeToggleButton({
       <Icon className="size-3.5" aria-hidden />
       <span className="sr-only">{label}</span>
     </button>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Review mode: findings per file, tree badges, file filter, Reviewed marks.
+// ---------------------------------------------------------------------------
+
+type PRFileT = import("@/lib/api/pr-diff").PRFile;
+
+interface ReviewDiffState {
+  findingsByPath: Map<string, InlineDiffFinding[]>;
+  findingBadges: Map<string, FileFindingBadge>;
+  renderFinding: (findingId: string) => ReactNode;
+  visible: (file: PRFileT) => boolean;
+  filter: string;
+  setFilter: (value: string) => void;
+  reviewed: ReadonlySet<string>;
+  setReviewed: (filename: string, next: boolean) => void;
+}
+
+function useReviewDiffState(
+  review: DiffReviewOptions | undefined,
+  files: PRFileT[]
+): ReviewDiffState | null {
+  const [filter, setFilter] = useState("");
+  const reviewedKey = review?.reviewedKey ?? null;
+  // Marks are keyed by head SHA; a new key starts from what that key stored.
+  const [reviewedState, setReviewedState] = useState<{
+    key: string | null;
+    files: ReadonlySet<string>;
+  }>(() => ({ key: reviewedKey, files: reviewedKey ? loadReviewedFiles(reviewedKey) : new Set() }));
+  const reviewed =
+    reviewedState.key === reviewedKey
+      ? reviewedState.files
+      : reviewedKey
+        ? loadReviewedFiles(reviewedKey)
+        : new Set<string>();
+
+  const setReviewed = useCallback(
+    (filename: string, next: boolean) => {
+      if (!reviewedKey) return;
+      setReviewedState((prev) => {
+        const base = prev.key === reviewedKey ? prev.files : loadReviewedFiles(reviewedKey);
+        const updated = new Set(base);
+        if (next) updated.add(filename);
+        else updated.delete(filename);
+        saveReviewedFiles(reviewedKey, updated);
+        return { key: reviewedKey, files: updated };
+      });
+    },
+    [reviewedKey]
+  );
+
+  const findings = review?.findings;
+  const { findingsByPath, findingBadges } = useMemo(() => {
+    const byPath = new Map<string, InlineDiffFinding[]>();
+    const badges = new Map<string, FileFindingBadge>();
+    for (const f of findings ?? []) {
+      const list = byPath.get(f.path);
+      const inline = { id: f.id, side: f.side, line: f.line };
+      if (list) list.push(inline);
+      else byPath.set(f.path, [inline]);
+      const badge = badges.get(f.path);
+      if (!badge) badges.set(f.path, { count: 1, severity: f.severity });
+      else {
+        badge.count += 1;
+        if (severityRank(f.severity) < severityRank(badge.severity)) badge.severity = f.severity;
+      }
+    }
+    return { findingsByPath: byPath, findingBadges: badges };
+  }, [findings]);
+
+  const needle = filter.trim().toLowerCase();
+  const visible = useCallback(
+    (file: PRFileT) => !needle || file.filename.toLowerCase().includes(needle),
+    [needle]
+  );
+
+  // Scroll to the focused file, then to the finding card inside it, once the
+  // files have rendered. Retries while the lazy diff islands mount.
+  const focusPath = review?.focus?.path ?? null;
+  const focusFinding = review?.focus?.findingId ?? null;
+  const fileIndex = focusPath ? files.findIndex((f) => f.filename === focusPath) : -1;
+  useEffect(() => {
+    if (fileIndex < 0 || typeof document === "undefined") return;
+    const timers = [0, 150, 500, 1200].map((ms) =>
+      window.setTimeout(() => {
+        const target =
+          (focusFinding && document.getElementById(`review-finding-${focusFinding}`)) ||
+          document.getElementById(`file-${fileIndex}`);
+        target?.scrollIntoView({ block: "start" });
+      }, ms)
+    );
+    return () => timers.forEach((id) => window.clearTimeout(id));
+  }, [fileIndex, focusFinding]);
+
+  if (!review) return null;
+  return {
+    findingsByPath,
+    findingBadges,
+    renderFinding: review.renderFinding,
+    visible,
+    filter,
+    setFilter,
+    reviewed,
+    setReviewed,
+  };
+}
+
+function reviewTreeProps(review: ReviewDiffState | null | undefined) {
+  if (!review) return {};
+  return {
+    visible: review.visible,
+    findingBadges: review.findingBadges,
+    reviewed: review.reviewed,
+    toolbar: (
+      <div className="border-b px-2 py-1.5">
+        <input
+          type="search"
+          value={review.filter}
+          onChange={(e) => review.setFilter(e.target.value)}
+          placeholder="Filter files"
+          aria-label="Filter files"
+          data-testid="pr-diff-file-filter"
+          className="w-full rounded-md border bg-bg-field-area px-2 py-1 font-mono text-xs outline-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring"
+        />
+      </div>
+    ),
+  };
+}
+
+/** "File N of M" with a progress bar and previous/next buttons (review mode). */
+function FileStepper({
+  files,
+  visible,
+  activeFileId,
+  onSelect,
+}: {
+  files: PRFileT[];
+  visible: (file: PRFileT) => boolean;
+  activeFileId: string | undefined;
+  onSelect: (fileId: string) => void;
+}) {
+  const ids = files.flatMap((f, i) => (visible(f) ? [`file-${i}`] : []));
+  const position = activeFileId ? ids.indexOf(activeFileId) : -1;
+  const current = position === -1 ? 0 : position;
+  const total = ids.length;
+  const go = (delta: number) => {
+    const next = ids[Math.max(0, Math.min(total - 1, current + delta))];
+    if (next) onSelect(next);
+  };
+  return (
+    <div
+      className="mt-3 flex items-center gap-3"
+      data-testid="pr-diff-file-stepper"
+      aria-label="File navigation"
+      role="group"
+    >
+      <span className="shrink-0 font-mono text-xs text-muted-foreground tabular-nums">
+        File {total === 0 ? 0 : current + 1} of {total}
+      </span>
+      <div className="h-1 min-w-0 flex-1 overflow-hidden rounded-full bg-muted" aria-hidden>
+        <div
+          className="h-full rounded-full bg-foreground/60"
+          style={{ width: total === 0 ? "0%" : `${((current + 1) / total) * 100}%` }}
+        />
+      </div>
+      <Button
+        type="button"
+        variant="outline"
+        size="icon-xs"
+        onClick={() => go(-1)}
+        disabled={current <= 0}
+        aria-label="Previous file"
+      >
+        <ChevronLeft aria-hidden />
+      </Button>
+      <Button
+        type="button"
+        variant="outline"
+        size="icon-xs"
+        onClick={() => go(1)}
+        disabled={current >= total - 1}
+        aria-label="Next file"
+      >
+        <ChevronRight aria-hidden />
+      </Button>
+    </div>
   );
 }

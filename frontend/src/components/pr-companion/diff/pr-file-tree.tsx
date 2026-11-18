@@ -1,7 +1,8 @@
 "use client";
 
-import { useMemo } from "react";
+import { useMemo, type ReactNode } from "react";
 import {
+  CheckCircle2,
   ChevronDown,
   FileCode,
   FileMinus,
@@ -27,15 +28,32 @@ interface PrFileTreeProps {
    * a "from #N" pill next to the row label.
    */
   originatingPRByFile?: Map<string, number>;
+  /**
+   * Review mode: hides files the predicate rejects (ids stay those of the
+   * full list, so `file-N` anchors keep working).
+   */
+  visible?: (file: PRFile) => boolean;
+  /** Review mode: filename -> finding count and most severe level. */
+  findingBadges?: Map<string, FileFindingBadge>;
+  /** Review mode: filenames marked Reviewed in this browser. */
+  reviewed?: ReadonlySet<string>;
+  /** Rendered under the header, e.g. a filter input. */
+  toolbar?: ReactNode;
+}
+
+export interface FileFindingBadge {
+  count: number;
+  severity: string;
 }
 
 type TreeNode =
   | { kind: "dir"; name: string; path: string; children: TreeNode[] }
   | { kind: "file"; name: string; path: string; file: PRFile; id: string };
 
-function buildTree(files: PRFile[]): TreeNode {
+function buildTree(files: PRFile[], visible?: (file: PRFile) => boolean): TreeNode {
   const root: TreeNode = { kind: "dir", name: "", path: "", children: [] };
   files.forEach((file, index) => {
+    if (visible && !visible(file)) return;
     const segments = file.filename.split("/");
     let cursor = root;
     let parentPath = "";
@@ -108,9 +126,19 @@ interface FileRowProps {
   isActive: boolean;
   onSelect: (fileId: string) => void;
   originatingPR?: number;
+  findingBadge?: FileFindingBadge;
+  reviewed?: boolean;
 }
 
-function FileRow({ node, depth, isActive, onSelect, originatingPR }: FileRowProps) {
+function FileRow({
+  node,
+  depth,
+  isActive,
+  onSelect,
+  originatingPR,
+  findingBadge,
+  reviewed,
+}: FileRowProps) {
   const badge = statusBadge(node.file.status);
   return (
     <li>
@@ -135,9 +163,36 @@ function FileRow({ node, depth, isActive, onSelect, originatingPR }: FileRowProp
         >
           {badge.label}
         </span>
-        <span className="min-w-0 flex-1 truncate" title={node.path}>
+        <span
+          className={cn("min-w-0 flex-1 truncate", reviewed && "text-muted-foreground")}
+          title={node.path}
+        >
           {node.name}
         </span>
+        {reviewed ? (
+          <CheckCircle2
+            className="size-3 shrink-0 text-muted-foreground"
+            aria-label="Reviewed"
+            data-testid={`pr-file-tree-reviewed-${node.id}`}
+          />
+        ) : null}
+        {findingBadge ? (
+          <span
+            data-testid={`pr-file-tree-findings-${node.id}`}
+            className={cn(
+              "inline-flex shrink-0 items-center gap-0.5 rounded border px-1 font-mono text-[10px] leading-4",
+              findingBadge.severity === "P0" || findingBadge.severity === "P1"
+                ? "border-surface-error-border bg-surface-error text-surface-error-foreground"
+                : findingBadge.severity === "P2"
+                  ? "border-surface-warning-border bg-surface-warning text-surface-warning-foreground"
+                  : "border-border bg-muted text-muted-foreground"
+            )}
+            aria-label={`${findingBadge.count} review finding${findingBadge.count === 1 ? "" : "s"}, most severe ${findingBadge.severity}`}
+          >
+            {findingBadge.severity}
+            {findingBadge.count > 1 ? <span>×{findingBadge.count}</span> : null}
+          </span>
+        ) : null}
         {originatingPR ? (
           <PROriginatingPill prNumber={originatingPR} className="shrink-0" />
         ) : null}
@@ -159,9 +214,19 @@ interface DirRowProps {
   activeFileId?: string;
   onSelect: (fileId: string) => void;
   originatingPRByFile?: Map<string, number>;
+  findingBadges?: Map<string, FileFindingBadge>;
+  reviewed?: ReadonlySet<string>;
 }
 
-function DirRow({ node, depth, activeFileId, onSelect, originatingPRByFile }: DirRowProps) {
+function DirRow({
+  node,
+  depth,
+  activeFileId,
+  onSelect,
+  originatingPRByFile,
+  findingBadges,
+  reviewed,
+}: DirRowProps) {
   // All directories default to expanded — most PRs touch a small set of dirs.
   return (
     <li>
@@ -184,6 +249,8 @@ function DirRow({ node, depth, activeFileId, onSelect, originatingPRByFile }: Di
               activeFileId={activeFileId}
               onSelect={onSelect}
               originatingPRByFile={originatingPRByFile}
+              findingBadges={findingBadges}
+              reviewed={reviewed}
             />
           ) : (
             <FileRow
@@ -193,6 +260,8 @@ function DirRow({ node, depth, activeFileId, onSelect, originatingPRByFile }: Di
               isActive={child.id === activeFileId}
               onSelect={onSelect}
               originatingPR={originatingPRByFile?.get(child.file.filename)}
+              findingBadge={findingBadges?.get(child.file.filename)}
+              reviewed={reviewed?.has(child.file.filename)}
             />
           )
         )}
@@ -201,8 +270,17 @@ function DirRow({ node, depth, activeFileId, onSelect, originatingPRByFile }: Di
   );
 }
 
-export function PrFileTree({ files, activeFileId, onSelect, originatingPRByFile }: PrFileTreeProps) {
-  const tree = useMemo(() => buildTree(files), [files]);
+export function PrFileTree({
+  files,
+  activeFileId,
+  onSelect,
+  originatingPRByFile,
+  visible,
+  findingBadges,
+  reviewed,
+  toolbar,
+}: PrFileTreeProps) {
+  const tree = useMemo(() => buildTree(files, visible), [files, visible]);
   const totals = useMemo(
     () =>
       files.reduce(
@@ -241,7 +319,13 @@ export function PrFileTree({ files, activeFileId, onSelect, originatingPRByFile 
           <span className="text-surface-error-foreground">-{totals.deletions}</span>
         </span>
       </header>
+      {toolbar}
       <div className="min-h-0 flex-1 overflow-y-auto py-1">
+        {tree.kind === "dir" && tree.children.length === 0 ? (
+          <p className="px-3 py-4 text-center text-xs text-muted-foreground">
+            No files match the filter.
+          </p>
+        ) : null}
         <ul className="space-y-0.5">
           {tree.kind === "dir" &&
             tree.children.map((child) =>
@@ -253,6 +337,8 @@ export function PrFileTree({ files, activeFileId, onSelect, originatingPRByFile 
                   activeFileId={activeFileId}
                   onSelect={onSelect}
                   originatingPRByFile={originatingPRByFile}
+                  findingBadges={findingBadges}
+                  reviewed={reviewed}
                 />
               ) : (
                 <FileRow
@@ -262,6 +348,8 @@ export function PrFileTree({ files, activeFileId, onSelect, originatingPRByFile 
                   isActive={child.id === activeFileId}
                   onSelect={onSelect}
                   originatingPR={originatingPRByFile?.get(child.file.filename)}
+                  findingBadge={findingBadges?.get(child.file.filename)}
+                  reviewed={reviewed?.has(child.file.filename)}
                 />
               )
             )}

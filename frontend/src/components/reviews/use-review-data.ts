@@ -1,0 +1,109 @@
+"use client";
+
+/**
+ * Data and URL state shared by the Reviews inbox and the PR review view.
+ *
+ * Filters live in the URL (`?q=author:dev severity:P1&state=closed`) so the
+ * PR view's queue shows the same PRs as the inbox it was opened from.
+ */
+import { useCallback, useMemo } from "react";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import useSWR from "swr";
+
+import {
+  fetchReviewInbox,
+  fetchReviewPanel,
+  type ReviewInboxParams,
+  type ReviewInboxResponse,
+  type ReviewPanelResponse,
+} from "@/lib/api/reviews";
+import {
+  formatToken,
+  parseFilterQuery,
+  paramsMatchNothing,
+  tokensToParams,
+  type FilterToken,
+  type InboxState,
+} from "@/lib/reviews/filters";
+import { hasActiveWork } from "@/components/pr-companion/review/review-format";
+
+const INBOX_REFRESH_MS = 30_000;
+const LIVE_REFRESH_MS = 15_000;
+
+export function parseState(value: string | null): InboxState {
+  return value === "closed" || value === "all" ? value : "open";
+}
+
+export function useInboxQuery() {
+  const params = useSearchParams();
+  const router = useRouter();
+  const pathname = usePathname();
+  const q = params.get("q") ?? "";
+  const state = parseState(params.get("state"));
+  const tokens = useMemo(() => parseFilterQuery(q).tokens, [q]);
+
+  const write = useCallback(
+    (next: { tokens?: FilterToken[]; state?: InboxState }) => {
+      const sp = new URLSearchParams(params.toString());
+      const t = next.tokens ?? tokens;
+      const s = next.state ?? state;
+      const qs = t.map(formatToken).join(" ");
+      if (qs) sp.set("q", qs);
+      else sp.delete("q");
+      if (s === "open") sp.delete("state");
+      else sp.set("state", s);
+      const str = sp.toString();
+      router.replace(`${pathname}${str ? `?${str}` : ""}`, { scroll: false });
+    },
+    [params, pathname, router, state, tokens]
+  );
+
+  /** `?q=...&state=...` to carry the filters onto another Reviews URL. */
+  const carry = useMemo(() => {
+    const sp = new URLSearchParams();
+    if (q) sp.set("q", q);
+    if (state !== "open") sp.set("state", state);
+    const str = sp.toString();
+    return str ? `?${str}` : "";
+  }, [q, state]);
+
+  return {
+    tokens,
+    state,
+    setTokens: (t: FilterToken[]) => write({ tokens: t }),
+    setState: (s: InboxState) => write({ state: s }),
+    carry,
+  };
+}
+
+export function useReviewInbox(params: ReviewInboxParams | null) {
+  const skip = params == null || paramsMatchNothing(params);
+  const key = skip ? null : (["review-inbox", JSON.stringify(params)] as const);
+  return useSWR<ReviewInboxResponse>(key, () => fetchReviewInbox(params ?? {}), {
+    keepPreviousData: true,
+    refreshInterval: (latest) =>
+      latest?.items.some((i) => i.job_active || i.run_status === "queued" || i.run_status === "running")
+        ? LIVE_REFRESH_MS
+        : INBOX_REFRESH_MS,
+  });
+}
+
+export function inboxParams(tokens: FilterToken[], state: InboxState, extra: Partial<ReviewInboxParams> = {}) {
+  return { ...tokensToParams(tokens, state), ...extra };
+}
+
+export function useReviewPanel(owner: string, repo: string, prNumber: number) {
+  return useSWR<ReviewPanelResponse>(
+    ["review-panel", owner, repo, prNumber],
+    () => fetchReviewPanel(owner, repo, prNumber),
+    {
+      refreshInterval: (latest) =>
+        latest && hasActiveWork(latest.jobs, latest.run?.status) ? LIVE_REFRESH_MS : 0,
+    }
+  );
+}
+
+export function prHref(item: { repo: string; pr_number: number }, carry = ""): string {
+  const [owner, name] = item.repo.split("/");
+  return `/reviews/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/${item.pr_number}${carry}`;
+}
