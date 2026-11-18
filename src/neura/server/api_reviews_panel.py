@@ -2,11 +2,17 @@
 
 ``GET /api/reviews/panel/{owner}/{repo}/{pr}`` returns one PR's review state in
 the shape the panel renders: the latest run, every finding with its status,
-event history and the newest explanation, and the review jobs the worker ran.
+full report (body, code excerpt, evidence, claims, fix prompt), event history,
+thread replies and the newest explanation, the review jobs the worker ran, and
+the PR's title, description and branches from the GitHub cache.
+
+``GET /api/reviews/inbox`` lists the PRs that have a review run, one row per PR
+built on its latest run that is not superseded, for the Neura Reviews inbox.
 
 Read-only by construction: this module only issues ``SELECT`` statements
-against ``review_runs``, ``review_findings``, ``review_finding_events`` and
-``review_jobs``. It never calls GitHub or the worker.
+against ``review_runs``, ``review_findings``, ``review_finding_events``,
+``review_jobs``, ``review_inbox`` and ``github_prs``. It never calls GitHub or
+the worker.
 
 Auth: any authenticated, active Neura user (a personal bearer or the dashboard
 proxy's signed user). The shared service token alone carries no user and is
@@ -20,11 +26,18 @@ from datetime import datetime
 from typing import Annotated, Any, Protocol
 
 import structlog
-from fastapi import APIRouter, Depends, HTTPException, Path, Request
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
+from pydantic import BaseModel, Field
 
 from neura.db.connection import PoolNotConnectedError, translate_placeholders
-from neura.db.repositories.review_repo import ReviewRepository
+from neura.db.repositories.review_repo import (
+    INBOX_SEVERITIES,
+    REVIEWED_RUN_STATUSES,
+    InboxFilters,
+    ReviewRepository,
+    attach_replies,
+    pr_state,
+)
 from neura.db.tenant_context import DEFAULT_TENANT_ID, tenant_scope
 from neura.reviews.validation import GITHUB_NAME_PATTERN, MAX_PG_INTEGER
 from neura.server.api_auth import read_rate_limit_dependency
@@ -38,6 +51,7 @@ reviews_panel_router = APIRouter(tags=["reviews"])
 EXPLANATION_EVENT = "explanation"
 MAX_JOBS = 50
 _RUN_SKIP = frozenset({"superseded"})
+_REVIEWED_STATUSES = frozenset(REVIEWED_RUN_STATUSES)
 
 
 # ---------------------------------------------------------------------- models
@@ -71,6 +85,22 @@ class PanelEvent(BaseModel):
     created_at: datetime | None = None
 
 
+class PanelReply(BaseModel):
+    """One reply on a finding's thread (``review_inbox``), oldest first."""
+
+    id: str
+    kind: str
+    author: str
+    author_is_bot: bool = False
+    author_is_pr_author: bool = False
+    body: str
+    # The PR head when the reply arrived; the commit a "fixed in" reply names
+    # is in its body.
+    head_sha: str | None = None
+    github_comment_id: int | None = None
+    created_at: datetime | None = None
+
+
 class PanelFinding(BaseModel):
     id: str
     fingerprint: str
@@ -90,6 +120,19 @@ class PanelFinding(BaseModel):
     explanation_md: str
     explanation_is_fallback: bool
     events: list[PanelEvent]
+    # The finding's full report (added for the Reviews view; all optional so
+    # older readers and rows keep working).
+    side: str | None = None
+    body: str = ""
+    existing_code: str = ""
+    evidence: list[dict[str, Any]] = Field(default_factory=list)
+    fix_prompt: str = ""
+    suggestion: str | None = None
+    confidence: int | None = None
+    claims_to_check: list[dict[str, Any]] = Field(default_factory=list)
+    taxonomy_class: str | None = None
+    verification: str | None = None
+    replies: list[PanelReply] = Field(default_factory=list)
 
 
 class PanelJob(BaseModel):
@@ -102,12 +145,70 @@ class PanelJob(BaseModel):
     updated_at: datetime | None = None
 
 
+class PanelPullRequest(BaseModel):
+    """PR metadata from the ``github_prs`` cache; absent when the cache never saw the PR."""
+
+    title: str = ""
+    body: str | None = None
+    author: str | None = None
+    head_branch: str | None = None
+    base_branch: str | None = None
+    state: str | None = None
+    draft: bool = False
+    additions: int | None = None
+    deletions: int | None = None
+    url: str | None = None
+    updated_at: datetime | None = None
+
+
 class ReviewPanelResponse(BaseModel):
     repo: str
     pr_number: int
     run: PanelRun | None
     findings: list[PanelFinding]
     jobs: list[PanelJob]
+    pr: PanelPullRequest | None = None
+    # Completed or degraded reviews of this PR, for "reviewed N times".
+    review_count: int = 0
+
+
+class InboxSeverityCounts(BaseModel):
+    P0: int = 0
+    P1: int = 0
+    P2: int = 0
+    P3: int = 0
+
+
+class InboxItem(BaseModel):
+    repo: str
+    pr_number: int
+    title: str | None = None
+    author: str | None = None
+    head_branch: str | None = None
+    base_branch: str | None = None
+    state: str | None = None
+    draft: bool = False
+    additions: int | None = None
+    deletions: int | None = None
+    url: str | None = None
+    run_id: str
+    run_status: str
+    run_status_reason: str | None = None
+    head_sha: str
+    score: int | None = None
+    review_count: int = 0
+    open_counts: InboxSeverityCounts
+    open_total: int = 0
+    blocking_count: int = 0
+    job_active: bool = False
+    updated_at: datetime | None = None
+
+
+class InboxResponse(BaseModel):
+    items: list[InboxItem]
+    total: int
+    limit: int
+    offset: int
 
 
 # --------------------------------------------------------------------- storage
@@ -239,6 +340,56 @@ def explanation_for(finding: dict[str, Any], events: list[dict[str, Any]]) -> tu
     return str(finding.get("body") or ""), True
 
 
+def _as_list(value: Any) -> list[dict[str, Any]]:
+    if isinstance(value, str) and value:
+        try:
+            value = json.loads(value)
+        except json.JSONDecodeError:
+            return []
+    return [v for v in value if isinstance(v, dict)] if isinstance(value, list) else []
+
+
+def _int_or_none(value: Any) -> int | None:
+    return None if value is None else int(value)
+
+
+def panel_reply(row: dict[str, Any]) -> PanelReply:
+    return PanelReply(
+        id=str(row["id"]),
+        kind=str(row.get("kind") or "thread_reply"),
+        author=str(row.get("actor_login") or ""),
+        author_is_bot=bool(row.get("actor_is_bot")),
+        author_is_pr_author=bool(row.get("actor_is_pr_author")),
+        body=str(row.get("body") or ""),
+        head_sha=row.get("head_sha"),
+        github_comment_id=_int_or_none(row.get("github_comment_id")),
+        created_at=row.get("created_at"),
+    )
+
+
+def panel_pull_request(meta: dict[str, Any] | None) -> PanelPullRequest | None:
+    if not meta:
+        return None
+    return PanelPullRequest(
+        title=str(meta.get("title") or ""),
+        body=meta.get("body"),
+        author=meta.get("author_login"),
+        head_branch=meta.get("head_branch"),
+        base_branch=meta.get("base_branch"),
+        state=pr_state(meta),
+        draft=bool(meta.get("draft")),
+        additions=_int_or_none(meta.get("additions")),
+        deletions=_int_or_none(meta.get("deletions")),
+        url=meta.get("url") or None,
+        updated_at=meta.get("updated_at_remote"),
+    )
+
+
+def count_reviews(runs: list[dict[str, Any]]) -> int:
+    """Reviews that finished with a result (the inbox counts the same way)."""
+    return sum(1 for r in runs if r.get("status") in _REVIEWED_STATUSES)
+
+
 def build_panel(
     *,
     repo: str,
@@ -247,6 +398,8 @@ def build_panel(
     findings: list[dict[str, Any]],
     events: list[dict[str, Any]],
     jobs: list[dict[str, Any]],
+    replies: list[dict[str, Any]] | None = None,
+    pr_meta: dict[str, Any] | None = None,
 ) -> ReviewPanelResponse:
     latest = pick_latest_run(runs)
     run_out: PanelRun | None = None
@@ -284,6 +437,7 @@ def build_panel(
     for event in events:
         by_finding.setdefault(str(event["finding_id"]), []).append(event)
 
+    replies_by_finding = attach_replies(findings, replies or [])
     findings_out: list[PanelFinding] = []
     for f in findings:
         fid = str(f["id"])
@@ -318,6 +472,17 @@ def build_panel(
                     )
                     for e in f_events
                 ],
+                side=f.get("side"),
+                body=str(f.get("body") or ""),
+                existing_code=str(f.get("existing_code") or ""),
+                evidence=_as_list(f.get("evidence")),
+                fix_prompt=str(f.get("fix_prompt") or ""),
+                suggestion=f.get("suggestion"),
+                confidence=_int_or_none(f.get("confidence")),
+                claims_to_check=_as_list(f.get("claims_to_check")),
+                taxonomy_class=f.get("taxonomy_class"),
+                verification=f.get("verification"),
+                replies=[panel_reply(r) for r in replies_by_finding.get(fid, [])],
             )
         )
 
@@ -334,7 +499,42 @@ def build_panel(
         for j in jobs
     ]
     return ReviewPanelResponse(
-        repo=repo, pr_number=pr_number, run=run_out, findings=findings_out, jobs=jobs_out
+        repo=repo,
+        pr_number=pr_number,
+        run=run_out,
+        findings=findings_out,
+        jobs=jobs_out,
+        pr=panel_pull_request(pr_meta),
+        review_count=count_reviews(runs),
+    )
+
+
+def inbox_item(row: dict[str, Any]) -> InboxItem:
+    return InboxItem(
+        repo=str(row["repo"]),
+        pr_number=int(row["pr_number"]),
+        title=row.get("title"),
+        author=row.get("author_login"),
+        head_branch=row.get("head_branch"),
+        base_branch=row.get("base_branch") or row.get("base_ref"),
+        state=row.get("pr_state"),
+        draft=bool(row.get("draft")),
+        additions=_int_or_none(row.get("additions")),
+        deletions=_int_or_none(row.get("deletions")),
+        url=row.get("url") or None,
+        run_id=str(row["run_id"]),
+        run_status=str(row["run_status"]),
+        run_status_reason=row.get("run_status_reason"),
+        head_sha=str(row["head_sha"]),
+        score=_int_or_none(row.get("confidence_score")),
+        review_count=int(row.get("review_count") or 0),
+        open_counts=InboxSeverityCounts(
+            **{s: int(row.get(f"open_{s.lower()}") or 0) for s in INBOX_SEVERITIES}
+        ),
+        open_total=int(row.get("open_total") or 0),
+        blocking_count=int(row.get("blocking_open") or 0),
+        job_active=bool(row.get("job_active")),
+        updated_at=row.get("activity_at") or row.get("run_updated_at"),
     )
 
 
@@ -365,6 +565,61 @@ async def get_review_panel(
         else []
     )
     jobs = await _jobs_reader(request).list_jobs(repo=full_name, pr_number=pr, tenant_id=tenant_id)
+    replies = (
+        await store.list_finding_replies(repo=full_name, pr_number=pr, tenant_id=tenant_id)
+        if findings
+        else []
+    )
+    pr_meta = await store.get_pr_meta(repo=full_name, pr_number=pr, tenant_id=tenant_id)
     return build_panel(
-        repo=full_name, pr_number=pr, runs=runs, findings=findings, events=events, jobs=jobs
+        repo=full_name,
+        pr_number=pr,
+        runs=runs,
+        findings=findings,
+        events=events,
+        jobs=jobs,
+        replies=replies,
+        pr_meta=pr_meta,
+    )
+
+
+_REPO_FILTER_PATTERN = r"^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$"
+MAX_INBOX_PAGE = 100
+
+
+@reviews_panel_router.get(
+    "/api/reviews/inbox",
+    response_model=InboxResponse,
+    dependencies=[Depends(read_rate_limit_dependency)],
+)
+async def get_review_inbox(
+    request: Request,
+    repo: Annotated[str | None, Query(pattern=_REPO_FILTER_PATTERN)] = None,
+    author: Annotated[str | None, Query(min_length=1, max_length=100)] = None,
+    state: Annotated[str, Query(pattern="^(open|closed|all)$")] = "open",
+    min_score: Annotated[int | None, Query(ge=1, le=5)] = None,
+    max_score: Annotated[int | None, Query(ge=1, le=5)] = None,
+    severity: Annotated[list[str] | None, Query(max_length=4)] = None,
+    limit: Annotated[int, Query(ge=1, le=MAX_INBOX_PAGE)] = 50,
+    offset: Annotated[int, Query(ge=0, le=100_000)] = 0,
+) -> InboxResponse:
+    """PRs with a review run, newest activity first, with merge-relevant counts."""
+    _require_user(request)
+    severities = tuple(dict.fromkeys(s.upper() for s in severity or ()))
+    unknown = [s for s in severities if s not in INBOX_SEVERITIES]
+    if unknown:
+        raise HTTPException(422, f"unknown severity: {', '.join(unknown)}")
+    filters = InboxFilters(
+        repo=repo.lower() if repo else None,
+        author=author,
+        state=state,
+        min_score=min_score,
+        max_score=max_score,
+        severities=severities,
+        limit=limit,
+        offset=offset,
+    )
+    rows, total = await _review_repo(request).list_inbox(filters, tenant_id=_tenant_id(request))
+    return InboxResponse(
+        items=[inbox_item(r) for r in rows], total=total, limit=limit, offset=offset
     )

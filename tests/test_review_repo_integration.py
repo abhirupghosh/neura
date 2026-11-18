@@ -30,7 +30,12 @@ import pytest_asyncio
 
 from neura.db.connection import DatabasePool
 from neura.db.models.review import QueuedReviewRun
-from neura.db.repositories.review_repo import ReviewRepository, ReviewRunConflictError
+from neura.db.repositories.review_repo import (
+    InboxFilters,
+    ReviewRepository,
+    ReviewRunConflictError,
+    attach_replies,
+)
 from neura.reviews.fingerprint import fingerprint as compute_fingerprint
 from neura.reviews.ingest import prepare_ingest
 from neura.reviews.validation import validate_review
@@ -471,3 +476,157 @@ async def test_a_timestamp_tie_supersedes_neither_head(repo, repo_name) -> None:
     assert tied.created is True and tied.superseded == 0
     runs = {r["id"]: r for r in await repo.list_runs(repo=repo_name, pr_number=195)}
     assert runs[newer.run["id"]]["status"] == "queued"
+
+
+# ------------------------------------------------- Reviews inbox reads (UI slice 1)
+
+
+async def _cleanup_ui_rows(db: DatabasePool, repo_name: str) -> None:
+    assert db.pool is not None
+    async with db.pool.acquire() as conn:
+        await conn.execute("DELETE FROM review_jobs WHERE repo = $1", repo_name.lower())
+        await conn.execute("DELETE FROM review_inbox WHERE repo = $1", repo_name.lower())
+        await conn.execute("DELETE FROM github_prs WHERE repo_full_name = $1", repo_name)
+
+
+async def _github_pr(db: DatabasePool, repo_name: str, **over: Any) -> None:
+    fields: dict[str, Any] = {
+        "repo_full_name": repo_name,
+        "pr_number": 195,
+        "title": "feat: inbox",
+        "body": "## Summary",
+        "state": "open",
+        "author_login": "Dev-One",
+        "head_branch": "feat/inbox",
+        "base_branch": "main",
+        "additions": 10,
+        "deletions": 2,
+        "url": f"https://github.com/{repo_name}/pull/195",
+        "updated_at_remote": datetime(2026, 11, 1, tzinfo=UTC),
+    }
+    fields.update(over)
+    cols = ", ".join(fields)
+    params = ", ".join(f"${i}" for i in range(1, len(fields) + 1))
+    assert db.pool is not None
+    async with db.pool.acquire() as conn:
+        await conn.execute(
+            f"INSERT INTO github_prs (project_id, {cols}) VALUES (NULL, {params})",
+            *fields.values(),
+        )
+
+
+async def test_inbox_row_combines_latest_run_counts_and_pr_metadata(repo, repo_name, db) -> None:
+    try:
+        await _ingest(repo, review_doc(repo=repo_name))
+        await _ingest(repo, review_doc(repo=repo_name, run_id="run-2", head_sha="c" * 40))
+        await repo.enqueue_queued_run(_queued(repo_name, head="d"))
+        await _github_pr(db, repo_name)
+
+        rows, total = await repo.list_inbox(InboxFilters(repo=repo_name.upper()))
+        assert total == 1
+        row = rows[0]
+        assert row["repo"] == repo_name.lower() and row["pr_number"] == 195
+        # The queued head is the newest run that is not superseded.
+        assert row["run_status"] == "queued" and row["head_sha"] == "d" * 40
+        assert row["review_count"] == 2
+        assert (row["open_p1"], row["open_p2"], row["open_total"]) == (1, 1, 2)
+        assert row["blocking_open"] == 1
+        assert row["title"] == "feat: inbox" and row["author_login"] == "Dev-One"
+        assert row["pr_state"] == "open" and row["job_active"] is False
+
+        # Severity, score, author and state filters.
+        assert (await repo.list_inbox(InboxFilters(repo=repo_name, severities=("P0",))))[1] == 0
+        assert (await repo.list_inbox(InboxFilters(repo=repo_name, severities=("P2",))))[1] == 1
+        assert (await repo.list_inbox(InboxFilters(repo=repo_name, author="dev-o")))[1] == 1
+        assert (await repo.list_inbox(InboxFilters(repo=repo_name, author="x%")))[1] == 0
+        assert (await repo.list_inbox(InboxFilters(repo=repo_name, state="closed")))[1] == 0
+        assert (await repo.list_inbox(InboxFilters(repo=repo_name, state="all")))[1] == 1
+    finally:
+        await _cleanup_ui_rows(db, repo_name)
+
+
+async def test_inbox_scores_states_and_live_jobs(repo, repo_name, db) -> None:
+    try:
+        result = await _ingest(repo, review_doc(repo=repo_name))
+        score = result.run["confidence_score"]
+        assert (await repo.list_inbox(InboxFilters(repo=repo_name, min_score=score)))[1] == 1
+        assert (await repo.list_inbox(InboxFilters(repo=repo_name, min_score=score + 1)))[1] == 0
+        assert (await repo.list_inbox(InboxFilters(repo=repo_name, max_score=score - 1)))[1] == 0
+        # Never seen by the GitHub cache: state unknown, kept by the open filter.
+        rows, _ = await repo.list_inbox(InboxFilters(repo=repo_name))
+        assert rows[0]["pr_state"] is None and rows[0]["title"] is None
+
+        await _github_pr(db, repo_name, state="closed", merged_at_remote=_at(5))
+        rows, _ = await repo.list_inbox(InboxFilters(repo=repo_name, state="closed"))
+        assert rows[0]["pr_state"] == "merged"
+        assert (await repo.list_inbox(InboxFilters(repo=repo_name)))[1] == 0
+
+        assert db.pool is not None
+        async with db.pool.acquire() as conn:
+            await conn.execute(
+                "INSERT INTO review_jobs (kind, repo, pr_number, head_sha, dedupe_key, status) "
+                "VALUES ('review', $1, 195, $2, $3, 'running')",
+                repo_name.lower(),
+                "e" * 40,
+                f"review:{repo_name}:e",
+            )
+        rows, _ = await repo.list_inbox(InboxFilters(repo=repo_name, state="all"))
+        assert rows[0]["job_active"] is True
+    finally:
+        await _cleanup_ui_rows(db, repo_name)
+
+
+async def test_inbox_pages_past_the_end_still_count(repo, repo_name, db) -> None:
+    await _ingest(repo, review_doc(repo=repo_name))
+    await _ingest(repo, review_doc(repo=repo_name, number=196, run_id="run-196"))
+    rows, total = await repo.list_inbox(InboxFilters(repo=repo_name, limit=1))
+    assert len(rows) == 1 and total == 2
+    rows, total = await repo.list_inbox(InboxFilters(repo=repo_name, limit=1, offset=5))
+    assert rows == [] and total == 2
+
+
+async def test_finding_replies_and_pr_meta(repo, repo_name, db) -> None:
+    try:
+        await _ingest(repo, review_doc(repo=repo_name))
+        findings = await repo.list_findings(repo=repo_name, pr_number=195)
+        first = findings[0]
+        assert db.pool is not None
+        async with db.pool.acquire() as conn:
+            await conn.execute(
+                "UPDATE review_findings SET github_comment_id = 4242 WHERE id = $1::uuid",
+                first["id"],
+            )
+            for n, (finding_id, reply_to, body) in enumerate(
+                [
+                    (first["id"], None, "Fixed in abc1234."),
+                    (None, 4242, "And a test."),
+                    (None, None, "not on a thread"),
+                    (None, 7, None),
+                ]
+            ):
+                await conn.execute(
+                    "INSERT INTO review_inbox (delivery_id, kind, repo, pr_number, head_sha, "
+                    "finding_id, in_reply_to_id, actor_login, actor_is_bot, "
+                    "actor_is_pr_author, body, payload) "
+                    "VALUES ($1, 'thread_reply', $2, 195, $3, $4::uuid, $5, 'dev', false, "
+                    "true, $6, '{}'::jsonb)",
+                    f"d-{uuid.uuid4().hex}-{n}",
+                    repo_name.lower(),
+                    "c" * 40,
+                    finding_id,
+                    reply_to,
+                    body,
+                )
+        findings = await repo.list_findings(repo=repo_name, pr_number=195)
+        replies = await repo.list_finding_replies(repo=repo_name, pr_number=195)
+        assert [r["body"] for r in replies] == ["Fixed in abc1234.", "And a test."]
+        grouped = attach_replies(findings, replies)
+        assert [r["body"] for r in grouped[first["id"]]] == ["Fixed in abc1234.", "And a test."]
+
+        assert await repo.get_pr_meta(repo=repo_name, pr_number=195) is None
+        await _github_pr(db, repo_name, body="## Summary\nBody.")
+        meta = await repo.get_pr_meta(repo=repo_name.upper(), pr_number=195)
+        assert meta is not None and meta["title"] == "feat: inbox"
+        assert meta["body"].startswith("## Summary")
+    finally:
+        await _cleanup_ui_rows(db, repo_name)

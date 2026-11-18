@@ -77,8 +77,10 @@ def _finding(fid: str, fp: str, **over: Any) -> dict[str, Any]:
 
 
 class _FakeRepo:
-    def __init__(self, runs, findings, events) -> None:
+    def __init__(self, runs, findings, events, *, replies=(), pr_meta=None, inbox=((), 0)) -> None:
         self.runs, self.findings, self.events = runs, findings, events
+        self.replies, self.pr_meta = list(replies), pr_meta
+        self.inbox_rows, self.inbox_total = list(inbox[0]), inbox[1]
         self.calls: list[tuple[str, Any]] = []
 
     async def list_runs(self, *, repo, pr_number, tenant_id, limit=100):
@@ -90,6 +92,17 @@ class _FakeRepo:
 
     async def list_finding_events(self, finding_ids, *, tenant_id):
         return [e for e in self.events if e["finding_id"] in finding_ids]
+
+    async def list_finding_replies(self, *, repo, pr_number, tenant_id):
+        self.calls.append(("replies", (repo, pr_number, tenant_id)))
+        return list(self.replies)
+
+    async def get_pr_meta(self, *, repo, pr_number, tenant_id):
+        return self.pr_meta
+
+    async def list_inbox(self, filters, *, tenant_id):
+        self.calls.append(("inbox", (filters, tenant_id)))
+        return list(self.inbox_rows), self.inbox_total
 
 
 class _FakeJobs:
@@ -150,7 +163,15 @@ def test_panel_rejects_bad_path() -> None:
 
 def test_empty_pr_returns_nulls() -> None:
     body = _client(_FakeRepo([], [], [])).get(_URL).json()
-    assert body == {"repo": _REPO, "pr_number": 7, "run": None, "findings": [], "jobs": []}
+    assert body == {
+        "repo": _REPO,
+        "pr_number": 7,
+        "run": None,
+        "findings": [],
+        "jobs": [],
+        "pr": None,
+        "review_count": 0,
+    }
 
 
 def test_full_panel_shape() -> None:
@@ -309,3 +330,226 @@ def test_panel_router_is_mounted_in_main() -> None:
         and isinstance(node.args[0], ast.Name)
     }
     assert "reviews_panel_router" in included
+
+
+# ------------------------------------------------- widened finding + PR metadata
+
+
+def _full_finding(fid: str, fp: str, **over: Any) -> dict[str, Any]:
+    return _finding(
+        fid,
+        fp,
+        side="RIGHT",
+        existing_code="def parse(x):\n    return x.y",
+        evidence=[{"kind": "code", "path": "pkg/core.py", "start_line": 3, "quote": "x.y"}],
+        fix_prompt="Guard x before reading x.y in pkg/core.py:10.",
+        suggestion="    return x.y if x else None",
+        confidence=75,
+        claims_to_check='[{"kind": "grep-absent", "args": [{"name": "pattern", "value": "x.y"}]}]',
+        taxonomy_class="null-handling",
+        verification="verified",
+        **over,
+    )
+
+
+def test_panel_returns_the_full_finding_report() -> None:
+    f1 = _full_finding("f1", "0123456789abcdef")
+    repo = _FakeRepo([_run()], [f1], [])
+    finding = _client(repo).get(_URL).json()["findings"][0]
+    assert finding["side"] == "RIGHT"
+    assert finding["body"] == "Body of f1"
+    assert finding["existing_code"].startswith("def parse")
+    assert finding["evidence"][0]["kind"] == "code"
+    assert finding["fix_prompt"].startswith("Guard x")
+    assert finding["suggestion"] == "    return x.y if x else None"
+    assert finding["confidence"] == 75
+    assert finding["claims_to_check"] == [
+        {"kind": "grep-absent", "args": [{"name": "pattern", "value": "x.y"}]}
+    ]
+    assert finding["taxonomy_class"] == "null-handling"
+    assert finding["verification"] == "verified"
+    assert finding["replies"] == []
+
+
+def test_older_rows_without_report_columns_still_render() -> None:
+    body = _client(_FakeRepo([_run()], [_finding("f1", "0" * 16)], [])).get(_URL).json()
+    finding = body["findings"][0]
+    assert finding["evidence"] == [] and finding["claims_to_check"] == []
+    assert finding["fix_prompt"] == "" and finding["confidence"] is None
+    assert finding["side"] is None
+
+
+def test_replies_attach_by_finding_comment_and_thread() -> None:
+    f1 = _finding("f1", "1" * 16, github_comment_id=555)
+    f2 = _finding("f2", "2" * 16, github_thread_id="PRRT_2")
+    f3 = _finding("f3", "3" * 16)
+    replies = [
+        {
+            "id": "i3",
+            "kind": "thread_reply",
+            "finding_id": None,
+            "in_reply_to_id": 555,
+            "actor_login": "dev",
+            "actor_is_bot": False,
+            "actor_is_pr_author": True,
+            "body": "Fixed in abc1234.",
+            "head_sha": _FIX,
+            "github_comment_id": 901,
+            "created_at": datetime(2026, 11, 1, tzinfo=UTC),
+        },
+        {
+            "id": "i1",
+            "kind": "thread_reply",
+            "finding_id": "f1",
+            "actor_login": "dev",
+            "body": "Looking.",
+            "created_at": _T0,
+        },
+        {
+            "id": "i2",
+            "kind": "mention",
+            "github_thread_id": "PRRT_2",
+            "actor_login": "lead",
+            "body": "@bot why?",
+            "created_at": _T0,
+        },
+        {"id": "i9", "kind": "thread_reply", "in_reply_to_id": 999, "body": "orphan"},
+    ]
+    repo = _FakeRepo([_run()], [f1, f2, f3], [], replies=replies)
+    findings = {f["id"]: f for f in _client(repo).get(_URL).json()["findings"]}
+    assert [r["id"] for r in findings["f1"]["replies"]] == ["i1", "i3"]
+    fixed = findings["f1"]["replies"][1]
+    assert fixed["author"] == "dev" and fixed["author_is_pr_author"] is True
+    assert fixed["head_sha"] == _FIX and fixed["github_comment_id"] == 901
+    assert [r["id"] for r in findings["f2"]["replies"]] == ["i2"]
+    assert findings["f3"]["replies"] == []
+
+
+def test_panel_carries_pr_metadata_and_review_count() -> None:
+    runs = [
+        _run(id="r3", status="queued"),
+        _run(id="r2", status="completed"),
+        _run(id="r1", status="degraded"),
+        _run(id="r0", status="superseded"),
+    ]
+    meta = {
+        "title": "feat: inbox",
+        "body": "## Summary\nAdds the inbox.",
+        "author_login": "dev",
+        "head_branch": "feat/inbox",
+        "base_branch": "main",
+        "state": "closed",
+        "draft": False,
+        "additions": 120,
+        "deletions": 4,
+        "url": "https://github.com/abhirupghosh/neura-review-e2e/pull/7",
+        "merged_at_remote": _T0,
+        "updated_at_remote": _T0,
+    }
+    body = _client(_FakeRepo(runs, [], [], pr_meta=meta)).get(_URL).json()
+    assert body["review_count"] == 2
+    assert body["pr"]["title"] == "feat: inbox"
+    assert body["pr"]["body"].startswith("## Summary")
+    assert body["pr"]["state"] == "merged"
+    assert (body["pr"]["additions"], body["pr"]["deletions"]) == (120, 4)
+    assert body["pr"]["head_branch"] == "feat/inbox"
+
+
+# ------------------------------------------------------------------- inbox route
+
+_INBOX = "/api/reviews/inbox"
+
+
+def _inbox_row(**over: Any) -> dict[str, Any]:
+    base = {
+        "repo": _REPO,
+        "pr_number": 7,
+        "run_id": "run-1",
+        "run_status": "completed",
+        "run_status_reason": None,
+        "confidence_score": 3,
+        "head_sha": _HEAD,
+        "base_ref": "main",
+        "run_created_at": _T0,
+        "run_updated_at": _T0,
+        "review_count": 5,
+        "open_p0": 0,
+        "open_p1": 6,
+        "open_p2": 1,
+        "open_p3": 0,
+        "open_total": 7,
+        "blocking_open": 6,
+        "job_active": False,
+        "title": "feat(email): IMAP poller",
+        "author_login": "dev",
+        "head_branch": "feat/imap",
+        "base_branch": None,
+        "draft": False,
+        "additions": 3324,
+        "deletions": 56,
+        "url": None,
+        "pr_state": "open",
+        "activity_at": _T0,
+        "total_count": 1,
+    }
+    return {**base, **over}
+
+
+@pytest.mark.parametrize(
+    ("token", "status"),
+    [(None, 401), ("wrong", 401), (_SHARED, 401), (_INACTIVE, 403)],
+)
+def test_inbox_requires_an_active_user(token: str | None, status: int) -> None:
+    repo = _FakeRepo([], [], [], inbox=([_inbox_row()], 1))
+    assert _client(repo, token=token).get(_INBOX).status_code == status
+    assert repo.calls == []
+
+
+def test_inbox_shape() -> None:
+    repo = _FakeRepo([], [], [], inbox=([_inbox_row()], 1))
+    body = _client(repo).get(_INBOX).json()
+    assert body["total"] == 1 and body["limit"] == 50 and body["offset"] == 0
+    item = body["items"][0]
+    assert item["repo"] == _REPO and item["pr_number"] == 7
+    assert item["open_counts"] == {"P0": 0, "P1": 6, "P2": 1, "P3": 0}
+    assert item["open_total"] == 7 and item["blocking_count"] == 6
+    assert item["score"] == 3 and item["review_count"] == 5
+    assert item["state"] == "open" and item["base_branch"] == "main"  # falls back to base_ref
+    assert item["title"] == "feat(email): IMAP poller"
+    assert (item["additions"], item["deletions"]) == (3324, 56)
+
+
+def test_inbox_passes_filters_to_the_repository() -> None:
+    repo = _FakeRepo([], [], [])
+    url = (
+        f"{_INBOX}?repo=abhirupghosh/Neura&author=dev&state=closed&min_score=2"
+        "&max_score=4&severity=p1&severity=P0&severity=P1&limit=10&offset=20"
+    )
+    assert _client(repo).get(url).status_code == 200
+    (_, (filters, tenant)) = repo.calls[0]
+    assert filters.repo == "abhirupghosh/platform"
+    assert filters.author == "dev" and filters.state == "closed"
+    assert (filters.min_score, filters.max_score) == (2, 4)
+    assert filters.severities == ("P1", "P0")
+    assert (filters.limit, filters.offset) == (10, 20)
+    assert tenant
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "severity=P9",
+        "state=merged",
+        "min_score=0",
+        "max_score=6",
+        "limit=0",
+        "limit=101",
+        "repo=not-a-repo",
+        "repo=a/b/c",
+        "offset=-1",
+    ],
+)
+def test_inbox_rejects_bad_filters(query: str) -> None:
+    repo = _FakeRepo([], [], [])
+    assert _client(repo).get(f"{_INBOX}?{query}").status_code == 422
+    assert repo.calls == []

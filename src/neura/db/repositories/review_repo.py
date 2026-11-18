@@ -184,6 +184,210 @@ _PENDING_PREDICATE = "review_doc IS NULL AND status IN ('queued', 'running')"
 _SEVERITY_ORDER = "CASE severity WHEN 'P0' THEN 0 WHEN 'P1' THEN 1 WHEN 'P2' THEN 2 ELSE 3 END"
 
 
+# --- Review UI reads (the Neura "Reviews" inbox and the widened panel) ---
+
+# A finding in one of these still needs attention: it counts toward the inbox
+# and the merge verdict. ``disputed`` stays open until someone adjudicates it.
+UNRESOLVED_FINDING_STATUSES: tuple[str, ...] = ("open", "disputed")
+INBOX_SEVERITIES: tuple[str, ...] = ("P0", "P1", "P2", "P3")
+INBOX_STATES: frozenset[str] = frozenset({"open", "closed", "all"})
+# Runs that count as "a review" in "reviewed N times": they finished with a result.
+REVIEWED_RUN_STATUSES: tuple[str, ...] = ("completed", "degraded")
+# Inbox kinds that carry a person's (or a bot's) words on a finding thread.
+_REPLY_INBOX_KINDS: tuple[str, ...] = ("thread_reply", "mention")
+MAX_FINDING_REPLIES = 500
+
+# PR metadata columns read from the ``github_prs`` cache (migration 040). That
+# table fans one GitHub PR out to one row per linked project, so a reader takes
+# the most recently updated copy.
+_PR_META_COLUMNS = (
+    "title",
+    "author_login",
+    "head_branch",
+    "base_branch",
+    "state",
+    "draft",
+    "additions",
+    "deletions",
+    "url",
+    "merged_at_remote",
+    "updated_at_remote",
+)
+
+
+def _like_escape(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def pr_state(row: Mapping[str, Any]) -> str | None:
+    """``open`` / ``closed`` / ``merged`` from a ``github_prs`` row, ``None`` when unknown."""
+    if row.get("merged_at_remote") is not None:
+        return "merged"
+    state = row.get("state")
+    return state if state in ("open", "closed") else None
+
+
+@dataclass(frozen=True)
+class InboxFilters:
+    """Filters for :meth:`ReviewRepository.list_inbox`; ``None`` means no filter.
+
+    ``state`` ``open`` also keeps PRs the GitHub cache has never seen (state
+    unknown); ``closed`` covers closed and merged. ``severities`` keeps PRs with
+    at least one unresolved finding at any of those levels.
+    """
+
+    repo: str | None = None
+    author: str | None = None
+    state: str = "open"
+    min_score: int | None = None
+    max_score: int | None = None
+    severities: tuple[str, ...] = ()
+    limit: int = 50
+    offset: int = 0
+
+    def __post_init__(self) -> None:
+        if self.state not in INBOX_STATES:
+            raise ValueError(f"state must be one of {sorted(INBOX_STATES)}")
+        bad = [s for s in self.severities if s not in INBOX_SEVERITIES]
+        if bad:
+            raise ValueError(f"unknown severities: {bad}")
+        if self.limit < 1 or self.offset < 0:
+            raise ValueError("limit must be >= 1 and offset >= 0")
+
+
+def inbox_query(tenant_id: str, filters: InboxFilters) -> tuple[str, list[Any]]:
+    """SQL (``%s`` placeholders) and args for one page of the review inbox.
+
+    One row per PR that has a review run, built on the PR's latest run that is
+    not superseded (the panel's :func:`pick_latest_run` rule, done in SQL),
+    with unresolved finding counts, the number of finished reviews, whether a
+    review job is live, and PR metadata from the ``github_prs`` cache. Ordered
+    by the latest activity (run or GitHub update), newest first.
+    ``total_count`` on every row is the size of the filtered set.
+    """
+    args: list[Any] = []
+
+    def scope(alias: str = "") -> str:
+        prefix = f"{alias}." if alias else ""
+        args.append(tenant_id)
+        clause = f"{prefix}tenant_id = %s"
+        if filters.repo is not None:
+            args.append(filters.repo.lower())
+            clause += f" AND {prefix}repo = %s"
+        return clause
+
+    unresolved = ", ".join(f"'{s}'" for s in UNRESOLVED_FINDING_STATUSES)
+    per_severity = ", ".join(
+        f"COUNT(*) FILTER (WHERE severity = '{s}') AS open_{s.lower()}" for s in INBOX_SEVERITIES
+    )
+    latest = (
+        "SELECT DISTINCT ON (r.repo, r.pr_number) r.id AS run_id, r.repo, r.pr_number, "
+        "r.status AS run_status, r.status_reason AS run_status_reason, r.confidence_score, "
+        "r.head_sha, r.base_ref, r.created_at AS run_created_at, r.updated_at AS run_updated_at "
+        f"FROM review_runs r WHERE {scope('r')} "
+        "ORDER BY r.repo, r.pr_number, (r.status = 'superseded'), r.created_at DESC, r.id DESC"
+    )
+    reviewed = ", ".join(f"'{s}'" for s in REVIEWED_RUN_STATUSES)
+    reviews = (
+        "SELECT repo, pr_number, COUNT(*) AS review_count FROM review_runs "
+        f"WHERE {scope()} AND status IN ({reviewed}) GROUP BY repo, pr_number"
+    )
+    open_findings = (
+        f"SELECT repo, pr_number, {per_severity}, COUNT(*) AS open_total, "
+        "COUNT(*) FILTER (WHERE blocking) AS blocking_open FROM review_findings "
+        f"WHERE {scope()} AND status IN ({unresolved}) GROUP BY repo, pr_number"
+    )
+    live_jobs = (
+        "SELECT DISTINCT repo, pr_number FROM review_jobs "
+        f"WHERE {scope()} AND kind = 'review' AND status IN ('pending', 'claimed', 'running')"
+    )
+    gh_cols = ", ".join(f"g.{c}" for c in _PR_META_COLUMNS)
+    gh = (
+        f"SELECT DISTINCT ON (lower(g.repo_full_name), g.pr_number) "
+        f"lower(g.repo_full_name) AS repo, g.pr_number, {gh_cols} FROM github_prs g "
+        "WHERE (lower(g.repo_full_name), g.pr_number) IN (SELECT repo, pr_number FROM latest) "
+        "ORDER BY lower(g.repo_full_name), g.pr_number, g.updated_at_remote DESC NULLS LAST, "
+        "g.id DESC"
+    )
+    severity_cols = ", ".join(
+        f"COALESCE(o.open_{s.lower()}, 0) AS open_{s.lower()}" for s in INBOX_SEVERITIES
+    )
+    rows = (
+        f"SELECT l.*, COALESCE(rv.review_count, 0) AS review_count, {severity_cols}, "
+        "COALESCE(o.open_total, 0) AS open_total, "
+        "COALESCE(o.blocking_open, 0) AS blocking_open, "
+        "(lj.repo IS NOT NULL) AS job_active, "
+        "gh.title, gh.author_login, gh.head_branch, gh.base_branch, gh.draft, gh.additions, "
+        "gh.deletions, gh.url, gh.updated_at_remote, "
+        "CASE WHEN gh.merged_at_remote IS NOT NULL THEN 'merged' "
+        "WHEN gh.state IN ('open', 'closed') THEN gh.state END AS pr_state, "
+        "GREATEST(l.run_updated_at, gh.updated_at_remote) AS activity_at "
+        "FROM latest l "
+        "LEFT JOIN reviews rv ON rv.repo = l.repo AND rv.pr_number = l.pr_number "
+        "LEFT JOIN open_findings o ON o.repo = l.repo AND o.pr_number = l.pr_number "
+        "LEFT JOIN live_jobs lj ON lj.repo = l.repo AND lj.pr_number = l.pr_number "
+        "LEFT JOIN gh ON gh.repo = l.repo AND gh.pr_number = l.pr_number"
+    )
+
+    where: list[str] = []
+    if filters.state == "open":
+        where.append("(pr_state IS NULL OR pr_state = 'open')")
+    elif filters.state == "closed":
+        where.append("pr_state IN ('closed', 'merged')")
+    if filters.author:
+        where.append("author_login ILIKE %s ESCAPE '\\'")
+        args.append(f"%{_like_escape(filters.author)}%")
+    if filters.min_score is not None:
+        where.append("confidence_score >= %s")
+        args.append(filters.min_score)
+    if filters.max_score is not None:
+        where.append("confidence_score <= %s")
+        args.append(filters.max_score)
+    if filters.severities:
+        # Column names come from the INBOX_SEVERITIES whitelist checked in __post_init__.
+        where.append("(" + " OR ".join(f"open_{s.lower()} > 0" for s in filters.severities) + ")")
+    where_sql = f"WHERE {' AND '.join(where)} " if where else ""
+    args.extend([filters.limit, filters.offset])
+    sql = (
+        f"WITH latest AS ({latest}), reviews AS ({reviews}), open_findings AS ({open_findings}), "
+        f"live_jobs AS ({live_jobs}), gh AS ({gh}), rows AS ({rows}) "
+        f"SELECT *, COUNT(*) OVER () AS total_count FROM rows {where_sql}"
+        "ORDER BY activity_at DESC NULLS LAST, repo, pr_number DESC LIMIT %s OFFSET %s"
+    )
+    return sql, args
+
+
+def attach_replies(
+    findings: Sequence[Mapping[str, Any]], replies: Sequence[Mapping[str, Any]]
+) -> dict[str, list[dict[str, Any]]]:
+    """Group thread replies by finding id, oldest first.
+
+    A reply belongs to a finding when the inbox already linked it
+    (``finding_id``), else when it answers the finding's inline comment
+    (``in_reply_to_id``) or sits in the finding's review thread.
+    """
+    by_comment = {
+        int(f["github_comment_id"]): str(f["id"]) for f in findings if f.get("github_comment_id")
+    }
+    by_thread = {
+        str(f["github_thread_id"]): str(f["id"]) for f in findings if f.get("github_thread_id")
+    }
+    known = {str(f["id"]) for f in findings}
+    out: dict[str, list[dict[str, Any]]] = {}
+    for reply in replies:
+        fid = reply.get("finding_id")
+        target = str(fid) if fid is not None and str(fid) in known else None
+        if target is None and reply.get("in_reply_to_id") is not None:
+            target = by_comment.get(int(reply["in_reply_to_id"]))
+        if target is None and reply.get("github_thread_id"):
+            target = by_thread.get(str(reply["github_thread_id"]))
+        if target is not None:
+            out.setdefault(target, []).append(dict(reply))
+    for items in out.values():
+        items.sort(key=lambda r: (r.get("created_at") is None, r.get("created_at"), str(r["id"])))
+    return out
+
+
 class ReviewRunConflictError(Exception):
     """A run with this idempotency key exists with a different document."""
 
@@ -861,6 +1065,80 @@ class ReviewRepository(BaseRepository):
                 list(finding_ids),
             )
         return [_decode(r, _EVENT_JSON_COLUMNS) for r in rows]
+
+    async def list_inbox(
+        self, filters: InboxFilters, *, tenant_id: str = DEFAULT_TENANT_ID
+    ) -> tuple[list[dict[str, Any]], int]:
+        """One page of PRs that have a review run, plus the filtered total.
+
+        See :func:`inbox_query` for the row shape. Rows carry ``pr_state``
+        (``open`` / ``closed`` / ``merged`` or ``None`` when the GitHub cache
+        has not seen the PR) and ``job_active`` (a review job is pending or
+        running).
+        """
+        sql, args = inbox_query(tenant_id, filters)
+        async with self._scoped(tenant_id) as conn:
+            rows = await self._fetch(conn, sql, *args)
+        total = int(rows[0]["total_count"]) if rows else 0
+        if not rows and filters.offset:
+            # Past the last page: count the filtered set so the client can recover.
+            count_filters = replace(filters, limit=1, offset=0)
+            sql, args = inbox_query(tenant_id, count_filters)
+            async with self._scoped(tenant_id) as conn:
+                head = await self._fetch(conn, sql, *args)
+            total = int(head[0]["total_count"]) if head else 0
+        return [_decode(r, ()) for r in rows], total
+
+    async def list_finding_replies(
+        self,
+        *,
+        repo: str,
+        pr_number: int,
+        tenant_id: str = DEFAULT_TENANT_ID,
+    ) -> list[dict[str, Any]]:
+        """Thread replies on one PR's findings (``review_inbox``), oldest first.
+
+        Only rows that can be tied to a finding are read; pair them with the
+        findings via :func:`attach_replies`.
+        """
+        kinds = ", ".join(f"'{k}'" for k in _REPLY_INBOX_KINDS)
+        async with self._scoped(tenant_id) as conn:
+            rows = await self._fetch(
+                conn,
+                "SELECT id, kind, finding_id, github_comment_id, in_reply_to_id, "
+                "github_thread_id, actor_login, actor_is_bot, actor_is_pr_author, body, "
+                "head_sha, created_at FROM review_inbox "
+                "WHERE tenant_id = %s AND repo = %s AND pr_number = %s "
+                f"AND kind IN ({kinds}) AND body IS NOT NULL "
+                "AND (finding_id IS NOT NULL OR in_reply_to_id IS NOT NULL "
+                "OR github_thread_id IS NOT NULL) "
+                "ORDER BY created_at, id LIMIT %s",
+                tenant_id,
+                repo.lower(),
+                pr_number,
+                MAX_FINDING_REPLIES,
+            )
+        return [_decode(r, ()) for r in rows]
+
+    async def get_pr_meta(
+        self,
+        *,
+        repo: str,
+        pr_number: int,
+        tenant_id: str = DEFAULT_TENANT_ID,
+    ) -> dict[str, Any] | None:
+        """Title, body, author, branches and size of one PR from the ``github_prs`` cache."""
+        cols = ", ".join((*_PR_META_COLUMNS, "body"))
+        async with self._scoped(tenant_id) as conn:
+            rows = await self._fetch(
+                conn,
+                f"SELECT {cols} FROM github_prs "
+                "WHERE lower(repo_full_name) = %s AND pr_number = %s "
+                "ORDER BY updated_at_remote DESC NULLS LAST, id DESC LIMIT 1",
+                repo.lower(),
+                pr_number,
+            )
+        return rows[0] if rows else None
 
     async def get_review_doc(
         self, run_id: str, *, tenant_id: str = DEFAULT_TENANT_ID
