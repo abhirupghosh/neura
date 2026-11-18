@@ -12,6 +12,9 @@ posting as ``neura[bot]``) is unchanged.
   queues a ``recheck`` job at the PR's current head; the verifier decides (F4, D12).
 * ``set_finding_status(wontfix)`` is a D12 ``DismissRequested`` from an ``agent`` actor through
   the status bridge: a non-blocking finding becomes ``dismissed``, a blocking one ``disputed``.
+* ``set_finding_status(dispute)`` is a D12 ``DisputeRequested`` from an ``agent`` actor: the
+  agent argues the finding is wrong; it becomes ``disputed`` (still blocking if it was) for a
+  human or defend-or-withdraw to decide. It never dismisses anything.
 * ``request_rereview`` queues a ``review`` job the way ``@platform review`` does.
 * ``rate_finding`` feeds the review's feedback model a weak signal (a D12 ``ReactionAdded`` by an
   ``agent``) and stores the rating; ``submit_feedback`` stores feedback about the MCP itself.
@@ -55,6 +58,9 @@ FINGERPRINT_RE = re.compile(r"^[0-9a-f]{16}$")
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 SHA_PREFIX_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
 
+SET_STATUSES = ("fixed", "wontfix", "dispute")
+# Statuses an agent's request may move to ``disputed``: the ones the verdict already counts.
+DISPUTABLE_FROM = frozenset({"open", "disputed"})
 MAX_LIST_REVIEWS = 50
 MAX_SEARCH_FINDINGS = 100
 LIST_SCAN_CAP = 500
@@ -552,8 +558,8 @@ class ReviewsService:
         require_scope(caller, SCOPE_ACT)
         repo_l = check_repo(repo)
         fp = check_fingerprint(fingerprint)
-        if status not in ("fixed", "wontfix"):
-            raise _err("invalid_input", "status must be fixed or wontfix.")
+        if status not in SET_STATUSES:
+            raise _err("invalid_input", "status must be fixed, wontfix or dispute.")
         text = check_reason(reason)
         if fixed_in_sha is not None and not SHA_PREFIX_RE.match(fixed_in_sha):
             raise _err("invalid_input", "fixed_in_sha must be 7 to 40 hex characters.")
@@ -575,6 +581,8 @@ class ReviewsService:
         )
         if status == "wontfix":
             return await self._wontfix(caller, row, actor, text)
+        if status == "dispute":
+            return await self._dispute(caller, row, actor, text)
         return await self._claim_fix(
             caller, repo_l, pr_number, row, actor, text, fixed_in_sha, meta
         )
@@ -582,44 +590,14 @@ class ReviewsService:
     async def _wontfix(
         self, caller: ReviewsCaller, row: dict[str, Any], actor: Any, reason: str
     ) -> dict[str, Any]:
-        from dataclasses import replace
-
         from neura_review.feedback.events import Channel, DismissRequested
-
-        from neura.reviews.status_bridge import bridge
 
         event = DismissRequested(
             actor=actor, reason=reason, channel=Channel.COMPANION_UI, finding_valid=True
         )
-        extra = {
-            "via": "review_mcp",
-            "channel": "companion_ui",
-            "user_id": caller.user_id,
-            "token_id": caller.token_id,
-        }
-
-        def decide(locked: dict[str, Any]) -> Any:
-            # Bridged on the row under its lock: a run that made the finding blocking since
-            # it was read cannot be dismissed by an agent (D12).
-            change = bridge(locked, event)
-            return replace(change, payload={**change.payload, **extra})
-
-        change = await self.status_store.apply_locked(
-            str(row["id"]), decide, tenant_id=self.tenant_id
-        )
-        if change is None:
-            raise _err("not_found", "The finding no longer exists.")
+        change = await self._apply_request(caller, row, event)
         if not change.accepted:
-            return envelope(
-                {
-                    "accepted": False,
-                    "status": change.from_status,
-                    "previous_status": change.from_status,
-                    "recheck": None,
-                    "note": change.payload.get("note") or "refused by the status machine",
-                },
-                [],
-            )
+            return self._refused_change(change)
         if not change.changed:
             note = (
                 f"The finding is already {change.to_status}; nothing changed. A coding agent "
@@ -631,7 +609,91 @@ class ReviewsService:
                 "the finding stays blocking until a verified fix or a maintainer's decision."
             )
         else:
-            note = "Dismissed as won't fix."
+            note = (
+                "Dismissed as won't fix. If a later review rates this finding blocking, the "
+                "dismissal lapses and it becomes disputed (D12)."
+            )
+        return self._changed(change, note)
+
+    async def _dispute(
+        self, caller: ReviewsCaller, row: dict[str, Any], actor: Any, reason: str
+    ) -> dict[str, Any]:
+        from neura_review.feedback.events import Channel, DisputeRequested
+
+        event = DisputeRequested(actor=actor, reason=reason, channel=Channel.COMPANION_UI)
+        change = await self._apply_request(caller, row, event)
+        if not change.accepted:
+            return self._refused_change(change)
+        if not change.changed:
+            note = "The finding is already disputed; nothing changed."
+        else:
+            note = (
+                "Recorded as a dispute for a human to decide. A dispute never clears a finding: "
+                "a blocking one stays blocking until a verified fix or a maintainer's decision. "
+                "Nothing was posted to GitHub."
+            )
+        return self._changed(change, note)
+
+    async def _apply_request(self, caller: ReviewsCaller, row: dict[str, Any], event: Any) -> Any:
+        """Bridge an agent's request on the finding row under its lock and write the result."""
+        from dataclasses import replace
+
+        from neura.reviews.status_bridge import bridge
+
+        extra = {
+            "via": "review_mcp",
+            "channel": "companion_ui",
+            "user_id": caller.user_id,
+            "token_id": caller.token_id,
+        }
+
+        def decide(locked: dict[str, Any]) -> Any:
+            # Bridged on the row under its lock: a run that made the finding blocking since
+            # it was read cannot be dismissed by an agent (D12).
+            change = bridge(locked, event)
+            if (
+                change.accepted
+                and change.to_status == "disputed"
+                and change.from_status not in DISPUTABLE_FROM
+            ):
+                # A resolved, defended or stale finding no longer counts against the PR; an
+                # agent's dispute must not turn it back into a blocker a human has to clear.
+                return replace(
+                    change,
+                    accepted=False,
+                    to_status=change.from_status,
+                    event_kind=None,
+                    payload={
+                        **change.payload,
+                        **extra,
+                        "note": f"the finding is {change.from_status} and no longer counts "
+                        "against the PR; a coding agent cannot dispute it back into a blocker",
+                    },
+                )
+            return replace(change, payload={**change.payload, **extra})
+
+        change = await self.status_store.apply_locked(
+            str(row["id"]), decide, tenant_id=self.tenant_id
+        )
+        if change is None:
+            raise _err("not_found", "The finding no longer exists.")
+        return change
+
+    @staticmethod
+    def _refused_change(change: Any) -> dict[str, Any]:
+        return envelope(
+            {
+                "accepted": False,
+                "status": change.from_status,
+                "previous_status": change.from_status,
+                "recheck": None,
+                "note": change.payload.get("note") or "refused by the status machine",
+            },
+            [],
+        )
+
+    @staticmethod
+    def _changed(change: Any, note: str) -> dict[str, Any]:
         return envelope(
             {
                 "accepted": True,

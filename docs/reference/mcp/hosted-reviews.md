@@ -71,6 +71,11 @@ amendment before it is approved):
 - Two feedback tools, `rate_finding` and `submit_feedback`, are added under
   `reviews:read`. They never change a finding's status; `rate_finding` adds a
   weak signal through the existing `ReactionAdded` event.
+- `set_finding_status` also takes `status: dispute` (owner decision,
+  2026-11-18): a D12 `DisputeRequested` from the agent, so an agent can say a
+  finding is wrong without dismissing it.
+- An agent's `wontfix` dismissal lapses when a later run rates the finding
+  blocking (owner decision, 2026-11-18); see `set_finding_status`.
 - Additive outputs: `search_findings` takes lists for `status` and `severity`;
   `get_review` takes `include_threads` and returns recent `jobs`;
   `list_reviews` rows carry more fields than A6.3 lists.
@@ -259,7 +264,7 @@ Output: `findings[]` {`repo`, `pr_number`, `pr_title`, `pr_author`,
 | Input | Type |
 |---|---|
 | `repo`, `pr_number`, `fingerprint` | required |
-| `status` | `fixed` \| `wontfix` |
+| `status` | `fixed` \| `wontfix` \| `dispute` |
 | `reason` | 8 to 2,000 characters |
 | `fixed_in_sha` | optional, 7 to 40 hex |
 
@@ -279,6 +284,27 @@ Output: `findings[]` {`repo`, `pr_number`, `pr_title`, `pr_author`,
   (`status_source = companion_ui`). A blocking finding becomes `disputed`:
   a coding agent never clears a blocker; the finding keeps blocking until a
   verified fix or a maintainer's decision.
+- **An agent's dismissal lapses if the finding turns blocking.** When a later
+  review ingests the same fingerprint as blocking, a finding an agent
+  dismissed while it was non-blocking becomes `disputed`
+  (`status_source = review_run`), recorded as a `reopened` event with
+  `previous_status: dismissed`, `status: disputed` and
+  `lapsed: agent_dismissal`. It blocks again, just as `wontfix` would have
+  recorded a dispute had the finding been blocking at the time. A dismissal by
+  a human stays dismissed. "Agent" means the `dismissed` event's
+  `actor_kind` is `agent` (every MCP call, and any other path the status
+  bridge attributes to a coding agent).
+- `dispute` is a D12 `DisputeRequested` (channel `companion_ui`, actor kind
+  `agent`, payload `via: "review_mcp"`): the agent says the finding is wrong
+  and gives its evidence in `reason`. An `open` finding becomes `disputed` for
+  a human to decide; a blocking one stays blocking, and an already disputed one
+  is left as it is. It never dismisses or clears. Refused (`accepted: false`)
+  for every other status: fixed, dismissed, withdrawn, deferred and superseded
+  are closed, and defended, resolved unchanged and stale no longer count
+  against the PR, so an agent cannot dispute them back into a blocker. The
+  same refusal applies when `wontfix` on a blocking finding would record a
+  dispute from one of those statuses. Nothing is posted to GitHub; `rate_finding(wrong)` remains the
+  lighter weak signal that never changes status.
 
 Output: `accepted`, `status` (after the call), `previous_status`, `recheck`
 {`queued`, `created`, `job_id`, `head_sha`, `reason`} or null, `note`.

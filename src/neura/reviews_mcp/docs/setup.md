@@ -57,6 +57,11 @@ A token minted today carries no scope list and holds both scopes.
   `recheck.head_sha` with the commit you pushed, then poll `get_finding`
   (`status`, `history`) until the verifier decides.
 - `wontfix` on a blocking finding records a dispute; the finding stays blocking.
+  If a later review rates a finding you dismissed as blocking, your dismissal
+  lapses and it becomes disputed.
+- `set_finding_status(status="dispute")` says a finding is wrong. It becomes
+  disputed for a human to decide and is never cleared by it; put your evidence
+  in `reason`. It is refused for a finding that is resolved, defended or stale.
 - Action refusals are results, not errors: check `accepted` (set_finding_status),
   `queued` (request_rereview) or `recorded` (rate_finding) and read `reason` or
   `note`. Errors come back as `{"error": {"code", "message", "correlation_id"}}`.

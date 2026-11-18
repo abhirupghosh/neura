@@ -1165,6 +1165,137 @@ async def test_wontfix_on_an_already_disputed_blocker_changes_nothing(tools, wor
     assert world.status.changes == []
 
 
+async def test_dispute_on_a_blocker_records_a_dispute(tools, world) -> None:
+    out = await _call(
+        tools,
+        world,
+        "set_finding_status",
+        repo=REPO,
+        pr_number=7,
+        fingerprint=FP_BLOCK,
+        status="dispute",
+        reason="The head is validated by the caller two frames up",
+    )
+    assert out["accepted"] is True and out["status"] == "disputed"
+    assert "for a human to decide" in out["note"] and out["recheck"] is None
+    [change] = world.status.changes
+    assert (change.from_status, change.to_status, change.source) == (
+        "open",
+        "disputed",
+        "companion_ui",
+    )
+    assert change.payload["machine_event"] == "DisputeRequested"
+    assert change.payload["actor_kind"] == "agent"
+    assert change.payload["via"] == "review_mcp"
+    assert change.reason == "The head is validated by the caller two frames up"
+    assert "defend_or_withdraw" in change.follow_ups
+
+
+async def test_dispute_on_an_advisory_finding_never_dismisses(tools, world) -> None:
+    world.store.login = None  # non-blocking: no linked login needed, as for wontfix
+    out = await _call(
+        tools,
+        world,
+        "set_finding_status",
+        repo=REPO,
+        pr_number=7,
+        fingerprint=FP_ADVISORY,
+        status="dispute",
+        reason="This is the documented retry contract",
+    )
+    assert out["accepted"] is True and out["status"] == "disputed"
+    [change] = world.status.changes
+    assert change.to_status == "disputed" and change.actor == f"neura:{USER}"
+
+
+async def test_dispute_on_a_blocker_needs_a_linked_github_login(tools, world) -> None:
+    world.store.login = None
+    out = await _call(
+        tools,
+        world,
+        "set_finding_status",
+        repo=REPO,
+        pr_number=7,
+        fingerprint=FP_BLOCK,
+        status="dispute",
+        reason="I do not think this is real",
+    )
+    assert out["error"]["code"] == "github_identity_required"
+    assert world.status.changes == []
+
+
+async def test_dispute_of_a_cleared_finding_is_refused(tools, world) -> None:
+    world.review.findings[1]["status"] = "dismissed"
+    out = await _call(
+        tools,
+        world,
+        "set_finding_status",
+        repo=REPO,
+        pr_number=7,
+        fingerprint=FP_ADVISORY,
+        status="dispute",
+        reason="Wrong anyway, for the record",
+    )
+    assert out["accepted"] is False and out["status"] == "dismissed"
+    assert "already dismissed" in out["note"]
+    assert world.status.changes == []
+
+
+@pytest.mark.parametrize("current", ["resolved_unchanged", "defended", "stale"])
+@pytest.mark.parametrize("status", ["dispute", "wontfix"])
+async def test_agent_cannot_turn_an_uncounted_blocker_back_into_a_dispute(
+    tools, world, current, status
+) -> None:
+    """Resolved, defended and stale findings do not count against the PR; an agent may not
+    move them to disputed (which would block the PR again)."""
+    world.review.findings[0]["status"] = current
+    out = await _call(
+        tools,
+        world,
+        "set_finding_status",
+        repo=REPO,
+        pr_number=7,
+        fingerprint=FP_BLOCK,
+        status=status,
+        reason="This finding is wrong, see the guard upstream",
+    )
+    assert out["accepted"] is False and out["status"] == current
+    assert "cannot dispute it back into a blocker" in out["note"]
+    assert world.status.changes == []
+
+
+async def test_dispute_of_a_disputed_finding_changes_nothing(tools, world) -> None:
+    world.review.findings[0]["status"] = "disputed"
+    out = await _call(
+        tools,
+        world,
+        "set_finding_status",
+        repo=REPO,
+        pr_number=7,
+        fingerprint=FP_BLOCK,
+        status="dispute",
+        reason="Still wrong, see the earlier dispute",
+    )
+    assert out["accepted"] is True and out["status"] == "disputed"
+    assert "already disputed" in out["note"]
+    assert world.status.changes == []
+
+
+async def test_dispute_needs_a_reason(tools, world) -> None:
+    out = await _call(
+        tools,
+        world,
+        "set_finding_status",
+        repo=REPO,
+        pr_number=7,
+        fingerprint=FP_BLOCK,
+        status="dispute",
+        reason="no",
+    )
+    assert "error" in out
+    assert world.status.changes == []
+
+
 async def test_recheck_head_unknown(tools, world, monkeypatch) -> None:
     world.review.meta = {**world.review.meta, "head_sha": None}
 

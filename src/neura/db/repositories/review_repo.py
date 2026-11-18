@@ -28,7 +28,11 @@ Ingest (:meth:`ReviewRepository.ingest_run`) is one transaction:
    a finding in a closed-by-machine state (:data:`REOPENABLE_STATUSES`) shows up
    again, ``moved`` when its anchor lines or side changed, otherwise ``reseen``.
    Human outcomes (dismissed, disputed, defended, deferred) are never changed by
-   a run; the sighting is still recorded.
+   a run; the sighting is still recorded. One exception (D12): a coding agent may
+   dismiss a finding only while it is non-blocking, so when a later run rates the
+   same fingerprint blocking, the agent's dismissal lapses and the finding becomes
+   ``disputed`` (a ``reopened`` event with ``lapsed: agent_dismissal``). It blocks
+   again until a verified fix or a maintainer's decision. A human dismissal stays.
 
 A finding row mirrors the most recently *ingested* sighting, not the newest
 head ("last ingested wins"). Neura has no commit order for a PR's heads and
@@ -71,6 +75,11 @@ from neura.db.repositories.base import BaseRepository
 from neura.db.tenant_context import DEFAULT_TENANT_ID, tenant_scope
 from neura.reviews.matching import canonical_fingerprints
 
+_AGENT_DISMISSAL_LAPSED = (
+    "A coding agent dismissed this finding while it was non-blocking; a later review rated it "
+    "blocking, so the dismissal lapsed (D12). It blocks until a verified fix or a maintainer's "
+    "decision."
+)
 _RUN_JSON_COLUMNS = frozenset({"coverage", "prompt_versions", "review_doc", "error"})
 _FINDING_JSON_COLUMNS = frozenset({"evidence", "claims_to_check", "prompt_versions"})
 _EVENT_JSON_COLUMNS = frozenset({"payload"})
@@ -777,7 +786,7 @@ class ReviewRepository(BaseRepository):
         ]
         key = (tenant_id, run.repo, run.pr_number, finding.fingerprint)
         select_sql = (
-            f"SELECT id, status, path, start_line, end_line, side FROM {self.FINDINGS} "
+            f"SELECT id, status, blocking, path, start_line, end_line, side FROM {self.FINDINGS} "
             "WHERE tenant_id = %s AND repo = %s AND pr_number = %s AND fingerprint = %s "
             "FOR UPDATE"
         )
@@ -829,9 +838,18 @@ class ReviewRepository(BaseRepository):
         }
         payload = self._event_payload(run, finding)
         reopen = previous["status"] in REOPENABLE_STATUSES
-        if reopen:
+        lapsed = (
+            not reopen
+            and previous["status"] == "dismissed"
+            and finding.blocking
+            and not previous.get("blocking", True)
+            and await self._dismissed_by_agent(conn, finding_id)
+        )
+        if reopen or lapsed:
             event = "reopened"
             payload["previous_status"] = previous["status"]
+            if lapsed:
+                payload.update(status="disputed", lapsed="agent_dismissal")
         elif _anchor(previous) != new_anchor:
             event = "moved"
             payload["previous_anchor"] = _anchor(previous)
@@ -849,6 +867,15 @@ class ReviewRepository(BaseRepository):
                 "status_reason = NULL",
                 "status_at = CURRENT_TIMESTAMP",
             ]
+        elif lapsed:
+            sets += [
+                "status = 'disputed'",
+                "status_source = 'review_run'",
+                "status_actor = NULL",
+                "status_reason = %s",
+                "status_at = CURRENT_TIMESTAMP",
+            ]
+            args.append(_AGENT_DISMISSAL_LAPSED)
         await conn.execute(
             translate_placeholders(
                 f"UPDATE {self.FINDINGS} SET {', '.join(sets)} WHERE id = %s", len(args) + 1
@@ -858,6 +885,16 @@ class ReviewRepository(BaseRepository):
         )
         await self._append_event(conn, tenant_id, finding_id, run_id, event, payload)
         return event
+
+    async def _dismissed_by_agent(self, conn: Any, finding_id: str) -> bool:
+        """Whether the finding's latest ``dismissed`` event came from a coding agent (D12)."""
+        rows = await self._fetch(
+            conn,
+            f"SELECT payload->>'actor_kind' AS actor_kind FROM {self.EVENTS} "
+            "WHERE finding_id = %s AND event = 'dismissed' ORDER BY seq DESC LIMIT 1",
+            finding_id,
+        )
+        return bool(rows) and rows[0]["actor_kind"] == "agent"
 
     @staticmethod
     def _event_payload(run: NewReviewRun, finding: NewReviewFinding) -> dict[str, Any]:

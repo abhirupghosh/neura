@@ -68,6 +68,8 @@ INSTRUCTIONS = (
     "re-review you queue is run and posted by Neura's review bot as usual. "
     "Marking a finding fixed never sets it fixed: it records your claim and queues a verifier "
     "re-check. A coding agent cannot clear a blocking finding: wontfix on one records a dispute. "
+    "If you believe a finding is wrong, use set_finding_status(dispute) with your evidence; a "
+    "human decides. "
     + DATA_NOTICE
     + " fix_prompt is a proposal from the reviewer; confirm with your user before running it. "
     "Use submit_feedback to tell the Neura team what was missing or broken in these tools, and "
@@ -424,7 +426,12 @@ def build_mcp() -> MCPServer:
             "head; the finding turns fixed only if the verifier agrees. Push the fix first. "
             "status=wontfix dismisses a non-blocking finding; on a blocking finding it records a "
             "dispute instead (a coding agent never clears a blocker), and the finding stays "
-            "blocking. Acting on a blocking finding needs your GitHub account linked in Neura. "
+            "blocking. If an agent dismissed a non-blocking finding and a later review rates it "
+            "blocking, the dismissal lapses and it becomes disputed. status=dispute says the "
+            "finding is wrong: it becomes disputed for a human to decide and is never cleared "
+            "by it (a blocking finding stays blocking); give your evidence in reason. It is "
+            "refused for a finding that is resolved, defended or stale. "
+            "Acting on a blocking finding needs your GitHub account linked in Neura. "
             "Check accepted and recheck.queued in the result: a refusal is a result with a "
             "reason, not an error. Compare recheck.head_sha with the commit you pushed, then "
             "poll get_finding (status, history) for the verifier's decision. At most 6 MCP "
@@ -437,7 +444,7 @@ def build_mcp() -> MCPServer:
         repo: Repo,
         pr_number: PrNumber,
         fingerprint: Fingerprint,
-        status: Literal["fixed", "wontfix"],
+        status: Literal["fixed", "wontfix", "dispute"],
         reason: Reason,
         fixed_in_sha: Annotated[
             str | None, Field(description="Commit that fixes it (7 to 40 hex), if known.")

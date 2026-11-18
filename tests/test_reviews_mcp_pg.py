@@ -6,6 +6,7 @@ Opt-in like ``tests/test_review_repo_integration.py``: set ``REVIEW_TEST_DATABAS
 
 from __future__ import annotations
 
+import json
 import os
 import secrets
 import uuid
@@ -30,7 +31,7 @@ from neura.reviews_mcp.service import ReviewsService
 from neura.reviews_mcp.store import ReviewMcpStore
 from neura.server.api_reviews_panel import ReviewJobsReader
 from neura.server.mcp_auth import SCOPE_KEY_CTX
-from tests.reviews.helpers import review_doc
+from tests.reviews.helpers import golden_review, review_doc
 
 _DSN = os.environ.get("REVIEW_TEST_DATABASE_URL") or None
 
@@ -249,6 +250,132 @@ async def test_rereview_queues_a_command_review(world) -> None:
         )
     assert job["kind"] == "review" and job["dedupe_key"].endswith(":command")
     assert job["run_id"] is not None
+
+
+async def _status(w: SimpleNamespace, fingerprint: str) -> dict[str, Any]:
+    async with w.db.pool.acquire() as conn:
+        row = await conn.fetchrow(
+            "SELECT status, status_source, status_reason, blocking FROM review_findings "
+            "WHERE repo = $1 AND fingerprint = $2",
+            w.repo,
+            fingerprint,
+        )
+    return dict(row)
+
+
+async def _ingest_advisory_as_blocking(w: SimpleNamespace) -> None:
+    """A later run at a new head that rates the golden advisory finding (index 1) blocking."""
+    findings = golden_review()["findings"]
+    findings[1].update(severity="P1", blocking=True)
+    doc = review_doc(
+        run_id="run-20261026-2", repo=w.repo_name, head_sha="c" * 40, findings=findings
+    )
+    validate_review(doc)
+    run, rows = prepare_ingest(doc, trigger="manual")
+    await ReviewRepository(w.db).ingest_run(run, rows)
+
+
+async def test_agent_dismissal_lapses_when_the_finding_turns_blocking(world) -> None:
+    w = world
+    review = await w.service.get_review(w.caller, repo=w.repo_name, pr_number=195)
+    advisory = next(f for f in review["findings"] if not f["blocking"])
+    out = await w.service.set_finding_status(
+        w.caller,
+        repo=w.repo_name,
+        pr_number=195,
+        fingerprint=advisory["fingerprint"],
+        status="wontfix",
+        reason="Style nit, not worth the churn",
+    )
+    assert out["status"] == "dismissed"
+
+    await _ingest_advisory_as_blocking(w)
+
+    row = await _status(w, advisory["fingerprint"])
+    assert (row["status"], row["status_source"], row["blocking"]) == (
+        "disputed",
+        "review_run",
+        True,
+    )
+    assert "dismissal lapsed" in row["status_reason"]
+    last = (await _events(w, advisory["fingerprint"]))[-1]
+    payload = last["payload"] if isinstance(last["payload"], dict) else json.loads(last["payload"])
+    assert last["event"] == "reopened"
+    assert payload["previous_status"] == "dismissed"
+    assert payload["status"] == "disputed" and payload["lapsed"] == "agent_dismissal"
+    async with w.db.pool.acquire() as conn:
+        await conn.execute(
+            "UPDATE github_prs SET head_sha = $2 WHERE repo_full_name = $1", w.repo_name, "c" * 40
+        )
+    verdict = (await w.service.get_review(w.caller, repo=w.repo_name, pr_number=195))["verdict"]
+    assert verdict["state"] == "blocked"
+
+
+async def test_agent_dismissal_stays_when_the_rerun_is_still_advisory(world) -> None:
+    w = world
+    review = await w.service.get_review(w.caller, repo=w.repo_name, pr_number=195)
+    advisory = next(f for f in review["findings"] if not f["blocking"])
+    out = await w.service.set_finding_status(
+        w.caller,
+        repo=w.repo_name,
+        pr_number=195,
+        fingerprint=advisory["fingerprint"],
+        status="wontfix",
+        reason="Style nit, not worth the churn",
+    )
+    assert out["status"] == "dismissed"
+
+    doc = review_doc(run_id="run-20261026-2", repo=w.repo_name, head_sha="c" * 40)
+    validate_review(doc)
+    run, rows = prepare_ingest(doc, trigger="manual")
+    await ReviewRepository(w.db).ingest_run(run, rows)
+
+    row = await _status(w, advisory["fingerprint"])
+    assert (row["status"], row["blocking"]) == ("dismissed", False)
+    assert (await _events(w, advisory["fingerprint"]))[-1]["event"] == "reseen"
+
+
+async def test_human_dismissal_survives_a_blocking_rerun(world) -> None:
+    from neura_review.feedback.events import Actor, ActorKind, Channel, DismissRequested
+
+    from neura.reviews.status_bridge import bridge
+
+    w = world
+    review = await w.service.get_review(w.caller, repo=w.repo_name, pr_number=195)
+    advisory = next(f for f in review["findings"] if not f["blocking"])
+    human = Actor(login="maintainer", kind=ActorKind.HUMAN, has_write_access=True)
+    event = DismissRequested(
+        actor=human, reason="Known and accepted for now", channel=Channel.COMPANION_UI
+    )
+    change = await PgFindingStatusStore(w.db).apply_locked(
+        advisory["id"], lambda row: bridge(row, event)
+    )
+    assert change is not None and change.to_status == "dismissed"
+
+    await _ingest_advisory_as_blocking(w)
+
+    row = await _status(w, advisory["fingerprint"])
+    assert (row["status"], row["blocking"]) == ("dismissed", True)
+    assert (await _events(w, advisory["fingerprint"]))[-1]["event"] == "reseen"
+
+
+async def test_dispute_marks_the_finding_disputed(world) -> None:
+    w = world
+    review = await w.service.get_review(w.caller, repo=w.repo_name, pr_number=195)
+    target = review["findings"][0]
+    out = await w.service.set_finding_status(
+        w.caller,
+        repo=w.repo_name,
+        pr_number=195,
+        fingerprint=target["fingerprint"],
+        status="dispute",
+        reason="The caller validates the payload first",
+    )
+    assert out["accepted"] is True and out["status"] == "disputed"
+    row = await _status(w, target["fingerprint"])
+    assert (row["status"], row["status_source"]) == ("disputed", "companion_ui")
+    last = (await _events(w, target["fingerprint"]))[-1]
+    assert last["event"] == "disputed" and last["actor"] == w.login.lower()
 
 
 async def test_audit_rows_and_counting(world) -> None:
