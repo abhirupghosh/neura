@@ -107,6 +107,32 @@ describe("PrDiffFile review mode", () => {
     expect(fallback.querySelector('[data-finding="r"]')).not.toBeNull();
   });
 
+  it("lists a finding from an older commit apart from out-of-hunk ones", () => {
+    act(() =>
+      root.render(
+        <PrDiffFile
+          fileId="file-0"
+          file={FILE}
+          diffStyle="unified"
+          themeType="dark"
+          expanded
+          findings={[
+            { id: "old", side: "RIGHT", line: 11, stale: true },
+            { id: "r", side: "RIGHT", line: 11 },
+            { id: "far", side: "RIGHT", line: 400 },
+          ]}
+          renderFinding={renderFinding}
+        />
+      )
+    );
+    expect(q('[data-anchor="additions:11"] [data-finding="r"]')).not.toBeNull();
+    expect(q('[data-anchor="additions:11"] [data-finding="old"]')).toBeNull();
+    const fallback = q('[data-testid="pr-diff-unanchored-findings"]')!;
+    expect(fallback.textContent).toContain("1 finding from an older commit, not placed on this diff.");
+    expect(fallback.textContent).toContain("1 finding is on a line outside the changed hunks.");
+    expect(fallback.querySelector('[data-finding="old"]')).not.toBeNull();
+  });
+
   it("collapses a file marked Reviewed and reopens it when unmarked", () => {
     const onReviewed = vi.fn();
     const render = (reviewed: boolean) =>

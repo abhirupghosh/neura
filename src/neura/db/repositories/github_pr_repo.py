@@ -35,9 +35,14 @@ class GitHubPRRepository(BaseRepository):
         project_id: str | None,
         repo_full_name: str,
         pr_number: int,
+        only_if_newer: bool = False,
         **fields: object,
     ) -> dict:
         """Insert or update a single cached PR (atomic).
+
+        ``only_if_newer`` (unlinked path only) keeps an existing row whose
+        ``updated_at_remote`` is later than the one written: a delayed fetch
+        never replaces a newer webhook snapshot.
 
         When ``project_id`` is non-null, the natural key is
         ``(project_id, repo_full_name, pr_number)`` — backed by the
@@ -78,12 +83,18 @@ class GitHubPRRepository(BaseRepository):
             placeholders = ", ".join(["%s"] * len(insert_cols))
             update_cols = list(fields.keys()) or ["repo_full_name"]
             update_sql = ", ".join(f"{c} = EXCLUDED.{c}" for c in update_cols)
+            newer_only = (
+                f" WHERE {self.TABLE}.updated_at_remote IS NULL "
+                f"OR EXCLUDED.updated_at_remote >= {self.TABLE}.updated_at_remote"
+                if only_if_newer
+                else ""
+            )
             sql = (
                 f"INSERT INTO {self.TABLE} ({', '.join(insert_cols)}) "
                 f"VALUES ({placeholders}) "
                 "ON CONFLICT (repo_full_name, pr_number) "
                 "WHERE project_id IS NULL "
-                f"DO UPDATE SET {update_sql}"
+                f"DO UPDATE SET {update_sql}{newer_only}"
             )
             vals = [None, repo_full_name, pr_number, *fields.values()]
 

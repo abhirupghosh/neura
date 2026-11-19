@@ -52,6 +52,8 @@ async def test_fetches_and_upserts_an_unlinked_row() -> None:
     await bf.wait_idle()
     (row,) = upserts
     assert row["project_id"] is None and row["repo_full_name"] == REPO and row["pr_number"] == 7
+    # A newer webhook snapshot of the row is never replaced by this fetch.
+    assert row["only_if_newer"] is True
     assert row["title"] == "feat: inbox" and row["author_login"] == "dev"
     assert row["head_sha"] == "d" * 40 and row["head_branch"] == "feat/inbox"
     assert (row["additions"], row["deletions"]) == (10, 2)

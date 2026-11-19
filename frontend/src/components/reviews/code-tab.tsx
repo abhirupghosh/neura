@@ -55,6 +55,8 @@ export function CodeTab({
         side: f.side === "LEFT" ? "LEFT" : "RIGHT",
         line: f.end_line ?? f.start_line,
         severity: f.severity,
+        // A finding carried over from an older head keeps that head's lines.
+        anchorSha: f.anchor_head_sha ?? null,
       })),
     [open]
   );
@@ -93,7 +95,9 @@ export function CodeTab({
       renderFinding,
       hiddenThreadRootIds,
       // Marks belong to the diff on screen, so a new push starts clean.
-      reviewedKey: reviewedFilesKey(panel.repo, prNumber, prHead ?? runHead),
+      reviewedKey: (diffHead: string | null) =>
+        reviewedFilesKey(panel.repo, prNumber, diffHead ?? prHead ?? runHead),
+      expectedHeadSha: prHead,
       focus,
       anchorFindings: !stale,
     }),

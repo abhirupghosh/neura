@@ -25,10 +25,10 @@ import {
   type FilterToken,
   type InboxState,
 } from "@/lib/reviews/filters";
-import { hasActiveWork } from "@/components/pr-companion/review/review-format";
+import { LIVE_REFRESH_MS } from "@/components/pr-companion/review/review-format";
+import { usePanelRefresh } from "@/components/pr-companion/review/use-panel-refresh";
 
 const INBOX_REFRESH_MS = 30_000;
-const LIVE_REFRESH_MS = 15_000;
 
 export function parseState(value: string | null): InboxState {
   return value === "closed" || value === "all" ? value : "open";
@@ -106,13 +106,12 @@ export function inboxParams(tokens: FilterToken[], state: InboxState, extra: Par
 }
 
 export function useReviewPanel(owner: string, repo: string, prNumber: number) {
+  // Bounded short polls while the server backfills a reviewed PR's metadata.
+  const refresh = usePanelRefresh();
   return useSWR<ReviewPanelResponse>(
     ["review-panel", owner, repo, prNumber],
     () => fetchReviewPanel(owner, repo, prNumber),
-    {
-      refreshInterval: (latest) =>
-        latest && hasActiveWork(latest.jobs, latest.run?.status) ? LIVE_REFRESH_MS : 0,
-    }
+    refresh
   );
 }
 

@@ -482,6 +482,28 @@ class ReviewJobsRepository(BaseRepository):
             )
         return [decode_row(r, _JOB_JSON) for r in rows]
 
+    async def has_live_key(self, dedupe_key: str, *, tenant_id: str = DEFAULT_TENANT_ID) -> bool:
+        """True while a job with ``dedupe_key`` is live (the key :meth:`enqueue` would lose to)."""
+        async with self._scoped(tenant_id) as conn:
+            return bool(
+                await conn.fetchval(
+                    "SELECT EXISTS (SELECT 1 FROM review_jobs WHERE dedupe_key = $1 "
+                    f"AND status IN ({_LIVE}))",
+                    dedupe_key,
+                )
+            )
+
+    async def has_live_run_job(self, run_id: str, *, tenant_id: str = DEFAULT_TENANT_ID) -> bool:
+        """True while a ``review`` job working on ``run_id`` is live."""
+        async with self._scoped(tenant_id) as conn:
+            return bool(
+                await conn.fetchval(
+                    "SELECT EXISTS (SELECT 1 FROM review_jobs WHERE run_id = $1 "
+                    f"AND kind = 'review' AND status IN ({_LIVE}))",
+                    run_id,
+                )
+            )
+
     async def get_job(
         self, job_id: str, *, tenant_id: str = DEFAULT_TENANT_ID
     ) -> dict[str, Any] | None:
@@ -509,9 +531,13 @@ class ReviewJobsRepository(BaseRepository):
         pr_number: int | None = None,
         exclude_job: str | None = None,
         started_only: bool = True,
+        exclude_command_verbs: Iterable[str] | None = None,
         tenant_id: str = DEFAULT_TENANT_ID,
     ) -> int:
-        """Jobs created since ``since`` (for caps). ``started_only`` counts jobs that ran."""
+        """Jobs created since ``since`` (for caps). ``started_only`` counts jobs that ran.
+
+        ``exclude_command_verbs`` leaves out reply jobs answering a command with one of these
+        verbs (static answers that never start a sandbox)."""
         statuses = (
             ["claimed", "running", "succeeded", "failed"]
             if started_only
@@ -524,13 +550,17 @@ class ReviewJobsRepository(BaseRepository):
                     "AND status = ANY($2::text[]) AND ($3::text IS NULL OR kind = $3) "
                     "AND ($4::text IS NULL OR repo = $4) "
                     "AND ($5::int IS NULL OR pr_number = $5) "
-                    "AND ($6::uuid IS NULL OR id <> $6)",
+                    "AND ($6::uuid IS NULL OR id <> $6) "
+                    "AND ($7::text[] IS NULL OR kind <> 'reply' OR NOT EXISTS ("
+                    "SELECT 1 FROM review_inbox i WHERE i.id = review_jobs.inbox_id "
+                    "AND i.kind = 'command' AND i.command->>'verb' = ANY($7::text[])))",
                     since,
                     statuses,
                     kind,
                     repo.lower() if repo else None,
                     pr_number,
                     exclude_job,
+                    sorted(exclude_command_verbs) if exclude_command_verbs is not None else None,
                 )
             )
 
@@ -547,6 +577,22 @@ class ReviewJobsRepository(BaseRepository):
                 run_id,
             )
         return decode_row(row, ("post_error",)) if row else None
+
+    async def set_run_mode(
+        self, run_id: str, mode: str, *, tenant_id: str = DEFAULT_TENANT_ID
+    ) -> bool:
+        """Change the mode of a pending (document-less ``queued``/``running``) run.
+
+        Only for a row no live job works on: the router checks that first."""
+        async with self._scoped(tenant_id) as conn:
+            row = await conn.fetchrow(
+                "UPDATE review_runs SET mode = $2, updated_at = CURRENT_TIMESTAMP "
+                "WHERE id = $1 AND review_doc IS NULL AND status IN ('queued', 'running') "
+                "RETURNING id",
+                run_id,
+                mode,
+            )
+        return row is not None
 
     async def set_run_status(
         self,
@@ -687,6 +733,18 @@ class ReviewJobsRepository(BaseRepository):
         async with self._scoped(tenant_id) as conn:
             await conn.execute(
                 "UPDATE review_inbox SET consumed_by = $2 WHERE id = $1", inbox_id, consumer
+            )
+
+    async def annotate_inbox(
+        self, inbox_id: str, note: Mapping[str, Any], *, tenant_id: str = DEFAULT_TENANT_ID
+    ) -> None:
+        """Merge ``note`` into the row's ``payload`` (what the router did with the event)."""
+        async with self._scoped(tenant_id) as conn:
+            await conn.execute(
+                "UPDATE review_inbox SET payload = COALESCE(payload, '{}'::jsonb) || $2::jsonb "
+                "WHERE id = $1",
+                inbox_id,
+                _json(dict(note)),
             )
 
     async def recent_inbox(

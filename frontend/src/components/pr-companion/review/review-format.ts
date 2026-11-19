@@ -2,7 +2,7 @@
  * Pure helpers for the neura-review panel: labels, tones, ordering.
  * Kept out of the components so they are unit-testable without a DOM.
  */
-import type { ReviewPanelFinding, ReviewPanelJob } from "@/lib/api/reviews";
+import type { ReviewPanelFinding, ReviewPanelJob, ReviewPanelResponse } from "@/lib/api/reviews";
 
 export type Tone = "error" | "warning" | "success" | "muted" | "info";
 
@@ -84,6 +84,33 @@ export function hasActiveWork(
   runStatus: string | null | undefined
 ): boolean {
   return jobs.some((j) => ACTIVE_JOB_STATUSES.has(j.status)) || runStatus === "queued" || runStatus === "running";
+}
+
+export const LIVE_REFRESH_MS = 15_000;
+/** While the panel schedules a PR metadata backfill, poll this often, this many times. */
+export const BACKFILL_REFRESH_MS = 5_000;
+export const MAX_BACKFILL_POLLS = 6;
+
+/**
+ * SWR refresh interval for the review panel: live while work runs, briefly
+ * while a reviewed PR's metadata is being backfilled (the server returns
+ * `pr: null` and fetches it in the background), else off. `backfillPolls`
+ * counts those short polls so an unfetchable PR stops after a few.
+ */
+export function panelRefreshMs(
+  latest: ReviewPanelResponse | undefined,
+  backfillPolls: { current: number }
+): number {
+  if (!latest) return 0;
+  if (hasActiveWork(latest.jobs, latest.run?.status)) return LIVE_REFRESH_MS;
+  const backfilling = latest.pr == null && (latest.run != null || latest.findings.length > 0);
+  if (!backfilling) {
+    backfillPolls.current = 0;
+    return 0;
+  }
+  if (backfillPolls.current >= MAX_BACKFILL_POLLS) return 0;
+  backfillPolls.current += 1;
+  return BACKFILL_REFRESH_MS;
 }
 
 export function countOpen(findings: ReviewPanelFinding[]): number {

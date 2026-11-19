@@ -21,8 +21,12 @@ const THREADS = [
   { rootId: 777, path: "a/one.py", resolved: false, outdated: false },
 ];
 
+const files = vi.hoisted(() => ({ head: "head1" as string | null, calls: 0, hasMore: false }));
 vi.mock("@/lib/api/pr-diff", () => ({
-  fetchPRFiles: vi.fn(async () => ({ files: FILES, has_more: false })),
+  fetchPRFiles: vi.fn(async () => {
+    files.calls += 1;
+    return { files: FILES, has_more: files.hasMore, head_sha: files.head };
+  }),
   fetchPRComments: vi.fn(async () => ({ inline: THREADS })),
   groupCommentsIntoThreads: (inline: unknown[]) => inline,
 }));
@@ -34,16 +38,19 @@ vi.mock("../pr-diff-file", () => ({
     fileId: string;
     file: { filename: string };
     threads?: { rootId: number }[];
-    findings?: { id: string }[];
+    findings?: { id: string; stale?: boolean }[];
     reviewed?: boolean;
     anchorFindings?: boolean;
     onReviewedChange?: (f: string, next: boolean) => void;
+    ref?: React.Ref<HTMLElement>;
   }) => (
     <section
+      ref={props.ref}
       id={props.fileId}
       data-testid={`file-${props.file.filename}`}
       data-threads={(props.threads ?? []).map((t) => t.rootId).join(",")}
       data-findings={(props.findings ?? []).map((f) => f.id).join(",")}
+      data-stale={(props.findings ?? []).filter((f) => f.stale).map((f) => f.id).join(",")}
       data-reviewed={props.reviewed ? "yes" : "no"}
       data-anchor={String(props.anchorFindings)}
     >
@@ -62,6 +69,9 @@ let container: HTMLDivElement;
 let root: Root;
 beforeEach(() => {
   window.localStorage.clear();
+  files.head = "head1";
+  files.calls = 0;
+  files.hasMore = false;
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
@@ -146,5 +156,131 @@ describe("PrDiffView review mode", () => {
   it("passes the stale flag through so findings are not placed on lines", async () => {
     await render(review({ anchorFindings: false }));
     expect(q('[data-testid="file-a/one.py"]')?.dataset.anchor).toBe("false");
+  });
+
+  it("lists a finding whose lines belong to another commit than the loaded diff", async () => {
+    await render(
+      review({
+        findings: [
+          { id: "f1", path: "a/one.py", side: "RIGHT", line: 1, severity: "P2", anchorSha: "head1" },
+          { id: "f2", path: "a/one.py", side: "RIGHT", line: 1, severity: "P0", anchorSha: "head0" },
+          { id: "f3", path: "a/one.py", side: "RIGHT", line: 1, severity: "P3" },
+        ],
+      })
+    );
+    expect(q('[data-testid="file-a/one.py"]')?.dataset.stale).toBe("f2");
+  });
+
+  it("keys Reviewed marks by the head the loaded diff shows", async () => {
+    const keys: (string | null)[] = [];
+    await render(
+      review({
+        reviewedKey: (head) => {
+          keys.push(head);
+          return `k:${head}`;
+        },
+      })
+    );
+    expect(keys.at(-1)).toBe("head1");
+  });
+
+  it("re-reads a lagging file list with back-off, then says the diff is behind", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+    try {
+      await render(review({ expectedHeadSha: "head2" }));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(files.calls).toBe(2);
+      expect(q('[data-testid="pr-diff-behind-head"]')).toBeNull();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3_000);
+      });
+      expect(files.calls).toBe(3);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000);
+      });
+      expect(files.calls).toBe(4);
+      expect(q('[data-testid="pr-diff-behind-head"]')?.textContent).toContain("head2");
+      // It gives up: no further reads.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      expect(files.calls).toBe(4);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops re-reading once GitHub serves the known head", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+    try {
+      await render(review({ expectedHeadSha: "head2" }));
+      // The immediate re-read still got the old head; GitHub then catches up.
+      expect(files.calls).toBe(2);
+      files.head = "head2";
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3_000);
+      });
+      expect(files.calls).toBe(3);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      expect(files.calls).toBe(3);
+      expect(q('[data-testid="pr-diff-behind-head"]')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("lists findings on files the diff does not show, naming the page cap", async () => {
+    files.hasMore = true;
+    await render(
+      review({
+        findings: [
+          { id: "f1", path: "a/one.py", side: "RIGHT", line: 1, severity: "P2" },
+          { id: "gone", path: "renamed/old.py", side: "RIGHT", line: 3, severity: "P1" },
+        ],
+      })
+    );
+    const missing = q('[data-testid="pr-diff-missing-findings"]')!;
+    expect(missing.textContent).toContain("1 finding is on a file this diff does not show");
+    expect(missing.textContent).toContain("first page of files");
+    expect(missing.textContent).toContain("gone");
+    expect(q('[data-testid="file-a/one.py"]')?.dataset.findings).toBe("f1");
+  });
+
+  it("observes file nodes that mount after a filter is cleared", async () => {
+    const observed: Element[] = [];
+    const original = globalThis.IntersectionObserver;
+    class FakeObserver {
+      observe(node: Element) {
+        observed.push(node);
+      }
+      unobserve() {}
+      disconnect() {}
+    }
+    globalThis.IntersectionObserver = FakeObserver as unknown as typeof IntersectionObserver;
+    try {
+      await render(review());
+      const input = q('[data-testid="pr-diff-file-filter"]') as HTMLInputElement;
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      const type = (value: string) =>
+        act(() => {
+          setter.call(input, value);
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+        });
+      type("two");
+      type("");
+      const one = q('[data-testid="file-a/one.py"]')!;
+      expect(observed).toContain(one);
+      // A re-render without remounting does not observe the same node again.
+      const before = observed.length;
+      type("");
+      act(() => (container.querySelector('[data-testid="file-b/two.py"] button') as HTMLButtonElement).click());
+      expect(observed.length).toBe(before);
+    } finally {
+      globalThis.IntersectionObserver = original;
+    }
   });
 });

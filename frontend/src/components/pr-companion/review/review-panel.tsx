@@ -16,11 +16,11 @@ import { Bot } from "lucide-react";
 import { fetchReviewPanel, type ReviewPanelResponse } from "@/lib/api/reviews";
 
 import { ReviewBadge } from "./review-badge";
-import { countOpen, formatUsage, hasActiveWork, jobTone, shortSha } from "./review-format";
+import { countOpen, formatUsage, jobTone, shortSha } from "./review-format";
+import { usePanelRefresh } from "./use-panel-refresh";
 import { ReviewFindingCard } from "./review-finding-card";
 
 const SECTION_SHELL_CLASS = "rounded-lg border bg-card p-4 text-card-foreground";
-const LIVE_REFRESH_MS = 15_000;
 
 interface ReviewPanelProps {
   owner: string;
@@ -30,13 +30,11 @@ interface ReviewPanelProps {
 
 export function ReviewPanel({ owner, repo, prNumber }: ReviewPanelProps) {
   const key = useMemo(() => ["review-panel", owner, repo, prNumber] as const, [owner, repo, prNumber]);
+  const refresh = usePanelRefresh();
   const { data, error } = useSWR<ReviewPanelResponse>(
     key,
     () => fetchReviewPanel(owner, repo, prNumber),
-    {
-      refreshInterval: (latest) =>
-        latest && hasActiveWork(latest.jobs, latest.run?.status) ? LIVE_REFRESH_MS : 0,
-    }
+    refresh
   );
   if (error || !data) return null;
   return <ReviewPanelView data={data} />;
