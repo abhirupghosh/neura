@@ -8,6 +8,7 @@ exercised the way Postgres would serialize it.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
@@ -125,6 +126,23 @@ class FakeRedis:
     def __init__(self) -> None:
         self.store: dict[str, str] = {}
         self.ttls: dict[str, int] = {}
+        self.now = 1000.0  # Redis TIME, settable by tests
+
+    async def time(self) -> float:
+        return self.now
+
+    async def mark_disconnect(self, key: str, ttl: int) -> float:
+        """Mirrors the Lua script: cutoff = max(Redis TIME, stored cutoff)."""
+        import json
+
+        at = self.now
+        raw = self.store.get(key)
+        if raw:
+            with contextlib.suppress(KeyError, TypeError, ValueError):
+                at = max(at, float(json.loads(raw)["at"]))
+        self.store[key] = json.dumps({"at": f"{at:.6f}"})
+        self.ttls[key] = ttl
+        return at
 
     async def setex(self, key: str, payload: dict[str, Any], *, ttl: int | None = None) -> None:
         import json

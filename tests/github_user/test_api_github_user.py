@@ -53,6 +53,8 @@ def redis(monkeypatch: pytest.MonkeyPatch) -> FakeRedis:
     monkeypatch.setattr(api_github_user, "_redis_setex", fake.setex)
     monkeypatch.setattr(api_github_user, "_redis_read", fake.read)
     monkeypatch.setattr(api_github_user, "_redis_claim", fake.claim)
+    monkeypatch.setattr(api_github_user, "_redis_now", fake.time)
+    monkeypatch.setattr(api_github_user, "_redis_mark_disconnect", fake.mark_disconnect)
     return fake
 
 
@@ -1397,7 +1399,7 @@ async def test_pending_parked_before_a_disconnect_is_refused_and_revoked(
     from neura.github.crypto import encrypt_token
 
     await _connect(repo)
-    monkeypatch.setattr(api_github_user, "_now_ts", lambda: 1000.0)
+    redis.now = 1000.0
     redis.store["github:user:oauth:pending:h1"] = json.dumps(
         {
             "user_id": "user-1",
@@ -1430,8 +1432,7 @@ async def test_pending_parked_before_a_disconnect_is_refused_and_revoked(
 async def test_pending_minted_after_a_disconnect_still_completes(
     repo, audit, redis, monkeypatch
 ) -> None:
-    monkeypatch.setattr(api_github_user, "_now_ts", lambda: 1000.0)
-    redis.store["github:user:oauth:disconnected:user-1"] = json.dumps({"at": 1000.0})
+    redis.store["github:user:oauth:disconnected:user-1"] = json.dumps({"at": "1000.000000"})
     _pending(redis, minted_at=1001.0)
     with _client(repo, audit) as client:
         response = client.post("/api/github-user/connect/complete", json={"token": "h1"})
@@ -1458,9 +1459,16 @@ async def test_unreadable_disconnect_mark_leaves_the_pending_parked(
     assert repo.rows == {}
 
 
-def test_callback_stamps_pending_with_minted_at(repo, audit, redis, monkeypatch) -> None:
-    monkeypatch.setattr(api_github_user, "_now_ts", lambda: 1234.5)
-    _park_state(redis)
+def test_connect_start_stamps_minted_at_and_the_callback_carries_it(repo, audit, redis) -> None:
+    """minted_at comes from Redis TIME at the start of the flow, not after the exchange."""
+    redis.now = 1234.5
+    with _client(repo, audit) as client:
+        start = client.post("/api/github-user/connect")
+    assert start.status_code == 200
+    state_key = next(k for k in redis.store if ":state:" in k)
+    assert json.loads(redis.store[state_key])["minted_at"] == 1234.5
+    state = state_key.rsplit(":", 1)[1]
+    redis.now = 9999.0  # later Redis time must not be what the pending carries
     with respx.mock:
         respx.post(user_auth.GITHUB_TOKEN_URL).mock(
             return_value=httpx.Response(200, json={"access_token": ACCESS, "expires_in": 28800})
@@ -1469,6 +1477,134 @@ def test_callback_stamps_pending_with_minted_at(repo, audit, redis, monkeypatch)
             return_value=httpx.Response(200, json={"id": 42, "login": "octocat"})
         )
         with _client(repo, audit) as client:
-            _callback(client)
+            _callback(client, state)
     pending = [v for k, v in redis.store.items() if ":pending:" in k]
     assert pending and json.loads(pending[0])["minted_at"] == 1234.5
+
+
+async def test_completion_that_loses_to_a_full_disconnect_is_undone(repo, audit, redis) -> None:
+    """Cutoff read (absent), then a whole disconnect runs, then the store lands."""
+    from neura.github.user_tokens import GitHubUserTokenService
+
+    await _connect(repo)
+    redis.now = 1000.0
+    _pending(redis, minted_at=900.0, github_user_id=7, github_login="other")
+    real_upsert = repo.upsert
+    ran: list = []
+
+    async def upsert(**kwargs):
+        if not ran:
+            ran.append(1)
+            await redis.mark_disconnect("github:user:oauth:disconnected:user-1", 1200)
+            ran.append(await GitHubUserTokenService(repo).disconnect("user-1"))
+        return await real_upsert(**kwargs)
+
+    repo.upsert = upsert  # type: ignore[method-assign]
+    with respx.mock(assert_all_called=False) as mock:
+        grant = mock.delete(f"{API}/applications/{CLIENT_ID}/grant").mock(
+            return_value=httpx.Response(204)
+        )
+        with _client(repo, audit) as client:
+            response = client.post("/api/github-user/connect/complete", json={"token": "h1"})
+    assert ran[1].had_connection is True
+    assert response.status_code == 400
+    assert response.json()["detail"]["code"] == "expired"
+    assert repo.rows == {}  # nothing usable left after "Disconnected"
+    assert any(b"ghu_x" in call.request.content for call in grant.calls)
+
+
+async def test_failed_cutoff_write_fails_the_disconnect_before_touching_anything(
+    repo, audit, redis, monkeypatch
+) -> None:
+    await _connect(repo)
+
+    async def broken_mark(key, ttl):
+        raise ConnectionError("redis blip")
+
+    monkeypatch.setattr(api_github_user, "_redis_mark_disconnect", broken_mark)
+    with respx.mock(assert_all_mocked=True), _client(repo, audit) as client:
+        response = client.delete("/api/github-user/connection")
+    assert response.status_code == 503
+    assert response.json()["detail"]["code"] == "unavailable"
+    assert "user-1" in repo.rows  # no revoke (no GitHub call) and no delete
+
+
+async def test_refusing_a_stale_handle_spares_a_newer_same_account_connection(
+    repo, audit, redis
+) -> None:
+    """The stale grant revoke would also kill the fresh same-account connection."""
+    from datetime import UTC, datetime
+
+    redis.store["github:user:oauth:disconnected:user-1"] = json.dumps({"at": "1000.000000"})
+    await _connect(repo)  # account 42, connected "now" (after the cutoff at t=1000)
+    assert repo.rows["user-1"]["created_at"] > datetime.fromtimestamp(1000, UTC)
+    _pending(redis, minted_at=900.0)  # same account 42
+    with respx.mock(assert_all_mocked=True), _client(repo, audit) as client:
+        response = client.post("/api/github-user/connect/complete", json={"token": "h1"})
+    assert response.status_code == 400
+    assert repo.rows["user-1"]["status"] == "active"
+    assert audit.rows[-1]["detail"]["revoked_on_github"] is False
+
+
+async def test_refusing_a_stale_handle_still_revokes_another_accounts_grant(
+    repo, audit, redis
+) -> None:
+    redis.store["github:user:oauth:disconnected:user-1"] = json.dumps({"at": "1000.000000"})
+    await _connect(repo)  # account 42
+    _pending(redis, minted_at=900.0, github_user_id=7, github_login="other")
+    with respx.mock(assert_all_called=False) as mock:
+        grant = mock.delete(f"{API}/applications/{CLIENT_ID}/grant").mock(
+            return_value=httpx.Response(204)
+        )
+        with _client(repo, audit) as client:
+            response = client.post("/api/github-user/connect/complete", json={"token": "h1"})
+    assert response.status_code == 400
+    assert grant.call_count == 1 and b"ghu_x" in grant.calls.last.request.content
+
+
+@pytest.mark.parametrize(
+    ("minted_at", "refused"), [(None, True), (999.0, True), (1000.0, True), (1000.000001, False)]
+)
+async def test_cutoff_boundary_and_unstamped_payload(
+    repo, audit, redis, minted_at, refused
+) -> None:
+    redis.store["github:user:oauth:disconnected:user-1"] = json.dumps({"at": "1000.000000"})
+    extra = {} if minted_at is None else {"minted_at": minted_at}
+    _pending(redis, **extra)
+    with respx.mock(assert_all_called=False) as mock:
+        mock.delete(f"{API}/applications/{CLIENT_ID}/grant").mock(return_value=httpx.Response(204))
+        with _client(repo, audit) as client:
+            response = client.post("/api/github-user/connect/complete", json={"token": "h1"})
+    assert response.status_code == (400 if refused else 200)
+
+
+async def test_disconnect_cutoff_ttl_and_monotonic(repo, audit, redis) -> None:
+    key = "github:user:oauth:disconnected:user-1"
+    redis.store[key] = json.dumps({"at": "5000.000000"})  # a later cutoff already stored
+    redis.now = 1000.0  # this replica's Redis read is earlier (e.g. after a failover)
+    with _client(repo, audit) as client:
+        response = client.delete("/api/github-user/connection")
+    assert response.status_code == 200
+    assert redis.ttls[key] == api_github_user._DISCONNECT_MARK_TTL_SECONDS == 1200
+    assert float(json.loads(redis.store[key])["at"]) == 5000.0  # never lowered
+
+
+@pytest.mark.skipif(
+    not __import__("os").environ.get("GITHUB_USER_TEST_REDIS_URL"),
+    reason="set GITHUB_USER_TEST_REDIS_URL to a scratch Redis to run the real script test",
+)
+async def test_mark_disconnect_script_against_real_redis(monkeypatch) -> None:
+    import os
+
+    from neura.config import get_settings
+
+    monkeypatch.setenv("REDIS_URL", os.environ["GITHUB_USER_TEST_REDIS_URL"])
+    get_settings.cache_clear()
+    key = "github:user:oauth:disconnected:script-test"
+    now = await api_github_user._redis_now()
+    first = await api_github_user._redis_mark_disconnect(key, 1200)
+    assert abs(first - now) < 5
+    await api_github_user._redis_setex(key, {"at": f"{first + 3600:.6f}"}, ttl=1200)
+    kept = await api_github_user._redis_mark_disconnect(key, 1200)
+    assert kept == round(first + 3600, 6)  # a later stored cutoff is never lowered
+    assert api_github_user._cutoff(await api_github_user._redis_read(key, delete=False)) == kept

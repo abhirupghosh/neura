@@ -447,9 +447,40 @@ class GitHubUserTokenService:
             and a.get("created_at") == b.get("created_at")
         )
 
-    async def revoke_token_best_effort(self, user_id: str, access_token: str) -> bool:
-        """Revoke the grant behind a token Neura will not store (e.g. a refused pending)."""
+    async def revoke_stale_grant(
+        self, user_id: str, access_token: str, *, github_user_id: int, cutoff: float | None
+    ) -> bool:
+        """Revoke the grant behind a refused pending connection, best effort.
+
+        Skipped when the stored row is the same GitHub account and was connected after
+        ``cutoff``: GitHub's grant revoke kills every token of the App and user, so it
+        would also kill that newer connection.
+        """
+        row = await self._repo.get(user_id)
+        created = _aware(row.get("created_at")) if row else None
+        if (
+            row is not None
+            and row.get("github_user_id") == github_user_id
+            and created is not None
+            and cutoff is not None
+            and created.timestamp() > cutoff
+        ):
+            logger.info("github_user_tokens.stale_revoke_skipped", user_id=user_id)
+            return False
         return await self._revoke_row_best_effort({"user_id": user_id}, access_token=access_token)
+
+    async def discard_token(self, user_id: str, access_token: str) -> bool:
+        """Delete the stored row if it still holds ``access_token``. Returns whether it did."""
+        row = await self._repo.get(user_id)
+        if row is None:
+            return False
+        try:
+            held = decrypt_token(row["access_token_encrypted"])
+        except CredentialDecryptionError:
+            return False
+        if held != access_token:
+            return False
+        return await self._repo.delete(user_id, ciphertext=row["access_token_encrypted"])
 
     async def disconnect(self, user_id: str) -> DisconnectResult:
         """Revoke the grant on GitHub (best effort), then delete the local row.

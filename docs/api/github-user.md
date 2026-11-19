@@ -175,10 +175,15 @@ Errors carry `detail: {code, message, ...}`.
   row, and wins over a connect that lands while it runs: once it answers, Neura
   holds no token for the user. A row stored meanwhile is deleted too (for the same
   GitHub account it is already dead, since GitHub's grant revoke kills every token
-  of that App and user; for another account its grant is revoked as well). It also
-  records a per-user cutoff in Redis: a pending connection minted before it (say,
-  one parked after a 5xx and auto-finished on a later reload) is refused at
-  `/connect/complete` and its grant revoked. An admin purge deletes
+  of that App and user; for another account its grant is revoked as well). It first
+  records a per-user cutoff in Redis (Redis `TIME`, never lowered; if that write
+  fails the disconnect answers 503 before revoking or deleting anything). A pending
+  connection whose flow started before the cutoff (`minted_at`, stamped at
+  `POST /connect` on the same clock) is refused at `/connect/complete`. That covers
+  one parked after a 5xx and auto-finished on a later reload, and one whose store
+  lands after a whole disconnect ran (the cutoff is read again after the store and
+  the row removed). Its grant is revoked unless a newer connection of the same
+  account would die with it. An admin purge deletes
   `user_github_tokens` rows.
 - **Connection marker:** every connect restarts `created_at` (shown as
   `connected_at`); a token refresh keeps it. Settings uses it to tell a lost
