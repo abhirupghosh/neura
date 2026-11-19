@@ -46,7 +46,7 @@ from pydantic import BaseModel, Field, field_validator
 from neura.config import get_settings
 from neura.errors import CredentialDecryptionError
 from neura.github import user_auth
-from neura.github.crypto import decrypt_token, encrypt_token
+from neura.github.crypto import EncryptionKeyUnavailable, decrypt_token, encrypt_token
 from neura.github.user_client import GitHubUserAPIError, GitHubUserClient
 from neura.github.user_tokens import (
     ConnectionStatus,
@@ -73,6 +73,8 @@ github_user_router = APIRouter(
 github_user_public_router = APIRouter(prefix="/api/github-user", tags=["github-user"])
 
 _STATE_TTL_SECONDS = 600
+# How often a pending connection is put back after a transient store failure.
+_MAX_PENDING_RESTORES = 3
 _COOKIE = "neura_gh_user_oauth"
 _COOKIE_PATH = "/api/github-user/connect"
 _MAX_BODY = 65536  # GitHub's comment/review body limit
@@ -381,14 +383,43 @@ def _error_landing(code: str) -> RedirectResponse:
     return response
 
 
-async def _redis_setex(key: str, payload: dict[str, Any]) -> None:
+async def _redis_setex(key: str, payload: dict[str, Any], *, ttl: int | None = None) -> None:
     from redis.asyncio import Redis
 
     redis = Redis.from_url(get_settings().REDIS_URL)
     try:
-        await redis.setex(key, _STATE_TTL_SECONDS, json.dumps(payload))
+        await redis.setex(key, ttl or _STATE_TTL_SECONDS, json.dumps(payload))
     finally:
         await redis.aclose()
+
+
+async def _redis_claim(key: str) -> tuple[dict[str, Any] | None, int | None]:
+    """Atomically take ``key`` (GETDEL) and report the seconds it had left."""
+    from redis.asyncio import Redis
+
+    redis = Redis.from_url(get_settings().REDIS_URL)
+    try:
+        async with redis.pipeline(transaction=True) as pipe:
+            pipe.ttl(key)
+            pipe.getdel(key)
+            ttl, raw = await pipe.execute()
+    finally:
+        await redis.aclose()
+    if not raw:
+        return None, None
+    try:
+        parsed = json.loads(raw.decode() if isinstance(raw, bytes) else raw)
+    except (ValueError, AttributeError):
+        return None, None
+    if not isinstance(parsed, dict):
+        return None, None
+    return parsed, ttl if isinstance(ttl, int) and ttl > 0 else None
+
+
+def _is_permanent_db_error(exc: BaseException) -> bool:
+    """Integrity and data errors (SQLSTATE classes 22, 23) do not go away on retry."""
+    sqlstate = getattr(exc, "sqlstate", None) or getattr(exc, "pgcode", None)
+    return isinstance(sqlstate, str) and sqlstate[:2] in {"22", "23"}
 
 
 async def _redis_read(key: str, *, delete: bool) -> dict[str, Any] | None:
@@ -430,9 +461,17 @@ def _valid_handle(value: str | None) -> bool:
 
 
 @github_user_router.get("/connection", response_model=ConnectionResponse)
-async def get_connection(request: Request) -> ConnectionResponse:
-    """Whether the signed-in user has a usable GitHub connection."""
+async def get_connection(
+    request: Request, auth: Annotated[str, Depends(api_auth_dependency)]
+) -> ConnectionResponse:
+    """Whether the signed-in user has a usable GitHub connection.
+
+    Same shared-bearer rule as disconnect: without a dedicated signing key any
+    holder of the bearer could name a user and read their GitHub login and id.
+    """
     user = _require_user(request)
+    if verify_api_token(auth):
+        _require_dedicated_identity_key()
     status = await _service(request).status(_user_attr(user, "id"))
     return _connection_response(status)
 
@@ -596,13 +635,17 @@ async def complete_connect(
         identity = user_auth.GitHubUserIdentity(
             id=int(pending["github_user_id"]), login=str(pending["github_login"])
         )
+    except EncryptionKeyUnavailable:
+        raise _error(
+            503, "not_configured", "Acting on GitHub as yourself is not set up yet. Ask an admin."
+        ) from None
     except (KeyError, TypeError, ValueError, CredentialDecryptionError):
         raise _error(400, "expired", "GitHub connection expired. Try connecting again.") from None
     # Claim the handle before writing, so two concurrent completions cannot both store it
     # (a delayed duplicate would otherwise overwrite a newer connection or undo a
     # disconnect). A transient store failure puts it back for a retry.
     try:
-        claimed = await _redis_read(key, delete=True)
+        claimed, remaining = await _redis_claim(key)
     except Exception as exc:
         logger.warning("github_user_oauth.pending_read_failed", exc_info=True)
         raise _error(503, "unavailable", "Cannot finish connecting GitHub right now") from exc
@@ -628,10 +671,26 @@ async def complete_connect(
         raise _error(409, exc.code, str(exc)) from None
     except Exception as exc:
         logger.warning("github_user_oauth.store_failed", exc_info=True)
-        try:
-            await _redis_setex(key, claimed)
-        except Exception:  # noqa: BLE001 - the user reconnects instead
-            logger.warning("github_user_oauth.pending_restore_failed", exc_info=True)
+        if _is_permanent_db_error(exc):
+            await _audit(
+                request,
+                user_id=user_id,
+                github_login=identity.login,
+                action="connect",
+                outcome="error",
+                status_code=409,
+                detail={"code": "connect_failed"},
+            )
+            raise _error(
+                409, "connect_failed", "GitHub could not be connected. Try connecting again."
+            ) from exc
+        restores = int(claimed.get("restores") or 0)
+        if remaining and restores < _MAX_PENDING_RESTORES:
+            # Back with the time it had left, not a fresh window, and only a few times.
+            try:
+                await _redis_setex(key, {**claimed, "restores": restores + 1}, ttl=remaining)
+            except Exception:  # noqa: BLE001 - the user reconnects instead
+                logger.warning("github_user_oauth.pending_restore_failed", exc_info=True)
         raise _error(503, "unavailable", "Cannot finish connecting GitHub right now") from exc
     await _audit(
         request,
@@ -653,11 +712,13 @@ async def disconnect(
 
     A personal API token may disconnect its own owner. The shared bearer may only
     when ``X-User-Id`` is signed with a dedicated key; otherwise any holder of it
-    could name another user and revoke their grant.
+    could name another user and revoke their grant. An identity adopted by an
+    unverified email match is refused too, as for connect and the PR actions.
     """
     user = _require_user(request)
     if verify_api_token(auth):
         _require_dedicated_identity_key()
+    require_verified_identity(request)
     user_id = _user_attr(user, "id")
     result = await _service(request).disconnect(user_id)
     if result.had_connection:

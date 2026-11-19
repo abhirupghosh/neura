@@ -29,12 +29,14 @@ function readHash(): URLSearchParams {
 }
 
 /**
- * The backend keeps the pending connection after a 5xx (storage hiccup), so the
- * handle in the URL can still finish it. A 4xx (expired, wrong user, account in
- * use) is final.
+ * Failures that leave the pending connection on the server, so the handle in the
+ * URL can still finish it: a network error, a 5xx (storage hiccup), 429 (rate
+ * limit, rejected before the handle is read) and 401 (the session lapsed; sign in
+ * again and retry). Any other 4xx (expired, wrong user, account in use) is final.
  */
 function isRetryable(err: unknown): boolean {
-  return !(err instanceof GitHubUserActionError) || err.status >= 500;
+  if (!(err instanceof GitHubUserActionError)) return true;
+  return err.status === 401 || err.status === 429 || err.status >= 500;
 }
 
 function clearHash() {
@@ -75,6 +77,14 @@ export function GitHubUserConnectionPanel() {
           window.close();
         }
       } catch (err) {
+        // The server may have committed before the response was lost (a 504 or a
+        // dropped connection): trust the fresh status over the error.
+        const fresh = await mutate().catch(() => undefined);
+        if (fresh?.state === "active") {
+          setMessage(`Connected GitHub as ${fresh.github_login ?? "your account"}`);
+          clearHash();
+          return;
+        }
         setMessage(err instanceof Error ? err.message : "Could not finish connecting GitHub");
         if (isRetryable(err)) {
           // Keep the handle (in the URL too, so a reload can still finish it).

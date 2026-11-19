@@ -52,6 +52,7 @@ def redis(monkeypatch: pytest.MonkeyPatch) -> FakeRedis:
     fake = FakeRedis()
     monkeypatch.setattr(api_github_user, "_redis_setex", fake.setex)
     monkeypatch.setattr(api_github_user, "_redis_read", fake.read)
+    monkeypatch.setattr(api_github_user, "_redis_claim", fake.claim)
     return fake
 
 
@@ -419,6 +420,45 @@ async def test_personal_token_disconnect_works_without_dedicated_key(
     assert response.status_code == 200
     assert response.json()["disconnected"] is True
     assert repo.rows == {}
+
+
+async def test_disconnect_refuses_an_unverified_adopted_identity(repo, audit) -> None:
+    """An X-User-Email adoption must not revoke the adopted row's GitHub grant."""
+    await _connect(repo)
+    with respx.mock(assert_all_mocked=True), _client(repo, audit, unverified=True) as client:
+        response = client.delete("/api/github-user/connection")
+    assert response.status_code == 403
+    assert "user-1" in repo.rows
+
+
+@pytest.mark.parametrize("signing_key", ["", SHARED_TOKEN])
+async def test_shared_bearer_status_needs_dedicated_identity_key(
+    repo, audit, monkeypatch, signing_key
+) -> None:
+    from neura.config import get_settings
+
+    await _connect(repo)
+    monkeypatch.setenv("PROXY_IDENTITY_SIGNING_KEY", signing_key)
+    get_settings.cache_clear()
+    with _client(repo, audit) as client:
+        response = client.get("/api/github-user/connection")
+    assert response.status_code == 403
+    assert response.json()["detail"]["code"] == "dedicated_identity_key_required"
+    assert "octocat" not in response.text
+
+
+async def test_personal_token_can_read_its_own_status_without_dedicated_key(
+    repo, audit, monkeypatch
+) -> None:
+    from neura.config import get_settings
+
+    await _connect(repo)
+    monkeypatch.setenv("PROXY_IDENTITY_SIGNING_KEY", "")
+    get_settings.cache_clear()
+    with _client(repo, audit, auth_value="user-1") as client:
+        response = client.get("/api/github-user/connection")
+    assert response.status_code == 200
+    assert response.json()["github_login"] == "octocat"
 
 
 def test_disconnect_when_not_connected(repo, audit) -> None:
@@ -1059,21 +1099,100 @@ async def test_complete_that_lost_the_claim_race_writes_nothing(
             "refresh_token_enc": None,
         }
     )
-    real_read = redis.read
+    real_claim = redis.claim
 
-    async def racing_read(key: str, *, delete: bool):
-        if delete:
-            # The other request claimed the handle between our peek and our claim.
-            redis.store.pop(key, None)
-        return await real_read(key, delete=delete)
+    async def racing_claim(key: str):
+        # The other request claimed the handle between our peek and our claim.
+        redis.store.pop(key, None)
+        return await real_claim(key)
 
-    monkeypatch.setattr(api_github_user, "_redis_read", racing_read)
+    monkeypatch.setattr(api_github_user, "_redis_claim", racing_claim)
     with _client(repo, audit) as client:
         response = client.post("/api/github-user/connect/complete", json={"token": "h1"})
     assert response.status_code == 400
     assert response.json()["detail"]["code"] == "expired"
     assert repo.rows == {}
     assert "upsert" not in repo.calls
+
+
+def _pending(redis: FakeRedis, *, ttl: int = 600, **extra) -> None:
+    from neura.github.crypto import encrypt_token
+
+    redis.store["github:user:oauth:pending:h1"] = json.dumps(
+        {
+            "user_id": "user-1",
+            "client_id": CLIENT_ID,
+            "github_user_id": 42,
+            "github_login": "octocat",
+            "access_token_enc": encrypt_token("ghu_x"),
+            "refresh_token_enc": None,
+            **extra,
+        }
+    )
+    redis.ttls["github:user:oauth:pending:h1"] = ttl
+
+
+async def test_restore_keeps_the_remaining_ttl_and_is_capped(repo, audit, redis) -> None:
+    _pending(redis, ttl=123)
+
+    async def broken_upsert(**kwargs):
+        raise ConnectionError("db down")
+
+    repo.upsert = broken_upsert  # type: ignore[method-assign]
+    key = "github:user:oauth:pending:h1"
+    with _client(repo, audit) as client:
+        first = client.post("/api/github-user/connect/complete", json={"token": "h1"})
+        assert first.status_code == 503
+        assert redis.ttls[key] == 123
+        assert json.loads(redis.store[key])["restores"] == 1
+        for _ in range(2):
+            assert (
+                client.post("/api/github-user/connect/complete", json={"token": "h1"}).status_code
+                == 503
+            )
+        assert json.loads(redis.store[key])["restores"] == 3
+        # The cap is reached: this failure does not put the handle back.
+        assert (
+            client.post("/api/github-user/connect/complete", json={"token": "h1"}).status_code
+            == 503
+        )
+        assert key not in redis.store
+        assert (
+            client.post("/api/github-user/connect/complete", json={"token": "h1"}).json()["detail"][
+                "code"
+            ]
+            == "expired"
+        )
+
+
+async def test_permanent_db_error_is_final_not_retryable(repo, audit, redis) -> None:
+    _pending(redis)
+
+    class FkViolationError(Exception):
+        sqlstate = "23503"
+
+    async def broken_upsert(**kwargs):
+        raise FkViolationError("insert or update violates foreign key constraint")
+
+    repo.upsert = broken_upsert  # type: ignore[method-assign]
+    with _client(repo, audit) as client:
+        response = client.post("/api/github-user/connect/complete", json={"token": "h1"})
+    assert response.status_code == 409
+    assert response.json()["detail"]["code"] == "connect_failed"
+    assert "github:user:oauth:pending:h1" not in redis.store
+    assert audit.rows[-1]["outcome"] == "error"
+
+
+def test_malformed_encryption_key_is_not_configured(repo, audit, redis, monkeypatch) -> None:
+    from neura.config import get_settings
+
+    _pending(redis)
+    monkeypatch.setenv("GITHUB_TOKEN_ENCRYPTION_KEY", "not-a-fernet-key")
+    get_settings.cache_clear()
+    with _client(repo, audit) as client:
+        response = client.post("/api/github-user/connect/complete", json={"token": "h1"})
+    assert response.status_code == 503
+    assert response.json()["detail"]["code"] == "not_configured"
 
 
 async def test_terminal_store_rejection_does_not_restore_the_handle(repo, audit, redis) -> None:
@@ -1231,3 +1350,22 @@ def test_dry_run_keeps_auth_gates_in_front(repo, audit, dry_run, monkeypatch) ->
     assert unverified.status_code == 403
     assert shared_key.json()["detail"]["code"] == "dedicated_identity_key_required"
     assert audit.rows == []
+
+
+@pytest.mark.skipif(
+    not __import__("os").environ.get("GITHUB_USER_TEST_REDIS_URL"),
+    reason="set GITHUB_USER_TEST_REDIS_URL to a scratch Redis to run the real claim test",
+)
+async def test_redis_claim_returns_remaining_ttl_against_real_redis(monkeypatch) -> None:
+    import os
+
+    from neura.config import get_settings
+
+    monkeypatch.setenv("REDIS_URL", os.environ["GITHUB_USER_TEST_REDIS_URL"])
+    get_settings.cache_clear()
+    key = "github:user:oauth:pending:claim-test"
+    await api_github_user._redis_setex(key, {"a": 1}, ttl=90)
+    payload, ttl = await api_github_user._redis_claim(key)
+    assert payload == {"a": 1}
+    assert ttl is not None and 85 <= ttl <= 90
+    assert await api_github_user._redis_claim(key) == (None, None)

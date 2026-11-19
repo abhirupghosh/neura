@@ -131,9 +131,16 @@ class UserGitHubTokenRepository(BaseRepository):
         rows = await self._execute(sql + " RETURNING user_id", params)
         return bool(rows)
 
-    async def delete(self, user_id: str) -> bool:
-        """Delete the user's token row. Returns whether a row existed."""
-        rows = await self._execute(
-            f"DELETE FROM {self.TABLE} WHERE user_id = %s RETURNING user_id", (user_id,)
-        )
+    async def delete(self, user_id: str, *, ciphertext: str | None = None) -> bool:
+        """Delete the user's token row. Returns whether a row was deleted.
+
+        With ``ciphertext`` only a row still holding that access token is deleted, so
+        a disconnect cannot remove a connection saved after it read the row.
+        """
+        sql = f"DELETE FROM {self.TABLE} WHERE user_id = %s"
+        params: tuple = (user_id,)
+        if ciphertext is not None:
+            sql += " AND access_token_encrypted = %s"
+            params = (user_id, ciphertext)
+        rows = await self._execute(sql + " RETURNING user_id", params)
         return bool(rows)

@@ -23,7 +23,7 @@ import structlog
 from neura.config import get_settings
 from neura.errors import CredentialDecryptionError
 from neura.github import user_auth
-from neura.github.crypto import decrypt_token, encrypt_token
+from neura.github.crypto import EncryptionKeyUnavailable, decrypt_token, encrypt_token
 
 logger = structlog.get_logger(__name__)
 
@@ -228,9 +228,10 @@ class GitHubUserTokenService:
         if not force_refresh and not self._needs_refresh(row):
             try:
                 return self._credential(row)
-            except CredentialDecryptionError:
+            except CredentialDecryptionError as exc:
                 # Key rotated or ciphertext corrupt: the user has to authorize again.
-                raise await self._dead(user_id, "decrypt_failed") from None
+                # A missing or malformed key is the server's problem, not the token's.
+                raise await self._decrypt_failure(user_id, exc) from None
         return await self._refresh(
             user_id,
             seen_ciphertext=(
@@ -250,8 +251,8 @@ class GitHubUserTokenService:
                 # Another request refreshed while we waited for the lock.
                 try:
                     return self._credential(row)
-                except CredentialDecryptionError:
-                    failure = await self._dead(user_id, "decrypt_failed")
+                except CredentialDecryptionError as exc:
+                    failure = await self._decrypt_failure(user_id, exc)
             else:
                 failure, result = await self._refresh_locked(user_id, row, forced=forced)
         # Raise only after the transaction committed the reconnect mark.
@@ -286,8 +287,8 @@ class GitHubUserTokenService:
             return await self._dead(user_id, "app_changed"), None
         try:
             refresh_token = decrypt_token(encrypted_refresh)
-        except CredentialDecryptionError:
-            return await self._dead(user_id, "decrypt_failed"), None
+        except CredentialDecryptionError as exc:
+            return await self._decrypt_failure(user_id, exc), None
         try:
             tokens = await user_auth.refresh_tokens(
                 creds=creds, refresh_token=refresh_token, now=now
@@ -335,6 +336,16 @@ class GitHubUserTokenService:
             except CredentialDecryptionError:
                 return failure, None
         return failure, None
+
+    async def _decrypt_failure(
+        self, user_id: str, exc: CredentialDecryptionError
+    ) -> GitHubUserTokenError:
+        if isinstance(exc, EncryptionKeyUnavailable):
+            logger.warning("github_user_tokens.encryption_key_unavailable", user_id=user_id)
+            return GitHubUserTokenUnavailable(
+                "GitHub connections are not configured on this server"
+            )
+        return await self._dead(user_id, "decrypt_failed")
 
     async def _dead(self, user_id: str, reason: str) -> GitHubUserReconnectRequired:
         await self._repo.mark_reconnect_required(user_id, reason)
@@ -401,7 +412,16 @@ class GitHubUserTokenService:
             except GitHubUserTokenError:
                 pass
         revoked = await self._revoke_row_best_effort(row)
-        await self._repo.delete(user_id)
+        # Delete only what this disconnect read. If the row changed meanwhile: the same
+        # GitHub account (a refresh rotated it, or a reconnect) is covered by the grant
+        # just revoked, so it goes too; a different account connected since is kept.
+        deleted = await self._repo.delete(user_id, ciphertext=row["access_token_encrypted"])
+        if not deleted:
+            current = await self._repo.get(user_id)
+            if current and current.get("github_user_id") == row.get("github_user_id"):
+                await self._repo.delete(user_id, ciphertext=current["access_token_encrypted"])
+            elif current:
+                logger.info("github_user_tokens.disconnect_superseded", user_id=user_id)
         logger.info("github_user_tokens.disconnected", user_id=user_id, revoked=revoked)
         return DisconnectResult(
             had_connection=True,

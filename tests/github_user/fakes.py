@@ -99,9 +99,13 @@ class FakeTokenRepo:
         row.update(status="reconnect_required", status_reason=reason)
         return True
 
-    async def delete(self, user_id: str) -> bool:
+    async def delete(self, user_id: str, *, ciphertext: str | None = None) -> bool:
         self.calls.append("delete")
-        return self.rows.pop(user_id, None) is not None
+        row = self.rows.get(user_id)
+        if row is None or (ciphertext is not None and row["access_token_encrypted"] != ciphertext):
+            return False
+        del self.rows[user_id]
+        return True
 
 
 class FakeAuditRepo:
@@ -117,11 +121,20 @@ class FakeRedis:
 
     def __init__(self) -> None:
         self.store: dict[str, str] = {}
+        self.ttls: dict[str, int] = {}
 
-    async def setex(self, key: str, payload: dict[str, Any]) -> None:
+    async def setex(self, key: str, payload: dict[str, Any], *, ttl: int | None = None) -> None:
         import json
 
         self.store[key] = json.dumps(payload)
+        self.ttls[key] = ttl or 600
+
+    async def claim(self, key: str) -> tuple[dict[str, Any] | None, int | None]:
+        import json
+
+        raw = self.store.pop(key, None)
+        ttl = self.ttls.pop(key, 600)
+        return (json.loads(raw), ttl) if raw else (None, None)
 
     async def read(self, key: str, *, delete: bool) -> dict[str, Any] | None:
         import json

@@ -81,6 +81,12 @@ async def test_update_tokens_and_mark_and_delete(db: AsyncMock) -> None:
     db.execute.return_value = [{"user_id": "u1"}]
     assert await repo.delete("u1") is True
     assert db.execute.call_args.args[0].startswith("DELETE FROM user_github_tokens")
+    assert "access_token_encrypted" not in db.execute.call_args.args[0]
+    db.execute.return_value = []
+    assert await repo.delete("u1", ciphertext="enc-a") is False
+    sql, args = db.execute.call_args.args
+    assert "AND access_token_encrypted = %s" in sql
+    assert args == ("u1", "enc-a")
 
 
 async def test_audit_record_serializes_detail(db: AsyncMock) -> None:

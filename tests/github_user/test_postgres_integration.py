@@ -137,6 +137,20 @@ async def test_reconnect_mark_only_hits_the_rejected_ciphertext(db, users) -> No
     assert (await service.status(users[0])).state == "reconnect_required"
 
 
+async def test_delete_only_hits_the_read_ciphertext(db, users) -> None:
+    repo = UserGitHubTokenRepository(db)
+    service = GitHubUserTokenService(repo)
+    identity = _identity(users[0])
+    await service.store(user_id=users[0], client_id=CLIENT_ID, identity=identity, tokens=_tokens())
+    old = await repo.get(users[0])
+    await service.store(user_id=users[0], client_id=CLIENT_ID, identity=identity, tokens=_tokens())
+    assert await repo.delete(users[0], ciphertext=old["access_token_encrypted"]) is False
+    assert await repo.get(users[0]) is not None
+    current = await repo.get(users[0])
+    assert await repo.delete(users[0], ciphertext=current["access_token_encrypted"]) is True
+    assert await repo.get(users[0]) is None
+
+
 async def test_concurrent_refresh_is_serialized_by_row_lock(db, users) -> None:
     repo = UserGitHubTokenRepository(db)
     service = GitHubUserTokenService(repo)

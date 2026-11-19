@@ -332,6 +332,60 @@ async def test_refreshed_credential_carries_its_stored_ciphertext() -> None:
     assert cred.ciphertext == repo.rows["u1"]["access_token_encrypted"]
 
 
+async def test_disconnect_keeps_a_different_account_connected_meanwhile() -> None:
+    """A reconnect to another GitHub account, saved while the revoke was in flight."""
+    repo = FakeTokenRepo()
+    service = await _connected(repo)
+
+    async def revoke_then_reconnect(request):
+        await _service(repo).store(
+            user_id="u1",
+            client_id=CLIENT_ID,
+            identity=user_auth.GitHubUserIdentity(id=7, login="other"),
+            tokens=_tokens("ghu_other", "ghr_other"),
+        )
+        return httpx.Response(204)
+
+    with respx.mock(assert_all_called=False) as mock:
+        mock.delete(GRANT_URL).mock(side_effect=revoke_then_reconnect)
+        result = await service.disconnect("u1")
+    assert result.had_connection is True
+    assert repo.rows["u1"]["github_login"] == "other"
+    assert (await service.credential("u1")).access_token == "ghu_other"
+
+
+async def test_disconnect_still_deletes_a_same_account_row_rotated_meanwhile() -> None:
+    """A refresh (or same-account reconnect) during the revoke is covered by that revoke."""
+    repo = FakeTokenRepo()
+    service = await _connected(repo)
+
+    async def revoke_then_rotate(request):
+        await _service(repo).store(
+            user_id="u1",
+            client_id=CLIENT_ID,
+            identity=IDENTITY,
+            tokens=_tokens("ghu_rot", "ghr_rot"),
+        )
+        return httpx.Response(204)
+
+    with respx.mock(assert_all_called=False) as mock:
+        mock.delete(GRANT_URL).mock(side_effect=revoke_then_rotate)
+        await service.disconnect("u1")
+    assert repo.rows == {}
+
+
+async def test_malformed_encryption_key_does_not_kill_stored_connections(monkeypatch) -> None:
+    from neura.config import get_settings
+
+    repo = FakeTokenRepo()
+    service = await _connected(repo)
+    monkeypatch.setenv("GITHUB_TOKEN_ENCRYPTION_KEY", "not-a-fernet-key")
+    get_settings.cache_clear()
+    with pytest.raises(GitHubUserTokenUnavailable):
+        await service.credential("u1")
+    assert repo.rows["u1"]["status"] == "active"
+
+
 @respx.mock
 async def test_disconnect_revokes_grant_and_deletes_row() -> None:
     repo = FakeTokenRepo()

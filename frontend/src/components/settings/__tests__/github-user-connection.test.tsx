@@ -164,6 +164,40 @@ describe("GitHubUserConnectionPanel", () => {
     expect(button("Finish connecting")).toBeUndefined();
   });
 
+  it("keeps the pending handle after a rate limit", async () => {
+    connection = notConnected;
+    const base = fetchSpy.getMockImplementation() as FetchImpl;
+    fetchSpy.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (String(url).endsWith("/connect/complete")) {
+        return json({ detail: "Too many requests" }, 429);
+      }
+      return base(url, init);
+    });
+    window.history.replaceState({}, "", "/settings#github_user_pending=handle-4");
+    await render();
+    await flush();
+    expect(window.location.hash).toBe("#github_user_pending=handle-4");
+    expect(button("Finish connecting")).toBeDefined();
+  });
+
+  it("shows the connection when the server committed before the response was lost", async () => {
+    connection = notConnected;
+    const base = fetchSpy.getMockImplementation() as FetchImpl;
+    fetchSpy.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (String(url).endsWith("/connect/complete")) {
+        connection = active; // stored server-side, then the gateway timed out
+        return json({ detail: "Gateway timeout" }, 504);
+      }
+      return base(url, init);
+    });
+    window.history.replaceState({}, "", "/settings#github_user_pending=handle-5");
+    await render();
+    await flush();
+    expect(container.textContent).toContain("Connected GitHub as octocat");
+    expect(window.location.hash).toBe("");
+    expect(button("Finish connecting")).toBeUndefined();
+  });
+
   it("drops the pending handle after a final rejection", async () => {
     connection = notConnected;
     const base = fetchSpy.getMockImplementation() as FetchImpl;
