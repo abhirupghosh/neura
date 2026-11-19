@@ -691,9 +691,18 @@ class _Ctx:
             if not result.created:
                 if result.reason == "stale_head":
                     return CommandReview("stale_head", head)
-                if run is None or await self.r.jobs_repo.has_live_run_job(
-                    run["id"], tenant_id=self.tenant
-                ):
+                if run is None:
+                    return CommandReview("already_queued", head)
+                if await self.r.jobs_repo.has_live_run_job(run["id"], tenant_id=self.tenant):
+                    # Another job works on this row and the worker runs the row's mode: a full
+                    # ask upgrades a row no worker has claimed yet, and is reported, not
+                    # silently dropped, once one has.
+                    if asked == "full" and run.get("mode") != "full":
+                        if await self.r.jobs_repo.set_run_mode(
+                            run["id"], "full", only_unclaimed=True, tenant_id=self.tenant
+                        ):
+                            return CommandReview("upgraded_full", head, "full")
+                        return CommandReview("incremental_in_progress", head, "incremental")
                     return CommandReview("already_queued", head)
                 # An orphaned queued row (its job gone): run it. An explicit mode wins over the
                 # row's; with none given the row keeps its own.

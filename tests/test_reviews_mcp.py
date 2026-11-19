@@ -149,6 +149,7 @@ class FakeReviewRepo:
         }
         self.queued: list[Any] = []
         self.queued_reason: str | None = None
+        self.queued_mode = "full"
 
     async def list_inbox(self, filters: Any, *, tenant_id: str) -> tuple[list[dict], int]:
         rows = [r for r in self.inbox if filters.repo is None or r["repo"] == filters.repo]
@@ -172,7 +173,8 @@ class FakeReviewRepo:
     async def enqueue_queued_run(self, queued: Any, *, tenant_id: str) -> Any:
         self.queued.append(queued)
         if self.queued_reason:
-            return SimpleNamespace(created=False, reason=self.queued_reason, run={"id": "run-2"})
+            run = {"id": "run-2", "mode": self.queued_mode}
+            return SimpleNamespace(created=False, reason=self.queued_reason, run=run)
         return SimpleNamespace(created=True, reason=None, run={"id": "run-q"})
 
 
@@ -189,9 +191,25 @@ class FakeJobsRepo:
         self.jobs: dict[str, dict[str, Any]] = {}
         self.superseded: list[tuple] = []
         self.seen_head: tuple[str, datetime] | None = (HEAD, NOW)
+        self.any_head: str | None = HEAD
+        self.run_claimed = False
+        self.live_run_job = False
+        self.mode_changes: list[tuple[str, str]] = []
 
-    async def latest_head_at(self, repo: str, pr_number: int, *, tenant_id: str) -> Any:
+    async def latest_observed_head(self, repo: str, pr_number: int, *, tenant_id: str) -> Any:
         return self.seen_head
+
+    async def latest_head(self, repo: str, pr_number: int, *, tenant_id: str) -> str | None:
+        return self.any_head
+
+    async def set_run_mode(self, run_id, mode, *, only_unclaimed=False, tenant_id) -> bool:
+        if only_unclaimed and self.run_claimed:
+            return False
+        self.mode_changes.append((run_id, mode))
+        return True
+
+    async def has_live_run_job(self, run_id: str, *, tenant_id: str) -> bool:
+        return self.live_run_job
 
     async def supersede_pending(self, repo, pr_number, kind, *, keep_head, tenant_id) -> list:
         self.superseded.append((repo, pr_number, kind, keep_head))
@@ -898,6 +916,53 @@ async def test_request_rereview(tools, world) -> None:
     assert job["run_id"] == "run-q"
 
 
+_REREVIEW = {"repo": REPO, "pr_number": 7, "reason": "Pushed a large refactor"}
+
+
+async def test_full_rereview_upgrades_a_queued_incremental_run(tools, world) -> None:
+    world.review.queued_reason, world.review.queued_mode = "already_queued", "incremental"
+    world.jobs.live_run_job = True  # the push's own job, not claimed yet
+    out = await _call(tools, world, "request_rereview", mode="full", **_REREVIEW)
+    assert (out["queued"], out["reason"], out["mode"]) == (True, "already_queued", "full")
+    assert world.jobs.mode_changes == [("run-2", "full")]
+    assert world.jobs.jobs == {}  # the existing job runs it; no second job on one run
+
+
+async def test_full_rereview_refuses_while_an_incremental_run_is_claimed(tools, world) -> None:
+    world.review.queued_reason, world.review.queued_mode = "already_queued", "incremental"
+    world.jobs.live_run_job = world.jobs.run_claimed = True
+    out = await _call(tools, world, "request_rereview", mode="full", **_REREVIEW)
+    assert (out["queued"], out["reason"]) == (False, "incremental_in_progress")
+    assert world.jobs.mode_changes == [] and world.jobs.jobs == {}
+
+
+async def test_rereview_reports_the_pending_runs_mode(tools, world) -> None:
+    world.review.queued_reason, world.review.queued_mode = "already_queued", "full"
+    out = await _call(tools, world, "request_rereview", mode="incremental", **_REREVIEW)
+    # No live job on the row: the command job takes it over, in the row's (full) mode.
+    assert (out["queued"], out["mode"]) == (True, "full")
+    assert world.jobs.mode_changes == []
+    assert world.jobs.jobs[f"review:{REPO}#7@{HEAD}:command"]["run_id"] == "run-2"
+
+
+async def test_head_falls_back_to_any_row_without_an_observation(tools, world) -> None:
+    world.review.meta = {**world.review.meta, "head_sha": None}
+    world.jobs.seen_head = None
+    other = "e" * 40
+    world.jobs.any_head = other
+    out = await _call(
+        tools,
+        world,
+        "set_finding_status",
+        repo=REPO,
+        pr_number=7,
+        fingerprint=FP_BLOCK,
+        status="fixed",
+        reason="Guarded the None case and added a test",
+    )
+    assert out["recheck"]["head_sha"] == other
+
+
 async def test_request_rereview_once_per_head_and_rate_limited(tools, world) -> None:
     world.review.queued_reason = "already_reviewed"
     out = await _call(
@@ -1312,7 +1377,8 @@ async def test_recheck_head_unknown(tools, world, monkeypatch) -> None:
     async def no_head(*a: Any, **k: Any) -> None:
         return None
 
-    monkeypatch.setattr(world.jobs, "latest_head_at", no_head)
+    monkeypatch.setattr(world.jobs, "latest_observed_head", no_head)
+    monkeypatch.setattr(world.jobs, "latest_head", no_head)
     out = await _call(
         tools,
         world,

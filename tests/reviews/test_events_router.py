@@ -253,28 +253,42 @@ async def test_review_command_reruns_a_head_whose_review_finished_or_failed() ->
     assert (note["review_command"], note["review_mode"]) == ("queued", "full")
 
 
+@pytest.mark.parametrize(
+    ("body", "run_mode", "status", "outcome", "after"),
+    [
+        # A full ask upgrades a row whose job has not been claimed; once a worker has it,
+        # the command says the incremental review is running instead of claiming full.
+        ("@platform review full", "incremental", "pending", "upgraded_full", "full"),
+        ("@platform review full", "incremental", "running", "incremental_in_progress", None),
+        ("@platform review full", "full", "running", "already_queued", "full"),
+        ("@platform review", "incremental", "pending", "already_queued", "incremental"),
+    ],
+)
 @pytest.mark.asyncio
-async def test_review_command_never_shares_a_run_another_live_job_works_on() -> None:
+async def test_review_command_never_shares_a_run_another_live_job_works_on(
+    body, run_mode, status, outcome, after
+) -> None:
     from neura.db.models.review import NewReviewJob
 
-    for status in ("pending", "running"):
-        pending = {"id": "run-webhook", "mode": "incremental", "status": "queued"}
-        reviews = _RerunReviewRepo(pending=pending)
-        router, jobs, _ = _router(fetch_pr=_fetch_pr, review_repo=reviews)
-        webhook = await jobs.enqueue(
-            NewReviewJob(
-                kind="review",
-                repo=REPO,
-                pr_number=1,
-                head_sha=HEAD,
-                run_id="run-webhook",
-                dedupe_key=f"review:{REPO}#1@{HEAD}",
-            )
+    pending = {"id": "run-webhook", "mode": run_mode, "status": "queued"}
+    reviews = _RerunReviewRepo(pending=pending)
+    router, jobs, _ = _router(fetch_pr=_fetch_pr, review_repo=reviews)
+    jobs.runs["run-webhook"] = pending
+    webhook = await jobs.enqueue(
+        NewReviewJob(
+            kind="review",
+            repo=REPO,
+            pr_number=1,
+            head_sha=HEAD,
+            run_id="run-webhook",
+            dedupe_key=f"review:{REPO}#1@{HEAD}",
         )
-        webhook.job["status"] = status
-        out = await _route(router, "issue_comment", _issue_comment("@platform review full"))
-        assert [j["kind"] for j in out.jobs] == ["reply"]
-        assert jobs.inbox[0]["payload"]["review_command"] == "already_queued"
+    )
+    webhook.job["status"] = status
+    out = await _route(router, "issue_comment", _issue_comment(body))
+    assert [j["kind"] for j in out.jobs] == ["reply"]
+    assert jobs.inbox[0]["payload"]["review_command"] == outcome
+    assert jobs.runs["run-webhook"]["mode"] == (after or run_mode)
 
 
 @pytest.mark.parametrize(

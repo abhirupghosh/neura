@@ -185,6 +185,16 @@ def _review_reply(note: Mapping[str, Any], head: str) -> str:
             f"**neura-review** A review of `{head}` is already queued or running; "
             "this command did not start another."
         )
+    if outcome == "upgraded_full":
+        return (
+            f"**neura-review** An incremental review of `{head}` was already queued; it will "
+            "run as a full review instead."
+        )
+    if outcome == "incremental_in_progress":
+        return (
+            f"**neura-review** An incremental review of `{head}` is already running, so this "
+            "command did not start a full one. Ask again once it posts."
+        )
     if outcome == "budget_pr_day":
         return (
             f"**neura-review** Did not queue a review of `{head}`: this PR reached its limit "

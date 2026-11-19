@@ -529,22 +529,26 @@ class ReviewsService:
     async def _current_head(
         self, repo: str, pr_number: int, meta: Mapping[str, Any] | None
     ) -> str | None:
-        """The PR's head: the ``github_prs`` cache or the newest head intake recorded, whichever
-        Neura saw last. The cache is updated after intake on a push, so a stale cached head must
-        not win (it would supersede the new head's pending recheck)."""
+        """The PR's head: the ``github_prs`` cache or the head intake observed last, ordered by
+        GitHub's own ``updated_at`` on both sides. The cache is updated after intake on a push,
+        so a stale cached head must not win (it would supersede the new head's pending
+        recheck); an older review that completes after the push is not an observation."""
         cached = (meta or {}).get("head_sha")
         if not (isinstance(cached, str) and SHA_RE.match(cached)):
             cached = None
-        seen = await self.jobs_repo.latest_head_at(repo, pr_number, tenant_id=self.tenant_id)
+        seen = await self.jobs_repo.latest_observed_head(repo, pr_number, tenant_id=self.tenant_id)
         if seen is None:
-            return cached
+            if cached is not None:
+                return cached
+            return await self.jobs_repo.latest_head(repo, pr_number, tenant_id=self.tenant_id)
         seen_head, seen_at = seen
         if cached is None or seen_head == cached:
             return seen_head
         cached_at = _as_datetime((meta or {}).get("updated_at_remote"))
-        if cached_at is None or _as_datetime(seen_at) is None:
+        observed_at = _as_datetime(seen_at)
+        if cached_at is None or observed_at is None:
             return seen_head
-        return seen_head if _as_datetime(seen_at) > cached_at else cached
+        return seen_head if observed_at > cached_at else cached
 
     def _actor(self, caller: ReviewsCaller, login: str | None, *, is_pr_author: bool, write: bool):
         from neura_review.feedback.events import Actor, ActorKind
@@ -934,6 +938,39 @@ class ReviewsService:
                 if queued.reason == "already_reviewed"
                 else "A newer head of this PR is already known.",
             )
+        run = queued.run
+        if not queued.created and run is not None:
+            # A pending run of this head wins (a push's incremental review, say). The worker runs
+            # the row's mode, so a full request upgrades a row no worker has claimed yet, and is
+            # refused, not reported as full, once a worker has started it.
+            run_mode = str(run.get("mode") or "full")
+            if mode == "full" and run_mode != "full":
+                if not await self.jobs_repo.set_run_mode(
+                    str(run["id"]), "full", only_unclaimed=True, tenant_id=self.tenant_id
+                ):
+                    return refused(
+                        "incremental_in_progress",
+                        f"An incremental review of {head[:12]} is already running; ask for a "
+                        "full review again once it posts.",
+                    )
+                run_mode = "full"
+            mode = run_mode
+            if await self.jobs_repo.has_live_run_job(str(run["id"]), tenant_id=self.tenant_id):
+                return envelope(
+                    {
+                        "queued": True,
+                        "created": False,
+                        "job_id": None,
+                        "head_sha": head,
+                        "mode": mode,
+                        "reason": "already_queued",
+                        "note": (
+                            f"A {mode} review of {head[:12]} is already queued or running; "
+                            "it posts as usual."
+                        ),
+                    },
+                    [],
+                )
         from neura.reviews.dispatch import review_dedupe_key
 
         job = await self.jobs_repo.enqueue(

@@ -450,27 +450,39 @@ async def test_overlapping_identical_ratings_record_one(world) -> None:
 
 
 async def test_fix_claim_rechecks_the_head_intake_saw_after_the_cache(world) -> None:
-    from neura.db.models.review import NewReviewJob
+    from neura.db.models.review import QueuedReviewRun
 
     w = world
     pushed = "b" * 40
+    now = datetime.now(UTC)
     async with w.db.pool.acquire() as conn:
         await conn.execute(
-            "UPDATE github_prs SET updated_at_remote = now() - interval '10 minutes' "
-            "WHERE repo_full_name = $1",
+            "UPDATE github_prs SET updated_at_remote = $2 WHERE repo_full_name = $1",
             w.repo_name,
+            now - timedelta(minutes=10),
         )
-    jobs = ReviewJobsRepository(w.db)
-    await jobs.enqueue(
-        NewReviewJob(
-            kind="review",
+    review_repo = w.service.review_repo
+    # Intake saw the push to B (GitHub's updated_at, newer than the cache's).
+    await review_repo.enqueue_queued_run(
+        QueuedReviewRun(
             repo=w.repo,
             pr_number=195,
             head_sha=pushed,
-            dedupe_key=f"review:{w.repo}#195@{pushed}",
+            base_sha="c" * 40,
+            trigger="synchronize",
+            mode="incremental",
+            github_pr_updated_at=now - timedelta(minutes=1),
         )
     )
-    seen = await jobs.latest_head_at(w.repo, 195)
+    # Then an older review of A, running when B was pushed, finishes: a fresh run row for A
+    # that is not an observation of the PR's head.
+    late = review_doc(repo=w.repo_name, head_sha=HEAD, run_id="run-late", agent="claude")
+    validate_review(late)
+    run, findings = prepare_ingest(late, trigger="manual")
+    await review_repo.ingest_run(run, findings)
+    jobs = ReviewJobsRepository(w.db)
+    assert await jobs.latest_head(w.repo, 195) == HEAD  # newest row overall
+    seen = await jobs.latest_observed_head(w.repo, 195)
     assert seen is not None and seen[0] == pushed
     review = await w.service.get_review(w.caller, repo=w.repo_name, pr_number=195)
     out = await w.service.set_finding_status(
@@ -482,3 +494,39 @@ async def test_fix_claim_rechecks_the_head_intake_saw_after_the_cache(world) -> 
         reason="Guarded the empty payload case",
     )
     assert out["recheck"]["queued"] and out["recheck"]["head_sha"] == pushed
+
+
+async def test_set_run_mode_only_unclaimed(world) -> None:
+    from neura.db.models.review import NewReviewJob, QueuedReviewRun
+
+    w = world
+    pushed = "d" * 40
+    queued = await w.service.review_repo.enqueue_queued_run(
+        QueuedReviewRun(
+            repo=w.repo,
+            pr_number=195,
+            head_sha=pushed,
+            base_sha="c" * 40,
+            trigger="synchronize",
+            mode="incremental",
+        )
+    )
+    run_id = queued.run["id"]
+    jobs = ReviewJobsRepository(w.db)
+    job = await jobs.enqueue(
+        NewReviewJob(
+            kind="review",
+            repo=w.repo,
+            pr_number=195,
+            head_sha=pushed,
+            run_id=run_id,
+            dedupe_key=f"review:{w.repo}#195@{pushed}",
+        )
+    )
+    assert await jobs.set_run_mode(run_id, "full", only_unclaimed=True) is True
+    async with w.db.pool.acquire() as conn:
+        await conn.execute("UPDATE review_jobs SET status = 'claimed' WHERE id = $1", job.job["id"])
+    assert await jobs.set_run_mode(run_id, "incremental", only_unclaimed=True) is False
+    async with w.db.pool.acquire() as conn:
+        mode = await conn.fetchval("SELECT mode FROM review_runs WHERE id = $1::uuid", run_id)
+    assert mode == "full"
