@@ -45,6 +45,7 @@ from neura.server.api_evidence import evidence_router
 from neura.server.api_files import file_router
 from neura.server.api_github import github_project_router, github_router
 from neura.server.api_github_app import github_app_public_router, github_app_router
+from neura.server.api_github_user import github_user_public_router, github_user_router
 from neura.server.api_identities import identities_public_router, identities_router
 from neura.server.api_leads import leads_router
 from neura.server.api_me import register_api_me
@@ -256,6 +257,8 @@ def create_app() -> FastAPI:
     application.include_router(slack_router)
     application.include_router(github_app_router)
     application.include_router(github_app_public_router)
+    application.include_router(github_user_router)
+    application.include_router(github_user_public_router)
     # Automations tick only (project 014). Management ``/api/automations``
     # is product-unmounted (deployment-plane PR3); package + worker stay
     # flag-off for intelligence / todo_daily_brief hard deps. Re-mount
