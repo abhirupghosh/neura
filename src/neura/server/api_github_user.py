@@ -35,7 +35,7 @@ import json
 import re
 import secrets
 from collections.abc import Awaitable, Callable
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Annotated, Any, Literal, NoReturn
 
 import structlog
@@ -50,6 +50,7 @@ from neura.github.crypto import EncryptionKeyUnavailable, decrypt_token, encrypt
 from neura.github.user_client import GitHubUserAPIError, GitHubUserClient
 from neura.github.user_tokens import (
     ConnectionStatus,
+    GitHubConnectionSuperseded,
     GitHubUserTokenError,
     GitHubUserTokenService,
 )
@@ -705,17 +706,27 @@ def _parse_pending(
     return tokens, identity
 
 
+async def _restore_pending(key: str, claimed: dict[str, Any], remaining: int | None) -> None:
+    """Put a claimed pending connection back for a retry: its remaining TTL, a few times."""
+    restores = int(claimed.get("restores") or 0)
+    if not remaining or restores >= _MAX_PENDING_RESTORES:
+        return
+    try:
+        await _redis_setex(key, {**claimed, "restores": restores + 1}, ttl=remaining)
+    except Exception:  # noqa: BLE001 - the user reconnects instead
+        logger.warning("github_user_oauth.pending_restore_failed", exc_info=True)
+
+
 async def _refuse_superseded(
     request: Request,
     service: GitHubUserTokenService,
     user_id: str,
     identity: user_auth.GitHubUserIdentity,
     tokens: user_auth.UserTokenSet,
-    cutoff: float | None,
 ) -> NoReturn:
-    revoked = await service.revoke_stale_grant(
-        user_id, tokens.access_token, github_user_id=identity.id, cutoff=cutoff
-    )
+    # Only this token: a grant revoke would also kill a fresh connection of the same
+    # GitHub account (this user's, or another Neura user's).
+    revoked = await service.revoke_token_only(user_id, tokens.access_token)
     await _audit(
         request,
         user_id=user_id,
@@ -781,14 +792,22 @@ async def complete_connect(
     # and auto-finished on reload) must not come back: refuse it and revoke its grant,
     # unless a newer connection of the same account would die with that revoke.
     if _minted_before(claimed, cutoff):
-        await _refuse_superseded(request, service, user_id, identity, tokens, cutoff)
+        await _refuse_superseded(request, service, user_id, identity, tokens)
+    minted = claimed.get("minted_at")
+    flow_started_at = (
+        datetime.fromtimestamp(minted, UTC) if isinstance(minted, int | float) else None
+    )
     try:
         status = await service.store(
             user_id=user_id,
             client_id=str(claimed.get("client_id") or ""),
             identity=identity,
             tokens=tokens,
+            flow_started_at=flow_started_at,
         )
+    except GitHubConnectionSuperseded:
+        # A connection made after this flow started is stored: never overwrite it.
+        await _refuse_superseded(request, service, user_id, identity, tokens)
     except GitHubUserTokenError as exc:
         await _audit(
             request,
@@ -815,25 +834,32 @@ async def complete_connect(
             raise _error(
                 409, "connect_failed", "GitHub could not be connected. Try connecting again."
             ) from exc
-        restores = int(claimed.get("restores") or 0)
-        if remaining and restores < _MAX_PENDING_RESTORES:
-            # Back with the time it had left, not a fresh window, and only a few times.
-            try:
-                await _redis_setex(key, {**claimed, "restores": restores + 1}, ttl=remaining)
-            except Exception:  # noqa: BLE001 - the user reconnects instead
-                logger.warning("github_user_oauth.pending_restore_failed", exc_info=True)
+        await _restore_pending(key, claimed, remaining)
         raise _error(503, "unavailable", "Cannot finish connecting GitHub right now") from exc
     # A disconnect may have run in full between the cutoff read above and this store.
     # Disconnect writes its cutoff before deleting, so re-reading it here means one side
     # always sees the other: undo this store if the cutoff now covers it.
     try:
         late = _cutoff(await _redis_read(_disconnected_key(user_id), delete=False))
-    except Exception:  # noqa: BLE001 - keep the connection; the race needs both at once
+        reread_failed = False
+    except Exception:  # noqa: BLE001 - fail closed below
         logger.warning("github_user_oauth.disconnect_mark_reread_failed", exc_info=True)
-        late = None
-    if _minted_before(claimed, late):
-        await service.discard_token(user_id, tokens.access_token)
-        await _refuse_superseded(request, service, user_id, identity, tokens, late)
+        late, reread_failed = None, True
+    if reread_failed or _minted_before(claimed, late):
+        try:
+            await service.discard_token(user_id, tokens.access_token)
+        except Exception as exc:
+            # Could not undo the store: keep the handle for a retry and say so.
+            logger.warning("github_user_oauth.discard_failed", exc_info=True)
+            await _restore_pending(key, claimed, remaining)
+            raise _error(503, "unavailable", "Cannot finish connecting GitHub right now") from exc
+        if reread_failed:
+            # Unknown whether a disconnect covers this flow: undo it, keep the handle so
+            # a retry can decide once Redis answers.
+            await service.revoke_token_only(user_id, tokens.access_token)
+            await _restore_pending(key, claimed, remaining)
+            raise _error(503, "unavailable", "Cannot finish connecting GitHub right now")
+        await _refuse_superseded(request, service, user_id, identity, tokens)
     await _audit(
         request,
         user_id=user_id,

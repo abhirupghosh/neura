@@ -801,3 +801,70 @@ async def test_disconnect_survives_a_credentials_loader_outage() -> None:
     assert result.had_connection is True
     assert result.revoked_on_github is False
     assert repo.rows == {}
+
+
+async def test_discard_token_deletes_only_a_row_holding_that_token() -> None:
+    repo = FakeTokenRepo()
+    service = await _connected(repo)
+    assert await service.discard_token("u1", "ghu_someone_else") is False
+    assert "u1" in repo.rows
+    assert await service.discard_token("u1", "ghu_first") is True
+    assert repo.rows == {}
+
+
+async def test_discard_token_still_deletes_an_undecryptable_row() -> None:
+    repo = FakeTokenRepo()
+    service = await _connected(repo)
+    repo.rows["u1"]["access_token_encrypted"] = "not-a-fernet-token"
+    assert await service.discard_token("u1", "ghu_first") is True
+    assert repo.rows == {}
+
+
+async def test_revoke_token_only_never_touches_the_grant(monkeypatch) -> None:
+    repo = FakeTokenRepo()
+    service = await _connected(repo)
+    with respx.mock(assert_all_called=False) as mock:
+        grant = mock.delete(GRANT_URL).mock(return_value=httpx.Response(204))
+        token = mock.delete(GRANT_URL.replace("/grant", "/token")).mock(
+            return_value=httpx.Response(204)
+        )
+        assert await service.revoke_token_only("u1", "ghu_first") is True
+    assert grant.call_count == 0 and token.call_count == 1
+
+
+async def test_revoke_token_only_is_suppressed_under_dry_run(monkeypatch) -> None:
+    from neura.config import get_settings
+
+    repo = FakeTokenRepo()
+    service = await _connected(repo)
+    monkeypatch.setenv("OUTBOUND_DRY_RUN", "true")
+    get_settings.cache_clear()
+    with respx.mock(assert_all_mocked=True):
+        assert await service.revoke_token_only("u1", "ghu_first") is False
+
+
+async def test_store_with_an_older_flow_start_refuses_to_overwrite() -> None:
+    from neura.github.user_tokens import GitHubConnectionSuperseded
+
+    repo = FakeTokenRepo()
+    service = await _connected(repo)
+    started = repo.rows["u1"]["created_at"] - timedelta(seconds=5)
+    with pytest.raises(GitHubConnectionSuperseded):
+        await service.store(
+            user_id="u1",
+            client_id=CLIENT_ID,
+            identity=IDENTITY,
+            tokens=_tokens("ghu_old", "ghr_old"),
+            flow_started_at=started,
+        )
+    assert decrypt_token(repo.rows["u1"]["access_token_encrypted"]) == "ghu_first"
+    # A flow that started after the stored connection replaces it as usual.
+    later = repo.rows["u1"]["created_at"] + timedelta(seconds=5)
+    await service.store(
+        user_id="u1",
+        client_id=CLIENT_ID,
+        identity=IDENTITY,
+        tokens=_tokens("ghu_new", "ghr_new"),
+        flow_started_at=later,
+    )
+    assert decrypt_token(repo.rows["u1"]["access_token_encrypted"]) == "ghu_new"

@@ -182,8 +182,12 @@ Errors carry `detail: {code, message, ...}`.
   `POST /connect` on the same clock) is refused at `/connect/complete`. That covers
   one parked after a 5xx and auto-finished on a later reload, and one whose store
   lands after a whole disconnect ran (the cutoff is read again after the store and
-  the row removed). Its grant is revoked unless a newer connection of the same
-  account would die with it. An admin purge deletes
+  the row removed; if that re-read fails, the store is undone too and the
+  request answers 503 with the handle kept for a retry). Only the refused token is
+  revoked (`DELETE /applications/{client_id}/token`), never its grant, so a fresh
+  connection of the same GitHub account survives. A flow also never overwrites a
+  connection stored after it started. Only a user-initiated disconnect revokes the
+  whole grant. An admin purge deletes
   `user_github_tokens` rows.
 - **Connection marker:** every connect restarts `created_at` (shown as
   `connected_at`); a token refresh keeps it. Settings uses it to tell a lost

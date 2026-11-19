@@ -168,6 +168,25 @@ async def test_revoke_grant_uses_basic_auth_and_returns_status() -> None:
     assert await user_auth.revoke_grant(creds=CREDS, access_token="ghu_tok") is False
 
 
+@respx.mock
+async def test_revoke_token_targets_the_token_endpoint_not_the_grant() -> None:
+    token = respx.delete(f"https://api.github.com/applications/{CLIENT_ID}/token").mock(
+        return_value=httpx.Response(204)
+    )
+    grant = respx.delete(f"https://api.github.com/applications/{CLIENT_ID}/grant").mock(
+        return_value=httpx.Response(204)
+    )
+    assert await user_auth.revoke_token(creds=CREDS, access_token="ghu_one") is True
+    assert grant.call_count == 0
+    request = token.calls.last.request
+    assert request.headers["Authorization"].startswith("Basic ")
+    assert b"ghu_one" in request.content
+    token.mock(return_value=httpx.Response(404))
+    assert await user_auth.revoke_token(creds=CREDS, access_token="ghu_one") is False
+    token.mock(side_effect=httpx.ConnectError("down"))
+    assert await user_auth.revoke_token(creds=CREDS, access_token="ghu_one") is False
+
+
 async def test_credentials_prefer_db_config_then_env() -> None:
     repo = SimpleNamespace(
         get=AsyncMock(

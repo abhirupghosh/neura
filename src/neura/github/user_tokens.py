@@ -67,6 +67,12 @@ class GitHubAccountInUse(GitHubUserTokenError):  # noqa: N818
     code = "github_account_in_use"
 
 
+class GitHubConnectionSuperseded(GitHubUserTokenError):  # noqa: N818
+    """A connection made after this flow started is stored; the older flow loses."""
+
+    code = "connection_superseded"
+
+
 @dataclass(frozen=True)
 class ConnectionStatus:
     """What the API may show about a connection. Never carries a token."""
@@ -153,8 +159,13 @@ class GitHubUserTokenService:
         client_id: str,
         identity: user_auth.GitHubUserIdentity,
         tokens: user_auth.UserTokenSet,
+        flow_started_at: datetime | None = None,
     ) -> ConnectionStatus:
         """Bind a freshly authorized GitHub account to ``user_id``.
+
+        With ``flow_started_at`` a stored connection made after that moment is not
+        overwritten (``GitHubConnectionSuperseded``): an older, slower flow must not
+        replace the user's newer connection.
 
         Refuses a GitHub account already bound to another Neura user. Reconnecting
         a different GitHub account revokes the previous account's grant, only after
@@ -178,6 +189,7 @@ class GitHubUserTokenService:
                     encrypt_token(tokens.refresh_token) if tokens.refresh_token else None
                 ),
                 refresh_token_expires_at=tokens.refresh_token_expires_at,
+                replace_if_created_before=flow_started_at,
             )
         except Exception as exc:
             if "uq_user_github_tokens_github_user" in str(exc):
@@ -185,6 +197,8 @@ class GitHubUserTokenService:
                     "This GitHub account is already connected to another Neura user."
                 ) from None
             raise
+        if not row:
+            raise GitHubConnectionSuperseded("A newer GitHub connection is already stored.")
         if previous and previous.get("github_user_id") != identity.id:
             # The replacement is committed: nothing below may raise, or the caller would
             # treat the switch as unsaved and replay it. Skip the revoke when a
@@ -447,38 +461,37 @@ class GitHubUserTokenService:
             and a.get("created_at") == b.get("created_at")
         )
 
-    async def revoke_stale_grant(
-        self, user_id: str, access_token: str, *, github_user_id: int, cutoff: float | None
-    ) -> bool:
-        """Revoke the grant behind a refused pending connection, best effort.
+    async def revoke_token_only(self, user_id: str, access_token: str) -> bool:
+        """Revoke one token Neura will not keep, best effort, leaving the grant alone.
 
-        Skipped when the stored row is the same GitHub account and was connected after
-        ``cutoff``: GitHub's grant revoke kills every token of the App and user, so it
-        would also kill that newer connection.
+        For refused or discarded pending connections. GitHub's grant revoke would kill
+        every token of the App and user, including a fresh connection of the same
+        account (here or in another Neura user); a token revoke cannot.
         """
-        row = await self._repo.get(user_id)
-        created = _aware(row.get("created_at")) if row else None
-        if (
-            row is not None
-            and row.get("github_user_id") == github_user_id
-            and created is not None
-            and cutoff is not None
-            and created.timestamp() > cutoff
-        ):
-            logger.info("github_user_tokens.stale_revoke_skipped", user_id=user_id)
+        if get_settings().OUTBOUND_DRY_RUN:
+            logger.info("outbound.dry_run", suppressed="github_token_revoke", user_id=user_id)
             return False
-        return await self._revoke_row_best_effort({"user_id": user_id}, access_token=access_token)
+        try:
+            creds = await self._load_credentials()
+        except Exception:  # noqa: BLE001 - revocation is best effort
+            logger.warning("github_user_tokens.token_revoke_skipped", user_id=user_id)
+            return False
+        return await user_auth.revoke_token(creds=creds, access_token=access_token)
 
     async def discard_token(self, user_id: str, access_token: str) -> bool:
-        """Delete the stored row if it still holds ``access_token``. Returns whether it did."""
+        """Delete the stored row if it holds ``access_token``. Returns whether it did.
+
+        A row whose token cannot be decrypted is deleted too: it is unusable anyway,
+        and it may be the one this call is meant to remove.
+        """
         row = await self._repo.get(user_id)
         if row is None:
             return False
         try:
-            held = decrypt_token(row["access_token_encrypted"])
+            held: str | None = decrypt_token(row["access_token_encrypted"])
         except CredentialDecryptionError:
-            return False
-        if held != access_token:
+            held = None
+        if held is not None and held != access_token:
             return False
         return await self._repo.delete(user_id, ciphertext=row["access_token_encrypted"])
 

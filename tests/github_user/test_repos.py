@@ -45,6 +45,29 @@ async def test_upsert_resets_status_and_returns_row(db: AsyncMock) -> None:
     assert "status = 'active'" in sql
     assert "created_at = CURRENT_TIMESTAMP" in sql  # each connect is a new connection
     assert args[:5] == ("u1", 42, "octocat", "Iv1.x", "enc-a")
+    assert "WHERE" not in sql.split("DO UPDATE")[1]
+
+
+async def test_upsert_guarded_by_flow_start(db: AsyncMock) -> None:
+    from datetime import UTC, datetime
+
+    started = datetime(2026, 11, 19, tzinfo=UTC)
+    db.execute.return_value = []
+    row = await UserGitHubTokenRepository(db).upsert(
+        user_id="u1",
+        github_user_id=42,
+        github_login="octocat",
+        client_id="Iv1.x",
+        access_token_encrypted="enc-a",
+        access_token_expires_at=None,
+        refresh_token_encrypted=None,
+        refresh_token_expires_at=None,
+        replace_if_created_before=started,
+    )
+    sql, args = db.execute.call_args.args
+    assert row == {}
+    assert "WHERE user_github_tokens.created_at <= %s" in sql
+    assert args[-1] == started
 
 
 async def test_get_for_update_locks_row(db: AsyncMock) -> None:

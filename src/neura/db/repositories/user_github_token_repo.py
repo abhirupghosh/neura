@@ -52,8 +52,13 @@ class UserGitHubTokenRepository(BaseRepository):
         access_token_expires_at: datetime | None,
         refresh_token_encrypted: str | None,
         refresh_token_expires_at: datetime | None,
+        replace_if_created_before: datetime | None = None,
     ) -> dict:
         """Insert or replace the user's token, resetting status to ``active``.
+
+        With ``replace_if_created_before`` an existing row is replaced only when it
+        was connected at or before that moment; otherwise nothing is written and
+        ``{}`` is returned (a newer connection wins over an older flow).
 
         ``created_at`` restarts too: it marks this connection (one GitHub
         authorization), so a refresh of the same grant keeps it while any new
@@ -75,7 +80,12 @@ class UserGitHubTokenRepository(BaseRepository):
             "refresh_token_expires_at = EXCLUDED.refresh_token_expires_at, "
             "status = 'active', status_reason = NULL, last_refreshed_at = NULL, "
             "created_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP "
-            "RETURNING *",
+            + (
+                f"WHERE {self.TABLE}.created_at <= %s "
+                if replace_if_created_before is not None
+                else ""
+            )
+            + "RETURNING *",
             (
                 user_id,
                 github_user_id,
@@ -85,6 +95,7 @@ class UserGitHubTokenRepository(BaseRepository):
                 access_token_expires_at,
                 refresh_token_encrypted,
                 refresh_token_expires_at,
+                *(() if replace_if_created_before is None else (replace_if_created_before,)),
             ),
         )
         return rows[0] if rows else {}

@@ -160,6 +160,29 @@ async def test_connect_restarts_created_at_but_a_refresh_keeps_it(db, users) -> 
     assert reconnected["created_at"] > first["created_at"]
 
 
+async def test_guarded_upsert_keeps_a_newer_connection(db, users) -> None:
+    from datetime import timedelta
+
+    repo = UserGitHubTokenRepository(db)
+    service = GitHubUserTokenService(repo)
+    identity = _identity(users[0])
+    await service.store(user_id=users[0], client_id=CLIENT_ID, identity=identity, tokens=_tokens())
+    stored = await repo.get(users[0])
+    row = await repo.upsert(
+        user_id=users[0],
+        github_user_id=identity.id,
+        github_login=identity.login,
+        client_id=CLIENT_ID,
+        access_token_encrypted="older-flow",
+        access_token_expires_at=None,
+        refresh_token_encrypted=None,
+        refresh_token_expires_at=None,
+        replace_if_created_before=stored["created_at"] - timedelta(seconds=1),
+    )
+    assert row == {}
+    assert (await repo.get(users[0]))["access_token_encrypted"] == stored["access_token_encrypted"]
+
+
 async def test_delete_only_hits_the_read_ciphertext(db, users) -> None:
     repo = UserGitHubTokenRepository(db)
     service = GitHubUserTokenService(repo)

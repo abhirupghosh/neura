@@ -188,6 +188,8 @@ jobs:
           POSTGRES_PASSWORD: neura
           POSTGRES_DATABASE: neura_test
           REDIS_URL: redis://localhost:6379
+          # Runs the real-Redis tests of the GitHub user flow (claim, disconnect cutoff).
+          GITHUB_USER_TEST_REDIS_URL: redis://localhost:6379/5
         run: uv run pytest --tb=short -v --timeout=60 --timeout-method=signal
 
       - name: Verify Alembic migrations apply on Postgres

@@ -62,7 +62,10 @@ class FakeTokenRepo:
     async def upsert(self, **kwargs: Any) -> dict:
         self.calls.append("upsert")
         now = datetime.now(UTC)
+        guard = kwargs.pop("replace_if_created_before", None)
         existing = self.rows.get(kwargs["user_id"])
+        if existing and guard is not None and existing["created_at"] > guard:
+            return {}
         if existing and existing["created_at"] >= now:
             now = existing["created_at"] + timedelta(microseconds=1)
         row = {
