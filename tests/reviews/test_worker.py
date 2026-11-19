@@ -153,6 +153,27 @@ async def test_review_job_end_to_end(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
+async def test_review_runs_the_mode_the_row_has_when_it_starts() -> None:
+    # The job loaded the run while it was incremental; a full request upgraded the queued row
+    # before the worker started it. The worker runs what start_run reads under the row lock.
+    worker, jobs, *_, runner, _ = await _setup()
+    jobs.runs["run-1"]["mode"] = "incremental"
+    snapshot = dict(jobs.runs["run-1"])
+    original_get_run, original_start = jobs.get_run, jobs.start_run
+
+    async def get_run(run_id, *, tenant_id=""):
+        return dict(snapshot) if run_id == "run-1" else await original_get_run(run_id)
+
+    async def start_run(run_id, *, tenant_id=""):
+        jobs.runs[run_id]["mode"] = "full"  # the upgrade committed first
+        return await original_start(run_id, tenant_id=tenant_id)
+
+    jobs.get_run, jobs.start_run = get_run, start_run
+    assert (await worker.poll_once()).status == "succeeded"
+    assert runner.prepared[0]["mode"] == "full"
+
+
+@pytest.mark.asyncio
 async def test_posting_off_reviews_but_posts_nothing(monkeypatch) -> None:
     monkeypatch.setenv("REVIEW_POSTING", "off")
     worker, jobs, poster, *_ = await _setup()

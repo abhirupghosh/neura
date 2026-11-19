@@ -618,6 +618,8 @@ async def test_replies_on_an_ensemble_pr_keep_the_codex_reviewer(
         ({}, "Queued a review of `cccccccccccc`."),
         ({"review_command": "queued", "review_mode": "full"}, "Queued a full review of `ccc"),
         ({"review_command": "already_queued"}, "already queued or running"),
+        ({"review_command": "upgraded_full"}, "will run as a full review instead"),
+        ({"review_command": "incremental_in_progress"}, "did not start a full one"),
         ({"review_command": "budget_pr_day"}, "limit of 6 reviews a day"),
         ({"review_command": "budget_repo_hour"}, "limit of 20 agent sandboxes an hour"),
         ({"review_command": "stale_head"}, "a newer head of this PR is already recorded"),

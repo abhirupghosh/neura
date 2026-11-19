@@ -579,20 +579,53 @@ class ReviewJobsRepository(BaseRepository):
         return decode_row(row, ("post_error",)) if row else None
 
     async def set_run_mode(
-        self, run_id: str, mode: str, *, tenant_id: str = DEFAULT_TENANT_ID
+        self,
+        run_id: str,
+        mode: str,
+        *,
+        only_queued: bool = False,
+        tenant_id: str = DEFAULT_TENANT_ID,
     ) -> bool:
         """Change the mode of a pending (document-less ``queued``/``running``) run.
 
-        Only for a row no live job works on: the router checks that first."""
+        Without ``only_queued``, only for a row no live job works on: the router checks that
+        first. With it, only a ``queued`` row changes, so a live job that has not started picks
+        the new mode up: the worker reads the mode in :meth:`start_run`, which moves the row to
+        ``running`` under the same row lock, so the two serialize and the mode it runs is the
+        mode the caller was told."""
+        statuses = "('queued')" if only_queued else "('queued', 'running')"
         async with self._scoped(tenant_id) as conn:
             row = await conn.fetchrow(
                 "UPDATE review_runs SET mode = $2, updated_at = CURRENT_TIMESTAMP "
-                "WHERE id = $1 AND review_doc IS NULL AND status IN ('queued', 'running') "
+                f"WHERE id = $1 AND review_doc IS NULL AND status IN {statuses} "
                 "RETURNING id",
                 run_id,
                 mode,
             )
         return row is not None
+
+    async def start_run(self, run_id: str, *, tenant_id: str = DEFAULT_TENANT_ID) -> str | None:
+        """Move a ``queued`` run to ``running`` and return the mode it runs in, or None when the
+        row was not queued. The mode is read in the same locked update, after any
+        :meth:`set_run_mode` that committed first."""
+        async with self._scoped(tenant_id) as conn:
+            return await conn.fetchval(
+                "UPDATE review_runs SET status = 'running' "
+                "WHERE id = $1 AND status = 'queued' RETURNING mode",
+                run_id,
+            )
+
+    async def live_job_for_key(
+        self, dedupe_key: str, *, tenant_id: str = DEFAULT_TENANT_ID
+    ) -> dict[str, Any] | None:
+        """The live job holding ``dedupe_key`` (the one :meth:`enqueue` would lose to), or None."""
+        async with self._scoped(tenant_id) as conn:
+            row = await conn.fetchrow(
+                f"SELECT * FROM review_jobs WHERE dedupe_key = $1 AND status IN ({_LIVE}) "
+                "ORDER BY created_at DESC LIMIT 1",
+                dedupe_key,
+            )
+        return decode_row(row, _JOB_JSON) if row else None
 
     async def set_run_status(
         self,
@@ -829,20 +862,26 @@ class ReviewJobsRepository(BaseRepository):
                 pr_number,
             )
 
-    async def latest_head_at(
+    async def latest_observed_head(
         self, repo: str, pr_number: int, *, tenant_id: str = DEFAULT_TENANT_ID
     ) -> tuple[str, datetime] | None:
-        """:meth:`latest_head` with the time Neura recorded it, or None."""
+        """The head GitHub reported last for a PR, with GitHub's ``pull_request.updated_at``.
+
+        Only rows that observed the head count: queued runs from intake and commands, which
+        carry ``github_pr_updated_at``. A completed run's ingest row and a job are not
+        observations (an older review that finishes after a push inserts a fresh row), so they
+        never make an old head look current. The timestamp is on GitHub's clock, comparable
+        with the ``github_prs`` cache's ``updated_at_remote``.
+        """
         async with self._scoped(tenant_id) as conn:
             row = await conn.fetchrow(
-                "SELECT head_sha, created_at FROM (SELECT head_sha, created_at FROM review_runs "
-                "WHERE repo = $1 AND pr_number = $2 UNION ALL SELECT head_sha, created_at "
-                "FROM review_jobs WHERE repo = $1 AND pr_number = $2) h "
-                "ORDER BY created_at DESC LIMIT 1",
+                "SELECT head_sha, github_pr_updated_at FROM review_runs "
+                "WHERE repo = $1 AND pr_number = $2 AND github_pr_updated_at IS NOT NULL "
+                "ORDER BY github_pr_updated_at DESC, created_at DESC LIMIT 1",
                 repo.lower(),
                 pr_number,
             )
-        return (str(row["head_sha"]), row["created_at"]) if row else None
+        return (str(row["head_sha"]), row["github_pr_updated_at"]) if row else None
 
     async def pr_base_ref(
         self, repo: str, pr_number: int, *, tenant_id: str = DEFAULT_TENANT_ID
