@@ -1,0 +1,430 @@
+"""Per-user GitHub App user access tokens: encrypted storage, refresh, revocation.
+
+The only place a stored user token is decrypted. Callers get an
+:class:`ActiveCredential` for the duration of one GitHub call and never see
+ciphertext or refresh tokens. Tokens are Fernet-encrypted with
+``GITHUB_TOKEN_ENCRYPTION_KEY`` (:mod:`neura.github.crypto`) before they reach
+``user_github_tokens``.
+
+Refresh is serialized per user with a ``SELECT ... FOR UPDATE`` row lock, because
+GitHub refresh tokens are single use: two concurrent refreshes would burn the
+token and make the second request look revoked.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from typing import Any, Literal
+
+import structlog
+
+from neura.config import get_settings
+from neura.errors import CredentialDecryptionError
+from neura.github import user_auth
+from neura.github.crypto import EncryptionKeyUnavailable, decrypt_token, encrypt_token
+
+logger = structlog.get_logger(__name__)
+
+# Refresh this long before GitHub's stated expiry so an action never races it.
+REFRESH_SKEW = timedelta(minutes=5)
+
+# OAuth error codes after which this user's refresh token is dead for good.
+# ``incorrect_client_credentials`` is deliberately absent: it means Neura's App
+# secret is wrong (an operator problem), not that the user's grant is gone, so it
+# is treated as transient and fixing the secret restores every user.
+_DEAD_REFRESH_CODES = frozenset({"bad_refresh_token", "unauthorized"})
+
+ConnectionState = Literal["not_connected", "active", "reconnect_required"]
+
+
+class GitHubUserTokenError(Exception):
+    """Base for token-store failures; ``code`` is stable and safe to show."""
+
+    code = "github_token_error"
+
+    def __init__(self, message: str, *, reason: str | None = None) -> None:
+        self.reason = reason
+        super().__init__(message)
+
+
+class GitHubUserNotConnected(GitHubUserTokenError):  # noqa: N818 - domain name, not an "Error"
+    code = "github_not_connected"
+
+
+class GitHubUserReconnectRequired(GitHubUserTokenError):  # noqa: N818
+    code = "github_reconnect_required"
+
+
+class GitHubUserTokenUnavailable(GitHubUserTokenError):  # noqa: N818
+    """Transient: GitHub could not be reached to refresh. The token is kept."""
+
+    code = "github_unavailable"
+
+
+class GitHubAccountInUse(GitHubUserTokenError):  # noqa: N818
+    code = "github_account_in_use"
+
+
+@dataclass(frozen=True)
+class ConnectionStatus:
+    """What the API may show about a connection. Never carries a token."""
+
+    state: ConnectionState
+    github_login: str | None = None
+    github_user_id: int | None = None
+    reason: str | None = None
+    access_token_expires_at: datetime | None = None
+    refresh_token_expires_at: datetime | None = None
+    connected_at: datetime | None = None
+
+
+@dataclass(frozen=True)
+class ActiveCredential:
+    """A usable user token for one action."""
+
+    user_id: str
+    github_login: str
+    access_token: str = field(repr=False)
+    # The stored ciphertext this token came from: lets a later GitHub rejection mark
+    # exactly this credential dead, not a replacement saved in the meantime.
+    ciphertext: str = field(default="", repr=False, compare=False)
+
+
+@dataclass(frozen=True)
+class DisconnectResult:
+    had_connection: bool
+    revoked_on_github: bool
+    github_login: str | None = None
+
+
+def _aware(value: Any) -> datetime | None:
+    if not isinstance(value, datetime):
+        return None
+    return value if value.tzinfo else value.replace(tzinfo=UTC)
+
+
+class GitHubUserTokenService:
+    """Store, hand out, refresh and revoke one Neura user's GitHub user token."""
+
+    def __init__(
+        self,
+        repo: Any,
+        *,
+        now: Callable[[], datetime] | None = None,
+        load_credentials: Callable[[], Awaitable[user_auth.AppOAuthCredentials]] | None = None,
+    ) -> None:
+        self._repo = repo
+        self._now = now or (lambda: datetime.now(UTC))
+        self._load_credentials = load_credentials or user_auth.load_app_oauth_credentials
+
+    # ------------------------------------------------------------------ status
+
+    def _status_from_row(self, row: dict[str, Any] | None) -> ConnectionStatus:
+        if not row:
+            return ConnectionStatus(state="not_connected")
+        state: ConnectionState = "active" if row.get("status") == "active" else "reconnect_required"
+        reason = row.get("status_reason") if state != "active" else None
+        refresh_exp = _aware(row.get("refresh_token_expires_at"))
+        if state == "active" and refresh_exp is not None and refresh_exp <= self._now():
+            access_exp = _aware(row.get("access_token_expires_at"))
+            if access_exp is not None and access_exp <= self._now():
+                state, reason = "reconnect_required", "refresh_expired"
+        return ConnectionStatus(
+            state=state,
+            github_login=row.get("github_login"),
+            github_user_id=row.get("github_user_id"),
+            reason=reason,
+            access_token_expires_at=_aware(row.get("access_token_expires_at")),
+            refresh_token_expires_at=refresh_exp,
+            connected_at=_aware(row.get("created_at")),
+        )
+
+    async def status(self, user_id: str) -> ConnectionStatus:
+        return self._status_from_row(await self._repo.get(user_id))
+
+    # ------------------------------------------------------------------ store
+
+    async def store(
+        self,
+        *,
+        user_id: str,
+        client_id: str,
+        identity: user_auth.GitHubUserIdentity,
+        tokens: user_auth.UserTokenSet,
+    ) -> ConnectionStatus:
+        """Bind a freshly authorized GitHub account to ``user_id``.
+
+        Refuses a GitHub account already bound to another Neura user. Reconnecting
+        a different GitHub account revokes the previous account's grant, only after
+        the replacement is saved, so a failed switch leaves the old connection working.
+        """
+        owner = await self._repo.get_by_github_user_id(identity.id)
+        if owner and owner.get("user_id") != user_id:
+            raise GitHubAccountInUse(
+                "This GitHub account is already connected to another Neura user."
+            )
+        previous = await self._repo.get(user_id)
+        try:
+            row = await self._repo.upsert(
+                user_id=user_id,
+                github_user_id=identity.id,
+                github_login=identity.login,
+                client_id=client_id,
+                access_token_encrypted=encrypt_token(tokens.access_token),
+                access_token_expires_at=tokens.access_token_expires_at,
+                refresh_token_encrypted=(
+                    encrypt_token(tokens.refresh_token) if tokens.refresh_token else None
+                ),
+                refresh_token_expires_at=tokens.refresh_token_expires_at,
+            )
+        except Exception as exc:
+            if "uq_user_github_tokens_github_user" in str(exc):
+                raise GitHubAccountInUse(
+                    "This GitHub account is already connected to another Neura user."
+                ) from None
+            raise
+        if previous and previous.get("github_user_id") != identity.id:
+            await self._revoke_row_best_effort(previous)
+        logger.info("github_user_tokens.stored", user_id=user_id, github_login=identity.login)
+        return self._status_from_row(row)
+
+    # ------------------------------------------------------------------ use
+
+    def _needs_refresh(self, row: dict[str, Any]) -> bool:
+        expires = _aware(row.get("access_token_expires_at"))
+        return expires is not None and expires - self._now() <= REFRESH_SKEW
+
+    @staticmethod
+    def _credential(row: dict[str, Any]) -> ActiveCredential:
+        return ActiveCredential(
+            user_id=str(row["user_id"]),
+            github_login=str(row.get("github_login") or ""),
+            access_token=decrypt_token(row["access_token_encrypted"]),
+            ciphertext=str(row["access_token_encrypted"]),
+        )
+
+    @staticmethod
+    def _check_active(row: dict[str, Any] | None) -> dict[str, Any]:
+        if not row:
+            raise GitHubUserNotConnected("Your GitHub account isn't connected.")
+        if row.get("status") != "active":
+            raise GitHubUserReconnectRequired(
+                "Your GitHub connection needs to be renewed.",
+                reason=row.get("status_reason"),
+            )
+        return row
+
+    async def credential(
+        self, user_id: str, *, force_refresh: bool = False, rejected: str | None = None
+    ) -> ActiveCredential:
+        """Return a usable token, refreshing it first when it is about to expire.
+
+        ``force_refresh`` is for a GitHub 401 on a token we believed valid; ``rejected``
+        is that token's ciphertext, so a replacement saved since is used, not refreshed.
+        """
+        row = self._check_active(await self._repo.get(user_id))
+        if not force_refresh and not self._needs_refresh(row):
+            try:
+                return self._credential(row)
+            except CredentialDecryptionError as exc:
+                # Key rotated or ciphertext corrupt: the user has to authorize again.
+                # A missing or malformed key is the server's problem, not the token's.
+                raise await self._decrypt_failure(user_id, exc) from None
+        return await self._refresh(
+            user_id,
+            seen_ciphertext=(
+                rejected if force_refresh and rejected else row["access_token_encrypted"]
+            ),
+            forced=force_refresh,
+        )
+
+    async def _refresh(
+        self, user_id: str, *, seen_ciphertext: str, forced: bool = False
+    ) -> ActiveCredential:
+        failure: GitHubUserTokenError | None = None
+        result: ActiveCredential | None = None
+        async with self._repo.transaction():
+            row = self._check_active(await self._repo.get_for_update(user_id))
+            if row["access_token_encrypted"] != seen_ciphertext and not self._needs_refresh(row):
+                # Another request refreshed while we waited for the lock.
+                try:
+                    return self._credential(row)
+                except CredentialDecryptionError as exc:
+                    failure = await self._decrypt_failure(user_id, exc)
+            else:
+                failure, result = await self._refresh_locked(user_id, row, forced=forced)
+        # Raise only after the transaction committed the reconnect mark.
+        if failure is not None:
+            raise failure
+        assert result is not None
+        return result
+
+    async def _refresh_locked(
+        self, user_id: str, row: dict[str, Any], *, forced: bool = False
+    ) -> tuple[GitHubUserTokenError | None, ActiveCredential | None]:
+        now = self._now()
+        encrypted_refresh = row.get("refresh_token_encrypted")
+        if not encrypted_refresh:
+            expires = _aware(row.get("access_token_expires_at"))
+            if expires is None:
+                # Non-expiring token that GitHub rejected (force_refresh): it is dead.
+                return await self._dead(user_id, "token_rejected"), None
+            return await self._dead(user_id, "no_refresh_token"), None
+        refresh_exp = _aware(row.get("refresh_token_expires_at"))
+        if refresh_exp is not None and refresh_exp <= now:
+            return await self._dead(user_id, "refresh_expired"), None
+        try:
+            creds = await self._load_credentials()
+        except user_auth.GitHubUserAuthNotConfigured:
+            return self._still_valid_or(
+                row,
+                GitHubUserTokenUnavailable("GitHub App user authorization is not configured"),
+                forced=forced,
+            )
+        if creds.client_id != row.get("client_id"):
+            return await self._dead(user_id, "app_changed"), None
+        try:
+            refresh_token = decrypt_token(encrypted_refresh)
+        except CredentialDecryptionError as exc:
+            return await self._decrypt_failure(user_id, exc), None
+        try:
+            tokens = await user_auth.refresh_tokens(
+                creds=creds, refresh_token=refresh_token, now=now
+            )
+        except user_auth.GitHubUserAuthError as exc:
+            if exc.code in _DEAD_REFRESH_CODES:
+                return await self._dead(user_id, "refresh_rejected"), None
+            logger.warning("github_user_tokens.refresh_failed", user_id=user_id, code=exc.code)
+            return self._still_valid_or(
+                row, GitHubUserTokenUnavailable("Could not refresh the GitHub token"), forced=forced
+            )
+        updated = await self._repo.update_tokens(
+            user_id=user_id,
+            access_token_encrypted=encrypt_token(tokens.access_token),
+            access_token_expires_at=tokens.access_token_expires_at,
+            refresh_token_encrypted=(
+                encrypt_token(tokens.refresh_token) if tokens.refresh_token else encrypted_refresh
+            ),
+            refresh_token_expires_at=(
+                tokens.refresh_token_expires_at if tokens.refresh_token else refresh_exp
+            ),
+            refreshed_at=now,
+        )
+        if not updated:
+            return GitHubUserNotConnected("Your GitHub account isn't connected."), None
+        logger.info("github_user_tokens.refreshed", user_id=user_id)
+        return None, ActiveCredential(
+            user_id=user_id,
+            github_login=str(row.get("github_login") or ""),
+            access_token=tokens.access_token,
+            ciphertext=str(updated.get("access_token_encrypted") or ""),
+        )
+
+    def _still_valid_or(
+        self, row: dict[str, Any], failure: GitHubUserTokenError, *, forced: bool = False
+    ) -> tuple[GitHubUserTokenError | None, ActiveCredential | None]:
+        """After a transient refresh failure, keep using a token that has not expired yet.
+
+        Not after a forced refresh: GitHub just rejected that token.
+        """
+        expires = _aware(row.get("access_token_expires_at"))
+        if not forced and expires is not None and expires > self._now():
+            try:
+                return None, self._credential(row)
+            except CredentialDecryptionError:
+                return failure, None
+        return failure, None
+
+    async def _decrypt_failure(
+        self, user_id: str, exc: CredentialDecryptionError
+    ) -> GitHubUserTokenError:
+        if isinstance(exc, EncryptionKeyUnavailable):
+            logger.warning("github_user_tokens.encryption_key_unavailable", user_id=user_id)
+            return GitHubUserTokenUnavailable(
+                "GitHub connections are not configured on this server"
+            )
+        return await self._dead(user_id, "decrypt_failed")
+
+    async def _dead(self, user_id: str, reason: str) -> GitHubUserReconnectRequired:
+        await self._repo.mark_reconnect_required(user_id, reason)
+        logger.info("github_user_tokens.reconnect_required", user_id=user_id, reason=reason)
+        return GitHubUserReconnectRequired(
+            "Your GitHub connection needs to be renewed.", reason=reason
+        )
+
+    async def mark_reconnect_required(
+        self, user_id: str, reason: str, *, ciphertext: str | None = None
+    ) -> None:
+        """GitHub rejected a token we had just refreshed: stop using it.
+
+        With ``ciphertext`` only that credential is marked, so a reconnect that saved
+        a new token while the rejected request was in flight stays usable.
+        """
+        if not ciphertext:
+            await self._dead(user_id, reason)
+            return
+        marked = await self._repo.mark_reconnect_required(user_id, reason, ciphertext=ciphertext)
+        logger.info(
+            "github_user_tokens.reconnect_required",
+            user_id=user_id,
+            reason=reason,
+            superseded=not marked,
+        )
+
+    # ------------------------------------------------------------------ disconnect
+
+    async def _revoke_row_best_effort(self, row: dict[str, Any]) -> bool:
+        if get_settings().OUTBOUND_DRY_RUN:
+            # Preview databases can be production restores: never revoke a real grant.
+            logger.info(
+                "outbound.dry_run", suppressed="github_grant_revoke", user_id=row.get("user_id")
+            )
+            return False
+        try:
+            token = decrypt_token(row["access_token_encrypted"])
+            creds = await self._load_credentials()
+        except Exception:  # noqa: BLE001 - revocation is best effort
+            logger.warning("github_user_tokens.revoke_skipped", user_id=row.get("user_id"))
+            return False
+        return await user_auth.revoke_grant(creds=creds, access_token=token)
+
+    async def disconnect(self, user_id: str) -> DisconnectResult:
+        """Revoke the grant on GitHub (best effort), then delete the local row.
+
+        The row is deleted even when GitHub cannot be reached, so Neura never keeps
+        a token after the user asked to disconnect. Under ``OUTBOUND_DRY_RUN`` GitHub
+        is not called at all (no refresh, no revoke); only the local row is deleted.
+        """
+        row = await self._repo.get(user_id)
+        if not row:
+            return DisconnectResult(had_connection=False, revoked_on_github=False)
+        if (
+            not get_settings().OUTBOUND_DRY_RUN
+            and row.get("status") == "active"
+            and self._needs_refresh(row)
+        ):
+            # An expired access token cannot authorize the revoke; refresh first.
+            try:
+                await self.credential(user_id)
+                row = await self._repo.get(user_id) or row
+            except GitHubUserTokenError:
+                pass
+        revoked = await self._revoke_row_best_effort(row)
+        # Delete only what this disconnect read. If the row changed meanwhile: the same
+        # GitHub account (a refresh rotated it, or a reconnect) is covered by the grant
+        # just revoked, so it goes too; a different account connected since is kept.
+        deleted = await self._repo.delete(user_id, ciphertext=row["access_token_encrypted"])
+        if not deleted:
+            current = await self._repo.get(user_id)
+            if current and current.get("github_user_id") == row.get("github_user_id"):
+                await self._repo.delete(user_id, ciphertext=current["access_token_encrypted"])
+            elif current:
+                logger.info("github_user_tokens.disconnect_superseded", user_id=user_id)
+        logger.info("github_user_tokens.disconnected", user_id=user_id, revoked=revoked)
+        return DisconnectResult(
+            had_connection=True,
+            revoked_on_github=revoked,
+            github_login=row.get("github_login"),
+        )

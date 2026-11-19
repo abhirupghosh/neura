@@ -18,14 +18,14 @@ export function safeNextPath(raw: string | null | undefined): string {
 }
 
 /**
- * Post-login destination. ``next`` is path+search; ``identity_pending``
- * lives in the hash (never sent to the server) and must be kept so
- * Settings can POST ``/complete``.
+ * Post-login destination. ``next`` is path+search; ``identity_pending`` and
+ * ``github_user_pending`` live in the hash (never sent to the server) and
+ * must be kept so Settings can POST the matching ``/complete``.
  */
 export function destinationAfterLogin(search: string, hash: string): string {
   const raw = search.startsWith("?") ? search.slice(1) : search;
   const next = safeNextPath(new URLSearchParams(raw).get("next"));
-  if (hash.includes("identity_pending=")) {
+  if (hash.includes("identity_pending=") || hash.includes("github_user_pending=")) {
     const fragment = hash.startsWith("#") ? hash : `#${hash}`;
     return `${next}${fragment}`;
   }

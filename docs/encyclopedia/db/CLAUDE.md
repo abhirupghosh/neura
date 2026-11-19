@@ -9,7 +9,7 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-23'
-last_updated: '2026-05-23'
+last_updated: '2026-11-18'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-06-23'
 review_cadence: 90d
@@ -40,6 +40,13 @@ metadata_quality:
   inferred_from: []
   review_required_fields: []
 changelog:
+- date: '2026-11-18'
+  author: claude-code
+  change_type: updated
+  summary: Indexed github_user_action_audit and refreshed user_github_tokens for migration 097.
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-05-23'
   author: docs-overhaul-reference-author
   change_type: metadata_backfill
@@ -82,6 +89,7 @@ changelog:
 | [fact-schema.md](fact-schema.md) | Reference for the `fact_schema` table — columns, indexes, RLS posture, owning mi | draft |
 | [github-app-config.md](github-app-config.md) | Reference for the `github_app_config` table — columns, indexes, RLS posture, own | draft |
 | [github-app-installations.md](github-app-installations.md) | Reference for the `github_app_installations` table — columns, indexes, RLS postu | draft |
+| [github-user-action-audit.md](github-user-action-audit.md) | Reference for the `github_user_action_audit` table: audit of GitHub writes made as a user. | current |
 | [github-oauth-config.md](github-oauth-config.md) | Reference for the `github_oauth_config` table — columns, indexes, RLS posture, o | draft |
 | [ingest-events.md](ingest-events.md) | Reference for the `ingest_events` table — columns, indexes, RLS posture, owning  | draft |
 | [linear-issues.md](linear-issues.md) | Reference for the `linear_issues` table — columns, indexes, RLS posture, owning  | draft |
@@ -109,7 +117,7 @@ changelog:
 | [user-chatgpt-tokens.md](user-chatgpt-tokens.md) | Reference for the `user_chatgpt_tokens` table — columns, indexes, RLS posture, o | draft |
 | [user-devin-tokens.md](user-devin-tokens.md) | Reference for the `user_devin_tokens` table — columns, indexes, RLS posture, own | draft |
 | [user-github-installations.md](user-github-installations.md) | Reference for the `user_github_installations` table — columns, indexes, RLS post | draft |
-| [user-github-tokens.md](user-github-tokens.md) | Reference for the `user_github_tokens` table — columns, indexes, RLS posture, ow | draft |
+| [user-github-tokens.md](user-github-tokens.md) | Reference for the `user_github_tokens` table: per-user GitHub App user access tokens (migration 097). | current |
 | [user-linear-tokens.md](user-linear-tokens.md) | Reference for the `user_linear_tokens` table — columns, indexes, RLS posture, ow | draft |
 | [user-slack-tokens.md](user-slack-tokens.md) | Reference for the `user_slack_tokens` table — columns, indexes, RLS posture, own | draft |
 | [users.md](users.md) | Reference for the `users` table — columns, indexes, RLS posture, owning migratio | draft |
