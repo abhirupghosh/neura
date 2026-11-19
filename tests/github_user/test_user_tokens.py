@@ -868,3 +868,19 @@ async def test_store_with_an_older_flow_start_refuses_to_overwrite() -> None:
         flow_started_at=later,
     )
     assert decrypt_token(repo.rows["u1"]["access_token_encrypted"]) == "ghu_new"
+
+
+async def test_store_of_the_exact_stored_token_is_a_no_op_success() -> None:
+    """A retry whose first attempt stored this token: not superseded, nothing rewritten."""
+    repo = FakeTokenRepo()
+    service = await _connected(repo)
+    before = dict(repo.rows["u1"])
+    status = await service.store(
+        user_id="u1",
+        client_id=CLIENT_ID,
+        identity=IDENTITY,
+        tokens=_tokens(),  # the same ghu_first
+        flow_started_at=before["created_at"] - timedelta(days=1),
+    )
+    assert status.state == "active"
+    assert repo.rows["u1"] == before

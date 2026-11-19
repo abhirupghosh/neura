@@ -77,10 +77,10 @@ async def users(db: DatabasePool) -> AsyncIterator[list[str]]:
         await conn.execute("DELETE FROM users WHERE id = ANY($1)", ids)
 
 
-def _tokens(expired: bool = False) -> user_auth.UserTokenSet:
+def _tokens(expired: bool = False, access: str = "ghu_live_first") -> user_auth.UserTokenSet:
     now = datetime.now(UTC)
     return user_auth.UserTokenSet(
-        access_token="ghu_live_first",
+        access_token=access,
         access_token_expires_at=now + (timedelta(minutes=-1) if expired else timedelta(hours=8)),
         refresh_token="ghr_live_first",
         refresh_token_expires_at=now + timedelta(days=180),
@@ -121,7 +121,12 @@ async def test_reconnect_mark_only_hits_the_rejected_ciphertext(db, users) -> No
     identity = _identity(users[0])
     await service.store(user_id=users[0], client_id=CLIENT_ID, identity=identity, tokens=_tokens())
     old = await service.credential(users[0])
-    await service.store(user_id=users[0], client_id=CLIENT_ID, identity=identity, tokens=_tokens())
+    await service.store(
+        user_id=users[0],
+        client_id=CLIENT_ID,
+        identity=identity,
+        tokens=_tokens(access="ghu_live_second"),
+    )
     assert (
         await repo.mark_reconnect_required(users[0], "token_rejected", ciphertext=old.ciphertext)
         is False
@@ -189,7 +194,12 @@ async def test_delete_only_hits_the_read_ciphertext(db, users) -> None:
     identity = _identity(users[0])
     await service.store(user_id=users[0], client_id=CLIENT_ID, identity=identity, tokens=_tokens())
     old = await repo.get(users[0])
-    await service.store(user_id=users[0], client_id=CLIENT_ID, identity=identity, tokens=_tokens())
+    await service.store(
+        user_id=users[0],
+        client_id=CLIENT_ID,
+        identity=identity,
+        tokens=_tokens(access="ghu_live_second"),
+    )
     assert await repo.delete(users[0], ciphertext=old["access_token_encrypted"]) is False
     assert await repo.get(users[0]) is not None
     current = await repo.get(users[0])

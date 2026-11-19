@@ -186,8 +186,9 @@ Errors carry `detail: {code, message, ...}`.
   request answers 503 with the handle kept for a retry). Only the refused token is
   revoked (`DELETE /applications/{client_id}/token`), never its grant, so a fresh
   connection of the same GitHub account survives. A flow also never overwrites a
-  connection stored after it started. Only a user-initiated disconnect revokes the
-  whole grant. An admin purge deletes
+  connection stored after it started. The whole grant is revoked only by a
+  user-initiated disconnect, and by an account switch (for the account being
+  replaced, after the new one is saved). An admin purge deletes
   `user_github_tokens` rows.
 - **Connection marker:** every connect restarts `created_at` (shown as
   `connected_at`); a token refresh keeps it. Settings uses it to tell a lost

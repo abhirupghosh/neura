@@ -177,6 +177,16 @@ class GitHubUserTokenService:
                 "This GitHub account is already connected to another Neura user."
             )
         previous = await self._repo.get(user_id)
+        if previous and previous.get("github_user_id") == identity.id:
+            # A retry of a completion whose earlier attempt already stored this exact
+            # token (then answered 503): it is this flow's own row, not a newer one.
+            try:
+                same = decrypt_token(previous["access_token_encrypted"]) == tokens.access_token
+            except CredentialDecryptionError:
+                same = False
+            if same:
+                logger.info("github_user_tokens.store_already_done", user_id=user_id)
+                return self._status_from_row(previous)
         try:
             row = await self._repo.upsert(
                 user_id=user_id,

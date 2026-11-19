@@ -723,7 +723,14 @@ async def _refuse_superseded(
     user_id: str,
     identity: user_auth.GitHubUserIdentity,
     tokens: user_auth.UserTokenSet,
+    *,
+    code: str = "superseded_by_disconnect",
 ) -> NoReturn:
+    # A row an earlier attempt of this flow stored (and could not undo) goes first.
+    try:
+        await service.discard_token(user_id, tokens.access_token)
+    except Exception:  # noqa: BLE001 - the token revoke below still makes it dead
+        logger.warning("github_user_oauth.refusal_discard_failed", exc_info=True)
     # Only this token: a grant revoke would also kill a fresh connection of the same
     # GitHub account (this user's, or another Neura user's).
     revoked = await service.revoke_token_only(user_id, tokens.access_token)
@@ -734,7 +741,7 @@ async def _refuse_superseded(
         action="connect",
         outcome="rejected",
         status_code=400,
-        detail={"code": "superseded_by_disconnect", "revoked_on_github": revoked},
+        detail={"code": code, "revoked_on_github": revoked},
     )
     raise _error(400, "expired", "GitHub connection expired. Try connecting again.")
 
@@ -807,7 +814,9 @@ async def complete_connect(
         )
     except GitHubConnectionSuperseded:
         # A connection made after this flow started is stored: never overwrite it.
-        await _refuse_superseded(request, service, user_id, identity, tokens)
+        await _refuse_superseded(
+            request, service, user_id, identity, tokens, code="superseded_by_newer_connection"
+        )
     except GitHubUserTokenError as exc:
         await _audit(
             request,
@@ -845,20 +854,28 @@ async def complete_connect(
     except Exception:  # noqa: BLE001 - fail closed below
         logger.warning("github_user_oauth.disconnect_mark_reread_failed", exc_info=True)
         late, reread_failed = None, True
-    if reread_failed or _minted_before(claimed, late):
+    if reread_failed:
+        # Unknown whether a disconnect covers this flow. Undo the store but keep the
+        # token alive (only in the short-lived pending, put back for a retry); the
+        # retry is judged against the cutoff again. Revoking here as well would make
+        # the retry store a dead token.
+        try:
+            await service.discard_token(user_id, tokens.access_token)
+        except Exception:  # noqa: BLE001 - the retry finds its own row (exact token)
+            logger.warning("github_user_oauth.discard_failed", exc_info=True)
+        await _restore_pending(key, claimed, remaining)
+        raise _error(503, "unavailable", "Cannot finish connecting GitHub right now")
+    if _minted_before(claimed, late):
+        # A disconnect landed after this flow started: the store must not stand.
         try:
             await service.discard_token(user_id, tokens.access_token)
         except Exception as exc:
-            # Could not undo the store: keep the handle for a retry and say so.
+            # The row could not be removed: kill its token now so nothing usable stays,
+            # and keep the handle so a retry (refused by the cutoff) deletes the row.
             logger.warning("github_user_oauth.discard_failed", exc_info=True)
-            await _restore_pending(key, claimed, remaining)
-            raise _error(503, "unavailable", "Cannot finish connecting GitHub right now") from exc
-        if reread_failed:
-            # Unknown whether a disconnect covers this flow: undo it, keep the handle so
-            # a retry can decide once Redis answers.
             await service.revoke_token_only(user_id, tokens.access_token)
             await _restore_pending(key, claimed, remaining)
-            raise _error(503, "unavailable", "Cannot finish connecting GitHub right now")
+            raise _error(503, "unavailable", "Cannot finish connecting GitHub right now") from exc
         await _refuse_superseded(request, service, user_id, identity, tokens)
     await _audit(
         request,
