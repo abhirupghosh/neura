@@ -254,23 +254,32 @@ async def test_review_command_reruns_a_head_whose_review_finished_or_failed() ->
 
 
 @pytest.mark.parametrize(
-    ("body", "run_mode", "status", "outcome", "after"),
+    ("body", "run_mode", "status", "run_status", "outcome", "after"),
     [
-        # A full ask upgrades a row whose job has not been claimed; once a worker has it,
-        # the command says the incremental review is running instead of claiming full.
-        ("@platform review full", "incremental", "pending", "upgraded_full", "full"),
-        ("@platform review full", "incremental", "running", "incremental_in_progress", None),
-        ("@platform review full", "full", "running", "already_queued", "full"),
-        ("@platform review", "incremental", "pending", "already_queued", "incremental"),
+        # A full ask upgrades a row the worker has not started (it reads the mode as it starts
+        # the run, even when it already claimed the job); once the row is running, the command
+        # says the incremental review is running instead of claiming full.
+        ("@platform review full", "incremental", "pending", "queued", "upgraded_full", "full"),
+        ("@platform review full", "incremental", "running", "queued", "upgraded_full", "full"),
+        (
+            "@platform review full",
+            "incremental",
+            "running",
+            "running",
+            "incremental_in_progress",
+            None,
+        ),
+        ("@platform review full", "full", "running", "running", "already_queued", "full"),
+        ("@platform review", "incremental", "pending", "queued", "already_queued", "incremental"),
     ],
 )
 @pytest.mark.asyncio
 async def test_review_command_never_shares_a_run_another_live_job_works_on(
-    body, run_mode, status, outcome, after
+    body, run_mode, status, run_status, outcome, after
 ) -> None:
     from neura.db.models.review import NewReviewJob
 
-    pending = {"id": "run-webhook", "mode": run_mode, "status": "queued"}
+    pending = {"id": "run-webhook", "mode": run_mode, "status": run_status}
     reviews = _RerunReviewRepo(pending=pending)
     router, jobs, _ = _router(fetch_pr=_fetch_pr, review_repo=reviews)
     jobs.runs["run-webhook"] = pending
@@ -289,6 +298,54 @@ async def test_review_command_never_shares_a_run_another_live_job_works_on(
     assert [j["kind"] for j in out.jobs] == ["reply"]
     assert jobs.inbox[0]["payload"]["review_command"] == outcome
     assert jobs.runs["run-webhook"]["mode"] == (after or run_mode)
+
+
+@pytest.mark.parametrize(
+    ("status", "outcome", "after"),
+    [("pending", "upgraded_full", "full"), ("running", "incremental_in_progress", "incremental")],
+)
+@pytest.mark.asyncio
+async def test_full_command_upgrades_a_live_earlier_command(status, outcome, after) -> None:
+    # An earlier "@platform review" (or an MCP re-review) holds the command key with an
+    # incremental run: a later full ask upgrades it, or says the incremental one runs.
+    from neura.db.models.review import NewReviewJob
+
+    reviews = _RerunReviewRepo()
+    router, jobs, _ = _router(fetch_pr=_fetch_pr, review_repo=reviews)
+    run = {"id": "run-cmd", "mode": "incremental", "status": "queued"}
+    if status == "running":
+        run["status"] = "running"
+    jobs.runs["run-cmd"] = run
+    earlier = await jobs.enqueue(
+        NewReviewJob(
+            kind="review",
+            repo=REPO,
+            pr_number=1,
+            head_sha=HEAD,
+            run_id="run-cmd",
+            dedupe_key=f"review:{REPO}#1@{HEAD}:command",
+        )
+    )
+    earlier.job["status"] = status
+    out = await _route(router, "issue_comment", _issue_comment("@platform review full"))
+    assert [j["kind"] for j in out.jobs] == ["reply"]
+    assert jobs.inbox[0]["payload"]["review_command"] == outcome
+    assert jobs.runs["run-cmd"]["mode"] == after
+    assert reviews.calls == []  # joined, no new queued row
+
+
+@pytest.mark.asyncio
+async def test_command_stamps_github_time_only_for_a_payload_head() -> None:
+    async def no_head(repo, n):
+        return {**_pr(), "head": {"repo": _repo()}, "updated_at": "2026-11-18T18:24:00Z"}
+
+    reviews = _RerunReviewRepo()
+    router, jobs, _ = _router(fetch_pr=no_head, review_repo=reviews)
+    jobs.runs["run-old"] = {"id": "run-old", "head_sha": HEAD, "status": "completed"}
+    await _route(router, "issue_comment", _issue_comment("@platform review full"))
+    [(queued, _)] = reviews.calls
+    # The head came from Neura's rows, not this payload: its updated_at does not order it.
+    assert queued.head_sha == HEAD and queued.github_pr_updated_at is None
 
 
 @pytest.mark.parametrize(

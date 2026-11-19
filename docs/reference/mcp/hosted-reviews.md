@@ -283,7 +283,8 @@ Output: `findings[]` {`repo`, `pr_number`, `pr_title`, `pr_author`,
   findings a later one is not checked until earlier ones are resolved.
 - **The current head** is the `github_prs` cache's head or the head intake
   last observed (queued runs stamped with GitHub's `pull_request.updated_at`),
-  whichever GitHub reported later; both sides use GitHub's clock. Right after
+  whichever GitHub reported later; both sides use GitHub's clock, and a tie
+  goes to the observation. Right after
   a push, intake can know the new head before the cache does; the recheck then
   goes to the new head and never supersedes its pending recheck. A completed
   review's run row and a job are not observations: an older review that
@@ -343,14 +344,24 @@ linked GitHub login with write access. Refused (`queued: false` with a
 unknown, or the PR already had 3 MCP re-reviews that created a job in the last hour
 (`rate_limited`).
 
+`mode: full` reviews the head again even if it was already reviewed, as
+`@platform review full` does; `incremental` stays once per head. The queued
+run is stamped with GitHub's `updated_at` for the chosen head, so a newer
+head still wins (`stale_head`).
+
 When a review of the head is already pending (say a push's `incremental`
-review), the request joins it: the worker runs the pending row's mode. A
-`full` request upgrades a pending `incremental` row that no worker has claimed
-yet; once a worker has claimed it, the request is refused
-(`incremental_in_progress`) rather than reported as full. While another job
-works on the row, the answer is `queued: true`, `created: false`, `reason:
-already_queued`, with the `mode` that will run. `@platform review full` on
-GitHub behaves the same way.
+review), the request joins it: the worker runs the pending row's mode, read
+as it starts the run.
+- While another job works on the row, a `full` request upgrades a pending
+  `incremental` row that has not started; once the worker started it, the
+  request is refused (`incremental_in_progress`; ask again after it posts)
+  rather than reported as full. Otherwise the answer is `queued: true`,
+  `created: false`, `reason: already_queued`, with the `mode` that will run.
+- When no job works on the row (its job died), the request's job takes it
+  over, in the mode asked for.
+
+`@platform review full` on GitHub behaves the same way, including when an
+earlier command or MCP re-review holds the head.
 
 Output: `queued`, `created` (false when an equal job was already queued), `job_id`, `head_sha`, `mode`, `reason`, `note`.
 

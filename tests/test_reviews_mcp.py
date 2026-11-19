@@ -150,6 +150,7 @@ class FakeReviewRepo:
         self.queued: list[Any] = []
         self.queued_reason: str | None = None
         self.queued_mode = "full"
+        self.reruns: list[bool] = []
 
     async def list_inbox(self, filters: Any, *, tenant_id: str) -> tuple[list[dict], int]:
         rows = [r for r in self.inbox if filters.repo is None or r["repo"] == filters.repo]
@@ -170,8 +171,9 @@ class FakeReviewRepo:
     async def get_pr_meta(self, *, repo: str, pr_number: int, tenant_id: str) -> dict | None:
         return self.meta if (repo, pr_number) == (REPO, 7) else None
 
-    async def enqueue_queued_run(self, queued: Any, *, tenant_id: str) -> Any:
+    async def enqueue_queued_run(self, queued: Any, *, rerun: bool = False, tenant_id: str) -> Any:
         self.queued.append(queued)
+        self.reruns.append(rerun)
         if self.queued_reason:
             run = {"id": "run-2", "mode": self.queued_mode}
             return SimpleNamespace(created=False, reason=self.queued_reason, run=run)
@@ -192,7 +194,7 @@ class FakeJobsRepo:
         self.superseded: list[tuple] = []
         self.seen_head: tuple[str, datetime] | None = (HEAD, NOW)
         self.any_head: str | None = HEAD
-        self.run_claimed = False
+        self.run_started = False
         self.live_run_job = False
         self.mode_changes: list[tuple[str, str]] = []
 
@@ -202,8 +204,8 @@ class FakeJobsRepo:
     async def latest_head(self, repo: str, pr_number: int, *, tenant_id: str) -> str | None:
         return self.any_head
 
-    async def set_run_mode(self, run_id, mode, *, only_unclaimed=False, tenant_id) -> bool:
-        if only_unclaimed and self.run_claimed:
+    async def set_run_mode(self, run_id, mode, *, only_queued=False, tenant_id) -> bool:
+        if only_queued and self.run_started:
             return False
         self.mode_changes.append((run_id, mode))
         return True
@@ -930,10 +932,61 @@ async def test_full_rereview_upgrades_a_queued_incremental_run(tools, world) -> 
 
 async def test_full_rereview_refuses_while_an_incremental_run_is_claimed(tools, world) -> None:
     world.review.queued_reason, world.review.queued_mode = "already_queued", "incremental"
-    world.jobs.live_run_job = world.jobs.run_claimed = True
+    world.jobs.live_run_job = world.jobs.run_started = True
     out = await _call(tools, world, "request_rereview", mode="full", **_REREVIEW)
     assert (out["queued"], out["reason"]) == (False, "incremental_in_progress")
     assert world.jobs.mode_changes == [] and world.jobs.jobs == {}
+
+
+async def test_full_rereview_takes_over_an_orphaned_running_row(tools, world) -> None:
+    # The row's job died while it was running: no live job, so no refusal; the request's job
+    # takes the row over in full, as the comment command does.
+    world.review.queued_reason, world.review.queued_mode = "already_queued", "incremental"
+    world.jobs.run_started = True
+    out = await _call(tools, world, "request_rereview", mode="full", **_REREVIEW)
+    assert (out["queued"], out["mode"], out["reason"]) == (True, "full", "queued")
+    assert world.jobs.mode_changes == [("run-2", "full")]
+    assert world.jobs.jobs[f"review:{REPO}#7@{HEAD}:command"]["run_id"] == "run-2"
+
+
+async def test_full_rereview_retry_after_refusal_is_queued(tools, world) -> None:
+    world.review.queued_reason, world.review.queued_mode = "already_queued", "incremental"
+    world.jobs.live_run_job = world.jobs.run_started = True
+    refused = await _call(tools, world, "request_rereview", mode="full", **_REREVIEW)
+    assert refused["reason"] == "incremental_in_progress"
+    # The incremental review posts; the head is reviewed. A full request reviews it again
+    # (rerun), so "ask again once it posts" works.
+    world.review.queued_reason = None
+    world.jobs.live_run_job = world.jobs.run_started = False
+    again = await _call(tools, world, "request_rereview", mode="full", **_REREVIEW)
+    assert (again["queued"], again["mode"]) == (True, "full")
+    assert world.review.reruns == [True, True]
+    plain = await _call(tools, world, "request_rereview", mode="incremental", **_REREVIEW)
+    assert plain["queued"] is True and world.review.reruns[-1] is False
+
+
+async def test_rereview_stamps_the_chosen_heads_github_time(tools, world) -> None:
+    world.review.meta = {**world.review.meta, "updated_at_remote": NOW - timedelta(minutes=5)}
+    world.jobs.seen_head = (HEAD, NOW)
+    await _call(tools, world, "request_rereview", mode="full", **_REREVIEW)
+    assert world.review.queued[-1].github_pr_updated_at == NOW
+
+
+async def test_head_tie_goes_to_the_observation(tools, world) -> None:
+    cached = "c" * 40
+    world.review.meta = {**world.review.meta, "head_sha": cached, "updated_at_remote": NOW}
+    world.jobs.seen_head = (HEAD, NOW)
+    out = await _call(
+        tools,
+        world,
+        "set_finding_status",
+        repo=REPO,
+        pr_number=7,
+        fingerprint=FP_BLOCK,
+        status="fixed",
+        reason="Guarded the None case and added a test",
+    )
+    assert out["recheck"]["head_sha"] == HEAD
 
 
 async def test_rereview_reports_the_pending_runs_mode(tools, world) -> None:

@@ -496,8 +496,8 @@ async def test_fix_claim_rechecks_the_head_intake_saw_after_the_cache(world) -> 
     assert out["recheck"]["queued"] and out["recheck"]["head_sha"] == pushed
 
 
-async def test_set_run_mode_only_unclaimed(world) -> None:
-    from neura.db.models.review import NewReviewJob, QueuedReviewRun
+async def test_set_run_mode_only_queued_serializes_with_start_run(world) -> None:
+    from neura.db.models.review import QueuedReviewRun
 
     w = world
     pushed = "d" * 40
@@ -513,20 +513,62 @@ async def test_set_run_mode_only_unclaimed(world) -> None:
     )
     run_id = queued.run["id"]
     jobs = ReviewJobsRepository(w.db)
-    job = await jobs.enqueue(
+    assert await jobs.set_run_mode(run_id, "full", only_queued=True) is True
+    assert await jobs.start_run(run_id) == "full"  # the worker runs the upgraded mode
+    assert await jobs.start_run(run_id) is None  # already running
+    assert await jobs.set_run_mode(run_id, "incremental", only_queued=True) is False
+
+
+async def test_full_rereview_retry_after_the_incremental_review_posts(world) -> None:
+    from neura.db.models.review import NewReviewJob, QueuedReviewRun
+
+    w = world
+    pushed = "e" * 40
+    review_repo = w.service.review_repo
+    now = datetime.now(UTC)
+    queued = await review_repo.enqueue_queued_run(
+        QueuedReviewRun(
+            repo=w.repo,
+            pr_number=195,
+            head_sha=pushed,
+            base_sha="c" * 40,
+            trigger="synchronize",
+            mode="incremental",
+            github_pr_updated_at=now,
+        )
+    )
+    jobs = ReviewJobsRepository(w.db)
+    await jobs.enqueue(
         NewReviewJob(
             kind="review",
             repo=w.repo,
             pr_number=195,
             head_sha=pushed,
-            run_id=run_id,
+            run_id=queued.run["id"],
             dedupe_key=f"review:{w.repo}#195@{pushed}",
         )
     )
-    assert await jobs.set_run_mode(run_id, "full", only_unclaimed=True) is True
+    assert await jobs.start_run(queued.run["id"]) == "incremental"
+    args = {"repo": w.repo_name, "pr_number": 195, "reason": "Pushed a large refactor"}
+    refused = await w.service.request_rereview(w.caller, mode="full", **args)
+    assert (refused["queued"], refused["reason"]) == (False, "incremental_in_progress")
+    # The incremental review posts: its ingest closes the queued row.
     async with w.db.pool.acquire() as conn:
-        await conn.execute("UPDATE review_jobs SET status = 'claimed' WHERE id = $1", job.job["id"])
-    assert await jobs.set_run_mode(run_id, "incremental", only_unclaimed=True) is False
+        await conn.execute(
+            "UPDATE review_jobs SET status = 'succeeded' WHERE repo = $1 AND head_sha = $2",
+            w.repo,
+            pushed,
+        )
+    done = review_doc(repo=w.repo_name, head_sha=pushed, run_id="run-inc")
+    validate_review(done)
+    run, findings = prepare_ingest(done, trigger="synchronize")
+    await review_repo.ingest_run(run, findings)
+    again = await w.service.request_rereview(w.caller, mode="full", **args)
+    assert (again["queued"], again["created"], again["mode"]) == (True, True, "full")
     async with w.db.pool.acquire() as conn:
-        mode = await conn.fetchval("SELECT mode FROM review_runs WHERE id = $1::uuid", run_id)
+        mode = await conn.fetchval(
+            "SELECT r.mode FROM review_jobs j JOIN review_runs r ON r.id = j.run_id "
+            "WHERE j.id = $1",
+            again["job_id"],
+        )
     assert mode == "full"

@@ -116,22 +116,31 @@ class FakeJobsRepo:
         row = next(r for r in self.inbox if r["id"] == inbox_id)
         row["payload"] = {**(row.get("payload") or {}), **note}
 
-    async def set_run_mode(self, run_id, mode, *, only_unclaimed=False, tenant_id=""):
+    async def set_run_mode(self, run_id, mode, *, only_queued=False, tenant_id=""):
         run = self.runs.get(run_id)
-        if run is None or run.get("status") not in ("queued", "running"):
-            return False
-        if only_unclaimed and (
-            run.get("status") != "queued"
-            or any(
-                j.get("run_id") == run_id
-                and j["kind"] == "review"
-                and j["status"] in ("claimed", "running")
-                for j in self.jobs
-            )
-        ):
+        allowed = ("queued",) if only_queued else ("queued", "running")
+        if run is None or run.get("status") not in allowed:
             return False
         run["mode"] = mode
         return True
+
+    async def start_run(self, run_id, *, tenant_id=""):
+        self.calls.append(("start_run", (run_id,)))
+        run = self.runs.get(run_id)
+        if run is None or run.get("status") != "queued":
+            return None
+        run["status"] = "running"
+        return run.get("mode")
+
+    async def live_job_for_key(self, dedupe_key, *, tenant_id=""):
+        return next(
+            (
+                j
+                for j in reversed(self.jobs)
+                if j["dedupe_key"] == dedupe_key and j["status"] in LIVE_JOB_STATUSES
+            ),
+            None,
+        )
 
     async def has_live_run_job(self, run_id, *, tenant_id=""):
         return any(

@@ -583,29 +583,49 @@ class ReviewJobsRepository(BaseRepository):
         run_id: str,
         mode: str,
         *,
-        only_unclaimed: bool = False,
+        only_queued: bool = False,
         tenant_id: str = DEFAULT_TENANT_ID,
     ) -> bool:
         """Change the mode of a pending (document-less ``queued``/``running``) run.
 
-        Without ``only_unclaimed``, only for a row no live job works on: the router checks that
-        first. With it, only a ``queued`` row that no worker has claimed yet changes: the worker
-        reads the run's mode after its claim, so a pending job picks the new mode up, while a
-        claimed or running one already chose."""
-        guard = (
-            "AND status = 'queued' AND NOT EXISTS (SELECT 1 FROM review_jobs j "
-            "WHERE j.run_id = $1 AND j.kind = 'review' AND j.status IN ('claimed', 'running')) "
-            if only_unclaimed
-            else "AND status IN ('queued', 'running') "
-        )
+        Without ``only_queued``, only for a row no live job works on: the router checks that
+        first. With it, only a ``queued`` row changes, so a live job that has not started picks
+        the new mode up: the worker reads the mode in :meth:`start_run`, which moves the row to
+        ``running`` under the same row lock, so the two serialize and the mode it runs is the
+        mode the caller was told."""
+        statuses = "('queued')" if only_queued else "('queued', 'running')"
         async with self._scoped(tenant_id) as conn:
             row = await conn.fetchrow(
                 "UPDATE review_runs SET mode = $2, updated_at = CURRENT_TIMESTAMP "
-                f"WHERE id = $1 AND review_doc IS NULL {guard}RETURNING id",
+                f"WHERE id = $1 AND review_doc IS NULL AND status IN {statuses} "
+                "RETURNING id",
                 run_id,
                 mode,
             )
         return row is not None
+
+    async def start_run(self, run_id: str, *, tenant_id: str = DEFAULT_TENANT_ID) -> str | None:
+        """Move a ``queued`` run to ``running`` and return the mode it runs in, or None when the
+        row was not queued. The mode is read in the same locked update, after any
+        :meth:`set_run_mode` that committed first."""
+        async with self._scoped(tenant_id) as conn:
+            return await conn.fetchval(
+                "UPDATE review_runs SET status = 'running' "
+                "WHERE id = $1 AND status = 'queued' RETURNING mode",
+                run_id,
+            )
+
+    async def live_job_for_key(
+        self, dedupe_key: str, *, tenant_id: str = DEFAULT_TENANT_ID
+    ) -> dict[str, Any] | None:
+        """The live job holding ``dedupe_key`` (the one :meth:`enqueue` would lose to), or None."""
+        async with self._scoped(tenant_id) as conn:
+            row = await conn.fetchrow(
+                f"SELECT * FROM review_jobs WHERE dedupe_key = $1 AND status IN ({_LIVE}) "
+                "ORDER BY created_at DESC LIMIT 1",
+                dedupe_key,
+            )
+        return decode_row(row, _JOB_JSON) if row else None
 
     async def set_run_status(
         self,

@@ -646,14 +646,25 @@ class _Ctx:
 
         head = await self._latest_head(number)
         pr = await self.r.fetch_pr(self.repo, number) if self.r.fetch_pr else None
-        if isinstance(pr, Mapping) and _head(pr):
+        head_from_pr = isinstance(pr, Mapping) and bool(_head(pr))
+        if head_from_pr:
             head = _head(pr)
         if head is None:
             return CommandReview("no_head")
         asked = mode if mode in ("full", "incremental") else None
         mode = asked or "full"
         dedupe_key = review_dedupe_key(self.repo, number, head, command=True)
-        if await self.r.jobs_repo.has_live_key(dedupe_key, tenant_id=self.tenant):
+        live = await self.r.jobs_repo.live_job_for_key(dedupe_key, tenant_id=self.tenant)
+        if live is not None:
+            # An earlier command (here or via the review MCP) is live on this head: join it, and
+            # let a full ask upgrade its run as the paths below do.
+            run = (
+                await self.r.jobs_repo.get_run(live["run_id"], tenant_id=self.tenant)
+                if live.get("run_id")
+                else None
+            )
+            if asked == "full" and run is not None and run.get("mode") != "full":
+                return await self._upgrade_to_full(run, head)
             return CommandReview("already_queued", head)
         cap = await review_cap_hit(
             self.r.jobs_repo, self.repo, number, self.r.now(), tenant_id=self.tenant
@@ -680,9 +691,11 @@ class _Ctx:
                     trigger="comment_command",
                     mode=mode,
                     github_delivery_id=self.delivery_id,
-                    github_pr_updated_at=github_timestamp(
-                        pr.get("updated_at") if isinstance(pr, Mapping) else None
-                    ),
+                    # GitHub's updated_at orders the head only when the head came from that
+                    # same PR payload, not from Neura's own rows.
+                    github_pr_updated_at=github_timestamp(pr.get("updated_at"))
+                    if head_from_pr and isinstance(pr, Mapping)
+                    else None,
                 ),
                 rerun=True,
                 tenant_id=self.tenant,
@@ -695,14 +708,10 @@ class _Ctx:
                     return CommandReview("already_queued", head)
                 if await self.r.jobs_repo.has_live_run_job(run["id"], tenant_id=self.tenant):
                     # Another job works on this row and the worker runs the row's mode: a full
-                    # ask upgrades a row no worker has claimed yet, and is reported, not
+                    # ask upgrades a row no worker has started yet, and is reported, not
                     # silently dropped, once one has.
                     if asked == "full" and run.get("mode") != "full":
-                        if await self.r.jobs_repo.set_run_mode(
-                            run["id"], "full", only_unclaimed=True, tenant_id=self.tenant
-                        ):
-                            return CommandReview("upgraded_full", head, "full")
-                        return CommandReview("incremental_in_progress", head, "incremental")
+                        return await self._upgrade_to_full(run, head)
                     return CommandReview("already_queued", head)
                 # An orphaned queued row (its job gone): run it. An explicit mode wins over the
                 # row's; with none given the row keeps its own.
@@ -731,6 +740,15 @@ class _Ctx:
             out.jobs.append(job.job)
             return CommandReview("queued", head, mode)
         return CommandReview("already_queued", head)
+
+    async def _upgrade_to_full(self, run: Mapping[str, Any], head: str) -> CommandReview:
+        """A full ask joining another job's incremental run: upgrade it while it is queued (the
+        worker reads the mode as it starts the run), else say the incremental one is running."""
+        if await self.r.jobs_repo.set_run_mode(
+            run["id"], "full", only_queued=True, tenant_id=self.tenant
+        ):
+            return CommandReview("upgraded_full", head, "full")
+        return CommandReview("incremental_in_progress", head, "incremental")
 
     async def review_submitted(self) -> RouteOutcome:
         review = self.payload.get("review")
