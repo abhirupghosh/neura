@@ -1,0 +1,592 @@
+{
+  "_comment": "Shared by frontend/src/lib/reviews/__tests__/verdict-parity.test.ts and tests/reviews/test_verdict_parity.py. The backend (neura.reviews.verdict) and the UI (lib/reviews/verdict.ts) must both produce `expected` for every `input`.",
+  "cases": [
+    {
+      "name": "blocking finding",
+      "input": {
+        "runStatus": "completed",
+        "jobActive": false,
+        "score": 3,
+        "openCounts": {
+          "P0": 0,
+          "P1": 6,
+          "P2": 1,
+          "P3": 0
+        },
+        "openTotal": 7,
+        "blockingCount": 6,
+        "reviewCount": 5
+      },
+      "expected": {
+        "kind": "blocked",
+        "label": "Blocked",
+        "short": "Issues to fix",
+        "reason": "confidence 3/5 · 7 open issues (P1 ×6, P2 ×1) · reviewed 5 times"
+      }
+    },
+    {
+      "name": "low score, nothing blocking",
+      "input": {
+        "runStatus": "completed",
+        "jobActive": false,
+        "score": 3,
+        "openCounts": {
+          "P0": 0,
+          "P1": 0,
+          "P2": 0,
+          "P3": 1
+        },
+        "openTotal": 1,
+        "blockingCount": 0,
+        "reviewCount": 1
+      },
+      "expected": {
+        "kind": "blocked",
+        "label": "Blocked",
+        "short": "Low confidence",
+        "reason": "confidence 3/5 · 1 open issue (P3 ×1) · reviewed 1 time"
+      }
+    },
+    {
+      "name": "ready with non-blocking findings",
+      "input": {
+        "runStatus": "completed",
+        "jobActive": false,
+        "score": 4,
+        "openCounts": {
+          "P0": 0,
+          "P1": 0,
+          "P2": 2,
+          "P3": 0
+        },
+        "openTotal": 2,
+        "blockingCount": 0,
+        "reviewCount": 1
+      },
+      "expected": {
+        "kind": "ready",
+        "label": "Ready to merge",
+        "short": "Ready to merge",
+        "reason": "confidence 4/5 · 2 open issues (P2 ×2) · reviewed 1 time"
+      }
+    },
+    {
+      "name": "ready, clean",
+      "input": {
+        "runStatus": "completed",
+        "jobActive": false,
+        "score": 5,
+        "openCounts": {
+          "P0": 0,
+          "P1": 0,
+          "P2": 0,
+          "P3": 0
+        },
+        "openTotal": 0,
+        "blockingCount": 0,
+        "reviewCount": 1
+      },
+      "expected": {
+        "kind": "ready",
+        "label": "Ready to merge",
+        "short": "Ready to merge",
+        "reason": "confidence 5/5 · 0 open issues · reviewed 1 time"
+      }
+    },
+    {
+      "name": "no score on a finished run",
+      "input": {
+        "runStatus": "completed",
+        "jobActive": false,
+        "score": null,
+        "openCounts": {
+          "P0": 0,
+          "P1": 0,
+          "P2": 0,
+          "P3": 0
+        },
+        "openTotal": 0,
+        "blockingCount": 0,
+        "reviewCount": 2
+      },
+      "expected": {
+        "kind": "blocked",
+        "label": "Blocked",
+        "short": "No confidence score",
+        "reason": "0 open issues · reviewed 2 times"
+      }
+    },
+    {
+      "name": "queued run",
+      "input": {
+        "runStatus": "queued",
+        "jobActive": false,
+        "score": 5,
+        "openCounts": {
+          "P0": 3,
+          "P1": 0,
+          "P2": 0,
+          "P3": 0
+        },
+        "openTotal": 3,
+        "blockingCount": 3,
+        "reviewCount": 1
+      },
+      "expected": {
+        "kind": "reviewing",
+        "label": "Reviewing",
+        "short": "Reviewing",
+        "reason": "confidence 5/5 · 3 open issues (P0 ×3) · reviewed 1 time"
+      }
+    },
+    {
+      "name": "running run",
+      "input": {
+        "runStatus": "running",
+        "jobActive": false,
+        "score": 5,
+        "openCounts": {
+          "P0": 0,
+          "P1": 0,
+          "P2": 0,
+          "P3": 0
+        },
+        "openTotal": 0,
+        "blockingCount": 0,
+        "reviewCount": 1
+      },
+      "expected": {
+        "kind": "reviewing",
+        "label": "Reviewing",
+        "short": "Reviewing",
+        "reason": "confidence 5/5 · 0 open issues · reviewed 1 time"
+      }
+    },
+    {
+      "name": "live job",
+      "input": {
+        "runStatus": "completed",
+        "jobActive": true,
+        "score": 5,
+        "openCounts": {
+          "P0": 0,
+          "P1": 0,
+          "P2": 0,
+          "P3": 0
+        },
+        "openTotal": 0,
+        "blockingCount": 0,
+        "reviewCount": 1
+      },
+      "expected": {
+        "kind": "reviewing",
+        "label": "Reviewing",
+        "short": "Reviewing",
+        "reason": "confidence 5/5 · 0 open issues · reviewed 1 time"
+      }
+    },
+    {
+      "name": "never finished: cancelled draft",
+      "input": {
+        "runStatus": "cancelled",
+        "jobActive": false,
+        "score": null,
+        "openCounts": {
+          "P0": 0,
+          "P1": 0,
+          "P2": 0,
+          "P3": 0
+        },
+        "openTotal": 0,
+        "blockingCount": 0,
+        "reviewCount": 0,
+        "runStatusReason": "draft"
+      },
+      "expected": {
+        "kind": "unreviewed",
+        "label": "Not reviewed",
+        "short": "Not reviewed",
+        "reason": "draft"
+      }
+    },
+    {
+      "name": "never reviewed, no run",
+      "input": {
+        "runStatus": null,
+        "jobActive": false,
+        "score": null,
+        "openCounts": {
+          "P0": 0,
+          "P1": 0,
+          "P2": 0,
+          "P3": 0
+        },
+        "openTotal": 0,
+        "blockingCount": 0,
+        "reviewCount": 0
+      },
+      "expected": {
+        "kind": "unreviewed",
+        "label": "Not reviewed",
+        "short": "Not reviewed",
+        "reason": "no review yet"
+      }
+    },
+    {
+      "name": "latest failed, earlier blocker stands",
+      "input": {
+        "runStatus": "failed",
+        "jobActive": false,
+        "score": 5,
+        "openCounts": {
+          "P0": 0,
+          "P1": 1,
+          "P2": 0,
+          "P3": 0
+        },
+        "openTotal": 1,
+        "blockingCount": 1,
+        "reviewCount": 1
+      },
+      "expected": {
+        "kind": "blocked",
+        "label": "Blocked",
+        "short": "Issues to fix",
+        "reason": "confidence 5/5 · 1 open issue (P1 ×1) · reviewed 1 time"
+      }
+    },
+    {
+      "name": "latest failed after clean reviews",
+      "input": {
+        "runStatus": "failed",
+        "jobActive": false,
+        "score": 5,
+        "openCounts": {
+          "P0": 0,
+          "P1": 0,
+          "P2": 0,
+          "P3": 0
+        },
+        "openTotal": 0,
+        "blockingCount": 0,
+        "reviewCount": 2,
+        "runStatusReason": "runner crashed"
+      },
+      "expected": {
+        "kind": "unreviewed",
+        "label": "Review failed",
+        "short": "Review failed",
+        "reason": "runner crashed · confidence 5/5 · 0 open issues · reviewed 2 times"
+      }
+    },
+    {
+      "name": "latest cancelled after a review",
+      "input": {
+        "runStatus": "cancelled",
+        "jobActive": false,
+        "score": 5,
+        "openCounts": {
+          "P0": 0,
+          "P1": 0,
+          "P2": 0,
+          "P3": 0
+        },
+        "openTotal": 0,
+        "blockingCount": 0,
+        "reviewCount": 1
+      },
+      "expected": {
+        "kind": "unreviewed",
+        "label": "Not reviewed",
+        "short": "Not reviewed",
+        "reason": "cancelled · confidence 5/5 · 0 open issues · reviewed 1 time"
+      }
+    },
+    {
+      "name": "latest skipped for budget",
+      "input": {
+        "runStatus": "skipped_budget",
+        "jobActive": false,
+        "score": 4,
+        "openCounts": {
+          "P0": 0,
+          "P1": 0,
+          "P2": 0,
+          "P3": 0
+        },
+        "openTotal": 0,
+        "blockingCount": 0,
+        "reviewCount": 1
+      },
+      "expected": {
+        "kind": "unreviewed",
+        "label": "Not reviewed",
+        "short": "Not reviewed",
+        "reason": "skipped_budget · confidence 4/5 · 0 open issues · reviewed 1 time"
+      }
+    },
+    {
+      "name": "stale head",
+      "input": {
+        "runStatus": "completed",
+        "jobActive": false,
+        "score": 5,
+        "openCounts": {
+          "P0": 0,
+          "P1": 0,
+          "P2": 0,
+          "P3": 0
+        },
+        "openTotal": 0,
+        "blockingCount": 0,
+        "reviewCount": 1,
+        "runHeadSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "prHeadSha": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+      },
+      "expected": {
+        "kind": "stale",
+        "label": "Stale",
+        "short": "Stale review",
+        "reason": "head moved past the reviewed aaaaaaa to BBBBBBB · confidence 5/5 · 0 open issues · reviewed 1 time"
+      }
+    },
+    {
+      "name": "stale head with blockers",
+      "input": {
+        "runStatus": "completed",
+        "jobActive": false,
+        "score": 5,
+        "openCounts": {
+          "P0": 0,
+          "P1": 2,
+          "P2": 0,
+          "P3": 0
+        },
+        "openTotal": 2,
+        "blockingCount": 2,
+        "reviewCount": 1,
+        "runHeadSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "prHeadSha": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+      },
+      "expected": {
+        "kind": "stale",
+        "label": "Stale",
+        "short": "Stale review",
+        "reason": "head moved past the reviewed aaaaaaa to BBBBBBB · confidence 5/5 · 2 open issues (P1 ×2) · reviewed 1 time"
+      }
+    },
+    {
+      "name": "stale head but a review is running",
+      "input": {
+        "runStatus": "completed",
+        "jobActive": true,
+        "score": 5,
+        "openCounts": {
+          "P0": 0,
+          "P1": 0,
+          "P2": 0,
+          "P3": 0
+        },
+        "openTotal": 0,
+        "blockingCount": 0,
+        "reviewCount": 1,
+        "runHeadSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "prHeadSha": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+      },
+      "expected": {
+        "kind": "reviewing",
+        "label": "Reviewing",
+        "short": "Reviewing",
+        "reason": "confidence 5/5 · 0 open issues · reviewed 1 time"
+      }
+    },
+    {
+      "name": "same head, other case",
+      "input": {
+        "runStatus": "completed",
+        "jobActive": false,
+        "score": 5,
+        "openCounts": {
+          "P0": 0,
+          "P1": 0,
+          "P2": 0,
+          "P3": 0
+        },
+        "openTotal": 0,
+        "blockingCount": 0,
+        "reviewCount": 1,
+        "runHeadSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "prHeadSha": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      },
+      "expected": {
+        "kind": "ready",
+        "label": "Ready to merge",
+        "short": "Ready to merge",
+        "reason": "confidence 5/5 · 0 open issues · reviewed 1 time"
+      }
+    },
+    {
+      "name": "pr head unknown",
+      "input": {
+        "runStatus": "completed",
+        "jobActive": false,
+        "score": 5,
+        "openCounts": {
+          "P0": 0,
+          "P1": 0,
+          "P2": 0,
+          "P3": 0
+        },
+        "openTotal": 0,
+        "blockingCount": 0,
+        "reviewCount": 1,
+        "runHeadSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "prHeadSha": null
+      },
+      "expected": {
+        "kind": "ready",
+        "label": "Ready to merge",
+        "short": "Ready to merge",
+        "reason": "confidence 5/5 · 0 open issues · reviewed 1 time"
+      }
+    },
+    {
+      "name": "degraded run",
+      "input": {
+        "runStatus": "degraded",
+        "jobActive": false,
+        "score": 5,
+        "openCounts": {
+          "P0": 0,
+          "P1": 0,
+          "P2": 0,
+          "P3": 0
+        },
+        "openTotal": 0,
+        "blockingCount": 0,
+        "reviewCount": 1
+      },
+      "expected": {
+        "kind": "ready",
+        "label": "Ready to merge",
+        "short": "Ready to merge",
+        "reason": "confidence 5/5 · 0 open issues · reviewed 1 time · partial review"
+      }
+    },
+    {
+      "name": "degraded run with a low score",
+      "input": {
+        "runStatus": "degraded",
+        "jobActive": false,
+        "score": 2,
+        "openCounts": {
+          "P0": 0,
+          "P1": 0,
+          "P2": 1,
+          "P3": 0
+        },
+        "openTotal": 1,
+        "blockingCount": 0,
+        "reviewCount": 1
+      },
+      "expected": {
+        "kind": "blocked",
+        "label": "Blocked",
+        "short": "Low confidence",
+        "reason": "confidence 2/5 · 1 open issue (P2 ×1) · reviewed 1 time · partial review"
+      }
+    },
+    {
+      "name": "disputed blocker counts as open",
+      "input": {
+        "runStatus": "completed",
+        "jobActive": false,
+        "score": 5,
+        "openCounts": {
+          "P0": 1,
+          "P1": 0,
+          "P2": 0,
+          "P3": 0
+        },
+        "openTotal": 1,
+        "blockingCount": 1,
+        "reviewCount": 3
+      },
+      "expected": {
+        "kind": "blocked",
+        "label": "Blocked",
+        "short": "Issues to fix",
+        "reason": "confidence 5/5 · 1 open issue (P0 ×1) · reviewed 3 times"
+      }
+    },
+    {
+      "name": "one open issue, one review",
+      "input": {
+        "runStatus": "completed",
+        "jobActive": false,
+        "score": 4,
+        "openCounts": {
+          "P0": 0,
+          "P1": 0,
+          "P2": 0,
+          "P3": 1
+        },
+        "openTotal": 1,
+        "blockingCount": 0,
+        "reviewCount": 1
+      },
+      "expected": {
+        "kind": "ready",
+        "label": "Ready to merge",
+        "short": "Ready to merge",
+        "reason": "confidence 4/5 · 1 open issue (P3 ×1) · reviewed 1 time"
+      }
+    },
+    {
+      "name": "score exactly at the bar",
+      "input": {
+        "runStatus": "completed",
+        "jobActive": false,
+        "score": 4,
+        "openCounts": {
+          "P0": 0,
+          "P1": 0,
+          "P2": 0,
+          "P3": 0
+        },
+        "openTotal": 0,
+        "blockingCount": 0,
+        "reviewCount": 1
+      },
+      "expected": {
+        "kind": "ready",
+        "label": "Ready to merge",
+        "short": "Ready to merge",
+        "reason": "confidence 4/5 · 0 open issues · reviewed 1 time"
+      }
+    },
+    {
+      "name": "score 1",
+      "input": {
+        "runStatus": "completed",
+        "jobActive": false,
+        "score": 1,
+        "openCounts": {
+          "P0": 0,
+          "P1": 0,
+          "P2": 0,
+          "P3": 0
+        },
+        "openTotal": 0,
+        "blockingCount": 0,
+        "reviewCount": 4
+      },
+      "expected": {
+        "kind": "blocked",
+        "label": "Blocked",
+        "short": "Low confidence",
+        "reason": "confidence 1/5 · 0 open issues · reviewed 4 times"
+      }
+    }
+  ]
+}
