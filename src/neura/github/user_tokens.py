@@ -184,9 +184,13 @@ class GitHubUserTokenService:
                 same = decrypt_token(previous["access_token_encrypted"]) == tokens.access_token
             except CredentialDecryptionError:
                 same = False
-            if same:
+            if same and previous.get("status") == "active":
                 logger.info("github_user_tokens.store_already_done", user_id=user_id)
                 return self._status_from_row(previous)
+            if same:
+                # This flow's own row, retired (marked) when its store had to be undone;
+                # the caller re-checked the cutoff, so it may be activated again.
+                flow_started_at = None
         try:
             row = await self._repo.upsert(
                 user_id=user_id,
@@ -504,6 +508,34 @@ class GitHubUserTokenService:
         if held is not None and held != access_token:
             return False
         return await self._repo.delete(user_id, ciphertext=row["access_token_encrypted"])
+
+    async def retire_token(self, user_id: str, access_token: str) -> str:
+        """Make sure no active row holds ``access_token``. Returns what it did.
+
+        Deletes the row holding it (one retry), and if that keeps failing marks it
+        ``reconnect_required`` (scoped to its ciphertext): an inactive row is never
+        used for an action or a refresh. ``"deleted"``, ``"marked"`` or ``"absent"``;
+        raises only when the row could be neither deleted nor marked.
+        """
+        row = await self._repo.get(user_id)
+        if row is None:
+            return "absent"
+        try:
+            held: str | None = decrypt_token(row["access_token_encrypted"])
+        except CredentialDecryptionError:
+            held = None
+        if held is not None and held != access_token:
+            return "absent"
+        ciphertext = row["access_token_encrypted"]
+        for _ in range(2):
+            try:
+                await self._repo.delete(user_id, ciphertext=ciphertext)
+                return "deleted"
+            except Exception:  # noqa: BLE001 - retried once, then the mark below
+                logger.warning("github_user_tokens.retire_delete_failed", user_id=user_id)
+        await self._repo.mark_reconnect_required(user_id, "superseded", ciphertext=ciphertext)
+        logger.warning("github_user_tokens.retired_by_mark", user_id=user_id)
+        return "marked"
 
     async def disconnect(self, user_id: str) -> DisconnectResult:
         """Revoke the grant on GitHub (best effort), then delete the local row.

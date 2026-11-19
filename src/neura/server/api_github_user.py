@@ -73,11 +73,15 @@ github_user_router = APIRouter(
 # Browser hops from GitHub carry no bearer token.
 github_user_public_router = APIRouter(prefix="/api/github-user", tags=["github-user"])
 
-_STATE_TTL_SECONDS = 600
+_STATE_TTL_SECONDS = 600  # POST /connect -> callback
+_PENDING_TTL_SECONDS = 600  # callback -> /connect/complete; restores keep the TTL left
 # How often a pending connection is put back after a transient store failure.
 _MAX_PENDING_RESTORES = 3
-# The disconnect cutoff outlives any pending connection (restores keep the TTL left).
-_DISCONNECT_MARK_TTL_SECONDS = 2 * _STATE_TTL_SECONDS
+_CUTOFF_MARGIN_SECONDS = 60
+# The disconnect cutoff must outlive every pending minted before it: a flow minted at
+# the cutoff can reach its callback STATE later and stay completable PENDING after
+# that (restores never extend it), so cover both, plus a margin for clock and latency.
+_DISCONNECT_MARK_TTL_SECONDS = _STATE_TTL_SECONDS + _PENDING_TTL_SECONDS + _CUTOFF_MARGIN_SECONDS
 _COOKIE = "neura_gh_user_oauth"
 _COOKIE_PATH = "/api/github-user/connect"
 _MAX_BODY = 65536  # GitHub's comment/review body limit
@@ -664,7 +668,7 @@ async def connect_callback(
         return _error_landing("not_configured")
     handle = secrets.token_urlsafe(32)
     try:
-        await _redis_setex(_pending_key(handle), pending)
+        await _redis_setex(_pending_key(handle), pending, ttl=_PENDING_TTL_SECONDS)
     except Exception:  # noqa: BLE001
         logger.warning("github_user_oauth.pending_store_failed", exc_info=True)
         return _error_landing("exchange_failed")
@@ -706,15 +710,45 @@ def _parse_pending(
     return tokens, identity
 
 
-async def _restore_pending(key: str, claimed: dict[str, Any], remaining: int | None) -> None:
-    """Put a claimed pending connection back for a retry: its remaining TTL, a few times."""
+async def _restore_pending(
+    key: str,
+    claimed: dict[str, Any],
+    remaining: int | None,
+    *,
+    service: GitHubUserTokenService,
+    user_id: str,
+    access_token: str,
+) -> None:
+    """Put a claimed pending connection back for a retry: its remaining TTL, a few times.
+
+    Never with a fresh window: a pending that outlived the disconnect cutoff could
+    complete after it. When it cannot go back (TTL unknown, restore cap reached, or
+    Redis refused), it is dropped and its token revoked, best effort.
+    """
     restores = int(claimed.get("restores") or 0)
-    if not remaining or restores >= _MAX_PENDING_RESTORES:
-        return
+    if remaining and remaining > 0 and restores < _MAX_PENDING_RESTORES:
+        try:
+            await _redis_setex(key, {**claimed, "restores": restores + 1}, ttl=remaining)
+            return
+        except Exception:  # noqa: BLE001 - dropped below
+            logger.warning("github_user_oauth.pending_restore_failed", exc_info=True)
+    logger.info("github_user_oauth.pending_dropped", user_id=user_id)
+    await service.revoke_token_only(user_id, access_token)
+
+
+async def _retire_or_revoke(
+    service: GitHubUserTokenService, user_id: str, access_token: str
+) -> None:
+    """Leave no active row holding ``access_token``: delete it, else mark it inactive.
+
+    If even the mark fails (the database is down), revoke the token so the row that
+    may remain cannot act on GitHub.
+    """
     try:
-        await _redis_setex(key, {**claimed, "restores": restores + 1}, ttl=remaining)
-    except Exception:  # noqa: BLE001 - the user reconnects instead
-        logger.warning("github_user_oauth.pending_restore_failed", exc_info=True)
+        await service.retire_token(user_id, access_token)
+    except Exception:  # noqa: BLE001 - last resort below
+        logger.warning("github_user_oauth.retire_failed", exc_info=True)
+        await service.revoke_token_only(user_id, access_token)
 
 
 async def _refuse_superseded(
@@ -788,11 +822,13 @@ async def complete_connect(
     if claimed is None:
         raise _error(400, "expired", "GitHub connection expired. Try connecting again.")
     if str(claimed.get("user_id") or "") != user_id:
-        # Not ours after all: put it back untouched rather than destroy it.
-        try:
-            await _redis_setex(key, claimed, ttl=remaining)
-        except Exception:  # noqa: BLE001
-            logger.warning("github_user_oauth.pending_restore_failed", exc_info=True)
+        # Not ours after all: put it back untouched rather than destroy it, with the
+        # time it had left (never a fresh window; unknown -> it stays dropped).
+        if remaining and remaining > 0:
+            try:
+                await _redis_setex(key, claimed, ttl=remaining)
+            except Exception:  # noqa: BLE001
+                logger.warning("github_user_oauth.pending_restore_failed", exc_info=True)
         raise _error(403, "wrong_user", "This connection was started by a different Neura account.")
     tokens, identity = _parse_pending(claimed)
     # A connection parked before the user's last disconnect (e.g. restored after a 5xx
@@ -843,7 +879,14 @@ async def complete_connect(
             raise _error(
                 409, "connect_failed", "GitHub could not be connected. Try connecting again."
             ) from exc
-        await _restore_pending(key, claimed, remaining)
+        await _restore_pending(
+            key,
+            claimed,
+            remaining,
+            service=service,
+            user_id=user_id,
+            access_token=tokens.access_token,
+        )
         raise _error(503, "unavailable", "Cannot finish connecting GitHub right now") from exc
     # A disconnect may have run in full between the cutoff read above and this store.
     # Disconnect writes its cutoff before deleting, so re-reading it here means one side
@@ -858,23 +901,35 @@ async def complete_connect(
         # Unknown whether a disconnect covers this flow. Undo the store but keep the
         # token alive (only in the short-lived pending, put back for a retry); the
         # retry is judged against the cutoff again. Revoking here as well would make
-        # the retry store a dead token.
-        try:
-            await service.discard_token(user_id, tokens.access_token)
-        except Exception:  # noqa: BLE001 - the retry finds its own row (exact token)
-            logger.warning("github_user_oauth.discard_failed", exc_info=True)
-        await _restore_pending(key, claimed, remaining)
+        # the retry store a dead token. The row is never left active.
+        await _retire_or_revoke(service, user_id, tokens.access_token)
+        await _restore_pending(
+            key,
+            claimed,
+            remaining,
+            service=service,
+            user_id=user_id,
+            access_token=tokens.access_token,
+        )
         raise _error(503, "unavailable", "Cannot finish connecting GitHub right now")
     if _minted_before(claimed, late):
         # A disconnect landed after this flow started: the store must not stand.
         try:
             await service.discard_token(user_id, tokens.access_token)
         except Exception as exc:
-            # The row could not be removed: kill its token now so nothing usable stays,
-            # and keep the handle so a retry (refused by the cutoff) deletes the row.
+            # The row could not be removed: never leave it active (delete again, else
+            # mark it), kill its token, and keep the handle so a retry deletes the row.
             logger.warning("github_user_oauth.discard_failed", exc_info=True)
+            await _retire_or_revoke(service, user_id, tokens.access_token)
             await service.revoke_token_only(user_id, tokens.access_token)
-            await _restore_pending(key, claimed, remaining)
+            await _restore_pending(
+                key,
+                claimed,
+                remaining,
+                service=service,
+                user_id=user_id,
+                access_token=tokens.access_token,
+            )
             raise _error(503, "unavailable", "Cannot finish connecting GitHub right now") from exc
         await _refuse_superseded(request, service, user_id, identity, tokens)
     await _audit(

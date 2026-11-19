@@ -1701,7 +1701,7 @@ async def test_disconnect_cutoff_ttl_and_monotonic(repo, audit, redis) -> None:
     with _client(repo, audit) as client:
         response = client.delete("/api/github-user/connection")
     assert response.status_code == 200
-    assert redis.ttls[key] == api_github_user._DISCONNECT_MARK_TTL_SECONDS == 1200
+    assert redis.ttls[key] == api_github_user._DISCONNECT_MARK_TTL_SECONDS
     assert float(json.loads(redis.store[key])["at"]) == 5000.0  # never lowered
 
 
@@ -1893,3 +1893,163 @@ async def test_superseded_by_a_newer_connection_is_audited_as_such(repo, audit, 
             response = client.post("/api/github-user/connect/complete", json={"token": "h1"})
     assert response.status_code == 400
     assert audit.rows[-1]["detail"]["code"] == "superseded_by_newer_connection"
+
+
+def test_cutoff_ttl_covers_the_longest_pending_lifetime() -> None:
+    """A flow minted at the cutoff: STATE to reach its callback, then PENDING to finish."""
+    m = api_github_user
+    assert m._DISCONNECT_MARK_TTL_SECONDS == (
+        m._STATE_TTL_SECONDS + m._PENDING_TTL_SECONDS + m._CUTOFF_MARGIN_SECONDS
+    )
+    assert m._CUTOFF_MARGIN_SECONDS > 0
+
+
+def test_callback_parks_the_pending_with_the_pending_ttl(repo, audit, redis) -> None:
+    _park_state(redis)
+    with respx.mock:
+        respx.post(user_auth.GITHUB_TOKEN_URL).mock(
+            return_value=httpx.Response(200, json={"access_token": ACCESS, "expires_in": 28800})
+        )
+        respx.get(f"{API}/user").mock(
+            return_value=httpx.Response(200, json={"id": 42, "login": "octocat"})
+        )
+        with _client(repo, audit) as client:
+            _callback(client)
+    key = next(k for k in redis.store if ":pending:" in k)
+    assert redis.ttls[key] == api_github_user._PENDING_TTL_SECONDS
+
+
+async def test_pending_with_unknown_ttl_is_dropped_and_revoked_never_given_a_fresh_window(
+    repo, audit, redis, monkeypatch
+) -> None:
+    _pending(redis, minted_at=1100.0)
+    real_claim = redis.claim
+
+    async def claim_without_ttl(key: str):
+        payload, _ttl = await real_claim(key)
+        return payload, None  # Redis could not tell how long it had left
+
+    async def broken_upsert(**kwargs):
+        raise ConnectionError("db down")
+
+    monkeypatch.setattr(api_github_user, "_redis_claim", claim_without_ttl)
+    repo.upsert = broken_upsert  # type: ignore[method-assign]
+    with respx.mock(assert_all_called=False) as mock:
+        token = mock.delete(f"{API}/applications/{CLIENT_ID}/token").mock(
+            return_value=httpx.Response(204)
+        )
+        with _client(repo, audit) as client:
+            response = client.post("/api/github-user/connect/complete", json={"token": "h1"})
+    assert response.status_code == 503
+    assert "github:user:oauth:pending:h1" not in redis.store  # not restored with 600 s
+    assert token.call_count == 1 and b"ghu_x" in token.calls.last.request.content
+
+
+async def test_restore_cap_drops_and_revokes(repo, audit, redis) -> None:
+    _pending(redis, minted_at=1100.0, restores=api_github_user._MAX_PENDING_RESTORES)
+
+    async def broken_upsert(**kwargs):
+        raise ConnectionError("db down")
+
+    repo.upsert = broken_upsert  # type: ignore[method-assign]
+    with respx.mock(assert_all_called=False) as mock:
+        token = mock.delete(f"{API}/applications/{CLIENT_ID}/token").mock(
+            return_value=httpx.Response(204)
+        )
+        with _client(repo, audit) as client:
+            response = client.post("/api/github-user/connect/complete", json={"token": "h1"})
+    assert response.status_code == 503
+    assert "github:user:oauth:pending:h1" not in redis.store
+    assert token.call_count == 1
+
+
+async def test_late_cutoff_failed_discard_no_retry_never_leaves_an_active_row(
+    repo, audit, redis
+) -> None:
+    """Ported probe: delete keeps failing and GitHub's token revoke fails too (502)."""
+    from neura.github.user_tokens import GitHubUserTokenService
+
+    redis.now = 1000.0
+    _pending(redis, minted_at=900.0, github_user_id=7, github_login="other")
+    real_upsert = repo.upsert
+    results: list = []
+
+    async def upsert(**kwargs):
+        if not results:
+            await redis.mark_disconnect(MARK, api_github_user._DISCONNECT_MARK_TTL_SECONDS)
+            results.append(await GitHubUserTokenService(repo).disconnect("user-1"))
+        return await real_upsert(**kwargs)
+
+    repo.upsert = upsert  # type: ignore[method-assign]
+    flaky = _flaky_delete(repo)
+    with respx.mock(assert_all_called=False) as mock:
+        mock.delete(f"{API}/applications/{CLIENT_ID}/token").mock(return_value=httpx.Response(502))
+        with _client(repo, audit) as client:
+            first = client.post("/api/github-user/connect/complete", json={"token": "h1"})
+            flaky["fail"] = False  # no retry ever comes; the user just looks at Settings
+            status = client.get("/api/github-user/connection")
+    assert first.status_code == 503
+    assert repo.rows["user-1"]["status"] == "reconnect_required"
+    assert repo.rows["user-1"]["status_reason"] == "superseded"
+    assert status.json()["state"] == "reconnect_required"
+
+
+async def test_reread_fail_discard_fail_restore_fail_never_leaves_an_active_row(
+    repo, audit, redis, monkeypatch
+) -> None:
+    """Ported probe (triple fault): the retry finds no handle, and the row is inactive."""
+    from neura.github.user_tokens import GitHubUserTokenService
+
+    redis.now = 1000.0
+    _pending(redis, minted_at=900.0)
+    _flaky_cutoff_reread(redis, monkeypatch)
+    real_upsert = repo.upsert
+    results: list = []
+
+    async def upsert(**kwargs):
+        if not results:
+            await redis.mark_disconnect(MARK, api_github_user._DISCONNECT_MARK_TTL_SECONDS)
+            results.append(await GitHubUserTokenService(repo).disconnect("user-1"))
+        return await real_upsert(**kwargs)
+
+    repo.upsert = upsert  # type: ignore[method-assign]
+    flaky = _flaky_delete(repo)
+
+    async def broken_setex(*args, **kwargs):
+        raise ConnectionError("redis down")
+
+    monkeypatch.setattr(api_github_user, "_redis_setex", broken_setex)
+    with respx.mock(assert_all_called=False) as mock:
+        mock.delete(f"{API}/applications/{CLIENT_ID}/token").mock(return_value=httpx.Response(204))
+        with _client(repo, audit) as client:
+            first = client.post("/api/github-user/connect/complete", json={"token": "h1"})
+            flaky["fail"] = False
+            retry = client.post("/api/github-user/connect/complete", json={"token": "h1"})
+            status = client.get("/api/github-user/connection")
+    assert first.status_code == 503 and retry.status_code == 400
+    assert status.json()["state"] != "active"
+    assert repo.rows["user-1"]["status"] == "reconnect_required"
+
+
+async def test_reread_fail_discard_fail_then_retry_reactivates_its_own_row(
+    repo, audit, redis, monkeypatch
+) -> None:
+    """No disconnect after all: the marked row is this flow's own and comes back."""
+    from neura.github.crypto import decrypt_token
+
+    _pending(redis, minted_at=1100.0)
+    _flaky_cutoff_reread(redis, monkeypatch)
+    flaky = _flaky_delete(repo)
+    with respx.mock(assert_all_called=False) as mock:
+        token = mock.delete(f"{API}/applications/{CLIENT_ID}/token").mock(
+            return_value=httpx.Response(204)
+        )
+        with _client(repo, audit) as client:
+            first = client.post("/api/github-user/connect/complete", json={"token": "h1"})
+            assert repo.rows["user-1"]["status"] == "reconnect_required"
+            flaky["fail"] = False
+            retry = client.post("/api/github-user/connect/complete", json={"token": "h1"})
+    assert first.status_code == 503 and retry.status_code == 200
+    assert repo.rows["user-1"]["status"] == "active"
+    assert decrypt_token(repo.rows["user-1"]["access_token_encrypted"]) == "ghu_x"
+    assert token.call_count == 0

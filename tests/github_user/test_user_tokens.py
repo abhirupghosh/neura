@@ -884,3 +884,56 @@ async def test_store_of_the_exact_stored_token_is_a_no_op_success() -> None:
     )
     assert status.state == "active"
     assert repo.rows["u1"] == before
+
+
+async def test_retire_token_deletes_then_retries_then_marks() -> None:
+    repo = FakeTokenRepo()
+    service = await _connected(repo)
+    assert await service.retire_token("u1", "ghu_other") == "absent"
+    calls = 0
+    real_delete = repo.delete
+
+    async def flaky(user_id, *, ciphertext=None):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise ConnectionError("blip")
+        return await real_delete(user_id, ciphertext=ciphertext)
+
+    repo.delete = flaky  # type: ignore[method-assign]
+    assert await service.retire_token("u1", "ghu_first") == "deleted"
+    assert repo.rows == {}
+
+
+async def test_retire_token_marks_when_delete_keeps_failing_and_raises_if_mark_fails() -> None:
+    repo = FakeTokenRepo()
+    service = await _connected(repo)
+
+    async def broken_delete(user_id, *, ciphertext=None):
+        raise ConnectionError("db down")
+
+    repo.delete = broken_delete  # type: ignore[method-assign]
+    assert await service.retire_token("u1", "ghu_first") == "marked"
+    assert repo.rows["u1"]["status"] == "reconnect_required"
+    assert repo.rows["u1"]["status_reason"] == "superseded"
+
+    async def broken_mark(*args, **kwargs):
+        raise ConnectionError("db down")
+
+    repo.rows["u1"]["status"] = "active"
+    repo.mark_reconnect_required = broken_mark  # type: ignore[method-assign]
+    with pytest.raises(ConnectionError):
+        await service.retire_token("u1", "ghu_first")
+
+
+async def test_a_retired_row_is_never_used_or_refreshed() -> None:
+    repo = FakeTokenRepo()
+    await _connected(repo, access_in=timedelta(minutes=-1))  # would need a refresh
+    service = _service(repo)
+    await repo.mark_reconnect_required("u1", "superseded")
+    with respx.mock(assert_all_mocked=True):  # any refresh call would fail here
+        with pytest.raises(GitHubUserReconnectRequired):
+            await service.credential("u1")
+        with pytest.raises(GitHubUserReconnectRequired):
+            await service.credential("u1", force_refresh=True)
+    assert "update_tokens" not in repo.calls
