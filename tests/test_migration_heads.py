@@ -40,9 +40,10 @@ def test_sessions_and_deployment_plane_heads_are_merged() -> None:
 
 @pytest.fixture
 def scratch_database() -> Iterator[str]:
-    admin_dsn = os.environ.get(
-        "NEURA_DB_INTEGRATION_DSN", "postgresql://neura:neura-dev@localhost:5433/neura"
-    ).replace("postgresql+asyncpg://", "postgresql://", 1)
+    admin_dsn = os.environ.get("NEURA_DB_INTEGRATION_DSN", "")
+    if not admin_dsn:
+        pytest.fail("Set NEURA_DB_INTEGRATION_DSN to a local Postgres admin DSN")
+    admin_dsn = admin_dsn.replace("postgresql+asyncpg://", "postgresql://", 1)
     parts = urlsplit(admin_dsn)
     if (
         parts.scheme != "postgresql"
