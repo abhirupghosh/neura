@@ -63,7 +63,10 @@ SET_STATUSES = ("fixed", "wontfix", "dispute")
 NARRATIVE_UNTRUSTED_PATHS: tuple[str, ...] = (
     "$.narrative.validation_notes[*]",
     "$.narrative.risk.rationale[*]",
-    *(f"$.narrative.behavior_changes[*].{f}" for f in ("headline", "previous", "updated", "files[*]", "test_files[*]")),
+    *(
+        f"$.narrative.behavior_changes[*].{f}"
+        for f in ("headline", "previous", "updated", "files[*]", "test_files[*]")
+    ),
     "$.narrative.tour[*].claims[*]",
     "$.narrative.tour[*].files[*]",
     "$.narrative.diagram.nodes[*].label",

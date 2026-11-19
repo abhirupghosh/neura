@@ -184,6 +184,8 @@ class QueuedReviewRun:
 # --- Live review (migration ``089_review_live``, LIVE-CONTRACT section 3.1) ---
 
 ReviewJobKind = Literal["review", "reply", "recheck", "narrate"]
+NARRATE_KIND = "narrate"
+"""neura-review LIVE-CONTRACT A7.1: the job kind, launcher request kind and launcher cap."""
 ReviewJobStatus = Literal[
     "pending",
     "claimed",

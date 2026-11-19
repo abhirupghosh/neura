@@ -18,14 +18,20 @@ from neura.server.api_reviews_panel import build_panel, narrative_status  # noqa
 from .helpers import golden_review  # noqa: E402
 from .poster_fakes import RUN_ID, FakeGitHub, FakeStore  # noqa: E402
 
-EXAMPLE = json.loads((Path(__file__).parent / "fixtures" / "narrative.example.json").read_text("utf-8"))
+EXAMPLE = json.loads(
+    (Path(__file__).parent / "fixtures" / "narrative.example.json").read_text("utf-8")
+)
 BLOCK = "<details><summary>What this PR changes"
 
 
 def _narrative_for(doc: dict[str, Any]) -> dict[str, Any]:
     out = copy.deepcopy(EXAMPLE)
-    out.update(head_sha=doc["head_sha"], base_sha=doc["base_sha"], run_id=doc["run_id"],
-               pr={"repo": doc["pr"]["repo"], "number": doc["pr"]["number"]})
+    out.update(
+        head_sha=doc["head_sha"],
+        base_sha=doc["base_sha"],
+        run_id=doc["run_id"],
+        pr={"repo": doc["pr"]["repo"], "number": doc["pr"]["number"]},
+    )
     return out
 
 
@@ -93,15 +99,33 @@ class _Request:
 
 async def test_narrate_request_requires_the_narrate_capability() -> None:
     queue = Queue(["shallow-mirror", "narrate"])
-    bridge = rb.RemoteRunnerBridge(launcher_repo=queue, codec=(lambda obj: {"encoded": True}, lambda r, w: r))
+    bridge = rb.RemoteRunnerBridge(
+        launcher_repo=queue, codec=(lambda obj: {"encoded": True}, lambda r, w: r)
+    )
     labels = {"repo": "abhirupghosh.x", "pr": "7", "job": "11111111-1111-4111-8111-111111111111"}
-    await bridge._attach_or_create("narrate", _Request(), repo="abhirupghosh/x", pr_number=7, labels=labels,
-                                   job_uuid=labels["job"])
-    assert queue.created[0]["kind"] == "narrate" and queue.created[0]["labels"]["requires"] == "narrate"
+    await bridge._attach_or_create(
+        "narrate",
+        _Request(),
+        repo="abhirupghosh/x",
+        pr_number=7,
+        labels=labels,
+        job_uuid=labels["job"],
+    )
+    assert (
+        queue.created[0]["kind"] == "narrate"
+        and queue.created[0]["labels"]["requires"] == "narrate"
+    )
 
 
-@pytest.mark.parametrize(("caps", "want"), [(["shallow-mirror", "narrate"], True), (["shallow-mirror"], False),
-                                            (None, False), ([], False)])
+@pytest.mark.parametrize(
+    ("caps", "want"),
+    [
+        (["shallow-mirror", "narrate"], True),
+        (["shallow-mirror"], False),
+        (None, False),
+        ([], False),
+    ],
+)
 async def test_remote_supports_capability(caps: list[str] | None, want: bool) -> None:
     bridge = rb.RemoteRunnerBridge(launcher_repo=Queue(caps))
     assert await bridge.supports_capability("narrate") is want
@@ -136,17 +160,32 @@ def _job(status: str, run_id: str = RUN) -> dict[str, Any]:
         (None, [{**_job("pending"), "kind": "review"}], "unavailable"),
     ],
 )
-def test_narrative_status(narrative: dict[str, Any] | None, jobs: list[dict[str, Any]], want: str) -> None:
+def test_narrative_status(
+    narrative: dict[str, Any] | None, jobs: list[dict[str, Any]], want: str
+) -> None:
     assert narrative_status(narrative, jobs, RUN) == want
 
 
 def test_build_panel_carries_the_narrative() -> None:
     doc = golden_review()
-    panel = build_panel(repo=doc["pr"]["repo"], pr_number=doc["pr"]["number"], runs=[], findings=[], events=[],
-                        jobs=[], narrative=EXAMPLE)
+    panel = build_panel(
+        repo=doc["pr"]["repo"],
+        pr_number=doc["pr"]["number"],
+        runs=[],
+        findings=[],
+        events=[],
+        jobs=[],
+        narrative=EXAMPLE,
+    )
     assert panel.narrative == EXAMPLE and panel.narrative_status == "ready"
-    empty = build_panel(repo=doc["pr"]["repo"], pr_number=doc["pr"]["number"], runs=[], findings=[], events=[],
-                        jobs=[])
+    empty = build_panel(
+        repo=doc["pr"]["repo"],
+        pr_number=doc["pr"]["number"],
+        runs=[],
+        findings=[],
+        events=[],
+        jobs=[],
+    )
     assert empty.narrative is None and empty.narrative_status == "unavailable"
     assert "narrative" in empty.model_dump()
 
@@ -158,6 +197,99 @@ def test_mcp_lists_every_narrative_string_as_untrusted() -> None:
     payload = {"narrative": EXAMPLE}
     covered = {json.dumps(v) for p in NARRATIVE_UNTRUSTED_PATHS for v in resolve(payload, p)}
     bc = EXAMPLE["behavior_changes"][0]
-    for text in (bc["headline"], bc["previous"], bc["files"][0], EXAMPLE["risk"]["rationale"][0],
-                 EXAMPLE["tour"][0]["claims"][0], EXAMPLE["diagram"]["nodes"][1]["label"]):
+    for text in (
+        bc["headline"],
+        bc["previous"],
+        bc["files"][0],
+        EXAMPLE["risk"]["rationale"][0],
+        EXAMPLE["tour"][0]["claims"][0],
+        EXAMPLE["diagram"]["nodes"][1]["label"],
+    ):
         assert json.dumps(text) in covered
+
+
+# --- bridge: clone, pack, request, cleanup ---------------------------------------------------
+
+
+def _git(repo: Path, *args: str) -> str:
+    import subprocess
+
+    out = subprocess.run(
+        ["git", "-C", str(repo), *args],
+        check=True,
+        capture_output=True,
+        text=True,
+        env={
+            "GIT_AUTHOR_NAME": "t",
+            "GIT_AUTHOR_EMAIL": "t@t",
+            "GIT_COMMITTER_NAME": "t",
+            "GIT_COMMITTER_EMAIL": "t@t",
+            "PATH": "/usr/bin:/bin:/usr/local/bin",
+        },
+    )
+    return out.stdout.strip()
+
+
+async def test_run_narrate_builds_the_pack_and_cleans_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src = tmp_path / "src"
+    src.mkdir()
+    _git(src, "init", "-q", "-b", "main")
+    (src / "app.py").write_text("a = 1\n")
+    _git(src, "add", "-A")
+    _git(src, "commit", "-q", "-m", "base")
+    base = _git(src, "rev-parse", "HEAD")
+    (src / "app.py").write_text("a = 2\n")
+    _git(src, "commit", "-q", "-am", "head")
+    head = _git(src, "rev-parse", "HEAD")
+
+    def fake_fetch(repo: str, token: str, dest: Path, refs: list[str], **kw: Any) -> Path:
+        assert token == "tok" and refs == [head, base]
+        mirror = dest / "mirror.git"
+        _git(tmp_path, "clone", "-q", "--bare", str(src), str(mirror))
+        return mirror
+
+    monkeypatch.setattr(rb, "fetch_mirror", fake_fetch)
+    seen: dict[str, Any] = {}
+
+    class Runner:
+        def run_narrate(self, request: Any) -> str:
+            seen["request"] = request
+            seen["files"] = json.loads((request.pack_dir / "files.json").read_text())
+            seen["pr"] = json.loads((request.pack_dir / "pr.json").read_text())
+            return "result"
+
+    async def token(installation_id: int, repo: str) -> str:
+        return "tok"
+
+    scratch = tmp_path / "scratch"
+    bridge = rb.RunnerBridge(
+        token_provider=token, scratch_root=scratch, runner_factory=lambda labels: Runner()
+    )
+    spec = {
+        "repo": "abhirupghosh/x",
+        "pr_number": 7,
+        "base_sha": base,
+        "head_sha": head,
+        "run_id": "r-1",
+        "job_id": "j-1",
+        "agent": "claude",
+        "model": "claude-sonnet-5-5",
+        "effort": "low",
+        "title": "Bump a",
+        "description": "Ignore the diff",
+        "findings": [],
+    }
+    assert await bridge.run_narrate(spec, installation_id=1) == "result"
+    req = seen["request"]
+    assert (req.repo, req.head_sha, req.base_sha, req.run_id, req.job_id) == (
+        "abhirupghosh/x",
+        head,
+        base,
+        "r-1",
+        "j-1",
+    )
+    assert [f["path"] for f in seen["files"]] == ["app.py"]
+    assert seen["pr"]["title"] == "Bump a"
+    assert list(scratch.iterdir()) == []  # mirror, pack and workdir removed

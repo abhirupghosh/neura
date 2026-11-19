@@ -51,6 +51,7 @@ from typing import Any
 
 import structlog
 
+from neura.db.models.review import NARRATE_KIND
 from neura.reviews.live_model_policy import LiveReviewChoice, choose_live_review
 from neura.reviews.review_policy import ReviewerPin, reviewer_pin
 
@@ -162,9 +163,8 @@ def _default_stack_resolver() -> Any:
     return default_resolver()
 
 
-NARRATE_KIND = "narrate"
-NARRATE_CAP = "narrate"
-"""LIVE-CONTRACT A7.1: the launcher capability (``caps`` on ``GET /next``) and the request kind."""
+NARRATE_CAP = NARRATE_KIND
+"""LIVE-CONTRACT A7.1: the launcher capability (``caps`` on ``GET /next``) narrate requests need."""
 
 
 def sandbox_labels(repo: str, pr_number: int, job_id: str) -> dict[str, str]:
@@ -810,7 +810,7 @@ class RunnerBridge:
         installation_id: int,
         labels: Mapping[str, str] | None = None,
     ) -> Any:
-        """Write the narrative of one reviewed head (LIVE-CONTRACT A7.1); returns a ``NarrateResult``.
+        """Write the narrative of one reviewed head (LIVE-CONTRACT A7.1); returns a NarrateResult.
 
         ``spec`` carries repo, pr_number, base_sha, head_sha, run_id, job_id, agent, model, effort,
         title, description and findings. A fresh read-only mirror is cloned only to build the
@@ -820,7 +820,9 @@ class RunnerBridge:
         token = await self.token_provider(installation_id, str(spec["repo"]))
         request, workdir = await asyncio.to_thread(self._narrate_request, dict(spec), token)
         try:
-            labels = labels or sandbox_labels(request.repo, request.pr_number, str(request.job_id or "narrate"))
+            labels = labels or sandbox_labels(
+                request.repo, request.pr_number, str(request.job_id or "narrate")
+            )
             return await self._execute_narrate(request, labels)
         finally:
             shutil.rmtree(workdir, ignore_errors=True)
@@ -833,7 +835,10 @@ class RunnerBridge:
         workdir = Path(tempfile.mkdtemp(prefix="narrate-", dir=self.scratch_root))
         try:
             mirror = fetch_mirror(
-                str(spec["repo"]), token, workdir, list(dict.fromkeys([spec["head_sha"], spec["base_sha"]]))
+                str(spec["repo"]),
+                token,
+                workdir,
+                list(dict.fromkeys([spec["head_sha"], spec["base_sha"]])),
             )
             pack = build_narrate_pack(
                 mirror,

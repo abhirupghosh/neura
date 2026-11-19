@@ -26,6 +26,7 @@ from typing import Any
 from neura.db.connection import PoolNotConnectedError
 from neura.db.models.review import (
     LIVE_JOB_STATUSES,
+    NARRATE_KIND,
     NewInboxEvent,
     NewReviewJob,
     ReviewRepoSettings,
@@ -40,7 +41,6 @@ _UUID_COLUMNS = frozenset(
 )
 DEFAULT_LEASE_SECONDS = 15 * 60
 _LIVE = ", ".join(f"'{s}'" for s in sorted(LIVE_JOB_STATUSES))
-NARRATE_KIND = "narrate"
 
 
 def _json(value: Any) -> str | None:

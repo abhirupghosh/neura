@@ -66,9 +66,10 @@ def test_narrative_schema_is_released_and_self_contained() -> None:
 def test_narrative_example_validates_and_bad_one_does_not() -> None:
     from neura.reviews.validation import narrative_errors
 
-    example = json.loads((Path(__file__).parent / "fixtures" / "narrative.example.json").read_text("utf-8"))
+    example = json.loads(
+        (Path(__file__).parent / "fixtures" / "narrative.example.json").read_text("utf-8")
+    )
     assert narrative_errors(example) == []
     bad = dict(example, schema_version="narrative-1-draft")
     assert narrative_errors(bad)
     assert narrative_errors({**example, "behavior_changes": []})
-

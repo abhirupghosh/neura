@@ -878,3 +878,42 @@ async def test_finding_replies_and_pr_meta(repo, repo_name, db) -> None:
         assert meta["body"].startswith("## Summary")
     finally:
         await _cleanup_ui_rows(db, repo_name)
+
+
+async def test_narratives_store_upsert_and_order_by_run_age(repo, repo_name) -> None:
+    """A7.1 ``review_narratives``: one row per run (a rerun replaces it), tenant-scoped, and the
+    PR's newest narrative is the newest run's even when an older run's is written later."""
+    first = await _ingest(repo, review_doc(repo=repo_name))
+    second = await _ingest(repo, review_doc(repo=repo_name), attempt=2)
+    head = review_doc(repo=repo_name)["head_sha"]
+
+    def doc(tag: str) -> dict[str, Any]:
+        return {"tag": tag, "head_sha": head}
+
+    common = {"repo": repo_name, "pr_number": 195, "head_sha": head, "generator": {"model": "m"}}
+    assert await repo.save_narrative(
+        run_id=second.run["id"], status="completed", doc=doc("new"), **common
+    )
+    # An older run's narrative written later must not outrank the newer run's.
+    assert await repo.save_narrative(
+        run_id=first.run["id"], status="partial", doc=doc("old"), **common
+    )
+    latest = await repo.latest_narrative(repo=repo_name.upper(), pr_number=195)
+    assert (
+        latest is not None
+        and latest["doc"]["tag"] == "new"
+        and latest["run_id"] == second.run["id"]
+    )
+    # A rerun of the same run replaces its row.
+    assert await repo.save_narrative(
+        run_id=first.run["id"], status="completed", doc=doc("old2"), **common
+    )
+    row = await repo.get_narrative(first.run["id"])
+    assert row is not None and row["doc"]["tag"] == "old2" and row["status"] == "completed"
+    assert row["repo"] == repo_name.lower()
+    assert await repo.get_narrative(str(uuid.uuid4())) is None
+    # Another tenant sees nothing.
+    assert await repo.get_narrative(first.run["id"], tenant_id="other-tenant") is None
+    assert (
+        await repo.latest_narrative(repo=repo_name, pr_number=195, tenant_id="other-tenant") is None
+    )

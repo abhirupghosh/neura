@@ -689,7 +689,7 @@ class SqlPosterStore:
 
     async def get_narrative(self, run_id: str) -> dict[str, Any] | None:
         """The stored narrative of a run (migration 100); None before 100 is applied."""
-        from neura.db.repositories.review_repo import _decode
+        from neura.db.repositories.review_repo import _decode, _missing_table
 
         try:
             rows = await self._rows(
@@ -698,7 +698,7 @@ class SqlPosterStore:
                 run_id,
             )
         except Exception as exc:
-            if type(exc).__name__ != "UndefinedTableError":
+            if not _missing_table(exc):
                 raise
             return None
         return _decode(rows[0], ("doc",)) if rows else None

@@ -66,11 +66,16 @@ def upgrade() -> None:
             created_at TIMESTAMPTZ NOT NULL DEFAULT now()
         )
     """)
-    op.execute(f"CREATE INDEX ix_{TABLE}_pr ON {TABLE} (tenant_id, repo, pr_number, created_at DESC)")
+    op.execute(
+        f"CREATE INDEX ix_{TABLE}_pr ON {TABLE} (tenant_id, repo, pr_number, created_at DESC)"
+    )
     clause = f"tenant_id = current_setting('{TENANT_SETTING}', true)"
     op.execute(f"ALTER TABLE {TABLE} ENABLE ROW LEVEL SECURITY")
     op.execute(f"ALTER TABLE {TABLE} FORCE ROW LEVEL SECURITY")
-    op.execute(f"CREATE POLICY rls_{TABLE}_tenant_isolation ON {TABLE} USING ({clause}) WITH CHECK ({clause})")
+    op.execute(
+        f"CREATE POLICY rls_{TABLE}_tenant_isolation ON {TABLE} "
+        f"USING ({clause}) WITH CHECK ({clause})"
+    )
 
 
 def downgrade() -> None:

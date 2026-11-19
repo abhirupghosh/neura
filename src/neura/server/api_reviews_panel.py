@@ -178,7 +178,9 @@ def narrative_status(
     """``pending`` while the latest run's narrate job is live, ``ready`` when a narrative is stored
     (the latest run's, else an older head's), ``failed`` when the latest run's narrate job failed
     and no narrative exists, else ``unavailable`` (narrate off for the repo, or no launcher)."""
-    mine = [j for j in jobs if j.get("kind") == "narrate" and str(j.get("run_id")) == str(latest_run_id)]
+    mine = [
+        j for j in jobs if j.get("kind") == "narrate" and str(j.get("run_id")) == str(latest_run_id)
+    ]
     if any(j.get("status") in _LIVE_JOB for j in mine):
         return "pending"
     if narrative is not None:
@@ -747,17 +749,31 @@ async def load_panel_rows(
         else []
     )
     pr_meta = await store.get_pr_meta(repo=full_name, pr_number=pr_number, tenant_id=tenant_id)
-    narrative = await _latest_narrative(store, repo=full_name, pr_number=pr_number, tenant_id=tenant_id)
-    return PanelRows(full_name, pr_number, runs, findings, events, jobs, replies, pr_meta, narrative)
+    latest = pick_latest_run(runs)
+    narrative = await _narrative_for(
+        store,
+        repo=full_name,
+        pr_number=pr_number,
+        tenant_id=tenant_id,
+        run_id=str(latest["id"]) if latest is not None else None,
+    )
+    return PanelRows(
+        full_name, pr_number, runs, findings, events, jobs, replies, pr_meta, narrative
+    )
 
 
-async def _latest_narrative(store: Any, *, repo: str, pr_number: int, tenant_id: str) -> dict[str, Any] | None:
-    """The newest narrative document of the PR (A7.1), or None; a store without narratives (or a
-    database before migration 100) reads as none, never as an error."""
+async def _narrative_for(
+    store: Any, *, repo: str, pr_number: int, tenant_id: str, run_id: str | None
+) -> dict[str, Any] | None:
+    """The latest run's narrative (A7.1), else the PR's newest narrated run's (an older head),
+    else None. A store without narratives, or a database before migration 100, reads as none."""
+    row = None
+    by_run = getattr(store, "get_narrative", None)
+    if run_id is not None and callable(by_run):
+        row = await by_run(run_id, tenant_id=tenant_id)
     reader = getattr(store, "latest_narrative", None)
-    if not callable(reader):
-        return None
-    row = await reader(repo=repo, pr_number=pr_number, tenant_id=tenant_id)
+    if row is None and callable(reader):
+        row = await reader(repo=repo, pr_number=pr_number, tenant_id=tenant_id)
     doc = (row or {}).get("doc")
     return dict(doc) if isinstance(doc, Mapping) else None
 

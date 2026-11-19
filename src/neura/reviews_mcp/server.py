@@ -327,8 +327,9 @@ def build_mcp() -> MCPServer:
             "One PR's review: PR metadata, the latest run (or the latest run at head_sha), the "
             "merge verdict with its one-line reason, every finding with severity, status, "
             "verification verdict and fix_prompt, recent review jobs, and the narrative "
-            "(the PR's newest narrative-1 document: behavior changes, risk, tour, diagram, or null; "
-            "narrative_status is ready, pending, failed or unavailable). include_threads adds each "
+            "(the PR's newest narrative-1 document: behavior changes, risk, tour, diagram, or "
+            "null; narrative_status is ready, pending, failed or unavailable). include_threads "
+            "adds each "
             "finding's thread." + _FIX_PROMPT + _UNTRUSTED
         ),
         annotations=_read_ann("Get a PR review"),

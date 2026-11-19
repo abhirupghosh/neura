@@ -22,9 +22,9 @@ from typing import Any
 
 import structlog
 
-from neura.db.models.review import NewReviewJob
+from neura.db.models.review import NARRATE_KIND, NewReviewJob
 from neura.reviews.handlers import JobResult
-from neura.reviews.runner_bridge import NARRATE_KIND, sandbox_labels
+from neura.reviews.runner_bridge import sandbox_labels
 from neura.reviews.validation import narrative_errors
 
 logger = structlog.get_logger(__name__)
@@ -78,8 +78,14 @@ async def maybe_enqueue(ctx: Any, *, run_id: str, status: str | None) -> dict[st
         if narrator_spec() is None or not await _launcher_supports_narrate(ctx.runner):
             logger.info("review.narrate.unavailable", repo=repo, pr=pr, run_id=run_id)
             return None
-        # A pending narrate job for an older run is superseded by this newer one (A7.1).
-        await ctx.jobs_repo.supersede_pending(repo, pr, NARRATE_KIND, keep_head=head, tenant_id=ctx.tenant_id)
+        key = dedupe_key(repo, pr, head, run_id)
+        # Every pending narrate job of an older run is superseded by this newer one (A7.1),
+        # same head included (a re-review). A live job for this very run is kept (enqueue then
+        # returns it), so a repeated call never supersedes the job it would queue.
+        if not await ctx.jobs_repo.has_live_key(key, tenant_id=ctx.tenant_id):
+            await ctx.jobs_repo.supersede_pending(
+                repo, pr, NARRATE_KIND, keep_head=None, tenant_id=ctx.tenant_id
+            )
         result = await ctx.jobs_repo.enqueue(
             NewReviewJob(
                 kind=NARRATE_KIND,
@@ -87,16 +93,24 @@ async def maybe_enqueue(ctx: Any, *, run_id: str, status: str | None) -> dict[st
                 pr_number=pr,
                 head_sha=head,
                 run_id=run_id,
-                dedupe_key=dedupe_key(repo, pr, head, run_id),
+                dedupe_key=key,
                 max_attempts=MAX_ATTEMPTS,
             ),
             tenant_id=ctx.tenant_id,
         )
     except Exception:
-        logger.warning("review.narrate.enqueue_failed", repo=repo, pr=pr, run_id=run_id, exc_info=True)
+        logger.warning(
+            "review.narrate.enqueue_failed", repo=repo, pr=pr, run_id=run_id, exc_info=True
+        )
         return None
     queued = getattr(result, "job", None)
-    logger.info("review.narrate.queued", repo=repo, pr=pr, run_id=run_id, created=getattr(result, "created", None))
+    logger.info(
+        "review.narrate.queued",
+        repo=repo,
+        pr=pr,
+        run_id=run_id,
+        created=getattr(result, "created", None),
+    )
     return dict(queued) if isinstance(queued, Mapping) else None
 
 
@@ -111,7 +125,13 @@ def _usage(result: Any) -> dict[str, Any] | None:
     if usage is None:
         return None
     to_dict = getattr(usage, "to_dict", None)
-    return dict(to_dict()) if callable(to_dict) else dict(usage) if isinstance(usage, Mapping) else None
+    return (
+        dict(to_dict())
+        if callable(to_dict)
+        else dict(usage)
+        if isinstance(usage, Mapping)
+        else None
+    )
 
 
 async def _review_doc(ctx: Any, run_id: str) -> dict[str, Any] | None:
@@ -128,8 +148,17 @@ async def _review_doc(ctx: Any, run_id: str) -> dict[str, Any] | None:
 
 def _findings_of_run(findings: list[Mapping[str, Any]], run_id: str) -> list[dict[str, Any]]:
     """The findings this run saw last (its final findings as ingested), without bodies."""
-    keep = ("fingerprint", "severity", "category", "taxonomy_class", "title", "path", "start_line",
-            "end_line", "status")
+    keep = (
+        "fingerprint",
+        "severity",
+        "category",
+        "taxonomy_class",
+        "title",
+        "path",
+        "start_line",
+        "end_line",
+        "status",
+    )
     return [{k: f.get(k) for k in keep} for f in findings if str(f.get("last_run_id")) == run_id]
 
 
@@ -157,7 +186,9 @@ async def handle(ctx: Any) -> JobResult:
     spec = {
         "repo": doc_repo if doc_repo.lower() == repo.lower() else repo,
         "pr_number": pr,
-        "base_sha": str(run["base_sha"]),
+        # The review document's base: a retarget rewrites the run row's base_sha, and the sticky
+        # block is shown only for a narrative of the document's own base.
+        "base_sha": str((doc or {}).get("base_sha") or run["base_sha"]),
         "head_sha": head,
         "run_id": run_id,
         "job_id": str(job["id"]),
@@ -196,13 +227,39 @@ async def handle(ctx: Any) -> JobResult:
     if not stored:
         return JobResult(status="failed", reason="narrative_not_stored", usage=usage)
     summary_id = 0
-    if ctx.posting:
+    summary_skipped = None
+    if not ctx.posting:
+        summary_skipped = "posting_disabled"
+    elif not await _is_newest_reviewed_run(ctx, repo, pr, run_id):
+        # A newer run posted while this job ran: re-rendering would put the older run's summary
+        # back on the PR. The narrative stays stored and visible in Neura.
+        summary_skipped = "newer_run"
+    else:
         try:
             summary_id = await ctx.poster.update_summary(run_id)
         except Exception:
             logger.warning("review.narrate.summary_failed", run_id=run_id, exc_info=True)
+            summary_skipped = "summary_failed"
     return JobResult(
         status="succeeded",
         usage=usage,
-        result={"narrative_status": narrative["status"], "summary_comment_id": summary_id or None},
+        result={
+            "narrative_status": narrative["status"],
+            "summary_comment_id": summary_id or None,
+            "summary_skipped": summary_skipped,
+        },
     )
+
+
+async def _is_newest_reviewed_run(ctx: Any, repo: str, pr: int, run_id: str) -> bool:
+    """Whether ``run_id`` is still the PR's newest completed or degraded run (False when unsure)."""
+    lister = getattr(ctx.review_repo, "list_runs", None)
+    if not callable(lister):
+        return False
+    try:
+        runs = await lister(repo=repo, pr_number=pr, tenant_id=ctx.tenant_id)
+    except Exception:
+        logger.warning("review.narrate.runs_unreadable", run_id=run_id, exc_info=True)
+        return False
+    newest = next((r for r in runs if r.get("status") in NARRATED_RUN_STATUSES), None)
+    return newest is not None and str(newest.get("id")) == run_id
