@@ -89,6 +89,23 @@ export function GeneratedByline({ view }: { view: Extract<NarrativeView, { kind:
   );
 }
 
+/** The Overview's narrative section when there is nothing to show. */
+export function NarrativeNotice({ kind }: { kind: "pending" | "unavailable" }) {
+  return (
+    <section aria-labelledby="review-narrative-heading" data-testid="review-narrative">
+      <h2 id="review-narrative-heading" className="text-sm">
+        What this PR changes
+      </h2>
+      <p
+        className="mt-2 rounded-lg border px-4 py-3 text-sm text-muted-foreground"
+        data-testid={kind === "pending" ? "review-narrative-pending" : "review-narrative-unavailable"}
+      >
+        {kind === "pending" ? "Summary in progress" : "Summary unavailable"}
+      </p>
+    </section>
+  );
+}
+
 export function NarrativePanels({
   panel,
   onScopeChange,
@@ -98,21 +115,7 @@ export function NarrativePanels({
   onScopeChange?: (changeId: string) => void;
 }) {
   const view = narrativeView(panel);
-  if (view.kind !== "ready") {
-    return (
-      <section aria-labelledby="review-narrative-heading" data-testid="review-narrative">
-        <h2 id="review-narrative-heading" className="text-sm">
-          What this PR changes
-        </h2>
-        <p
-          className="mt-2 rounded-lg border px-4 py-3 text-sm text-muted-foreground"
-          data-testid={view.kind === "pending" ? "review-narrative-pending" : "review-narrative-unavailable"}
-        >
-          {view.kind === "pending" ? "Summary in progress" : "Summary unavailable"}
-        </p>
-      </section>
-    );
-  }
+  if (view.kind !== "ready") return <NarrativeNotice kind={view.kind} />;
   const { narrative } = view;
   return (
     <section aria-labelledby="review-narrative-heading" className="space-y-4" data-testid="review-narrative">
@@ -300,7 +303,7 @@ export function DiagramPanel({ diagram }: { diagram: NarrativeDiagram }) {
               <span className="line-clamp-2 text-xs leading-tight font-medium" title={n.node.label}>
                 {n.node.label}
               </span>
-              <span className="text-[10px] text-muted-foreground">{KIND_LABEL[n.node.kind] ?? n.node.kind}</span>
+              <span className="text-[10px] text-muted-foreground">{Object.hasOwn(KIND_LABEL, n.node.kind) ? KIND_LABEL[n.node.kind] : n.node.kind}</span>
               {n.node.chips?.length ? (
                 <ul className="mt-1 space-y-0.5">
                   {n.node.chips.map((chip, i) => (

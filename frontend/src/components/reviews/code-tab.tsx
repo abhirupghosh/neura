@@ -3,9 +3,10 @@
 /**
  * Code: the existing diff viewer in review mode (findings inline under their
  * lines, finding badges in the tree, file filter, file N of M, Reviewed marks).
- * A narrative behavior change can scope it to that change's files.
+ * A narrative behavior change can scope it to that change's files; a scope
+ * whose narrative was replaced is cleared with a note.
  */
-import { useCallback, useMemo } from "react";
+import { useCallback, useMemo, useState } from "react";
 import dynamic from "next/dynamic";
 
 import type { ReviewPanelResponse } from "@/lib/api/reviews";
@@ -52,7 +53,8 @@ export function CodeTab({
   prNumber,
   panel,
   focusFindingId,
-  scope = null,
+  scope: requestedScope = null,
+  scopeCleared = false,
   onClearScope,
 }: {
   owner: string;
@@ -62,6 +64,8 @@ export function CodeTab({
   focusFindingId: string | null;
   /** Show only one behavior change's files (from the narrative). */
   scope?: ChangeScope | null;
+  /** The URL asked for a scope of a narrative that has since been replaced. */
+  scopeCleared?: boolean;
   onClearScope?: () => void;
 }) {
   const pr = useMemo(() => ({ repo: panel.repo, number: prNumber }), [panel.repo, prNumber]);
@@ -104,6 +108,18 @@ export function CodeTab({
     [byId, pr]
   );
   const focused = focusFindingId ? byId.get(focusFindingId) : undefined;
+  // The focused finding must stay visible, so a scope without its file is dropped.
+  const scope = requestedScope && focused && !requestedScope.paths.includes(focused.path) ? null : requestedScope;
+  const [counted, setCounted] = useState<{ paths: readonly string[]; present: number } | null>(null);
+  const scopePaths = scope?.paths ?? null;
+  const onScopeCount = useCallback(
+    (present: number) => {
+      if (scopePaths) setCounted({ paths: scopePaths, present });
+    },
+    [scopePaths]
+  );
+  // Null until the loaded diff reports; a count for another scope is ignored.
+  const present = counted && counted.paths === scopePaths ? counted.present : null;
   const focus = useMemo(
     () => (focused ? { path: focused.path, findingId: focused.id } : null),
     [focused]
@@ -125,9 +141,22 @@ export function CodeTab({
       expectedHeadSha: prHead,
       focus,
       anchorFindings: !stale,
-      scopePaths: scope?.paths ?? null,
+      scopePaths,
+      onScopeCount,
     }),
-    [findings, renderFinding, hiddenThreadRootIds, panel.repo, prNumber, prHead, runHead, focus, stale, scope]
+    [
+      findings,
+      renderFinding,
+      hiddenThreadRootIds,
+      panel.repo,
+      prNumber,
+      prHead,
+      runHead,
+      focus,
+      stale,
+      scopePaths,
+      onScopeCount,
+    ]
   );
 
   return (
@@ -142,19 +171,35 @@ export function CodeTab({
         </p>
       ) : null}
       {scope ? (
+        <div className="rounded-md border px-3 py-2 text-sm" data-testid="review-code-scope">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-muted-foreground" data-testid="review-code-scope-count">
+              {present == null ? "Files" : `${present} ${present === 1 ? "file" : "files"}`} for
+            </span>
+            <span className="min-w-0 flex-1 truncate font-medium" title={scope.headline}>
+              {scope.headline}
+            </span>
+            {onClearScope ? (
+              <Button variant="ghost" size="xs" onClick={onClearScope} data-testid="review-code-scope-clear">
+                Show all files
+              </Button>
+            ) : null}
+          </div>
+          {present === 0 ? (
+            <p className="mt-1 text-muted-foreground" data-testid="review-code-scope-empty">
+              None of this change&apos;s files are in the current diff.
+            </p>
+          ) : null}
+        </div>
+      ) : scopeCleared ? (
         <div
-          className="flex flex-wrap items-center gap-2 rounded-md border px-3 py-2 text-sm"
-          data-testid="review-code-scope"
+          className="flex flex-wrap items-center gap-2 rounded-md border px-3 py-2 text-sm text-muted-foreground"
+          data-testid="review-code-scope-cleared"
         >
-          <span className="text-muted-foreground">
-            {scope.paths.length} {scope.paths.length === 1 ? "file" : "files"} for
-          </span>
-          <span className="min-w-0 flex-1 truncate font-medium" title={scope.headline}>
-            {scope.headline}
-          </span>
+          <span className="min-w-0 flex-1">Summary updated; file scope cleared.</span>
           {onClearScope ? (
-            <Button variant="ghost" size="xs" onClick={onClearScope} data-testid="review-code-scope-clear">
-              Show all files
+            <Button variant="ghost" size="xs" onClick={onClearScope} data-testid="review-code-scope-dismiss">
+              Dismiss
             </Button>
           ) : null}
         </div>

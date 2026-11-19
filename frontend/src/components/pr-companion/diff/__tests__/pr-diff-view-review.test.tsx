@@ -314,4 +314,39 @@ describe("PrDiffView review mode", () => {
       globalThis.IntersectionObserver = original;
     }
   });
+
+  it("scopes the files to scopePaths, together with the filter box, and reports the present count", async () => {
+    const counts: number[] = [];
+    await render(review({ scopePaths: ["b/two.py", "gone/three.py"], onScopeCount: (n) => counts.push(n) }));
+    expect(q('[data-testid="file-a/one.py"]')).toBeNull();
+    expect(q('[data-testid="file-b/two.py"]')).not.toBeNull();
+    expect(q('[data-testid="pr-diff-file-stepper"]')?.textContent).toContain("of 1");
+    expect(counts.at(-1)).toBe(1);
+
+    const input = q('[data-testid="pr-diff-file-filter"]') as HTMLInputElement;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    act(() => {
+      setter.call(input, "one");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    // The filter narrows inside the scope; it never brings back a file outside it.
+    expect(q('[data-testid="file-a/one.py"]')).toBeNull();
+    expect(q('[data-testid="file-b/two.py"]')).toBeNull();
+  });
+
+  it("reports zero when no scoped file is in the diff", async () => {
+    const counts: number[] = [];
+    await render(review({ scopePaths: ["gone/three.py"], onScopeCount: (n) => counts.push(n) }));
+    expect(counts.at(-1)).toBe(0);
+    expect(q('[data-testid="file-a/one.py"]')).toBeNull();
+  });
+
+  it("shows every file when scopePaths is null", async () => {
+    const counts: number[] = [];
+    await render(review({ scopePaths: null, onScopeCount: (n) => counts.push(n) }));
+    expect(q('[data-testid="file-a/one.py"]')).not.toBeNull();
+    expect(q('[data-testid="file-b/two.py"]')).not.toBeNull();
+    expect(q('[data-testid="pr-diff-file-stepper"]')?.textContent).toContain("File 1 of 2");
+    expect(counts).toEqual([]);
+  });
 });

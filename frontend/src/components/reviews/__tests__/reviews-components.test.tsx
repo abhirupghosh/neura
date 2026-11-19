@@ -16,9 +16,10 @@ import { deriveVerdict, verdictInputFromPanel } from "@/lib/reviews/verdict";
 import { FilterBar, draftText } from "../filter-bar";
 import { InlineFindingCard, namedCommit } from "../finding-report";
 import { OverviewTab } from "../overview-tab";
-import { commentIdFromUrl, diffFindings } from "../code-tab";
+import { CodeTab, commentIdFromUrl, diffFindings } from "../code-tab";
 import { queueEntries } from "../review-queue";
 import { DiagramPanel } from "../narrative-panels";
+import { NarrativeBoundary } from "../narrative-boundary";
 import { TourTab } from "../tour-tab";
 import { visibleTabs } from "../review-pr-view";
 
@@ -28,6 +29,9 @@ vi.mock("streamdown", () => ({
 vi.mock("@streamdown/code", () => ({ code: {} }));
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 vi.mock("next/dynamic", () => ({ default: () => () => null }));
+vi.mock("@/components/pr-companion/stack/pr-stack-context", () => ({
+  PRStackProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+}));
 vi.mock("next/navigation", () => ({
   useParams: () => ({}),
   usePathname: () => "/",
@@ -514,5 +518,124 @@ describe("PR narrative", () => {
     expect(q("review-diagram-edge-launcher-bundle")).not.toBeNull();
     const labels = [...container.querySelectorAll('[data-testid="review-diagram-edge-label"]')].map((e) => e.textContent);
     expect(labels).toEqual(["borrowed objects", "wire payload"]);
+  });
+
+  it.each([
+    ["a behavior change without files", (n: ReviewNarrative) => {
+      n.behavior_changes = [{ ...n.behavior_changes[0], files: undefined as never }];
+    }],
+    ["a null tour step", (n: ReviewNarrative) => {
+      n.tour = [null as never, ...n.tour];
+    }],
+    ["a non-string rationale", (n: ReviewNarrative) => {
+      n.risk = { level: "high", rationale: [{ x: 1 } as never, 7 as never] };
+    }],
+    ["a malformed diagram node", (n: ReviewNarrative) => {
+      n.diagram = { nodes: [{ id: "a", label: { x: 1 } as never, kind: "ui", focus: true, chips: [] }], edges: [] };
+    }],
+    ["null behavior changes", (n: ReviewNarrative) => {
+      n.behavior_changes = null as never;
+    }],
+  ] as const)("keeps the verdict and findings with %s", (_name, mutate) => {
+    const n = narrative();
+    mutate(n);
+    const p = panel([finding()], { narrative: n, narrative_status: "ready" });
+    render(p);
+    expect(q("review-merge-status-card")).not.toBeNull();
+    expect(q("review-issue-f1")).not.toBeNull();
+    expect(q("review-narrative")).not.toBeNull();
+    expect(() => visibleTabs(p)).not.toThrow();
+  });
+
+  it("drops a malformed diagram but keeps the rest of the narrative", () => {
+    const n = narrative();
+    n.diagram = { nodes: [{ id: "a", label: "A", kind: "ui", focus: "yes" as never, chips: [] }], edges: [] };
+    n.tour = [null as never, ...n.tour];
+    render(panel([finding()], { narrative: n, narrative_status: "ready" }));
+    expect(q("review-narrative-risk")).not.toBeNull();
+    expect(q("review-narrative-diagram")).toBeNull();
+    expect(visibleTabs({ narrative: n }).map((t) => t.value)).toContain("tour");
+  });
+
+  it("falls back to Summary unavailable when reading the narrative throws", () => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const hostile = {
+        get head_sha(): string {
+          throw new Error("boom");
+        },
+      };
+      const p = panel([finding()], { narrative: hostile as never, narrative_status: "ready" });
+      render(p);
+      expect(q("review-narrative-unavailable")?.textContent).toBe("Summary unavailable");
+      expect(q("review-merge-status-card")).not.toBeNull();
+      expect(q("review-issue-f1")).not.toBeNull();
+      expect(visibleTabs(p).map((t) => t.value)).toEqual(["overview", "code", "pr"]);
+
+      const Boom = () => {
+        throw new Error("render failed");
+      };
+      act(() =>
+        root.render(
+          <div>
+            <p data-testid="outside">verdict</p>
+            <NarrativeBoundary resetKey={1}>
+              <Boom />
+            </NarrativeBoundary>
+          </div>
+        )
+      );
+      expect(q("outside")?.textContent).toBe("verdict");
+      expect(q("review-narrative-unavailable")).not.toBeNull();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it.each([
+    ["pending", "Summary in progress"],
+    ["failed", "Summary unavailable"],
+    ["unavailable", "Summary unavailable"],
+  ] as const)("shows the Tour tab's %s state", (status, text) => {
+    act(() => root.render(<TourTab panel={panel([], { narrative: null, narrative_status: status })} />));
+    expect(q("review-tour-empty")?.textContent).toBe(text);
+    expect(q("review-tour")).toBeNull();
+  });
+});
+
+describe("CodeTab scope", () => {
+  const scope = { id: "bc-1", headline: "Large histories no longer fail", paths: ["a.py", "a_test.py"] };
+  const renderCode = (over: Partial<React.ComponentProps<typeof CodeTab>> = {}) =>
+    act(() =>
+      root.render(
+        <CodeTab owner="o" repo="r" prNumber={7} panel={panel([finding()])} focusFindingId={null} {...over} />
+      )
+    );
+
+  it("shows the scoped change and clears it", () => {
+    const onClear = vi.fn();
+    renderCode({ scope, onClearScope: onClear });
+    expect(q("review-code-scope")?.textContent).toContain("Large histories no longer fail");
+    // The count waits for the loaded diff (stubbed out here).
+    expect(q("review-code-scope-count")?.textContent).toBe("Files for");
+    expect(q("review-code-scope-empty")).toBeNull();
+    act(() => (q("review-code-scope-clear") as HTMLButtonElement).click());
+    expect(onClear).toHaveBeenCalledTimes(1);
+  });
+
+  it("notes a scope cleared because the summary changed", () => {
+    const onClear = vi.fn();
+    renderCode({ scope: null, scopeCleared: true, onClearScope: onClear });
+    expect(q("review-code-scope")).toBeNull();
+    expect(q("review-code-scope-cleared")?.textContent).toContain("Summary updated; file scope cleared.");
+    act(() => (q("review-code-scope-dismiss") as HTMLButtonElement).click());
+    expect(onClear).toHaveBeenCalledTimes(1);
+  });
+
+  it("drops a scope that would hide the focused finding", () => {
+    renderCode({ scope, focusFindingId: "f1" });
+    expect(q("review-code-scope")).toBeNull();
+    renderCode({ scope: { ...scope, paths: ["apps/api/imap/client.py"] }, focusFindingId: "f1" });
+    expect(q("review-code-scope")).not.toBeNull();
   });
 });

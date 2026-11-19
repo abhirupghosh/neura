@@ -19,22 +19,121 @@ export function sha12(sha: string | null | undefined): string {
   return sha ? sha.slice(0, 12) : "";
 }
 
+const isStr = (v: unknown): v is string => typeof v === "string";
+const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+const strs = (v: unknown): string[] => (Array.isArray(v) ? v.filter(isStr) : []);
+const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? v : 0);
+
+function cleanChange(v: unknown): NarrativeBehaviorChange | null {
+  if (!isObj(v) || !isStr(v.id) || !isStr(v.headline) || !v.headline) return null;
+  if (!isStr(v.previous) || !isStr(v.updated) || !isStr(v.risk)) return null;
+  const files = strs(v.files);
+  if (files.length === 0) return null;
+  return {
+    id: v.id,
+    headline: v.headline,
+    previous: v.previous,
+    updated: v.updated,
+    risk: v.risk as NarrativeBehaviorChange["risk"],
+    files,
+    test_files: Array.isArray(v.test_files) ? strs(v.test_files) : null,
+  };
+}
+
+function cleanStep(v: unknown): ReviewNarrative["tour"][number] | null {
+  if (!isObj(v) || !isStr(v.behavior_change_id)) return null;
+  const claims = strs(v.claims);
+  return claims.length > 0 ? { behavior_change_id: v.behavior_change_id, claims, files: strs(v.files) } : null;
+}
+
+const isOptStr = (v: unknown) => v === undefined || v === null || isStr(v);
+
+/** The diagram, or null unless every node and edge is well formed. */
+function cleanDiagram(v: unknown): NarrativeDiagram | null {
+  if (!isObj(v) || !Array.isArray(v.nodes) || !Array.isArray(v.edges) || v.nodes.length === 0) return null;
+  const nodes: NarrativeDiagramNode[] = [];
+  for (const n of v.nodes) {
+    if (!isObj(n) || !isStr(n.id) || !isStr(n.label) || !isStr(n.kind) || typeof n.focus !== "boolean") return null;
+    if (!Array.isArray(n.chips) || !n.chips.every(isStr) || !isOptStr(n.parent)) return null;
+    nodes.push({ id: n.id, label: n.label, kind: n.kind, focus: n.focus, chips: [...n.chips], parent: (n.parent as string | null) ?? null });
+  }
+  const edges: NarrativeDiagramEdge[] = [];
+  for (const e of v.edges) {
+    if (!isObj(e) || !isStr(e.from) || !isStr(e.to) || !isOptStr(e.label)) return null;
+    edges.push({ from: e.from, to: e.to, label: (e.label as string | null) ?? null });
+  }
+  return { nodes, edges };
+}
+
+function buildNarrative(value: unknown): ReviewNarrative | null {
+  if (!isObj(value) || !isStr(value.head_sha) || !isObj(value.generator) || !isObj(value.risk)) return null;
+  const changes = Array.isArray(value.behavior_changes)
+    ? value.behavior_changes.map(cleanChange).filter((c): c is NarrativeBehaviorChange => c !== null)
+    : [];
+  const rationale = strs(value.risk.rationale);
+  if (changes.length === 0 || rationale.length === 0 || !isStr(value.risk.level)) return null;
+  const g = value.generator;
+  const input = isObj(value.input) ? value.input : {};
+  const tour = Array.isArray(value.tour)
+    ? value.tour.map(cleanStep).filter((t): t is ReviewNarrative["tour"][number] => t !== null)
+    : [];
+  return {
+    schema_version: isStr(value.schema_version) ? value.schema_version : "narrative-1",
+    run_id: isStr(value.run_id) ? value.run_id : "",
+    head_sha: value.head_sha,
+    generator: {
+      agent: isStr(g.agent) ? g.agent : "",
+      model: isStr(g.model) && g.model ? g.model : "unknown model",
+      effort: isStr(g.effort) ? g.effort : "",
+      prompt_version: isStr(g.prompt_version) ? g.prompt_version : "",
+    },
+    status: value.status === "partial" ? "partial" : "completed",
+    input: {
+      files_total: num(input.files_total),
+      files_in_input: num(input.files_in_input),
+      changed_lines_total: num(input.changed_lines_total),
+      changed_lines_in_input: num(input.changed_lines_in_input),
+      truncated: input.truncated === true,
+      finding_fingerprints: strs(input.finding_fingerprints),
+    },
+    validation_notes: Array.isArray(value.validation_notes) ? strs(value.validation_notes) : null,
+    behavior_changes: changes,
+    risk: { level: value.risk.level as ReviewNarrative["risk"]["level"], rationale },
+    tour,
+    diagram: cleanDiagram(value.diagram),
+  };
+}
+
+const cleaned = new WeakMap<object, ReviewNarrative | null>();
+
 /**
- * Minimal shape check: a document missing the fields the panels read is
- * treated as absent rather than crashing the Overview.
+ * The narrative with every field the panels read checked: malformed items are
+ * dropped, a malformed diagram becomes null, and a document left without a
+ * behavior change or a risk rationale is unusable (null). Never throws.
+ * Cached per input object so the result is stable across renders.
  */
-export function isUsableNarrative(value: unknown): value is ReviewNarrative {
-  if (!value || typeof value !== "object") return false;
-  const n = value as Partial<ReviewNarrative>;
-  return (
-    typeof n.head_sha === "string" &&
-    !!n.generator &&
-    typeof n.generator === "object" &&
-    Array.isArray(n.behavior_changes) &&
-    n.behavior_changes.length > 0 &&
-    !!n.risk &&
-    Array.isArray(n.risk.rationale)
-  );
+export function sanitizeNarrative(value: unknown): ReviewNarrative | null {
+  if (!value || typeof value !== "object") return null;
+  if (cleaned.has(value)) return cleaned.get(value) ?? null;
+  let out: ReviewNarrative | null;
+  try {
+    out = buildNarrative(value);
+  } catch {
+    // A document that throws while being read (a hostile getter, a proxy) is unusable.
+    out = null;
+  }
+  cleaned.set(value, out);
+  if (out) cleaned.set(out, out);
+  return out;
+}
+
+export function isUsableNarrative(value: unknown): boolean {
+  return sanitizeNarrative(value) !== null;
+}
+
+/** Identity of a narrative document, carried with a Code tab scope (`?nrun=`). */
+export function narrativeKey(narrative: ReviewNarrative): string {
+  return narrative.run_id || narrative.head_sha;
 }
 
 export type NarrativeView =
@@ -59,10 +158,10 @@ export function narrativeView(
   panel: Pick<ReviewPanelResponse, "narrative" | "narrative_status" | "run">
 ): NarrativeView {
   const status = panel.narrative_status ?? "unavailable";
-  const narrative = panel.narrative;
-  if (isUsableNarrative(narrative)) {
+  const narrative = sanitizeNarrative(panel.narrative);
+  if (narrative) {
     const runHead = panel.run?.head_sha ?? null;
-    const older = !!runHead && runHead.toLowerCase() !== narrative.head_sha.toLowerCase();
+    const older = isStr(runHead) && runHead.toLowerCase() !== narrative.head_sha.toLowerCase();
     return {
       kind: "ready",
       narrative,
@@ -86,19 +185,25 @@ export interface TourStepView {
 }
 
 /** The Tour's ordered steps, each joined with its behavior change. */
-export function tourSteps(narrative: ReviewNarrative | null | undefined): TourStepView[] {
-  if (!narrative || !Array.isArray(narrative.tour)) return [];
+export function tourSteps(value: unknown): TourStepView[] {
+  const narrative = sanitizeNarrative(value);
+  if (!narrative) return [];
   const byId = new Map(narrative.behavior_changes.map((c) => [c.id, c]));
   return narrative.tour.map((step, index) => ({
     index,
     change: byId.get(step.behavior_change_id) ?? null,
-    claims: step.claims ?? [],
-    files: step.files ?? [],
+    claims: step.claims,
+    files: step.files,
   }));
 }
 
+/** Never throws: a narrative that cannot be read has no tour. */
 export function hasTour(panel: Pick<ReviewPanelResponse, "narrative">): boolean {
-  return isUsableNarrative(panel.narrative) && tourSteps(panel.narrative).length > 0;
+  try {
+    return tourSteps(panel.narrative).length > 0;
+  } catch {
+    return false;
+  }
 }
 
 export interface ChangeScope {
@@ -108,15 +213,30 @@ export interface ChangeScope {
 }
 
 /** The Code tab scope for one behavior change: its files then its test files. */
-export function changeScope(
-  narrative: ReviewNarrative | null | undefined,
-  changeId: string | null
-): ChangeScope | null {
-  if (!changeId || !isUsableNarrative(narrative)) return null;
+export function changeScope(value: unknown, changeId: string | null): ChangeScope | null {
+  const narrative = sanitizeNarrative(value);
+  if (!changeId || !narrative) return null;
   const change = narrative.behavior_changes.find((c) => c.id === changeId);
   if (!change) return null;
-  const paths = [...new Set([...(change.files ?? []), ...(change.test_files ?? [])])];
+  const paths = [...new Set([...change.files, ...(change.test_files ?? [])])];
   return { id: change.id, headline: change.headline, paths };
+}
+
+/**
+ * The scope a `?change=&nrun=` URL asks for. Behavior change ids are
+ * positional, so a scope made for another narrative (it was replaced while
+ * the panel polled) is cleared rather than re-bound to a different change.
+ */
+export function resolveScope(
+  value: unknown,
+  changeId: string | null,
+  nrun: string | null
+): { scope: ChangeScope | null; cleared: boolean } {
+  if (!changeId) return { scope: null, cleared: false };
+  const narrative = sanitizeNarrative(value);
+  if (!narrative || nrun !== narrativeKey(narrative)) return { scope: null, cleared: true };
+  const scope = changeScope(narrative, changeId);
+  return scope ? { scope, cleared: false } : { scope: null, cleared: true };
 }
 
 // ---------------------------------------------------------------------------

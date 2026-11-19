@@ -20,6 +20,7 @@ import { isUnresolved, severityRank, type Verdict } from "@/lib/reviews/verdict"
 import { CopyFixButton } from "./copy-fix-button";
 import { FindingReport } from "./finding-report";
 import { ReviewMarkdown } from "./markdown";
+import { NarrativeBoundary } from "./narrative-boundary";
 import { NarrativePanels } from "./narrative-panels";
 import { SecurityShield, SeverityChip, VerdictIcon, verdictTextClass } from "./review-glyphs";
 
@@ -61,7 +62,9 @@ export function OverviewTab({
         pr={pr}
         onViewInDiff={onViewInDiff}
       />
-      <NarrativePanels panel={panel} onScopeChange={onScopeChange} />
+      <NarrativeBoundary resetKey={panel.narrative}>
+        <NarrativePanels panel={panel} onScopeChange={onScopeChange} />
+      </NarrativeBoundary>
       {panel.run?.summary_md ? (
         <section aria-labelledby="review-summary-heading">
           <h2 id="review-summary-heading" className="text-sm">

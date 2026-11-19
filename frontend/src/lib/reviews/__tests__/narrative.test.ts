@@ -2,7 +2,16 @@ import { describe, expect, it } from "vitest";
 
 import type { NarrativeDiagram, ReviewNarrative } from "@/lib/api/reviews";
 import example from "../__fixtures__/narrative-example.json";
-import { changeScope, hasTour, layoutDiagram, narrativeView, tourSteps } from "../narrative";
+import {
+  changeScope,
+  hasTour,
+  layoutDiagram,
+  narrativeKey,
+  narrativeView,
+  resolveScope,
+  sanitizeNarrative,
+  tourSteps,
+} from "../narrative";
 
 const doc = () => JSON.parse(JSON.stringify(example)) as ReviewNarrative;
 const run = (head: string) => ({ head_sha: head }) as never;
@@ -91,5 +100,51 @@ describe("layoutDiagram", () => {
     expect(one.groups).toHaveLength(0);
     expect(one.nodes.map((n) => n.node.id).sort()).toEqual(["a", "b", "c"]);
     expect(one.edges).toHaveLength(2);
+  });
+});
+
+describe("sanitizeNarrative", () => {
+  it("keeps a valid document and returns the same object on every call", () => {
+    const n = doc();
+    const a = sanitizeNarrative(n);
+    expect(a?.behavior_changes).toHaveLength(3);
+    expect(a?.diagram?.nodes).toHaveLength(6);
+    expect(sanitizeNarrative(n)).toBe(a);
+    expect(sanitizeNarrative(a)).toBe(a);
+  });
+
+  it("drops bad items, nulls a bad diagram and rejects what cannot be shown", () => {
+    const n = doc() as unknown as Record<string, unknown> & ReviewNarrative;
+    n.behavior_changes = [n.behavior_changes[0], { id: "bc-9", headline: 3 } as never, null as never];
+    n.tour = [null as never, { behavior_change_id: "bc-1", claims: [] } as never, n.tour[0]];
+    n.diagram = { nodes: [{ id: "a", label: "A", kind: "ui", focus: true, chips: [1 as never] }], edges: [] };
+    const out = sanitizeNarrative(n)!;
+    expect(out.behavior_changes.map((c) => c.id)).toEqual(["bc-1"]);
+    expect(out.tour).toHaveLength(1);
+    expect(out.diagram).toBeNull();
+
+    expect(sanitizeNarrative({ ...doc(), risk: { level: "high", rationale: [1, 2] } })).toBeNull();
+    expect(sanitizeNarrative({ ...doc(), behavior_changes: [{ ...doc().behavior_changes[0], files: [] }] })).toBeNull();
+    const throwing = Object.defineProperty({}, "head_sha", {
+      get() {
+        throw new Error("boom");
+      },
+    });
+    expect(sanitizeNarrative(throwing)).toBeNull();
+  });
+});
+
+describe("resolveScope", () => {
+  it("binds a scope only to the narrative it was made for", () => {
+    const n = doc();
+    const key = narrativeKey(n);
+    expect(key).toBe("sr-example-27");
+    expect(resolveScope(n, null, null)).toEqual({ scope: null, cleared: false });
+    expect(resolveScope(n, "bc-2", key).scope?.paths).toEqual(["src/neura_review/runner/bundle.py"]);
+    // The narrative was replaced while polling: bc-2 now means something else.
+    expect(resolveScope({ ...doc(), run_id: "sr-example-28" }, "bc-2", key)).toEqual({ scope: null, cleared: true });
+    expect(resolveScope(n, "bc-2", null).cleared).toBe(true);
+    expect(resolveScope(n, "bc-9", key).cleared).toBe(true);
+    expect(resolveScope(null, "bc-1", key).cleared).toBe(true);
   });
 });
