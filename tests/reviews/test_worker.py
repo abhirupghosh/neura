@@ -515,3 +515,62 @@ async def test_incremental_rollover_carries_findings_threads_and_recent_events(
         value in brief
         for value in ["disputed", "late fee", "author thread context", "intentional guard"]
     )
+
+
+@pytest.mark.asyncio
+async def test_command_after_a_failed_run_reviews_the_head(monkeypatch) -> None:
+    """`@platform review` on a head whose run failed reaches `_handle_review` and runs."""
+    monkeypatch.delenv("REVIEW_POSTING", raising=False)
+    from neura.reviews.events_router import EventsRouter
+
+    worker, jobs, _, reviews, runner, _ = await _setup()
+    jobs.jobs.clear()
+    jobs.runs["run-1"].update(status="failed", status_reason="auth_failed")
+
+    class _Queue:
+        async def enqueue_queued_run(self, queued, *, rerun=False, tenant_id=""):
+            assert rerun
+            jobs.runs["run-2"] = {
+                **jobs.runs["run-1"],
+                "id": "run-2",
+                "status": "queued",
+                "status_reason": None,
+                "trigger": queued.trigger,
+            }
+            return SimpleNamespace(run=jobs.runs["run-2"], created=True, reason=None)
+
+    async def fetch_pr(repo, n):
+        return {
+            "number": 1,
+            "user": {"login": "alice"},
+            "head": {"sha": HEAD, "repo": {"full_name": REPO}},
+            "base": {"sha": BASE},
+            "updated_at": "2026-11-18T18:24:00Z",
+        }
+
+    router = EventsRouter(
+        jobs_repo=jobs,
+        sessions_repo=FakeSessionsRepo(),
+        parse_command=lambda body: SimpleNamespace(
+            verb="review", mode="full", fingerprint=None, reason=None, line=1, raw=body
+        ),
+        fetch_pr=fetch_pr,
+        review_repo=_Queue(),
+    )
+    payload = {
+        "action": "created",
+        "repository": {"full_name": REPO},
+        "issue": {"number": 1, "pull_request": {"url": "x"}, "user": {"login": "alice"}},
+        "comment": {
+            "id": 11,
+            "body": "@platform review full",
+            "author_association": "MEMBER",
+            "user": {"login": "bob", "type": "User"},
+        },
+    }
+    out = await router.route("issue_comment", payload, frozenset({REPO}), delivery_id="d1")
+    review = next(j for j in out.jobs if j["kind"] == "review")
+    assert review["run_id"] == "run-2" and jobs.jobs[0]["id"] == review["id"]
+    result = await worker.poll_once()
+    assert result.status == "succeeded", result
+    assert runner.prepared and reviews.ingested

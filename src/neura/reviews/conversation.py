@@ -33,10 +33,12 @@ from typing import Any
 
 import structlog
 
+from neura.reviews.limits import SANDBOX_FREE_VERBS, rate_caps
+
 log = structlog.get_logger(__name__)
 
 KINDS = frozenset({"command", "thread_reply", "mention", "review_submitted"})
-STATIC_VERBS = frozenset({"help", "review", "rest", "waive"})
+STATIC_VERBS = SANDBOX_FREE_VERBS  # answered with fixed text, no sandbox
 AGENT_VERBS = frozenset({"explain", "dismiss", "wrong", "defer"})
 PER_PR_DAY_REPLIES = 40
 REPLY_TIME_S = 300
@@ -175,6 +177,49 @@ def stance_of(body: str) -> str | None:
     return str(getattr(c.cls, "value", c.cls))
 
 
+def _review_reply(note: Mapping[str, Any], head: str) -> str:
+    """The answer to ``@platform review`` from what the router recorded on the inbox row."""
+    outcome = note.get("review_command")
+    if outcome == "already_queued":
+        return (
+            f"**neura-review** A review of `{head}` is already queued or running; "
+            "this command did not start another."
+        )
+    if outcome == "budget_pr_day":
+        return (
+            f"**neura-review** Did not queue a review of `{head}`: this PR reached its limit "
+            f"of {rate_caps().per_pr_day_reviews} reviews a day. Ask again later."
+        )
+    if outcome == "budget_repo_hour":
+        return (
+            f"**neura-review** Did not queue a review of `{head}`: this repository reached its "
+            f"limit of {rate_caps().per_repo_hour_sandboxes} agent sandboxes an hour. "
+            "Ask again later."
+        )
+    if outcome == "stale_head":
+        return (
+            f"**neura-review** Did not queue a review of `{head}`: a newer head of this PR is "
+            "already recorded. Ask again if the PR's head is still this commit."
+        )
+    if outcome == "not_allowed":
+        return (
+            "**neura-review** Only repository owners, members and collaborators can start "
+            "a review; this command did not queue one."
+        )
+    if outcome == "pr_unreadable":
+        return (
+            f"**neura-review** Could not read this PR from GitHub, so no review of `{head}` "
+            "was queued. Try again in a moment."
+        )
+    if outcome == "no_head":
+        return "**neura-review** Could not find this PR's head commit, so no review was queued."
+    if outcome is None:
+        return f"**neura-review** Queued a review of `{head}`."  # a row from before notes
+    mode = "incremental" if note.get("review_mode") == "incremental" else "full"
+    article = "an" if mode == "incremental" else "a"
+    return f"**neura-review** Queued {article} {mode} review of `{head}`."
+
+
 def asked_for_fix(body: str, stance: str | None) -> bool:
     return bool(_FIX_ASK.search(body or "")) or (stance or "").replace("-", "_") in {
         "fix_request",
@@ -182,15 +227,17 @@ def asked_for_fix(body: str, stance: str | None) -> bool:
     }
 
 
-def static_reply(verb: str, command: Mapping[str, Any], head_sha: str) -> str:
+def static_reply(
+    verb: str,
+    command: Mapping[str, Any],
+    head_sha: str,
+    note: Mapping[str, Any] | None = None,
+) -> str:
+    """The fixed answer to a command; ``note`` is the inbox payload the router annotated."""
     if verb == "help":
         return HELP_TEXT
     if verb == "review":
-        mode = command.get("mode") or "incremental"
-        return (
-            f"**neura-review** Queued a {mode} review of `{head_sha[:12]}`. "
-            "One review runs per head."
-        )
+        return _review_reply(note or {}, head_sha[:12])
     if verb == "rest":
         return "**neura-review** Queued the files the last review did not reach."
     return (
@@ -358,7 +405,12 @@ async def handle(ctx: Any) -> Any:  # ctx: neura.reviews.handlers.JobContext
                     "tool": "reply",
                     "args": {
                         "thread": "current",
-                        "body_md": static_reply(verb, command or {}, head),
+                        "body_md": static_reply(
+                            verb,
+                            command or {},
+                            head,
+                            inbox.get("payload") or {},
+                        ),
                     },
                 }
             ],

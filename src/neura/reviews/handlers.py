@@ -16,7 +16,7 @@ import asyncio
 import importlib
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timedelta
+from datetime import datetime
 from functools import partial
 from pathlib import Path
 from typing import Any, Protocol
@@ -31,7 +31,7 @@ from neura.reviews.limits import (
     over_budget,
     posting_allowed,
     primary_context_tokens,
-    rate_caps,
+    review_cap_hit,
     run_count,
     scaled_for_runs,
 )
@@ -203,22 +203,15 @@ async def _handle_review(ctx: JobContext) -> JobResult:
         await _fail_run(ctx, "superseded", "already_reviewed")
         return JobResult("skipped", "already_reviewed")
 
-    caps, rates = caps_for("review"), rate_caps()
-    reviews_today = await ctx.jobs_repo.count_jobs_since(
-        ctx.now - timedelta(days=1),
-        kind="review",
-        repo=job["repo"],
-        pr_number=job["pr_number"],
+    caps = caps_for("review")
+    if await review_cap_hit(
+        ctx.jobs_repo,
+        job["repo"],
+        job["pr_number"],
+        ctx.now,
         exclude_job=job["id"],
         tenant_id=ctx.tenant_id,
-    )
-    sandboxes_hour = await ctx.jobs_repo.count_jobs_since(
-        ctx.now - timedelta(hours=1),
-        repo=job["repo"],
-        exclude_job=job["id"],
-        tenant_id=ctx.tenant_id,
-    )
-    if reviews_today >= rates.per_pr_day_reviews or sandboxes_hour >= rates.per_repo_hour_sandboxes:
+    ):
         await _fail_run(ctx, "skipped_budget", "budget")
         return JobResult("failed", "budget")
     if ctx.installation_id is None:
