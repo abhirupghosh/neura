@@ -282,18 +282,27 @@ export function PrDiffView({ owner, repo, prNumber, review }: PrDiffViewProps) {
     };
   }, []);
 
+  // One stable callback per file: a new callback each render would make React
+  // detach and reattach every node, and each observe() fires an observer
+  // notification that re-renders this view again.
+  const refCallbacks = useRef<Map<string, (node: HTMLElement | null) => void>>(new Map());
   const registerRef = useCallback((fileId: string) => {
-    return (node: HTMLElement | null) => {
-      const refs = fileRefMap(fileRefs);
-      const previous = refs.get(fileId);
-      if (previous && previous !== node) observerRef.current?.unobserve(previous);
-      if (node) {
-        refs.set(fileId, node);
-        observerRef.current?.observe(node);
-      } else {
-        refs.delete(fileId);
-      }
-    };
+    let callback = refCallbacks.current.get(fileId);
+    if (!callback) {
+      callback = (node: HTMLElement | null) => {
+        const refs = fileRefMap(fileRefs);
+        const previous = refs.get(fileId);
+        if (previous && previous !== node) observerRef.current?.unobserve(previous);
+        if (node) {
+          refs.set(fileId, node);
+          if (node !== previous) observerRef.current?.observe(node);
+        } else {
+          refs.delete(fileId);
+        }
+      };
+      refCallbacks.current.set(fileId, callback);
+    }
+    return callback;
   }, []);
 
   const files = useMemo(() => data?.files ?? [], [data]);

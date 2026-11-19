@@ -511,11 +511,14 @@ async def get_proxy_pr_diff(
 def files_head_sha(items: list[Any]) -> str | None:
     """The commit the file list was read at, from a file's ``contents_url`` ref.
 
-    GitHub sets ``?ref=<head sha>`` on every file of a PR's file list. ``None``
-    when the list is empty or carries no such ref.
+    GitHub sets ``?ref=<head sha>`` on the files of a PR's file list; a removed
+    file is skipped, since its links may point at the commit that still has it.
+    ``None`` when no file carries such a ref.
     """
     for item in items:
-        url = item.get("contents_url") if isinstance(item, dict) else None
+        if not isinstance(item, dict) or item.get("status") == "removed":
+            continue
+        url = item.get("contents_url")
         if not isinstance(url, str):
             continue
         refs = parse_qs(urlsplit(url).query).get("ref") or []

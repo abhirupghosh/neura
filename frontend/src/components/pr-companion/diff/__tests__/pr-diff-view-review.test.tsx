@@ -215,6 +215,11 @@ describe("PrDiffView review mode", () => {
       type("");
       const one = q('[data-testid="file-a/one.py"]')!;
       expect(observed).toContain(one);
+      // A re-render without remounting does not observe the same node again.
+      const before = observed.length;
+      type("");
+      act(() => (container.querySelector('[data-testid="file-b/two.py"] button') as HTMLButtonElement).click());
+      expect(observed.length).toBe(before);
     } finally {
       globalThis.IntersectionObserver = original;
     }
