@@ -643,6 +643,10 @@ async def test_inbox_row_combines_latest_run_counts_and_pr_metadata(repo, repo_n
         assert (await repo.list_inbox(InboxFilters(repo=repo_name, author="x%")))[1] == 0
         assert (await repo.list_inbox(InboxFilters(repo=repo_name, state="closed")))[1] == 0
         assert (await repo.list_inbox(InboxFilters(repo=repo_name, state="all")))[1] == 1
+        # Free text is matched before paging: title, #number and author words.
+        assert (await repo.list_inbox(InboxFilters(repo=repo_name, text=("inbox", "#195"))))[1] == 1
+        assert (await repo.list_inbox(InboxFilters(repo=repo_name, text=("dev-one",))))[1] == 1
+        assert (await repo.list_inbox(InboxFilters(repo=repo_name, text=("inbox", "nope"))))[1] == 0
     finally:
         await _cleanup_ui_rows(db, repo_name)
 
@@ -759,6 +763,63 @@ async def test_finding_replies_include_thread_commands(repo, repo_name, db) -> N
             ("command", "@platform explain"),
             ("thread_reply", "Thanks."),
         ]
+    finally:
+        await _cleanup_ui_rows(db, repo_name)
+
+
+async def test_finding_replies_keep_bot_comments_and_the_newest_past_the_cap(
+    repo, repo_name, db, monkeypatch
+) -> None:
+    import neura.db.repositories.review_repo as review_repo_module
+
+    try:
+        await _ingest(repo, review_doc(repo=repo_name))
+        findings = await repo.list_findings(repo=repo_name, pr_number=195)
+        assert db.pool is not None
+        async with db.pool.acquire() as conn:
+            await conn.execute(
+                "UPDATE review_findings SET github_comment_id = 4242 WHERE id = $1::uuid",
+                findings[0]["id"],
+            )
+            rows = [
+                # (kind, comment id, answers, body, bot, payload)
+                ("thread_reply", 1, 4242, "oldest", False, "{}"),
+                ("comment", 2, 4242, "Fixed in abc1234.", True, "{}"),
+                # A bot comment on another thread: not a finding reply, takes no slot.
+                ("comment", 3, 777, "elsewhere", True, "{}"),
+                # The finding's own posted comment: the finding, not a reply.
+                ("comment", 4242, None, "the finding", True, "{}"),
+                ("comment", 5, 4242, None, True, '{"comment_deleted": true}'),
+                ("thread_reply", 6, 4242, "newest", False, "{}"),
+            ]
+            for n, (kind, cid, answers, body, is_bot, payload) in enumerate(rows):
+                await conn.execute(
+                    "INSERT INTO review_inbox (delivery_id, kind, repo, pr_number, head_sha, "
+                    "github_comment_id, in_reply_to_id, actor_login, actor_is_bot, "
+                    "actor_is_pr_author, body, payload, created_at) VALUES ($1, $2, $3, 195, "
+                    "$4, $5, $6, 'dev', $7, false, $8, $9::jsonb, "
+                    "now() + $10::int * interval '1 second')",
+                    f"d-{uuid.uuid4().hex}-{n}",
+                    kind,
+                    repo_name.lower(),
+                    "c" * 40,
+                    cid,
+                    answers,
+                    is_bot,
+                    body,
+                    payload,
+                    n,
+                )
+        replies = await repo.list_finding_replies(repo=repo_name, pr_number=195)
+        assert [(r["body"], r["comment_deleted"]) for r in replies] == [
+            ("oldest", False),
+            ("Fixed in abc1234.", False),
+            (None, True),
+            ("newest", False),
+        ]
+        monkeypatch.setattr(review_repo_module, "MAX_FINDING_REPLIES", 2)
+        replies = await repo.list_finding_replies(repo=repo_name, pr_number=195)
+        assert [r["body"] for r in replies] == [None, "newest"]
     finally:
         await _cleanup_ui_rows(db, repo_name)
 

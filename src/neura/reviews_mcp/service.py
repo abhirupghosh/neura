@@ -529,22 +529,34 @@ class ReviewsService:
     async def _current_head(
         self, repo: str, pr_number: int, meta: Mapping[str, Any] | None
     ) -> str | None:
-        """The PR's head: the ``github_prs`` cache or the newest head intake recorded, whichever
-        Neura saw last. The cache is updated after intake on a push, so a stale cached head must
-        not win (it would supersede the new head's pending recheck)."""
+        head, _ = await self._current_head_at(repo, pr_number, meta)
+        return head
+
+    async def _current_head_at(
+        self, repo: str, pr_number: int, meta: Mapping[str, Any] | None
+    ) -> tuple[str | None, datetime | None]:
+        """The PR's head and GitHub's ``updated_at`` for it: the ``github_prs`` cache or the head
+        intake observed last, ordered by GitHub's clock on both sides (a tie goes to the
+        observation, as the cache's own upsert does). The cache is updated after intake on a
+        push, so a stale cached head must not win (it would supersede the new head's pending
+        recheck); an older review that completes after the push is not an observation."""
         cached = (meta or {}).get("head_sha")
         if not (isinstance(cached, str) and SHA_RE.match(cached)):
             cached = None
-        seen = await self.jobs_repo.latest_head_at(repo, pr_number, tenant_id=self.tenant_id)
-        if seen is None:
-            return cached
-        seen_head, seen_at = seen
-        if cached is None or seen_head == cached:
-            return seen_head
         cached_at = _as_datetime((meta or {}).get("updated_at_remote"))
-        if cached_at is None or _as_datetime(seen_at) is None:
-            return seen_head
-        return seen_head if _as_datetime(seen_at) > cached_at else cached
+        seen = await self.jobs_repo.latest_observed_head(repo, pr_number, tenant_id=self.tenant_id)
+        if seen is None:
+            if cached is not None:
+                return cached, cached_at
+            head = await self.jobs_repo.latest_head(repo, pr_number, tenant_id=self.tenant_id)
+            return head, None
+        seen_head, seen_at = seen
+        observed_at = _as_datetime(seen_at)
+        if cached is None or seen_head == cached:
+            return seen_head, max((t for t in (observed_at, cached_at) if t), default=None)
+        if cached_at is None or observed_at is None or observed_at >= cached_at:
+            return seen_head, observed_at
+        return cached, cached_at
 
     def _actor(self, caller: ReviewsCaller, login: str | None, *, is_pr_author: bool, write: bool):
         from neura_review.feedback.events import Actor, ActorKind
@@ -907,7 +919,7 @@ class ReviewsService:
             return refused(
                 "rate_limited", f"At most {REREVIEWS_PER_PR_HOUR} re-reviews per PR per hour."
             )
-        head = await self._current_head(repo_l, pr_number, meta)
+        head, head_at = await self._current_head_at(repo_l, pr_number, meta)
         if head is None:
             return refused("head_unknown", "Neura does not know this PR's head commit.")
         base = next(
@@ -924,7 +936,12 @@ class ReviewsService:
                 base_sha=base,
                 trigger="manual",
                 mode="incremental" if mode == "incremental" else "full",
+                # GitHub's updated_at for the head chosen, so a newer head still wins over it.
+                github_pr_updated_at=head_at,
             ),
+            # An explicit full request reviews the head again, as "@platform review full" does;
+            # an incremental one stays once per head.
+            rerun=mode == "full",
             tenant_id=self.tenant_id,
         )
         if not queued.created and queued.reason in ("already_reviewed", "stale_head"):
@@ -934,6 +951,50 @@ class ReviewsService:
                 if queued.reason == "already_reviewed"
                 else "A newer head of this PR is already known.",
             )
+        run = queued.run
+        if not queued.created and run is not None:
+            # A pending run of this head wins (a push's incremental review, say), and the worker
+            # runs the row's mode.
+            run_id = str(run["id"])
+            run_mode = str(run.get("mode") or "full")
+            upgrade = mode == "full" and run_mode != "full"
+            if await self.jobs_repo.has_live_run_job(run_id, tenant_id=self.tenant_id):
+                # Another job works on the row: join it. A full request upgrades it while it is
+                # still queued; once a worker started it, say so instead of reporting full.
+                if upgrade:
+                    if not await self.jobs_repo.set_run_mode(
+                        run_id, "full", only_queued=True, tenant_id=self.tenant_id
+                    ):
+                        return refused(
+                            "incremental_in_progress",
+                            f"An incremental review of {head[:12]} is already running; ask for "
+                            "a full review again once it posts.",
+                        )
+                    run_mode = "full"
+                return envelope(
+                    {
+                        "queued": True,
+                        "created": False,
+                        "job_id": None,
+                        "head_sha": head,
+                        "mode": run_mode,
+                        "reason": "already_queued",
+                        "note": (
+                            f"A {run_mode} review of {head[:12]} is already queued or running; "
+                            "it posts as usual."
+                        ),
+                    },
+                    [],
+                )
+            # An orphaned row (its job gone): this request's job takes it over, in the mode
+            # asked for, as the comment command does.
+            if upgrade:
+                if not await self.jobs_repo.set_run_mode(run_id, "full", tenant_id=self.tenant_id):
+                    return refused(
+                        "dedupe_race", "A review of this head changed state meanwhile; retry."
+                    )
+                run_mode = "full"
+            mode = run_mode
         from neura.reviews.dispatch import review_dedupe_key
 
         job = await self.jobs_repo.enqueue(
@@ -1195,7 +1256,7 @@ def _history(e: Any) -> dict[str, Any]:
 
 def _threads(rows: Any) -> dict[str, list[dict[str, Any]]]:
     """Each finding's thread, oldest first: people's replies plus the bot's own posts."""
-    from neura.server.api_reviews_panel import bot_replies, merge_replies, panel_reply
+    from neura.server.api_reviews_panel import finding_replies
 
     by_finding_rows = attach_replies(rows.findings, rows.replies)
     events: dict[str, list[dict[str, Any]]] = {}
@@ -1206,10 +1267,8 @@ def _threads(rows: Any) -> dict[str, list[dict[str, Any]]]:
         fid = str(f["id"])
         raw = by_finding_rows.get(fid, [])
         association = {str(r["id"]): r.get("actor_association") for r in raw}
-        merged = merge_replies(
-            [panel_reply(r) for r in raw],
-            bot_replies(sorted(events.get(fid, []), key=lambda e: e.get("seq", 0))),
-        )
+        # GitHub edits and deletions win over the bot's event copies, as in the panel.
+        merged = finding_replies(raw, sorted(events.get(fid, []), key=lambda e: e.get("seq", 0)))
         out[fid] = [
             {
                 "id": r.id,

@@ -15,6 +15,7 @@ class FakeJobsRepo:
     def __init__(self) -> None:
         self.jobs: list[dict[str, Any]] = []
         self.inbox: list[dict[str, Any]] = []
+        self.pending_changes: list[tuple] = []
         self.runs: dict[str, dict[str, Any]] = {}
         self.findings: list[dict[str, Any]] = []
         self.settings: dict[str, ReviewRepoSettings] = {}
@@ -107,21 +108,89 @@ class FakeJobsRepo:
                 return r, False
         row = {**asdict(event), "id": str(uuid.uuid4())}
         self.inbox.append(row)
+        if event.github_comment_id is not None:
+            waiting = [
+                c
+                for c in self.pending_changes
+                if c[:2] == (event.repo.lower(), event.github_comment_id)
+            ]
+            for c in waiting:
+                self.pending_changes.remove(c)
+                await self.update_inbox_comment(c[0], c[1], c[2], updated_at=c[3])
         return row, True
 
     async def set_inbox_consumed(self, inbox_id, consumer, *, tenant_id=""):
         next(r for r in self.inbox if r["id"] == inbox_id)["consumed_by"] = consumer
 
+    async def update_inbox_comment(
+        self, repo, comment_id, body, *, updated_at=None, pending=None, tenant_id=""
+    ):
+        """Mirrors the Postgres rule: newer-or-equal edits apply, a deletion always,
+        an edit of a deleted comment only when strictly newer; unknown comments wait."""
+        rows = [
+            r
+            for r in self.inbox
+            if r["repo"].lower() == repo.lower()
+            and r.get("github_comment_id") == comment_id
+            and "pending" not in (r.get("payload") or {})
+        ]
+        if not rows:
+            if pending is not None:
+                self.pending_changes.append((repo.lower(), comment_id, body, updated_at))
+            return "pending"
+        changed = False
+        for r in rows:
+            payload = r.get("payload") or {}
+            stored = payload.get("comment_updated_at")
+            deleted = bool(payload.get("comment_deleted"))
+            if body is None:
+                ok = True
+            elif deleted:
+                ok = updated_at is not None and stored is not None and updated_at > stored
+            else:
+                ok = updated_at is None or stored is None or updated_at >= stored
+            if not ok:
+                continue
+            r["body"] = body
+            newest = max((t for t in (stored, updated_at) if t is not None), default=None)
+            r["payload"] = {
+                **payload,
+                "comment_deleted": body is None,
+                "comment_edited": body is not None,
+                "comment_updated_at": newest,
+            }
+            changed = True
+        return "changed" if changed else "stale"
+
     async def annotate_inbox(self, inbox_id, note, *, tenant_id=""):
         row = next(r for r in self.inbox if r["id"] == inbox_id)
         row["payload"] = {**(row.get("payload") or {}), **note}
 
-    async def set_run_mode(self, run_id, mode, *, tenant_id=""):
+    async def set_run_mode(self, run_id, mode, *, only_queued=False, tenant_id=""):
         run = self.runs.get(run_id)
-        if run is None or run.get("status") not in ("queued", "running"):
+        allowed = ("queued",) if only_queued else ("queued", "running")
+        if run is None or run.get("status") not in allowed:
             return False
         run["mode"] = mode
         return True
+
+    async def start_run(self, run_id, *, tenant_id=""):
+        self.calls.append(("start_run", (run_id,)))
+        run = self.runs.get(run_id)
+        if run is None or run.get("status") != "queued":
+            return None
+        run["status"] = "running"
+        return run.get("mode")
+
+    async def live_job_for_key(self, dedupe_key, *, tenant_id=""):
+        return next(
+            (
+                j
+                for j in reversed(self.jobs)
+                if j["dedupe_key"] == dedupe_key and j["status"] in LIVE_JOB_STATUSES
+            ),
+            None,
+        )
 
     async def has_live_run_job(self, run_id, *, tenant_id=""):
         return any(

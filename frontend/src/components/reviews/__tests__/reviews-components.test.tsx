@@ -14,7 +14,7 @@ import { deriveVerdict, verdictInputFromPanel } from "@/lib/reviews/verdict";
 import { FilterBar, draftText } from "../filter-bar";
 import { InlineFindingCard, namedCommit } from "../finding-report";
 import { OverviewTab } from "../overview-tab";
-import { commentIdFromUrl } from "../code-tab";
+import { commentIdFromUrl, diffFindings } from "../code-tab";
 import { queueEntries } from "../review-queue";
 
 vi.mock("streamdown", () => ({
@@ -302,6 +302,14 @@ describe("helpers", () => {
     expect(namedCommit("Fixed in 5145072590. Test added")).toBe("5145072590");
     expect(namedCommit("in commit `abc1234`")).toBe("abc1234");
     expect(namedCommit("Bumped 1234567 rows")).toBeNull();
+  });
+  it("adds a resolved finding to the diff only when View in diff asks for it", () => {
+    const open = finding({ id: "o1" });
+    const fixed = finding({ id: "r1", status: "fixed" });
+    expect(diffFindings([open, fixed], null).map((f) => f.id)).toEqual(["o1"]);
+    expect(diffFindings([open, fixed], "r1").map((f) => f.id)).toEqual(["o1", "r1"]);
+    expect(diffFindings([open, fixed], "o1").map((f) => f.id)).toEqual(["o1"]);
+    expect(diffFindings([open, fixed], "gone").map((f) => f.id)).toEqual(["o1"]);
   });
   it("reads the comment id from a finding URL", () => {
     expect(commentIdFromUrl("https://github.com/o/r/pull/7#discussion_r555")).toBe(555);

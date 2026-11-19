@@ -579,20 +579,53 @@ class ReviewJobsRepository(BaseRepository):
         return decode_row(row, ("post_error",)) if row else None
 
     async def set_run_mode(
-        self, run_id: str, mode: str, *, tenant_id: str = DEFAULT_TENANT_ID
+        self,
+        run_id: str,
+        mode: str,
+        *,
+        only_queued: bool = False,
+        tenant_id: str = DEFAULT_TENANT_ID,
     ) -> bool:
         """Change the mode of a pending (document-less ``queued``/``running``) run.
 
-        Only for a row no live job works on: the router checks that first."""
+        Without ``only_queued``, only for a row no live job works on: the router checks that
+        first. With it, only a ``queued`` row changes, so a live job that has not started picks
+        the new mode up: the worker reads the mode in :meth:`start_run`, which moves the row to
+        ``running`` under the same row lock, so the two serialize and the mode it runs is the
+        mode the caller was told."""
+        statuses = "('queued')" if only_queued else "('queued', 'running')"
         async with self._scoped(tenant_id) as conn:
             row = await conn.fetchrow(
                 "UPDATE review_runs SET mode = $2, updated_at = CURRENT_TIMESTAMP "
-                "WHERE id = $1 AND review_doc IS NULL AND status IN ('queued', 'running') "
+                f"WHERE id = $1 AND review_doc IS NULL AND status IN {statuses} "
                 "RETURNING id",
                 run_id,
                 mode,
             )
         return row is not None
+
+    async def start_run(self, run_id: str, *, tenant_id: str = DEFAULT_TENANT_ID) -> str | None:
+        """Move a ``queued`` run to ``running`` and return the mode it runs in, or None when the
+        row was not queued. The mode is read in the same locked update, after any
+        :meth:`set_run_mode` that committed first."""
+        async with self._scoped(tenant_id) as conn:
+            return await conn.fetchval(
+                "UPDATE review_runs SET status = 'running' "
+                "WHERE id = $1 AND status = 'queued' RETURNING mode",
+                run_id,
+            )
+
+    async def live_job_for_key(
+        self, dedupe_key: str, *, tenant_id: str = DEFAULT_TENANT_ID
+    ) -> dict[str, Any] | None:
+        """The live job holding ``dedupe_key`` (the one :meth:`enqueue` would lose to), or None."""
+        async with self._scoped(tenant_id) as conn:
+            row = await conn.fetchrow(
+                f"SELECT * FROM review_jobs WHERE dedupe_key = $1 AND status IN ({_LIVE}) "
+                "ORDER BY created_at DESC LIMIT 1",
+                dedupe_key,
+            )
+        return decode_row(row, _JOB_JSON) if row else None
 
     async def set_run_status(
         self,
@@ -712,6 +745,15 @@ class ReviewJobsRepository(BaseRepository):
                 event.consumed_by,
             )
             if row is not None:
+                # An edit or deletion that arrived before this created event.
+                if (
+                    event.github_comment_id is not None
+                    and _PENDING_CHANGE not in event.payload
+                    and await _apply_pending_changes(
+                        conn, tenant_id, event.repo, event.github_comment_id
+                    )
+                ):
+                    row = await conn.fetchrow("SELECT * FROM review_inbox WHERE id = $1", row["id"])
                 return decode_row(row, _INBOX_JSON), True
             existing = await conn.fetchrow(
                 "SELECT * FROM review_inbox WHERE delivery_id = $1 AND kind = $2",
@@ -747,6 +789,52 @@ class ReviewJobsRepository(BaseRepository):
                 _json(dict(note)),
             )
 
+    async def update_inbox_comment(
+        self,
+        repo: str,
+        comment_id: int,
+        body: str | None,
+        *,
+        updated_at: datetime | None = None,
+        pending: NewInboxEvent | None = None,
+        tenant_id: str = DEFAULT_TENANT_ID,
+    ) -> str:
+        """Apply a GitHub edit (``body``) or deletion (``None``) to the rows of one comment.
+
+        Returns ``changed``, ``stale`` (an older edit than the stored one, or an edit
+        of a deleted comment that is not newer than the deletion) or ``pending`` (no
+        row for the comment yet: ``pending`` is stored and applied when the created
+        event lands). A deleted comment keeps its row (jobs may point at it) but
+        loses its body, so conversations stop showing it.
+        """
+        async with self._scoped(tenant_id) as conn:
+            exists, changed = await _apply_comment_change(
+                conn, tenant_id, repo, comment_id, body, updated_at
+            )
+            if exists:
+                return "changed" if changed else "stale"
+            if pending is None:
+                return "pending"
+            change = {"body": body, "updated_at": updated_at.isoformat() if updated_at else None}
+            await conn.execute(
+                "INSERT INTO review_inbox (tenant_id, delivery_id, kind, repo, pr_number, "
+                "github_comment_id, actor_login, actor_is_bot, actor_is_pr_author, payload, "
+                "consumed_by) VALUES ($1, $2, 'comment', $3, $4, $5, $6, $7, $8, $9::jsonb, "
+                "'ignored') ON CONFLICT (tenant_id, delivery_id, kind) DO NOTHING",
+                tenant_id,
+                pending.delivery_id,
+                repo.lower(),
+                pending.pr_number,
+                comment_id,
+                pending.actor_login,
+                pending.actor_is_bot,
+                pending.actor_is_pr_author,
+                _json({_PENDING_CHANGE: change}),
+            )
+            # The created event may have landed meanwhile: apply now if it did.
+            await _apply_pending_changes(conn, tenant_id, repo, comment_id)
+        return "pending"
+
     async def recent_inbox(
         self, repo: str, pr_number: int, *, limit: int = 10, tenant_id: str = DEFAULT_TENANT_ID
     ) -> list[dict[str, Any]]:
@@ -774,20 +862,26 @@ class ReviewJobsRepository(BaseRepository):
                 pr_number,
             )
 
-    async def latest_head_at(
+    async def latest_observed_head(
         self, repo: str, pr_number: int, *, tenant_id: str = DEFAULT_TENANT_ID
     ) -> tuple[str, datetime] | None:
-        """:meth:`latest_head` with the time Neura recorded it, or None."""
+        """The head GitHub reported last for a PR, with GitHub's ``pull_request.updated_at``.
+
+        Only rows that observed the head count: queued runs from intake and commands, which
+        carry ``github_pr_updated_at``. A completed run's ingest row and a job are not
+        observations (an older review that finishes after a push inserts a fresh row), so they
+        never make an old head look current. The timestamp is on GitHub's clock, comparable
+        with the ``github_prs`` cache's ``updated_at_remote``.
+        """
         async with self._scoped(tenant_id) as conn:
             row = await conn.fetchrow(
-                "SELECT head_sha, created_at FROM (SELECT head_sha, created_at FROM review_runs "
-                "WHERE repo = $1 AND pr_number = $2 UNION ALL SELECT head_sha, created_at "
-                "FROM review_jobs WHERE repo = $1 AND pr_number = $2) h "
-                "ORDER BY created_at DESC LIMIT 1",
+                "SELECT head_sha, github_pr_updated_at FROM review_runs "
+                "WHERE repo = $1 AND pr_number = $2 AND github_pr_updated_at IS NOT NULL "
+                "ORDER BY github_pr_updated_at DESC, created_at DESC LIMIT 1",
                 repo.lower(),
                 pr_number,
             )
-        return (str(row["head_sha"]), row["created_at"]) if row else None
+        return (str(row["head_sha"]), row["github_pr_updated_at"]) if row else None
 
     async def pr_base_ref(
         self, repo: str, pr_number: int, *, tenant_id: str = DEFAULT_TENANT_ID
@@ -985,3 +1079,86 @@ class ReviewJobsRepository(BaseRepository):
                 "AND github_installation_id IS NOT NULL ORDER BY created_at DESC LIMIT 1",
                 repo.lower(),
             )
+
+
+# An edit or deletion stored before its comment's created event (payload key).
+_PENDING_CHANGE = "pending_comment_change"
+# The comment's last GitHub ``updated_at`` this row reflects: the newest change wins.
+_STORED_UPDATED_AT = (
+    "COALESCE(payload->>'comment_updated_at', payload->'comment'->>'updated_at')::timestamptz"
+)
+
+
+async def _apply_comment_change(
+    conn: Any,
+    tenant_id: str,
+    repo: str,
+    comment_id: int,
+    body: str | None,
+    updated_at: datetime | None,
+) -> tuple[bool, bool]:
+    """(any row for the comment, rows changed). Webhooks arrive out of order: an edit
+    applies only when it is not older than the stored state, an edit of a deleted
+    comment only when strictly newer than the deletion, and a deletion always."""
+    scope = (
+        "tenant_id = $1 AND repo = $2 AND github_comment_id = $3 "
+        f"AND NOT (payload ? '{_PENDING_CHANGE}')"
+    )
+    exists = await conn.fetchval(
+        f"SELECT count(*) FROM review_inbox WHERE {scope}", tenant_id, repo.lower(), comment_id
+    )
+    if not exists:
+        return False, False
+    deleted_flag = "COALESCE((payload->>'comment_deleted')::boolean, false)"
+    rows = await conn.fetch(
+        "UPDATE review_inbox SET body = $4, payload = COALESCE(payload, '{}'::jsonb) || "
+        "jsonb_build_object('comment_deleted', $5::boolean, 'comment_edited', NOT $5::boolean, "
+        f"'comment_updated_at', to_jsonb(GREATEST({_STORED_UPDATED_AT}, $6::timestamptz))) "
+        f"WHERE {scope} AND ("
+        "$5::boolean "
+        f"OR (NOT {deleted_flag} AND ($6::timestamptz IS NULL OR {_STORED_UPDATED_AT} IS NULL "
+        f"OR $6::timestamptz >= {_STORED_UPDATED_AT})) "
+        f"OR ({deleted_flag} AND $6::timestamptz IS NOT NULL "
+        f"AND {_STORED_UPDATED_AT} IS NOT NULL AND $6::timestamptz > {_STORED_UPDATED_AT})"
+        ") RETURNING id",
+        tenant_id,
+        repo.lower(),
+        comment_id,
+        body,
+        body is None,
+        updated_at,
+    )
+    return True, bool(rows)
+
+
+async def _apply_pending_changes(conn: Any, tenant_id: str, repo: str, comment_id: int) -> bool:
+    """Apply, oldest first, then drop the changes stored for a comment before it existed."""
+    pending = await conn.fetch(
+        "SELECT id, payload FROM review_inbox WHERE tenant_id = $1 AND repo = $2 "
+        f"AND github_comment_id = $3 AND payload ? '{_PENDING_CHANGE}' ORDER BY created_at, id",
+        tenant_id,
+        repo.lower(),
+        comment_id,
+    )
+    if not pending:
+        return False
+    changed = False
+    for row in pending:
+        payload = row["payload"]
+        change = (json.loads(payload) if isinstance(payload, str) else payload)[_PENDING_CHANGE]
+        ts = change.get("updated_at")
+        exists, did = await _apply_comment_change(
+            conn,
+            tenant_id,
+            repo,
+            comment_id,
+            change.get("body"),
+            datetime.fromisoformat(ts) if ts else None,
+        )
+        if not exists:
+            return changed
+        changed = changed or did
+    await conn.execute(
+        "DELETE FROM review_inbox WHERE id = ANY($1::uuid[])", [r["id"] for r in pending]
+    )
+    return changed

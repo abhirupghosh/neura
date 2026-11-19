@@ -24,7 +24,7 @@ import { cn } from "@/lib/utils";
 import { formatTimeAgo } from "@/lib/utils/time";
 import { fetchReviewPanel, type ReviewInboxItem } from "@/lib/api/reviews";
 import { fixPromptForFindings } from "@/lib/reviews/fix-prompt";
-import { matchesText, type InboxState } from "@/lib/reviews/filters";
+import { matchesText, searchText as toSearchText, type InboxState } from "@/lib/reviews/filters";
 import {
   INBOX_SHORTCUTS,
   INITIAL_LIST_STATE,
@@ -44,6 +44,7 @@ import { ShortcutSheet, ShortcutStrip } from "./shortcuts";
 import { inboxParams, prHref, useInboxQuery, useReviewInbox } from "./use-review-data";
 
 const PAGE_SIZE = 50;
+const SEARCH_DEBOUNCE_MS = 250;
 const STRIP_KEY = "neura.reviews.shortcut-strip.hidden";
 
 export function rowKey(item: Pick<ReviewInboxItem, "repo" | "pr_number">): string {
@@ -69,12 +70,18 @@ export function ReviewsInbox() {
   const inputRef = useRef<HTMLInputElement | null>(null);
   const rowRefs = useRef(new Map<string, HTMLTableRowElement>());
 
-  const baseParams = inboxParams(query.tokens, query.state, { limit: PAGE_SIZE });
+  // The server searches every page; the rows on screen narrow at once while it
+  // answers, with the same words it searches.
+  const text = toSearchText(draftText(draft));
+  const searchText = useDebounced(text, SEARCH_DEBOUNCE_MS);
+  const baseParams = inboxParams(query.tokens, query.state, {
+    limit: PAGE_SIZE,
+    ...(searchText ? { text: searchText } : {}),
+  });
   const paramsKey = JSON.stringify(baseParams);
   const pageOffset = offset.key === paramsKey ? offset.value : 0;
   const { data, error, isLoading } = useReviewInbox({ ...baseParams, offset: pageOffset });
 
-  const text = draftText(draft);
   const items = useMemo(
     () => (data?.items ?? []).filter((i) => matchesText(i, text)),
     [data, text]
@@ -106,6 +113,15 @@ export function ReviewsInbox() {
     () => listReducer(rawList, { type: "sync", keys }, keys),
     [rawList, keys]
   );
+  // And store the clamp, so a row hidden by a filter stays unselected once it
+  // shows again (adjusting state while rendering, when the rows changed). Not
+  // while a page loads: no rows yet is not "every row hidden".
+  const keysId = data === undefined ? null : keys.join("\n");
+  const [syncedKeys, setSyncedKeys] = useState<string | null>(null);
+  if (keysId !== null && keysId !== syncedKeys) {
+    setSyncedKeys(keysId);
+    dispatchList({ action: { type: "sync", keys }, visible: keys });
+  }
 
   const cursorItem = list.cursor >= 0 ? items[list.cursor] : undefined;
   const open = useCallback(
@@ -496,4 +512,14 @@ function writeFlag(key: string): void {
   } catch {
     // Storage blocked: the strip comes back on the next visit.
   }
+}
+
+/** `value`, once it has stayed the same for `ms`. */
+function useDebounced<T>(value: T, ms: number): T {
+  const [settled, setSettled] = useState(value);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setSettled(value), ms);
+    return () => window.clearTimeout(timer);
+  }, [value, ms]);
+  return settled;
 }

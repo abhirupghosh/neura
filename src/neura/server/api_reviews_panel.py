@@ -477,6 +477,26 @@ def merge_replies(*groups: list[PanelReply]) -> list[PanelReply]:
     return merged
 
 
+def finding_replies(
+    rows: list[dict[str, Any]], finding_events: list[dict[str, Any]]
+) -> list[PanelReply]:
+    """A finding's conversation: stored webhook rows plus the bot's event copies.
+
+    A comment edited or deleted on GitHub is shown as its stored row says (or not
+    at all): the event copy of that comment, written when it was posted, is dropped.
+    """
+    changed = {
+        int(r["github_comment_id"])
+        for r in rows
+        if r.get("github_comment_id") is not None
+        and (r.get("comment_deleted") or r.get("comment_edited"))
+    }
+    return merge_replies(
+        [panel_reply(r) for r in rows if not r.get("comment_deleted")],
+        [b for b in bot_replies(finding_events) if b.github_comment_id not in changed],
+    )
+
+
 def count_reviews(runs: list[dict[str, Any]]) -> int:
     """Reviews that finished with a result (the inbox counts the same way)."""
     return sum(1 for r in runs if r.get("status") in _REVIEWED_STATUSES)
@@ -575,10 +595,7 @@ def build_panel(
                 claims_to_check=_as_list(f.get("claims_to_check")),
                 taxonomy_class=f.get("taxonomy_class"),
                 verification=f.get("verification"),
-                replies=merge_replies(
-                    [panel_reply(r) for r in replies_by_finding.get(fid, [])],
-                    bot_replies(f_events),
-                ),
+                replies=finding_replies(replies_by_finding.get(fid, []), f_events),
             )
         )
 
@@ -722,6 +739,9 @@ async def get_review_panel(
 
 _REPO_FILTER_PATTERN = r"^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$"
 MAX_INBOX_PAGE = 100
+# Search limits; the inbox client applies the same (``lib/reviews/filters.ts``).
+MAX_INBOX_WORDS = 8
+MAX_INBOX_QUERY_CHARS = 300
 
 
 @reviews_panel_router.get(
@@ -737,6 +757,7 @@ async def get_review_inbox(
     min_score: Annotated[int | None, Query(ge=1, le=5)] = None,
     max_score: Annotated[int | None, Query(ge=1, le=5)] = None,
     severity: Annotated[list[str] | None, Query(max_length=4)] = None,
+    q: Annotated[str | None, Query(max_length=MAX_INBOX_QUERY_CHARS)] = None,
     limit: Annotated[int, Query(ge=1, le=MAX_INBOX_PAGE)] = 50,
     offset: Annotated[int, Query(ge=0, le=100_000)] = 0,
 ) -> InboxResponse:
@@ -758,6 +779,8 @@ async def get_review_inbox(
         min_score=min_score,
         max_score=max_score,
         severities=severities,
+        # Searched before paging, so a match on another page is found.
+        text=tuple(dict.fromkeys(w.lower() for w in (q or "").split()))[:MAX_INBOX_WORDS],
         limit=limit,
         offset=offset,
     )

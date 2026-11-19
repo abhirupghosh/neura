@@ -221,6 +221,13 @@ class EventsRouter:
                 review_thread=True,
                 head_sha=_head(pr),
             )
+        if event_type == "pull_request_review_comment" and action in ("edited", "deleted"):
+            # Conversations read the stored body: keep it in step with GitHub.
+            return await ctx.comment_changed(
+                payload.get("comment"),
+                pr=payload.get("pull_request"),
+                deleted=action == "deleted",
+            )
         if event_type == "pull_request_review" and action == "submitted":
             return await ctx.review_submitted()
         if event_type == "pull_request_review_thread" and action in ("resolved", "unresolved"):
@@ -268,6 +275,17 @@ def _pr_number(value: Any) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) and value >= 1 else None
 
 
+def _github_time(value: Any) -> datetime | None:
+    """A GitHub ISO-8601 timestamp (``2026-11-19T01:02:03Z``), or None."""
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+
+
 def _trim_comment(comment: Mapping[str, Any]) -> dict[str, Any]:
     keep = (
         "id",
@@ -281,6 +299,7 @@ def _trim_comment(comment: Mapping[str, Any]) -> dict[str, Any]:
         "html_url",
         "pull_request_review_id",
         "created_at",
+        "updated_at",
     )
     return {k: comment.get(k) for k in keep if k in comment}
 
@@ -521,6 +540,44 @@ class _Ctx:
             out.jobs.append(result.job)
         return out
 
+    async def comment_changed(self, comment: Any, *, pr: Any, deleted: bool) -> RouteOutcome:
+        """An edited or deleted review comment: update its stored rows, never act on it.
+
+        Deliveries can arrive out of order, so the change carries the comment's
+        ``updated_at``; one that arrives before the created event is kept until it lands.
+        """
+        comment_id = comment.get("id") if isinstance(comment, Mapping) else None
+        number = _pr_number(pr.get("number")) if isinstance(pr, Mapping) else None
+        if not isinstance(comment_id, int) or number is None:
+            return RouteOutcome("bad_payload")
+        body = None if deleted else str(comment.get("body") or "")[:MAX_BODY_CHARS]
+        user = comment.get("user") if isinstance(comment.get("user"), Mapping) else {}
+        login = _login(user)
+        pending = NewInboxEvent(
+            delivery_id=self.delivery_id,
+            kind="comment",
+            repo=self.repo,
+            pr_number=number,
+            github_comment_id=comment_id,
+            actor_login=login or "unknown",
+            actor_is_bot=is_bot(user) or is_ours(login, body or ""),
+            actor_is_pr_author=bool(login) and login == _login(pr.get("user")),
+            payload={},
+        )
+        result = await self.r.jobs_repo.update_inbox_comment(
+            self.repo,
+            comment_id,
+            body,
+            updated_at=_github_time(comment.get("updated_at")),
+            pending=pending,
+            tenant_id=self.tenant,
+        )
+        if result == "changed":
+            return RouteOutcome("comment_deleted" if deleted else "comment_edited")
+        return RouteOutcome(
+            "comment_change_stale" if result == "stale" else "comment_change_pending"
+        )
+
     async def comment(
         self,
         comment: Any,
@@ -646,14 +703,25 @@ class _Ctx:
 
         head = await self._latest_head(number)
         pr = await self.r.fetch_pr(self.repo, number) if self.r.fetch_pr else None
-        if isinstance(pr, Mapping) and _head(pr):
+        head_from_pr = isinstance(pr, Mapping) and bool(_head(pr))
+        if head_from_pr:
             head = _head(pr)
         if head is None:
             return CommandReview("no_head")
         asked = mode if mode in ("full", "incremental") else None
         mode = asked or "full"
         dedupe_key = review_dedupe_key(self.repo, number, head, command=True)
-        if await self.r.jobs_repo.has_live_key(dedupe_key, tenant_id=self.tenant):
+        live = await self.r.jobs_repo.live_job_for_key(dedupe_key, tenant_id=self.tenant)
+        if live is not None:
+            # An earlier command (here or via the review MCP) is live on this head: join it, and
+            # let a full ask upgrade its run as the paths below do.
+            run = (
+                await self.r.jobs_repo.get_run(live["run_id"], tenant_id=self.tenant)
+                if live.get("run_id")
+                else None
+            )
+            if asked == "full" and run is not None and run.get("mode") != "full":
+                return await self._upgrade_to_full(run, head)
             return CommandReview("already_queued", head)
         cap = await review_cap_hit(
             self.r.jobs_repo, self.repo, number, self.r.now(), tenant_id=self.tenant
@@ -680,9 +748,11 @@ class _Ctx:
                     trigger="comment_command",
                     mode=mode,
                     github_delivery_id=self.delivery_id,
-                    github_pr_updated_at=github_timestamp(
-                        pr.get("updated_at") if isinstance(pr, Mapping) else None
-                    ),
+                    # GitHub's updated_at orders the head only when the head came from that
+                    # same PR payload, not from Neura's own rows.
+                    github_pr_updated_at=github_timestamp(pr.get("updated_at"))
+                    if head_from_pr and isinstance(pr, Mapping)
+                    else None,
                 ),
                 rerun=True,
                 tenant_id=self.tenant,
@@ -691,9 +761,14 @@ class _Ctx:
             if not result.created:
                 if result.reason == "stale_head":
                     return CommandReview("stale_head", head)
-                if run is None or await self.r.jobs_repo.has_live_run_job(
-                    run["id"], tenant_id=self.tenant
-                ):
+                if run is None:
+                    return CommandReview("already_queued", head)
+                if await self.r.jobs_repo.has_live_run_job(run["id"], tenant_id=self.tenant):
+                    # Another job works on this row and the worker runs the row's mode: a full
+                    # ask upgrades a row no worker has started yet, and is reported, not
+                    # silently dropped, once one has.
+                    if asked == "full" and run.get("mode") != "full":
+                        return await self._upgrade_to_full(run, head)
                     return CommandReview("already_queued", head)
                 # An orphaned queued row (its job gone): run it. An explicit mode wins over the
                 # row's; with none given the row keeps its own.
@@ -722,6 +797,15 @@ class _Ctx:
             out.jobs.append(job.job)
             return CommandReview("queued", head, mode)
         return CommandReview("already_queued", head)
+
+    async def _upgrade_to_full(self, run: Mapping[str, Any], head: str) -> CommandReview:
+        """A full ask joining another job's incremental run: upgrade it while it is queued (the
+        worker reads the mode as it starts the run), else say the incremental one is running."""
+        if await self.r.jobs_repo.set_run_mode(
+            run["id"], "full", only_queued=True, tenant_id=self.tenant
+        ):
+            return CommandReview("upgraded_full", head, "full")
+        return CommandReview("incremental_in_progress", head, "incremental")
 
     async def review_submitted(self) -> RouteOutcome:
         review = self.payload.get("review")

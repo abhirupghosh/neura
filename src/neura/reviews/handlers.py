@@ -295,9 +295,11 @@ async def _execute_review(
     retarget = rebase.is_retarget_job(job)
     mode = "incremental" if retarget else (run or {}).get("mode") or "full"
     if run is not None:
-        await ctx.jobs_repo.set_run_status(
-            run["id"], "running", only_from=("queued",), tenant_id=ctx.tenant_id
-        )
+        # Read the mode as the row turns running: a full request may have upgraded it after
+        # this job loaded the run (set_run_mode only touches queued rows, so the two serialize).
+        started = await ctx.jobs_repo.start_run(run["id"], tenant_id=ctx.tenant_id)
+        if started and not retarget:
+            mode = started
         if ctx.posting and ctx.settings.check_enabled:
             await ctx.poster.set_check(run["id"], "in_progress", None)
 

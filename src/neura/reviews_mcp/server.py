@@ -473,9 +473,12 @@ def build_mcp() -> MCPServer:
             "Queue a neura-review run of the PR's current head, as '@platform review' does "
             "(needs reviews:act, a GitHub account linked in Neura, and write access to the repo "
             "as Neura has seen it). Once per head; at most 3 per PR per hour. mode=full reviews "
-            "the whole PR. The review is posted by Neura's review bot as usual. Check queued in "
-            "the result: already_reviewed, stale_head, pr_not_open, head_unknown, base_unknown "
-            "and rate_limited are results, not errors. Audited." + _NO_GITHUB
+            "the whole PR. A review of the head already pending is joined, and its mode (in "
+            "the result) is what runs: full upgrades a pending incremental review not yet "
+            "started. The review is posted by Neura's review bot as usual. Check queued in the "
+            "result: already_reviewed, stale_head, incremental_in_progress, pr_not_open, "
+            "head_unknown, base_unknown and rate_limited are results, not errors. Audited."
+            + _NO_GITHUB
         ),
         annotations=_write_ann("Request a re-review"),
     )

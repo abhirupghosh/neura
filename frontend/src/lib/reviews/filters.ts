@@ -178,6 +178,20 @@ export function paramsMatchNothing(params: ReviewInboxParams): boolean {
 }
 
 /** Free-text match on title, repo, `#number` and author. */
+/** The server's search limits (``MAX_INBOX_WORDS``, ``MAX_INBOX_QUERY_CHARS``). */
+export const MAX_SEARCH_WORDS = 8;
+export const MAX_SEARCH_CHARS = 300;
+
+/**
+ * Free text as the server searches it: lowercased, distinct words, at most
+ * `MAX_SEARCH_WORDS`, within `MAX_SEARCH_CHARS`. The inbox filters its rows
+ * with the same text so the two never disagree.
+ */
+export function searchText(text: string): string {
+  const words = [...new Set(text.toLowerCase().split(/\s+/).filter(Boolean))];
+  return words.slice(0, MAX_SEARCH_WORDS).join(" ").slice(0, MAX_SEARCH_CHARS).trim();
+}
+
 export function matchesText(
   item: { title: string | null; repo: string; pr_number: number; author: string | null },
   text: string

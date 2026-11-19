@@ -66,6 +66,13 @@ def test_filters_add_clauses_and_arguments_in_order() -> None:
     assert "confidence_score >= %s" in sql and "confidence_score <= %s" in sql
 
 
+def test_text_words_each_add_an_escaped_clause_before_paging() -> None:
+    sql, args = inbox_query(_T, InboxFilters(text=("fix", "50%"), limit=5))
+    assert _placeholders(sql) == len(args)
+    assert sql.count("COALESCE(title, '')") == 2
+    assert args[-4:] == ["%fix%", "%50\\%%", 5, 0]
+
+
 def test_state_all_has_no_state_clause() -> None:
     sql, _ = inbox_query(_T, InboxFilters(state="all"))
     assert "pr_state IS NULL OR" not in sql and "pr_state IN" not in sql
@@ -111,6 +118,16 @@ def test_attach_replies_links_by_id_comment_and_thread_and_sorts() -> None:
     assert [r["id"] for r in out["f1"]] == ["a", "b"]
     assert [r["id"] for r in out["f2"]] == ["c"]
     assert "f3" not in out and "gone" not in out
+
+
+def test_attach_replies_places_bot_replies_but_not_the_findings_own_comment() -> None:
+    findings = [{"id": "f1", "github_comment_id": 10}]
+    replies = [
+        # The finding's posted comment, linked by the inbox: not a reply.
+        {"id": "root", "kind": "comment", "finding_id": "f1", "github_comment_id": 10},
+        {"id": "bot", "kind": "comment", "in_reply_to_id": 10, "github_comment_id": 11},
+    ]
+    assert [r["id"] for r in attach_replies(findings, replies)["f1"]] == ["bot"]
 
 
 class _Conn:
