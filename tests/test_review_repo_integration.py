@@ -768,6 +768,8 @@ async def test_finding_replies_keep_bot_comments_and_the_newest_past_the_cap(
                 # The finding's own posted comment: the finding, not a reply.
                 ("comment", 4242, None, "the finding", True, "{}"),
                 ("comment", 5, 4242, None, True, '{"comment_deleted": true}'),
+                # A person's edited reply past the cap: no event copy to correct, not read.
+                ("thread_reply", 7, 4242, "a person's edit", False, '{"comment_edited": true}'),
                 ("thread_reply", 6, 4242, "newest", False, "{}"),
             ]
             for n, (kind, cid, answers, body, is_bot, payload) in enumerate(rows):
@@ -793,6 +795,7 @@ async def test_finding_replies_keep_bot_comments_and_the_newest_past_the_cap(
             ("oldest", False),
             ("Fixed in abc1234.", False),
             (None, True),
+            ("a person's edit", False),
             ("newest", False),
         ]
         assert not any(r["change_only"] for r in replies)

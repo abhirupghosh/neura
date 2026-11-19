@@ -1207,9 +1207,9 @@ class ReviewRepository(BaseRepository):
         Only rows that can be tied to a finding are read; pair them with the
         findings via :func:`attach_replies`. Over ``MAX_FINDING_REPLIES`` the
         newest are kept. Rows for a comment deleted on GitHub come back with
-        ``comment_deleted`` (and an edited one with ``comment_edited``); such rows
-        past the cap come back too, with ``change_only``: not to show, only to
-        correct the bot's event copy of that comment.
+        ``comment_deleted`` (and an edited one with ``comment_edited``); the bot's
+        such rows past the cap come back too (at most ``MAX_FINDING_REPLIES``), with
+        ``change_only``: not to show, only to correct the bot's event copy.
         """
         kinds = ", ".join(f"'{k}'" for k in _REPLY_INBOX_KINDS)
         pr_scope = "tenant_id = %s AND repo = %s AND pr_number = %s"
@@ -1240,9 +1240,11 @@ class ReviewRepository(BaseRepository):
                 "(SELECT github_comment_id FROM f WHERE github_comment_id IS NOT NULL))), "
                 "newest AS (SELECT * FROM linked ORDER BY created_at DESC, id DESC LIMIT %s) "
                 "SELECT *, false AS change_only FROM newest "
-                "UNION ALL SELECT *, true AS change_only FROM linked "
-                "WHERE (comment_deleted OR comment_edited) AND github_comment_id IS NOT NULL "
-                "AND id NOT IN (SELECT id FROM newest) "
+                # Only the bot's comments have event copies to correct; bounded too.
+                "UNION ALL (SELECT *, true AS change_only FROM linked "
+                "WHERE (comment_deleted OR comment_edited) AND actor_is_bot "
+                "AND github_comment_id IS NOT NULL AND id NOT IN (SELECT id FROM newest) "
+                "ORDER BY created_at DESC, id DESC LIMIT %s) "
                 "ORDER BY created_at, id",
                 tenant_id,
                 repo.lower(),
@@ -1250,6 +1252,7 @@ class ReviewRepository(BaseRepository):
                 tenant_id,
                 repo.lower(),
                 pr_number,
+                MAX_FINDING_REPLIES,
                 MAX_FINDING_REPLIES,
             )
         return [_decode(r, ()) for r in rows]
