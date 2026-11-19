@@ -3,11 +3,14 @@
 /**
  * Code: the existing diff viewer in review mode (findings inline under their
  * lines, finding badges in the tree, file filter, file N of M, Reviewed marks).
+ * A narrative behavior change can scope it to that change's files.
  */
 import { useCallback, useMemo } from "react";
 import dynamic from "next/dynamic";
 
 import type { ReviewPanelResponse } from "@/lib/api/reviews";
+import type { ChangeScope } from "@/lib/reviews/narrative";
+import { Button } from "@/components/ui/button";
 import { reviewedFilesKey } from "@/lib/reviews/reviewed-files";
 import { headMoved, isUnresolved } from "@/lib/reviews/verdict";
 import { PrDiffLoading } from "@/components/pr-companion/diff/pr-diff-loading";
@@ -49,12 +52,17 @@ export function CodeTab({
   prNumber,
   panel,
   focusFindingId,
+  scope = null,
+  onClearScope,
 }: {
   owner: string;
   repo: string;
   prNumber: number;
   panel: ReviewPanelResponse;
   focusFindingId: string | null;
+  /** Show only one behavior change's files (from the narrative). */
+  scope?: ChangeScope | null;
+  onClearScope?: () => void;
 }) {
   const pr = useMemo(() => ({ repo: panel.repo, number: prNumber }), [panel.repo, prNumber]);
   const open = useMemo(() => panel.findings.filter(isUnresolved), [panel.findings]);
@@ -117,8 +125,9 @@ export function CodeTab({
       expectedHeadSha: prHead,
       focus,
       anchorFindings: !stale,
+      scopePaths: scope?.paths ?? null,
     }),
-    [findings, renderFinding, hiddenThreadRootIds, panel.repo, prNumber, prHead, runHead, focus, stale]
+    [findings, renderFinding, hiddenThreadRootIds, panel.repo, prNumber, prHead, runHead, focus, stale, scope]
   );
 
   return (
@@ -131,6 +140,24 @@ export function CodeTab({
           The review ran on {runHead!.slice(0, 7)}; this diff is the current head {prHead!.slice(0, 7)}.
           Findings are listed under their files instead of on line numbers.
         </p>
+      ) : null}
+      {scope ? (
+        <div
+          className="flex flex-wrap items-center gap-2 rounded-md border px-3 py-2 text-sm"
+          data-testid="review-code-scope"
+        >
+          <span className="text-muted-foreground">
+            {scope.paths.length} {scope.paths.length === 1 ? "file" : "files"} for
+          </span>
+          <span className="min-w-0 flex-1 truncate font-medium" title={scope.headline}>
+            {scope.headline}
+          </span>
+          {onClearScope ? (
+            <Button variant="ghost" size="xs" onClick={onClearScope} data-testid="review-code-scope-clear">
+              Show all files
+            </Button>
+          ) : null}
+        </div>
       ) : null}
       {/* The diff's stack nav bar and "from #N" pills read the PR stack context. */}
       <PRStackProvider owner={owner} repo={repo} number={prNumber}>

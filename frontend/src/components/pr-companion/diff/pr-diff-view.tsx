@@ -95,6 +95,8 @@ export interface DiffReviewOptions {
   focus?: { path: string; findingId?: string } | null;
   /** False when the findings were made on an older head than the diff shows. */
   anchorFindings?: boolean;
+  /** Show only these files (a narrative behavior change's scope); null shows all. */
+  scopePaths?: readonly string[] | null;
 }
 
 interface PrDiffViewProps {
@@ -983,9 +985,12 @@ function useReviewDiffState(
   }, [findings, files]);
 
   const needle = filter.trim().toLowerCase();
+  const scopePaths = review?.scopePaths;
+  const scope = useMemo(() => (scopePaths ? new Set(scopePaths) : null), [scopePaths]);
   const visible = useCallback(
-    (file: PRFileT) => !needle || file.filename.toLowerCase().includes(needle),
-    [needle]
+    (file: PRFileT) =>
+      (!scope || scope.has(file.filename)) && (!needle || file.filename.toLowerCase().includes(needle)),
+    [needle, scope]
   );
 
   // Scroll to the focused file, then to the finding card inside it, once the

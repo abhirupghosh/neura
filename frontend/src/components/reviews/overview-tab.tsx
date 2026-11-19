@@ -2,12 +2,12 @@
 
 /**
  * Overview: the merge verdict first (one line of reason, one action), the
- * reviewer's summary, then every issue as master/detail.
+ * generated PR narrative (risk, behavior changes, diagram; LIVE-CONTRACT
+ * A7.1), the reviewer's summary, then every issue as master/detail. The
+ * verdict and issues render whether or not a narrative exists.
  *
- * Extension point: behavior changes, risk level, the change diagram and the
- * investigation trail render between the verdict and the issues once the
- * reviewer contract carries them (a later slice); nothing renders for them
- * until then.
+ * Extension point: the investigation trail renders between the verdict and
+ * the issues once the reviewer contract carries it (a later slice).
  */
 import { useState } from "react";
 import { ChevronRight, PartyPopper } from "lucide-react";
@@ -20,6 +20,7 @@ import { isUnresolved, severityRank, type Verdict } from "@/lib/reviews/verdict"
 import { CopyFixButton } from "./copy-fix-button";
 import { FindingReport } from "./finding-report";
 import { ReviewMarkdown } from "./markdown";
+import { NarrativePanels } from "./narrative-panels";
 import { SecurityShield, SeverityChip, VerdictIcon, verdictTextClass } from "./review-glyphs";
 
 export function sortFindings(findings: ReviewPanelFinding[]): ReviewPanelFinding[] {
@@ -38,6 +39,7 @@ export function OverviewTab({
   selectedId,
   onSelect,
   onViewInDiff,
+  onScopeChange,
 }: {
   panel: ReviewPanelResponse;
   verdict: Verdict;
@@ -45,6 +47,8 @@ export function OverviewTab({
   selectedId: string | null;
   onSelect: (findingId: string) => void;
   onViewInDiff: (finding: ReviewPanelFinding) => void;
+  /** Opens the Code tab scoped to one behavior change's files. */
+  onScopeChange?: (changeId: string) => void;
 }) {
   const unresolved = sortFindings(panel.findings.filter(isUnresolved));
   const resolved = sortFindings(panel.findings.filter((f) => !isUnresolved(f)));
@@ -57,6 +61,7 @@ export function OverviewTab({
         pr={pr}
         onViewInDiff={onViewInDiff}
       />
+      <NarrativePanels panel={panel} onScopeChange={onScopeChange} />
       {panel.run?.summary_md ? (
         <section aria-labelledby="review-summary-heading">
           <h2 id="review-summary-heading" className="text-sm">
