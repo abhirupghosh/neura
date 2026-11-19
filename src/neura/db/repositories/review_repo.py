@@ -595,12 +595,20 @@ class ReviewRepository(BaseRepository):
     # ------------------------------------------------------------------ intake
 
     async def enqueue_queued_run(
-        self, queued: QueuedReviewRun, *, tenant_id: str = DEFAULT_TENANT_ID
+        self,
+        queued: QueuedReviewRun,
+        *,
+        rerun: bool = False,
+        tenant_id: str = DEFAULT_TENANT_ID,
     ) -> EnqueueResult:
         """Record that one PR head needs a review (webhook intake, shadow mode).
 
         Idempotent per head: a pending row or an ingested run for the same
-        (repo, pr, head_sha) wins and nothing is inserted. A head already
+        (repo, pr, head_sha) wins and nothing is inserted. ``rerun`` (an explicit
+        ``@platform review`` of the current head) ignores the ingested runs, so a head whose
+        run failed or already completed, or one pushed back over a newer head, is queued
+        again; a pending row still wins, and so does a newer head with a later
+        ``pull_request.updated_at``. A head already
         superseded, or older (by ``pull_request.updated_at``) than another head
         on the PR, is refused as ``stale_head``. A new row closes the queued
         rows of the PR's older heads as ``superseded`` (reason ``newer_head``),
@@ -617,11 +625,15 @@ class ReviewRepository(BaseRepository):
         head_where = "tenant_id = %s AND repo = %s AND pr_number = %s AND head_sha = %s"
         async with self._scoped(tenant_id) as conn:
             await self._lock_pr(conn, tenant_id, repo, queued.pr_number)
-            reviewed = await self._fetch(
-                conn,
-                f"SELECT {read} FROM {self.RUNS} WHERE {head_where} "
-                "AND review_doc IS NOT NULL ORDER BY created_at DESC, id DESC LIMIT 1",
-                *head_key,
+            reviewed = (
+                []
+                if rerun
+                else await self._fetch(
+                    conn,
+                    f"SELECT {read} FROM {self.RUNS} WHERE {head_where} "
+                    "AND review_doc IS NOT NULL ORDER BY created_at DESC, id DESC LIMIT 1",
+                    *head_key,
+                )
             )
             if reviewed:
                 return EnqueueResult(
@@ -629,7 +641,11 @@ class ReviewRepository(BaseRepository):
                     created=False,
                     reason="already_reviewed",
                 )
-            stale = await self._newer_head(conn, queued, head_key)
+            # A command's head is the PR's current head as of ``github_pr_updated_at``: a newer
+            # head stamped later still wins. Only the untimed check (this head's row superseded
+            # by a newer head) is skipped, since a force-push back makes that row stale itself.
+            untimed_rerun = rerun and queued.github_pr_updated_at is None
+            stale = None if untimed_rerun else await self._newer_head(conn, queued, head_key)
             if stale is not None:
                 return EnqueueResult(run=stale, created=False, reason="stale_head")
             inserted = await self._fetch(
@@ -653,6 +669,9 @@ class ReviewRepository(BaseRepository):
                     reason="already_queued",
                 )
             row = _decode(inserted[0], _RUN_JSON_COLUMNS)
+            if untimed_rerun:
+                # No timestamp says which head is newer: leave the other heads' rows alone.
+                return EnqueueResult(run=row, created=True)
             # Only ``queued`` rows: a ``running`` one belongs to a live runner,
             # whose ingest closes it. Rows stamped later than this delivery are
             # newer heads and stay (the stale check above makes that rare); so do
@@ -663,11 +682,14 @@ class ReviewRepository(BaseRepository):
                 "superseded_by = %s::uuid, updated_at = CURRENT_TIMESTAMP "
                 "WHERE tenant_id = %s AND repo = %s AND pr_number = %s AND head_sha <> %s "
                 "AND review_doc IS NULL AND status = 'queued' "
-                "AND (%s::timestamptz IS NULL OR github_pr_updated_at IS NULL "
+                "AND (%s::timestamptz IS NULL OR (github_pr_updated_at IS NULL AND NOT %s) "
                 "OR github_pr_updated_at < %s::timestamptz) RETURNING id",
                 row["id"],
                 *head_key,
                 queued.github_pr_updated_at,
+                # A command only supersedes rows it can order itself after: an unstamped row
+                # of another head may be the newer head.
+                rerun,
                 queued.github_pr_updated_at,
             )
         return EnqueueResult(run=row, created=True, superseded=len(superseded))
