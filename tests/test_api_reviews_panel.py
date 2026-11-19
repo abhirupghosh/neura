@@ -557,7 +557,8 @@ def test_inbox_passes_search_words_lowercased_deduped_and_capped() -> None:
     assert _client(repo).get(f"{_INBOX}?q=Fix%20fix%20{words}").status_code == 200
     (_, (filters, _tenant)) = repo.calls[0]
     assert filters.text[:2] == ("fix", "w0") and len(filters.text) == 8
-    assert _client(repo).get(f"{_INBOX}?q={'x' * 201}").status_code == 422
+    assert _client(repo).get(f"{_INBOX}?q={'x' * 300}").status_code == 200
+    assert _client(repo).get(f"{_INBOX}?q={'x' * 301}").status_code == 422
 
 
 def test_inbox_accepts_comma_separated_severities() -> None:
@@ -696,3 +697,55 @@ def test_inbox_backfill_budget_counts_only_pr_fetches_actually_queued() -> None:
     _client(_FakeRepo([], [], [], inbox=(rows, 30)), backfill=backfill).get(_INBOX)
     queued = [n for _, n in backfill.scheduled if n > 10]
     assert queued == list(range(11, 21))  # ten real fetches, past the cooling rows
+
+
+def _bot_event(comment_id: int, body: str, at: datetime) -> dict:
+    return {
+        "finding_id": "f1",
+        "seq": 1,
+        "event": "replied",
+        "actor": "neura[bot]",
+        "payload": {"source": "bot", "tool": "reply", "body_md": body, "comment_id": comment_id},
+        "created_at": at,
+    }
+
+
+def _bot_row(comment_id: int, body: str | None, at: datetime, **flags: bool) -> dict:
+    return {
+        "id": f"i{comment_id}",
+        "kind": "comment",
+        "in_reply_to_id": 555,
+        "actor_login": "neura[bot]",
+        "actor_is_bot": True,
+        "body": body,
+        "github_comment_id": comment_id,
+        "created_at": at,
+        **flags,
+    }
+
+
+@pytest.mark.parametrize(
+    ("row_body", "flags", "shown"),
+    [
+        # Deleted on GitHub: neither the stored row nor the event copy shows.
+        (None, {"comment_deleted": True}, []),
+        # Edited on GitHub: the stored row's new text wins over the event copy.
+        ("Corrected: not fixed.", {"comment_edited": True}, ["Corrected: not fixed."]),
+        # Untouched: the clean event copy (posted first) is the one shown.
+        ("**neura-review** Fixed.", {}, ["Fixed."]),
+    ],
+)
+def test_github_edits_and_deletions_of_bot_replies_win_over_the_event_copy(
+    row_body: str | None, flags: dict, shown: list[str]
+) -> None:
+    f1 = _finding("f1", "1" * 16, github_comment_id=555)
+    t1 = datetime(2026, 11, 1, 10, tzinfo=UTC)
+    t2 = datetime(2026, 11, 1, 10, 0, 5, tzinfo=UTC)
+    repo = _FakeRepo(
+        [_run()],
+        [f1],
+        [_bot_event(902, "Fixed.", t1)],
+        replies=[_bot_row(902, row_body, t2, **flags)],
+    )
+    thread = _client(repo).get(_URL).json()["findings"][0]["replies"]
+    assert [r["body"] for r in thread] == shown

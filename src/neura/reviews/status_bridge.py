@@ -544,7 +544,7 @@ class PgFindingStatusStore(BaseRepository):
             rows = await conn.fetch(
                 "SELECT * FROM (SELECT id, kind, actor_login, actor_association, actor_is_bot, "
                 "actor_is_pr_author, body, created_at FROM review_inbox "
-                "WHERE finding_id = $1::uuid AND kind = 'thread_reply' "
+                "WHERE finding_id = $1::uuid AND kind = 'thread_reply' AND body IS NOT NULL "
                 "ORDER BY created_at DESC LIMIT $2) recent ORDER BY created_at",
                 finding_id,
                 limit,

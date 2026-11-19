@@ -24,7 +24,7 @@ import { cn } from "@/lib/utils";
 import { formatTimeAgo } from "@/lib/utils/time";
 import { fetchReviewPanel, type ReviewInboxItem } from "@/lib/api/reviews";
 import { fixPromptForFindings } from "@/lib/reviews/fix-prompt";
-import { matchesText, type InboxState } from "@/lib/reviews/filters";
+import { matchesText, searchText as toSearchText, type InboxState } from "@/lib/reviews/filters";
 import {
   INBOX_SHORTCUTS,
   INITIAL_LIST_STATE,
@@ -70,9 +70,10 @@ export function ReviewsInbox() {
   const inputRef = useRef<HTMLInputElement | null>(null);
   const rowRefs = useRef(new Map<string, HTMLTableRowElement>());
 
-  const text = draftText(draft);
-  // The server searches every page; the rows on screen narrow at once while it answers.
-  const searchText = useDebounced(text.trim(), SEARCH_DEBOUNCE_MS);
+  // The server searches every page; the rows on screen narrow at once while it
+  // answers, with the same words it searches.
+  const text = toSearchText(draftText(draft));
+  const searchText = useDebounced(text, SEARCH_DEBOUNCE_MS);
   const baseParams = inboxParams(query.tokens, query.state, {
     limit: PAGE_SIZE,
     ...(searchText ? { text: searchText } : {}),

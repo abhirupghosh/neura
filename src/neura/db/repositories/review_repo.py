@@ -1169,22 +1169,39 @@ class ReviewRepository(BaseRepository):
 
         Only rows that can be tied to a finding are read; pair them with the
         findings via :func:`attach_replies`. Over ``MAX_FINDING_REPLIES`` the
-        newest are kept.
+        newest are kept. Rows for a comment deleted on GitHub come back with
+        ``comment_deleted`` (and an edited one with ``comment_edited``).
         """
         kinds = ", ".join(f"'{k}'" for k in _REPLY_INBOX_KINDS)
+        pr_scope = "tenant_id = %s AND repo = %s AND pr_number = %s"
         async with self._scoped(tenant_id) as conn:
             rows = await self._fetch(
                 conn,
-                # Past the cap the newest replies are kept, then read oldest first.
+                # Only rows tied to one of this PR's findings count toward the cap (not
+                # every bot comment on the PR), the finding's own posted comment is not
+                # a reply, and past the cap the newest are kept, then read oldest first.
+                # Deleted rows are read so a deletion can hide the bot's event copy.
+                f"WITH f AS (SELECT github_comment_id, github_thread_id FROM {self.FINDINGS} "
+                f"WHERE {pr_scope}) "
                 "SELECT * FROM (SELECT id, kind, finding_id, github_comment_id, in_reply_to_id, "
                 "github_thread_id, actor_login, actor_is_bot, actor_is_pr_author, body, "
-                "head_sha, created_at FROM review_inbox "
-                "WHERE tenant_id = %s AND repo = %s AND pr_number = %s "
-                f"AND kind IN ({kinds}) AND body IS NOT NULL "
-                "AND (finding_id IS NOT NULL OR in_reply_to_id IS NOT NULL "
-                "OR github_thread_id IS NOT NULL) "
+                "head_sha, created_at, "
+                "COALESCE((payload->>'comment_deleted')::boolean, false) AS comment_deleted, "
+                "COALESCE((payload->>'comment_edited')::boolean, false) AS comment_edited "
+                f"FROM review_inbox WHERE {pr_scope} AND kind IN ({kinds}) "
+                "AND (body IS NOT NULL OR COALESCE((payload->>'comment_deleted')::boolean, false)) "
+                "AND (finding_id IS NOT NULL "
+                "OR in_reply_to_id IN (SELECT github_comment_id FROM f "
+                "WHERE github_comment_id IS NOT NULL) "
+                "OR github_thread_id IN (SELECT github_thread_id FROM f "
+                "WHERE github_thread_id IS NOT NULL)) "
+                "AND (github_comment_id IS NULL OR github_comment_id NOT IN "
+                "(SELECT github_comment_id FROM f WHERE github_comment_id IS NOT NULL)) "
                 "ORDER BY created_at DESC, id DESC LIMIT %s) newest "
                 "ORDER BY created_at, id",
+                tenant_id,
+                repo.lower(),
+                pr_number,
                 tenant_id,
                 repo.lower(),
                 pr_number,

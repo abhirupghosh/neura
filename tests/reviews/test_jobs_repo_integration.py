@@ -11,6 +11,7 @@ import os
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
+from typing import Any
 from urllib.parse import unquote, urlparse
 
 import pytest
@@ -119,8 +120,12 @@ async def test_live_key_and_inbox_annotation(db, repo_name) -> None:
 
 async def test_comment_edits_and_deletions_update_stored_rows(db, repo_name) -> None:
     jobs = ReviewJobsRepository(db)
-    row, _ = await jobs.insert_inbox(
-        NewInboxEvent(
+
+    def at(hour: int) -> datetime:
+        return datetime(2026, 11, 19, hour, tzinfo=UTC)
+
+    def event(comment_id: int, **kw: Any) -> NewInboxEvent:
+        base = dict(
             delivery_id=f"d-{uuid.uuid4().hex[:6]}",
             kind="comment",
             repo=repo_name,
@@ -128,18 +133,35 @@ async def test_comment_edits_and_deletions_update_stored_rows(db, repo_name) -> 
             actor_login="a",
             actor_is_bot=False,
             actor_is_pr_author=True,
-            github_comment_id=4242,
-            body="fixed",
-            payload={},
+            github_comment_id=comment_id,
+            payload={"comment": {"id": comment_id, "updated_at": "2026-11-19T00:00:00Z"}},
         )
-    )
-    assert await jobs.update_inbox_comment(repo_name.upper(), 4242, "not fixed") == 1
+        return NewInboxEvent(**{**base, **kw})
+
+    row, _ = await jobs.insert_inbox(event(4242, body="v1"))
+    up = jobs.update_inbox_comment
+    assert await up(repo_name.upper(), 4242, "v3", updated_at=at(3)) == "changed"
+    # A stale redelivery of an older edit does not revert the text.
+    assert await up(repo_name, 4242, "v2", updated_at=at(2)) == "stale"
     stored = await jobs.get_inbox(row["id"])
-    assert stored["body"] == "not fixed" and stored["payload"]["comment_edited"] is True
-    assert await jobs.update_inbox_comment(repo_name, 4242, None) == 1
+    assert stored["body"] == "v3" and stored["payload"]["comment_edited"] is True
+    # A deletion is final: a delayed edit that is not newer cannot bring it back.
+    assert await up(repo_name, 4242, None, updated_at=at(3)) == "changed"
+    assert await up(repo_name, 4242, "v2", updated_at=at(2)) == "stale"
+    assert await up(repo_name, 4242, "v3", updated_at=at(3)) == "stale"
     stored = await jobs.get_inbox(row["id"])
     assert stored["body"] is None and stored["payload"]["comment_deleted"] is True
-    assert await jobs.update_inbox_comment(repo_name, 9999, "x") == 0
+    # Only a strictly newer edit restores it.
+    assert await up(repo_name, 4242, "v4", updated_at=at(4)) == "changed"
+    assert (await jobs.get_inbox(row["id"]))["body"] == "v4"
+
+    # A change that arrives before its created event waits for it.
+    assert await up(repo_name, 5151, "early", updated_at=at(5), pending=event(5151)) == "pending"
+    created, _ = await jobs.insert_inbox(event(5151, body="original"))
+    assert created["body"] == "early"
+    rows = await jobs.recent_inbox(repo_name, 1, limit=20)
+    assert not [r for r in rows if r.get("github_comment_id") == 5151 and r["id"] != created["id"]]
+    assert await up(repo_name, 9999, "x") == "pending"
 
 
 async def test_run_job_lookup_and_static_replies_left_out_of_the_sandbox_count(

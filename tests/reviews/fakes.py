@@ -15,6 +15,7 @@ class FakeJobsRepo:
     def __init__(self) -> None:
         self.jobs: list[dict[str, Any]] = []
         self.inbox: list[dict[str, Any]] = []
+        self.pending_changes: list[tuple] = []
         self.runs: dict[str, dict[str, Any]] = {}
         self.findings: list[dict[str, Any]] = []
         self.settings: dict[str, ReviewRepoSettings] = {}
@@ -107,22 +108,59 @@ class FakeJobsRepo:
                 return r, False
         row = {**asdict(event), "id": str(uuid.uuid4())}
         self.inbox.append(row)
+        if event.github_comment_id is not None:
+            waiting = [
+                c
+                for c in self.pending_changes
+                if c[:2] == (event.repo.lower(), event.github_comment_id)
+            ]
+            for c in waiting:
+                self.pending_changes.remove(c)
+                await self.update_inbox_comment(c[0], c[1], c[2], updated_at=c[3])
         return row, True
 
     async def set_inbox_consumed(self, inbox_id, consumer, *, tenant_id=""):
         next(r for r in self.inbox if r["id"] == inbox_id)["consumed_by"] = consumer
 
-    async def update_inbox_comment(self, repo, comment_id, body, *, tenant_id=""):
+    async def update_inbox_comment(
+        self, repo, comment_id, body, *, updated_at=None, pending=None, tenant_id=""
+    ):
+        """Mirrors the Postgres rule: newer-or-equal edits apply, a deletion always,
+        an edit of a deleted comment only when strictly newer; unknown comments wait."""
         rows = [
             r
             for r in self.inbox
-            if r["repo"].lower() == repo.lower() and r.get("github_comment_id") == comment_id
+            if r["repo"].lower() == repo.lower()
+            and r.get("github_comment_id") == comment_id
+            and "pending" not in (r.get("payload") or {})
         ]
-        note = {"comment_deleted": True} if body is None else {"comment_edited": True}
+        if not rows:
+            if pending is not None:
+                self.pending_changes.append((repo.lower(), comment_id, body, updated_at))
+            return "pending"
+        changed = False
         for r in rows:
+            payload = r.get("payload") or {}
+            stored = payload.get("comment_updated_at")
+            deleted = bool(payload.get("comment_deleted"))
+            if body is None:
+                ok = True
+            elif deleted:
+                ok = updated_at is not None and stored is not None and updated_at > stored
+            else:
+                ok = updated_at is None or stored is None or updated_at >= stored
+            if not ok:
+                continue
             r["body"] = body
-            r["payload"] = {**(r.get("payload") or {}), **note}
-        return len(rows)
+            newest = max((t for t in (stored, updated_at) if t is not None), default=None)
+            r["payload"] = {
+                **payload,
+                "comment_deleted": body is None,
+                "comment_edited": body is not None,
+                "comment_updated_at": newest,
+            }
+            changed = True
+        return "changed" if changed else "stale"
 
     async def annotate_inbox(self, inbox_id, note, *, tenant_id=""):
         row = next(r for r in self.inbox if r["id"] == inbox_id)

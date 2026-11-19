@@ -10,6 +10,7 @@ import {
   paramsMatchNothing,
   parseFilterQuery,
   parseToken,
+  searchText,
   splitQuery,
   tokenLabel,
   tokensToParams,
@@ -132,6 +133,15 @@ describe("reviewInboxPath", () => {
       "/api/proxy/reviews/inbox?q=imap+poller&limit=50"
     );
     expect(reviewInboxPath({ text: "   " })).toBe("/api/proxy/reviews/inbox");
+  });
+});
+
+describe("searchText", () => {
+  it("lowercases, dedupes and caps words and length like the server", () => {
+    expect(searchText("  Fix fix  IMAP ")).toBe("fix imap");
+    const many = Array.from({ length: 12 }, (_, i) => `w${i}`).join(" ");
+    expect(searchText(many).split(" ")).toHaveLength(8);
+    expect(searchText("x".repeat(400))).toHaveLength(300);
   });
 });
 
