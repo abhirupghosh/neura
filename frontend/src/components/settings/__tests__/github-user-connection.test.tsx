@@ -198,6 +198,57 @@ describe("GitHubUserConnectionPanel", () => {
     expect(button("Finish connecting")).toBeUndefined();
   });
 
+  it("does not read an existing connection as this attempt's success", async () => {
+    // Another window already connected account A; this popup's attempt for B hits a 503.
+    connection = active;
+    const base = fetchSpy.getMockImplementation() as FetchImpl;
+    fetchSpy.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (String(url).endsWith("/connect/complete")) {
+        return json({ detail: { code: "unavailable", message: "Cannot finish connecting GitHub right now" } }, 503);
+      }
+      return base(url, init);
+    });
+    window.history.replaceState({}, "", "/settings#github_user_pending=handle-6");
+    await render();
+    await flush();
+    expect(container.textContent).toContain("Cannot finish connecting GitHub right now");
+    expect(window.location.hash).toBe("#github_user_pending=handle-6");
+    expect(button("Finish connecting")).toBeDefined();
+  });
+
+  it("shows a definite rejection even while another connection is active", async () => {
+    connection = active;
+    const base = fetchSpy.getMockImplementation() as FetchImpl;
+    fetchSpy.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (String(url).endsWith("/connect/complete")) {
+        return json({ detail: { code: "github_account_in_use", message: "This GitHub account is already connected to another Neura user." } }, 409);
+      }
+      return base(url, init);
+    });
+    window.history.replaceState({}, "", "/settings#github_user_pending=handle-7");
+    await render();
+    await flush();
+    expect(container.textContent).toContain("already connected to another Neura user");
+    expect(window.location.hash).toBe("");
+  });
+
+  it("accepts a lost response when a newer connection replaced the old one", async () => {
+    connection = active;
+    const base = fetchSpy.getMockImplementation() as FetchImpl;
+    fetchSpy.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (String(url).endsWith("/connect/complete")) {
+        connection = { ...active, github_login: "hubot", connected_at: "2026-11-19T09:00:00+00:00" };
+        return json({ detail: "Gateway timeout" }, 504);
+      }
+      return base(url, init);
+    });
+    window.history.replaceState({}, "", "/settings#github_user_pending=handle-8");
+    await render();
+    await flush();
+    expect(container.textContent).toContain("Connected GitHub as hubot");
+    expect(window.location.hash).toBe("");
+  });
+
   it("drops the pending handle after a final rejection", async () => {
     connection = notConnected;
     const base = fetchSpy.getMockImplementation() as FetchImpl;

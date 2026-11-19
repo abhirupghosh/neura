@@ -603,6 +603,30 @@ def _parse_dt(value: Any) -> datetime | None:
         return None
 
 
+def _parse_pending(
+    payload: dict[str, Any],
+) -> tuple[user_auth.UserTokenSet, user_auth.GitHubUserIdentity]:
+    """Decode a pending connection, or raise the error the route answers with."""
+    try:
+        refresh_enc = payload.get("refresh_token_enc")
+        tokens = user_auth.UserTokenSet(
+            access_token=decrypt_token(str(payload["access_token_enc"])),
+            access_token_expires_at=_parse_dt(payload.get("access_token_expires_at")),
+            refresh_token=decrypt_token(str(refresh_enc)) if refresh_enc else None,
+            refresh_token_expires_at=_parse_dt(payload.get("refresh_token_expires_at")),
+        )
+        identity = user_auth.GitHubUserIdentity(
+            id=int(payload["github_user_id"]), login=str(payload["github_login"])
+        )
+    except EncryptionKeyUnavailable:
+        raise _error(
+            503, "not_configured", "Acting on GitHub as yourself is not set up yet. Ask an admin."
+        ) from None
+    except (KeyError, TypeError, ValueError, CredentialDecryptionError):
+        raise _error(400, "expired", "GitHub connection expired. Try connecting again.") from None
+    return tokens, identity
+
+
 @github_user_router.post("/connect/complete", response_model=ConnectionResponse)
 async def complete_connect(
     body: CompleteRequest, request: Request, user: WebUser
@@ -624,37 +648,31 @@ async def complete_connect(
         raise _error(403, "wrong_user", "This connection was started by a different Neura account.")
     service = _service(request)
     key = _pending_key(token)
-    try:
-        refresh_enc = pending.get("refresh_token_enc")
-        tokens = user_auth.UserTokenSet(
-            access_token=decrypt_token(str(pending["access_token_enc"])),
-            access_token_expires_at=_parse_dt(pending.get("access_token_expires_at")),
-            refresh_token=decrypt_token(str(refresh_enc)) if refresh_enc else None,
-            refresh_token_expires_at=_parse_dt(pending.get("refresh_token_expires_at")),
-        )
-        identity = user_auth.GitHubUserIdentity(
-            id=int(pending["github_user_id"]), login=str(pending["github_login"])
-        )
-    except EncryptionKeyUnavailable:
-        raise _error(
-            503, "not_configured", "Acting on GitHub as yourself is not set up yet. Ask an admin."
-        ) from None
-    except (KeyError, TypeError, ValueError, CredentialDecryptionError):
-        raise _error(400, "expired", "GitHub connection expired. Try connecting again.") from None
+    _parse_pending(pending)  # refuse a broken or undecryptable payload before claiming it
     # Claim the handle before writing, so two concurrent completions cannot both store it
     # (a delayed duplicate would otherwise overwrite a newer connection or undo a
-    # disconnect). A transient store failure puts it back for a retry.
+    # disconnect). A transient store failure puts it back for a retry. What is stored is
+    # the payload claimed here, not the earlier peek: a concurrent failed attempt may
+    # have restored it with a new restore count meanwhile.
     try:
         claimed, remaining = await _redis_claim(key)
     except Exception as exc:
         logger.warning("github_user_oauth.pending_read_failed", exc_info=True)
         raise _error(503, "unavailable", "Cannot finish connecting GitHub right now") from exc
-    if claimed != pending:
+    if claimed is None:
         raise _error(400, "expired", "GitHub connection expired. Try connecting again.")
+    if str(claimed.get("user_id") or "") != user_id:
+        # Not ours after all: put it back untouched rather than destroy it.
+        try:
+            await _redis_setex(key, claimed, ttl=remaining)
+        except Exception:  # noqa: BLE001
+            logger.warning("github_user_oauth.pending_restore_failed", exc_info=True)
+        raise _error(403, "wrong_user", "This connection was started by a different Neura account.")
+    tokens, identity = _parse_pending(claimed)
     try:
         status = await service.store(
             user_id=user_id,
-            client_id=str(pending.get("client_id") or ""),
+            client_id=str(claimed.get("client_id") or ""),
             identity=identity,
             tokens=tokens,
         )

@@ -53,7 +53,12 @@ class UserGitHubTokenRepository(BaseRepository):
         refresh_token_encrypted: str | None,
         refresh_token_expires_at: datetime | None,
     ) -> dict:
-        """Insert or replace the user's token, resetting status to ``active``."""
+        """Insert or replace the user's token, resetting status to ``active``.
+
+        ``created_at`` restarts too: it marks this connection (one GitHub
+        authorization), so a refresh of the same grant keeps it while any new
+        connect gives a new value. Disconnect uses it to tell the two apart.
+        """
         rows = await self._execute(
             f"INSERT INTO {self.TABLE} "
             "(user_id, github_user_id, github_login, client_id, access_token_encrypted, "
@@ -69,7 +74,7 @@ class UserGitHubTokenRepository(BaseRepository):
             "refresh_token_encrypted = EXCLUDED.refresh_token_encrypted, "
             "refresh_token_expires_at = EXCLUDED.refresh_token_expires_at, "
             "status = 'active', status_reason = NULL, last_refreshed_at = NULL, "
-            "updated_at = CURRENT_TIMESTAMP "
+            "created_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP "
             "RETURNING *",
             (
                 user_id,

@@ -11,7 +11,7 @@ import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from cryptography.fernet import Fernet
@@ -62,12 +62,15 @@ class FakeTokenRepo:
         self.calls.append("upsert")
         now = datetime.now(UTC)
         existing = self.rows.get(kwargs["user_id"])
+        if existing and existing["created_at"] >= now:
+            now = existing["created_at"] + timedelta(microseconds=1)
         row = {
             **kwargs,
             "status": "active",
             "status_reason": None,
             "last_refreshed_at": None,
-            "created_at": existing["created_at"] if existing else now,
+            # Every connect restarts created_at (the connection marker), as in Postgres.
+            "created_at": now,
             "updated_at": now,
         }
         self.rows[kwargs["user_id"]] = row

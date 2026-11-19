@@ -1195,6 +1195,25 @@ def test_malformed_encryption_key_is_not_configured(repo, audit, redis, monkeypa
     assert response.json()["detail"]["code"] == "not_configured"
 
 
+async def test_complete_stores_a_payload_restored_by_a_concurrent_attempt(
+    repo, audit, redis, monkeypatch
+) -> None:
+    """Our peek and the claimed value differ only by a concurrent attempt's restore count."""
+    _pending(redis)
+    real_claim = redis.claim
+
+    async def claim_after_concurrent_restore(key: str):
+        payload = json.loads(redis.store[key])
+        redis.store[key] = json.dumps({**payload, "restores": 1})
+        return await real_claim(key)
+
+    monkeypatch.setattr(api_github_user, "_redis_claim", claim_after_concurrent_restore)
+    with _client(repo, audit) as client:
+        response = client.post("/api/github-user/connect/complete", json={"token": "h1"})
+    assert response.status_code == 200
+    assert repo.rows["user-1"]["github_login"] == "octocat"
+
+
 async def test_terminal_store_rejection_does_not_restore_the_handle(repo, audit, redis) -> None:
     from neura.github.crypto import encrypt_token
 

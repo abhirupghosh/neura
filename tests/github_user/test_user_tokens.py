@@ -354,17 +354,21 @@ async def test_disconnect_keeps_a_different_account_connected_meanwhile() -> Non
     assert (await service.credential("u1")).access_token == "ghu_other"
 
 
-async def test_disconnect_still_deletes_a_same_account_row_rotated_meanwhile() -> None:
-    """A refresh (or same-account reconnect) during the revoke is covered by that revoke."""
+async def test_disconnect_still_deletes_a_row_a_refresh_rotated_meanwhile() -> None:
+    """A refresh of the same connection during the revoke is covered by that revoke."""
+    from neura.github.crypto import encrypt_token
+
     repo = FakeTokenRepo()
     service = await _connected(repo)
 
     async def revoke_then_rotate(request):
-        await _service(repo).store(
+        await repo.update_tokens(
             user_id="u1",
-            client_id=CLIENT_ID,
-            identity=IDENTITY,
-            tokens=_tokens("ghu_rot", "ghr_rot"),
+            access_token_encrypted=encrypt_token("ghu_rot"),
+            access_token_expires_at=NOW + timedelta(hours=8),
+            refresh_token_encrypted=encrypt_token("ghr_rot"),
+            refresh_token_expires_at=NOW + timedelta(days=180),
+            refreshed_at=NOW,
         )
         return httpx.Response(204)
 
@@ -372,6 +376,104 @@ async def test_disconnect_still_deletes_a_same_account_row_rotated_meanwhile() -
         mock.delete(GRANT_URL).mock(side_effect=revoke_then_rotate)
         await service.disconnect("u1")
     assert repo.rows == {}
+
+
+async def test_disconnect_keeps_the_same_account_reconnected_during_the_revoke() -> None:
+    """A fresh authorization of the same account after the revoke started is a new grant."""
+    repo = FakeTokenRepo()
+    service = await _connected(repo)
+
+    async def revoke_then_reconnect(request):
+        await _service(repo).store(
+            user_id="u1",
+            client_id=CLIENT_ID,
+            identity=IDENTITY,
+            tokens=_tokens("ghu_new", "ghr_new"),
+        )
+        return httpx.Response(204)
+
+    with respx.mock(assert_all_called=False) as mock:
+        mock.delete(GRANT_URL).mock(side_effect=revoke_then_reconnect)
+        await service.disconnect("u1")
+    assert (await service.credential("u1")).access_token == "ghu_new"
+
+
+@pytest.mark.parametrize("other_account", [True, False])
+async def test_disconnect_leaves_a_connection_made_during_its_refresh(other_account) -> None:
+    """The refresh before the revoke can race a connect; the new row is not this call's."""
+    repo = FakeTokenRepo()
+    service = await _connected(repo, access_in=timedelta(minutes=-1))
+    identity = user_auth.GitHubUserIdentity(id=7, login="other") if other_account else IDENTITY
+
+    real_credential = service.credential
+
+    async def refresh_then_reconnect(user_id: str, **kwargs):
+        # The refresh commits under its row lock; the completion's upsert lands right
+        # after, before disconnect re-reads the row.
+        cred = await real_credential(user_id, **kwargs)
+        await _service(repo).store(
+            user_id="u1", client_id=CLIENT_ID, identity=identity, tokens=_tokens("ghu_b", "ghr_b")
+        )
+        return cred
+
+    service.credential = refresh_then_reconnect  # type: ignore[method-assign]
+    with respx.mock(assert_all_called=False) as mock:
+        mock.post(user_auth.GITHUB_TOKEN_URL).mock(return_value=_refresh_ok())
+        grant = mock.delete(GRANT_URL).mock(return_value=httpx.Response(204))
+        result = await service.disconnect("u1")
+    assert repo.rows["u1"]["github_user_id"] == identity.id
+    assert decrypt_token(repo.rows["u1"]["access_token_encrypted"]) == "ghu_b"
+    # Another account: the original grant is still revoked (the switch in store()
+    # revokes it too). Same account: never, since that would kill the new grant.
+    if other_account:
+        assert grant.call_count >= 1
+    else:
+        assert grant.call_count == 0
+    assert b"ghu_b" not in b"".join(c.request.content for c in grant.calls)
+    assert result.had_connection is True
+
+
+async def test_switch_skips_revoking_an_account_the_row_moved_back_to() -> None:
+    """A to B switch whose deferred revoke of A runs after a switch back to A."""
+    repo = FakeTokenRepo()
+    service = await _connected(repo)
+    real_upsert = repo.upsert
+
+    async def upsert_then_switch_back(**kwargs):
+        row = await real_upsert(**kwargs)
+        await real_upsert(**{**kwargs, "github_user_id": IDENTITY.id, "github_login": "octocat"})
+        return row
+
+    repo.upsert = upsert_then_switch_back  # type: ignore[method-assign]
+    with respx.mock(assert_all_called=False) as mock:
+        grant = mock.delete(GRANT_URL).mock(return_value=httpx.Response(204))
+        await service.store(
+            user_id="u1",
+            client_id=CLIENT_ID,
+            identity=user_auth.GitHubUserIdentity(id=7, login="other"),
+            tokens=_tokens("ghu_other", "ghr_other"),
+        )
+    assert grant.call_count == 0
+
+
+async def test_decrypt_failure_marks_only_the_ciphertext_that_failed() -> None:
+    """A reconnect saved while an action read the old, undecryptable token stays usable."""
+    repo = FakeTokenRepo()
+    service = await _connected(repo)
+    stale = {**repo.rows["u1"], "access_token_encrypted": "not-a-fernet-token"}
+    real_get = repo.get
+    reads = 0
+
+    async def get(user_id: str):
+        nonlocal reads
+        reads += 1
+        return dict(stale) if reads == 1 else await real_get(user_id)
+
+    repo.get = get  # type: ignore[method-assign]
+    with pytest.raises(GitHubUserReconnectRequired):
+        await service.credential("u1")
+    assert repo.rows["u1"]["status"] == "active"
+    assert (await service.credential("u1")).access_token == "ghu_first"
 
 
 async def test_malformed_encryption_key_does_not_kill_stored_connections(monkeypatch) -> None:

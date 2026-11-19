@@ -137,6 +137,29 @@ async def test_reconnect_mark_only_hits_the_rejected_ciphertext(db, users) -> No
     assert (await service.status(users[0])).state == "reconnect_required"
 
 
+async def test_connect_restarts_created_at_but_a_refresh_keeps_it(db, users) -> None:
+    from neura.github.crypto import encrypt_token
+
+    repo = UserGitHubTokenRepository(db)
+    service = GitHubUserTokenService(repo)
+    identity = _identity(users[0])
+    await service.store(user_id=users[0], client_id=CLIENT_ID, identity=identity, tokens=_tokens())
+    first = await repo.get(users[0])
+    await repo.update_tokens(
+        user_id=users[0],
+        access_token_encrypted=encrypt_token("ghu_live_rotated"),
+        access_token_expires_at=None,
+        refresh_token_encrypted=None,
+        refresh_token_expires_at=None,
+        refreshed_at=first["created_at"],
+    )
+    rotated = await repo.get(users[0])
+    assert rotated["created_at"] == first["created_at"]
+    await service.store(user_id=users[0], client_id=CLIENT_ID, identity=identity, tokens=_tokens())
+    reconnected = await repo.get(users[0])
+    assert reconnected["created_at"] > first["created_at"]
+
+
 async def test_delete_only_hits_the_read_ciphertext(db, users) -> None:
     repo = UserGitHubTokenRepository(db)
     service = GitHubUserTokenService(repo)

@@ -43,6 +43,7 @@ async def test_upsert_resets_status_and_returns_row(db: AsyncMock) -> None:
     assert "INSERT INTO user_github_tokens" in sql
     assert "ON CONFLICT (user_id) DO UPDATE" in sql
     assert "status = 'active'" in sql
+    assert "created_at = CURRENT_TIMESTAMP" in sql  # each connect is a new connection
     assert args[:5] == ("u1", 42, "octocat", "Iv1.x", "enc-a")
 
 

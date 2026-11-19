@@ -6,6 +6,8 @@ import {
   GITHUB_USER_MESSAGE_SOURCE,
   GitHubUserActionError,
   completeGitHubUserConnect,
+  getGitHubUserConnection,
+  type GitHubUserConnection,
   disconnectGitHubUser,
   isGitHubUserConnectedMessage,
   openGitHubConnectPopup,
@@ -39,6 +41,25 @@ function isRetryable(err: unknown): boolean {
   return err.status === 401 || err.status === 429 || err.status >= 500;
 }
 
+/** A 5xx or a dropped connection: the server may have saved before answering. */
+function isAmbiguous(err: unknown): boolean {
+  return !(err instanceof GitHubUserActionError) || err.status >= 500;
+}
+
+/**
+ * Whether `after` is a connection made since `before` was read. Every connect
+ * restarts `connected_at`, so an unchanged active connection (say, one another
+ * window made) proves nothing about this handle.
+ */
+function isNewConnection(
+  before: GitHubUserConnection | undefined,
+  after: GitHubUserConnection | undefined,
+): boolean {
+  if (after?.state !== "active" || !after.connected_at) return false;
+  if (!before || before.state !== "active") return true;
+  return after.connected_at !== before.connected_at;
+}
+
 function clearHash() {
   const url = new URL(window.location.href);
   url.hash = "";
@@ -63,6 +84,7 @@ export function GitHubUserConnectionPanel() {
       completingRef.current = true;
       setRetryToken(null);
       setBusy(true);
+      const before = await getGitHubUserConnection().catch(() => undefined);
       try {
         const connection = await completeGitHubUserConnect(token);
         const text = `Connected GitHub as ${connection.github_login ?? "your account"}`;
@@ -78,10 +100,11 @@ export function GitHubUserConnectionPanel() {
         }
       } catch (err) {
         // The server may have committed before the response was lost (a 504 or a
-        // dropped connection): trust the fresh status over the error.
+        // dropped connection). Only a connection newer than the one read before this
+        // attempt proves that; a definite 4xx answer is never second-guessed.
         const fresh = await mutate().catch(() => undefined);
-        if (fresh?.state === "active") {
-          setMessage(`Connected GitHub as ${fresh.github_login ?? "your account"}`);
+        if (isAmbiguous(err) && isNewConnection(before, fresh)) {
+          setMessage(`Connected GitHub as ${fresh?.github_login ?? "your account"}`);
           clearHash();
           return;
         }
