@@ -12,8 +12,12 @@ import { fetchReviewPanel, reviewPanelPath } from "@/lib/api/reviews";
 import {
   countOpen,
   formatUsage,
+  BACKFILL_REFRESH_MS,
   hasActiveWork,
   lineRange,
+  LIVE_REFRESH_MS,
+  MAX_BACKFILL_POLLS,
+  panelRefreshMs,
   statusTone,
 } from "../review-format";
 import { ReviewPanelView } from "../review-panel";
@@ -102,6 +106,36 @@ describe("review-format", () => {
     expect(hasActiveWork(PANEL.jobs, "completed")).toBe(false);
     expect(hasActiveWork([{ ...PANEL.jobs[0], status: "running" }], "completed")).toBe(true);
     expect(hasActiveWork([], "queued")).toBe(true);
+  });
+  it("polls live while work runs and briefly while PR metadata is backfilled", () => {
+    const polls = { current: 0 };
+    expect(panelRefreshMs(undefined, polls)).toBe(0);
+    expect(panelRefreshMs({ ...PANEL, jobs: [{ ...PANEL.jobs[0], status: "running" }] }, polls)).toBe(
+      LIVE_REFRESH_MS
+    );
+    const pending = { ...PANEL, pr: null };
+    for (let i = 0; i < MAX_BACKFILL_POLLS; i++) {
+      expect(panelRefreshMs(pending, polls)).toBe(BACKFILL_REFRESH_MS);
+    }
+    // An unfetchable PR stops polling after a few tries.
+    expect(panelRefreshMs(pending, polls)).toBe(0);
+    const pr = {
+      title: "t",
+      body: null,
+      author: null,
+      head_branch: null,
+      base_branch: null,
+      state: "open" as const,
+      draft: false,
+      additions: null,
+      deletions: null,
+      url: null,
+      updated_at: null,
+    };
+    expect(panelRefreshMs({ ...PANEL, pr }, polls)).toBe(0);
+    expect(polls.current).toBe(0);
+    // Nothing reviewed yet: nothing to backfill.
+    expect(panelRefreshMs({ ...PANEL, run: null, findings: [], pr: null }, polls)).toBe(0);
   });
   it("formats usage and ranges", () => {
     expect(formatUsage({ tokens_in: 1200, tokens_out: 300, turns: 9 })).toBe(

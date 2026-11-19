@@ -193,8 +193,10 @@ INBOX_SEVERITIES: tuple[str, ...] = ("P0", "P1", "P2", "P3")
 INBOX_STATES: frozenset[str] = frozenset({"open", "closed", "all"})
 # Runs that count as "a review" in "reviewed N times": they finished with a result.
 REVIEWED_RUN_STATUSES: tuple[str, ...] = ("completed", "degraded")
-# Inbox kinds that carry a person's (or a bot's) words on a finding thread.
-_REPLY_INBOX_KINDS: tuple[str, ...] = ("thread_reply", "mention")
+# Inbox kinds that carry a person's (or a bot's) words on a finding thread. A
+# command (``@platform explain``) on the thread is part of that conversation;
+# the linkage predicate in ``list_finding_replies`` keeps PR-level ones out.
+_REPLY_INBOX_KINDS: tuple[str, ...] = ("thread_reply", "mention", "command")
 MAX_FINDING_REPLIES = 500
 
 # PR metadata columns read from the ``github_prs`` cache (migration 040). That

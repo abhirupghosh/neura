@@ -98,6 +98,8 @@ export interface ReviewPanelFinding {
   end_line: number | null;
   github_comment_url: string | null;
   resolved_by_bot_sha: string | null;
+  /** The head the finding's path and lines belong to (its last run). */
+  anchor_head_sha?: string | null;
   disputed_by_human: boolean;
   explanation_md: string;
   explanation_is_fallback: boolean;

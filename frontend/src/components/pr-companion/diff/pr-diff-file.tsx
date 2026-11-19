@@ -31,6 +31,8 @@ export interface InlineDiffFinding {
   id: string;
   side: "LEFT" | "RIGHT";
   line: number;
+  /** Its line numbers belong to another commit than this diff: list it, never place it. */
+  stale?: boolean;
 }
 
 type AnnotationMeta =
@@ -254,15 +256,21 @@ function PrDiffFileImpl({
   // Review findings anchor on their end line, on the side they name. Those
   // whose line is not in the current hunks are listed under the diff.
   const leftLines = useMemo(() => extractPatchLeftLineNumbers(file.patch), [file.patch]);
-  const { anchoredFindings, unanchoredFindings } = useMemo(() => {
+  const { anchoredFindings, staleFindings, outsideFindings } = useMemo(() => {
     const anchored: InlineDiffFinding[] = [];
-    const unanchored: InlineDiffFinding[] = [];
+    const stale: InlineDiffFinding[] = [];
+    const outside: InlineDiffFinding[] = [];
     for (const f of findings ?? []) {
       const lines = f.side === "LEFT" ? leftLines : rightLines;
-      (anchorFindings && lines.has(f.line) ? anchored : unanchored).push(f);
+      if (!anchorFindings || f.stale) stale.push(f);
+      else (lines.has(f.line) ? anchored : outside).push(f);
     }
-    return { anchoredFindings: anchored, unanchoredFindings: unanchored };
+    return { anchoredFindings: anchored, staleFindings: stale, outsideFindings: outside };
   }, [findings, leftLines, rightLines, anchorFindings]);
+  const unanchoredFindings = useMemo(
+    () => [...staleFindings, ...outsideFindings],
+    [staleFindings, outsideFindings]
+  );
 
   const annotations = useMemo<DiffLineAnnotation<AnnotationMeta>[]>(() => {
     const out: DiffLineAnnotation<AnnotationMeta>[] = [];
@@ -429,13 +437,18 @@ function PrDiffFileImpl({
         )}
         {unanchoredFindings.length > 0 && renderFinding ? (
           <div className="space-y-2 border-t px-3 py-2" data-testid="pr-diff-unanchored-findings">
-            <p className="text-xs text-muted-foreground">
-              {!anchorFindings
-                ? `${unanchoredFindings.length === 1 ? "1 finding" : `${unanchoredFindings.length} findings`} from the reviewed commit, not placed on this diff.`
-                : unanchoredFindings.length === 1
+            {staleFindings.length > 0 ? (
+              <p className="text-xs text-muted-foreground">
+                {`${staleFindings.length === 1 ? "1 finding" : `${staleFindings.length} findings`} from ${anchorFindings ? "an older commit" : "the reviewed commit"}, not placed on this diff.`}
+              </p>
+            ) : null}
+            {outsideFindings.length > 0 ? (
+              <p className="text-xs text-muted-foreground">
+                {outsideFindings.length === 1
                   ? "1 finding is on a line outside the changed hunks."
-                  : `${unanchoredFindings.length} findings are on lines outside the changed hunks.`}
-            </p>
+                  : `${outsideFindings.length} findings are on lines outside the changed hunks.`}
+              </p>
+            ) : null}
             {unanchoredFindings.map((f) => (
               <div key={f.id}>{renderFinding(f.id)}</div>
             ))}

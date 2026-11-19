@@ -4,16 +4,20 @@ from __future__ import annotations
 
 import inspect
 import json
+import re
 import uuid
 from collections.abc import Callable
 from dataclasses import asdict, is_dataclass
 from typing import Annotated, Any, Literal
+from urllib.parse import parse_qs, urlsplit
 
 from fastapi import APIRouter, Body, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from neura.db.tenant_context import DEFAULT_TENANT_ID
 from neura.server.authz import is_admin, require_admin
+
+_SHA40 = re.compile(r"[0-9a-fA-F]{40}")
 
 admin_orchestration_router = APIRouter(tags=["admin-orchestration"])
 
@@ -504,6 +508,22 @@ async def get_proxy_pr_diff(
     return {"diff": diff.diff, "head_sha": diff.head_sha, "base_sha": diff.base_sha}
 
 
+def files_head_sha(items: list[Any]) -> str | None:
+    """The commit the file list was read at, from a file's ``contents_url`` ref.
+
+    GitHub sets ``?ref=<head sha>`` on every file of a PR's file list. ``None``
+    when the list is empty or carries no such ref.
+    """
+    for item in items:
+        url = item.get("contents_url") if isinstance(item, dict) else None
+        if not isinstance(url, str):
+            continue
+        refs = parse_qs(urlsplit(url).query).get("ref") or []
+        if refs and _SHA40.fullmatch(refs[0]):
+            return refs[0].lower()
+    return None
+
+
 @admin_orchestration_router.get("/proxy/prs/{owner}/{repo}/{number}/files")
 async def get_proxy_pr_files(
     owner: str,
@@ -521,7 +541,11 @@ async def get_proxy_pr_files(
             result = await client.list_pr_files_paginated(owner, repo, number)
     except GitHubAPIError as exc:
         raise _map_github_error_to_http(exc) from exc
-    return {"files": result.items, "has_more": result.has_more}
+    return {
+        "files": result.items,
+        "has_more": result.has_more,
+        "head_sha": files_head_sha(result.items),
+    }
 
 
 @admin_orchestration_router.get("/proxy/prs/{owner}/{repo}/{number}/comments")

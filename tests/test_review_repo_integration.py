@@ -665,6 +665,40 @@ async def test_inbox_pages_past_the_end_still_count(repo, repo_name, db) -> None
     assert rows == [] and total == 2
 
 
+async def test_finding_replies_include_thread_commands(repo, repo_name, db) -> None:
+    try:
+        await _ingest(repo, review_doc(repo=repo_name))
+        first = (await repo.list_findings(repo=repo_name, pr_number=195))[0]
+        assert db.pool is not None
+        async with db.pool.acquire() as conn:
+            for n, (kind, finding_id, body) in enumerate(
+                [
+                    ("command", first["id"], "@platform explain"),
+                    ("command", None, "@platform review"),
+                    ("thread_reply", first["id"], "Thanks."),
+                ]
+            ):
+                await conn.execute(
+                    "INSERT INTO review_inbox (delivery_id, kind, repo, pr_number, head_sha, "
+                    "finding_id, actor_login, actor_is_bot, actor_is_pr_author, body, payload) "
+                    "VALUES ($1, $2, $3, 195, $4, $5::uuid, 'dev', false, true, $6, '{}'::jsonb)",
+                    f"d-{uuid.uuid4().hex}-{n}",
+                    kind,
+                    repo_name.lower(),
+                    "c" * 40,
+                    finding_id,
+                    body,
+                )
+        replies = await repo.list_finding_replies(repo=repo_name, pr_number=195)
+        # The thread's command is shown with its reply; the PR-level one is not.
+        assert [(r["kind"], r["body"]) for r in replies] == [
+            ("command", "@platform explain"),
+            ("thread_reply", "Thanks."),
+        ]
+    finally:
+        await _cleanup_ui_rows(db, repo_name)
+
+
 async def test_finding_replies_and_pr_meta(repo, repo_name, db) -> None:
     try:
         await _ingest(repo, review_doc(repo=repo_name))

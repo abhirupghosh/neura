@@ -189,7 +189,7 @@ def test_empty_pr_returns_nulls() -> None:
 
 
 def test_full_panel_shape() -> None:
-    f1 = _finding("f1", "0123456789abcdef", github_comment_id=555)
+    f1 = _finding("f1", "0123456789abcdef", github_comment_id=555, last_seen_head_sha=_HEAD)
     f2 = _finding(
         "f2",
         "fedcba9876543210",
@@ -247,6 +247,8 @@ def test_full_panel_shape() -> None:
     first, second = body["findings"]
     assert first["github_comment_url"] == (f"https://github.com/{_REPO}/pull/7#discussion_r555")
     assert first["explanation_md"] == "**new** explanation"
+    assert first["anchor_head_sha"] == _HEAD
+    assert second["anchor_head_sha"] is None
     assert first["explanation_is_fallback"] is False
     assert [e["seq"] for e in first["events"]] == [0, 1, 2]
     assert second["status"] == "fixed"

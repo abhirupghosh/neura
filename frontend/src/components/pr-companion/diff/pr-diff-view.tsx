@@ -67,6 +67,8 @@ import { useOriginatingPRFiles } from "../stack/use-originating-pr-files";
 export interface DiffReviewFinding extends InlineDiffFinding {
   path: string;
   severity: string;
+  /** The commit its line numbers belong to; placed only on a diff of that commit. */
+  anchorSha?: string | null;
 }
 
 /**
@@ -79,8 +81,16 @@ export interface DiffReviewOptions {
   renderFinding: (findingId: string) => ReactNode;
   /** GitHub review threads already shown as findings (root comment ids). */
   hiddenThreadRootIds?: ReadonlySet<number>;
-  /** localStorage key for the Reviewed marks; see `reviewedFilesKey`. */
-  reviewedKey: string;
+  /**
+   * localStorage key for the Reviewed marks (see `reviewedFilesKey`), or a
+   * function of the head the loaded diff shows, so marks follow the diff on screen.
+   */
+  reviewedKey: string | ((diffHeadSha: string | null) => string);
+  /**
+   * The PR head the caller knows of. A loaded diff of another head is fetched
+   * again (the file list is cached per PR, not per head).
+   */
+  expectedHeadSha?: string | null;
   /** Scroll to this file (and finding) once the diff has loaded. */
   focus?: { path: string; findingId?: string } | null;
   /** False when the findings were made on an older head than the diff shows. */
@@ -247,7 +257,10 @@ export function PrDiffView({ owner, repo, prNumber, review }: PrDiffViewProps) {
     }
   }, []);
 
-  // Track the most-visible file for breadcrumb / file-tree highlight.
+  // Track the most-visible file for breadcrumb / file-tree highlight. File
+  // nodes join and leave the observer as they mount and unmount (the review
+  // filter remounts them), not only when the data changes.
+  const observerRef = useRef<IntersectionObserver | null>(null);
   useEffect(() => {
     if (typeof IntersectionObserver === "undefined") return;
     const observer = new IntersectionObserver(
@@ -261,15 +274,22 @@ export function PrDiffView({ owner, repo, prNumber, review }: PrDiffViewProps) {
       },
       { rootMargin: "-40% 0px -55% 0px", threshold: [0, 0.25, 0.5, 1] }
     );
+    observerRef.current = observer;
     fileRefMap(fileRefs).forEach((node) => observer.observe(node));
-    return () => observer.disconnect();
-  }, [data]);
+    return () => {
+      observer.disconnect();
+      observerRef.current = null;
+    };
+  }, []);
 
   const registerRef = useCallback((fileId: string) => {
     return (node: HTMLElement | null) => {
       const refs = fileRefMap(fileRefs);
+      const previous = refs.get(fileId);
+      if (previous && previous !== node) observerRef.current?.unobserve(previous);
       if (node) {
         refs.set(fileId, node);
+        observerRef.current?.observe(node);
       } else {
         refs.delete(fileId);
       }
@@ -312,7 +332,21 @@ export function PrDiffView({ owner, repo, prNumber, review }: PrDiffViewProps) {
     [threads, showResolved, hiddenThreadRootIds]
   );
 
-  const reviewState = useReviewDiffState(review, files);
+  // The commit the loaded file list shows; null when the backend does not say.
+  const diffHeadSha = data?.head_sha ?? null;
+  // The file list is cached per PR: when the caller knows of a newer head, read
+  // it again once for that head (findings stay listed, not placed, meanwhile).
+  const expectedHeadSha = review?.expectedHeadSha ?? null;
+  const refetchedFor = useRef<string | null>(null);
+  useEffect(() => {
+    if (!expectedHeadSha || !diffHeadSha || diffHeadSha === expectedHeadSha) return;
+    if (refetchedFor.current === expectedHeadSha) return;
+    refetchedFor.current = expectedHeadSha;
+    void globalMutate(["pr-files", owner, repo, prNumber]);
+    void mutateComments();
+  }, [expectedHeadSha, diffHeadSha, globalMutate, mutateComments, owner, repo, prNumber]);
+
+  const reviewState = useReviewDiffState(review, files, diffHeadSha);
 
   const threadsByPath = useMemo(() => {
     const map = new Map<string, PRCommentThread[]>();
@@ -808,10 +842,13 @@ interface ReviewDiffState {
 
 function useReviewDiffState(
   review: DiffReviewOptions | undefined,
-  files: PRFileT[]
+  files: PRFileT[],
+  diffHeadSha: string | null
 ): ReviewDiffState | null {
   const [filter, setFilter] = useState("");
-  const reviewedKey = review?.reviewedKey ?? null;
+  const keyOption = review?.reviewedKey;
+  const reviewedKey =
+    keyOption == null ? null : typeof keyOption === "function" ? keyOption(diffHeadSha) : keyOption;
   // Marks are keyed by head SHA; a new key starts from what that key stored.
   const [reviewedState, setReviewedState] = useState<{
     key: string | null;
@@ -845,7 +882,9 @@ function useReviewDiffState(
     const badges = new Map<string, FileFindingBadge>();
     for (const f of findings ?? []) {
       const list = byPath.get(f.path);
-      const inline = { id: f.id, side: f.side, line: f.line };
+      // Lines from another commit than the loaded diff would land on unrelated code.
+      const stale = !!f.anchorSha && !!diffHeadSha && f.anchorSha.toLowerCase() !== diffHeadSha.toLowerCase();
+      const inline = { id: f.id, side: f.side, line: f.line, stale };
       if (list) list.push(inline);
       else byPath.set(f.path, [inline]);
       const badge = badges.get(f.path);
@@ -856,7 +895,7 @@ function useReviewDiffState(
       }
     }
     return { findingsByPath: byPath, findingBadges: badges };
-  }, [findings]);
+  }, [findings, diffHeadSha]);
 
   const needle = filter.trim().toLowerCase();
   const visible = useCallback(

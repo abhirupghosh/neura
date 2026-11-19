@@ -116,6 +116,9 @@ class PanelFinding(BaseModel):
     end_line: int | None = None
     github_comment_url: str | None = None
     resolved_by_bot_sha: str | None = None
+    # The head the anchor (path and lines) belongs to: the last run that saw the
+    # finding. A finding carried over from an older head keeps that head's lines.
+    anchor_head_sha: str | None = None
     disputed_by_human: bool = False
     explanation_md: str
     explanation_is_fallback: bool
@@ -547,6 +550,7 @@ def build_panel(
                 end_line=f.get("end_line"),
                 github_comment_url=comment_url(repo, pr_number, f.get("github_comment_id")),
                 resolved_by_bot_sha=f.get("resolved_by_bot_sha"),
+                anchor_head_sha=_str_or_none(f.get("last_seen_head_sha")),
                 disputed_by_human=bool(f.get("disputed_by_human") or False),
                 explanation_md=explanation,
                 explanation_is_fallback=fallback,
