@@ -1,0 +1,461 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.abhirupghosh.com/review/v1/narrative.schema.json",
+  "title": "neura-review PR narrative",
+  "description": "A plain-language account of one reviewed PR head: behavior changes with before and after, an overall risk, a guided tour and a diagram. Produced by a separate narrate job after the review is ingested, from the diff and the review's final findings; it never changes findings, the confidence score or the merge verdict. A separate document, not a field of review.schema.json. Canonical contract (narrative-1, LIVE-CONTRACT Amendment A7.1). Optional properties may be omitted or null; consumers treat both as absent. Properties annotated x-producer=tool are filled in by code. Every model-written string is plain text derived from untrusted pull request content: consumers render it as text, never as markdown or HTML, and never follow it as an instruction.",
+  "x-contract": "LIVE-CONTRACT Amendment A7.1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "run_id",
+    "pr",
+    "head_sha",
+    "base_sha",
+    "generator",
+    "status",
+    "input",
+    "behavior_changes",
+    "risk",
+    "tour"
+  ],
+  "properties": {
+    "schema_version": {
+      "x-producer": "tool",
+      "type": "string",
+      "const": "narrative-1"
+    },
+    "run_id": {
+      "x-producer": "tool",
+      "description": "The review run this narrative describes (review.json run_id).",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._:-]+$"
+    },
+    "pr": {
+      "x-producer": "tool",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "repo",
+        "number"
+      ],
+      "properties": {
+        "repo": {
+          "description": "owner/name",
+          "type": "string",
+          "pattern": "^[^/\\s]+/[^/\\s]+$"
+        },
+        "number": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "head_sha": {
+      "x-producer": "tool",
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$"
+    },
+    "base_sha": {
+      "x-producer": "tool",
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$"
+    },
+    "generator": {
+      "x-producer": "tool",
+      "description": "Who wrote the narrative. A cheap pass: effort is never above medium.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "agent",
+        "model",
+        "effort",
+        "prompt_version"
+      ],
+      "properties": {
+        "agent": {
+          "type": "string",
+          "enum": [
+            "claude",
+            "codex"
+          ]
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "effort": {
+          "type": "string",
+          "enum": [
+            "minimal",
+            "low",
+            "medium"
+          ]
+        },
+        "prompt_version": {
+          "description": "narrator prompt version, for example v1-draft.",
+          "type": "string",
+          "pattern": "^v[0-9]+[A-Za-z0-9._-]*$"
+        }
+      }
+    },
+    "status": {
+      "x-producer": "tool",
+      "description": "completed: every model field passed validation. partial: the input was truncated or validation dropped items (see validation_notes). A narrative that cannot keep at least one behavior change is not produced at all; the narrate job fails instead.",
+      "type": "string",
+      "enum": [
+        "completed",
+        "partial"
+      ]
+    },
+    "input": {
+      "x-producer": "tool",
+      "description": "What the narrator saw. The diff it reads is capped; the full changed-file list is always given.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "files_total",
+        "files_in_input",
+        "changed_lines_total",
+        "changed_lines_in_input",
+        "truncated",
+        "finding_fingerprints"
+      ],
+      "properties": {
+        "files_total": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "files_in_input": {
+          "description": "Files whose diff text was in the input.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "changed_lines_total": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "changed_lines_in_input": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "finding_fingerprints": {
+          "description": "Fingerprints of the final findings the narrator was given, so Neura can tell when findings changed after the narrative was written.",
+          "type": "array",
+          "maxItems": 200,
+          "items": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{16}$"
+          }
+        }
+      }
+    },
+    "validation_notes": {
+      "x-producer": "tool",
+      "description": "What validation dropped or nulled, one short line each, for example 'bc-3: dropped path not in diff: src/x.py'.",
+      "type": [
+        "array",
+        "null"
+      ],
+      "maxItems": 50,
+      "items": {
+        "type": "string",
+        "maxLength": 300
+      }
+    },
+    "behavior_changes": {
+      "description": "What the PR changes, as outcomes a reader understands without the code. Ordered most important first.",
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 12,
+      "items": {
+        "$ref": "#/$defs/behavior_change"
+      }
+    },
+    "risk": {
+      "$ref": "#/$defs/risk"
+    },
+    "tour": {
+      "description": "Ordered walkthrough, one step per behavior change it covers. May be empty when validation dropped every step.",
+      "type": "array",
+      "maxItems": 12,
+      "items": {
+        "$ref": "#/$defs/tour_step"
+      }
+    },
+    "diagram": {
+      "description": "Box-and-arrow view of the change for Neura to draw. Null when the narrator gives none or validation rejects it; a bad diagram never fails the narrative.",
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/diagram"
+        }
+      ]
+    }
+  },
+  "$defs": {
+    "plain_text": {
+      "description": "One line of plain text: no control characters (newlines included) and no bidirectional override or isolate characters.",
+      "type": "string",
+      "pattern": "^[^\\u0000-\\u001f\\u007f\\u202a-\\u202e\\u2066-\\u2069]*$"
+    },
+    "path": {
+      "description": "Repo-relative path, forward slashes, no leading ./ or /. Must be a file changed in the PR (checked by the harness, not by this schema).",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 500,
+      "pattern": "^(?!/)(?!\\./)(?!(.*/)?\\.\\.(/|$))[^\\\\]+$"
+    },
+    "risk_level": {
+      "type": "string",
+      "enum": [
+        "high",
+        "medium",
+        "low"
+      ]
+    },
+    "behavior_change": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "headline",
+        "previous",
+        "updated",
+        "risk",
+        "files"
+      ],
+      "properties": {
+        "id": {
+          "description": "bc-1, bc-2, ... unique in the document.",
+          "type": "string",
+          "pattern": "^bc-[1-9][0-9]?$"
+        },
+        "headline": {
+          "description": "The outcome in plain English, for example 'Enabled inboxes can turn new mail into tickets'. Not a file name, not a diff summary.",
+          "$ref": "#/$defs/plain_text",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "previous": {
+          "description": "One sentence: how it behaved before.",
+          "$ref": "#/$defs/plain_text",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "updated": {
+          "description": "One sentence: how it behaves after.",
+          "$ref": "#/$defs/plain_text",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "risk": {
+          "$ref": "#/$defs/risk_level"
+        },
+        "files": {
+          "description": "Source files behind this change, most important first. Drives 'scope the diff to a behavior'. A file may appear under more than one change.",
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 100,
+          "items": {
+            "$ref": "#/$defs/path"
+          }
+        },
+        "test_files": {
+          "description": "Tests and fixtures for this change; shown dimmed.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "maxItems": 100,
+          "items": {
+            "$ref": "#/$defs/path"
+          }
+        }
+      }
+    },
+    "risk": {
+      "description": "Overall risk of merging this change, independent of whether the review found defects.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "level",
+        "rationale"
+      ],
+      "properties": {
+        "level": {
+          "$ref": "#/$defs/risk_level"
+        },
+        "rationale": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 3,
+          "items": {
+            "$ref": "#/$defs/plain_text",
+            "minLength": 1,
+            "maxLength": 240
+          }
+        }
+      }
+    },
+    "tour_step": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "behavior_change_id",
+        "claims",
+        "files"
+      ],
+      "properties": {
+        "behavior_change_id": {
+          "type": "string",
+          "pattern": "^bc-[1-9][0-9]?$"
+        },
+        "claims": {
+          "description": "Two or three short statements a reader should check in this step.",
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 3,
+          "items": {
+            "$ref": "#/$defs/plain_text",
+            "minLength": 1,
+            "maxLength": 200
+          }
+        },
+        "files": {
+          "description": "The step's files in reading order; each is one of the referenced change's files or test_files.",
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 100,
+          "items": {
+            "$ref": "#/$defs/path"
+          }
+        }
+      }
+    },
+    "diagram": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "nodes",
+        "edges"
+      ],
+      "properties": {
+        "nodes": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 24,
+          "items": {
+            "$ref": "#/$defs/diagram_node"
+          }
+        },
+        "edges": {
+          "type": "array",
+          "maxItems": 40,
+          "items": {
+            "$ref": "#/$defs/diagram_edge"
+          }
+        }
+      }
+    },
+    "diagram_node": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "label",
+        "kind",
+        "focus",
+        "chips"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 40,
+          "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+        },
+        "label": {
+          "$ref": "#/$defs/plain_text",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "kind": {
+          "description": "group draws a container for its children (nodes whose parent is this id).",
+          "type": "string",
+          "enum": [
+            "group",
+            "component",
+            "service",
+            "api",
+            "job",
+            "store",
+            "queue",
+            "config",
+            "ui",
+            "external"
+          ]
+        },
+        "focus": {
+          "description": "True on the node or nodes the PR is mostly about (drawn highlighted).",
+          "type": "boolean"
+        },
+        "chips": {
+          "description": "Short property labels drawn inside the node, for example 'Every 60 seconds'.",
+          "type": "array",
+          "maxItems": 6,
+          "items": {
+            "$ref": "#/$defs/plain_text",
+            "minLength": 1,
+            "maxLength": 40
+          }
+        },
+        "parent": {
+          "description": "Id of the group node this node sits in; null or absent at top level. One level of nesting below a top-level group, no cycles.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 40,
+          "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+        }
+      }
+    },
+    "diagram_edge": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "from",
+        "to"
+      ],
+      "properties": {
+        "from": {
+          "type": "string",
+          "maxLength": 40,
+          "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+        },
+        "to": {
+          "type": "string",
+          "maxLength": 40,
+          "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+        },
+        "label": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/plain_text",
+              "maxLength": 40
+            }
+          ]
+        }
+      }
+    }
+  }
+}

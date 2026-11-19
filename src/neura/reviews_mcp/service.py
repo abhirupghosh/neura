@@ -59,6 +59,17 @@ SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 SHA_PREFIX_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
 
 SET_STATUSES = ("fixed", "wontfix", "dispute")
+# A7.1: every model-written string of a narrative (PR-derived, untrusted).
+NARRATIVE_UNTRUSTED_PATHS: tuple[str, ...] = (
+    "$.narrative.validation_notes[*]",
+    "$.narrative.risk.rationale[*]",
+    *(f"$.narrative.behavior_changes[*].{f}" for f in ("headline", "previous", "updated", "files[*]", "test_files[*]")),
+    "$.narrative.tour[*].claims[*]",
+    "$.narrative.tour[*].files[*]",
+    "$.narrative.diagram.nodes[*].label",
+    "$.narrative.diagram.nodes[*].chips[*]",
+    "$.narrative.diagram.edges[*].label",
+)
 # Statuses an agent's request may move to ``disputed``: the ones the verdict already counts.
 DISPUTABLE_FROM = frozenset({"open", "disputed"})
 MAX_LIST_REVIEWS = 50
@@ -345,9 +356,9 @@ class ReviewsService:
                 }
                 for j in panel.jobs[:10]
             ],
-            # A6.1: no narrative is stored yet; the field reads as null until narrate ships.
-            "narrative": None,
-            "narrative_status": "unavailable",
+            # A7.1: the newest stored narrative of the PR (compare its head_sha with run.head_sha).
+            "narrative": panel.narrative,
+            "narrative_status": panel.narrative_status,
         }
         untrusted = [
             "$.pr.title",
@@ -358,6 +369,7 @@ class ReviewsService:
             *paths_for(
                 "$.findings[*]", ("title", "path", "category", "status_reason", "fix_prompt")
             ),
+            *NARRATIVE_UNTRUSTED_PATHS,
         ]
         if include_threads:
             untrusted.append("$.findings[*].thread[*].body")

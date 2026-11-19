@@ -183,7 +183,7 @@ class QueuedReviewRun:
 
 # --- Live review (migration ``089_review_live``, LIVE-CONTRACT section 3.1) ---
 
-ReviewJobKind = Literal["review", "reply", "recheck"]
+ReviewJobKind = Literal["review", "reply", "recheck", "narrate"]
 ReviewJobStatus = Literal[
     "pending",
     "claimed",

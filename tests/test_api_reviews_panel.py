@@ -185,6 +185,8 @@ def test_empty_pr_returns_nulls() -> None:
         "jobs": [],
         "pr": None,
         "review_count": 0,
+        "narrative": None,
+        "narrative_status": "unavailable",
     }
 
 

@@ -45,9 +45,30 @@ def test_schemas_parse_and_cross_reference() -> None:
 @pytest.mark.parametrize("name", SCHEMA_FILES)
 def test_no_drift_from_a_local_neura_review_checkout(name: str) -> None:
     vendored = _SCHEMA_DIR.joinpath(name).read_bytes()
+    if not (_SOURCE_DIR / name).is_file():
+        pytest.skip(f"{_SOURCE_DIR} predates {name}")
     upstream = (_SOURCE_DIR / name).read_bytes()
     if vendored != upstream:
         pytest.fail(
             f"{name} differs from {_SOURCE_DIR}; if neura-review changed the contract, "
             "re-vendor it (see src/neura/reviews/schema/README.md)"
         )
+
+
+def test_narrative_schema_is_released_and_self_contained() -> None:
+    narrative = load_schema("narrative.schema.json")
+    assert narrative["$id"].endswith("/review/v1/narrative.schema.json")
+    assert narrative["properties"]["schema_version"]["const"] == "narrative-1"
+    refs = [v for v in json.dumps(narrative).split('"$ref": ')[1:]]
+    assert all(r.startswith('"#/') for r in refs)
+
+
+def test_narrative_example_validates_and_bad_one_does_not() -> None:
+    from neura.reviews.validation import narrative_errors
+
+    example = json.loads((Path(__file__).parent / "fixtures" / "narrative.example.json").read_text("utf-8"))
+    assert narrative_errors(example) == []
+    bad = dict(example, schema_version="narrative-1-draft")
+    assert narrative_errors(bad)
+    assert narrative_errors({**example, "behavior_changes": []})
+

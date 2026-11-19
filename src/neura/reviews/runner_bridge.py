@@ -162,6 +162,11 @@ def _default_stack_resolver() -> Any:
     return default_resolver()
 
 
+NARRATE_KIND = "narrate"
+NARRATE_CAP = "narrate"
+"""LIVE-CONTRACT A7.1: the launcher capability (``caps`` on ``GET /next``) and the request kind."""
+
+
 def sandbox_labels(repo: str, pr_number: int, job_id: str) -> dict[str, str]:
     """Labels every review sandbox carries (the reaper selects on ``neura-review=1``)."""
     slug = repo.lower().replace("/", ".")[:63]
@@ -798,6 +803,81 @@ class RunnerBridge:
         runner = self._runner(labels)
         return await asyncio.to_thread(runner.run_recheck, request)
 
+    async def run_narrate(
+        self,
+        spec: Mapping[str, Any],
+        *,
+        installation_id: int,
+        labels: Mapping[str, str] | None = None,
+    ) -> Any:
+        """Write the narrative of one reviewed head (LIVE-CONTRACT A7.1); returns a ``NarrateResult``.
+
+        ``spec`` carries repo, pr_number, base_sha, head_sha, run_id, job_id, agent, model, effort,
+        title, description and findings. A fresh read-only mirror is cloned only to build the
+        small narrate pack (``neura_review.packer.narrate``); the mirror never travels, and
+        both are removed afterwards.
+        """
+        token = await self.token_provider(installation_id, str(spec["repo"]))
+        request, workdir = await asyncio.to_thread(self._narrate_request, dict(spec), token)
+        try:
+            labels = labels or sandbox_labels(request.repo, request.pr_number, str(request.job_id or "narrate"))
+            return await self._execute_narrate(request, labels)
+        finally:
+            shutil.rmtree(workdir, ignore_errors=True)
+
+    def _narrate_request(self, spec: dict[str, Any], token: str) -> tuple[Any, Path]:
+        from neura_review.packer.narrate import build_narrate_pack
+        from neura_review.runner.job import NarrateRequest
+
+        self.scratch_root.mkdir(parents=True, exist_ok=True)
+        workdir = Path(tempfile.mkdtemp(prefix="narrate-", dir=self.scratch_root))
+        try:
+            mirror = fetch_mirror(
+                str(spec["repo"]), token, workdir, list(dict.fromkeys([spec["head_sha"], spec["base_sha"]]))
+            )
+            pack = build_narrate_pack(
+                mirror,
+                workdir / "pack",
+                base=str(spec["base_sha"]),
+                head=str(spec["head_sha"]),
+                repo=str(spec["repo"]),
+                pr_number=int(spec["pr_number"]),
+                title=str(spec.get("title") or ""),
+                description=spec.get("description"),
+                findings=list(spec.get("findings") or ()),
+            )
+            shutil.rmtree(mirror, ignore_errors=True)
+            request = NarrateRequest(
+                repo=str(spec["repo"]),
+                pr_number=int(spec["pr_number"]),
+                base_sha=pack.base_sha,
+                head_sha=pack.head_sha,
+                run_id=str(spec["run_id"]),
+                pack_dir=pack.path,
+                agent=spec["agent"],
+                model=str(spec["model"]),
+                effort=str(spec.get("effort") or "low"),
+                job_id=str(spec["job_id"]) if spec.get("job_id") else None,
+            )
+            return request, workdir
+        except BaseException:
+            shutil.rmtree(workdir, ignore_errors=True)
+            raise
+
+    async def _execute_narrate(self, request: Any, labels: Mapping[str, str]) -> Any:
+        runner = self._runner(labels)
+        return await asyncio.to_thread(runner.run_narrate, request)
+
+    async def supports_capability(self, cap: str) -> bool:
+        """Whether runs can use ``cap``. In-process runs use the installed neura-review."""
+        if cap != NARRATE_CAP:
+            return False
+        try:
+            from neura_review.runner.daytona import DaytonaRunner
+        except ImportError:
+            return False
+        return hasattr(DaytonaRunner, "run_narrate")
+
 
 # ------------------------------------------------------------------ remote runner (A1)
 
@@ -890,6 +970,10 @@ class RemoteRunnerBridge(RunnerBridge):
         row_labels = {k: str(v) for k, v in labels.items() if k in ("repo", "pr", "job")}
         if shallow:
             row_labels["requires"] = SHALLOW_MIRROR_CAP
+        if kind == NARRATE_KIND:
+            # A7.1: only a launcher that advertised ``narrate`` may claim it. A narrate request
+            # carries no mirror, so it never also needs ``shallow-mirror``.
+            row_labels["requires"] = NARRATE_CAP
         return await self.launcher_repo.create(
             kind=kind,
             repo=repo,
@@ -898,6 +982,10 @@ class RemoteRunnerBridge(RunnerBridge):
             labels=row_labels,
             job_id=job_uuid,
         )
+
+    async def supports_capability(self, cap: str) -> bool:
+        """Whether a recently seen launcher advertised ``cap`` (``caps`` on ``GET /next``)."""
+        return cap in (await self._launcher_caps() or [])
 
     async def _launcher_caps(self) -> list[str] | None:
         """Capabilities of the launchers seen recently (A5), or None when none is (full mirror)."""
@@ -983,4 +1071,9 @@ class RemoteRunnerBridge(RunnerBridge):
     async def _execute_recheck(self, request: Any, labels: Mapping[str, str]) -> Any:
         return await self._remote(
             "recheck", request, repo=request.repo, pr_number=request.pr_number, labels=labels
+        )
+
+    async def _execute_narrate(self, request: Any, labels: Mapping[str, str]) -> Any:
+        return await self._remote(
+            NARRATE_KIND, request, repo=request.repo, pr_number=request.pr_number, labels=labels
         )

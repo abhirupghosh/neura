@@ -672,3 +672,20 @@ async def test_retire_unposted_findings_closes_only_open_unposted_rows(db, repo_
     assert retired == 1
     by_id = {r["id"]: r for r in await reviews.list_findings(repo=repo_name, pr_number=8)}
     assert by_id[unposted["id"]]["status"] == "withdrawn"
+
+
+async def test_narrate_jobs_run_in_their_own_lane(db, repo_name) -> None:
+    """A7.1: a live review does not hold back a narrate job, and a live narrate job holds back
+    nothing; review, reply and recheck jobs still never run two at once for a PR."""
+    jobs = ReviewJobsRepository(db)
+    review = await jobs.enqueue(_job(repo_name))
+    assert (await jobs.claim("w1"))["id"] == review.job["id"]
+    narr = await jobs.enqueue(_job(repo_name, kind="narrate", key=f"narrate:{repo_name}#1@{H1}:r1"))
+    second_review = await jobs.enqueue(_job(repo_name, head=H2))
+    claimed = await jobs.claim("w2")
+    assert claimed is not None and claimed["id"] == narr.job["id"]
+    assert await jobs.claim("w3") is None  # the second review still waits for the first
+    await jobs.finish(review.job["id"], "w1", "succeeded")
+    # The narrate job is still claimed; it must not hold back the review.
+    claimed = await jobs.claim("w3")
+    assert claimed is not None and claimed["id"] == second_review.job["id"]

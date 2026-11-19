@@ -222,7 +222,7 @@ class ReviewPoster:
                 return await self._publish_oversized(run, result)
             result.reason = "no_review_doc"
             return result
-        rendered = rb.render_review_doc(doc)
+        rendered = rb.render_review_doc(doc, narrative=await self._narrative(run_id))
         result.payload = {
             "inline": [p.github_payload() for p in rendered.inline],
             "summary": rendered.summary,
@@ -436,13 +436,32 @@ class ReviewPoster:
             return 0
         return await self._check(run, state, conclusion, run.get("confidence_score"))
 
+    async def _narrative(self, run_id: UUID | str) -> dict[str, Any] | None:
+        """The run's stored narrative document (A7.1), or None. Every summary render reads it, so a
+        later recheck or re-publish keeps the block; a missing store method or a read error only
+        leaves the block out, never the summary."""
+        getter = getattr(self._store, "get_narrative", None)
+        if not callable(getter):
+            return None
+        try:
+            row = await getter(str(run_id))
+        except Exception:
+            logger.warning("reviews.narrative_read_failed", run_id=str(run_id), exc_info=True)
+            return None
+        doc = (row or {}).get("doc")
+        return doc if isinstance(doc, Mapping) else None
+
     async def update_summary(self, run_id: UUID | str) -> int:
         run = await self._run(run_id)
         doc = run.get("review_doc")
         if not doc:
             return 0
         findings = await self._store.list_findings(run["repo"], int(run["pr_number"]))
-        body = rb.render_updated_summary(doc, {f["fingerprint"]: f["status"] for f in findings})
+        body = rb.render_updated_summary(
+            doc,
+            {f["fingerprint"]: f["status"] for f in findings},
+            narrative=await self._narrative(run_id),
+        )
         if not await self._may_post(run["repo"], "update_summary", {"summary": body}):
             return 0
         return await self._upsert_summary(run, body)
@@ -667,6 +686,22 @@ class SqlPosterStore:
 
     async def _exec(self, query: str, *args: Any) -> None:
         await self._rows(query + " RETURNING 1", *args)
+
+    async def get_narrative(self, run_id: str) -> dict[str, Any] | None:
+        """The stored narrative of a run (migration 100); None before 100 is applied."""
+        from neura.db.repositories.review_repo import _decode
+
+        try:
+            rows = await self._rows(
+                "SELECT doc FROM review_narratives WHERE tenant_id = %s AND run_id = %s::uuid",
+                self._tenant,
+                run_id,
+            )
+        except Exception as exc:
+            if type(exc).__name__ != "UndefinedTableError":
+                raise
+            return None
+        return _decode(rows[0], ("doc",)) if rows else None
 
     async def get_run(self, run_id: str) -> dict[str, Any] | None:
         from neura.db.repositories.review_repo import _decode

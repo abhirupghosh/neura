@@ -22,9 +22,10 @@ refused, like the other PR Companion reads.
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Annotated, Any, Protocol
+from typing import Annotated, Any, Literal, Protocol
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
@@ -167,6 +168,26 @@ class PanelPullRequest(BaseModel):
     head_sha: str | None = None
 
 
+NarrativeStatus = Literal["ready", "pending", "failed", "unavailable"]
+_LIVE_JOB = frozenset({"pending", "claimed", "running"})
+
+
+def narrative_status(
+    narrative: Mapping[str, Any] | None, jobs: list[dict[str, Any]], latest_run_id: str | None
+) -> NarrativeStatus:
+    """``pending`` while the latest run's narrate job is live, ``ready`` when a narrative is stored
+    (the latest run's, else an older head's), ``failed`` when the latest run's narrate job failed
+    and no narrative exists, else ``unavailable`` (narrate off for the repo, or no launcher)."""
+    mine = [j for j in jobs if j.get("kind") == "narrate" and str(j.get("run_id")) == str(latest_run_id)]
+    if any(j.get("status") in _LIVE_JOB for j in mine):
+        return "pending"
+    if narrative is not None:
+        return "ready"
+    if mine and mine[0].get("status") == "failed":
+        return "failed"
+    return "unavailable"
+
+
 class ReviewPanelResponse(BaseModel):
     repo: str
     pr_number: int
@@ -176,6 +197,11 @@ class ReviewPanelResponse(BaseModel):
     pr: PanelPullRequest | None = None
     # Completed or degraded reviews of this PR, for "reviewed N times".
     review_count: int = 0
+    # neura-review LIVE-CONTRACT A7.1: the newest stored narrative-1 document of this PR (any
+    # head; compare its head_sha with run.head_sha) and why there is or is not one. Every string
+    # in it is untrusted model output: render as plain text.
+    narrative: dict[str, Any] | None = None
+    narrative_status: NarrativeStatus = "unavailable"
 
 
 class InboxSeverityCounts(BaseModel):
@@ -521,6 +547,7 @@ def build_panel(
     jobs: list[dict[str, Any]],
     replies: list[dict[str, Any]] | None = None,
     pr_meta: dict[str, Any] | None = None,
+    narrative: dict[str, Any] | None = None,
 ) -> ReviewPanelResponse:
     latest = pick_latest_run(runs)
     run_out: PanelRun | None = None
@@ -628,6 +655,10 @@ def build_panel(
         jobs=jobs_out,
         pr=panel_pull_request(pr_meta),
         review_count=count_reviews(runs),
+        narrative=narrative,
+        narrative_status=narrative_status(
+            narrative, jobs, str(latest["id"]) if latest is not None else None
+        ),
     )
 
 
@@ -673,6 +704,7 @@ class PanelRows:
     jobs: list[dict[str, Any]]
     replies: list[dict[str, Any]]
     pr_meta: dict[str, Any] | None
+    narrative: dict[str, Any] | None = None
 
     def build(self, runs: list[dict[str, Any]] | None = None) -> ReviewPanelResponse:
         """The panel; ``runs`` narrows which run is "latest" (``review_count`` keeps them all)."""
@@ -685,6 +717,7 @@ class PanelRows:
             jobs=self.jobs,
             replies=self.replies,
             pr_meta=self.pr_meta,
+            narrative=self.narrative,
         )
         if runs is not None:
             panel.review_count = count_reviews(self.runs)
@@ -714,7 +747,19 @@ async def load_panel_rows(
         else []
     )
     pr_meta = await store.get_pr_meta(repo=full_name, pr_number=pr_number, tenant_id=tenant_id)
-    return PanelRows(full_name, pr_number, runs, findings, events, jobs, replies, pr_meta)
+    narrative = await _latest_narrative(store, repo=full_name, pr_number=pr_number, tenant_id=tenant_id)
+    return PanelRows(full_name, pr_number, runs, findings, events, jobs, replies, pr_meta, narrative)
+
+
+async def _latest_narrative(store: Any, *, repo: str, pr_number: int, tenant_id: str) -> dict[str, Any] | None:
+    """The newest narrative document of the PR (A7.1), or None; a store without narratives (or a
+    database before migration 100) reads as none, never as an error."""
+    reader = getattr(store, "latest_narrative", None)
+    if not callable(reader):
+        return None
+    row = await reader(repo=repo, pr_number=pr_number, tenant_id=tenant_id)
+    doc = (row or {}).get("doc")
+    return dict(doc) if isinstance(doc, Mapping) else None
 
 
 # ----------------------------------------------------------------------- route

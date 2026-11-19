@@ -215,8 +215,12 @@ Output: `pr` {`title`, `author`, `url`, `state`, `draft`, `base_branch`,
 `title`, `path`, `start_line`, `end_line`, `status`, `status_source`,
 `status_reason`, `blocking`, `taxonomy_class`, `verification` {`verdict`},
 `fix_prompt`, `github_comment_url`, `thread_count`}; `jobs[]` (latest 10);
-`narrative` (null: Neura stores no narrative yet) and `narrative_status`
-(`unavailable` until the A6.1 narrate job ships).
+`narrative`: the PR's newest `narrative-1` document (neura-review LIVE-CONTRACT
+A7.1: behavior changes with before and after, risk, tour, diagram), or null; compare
+its `head_sha` with `run.head_sha`, since an older head's narrative stays visible.
+`narrative_status` is `ready`, `pending` (the latest run's narrate job is running),
+`failed` or `unavailable` (narrate is off for the repository, or no launcher offers
+it). Every narrative string is listed in `untrusted_paths`.
 
 ### `get_finding`
 
@@ -464,7 +468,8 @@ rate_finding(repo="abhirupghosh/neura", pr_number=512,
 
 - `search_knowledge`, `get_knowledge_page` (A6.6 item 4: after #491 and pack
   KB provenance).
-- The narrative (A6.1) and verification trail (A6.2) read as null.
+- The verification trail (A7.2) reads as null. The narrative is stored only for
+  repositories listed in `REVIEW_NARRATE_REPOS` (empty by default).
 
 ## Related
 

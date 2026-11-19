@@ -40,6 +40,7 @@ _UUID_COLUMNS = frozenset(
 )
 DEFAULT_LEASE_SECONDS = 15 * 60
 _LIVE = ", ".join(f"'{s}'" for s in sorted(LIVE_JOB_STATUSES))
+NARRATE_KIND = "narrate"
 
 
 def _json(value: Any) -> str | None:
@@ -176,33 +177,42 @@ class ReviewJobsRepository(BaseRepository):
         kinds: Iterable[str] | None = None,
         tenant_id: str = DEFAULT_TENANT_ID,
     ) -> dict[str, Any] | None:
-        """Claim the oldest claimable job, or None. Never two live jobs for one PR."""
+        """Claim the oldest claimable job, or None. Never two live session jobs for one PR.
+
+        ``narrate`` jobs (LIVE-CONTRACT A7.1) read and write no session, so they run in their own
+        lane in both directions: a live narrate job holds back nothing, and a live review, reply or
+        recheck job does not hold back a narrate job.
+        """
         kind_list = list(kinds) if kinds is not None else None
         async with self._scoped(tenant_id) as conn:
-            # Oldest pending job per idle PR, read without row locks so
+            # Oldest pending job per idle PR and lane, read without row locks so
             # concurrent workers see every PR; each candidate is then locked
-            # individually (SKIP LOCKED) under the PR's advisory lock.
+            # individually (SKIP LOCKED) under the PR's advisory lock for its lane.
             candidates = await conn.fetch(
-                "SELECT id, repo, pr_number FROM (SELECT DISTINCT ON (repo, pr_number) id, "
-                "repo, pr_number, not_before, created_at FROM review_jobs j "
+                "SELECT id, repo, pr_number, kind FROM (SELECT DISTINCT ON (repo, pr_number, "
+                f"kind = '{NARRATE_KIND}') id, "
+                "repo, pr_number, kind, not_before, created_at FROM review_jobs j "
                 "WHERE status = 'pending' AND not_before <= now() "
                 "AND ($1::text[] IS NULL OR kind = ANY($1)) "
-                "AND NOT EXISTS (SELECT 1 FROM review_jobs b WHERE b.repo = j.repo "
-                "AND b.pr_number = j.pr_number AND b.status IN ('claimed', 'running')) "
-                "ORDER BY repo, pr_number, not_before, created_at) c "
+                f"AND (j.kind = '{NARRATE_KIND}' OR NOT EXISTS (SELECT 1 FROM review_jobs b "
+                "WHERE b.repo = j.repo AND b.pr_number = j.pr_number "
+                f"AND b.kind <> '{NARRATE_KIND}' AND b.status IN ('claimed', 'running'))) "
+                f"ORDER BY repo, pr_number, kind = '{NARRATE_KIND}', not_before, created_at) c "
                 "ORDER BY not_before, created_at LIMIT 16",
                 kind_list,
             )
             for cand in candidates:
+                narrate = cand["kind"] == NARRATE_KIND
+                lane = "review_narrate" if narrate else "review_jobs"
                 locked = await conn.fetchval(
                     "SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0))",
-                    f"review_jobs:{tenant_id}:{cand['repo']}#{cand['pr_number']}",
+                    f"{lane}:{tenant_id}:{cand['repo']}#{cand['pr_number']}",
                 )
                 if not locked:
                     continue
-                busy = await conn.fetchval(
+                busy = not narrate and await conn.fetchval(
                     "SELECT EXISTS (SELECT 1 FROM review_jobs WHERE repo = $1 AND pr_number = $2 "
-                    "AND status IN ('claimed', 'running'))",
+                    f"AND kind <> '{NARRATE_KIND}' AND status IN ('claimed', 'running'))",
                     cand["repo"],
                     cand["pr_number"],
                 )
