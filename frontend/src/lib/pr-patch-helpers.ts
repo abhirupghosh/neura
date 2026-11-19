@@ -55,6 +55,38 @@ export function extractPatchRightLineNumbers(patch: string | null | undefined): 
 }
 
 /**
+ * Old-file (left-side) line numbers in a unified-diff patch: context lines
+ * and deletions. The left-side counterpart of
+ * {@link extractPatchRightLineNumbers}, used to place review findings that
+ * anchor on removed lines.
+ */
+export function extractPatchLeftLineNumbers(patch: string | null | undefined): Set<number> {
+  const lines = new Set<number>();
+  if (!patch) return lines;
+  const HUNK = /^@@\s+-(\d+)(?:,\d+)?\s+\+\d+(?:,\d+)?\s+@@/;
+  let cursor: number | null = null;
+  for (const raw of patch.split("\n")) {
+    const match = HUNK.exec(raw);
+    if (match) {
+      cursor = Number.parseInt(match[1], 10);
+      if (!Number.isFinite(cursor)) cursor = null;
+      continue;
+    }
+    if (cursor == null) continue;
+    if (raw.startsWith("+")) {
+      // addition: does not advance the left-side cursor.
+    } else if (raw.startsWith("\\")) {
+      // "\ No newline at end of file"
+    } else {
+      // deletion or context line
+      lines.add(cursor);
+      cursor += 1;
+    }
+  }
+  return lines;
+}
+
+/**
  * Decide whether a thread's anchor line is still present in the
  * supplied right-side line set. A thread is "in-patch" when either:
  *  - `line` is non-null and present (GitHub's live anchor), OR

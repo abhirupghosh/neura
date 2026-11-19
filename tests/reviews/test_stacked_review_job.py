@@ -103,6 +103,7 @@ class Reviews:
         self.status = status
         self.ingested: list[dict] = []
         self.moved: list[tuple[str, int, int, str]] = []
+        self.seen: list[tuple[list[str], str]] = []
 
     async def list_runs(self, *, repo, pr_number, tenant_id=""):
         return [{"id": "prev-run", "status": self.status}]
@@ -122,6 +123,10 @@ class Reviews:
     ):
         self.moved.append((finding_id, start_line, end_line, source))
         return True
+
+    async def mark_findings_seen(self, finding_ids, *, head_sha, tenant_id=""):
+        self.seen.append((list(finding_ids), head_sha))
+        return len(finding_ids)
 
 
 class Poster:
@@ -262,8 +267,18 @@ async def test_the_rebase_push_after_a_squash_merge_reviews_nothing_and_moves_fi
         "existing_code": "b child change",
         "last_seen_head_sha": stack.child,
     }
+    # The parent's line is at the same place on the new head: verified, not moved.
+    kept = {
+        **row,
+        "id": "row-2",
+        "fingerprint": "f2",
+        "path": "a.py",
+        "start_line": 5,
+        "end_line": 5,
+        "existing_code": "a parent change",
+    }
     ctx, jobs, poster = await _context(
-        stack, head=head, base=new_base, runner=runner, reviews=reviews, findings=[row]
+        stack, head=head, base=new_base, runner=runner, reviews=reviews, findings=[row, kept]
     )
     result = await handle_review(ctx)
     assert (result.status, result.reason) == ("skipped", rebase.NO_OWN_CHANGE)
@@ -275,6 +290,7 @@ async def test_the_rebase_push_after_a_squash_merge_reviews_nothing_and_moves_fi
     assert jobs.runs["run-new"]["status"] != "superseded"
     assert poster.checks[-1] == ("run-new", "completed", "neutral")
     assert reviews.moved == [("row-1", 11, 11, "rebase")]
+    assert reviews.seen == [(["row-2"], head)]
 
 
 async def test_a_rebase_with_own_changes_reviews_only_them(stack: Stack) -> None:

@@ -689,6 +689,8 @@ class RowMove:
 class ReanchorReport:
     moved: list[RowMove] = field(default_factory=list)
     unchanged: int = 0
+    verified: list[str] = field(default_factory=list)
+    """Ids of rows whose code was found at the same lines on the new head."""
     lost: list[str] = field(default_factory=list)
     """Fingerprints whose anchored code changed or left the file; recheck decides those."""
 
@@ -740,6 +742,7 @@ def reanchor_rows(
             continue
         if span == (start, end):
             report.unchanged += 1
+            report.verified.append(str(row["id"]))
             continue
         report.moved.append(RowMove(str(row["id"]), span[0], span[1]))
     return report

@@ -179,6 +179,8 @@ def test_reanchor_rows_shifts_rows_across_a_non_ancestor_rebase(stack: Stack) ->
     report = rb.reanchor_rows(stack.repo, rows, stack.child, head)
     assert report.moved == [rb.RowMove("r1", 12, 12)]
     assert report.unchanged == 1 and report.lost == ["f3"]
+    # A LEFT row is left as it is, never verified at the new head.
+    assert report.verified == []
 
 
 def test_reanchor_rows_is_a_no_op_for_the_same_head(stack: Stack) -> None:

@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useCallback, useMemo, useState, type Ref } from "react";
+import { memo, useCallback, useMemo, useState, type ReactNode, type Ref } from "react";
 import { PatchDiff } from "@pierre/diffs/react";
 import type { DiffLineAnnotation, GetHoveredLineResult } from "@pierre/diffs";
 import { ChevronDown, ChevronRight, ExternalLink, FileWarning } from "lucide-react";
@@ -9,6 +9,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import {
+  extractPatchLeftLineNumbers,
   extractPatchRightLineNumbers,
   isThreadAnchoredInPatch,
 } from "@/lib/pr-patch-helpers";
@@ -24,6 +25,19 @@ import { PROriginatingPill } from "../stack/pr-originating-pill";
 
 export type DiffStyle = "split" | "unified";
 export type ThemeType = "system" | "light" | "dark";
+
+/** A review finding to render inline under its anchor line (review mode). */
+export interface InlineDiffFinding {
+  id: string;
+  side: "LEFT" | "RIGHT";
+  line: number;
+  /** Its line numbers belong to another commit than this diff: list it, never place it. */
+  stale?: boolean;
+}
+
+type AnnotationMeta =
+  | { kind: "thread"; thread: PRCommentThread }
+  | { kind: "finding"; id: string };
 
 /**
  * CSS injected into Pierre's Shadow DOM via `options.unsafeCSS`.
@@ -112,6 +126,17 @@ interface PrDiffFileProps {
    * tell the change predates the current PR.
   */
   originatingPR?: number;
+  /** Review mode: findings on this file, rendered by `renderFinding`. */
+  findings?: InlineDiffFinding[];
+  renderFinding?: (findingId: string) => ReactNode;
+  /**
+   * Review mode: false when the findings come from an older commit than the diff
+   * shows; they are then listed under the file instead of placed on line numbers.
+   */
+  anchorFindings?: boolean;
+  /** Review mode: the per-file Reviewed checkbox. Shown when the handler is set. */
+  reviewed?: boolean;
+  onReviewedChange?: (filename: string, next: boolean) => void;
   ref?: Ref<HTMLElement>;
 }
 
@@ -174,11 +199,25 @@ function PrDiffFileImpl({
   expanded,
   threads,
   originatingPR,
+  findings,
+  renderFinding,
+  anchorFindings = true,
+  reviewed = false,
+  onReviewedChange,
   ref,
 }: PrDiffFileProps) {
   // Per-file collapse defaults to "open" but follows the global `expanded`
-  // toggle if the user clicks "Collapse all" / "Expand all".
-  const [open, setOpen] = useState(true);
+  // toggle if the user clicks "Collapse all" / "Expand all". A file marked
+  // Reviewed starts collapsed and keeps its own open state, so a mark that
+  // loads from storage after mount still collapses it.
+  const [openState, setOpenState] = useState({ open: true, openReviewed: false });
+  const open = reviewed ? openState.openReviewed : openState.open;
+  const setOpen = (update: (prev: boolean) => boolean) =>
+    setOpenState((prev) =>
+      reviewed
+        ? { ...prev, openReviewed: update(prev.openReviewed) }
+        : { ...prev, open: update(prev.open) }
+    );
   const effectiveOpen = expanded && open;
   const unifiedPatch = useMemo(() => buildUnifiedPatch(file), [file]);
 
@@ -214,29 +253,57 @@ function PrDiffFileImpl({
   // The `unsafeCSS` injection below neutralises that cell background; see
   // PatchDiff `options` further down. GitHub's `side` enum maps directly to
   // pierre's `additions` / `deletions` axes.
-  const annotations = useMemo<DiffLineAnnotation<PRCommentThread>[]>(() => {
-    const out: DiffLineAnnotation<PRCommentThread>[] = [];
+  // Review findings anchor on their end line, on the side they name. Those
+  // whose line is not in the current hunks are listed under the diff.
+  const leftLines = useMemo(() => extractPatchLeftLineNumbers(file.patch), [file.patch]);
+  const { anchoredFindings, staleFindings, outsideFindings } = useMemo(() => {
+    const anchored: InlineDiffFinding[] = [];
+    const stale: InlineDiffFinding[] = [];
+    const outside: InlineDiffFinding[] = [];
+    for (const f of findings ?? []) {
+      const lines = f.side === "LEFT" ? leftLines : rightLines;
+      if (!anchorFindings || f.stale) stale.push(f);
+      else (lines.has(f.line) ? anchored : outside).push(f);
+    }
+    return { anchoredFindings: anchored, staleFindings: stale, outsideFindings: outside };
+  }, [findings, leftLines, rightLines, anchorFindings]);
+  const unanchoredFindings = useMemo(
+    () => [...staleFindings, ...outsideFindings],
+    [staleFindings, outsideFindings]
+  );
+
+  const annotations = useMemo<DiffLineAnnotation<AnnotationMeta>[]>(() => {
+    const out: DiffLineAnnotation<AnnotationMeta>[] = [];
+    for (const f of anchoredFindings) {
+      out.push({
+        side: f.side === "LEFT" ? "deletions" : "additions",
+        lineNumber: f.line,
+        metadata: { kind: "finding", id: f.id },
+      });
+    }
     for (const t of anchoredThreads) {
       const anchor = t.line ?? t.originalLine;
       if (anchor == null) continue; // should not happen — isThreadAnchoredInPatch filters
       out.push({
         side: t.side === "LEFT" ? "deletions" : "additions",
         lineNumber: anchor,
-        metadata: t,
+        metadata: { kind: "thread", thread: t },
       });
     }
     return out;
-  }, [anchoredThreads]);
+  }, [anchoredThreads, anchoredFindings]);
 
   const renderAnnotation = useMemo(
     () =>
       function renderAnnotation(
-        annotation: DiffLineAnnotation<PRCommentThread>
+        annotation: DiffLineAnnotation<AnnotationMeta>
       ) {
-        if (!annotation.metadata) return null;
-        return <PrCommentThread thread={annotation.metadata} />;
+        const meta = annotation.metadata;
+        if (!meta) return null;
+        if (meta.kind === "finding") return renderFinding ? renderFinding(meta.id) : null;
+        return <PrCommentThread thread={meta.thread} />;
       },
-    []
+    [renderFinding]
   );
 
   // `renderGutterUtility` is called by @pierre/diffs every time the hover
@@ -302,19 +369,36 @@ function PrDiffFileImpl({
             <span className="text-surface-error-foreground">-{file.deletions}</span>
           </span>
           {file.blob_url ? (
-            <Button asChild variant="ghost" size="xs">
+            <Button asChild nativeButton={false} variant="ghost" size="xs">
               <a href={file.blob_url} target="_blank" rel="noreferrer">
                 GitHub
                 <ExternalLink className="size-3" aria-hidden />
               </a>
             </Button>
           ) : null}
+          {onReviewedChange ? (
+            <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] hover:bg-muted">
+              <input
+                type="checkbox"
+                checked={reviewed}
+                onChange={(e) => {
+                  const next = e.target.checked;
+                  onReviewedChange(file.filename, next);
+                  // Unmarking reopens the file; marking collapses it.
+                  setOpenState((prev) => ({ open: next ? prev.open : true, openReviewed: false }));
+                }}
+                className="size-3 accent-primary"
+                data-testid={`pr-diff-reviewed-${fileId}`}
+              />
+              Reviewed
+            </label>
+          ) : null}
         </div>
       </header>
       <div id={`${fileId}-body`} hidden={!effectiveOpen}>
         {unifiedPatch ? (
           <div className="min-w-0 max-w-full overflow-x-auto overscroll-x-contain">
-            <PatchDiff<PRCommentThread>
+            <PatchDiff<AnnotationMeta>
               patch={unifiedPatch}
               disableWorkerPool
               options={{
@@ -351,6 +435,25 @@ function PrDiffFileImpl({
             </p>
           </div>
         )}
+        {unanchoredFindings.length > 0 && renderFinding ? (
+          <div className="space-y-2 border-t px-3 py-2" data-testid="pr-diff-unanchored-findings">
+            {staleFindings.length > 0 ? (
+              <p className="text-xs text-muted-foreground">
+                {`${staleFindings.length === 1 ? "1 finding" : `${staleFindings.length} findings`} from ${anchorFindings ? "an older commit" : "the reviewed commit"}, not placed on this diff.`}
+              </p>
+            ) : null}
+            {outsideFindings.length > 0 ? (
+              <p className="text-xs text-muted-foreground">
+                {outsideFindings.length === 1
+                  ? "1 finding is on a line outside the changed hunks."
+                  : `${outsideFindings.length} findings are on lines outside the changed hunks.`}
+              </p>
+            ) : null}
+            {unanchoredFindings.map((f) => (
+              <div key={f.id}>{renderFinding(f.id)}</div>
+            ))}
+          </div>
+        ) : null}
         {outdatedThreads.length > 0 ? (
           <OutdatedThreadsSection threads={outdatedThreads} />
         ) : null}
