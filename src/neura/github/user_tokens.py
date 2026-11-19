@@ -233,7 +233,9 @@ class GitHubUserTokenService:
                 raise await self._dead(user_id, "decrypt_failed") from None
         return await self._refresh(
             user_id,
-            seen_ciphertext=(rejected if force_refresh and rejected else row["access_token_encrypted"]),
+            seen_ciphertext=(
+                rejected if force_refresh and rejected else row["access_token_encrypted"]
+            ),
             forced=force_refresh,
         )
 

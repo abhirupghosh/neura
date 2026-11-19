@@ -859,9 +859,7 @@ async def test_late_401_after_a_reconnect_does_not_mark_the_new_token(repo, audi
             await _connect(repo)  # a fresh connection saved mid-request
         return httpx.Response(401, json={"message": "Bad credentials"})
 
-    respx.post(f"{API}/repos/abhirupghosh/neura/issues/7/comments").mock(
-        side_effect=reply
-    )
+    respx.post(f"{API}/repos/abhirupghosh/neura/issues/7/comments").mock(side_effect=reply)
     with _client(repo, audit) as client:
         response = client.post(f"{PR}/comments", json={"body": "hi"})
         status = client.get("/api/github-user/connection")

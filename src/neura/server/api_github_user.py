@@ -791,9 +791,7 @@ async def _run_action(
     rejected: str | None = None
     for attempt in range(2):
         try:
-            cred = await service.credential(
-                user_id, force_refresh=force_refresh, rejected=rejected
-            )
+            cred = await service.credential(user_id, force_refresh=force_refresh, rejected=rejected)
         except GitHubUserTokenError as exc:
             status_code = 502 if exc.code == "github_unavailable" else 409
             message = {

@@ -36,6 +36,7 @@ let container: HTMLDivElement;
 let root: Root;
 let connection: GitHubUserConnection;
 let fetchSpy: ReturnType<typeof vi.fn>;
+type FetchImpl = (url: string, init?: RequestInit) => Promise<Response>;
 
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -140,7 +141,7 @@ describe("GitHubUserConnectionPanel", () => {
   it("keeps the pending handle after a transient failure and retries it", async () => {
     connection = notConnected;
     let attempts = 0;
-    const base = fetchSpy.getMockImplementation()!;
+    const base = fetchSpy.getMockImplementation() as FetchImpl;
     fetchSpy.mockImplementation(async (url: string, init?: RequestInit) => {
       if (String(url).endsWith("/connect/complete") && attempts++ === 0) {
         return json({ detail: { code: "unavailable", message: "Cannot finish connecting GitHub right now" } }, 503);
@@ -165,7 +166,7 @@ describe("GitHubUserConnectionPanel", () => {
 
   it("drops the pending handle after a final rejection", async () => {
     connection = notConnected;
-    const base = fetchSpy.getMockImplementation()!;
+    const base = fetchSpy.getMockImplementation() as FetchImpl;
     fetchSpy.mockImplementation(async (url: string, init?: RequestInit) => {
       if (String(url).endsWith("/connect/complete")) {
         return json({ detail: { code: "expired", message: "GitHub connection expired. Try connecting again." } }, 400);
