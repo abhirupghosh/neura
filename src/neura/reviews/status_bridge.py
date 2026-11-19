@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any, Protocol
@@ -466,6 +466,31 @@ class PgFindingStatusStore(BaseRepository):
                 change.payload,
                 change.actor,
             )
+
+    async def apply_locked(
+        self,
+        finding_id: str,
+        decide: Callable[[dict[str, Any]], StatusChange],
+        *,
+        tenant_id: str = DEFAULT_TENANT_ID,
+    ) -> StatusChange | None:
+        """Lock the finding, bridge on the locked row, and write the change (None: no row).
+
+        For callers whose decision depends on more than the status (``blocking``, the stored
+        status source): the row the decision reads is the row the write applies to.
+        """
+        async with self._scoped(tenant_id) as conn:
+            current = await conn.fetchrow(
+                "SELECT * FROM review_findings WHERE tenant_id = $1 AND id = $2::uuid FOR UPDATE",
+                tenant_id,
+                finding_id,
+            )
+            if current is None:
+                return None
+            change = decide(dict(current))
+            if change.accepted and (change.changed or change.event_kind):
+                await self._write_change(conn, change, run_id=None, tenant_id=tenant_id)
+            return change
 
     async def get_finding(
         self, finding_id: str, *, tenant_id: str = DEFAULT_TENANT_ID

@@ -16,6 +16,7 @@ from neura.db.tenant_context import set_owner_user_context, set_tenant_context, 
 _TOKEN_TABLES = (
     "user_linear_tokens",
     "user_github_installations",
+    "user_github_tokens",
 )
 
 

@@ -75,6 +75,7 @@ changelog:
 | [hosted-agent-memory.md](hosted-agent-memory.md) | Reference for the hosted /mcp/agent-memory MCP server — structured learnings tie | draft |
 | [hosted-design-system.md](hosted-design-system.md) | Reference for the hosted /mcp/design-system MCP server — 62 tools spanning reads | draft |
 | [hosted-pr-evidence.md](hosted-pr-evidence.md) | Reference for the hosted /mcp/pr-evidence MCP server — link PR-to-ticket, upload | draft |
+| [hosted-reviews.md](hosted-reviews.md) | Reference for the hosted /mcp/reviews MCP server: coding agents read neura-review results and act on findings inside Neura | draft |
 
 ## Filing rules
 

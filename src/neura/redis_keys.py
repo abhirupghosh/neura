@@ -201,6 +201,16 @@ def github_app_install_state(state: str) -> str:
     return _prefix(f"github:app:install:state:{state}")
 
 
+def github_user_oauth_state(state: str) -> str:
+    """CSRF state + PKCE verifier for the GitHub App user-authorization popup (TTL 10 min)."""
+    return _prefix(f"github:user:oauth:state:{state}")
+
+
+def github_user_oauth_pending(token: str) -> str:
+    """Encrypted, not-yet-bound GitHub user tokens awaiting ``/complete`` (TTL 10 min)."""
+    return _prefix(f"github:user:oauth:pending:{token}")
+
+
 def codex_token_refresh_response(user_id: str) -> str:
     """Key for Codex token refresh response (BLPOP with 10s timeout)."""
     return _prefix(f"codex:refresh:resp:{user_id}")

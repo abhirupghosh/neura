@@ -9,7 +9,7 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-23'
-last_updated: '2026-10-04'
+last_updated: '2026-11-18'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-06-23'
 review_cadence: 90d
@@ -45,6 +45,13 @@ metadata_quality:
   inferred_from: []
   review_required_fields: []
 changelog:
+- date: '2026-11-18'
+  author: claude-code
+  change_type: updated
+  summary: Added GITHUB_APP_CLIENT_SECRET and widened GITHUB_TOKEN_ENCRYPTION_KEY to the per-user GitHub App user access tokens (/api/github-user).
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-10-04'
   author: vercel-gateway-gpt6
   change_type: updated
@@ -104,8 +111,9 @@ Set on `prod` only — `dev` and `staging` import from `prod`.
 | `GITHUB_APP_ID` | `""` | GitHub App ID. |
 | `GITHUB_APP_PRIVATE_KEY` | `""` | PEM private key (newlines escaped). |
 | `GITHUB_APP_CLIENT_ID` | `""` | GitHub App client ID. |
+| `GITHUB_APP_CLIENT_SECRET` | `""` | GitHub App client secret, env fallback for user access tokens ([`/api/github-user`](../api/github-user.md)) when `github_app_config` has none. |
 | `GITHUB_APP_WEBHOOK_SECRET` | `""` | HMAC for GitHub App webhook (when distinct from `GITHUB_WEBHOOK_SECRET`). |
-| `GITHUB_TOKEN_ENCRYPTION_KEY` | `""` | Fernet key for encrypting per-user GitHub OAuth tokens (deprecated by GitHub App). |
+| `GITHUB_TOKEN_ENCRYPTION_KEY` | `""` | Fernet key for the GitHub App secrets in `github_app_config` and the per-user GitHub App user access tokens in `user_github_tokens`. |
 | `REPO_OWNER` | `"abhirupghosh"` | Default repo owner. |
 | `REPO_NAME` | `"platform"` | Default repo name. |
 

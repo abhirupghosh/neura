@@ -829,6 +829,21 @@ class ReviewJobsRepository(BaseRepository):
                 pr_number,
             )
 
+    async def latest_head_at(
+        self, repo: str, pr_number: int, *, tenant_id: str = DEFAULT_TENANT_ID
+    ) -> tuple[str, datetime] | None:
+        """:meth:`latest_head` with the time Neura recorded it, or None."""
+        async with self._scoped(tenant_id) as conn:
+            row = await conn.fetchrow(
+                "SELECT head_sha, created_at FROM (SELECT head_sha, created_at FROM review_runs "
+                "WHERE repo = $1 AND pr_number = $2 UNION ALL SELECT head_sha, created_at "
+                "FROM review_jobs WHERE repo = $1 AND pr_number = $2) h "
+                "ORDER BY created_at DESC LIMIT 1",
+                repo.lower(),
+                pr_number,
+            )
+        return (str(row["head_sha"]), row["created_at"]) if row else None
+
     async def pr_base_ref(
         self, repo: str, pr_number: int, *, tenant_id: str = DEFAULT_TENANT_ID
     ) -> str | None:
