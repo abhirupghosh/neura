@@ -21,6 +21,7 @@ class FakeJobsRepo:
         self.post_errors: dict[str, Any] = {}
         self.reviewed_heads: set[str] = set()
         self.calls: list[tuple[str, Any]] = []
+        self.extra_ensemble_tokens = 0
 
     async def get_settings(self, repo, *, tenant_id="platform"):
         return self.settings.get(repo.lower(), ReviewRepoSettings.defaults(repo))
@@ -74,11 +75,21 @@ class FakeJobsRepo:
         pr_number=None,
         exclude_job=None,
         started_only=True,
+        exclude_command_verbs=None,
         tenant_id="",
     ):
         ok = {"claimed", "running", "succeeded", "failed"} | (
             set() if started_only else {"pending"}
         )
+        verbs = set(exclude_command_verbs or ())
+
+        def static_reply(j):
+            if j["kind"] != "reply" or not verbs:
+                return False
+            row = next((r for r in self.inbox if r["id"] == j.get("inbox_id")), None)
+            command = (row or {}).get("command") or {}
+            return bool(row) and row["kind"] == "command" and command.get("verb") in verbs
+
         return sum(
             1
             for j in self.jobs
@@ -87,6 +98,7 @@ class FakeJobsRepo:
             and (repo is None or j["repo"] == repo)
             and (pr_number is None or j["pr_number"] == pr_number)
             and j["id"] != exclude_job
+            and not static_reply(j)
         )
 
     async def insert_inbox(self, event, *, tenant_id="platform"):
@@ -99,6 +111,28 @@ class FakeJobsRepo:
 
     async def set_inbox_consumed(self, inbox_id, consumer, *, tenant_id=""):
         next(r for r in self.inbox if r["id"] == inbox_id)["consumed_by"] = consumer
+
+    async def annotate_inbox(self, inbox_id, note, *, tenant_id=""):
+        row = next(r for r in self.inbox if r["id"] == inbox_id)
+        row["payload"] = {**(row.get("payload") or {}), **note}
+
+    async def set_run_mode(self, run_id, mode, *, tenant_id=""):
+        run = self.runs.get(run_id)
+        if run is None or run.get("status") not in ("queued", "running"):
+            return False
+        run["mode"] = mode
+        return True
+
+    async def has_live_run_job(self, run_id, *, tenant_id=""):
+        return any(
+            j.get("run_id") == run_id and j["kind"] == "review" and j["status"] in LIVE_JOB_STATUSES
+            for j in self.jobs
+        )
+
+    async def has_live_key(self, dedupe_key, *, tenant_id=""):
+        return any(
+            j["dedupe_key"] == dedupe_key and j["status"] in LIVE_JOB_STATUSES for j in self.jobs
+        )
 
     async def get_inbox(self, inbox_id, *, tenant_id=""):
         return next((r for r in self.inbox if r["id"] == inbox_id), None)
@@ -120,7 +154,12 @@ class FakeJobsRepo:
         return None
 
     async def latest_head(self, repo, pr_number, *, tenant_id=""):
-        heads = [j["head_sha"] for j in self.jobs] + [r["head_sha"] for r in self.runs.values()]
+        rows = [*self.jobs, *self.runs.values()]
+        heads = [
+            r["head_sha"]
+            for r in rows
+            if r.get("head_sha") and r.get("pr_number", pr_number) == pr_number
+        ]
         return heads[-1] if heads else None
 
     async def get_run(self, run_id, *, tenant_id=""):
@@ -139,9 +178,42 @@ class FakeJobsRepo:
 
     async def set_run_post_error(self, run_id, error, *, tenant_id=""):
         self.post_errors[run_id] = error
+        if run_id in self.runs:
+            self.runs[run_id]["post_error"] = error
 
     async def head_reviewed(self, repo, pr_number, head_sha, *, tenant_id=""):
         return head_sha in self.reviewed_heads
+
+    async def pr_base_ref(self, repo, pr_number, *, tenant_id=""):
+        rows = [
+            (i, r)
+            for i, r in enumerate(self.runs.values())
+            if r.get("base_ref") and r.get("repo") == repo and r.get("pr_number") == pr_number
+        ]
+        if not rows:
+            return None
+        floor = datetime.min.replace(tzinfo=UTC)
+
+        def newest(item):
+            at = item[1].get("base_ref_at")
+            return (at is not None, at or floor, item[0])
+
+        return max(rows, key=newest)[1]["base_ref"]
+
+    async def set_pr_base_ref(
+        self, repo, pr_number, base_ref, *, at=None, only_null=False, tenant_id=""
+    ):
+        n = 0
+        for r in self.runs.values():
+            if (r.get("repo"), r.get("pr_number")) != (repo, pr_number):
+                continue
+            if r.get("base_ref") == base_ref or (only_null and r.get("base_ref") is not None):
+                continue
+            cur = r.get("base_ref_at")
+            if cur is not None and (at is None or cur > at):
+                continue
+            r["base_ref"], r["base_ref_at"], n = base_ref, at, n + 1
+        return n
 
     async def latest_run_for_head(self, repo, pr_number, head_sha, *, tenant_id=""):
         return None
@@ -181,8 +253,152 @@ class FakeJobsRepo:
         tenant_id="",
     ):
         j = self._job(job_id)
-        j.update(status=status, status_reason=reason, usage=usage, result=result, error=error)
+        merged = j.get("result") if result is None else {**(j.get("result") or {}), **result}
+        j.update(status=status, status_reason=reason, usage=usage, result=merged, error=error)
         return j
+
+    # staging rollout (LIVE-CONTRACT A4)
+    async def annotate_result(self, job_id, worker_id, patch, *, tenant_id=""):
+        j = self._job(job_id)
+        if j["status"] not in ("claimed", "running"):
+            return False
+        j["result"] = {**(j.get("result") or {}), **dict(patch)}
+        return True
+
+    async def defer(self, job_id, worker_id, *, seconds, reason, tenant_id=""):
+        j = self._job(job_id)
+        if j["status"] not in ("claimed", "running"):
+            return False
+        j.update(status="pending", status_reason=reason, deferred_s=seconds)
+        j["attempts"] = max(j["attempts"] - 1, 0)
+        return True
+
+    async def ensemble_history(self, repo, pr_number, *, exclude_job=None, tenant_id=""):
+        mine = [
+            j
+            for j in self.jobs
+            if (j["repo"], j["pr_number"], j["kind"]) == (repo, pr_number, "review")
+            and j["id"] != exclude_job
+        ]
+        return {
+            "ensembles": sum(1 for j in mine if "review_policy" in (j.get("result") or {})),
+            "reviewed": sum(
+                1
+                for j in mine
+                if j["status"] == "succeeded" and "run_id" in (j.get("result") or {})
+            ),
+        }
+
+    async def ensemble_load(self, since, *, exclude_job=None, tenant_id=""):
+        tokens = inflight = unmetered = 0
+        for j in self.jobs:
+            if j["id"] == exclude_job or "review_policy" not in (j.get("result") or {}):
+                continue
+            if j["status"] in ("claimed", "running"):
+                inflight += 1
+            elif (j.get("usage") or {}).get("tokens_in") is None:
+                unmetered += 1
+            else:
+                u = j.get("usage") or {}
+                tokens += sum(
+                    int(u.get(k) or 0) for k in ("tokens_in", "tokens_out", "cache_read_tokens")
+                )
+        return {
+            "tokens": tokens + self.extra_ensemble_tokens,
+            "inflight": inflight,
+            "unmetered": unmetered,
+        }
+
+    async def newer_live_review(self, repo, pr_number, head_sha, *, job_id=None, tenant_id=""):
+        seen_me = job_id is None
+        newest = None
+        for j in self.jobs:
+            if j["id"] == job_id:
+                seen_me = True
+                continue
+            if (
+                seen_me
+                and (j["repo"], j["pr_number"], j["kind"]) == (repo, pr_number, "review")
+                and j["status"] in LIVE_JOB_STATUSES
+                and j["head_sha"] != head_sha
+            ):
+                newest = j["head_sha"]
+        return newest
+
+    async def held_runs(self, repo, pr_number, *, tenant_id=""):
+        return [
+            {"id": rid, **{k: r.get(k) for k in ("head_sha", "base_sha", "status")}}
+            for rid, r in self.runs.items()
+            if (self.post_errors.get(rid) or {}).get("reason") == "held_for_newer_head"
+            and not r.get("posted_at")
+        ]
+
+    # stacked PRs
+    async def retarget_runs(self, repo, pr_number, head_sha, base_sha, *, tenant_id=""):
+        self.calls.append(("retarget_runs", (repo, pr_number, head_sha, base_sha)))
+        moved = 0
+        for r in self.runs.values():
+            if r.get("head_sha") == head_sha and r.get("base_sha") != base_sha:
+                r["base_sha"] = base_sha
+                moved += 1
+        return moved
+
+    async def carry_run_post(self, run_id, from_run_id, *, tenant_id=""):
+        self.calls.append(("carry_run_post", (run_id, from_run_id)))
+        run, source = self.runs.get(run_id), self.runs.get(from_run_id)
+        if run is None or source is None or run.get("posted_at") or not source.get("posted_at"):
+            return False
+        run["posted_at"] = source["posted_at"]
+        return True
+
+    async def latest_pr_closed(self, repo, pr_number, *, tenant_id=""):
+        rows = [
+            r
+            for r in self.inbox
+            if r["kind"] == "pr_closed" and (r["repo"], r["pr_number"]) == (repo, pr_number)
+        ]
+        return rows[-1] if rows else None
+
+    async def closed_pr_for_branch(
+        self, repo, head_ref, *, head_repo=None, closed_after=None, tenant_id=""
+    ):
+        rows = [
+            r
+            for r in self.inbox
+            if r["kind"] == "pr_closed"
+            and r["repo"] == repo
+            and (r.get("payload") or {}).get("head_ref") == head_ref
+            and (r.get("payload") or {}).get("head_repo") == (head_repo or repo).lower()
+            and (
+                closed_after is None
+                or r.get("created_at") is None
+                or r["created_at"] >= closed_after
+            )
+        ]
+        return rows[-1] if rows else None
+
+    async def has_live_job(self, repo, pr_number, *, kinds=None, tenant_id=""):
+        return any(
+            (j["repo"], j["pr_number"]) == (repo, pr_number)
+            and j["status"] in ("claimed", "running")
+            and (kinds is None or j.get("kind") in kinds)
+            for j in self.jobs
+        )
+
+    async def parent_busy(self, repo, pr_number, *, kinds=None, tenant_id=""):
+        jobs = any(
+            (j["repo"], j["pr_number"]) == (repo, pr_number)
+            and j["status"] in ("pending", "claimed", "running")
+            and (kinds is None or j.get("kind", "review") in kinds)
+            for j in self.jobs
+        )
+        runs = any(
+            (r.get("repo"), r.get("pr_number")) == (repo, pr_number)
+            and r.get("status") in ("queued", "running")
+            and not r.get("has_document")
+            for r in self.runs.values()
+        )
+        return jobs or runs
 
     def _job(self, job_id):
         return next(j for j in self.jobs if j["id"] == job_id)

@@ -9,7 +9,7 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-23'
-last_updated: '2026-11-11'
+last_updated: '2026-11-18'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-06-23'
 review_cadence: 90d
@@ -40,6 +40,13 @@ metadata_quality:
   inferred_from: []
   review_required_fields: []
 changelog:
+- date: '2026-11-18'
+  author: claude-code
+  change_type: updated
+  summary: Indexed github-user.md (act on GitHub as the signed-in user).
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-11-11'
   author: cursor-agent
   change_type: updated
@@ -83,6 +90,7 @@ changelog:
 | [devin.md](devin.md) | Reference for the /api/devin router — Devin agent session creation and status po | draft |
 | [entities.md](entities.md) | Reference for the /entities router — org-brain entity CRUD, identity resolution, | draft |
 | [github-app.md](github-app.md) | Reference for the /api/github-app router — installation events, repository scopi | draft |
+| [github-user.md](github-user.md) | Reference for /api/github-user: act on GitHub as the signed-in user (approve, comment, resolve, merge) via GitHub App user tokens. | current |
 | [github-prs.md](github-prs.md) | Reference for cached GitHub PR list, detail, summary projection, cursor, and comment pagination endpoints. | current |
 | [leads.md](leads.md) | Reference for /api/leads — shared outreach leads, touches, links, and named lists. | current |
 | [linear.md](linear.md) | Reference for the /api/linear router — Linear OAuth callbacks, ticket linkage, w | draft |

@@ -8,11 +8,24 @@ from neura.config import get_settings
 from neura.errors import CredentialDecryptionError
 
 
+class EncryptionKeyUnavailable(CredentialDecryptionError):  # noqa: N818
+    """``GITHUB_TOKEN_ENCRYPTION_KEY`` is unset or not a valid Fernet key.
+
+    A configuration problem, not a bad ciphertext: callers must not treat stored
+    credentials as dead because of it.
+    """
+
+
 def _get_fernet() -> Fernet:
     key = get_settings().GITHUB_TOKEN_ENCRYPTION_KEY
     if not key:
-        raise CredentialDecryptionError("GITHUB_TOKEN_ENCRYPTION_KEY is not configured")
-    return Fernet(key.encode())
+        raise EncryptionKeyUnavailable("GITHUB_TOKEN_ENCRYPTION_KEY is not configured")
+    try:
+        return Fernet(key.encode())
+    except (ValueError, TypeError) as exc:
+        raise EncryptionKeyUnavailable(
+            "GITHUB_TOKEN_ENCRYPTION_KEY is not a valid Fernet key"
+        ) from exc
 
 
 def validate_encryption_key(key: str | None) -> bool:

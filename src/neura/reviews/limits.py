@@ -8,8 +8,14 @@ beats ``review_repo_settings.posting_enabled``.
 
 A review the runner splits into parallel shard runs (neura-review LIVE-CONTRACT
 amendment A3) reports usage summed over its shards; :func:`shard_count` reads the
-count from the run's sandbox evidence and :func:`scaled_for_shards` multiplies the
-token and turn caps by it, never more than :data:`MAX_SHARDS` times.
+count from the run's sandbox evidence (never more than :data:`MAX_SHARDS`).
+
+An ensemble review (amendment A4) sums usage over every generation pass and gate batch;
+:func:`ensemble_runs` reads ``sandbox["ensemble"]["cost"]["cli_runs"]``. :func:`run_count`
+takes the larger of the two counts and :func:`scaled_for_runs` multiplies the token and turn
+caps by it, never more than :data:`MAX_ENSEMBLE_RUNS` times.
+:func:`primary_context_tokens` is the archived session's own context (pass 0), which session
+rollover compares, rather than the sum over every run.
 """
 
 from __future__ import annotations
@@ -17,6 +23,7 @@ from __future__ import annotations
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
+from datetime import datetime, timedelta
 from typing import Any
 
 from neura.db.models.review import ReviewRepoSettings
@@ -47,6 +54,10 @@ SESSION_MAX_CONTEXT = 160_000
 LOOP_GUARD_BOT_REPLIES = 3
 # neura-review ``router.shards.ShardPolicy.max_shards``: the most CLI runs one job makes.
 MAX_SHARDS = 4
+# LIVE-CONTRACT A4: the most CLI runs (passes plus gate batches) of any ensemble Neura accepts.
+MAX_ENSEMBLE_RUNS = 12
+# Command verbs answered with a fixed text: their reply jobs never start a sandbox.
+SANDBOX_FREE_VERBS = frozenset({"help", "review", "rest", "waive"})
 
 
 def _env_int(env: Mapping[str, str], name: str, default: int) -> int:
@@ -141,17 +152,96 @@ def shard_count(sandbox: Any) -> int:
 
 
 def scaled_for_shards(caps: JobCaps, shards: int) -> JobCaps:
-    """``caps`` with ``tokens_in``, ``tokens_out`` and ``turns`` times ``shards``.
+    """``caps`` scaled for an A3 sharded run (``shards`` clamped to ``1..MAX_SHARDS``).
 
     ``time_s`` is unchanged: the shards run side by side in one sandbox within the
-    job's wall clock. ``shards`` is clamped to ``1..MAX_SHARDS``.
+    job's wall clock. Kept for callers of the A3 name; see :func:`scaled_for_runs`.
     """
-    n = max(1, min(shards, MAX_SHARDS))
+    return scaled_for_runs(caps, max(1, min(shards, MAX_SHARDS)))
+
+
+def ensemble_runs(sandbox: Any) -> int | None:
+    """CLI runs an ensemble review made, from ``sandbox["ensemble"]["cost"]["cli_runs"]``.
+
+    None when the run was not an ensemble. An ensemble report without ``cost`` (a job that
+    failed before or while the ensemble ran) counts as one run, as A4 says.
+    """
+    report = sandbox.get("ensemble") if isinstance(sandbox, Mapping) else None
+    if not isinstance(report, Mapping):
+        return None
+    cost = report.get("cost")
+    runs = _positive_int(cost.get("cli_runs")) if isinstance(cost, Mapping) else None
+    return min(runs or 1, MAX_ENSEMBLE_RUNS)
+
+
+def run_count(sandbox: Any) -> int:
+    """How many CLI runs a review's usage sums over: shards (A3) or ensemble runs (A4)."""
+    return max(shard_count(sandbox), ensemble_runs(sandbox) or 1)
+
+
+def scaled_for_runs(caps: JobCaps, runs: int) -> JobCaps:
+    """``caps`` with ``tokens_in``, ``tokens_out`` and ``turns`` times ``runs`` (1..12)."""
+    n = max(1, min(runs, MAX_ENSEMBLE_RUNS))
     if n == 1:
         return caps
     return replace(
         caps, tokens_in=caps.tokens_in * n, tokens_out=caps.tokens_out * n, turns=caps.turns * n
     )
+
+
+def primary_context_tokens(sandbox: Any) -> int | None:
+    """Pass 0's context tokens (uncached input plus cache writes) for session rollover.
+
+    None when the run was not an ensemble or pass 0 left no usage; the caller then keeps the
+    summed ``tokens_in``.
+    """
+    report = sandbox.get("ensemble") if isinstance(sandbox, Mapping) else None
+    cost = report.get("cost") if isinstance(report, Mapping) else None
+    primary = cost.get("primary") if isinstance(cost, Mapping) else None
+    if not isinstance(primary, Mapping):
+        return None
+    inp, cache_w = primary.get("input_tokens"), primary.get("cache_write_tokens")
+    if not isinstance(inp, int) and not isinstance(cache_w, int):
+        return None
+    return (inp if isinstance(inp, int) else 0) + (cache_w if isinstance(cache_w, int) else 0)
+
+
+async def review_cap_hit(
+    jobs_repo: Any,
+    repo: str,
+    pr_number: int,
+    now: datetime,
+    *,
+    exclude_job: str | None = None,
+    tenant_id: str,
+    env: Mapping[str, str] | None = None,
+) -> str | None:
+    """The rate cap a review of the PR would hit now: ``pr_day`` or ``repo_hour``, else None.
+
+    One count for the review job and for the router answering ``@platform review``, so the two
+    agree. The repo-hour count leaves out static command replies, which use no sandbox.
+    """
+    rates = rate_caps(env)
+    reviews_today = await jobs_repo.count_jobs_since(
+        now - timedelta(days=1),
+        kind="review",
+        repo=repo,
+        pr_number=pr_number,
+        exclude_job=exclude_job,
+        tenant_id=tenant_id,
+    )
+    if reviews_today >= rates.per_pr_day_reviews:
+        return "pr_day"
+    sandboxes_hour = await jobs_repo.count_jobs_since(
+        now - timedelta(hours=1),
+        repo=repo,
+        exclude_job=exclude_job,
+        exclude_command_verbs=SANDBOX_FREE_VERBS,
+        tenant_id=tenant_id,
+    )
+    if sandboxes_hour >= rates.per_repo_hour_sandboxes:
+        return "repo_hour"
+    return None
 
 
 def posting_allowed(settings: ReviewRepoSettings, env: Mapping[str, str] | None = None) -> bool:

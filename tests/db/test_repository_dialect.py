@@ -115,6 +115,15 @@ class TestUpsertDialectMatrix:
         )
         _assert_dialect_idiom(pool.last[0], dialect)
 
+    async def test_installation_lookup_ignores_login_case(self, pool: CapturePool) -> None:
+        # GitHub logins are case-insensitive; the Reviews view passes a lowercased owner.
+        repo = GitHubAppInstallationsRepo(pool)  # type: ignore[arg-type]
+        pool.set_select_rows([{"installation_id": 7, "account_login": "abhirupghosh"}])
+        row = await repo.find_by_account_login("abhirupghosh")
+        query, args = pool.last
+        assert "lower(account_login) = lower(%s)" in query and args == ("abhirupghosh",)
+        assert row == {"installation_id": 7, "account_login": "abhirupghosh"}
+
     async def test_user_github_installations_repo_compound_conflict(
         self, pool: CapturePool, dialect: str
     ) -> None:

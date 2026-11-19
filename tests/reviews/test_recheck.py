@@ -397,6 +397,24 @@ async def test_push_recheck_without_a_run_uses_the_latest_reviewed_run() -> None
     assert spec["base_sha"] == "e" * 40 and spec["previous_head_sha"] == OLD
 
 
+async def test_push_recheck_after_a_rebase_uses_the_current_heads_base() -> None:
+    """Stacked PRs (decision 3): the rebase push's run carries the new base; verify against it."""
+    rows = [frow(FP1, 1)]
+    ctx = ctx_for(rows, [fixed(FP1)])
+    ctx.run = None
+    ctx.review_repo = ReviewedRuns()
+
+    class Jobs:
+        async def latest_run_for_head(self, repo, pr_number, head_sha, *, tenant_id):
+            assert head_sha == HEAD
+            return {"id": "queued-run", "base_sha": "d" * 40}
+
+    ctx.jobs_repo = Jobs()
+    await recheck.handle(ctx)
+    spec = ctx.runner.specs[0]
+    assert spec["base_sha"] == "d" * 40 and spec["previous_head_sha"] == OLD
+
+
 class ReviewedRuns:
     async def list_runs(self, *, repo, pr_number, tenant_id):
         return [

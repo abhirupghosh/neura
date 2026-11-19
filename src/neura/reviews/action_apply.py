@@ -17,7 +17,7 @@ from typing import Any, Literal
 
 import structlog
 
-from neura.reviews.poster import ReviewPoster, ThreadRef
+from neura.reviews.poster import BOT_LOGIN, ReviewPoster, ThreadRef
 
 logger = structlog.get_logger(__name__)
 
@@ -293,6 +293,10 @@ async def apply_actions(payload: Any, ctx: ApplyContext, poster: ReviewPoster) -
             )
             if posted:
                 result.posted.append(posted)
+                if ctx.current_thread is not None:
+                    await _record_bot_reply(
+                        ctx, ctx.current_fingerprint, "apology", APOLOGY, posted
+                    )
         return result
 
     for tool, args in validated:
@@ -301,6 +305,41 @@ async def apply_actions(payload: Any, ctx: ApplyContext, poster: ReviewPoster) -
         if posted:
             result.posted.append(posted)
     return result
+
+
+# Bodies stored with a bot reply event; GitHub caps comments at 65536 characters.
+MAX_RECORDED_REPLY_CHARS = 65_536
+
+
+async def _record_bot_reply(
+    ctx: ApplyContext, fp: str | None, tool: str, body_md: str, comment_id: int
+) -> None:
+    """Record a reply the bot posted on a finding's thread as a ``replied`` event.
+
+    The Reviews panel reads these so a finding's thread shows both sides. Best effort:
+    the comment is already on GitHub, so a failed write is logged, never raised.
+    """
+    if ctx.record_event is None or not fp:
+        return
+    try:
+        finding = ctx.finding(fp)
+    except ActionError:
+        return
+    try:
+        await ctx.record_event(
+            finding_id=str(finding["id"]),
+            event="replied",
+            payload={
+                "source": "bot",
+                "tool": tool,
+                "body_md": body_md[:MAX_RECORDED_REPLY_CHARS],
+                "comment_id": int(comment_id),
+                "job_id": ctx.job_id,
+            },
+            actor=BOT_LOGIN,
+        )
+    except Exception:
+        logger.warning("reviews.bot_reply_unrecorded", job=ctx.job_id, finding=fp, exc_info=True)
 
 
 def _thread_for(ctx: ApplyContext, fp: str | None) -> ThreadRef:
@@ -321,18 +360,22 @@ async def _apply_one(
         logger.info("review_action_noop", job=ctx.job_id, reason=args["reason"])
         return None
     if tool == "reply":
+        on_finding = args["thread"] != "pr" and ctx.current_thread is not None
         thread = (
-            ThreadRef(ctx.repo, ctx.pr_number, None, None)
-            if args["thread"] == "pr"
-            else ctx.current_thread or ThreadRef(ctx.repo, ctx.pr_number, None, None)
+            ctx.current_thread
+            if on_finding and ctx.current_thread is not None
+            else ThreadRef(ctx.repo, ctx.pr_number, None, None)
         )
-        return await poster.reply(
+        posted = await poster.reply(
             thread,
             args["body_md"],
             job_id=ctx.job_id,
             finding_fp=ctx.current_fingerprint,
             tool="reply",
         )
+        if posted and on_finding:
+            await _record_bot_reply(ctx, ctx.current_fingerprint, "reply", args["body_md"], posted)
+        return posted
     if tool == "explain":
         finding = ctx.finding(fp)
         posted = await poster.reply(
@@ -360,18 +403,22 @@ async def _apply_one(
                 args["end_line"],
             )
             thread = thread if same else None
-        return await poster.suggest(
+        body = _suggestion_body(args)
+        posted = await poster.suggest(
             repo=ctx.repo,
             pr_number=ctx.pr_number,
             head_sha=ctx.head_sha,
             path=args["path"],
             start_line=args["start_line"],
             end_line=args["end_line"],
-            body_md=_suggestion_body(args),
+            body_md=body,
             thread=thread,
             job_id=ctx.job_id,
             finding_fp=ctx.current_fingerprint,
         )
+        if posted and thread is not None:
+            await _record_bot_reply(ctx, ctx.current_fingerprint, "suggest_change", body, posted)
+        return posted
     if tool == "resolve_thread":
         finding = ctx.finding(fp)
         await poster.resolve_thread(

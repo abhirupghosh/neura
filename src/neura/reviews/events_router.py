@@ -8,7 +8,11 @@ Inbox kind, source, job:
 * ``push``: ``pull_request.synchronize``; a ``recheck`` job (debounced 60 s)
   when the PR has open findings.
 * ``pr_closed``: ``pull_request.closed``; cancels pending jobs, rolls the
-  session over.
+  session over. The payload keeps the head and base branch names, so a
+  stacked child can find its merged parent (``neura.reviews.cross_layer``).
+* no inbox row: ``pull_request.edited`` with ``changes.base`` (a retarget,
+  ``neura.reviews.rebase``); the head's runs move to the new base and a
+  reviewed head gets a debounced retarget review job.
 * ``command``: a comment that parses as an ``@platform`` command; a ``reply``
   job, plus the ``review`` / ``rest`` side effects for trusted actors.
 * ``thread_reply``: a review comment in one of our finding threads; ``reply``.
@@ -39,7 +43,7 @@ import structlog
 
 from neura.db.models.review import NewInboxEvent, NewReviewJob, QueuedReviewRun
 from neura.db.tenant_context import DEFAULT_TENANT_ID
-from neura.reviews.limits import RECHECK_DEBOUNCE_S, rate_caps
+from neura.reviews.limits import RECHECK_DEBOUNCE_S, rate_caps, review_cap_hit
 
 log = structlog.get_logger(__name__)
 
@@ -54,6 +58,15 @@ MAX_BODY_CHARS = 20_000
 CommentFetcher = Callable[[str, int], Awaitable[Mapping[str, Any] | None]]
 PrFetcher = Callable[[str, int], Awaitable[Mapping[str, Any] | None]]
 CommandParser = Callable[[str | None], Any]
+
+
+@dataclass(frozen=True)
+class CommandReview:
+    """What ``@platform review`` did: the reply's outcome, the head it acted on, the mode run."""
+
+    outcome: str
+    head: str | None = None
+    mode: str | None = None
 
 
 def _known_bots() -> frozenset[str]:
@@ -180,6 +193,9 @@ class EventsRouter:
                 return await ctx.push()
             if action == "closed":
                 return await ctx.closed()
+            changes = payload.get("changes")
+            if action == "edited" and isinstance(changes, Mapping) and "base" in changes:
+                return await ctx.retarget()
             return RouteOutcome("action_ignored")
         if event_type == "issue_comment" and action == "created":
             issue = payload.get("issue")
@@ -210,6 +226,25 @@ class EventsRouter:
         if event_type == "pull_request_review_thread" and action in ("resolved", "unresolved"):
             return await ctx.thread_state(action)
         return RouteOutcome("event_ignored")
+
+
+RETARGET_DEBOUNCE_S = 60
+"""A retarget is usually followed by a rebase push within a minute; that push's review wins."""
+
+
+def _refs(pr: Mapping[str, Any]) -> dict[str, str]:
+    out = {}
+    for side in ("head", "base"):
+        part = pr.get(side)
+        ref = part.get("ref") if isinstance(part, Mapping) else None
+        if isinstance(ref, str) and 1 <= len(ref) <= 255:
+            out[f"{side}_ref"] = ref
+    head = pr.get("head") if isinstance(pr.get("head"), Mapping) else {}
+    head_repo = head.get("repo") if isinstance(head.get("repo"), Mapping) else {}
+    name = head_repo.get("full_name")
+    if isinstance(name, str) and name:
+        out["head_repo"] = name.lower()  # a fork's PR can reuse one of our branch names
+    return out
 
 
 def _login(user: Any) -> str:
@@ -397,7 +432,8 @@ class _Ctx:
                 actor_login=_login(sender) or "unknown",
                 actor_is_bot=is_bot(sender if isinstance(sender, Mapping) else None),
                 actor_is_pr_author=_login(sender) == _login(pr.get("user")),
-                payload={"merged": bool(pr.get("merged"))},
+                # head_ref lets a stacked child find its merged parent (owner decision 4).
+                payload={"merged": bool(pr.get("merged")), **_refs(pr)},
                 consumed_by="review",
             )
         )
@@ -411,6 +447,78 @@ class _Ctx:
         out.cancelled = len(cancelled)
         if self.r.sessions_repo is not None:
             await self.r.sessions_repo.roll_over_pr(self.repo, number, tenant_id=self.tenant)
+        return out
+
+    async def retarget(self) -> RouteOutcome:
+        """``pull_request.edited`` with ``changes.base``: the PR now targets another branch.
+
+        Owner decision 3 of 2026-11-16 (``neura.reviews.rebase``): every run of the current head
+        points at the new base, so rechecks and replies diff against it, and when the PR was
+        reviewed a debounced retarget review job decides with git which files changed against
+        that review (none, when only the merged parent came in; the job then ends skipped).
+        """
+        from neura.reviews import rebase
+
+        if not rebase.enabled():
+            return RouteOutcome("retarget_disabled")
+        pr = self.payload.get("pull_request")
+        if not isinstance(pr, Mapping) or _is_fork(pr, self.repo):
+            return RouteOutcome("fork_or_bad_payload")
+        number, head = _pr_number(pr.get("number")), _head(pr)
+        base = pr.get("base") if isinstance(pr.get("base"), Mapping) else {}
+        base_sha, base_ref = base.get("sha"), base.get("ref")
+        valid_base = isinstance(base_sha, str) and bool(_SHA.match(base_sha))
+        if number is None or head is None or not valid_base:
+            return RouteOutcome("bad_payload")
+        if not (isinstance(base_ref, str) and 1 <= len(base_ref) <= 255):
+            base_ref = None
+        if pr.get("state") != "open":
+            return RouteOutcome("not_open")
+        latest = await self.r.jobs_repo.latest_head(self.repo, number, tenant_id=self.tenant)
+        if latest is not None and latest != head:
+            # A push already moved the PR on; its own review sees the new base.
+            log.info("reviews.retarget_stale_head", repo=self.repo, pr=number, head=head)
+            return RouteOutcome("stale_head")
+        moved = await self.r.jobs_repo.retarget_runs(
+            self.repo, number, head, base_sha, tenant_id=self.tenant
+        )
+        changes = self.payload.get("changes") or {}
+        old = changes.get("base") if isinstance(changes.get("base"), Mapping) else {}
+        old_ref = old.get("ref").get("from") if isinstance(old.get("ref"), Mapping) else None
+        log.info(
+            "reviews.retargeted",
+            repo=self.repo,
+            pr=number,
+            head=head,
+            base_ref=base_ref,
+            from_ref=old_ref if isinstance(old_ref, str) else None,
+            runs_updated=moved,
+        )
+        out = RouteOutcome("retargeted")
+        if pr.get("draft") is True:
+            return out
+        reviewed = await self.r.jobs_repo.head_reviewed(
+            self.repo, number, head, tenant_id=self.tenant
+        )
+        if not reviewed and not await self.r.jobs_repo.has_live_job(
+            self.repo, number, kinds=("review",), tenant_id=self.tenant
+        ):
+            return out  # nothing reviewed or running at this head; a queued review uses the base
+        # A review running now read the old base at claim time: the retarget job runs after it
+        # (one live job per PR) and rescopes against what it produced.
+        result = await self.r.jobs_repo.enqueue(
+            NewReviewJob(
+                kind="review",
+                repo=self.repo,
+                pr_number=number,
+                head_sha=head,
+                dedupe_key=rebase.retarget_dedupe_key(self.repo, number, head, base_sha),
+                not_before=self.r.now() + timedelta(seconds=RETARGET_DEBOUNCE_S),
+            ),
+            tenant_id=self.tenant,
+        )
+        if result.created and result.job:
+            out.jobs.append(result.job)
         return out
 
     async def comment(
@@ -506,23 +614,63 @@ class _Ctx:
                 )
                 out.cancelled = len(cancelled)
             elif verb == "review":
-                await self._command_review(number, command_json.get("mode"), out)
+                command = await self._command_review(number, command_json.get("mode"), out)
+                await self._note_command(row, command)
+                head_sha = command.head or head_sha
+        elif is_command and command_json.get("verb") == "review":
+            await self._note_command(row, CommandReview("not_allowed"))
         await self._reply_job(row, head_sha, out)
         return out
 
-    async def _command_review(self, number: int, mode: str | None, out: RouteOutcome) -> None:
-        """``@platform review [full|incremental]``: a review job now, honoured once per head."""
+    async def _note_command(self, row: dict[str, Any], command: CommandReview) -> None:
+        """Record what a ``review`` command did, so the static reply says it truthfully."""
+        note: dict[str, Any] = {"review_command": command.outcome}
+        if command.mode is not None:
+            note["review_mode"] = command.mode
+        await self.r.jobs_repo.annotate_inbox(row["id"], note, tenant_id=self.tenant)
+        row["payload"] = {**(row.get("payload") or {}), **note}
+
+    async def _command_review(
+        self, number: int, mode: str | None, out: RouteOutcome
+    ) -> CommandReview:
+        """``@platform review [full|incremental]``: review the current head again now, whatever
+        its earlier runs did (a failed run must not block a retry).
+
+        Never a second job on a run another live job is working on (that job's outcome would
+        decide this one's, and two workers would review one head): the command then answers
+        ``already_queued``. A queued row nobody works on is taken over. The per-PR and per-repo
+        caps are checked with the job's own count (:func:`review_cap_hit`).
+        """
+        from neura.reviews.dispatch import review_dedupe_key
+        from neura.reviews.intake import github_timestamp
+
         head = await self._latest_head(number)
         pr = await self.r.fetch_pr(self.repo, number) if self.r.fetch_pr else None
         if isinstance(pr, Mapping) and _head(pr):
             head = _head(pr)
         if head is None:
-            return
+            return CommandReview("no_head")
+        asked = mode if mode in ("full", "incremental") else None
+        mode = asked or "full"
+        dedupe_key = review_dedupe_key(self.repo, number, head, command=True)
+        if await self.r.jobs_repo.has_live_key(dedupe_key, tenant_id=self.tenant):
+            return CommandReview("already_queued", head)
+        cap = await review_cap_hit(
+            self.r.jobs_repo, self.repo, number, self.r.now(), tenant_id=self.tenant
+        )
+        if cap is not None:
+            log.info("reviews.command_review_budget", repo=self.repo, pr_number=number, cap=cap)
+            return CommandReview(f"budget_{cap}", head)
         base_sha = None
         if isinstance(pr, Mapping) and isinstance(pr.get("base"), Mapping):
             base_sha = pr["base"].get("sha")
+        base_ok = isinstance(base_sha, str) and bool(_SHA.match(base_sha))
+        if self.r.review_repo is not None and not base_ok:
+            # Without the PR's base there is no run row to carry the mode and base: say so
+            # rather than queue a job that would review something else than was asked.
+            return CommandReview("pr_unreadable", head)
         run_id = None
-        if self.r.review_repo is not None and isinstance(base_sha, str) and _SHA.match(base_sha):
+        if self.r.review_repo is not None:
             result = await self.r.review_repo.enqueue_queued_run(
                 QueuedReviewRun(
                     repo=self.repo,
@@ -530,14 +678,35 @@ class _Ctx:
                     head_sha=head,
                     base_sha=base_sha,
                     trigger="comment_command",
-                    mode="incremental" if mode == "incremental" else "full",
+                    mode=mode,
                     github_delivery_id=self.delivery_id,
+                    github_pr_updated_at=github_timestamp(
+                        pr.get("updated_at") if isinstance(pr, Mapping) else None
+                    ),
                 ),
+                rerun=True,
                 tenant_id=self.tenant,
             )
-            run_id = result.run["id"] if result.run else None
-        from neura.reviews.dispatch import review_dedupe_key
-
+            run = result.run
+            if not result.created:
+                if result.reason == "stale_head":
+                    return CommandReview("stale_head", head)
+                if run is None or await self.r.jobs_repo.has_live_run_job(
+                    run["id"], tenant_id=self.tenant
+                ):
+                    return CommandReview("already_queued", head)
+                # An orphaned queued row (its job gone): run it. An explicit mode wins over the
+                # row's; with none given the row keeps its own.
+                if (
+                    asked is not None
+                    and run.get("mode") != asked
+                    and not await self.r.jobs_repo.set_run_mode(
+                        run["id"], asked, tenant_id=self.tenant
+                    )
+                ):
+                    return CommandReview("already_queued", head)  # the row moved on meanwhile
+                mode = asked or run.get("mode") or mode
+            run_id = run["id"] if run else None
         job = await self.r.jobs_repo.enqueue(
             NewReviewJob(
                 kind="review",
@@ -545,12 +714,14 @@ class _Ctx:
                 pr_number=number,
                 head_sha=head,
                 run_id=run_id,
-                dedupe_key=review_dedupe_key(self.repo, number, head, command=True),
+                dedupe_key=dedupe_key,
             ),
             tenant_id=self.tenant,
         )
         if job.created and job.job:
             out.jobs.append(job.job)
+            return CommandReview("queued", head, mode)
+        return CommandReview("already_queued", head)
 
     async def review_submitted(self) -> RouteOutcome:
         review = self.payload.get("review")

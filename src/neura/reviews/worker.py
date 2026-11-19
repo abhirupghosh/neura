@@ -37,6 +37,63 @@ LEASE_S = 15 * 60
 IDLE_POLL_S = 5.0
 
 
+def _aware(value: Any) -> datetime | None:
+    if not isinstance(value, datetime):
+        return None
+    return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+
+
+async def log_review_after_close(
+    jobs_repo: Any, job: dict[str, Any], result: JobResult, now: datetime, tenant_id: str
+) -> None:
+    """``reviews.review_finished_after_close``: a review that ended after its PR closed.
+
+    Owner decision 1 of 2026-11-16: a PR that merges or closes while its review runs keeps
+    today's behaviour (the review still posts; running jobs are never cancelled). This line only
+    measures how often that happens and what it costs. Logged when the PR's newest
+    ``pr_closed`` event is later than the job's creation. Never raises.
+    """
+    lookup = getattr(jobs_repo, "latest_pr_closed", None)
+    if not callable(lookup):
+        return
+    try:
+        closed = await lookup(job["repo"], job["pr_number"], tenant_id=tenant_id)
+        closed_at = _aware((closed or {}).get("created_at"))
+        created_at = _aware(job.get("created_at"))
+        if closed_at is None or (created_at is not None and closed_at < created_at):
+            return
+        usage = dict(result.usage or {})
+        log.info(
+            "reviews.review_finished_after_close",
+            job_id=str(job["id"]),
+            repo=job["repo"],
+            pr=job["pr_number"],
+            merged=bool(((closed or {}).get("payload") or {}).get("merged")),
+            seconds_after_close=round((now - closed_at).total_seconds(), 1),
+            job_status=result.status,
+            job_reason=result.reason,
+            tokens_in=usage.get("tokens_in"),
+            tokens_out=usage.get("tokens_out"),
+            cache_read_tokens=usage.get("cache_read_tokens"),
+            cost_usd=usage.get("cost_usd"),
+        )
+    except Exception:
+        log.warning("reviews.close_race_log_failed", job_id=str(job.get("id")), exc_info=True)
+
+
+async def resume_cross_layer_repair(ctx: JobContext) -> None:
+    """A cross-layer repair that waited for this PR's review runs now (owner decision 4).
+
+    ``neura.reviews.cross_layer.resume_repair``: nothing happens unless the PR's newest reviewed
+    run is marked ``cross_layer_repair_pending``. Never raises.
+    """
+    from neura.reviews import cross_layer
+    from neura.reviews.handlers import _ingest
+
+    with contextlib.suppress(Exception):
+        await cross_layer.resume_repair(ctx, int(ctx.job["pr_number"]), ingest=_ingest)
+
+
 @dataclass
 class ReviewWorker:
     jobs_repo: Any
@@ -131,6 +188,7 @@ class ReviewWorker:
         await self.jobs_repo.mark_running(job_id, self.worker_id, tenant_id=self.tenant_id)
         lost = asyncio.Event()
         beat = asyncio.create_task(self._heartbeat(job_id, lost))
+        ctx: JobContext | None = None
         try:
             ctx = await self._context(job)
             ctx = replace(ctx, extras={**ctx.extras, "lease_lost": lost})
@@ -151,7 +209,21 @@ class ReviewWorker:
                 await beat
         if lost.is_set():
             bound.warning("reviews.worker_lease_lost")
+        if result.status == "deferred":
+            deferred = await self._defer(job, result)
+            if deferred is None:
+                # The deferral write failed: leave the job claimed so its lease expires and
+                # requeue_expired retries it, rather than ending a PR's first review skipped.
+                bound.warning("reviews.worker_defer_left_to_lease")
+                return result
+            if deferred:
+                bound.info("reviews.worker_job_deferred", reason=result.reason)
+                return result
         await self._finish(job, result)
+        if kind == "review":
+            await log_review_after_close(self.jobs_repo, job, result, self.now(), self.tenant_id)
+            if ctx is not None:
+                await resume_cross_layer_repair(ctx)
         bound.info(
             "reviews.worker_job_done",
             status=result.status,
@@ -160,15 +232,40 @@ class ReviewWorker:
         )
         return result
 
+    async def _defer(self, job: dict[str, Any], result: JobResult) -> bool | None:
+        """Back to ``pending`` for ``result.result["defer_s"]``.
+
+        False (the job is no longer ours, or the repository cannot defer) ends the job as
+        ``skipped``; None means the write failed and the lease is left to expire.
+        """
+        defer = getattr(self.jobs_repo, "defer", None)
+        if not callable(defer):
+            return False
+        seconds = int((result.result or {}).get("defer_s") or 120)
+        try:
+            return bool(
+                await defer(
+                    job["id"],
+                    self.worker_id,
+                    seconds=seconds,
+                    reason=result.reason or "deferred",
+                    tenant_id=self.tenant_id,
+                )
+            )
+        except Exception:
+            log.warning("reviews.worker_defer_failed", job_id=job["id"], exc_info=True)
+            return None
+
     async def _finish(self, job: dict[str, Any], result: JobResult) -> None:
         error = None
+        status = "skipped" if result.status == "deferred" else result.status
         if result.status == "failed":
             error = {"reason": result.reason, **dict(result.result or {})}
         try:
             await self.jobs_repo.finish(
                 job["id"],
                 self.worker_id,
-                result.status,
+                status,
                 reason=result.reason,
                 usage=result.usage,
                 actions=result.actions,

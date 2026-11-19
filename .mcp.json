@@ -1,9 +1,5 @@
 {
   "mcpServers": {
-    "greptile": {
-      "type": "url",
-      "url": "https://mcp.greptile.com/sse"
-    },
     "gitnexus": {
       "type": "stdio",
       "command": "npx",

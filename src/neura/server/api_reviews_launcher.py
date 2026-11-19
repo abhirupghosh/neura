@@ -14,6 +14,7 @@ Auth: a review-bot token with scope ``reviews:launcher`` (``require_review_launc
 from __future__ import annotations
 
 import asyncio
+import re
 import uuid
 from typing import Annotated, Any, Literal
 
@@ -53,23 +54,43 @@ def _split(request_id: str) -> tuple[str, str]:
         raise HTTPException(status_code=404, detail="unknown request") from exc
 
 
+_CAP = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
+
+
+def parse_caps(raw: str) -> list[str]:
+    """The capabilities a launcher advertised in ``caps`` (neura-review LIVE-CONTRACT A5).
+
+    Comma-separated tokens; anything that is not a lower-case token is dropped. A launcher that
+    sends nothing (any launcher before A5) has no capabilities.
+    """
+    return sorted({c.strip() for c in (raw or "").split(",") if _CAP.match(c.strip())})
+
+
 @launcher_router.get("/next")
 async def next_request(
     request: Request,
     actor: LauncherActor,
     wait: Annotated[int, Query(ge=0, le=30)] = 30,
+    caps: Annotated[str, Query(max_length=256)] = "",
 ) -> Any:
     repo = _repo(request)
+    advertised = parse_caps(caps)
+    launcher = f"launcher:{actor.id}"
+    try:
+        await repo.record_presence(launcher, advertised)
+    except Exception:  # the gate keeps the previous record (none: full mirror); claim anyway
+        log.warning("reviews.launcher_presence_failed", launcher=launcher, exc_info=True)
     deadline = asyncio.get_running_loop().time() + wait
     while True:
         await repo.requeue_expired()
-        row = await repo.claim(f"launcher:{actor.id}", lease_seconds=LEASE_SECONDS)
+        row = await repo.claim(launcher, lease_seconds=LEASE_SECONDS, caps=advertised)
         if row is not None:
             log.info(
                 "reviews.launcher_claimed",
                 request=str(row["id"]),
                 kind=row["kind"],
                 attempts=row["attempts"],
+                caps=advertised,
             )
             return {
                 "request_id": f"{row['id']}.{row['claim_token']}",
@@ -92,9 +113,16 @@ async def heartbeat(
     actor: LauncherActor,
 ) -> dict[str, bool]:
     row_id, claim = _split(request_id)
-    row = await _repo(request).heartbeat(row_id, claim, lease_seconds=LEASE_SECONDS)
+    repo = _repo(request)
+    row = await repo.heartbeat(row_id, claim, lease_seconds=LEASE_SECONDS)
     if row is None:
         raise HTTPException(status_code=410, detail="claim is no longer held")
+    try:  # a busy launcher (no free slot, so no poll) stays fresh for the A5 gate
+        await repo.touch_presence(f"launcher:{actor.id}")
+    except Exception:
+        log.warning(
+            "reviews.launcher_presence_failed", launcher=f"launcher:{actor.id}", exc_info=True
+        )
     return {"cancel": bool(row.get("cancel_requested"))}
 
 

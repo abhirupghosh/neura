@@ -1,6 +1,7 @@
 /**
- * Typed client for the neura-review panel read API
- * (`GET /api/reviews/panel/{owner}/{repo}/{pr}`, `api_reviews_panel.py`).
+ * Typed client for the neura-review read API (`api_reviews_panel.py`):
+ * the per-PR panel (`GET /api/reviews/panel/{owner}/{repo}/{pr}`) and the
+ * cross-PR inbox (`GET /api/reviews/inbox`).
  *
  * Routing: `/api/proxy/reviews/...` is forwarded by the Next.js proxy to the
  * backend's `/api/reviews/...` (the default `/api` prefix), signed as the
@@ -47,6 +48,41 @@ export interface ReviewPanelEvent {
   created_at: string | null;
 }
 
+/** One reply on a finding's GitHub thread, oldest first. */
+export interface ReviewPanelReply {
+  id: string;
+  kind: string;
+  author: string;
+  author_is_bot: boolean;
+  author_is_pr_author: boolean;
+  body: string;
+  /** PR head when the reply arrived. */
+  head_sha: string | null;
+  github_comment_id: number | null;
+  created_at: string | null;
+}
+
+/** One piece of evidence (finding.schema.json `$defs.evidence`). */
+export interface ReviewEvidence {
+  kind: string;
+  repo?: string | null;
+  path?: string | null;
+  start_line?: number | null;
+  end_line?: number | null;
+  sha?: string | null;
+  package?: string | null;
+  version?: string | null;
+  same_violation?: boolean | null;
+  quote?: string | null;
+  note?: string | null;
+}
+
+/** A deterministic check a verifier can run (finding.schema.json `$defs.claim`). */
+export interface ReviewClaim {
+  kind: string;
+  args: { name: string; value: string }[];
+}
+
 export interface ReviewPanelFinding {
   id: string;
   fingerprint: string;
@@ -62,10 +98,24 @@ export interface ReviewPanelFinding {
   end_line: number | null;
   github_comment_url: string | null;
   resolved_by_bot_sha: string | null;
+  /** The head the finding's path and lines belong to (its last run). */
+  anchor_head_sha?: string | null;
   disputed_by_human: boolean;
   explanation_md: string;
   explanation_is_fallback: boolean;
   events: ReviewPanelEvent[];
+  // Full report. Optional: older backends omit them.
+  side?: "LEFT" | "RIGHT" | null;
+  body?: string;
+  existing_code?: string;
+  evidence?: ReviewEvidence[];
+  fix_prompt?: string;
+  suggestion?: string | null;
+  confidence?: number | null;
+  claims_to_check?: ReviewClaim[];
+  taxonomy_class?: string | null;
+  verification?: string | null;
+  replies?: ReviewPanelReply[];
 }
 
 export interface ReviewPanelJob {
@@ -78,12 +128,79 @@ export interface ReviewPanelJob {
   updated_at: string | null;
 }
 
+/** PR metadata from Neura's GitHub cache; null when the cache never saw the PR. */
+export interface ReviewPanelPullRequest {
+  title: string;
+  body: string | null;
+  author: string | null;
+  head_branch: string | null;
+  base_branch: string | null;
+  state: "open" | "closed" | "merged" | null;
+  draft: boolean;
+  additions: number | null;
+  deletions: number | null;
+  url: string | null;
+  updated_at: string | null;
+  /** The PR's current head per Neura's GitHub cache; null when unknown. */
+  head_sha?: string | null;
+}
+
 export interface ReviewPanelResponse {
   repo: string;
   pr_number: number;
   run: ReviewPanelRun | null;
   findings: ReviewPanelFinding[];
   jobs: ReviewPanelJob[];
+  pr?: ReviewPanelPullRequest | null;
+  /** Completed or degraded reviews of this PR. */
+  review_count?: number;
+}
+
+export type ReviewSeverity = "P0" | "P1" | "P2" | "P3";
+
+export interface ReviewInboxItem {
+  repo: string;
+  pr_number: number;
+  title: string | null;
+  author: string | null;
+  head_branch: string | null;
+  base_branch: string | null;
+  state: "open" | "closed" | "merged" | null;
+  draft: boolean;
+  additions: number | null;
+  deletions: number | null;
+  url: string | null;
+  run_id: string;
+  run_status: string;
+  run_status_reason: string | null;
+  head_sha: string;
+  score: number | null;
+  review_count: number;
+  open_counts: Record<ReviewSeverity, number>;
+  open_total: number;
+  blocking_count: number;
+  job_active: boolean;
+  updated_at: string | null;
+  /** The PR's current head per Neura's GitHub cache; null when unknown. */
+  pr_head_sha?: string | null;
+}
+
+export interface ReviewInboxResponse {
+  items: ReviewInboxItem[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface ReviewInboxParams {
+  repo?: string;
+  author?: string;
+  state?: "open" | "closed" | "all";
+  minScore?: number;
+  maxScore?: number;
+  severities?: ReviewSeverity[];
+  limit?: number;
+  offset?: number;
 }
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "";
@@ -107,4 +224,32 @@ export async function fetchReviewPanel(
     throw new Error(body || `API error ${res.status}`);
   }
   return res.json() as Promise<ReviewPanelResponse>;
+}
+
+export function reviewInboxPath(params: ReviewInboxParams = {}): string {
+  const q = new URLSearchParams();
+  if (params.repo) q.set("repo", params.repo);
+  if (params.author) q.set("author", params.author);
+  if (params.state) q.set("state", params.state);
+  if (params.minScore != null) q.set("min_score", String(params.minScore));
+  if (params.maxScore != null) q.set("max_score", String(params.maxScore));
+  // One comma-separated value: the dashboard proxy forwards a single value per key.
+  if (params.severities?.length) q.set("severity", params.severities.join(","));
+  if (params.limit != null) q.set("limit", String(params.limit));
+  if (params.offset != null) q.set("offset", String(params.offset));
+  const qs = q.toString();
+  return `/api/proxy/reviews/inbox${qs ? `?${qs}` : ""}`;
+}
+
+export async function fetchReviewInbox(
+  params: ReviewInboxParams = {}
+): Promise<ReviewInboxResponse> {
+  const res = await fetch(`${API_BASE}${reviewInboxPath(params)}`, {
+    headers: { "Content-Type": "application/json" },
+  });
+  if (!res.ok) {
+    const body = await res.text().catch(() => "");
+    throw new Error(body || `API error ${res.status}`);
+  }
+  return res.json() as Promise<ReviewInboxResponse>;
 }

@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -113,6 +113,26 @@ class ReviewLauncherRepository(BaseRepository):
             row["result"] = json.loads(row["result"])
         return row
 
+    async def find_for_job(
+        self, job_id: str, kind: str, *, tenant_id: str = DEFAULT_TENANT_ID
+    ) -> dict[str, Any] | None:
+        """The newest request of ``job_id`` a retried job can wait on instead of a new run.
+
+        A worker that stops while it waits (a deploy, a crash) leaves its request running on
+        the launcher; the job's next attempt reattaches to it, or reads its stored result,
+        rather than starting the same review twice. Failed and cancelled requests are not
+        reused. ``result`` is not read here (:meth:`get` reads it when the wait ends).
+        """
+        async with self._scoped(tenant_id) as conn:
+            record = await conn.fetchrow(
+                f"SELECT {_PUBLIC} FROM {self.TABLE} WHERE job_id = $1 AND kind = $2 "
+                "AND status IN ('pending', 'claimed', 'succeeded') AND NOT cancel_requested "
+                "ORDER BY created_at DESC LIMIT 1",
+                uuid.UUID(str(job_id)),
+                kind,
+            )
+        return _row(record)
+
     async def request_cancel(self, request_id: str, *, tenant_id: str = DEFAULT_TENANT_ID) -> None:
         """Ask the launcher to stop; a still-pending request is cancelled outright.
 
@@ -154,24 +174,86 @@ class ReviewLauncherRepository(BaseRepository):
         launcher: str,
         *,
         lease_seconds: int = 900,
+        caps: Sequence[str] = (),
         tenant_id: str = DEFAULT_TENANT_ID,
     ) -> dict[str, Any] | None:
-        """Claim the oldest pending request (with its payload), or None."""
+        """Claim the oldest pending request this launcher can run (with its payload), or None.
+
+        ``caps`` are the capabilities the launcher advertised on ``GET /next`` (neura-review
+        LIVE-CONTRACT A5). A request labelled ``requires`` (a shallow wire mirror) goes only to a
+        launcher that advertised that capability. Every claim also records ``launcher_caps`` in
+        the row's labels, for audit; the worker's gate reads :meth:`latest_launcher_caps`.
+        """
         async with self._scoped(tenant_id) as conn:
             record = await conn.fetchrow(
                 f"UPDATE {self.TABLE} SET status = 'claimed', claimed_by = $1, "
                 "claim_token = gen_random_uuid(), attempts = attempts + 1, "
-                "lease_expires_at = now() + make_interval(secs => $2), updated_at = now() "
+                "lease_expires_at = now() + make_interval(secs => $2), updated_at = now(), "
+                "labels = labels || jsonb_build_object('launcher_caps', to_jsonb($3::text[])) "
                 f"WHERE id = (SELECT id FROM {self.TABLE} WHERE status = 'pending' "
-                "AND NOT cancel_requested ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED) "
+                "AND NOT cancel_requested "
+                "AND (NOT (labels ? 'requires') OR labels->>'requires' = ANY($3::text[])) "
+                "ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED) "
                 f"RETURNING {_PUBLIC}, payload",
                 launcher,
                 float(lease_seconds),
+                sorted(set(caps)),
             )
         row = _row(record)
         if row is not None:
             row["payload"] = json.loads(row["payload"])
         return row
+
+    PRESENCE_TABLE = "review_launcher_presence"
+    PRESENCE_FRESH_SECONDS = 120
+    """A launcher counts for the shallow-mirror gate while seen this recently (A5): four
+    ``GET /next`` waits (30 s) and two launcher heartbeats (60 s)."""
+
+    async def record_presence(
+        self, launcher: str, caps: Sequence[str], *, tenant_id: str = DEFAULT_TENANT_ID
+    ) -> None:
+        """Upsert what ``launcher`` advertised on this ``GET /next`` poll (A5, migration 096)."""
+        async with self._scoped(tenant_id) as conn:
+            await conn.execute(
+                f"INSERT INTO {self.PRESENCE_TABLE} (tenant_id, launcher, caps, last_seen_at) "
+                "VALUES ($1, $2, $3::text[], now()) ON CONFLICT (tenant_id, launcher) "
+                "DO UPDATE SET caps = EXCLUDED.caps, last_seen_at = EXCLUDED.last_seen_at",
+                tenant_id,
+                launcher,
+                sorted(set(caps)),
+            )
+
+    async def touch_presence(self, launcher: str, *, tenant_id: str = DEFAULT_TENANT_ID) -> None:
+        """Refresh ``launcher``'s ``last_seen_at`` (a heartbeat: the launcher is busy, not gone)."""
+        async with self._scoped(tenant_id) as conn:
+            await conn.execute(
+                f"UPDATE {self.PRESENCE_TABLE} SET last_seen_at = now() "
+                "WHERE tenant_id = $1 AND launcher = $2",
+                tenant_id,
+                launcher,
+            )
+
+    async def latest_launcher_caps(
+        self, *, fresh_seconds: float | None = None, tenant_id: str = DEFAULT_TENANT_ID
+    ) -> list[str] | None:
+        """The capabilities of every launcher seen recently (their union), or None when none is.
+
+        None (no launcher polled or heartbeated within ``PRESENCE_FRESH_SECONDS``) means
+        unknown, and the caller ships the full mirror.
+        """
+        window = float(self.PRESENCE_FRESH_SECONDS if fresh_seconds is None else fresh_seconds)
+        async with self._scoped(tenant_id) as conn:
+            record = await conn.fetchrow(
+                "SELECT count(*) AS launchers, "
+                "coalesce(array_agg(DISTINCT c ORDER BY c) FILTER (WHERE c IS NOT NULL), "
+                "'{}'::text[]) AS caps "
+                f"FROM {self.PRESENCE_TABLE} p LEFT JOIN LATERAL unnest(p.caps) AS c ON true "
+                "WHERE p.last_seen_at > now() - make_interval(secs => $1)",
+                window,
+            )
+        if not record or not record["launchers"]:
+            return None
+        return [str(c) for c in record["caps"] or []]
 
     async def heartbeat(
         self,

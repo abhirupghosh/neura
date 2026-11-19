@@ -9,7 +9,7 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-23'
-last_updated: '2026-05-23'
+last_updated: '2026-11-18'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-06-23'
 review_cadence: 90d
@@ -50,6 +50,13 @@ metadata_quality:
   inferred_from: []
   review_required_fields: []
 changelog:
+- date: '2026-11-18'
+  author: claude-code
+  change_type: updated
+  summary: Listed the /mcp/reviews review MCP in the components table.
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-05-23'
   author: docs-overhaul-architecture-author
   change_type: updated
@@ -93,6 +100,7 @@ Auth is bearer-token based, classified per [ADR-0004][adr4] into shared
 | `register_design_system_mcp` | [`design_system/mcp_server.py`][ds_mcp] | Builds FastMCP app + 62 tools + 3 resources; mounts at `/mcp/design-system`. |
 | `register_pr_evidence_mcp` | [`agent_workbench/evidence_mcp.py`][ev_mcp] | 7 tools; mounts at `/mcp/pr-evidence`. |
 | `register_agent_memory_mcp` | [`agent_workbench/memory_mcp.py`][mem_mcp] | 6 tools; mounts at `/mcp/agent-memory`. |
+| `register_reviews_mcp` | [`reviews_mcp/server.py`][reviews_mcp] | 8 tools for coding agents (review reads, Neura-side finding actions, feedback); personal tokens only via `ReviewsAuthASGIMiddleware`; mounts at `/mcp/reviews`. See [hosted-reviews](../reference/mcp/hosted-reviews.md). |
 | `BearerAuthASGIMiddleware` | [`server/mcp_auth.py`][mcp_auth] | Classifies bearer as `shared` (API_AUTH_TOKEN) or `user` (Better Auth); stashes ctx on scope. |
 | `authorize_write_or_raise` | [`server/mcp_auth.py`][mcp_auth] | Per-tool gate that rejects writes from non-user identities per [ADR-0004][adr4]. |
 | `instrumented` decorator | [`server/mcp_auth.py`][mcp_auth] | Structured per-tool log line (duration, success, error category, correlation id, client id). |
@@ -216,6 +224,7 @@ asyncpg pool (design-system DB or agent_workbench schema)               │
 [ds_mcp]: ../../src/neura/design_system/mcp_server.py
 [ev_mcp]: ../../src/neura/agent_workbench/evidence_mcp.py
 [mem_mcp]: ../../src/neura/agent_workbench/memory_mcp.py
+[reviews_mcp]: ../../src/neura/reviews_mcp/server.py
 [mcp_auth]: ../../src/neura/server/mcp_auth.py
 [adr3]: ../decisions/0003-mcp-transport.md
 [adr4]: ../decisions/0004-better-auth.md

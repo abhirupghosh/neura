@@ -153,11 +153,17 @@ OpenRouter is gone (no `OPENROUTER_API_KEY`, no provider pins, no `:nitro` ids).
 [`docs/decisions/0029-vercel-ai-gateway-gpt6.md`](docs/decisions/0029-vercel-ai-gateway-gpt6.md).
 
 - **Catalog** (`src/neura/llm/models.py`, mirrored by `frontend/src/components/chat/IntelligencePicker.tsx`):
-  `openai/gpt-6.1-sol` (Sol — web `/chat` + Slack default) and `openai/gpt-6-luna` (Luna — titles,
-  to-do capture, sales extraction, automation briefs). Nothing else is accepted.
+  `CHAT_MODELS` is the only set the chat and automations APIs accept. Default stays
+  `openai/gpt-6.1-sol`. Background work stays on `openai/gpt-6-luna` (titles, to-do capture,
+  sales extraction, automation briefs). The interactive list also includes `openai/gpt-6-astra`,
+  `openai/gpt-6.1-terra`, Gemini 4 Hydrogen/Argon/Carbon, Claude Sonnet 5.5, Opus 5.5, and
+  Haiku 5.5, plus DeepSeek V4.1 Flash, Qwen 4 Max, Llama 4 Maverick, Kimi K3.1 Pro, GLM 5.3,
+  Mistral Large 4, and `openai/gpt-oss-120b`. Claude Fable models are not offered.
 - **Writes reject, reads fall back:** the chat API and automations API 422 any model outside the catalog;
   stored user prefs / automation `model_config` naming a retired model resolve to the default at read time.
-- **Reasoning:** the picker's `low`/`medium`/`high` is sent as the standard `reasoning_effort` field.
+- **Reasoning:** the picker's `low`/`medium`/`high` is sent as the standard `reasoning_effort` field
+  when the model accepts it. Otherwise the nearest accepted effort is sent (a tie keeps the higher
+  one). Models with no effort control omit the field.
 - **Usage/cost:** `LLMUsage.from_response()` records the gateway-reported `usage.cost` (USD) into
   `llm_usage_events.cost_credits` with `metadata.cost_source = "gateway"`; if absent it estimates from the
   catalog list price (`"estimated"`).

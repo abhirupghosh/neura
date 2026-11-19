@@ -13,11 +13,32 @@ from neura.llm.models import (
     SLACK_DEFAULT_CHAT_MODEL,
     SOL,
     estimate_cost_usd,
+    gateway_reasoning_effort,
     model_and_effort_from_prefs,
     resolve_model,
     resolve_reasoning_effort,
     stored_reasoning_by_model,
 )
+
+CATALOG_IDS = [
+    "openai/gpt-6-astra",
+    "openai/gpt-6.1-sol",
+    "openai/gpt-6.1-terra",
+    "openai/gpt-6-luna",
+    "google/gemini-4-hydrogen",
+    "google/gemini-4-argon",
+    "google/gemini-4-carbon",
+    "anthropic/claude-sonnet-5.5",
+    "anthropic/claude-opus-5.5",
+    "anthropic/claude-haiku-5.5",
+    "deepseek/deepseek-v4.1-flash",
+    "alibaba/qwen4-max",
+    "meta/llama-4-maverick",
+    "moonshotai/kimi-k3.1-pro",
+    "zai/glm-5.3",
+    "mistral/mistral-large-4",
+    "openai/gpt-oss-120b",
+]
 
 RETIRED = [
     "anthropic/claude-sonnet-4.6",
@@ -33,11 +54,19 @@ RETIRED = [
 ]
 
 
-def test_catalog_is_exactly_sol_and_luna() -> None:
-    assert list(CHAT_MODELS) == ["openai/gpt-6.1-sol", "openai/gpt-6-luna"]
+def test_catalog_matches_the_gateway_picker() -> None:
+    assert list(CHAT_MODELS) == CATALOG_IDS
     assert SOL == "openai/gpt-6.1-sol"
     assert LUNA == "openai/gpt-6-luna"
     assert all(":" not in model for model in CHAT_MODELS)
+    assert all("fable" not in model for model in CHAT_MODELS)
+    assert all(
+        not model.endswith("-fast") and not model.endswith("-batch") for model in CHAT_MODELS
+    )
+    for spec in CHAT_MODELS.values():
+        assert spec.label
+        assert spec.context_window > 0
+        assert spec.id == next(model_id for model_id, entry in CHAT_MODELS.items() if entry is spec)
 
 
 def test_defaults_are_sol_for_interactive_and_luna_for_background() -> None:
@@ -63,10 +92,42 @@ def test_resolve_model_keeps_catalog_ids() -> None:
     assert resolve_model(SOL, LUNA) == SOL
 
 
-@pytest.mark.parametrize("model", [SOL, LUNA])
+@pytest.mark.parametrize("model", [SOL, LUNA, "openai/gpt-6-astra", "anthropic/claude-sonnet-5.5"])
 @pytest.mark.parametrize("effort", ["low", "medium", "high"])
-def test_both_models_accept_every_picker_effort(model: str, effort: str) -> None:
+def test_full_effort_models_accept_every_picker_effort(model: str, effort: str) -> None:
     assert resolve_reasoning_effort(model, effort) == effort
+    assert gateway_reasoning_effort(model, effort) == effort
+
+
+@pytest.mark.parametrize(
+    "model",
+    [
+        "deepseek/deepseek-v4.1-flash",
+        "alibaba/qwen4-max",
+        "moonshotai/kimi-k3.1-pro",
+        "zai/glm-5.3",
+    ],
+)
+def test_models_without_medium_snap_medium_to_high(model: str) -> None:
+    assert gateway_reasoning_effort(model, "medium") == "high"
+    assert gateway_reasoning_effort(model, "low") == "low"
+    assert resolve_reasoning_effort(model, "medium") == "high"
+
+
+def test_mistral_only_accepts_high_and_llama_omits_effort() -> None:
+    assert gateway_reasoning_effort("mistral/mistral-large-4", "low") == "high"
+    assert gateway_reasoning_effort("meta/llama-4-maverick", "high") is None
+    assert resolve_reasoning_effort("meta/llama-4-maverick", "low") == "low"
+
+
+def test_fable_models_are_not_in_the_catalog() -> None:
+    for model in (
+        "anthropic/claude-fable-5",
+        "anthropic/claude-fable-5.1",
+        "anthropic/claude-fable-5.2",
+    ):
+        assert not models.is_supported_model(model)
+        assert resolve_model(model) == DEFAULT_CHAT_MODEL
 
 
 @pytest.mark.parametrize("effort", ["none", "minimal", "xhigh", "max", "", None, 3])

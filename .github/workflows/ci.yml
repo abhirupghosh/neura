@@ -195,6 +195,40 @@ jobs:
           DATABASE_URL: postgresql+asyncpg://neura:neura@127.0.0.1:5432/neura_test
         run: uv run alembic -c src/neura/db/migrations/alembic.ini upgrade head
 
+      # The Reviews inbox, reply and PR-metadata reads are raw SQL; run them against a
+      # migrated Postgres (their live tests skip without REVIEW_TEST_DATABASE_URL).
+      - name: Review UI reads against Postgres
+        env:
+          PGHOST: 127.0.0.1
+          PGPORT: "5432"
+          PGUSER: neura
+          PGPASSWORD: neura
+        run: |
+          uv run python - <<'EOF'
+          import asyncio
+
+          import asyncpg
+
+
+          async def main() -> None:
+              # Connection settings come from the PG* variables above.
+              conn = await asyncpg.connect(database="neura_test")
+              try:
+                  await conn.execute("DROP DATABASE IF EXISTS neura_review_ui")
+                  await conn.execute("CREATE DATABASE neura_review_ui")
+              finally:
+                  await conn.close()
+
+
+          asyncio.run(main())
+          EOF
+          dsn="${PGUSER}:${PGPASSWORD}@${PGHOST}:${PGPORT}/neura_review_ui"
+          DATABASE_URL="postgresql+asyncpg://${dsn}" \
+            uv run alembic -c src/neura/db/migrations/alembic.ini upgrade head
+          REVIEW_TEST_DATABASE_URL="postgresql://${dsn}" \
+            uv run pytest tests/test_review_repo_integration.py -k "inbox or finding_replies" \
+            --tb=short -v --timeout=60 --timeout-method=signal
+
   frontend-a11y:
     name: Frontend Accessibility
     # Measured 30d: 1.9-2.0 busy cores avg, ~1.6 GB memory peak.

@@ -1,7 +1,7 @@
 """Record which knowledge inputs each review's context pack used.
 
-Revision ID: 093_review_run_pack_inputs
-Revises: 092_launcher_prune_payload
+Revision ID: 099_review_run_pack_inputs
+Revises: 098_review_mcp
 
 The review worker builds the context pack itself
 (``neura.reviews.runner_bridge``). Until now nothing recorded whether the pack
@@ -31,8 +31,8 @@ from __future__ import annotations
 
 from alembic import op
 
-revision = "093_review_run_pack_inputs"
-down_revision = "092_launcher_prune_payload"
+revision = "099_review_run_pack_inputs"
+down_revision = "098_review_mcp"
 branch_labels = None
 depends_on = None
 

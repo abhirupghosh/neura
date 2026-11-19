@@ -25,6 +25,8 @@ from neura.db.telemetry_pool import (
 from neura.deployment_plane.api import deployment_plane_router
 from neura.deployment_plane.settings import DeploymentPlaneSettings
 from neura.documents.mcp import register_docs_mcp
+from neura.reviews_mcp import register_reviews_mcp
+from neura.sales_mcp import register_sales_mcp
 from neura.security_headers import SecurityHeadersMiddleware
 from neura.server.api import api_router
 from neura.server.api_agent_orchestrator import agent_orchestrator_router
@@ -43,6 +45,7 @@ from neura.server.api_evidence import evidence_router
 from neura.server.api_files import file_router
 from neura.server.api_github import github_project_router, github_router
 from neura.server.api_github_app import github_app_public_router, github_app_router
+from neura.server.api_github_user import github_user_public_router, github_user_router
 from neura.server.api_identities import identities_public_router, identities_router
 from neura.server.api_leads import leads_router
 from neura.server.api_me import register_api_me
@@ -53,6 +56,7 @@ from neura.server.api_projects import project_router
 from neura.server.api_projects_members import project_members_router
 from neura.server.api_prompt_coach import prompt_coach_router
 from neura.server.api_repos import repos_router
+from neura.server.api_review_mcp_feedback import review_mcp_feedback_router
 from neura.server.api_reviews import reviews_router
 from neura.server.api_reviews_launcher import launcher_router as review_launcher_router
 from neura.server.api_reviews_panel import reviews_panel_router
@@ -253,6 +257,8 @@ def create_app() -> FastAPI:
     application.include_router(slack_router)
     application.include_router(github_app_router)
     application.include_router(github_app_public_router)
+    application.include_router(github_user_router)
+    application.include_router(github_user_public_router)
     # Automations tick only (project 014). Management ``/api/automations``
     # is product-unmounted (deployment-plane PR3); package + worker stay
     # flag-off for intelligence / todo_daily_brief hard deps. Re-mount
@@ -308,6 +314,7 @@ def create_app() -> FastAPI:
     application.include_router(review_launcher_router)
     # Read-only PR Companion review panel (live contract 3.7).
     application.include_router(reviews_panel_router)
+    application.include_router(review_mcp_feedback_router)
     application.include_router(project_router)
     application.include_router(deployment_plane_router)
     application.state.deployment_plane_settings = DeploymentPlaneSettings()
@@ -368,6 +375,16 @@ def create_app() -> FastAPI:
     # s3_storage + project RBAC) at call time, no pool of its own. The
     # agent-native twin of the dashboard Docs tab + the public share service.
     register_docs_mcp(application)
+
+    # Sales leads MCP. Personal tokens only — the shared service token is
+    # rejected. Tools call the /api/leads routes, so they cannot do more
+    # than the dashboard. Mounted at /mcp/neura.
+    register_sales_mcp(application)
+
+    # Review MCP for coding agents (neura-review LIVE-CONTRACT A6.3). Personal tokens
+    # only; reads reviews and acts on findings inside Neura, never on GitHub. Mounted at
+    # /mcp/reviews; reuses app.state.ctx (main DB) at call time.
+    register_reviews_mcp(application)
 
     # Slack event callback — defined here so it captures the ``ctx`` closure.
     # The actual Bolt app is created lazily in ``_init_slack_bolt`` after the

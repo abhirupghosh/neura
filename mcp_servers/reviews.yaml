@@ -1,0 +1,18 @@
+# Neura's own review MCP (/mcp/reviews, neura-review LIVE-CONTRACT A6.3).
+# It accepts personal API tokens only, so this entry needs a personal token of the account the
+# agent acts as; with NEURA_REVIEWS_MCP_TOKEN unset the bootstrap skips it. It is not in the
+# chat allowlist (bootstrap._CHAT_MCP_SERVER_NAMES) yet. External agents connect directly:
+# docs/reference/mcp/hosted-reviews.md.
+name: reviews
+description: "Neura review MCP: read PR reviews and findings, act on findings inside Neura"
+transport: http
+url: "http://127.0.0.1:${BACKEND_PORT:-7892}/mcp/reviews"
+headers:
+  Authorization: "Bearer ${NEURA_REVIEWS_MCP_TOKEN}"
+  Accept: "application/json, text/event-stream"
+categories:
+  - code_review
+always_loaded_tools:
+  - list_reviews
+  - get_review
+  - get_finding

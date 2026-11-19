@@ -34,6 +34,8 @@ export interface PRFile {
 export interface PRFilesResponse {
   files: PRFile[];
   has_more: boolean;
+  /** The commit the list was read at; absent from older backends. */
+  head_sha?: string | null;
 }
 
 export interface PRDiffResponse {

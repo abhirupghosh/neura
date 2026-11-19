@@ -9,15 +9,16 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-23'
-last_updated: '2026-05-23'
+last_updated: '2026-11-18'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-06-23'
 review_cadence: 90d
-human_summary: Per-user GitHub OAuth (deprecated by GitHub App) OAuth tokens — one
-  row per (user_id, provider) tuple. Stored encrypted at rest.
-machine_summary: Table user_github_tokens created in migration 016_user_github_tokens.py;
-  holds access_token / refresh_token / expires_at / scopes for the calling user's
-  GitHub OAuth (deprecated by GitHub App) authorization.
+human_summary: Per-user GitHub App user access tokens (act on GitHub as the signed-in
+  user from PR review screens). One row per Neura user, ciphertext only.
+machine_summary: Table user_github_tokens recreated in migration 097_user_github_tokens.py
+  (the migration-016 OAuth table was dropped in 020). Fernet ciphertext of the ghu_ access
+  and ghr_ refresh tokens with expiries, GitHub account id/login, issuing App client_id,
+  status active|reconnect_required. Read/written only by neura.github.user_tokens.
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -34,7 +35,9 @@ related_docs:
   verified_by: []
   supersedes: []
   superseded_by: []
-  related_to: []
+  related_to:
+  - api.github-user
+  - encyclopedia.db.github-user-action-audit
 disclosure_group: reference
 source_paths:
   md: docs/encyclopedia/db/user-github-tokens.md
@@ -43,6 +46,13 @@ metadata_quality:
   inferred_from: []
   review_required_fields: []
 changelog:
+- date: '2026-11-18'
+  author: claude-code
+  change_type: updated
+  summary: Rewritten for migration 097 (GitHub App user access tokens); the migration-016 table was dropped in 020.
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-05-23'
   author: docs-overhaul-reference-author
   change_type: updated
@@ -61,43 +71,47 @@ changelog:
 
 # `user_github_tokens` table
 
-Per-user GitHub OAuth (deprecated by GitHub App) authorization. Each row holds the access token, refresh token, expiry, and OAuth scopes for one user. Tokens are encrypted at rest; the row is overwritten on refresh.
+Per-user GitHub App user access tokens. PR review screens use them to approve,
+comment, resolve and merge as the signed-in user ([`/api/github-user`](../../api/github-user.md)).
+One row per Neura user. The table name was used earlier by migration 016 for a
+classic OAuth token store; migration 020 dropped that table and 097 recreated the
+name with this schema.
 
 ## Source of truth
 
-- Migration: [`016_user_github_tokens.py`][mig]
-- ORM model: not yet a SQLAlchemy class (raw SQL access only).
+- Migration: [`097_user_github_tokens.py`][mig]
+- Repository: `src/neura/db/repositories/user_github_token_repo.py` (raw SQL)
+- Only `neura.github.user_tokens` decrypts the token columns.
 
 ## Key columns
 
 | Column | Notes |
 |---|---|
-| `user_id` | STRING(36) FK -> users.id, PK component |
-| `access_token` | TEXT NOT NULL — encrypted |
-| `refresh_token` | TEXT NULLABLE — encrypted |
-| `expires_at` | DateTime NULLABLE |
-| `scopes / metadata` | TEXT / JSONB — provider-specific |
-| `created_at / updated_at` | DateTime NOT NULL |
+| `user_id` | VARCHAR(36) PK, FK -> users.id ON DELETE CASCADE |
+| `github_user_id` | BIGINT NOT NULL, unique (one GitHub account per Neura user) |
+| `github_login` | TEXT NOT NULL |
+| `client_id` | GitHub App client id that issued the token |
+| `access_token_encrypted` | Fernet ciphertext (`GITHUB_TOKEN_ENCRYPTION_KEY`) |
+| `access_token_expires_at` | NULL for non-expiring tokens |
+| `refresh_token_encrypted` | Fernet ciphertext, NULL when the App issues no refresh token |
+| `refresh_token_expires_at` | NULL when unknown |
+| `status` | `active` or `reconnect_required` (CHECK) |
+| `status_reason` | Fixed code, e.g. `refresh_rejected`, `token_rejected`, `app_changed` |
+| `last_refreshed_at / created_at / updated_at` | timestamps |
 
-## Foreign keys
+## Indexes and constraints
 
-- `user_id` -> `users.id` ON DELETE CASCADE
-
-## Indexes
-
-- `PK on `user_id``
+- PK on `user_id`; `uq_user_github_tokens_github_user` on `github_user_id`.
 
 ## RLS posture
 
-Per-user (not tenant). Reads/writes scoped via `user_id` in application code.
-
-## Governing decisions
-
-- (none recorded yet)
+Per-user (not tenant). Access is scoped by `user_id` in application code. Refresh
+takes `SELECT ... FOR UPDATE` on the row because GitHub refresh tokens are single use.
+Disconnect deletes the row; admin purge deletes it too.
 
 ## Related
 
-- [GitHub OAuth (deprecated by GitHub App) API](../../api/github-oauth.md)
+- [`github_user_action_audit`](github-user-action-audit.md)
+- [Act on GitHub as yourself API](../../api/github-user.md)
 
-[mig]: ../../../src/neura/db/migrations/versions/016_user_github_tokens.py
-
+[mig]: ../../../src/neura/db/migrations/versions/097_user_github_tokens.py

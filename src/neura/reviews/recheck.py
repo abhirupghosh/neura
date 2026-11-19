@@ -232,6 +232,31 @@ async def _latest_reviewed_run(
     return None
 
 
+async def _with_current_base(
+    ctx: Any, job: Mapping[str, Any], run: Mapping[str, Any] | None, tenant_id: str
+) -> Mapping[str, Any] | None:
+    """``run`` with the base of the newest run at the job's head, when that differs.
+
+    After a rebase onto a new base (a stacked parent merged) the push's queued run carries the
+    new base while the last reviewed run still has the old one; the verifier must diff against
+    the PR's current base (owner decision 3 of 2026-11-16).
+    """
+    jobs = getattr(ctx, "jobs_repo", None)
+    if run is None or jobs is None or not hasattr(jobs, "latest_run_for_head"):
+        return run
+    try:
+        current = await jobs.latest_run_for_head(
+            str(job["repo"]), int(job["pr_number"]), str(job["head_sha"]), tenant_id=tenant_id
+        )
+    except Exception:  # noqa: BLE001 - the reviewed run's base is today's behaviour
+        logger.warning("review.recheck.current_base_unknown", job_id=str(job["id"]), exc_info=True)
+        return run
+    base = (current or {}).get("base_sha")
+    if isinstance(base, str) and base and base != run.get("base_sha"):
+        return {**run, "base_sha": base}
+    return run
+
+
 def _store_for(ctx: Any) -> FindingStatusStore:
     store = getattr(ctx, "status_store", None)
     if store is not None:
@@ -316,6 +341,7 @@ async def handle(ctx: Any) -> JobResult:
     run = ctx.run if isinstance(getattr(ctx, "run", None), Mapping) else None
     if run is None:
         run = await _latest_reviewed_run(ctx, job, tenant_id)
+        run = await _with_current_base(ctx, job, run, tenant_id)
     fixed_at_head = any(
         f.get("status") == "fixed" and f.get("resolved_by_bot_sha") == head for f in findings
     )

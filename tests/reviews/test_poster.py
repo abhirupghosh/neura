@@ -271,3 +271,49 @@ async def test_one_unanchorable_comment_does_not_lose_the_review():
     assert store.by_fp(GOLDEN_FINGERPRINTS[0])["github_comment_id"]
     assert not store.by_fp(bad_fp).get("github_comment_id")
     assert gh.issue_comments and gh.checks  # summary and check still posted
+
+
+async def test_publish_stacked_posts_inline_and_summary_without_a_check():
+    """A stacked child's findings on its parent PR (decision 4): no second check run."""
+    store, gh, poster = make()
+    result = await poster.publish_stacked(RUN_ID)
+    assert result.posted and result.inline_posted == 2
+    assert gh.issue_comments and result.check_run_id is None and not gh.checks
+
+
+async def test_publish_stacked_respects_the_posting_flag():
+    store, gh, poster = make(env={"REVIEW_POSTING": "off"})
+    result = await poster.publish_stacked(RUN_ID)
+    assert not result.posted and result.reason == "posting_disabled"
+    assert gh.calls == []
+
+
+async def test_carried_findings_are_never_posted_inline_again():
+    """A narrowed review's carried-forward findings stay in the summary only (decision 3)."""
+    store, gh, poster = make()
+    fps = [f["fingerprint"] for f in store.findings.values()]
+    result = await poster.publish_review(RUN_ID, skip_inline=fps[:1])
+    assert result.inline_posted == 1 and result.inline_skipped == 1
+    assert gh.issue_comments  # the summary still lists every finding
+
+
+async def test_a_carried_finding_already_on_github_still_links_its_row():
+    store, gh, poster = make()
+    await poster.publish_review(RUN_ID)
+    fp, row = next(iter((f["fingerprint"], f) for f in store.findings.values()))
+    row["github_comment_id"] = None  # the link was lost; the comment is on GitHub
+    result = await poster.publish_review(RUN_ID, skip_inline=[fp])
+    assert result.inline_posted == 0
+    assert row["github_comment_id"]  # linked through the existing marker, not skipped first
+
+
+async def test_link_landed_comments_links_rows_to_live_comments_by_marker():
+    """A publish that failed after GitHub accepted the review: rows get their comment ids."""
+    store, gh, poster = make()
+    await poster.publish_review(RUN_ID)
+    for f in store.findings.values():
+        f["github_comment_id"] = None  # the link step never ran
+    run = store.run
+    landed = await poster.link_landed_comments(run["repo"], int(run["pr_number"]), run_id=RUN_ID)
+    assert sorted(landed) == sorted(f["fingerprint"] for f in store.findings.values())
+    assert all(f["github_comment_id"] for f in store.findings.values())

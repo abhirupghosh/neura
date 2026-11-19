@@ -163,8 +163,48 @@ async def test_reply_and_explain_apply():
         poster,
     )
     assert not res.rejected and res.applied == 2 and len(res.posted) == 2
-    assert calls["event"][0]["event"] == "explanation"
-    assert calls["event"][0]["finding_id"] == store.by_fp(FP0)["id"]
+    replied, explained = calls["event"]
+    assert explained["event"] == "explanation"
+    assert explained["finding_id"] == store.by_fp(FP0)["id"]
+    # The bot's own reply on the finding thread is recorded for the Reviews panel.
+    assert replied["event"] == "replied" and replied["actor"] == "neura[bot]"
+    assert replied["finding_id"] == store.by_fp(FP0)["id"]
+    assert replied["payload"]["body_md"] == "Because."
+    assert replied["payload"]["comment_id"] == res.posted[0]
+    assert replied["payload"]["source"] == "bot" and replied["payload"]["tool"] == "reply"
+
+
+async def test_reply_on_the_pr_conversation_is_not_a_finding_reply():
+    _, _, poster, ctx, calls = await setup()
+    res = await apply_actions(
+        {"actions": [act("reply", thread="pr", body_md="Overall fine.")]}, ctx, poster
+    )
+    assert res.applied == 1 and res.posted
+    assert calls["event"] == []
+
+
+async def test_bot_reply_recording_failure_does_not_fail_the_turn():
+    _, _, poster, ctx, _ = await setup()
+
+    async def broken(**kw):
+        raise RuntimeError("db down")
+
+    ctx.record_event = broken
+    res = await apply_actions(
+        {"actions": [act("reply", thread="current", body_md="Because.")]}, ctx, poster
+    )
+    assert not res.rejected and res.applied == 1 and res.posted
+
+
+async def test_rejected_turn_records_the_apology_once():
+    store, _, poster, ctx, calls = await setup()
+    await apply_actions(
+        {"actions": [act("resolve_thread", fingerprint=FP0, fixed_sha=SHA, verifier_run=VRUN)]},
+        ctx,
+        poster,
+    )
+    assert [(e["event"], e["payload"]["tool"]) for e in calls["event"]] == [("replied", "apology")]
+    assert calls["event"][0]["payload"]["body_md"] == APOLOGY
 
 
 async def test_reply_agent_may_not_resolve_and_whole_turn_rejected_with_apology():
@@ -282,7 +322,7 @@ async def test_unresolve_and_rereview_need_trusted_human():
 
 
 async def test_suggestion_inside_diff_posts_suggestion_block_in_thread():
-    store, gh, poster, ctx, _ = await setup()
+    store, gh, poster, ctx, calls = await setup()
     f = store.by_fp(FP0)
     res = await apply_actions(
         {
@@ -304,6 +344,9 @@ async def test_suggestion_inside_diff_posts_suggestion_block_in_thread():
     posted = next(c for c in gh.review_comments if c["id"] == res.posted[0])
     assert "```suggestion\nfixed()\n```" in posted["body"]
     assert posted["in_reply_to_id"] == f["github_comment_id"]
+    (event,) = calls["event"]
+    assert event["event"] == "replied" and event["payload"]["tool"] == "suggest_change"
+    assert "```suggestion\nfixed()\n```" in event["payload"]["body_md"]
 
 
 async def test_suggestion_outside_diff_refused():

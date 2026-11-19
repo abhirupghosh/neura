@@ -4,7 +4,12 @@ import { usePathname } from "next/navigation";
 import { Sidebar } from "@/components/sidebar";
 import { cn } from "@/lib/utils";
 
-const FULL_BLEED_PATTERNS = [/\/chat(\/|$)/, /\/transcripts(\/.*)?\/graph$/];
+const FULL_BLEED_PATTERNS = [
+  /\/chat(\/|$)/,
+  /\/transcripts(\/.*)?\/graph$/,
+  // Reviews PR view: queue and PR scroll independently.
+  /^\/reviews\/[^/]+\/[^/]+\/\d+$/,
+];
 
 export default function DashboardLayout({
   children,

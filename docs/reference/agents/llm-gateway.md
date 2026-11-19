@@ -9,19 +9,20 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-23'
-last_updated: '2026-10-04'
+last_updated: '2026-11-16'
 last_reviewed_at: '2026-10-04'
 review_due_at: '2027-01-02'
 review_cadence: 90d
 human_summary: Reference for Neura's single LLM path - the Vercel AI Gateway client in
-  src/neura/llm/gateway.py and the two-model GPT-6 catalog in src/neura/llm/models.py -
+  src/neura/llm/gateway.py and the CHAT_MODELS catalog in src/neura/llm/models.py -
   covering request options, reasoning effort, usage and cost, error mapping, and the
   read-time fallback for retired model ids.
 machine_summary: gateway_client(api_key=None) -> AsyncOpenAI(base_url=https://ai-gateway.vercel.sh/v1,
   api_key=AI_GATEWAY_API_KEY); request_options(reasoning_effort, stream)
   -> reasoning_effort, stream_options.include_usage, extra_body.providerOptions.gateway.zeroDataRetention;
-  error_detail(exc) -> GatewayErrorDetail(status, type, code, message). CHAT_MODELS =
-  {openai/gpt-6.1-sol, openai/gpt-6-luna}; resolve_model, resolve_reasoning_effort,
+  error_detail(exc) -> GatewayErrorDetail(status, type, code, message). CHAT_MODELS is the
+  interactive catalog (default openai/gpt-6.1-sol, background openai/gpt-6-luna);
+  resolve_model, resolve_reasoning_effort, gateway_reasoning_effort,
   model_and_effort_from_prefs, stored_reasoning_by_model, estimate_cost_usd. Callers -
   agents/gateway_chat.py (stream_completion, summarize_title_with_usage), agents/todo_extraction.py,
   sales/field_enrich.py GatewayFieldExtractor. LLMUsage.from_response reads usage.cost.
@@ -52,6 +53,13 @@ metadata_quality:
   inferred_from: []
   review_required_fields: []
 changelog:
+- date: '2026-11-16'
+  author: cursor
+  change_type: updated
+  summary: Catalog section now points at CHAT_MODELS. Sol remains the default and Luna the background model. Reasoning effort is snapped or omitted per model.
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-10-04'
   author: vercel-gateway-gpt6
   change_type: updated
@@ -88,11 +96,15 @@ pins and `:nitro` model ids are gone.
 
 | Constant | Id | Used for |
 |---|---|---|
-| `SOL`, `DEFAULT_CHAT_MODEL`, `SLACK_DEFAULT_CHAT_MODEL` | `openai/gpt-6.1-sol` | Web `/chat` and Slack answers |
+| `SOL`, `DEFAULT_CHAT_MODEL`, `SLACK_DEFAULT_CHAT_MODEL` | `openai/gpt-6.1-sol` | Web `/chat` and Slack default |
 | `LUNA`, `BACKGROUND_MODEL` | `openai/gpt-6-luna` | Chat titles, to-do capture, sales extraction, automation briefs |
 
-`CHAT_MODELS` holds exactly these two. The frontend picker
-(`frontend/src/components/chat/IntelligencePicker.tsx`) mirrors it.
+`CHAT_MODELS` is the full interactive list (OpenAI Astra, Sol, Terra, and Luna;
+Gemini 4 Hydrogen, Argon, and Carbon; Claude Sonnet 5.5, Opus 5.5, and Haiku 5.5;
+DeepSeek V4.1 Flash, Qwen 4 Max, Llama 4 Maverick, Kimi K3.1 Pro, GLM 5.3,
+Mistral Large 4, and GPT OSS 120B). Claude Fable models are not included. The
+frontend picker (`frontend/src/components/chat/IntelligencePicker.tsx`) mirrors
+the same ids. A selected chat model id is sent to the gateway unchanged.
 
 ```python
 resolve_model(model, default=DEFAULT_CHAT_MODEL) -> str            # retired ids -> default
@@ -116,7 +128,10 @@ request_options(*, reasoning_effort=None, stream=False) -> dict
 
 - `gateway_client()` uses `settings.AI_GATEWAY_API_KEY` unless a key is passed.
 - `reasoning_effort` is sent as the standard OpenAI field; the gateway maps it
-  to the serving provider. Both models accept `low`, `medium` and `high`.
+  to the serving provider. The picker offers `low`, `medium`, and `high`.
+  `gateway_reasoning_effort` keeps that value when the model accepts it, snaps
+  to the nearest accepted effort otherwise (a tie keeps the higher effort), and
+  returns nothing when the model has no effort control so the field is omitted.
 - `stream=True` adds `stream_options: {"include_usage": true}` so the last
   chunk carries usage and cost.
 - Every request carries `providerOptions.gateway.zeroDataRetention: true`, so

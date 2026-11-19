@@ -137,6 +137,7 @@ class Runner:
         self.cleaned = False
 
     async def prepare_review(self, **kw: Any) -> Any:
+        self.prepared_kw = kw
         job = ReviewJob(
             repo="acme/w",
             pr_number=7,
@@ -189,11 +190,17 @@ class Sessions:
 
 
 class Jobs:
-    def __init__(self, n: int = 0) -> None:
+    def __init__(self, n: int = 0, ensembles: int | None = None) -> None:
         self.n = n
+        if ensembles is not None:  # a jobs repo with the staging rollout's history query
+            self.ensemble_history = self._history
+            self._ensembles = ensembles
 
     async def count_jobs_since(self, *a: Any, **kw: Any) -> int:
         return self.n
+
+    async def _history(self, *a: Any, **kw: Any) -> dict[str, int]:
+        return {"ensembles": self._ensembles, "reviewed": 1}
 
 
 def inbox(**kw: Any) -> dict:
@@ -571,3 +578,81 @@ async def test_mention_without_session_starts_one(repo) -> None:
     await conversation.handle(ctx)
     turn = runner.turns[0]
     assert turn.archive is None and turn.head_delta is None and turn.event.kind == "mention"
+
+
+@pytest.mark.parametrize(("ensembles", "pinned"), [(1, True), (0, False)])
+async def test_replies_on_an_ensemble_pr_keep_the_codex_reviewer(
+    repo, ensembles, pinned, monkeypatch
+) -> None:
+    pytest.importorskip("neura_review.packer.review_policy")
+    monkeypatch.delenv("REVIEW_STAGING_ENSEMBLE", raising=False)
+    r, base, old, head = repo
+    archive = SessionArchive(b"next", "cd" * 32, "claude", SID, 1, head)
+    result = TurnResult(
+        status="completed",
+        reason=None,
+        notes="n",
+        archive=archive,
+        cli_session_id=SID,
+        resumed=True,
+        actions=[Action("reply", {"thread": "current", "body_md": "a"})],
+    )
+    ctx, runner, _, _ = ctx_for(
+        repo,
+        inbox_row=inbox(),
+        session_row=session_row(old),
+        result=result,
+        jobs=Jobs(ensembles=ensembles),
+    )
+    await conversation.handle(ctx)
+    pin = runner.prepared_kw.get("reviewer_pin")
+    if pinned:
+        assert (pin.agent, pin.model, pin.effort) == ("codex", "gpt-6.1-sol", "high")
+    else:
+        assert pin is None
+
+
+@pytest.mark.parametrize(
+    ("note", "expected"),
+    [
+        ({}, "Queued a review of `cccccccccccc`."),
+        ({"review_command": "queued", "review_mode": "full"}, "Queued a full review of `ccc"),
+        ({"review_command": "already_queued"}, "already queued or running"),
+        ({"review_command": "budget_pr_day"}, "limit of 6 reviews a day"),
+        ({"review_command": "budget_repo_hour"}, "limit of 20 agent sandboxes an hour"),
+        ({"review_command": "stale_head"}, "a newer head of this PR is already recorded"),
+        ({"review_command": "not_allowed"}, "did not queue one"),
+        ({"review_command": "no_head"}, "no review was queued"),
+        ({"review_command": "pr_unreadable"}, "Could not read this PR from GitHub"),
+    ],
+)
+def test_review_reply_says_what_the_router_did(note, expected, monkeypatch) -> None:
+    monkeypatch.delenv("REVIEW_PER_PR_DAY_REVIEWS", raising=False)
+    monkeypatch.delenv("REVIEW_PER_REPO_HOUR_SANDBOXES", raising=False)
+    body = conversation.static_reply("review", {"mode": None}, "c" * 40, note)
+    assert expected in body
+    if note.get("review_command") not in (None, "queued"):
+        assert "Queued" not in body
+
+
+def test_review_reply_names_the_mode_that_runs_not_the_one_asked() -> None:
+    # An orphaned incremental row was taken over by `@platform review full`.
+    note = {"review_command": "queued", "review_mode": "incremental"}
+    body = conversation.static_reply("review", {"mode": "full"}, "c" * 40, note)
+    assert body.endswith("Queued an incremental review of `cccccccccccc`.")
+
+
+async def test_review_command_reply_reads_the_router_outcome(repo) -> None:
+    row = inbox(
+        kind="command",
+        command={"type": "command", "verb": "review", "mode": "full"},
+        github_thread_id=None,
+        in_reply_to_id=None,
+        finding_id=None,
+        payload={"review_command": "budget_pr_day"},
+    )
+    ctx, runner, applier, _ = ctx_for(repo, inbox_row=row)
+    res = await conversation.handle(ctx)
+    assert res.status == "succeeded" and not runner.turns
+    body = applier.calls[0][0]["actions"][0]["args"]["body_md"]
+    assert "Did not queue a review" in body and "Queued" not in body

@@ -1,4 +1,4 @@
-"""Static checks for migration ``093_review_run_pack_inputs``; the column round trip is in
+"""Static checks for migration ``099_review_run_pack_inputs``; the column round trip is in
 ``tests/test_review_repo_integration.py`` (needs a scratch Postgres)."""
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ class _Recorder:
 
 
 def _migration():
-    return importlib.import_module("neura.db.migrations.versions.093_review_run_pack_inputs")
+    return importlib.import_module("neura.db.migrations.versions.099_review_run_pack_inputs")
 
 
 def _run(monkeypatch: pytest.MonkeyPatch, direction: str, dialect: str = "postgresql"):
@@ -36,8 +36,8 @@ def _run(monkeypatch: pytest.MonkeyPatch, direction: str, dialect: str = "postgr
 def test_revision_chain() -> None:
     m = _migration()
     assert (m.revision, m.down_revision) == (
-        "093_review_run_pack_inputs",
-        "092_launcher_prune_payload",
+        "099_review_run_pack_inputs",
+        "098_review_mcp",
     )
     assert len(m.revision) <= 32  # alembic_version.version_num is VARCHAR(32)
 
