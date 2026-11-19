@@ -1195,7 +1195,7 @@ def _history(e: Any) -> dict[str, Any]:
 
 def _threads(rows: Any) -> dict[str, list[dict[str, Any]]]:
     """Each finding's thread, oldest first: people's replies plus the bot's own posts."""
-    from neura.server.api_reviews_panel import bot_replies, merge_replies, panel_reply
+    from neura.server.api_reviews_panel import finding_replies
 
     by_finding_rows = attach_replies(rows.findings, rows.replies)
     events: dict[str, list[dict[str, Any]]] = {}
@@ -1206,10 +1206,8 @@ def _threads(rows: Any) -> dict[str, list[dict[str, Any]]]:
         fid = str(f["id"])
         raw = by_finding_rows.get(fid, [])
         association = {str(r["id"]): r.get("actor_association") for r in raw}
-        merged = merge_replies(
-            [panel_reply(r) for r in raw],
-            bot_replies(sorted(events.get(fid, []), key=lambda e: e.get("seq", 0))),
-        )
+        # GitHub edits and deletions win over the bot's event copies, as in the panel.
+        merged = finding_replies(raw, sorted(events.get(fid, []), key=lambda e: e.get("seq", 0)))
         out[fid] = [
             {
                 "id": r.id,

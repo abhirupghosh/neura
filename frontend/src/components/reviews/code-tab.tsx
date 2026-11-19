@@ -30,6 +30,19 @@ export function commentIdFromUrl(url: string | null | undefined): number | null 
   return m ? Number(m[1]) : null;
 }
 
+/**
+ * The findings the diff shows: the unresolved ones, plus the one "View in
+ * diff" asked for when it is resolved (else the link would land on nothing).
+ */
+export function diffFindings<F extends ReviewPanelResponse["findings"][number]>(
+  findings: readonly F[],
+  focusFindingId: string | null
+): F[] {
+  const open = findings.filter(isUnresolved);
+  const extra = focusFindingId ? findings.find((f) => f.id === focusFindingId) : undefined;
+  return extra && !isUnresolved(extra) ? [...open, extra] : open;
+}
+
 export function CodeTab({
   owner,
   repo,
@@ -47,9 +60,13 @@ export function CodeTab({
   const open = useMemo(() => panel.findings.filter(isUnresolved), [panel.findings]);
   const byId = useMemo(() => new Map(panel.findings.map((f) => [f.id, f])), [panel.findings]);
 
+  const shown = useMemo(
+    () => diffFindings(panel.findings, focusFindingId),
+    [panel.findings, focusFindingId]
+  );
   const findings = useMemo<DiffReviewFinding[]>(
     () =>
-      open.map((f) => ({
+      shown.map((f) => ({
         id: f.id,
         path: f.path,
         side: f.side === "LEFT" ? "LEFT" : "RIGHT",
@@ -58,7 +75,7 @@ export function CodeTab({
         // A finding carried over from an older head keeps that head's lines.
         anchorSha: f.anchor_head_sha ?? null,
       })),
-    [open]
+    [shown]
   );
   // A finding shown inline replaces its own posted GitHub comment thread.
   const hiddenThreadRootIds = useMemo(

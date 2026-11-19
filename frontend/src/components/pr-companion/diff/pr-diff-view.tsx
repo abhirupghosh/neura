@@ -367,6 +367,19 @@ export function PrDiffView({ owner, repo, prNumber, review }: PrDiffViewProps) {
   }, [headBehind, attempts, expectedHeadSha, globalMutate, mutateComments, owner, repo, prNumber]);
   // Said only once the last re-read has come back, not while it is in flight.
   const diffBehind = headBehind && attempts >= REFETCH_DELAYS_MS.length && !filesValidating;
+  // A list of removed files only carries no head SHA, so a lag cannot be
+  // detected: re-read it once whenever the expected head moves on.
+  const unversionedHead = useRef<string | null>(null);
+  const unversioned = !!data && !diffHeadSha && !!expectedHeadSha;
+  useEffect(() => {
+    if (!unversioned || unversionedHead.current === expectedHeadSha) return;
+    const first = unversionedHead.current === null;
+    unversionedHead.current = expectedHeadSha;
+    // The first sighting is the head this list was loaded for.
+    if (first) return;
+    void globalMutate(["pr-files", owner, repo, prNumber]);
+    void mutateComments();
+  }, [unversioned, expectedHeadSha, globalMutate, mutateComments, owner, repo, prNumber]);
 
   const reviewState = useReviewDiffState(review, files, diffHeadSha);
 
@@ -389,9 +402,14 @@ export function PrDiffView({ owner, repo, prNumber, review }: PrDiffViewProps) {
     );
   }
   if (files.length === 0) {
+    // Findings kept from an earlier head still need a place when a push
+    // reverted every change out of the PR.
     return (
-      <div className="rounded-lg border bg-card p-6 text-center text-sm text-muted-foreground">
-        No changed files in this PR.
+      <div className="space-y-3">
+        <div className="rounded-lg border bg-card p-6 text-center text-sm text-muted-foreground">
+          No changed files in this PR.
+        </div>
+        <MissingFindings reviewState={reviewState} hasMore={false} />
       </div>
     );
   }
@@ -450,22 +468,7 @@ export function PrDiffView({ owner, repo, prNumber, review }: PrDiffViewProps) {
         </p>
       ) : null}
 
-      {reviewState && reviewState.missingFindings.length > 0 ? (
-        <div className="mt-3 space-y-2 rounded-md border px-3 py-2" data-testid="pr-diff-missing-findings">
-          <p className="text-xs text-muted-foreground">
-            {reviewState.missingFindings.length === 1
-              ? "1 finding is on a file this diff does not show"
-              : `${reviewState.missingFindings.length} findings are on files this diff does not show`}{" "}
-            (renamed, reverted or from an older commit).
-            {data?.has_more
-              ? " The diff lists only the first page of files, so some may be past it."
-              : ""}
-          </p>
-          {reviewState.missingFindings.map((f) => (
-            <div key={f.id}>{reviewState.renderFinding(f.id)}</div>
-          ))}
-        </div>
-      ) : null}
+      <MissingFindings reviewState={reviewState} hasMore={data?.has_more ?? false} />
 
       {reviewState ? (
         <FileStepper
@@ -510,6 +513,32 @@ interface DiffHeaderProps {
   toggleExpanded: () => void;
   showResolved: boolean;
   setShowResolved: (next: boolean) => void;
+}
+
+/** Findings on files the loaded diff does not show (renamed, reverted, or past the page cap). */
+function MissingFindings({
+  reviewState,
+  hasMore,
+}: {
+  reviewState: ReviewDiffState | null;
+  hasMore: boolean;
+}) {
+  if (!reviewState || reviewState.missingFindings.length === 0) return null;
+  const count = reviewState.missingFindings.length;
+  return (
+    <div className="mt-3 space-y-2 rounded-md border px-3 py-2" data-testid="pr-diff-missing-findings">
+      <p className="text-xs text-muted-foreground">
+        {count === 1
+          ? "1 finding is on a file this diff does not show"
+          : `${count} findings are on files this diff does not show`}{" "}
+        (renamed, reverted or from an older commit).
+        {hasMore ? " The diff lists only the first page of files, so some may be past it." : ""}
+      </p>
+      {reviewState.missingFindings.map((f) => (
+        <div key={f.id}>{reviewState.renderFinding(f.id)}</div>
+      ))}
+    </div>
+  );
 }
 
 function DiffHeader({

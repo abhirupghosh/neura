@@ -221,6 +221,13 @@ class EventsRouter:
                 review_thread=True,
                 head_sha=_head(pr),
             )
+        if event_type == "pull_request_review_comment" and action in ("edited", "deleted"):
+            # Conversations read the stored body: keep it in step with GitHub.
+            return await ctx.comment_changed(
+                payload.get("comment"),
+                pr=payload.get("pull_request"),
+                deleted=action == "deleted",
+            )
         if event_type == "pull_request_review" and action == "submitted":
             return await ctx.review_submitted()
         if event_type == "pull_request_review_thread" and action in ("resolved", "unresolved"):
@@ -268,6 +275,17 @@ def _pr_number(value: Any) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) and value >= 1 else None
 
 
+def _github_time(value: Any) -> datetime | None:
+    """A GitHub ISO-8601 timestamp (``2026-11-19T01:02:03Z``), or None."""
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+
+
 def _trim_comment(comment: Mapping[str, Any]) -> dict[str, Any]:
     keep = (
         "id",
@@ -281,6 +299,7 @@ def _trim_comment(comment: Mapping[str, Any]) -> dict[str, Any]:
         "html_url",
         "pull_request_review_id",
         "created_at",
+        "updated_at",
     )
     return {k: comment.get(k) for k in keep if k in comment}
 
@@ -520,6 +539,44 @@ class _Ctx:
         if result.created and result.job:
             out.jobs.append(result.job)
         return out
+
+    async def comment_changed(self, comment: Any, *, pr: Any, deleted: bool) -> RouteOutcome:
+        """An edited or deleted review comment: update its stored rows, never act on it.
+
+        Deliveries can arrive out of order, so the change carries the comment's
+        ``updated_at``; one that arrives before the created event is kept until it lands.
+        """
+        comment_id = comment.get("id") if isinstance(comment, Mapping) else None
+        number = _pr_number(pr.get("number")) if isinstance(pr, Mapping) else None
+        if not isinstance(comment_id, int) or number is None:
+            return RouteOutcome("bad_payload")
+        body = None if deleted else str(comment.get("body") or "")[:MAX_BODY_CHARS]
+        user = comment.get("user") if isinstance(comment.get("user"), Mapping) else {}
+        login = _login(user)
+        pending = NewInboxEvent(
+            delivery_id=self.delivery_id,
+            kind="comment",
+            repo=self.repo,
+            pr_number=number,
+            github_comment_id=comment_id,
+            actor_login=login or "unknown",
+            actor_is_bot=is_bot(user) or is_ours(login, body or ""),
+            actor_is_pr_author=bool(login) and login == _login(pr.get("user")),
+            payload={},
+        )
+        result = await self.r.jobs_repo.update_inbox_comment(
+            self.repo,
+            comment_id,
+            body,
+            updated_at=_github_time(comment.get("updated_at")),
+            pending=pending,
+            tenant_id=self.tenant,
+        )
+        if result == "changed":
+            return RouteOutcome("comment_deleted" if deleted else "comment_edited")
+        return RouteOutcome(
+            "comment_change_stale" if result == "stale" else "comment_change_pending"
+        )
 
     async def comment(
         self,

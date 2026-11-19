@@ -712,6 +712,15 @@ class ReviewJobsRepository(BaseRepository):
                 event.consumed_by,
             )
             if row is not None:
+                # An edit or deletion that arrived before this created event.
+                if (
+                    event.github_comment_id is not None
+                    and _PENDING_CHANGE not in event.payload
+                    and await _apply_pending_changes(
+                        conn, tenant_id, event.repo, event.github_comment_id
+                    )
+                ):
+                    row = await conn.fetchrow("SELECT * FROM review_inbox WHERE id = $1", row["id"])
                 return decode_row(row, _INBOX_JSON), True
             existing = await conn.fetchrow(
                 "SELECT * FROM review_inbox WHERE delivery_id = $1 AND kind = $2",
@@ -746,6 +755,52 @@ class ReviewJobsRepository(BaseRepository):
                 inbox_id,
                 _json(dict(note)),
             )
+
+    async def update_inbox_comment(
+        self,
+        repo: str,
+        comment_id: int,
+        body: str | None,
+        *,
+        updated_at: datetime | None = None,
+        pending: NewInboxEvent | None = None,
+        tenant_id: str = DEFAULT_TENANT_ID,
+    ) -> str:
+        """Apply a GitHub edit (``body``) or deletion (``None``) to the rows of one comment.
+
+        Returns ``changed``, ``stale`` (an older edit than the stored one, or an edit
+        of a deleted comment that is not newer than the deletion) or ``pending`` (no
+        row for the comment yet: ``pending`` is stored and applied when the created
+        event lands). A deleted comment keeps its row (jobs may point at it) but
+        loses its body, so conversations stop showing it.
+        """
+        async with self._scoped(tenant_id) as conn:
+            exists, changed = await _apply_comment_change(
+                conn, tenant_id, repo, comment_id, body, updated_at
+            )
+            if exists:
+                return "changed" if changed else "stale"
+            if pending is None:
+                return "pending"
+            change = {"body": body, "updated_at": updated_at.isoformat() if updated_at else None}
+            await conn.execute(
+                "INSERT INTO review_inbox (tenant_id, delivery_id, kind, repo, pr_number, "
+                "github_comment_id, actor_login, actor_is_bot, actor_is_pr_author, payload, "
+                "consumed_by) VALUES ($1, $2, 'comment', $3, $4, $5, $6, $7, $8, $9::jsonb, "
+                "'ignored') ON CONFLICT (tenant_id, delivery_id, kind) DO NOTHING",
+                tenant_id,
+                pending.delivery_id,
+                repo.lower(),
+                pending.pr_number,
+                comment_id,
+                pending.actor_login,
+                pending.actor_is_bot,
+                pending.actor_is_pr_author,
+                _json({_PENDING_CHANGE: change}),
+            )
+            # The created event may have landed meanwhile: apply now if it did.
+            await _apply_pending_changes(conn, tenant_id, repo, comment_id)
+        return "pending"
 
     async def recent_inbox(
         self, repo: str, pr_number: int, *, limit: int = 10, tenant_id: str = DEFAULT_TENANT_ID
@@ -985,3 +1040,86 @@ class ReviewJobsRepository(BaseRepository):
                 "AND github_installation_id IS NOT NULL ORDER BY created_at DESC LIMIT 1",
                 repo.lower(),
             )
+
+
+# An edit or deletion stored before its comment's created event (payload key).
+_PENDING_CHANGE = "pending_comment_change"
+# The comment's last GitHub ``updated_at`` this row reflects: the newest change wins.
+_STORED_UPDATED_AT = (
+    "COALESCE(payload->>'comment_updated_at', payload->'comment'->>'updated_at')::timestamptz"
+)
+
+
+async def _apply_comment_change(
+    conn: Any,
+    tenant_id: str,
+    repo: str,
+    comment_id: int,
+    body: str | None,
+    updated_at: datetime | None,
+) -> tuple[bool, bool]:
+    """(any row for the comment, rows changed). Webhooks arrive out of order: an edit
+    applies only when it is not older than the stored state, an edit of a deleted
+    comment only when strictly newer than the deletion, and a deletion always."""
+    scope = (
+        "tenant_id = $1 AND repo = $2 AND github_comment_id = $3 "
+        f"AND NOT (payload ? '{_PENDING_CHANGE}')"
+    )
+    exists = await conn.fetchval(
+        f"SELECT count(*) FROM review_inbox WHERE {scope}", tenant_id, repo.lower(), comment_id
+    )
+    if not exists:
+        return False, False
+    deleted_flag = "COALESCE((payload->>'comment_deleted')::boolean, false)"
+    rows = await conn.fetch(
+        "UPDATE review_inbox SET body = $4, payload = COALESCE(payload, '{}'::jsonb) || "
+        "jsonb_build_object('comment_deleted', $5::boolean, 'comment_edited', NOT $5::boolean, "
+        f"'comment_updated_at', to_jsonb(GREATEST({_STORED_UPDATED_AT}, $6::timestamptz))) "
+        f"WHERE {scope} AND ("
+        "$5::boolean "
+        f"OR (NOT {deleted_flag} AND ($6::timestamptz IS NULL OR {_STORED_UPDATED_AT} IS NULL "
+        f"OR $6::timestamptz >= {_STORED_UPDATED_AT})) "
+        f"OR ({deleted_flag} AND $6::timestamptz IS NOT NULL "
+        f"AND {_STORED_UPDATED_AT} IS NOT NULL AND $6::timestamptz > {_STORED_UPDATED_AT})"
+        ") RETURNING id",
+        tenant_id,
+        repo.lower(),
+        comment_id,
+        body,
+        body is None,
+        updated_at,
+    )
+    return True, bool(rows)
+
+
+async def _apply_pending_changes(conn: Any, tenant_id: str, repo: str, comment_id: int) -> bool:
+    """Apply, oldest first, then drop the changes stored for a comment before it existed."""
+    pending = await conn.fetch(
+        "SELECT id, payload FROM review_inbox WHERE tenant_id = $1 AND repo = $2 "
+        f"AND github_comment_id = $3 AND payload ? '{_PENDING_CHANGE}' ORDER BY created_at, id",
+        tenant_id,
+        repo.lower(),
+        comment_id,
+    )
+    if not pending:
+        return False
+    changed = False
+    for row in pending:
+        payload = row["payload"]
+        change = (json.loads(payload) if isinstance(payload, str) else payload)[_PENDING_CHANGE]
+        ts = change.get("updated_at")
+        exists, did = await _apply_comment_change(
+            conn,
+            tenant_id,
+            repo,
+            comment_id,
+            change.get("body"),
+            datetime.fromisoformat(ts) if ts else None,
+        )
+        if not exists:
+            return changed
+        changed = changed or did
+    await conn.execute(
+        "DELETE FROM review_inbox WHERE id = ANY($1::uuid[])", [r["id"] for r in pending]
+    )
+    return changed

@@ -513,3 +513,71 @@ async def test_issue_comment_with_unknown_head_repo_queues_nothing() -> None:
     router, jobs, _ = _router()
     out = await _route(router, "issue_comment", _issue_comment("@neura-review hi"))
     assert out.reason == "fork" and jobs.jobs == []
+
+
+def _comment_change(
+    action: str,
+    body: str = "edited text",
+    comment_id: int = 12,
+    updated_at: str = "2026-11-19T01:00:00Z",
+):
+    payload = _review_comment(body)
+    payload["action"] = action
+    payload["comment"]["id"] = comment_id
+    payload["comment"]["updated_at"] = updated_at
+    return payload
+
+
+def _created(body: str, updated_at: str = "2026-11-19T00:00:00Z"):
+    payload = _review_comment(body)
+    payload["comment"]["updated_at"] = updated_at
+    return payload
+
+
+@pytest.mark.asyncio
+async def test_edited_review_comment_updates_the_stored_body_without_a_job() -> None:
+    router, jobs, _ = _router()
+    await _route(router, "pull_request_review_comment", _created("fixed"))
+    out = await _route(
+        router, "pull_request_review_comment", _comment_change("edited", "not fixed"), "d2"
+    )
+    assert out.reason == "comment_edited"
+    assert [r["body"] for r in jobs.inbox] == ["not fixed"]
+    assert jobs.inbox[0]["payload"]["comment_edited"] is True
+    assert jobs.jobs == []
+
+
+@pytest.mark.asyncio
+async def test_deleted_review_comment_drops_the_stored_body() -> None:
+    router, jobs, _ = _router()
+    await _route(router, "pull_request_review_comment", _created("ok"))
+    out = await _route(router, "pull_request_review_comment", _comment_change("deleted"), "d2")
+    assert out.reason == "comment_deleted"
+    assert jobs.inbox[0]["body"] is None and jobs.jobs == []
+
+
+@pytest.mark.asyncio
+async def test_out_of_order_changes_never_revert_text_or_revive_a_deletion() -> None:
+    router, jobs, _ = _router()
+    await _route(router, "pull_request_review_comment", _created("v1"))
+    newer = _comment_change("edited", "v3", updated_at="2026-11-19T03:00:00Z")
+    older = _comment_change("edited", "v2", updated_at="2026-11-19T02:00:00Z")
+    assert (
+        await _route(router, "pull_request_review_comment", newer, "d2")
+    ).reason == "comment_edited"
+    stale = await _route(router, "pull_request_review_comment", older, "d3")
+    assert stale.reason == "comment_change_stale" and jobs.inbox[0]["body"] == "v3"
+    gone = _comment_change("deleted", "v3", updated_at="2026-11-19T03:00:00Z")
+    await _route(router, "pull_request_review_comment", gone, "d4")
+    late = await _route(router, "pull_request_review_comment", older, "d5")
+    assert late.reason == "comment_change_stale" and jobs.inbox[0]["body"] is None
+
+
+@pytest.mark.asyncio
+async def test_a_change_before_its_created_event_is_kept_and_applied_when_it_lands() -> None:
+    router, jobs, _ = _router()
+    early = _comment_change("edited", "edited first", updated_at="2026-11-19T02:00:00Z")
+    out = await _route(router, "pull_request_review_comment", early, "d1")
+    assert out.reason == "comment_change_pending" and jobs.inbox == []
+    await _route(router, "pull_request_review_comment", _created("original"), "d2")
+    assert [r["body"] for r in jobs.inbox] == ["edited first"] and jobs.jobs == []

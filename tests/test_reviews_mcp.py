@@ -663,6 +663,36 @@ async def test_get_finding_wraps_and_escapes_untrusted_text(tools, world) -> Non
     assert bad["error"]["code"] == "invalid_input"
 
 
+async def test_get_finding_thread_drops_a_bot_reply_deleted_on_github(tools, world) -> None:
+    world.review.events.append(
+        {
+            "finding_id": "f-1",
+            "seq": 1,
+            "event": "replied",
+            "actor": "neura[bot]",
+            "payload": {"source": "bot", "body_md": "Bot answer", "comment_id": 901},
+            "created_at": NOW + timedelta(minutes=1),
+        }
+    )
+    world.review.replies.append(
+        {
+            "id": "inbox-2",
+            "kind": "comment",
+            "finding_id": "f-1",
+            "in_reply_to_id": 501,
+            "github_comment_id": 901,
+            "actor_login": "neura[bot]",
+            "actor_is_bot": True,
+            "actor_is_pr_author": False,
+            "body": None,
+            "comment_deleted": True,
+            "created_at": NOW + timedelta(minutes=2),
+        }
+    )
+    out = await _call(tools, world, "get_finding", repo=REPO, pr_number=7, fingerprint=FP_BLOCK)
+    assert [t["author"] for t in out["finding"]["thread"]] == ["mallory"]
+
+
 async def test_search_findings(tools, world) -> None:
     world.store.search_rows = [
         {
