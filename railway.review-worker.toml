@@ -12,7 +12,7 @@
 # used only when it is unset), or the build fails. A review whose inputs are
 # missing fails with status_reason pack_inputs_missing and a neutral check
 # instead of posting. This worker does not run Alembic: pack_inputs (migration
-# 093) is recorded best effort, so a worker that starts before neura-api migrates
+# 099) is recorded best effort, so a worker that starts before neura-api migrates
 # still reviews.
 #
 # Session continuity requires a persistent volume. Mount it at the existing
