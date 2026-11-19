@@ -25,10 +25,10 @@ ROOT = Path(__file__).resolve().parents[1]
 def test_main_database_has_one_migration_head() -> None:
     scripts = ScriptDirectory(str(ROOT / "src/neura/db/migrations"))
     heads = scripts.get_heads()
-    assert heads == ["096_review_launcher_presence"], heads
-    head = scripts.get_revision("096_review_launcher_presence")
+    assert heads == ["097_user_github_tokens"], heads
+    head = scripts.get_revision("097_user_github_tokens")
     assert head is not None
-    assert head.down_revision == "095_lead_research"
+    assert head.down_revision == "096_review_launcher_presence"
 
 
 def test_sessions_and_deployment_plane_heads_are_merged() -> None:
@@ -40,9 +40,10 @@ def test_sessions_and_deployment_plane_heads_are_merged() -> None:
 
 @pytest.fixture
 def scratch_database() -> Iterator[str]:
-    admin_dsn = os.environ.get(
-        "NEURA_DB_INTEGRATION_DSN", "postgresql://neura:neura-dev@localhost:5433/neura"
-    ).replace("postgresql+asyncpg://", "postgresql://", 1)
+    admin_dsn = os.environ.get("NEURA_DB_INTEGRATION_DSN", "")
+    if not admin_dsn:
+        pytest.fail("Set NEURA_DB_INTEGRATION_DSN to a local Postgres admin DSN")
+    admin_dsn = admin_dsn.replace("postgresql+asyncpg://", "postgresql://", 1)
     parts = urlsplit(admin_dsn)
     if (
         parts.scheme != "postgresql"
