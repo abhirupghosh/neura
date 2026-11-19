@@ -127,6 +127,12 @@ describe("reviewInboxPath", () => {
     );
     expect(reviewInboxPath()).toBe("/api/proxy/reviews/inbox");
   });
+  it("sends free text as q, so the server searches every page", () => {
+    expect(reviewInboxPath({ text: " imap poller ", limit: 50 })).toBe(
+      "/api/proxy/reviews/inbox?q=imap+poller&limit=50"
+    );
+    expect(reviewInboxPath({ text: "   " })).toBe("/api/proxy/reviews/inbox");
+  });
 });
 
 describe("matchesText", () => {

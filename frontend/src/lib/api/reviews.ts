@@ -199,6 +199,8 @@ export interface ReviewInboxParams {
   minScore?: number;
   maxScore?: number;
   severities?: ReviewSeverity[];
+  /** Free text matched against title, repo, #number and author, before paging. */
+  text?: string;
   limit?: number;
   offset?: number;
 }
@@ -235,6 +237,7 @@ export function reviewInboxPath(params: ReviewInboxParams = {}): string {
   if (params.maxScore != null) q.set("max_score", String(params.maxScore));
   // One comma-separated value: the dashboard proxy forwards a single value per key.
   if (params.severities?.length) q.set("severity", params.severities.join(","));
+  if (params.text?.trim()) q.set("q", params.text.trim());
   if (params.limit != null) q.set("limit", String(params.limit));
   if (params.offset != null) q.set("offset", String(params.offset));
   const qs = q.toString();

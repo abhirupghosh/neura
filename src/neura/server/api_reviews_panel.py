@@ -683,6 +683,7 @@ async def get_review_panel(
 
 _REPO_FILTER_PATTERN = r"^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$"
 MAX_INBOX_PAGE = 100
+MAX_INBOX_WORDS = 8
 
 
 @reviews_panel_router.get(
@@ -698,6 +699,7 @@ async def get_review_inbox(
     min_score: Annotated[int | None, Query(ge=1, le=5)] = None,
     max_score: Annotated[int | None, Query(ge=1, le=5)] = None,
     severity: Annotated[list[str] | None, Query(max_length=4)] = None,
+    q: Annotated[str | None, Query(max_length=200)] = None,
     limit: Annotated[int, Query(ge=1, le=MAX_INBOX_PAGE)] = 50,
     offset: Annotated[int, Query(ge=0, le=100_000)] = 0,
 ) -> InboxResponse:
@@ -719,6 +721,8 @@ async def get_review_inbox(
         min_score=min_score,
         max_score=max_score,
         severities=severities,
+        # Searched before paging, so a match on another page is found.
+        text=tuple(dict.fromkeys(w.lower() for w in (q or "").split()))[:MAX_INBOX_WORDS],
         limit=limit,
         offset=offset,
     )

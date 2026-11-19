@@ -621,6 +621,10 @@ async def test_inbox_row_combines_latest_run_counts_and_pr_metadata(repo, repo_n
         assert (await repo.list_inbox(InboxFilters(repo=repo_name, author="x%")))[1] == 0
         assert (await repo.list_inbox(InboxFilters(repo=repo_name, state="closed")))[1] == 0
         assert (await repo.list_inbox(InboxFilters(repo=repo_name, state="all")))[1] == 1
+        # Free text is matched before paging: title, #number and author words.
+        assert (await repo.list_inbox(InboxFilters(repo=repo_name, text=("inbox", "#195"))))[1] == 1
+        assert (await repo.list_inbox(InboxFilters(repo=repo_name, text=("dev-one",))))[1] == 1
+        assert (await repo.list_inbox(InboxFilters(repo=repo_name, text=("inbox", "nope"))))[1] == 0
     finally:
         await _cleanup_ui_rows(db, repo_name)
 
@@ -737,6 +741,44 @@ async def test_finding_replies_include_thread_commands(repo, repo_name, db) -> N
             ("command", "@platform explain"),
             ("thread_reply", "Thanks."),
         ]
+    finally:
+        await _cleanup_ui_rows(db, repo_name)
+
+
+async def test_finding_replies_keep_bot_comments_and_the_newest_past_the_cap(
+    repo, repo_name, db, monkeypatch
+) -> None:
+    import neura.db.repositories.review_repo as review_repo_module
+
+    try:
+        await _ingest(repo, review_doc(repo=repo_name))
+        assert db.pool is not None
+        async with db.pool.acquire() as conn:
+            for n, (kind, body, is_bot) in enumerate(
+                [
+                    ("thread_reply", "oldest", False),
+                    ("comment", "Fixed in abc1234.", True),
+                    ("thread_reply", "newest", False),
+                ]
+            ):
+                await conn.execute(
+                    "INSERT INTO review_inbox (delivery_id, kind, repo, pr_number, head_sha, "
+                    "in_reply_to_id, actor_login, actor_is_bot, actor_is_pr_author, body, "
+                    "payload, created_at) VALUES ($1, $2, $3, 195, $4, 4242, 'dev', $5, false, "
+                    "$6, '{}'::jsonb, now() + $7::int * interval '1 second')",
+                    f"d-{uuid.uuid4().hex}-{n}",
+                    kind,
+                    repo_name.lower(),
+                    "c" * 40,
+                    is_bot,
+                    body,
+                    n,
+                )
+        replies = await repo.list_finding_replies(repo=repo_name, pr_number=195)
+        assert [r["body"] for r in replies] == ["oldest", "Fixed in abc1234.", "newest"]
+        monkeypatch.setattr(review_repo_module, "MAX_FINDING_REPLIES", 2)
+        replies = await repo.list_finding_replies(repo=repo_name, pr_number=195)
+        assert [r["body"] for r in replies] == ["Fixed in abc1234.", "newest"]
     finally:
         await _cleanup_ui_rows(db, repo_name)
 

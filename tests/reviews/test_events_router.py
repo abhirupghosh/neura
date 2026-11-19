@@ -513,3 +513,41 @@ async def test_issue_comment_with_unknown_head_repo_queues_nothing() -> None:
     router, jobs, _ = _router()
     out = await _route(router, "issue_comment", _issue_comment("@neura-review hi"))
     assert out.reason == "fork" and jobs.jobs == []
+
+
+def _comment_change(action: str, body: str = "edited text", comment_id: int = 12):
+    payload = _review_comment(body)
+    payload["action"] = action
+    payload["comment"]["id"] = comment_id
+    return payload
+
+
+@pytest.mark.asyncio
+async def test_edited_review_comment_updates_the_stored_body_without_a_job() -> None:
+    router, jobs, _ = _router()
+    await _route(router, "pull_request_review_comment", _review_comment("fixed"))
+    out = await _route(
+        router, "pull_request_review_comment", _comment_change("edited", "not fixed"), "d2"
+    )
+    assert out.reason == "comment_edited"
+    assert [r["body"] for r in jobs.inbox] == ["not fixed"]
+    assert jobs.inbox[0]["payload"]["comment_edited"] is True
+    assert jobs.jobs == []
+
+
+@pytest.mark.asyncio
+async def test_deleted_review_comment_drops_the_stored_body() -> None:
+    router, jobs, _ = _router()
+    await _route(router, "pull_request_review_comment", _review_comment("ok"))
+    out = await _route(router, "pull_request_review_comment", _comment_change("deleted"), "d2")
+    assert out.reason == "comment_deleted"
+    assert jobs.inbox[0]["body"] is None and jobs.jobs == []
+
+
+@pytest.mark.asyncio
+async def test_change_to_an_unknown_comment_is_a_no_op() -> None:
+    router, jobs, _ = _router()
+    out = await _route(
+        router, "pull_request_review_comment", _comment_change("edited", comment_id=999)
+    )
+    assert out.reason == "unknown_comment" and jobs.inbox == [] and jobs.jobs == []

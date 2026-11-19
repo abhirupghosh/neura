@@ -221,6 +221,9 @@ class EventsRouter:
                 review_thread=True,
                 head_sha=_head(pr),
             )
+        if event_type == "pull_request_review_comment" and action in ("edited", "deleted"):
+            # Conversations read the stored body: keep it in step with GitHub.
+            return await ctx.comment_changed(payload.get("comment"), deleted=action == "deleted")
         if event_type == "pull_request_review" and action == "submitted":
             return await ctx.review_submitted()
         if event_type == "pull_request_review_thread" and action in ("resolved", "unresolved"):
@@ -520,6 +523,19 @@ class _Ctx:
         if result.created and result.job:
             out.jobs.append(result.job)
         return out
+
+    async def comment_changed(self, comment: Any, *, deleted: bool) -> RouteOutcome:
+        """An edited or deleted review comment: update its stored rows, never act on it."""
+        comment_id = comment.get("id") if isinstance(comment, Mapping) else None
+        if not isinstance(comment_id, int):
+            return RouteOutcome("bad_payload")
+        body = None if deleted else str(comment.get("body") or "")[:MAX_BODY_CHARS]
+        changed = await self.r.jobs_repo.update_inbox_comment(
+            self.repo, comment_id, body, tenant_id=self.tenant
+        )
+        if not changed:
+            return RouteOutcome("unknown_comment")
+        return RouteOutcome("comment_deleted" if deleted else "comment_edited")
 
     async def comment(
         self,

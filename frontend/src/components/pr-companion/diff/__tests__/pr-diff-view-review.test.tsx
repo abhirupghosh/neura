@@ -21,11 +21,16 @@ const THREADS = [
   { rootId: 777, path: "a/one.py", resolved: false, outdated: false },
 ];
 
-const files = vi.hoisted(() => ({ head: "head1" as string | null, calls: 0, hasMore: false }));
+const files = vi.hoisted(() => ({
+  head: "head1" as string | null,
+  calls: 0,
+  hasMore: false,
+  empty: false,
+}));
 vi.mock("@/lib/api/pr-diff", () => ({
   fetchPRFiles: vi.fn(async () => {
     files.calls += 1;
-    return { files: FILES, has_more: files.hasMore, head_sha: files.head };
+    return { files: files.empty ? [] : FILES, has_more: files.hasMore, head_sha: files.head };
   }),
   fetchPRComments: vi.fn(async () => ({ inline: THREADS })),
   groupCommentsIntoThreads: (inline: unknown[]) => inline,
@@ -72,6 +77,7 @@ beforeEach(() => {
   files.head = "head1";
   files.calls = 0;
   files.hasMore = false;
+  files.empty = false;
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
@@ -248,6 +254,31 @@ describe("PrDiffView review mode", () => {
     expect(missing.textContent).toContain("first page of files");
     expect(missing.textContent).toContain("gone");
     expect(q('[data-testid="file-a/one.py"]')?.dataset.findings).toBe("f1");
+  });
+
+  it("still lists retained findings when a push reverted every change", async () => {
+    files.empty = true;
+    await render(
+      review({ findings: [{ id: "kept", path: "a/one.py", side: "RIGHT", line: 1, severity: "P1" }] })
+    );
+    expect(container.textContent).toContain("No changed files in this PR.");
+    const missing = q('[data-testid="pr-diff-missing-findings"]')!;
+    expect(missing.textContent).toContain("kept");
+    expect(missing.textContent).not.toContain("first page of files");
+  });
+
+  it("re-reads a file list without a head SHA once the expected head moves", async () => {
+    // Only removed files: GitHub gives no head SHA, so a lag cannot be detected.
+    files.head = null;
+    await render(review({ expectedHeadSha: "head1" }));
+    expect(files.calls).toBe(1);
+    await render(review({ expectedHeadSha: "head1" }));
+    expect(files.calls).toBe(1);
+    await render(review({ expectedHeadSha: "head2" }));
+    expect(files.calls).toBe(2);
+    expect(q('[data-testid="pr-diff-behind-head"]')).toBeNull();
+    await render(review({ expectedHeadSha: "head2" }));
+    expect(files.calls).toBe(2);
   });
 
   it("observes file nodes that mount after a filter is cleared", async () => {

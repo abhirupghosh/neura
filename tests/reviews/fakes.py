@@ -112,6 +112,18 @@ class FakeJobsRepo:
     async def set_inbox_consumed(self, inbox_id, consumer, *, tenant_id=""):
         next(r for r in self.inbox if r["id"] == inbox_id)["consumed_by"] = consumer
 
+    async def update_inbox_comment(self, repo, comment_id, body, *, tenant_id=""):
+        rows = [
+            r
+            for r in self.inbox
+            if r["repo"].lower() == repo.lower() and r.get("github_comment_id") == comment_id
+        ]
+        note = {"comment_deleted": True} if body is None else {"comment_edited": True}
+        for r in rows:
+            r["body"] = body
+            r["payload"] = {**(r.get("payload") or {}), **note}
+        return len(rows)
+
     async def annotate_inbox(self, inbox_id, note, *, tenant_id=""):
         row = next(r for r in self.inbox if r["id"] == inbox_id)
         row["payload"] = {**(row.get("payload") or {}), **note}

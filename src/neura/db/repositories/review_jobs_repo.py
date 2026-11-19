@@ -747,6 +747,33 @@ class ReviewJobsRepository(BaseRepository):
                 _json(dict(note)),
             )
 
+    async def update_inbox_comment(
+        self,
+        repo: str,
+        comment_id: int,
+        body: str | None,
+        *,
+        tenant_id: str = DEFAULT_TENANT_ID,
+    ) -> int:
+        """Apply a GitHub edit (``body``) or deletion (``None``) to the rows of one comment.
+
+        A deleted comment keeps its row (jobs may point at it) but loses its body, so
+        conversations stop showing it. Returns the number of rows changed.
+        """
+        note = {"comment_deleted": True} if body is None else {"comment_edited": True}
+        async with self._scoped(tenant_id) as conn:
+            rows = await conn.fetch(
+                "UPDATE review_inbox SET body = $3, "
+                "payload = COALESCE(payload, '{}'::jsonb) || $4::jsonb "
+                "WHERE tenant_id = $5 AND repo = $1 AND github_comment_id = $2 RETURNING id",
+                repo.lower(),
+                comment_id,
+                body,
+                _json(note),
+                tenant_id,
+            )
+        return len(rows)
+
     async def recent_inbox(
         self, repo: str, pr_number: int, *, limit: int = 10, tenant_id: str = DEFAULT_TENANT_ID
     ) -> list[dict[str, Any]]:

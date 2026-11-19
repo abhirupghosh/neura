@@ -551,6 +551,15 @@ def test_inbox_passes_filters_to_the_repository() -> None:
     assert tenant
 
 
+def test_inbox_passes_search_words_lowercased_deduped_and_capped() -> None:
+    repo = _FakeRepo([], [], [])
+    words = " ".join(f"w{i}" for i in range(12))
+    assert _client(repo).get(f"{_INBOX}?q=Fix%20fix%20{words}").status_code == 200
+    (_, (filters, _tenant)) = repo.calls[0]
+    assert filters.text[:2] == ("fix", "w0") and len(filters.text) == 8
+    assert _client(repo).get(f"{_INBOX}?q={'x' * 201}").status_code == 422
+
+
 def test_inbox_accepts_comma_separated_severities() -> None:
     repo = _FakeRepo([], [], [])
     assert _client(repo).get(f"{_INBOX}?severity=p2,P0&severity=P2").status_code == 200

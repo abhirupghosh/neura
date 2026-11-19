@@ -196,7 +196,9 @@ REVIEWED_RUN_STATUSES: tuple[str, ...] = ("completed", "degraded")
 # Inbox kinds that carry a person's (or a bot's) words on a finding thread. A
 # command (``@platform explain``) on the thread is part of that conversation;
 # the linkage predicate in ``list_finding_replies`` keeps PR-level ones out.
-_REPLY_INBOX_KINDS: tuple[str, ...] = ("thread_reply", "mention", "command")
+# ``comment`` holds bot replies (and replies the router could not tie to a
+# finding); ``attach_replies`` places them by the comment they answer.
+_REPLY_INBOX_KINDS: tuple[str, ...] = ("thread_reply", "mention", "command", "comment")
 MAX_FINDING_REPLIES = 500
 
 # PR metadata columns read from the ``github_prs`` cache (migration 040). That
@@ -245,6 +247,8 @@ class InboxFilters:
     min_score: int | None = None
     max_score: int | None = None
     severities: tuple[str, ...] = ()
+    # Free-text words; each must appear in the title, repo, ``#number`` or author.
+    text: tuple[str, ...] = ()
     limit: int = 50
     offset: int = 0
 
@@ -340,6 +344,12 @@ def inbox_query(tenant_id: str, filters: InboxFilters) -> tuple[str, list[Any]]:
     if filters.author:
         where.append("author_login ILIKE %s ESCAPE '\\'")
         args.append(f"%{_like_escape(filters.author)}%")
+    for word in filters.text:
+        where.append(
+            "(COALESCE(title, '') || ' ' || repo || ' #' || pr_number::text || ' ' || "
+            "COALESCE(author_login, '')) ILIKE %s ESCAPE '\\'"
+        )
+        args.append(f"%{_like_escape(word)}%")
     if filters.min_score is not None:
         where.append("confidence_score >= %s")
         args.append(filters.min_score)
@@ -376,8 +386,12 @@ def attach_replies(
         str(f["github_thread_id"]): str(f["id"]) for f in findings if f.get("github_thread_id")
     }
     known = {str(f["id"]) for f in findings}
+    roots = set(by_comment)
     out: dict[str, list[dict[str, Any]]] = {}
     for reply in replies:
+        # A finding's own posted comment is the finding, not a reply to it.
+        if reply.get("github_comment_id") is not None and int(reply["github_comment_id"]) in roots:
+            continue
         fid = reply.get("finding_id")
         target = str(fid) if fid is not None and str(fid) in known else None
         if target is None and reply.get("in_reply_to_id") is not None:
@@ -1154,20 +1168,23 @@ class ReviewRepository(BaseRepository):
         """Thread replies on one PR's findings (``review_inbox``), oldest first.
 
         Only rows that can be tied to a finding are read; pair them with the
-        findings via :func:`attach_replies`.
+        findings via :func:`attach_replies`. Over ``MAX_FINDING_REPLIES`` the
+        newest are kept.
         """
         kinds = ", ".join(f"'{k}'" for k in _REPLY_INBOX_KINDS)
         async with self._scoped(tenant_id) as conn:
             rows = await self._fetch(
                 conn,
-                "SELECT id, kind, finding_id, github_comment_id, in_reply_to_id, "
+                # Past the cap the newest replies are kept, then read oldest first.
+                "SELECT * FROM (SELECT id, kind, finding_id, github_comment_id, in_reply_to_id, "
                 "github_thread_id, actor_login, actor_is_bot, actor_is_pr_author, body, "
                 "head_sha, created_at FROM review_inbox "
                 "WHERE tenant_id = %s AND repo = %s AND pr_number = %s "
                 f"AND kind IN ({kinds}) AND body IS NOT NULL "
                 "AND (finding_id IS NOT NULL OR in_reply_to_id IS NOT NULL "
                 "OR github_thread_id IS NOT NULL) "
-                "ORDER BY created_at, id LIMIT %s",
+                "ORDER BY created_at DESC, id DESC LIMIT %s) newest "
+                "ORDER BY created_at, id",
                 tenant_id,
                 repo.lower(),
                 pr_number,

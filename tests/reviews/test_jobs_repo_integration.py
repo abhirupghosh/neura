@@ -117,6 +117,31 @@ async def test_live_key_and_inbox_annotation(db, repo_name) -> None:
     assert stored["payload"] == {"x": 1, "review_command": "budget_pr_day"}
 
 
+async def test_comment_edits_and_deletions_update_stored_rows(db, repo_name) -> None:
+    jobs = ReviewJobsRepository(db)
+    row, _ = await jobs.insert_inbox(
+        NewInboxEvent(
+            delivery_id=f"d-{uuid.uuid4().hex[:6]}",
+            kind="comment",
+            repo=repo_name,
+            pr_number=1,
+            actor_login="a",
+            actor_is_bot=False,
+            actor_is_pr_author=True,
+            github_comment_id=4242,
+            body="fixed",
+            payload={},
+        )
+    )
+    assert await jobs.update_inbox_comment(repo_name.upper(), 4242, "not fixed") == 1
+    stored = await jobs.get_inbox(row["id"])
+    assert stored["body"] == "not fixed" and stored["payload"]["comment_edited"] is True
+    assert await jobs.update_inbox_comment(repo_name, 4242, None) == 1
+    stored = await jobs.get_inbox(row["id"])
+    assert stored["body"] is None and stored["payload"]["comment_deleted"] is True
+    assert await jobs.update_inbox_comment(repo_name, 9999, "x") == 0
+
+
 async def test_run_job_lookup_and_static_replies_left_out_of_the_sandbox_count(
     db, repo_name
 ) -> None:
