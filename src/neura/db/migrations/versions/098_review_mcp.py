@@ -1,7 +1,7 @@
 """Review MCP: action audit, agent feedback, and three finding event kinds.
 
 Revision ID: 098_review_mcp
-Revises: 096_review_launcher_presence
+Revises: 097_user_github_tokens
 
 neura-review LIVE-CONTRACT amendment A6.3 (proposed): the hosted review MCP at
 ``/mcp/reviews`` (``neura.reviews_mcp``).
@@ -19,9 +19,8 @@ neura-review LIVE-CONTRACT amendment A6.3 (proposed): the hosted review MCP at
   recheck decides), ``rereview_requested`` and ``reaction`` (a rating's weak signal). A6.3 names
   the first two; ``reaction`` is Neura's own.
 
-Numbering: PR #501 adds ``097_user_github_tokens`` off ``096_review_launcher_presence`` too.
-Whichever merges second must point its ``down_revision`` at the other so Alembic keeps one
-head (and update ``tests/test_migration_heads.py``).
+Numbering: chained after ``097_user_github_tokens`` (PR #501, merged first), so Alembic keeps
+one head.
 
 Both tables are tenant-scoped with forced row-level security, like the other review tables.
 Postgres-only. Downgrade drops the tables and restores the 089 event CHECK (after deleting rows
@@ -33,7 +32,7 @@ from __future__ import annotations
 from alembic import op
 
 revision = "098_review_mcp"
-down_revision = "096_review_launcher_presence"
+down_revision = "097_user_github_tokens"
 branch_labels = None
 depends_on = None
 

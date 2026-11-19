@@ -38,8 +38,8 @@ def _run(monkeypatch: pytest.MonkeyPatch, direction: str, dialect: str = "postgr
 
 def test_revision_chain() -> None:
     m = _migration()
-    # PR #501 adds 097_user_github_tokens off 096 too; the second to merge rebases.
-    assert (m.revision, m.down_revision) == ("098_review_mcp", "096_review_launcher_presence")
+    # Chained after PR #501's 097_user_github_tokens, which merged first.
+    assert (m.revision, m.down_revision) == ("098_review_mcp", "097_user_github_tokens")
 
 
 def test_event_kinds_extend_089() -> None:
