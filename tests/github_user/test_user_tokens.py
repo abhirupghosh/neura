@@ -722,3 +722,82 @@ async def test_dry_run_disconnect_and_account_switch_never_call_github(monkeypat
     assert result.had_connection is True
     assert result.revoked_on_github is False
     assert "u1" not in repo.rows
+
+
+async def test_disconnect_never_reports_success_with_a_row_left() -> None:
+    """A connect that keeps landing outlasts the conditional deletes: delete anyway."""
+    repo = FakeTokenRepo()
+    service = await _connected(repo)
+    real_delete = repo.delete
+    n = 0
+
+    async def racing_delete(user_id, *, ciphertext=None):
+        nonlocal n
+        if ciphertext is not None:
+            n += 1
+            await _service(repo).store(
+                user_id="u1",
+                client_id=CLIENT_ID,
+                identity=IDENTITY,
+                tokens=_tokens(f"ghu_r{n}", "ghr"),
+            )
+        return await real_delete(user_id, ciphertext=ciphertext)
+
+    repo.delete = racing_delete  # type: ignore[method-assign]
+    with respx.mock(assert_all_called=False) as mock:
+        mock.delete(GRANT_URL).mock(return_value=httpx.Response(204))
+        result = await service.disconnect("u1")
+    assert result.had_connection is True
+    assert repo.rows == {}
+    assert result.revoked_on_github is False  # the row that landed last was not revoked
+
+
+async def test_disconnect_does_not_revoke_the_original_with_the_newer_rows_token() -> None:
+    """A connect landing before disconnect's refresh: credential() returns the new row."""
+    repo = FakeTokenRepo()
+    grants = FakeGrants()
+    grants.mint("ghu_first", IDENTITY.id)
+    service = await _connected(repo, access_in=timedelta(minutes=-1))
+    other = user_auth.GitHubUserIdentity(id=7, login="other")
+    real_credential = service.credential
+
+    async def connect_then_credential(user_id, **kwargs):
+        await _service(repo).store(
+            user_id="u1",
+            client_id=CLIENT_ID,
+            identity=other,
+            tokens=_tokens(grants.mint("ghu_b", other.id), "ghr_b"),
+        )
+        return await real_credential(user_id, **kwargs)
+
+    service.credential = connect_then_credential  # type: ignore[method-assign]
+    bodies: list[str] = []
+
+    def revoke(request):
+        bodies.append(json.loads(request.content)["access_token"])
+        if bodies[-1] == "ghu_first":
+            return httpx.Response(422)  # an expired token cannot authorize the revoke
+        return grants.revoke(request)
+
+    with respx.mock(assert_all_called=False) as mock:
+        mock.delete(GRANT_URL).mock(side_effect=revoke)
+        await service.disconnect("u1")
+    # bodies[0] is store()'s own switch revoke; bodies[1] is disconnect's revoke of
+    # the original, which must not be sent with the newer row's token.
+    assert bodies[1] == "ghu_first"
+    assert "ghu_b" not in grants.live  # the newer row's grant is revoked by the loop
+    assert repo.rows == {}
+
+
+async def test_disconnect_survives_a_credentials_loader_outage() -> None:
+    repo = FakeTokenRepo()
+    await _connected(repo, access_in=timedelta(minutes=-1))
+
+    async def boom():
+        raise RuntimeError("secret store down")
+
+    service = GitHubUserTokenService(repo, now=lambda: NOW, load_credentials=boom)
+    result = await service.disconnect("u1")
+    assert result.had_connection is True
+    assert result.revoked_on_github is False
+    assert repo.rows == {}

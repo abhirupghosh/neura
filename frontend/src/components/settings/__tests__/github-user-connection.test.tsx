@@ -110,7 +110,7 @@ describe("GitHubUserConnectionPanel", () => {
     await flush();
     const deletes = fetchSpy.mock.calls.filter(([, init]) => init?.method === "DELETE");
     expect(deletes).toHaveLength(1);
-    expect(container.textContent).toContain("revoked on GitHub");
+    expect(container.textContent).toContain("GitHub accepted the revoke request");
     expect(container.textContent).toContain("Not connected");
   });
 
@@ -287,6 +287,25 @@ describe("GitHubUserConnectionPanel", () => {
     await flush();
     expect(container.textContent).not.toContain("Connected GitHub as");
     expect(button("Finish connecting")).toBeDefined();
+  });
+
+  it("drops a parked retry handle when the user disconnects", async () => {
+    connection = active;
+    const base = fetchSpy.getMockImplementation() as FetchImpl;
+    fetchSpy.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (String(url).endsWith("/connect/complete")) {
+        return json({ detail: { code: "unavailable", message: "Cannot finish connecting GitHub right now" } }, 503);
+      }
+      return base(url, init);
+    });
+    window.history.replaceState({}, "", "/settings#github_user_pending=handle-11");
+    await render();
+    await flush();
+    expect(button("Finish connecting")).toBeDefined();
+    await act(async () => button("Disconnect")!.click());
+    await flush();
+    expect(window.location.hash).toBe("");
+    expect(button("Finish connecting")).toBeUndefined();
   });
 
   it("drops the pending handle after a final rejection", async () => {

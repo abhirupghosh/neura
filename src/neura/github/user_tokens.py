@@ -13,7 +13,6 @@ token and make the second request look revoked.
 
 from __future__ import annotations
 
-import contextlib
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -448,6 +447,10 @@ class GitHubUserTokenService:
             and a.get("created_at") == b.get("created_at")
         )
 
+    async def revoke_token_best_effort(self, user_id: str, access_token: str) -> bool:
+        """Revoke the grant behind a token Neura will not store (e.g. a refused pending)."""
+        return await self._revoke_row_best_effort({"user_id": user_id}, access_token=access_token)
+
     async def disconnect(self, user_id: str) -> DisconnectResult:
         """Revoke the grant on GitHub (best effort), then delete the local row.
 
@@ -472,14 +475,24 @@ class GitHubUserTokenService:
             and row.get("status") == "active"
             and self._needs_refresh(row)
         ):
-            # An expired access token cannot authorize the revoke; refresh first.
-            with contextlib.suppress(GitHubUserTokenError):
-                refreshed = (await self.credential(user_id)).access_token
+            # An expired access token cannot authorize the revoke; refresh first. Any
+            # failure here (GitHub, or the App credentials loader) only costs the
+            # remote revoke; the local delete below still happens.
+            cred: ActiveCredential | None = None
+            try:
+                cred = await self.credential(user_id)
+            except Exception:  # noqa: BLE001 - disconnect must not be blocked
+                logger.warning("github_user_tokens.disconnect_refresh_failed", user_id=user_id)
             current = await self._repo.get(user_id)
             if current is not None and self._same_connection(original, current):
-                row, refreshed = current, None  # the stored row holds the refreshed token
-        # A connect that replaced the row after the refresh took the refreshed token
-        # with it; that token (held in memory) still authorizes revoking the original.
+                row = current  # the stored row holds the refreshed token
+            elif cred is not None and (
+                current is None or cred.ciphertext != current.get("access_token_encrypted")
+            ):
+                # The refresh rotated the original connection, then a connect replaced
+                # the row: that token, held only here, can still revoke the original.
+                # (If it is the newer row's token, it is not used for the original.)
+                refreshed = cred.access_token
         revoked = await self._revoke_row_best_effort(row, access_token=refreshed)
         revoked_accounts = {row.get("github_user_id")}
         for _ in range(3):
@@ -494,6 +507,12 @@ class GitHubUserTokenService:
                 revoked_accounts.add(account)
             if await self._repo.delete(user_id, ciphertext=current["access_token_encrypted"]):
                 break
+        else:
+            # Still racing after three rounds: delete unconditionally. Reporting a
+            # disconnect while a row is stored would break the guarantee above.
+            if await self._repo.delete(user_id):
+                logger.warning("github_user_tokens.disconnect_forced_delete", user_id=user_id)
+                revoked = False  # whatever landed last was not revoked
         logger.info("github_user_tokens.disconnected", user_id=user_id, revoked=revoked)
         return DisconnectResult(
             had_connection=True,

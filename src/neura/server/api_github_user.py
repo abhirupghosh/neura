@@ -34,6 +34,7 @@ from __future__ import annotations
 import json
 import re
 import secrets
+import time
 from collections.abc import Awaitable, Callable
 from datetime import datetime
 from typing import Annotated, Any, Literal
@@ -75,6 +76,8 @@ github_user_public_router = APIRouter(prefix="/api/github-user", tags=["github-u
 _STATE_TTL_SECONDS = 600
 # How often a pending connection is put back after a transient store failure.
 _MAX_PENDING_RESTORES = 3
+# The disconnect cutoff outlives any pending connection (restores keep the TTL left).
+_DISCONNECT_MARK_TTL_SECONDS = 2 * _STATE_TTL_SECONDS
 _COOKIE = "neura_gh_user_oauth"
 _COOKIE_PATH = "/api/github-user/connect"
 _MAX_BODY = 65536  # GitHub's comment/review body limit
@@ -451,6 +454,16 @@ def _pending_key(token: str) -> str:
     return github_user_oauth_pending(token)
 
 
+def _disconnected_key(user_id: str) -> str:
+    from neura.redis_keys import github_user_oauth_disconnected
+
+    return github_user_oauth_disconnected(user_id)
+
+
+def _now_ts() -> float:
+    return time.time()
+
+
 def _valid_handle(value: str | None) -> bool:
     return bool(value) and len(value or "") <= 200 and _NODE_ID_RE.match(value or "") is not None
 
@@ -576,6 +589,8 @@ async def connect_callback(
                 encrypt_token(tokens.refresh_token) if tokens.refresh_token else None
             ),
             "refresh_token_expires_at": _iso(tokens.refresh_token_expires_at),
+            # When GitHub issued these tokens: a disconnect after this refuses them.
+            "minted_at": _now_ts(),
         }
     except user_auth.GitHubUserAuthError as exc:
         logger.warning("github_user_oauth.exchange_failed", code=exc.code)
@@ -649,6 +664,13 @@ async def complete_connect(
     service = _service(request)
     key = _pending_key(token)
     _parse_pending(pending)  # refuse a broken or undecryptable payload before claiming it
+    try:
+        mark = await _redis_read(_disconnected_key(user_id), delete=False)
+    except Exception as exc:
+        # Without the disconnect cutoff the payload cannot be judged: leave it parked.
+        logger.warning("github_user_oauth.disconnect_mark_read_failed", exc_info=True)
+        raise _error(503, "unavailable", "Cannot finish connecting GitHub right now") from exc
+    cutoff = mark.get("at") if isinstance(mark, dict) else None
     # Claim the handle before writing, so two concurrent completions cannot both store it
     # (a delayed duplicate would otherwise overwrite a newer connection or undo a
     # disconnect). A transient store failure puts it back for a retry. What is stored is
@@ -669,6 +691,23 @@ async def complete_connect(
             logger.warning("github_user_oauth.pending_restore_failed", exc_info=True)
         raise _error(403, "wrong_user", "This connection was started by a different Neura account.")
     tokens, identity = _parse_pending(claimed)
+    # A connection parked before the user's last disconnect (e.g. restored after a 5xx
+    # and auto-finished on reload) must not come back: refuse it and revoke its grant.
+    minted = claimed.get("minted_at")
+    if isinstance(cutoff, int | float) and (
+        not isinstance(minted, int | float) or minted <= cutoff
+    ):
+        revoked = await service.revoke_token_best_effort(user_id, tokens.access_token)
+        await _audit(
+            request,
+            user_id=user_id,
+            github_login=identity.login,
+            action="connect",
+            outcome="rejected",
+            status_code=400,
+            detail={"code": "superseded_by_disconnect", "revoked_on_github": revoked},
+        )
+        raise _error(400, "expired", "GitHub connection expired. Try connecting again.")
     try:
         status = await service.store(
             user_id=user_id,
@@ -737,6 +776,15 @@ async def disconnect(
     if verify_api_token(auth):
         _require_dedicated_identity_key()
     require_verified_identity(request)
+    try:
+        # Set first: a pending connection minted before this moment is refused later.
+        await _redis_setex(
+            _disconnected_key(_user_attr(user, "id")),
+            {"at": _now_ts()},
+            ttl=_DISCONNECT_MARK_TTL_SECONDS,
+        )
+    except Exception:  # noqa: BLE001 - the disconnect itself must still happen
+        logger.warning("github_user_oauth.disconnect_mark_failed", exc_info=True)
     user_id = _user_attr(user, "id")
     result = await _service(request).disconnect(user_id)
     if result.had_connection:

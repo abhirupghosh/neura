@@ -1388,3 +1388,87 @@ async def test_redis_claim_returns_remaining_ttl_against_real_redis(monkeypatch)
     assert payload == {"a": 1}
     assert ttl is not None and 85 <= ttl <= 90
     assert await api_github_user._redis_claim(key) == (None, None)
+
+
+async def test_pending_parked_before_a_disconnect_is_refused_and_revoked(
+    repo, audit, redis, monkeypatch
+) -> None:
+    """A handle restored after a 5xx must not resurrect an account after "Disconnected"."""
+    from neura.github.crypto import encrypt_token
+
+    await _connect(repo)
+    monkeypatch.setattr(api_github_user, "_now_ts", lambda: 1000.0)
+    redis.store["github:user:oauth:pending:h1"] = json.dumps(
+        {
+            "user_id": "user-1",
+            "client_id": CLIENT_ID,
+            "github_user_id": 7,
+            "github_login": "other",
+            "access_token_enc": encrypt_token("ghu_b"),
+            "refresh_token_enc": None,
+            "minted_at": 900.0,
+        }
+    )
+    with respx.mock(assert_all_called=False) as mock:
+        grant = mock.delete(f"{API}/applications/{CLIENT_ID}/grant").mock(
+            return_value=httpx.Response(204)
+        )
+        with _client(repo, audit) as client:
+            disconnect = client.delete("/api/github-user/connection")
+            # Later the settings page reloads with #github_user_pending=h1 and auto-finishes.
+            complete = client.post("/api/github-user/connect/complete", json={"token": "h1"})
+    assert disconnect.json()["disconnected"] is True
+    assert complete.status_code == 400
+    assert complete.json()["detail"]["code"] == "expired"
+    assert repo.rows == {}
+    assert "github:user:oauth:pending:h1" not in redis.store
+    # The refused payload's grant is revoked too.
+    assert any(b"ghu_b" in call.request.content for call in grant.calls)
+    assert audit.rows[-1]["detail"]["code"] == "superseded_by_disconnect"
+
+
+async def test_pending_minted_after_a_disconnect_still_completes(
+    repo, audit, redis, monkeypatch
+) -> None:
+    monkeypatch.setattr(api_github_user, "_now_ts", lambda: 1000.0)
+    redis.store["github:user:oauth:disconnected:user-1"] = json.dumps({"at": 1000.0})
+    _pending(redis, minted_at=1001.0)
+    with _client(repo, audit) as client:
+        response = client.post("/api/github-user/connect/complete", json={"token": "h1"})
+    assert response.status_code == 200
+    assert repo.rows["user-1"]["github_login"] == "octocat"
+
+
+async def test_unreadable_disconnect_mark_leaves_the_pending_parked(
+    repo, audit, redis, monkeypatch
+) -> None:
+    _pending(redis, minted_at=1001.0)
+    real_read = redis.read
+
+    async def read(key: str, *, delete: bool):
+        if ":disconnected:" in key:
+            raise ConnectionError("redis down")
+        return await real_read(key, delete=delete)
+
+    monkeypatch.setattr(api_github_user, "_redis_read", read)
+    with _client(repo, audit) as client:
+        response = client.post("/api/github-user/connect/complete", json={"token": "h1"})
+    assert response.status_code == 503
+    assert "github:user:oauth:pending:h1" in redis.store
+    assert repo.rows == {}
+
+
+def test_callback_stamps_pending_with_minted_at(repo, audit, redis, monkeypatch) -> None:
+    monkeypatch.setattr(api_github_user, "_now_ts", lambda: 1234.5)
+    _park_state(redis)
+    with respx.mock:
+        respx.post(user_auth.GITHUB_TOKEN_URL).mock(
+            return_value=httpx.Response(200, json={"access_token": ACCESS, "expires_in": 28800})
+        )
+        respx.get(f"{API}/user").mock(
+            return_value=httpx.Response(200, json={"id": 42, "login": "octocat"})
+        )
+        with _client(repo, audit) as client:
+            _callback(client)
+    pending = [v for k, v in redis.store.items() if ":pending:" in k]
+    assert pending and json.loads(pending[0])["minted_at"] == 1234.5

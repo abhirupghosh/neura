@@ -165,9 +165,13 @@ export function GitHubUserConnectionPanel() {
     setBusy(true);
     try {
       const result = await disconnectGitHubUser();
+      // A parked connection from an earlier failed attempt must not finish after this
+      // (the server refuses it too): drop the retry handle and the URL fragment.
+      setRetryToken(null);
+      clearHash();
       setMessage(
         result.revoked_on_github
-          ? "Disconnected. Neura's access was revoked on GitHub."
+          ? "Disconnected. Neura deleted its copy and GitHub accepted the revoke request."
           : "Disconnected. Neura deleted its copy; you can also revoke the app in your GitHub settings.",
       );
       await mutate();
