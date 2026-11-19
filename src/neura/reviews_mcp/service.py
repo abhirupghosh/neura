@@ -529,10 +529,22 @@ class ReviewsService:
     async def _current_head(
         self, repo: str, pr_number: int, meta: Mapping[str, Any] | None
     ) -> str | None:
-        head = (meta or {}).get("head_sha")
-        if isinstance(head, str) and SHA_RE.match(head):
-            return head
-        return await self.jobs_repo.latest_head(repo, pr_number, tenant_id=self.tenant_id)
+        """The PR's head: the ``github_prs`` cache or the newest head intake recorded, whichever
+        Neura saw last. The cache is updated after intake on a push, so a stale cached head must
+        not win (it would supersede the new head's pending recheck)."""
+        cached = (meta or {}).get("head_sha")
+        if not (isinstance(cached, str) and SHA_RE.match(cached)):
+            cached = None
+        seen = await self.jobs_repo.latest_head_at(repo, pr_number, tenant_id=self.tenant_id)
+        if seen is None:
+            return cached
+        seen_head, seen_at = seen
+        if cached is None or seen_head == cached:
+            return seen_head
+        cached_at = _as_datetime((meta or {}).get("updated_at_remote"))
+        if cached_at is None or _as_datetime(seen_at) is None:
+            return seen_head
+        return seen_head if _as_datetime(seen_at) > cached_at else cached
 
     def _actor(self, caller: ReviewsCaller, login: str | None, *, is_pr_author: bool, write: bool):
         from neura_review.feedback.events import Actor, ActorKind
@@ -716,7 +728,7 @@ class ReviewsService:
         fixed_in_sha: str | None,
         meta: Mapping[str, Any] | None,
     ) -> dict[str, Any]:
-        from neura.reviews.recheck import LIVE_STATUSES
+        from neura.reviews.recheck import LIVE_STATUSES, MAX_FINDINGS
 
         current = str(row.get("status") or "open")
         if current not in LIVE_STATUSES:
@@ -730,7 +742,7 @@ class ReviewsService:
                 },
                 [],
             )
-        recheck = await self._queue_recheck(repo, pr_number, meta)
+        recheck = await self._queue_recheck(repo, pr_number, meta, target_id=str(row["id"]))
         await self.store.append_finding_event(
             str(row["id"]),
             "fix_claimed",
@@ -753,6 +765,13 @@ class ReviewsService:
                 "Fix claim recorded; the status is unchanged. The verifier re-checks the finding "
                 f"at {str(recheck.get('head_sha'))[:12]} and marks it fixed only if it agrees."
             )
+        elif recheck["reason"] == "outside_recheck_window":
+            note = (
+                "Fix claim recorded; the status is unchanged. No re-check was queued: a re-check "
+                f"verifies the first {MAX_FINDINGS} live findings of the PR (by severity "
+                "and location) and this one is not among them, so the verifier would not see it. "
+                "It becomes checkable once earlier findings are resolved."
+            )
         else:
             note = (
                 "Fix claim recorded; the status is unchanged. No re-check was queued "
@@ -770,8 +789,15 @@ class ReviewsService:
         )
 
     async def _queue_recheck(
-        self, repo: str, pr_number: int, meta: Mapping[str, Any] | None
+        self,
+        repo: str,
+        pr_number: int,
+        meta: Mapping[str, Any] | None,
+        *,
+        target_id: str | None = None,
     ) -> dict[str, Any]:
+        from neura.reviews.recheck import recheck_candidates
+
         def refused(why: str) -> dict[str, Any]:
             return {"queued": False, "created": False, "job_id": None, "reason": why}
 
@@ -780,6 +806,14 @@ class ReviewsService:
         head = await self._current_head(repo, pr_number, meta)
         if head is None:
             return refused("head_unknown")
+        if target_id is not None:
+            # A recheck verifies only the worker's candidate window (the same rows, the same
+            # selection); a claimed finding outside it would be accepted and never checked.
+            findings = await self.review_repo.list_findings(
+                repo=repo, pr_number=pr_number, tenant_id=self.tenant_id
+            )
+            if target_id not in {str(f.get("id")) for f in recheck_candidates(findings, head)}:
+                return refused("outside_recheck_window")
         since = self.now() - timedelta(hours=1)
         recent = await self.store.count_audit(
             tool="set_finding_status",
@@ -954,22 +988,6 @@ class ReviewsService:
             raise _err("invalid_input", "rating must be useful, wrong or unclear.")
         text = check_reason(reason)
         row = await self._finding_row(repo_l, pr_number, fp)
-        previous = await self.store.latest_rating(
-            caller.user_id, str(row["id"]), tenant_id=self.tenant_id
-        )
-        if previous == rating:
-            # One standing rating per person and finding, as one reaction per person on GitHub.
-            return envelope(
-                {
-                    "recorded": False,
-                    "feedback_id": None,
-                    "rating": rating,
-                    "signal": None,
-                    "status": str(row.get("status") or "open"),
-                    "note": f"You already rated this finding {rating}; nothing new was recorded.",
-                },
-                [],
-            )
         login = await self.store.github_login(caller.user_id)
         actor = self._actor(caller, login, is_pr_author=False, write=False)
         content = RATING_REACTIONS[rating]
@@ -978,7 +996,28 @@ class ReviewsService:
         transition = after.history[-1]
         signal = reaction_signal(content, actor)
         assert signal is not None and not transition.changed
-        saved = await self.store.insert_feedback(
+
+        def reaction_payload(previous: str | None, feedback_id: str) -> dict[str, Any]:
+            return {
+                "via": "review_mcp",
+                "machine_event": "ReactionAdded",
+                "actor_kind": "agent",
+                "content": content,
+                "reaction": signal.reaction.value,
+                "signal": signal.kind.value,
+                "polarity": signal.polarity,
+                "weight": signal.weight,
+                "rating": rating,
+                "replaces": previous,
+                "replaces_content": RATING_REACTIONS.get(previous or ""),
+                "feedback_id": feedback_id,
+                "note": transition.note,
+            }
+
+        # One standing rating per person and finding, as one reaction per person on GitHub: the
+        # comparison and both writes run under the finding's row lock, so overlapping identical
+        # calls record one rating.
+        saved = await self.store.record_rating(
             {
                 "kind": "finding_rating",
                 "user_id": caller.user_id,
@@ -995,29 +1034,23 @@ class ReviewsService:
                 "polarity": signal.polarity,
                 "weight": signal.weight,
             },
-            tenant_id=self.tenant_id,
-        )
-        await self.store.append_finding_event(
-            str(row["id"]),
-            "reaction",
-            {
-                "via": "review_mcp",
-                "machine_event": "ReactionAdded",
-                "actor_kind": "agent",
-                "content": content,
-                "reaction": signal.reaction.value,
-                "signal": signal.kind.value,
-                "polarity": signal.polarity,
-                "weight": signal.weight,
-                "rating": rating,
-                "replaces": previous,
-                "replaces_content": RATING_REACTIONS.get(previous or ""),
-                "feedback_id": saved["id"],
-                "note": transition.note,
-            },
+            reaction_payload,
             actor=actor.login,
             tenant_id=self.tenant_id,
         )
+        if saved is None:
+            return envelope(
+                {
+                    "recorded": False,
+                    "feedback_id": None,
+                    "rating": rating,
+                    "signal": None,
+                    "status": str(row.get("status") or "open"),
+                    "note": f"You already rated this finding {rating}; nothing new was recorded.",
+                },
+                [],
+            )
+        previous = saved["previous"]
         return envelope(
             {
                 "recorded": True,
@@ -1191,3 +1224,15 @@ def _threads(rows: Any) -> dict[str, list[dict[str, Any]]]:
             for r in merged[-MAX_THREAD:]
         ]
     return out
+
+
+def _as_datetime(value: Any) -> datetime | None:
+    """A timezone-aware datetime from a DB value or ISO string, or None."""
+    if isinstance(value, str):
+        try:
+            value = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    if not isinstance(value, datetime):
+        return None
+    return value if value.tzinfo else value.replace(tzinfo=UTC)

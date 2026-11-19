@@ -417,3 +417,68 @@ async def test_token_lookup_reads_kind_and_scopes(world) -> None:
     assert caller is not None and caller.user_id == w.user_id
     assert caller.scopes == frozenset({SCOPE_READ})
     assert await default_token_lookup(scope, raw + "x") is None
+
+
+async def test_overlapping_identical_ratings_record_one(world) -> None:
+    import asyncio
+
+    w = world
+    review = await w.service.get_review(w.caller, repo=w.repo_name, pr_number=195)
+    fp = review["findings"][0]["fingerprint"]
+    results = await asyncio.gather(
+        *(
+            w.service.rate_finding(
+                w.caller,
+                repo=w.repo_name,
+                pr_number=195,
+                fingerprint=fp,
+                rating="useful",
+                reason="Checked the code",
+            )
+            for _ in range(4)
+        )
+    )
+    assert sorted(r["recorded"] for r in results) == [False, False, False, True]
+    async with w.db.pool.acquire() as conn:
+        n = await conn.fetchval(
+            "SELECT COUNT(*) FROM review_mcp_feedback WHERE user_id = $1 "
+            "AND kind = 'finding_rating'",
+            w.user_id,
+        )
+    assert n == 1
+    assert [e["event"] for e in await _events(w, fp)].count("reaction") == 1
+
+
+async def test_fix_claim_rechecks_the_head_intake_saw_after_the_cache(world) -> None:
+    from neura.db.models.review import NewReviewJob
+
+    w = world
+    pushed = "b" * 40
+    async with w.db.pool.acquire() as conn:
+        await conn.execute(
+            "UPDATE github_prs SET updated_at_remote = now() - interval '10 minutes' "
+            "WHERE repo_full_name = $1",
+            w.repo_name,
+        )
+    jobs = ReviewJobsRepository(w.db)
+    await jobs.enqueue(
+        NewReviewJob(
+            kind="review",
+            repo=w.repo,
+            pr_number=195,
+            head_sha=pushed,
+            dedupe_key=f"review:{w.repo}#195@{pushed}",
+        )
+    )
+    seen = await jobs.latest_head_at(w.repo, 195)
+    assert seen is not None and seen[0] == pushed
+    review = await w.service.get_review(w.caller, repo=w.repo_name, pr_number=195)
+    out = await w.service.set_finding_status(
+        w.caller,
+        repo=w.repo_name,
+        pr_number=195,
+        fingerprint=review["findings"][0]["fingerprint"],
+        status="fixed",
+        reason="Guarded the empty payload case",
+    )
+    assert out["recheck"]["queued"] and out["recheck"]["head_sha"] == pushed

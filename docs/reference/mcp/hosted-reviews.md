@@ -276,8 +276,16 @@ Output: `findings[]` {`repo`, `pr_number`, `pr_title`, `pr_author`,
   resolves the thread as the bot. Push the fix before calling. Refused
   (`accepted: false`) when the finding is not live (already fixed, dismissed,
   withdrawn, deferred or superseded). The claim is recorded but no recheck is
-  queued when the PR is closed, the head is unknown, or this PR already had 6
-  MCP rechecks in the last hour.
+  queued when the PR is closed, the head is unknown, this PR already had 6
+  MCP rechecks in the last hour, or the finding is outside the verifier's
+  window (`outside_recheck_window`): a recheck verifies the PR's first 50 live
+  findings in severity and location order, so on a PR with more than 50 live
+  findings a later one is not checked until earlier ones are resolved.
+- **The current head** is the `github_prs` cache's head or the newest head
+  intake recorded for the PR (runs and jobs), whichever Neura saw last. Right
+  after a push, intake can know the new head before the cache does; the
+  recheck then goes to the new head and never supersedes its pending recheck.
+  `request_rereview` uses the same head.
 - `wontfix` is a D12 `DismissRequested` (`finding_valid=True`, channel
   `companion_ui`, actor kind `agent`, payload `via: "review_mcp"`), applied
   through Neura's status bridge. A non-blocking finding becomes `dismissed`

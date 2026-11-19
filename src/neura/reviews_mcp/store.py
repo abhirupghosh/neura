@@ -12,7 +12,7 @@ Every statement on a tenant table runs inside :func:`neura.db.tenant_context.ten
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime
@@ -327,20 +327,59 @@ class ReviewMcpStore(BaseRepository):
             )
         return {"id": str(created["id"]), "created_at": created["created_at"]}
 
-    async def latest_rating(
-        self, user_id: str, finding_id: str, *, tenant_id: str = DEFAULT_TENANT_ID
-    ) -> str | None:
-        """This user's newest rating of one finding, or None."""
+    async def record_rating(
+        self,
+        feedback: dict[str, Any],
+        event: Callable[[str | None, str], dict[str, Any]],
+        *,
+        actor: str | None,
+        tenant_id: str = DEFAULT_TENANT_ID,
+    ) -> dict[str, Any] | None:
+        """One user's rating of one finding, atomically: under the finding's row lock, compare
+        with their standing rating, then insert the feedback row and the ``reaction`` event.
+
+        ``event(previous, feedback_id)`` builds the event payload. Returns None (nothing
+        written) when the standing rating already equals ``feedback["rating"]``, else the
+        feedback id, created_at and the replaced rating.
+        """
+        finding_id = str(feedback["finding_id"])
+        cols = [c for c in FEEDBACK_COLUMNS if c in feedback]
+        placeholders = ", ".join(
+            f"${i + 2}::uuid" if c == "finding_id" else f"${i + 2}" for i, c in enumerate(cols)
+        )
         async with self._scoped(tenant_id) as conn:
-            value = await conn.fetchval(
+            await conn.execute(
+                "SELECT 1 FROM review_findings WHERE id = $1::uuid FOR UPDATE", finding_id
+            )
+            previous = await conn.fetchval(
                 "SELECT rating FROM review_mcp_feedback WHERE tenant_id = $1 "
                 "AND kind = 'finding_rating' AND user_id = $2 AND finding_id = $3::uuid "
                 "ORDER BY created_at DESC, id DESC LIMIT 1",
                 tenant_id,
-                user_id,
+                feedback["user_id"],
                 finding_id,
             )
-        return str(value) if value else None
+            previous = str(previous) if previous else None
+            if previous == feedback.get("rating"):
+                return None
+            created = await conn.fetchrow(
+                f"INSERT INTO review_mcp_feedback (tenant_id, {', '.join(cols)}) "
+                f"VALUES ($1, {placeholders}) RETURNING id, created_at",
+                tenant_id,
+                *[feedback[c] for c in cols],
+            )
+            feedback_id = str(created["id"])
+            await conn.execute(
+                "INSERT INTO review_finding_events "
+                "(tenant_id, finding_id, run_id, seq, event, payload, actor) "
+                "SELECT $1, $2::uuid, NULL, COALESCE(MAX(seq) + 1, 0), 'reaction', $3::jsonb, $4 "
+                "FROM review_finding_events WHERE finding_id = $2::uuid",
+                tenant_id,
+                finding_id,
+                json.dumps(_jsonable(event(previous, feedback_id))),
+                actor,
+            )
+        return {"id": feedback_id, "created_at": created["created_at"], "previous": previous}
 
     async def list_feedback(
         self,

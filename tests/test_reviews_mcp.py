@@ -188,9 +188,10 @@ class FakeJobsRepo:
     def __init__(self) -> None:
         self.jobs: dict[str, dict[str, Any]] = {}
         self.superseded: list[tuple] = []
+        self.seen_head: tuple[str, datetime] | None = (HEAD, NOW)
 
-    async def latest_head(self, repo: str, pr_number: int, *, tenant_id: str) -> str | None:
-        return HEAD
+    async def latest_head_at(self, repo: str, pr_number: int, *, tenant_id: str) -> Any:
+        return self.seen_head
 
     async def supersede_pending(self, repo, pr_number, kind, *, keep_head, tenant_id) -> list:
         self.superseded.append((repo, pr_number, kind, keep_head))
@@ -267,13 +268,22 @@ class FakeStore:
             raise RuntimeError("audit insert failed")
         self.audit.append(row)
 
-    async def latest_rating(self, user_id: str, finding_id: str, *, tenant_id: str):
+    async def record_rating(self, feedback, event, *, actor, tenant_id) -> dict | None:
         rows = [
             f
             for f in self.feedback
-            if f.get("finding_id") == finding_id and f["user_id"] == user_id
+            if f.get("finding_id") == feedback["finding_id"] and f["user_id"] == feedback["user_id"]
         ]
-        return rows[-1]["rating"] if rows else None
+        previous = rows[-1]["rating"] if rows else None
+        if previous == feedback["rating"]:
+            return None
+        if self.fail_event:
+            raise RuntimeError("event insert failed")
+        saved = {**feedback, "id": f"fb-{len(self.feedback) + 1}"}
+        self.feedback.append(saved)
+        payload = event(previous, saved["id"])
+        self.events.append((feedback["finding_id"], "reaction", payload, actor))
+        return {"id": saved["id"], "created_at": NOW, "previous": previous}
 
     async def count_audit(self, *, tool, repo, pr_number, since, result_flag, tenant_id) -> int:
         def flag(result: dict, path: str) -> Any:
@@ -1302,7 +1312,7 @@ async def test_recheck_head_unknown(tools, world, monkeypatch) -> None:
     async def no_head(*a: Any, **k: Any) -> None:
         return None
 
-    monkeypatch.setattr(world.jobs, "latest_head", no_head)
+    monkeypatch.setattr(world.jobs, "latest_head_at", no_head)
     out = await _call(
         tools,
         world,
@@ -1411,6 +1421,78 @@ async def test_unexpected_failure_is_audited(tools, world) -> None:
     [row] = world.store.audit
     assert row["outcome"] == "error"
     assert row["result"]["error"] == {"code": "internal_error", "type": "RuntimeError"}
+
+
+_FIX_ARGS = {
+    "repo": REPO,
+    "pr_number": 7,
+    "status": "fixed",
+    "reason": "Guarded the None case and added a test",
+}
+
+
+async def test_recheck_follows_a_head_intake_saw_after_the_cache(tools, world) -> None:
+    # A push to B: intake recorded B, the github_prs cache still says A (updated before).
+    older = "c" * 40
+    world.review.meta = {
+        **world.review.meta,
+        "head_sha": older,
+        "updated_at_remote": NOW - timedelta(minutes=5),
+    }
+    world.jobs.seen_head = (HEAD, NOW)
+    out = await _call(tools, world, "set_finding_status", fingerprint=FP_BLOCK, **_FIX_ARGS)
+    assert out["recheck"]["head_sha"] == HEAD
+    assert world.jobs.superseded == [(REPO, 7, "recheck", HEAD)]
+    rr = await _call(
+        tools, world, "request_rereview", repo=REPO, pr_number=7, reason="Please look again"
+    )
+    assert rr["queued"] is True and world.review.queued[-1].head_sha == HEAD
+
+
+async def test_recheck_keeps_a_cached_head_newer_than_intake(tools, world) -> None:
+    # A force-push back to A after B: the cache (A, updated later) is the fresher record.
+    newer = "c" * 40
+    world.review.meta = {**world.review.meta, "head_sha": newer, "updated_at_remote": NOW}
+    world.jobs.seen_head = (HEAD, NOW - timedelta(minutes=5))
+    out = await _call(tools, world, "set_finding_status", fingerprint=FP_BLOCK, **_FIX_ARGS)
+    assert out["recheck"]["head_sha"] == newer
+    assert world.jobs.superseded == [(REPO, 7, "recheck", newer)]
+
+
+async def test_fix_claim_outside_the_recheck_window_queues_nothing(tools, world) -> None:
+    from neura.reviews.recheck import MAX_FINDINGS
+
+    ahead = [_finding_row(f"f-x{i}", f"{i:016x}") for i in range(MAX_FINDINGS)]
+    world.review.findings = ahead + world.review.findings
+    out = await _call(tools, world, "set_finding_status", fingerprint=FP_ADVISORY, **_FIX_ARGS)
+    assert out["accepted"] is True and out["status"] == "open"
+    assert out["recheck"] == {
+        "queued": False,
+        "created": False,
+        "job_id": None,
+        "reason": "outside_recheck_window",
+    }
+    assert f"first {MAX_FINDINGS} live findings" in out["note"]
+    assert world.jobs.jobs == {} and world.jobs.superseded == []
+    [(fid, kind, payload, _)] = world.store.events
+    assert (fid, kind) == ("f-2", "fix_claimed")
+    assert payload["recheck"]["reason"] == "outside_recheck_window"
+
+    inside = await _call(tools, world, "set_finding_status", fingerprint=f"{0:016x}", **_FIX_ARGS)
+    assert inside["recheck"]["queued"] is True
+
+
+async def test_overlapping_identical_ratings_record_one(tools, world) -> None:
+    import asyncio
+
+    args = {"repo": REPO, "pr_number": 7, "fingerprint": FP_BLOCK, "reason": "Checked the code"}
+    first, second = await asyncio.gather(
+        _call(tools, world, "rate_finding", rating="useful", **args),
+        _call(tools, world, "rate_finding", rating="useful", **args),
+    )
+    assert sorted([first["recorded"], second["recorded"]]) == [False, True]
+    assert [f["rating"] for f in world.store.feedback] == ["useful"]
+    assert [e[1] for e in world.store.events] == ["reaction"]
 
 
 async def test_audit_drops_a_repo_the_table_would_reject(tools, world) -> None:
