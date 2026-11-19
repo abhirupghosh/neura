@@ -7,6 +7,7 @@ Opt-in like ``tests/test_review_repo_integration.py``: set
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import uuid
 from collections.abc import AsyncIterator
@@ -116,6 +117,94 @@ async def test_live_key_and_inbox_annotation(db, repo_name) -> None:
     await jobs.annotate_inbox(row["id"], {"review_command": "budget_pr_day"})
     stored = await jobs.get_inbox(row["id"])
     assert stored["payload"] == {"x": 1, "review_command": "budget_pr_day"}
+
+
+def _comment_event(repo_name: str, comment_id: int, **kw: Any) -> NewInboxEvent:
+    base = dict(
+        delivery_id=f"d-{uuid.uuid4().hex[:6]}",
+        kind="comment",
+        repo=repo_name,
+        pr_number=1,
+        actor_login="a",
+        actor_is_bot=False,
+        actor_is_pr_author=True,
+        github_comment_id=comment_id,
+        payload={"comment": {"id": comment_id, "updated_at": "2026-11-19T00:00:00Z"}},
+    )
+    return NewInboxEvent(**{**base, **kw})
+
+
+async def test_overlapping_create_and_edit_never_strand_a_change(db, repo_name) -> None:
+    from neura.db.repositories.review_jobs_repo import _lock_comment
+    from neura.db.tenant_context import DEFAULT_TENANT_ID
+
+    jobs = ReviewJobsRepository(db)
+    edited_at = datetime(2026, 11, 19, 1, tzinfo=UTC)
+    insert = (
+        "INSERT INTO review_inbox (tenant_id, delivery_id, kind, repo, pr_number, "
+        "github_comment_id, actor_login, actor_is_bot, actor_is_pr_author, body, payload, "
+        "consumed_by) VALUES ($1, $2, 'comment', $3, 1, $4, 'a', false, true, $5, $6::jsonb, "
+        "'ignored')"
+    )
+    assert db.pool is not None
+
+    # The created event is still in its transaction when the edit arrives: the
+    # edit waits for it, then applies to the stored row instead of going pending.
+    async with db.pool.acquire() as conn:
+        tr = conn.transaction()
+        await tr.start()
+        await _lock_comment(conn, DEFAULT_TENANT_ID, repo_name, 6161)
+        await conn.execute(
+            insert,
+            DEFAULT_TENANT_ID,
+            f"d-{uuid.uuid4().hex[:6]}",
+            repo_name.lower(),
+            6161,
+            "original",
+            '{"comment": {"updated_at": "2026-11-19T00:00:00Z"}}',
+        )
+        edit = asyncio.create_task(
+            jobs.update_inbox_comment(
+                repo_name,
+                6161,
+                "edited",
+                updated_at=edited_at,
+                pending=_comment_event(repo_name, 6161),
+            )
+        )
+        await asyncio.sleep(0.5)
+        assert not edit.done()
+        await tr.commit()
+    assert await edit == "changed"
+    rows = [
+        r for r in await jobs.recent_inbox(repo_name, 1, limit=20) if r["github_comment_id"] == 6161
+    ]
+    assert [r["body"] for r in rows] == ["edited"]
+
+    # The edit is still storing its pending change when the created event
+    # arrives: the insert waits for it, then applies it.
+    async with db.pool.acquire() as conn:
+        tr = conn.transaction()
+        await tr.start()
+        await _lock_comment(conn, DEFAULT_TENANT_ID, repo_name, 7171)
+        change = {"body": "edited first", "updated_at": edited_at.isoformat()}
+        await conn.execute(
+            insert,
+            DEFAULT_TENANT_ID,
+            f"d-{uuid.uuid4().hex[:6]}",
+            repo_name.lower(),
+            7171,
+            None,
+            json.dumps({"pending_comment_change": change}),
+        )
+        create = asyncio.create_task(
+            jobs.insert_inbox(_comment_event(repo_name, 7171, body="original"))
+        )
+        await asyncio.sleep(0.5)
+        assert not create.done()
+        await tr.commit()
+    created, _ = await create
+    assert created["body"] == "edited first"
 
 
 async def test_comment_edits_and_deletions_update_stored_rows(db, repo_name) -> None:

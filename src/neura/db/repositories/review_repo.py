@@ -1207,7 +1207,9 @@ class ReviewRepository(BaseRepository):
         Only rows that can be tied to a finding are read; pair them with the
         findings via :func:`attach_replies`. Over ``MAX_FINDING_REPLIES`` the
         newest are kept. Rows for a comment deleted on GitHub come back with
-        ``comment_deleted`` (and an edited one with ``comment_edited``).
+        ``comment_deleted`` (and an edited one with ``comment_edited``); such rows
+        past the cap come back too, with ``change_only``: not to show, only to
+        correct the bot's event copy of that comment.
         """
         kinds = ", ".join(f"'{k}'" for k in _REPLY_INBOX_KINDS)
         pr_scope = "tenant_id = %s AND repo = %s AND pr_number = %s"
@@ -1217,10 +1219,12 @@ class ReviewRepository(BaseRepository):
                 # Only rows tied to one of this PR's findings count toward the cap (not
                 # every bot comment on the PR), the finding's own posted comment is not
                 # a reply, and past the cap the newest are kept, then read oldest first.
-                # Deleted rows are read so a deletion can hide the bot's event copy.
+                # Deleted rows are read so a deletion can hide the bot's event copy;
+                # edited or deleted rows past the cap still come back, as
+                # ``change_only``, so that copy stays hidden (or corrected) there too.
                 f"WITH f AS (SELECT github_comment_id, github_thread_id FROM {self.FINDINGS} "
-                f"WHERE {pr_scope}) "
-                "SELECT * FROM (SELECT id, kind, finding_id, github_comment_id, in_reply_to_id, "
+                f"WHERE {pr_scope}), "
+                "linked AS (SELECT id, kind, finding_id, github_comment_id, in_reply_to_id, "
                 "github_thread_id, actor_login, actor_association, actor_is_bot, "
                 "actor_is_pr_author, body, head_sha, created_at, "
                 "COALESCE((payload->>'comment_deleted')::boolean, false) AS comment_deleted, "
@@ -1233,8 +1237,12 @@ class ReviewRepository(BaseRepository):
                 "OR github_thread_id IN (SELECT github_thread_id FROM f "
                 "WHERE github_thread_id IS NOT NULL)) "
                 "AND (github_comment_id IS NULL OR github_comment_id NOT IN "
-                "(SELECT github_comment_id FROM f WHERE github_comment_id IS NOT NULL)) "
-                "ORDER BY created_at DESC, id DESC LIMIT %s) newest "
+                "(SELECT github_comment_id FROM f WHERE github_comment_id IS NOT NULL))), "
+                "newest AS (SELECT * FROM linked ORDER BY created_at DESC, id DESC LIMIT %s) "
+                "SELECT *, false AS change_only FROM newest "
+                "UNION ALL SELECT *, true AS change_only FROM linked "
+                "WHERE (comment_deleted OR comment_edited) AND github_comment_id IS NOT NULL "
+                "AND id NOT IN (SELECT id FROM newest) "
                 "ORDER BY created_at, id",
                 tenant_id,
                 repo.lower(),

@@ -749,3 +749,29 @@ def test_github_edits_and_deletions_of_bot_replies_win_over_the_event_copy(
     )
     thread = _client(repo).get(_URL).json()["findings"][0]["replies"]
     assert [r["body"] for r in thread] == shown
+
+
+@pytest.mark.parametrize(
+    ("row_body", "flags", "shown"),
+    [
+        # Deleted, past the reply cap: the event copy still stays hidden.
+        (None, {"comment_deleted": True, "change_only": True}, []),
+        # Edited, past the cap: the event copy shows with the edited text.
+        ("Corrected.", {"comment_edited": True, "change_only": True}, ["Corrected."]),
+    ],
+)
+def test_changes_past_the_reply_cap_still_correct_the_bot_event_copy(
+    row_body: str | None, flags: dict, shown: list[str]
+) -> None:
+    f1 = _finding("f1", "1" * 16, github_comment_id=555)
+    t1 = datetime(2026, 11, 1, 10, tzinfo=UTC)
+    t2 = datetime(2026, 11, 1, 10, 0, 5, tzinfo=UTC)
+    repo = _FakeRepo(
+        [_run()],
+        [f1],
+        [_bot_event(902, "Fixed.", t1)],
+        replies=[_bot_row(902, row_body, t2, **flags)],
+    )
+    thread = _client(repo).get(_URL).json()["findings"][0]["replies"]
+    assert [r["body"] for r in thread] == shown
+    assert all(r["kind"] == "bot_reply" for r in thread)
