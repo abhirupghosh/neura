@@ -147,6 +147,9 @@ function diffUiReducer(state: DiffUiState, action: DiffUiAction): DiffUiState {
   }
 }
 
+/** Back-off between re-reads of a file list that lags the PR head. */
+export const REFETCH_DELAYS_MS = [0, 3_000, 10_000];
+
 function fileRefMap(
   ref: React.MutableRefObject<Map<string, HTMLElement> | null>,
 ): Map<string, HTMLElement> {
@@ -344,16 +347,25 @@ export function PrDiffView({ owner, repo, prNumber, review }: PrDiffViewProps) {
   // The commit the loaded file list shows; null when the backend does not say.
   const diffHeadSha = data?.head_sha ?? null;
   // The file list is cached per PR: when the caller knows of a newer head, read
-  // it again once for that head (findings stay listed, not placed, meanwhile).
+  // it again, backing off while GitHub still serves the older one (findings
+  // stay listed, not placed, meanwhile). After the last try the view says so.
   const expectedHeadSha = review?.expectedHeadSha ?? null;
-  const refetchedFor = useRef<string | null>(null);
+  const [refetch, setRefetch] = useState<{ head: string | null; attempts: number }>({
+    head: null,
+    attempts: 0,
+  });
+  const headBehind = !!expectedHeadSha && !!diffHeadSha && diffHeadSha !== expectedHeadSha;
+  const attempts = refetch.head === expectedHeadSha ? refetch.attempts : 0;
   useEffect(() => {
-    if (!expectedHeadSha || !diffHeadSha || diffHeadSha === expectedHeadSha) return;
-    if (refetchedFor.current === expectedHeadSha) return;
-    refetchedFor.current = expectedHeadSha;
-    void globalMutate(["pr-files", owner, repo, prNumber]);
-    void mutateComments();
-  }, [expectedHeadSha, diffHeadSha, globalMutate, mutateComments, owner, repo, prNumber]);
+    if (!headBehind || attempts >= REFETCH_DELAYS_MS.length) return;
+    const timer = window.setTimeout(() => {
+      setRefetch({ head: expectedHeadSha, attempts: attempts + 1 });
+      void globalMutate(["pr-files", owner, repo, prNumber]);
+      void mutateComments();
+    }, REFETCH_DELAYS_MS[attempts]);
+    return () => window.clearTimeout(timer);
+  }, [headBehind, attempts, expectedHeadSha, globalMutate, mutateComments, owner, repo, prNumber]);
+  const diffBehind = headBehind && attempts >= REFETCH_DELAYS_MS.length;
 
   const reviewState = useReviewDiffState(review, files, diffHeadSha);
 
@@ -425,6 +437,33 @@ export function PrDiffView({ owner, repo, prNumber, review }: PrDiffViewProps) {
           originatingPRByFile={originatingPRByFile}
           review={reviewState}
         />
+      ) : null}
+
+      {diffBehind ? (
+        <p
+          className="mt-3 rounded-md border border-surface-warning-border bg-surface-warning px-3 py-2 text-xs text-surface-warning-foreground"
+          data-testid="pr-diff-behind-head"
+        >
+          This diff is behind the PR head {expectedHeadSha!.slice(0, 7)} (GitHub still lists{" "}
+          {diffHeadSha!.slice(0, 7)}). Reload later to see the newest files.
+        </p>
+      ) : null}
+
+      {reviewState && reviewState.missingFindings.length > 0 ? (
+        <div className="mt-3 space-y-2 rounded-md border px-3 py-2" data-testid="pr-diff-missing-findings">
+          <p className="text-xs text-muted-foreground">
+            {reviewState.missingFindings.length === 1
+              ? "1 finding is on a file this diff does not show"
+              : `${reviewState.missingFindings.length} findings are on files this diff does not show`}{" "}
+            (renamed, reverted or from an older commit).
+            {data?.has_more
+              ? " The diff lists only the first page of files, so some may be past it."
+              : ""}
+          </p>
+          {reviewState.missingFindings.map((f) => (
+            <div key={f.id}>{reviewState.renderFinding(f.id)}</div>
+          ))}
+        </div>
       ) : null}
 
       {reviewState ? (
@@ -839,6 +878,8 @@ type PRFileT = import("@/lib/api/pr-diff").PRFile;
 
 interface ReviewDiffState {
   findingsByPath: Map<string, InlineDiffFinding[]>;
+  /** Findings on paths the loaded file list does not contain. */
+  missingFindings: DiffReviewFinding[];
   findingBadges: Map<string, FileFindingBadge>;
   renderFinding: (findingId: string) => ReactNode;
   anchorFindings: boolean;
@@ -906,6 +947,11 @@ function useReviewDiffState(
     return { findingsByPath: byPath, findingBadges: badges };
   }, [findings, diffHeadSha]);
 
+  const missingFindings = useMemo(() => {
+    const paths = new Set(files.map((f) => f.filename));
+    return (findings ?? []).filter((f) => !paths.has(f.path));
+  }, [findings, files]);
+
   const needle = filter.trim().toLowerCase();
   const visible = useCallback(
     (file: PRFileT) => !needle || file.filename.toLowerCase().includes(needle),
@@ -918,7 +964,8 @@ function useReviewDiffState(
   const focusFinding = review?.focus?.findingId ?? null;
   const fileIndex = focusPath ? files.findIndex((f) => f.filename === focusPath) : -1;
   useEffect(() => {
-    if (fileIndex < 0 || typeof document === "undefined") return;
+    // A finding on a file the diff does not show is listed above the files.
+    if ((fileIndex < 0 && !focusFinding) || typeof document === "undefined") return;
     const timers = [0, 150, 500, 1200].map((ms) =>
       window.setTimeout(() => {
         const target =
@@ -944,6 +991,7 @@ function useReviewDiffState(
   if (!review) return null;
   return {
     findingsByPath,
+    missingFindings,
     findingBadges,
     renderFinding: review.renderFinding,
     anchorFindings: review.anchorFindings ?? true,

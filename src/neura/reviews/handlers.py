@@ -608,6 +608,7 @@ async def _reanchor_open_findings(
         if isinstance(sha, str) and sha and sha != new:
             groups.setdefault(sha, []).append(f)
     move = getattr(ctx.review_repo, "move_finding_anchor", None)
+    seen = getattr(ctx.review_repo, "mark_findings_seen", None)
     moved, unchanged, lost = 0, 0, []
     for old, rows in groups.items():
         try:
@@ -624,6 +625,9 @@ async def _reanchor_open_findings(
                     source="rebase",
                     tenant_id=ctx.tenant_id,
                 )
+            # Code found at the same lines on the new head: those lines now belong to it.
+            if report.verified and callable(seen):
+                await seen(report.verified, head_sha=new, tenant_id=ctx.tenant_id)
         except Exception:
             log.warning("reviews.reanchor_failed", job_id=ctx.job["id"], head=old, exc_info=True)
             continue

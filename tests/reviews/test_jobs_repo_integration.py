@@ -486,6 +486,24 @@ async def test_move_finding_anchor_shifts_lines_and_logs_moved(db, repo_name) ->
     assert events[-1]["event"] == "moved" and events[-1]["payload"]["source"] == "rebase"
 
 
+async def test_mark_findings_seen_advances_only_the_head(db, repo_name) -> None:
+    from neura.reviews.ingest import prepare_ingest
+    from tests.reviews.helpers import review_doc
+
+    reviews = ReviewRepository(db)
+    run, findings = prepare_ingest(review_doc(head_sha=H1, repo=repo_name, number=4))
+    await reviews.ingest_run(run, findings)
+    [row, *_] = await reviews.list_findings(repo=repo_name, pr_number=4)
+    assert await reviews.mark_findings_seen([row["id"]], head_sha=H2) == 1
+    assert await reviews.mark_findings_seen([row["id"]], head_sha=H2) == 0
+    assert await reviews.mark_findings_seen([], head_sha=H2) == 0
+    seen = next(
+        f for f in await reviews.list_findings(repo=repo_name, pr_number=4) if f["id"] == row["id"]
+    )
+    assert seen["last_seen_head_sha"] == H2
+    assert (seen["start_line"], seen["end_line"]) == (row["start_line"], row["end_line"])
+
+
 async def test_retire_unposted_findings_closes_only_open_unposted_rows(db, repo_name) -> None:
     from neura.reviews.ingest import prepare_ingest
     from tests.reviews.helpers import review_doc

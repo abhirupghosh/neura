@@ -6,7 +6,7 @@
  * Filters live in the URL (`?q=author:dev severity:P1&state=closed`) so the
  * PR view's queue shows the same PRs as the inbox it was opened from.
  */
-import { useCallback, useMemo, useRef } from "react";
+import { useCallback, useMemo } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import useSWR from "swr";
 
@@ -25,7 +25,8 @@ import {
   type FilterToken,
   type InboxState,
 } from "@/lib/reviews/filters";
-import { LIVE_REFRESH_MS, panelRefreshMs } from "@/components/pr-companion/review/review-format";
+import { LIVE_REFRESH_MS } from "@/components/pr-companion/review/review-format";
+import { usePanelRefresh } from "@/components/pr-companion/review/use-panel-refresh";
 
 const INBOX_REFRESH_MS = 30_000;
 
@@ -106,11 +107,11 @@ export function inboxParams(tokens: FilterToken[], state: InboxState, extra: Par
 
 export function useReviewPanel(owner: string, repo: string, prNumber: number) {
   // Bounded short polls while the server backfills a reviewed PR's metadata.
-  const backfillPolls = useRef(0);
+  const refresh = usePanelRefresh();
   return useSWR<ReviewPanelResponse>(
     ["review-panel", owner, repo, prNumber],
     () => fetchReviewPanel(owner, repo, prNumber),
-    { refreshInterval: (latest) => panelRefreshMs(latest, backfillPolls) }
+    refresh
   );
 }
 

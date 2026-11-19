@@ -21,11 +21,11 @@ const THREADS = [
   { rootId: 777, path: "a/one.py", resolved: false, outdated: false },
 ];
 
-const files = vi.hoisted(() => ({ head: "head1" as string | null, calls: 0 }));
+const files = vi.hoisted(() => ({ head: "head1" as string | null, calls: 0, hasMore: false }));
 vi.mock("@/lib/api/pr-diff", () => ({
   fetchPRFiles: vi.fn(async () => {
     files.calls += 1;
-    return { files: FILES, has_more: false, head_sha: files.head };
+    return { files: FILES, has_more: files.hasMore, head_sha: files.head };
   }),
   fetchPRComments: vi.fn(async () => ({ inline: THREADS })),
   groupCommentsIntoThreads: (inline: unknown[]) => inline,
@@ -71,6 +71,7 @@ beforeEach(() => {
   window.localStorage.clear();
   files.head = "head1";
   files.calls = 0;
+  files.hasMore = false;
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
@@ -183,12 +184,70 @@ describe("PrDiffView review mode", () => {
     expect(keys.at(-1)).toBe("head1");
   });
 
-  it("reads the file list again once when the PR moved past the loaded diff", async () => {
-    await render(review({ expectedHeadSha: "head2" }));
-    expect(files.calls).toBe(2);
-    // GitHub still serving the old head does not loop.
-    await render(review({ expectedHeadSha: "head2" }));
-    expect(files.calls).toBe(2);
+  it("re-reads a lagging file list with back-off, then says the diff is behind", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+    try {
+      await render(review({ expectedHeadSha: "head2" }));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(files.calls).toBe(2);
+      expect(q('[data-testid="pr-diff-behind-head"]')).toBeNull();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3_000);
+      });
+      expect(files.calls).toBe(3);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000);
+      });
+      expect(files.calls).toBe(4);
+      expect(q('[data-testid="pr-diff-behind-head"]')?.textContent).toContain("head2");
+      // It gives up: no further reads.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      expect(files.calls).toBe(4);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops re-reading once GitHub serves the known head", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+    try {
+      await render(review({ expectedHeadSha: "head2" }));
+      // The immediate re-read still got the old head; GitHub then catches up.
+      expect(files.calls).toBe(2);
+      files.head = "head2";
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3_000);
+      });
+      expect(files.calls).toBe(3);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      expect(files.calls).toBe(3);
+      expect(q('[data-testid="pr-diff-behind-head"]')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("lists findings on files the diff does not show, naming the page cap", async () => {
+    files.hasMore = true;
+    await render(
+      review({
+        findings: [
+          { id: "f1", path: "a/one.py", side: "RIGHT", line: 1, severity: "P2" },
+          { id: "gone", path: "renamed/old.py", side: "RIGHT", line: 3, severity: "P1" },
+        ],
+      })
+    );
+    const missing = q('[data-testid="pr-diff-missing-findings"]')!;
+    expect(missing.textContent).toContain("1 finding is on a file this diff does not show");
+    expect(missing.textContent).toContain("first page of files");
+    expect(missing.textContent).toContain("gone");
+    expect(q('[data-testid="file-a/one.py"]')?.dataset.findings).toBe("f1");
   });
 
   it("observes file nodes that mount after a filter is cleared", async () => {

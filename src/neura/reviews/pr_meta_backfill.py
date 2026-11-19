@@ -95,10 +95,13 @@ class PrMetaBackfill:
                 if full_name.lower() != repo:
                     log.warning("reviews.pr_backfill_repo_mismatch", repo=repo, got=full_name)
                     return
+                # A webhook may have written a newer snapshot while this fetch
+                # was queued: never replace it with this older response.
                 await self._upsert(
                     project_id=None,
                     repo_full_name=full_name,
                     pr_number=pr_number,
+                    only_if_newer=True,
                     **_map_pr_fields(dict(pr)),
                 )
                 log.info("reviews.pr_backfilled", repo=repo, pr=pr_number)

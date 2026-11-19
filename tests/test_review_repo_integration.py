@@ -665,6 +665,48 @@ async def test_inbox_pages_past_the_end_still_count(repo, repo_name, db) -> None
     assert rows == [] and total == 2
 
 
+async def test_backfill_upsert_keeps_a_newer_snapshot(repo, repo_name, db) -> None:
+    from neura.db.repositories.github_pr_repo import GitHubPRRepository
+
+    prs = GitHubPRRepository(db)
+    older, newer = datetime(2026, 11, 1, tzinfo=UTC), datetime(2026, 11, 2, tzinfo=UTC)
+    try:
+        await prs.upsert(
+            project_id=None,
+            repo_full_name=repo_name,
+            pr_number=195,
+            title="webhook title",
+            head_sha="b" * 40,
+            updated_at_remote=newer,
+        )
+        # A delayed backfill of an older GitHub response leaves the row alone.
+        await prs.upsert(
+            project_id=None,
+            repo_full_name=repo_name,
+            pr_number=195,
+            only_if_newer=True,
+            title="stale title",
+            head_sha="a" * 40,
+            updated_at_remote=older,
+        )
+        meta = await repo.get_pr_meta(repo=repo_name, pr_number=195)
+        assert meta is not None and (meta["title"], meta["head_sha"]) == ("webhook title", "b" * 40)
+        # A response at least as new as the row does replace it.
+        await prs.upsert(
+            project_id=None,
+            repo_full_name=repo_name,
+            pr_number=195,
+            only_if_newer=True,
+            title="fresh title",
+            head_sha="c" * 40,
+            updated_at_remote=newer,
+        )
+        meta = await repo.get_pr_meta(repo=repo_name, pr_number=195)
+        assert meta is not None and (meta["title"], meta["head_sha"]) == ("fresh title", "c" * 40)
+    finally:
+        await _cleanup_ui_rows(db, repo_name)
+
+
 async def test_finding_replies_include_thread_commands(repo, repo_name, db) -> None:
     try:
         await _ingest(repo, review_doc(repo=repo_name))

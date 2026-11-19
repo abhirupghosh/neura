@@ -989,6 +989,36 @@ class ReviewRepository(BaseRepository):
             )
         return True
 
+    async def mark_findings_seen(
+        self,
+        finding_ids: Sequence[str],
+        *,
+        head_sha: str,
+        tenant_id: str = DEFAULT_TENANT_ID,
+    ) -> int:
+        """Record that these findings' lines were verified unchanged at ``head_sha``.
+
+        A rebase that leaves a finding's code at the same lines does not move it
+        (:meth:`move_finding_anchor`), but its anchor now belongs to the new head.
+        Returns the number of rows advanced.
+        """
+        ids = [str(i) for i in finding_ids if i]
+        if not ids:
+            return 0
+        async with self._scoped(tenant_id) as conn:
+            rows = await self._fetch(
+                conn,
+                f"UPDATE {self.FINDINGS} SET last_seen_head_sha = %s, "
+                "updated_at = CURRENT_TIMESTAMP "
+                "WHERE tenant_id = %s AND id = ANY(%s::uuid[]) "
+                "AND last_seen_head_sha IS DISTINCT FROM %s RETURNING id",
+                head_sha,
+                tenant_id,
+                ids,
+                head_sha,
+            )
+        return len(rows)
+
     async def retire_unposted_findings(
         self,
         repo: str,

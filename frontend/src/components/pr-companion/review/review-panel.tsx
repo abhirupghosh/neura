@@ -9,14 +9,15 @@
  * Renders nothing when neura-review has never seen the PR.
  */
 
-import { useMemo, useRef } from "react";
+import { useMemo } from "react";
 import useSWR from "swr";
 import { Bot } from "lucide-react";
 
 import { fetchReviewPanel, type ReviewPanelResponse } from "@/lib/api/reviews";
 
 import { ReviewBadge } from "./review-badge";
-import { countOpen, formatUsage, jobTone, panelRefreshMs, shortSha } from "./review-format";
+import { countOpen, formatUsage, jobTone, shortSha } from "./review-format";
+import { usePanelRefresh } from "./use-panel-refresh";
 import { ReviewFindingCard } from "./review-finding-card";
 
 const SECTION_SHELL_CLASS = "rounded-lg border bg-card p-4 text-card-foreground";
@@ -29,11 +30,11 @@ interface ReviewPanelProps {
 
 export function ReviewPanel({ owner, repo, prNumber }: ReviewPanelProps) {
   const key = useMemo(() => ["review-panel", owner, repo, prNumber] as const, [owner, repo, prNumber]);
-  const backfillPolls = useRef(0);
+  const refresh = usePanelRefresh();
   const { data, error } = useSWR<ReviewPanelResponse>(
     key,
     () => fetchReviewPanel(owner, repo, prNumber),
-    { refreshInterval: (latest) => panelRefreshMs(latest, backfillPolls) }
+    refresh
   );
   if (error || !data) return null;
   return <ReviewPanelView data={data} />;
