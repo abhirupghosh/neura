@@ -77,10 +77,10 @@ async def users(db: DatabasePool) -> AsyncIterator[list[str]]:
         await conn.execute("DELETE FROM users WHERE id = ANY($1)", ids)
 
 
-def _tokens(expired: bool = False) -> user_auth.UserTokenSet:
+def _tokens(expired: bool = False, access: str = "ghu_live_first") -> user_auth.UserTokenSet:
     now = datetime.now(UTC)
     return user_auth.UserTokenSet(
-        access_token="ghu_live_first",
+        access_token=access,
         access_token_expires_at=now + (timedelta(minutes=-1) if expired else timedelta(hours=8)),
         refresh_token="ghr_live_first",
         refresh_token_expires_at=now + timedelta(days=180),
@@ -121,7 +121,12 @@ async def test_reconnect_mark_only_hits_the_rejected_ciphertext(db, users) -> No
     identity = _identity(users[0])
     await service.store(user_id=users[0], client_id=CLIENT_ID, identity=identity, tokens=_tokens())
     old = await service.credential(users[0])
-    await service.store(user_id=users[0], client_id=CLIENT_ID, identity=identity, tokens=_tokens())
+    await service.store(
+        user_id=users[0],
+        client_id=CLIENT_ID,
+        identity=identity,
+        tokens=_tokens(access="ghu_live_second"),
+    )
     assert (
         await repo.mark_reconnect_required(users[0], "token_rejected", ciphertext=old.ciphertext)
         is False
@@ -137,13 +142,64 @@ async def test_reconnect_mark_only_hits_the_rejected_ciphertext(db, users) -> No
     assert (await service.status(users[0])).state == "reconnect_required"
 
 
+async def test_connect_restarts_created_at_but_a_refresh_keeps_it(db, users) -> None:
+    from neura.github.crypto import encrypt_token
+
+    repo = UserGitHubTokenRepository(db)
+    service = GitHubUserTokenService(repo)
+    identity = _identity(users[0])
+    await service.store(user_id=users[0], client_id=CLIENT_ID, identity=identity, tokens=_tokens())
+    first = await repo.get(users[0])
+    await repo.update_tokens(
+        user_id=users[0],
+        access_token_encrypted=encrypt_token("ghu_live_rotated"),
+        access_token_expires_at=None,
+        refresh_token_encrypted=None,
+        refresh_token_expires_at=None,
+        refreshed_at=first["created_at"],
+    )
+    rotated = await repo.get(users[0])
+    assert rotated["created_at"] == first["created_at"]
+    await service.store(user_id=users[0], client_id=CLIENT_ID, identity=identity, tokens=_tokens())
+    reconnected = await repo.get(users[0])
+    assert reconnected["created_at"] > first["created_at"]
+
+
+async def test_guarded_upsert_keeps_a_newer_connection(db, users) -> None:
+    from datetime import timedelta
+
+    repo = UserGitHubTokenRepository(db)
+    service = GitHubUserTokenService(repo)
+    identity = _identity(users[0])
+    await service.store(user_id=users[0], client_id=CLIENT_ID, identity=identity, tokens=_tokens())
+    stored = await repo.get(users[0])
+    row = await repo.upsert(
+        user_id=users[0],
+        github_user_id=identity.id,
+        github_login=identity.login,
+        client_id=CLIENT_ID,
+        access_token_encrypted="older-flow",
+        access_token_expires_at=None,
+        refresh_token_encrypted=None,
+        refresh_token_expires_at=None,
+        replace_if_created_before=stored["created_at"] - timedelta(seconds=1),
+    )
+    assert row == {}
+    assert (await repo.get(users[0]))["access_token_encrypted"] == stored["access_token_encrypted"]
+
+
 async def test_delete_only_hits_the_read_ciphertext(db, users) -> None:
     repo = UserGitHubTokenRepository(db)
     service = GitHubUserTokenService(repo)
     identity = _identity(users[0])
     await service.store(user_id=users[0], client_id=CLIENT_ID, identity=identity, tokens=_tokens())
     old = await repo.get(users[0])
-    await service.store(user_id=users[0], client_id=CLIENT_ID, identity=identity, tokens=_tokens())
+    await service.store(
+        user_id=users[0],
+        client_id=CLIENT_ID,
+        identity=identity,
+        tokens=_tokens(access="ghu_live_second"),
+    )
     assert await repo.delete(users[0], ciphertext=old["access_token_encrypted"]) is False
     assert await repo.get(users[0]) is not None
     current = await repo.get(users[0])

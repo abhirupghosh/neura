@@ -110,7 +110,7 @@ describe("GitHubUserConnectionPanel", () => {
     await flush();
     const deletes = fetchSpy.mock.calls.filter(([, init]) => init?.method === "DELETE");
     expect(deletes).toHaveLength(1);
-    expect(container.textContent).toContain("revoked on GitHub");
+    expect(container.textContent).toContain("GitHub accepted the revoke request");
     expect(container.textContent).toContain("Not connected");
   });
 
@@ -194,6 +194,116 @@ describe("GitHubUserConnectionPanel", () => {
     await render();
     await flush();
     expect(container.textContent).toContain("Connected GitHub as octocat");
+    expect(window.location.hash).toBe("");
+    expect(button("Finish connecting")).toBeUndefined();
+  });
+
+  it("does not read an existing connection as this attempt's success", async () => {
+    // Another window already connected account A; this popup's attempt for B hits a 503.
+    connection = active;
+    const base = fetchSpy.getMockImplementation() as FetchImpl;
+    fetchSpy.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (String(url).endsWith("/connect/complete")) {
+        return json({ detail: { code: "unavailable", message: "Cannot finish connecting GitHub right now" } }, 503);
+      }
+      return base(url, init);
+    });
+    window.history.replaceState({}, "", "/settings#github_user_pending=handle-6");
+    await render();
+    await flush();
+    expect(container.textContent).toContain("Cannot finish connecting GitHub right now");
+    expect(window.location.hash).toBe("#github_user_pending=handle-6");
+    expect(button("Finish connecting")).toBeDefined();
+  });
+
+  it("shows a definite rejection even while another connection is active", async () => {
+    connection = active;
+    const base = fetchSpy.getMockImplementation() as FetchImpl;
+    fetchSpy.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (String(url).endsWith("/connect/complete")) {
+        return json({ detail: { code: "github_account_in_use", message: "This GitHub account is already connected to another Neura user." } }, 409);
+      }
+      return base(url, init);
+    });
+    window.history.replaceState({}, "", "/settings#github_user_pending=handle-7");
+    await render();
+    await flush();
+    expect(container.textContent).toContain("already connected to another Neura user");
+    expect(window.location.hash).toBe("");
+  });
+
+  it("accepts a lost response when a newer connection replaced the old one", async () => {
+    connection = active;
+    const base = fetchSpy.getMockImplementation() as FetchImpl;
+    fetchSpy.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (String(url).endsWith("/connect/complete")) {
+        connection = { ...active, github_login: "hubot", connected_at: "2026-11-19T09:00:00+00:00" };
+        return json({ detail: "Gateway timeout" }, 504);
+      }
+      return base(url, init);
+    });
+    window.history.replaceState({}, "", "/settings#github_user_pending=handle-8");
+    await render();
+    await flush();
+    expect(container.textContent).toContain("Connected GitHub as hubot");
+    expect(window.location.hash).toBe("");
+  });
+
+  it("does not count any connection as success when the earlier status read failed", async () => {
+    connection = active;
+    const base = fetchSpy.getMockImplementation() as FetchImpl;
+    let completed = false;
+    fetchSpy.mockImplementation(async (url: string, init?: RequestInit) => {
+      const method = init?.method ?? "GET";
+      // Every status read before the attempt fails; the re-read after it succeeds.
+      if (String(url).endsWith("/github-user/connection") && method === "GET" && !completed) {
+        return json({ detail: "boom" }, 500);
+      }
+      if (String(url).endsWith("/connect/complete")) {
+        completed = true;
+        return json({ detail: "Gateway timeout" }, 504);
+      }
+      return base(url, init);
+    });
+    window.history.replaceState({}, "", "/settings#github_user_pending=handle-9");
+    await render();
+    await flush();
+    expect(container.textContent).not.toContain("Connected GitHub as");
+    expect(window.location.hash).toBe("#github_user_pending=handle-9");
+  });
+
+  it("does not count an older connected_at as a new connection", async () => {
+    connection = active;
+    const base = fetchSpy.getMockImplementation() as FetchImpl;
+    fetchSpy.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (String(url).endsWith("/connect/complete")) {
+        connection = { ...active, connected_at: "2026-11-01T00:00:00+00:00" };
+        return json({ detail: "Gateway timeout" }, 504);
+      }
+      return base(url, init);
+    });
+    window.history.replaceState({}, "", "/settings#github_user_pending=handle-10");
+    await render();
+    await flush();
+    expect(container.textContent).not.toContain("Connected GitHub as");
+    expect(button("Finish connecting")).toBeDefined();
+  });
+
+  it("drops a parked retry handle when the user disconnects", async () => {
+    connection = active;
+    const base = fetchSpy.getMockImplementation() as FetchImpl;
+    fetchSpy.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (String(url).endsWith("/connect/complete")) {
+        return json({ detail: { code: "unavailable", message: "Cannot finish connecting GitHub right now" } }, 503);
+      }
+      return base(url, init);
+    });
+    window.history.replaceState({}, "", "/settings#github_user_pending=handle-11");
+    await render();
+    await flush();
+    expect(button("Finish connecting")).toBeDefined();
+    await act(async () => button("Disconnect")!.click());
+    await flush();
     expect(window.location.hash).toBe("");
     expect(button("Finish connecting")).toBeUndefined();
   });

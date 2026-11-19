@@ -273,6 +273,35 @@ async def fetch_identity(access_token: str) -> GitHubUserIdentity:
     return GitHubUserIdentity(id=raw_id, login=login)
 
 
+async def revoke_token(*, creds: AppOAuthCredentials, access_token: str) -> bool:
+    """Revoke one user access token, leaving the user's grant and other tokens alone.
+
+    ``DELETE /applications/{client_id}/token``. For tokens Neura refuses to keep (a
+    stale pending connection): revoking the whole grant would also kill a fresh
+    connection of the same GitHub account, in this or another Neura user.
+    Returns ``True`` on 204, ``False`` on any failure.
+    """
+    try:
+        async with httpx.AsyncClient(timeout=_HTTP_TIMEOUT) as client:
+            response = await client.request(
+                "DELETE",
+                f"{GITHUB_API_BASE}/applications/{creds.client_id}/token",
+                auth=(creds.client_id, creds.client_secret),
+                headers={
+                    "Accept": "application/vnd.github+json",
+                    "X-GitHub-Api-Version": "2022-11-28",
+                },
+                json={"access_token": access_token},
+            )
+    except httpx.HTTPError:
+        logger.warning("github_user_auth.token_revoke_unreachable")
+        return False
+    if response.status_code == 204:
+        return True
+    logger.warning("github_user_auth.token_revoke_failed", status=response.status_code)
+    return False
+
+
 async def revoke_grant(*, creds: AppOAuthCredentials, access_token: str) -> bool:
     """Delete the user's authorization of the App (revokes every token in the grant).
 

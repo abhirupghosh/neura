@@ -171,8 +171,28 @@ Errors carry `detail: {code, message, ...}`.
   App-installed repositories and the user's access. Neura stores no `repo` scope.
 - **Races:** merge passes `sha` to GitHub and pre-checks the head; approve and
   request-changes refuse a moved head when `expected_head_sha` is sent.
-- **Revocation:** disconnect deletes the grant on GitHub and the local row; an
-  admin purge deletes `user_github_tokens` rows.
+- **Revocation:** disconnect deletes the grant on GitHub (best effort) and the local
+  row, and wins over a connect that lands while it runs: once it answers, Neura
+  holds no token for the user. A row stored meanwhile is deleted too (for the same
+  GitHub account it is already dead, since GitHub's grant revoke kills every token
+  of that App and user; for another account its grant is revoked as well). It first
+  records a per-user cutoff in Redis (Redis `TIME`, never lowered; if that write
+  fails the disconnect answers 503 before revoking or deleting anything). A pending
+  connection whose flow started before the cutoff (`minted_at`, stamped at
+  `POST /connect` on the same clock) is refused at `/connect/complete`. That covers
+  one parked after a 5xx and auto-finished on a later reload, and one whose store
+  lands after a whole disconnect ran (the cutoff is read again after the store and
+  the row removed; if that re-read fails, the store is undone too and the
+  request answers 503 with the handle kept for a retry). Only the refused token is
+  revoked (`DELETE /applications/{client_id}/token`), never its grant, so a fresh
+  connection of the same GitHub account survives. A flow also never overwrites a
+  connection stored after it started. The whole grant is revoked only by a
+  user-initiated disconnect, and by an account switch (for the account being
+  replaced, after the new one is saved). An admin purge deletes
+  `user_github_tokens` rows.
+- **Connection marker:** every connect restarts `created_at` (shown as
+  `connected_at`); a token refresh keeps it. Settings uses it to tell a lost
+  response of this attempt from a connection made elsewhere.
 
 ## Owner setup
 

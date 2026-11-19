@@ -8,10 +8,11 @@ exercised the way Postgres would serialize it.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from cryptography.fernet import Fernet
@@ -61,13 +62,19 @@ class FakeTokenRepo:
     async def upsert(self, **kwargs: Any) -> dict:
         self.calls.append("upsert")
         now = datetime.now(UTC)
+        guard = kwargs.pop("replace_if_created_before", None)
         existing = self.rows.get(kwargs["user_id"])
+        if existing and guard is not None and existing["created_at"] > guard:
+            return {}
+        if existing and existing["created_at"] >= now:
+            now = existing["created_at"] + timedelta(microseconds=1)
         row = {
             **kwargs,
             "status": "active",
             "status_reason": None,
             "last_refreshed_at": None,
-            "created_at": existing["created_at"] if existing else now,
+            # Every connect restarts created_at (the connection marker), as in Postgres.
+            "created_at": now,
             "updated_at": now,
         }
         self.rows[kwargs["user_id"]] = row
@@ -122,6 +129,23 @@ class FakeRedis:
     def __init__(self) -> None:
         self.store: dict[str, str] = {}
         self.ttls: dict[str, int] = {}
+        self.now = 1000.0  # Redis TIME, settable by tests
+
+    async def time(self) -> float:
+        return self.now
+
+    async def mark_disconnect(self, key: str, ttl: int) -> float:
+        """Mirrors the Lua script: cutoff = max(Redis TIME, stored cutoff)."""
+        import json
+
+        at = self.now
+        raw = self.store.get(key)
+        if raw:
+            with contextlib.suppress(KeyError, TypeError, ValueError):
+                at = max(at, float(json.loads(raw)["at"]))
+        self.store[key] = json.dumps({"at": f"{at:.6f}"})
+        self.ttls[key] = ttl
+        return at
 
     async def setex(self, key: str, payload: dict[str, Any], *, ttl: int | None = None) -> None:
         import json

@@ -211,6 +211,11 @@ def github_user_oauth_pending(token: str) -> str:
     return _prefix(f"github:user:oauth:pending:{token}")
 
 
+def github_user_oauth_disconnected(user_id: str) -> str:
+    """When the user last disconnected GitHub: pending connections minted earlier are refused."""
+    return _prefix(f"github:user:oauth:disconnected:{user_id}")
+
+
 def codex_token_refresh_response(user_id: str) -> str:
     """Key for Codex token refresh response (BLPOP with 10s timeout)."""
     return _prefix(f"codex:refresh:resp:{user_id}")

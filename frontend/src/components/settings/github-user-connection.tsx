@@ -6,6 +6,8 @@ import {
   GITHUB_USER_MESSAGE_SOURCE,
   GitHubUserActionError,
   completeGitHubUserConnect,
+  getGitHubUserConnection,
+  type GitHubUserConnection,
   disconnectGitHubUser,
   isGitHubUserConnectedMessage,
   openGitHubConnectPopup,
@@ -39,6 +41,28 @@ function isRetryable(err: unknown): boolean {
   return err.status === 401 || err.status === 429 || err.status >= 500;
 }
 
+/** A 5xx or a dropped connection: the server may have saved before answering. */
+function isAmbiguous(err: unknown): boolean {
+  return !(err instanceof GitHubUserActionError) || err.status >= 500;
+}
+
+/**
+ * Whether `after` is a connection made since `before` was read. Every connect
+ * restarts `connected_at`, so an unchanged active connection (say, one another
+ * window made) proves nothing about this handle. `before` is `null` when it could
+ * not be read: then nothing proves the attempt landed.
+ */
+function isNewConnection(
+  before: GitHubUserConnection | null,
+  after: GitHubUserConnection | undefined,
+): boolean {
+  if (before === null || after?.state !== "active" || !after.connected_at) return false;
+  if (before.state !== "active" || !before.connected_at) return true;
+  const was = Date.parse(before.connected_at);
+  const now = Date.parse(after.connected_at);
+  return Number.isFinite(was) && Number.isFinite(now) && now > was;
+}
+
 function clearHash() {
   const url = new URL(window.location.href);
   url.hash = "";
@@ -63,6 +87,7 @@ export function GitHubUserConnectionPanel() {
       completingRef.current = true;
       setRetryToken(null);
       setBusy(true);
+      const before = await getGitHubUserConnection().catch(() => null);
       try {
         const connection = await completeGitHubUserConnect(token);
         const text = `Connected GitHub as ${connection.github_login ?? "your account"}`;
@@ -78,10 +103,11 @@ export function GitHubUserConnectionPanel() {
         }
       } catch (err) {
         // The server may have committed before the response was lost (a 504 or a
-        // dropped connection): trust the fresh status over the error.
+        // dropped connection). Only a connection newer than the one read before this
+        // attempt proves that; a definite 4xx answer is never second-guessed.
         const fresh = await mutate().catch(() => undefined);
-        if (fresh?.state === "active") {
-          setMessage(`Connected GitHub as ${fresh.github_login ?? "your account"}`);
+        if (isAmbiguous(err) && isNewConnection(before, fresh)) {
+          setMessage(`Connected GitHub as ${fresh?.github_login ?? "your account"}`);
           clearHash();
           return;
         }
@@ -139,9 +165,13 @@ export function GitHubUserConnectionPanel() {
     setBusy(true);
     try {
       const result = await disconnectGitHubUser();
+      // A parked connection from an earlier failed attempt must not finish after this
+      // (the server refuses it too): drop the retry handle and the URL fragment.
+      setRetryToken(null);
+      clearHash();
       setMessage(
         result.revoked_on_github
-          ? "Disconnected. Neura's access was revoked on GitHub."
+          ? "Disconnected. Neura deleted its copy and GitHub accepted the revoke request."
           : "Disconnected. Neura deleted its copy; you can also revoke the app in your GitHub settings.",
       );
       await mutate();
