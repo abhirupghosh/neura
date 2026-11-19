@@ -483,17 +483,26 @@ def finding_replies(
     """A finding's conversation: stored webhook rows plus the bot's event copies.
 
     A comment edited or deleted on GitHub is shown as its stored row says (or not
-    at all): the event copy of that comment, written when it was posted, is dropped.
+    at all): the event copy of that comment, written when it was posted, is
+    dropped. A ``change_only`` row (past the reply cap) is not shown itself: it
+    only hides the event copy of a deleted comment or puts the edited text on it.
     """
-    changed = {
-        int(r["github_comment_id"])
+    changed: dict[int, dict[str, Any]] = {
+        int(r["github_comment_id"]): r
         for r in rows
         if r.get("github_comment_id") is not None
         and (r.get("comment_deleted") or r.get("comment_edited"))
     }
+    bots: list[PanelReply] = []
+    for b in bot_replies(finding_events):
+        row = changed.get(b.github_comment_id) if b.github_comment_id is not None else None
+        if row is None:
+            bots.append(b)
+        elif row.get("change_only") and not row.get("comment_deleted"):
+            bots.append(b.model_copy(update={"body": str(row.get("body") or "")}))
     return merge_replies(
-        [panel_reply(r) for r in rows if not r.get("comment_deleted")],
-        [b for b in bot_replies(finding_events) if b.github_comment_id not in changed],
+        [panel_reply(r) for r in rows if not r.get("comment_deleted") and not r.get("change_only")],
+        bots,
     )
 
 

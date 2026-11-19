@@ -718,6 +718,9 @@ class ReviewJobsRepository(BaseRepository):
     ) -> tuple[dict[str, Any] | None, bool]:
         """Insert one inbox row; a redelivery (same delivery id and kind) returns created False."""
         async with self._scoped(tenant_id) as conn:
+            if event.github_comment_id is not None:
+                # Ordered with that comment's edits and deletions (see _lock_comment).
+                await _lock_comment(conn, tenant_id, event.repo, event.github_comment_id)
             row = await conn.fetchrow(
                 "INSERT INTO review_inbox (tenant_id, delivery_id, kind, repo, pr_number, "
                 "head_sha, finding_id, github_comment_id, github_thread_id, in_reply_to_id, "
@@ -808,6 +811,7 @@ class ReviewJobsRepository(BaseRepository):
         loses its body, so conversations stop showing it.
         """
         async with self._scoped(tenant_id) as conn:
+            await _lock_comment(conn, tenant_id, repo, comment_id)
             exists, changed = await _apply_comment_change(
                 conn, tenant_id, repo, comment_id, body, updated_at
             )
@@ -1087,6 +1091,20 @@ _PENDING_CHANGE = "pending_comment_change"
 _STORED_UPDATED_AT = (
     "COALESCE(payload->>'comment_updated_at', payload->'comment'->>'updated_at')::timestamptz"
 )
+
+
+async def _lock_comment(conn: Any, tenant_id: str, repo: str, comment_id: int) -> None:
+    """Serialize a comment's created event with its edits and deletions.
+
+    Without it, a created event and an edit delivered together each miss the
+    other's uncommitted row: the edit stores a pending change, the insert finds
+    none, and the change is never applied. Under this lock, whichever commits
+    second sees the first (read committed) and applies or stores accordingly.
+    """
+    await conn.execute(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+        f"review_inbox_comment:{tenant_id}:{repo.lower()}:{comment_id}",
+    )
 
 
 async def _apply_comment_change(

@@ -768,6 +768,8 @@ async def test_finding_replies_keep_bot_comments_and_the_newest_past_the_cap(
                 # The finding's own posted comment: the finding, not a reply.
                 ("comment", 4242, None, "the finding", True, "{}"),
                 ("comment", 5, 4242, None, True, '{"comment_deleted": true}'),
+                # A person's edited reply past the cap: no event copy to correct, not read.
+                ("thread_reply", 7, 4242, "a person's edit", False, '{"comment_edited": true}'),
                 ("thread_reply", 6, 4242, "newest", False, "{}"),
             ]
             for n, (kind, cid, answers, body, is_bot, payload) in enumerate(rows):
@@ -793,11 +795,18 @@ async def test_finding_replies_keep_bot_comments_and_the_newest_past_the_cap(
             ("oldest", False),
             ("Fixed in abc1234.", False),
             (None, True),
+            ("a person's edit", False),
             ("newest", False),
         ]
-        monkeypatch.setattr(review_repo_module, "MAX_FINDING_REPLIES", 2)
+        assert not any(r["change_only"] for r in replies)
+        monkeypatch.setattr(review_repo_module, "MAX_FINDING_REPLIES", 1)
         replies = await repo.list_finding_replies(repo=repo_name, pr_number=195)
-        assert [r["body"] for r in replies] == [None, "newest"]
+        # Past the cap only the newest shows; the deletion still comes back, to hide
+        # the bot's event copy of that comment.
+        assert [(r["body"], r["change_only"]) for r in replies] == [
+            (None, True),
+            ("newest", False),
+        ]
     finally:
         await _cleanup_ui_rows(db, repo_name)
 
