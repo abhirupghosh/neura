@@ -58,16 +58,30 @@ def test_ci_adds_secrets_only_to_dependency_installs_without_passing_token_args(
     original = (ROOT / "Dockerfile").read_text()
     rendered = (tmp_path / "Dockerfile.ci").read_text()
     assert "--mount=type=secret" not in original
-    assert rendered.count("--mount=type=secret,id=GH_TOKEN") == 2
-    assert rendered.count("--mount=type=secret,id=NEURA_REVIEW_REPO_TOKEN") == 2
+    # Both dependency installs and the review packer input fetch read private repositories.
+    assert rendered.count("--mount=type=secret,id=GH_TOKEN") == 3
+    assert rendered.count("--mount=type=secret,id=NEURA_REVIEW_REPO_TOKEN") == 3
     mounts = "--mount=type=secret,id=GH_TOKEN --mount=type=secret,id=NEURA_REVIEW_REPO_TOKEN "
+    assert f"RUN {mounts}neura-fetch-review-inputs /app/review-inputs" in rendered
     assert rendered.replace(mounts, "") == original
     assert rendered.split("# ---- runtime:")[1] == original.split("# ---- runtime:")[1]
 
 
 @pytest.mark.parametrize(
     "change",
-    ["missing", "extra", "flags", "lowercase", "spaces", "indent", "stage", "heredoc", "json"],
+    [
+        "missing",
+        "extra",
+        "flags",
+        "lowercase",
+        "spaces",
+        "indent",
+        "stage",
+        "heredoc",
+        "json",
+        "fetch_missing",
+        "fetch_extra",
+    ],
 )
 def test_ci_refuses_unrecognized_dependency_installs(tmp_path, change):
     source = (ROOT / "Dockerfile").read_text()
@@ -86,6 +100,10 @@ def test_ci_refuses_unrecognized_dependency_installs(tmp_path, change):
         }[change]
     elif change == "stage":
         source = source.replace(command, "RUN true") + "\n" + command + "\n"
+    elif change == "fetch_missing":
+        source = source.replace("RUN neura-fetch-review-inputs /app/review-inputs", "RUN true")
+    elif change == "fetch_extra":
+        source += "\nRUN neura-fetch-review-inputs /tmp/again\n"
     elif change == "heredoc":
         source += "\nRUN <<EOF\nuv sync\nEOF\n"
     else:

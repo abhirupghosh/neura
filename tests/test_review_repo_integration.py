@@ -126,6 +126,28 @@ async def test_first_ingest_creates_run_findings_and_events(repo, repo_name) -> 
     ]
 
 
+async def test_pack_inputs_round_trip_and_default_to_null(repo, repo_name) -> None:
+    pack_inputs = {
+        "inputs": {
+            "kb": {
+                "state": "used",
+                "path": "/app/review-inputs/codebase-knowledge",
+                "reason": None,
+                "commit": "a" * 40,
+            },
+            "bugs": {"state": "disabled", "path": None, "reason": "disabled by --no-corpus"},
+        },
+        "pins": {"codebase-knowledge": "a" * 40, "review-corpus": "b" * 40},
+    }
+    first = await _ingest(repo, review_doc(repo=repo_name))
+    second = await _ingest(repo, review_doc(repo=repo_name), attempt=2)
+    assert "pack_inputs" not in first.run  # the shared projections never name the column
+    assert await repo.set_pack_inputs(first.run["id"], pack_inputs) is True
+    assert await repo.get_pack_inputs(first.run["id"]) == pack_inputs
+    assert await repo.get_pack_inputs(second.run["id"]) is None
+    assert await repo.set_pack_inputs(str(uuid.uuid4()), pack_inputs) is False
+
+
 async def test_replay_is_a_no_op_and_a_changed_document_conflicts(repo, repo_name) -> None:
     doc = review_doc(repo=repo_name)
     first = await _ingest(repo, doc)

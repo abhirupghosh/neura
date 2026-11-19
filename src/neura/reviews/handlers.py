@@ -13,6 +13,7 @@ worker uses :class:`NullPoster`, which posts nothing and logs what it would do.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import importlib
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field, replace
@@ -36,7 +37,13 @@ from neura.reviews.limits import (
     scaled_for_runs,
 )
 from neura.reviews.reaction_status import review_reactions
-from neura.reviews.runner_bridge import RunnerBridge, sandbox_labels, usage_dict
+from neura.reviews.runner_bridge import (
+    PackFailedError,
+    PackInputsMissingError,
+    RunnerBridge,
+    sandbox_labels,
+    usage_dict,
+)
 
 log = structlog.get_logger(__name__)
 
@@ -129,7 +136,28 @@ def build_poster(**deps: Any) -> Any:
 # --------------------------------------------------------------------- review
 
 
-async def _ingest(ctx: JobContext, document: dict[str, Any], trigger: str | None) -> str | None:
+async def _record_pack_inputs(
+    ctx: JobContext, run_id: str, pack_inputs: Mapping[str, Any] | None
+) -> None:
+    """Store what the pack used; best effort, after the run is safely ingested.
+
+    The worker does not run Alembic, so it may start before neura-api has applied
+    migration 099. Writing ``pack_inputs`` separately keeps ingest working in that
+    window; the value is only lost for runs ingested before the column exists.
+    """
+    if pack_inputs is None:
+        return
+    try:
+        await ctx.review_repo.set_pack_inputs(run_id, pack_inputs, tenant_id=ctx.tenant_id)
+    except Exception:
+        log.warning("reviews.pack_inputs_record_failed", run_id=run_id, exc_info=True)
+
+
+async def _ingest(
+    ctx: JobContext,
+    document: dict[str, Any],
+    trigger: str | None,
+) -> str | None:
     """Record ``review.json``; a new attempt number on a conflicting key. Returns the run id."""
     from neura.db.repositories.review_repo import ReviewRunConflictError
     from neura.reviews.ingest import prepare_ingest
@@ -305,28 +333,40 @@ async def _execute_review(
         if resume_session is None:
             session_brief = await _rollover_brief(ctx)
 
-    prepared = await ctx.runner.prepare_review(
-        job_id=job["id"],
-        repo=job["repo"],
-        pr_number=job["pr_number"],
-        base_sha=base_sha,
-        head_sha=job["head_sha"],
-        installation_id=ctx.installation_id,
-        mode=mode,
-        time_s=caps.time_s,
-        tokens=caps.tokens_in + caps.tokens_out,
-        **(
-            {"resume_session": resume_session, "resume_archive": resume_archive}
-            if resume_session
-            else {}
-        ),
-        **({"session_brief": session_brief} if session_brief else {}),
-        **({"policy": policy} if policy is not None else {}),
-        **({"reviewer_pin": plan.pin} if plan.pin is not None else {}),
-        **({"since_sha": held[-1]["head_sha"]} if held else {}),
-        **({"extra_refs": extra_refs} if extra_refs else {}),
-        **({"scope": scope} if scope is not None else {}),
-    )
+    try:
+        prepared = await ctx.runner.prepare_review(
+            job_id=job["id"],
+            repo=job["repo"],
+            pr_number=job["pr_number"],
+            base_sha=base_sha,
+            head_sha=job["head_sha"],
+            installation_id=ctx.installation_id,
+            mode=mode,
+            time_s=caps.time_s,
+            tokens=caps.tokens_in + caps.tokens_out,
+            **(
+                {"resume_session": resume_session, "resume_archive": resume_archive}
+                if resume_session
+                else {}
+            ),
+            **({"session_brief": session_brief} if session_brief else {}),
+            **({"policy": policy} if policy is not None else {}),
+            **({"reviewer_pin": plan.pin} if plan.pin is not None else {}),
+            **({"since_sha": held[-1]["head_sha"]} if held else {}),
+            **({"extra_refs": extra_refs} if extra_refs else {}),
+            **({"scope": scope} if scope is not None else {}),
+        )
+    except (PackInputsMissingError, PackFailedError) as exc:
+        # A review without its knowledge inputs is a different review; fail it visibly
+        # (run status_reason, job error, a neutral check) rather than post one built
+        # without them. Other packer failures surface the packer's error line the same way.
+        reason = "pack_inputs_missing" if isinstance(exc, PackInputsMissingError) else "pack_failed"
+        log.error(f"reviews.{reason}", job_id=job["id"], error=str(exc))
+        await _fail_run(ctx, "failed", reason)
+        if run is not None and ctx.posting and ctx.settings.check_enabled:
+            with contextlib.suppress(Exception):
+                await ctx.poster.set_check(run["id"], "completed", "neutral")
+        return JobResult("failed", reason, result={"detail": str(exc)[:500]})
     try:
         decision = getattr(prepared, "scope", None)
         if decision is not None:
@@ -411,6 +451,7 @@ async def _run_and_publish(
     if new_run_id is None:
         await _fail_run(ctx, "failed", "ingest_failed")
         return JobResult("failed", "ingest_failed", usage=usage, result=extra or None)
+    await _record_pack_inputs(ctx, new_run_id, getattr(prepared, "pack_inputs", None))
     context_tokens = primary_context_tokens(sandbox)
     if context_tokens is None:
         context_tokens = usage.get("tokens_in")

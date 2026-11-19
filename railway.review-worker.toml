@@ -5,6 +5,16 @@
 # GITHUB_WEBHOOK_SECRET from neura-api, plus the private build credentials.
 # App signing credentials stay in Neura's encrypted database.
 #
+# The image bakes the review packer's inputs (scripts/fetch-review-inputs.sh) in
+# the shared builder stage, so this applies to every service built from the
+# Dockerfile (neura-api, neura-worker and this one): when NEURA_REVIEW_REPO_TOKEN
+# is set it alone must also read codebase-knowledge and review-corpus (GH_TOKEN is
+# used only when it is unset), or the build fails. A review whose inputs are
+# missing fails with status_reason pack_inputs_missing and a neutral check
+# instead of posting. This worker does not run Alembic: pack_inputs (migration
+# 099) is recorded best effort, so a worker that starts before neura-api migrates
+# still reviews.
+#
 # Session continuity requires a persistent volume. Mount it at the existing
 # entrypoint-managed /var/lib/neura/gitnexus path and set REVIEW_SESSION_DIR
 # to /var/lib/neura/gitnexus/review-sessions. The entrypoint fixes ownership

@@ -453,18 +453,25 @@ async def handle(ctx: Any) -> Any:  # ctx: neura.reviews.handlers.JobContext
     # the ensemble's codex session instead of rolling over to today's authorship choice.
     pin = await reply_pin(ctx)
 
-    prepared = await ctx.runner.prepare_review(
-        job_id=str(job["id"]),
-        repo=repo,
-        pr_number=pr,
-        base_sha=base_sha,
-        head_sha=head,
-        installation_id=ctx.installation_id,
-        mode="incremental",
-        time_s=time_s,
-        tokens=tokens,
-        **({"reviewer_pin": pin} if pin is not None else {}),
-    )
+    from neura.reviews.runner_bridge import PackFailedError, PackInputsMissingError
+
+    try:
+        prepared = await ctx.runner.prepare_review(
+            job_id=str(job["id"]),
+            repo=repo,
+            pr_number=pr,
+            base_sha=base_sha,
+            head_sha=head,
+            installation_id=ctx.installation_id,
+            mode="incremental",
+            time_s=time_s,
+            tokens=tokens,
+            **({"reviewer_pin": pin} if pin is not None else {}),
+        )
+    except (PackInputsMissingError, PackFailedError) as exc:
+        reason = "pack_inputs_missing" if isinstance(exc, PackInputsMissingError) else "pack_failed"
+        log.error(f"reviews.{reason}", job_id=str(job["id"]), error=str(exc))
+        return _job_result("failed", reason, result={"detail": str(exc)[:500]})
     try:
         turn, resuming = _build_turn(
             ctx,

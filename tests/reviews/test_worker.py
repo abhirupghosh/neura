@@ -35,6 +35,14 @@ class _Poster:
 class _ReviewRepo:
     def __init__(self) -> None:
         self.ingested: list[Any] = []
+        self.pack_inputs: dict[str, Any] = {}
+        self.pack_inputs_error: Exception | None = None
+
+    async def set_pack_inputs(self, run_id, pack_inputs, *, tenant_id):
+        if self.pack_inputs_error is not None:
+            raise self.pack_inputs_error
+        self.pack_inputs[run_id] = pack_inputs
+        return True
 
     async def list_findings(self, *, repo, pr_number, tenant_id):
         return []
@@ -306,6 +314,74 @@ async def test_runner_crash_fails_job_and_run() -> None:
     result = await worker.poll_once()
     assert (result.status, result.reason) == ("failed", "error")
     assert jobs.runs["run-1"]["status"] == "failed" and runner.cleaned == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error", "reason"),
+    [
+        ("PackInputsMissingError", "pack_inputs_missing"),
+        ("PackFailedError", "pack_failed"),
+    ],
+)
+async def test_a_failed_pack_fails_the_run_visibly_and_reviews_nothing(
+    monkeypatch, error, reason
+) -> None:
+    from neura.reviews import runner_bridge
+
+    monkeypatch.delenv("REVIEW_POSTING", raising=False)
+    worker, jobs, poster, reviews, runner, _ = await _setup()
+    detail = "error: required pack input not used: kb is absent at /app/review-inputs/x"
+
+    async def prepare_review(**kw):
+        raise getattr(runner_bridge, error)(detail)
+
+    runner.prepare_review = prepare_review
+    result = await worker.poll_once()
+    assert (result.status, result.reason) == ("failed", reason)
+    run = jobs.runs["run-1"]
+    assert (run["status"], run["status_reason"]) == ("failed", reason)
+    assert jobs.jobs[0]["error"] == {"reason": reason, "detail": detail}
+    assert runner.labels == [] and reviews.ingested == []
+    assert not any(call[0] == "publish_review" for call in poster.calls)
+    # The check started before the prepare is completed, not left in progress.
+    assert poster.calls[-1] == ("set_check", ("run-1", "completed"))
+
+
+@pytest.mark.asyncio
+async def test_the_ingested_run_records_the_pack_inputs() -> None:
+    worker, _, _, reviews, runner, _ = await _setup()
+    pack_inputs = {"inputs": {"kb": {"state": "used"}}, "pins": {"codebase-knowledge": "c" * 40}}
+    real = runner.prepare_review
+
+    async def prepare_review(**kw):
+        prepared = await real(**kw)
+        prepared.pack_inputs = pack_inputs
+        return prepared
+
+    runner.prepare_review = prepare_review
+    result = await worker.poll_once()
+    assert result.status == "succeeded", result
+    assert reviews.pack_inputs == {"ingested-1": pack_inputs}
+
+
+@pytest.mark.asyncio
+async def test_a_schema_without_pack_inputs_still_ingests_and_posts(monkeypatch) -> None:
+    """The worker runs no Alembic: before migration 099 the record fails, the review does not."""
+    monkeypatch.delenv("REVIEW_POSTING", raising=False)
+    worker, _, poster, reviews, runner, _ = await _setup()
+    reviews.pack_inputs_error = RuntimeError('column "pack_inputs" does not exist')
+    real = runner.prepare_review
+
+    async def prepare_review(**kw):
+        prepared = await real(**kw)
+        prepared.pack_inputs = {"inputs": {}, "pins": None}
+        return prepared
+
+    runner.prepare_review = prepare_review
+    result = await worker.poll_once()
+    assert result.status == "succeeded", result
+    assert ("publish_review", "ingested-1") in poster.calls
 
 
 @pytest.mark.asyncio

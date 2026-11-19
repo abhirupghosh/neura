@@ -14,7 +14,10 @@ done
 [ "$protocol" = https ] && [ "$host" = github.com ] || exit 0
 path=${path%/}
 case "$path" in
+    # The reviewer package and the review packer's inputs (scripts/fetch-review-inputs.sh).
     abhirupghosh/neura-review|abhirupghosh/neura-review.git) kind=reviewer ;;
+    abhirupghosh/codebase-knowledge|abhirupghosh/codebase-knowledge.git) kind=reviewer ;;
+    abhirupghosh/review-corpus|abhirupghosh/review-corpus.git) kind=reviewer ;;
     abhirupghosh/neura-harness|abhirupghosh/neura-harness.git) kind=harness ;;
     *) exit 0 ;;
 esac
@@ -30,7 +33,7 @@ if [ "$kind" = reviewer ]; then
     if [ -s "$secret_dir/NEURA_REVIEW_REPO_TOKEN" ]; then
         reviewer=$(cat "$secret_dir/NEURA_REVIEW_REPO_TOKEN")
     fi
-    # Preserve builds whose existing GH_TOKEN can read both private repositories.
+    # Without a reviewer token, fall back to GH_TOKEN (older builds whose GH_TOKEN reads these).
     token=${reviewer:-$token}
 fi
 [ -n "$token" ] || exit 0

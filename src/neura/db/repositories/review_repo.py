@@ -71,6 +71,7 @@ from neura.db.models.review import (
     NewReviewRun,
     QueuedReviewRun,
 )
+from neura.db.pg_text import sanitize_pg_text
 from neura.db.repositories.base import BaseRepository
 from neura.db.tenant_context import DEFAULT_TENANT_ID, tenant_scope
 from neura.reviews.matching import canonical_fingerprints
@@ -1276,6 +1277,40 @@ class ReviewRepository(BaseRepository):
                 pr_number,
             )
         return rows[0] if rows else None
+
+    # ``pack_inputs`` (migration 099) is written and read only through the two methods
+    # below, never in the shared run projections: the review worker does not run Alembic,
+    # so ingest and run reads must keep working before neura-api applies 099.
+
+    async def set_pack_inputs(
+        self, run_id: str, pack_inputs: Mapping[str, Any], *, tenant_id: str = DEFAULT_TENANT_ID
+    ) -> bool:
+        """Record what the run's context pack used (the manifest ``inputs`` and image pins)."""
+        value = _encode_json(sanitize_pg_text(dict(pack_inputs)))
+        async with self._scoped(tenant_id) as conn:
+            rows = await self._fetch(
+                conn,
+                f"UPDATE {self.RUNS} SET pack_inputs = %s::jsonb "
+                "WHERE tenant_id = %s AND id = %s::uuid RETURNING id",
+                value,
+                tenant_id,
+                run_id,
+            )
+        return bool(rows)
+
+    async def get_pack_inputs(
+        self, run_id: str, *, tenant_id: str = DEFAULT_TENANT_ID
+    ) -> dict[str, Any] | None:
+        async with self._scoped(tenant_id) as conn:
+            rows = await self._fetch(
+                conn,
+                f"SELECT pack_inputs FROM {self.RUNS} WHERE tenant_id = %s AND id = %s::uuid",
+                tenant_id,
+                run_id,
+            )
+        if not rows:
+            return None
+        return _decode(rows[0], ("pack_inputs",))["pack_inputs"]
 
     async def get_review_doc(
         self, run_id: str, *, tenant_id: str = DEFAULT_TENANT_ID

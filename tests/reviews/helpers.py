@@ -54,3 +54,52 @@ def finding(index: int = 0, **anchor: Any) -> dict[str, Any]:
     out = copy.deepcopy(golden_review()["findings"][index])
     out["anchor"].update(anchor)
     return out
+
+
+TEST_TAXONOMY = {
+    "version": 1,
+    "families": [{"id": "correctness", "name": "Correctness"}],
+    "classes": [
+        {
+            "id": "logic-error",
+            "family": "correctness",
+            "name": "Logic error",
+            "definition": "The code computes the wrong thing.",
+            "reviewer_check": "Does every branch compute what its caller expects?",
+        }
+    ],
+}
+
+
+def make_review_inputs(root: Path, codebases: tuple[str, ...] = ("widget",)) -> str:
+    """The image's ``/app/review-inputs`` layout, small: a KB git checkout and a taxonomy.
+
+    Returns the KB commit, which the pack manifest should record as ``kb.commit``.
+    """
+    import subprocess
+
+    kb = root / "codebase-knowledge"
+    for name in codebases:
+        docs = kb / name / "docs"
+        docs.mkdir(parents=True)
+        (kb / name / "_meta.json").write_text('{"docsVersion": "1"}\n')
+        (docs / "app.md").write_text(
+            f"# {name}\n\n## The f function\n\nIt returns its argument.\n\nReferences: `app.py`\n"
+        )
+
+    def git(*args: str) -> str:
+        return subprocess.run(
+            ["git", "-C", str(kb), *args], check=True, capture_output=True, text=True
+        ).stdout.strip()
+
+    git("init", "-q", "-b", "main")
+    git("-c", "user.email=t@example.com", "-c", "user.name=t", "add", "-A")
+    git("-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "-m", "kb")
+    commit = git("rev-parse", "HEAD")
+    taxonomy = root / "review-corpus" / "taxonomy" / "taxonomy.json"
+    taxonomy.parent.mkdir(parents=True)
+    taxonomy.write_text(json.dumps(TEST_TAXONOMY))
+    (root / "pins.json").write_text(
+        json.dumps({"codebase-knowledge": commit, "review-corpus": "d" * 40}) + "\n"
+    )
+    return commit

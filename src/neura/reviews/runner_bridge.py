@@ -17,6 +17,16 @@ installs it. Everything blocking runs in a worker thread.
 * :meth:`RunnerBridge.run_review` runs it in a fresh Daytona sandbox labelled
   ``neura-review=1 repo=<slug> pr=<n> job=<job_id>``; the sandbox is deleted
   by ``DaytonaExecutor.close`` in a ``finally``.
+* Pack inputs: the image bakes codebase-knowledge and the review-corpus
+  taxonomy at pinned commits (``scripts/fetch-review-inputs.sh``, under
+  ``$NEURA_REVIEW_INPUTS``). Every pack gets explicit paths for them and
+  ``--require``s them, so a missing input fails the prepare with
+  :class:`PackInputsMissingError` instead of silently packing without it. Corpus
+  history and the themes report are packed off (``--no-corpus --no-themes``):
+  the packer limits them to the date split's dev units, which hold golden-v1
+  val gold bugs, and the bugs file is not committed to review-corpus. The
+  manifest's ``inputs`` block and the image pins ride on
+  :attr:`PreparedReview.pack_inputs` into ``review_runs.pack_inputs``.
 * :meth:`run_turn` / :meth:`run_recheck` call ``neura_review.agent.turn.run``
   (WP-C) and ``neura_review.recheck`` (WP-D); until those exist they raise
   ``NotImplementedError``.
@@ -25,6 +35,7 @@ installs it. Everything blocking runs in a worker thread.
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import shutil
 import stat
@@ -53,6 +64,90 @@ POLICY_PACKER_TIMEOUT_S = 1800
 """A policy pack is six packs (main plus five passes), each with the fix log's git walk."""
 
 SANDBOX_LABEL = "neura-review"
+
+REVIEW_INPUTS_ENV = "NEURA_REVIEW_INPUTS"
+DEFAULT_REVIEW_INPUTS = Path("/app/review-inputs")
+"""Where the image bakes the packer's inputs (Dockerfile, ``scripts/fetch-review-inputs.sh``)."""
+KB_DIR = "codebase-knowledge"
+TAXONOMY_REL = Path("review-corpus/taxonomy/taxonomy.json")
+PINS_FILE = "pins.json"
+PACK_MANIFEST = "context-pack.manifest.json"
+REQUIRED_INPUT_ERROR = "required pack input not used"
+_STDERR_TAIL = 2000
+
+
+class PackInputsMissingError(RuntimeError):
+    """A pack input the live review requires is missing; the review must not run without it."""
+
+
+class PackFailedError(RuntimeError):
+    """The packer exited nonzero for another reason; carries its last error line."""
+
+
+def default_review_inputs() -> Path:
+    override = os.environ.get(REVIEW_INPUTS_ENV, "").strip()
+    return Path(override) if override else DEFAULT_REVIEW_INPUTS
+
+
+def _codebase(repo: str) -> str:
+    """``owner/name`` -> ``name``, the KB folder the packer looks for (``packer/kb.py``)."""
+    return repo.rstrip("/").split("/")[-1]
+
+
+def pack_input_args(repo: str, root: Path) -> list[str]:
+    """The packer flags for the baked inputs; raises :class:`PackInputsMissingError` when absent.
+
+    The KB root and the taxonomy must exist for every repo, because their absence means a
+    broken image. A KB folder for the repo is what says the repo is expected to have a KB, so
+    ``kb`` is required then and the packer decides whether it is usable: a folder without a
+    page section that has a body fails the pack (``pack_inputs_missing``). A repo the KB does
+    not cover yet is reviewed without KB sections, and the manifest records ``kb`` as absent.
+    """
+    kb = root / KB_DIR
+    taxonomy = root / TAXONOMY_REL
+    if not (kb / ".git").exists():
+        raise PackInputsMissingError(f"knowledge base checkout missing at {kb}")
+    if not taxonomy.is_file():
+        raise PackInputsMissingError(f"taxonomy missing at {taxonomy}")
+    args = [
+        "--kb-root",
+        str(kb),
+        "--taxonomy",
+        str(taxonomy),
+        "--no-corpus",
+        "--no-themes",
+        "--require",
+        "taxonomy",
+    ]
+    if (kb / _codebase(repo)).is_dir():
+        args += ["--require", "kb"]
+    return args
+
+
+def _error_line(stderr: bytes | str | None) -> str:
+    text = stderr.decode("utf-8", "replace") if isinstance(stderr, bytes) else (stderr or "")
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    errors = [line for line in lines if line.startswith("error:")]
+    return (errors or lines or ["packer failed without output"])[-1][:_STDERR_TAIL]
+
+
+def read_pack_inputs(pack_dir: Path, root: Path) -> dict[str, Any] | None:
+    """What a pack used: the manifest's ``inputs`` block plus the image's pinned commits.
+
+    None when the manifest has no ``inputs`` (a packer without input provenance).
+    """
+    try:
+        manifest = json.loads((pack_dir / PACK_MANIFEST).read_text("utf-8"))
+    except (OSError, ValueError):
+        return None
+    inputs = manifest.get("inputs") if isinstance(manifest, dict) else None
+    if not isinstance(inputs, dict):
+        return None
+    try:
+        pins = json.loads((root / PINS_FILE).read_text("utf-8"))
+    except (OSError, ValueError):
+        pins = None
+    return {"inputs": inputs, "pins": pins if isinstance(pins, dict) else None}
 
 
 def _rescope_failed() -> Any:
@@ -226,6 +321,8 @@ class PreparedReview:
     skip: str | None = None
     """Set when no review should run (a rescope left no file); ``job`` is then None."""
     mirror: Path | None = None
+    pack_inputs: dict[str, Any] | None = None
+    """The pack manifest's ``inputs`` and the image pins (:func:`read_pack_inputs`)."""
 
     def cleanup(self) -> None:
         shutil.rmtree(self.workdir, ignore_errors=True)
@@ -337,6 +434,7 @@ class RunnerBridge:
     runner_factory: Callable[[Mapping[str, str]], Any] | None = None
     reviewer_override: str | None = None
     python: str = sys.executable
+    review_inputs: Path = field(default_factory=default_review_inputs)
     stack_resolver: Any = field(default_factory=lambda: _default_stack_resolver())
     """Bounded, cached stack resolution (``neura.reviews.stack_policy``)."""
 
@@ -474,6 +572,7 @@ class RunnerBridge:
         try:
             scope_refs = (scope.prev_base, scope.prev_head) if scope is not None else ()
             extra = [r for r in dict.fromkeys((since_sha, *extra_refs, *scope_refs)) if r]
+            input_args = pack_input_args(repo, self.review_inputs)
             mirror = fetch_mirror(
                 repo,
                 token,
@@ -524,17 +623,26 @@ class RunnerBridge:
                 pack_base,
                 "--head",
                 head_sha,
+                *input_args,
                 "--out",
                 str(pack_dir),
             ]
             if policy is not None:
                 argv += ["--policy", str(policy.name)]
-            subprocess.run(  # noqa: S603 - fixed argv
+            packed = subprocess.run(  # noqa: S603 - fixed argv
                 argv,
-                check=True,
+                check=False,
                 capture_output=True,
                 timeout=POLICY_PACKER_TIMEOUT_S if policy is not None else PACKER_TIMEOUT_S,
             )
+            if packed.returncode != 0:
+                error = _error_line(packed.stderr)
+                log.error("reviews.pack_failed", job_id=job_id, repo=repo, error=error)
+                if REQUIRED_INPUT_ERROR in error:
+                    raise PackInputsMissingError(error)
+                raise PackFailedError(error)
+            pack_inputs = read_pack_inputs(pack_dir, self.review_inputs)
+            log.info("reviews.pack_inputs", job_id=job_id, repo=repo, pack_inputs=pack_inputs)
             if decision is not None and decision.applies:
                 from neura.reviews.rebase import NO_OWN_CHANGE, restrict_pack
 
@@ -608,6 +716,7 @@ class RunnerBridge:
             pack_base=pack_base,
             scope=decision,
             mirror=mirror,
+            pack_inputs=pack_inputs,
         )
 
     def _runner(self, labels: Mapping[str, str]) -> Any:

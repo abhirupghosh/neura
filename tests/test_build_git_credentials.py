@@ -58,8 +58,10 @@ def credential(env: dict[str, str], repo: str, host: str = "github.com"):
 
 
 @pytest.mark.parametrize("suffix", [".git", "", ".git/"])
-def test_reviewer_uses_its_own_read_credential(build_env, suffix):
-    _, result, fields = credential(build_env, "abhirupghosh/neura-review" + suffix)
+@pytest.mark.parametrize("repo", ["neura-review", "codebase-knowledge", "review-corpus"])
+def test_reviewer_uses_its_own_read_credential(build_env, repo, suffix):
+    # The review packer inputs (scripts/fetch-review-inputs.sh) share the reviewer's credential.
+    _, result, fields = credential(build_env, f"abhirupghosh/{repo}{suffix}")
     assert result.returncode == 0
     assert fields["password"] == REVIEW_TOKEN
 
@@ -77,7 +79,12 @@ def test_git_remote_urls_do_not_embed_build_tokens(build_env):
 
 @pytest.mark.parametrize(
     ("host", "repo"),
-    [("github.com", "other/project.git"), ("example.com", "abhirupghosh/neura-review.git")],
+    [
+        ("github.com", "other/project.git"),
+        ("github.com", "abhirupghosh/review-corpus-private.git"),
+        ("example.com", "abhirupghosh/neura-review.git"),
+        ("example.com", "abhirupghosh/codebase-knowledge.git"),
+    ],
 )
 def test_other_hosts_and_repositories_receive_no_credential(build_env, host, repo):
     _, result, fields = credential(build_env, repo, host)
