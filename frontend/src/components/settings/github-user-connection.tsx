@@ -1,9 +1,10 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
   GITHUB_USER_MESSAGE_SOURCE,
+  GitHubUserActionError,
   completeGitHubUserConnect,
   disconnectGitHubUser,
   isGitHubUserConnectedMessage,
@@ -27,6 +28,15 @@ function readHash(): URLSearchParams {
   return new URLSearchParams(raw);
 }
 
+/**
+ * The backend keeps the pending connection after a 5xx (storage hiccup), so the
+ * handle in the URL can still finish it. A 4xx (expired, wrong user, account in
+ * use) is final.
+ */
+function isRetryable(err: unknown): boolean {
+  return !(err instanceof GitHubUserActionError) || err.status >= 500;
+}
+
 function clearHash() {
   const url = new URL(window.location.href);
   url.hash = "";
@@ -44,20 +54,13 @@ export function GitHubUserConnectionPanel() {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const completingRef = useRef(false);
+  const [retryToken, setRetryToken] = useState<string | null>(null);
 
-  useEffect(() => {
-    const params = readHash();
-    const failure = params.get("github_user_error");
-    if (failure) {
-      setMessage(CALLBACK_ERRORS[failure] ?? CALLBACK_ERRORS.exchange_failed);
-      clearHash();
-      return;
-    }
-    const token = params.get("github_user_pending");
-    if (!token || completingRef.current) return;
-    completingRef.current = true;
-    setBusy(true);
-    void (async () => {
+  const finish = useCallback(
+    async (token: string) => {
+      completingRef.current = true;
+      setRetryToken(null);
+      setBusy(true);
       try {
         const connection = await completeGitHubUserConnect(token);
         const text = `Connected GitHub as ${connection.github_login ?? "your account"}`;
@@ -73,12 +76,32 @@ export function GitHubUserConnectionPanel() {
         }
       } catch (err) {
         setMessage(err instanceof Error ? err.message : "Could not finish connecting GitHub");
-        clearHash();
+        if (isRetryable(err)) {
+          // Keep the handle (in the URL too, so a reload can still finish it).
+          setRetryToken(token);
+        } else {
+          clearHash();
+        }
       } finally {
+        completingRef.current = false;
         setBusy(false);
       }
-    })();
-  }, [mutate]);
+    },
+    [mutate],
+  );
+
+  useEffect(() => {
+    const params = readHash();
+    const failure = params.get("github_user_error");
+    if (failure) {
+      setMessage(CALLBACK_ERRORS[failure] ?? CALLBACK_ERRORS.exchange_failed);
+      clearHash();
+      return;
+    }
+    const token = params.get("github_user_pending");
+    if (!token || completingRef.current) return;
+    void finish(token);
+  }, [finish]);
 
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
@@ -158,7 +181,12 @@ export function GitHubUserConnectionPanel() {
               </div>
             </div>
             <div className="flex gap-2">
-              {state !== "active" && (
+              {retryToken && (
+                <Button size="sm" disabled={busy} onClick={() => void finish(retryToken)}>
+                  Finish connecting
+                </Button>
+              )}
+              {state !== "active" && !retryToken && (
                 <Button size="sm" disabled={busy} onClick={connect}>
                   {state === "reconnect_required" ? "Reconnect GitHub" : "Connect GitHub"}
                 </Button>

@@ -248,6 +248,90 @@ async def test_switching_github_account_revokes_previous_grant() -> None:
     assert repo.rows["u1"]["github_login"] == "other"
 
 
+async def test_failed_account_switch_keeps_the_previous_grant() -> None:
+    """A switch whose save fails must not have revoked the connection it was replacing."""
+    repo = FakeTokenRepo()
+    service = await _connected(repo)
+
+    async def broken_upsert(**kwargs):
+        raise ConnectionError("db down")
+
+    repo.upsert = broken_upsert  # type: ignore[method-assign]
+    with respx.mock(assert_all_called=False) as mock:
+        route = mock.delete(GRANT_URL).mock(return_value=httpx.Response(204))
+        with pytest.raises(ConnectionError):
+            await service.store(
+                user_id="u1",
+                client_id=CLIENT_ID,
+                identity=user_auth.GitHubUserIdentity(id=7, login="other"),
+                tokens=_tokens("ghu_other", "ghr_other"),
+            )
+    assert route.call_count == 0
+    assert repo.rows["u1"]["github_login"] == "octocat"
+    assert (await service.credential("u1")).access_token == "ghu_first"
+
+
+async def test_switch_lost_to_a_uniqueness_race_keeps_the_previous_grant() -> None:
+    repo = FakeTokenRepo()
+    service = await _connected(repo)
+
+    async def raced_upsert(**kwargs):
+        raise RuntimeError('duplicate key violates "uq_user_github_tokens_github_user"')
+
+    repo.upsert = raced_upsert  # type: ignore[method-assign]
+    with respx.mock(assert_all_called=False) as mock:
+        route = mock.delete(GRANT_URL).mock(return_value=httpx.Response(204))
+        with pytest.raises(GitHubAccountInUse):
+            await service.store(
+                user_id="u1",
+                client_id=CLIENT_ID,
+                identity=user_auth.GitHubUserIdentity(id=7, login="other"),
+                tokens=_tokens("ghu_other", "ghr_other"),
+            )
+    assert route.call_count == 0
+    assert repo.rows["u1"]["status"] == "active"
+
+
+async def test_late_rejection_of_a_replaced_token_keeps_the_new_connection() -> None:
+    """A 401 for the old token, arriving after a reconnect, must not kill the new one."""
+    repo = FakeTokenRepo()
+    service = await _connected(repo)
+    old = await service.credential("u1")
+    await service.store(
+        user_id="u1", client_id=CLIENT_ID, identity=IDENTITY, tokens=_tokens("ghu_new", "ghr_new")
+    )
+    await service.mark_reconnect_required("u1", "token_rejected", ciphertext=old.ciphertext)
+    assert repo.rows["u1"]["status"] == "active"
+    assert (await service.credential("u1")).access_token == "ghu_new"
+    # The credential actually in use is still marked.
+    current = await service.credential("u1")
+    await service.mark_reconnect_required("u1", "token_rejected", ciphertext=current.ciphertext)
+    assert repo.rows["u1"]["status"] == "reconnect_required"
+
+
+async def test_forced_refresh_uses_a_replacement_saved_since_the_rejection() -> None:
+    repo = FakeTokenRepo()
+    service = await _connected(repo)
+    old = await service.credential("u1")
+    await service.store(
+        user_id="u1", client_id=CLIENT_ID, identity=IDENTITY, tokens=_tokens("ghu_new", "ghr_new")
+    )
+    with respx.mock(assert_all_called=False) as mock:
+        route = mock.post(user_auth.GITHUB_TOKEN_URL).mock(return_value=_refresh_ok())
+        cred = await service.credential("u1", force_refresh=True, rejected=old.ciphertext)
+    assert cred.access_token == "ghu_new"
+    assert route.call_count == 0
+
+
+@respx.mock
+async def test_refreshed_credential_carries_its_stored_ciphertext() -> None:
+    repo = FakeTokenRepo()
+    await _connected(repo, access_in=timedelta(minutes=-1))
+    respx.post(user_auth.GITHUB_TOKEN_URL).mock(return_value=_refresh_ok())
+    cred = await _service(repo).credential("u1")
+    assert cred.ciphertext == repo.rows["u1"]["access_token_encrypted"]
+
+
 @respx.mock
 async def test_disconnect_revokes_grant_and_deletes_row() -> None:
     repo = FakeTokenRepo()

@@ -87,10 +87,17 @@ class FakeTokenRepo:
         )
         return dict(row)
 
-    async def mark_reconnect_required(self, user_id: str, reason: str) -> None:
+    async def mark_reconnect_required(
+        self, user_id: str, reason: str, *, ciphertext: str | None = None
+    ) -> bool:
         self.calls.append("mark_reconnect_required")
-        if user_id in self.rows:
-            self.rows[user_id].update(status="reconnect_required", status_reason=reason)
+        row = self.rows.get(user_id)
+        if row is None:
+            return False
+        if ciphertext is not None and row["access_token_encrypted"] != ciphertext:
+            return False
+        row.update(status="reconnect_required", status_reason=reason)
+        return True
 
     async def delete(self, user_id: str) -> bool:
         self.calls.append("delete")

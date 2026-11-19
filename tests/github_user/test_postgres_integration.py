@@ -115,6 +115,24 @@ async def test_round_trip_and_unique_github_account(db, users) -> None:
     assert await repo.get(users[0]) is None
 
 
+async def test_reconnect_mark_only_hits_the_rejected_ciphertext(db, users) -> None:
+    repo = UserGitHubTokenRepository(db)
+    service = GitHubUserTokenService(repo)
+    identity = _identity(users[0])
+    await service.store(user_id=users[0], client_id=CLIENT_ID, identity=identity, tokens=_tokens())
+    old = await service.credential(users[0])
+    await service.store(user_id=users[0], client_id=CLIENT_ID, identity=identity, tokens=_tokens())
+    assert await repo.mark_reconnect_required(
+        users[0], "token_rejected", ciphertext=old.ciphertext
+    ) is False
+    assert (await service.status(users[0])).state == "active"
+    current = await service.credential(users[0])
+    assert await repo.mark_reconnect_required(
+        users[0], "token_rejected", ciphertext=current.ciphertext
+    ) is True
+    assert (await service.status(users[0])).state == "reconnect_required"
+
+
 async def test_concurrent_refresh_is_serialized_by_row_lock(db, users) -> None:
     repo = UserGitHubTokenRepository(db)
     service = GitHubUserTokenService(repo)

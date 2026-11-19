@@ -87,6 +87,9 @@ class ActiveCredential:
     user_id: str
     github_login: str
     access_token: str = field(repr=False)
+    # The stored ciphertext this token came from: lets a later GitHub rejection mark
+    # exactly this credential dead, not a replacement saved in the meantime.
+    ciphertext: str = field(default="", repr=False, compare=False)
 
 
 @dataclass(frozen=True)
@@ -154,7 +157,8 @@ class GitHubUserTokenService:
         """Bind a freshly authorized GitHub account to ``user_id``.
 
         Refuses a GitHub account already bound to another Neura user. Reconnecting
-        a different GitHub account revokes the previous account's grant first.
+        a different GitHub account revokes the previous account's grant, only after
+        the replacement is saved, so a failed switch leaves the old connection working.
         """
         owner = await self._repo.get_by_github_user_id(identity.id)
         if owner and owner.get("user_id") != user_id:
@@ -162,8 +166,6 @@ class GitHubUserTokenService:
                 "This GitHub account is already connected to another Neura user."
             )
         previous = await self._repo.get(user_id)
-        if previous and previous.get("github_user_id") != identity.id:
-            await self._revoke_row_best_effort(previous)
         try:
             row = await self._repo.upsert(
                 user_id=user_id,
@@ -183,6 +185,8 @@ class GitHubUserTokenService:
                     "This GitHub account is already connected to another Neura user."
                 ) from None
             raise
+        if previous and previous.get("github_user_id") != identity.id:
+            await self._revoke_row_best_effort(previous)
         logger.info("github_user_tokens.stored", user_id=user_id, github_login=identity.login)
         return self._status_from_row(row)
 
@@ -198,6 +202,7 @@ class GitHubUserTokenService:
             user_id=str(row["user_id"]),
             github_login=str(row.get("github_login") or ""),
             access_token=decrypt_token(row["access_token_encrypted"]),
+            ciphertext=str(row["access_token_encrypted"]),
         )
 
     @staticmethod
@@ -211,10 +216,13 @@ class GitHubUserTokenService:
             )
         return row
 
-    async def credential(self, user_id: str, *, force_refresh: bool = False) -> ActiveCredential:
+    async def credential(
+        self, user_id: str, *, force_refresh: bool = False, rejected: str | None = None
+    ) -> ActiveCredential:
         """Return a usable token, refreshing it first when it is about to expire.
 
-        ``force_refresh`` is for a GitHub 401 on a token we believed valid.
+        ``force_refresh`` is for a GitHub 401 on a token we believed valid; ``rejected``
+        is that token's ciphertext, so a replacement saved since is used, not refreshed.
         """
         row = self._check_active(await self._repo.get(user_id))
         if not force_refresh and not self._needs_refresh(row):
@@ -224,7 +232,9 @@ class GitHubUserTokenService:
                 # Key rotated or ciphertext corrupt: the user has to authorize again.
                 raise await self._dead(user_id, "decrypt_failed") from None
         return await self._refresh(
-            user_id, seen_ciphertext=row["access_token_encrypted"], forced=force_refresh
+            user_id,
+            seen_ciphertext=(rejected if force_refresh and rejected else row["access_token_encrypted"]),
+            forced=force_refresh,
         )
 
     async def _refresh(
@@ -306,6 +316,7 @@ class GitHubUserTokenService:
             user_id=user_id,
             github_login=str(row.get("github_login") or ""),
             access_token=tokens.access_token,
+            ciphertext=str(updated.get("access_token_encrypted") or ""),
         )
 
     def _still_valid_or(
@@ -330,9 +341,24 @@ class GitHubUserTokenService:
             "Your GitHub connection needs to be renewed.", reason=reason
         )
 
-    async def mark_reconnect_required(self, user_id: str, reason: str) -> None:
-        """GitHub rejected a token we had just refreshed: stop using it."""
-        await self._dead(user_id, reason)
+    async def mark_reconnect_required(
+        self, user_id: str, reason: str, *, ciphertext: str | None = None
+    ) -> None:
+        """GitHub rejected a token we had just refreshed: stop using it.
+
+        With ``ciphertext`` only that credential is marked, so a reconnect that saved
+        a new token while the rejected request was in flight stays usable.
+        """
+        if not ciphertext:
+            await self._dead(user_id, reason)
+            return
+        marked = await self._repo.mark_reconnect_required(user_id, reason, ciphertext=ciphertext)
+        logger.info(
+            "github_user_tokens.reconnect_required",
+            user_id=user_id,
+            reason=reason,
+            superseded=not marked,
+        )
 
     # ------------------------------------------------------------------ disconnect
 

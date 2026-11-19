@@ -112,13 +112,24 @@ class UserGitHubTokenRepository(BaseRepository):
         )
         return rows[0] if rows else None
 
-    async def mark_reconnect_required(self, user_id: str, reason: str) -> None:
-        """Flag the token as unusable until the user reconnects."""
-        await self._execute(
+    async def mark_reconnect_required(
+        self, user_id: str, reason: str, *, ciphertext: str | None = None
+    ) -> bool:
+        """Flag the token as unusable until the user reconnects.
+
+        With ``ciphertext`` only a row still holding that access token is flagged.
+        Returns whether a row was flagged.
+        """
+        sql = (
             f"UPDATE {self.TABLE} SET status = 'reconnect_required', status_reason = %s, "
-            "updated_at = CURRENT_TIMESTAMP WHERE user_id = %s RETURNING user_id",
-            (reason, user_id),
+            "updated_at = CURRENT_TIMESTAMP WHERE user_id = %s"
         )
+        params: tuple = (reason, user_id)
+        if ciphertext is not None:
+            sql += " AND access_token_encrypted = %s"
+            params = (reason, user_id, ciphertext)
+        rows = await self._execute(sql + " RETURNING user_id", params)
+        return bool(rows)
 
     async def delete(self, user_id: str) -> bool:
         """Delete the user's token row. Returns whether a row existed."""

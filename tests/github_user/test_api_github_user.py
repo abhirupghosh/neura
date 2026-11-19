@@ -387,6 +387,40 @@ async def test_disconnect_revokes_on_github_and_deletes(repo, audit) -> None:
     assert audit.rows[-1]["action"] == "disconnect"
 
 
+@pytest.mark.parametrize("signing_key", ["", SHARED_TOKEN])
+async def test_shared_bearer_disconnect_needs_dedicated_identity_key(
+    repo, audit, monkeypatch, signing_key
+) -> None:
+    """Without a dedicated key any shared-bearer holder could name a victim and revoke them."""
+    from neura.config import get_settings
+
+    await _connect(repo)
+    monkeypatch.setenv("PROXY_IDENTITY_SIGNING_KEY", signing_key)
+    get_settings.cache_clear()
+    with _client(repo, audit) as client:
+        response = client.delete("/api/github-user/connection")
+    assert response.status_code == 403
+    assert response.json()["detail"]["code"] == "dedicated_identity_key_required"
+    assert "user-1" in repo.rows
+
+
+@respx.mock
+async def test_personal_token_disconnect_works_without_dedicated_key(
+    repo, audit, monkeypatch
+) -> None:
+    from neura.config import get_settings
+
+    await _connect(repo)
+    monkeypatch.setenv("PROXY_IDENTITY_SIGNING_KEY", "")
+    get_settings.cache_clear()
+    respx.delete(f"{API}/applications/{CLIENT_ID}/grant").mock(return_value=httpx.Response(204))
+    with _client(repo, audit, auth_value="user-1") as client:
+        response = client.delete("/api/github-user/connection")
+    assert response.status_code == 200
+    assert response.json()["disconnected"] is True
+    assert repo.rows == {}
+
+
 def test_disconnect_when_not_connected(repo, audit) -> None:
     with _client(repo, audit) as client:
         response = client.delete("/api/github-user/connection")
@@ -807,6 +841,35 @@ async def test_repeated_401_marks_reconnect_required(repo, audit) -> None:
 
 
 @respx.mock
+async def test_late_401_after_a_reconnect_does_not_mark_the_new_token(repo, audit) -> None:
+    """The user reconnects while an action's retry is in flight with the old token."""
+    await _connect(repo)
+    respx.post(user_auth.GITHUB_TOKEN_URL).mock(
+        return_value=httpx.Response(
+            200,
+            json={"access_token": "ghu_rotated", "expires_in": 28800, "refresh_token": "ghr_new"},
+        )
+    )
+    reconnected = False
+
+    async def reply(request):
+        nonlocal reconnected
+        if request.headers["Authorization"] == "Bearer ghu_rotated" and not reconnected:
+            reconnected = True
+            await _connect(repo)  # a fresh connection saved mid-request
+        return httpx.Response(401, json={"message": "Bad credentials"})
+
+    respx.post(f"{API}/repos/abhirupghosh/neura/issues/7/comments").mock(
+        side_effect=reply
+    )
+    with _client(repo, audit) as client:
+        response = client.post(f"{PR}/comments", json={"body": "hi"})
+        status = client.get("/api/github-user/connection")
+    assert response.status_code == 409
+    assert status.json()["state"] == "active"
+
+
+@respx.mock
 async def test_dead_refresh_token_is_409_reconnect(repo, audit) -> None:
     await _connect(repo, access_in=timedelta(minutes=-5))
     respx.post(user_auth.GITHUB_TOKEN_URL).mock(
@@ -969,10 +1032,70 @@ async def test_complete_keeps_pending_when_store_fails(repo, audit, redis) -> No
         raise ConnectionError("db down")
 
     repo.upsert = broken_upsert  # type: ignore[method-assign]
-    with _client(repo, audit) as client, pytest.raises(ConnectionError):
-        client.post("/api/github-user/connect/complete", json={"token": "h1"})
-    # The handle survives so the user can retry without re-authorizing on GitHub.
+    with _client(repo, audit) as client:
+        response = client.post("/api/github-user/connect/complete", json={"token": "h1"})
+    assert response.status_code == 503
+    assert response.json()["detail"]["code"] == "unavailable"
+    # The handle is put back so the user can retry without re-authorizing on GitHub.
     assert "github:user:oauth:pending:h1" in redis.store
+    del repo.upsert  # back to the working fake
+    with _client(repo, audit) as client:
+        retry = client.post("/api/github-user/connect/complete", json={"token": "h1"})
+    assert retry.status_code == 200
+    assert "github:user:oauth:pending:h1" not in redis.store
+
+
+async def test_complete_that_lost_the_claim_race_writes_nothing(
+    repo, audit, redis, monkeypatch
+) -> None:
+    """Two completions read the same handle; only the one that claims it may store."""
+    from neura.github.crypto import encrypt_token
+
+    redis.store["github:user:oauth:pending:h1"] = json.dumps(
+        {
+            "user_id": "user-1",
+            "client_id": CLIENT_ID,
+            "github_user_id": 42,
+            "github_login": "octocat",
+            "access_token_enc": encrypt_token("ghu_x"),
+            "refresh_token_enc": None,
+        }
+    )
+    real_read = redis.read
+
+    async def racing_read(key: str, *, delete: bool):
+        if delete:
+            # The other request claimed the handle between our peek and our claim.
+            redis.store.pop(key, None)
+        return await real_read(key, delete=delete)
+
+    monkeypatch.setattr(api_github_user, "_redis_read", racing_read)
+    with _client(repo, audit) as client:
+        response = client.post("/api/github-user/connect/complete", json={"token": "h1"})
+    assert response.status_code == 400
+    assert response.json()["detail"]["code"] == "expired"
+    assert repo.rows == {}
+    assert "upsert" not in repo.calls
+
+
+async def test_terminal_store_rejection_does_not_restore_the_handle(repo, audit, redis) -> None:
+    from neura.github.crypto import encrypt_token
+
+    await _connect(repo, user_id="user-2")
+    redis.store["github:user:oauth:pending:h1"] = json.dumps(
+        {
+            "user_id": "user-1",
+            "client_id": CLIENT_ID,
+            "github_user_id": 42,
+            "github_login": "octocat",
+            "access_token_enc": encrypt_token("ghu_x"),
+            "refresh_token_enc": None,
+        }
+    )
+    with _client(repo, audit) as client:
+        response = client.post("/api/github-user/connect/complete", json={"token": "h1"})
+    assert response.status_code == 409
+    assert "github:user:oauth:pending:h1" not in redis.store
 
 
 @respx.mock

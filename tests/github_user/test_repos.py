@@ -72,6 +72,12 @@ async def test_update_tokens_and_mark_and_delete(db: AsyncMock) -> None:
     sql, args = db.execute.call_args.args
     assert "status = 'reconnect_required'" in sql
     assert args == ("refresh_rejected", "u1")
+    assert "access_token_encrypted" not in sql
+    db.execute.return_value = []
+    assert await repo.mark_reconnect_required("u1", "token_rejected", ciphertext="enc-a") is False
+    sql, args = db.execute.call_args.args
+    assert "AND access_token_encrypted = %s" in sql
+    assert args == ("token_rejected", "u1", "enc-a")
     db.execute.return_value = [{"user_id": "u1"}]
     assert await repo.delete("u1") is True
     assert db.execute.call_args.args[0].startswith("DELETE FROM user_github_tokens")

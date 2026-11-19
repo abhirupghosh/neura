@@ -137,6 +137,50 @@ describe("GitHubUserConnectionPanel", () => {
     expect(container.textContent).toContain("Connected GitHub as octocat");
   });
 
+  it("keeps the pending handle after a transient failure and retries it", async () => {
+    connection = notConnected;
+    let attempts = 0;
+    const base = fetchSpy.getMockImplementation()!;
+    fetchSpy.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (String(url).endsWith("/connect/complete") && attempts++ === 0) {
+        return json({ detail: { code: "unavailable", message: "Cannot finish connecting GitHub right now" } }, 503);
+      }
+      return base(url, init);
+    });
+    window.history.replaceState({}, "", "/settings#github_user_pending=handle-2");
+    await render();
+    await flush();
+    expect(container.textContent).toContain("Cannot finish connecting GitHub right now");
+    expect(window.location.hash).toBe("#github_user_pending=handle-2");
+    expect(button("Connect GitHub")).toBeUndefined();
+    await act(async () => button("Finish connecting")!.click());
+    await flush();
+    const completes = fetchSpy.mock.calls.filter(([url]) => String(url).endsWith("/connect/complete"));
+    expect(completes).toHaveLength(2);
+    expect(JSON.parse(String(completes[1][1].body))).toEqual({ token: "handle-2" });
+    expect(window.location.hash).toBe("");
+    expect(container.textContent).toContain("Connected GitHub as octocat");
+    expect(button("Finish connecting")).toBeUndefined();
+  });
+
+  it("drops the pending handle after a final rejection", async () => {
+    connection = notConnected;
+    const base = fetchSpy.getMockImplementation()!;
+    fetchSpy.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (String(url).endsWith("/connect/complete")) {
+        return json({ detail: { code: "expired", message: "GitHub connection expired. Try connecting again." } }, 400);
+      }
+      return base(url, init);
+    });
+    window.history.replaceState({}, "", "/settings#github_user_pending=handle-3");
+    await render();
+    await flush();
+    expect(container.textContent).toContain("GitHub connection expired");
+    expect(window.location.hash).toBe("");
+    expect(button("Finish connecting")).toBeUndefined();
+    expect(button("Connect GitHub")).toBeDefined();
+  });
+
   it("maps a callback error code to a fixed message", async () => {
     connection = notConnected;
     window.history.replaceState({}, "", "/settings#github_user_error=browser_mismatch");

@@ -281,6 +281,11 @@ async def require_web_session(
             "web_session_required",
             "GitHub actions as yourself are only available from the Neura web app.",
         )
+    _require_dedicated_identity_key()
+    return user
+
+
+def _require_dedicated_identity_key() -> None:
     settings = get_settings()
     signing_key = settings.PROXY_IDENTITY_SIGNING_KEY
     if not signing_key or signing_key == settings.API_AUTH_TOKEN:
@@ -293,7 +298,6 @@ async def require_web_session(
             "Acting on GitHub as yourself needs PROXY_IDENTITY_SIGNING_KEY configured "
             "separately from API_AUTH_TOKEN. Ask an admin.",
         )
-    return user
 
 
 WebUser = Annotated[Any, Depends(require_web_session)]
@@ -580,6 +584,7 @@ async def complete_connect(
     if str(pending.get("user_id") or "") != user_id:
         raise _error(403, "wrong_user", "This connection was started by a different Neura account.")
     service = _service(request)
+    key = _pending_key(token)
     try:
         refresh_enc = pending.get("refresh_token_enc")
         tokens = user_auth.UserTokenSet(
@@ -593,6 +598,16 @@ async def complete_connect(
         )
     except (KeyError, TypeError, ValueError, CredentialDecryptionError):
         raise _error(400, "expired", "GitHub connection expired. Try connecting again.") from None
+    # Claim the handle before writing, so two concurrent completions cannot both store it
+    # (a delayed duplicate would otherwise overwrite a newer connection or undo a
+    # disconnect). A transient store failure puts it back for a retry.
+    try:
+        claimed = await _redis_read(key, delete=True)
+    except Exception as exc:
+        logger.warning("github_user_oauth.pending_read_failed", exc_info=True)
+        raise _error(503, "unavailable", "Cannot finish connecting GitHub right now") from exc
+    if claimed != pending:
+        raise _error(400, "expired", "GitHub connection expired. Try connecting again.")
     try:
         status = await service.store(
             user_id=user_id,
@@ -611,12 +626,13 @@ async def complete_connect(
             detail={"code": exc.code},
         )
         raise _error(409, exc.code, str(exc)) from None
-    try:
-        # Consumed only after the store succeeded, so a transient DB error lets the
-        # user retry /complete instead of redoing the GitHub authorization.
-        await _redis_read(_pending_key(token), delete=True)
-    except Exception:  # noqa: BLE001 - the handle still expires with its TTL
-        logger.warning("github_user_oauth.pending_delete_failed", exc_info=True)
+    except Exception as exc:
+        logger.warning("github_user_oauth.store_failed", exc_info=True)
+        try:
+            await _redis_setex(key, claimed)
+        except Exception:  # noqa: BLE001 - the user reconnects instead
+            logger.warning("github_user_oauth.pending_restore_failed", exc_info=True)
+        raise _error(503, "unavailable", "Cannot finish connecting GitHub right now") from exc
     await _audit(
         request,
         user_id=user_id,
@@ -630,9 +646,18 @@ async def complete_connect(
 
 
 @github_user_router.delete("/connection", response_model=DisconnectResponse)
-async def disconnect(request: Request) -> DisconnectResponse:
-    """Revoke the App authorization on GitHub and delete the stored tokens."""
+async def disconnect(
+    request: Request, auth: Annotated[str, Depends(api_auth_dependency)]
+) -> DisconnectResponse:
+    """Revoke the App authorization on GitHub and delete the stored tokens.
+
+    A personal API token may disconnect its own owner. The shared bearer may only
+    when ``X-User-Id`` is signed with a dedicated key; otherwise any holder of it
+    could name another user and revoke their grant.
+    """
     user = _require_user(request)
+    if verify_api_token(auth):
+        _require_dedicated_identity_key()
     user_id = _user_attr(user, "id")
     result = await _service(request).disconnect(user_id)
     if result.had_connection:
@@ -763,9 +788,12 @@ async def _run_action(
         return response
 
     force_refresh = False
+    rejected: str | None = None
     for attempt in range(2):
         try:
-            cred = await service.credential(user_id, force_refresh=force_refresh)
+            cred = await service.credential(
+                user_id, force_refresh=force_refresh, rejected=rejected
+            )
         except GitHubUserTokenError as exc:
             status_code = 502 if exc.code == "github_unavailable" else 409
             message = {
@@ -786,10 +814,13 @@ async def _run_action(
         except GitHubUserAPIError as exc:
             if exc.status_code == 401 and attempt == 0:
                 force_refresh = True
+                rejected = cred.ciphertext or None
                 continue
             if exc.status_code == 401:
                 try:
-                    await service.mark_reconnect_required(user_id, "token_rejected")
+                    await service.mark_reconnect_required(
+                        user_id, "token_rejected", ciphertext=cred.ciphertext or None
+                    )
                 except Exception:  # noqa: BLE001
                     logger.warning("github_user_actions.mark_failed", exc_info=True)
                 await audit("rejected", 409, code="github_reconnect_required")
