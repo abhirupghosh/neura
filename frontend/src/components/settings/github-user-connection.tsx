@@ -49,15 +49,18 @@ function isAmbiguous(err: unknown): boolean {
 /**
  * Whether `after` is a connection made since `before` was read. Every connect
  * restarts `connected_at`, so an unchanged active connection (say, one another
- * window made) proves nothing about this handle.
+ * window made) proves nothing about this handle. `before` is `null` when it could
+ * not be read: then nothing proves the attempt landed.
  */
 function isNewConnection(
-  before: GitHubUserConnection | undefined,
+  before: GitHubUserConnection | null,
   after: GitHubUserConnection | undefined,
 ): boolean {
-  if (after?.state !== "active" || !after.connected_at) return false;
-  if (!before || before.state !== "active") return true;
-  return after.connected_at !== before.connected_at;
+  if (before === null || after?.state !== "active" || !after.connected_at) return false;
+  if (before.state !== "active" || !before.connected_at) return true;
+  const was = Date.parse(before.connected_at);
+  const now = Date.parse(after.connected_at);
+  return Number.isFinite(was) && Number.isFinite(now) && now > was;
 }
 
 function clearHash() {
@@ -84,7 +87,7 @@ export function GitHubUserConnectionPanel() {
       completingRef.current = true;
       setRetryToken(null);
       setBusy(true);
-      const before = await getGitHubUserConnection().catch(() => undefined);
+      const before = await getGitHubUserConnection().catch(() => null);
       try {
         const connection = await completeGitHubUserConnect(token);
         const text = `Connected GitHub as ${connection.github_login ?? "your account"}`;

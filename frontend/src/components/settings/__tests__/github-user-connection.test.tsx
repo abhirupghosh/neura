@@ -249,6 +249,46 @@ describe("GitHubUserConnectionPanel", () => {
     expect(window.location.hash).toBe("");
   });
 
+  it("does not count any connection as success when the earlier status read failed", async () => {
+    connection = active;
+    const base = fetchSpy.getMockImplementation() as FetchImpl;
+    let completed = false;
+    fetchSpy.mockImplementation(async (url: string, init?: RequestInit) => {
+      const method = init?.method ?? "GET";
+      // Every status read before the attempt fails; the re-read after it succeeds.
+      if (String(url).endsWith("/github-user/connection") && method === "GET" && !completed) {
+        return json({ detail: "boom" }, 500);
+      }
+      if (String(url).endsWith("/connect/complete")) {
+        completed = true;
+        return json({ detail: "Gateway timeout" }, 504);
+      }
+      return base(url, init);
+    });
+    window.history.replaceState({}, "", "/settings#github_user_pending=handle-9");
+    await render();
+    await flush();
+    expect(container.textContent).not.toContain("Connected GitHub as");
+    expect(window.location.hash).toBe("#github_user_pending=handle-9");
+  });
+
+  it("does not count an older connected_at as a new connection", async () => {
+    connection = active;
+    const base = fetchSpy.getMockImplementation() as FetchImpl;
+    fetchSpy.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (String(url).endsWith("/connect/complete")) {
+        connection = { ...active, connected_at: "2026-11-01T00:00:00+00:00" };
+        return json({ detail: "Gateway timeout" }, 504);
+      }
+      return base(url, init);
+    });
+    window.history.replaceState({}, "", "/settings#github_user_pending=handle-10");
+    await render();
+    await flush();
+    expect(container.textContent).not.toContain("Connected GitHub as");
+    expect(button("Finish connecting")).toBeDefined();
+  });
+
   it("drops the pending handle after a final rejection", async () => {
     connection = notConnected;
     const base = fetchSpy.getMockImplementation() as FetchImpl;

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from datetime import UTC, datetime, timedelta
 
 import httpx
@@ -332,26 +333,69 @@ async def test_refreshed_credential_carries_its_stored_ciphertext() -> None:
     assert cred.ciphertext == repo.rows["u1"]["access_token_encrypted"]
 
 
-async def test_disconnect_keeps_a_different_account_connected_meanwhile() -> None:
-    """A reconnect to another GitHub account, saved while the revoke was in flight."""
+class FakeGrants:
+    """GitHub's side of DELETE /applications/{client_id}/grant.
+
+    Revoking a grant kills every token of that App and user that exists at that
+    moment. Tokens are minted at the callback code exchange, before
+    /connect/complete stores them, so a row saved during a revoke holds tokens that
+    the revoke already killed.
+    """
+
+    def __init__(self) -> None:
+        self.live: dict[str, int] = {}  # access token -> GitHub user id
+        self.revoked_accounts: list[int] = []
+
+    def mint(self, token: str, account: int) -> str:
+        self.live[token] = account
+        return token
+
+    def revoke(self, request: httpx.Request) -> httpx.Response:
+        token = json.loads(request.content)["access_token"]
+        account = self.live.get(token)
+        if account is None:
+            return httpx.Response(404)
+        self.revoked_accounts.append(account)
+        self.live = {t: a for t, a in self.live.items() if a != account}
+        return httpx.Response(204)
+
+
+def _usable_tokens(repo: FakeTokenRepo, grants: FakeGrants) -> list[str]:
+    tokens = [decrypt_token(r["access_token_encrypted"]) for r in repo.rows.values()]
+    return [t for t in tokens if t in grants.live]
+
+
+async def test_disconnect_wins_over_another_account_connected_meanwhile() -> None:
+    """Disconnect reported means no usable token: the other account goes too."""
     repo = FakeTokenRepo()
+    grants = FakeGrants()
+    grants.mint("ghu_first", IDENTITY.id)
     service = await _connected(repo)
+    other = user_auth.GitHubUserIdentity(id=7, login="other")
+    reconnected = False
 
     async def revoke_then_reconnect(request):
+        nonlocal reconnected
+        response = grants.revoke(request)
+        if reconnected:
+            return response
+        reconnected = True
         await _service(repo).store(
             user_id="u1",
             client_id=CLIENT_ID,
-            identity=user_auth.GitHubUserIdentity(id=7, login="other"),
-            tokens=_tokens("ghu_other", "ghr_other"),
+            identity=other,
+            tokens=_tokens(grants.mint("ghu_other", other.id), "ghr_other"),
         )
-        return httpx.Response(204)
+        return response
 
     with respx.mock(assert_all_called=False) as mock:
         mock.delete(GRANT_URL).mock(side_effect=revoke_then_reconnect)
         result = await service.disconnect("u1")
+    assert repo.rows == {}
     assert result.had_connection is True
-    assert repo.rows["u1"]["github_login"] == "other"
-    assert (await service.credential("u1")).access_token == "ghu_other"
+    assert result.revoked_on_github is True
+    assert set(grants.revoked_accounts) == {IDENTITY.id, other.id}
+    assert grants.live == {}
 
 
 async def test_disconnect_still_deletes_a_row_a_refresh_rotated_meanwhile() -> None:
@@ -378,33 +422,39 @@ async def test_disconnect_still_deletes_a_row_a_refresh_rotated_meanwhile() -> N
     assert repo.rows == {}
 
 
-async def test_disconnect_keeps_the_same_account_reconnected_during_the_revoke() -> None:
-    """A fresh authorization of the same account after the revoke started is a new grant."""
+async def test_disconnect_deletes_the_same_account_reconnected_during_the_revoke() -> None:
+    """Its tokens were minted before the revoke, so the revoke killed them: not kept."""
     repo = FakeTokenRepo()
+    grants = FakeGrants()
+    grants.mint("ghu_first", IDENTITY.id)
     service = await _connected(repo)
+    # The second authorization was exchanged at the callback, before the revoke ran.
+    minted = grants.mint("ghu_new", IDENTITY.id)
 
-    async def revoke_then_reconnect(request):
+    async def revoke_then_store(request):
+        response = grants.revoke(request)
         await _service(repo).store(
-            user_id="u1",
-            client_id=CLIENT_ID,
-            identity=IDENTITY,
-            tokens=_tokens("ghu_new", "ghr_new"),
+            user_id="u1", client_id=CLIENT_ID, identity=IDENTITY, tokens=_tokens(minted, "ghr_new")
         )
-        return httpx.Response(204)
+        return response
 
     with respx.mock(assert_all_called=False) as mock:
-        mock.delete(GRANT_URL).mock(side_effect=revoke_then_reconnect)
-        await service.disconnect("u1")
-    assert (await service.credential("u1")).access_token == "ghu_new"
+        mock.delete(GRANT_URL).mock(side_effect=revoke_then_store)
+        result = await service.disconnect("u1")
+    assert "ghu_new" not in grants.live
+    assert repo.rows == {}
+    assert _usable_tokens(repo, grants) == []
+    assert result.had_connection is True
 
 
 @pytest.mark.parametrize("other_account", [True, False])
-async def test_disconnect_leaves_a_connection_made_during_its_refresh(other_account) -> None:
-    """The refresh before the revoke can race a connect; the new row is not this call's."""
+async def test_disconnect_wins_over_a_connection_made_during_its_refresh(other_account) -> None:
+    """The refresh before the revoke can race a connect; disconnect still leaves nothing."""
     repo = FakeTokenRepo()
+    grants = FakeGrants()
     service = await _connected(repo, access_in=timedelta(minutes=-1))
     identity = user_auth.GitHubUserIdentity(id=7, login="other") if other_account else IDENTITY
-
+    grants.mint("ghu_second", IDENTITY.id)  # what the refresh returns
     real_credential = service.credential
 
     async def refresh_then_reconnect(user_id: str, **kwargs):
@@ -412,25 +462,54 @@ async def test_disconnect_leaves_a_connection_made_during_its_refresh(other_acco
         # after, before disconnect re-reads the row.
         cred = await real_credential(user_id, **kwargs)
         await _service(repo).store(
-            user_id="u1", client_id=CLIENT_ID, identity=identity, tokens=_tokens("ghu_b", "ghr_b")
+            user_id="u1",
+            client_id=CLIENT_ID,
+            identity=identity,
+            tokens=_tokens(grants.mint("ghu_b", identity.id), "ghr_b"),
         )
         return cred
 
     service.credential = refresh_then_reconnect  # type: ignore[method-assign]
     with respx.mock(assert_all_called=False) as mock:
         mock.post(user_auth.GITHUB_TOKEN_URL).mock(return_value=_refresh_ok())
-        grant = mock.delete(GRANT_URL).mock(return_value=httpx.Response(204))
+        mock.delete(GRANT_URL).mock(side_effect=grants.revoke)
         result = await service.disconnect("u1")
-    assert repo.rows["u1"]["github_user_id"] == identity.id
-    assert decrypt_token(repo.rows["u1"]["access_token_encrypted"]) == "ghu_b"
-    # Another account: the original grant is still revoked (the switch in store()
-    # revokes it too). Same account: never, since that would kill the new grant.
-    if other_account:
-        assert grant.call_count >= 1
-    else:
-        assert grant.call_count == 0
-    assert b"ghu_b" not in b"".join(c.request.content for c in grant.calls)
-    assert result.had_connection is True
+    assert repo.rows == {}
+    assert grants.live == {}
+    # The original account's grant is revoked in both cases; another account's too.
+    assert set(grants.revoked_accounts) == {IDENTITY.id, identity.id}
+    if not other_account:
+        assert result.revoked_on_github is True
+    # With another account, the switch in store() already revoked the original
+    # grant, so disconnect's own revoke of it finds nothing (404): reported False.
+
+
+async def test_completed_switch_survives_a_failed_recheck() -> None:
+    """After the upsert commits, a failing re-read must not make store() raise (replay)."""
+    repo = FakeTokenRepo()
+    service = await _connected(repo)
+    real_get = repo.get
+    reads = 0
+
+    async def get(user_id: str):
+        nonlocal reads
+        reads += 1
+        if reads >= 2:  # the post-save safety re-read
+            raise ConnectionError("db blip")
+        return await real_get(user_id)
+
+    repo.get = get  # type: ignore[method-assign]
+    with respx.mock(assert_all_called=False) as mock:
+        grant = mock.delete(GRANT_URL).mock(return_value=httpx.Response(204))
+        status = await service.store(
+            user_id="u1",
+            client_id=CLIENT_ID,
+            identity=user_auth.GitHubUserIdentity(id=7, login="other"),
+            tokens=_tokens("ghu_other", "ghr_other"),
+        )
+    assert status.state == "active"
+    assert status.github_login == "other"
+    assert grant.call_count == 0  # revocation skipped when its safety check is unavailable
 
 
 async def test_switch_skips_revoking_an_account_the_row_moved_back_to() -> None:

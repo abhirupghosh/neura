@@ -97,7 +97,9 @@ name with this schema.
 | `refresh_token_expires_at` | NULL when unknown |
 | `status` | `active` or `reconnect_required` (CHECK) |
 | `status_reason` | Fixed code, e.g. `refresh_rejected`, `token_rejected`, `app_changed` |
-| `last_refreshed_at / created_at / updated_at` | timestamps |
+| `last_refreshed_at` | set by a token refresh, NULL after a connect |
+| `created_at` | when this connection was made: every connect (upsert) restarts it, a refresh keeps it, so it marks one GitHub authorization |
+| `updated_at` | last write of any kind |
 
 ## Indexes and constraints
 

@@ -171,8 +171,15 @@ Errors carry `detail: {code, message, ...}`.
   App-installed repositories and the user's access. Neura stores no `repo` scope.
 - **Races:** merge passes `sha` to GitHub and pre-checks the head; approve and
   request-changes refuse a moved head when `expected_head_sha` is sent.
-- **Revocation:** disconnect deletes the grant on GitHub and the local row; an
-  admin purge deletes `user_github_tokens` rows.
+- **Revocation:** disconnect deletes the grant on GitHub (best effort) and the local
+  row, and wins over a connect that lands while it runs: once it answers, Neura
+  holds no token for the user. A row stored meanwhile is deleted too (for the same
+  GitHub account it is already dead, since GitHub's grant revoke kills every token
+  of that App and user; for another account its grant is revoked as well). An admin
+  purge deletes `user_github_tokens` rows.
+- **Connection marker:** every connect restarts `created_at` (shown as
+  `connected_at`); a token refresh keeps it. Settings uses it to tell a lost
+  response of this attempt from a connection made elsewhere.
 
 ## Owner setup
 
