@@ -158,7 +158,7 @@ function fileRefMap(
 }
 
 export function PrDiffView({ owner, repo, prNumber, review }: PrDiffViewProps) {
-  const { data, error, isLoading } = useSWR(
+  const { data, error, isLoading, isValidating: filesValidating } = useSWR(
     ["pr-files", owner, repo, prNumber],
     () => fetchPRFiles(owner, repo, prNumber),
     { revalidateOnFocus: false }
@@ -365,7 +365,8 @@ export function PrDiffView({ owner, repo, prNumber, review }: PrDiffViewProps) {
     }, REFETCH_DELAYS_MS[attempts]);
     return () => window.clearTimeout(timer);
   }, [headBehind, attempts, expectedHeadSha, globalMutate, mutateComments, owner, repo, prNumber]);
-  const diffBehind = headBehind && attempts >= REFETCH_DELAYS_MS.length;
+  // Said only once the last re-read has come back, not while it is in flight.
+  const diffBehind = headBehind && attempts >= REFETCH_DELAYS_MS.length && !filesValidating;
 
   const reviewState = useReviewDiffState(review, files, diffHeadSha);
 
