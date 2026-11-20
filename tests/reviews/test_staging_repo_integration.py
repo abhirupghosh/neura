@@ -145,6 +145,20 @@ async def test_defer_returns_the_job_without_spending_an_attempt(db, repo_name) 
     assert not await jobs.defer(job["id"], "w", seconds=1, reason="again")  # no longer held
 
 
+async def test_defer_without_refund_keeps_the_attempt_spent(db, repo_name) -> None:
+    jobs = ReviewJobsRepository(db)
+    job = await _claimed(jobs, repo_name, H1)
+    assert await jobs.defer(
+        job["id"], "w", seconds=30, reason="worker_resources", refund_attempt=False
+    )
+    row = await jobs.get_job(job["id"])
+    assert (row["status"], row["status_reason"], row["attempts"]) == (
+        "pending",
+        "worker_resources",
+        1,
+    )
+
+
 async def test_newer_live_review_sees_only_later_jobs_for_other_heads(db, repo_name) -> None:
     jobs = ReviewJobsRepository(db)
     job = await _claimed(jobs, repo_name, H1)

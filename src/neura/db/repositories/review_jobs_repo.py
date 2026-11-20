@@ -342,14 +342,20 @@ class ReviewJobsRepository(BaseRepository):
         *,
         seconds: int,
         reason: str,
+        refund_attempt: bool = True,
         tenant_id: str = DEFAULT_TENANT_ID,
     ) -> bool:
-        """Give a held job back to ``pending`` for ``seconds`` without spending an attempt."""
+        """Give a held job back to ``pending`` for ``seconds``.
+
+        By default the claim's attempt is refunded. ``refund_attempt=False`` keeps it spent, so a
+        job deferred again and again still reaches ``max_attempts``.
+        """
         async with self._scoped(tenant_id) as conn:
             row = await conn.fetchrow(
                 "UPDATE review_jobs SET status = 'pending', status_reason = $4, "
                 "not_before = now() + make_interval(secs => $3), "
-                "attempts = GREATEST(attempts - 1, 0), claimed_by = NULL, "
+                "attempts = CASE WHEN $5 THEN GREATEST(attempts - 1, 0) ELSE attempts END, "
+                "claimed_by = NULL, "
                 "lease_expires_at = NULL, updated_at = now() "
                 "WHERE id = $1 AND claimed_by = $2 AND status IN ('claimed', 'running') "
                 "RETURNING id",
@@ -357,6 +363,7 @@ class ReviewJobsRepository(BaseRepository):
                 worker_id,
                 float(seconds),
                 reason[:200],
+                refund_attempt,
             )
         return row is not None
 

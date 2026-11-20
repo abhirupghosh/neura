@@ -334,12 +334,13 @@ class FakeJobsRepo:
         j["result"] = {**(j.get("result") or {}), **dict(patch)}
         return True
 
-    async def defer(self, job_id, worker_id, *, seconds, reason, tenant_id=""):
+    async def defer(self, job_id, worker_id, *, seconds, reason, refund_attempt=True, tenant_id=""):
         j = self._job(job_id)
         if j["status"] not in ("claimed", "running"):
             return False
         j.update(status="pending", status_reason=reason, deferred_s=seconds)
-        j["attempts"] = max(j["attempts"] - 1, 0)
+        if refund_attempt:
+            j["attempts"] = max(j["attempts"] - 1, 0)
         return True
 
     async def ensemble_history(self, repo, pr_number, *, exclude_job=None, tenant_id=""):

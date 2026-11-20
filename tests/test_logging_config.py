@@ -41,3 +41,40 @@ class TestSetupLogging:
 
     def test_setup_logging_accepts_debug(self) -> None:
         setup_logging("DEBUG")
+
+    def test_tracebacks_render_as_plain_text_without_locals(self) -> None:
+        import structlog
+
+        setup_logging("INFO")
+        processors = structlog.get_config()["processors"]
+        assert structlog.processors.format_exc_info in processors
+        assert processors.index(structlog.processors.format_exc_info) < len(processors) - 1
+
+    def test_a_logged_exception_has_its_traceback_but_no_frame_locals(self, monkeypatch) -> None:
+        import io
+        import json
+        import sys
+
+        import structlog
+
+        saved = structlog.get_config()
+        buf = io.StringIO()
+        monkeypatch.setattr(sys, "stderr", buf)
+
+        def fail() -> None:
+            secret = "ghs_TOPSECRETVALUE"  # noqa: F841 - a local the traceback must not show
+            raise RuntimeError("boom")
+
+        try:
+            setup_logging("INFO")
+            try:
+                fail()
+            except RuntimeError:
+                structlog.get_logger("t").exception("failed")
+        finally:
+            # Later tests must not log into this buffer.
+            structlog.configure(**saved)
+        line = buf.getvalue().strip().splitlines()[-1]
+        record = json.loads(line)
+        assert "RuntimeError: boom" in record["exception"]
+        assert "ghs_TOPSECRETVALUE" not in line

@@ -32,6 +32,9 @@ def setup_logging(log_level: str = "INFO") -> None:
             structlog.dev.set_exc_info,
             structlog.processors.TimeStamper(fmt="iso"),
             add_agent_slot,
+            # Plain-text traceback in an "exception" field: no frame locals, which can hold
+            # payloads and credentials, and no multi-line output for the log shipper to split.
+            structlog.processors.format_exc_info,
             structlog.processors.JSONRenderer(),
         ],
         wrapper_class=structlog.make_filtering_bound_logger(
