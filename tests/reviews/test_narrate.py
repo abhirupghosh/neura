@@ -409,3 +409,36 @@ async def test_a_recheck_during_the_rerender_is_not_undone() -> None:
     res = await narrate.handle(ctx)
     assert res.status == "succeeded" and ctx.poster.calls == [RUN, RUN]
     assert ctx.poster.rendered == [{"f": "open"}, {"f": "fixed"}]  # the last write is current
+
+
+async def test_a_reconciled_fingerprint_reads_its_rows_status(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The ingest can map a document finding onto an older row; the narrator then sees that
+    row's status (here dismissed), not ``open``."""
+    from neura.reviews import rebase
+
+    seen: list[Any] = []
+
+    def doc_statuses(doc: Any, rows: Any) -> dict[str, str]:
+        seen.append((doc, rows))
+        return {"3" * 16: "dismissed"}
+
+    monkeypatch.setattr(rebase, "doc_statuses", doc_statuses)
+    doc_finding = {
+        "fingerprint": "3" * 16,
+        "severity": "P3",
+        "category": "style",
+        "taxonomy_class": "naming",
+        "title": "Name",
+        "anchor": {"path": "c.py", "start_line": 1, "end_line": 1},
+    }
+    row = {"fingerprint": "4" * 16, "status": "dismissed"}
+    ctx = Ctx(
+        Runner(Result("succeeded", narrative=_narrative())),
+        findings=[row],
+        review_repo=ReviewRepo(doc_findings=[doc_finding]),
+    )
+    assert (await narrate.handle(ctx)).status == "succeeded"
+    assert ctx.runner.specs[0]["findings"][0]["status"] == "dismissed"
+    assert seen and seen[0][1] == [row]

@@ -153,12 +153,15 @@ def _findings_of_run(
 
     Read from the run's own review document, which never changes: the PR's finding rows hold the
     latest content and ``last_run_id``, so once a newer review ingests they no longer say which
-    findings this run had. A row's current status is used where its fingerprint matches, else
-    ``open``. Without a document, the rows this run saw last.
+    findings this run had. Each finding's current status comes from its row, through
+    ``rebase.doc_statuses`` so a fingerprint the ingest reconciled onto another row reads that
+    row's status. Without a document, the rows this run saw last.
     """
     listed = doc.get("findings") if isinstance(doc, Mapping) else None
     if isinstance(listed, list):
-        status = {str(f.get("fingerprint")): f.get("status") for f in findings}
+        from neura.reviews.rebase import doc_statuses
+
+        status = doc_statuses({"findings": [f for f in listed if isinstance(f, Mapping)]}, findings)
         out = []
         for f in listed:
             if not isinstance(f, Mapping):
