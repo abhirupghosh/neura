@@ -31,6 +31,23 @@ describe("narrativeView", () => {
     });
   });
 
+  it("compares the narrative with the PR's current head, else the run's", () => {
+    const n = doc();
+    const a = n.head_sha;
+    const b = "c".repeat(40);
+    const pr = (head_sha: string) => ({ head_sha }) as never;
+    expect(narrativeView({ narrative: n, narrative_status: "ready", run: run(a), pr: pr(b) }).kind).toBe("ready");
+    expect(narrativeView({ narrative: n, narrative_status: "ready", run: run(a), pr: pr(b) })).toMatchObject({
+      olderHead: a.slice(0, 12),
+    });
+    expect(narrativeView({ narrative: n, narrative_status: "ready", run: run(b), pr: pr(a) })).toMatchObject({
+      olderHead: null,
+    });
+    expect(narrativeView({ narrative: n, narrative_status: "ready", run: run(b), pr: null })).toMatchObject({
+      olderHead: a.slice(0, 12),
+    });
+  });
+
   it("falls back to pending or unavailable without a usable narrative", () => {
     expect(narrativeView({ narrative: null, narrative_status: "pending", run: null }).kind).toBe("pending");
     expect(narrativeView({ narrative: null, narrative_status: "failed", run: null }).kind).toBe("unavailable");

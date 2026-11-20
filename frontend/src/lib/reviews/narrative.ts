@@ -140,7 +140,7 @@ export type NarrativeView =
   | {
       kind: "ready";
       narrative: ReviewNarrative;
-      /** sha12 of the narrative's head when it is not the run's head, else null. */
+      /** sha12 of the narrative's head when it is not the PR's current head, else null. */
       olderHead: string | null;
       /** A newer narrate job is running while this one stays visible. */
       refreshing: boolean;
@@ -155,13 +155,16 @@ export type NarrativeView =
  * A missing `narrative_status` (older backend) reads as "unavailable".
  */
 export function narrativeView(
-  panel: Pick<ReviewPanelResponse, "narrative" | "narrative_status" | "run">
+  panel: Pick<ReviewPanelResponse, "narrative" | "narrative_status" | "run"> &
+    Partial<Pick<ReviewPanelResponse, "pr">>
 ): NarrativeView {
   const status = panel.narrative_status ?? "unavailable";
   const narrative = sanitizeNarrative(panel.narrative);
   if (narrative) {
-    const runHead = panel.run?.head_sha ?? null;
-    const older = isStr(runHead) && runHead.toLowerCase() !== narrative.head_sha.toLowerCase();
+    // Compared with the PR's current head (as the Code tab does), so a push past the narrated
+    // commit is labelled even while the latest review still describes that commit too.
+    const head = panel.pr?.head_sha ?? panel.run?.head_sha ?? null;
+    const older = isStr(head) && head.toLowerCase() !== narrative.head_sha.toLowerCase();
     return {
       kind: "ready",
       narrative,
