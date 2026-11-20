@@ -145,6 +145,89 @@ export interface ReviewPanelPullRequest {
   head_sha?: string | null;
 }
 
+// --- PR narrative (narrative-1, LIVE-CONTRACT A7.1) -------------------------
+// Every model-written string below is untrusted text from PR content: render
+// it as plain text only (no markdown, no HTML, no auto-linking).
+
+export type NarrativeRiskLevel = "high" | "medium" | "low";
+
+export type NarrativeNodeKind =
+  | "group"
+  | "component"
+  | "service"
+  | "api"
+  | "job"
+  | "store"
+  | "queue"
+  | "config"
+  | "ui"
+  | "external";
+
+export interface NarrativeBehaviorChange {
+  /** `bc-1`, `bc-2`, ... unique in the document. */
+  id: string;
+  headline: string;
+  previous: string;
+  updated: string;
+  risk: NarrativeRiskLevel;
+  files: string[];
+  test_files?: string[] | null;
+}
+
+export interface NarrativeTourStep {
+  behavior_change_id: string;
+  claims: string[];
+  /** The step's files in reading order. */
+  files: string[];
+}
+
+export interface NarrativeDiagramNode {
+  id: string;
+  label: string;
+  kind: NarrativeNodeKind | string;
+  focus: boolean;
+  chips: string[];
+  /** The group this node sits in; null or absent at top level. */
+  parent?: string | null;
+}
+
+export interface NarrativeDiagramEdge {
+  from: string;
+  to: string;
+  label?: string | null;
+}
+
+export interface NarrativeDiagram {
+  nodes: NarrativeDiagramNode[];
+  edges: NarrativeDiagramEdge[];
+}
+
+export interface ReviewNarrative {
+  schema_version: "narrative-1" | string;
+  run_id: string;
+  pr?: { repo: string; number: number };
+  head_sha: string;
+  base_sha?: string;
+  generator: { agent: string; model: string; effort: string; prompt_version: string };
+  /** partial: the input was truncated or validation dropped items. */
+  status: "completed" | "partial";
+  input: {
+    files_total: number;
+    files_in_input: number;
+    changed_lines_total: number;
+    changed_lines_in_input: number;
+    truncated: boolean;
+    finding_fingerprints: string[];
+  };
+  validation_notes?: string[] | null;
+  behavior_changes: NarrativeBehaviorChange[];
+  risk: { level: NarrativeRiskLevel; rationale: string[] };
+  tour: NarrativeTourStep[];
+  diagram?: NarrativeDiagram | null;
+}
+
+export type NarrativeStatus = "ready" | "pending" | "failed" | "unavailable";
+
 export interface ReviewPanelResponse {
   repo: string;
   pr_number: number;
@@ -154,6 +237,10 @@ export interface ReviewPanelResponse {
   pr?: ReviewPanelPullRequest | null;
   /** Completed or degraded reviews of this PR. */
   review_count?: number;
+  /** The latest narrative (A7.1) or null. Optional: older backends omit it. */
+  narrative?: ReviewNarrative | null;
+  /** Optional: older backends omit it; read missing as "unavailable". */
+  narrative_status?: NarrativeStatus | null;
 }
 
 export type ReviewSeverity = "P0" | "P1" | "P2" | "P3";

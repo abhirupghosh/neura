@@ -2,10 +2,12 @@
 
 /**
  * PR review view (`/reviews/{owner}/{repo}/{pr}`): the queue on the left and
- * the PR on the right, with Overview, Code and Pull request tabs. Tab and
- * focused finding live in the URL (`?tab=code&finding=<id>`).
+ * the PR on the right, with Overview, Code, Tour (when the narrative has one)
+ * and Pull request tabs. Tab, focused finding and the behavior change scoping
+ * the Code tab live in the URL (`?tab=code&finding=<id>&change=bc-1&nrun=<id>`;
+ * `nrun` names the narrative the change id belongs to).
  *
- * Extension point: Tour and TREX tabs join the tab list in later slices.
+ * Extension point: the TREX tab joins the tab list in a later slice.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
@@ -19,6 +21,7 @@ import { formatTimeAgo } from "@/lib/utils/time";
 import type { ReviewPanelFinding, ReviewPanelResponse } from "@/lib/api/reviews";
 import { fixPromptForFindings } from "@/lib/reviews/fix-prompt";
 import { isEditableTarget, isInteractiveTarget, keyAction, PR_SHORTCUTS } from "@/lib/reviews/keyboard";
+import { hasTour, narrativeKey, resolveScope, sanitizeNarrative } from "@/lib/reviews/narrative";
 import { deriveVerdict, isUnresolved, verdictInputFromPanel } from "@/lib/reviews/verdict";
 
 import { CodeTab } from "./code-tab";
@@ -27,17 +30,26 @@ import { OverviewTab } from "./overview-tab";
 import { PullRequestTab } from "./pull-request-tab";
 import { ReviewQueue, queueEntries } from "./review-queue";
 import { ShortcutSheet } from "./shortcuts";
+import { NarrativeBoundary } from "./narrative-boundary";
+import { TourTab } from "./tour-tab";
 import { inboxParams, prHref, useInboxQuery, useReviewInbox, useReviewPanel } from "./use-review-data";
 
-export type ReviewTab = "overview" | "code" | "pr";
+export type ReviewTab = "overview" | "code" | "tour" | "pr";
 const TABS: { value: ReviewTab; label: string }[] = [
   { value: "overview", label: "Overview" },
   { value: "code", label: "Code" },
+  { value: "tour", label: "Tour" },
   { value: "pr", label: "Pull request" },
 ];
 
 export function parseTab(value: string | null): ReviewTab {
-  return value === "code" || value === "pr" ? value : "overview";
+  return value === "code" || value === "pr" || value === "tour" ? value : "overview";
+}
+
+/** The tabs this PR shows: Tour only when its narrative has a non-empty tour. */
+export function visibleTabs(panel: Pick<ReviewPanelResponse, "narrative">): typeof TABS {
+  const tour = hasTour(panel);
+  return TABS.filter((t) => t.value !== "tour" || tour);
 }
 
 export function ReviewPrView() {
@@ -51,6 +63,8 @@ export function ReviewPrView() {
   const query = useInboxQuery();
   const tab = parseTab(search.get("tab"));
   const findingId = search.get("finding");
+  const changeId = search.get("change");
+  const narrativeRun = search.get("nrun");
 
   const [queueSearch, setQueueSearch] = useState("");
   const [sheetOpen, setSheetOpen] = useState(false);
@@ -66,7 +80,7 @@ export function ReviewPrView() {
   const activeKey = `${owner}/${repo}`.toLowerCase() + `#${prNumber}`;
 
   const setUrl = useCallback(
-    (next: { tab?: ReviewTab; finding?: string | null }) => {
+    (next: { tab?: ReviewTab; finding?: string | null; change?: { id: string; nrun: string } | null }) => {
       const sp = new URLSearchParams(search.toString());
       const t = next.tab ?? tab;
       if (t === "overview") sp.delete("tab");
@@ -75,6 +89,15 @@ export function ReviewPrView() {
         if (next.finding) sp.set("finding", next.finding);
         else sp.delete("finding");
       }
+      if (next.change !== undefined) {
+        if (next.change) {
+          sp.set("change", next.change.id);
+          sp.set("nrun", next.change.nrun);
+        } else {
+          sp.delete("change");
+          sp.delete("nrun");
+        }
+      }
       const str = sp.toString();
       router.replace(`${pathname}${str ? `?${str}` : ""}`, { scroll: false });
     },
@@ -82,7 +105,8 @@ export function ReviewPrView() {
   );
 
   const viewInDiff = useCallback(
-    (f: ReviewPanelFinding) => setUrl({ tab: "code", finding: f.id }),
+    // A finding may sit outside a behavior change's scope, so the scope is cleared.
+    (f: ReviewPanelFinding) => setUrl({ tab: "code", finding: f.id, change: null }),
     [setUrl]
   );
 
@@ -180,11 +204,19 @@ export function ReviewPrView() {
               panel={panel}
               tab={tab}
               findingId={findingId}
+              changeId={changeId}
+              narrativeRun={narrativeRun}
               fixAll={fixAll}
               openCount={unresolved.length}
               onTab={(t) => setUrl({ tab: t })}
-              onSelectFinding={(id) => setUrl({ finding: id })}
+              // A selected finding may sit outside the scoped files.
+              onSelectFinding={(id) => setUrl({ finding: id, change: null })}
               onViewInDiff={viewInDiff}
+              onScopeChange={(id) => {
+                const n = sanitizeNarrative(panel.narrative);
+                if (n) setUrl({ tab: "code", finding: null, change: { id, nrun: narrativeKey(n) } });
+              }}
+              onClearScope={() => setUrl({ change: null })}
               pr={pr}
             />
           )}
@@ -202,11 +234,15 @@ function PrBody({
   panel,
   tab,
   findingId,
+  changeId,
+  narrativeRun,
   fixAll,
   openCount,
   onTab,
   onSelectFinding,
   onViewInDiff,
+  onScopeChange,
+  onClearScope,
   pr,
 }: {
   owner: string;
@@ -215,15 +251,26 @@ function PrBody({
   panel: ReviewPanelResponse;
   tab: ReviewTab;
   findingId: string | null;
+  changeId: string | null;
+  narrativeRun: string | null;
   fixAll: string;
   openCount: number;
   onTab: (t: ReviewTab) => void;
   onSelectFinding: (id: string) => void;
   onViewInDiff: (f: ReviewPanelFinding) => void;
+  onScopeChange: (changeId: string) => void;
+  onClearScope: () => void;
   pr: { repo: string; number: number };
 }) {
   const verdict = deriveVerdict(verdictInputFromPanel(panel));
   const meta = panel.pr;
+  const tabs = visibleTabs(panel);
+  // A ?tab=tour link for a PR without a tour lands on the Overview.
+  const shownTab = tabs.some((t) => t.value === tab) ? tab : "overview";
+  const { scope, cleared: scopeCleared } = useMemo(
+    () => resolveScope(panel.narrative, changeId, narrativeRun),
+    [panel.narrative, changeId, narrativeRun]
+  );
   return (
     <>
       <header className="flex flex-wrap items-start justify-between gap-3" data-testid="review-pr-header">
@@ -299,12 +346,12 @@ function PrBody({
       </header>
 
       <Tabs
-        value={tab}
+        value={shownTab}
         onValueChange={(v) => onTab(parseTab(String(v)))}
         className="flex-col"
       >
         <TabsList variant="panel">
-          {TABS.map((t) => (
+          {tabs.map((t) => (
             <TabsTrigger key={t.value} value={t.value} data-testid={`review-tab-${t.value}`}>
               {t.label}
             </TabsTrigger>
@@ -318,11 +365,35 @@ function PrBody({
             selectedId={findingId}
             onSelect={onSelectFinding}
             onViewInDiff={onViewInDiff}
+            onScopeChange={onScopeChange}
           />
         </TabsContent>
         <TabsContent value="code" className="pt-4">
-          <CodeTab owner={owner} repo={repo} prNumber={prNumber} panel={panel} focusFindingId={findingId} />
+          <CodeTab
+            owner={owner}
+            repo={repo}
+            prNumber={prNumber}
+            panel={panel}
+            focusFindingId={findingId}
+            scope={scope}
+            scopeCleared={scopeCleared}
+            onClearScope={onClearScope}
+          />
         </TabsContent>
+        {tabs.some((t) => t.value === "tour") ? (
+          <TabsContent value="tour" className="pt-4">
+            <NarrativeBoundary
+              resetKey={panel.narrative}
+              fallback={
+                <p className="rounded-lg border px-4 py-3 text-sm text-muted-foreground" data-testid="review-tour-empty">
+                  Summary unavailable
+                </p>
+              }
+            >
+              <TourTab panel={panel} onScopeChange={onScopeChange} />
+            </NarrativeBoundary>
+          </TabsContent>
+        ) : null}
         <TabsContent value="pr" className="pt-4">
           <PullRequestTab owner={owner} repo={repo} prNumber={prNumber} pr={meta} />
         </TabsContent>

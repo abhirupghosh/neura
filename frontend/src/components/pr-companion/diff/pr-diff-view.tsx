@@ -95,6 +95,10 @@ export interface DiffReviewOptions {
   focus?: { path: string; findingId?: string } | null;
   /** False when the findings were made on an older head than the diff shows. */
   anchorFindings?: boolean;
+  /** Show only these files (a narrative behavior change's scope); null shows all. */
+  scopePaths?: readonly string[] | null;
+  /** Called with how many `scopePaths` the loaded file list holds. */
+  onScopeCount?: (present: number) => void;
 }
 
 interface PrDiffViewProps {
@@ -381,7 +385,7 @@ export function PrDiffView({ owner, repo, prNumber, review }: PrDiffViewProps) {
     void mutateComments();
   }, [unversioned, expectedHeadSha, globalMutate, mutateComments, owner, repo, prNumber]);
 
-  const reviewState = useReviewDiffState(review, files, diffHeadSha);
+  const reviewState = useReviewDiffState(review, files, diffHeadSha, !!data);
 
   const threadsByPath = useMemo(() => {
     const map = new Map<string, PRCommentThread[]>();
@@ -923,7 +927,8 @@ interface ReviewDiffState {
 function useReviewDiffState(
   review: DiffReviewOptions | undefined,
   files: PRFileT[],
-  diffHeadSha: string | null
+  diffHeadSha: string | null,
+  loaded: boolean
 ): ReviewDiffState | null {
   const [filter, setFilter] = useState("");
   const keyOption = review?.reviewedKey;
@@ -983,10 +988,18 @@ function useReviewDiffState(
   }, [findings, files]);
 
   const needle = filter.trim().toLowerCase();
+  const scopePaths = review?.scopePaths;
+  const scope = useMemo(() => (scopePaths ? new Set(scopePaths) : null), [scopePaths]);
   const visible = useCallback(
-    (file: PRFileT) => !needle || file.filename.toLowerCase().includes(needle),
-    [needle]
+    (file: PRFileT) =>
+      (!scope || scope.has(file.filename)) && (!needle || file.filename.toLowerCase().includes(needle)),
+    [needle, scope]
   );
+  const onScopeCount = review?.onScopeCount;
+  useEffect(() => {
+    if (!loaded || !scope || !onScopeCount) return;
+    onScopeCount(files.filter((f) => scope.has(f.filename)).length);
+  }, [loaded, scope, files, onScopeCount]);
 
   // Scroll to the focused file, then to the finding card inside it, once the
   // files have rendered. Retries while the lazy diff islands mount.

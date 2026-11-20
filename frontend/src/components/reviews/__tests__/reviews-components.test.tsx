@@ -1,21 +1,27 @@
 /**
  * Reviews screens: Overview verdict + issues, the inline finding card, and the
- * filter bar's typeahead and chips. react-dom into happy-dom, like the review
- * panel test; Streamdown is stubbed to plain text.
+ * filter bar's typeahead and chips, and the generated PR narrative (panels,
+ * Tour, diagram). react-dom into happy-dom, like the review panel test;
+ * Streamdown is stubbed to plain text.
  */
 import React, { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRoot, type Root } from "react-dom/client";
 
-import type { ReviewPanelFinding, ReviewPanelResponse } from "@/lib/api/reviews";
+import type { ReviewNarrative, ReviewPanelFinding, ReviewPanelResponse } from "@/lib/api/reviews";
+import exampleNarrative from "@/lib/reviews/__fixtures__/narrative-example.json";
 import type { FilterToken, InboxState } from "@/lib/reviews/filters";
 import { deriveVerdict, verdictInputFromPanel } from "@/lib/reviews/verdict";
 
 import { FilterBar, draftText } from "../filter-bar";
 import { InlineFindingCard, namedCommit } from "../finding-report";
 import { OverviewTab } from "../overview-tab";
-import { commentIdFromUrl, diffFindings } from "../code-tab";
+import { CodeTab, commentIdFromUrl, diffFindings } from "../code-tab";
 import { queueEntries } from "../review-queue";
+import { DiagramPanel } from "../narrative-panels";
+import { NarrativeBoundary } from "../narrative-boundary";
+import { TourTab } from "../tour-tab";
+import { visibleTabs } from "../review-pr-view";
 
 vi.mock("streamdown", () => ({
   Streamdown: ({ children }: { children: React.ReactNode }) => <div data-md>{children}</div>,
@@ -23,6 +29,15 @@ vi.mock("streamdown", () => ({
 vi.mock("@streamdown/code", () => ({ code: {} }));
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 vi.mock("next/dynamic", () => ({ default: () => () => null }));
+vi.mock("@/components/pr-companion/stack/pr-stack-context", () => ({
+  PRStackProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+}));
+vi.mock("next/navigation", () => ({
+  useParams: () => ({}),
+  usePathname: () => "/",
+  useRouter: () => ({ replace: vi.fn(), push: vi.fn() }),
+  useSearchParams: () => new URLSearchParams(),
+}));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -347,5 +362,280 @@ describe("helpers", () => {
       [4, "stale"],
     ]);
     expect(queueEntries([item(1, {}), item(9, { title: "other" })] as never, "other")).toHaveLength(1);
+  });
+});
+
+function narrative(over: Partial<ReviewNarrative> = {}): ReviewNarrative {
+  const base = JSON.parse(JSON.stringify(exampleNarrative)) as ReviewNarrative;
+  // The example's head is the run's head unless a test says otherwise.
+  return { ...base, head_sha: "a".repeat(40), ...over };
+}
+
+describe("PR narrative", () => {
+  const render = (p: ReviewPanelResponse, onScopeChange = vi.fn()) => {
+    const verdict = deriveVerdict(verdictInputFromPanel(p));
+    act(() =>
+      root.render(
+        <OverviewTab
+          panel={p}
+          verdict={verdict}
+          pr={{ repo: "o/r", number: 7 }}
+          selectedId={null}
+          onSelect={vi.fn()}
+          onViewInDiff={vi.fn()}
+          onScopeChange={onScopeChange}
+        />
+      )
+    );
+    return onScopeChange;
+  };
+
+  it("renders risk, behavior changes and the diagram from the example, between the verdict and the issues", () => {
+    const onScope = render(panel([finding()], { narrative: narrative(), narrative_status: "ready" }));
+    const byline = q("review-narrative-byline")?.textContent ?? "";
+    expect(byline).toContain("Generated summary");
+    expect(byline).toContain("claude-sonnet-5-5");
+    expect(byline).toContain("a".repeat(12));
+    expect(q("review-narrative-older-head")).toBeNull();
+    expect(q("review-narrative-partial")).toBeNull();
+
+    const risk = q("review-narrative-risk")!;
+    expect(risk.textContent).toContain("High risk");
+    expect(risk.querySelectorAll("li")).toHaveLength(2);
+
+    const bc1 = q("review-change-bc-1")!;
+    expect(bc1.textContent).toContain("Reviews of repositories with a large history no longer fail");
+    expect(bc1.textContent).toContain("Before");
+    expect(bc1.textContent).toContain("A repository whose full git history");
+    expect(bc1.textContent).toContain("After");
+    expect(bc1.querySelector('[data-test-file="true"]')?.textContent).toContain("tests/runner/test_mirror_trim.py");
+    expect(q("review-change-bc-2")?.querySelector('[data-test-file="true"]')).toBeNull();
+
+    act(() => (q("review-change-scope-bc-3") as HTMLButtonElement).click());
+    expect(onScope).toHaveBeenCalledWith("bc-3");
+
+    expect(q("review-narrative-diagram")).not.toBeNull();
+    // Order on the page: verdict, narrative, issues.
+    const html = container.innerHTML;
+    expect(html.indexOf("review-merge-status-card")).toBeLessThan(html.indexOf("review-narrative-risk"));
+    expect(html.indexOf("review-narrative-risk")).toBeLessThan(html.indexOf("review-issues-heading"));
+  });
+
+  it.each([
+    ["pending", "review-narrative-pending", "Summary in progress"],
+    ["failed", "review-narrative-unavailable", "Summary unavailable"],
+    ["unavailable", "review-narrative-unavailable", "Summary unavailable"],
+  ] as const)("shows the %s state without blocking the verdict and findings", (status, id, text) => {
+    render(panel([finding()], { narrative: null, narrative_status: status }));
+    expect(q(id)?.textContent).toBe(text);
+    expect(q("review-narrative-risk")).toBeNull();
+    expect(q("review-merge-status-card")).not.toBeNull();
+    expect(q("review-issue-f1")).not.toBeNull();
+  });
+
+  it("reads an older backend without the fields as unavailable", () => {
+    render(panel([finding()]));
+    expect(q("review-narrative-unavailable")?.textContent).toBe("Summary unavailable");
+  });
+
+  it("keeps a narrative for an older head visible, labelled with its head", () => {
+    render(
+      panel([], {
+        narrative: narrative({ head_sha: "60124c3451b207db41634d2ef3773f3bbe8ab2e1" }),
+        narrative_status: "pending",
+      })
+    );
+    expect(q("review-narrative-older-head")?.textContent).toContain("For an older head 60124c3451b2");
+    expect(q("review-narrative-refreshing")).not.toBeNull();
+    expect(q("review-narrative-risk")).not.toBeNull();
+  });
+
+  it("notes a partial or capped summary", () => {
+    const n = narrative({ status: "partial" });
+    n.input = { ...n.input, truncated: true, files_in_input: 4, files_total: 10 };
+    render(panel([], { narrative: n, narrative_status: "ready" }));
+    expect(q("review-narrative-partial")?.textContent).toContain("the diff was capped (4 of 10 files");
+  });
+
+  it("renders hostile strings as literal text", () => {
+    const hostile = 'Pwn <img src=x onerror=alert(1)> and [link](https://x) <a href="https://x">a</a>';
+    const n = narrative();
+    n.behavior_changes[0] = { ...n.behavior_changes[0], headline: hostile, previous: hostile, updated: hostile };
+    n.risk = { level: "low", rationale: [hostile, hostile] };
+    n.diagram = { nodes: [{ id: "x", label: hostile, kind: "ui", focus: true, chips: [hostile] }], edges: [] };
+    n.tour[0] = { ...n.tour[0], claims: [hostile, hostile] };
+    render(panel([], { narrative: n, narrative_status: "ready" }));
+    expect(q("review-change-bc-1")?.querySelector('[data-testid="review-change-headline"]')?.textContent).toBe(hostile);
+    const section = q("review-narrative")!;
+    expect(section.querySelector("img")).toBeNull();
+    expect(section.querySelector("a")).toBeNull();
+    expect(section.textContent).toContain("[link](https://x)");
+
+    act(() => root.render(<TourTab panel={panel([], { narrative: n, narrative_status: "ready" })} />));
+    expect(q("review-tour-step-1")?.textContent).toContain(hostile);
+    expect(container.querySelector("img, a")).toBeNull();
+  });
+
+  it("shows the Tour tab only when the narrative has a tour", () => {
+    const tabs = (p: Partial<ReviewPanelResponse>) => visibleTabs(p).map((t) => t.value);
+    expect(tabs({ narrative: narrative() })).toEqual(["overview", "code", "tour", "pr"]);
+    expect(tabs({ narrative: narrative({ tour: [] }) })).toEqual(["overview", "code", "pr"]);
+    expect(tabs({ narrative: null })).toEqual(["overview", "code", "pr"]);
+    expect(tabs({})).toEqual(["overview", "code", "pr"]);
+  });
+
+  it("walks the tour in order with each step's change, claims and files", () => {
+    const onScope = vi.fn();
+    act(() =>
+      root.render(
+        <TourTab panel={panel([], { narrative: narrative(), narrative_status: "ready" })} onScopeChange={onScope} />
+      )
+    );
+    const step1 = q("review-tour-step-1")!;
+    expect(step1.textContent).toContain("Reviews of repositories with a large history no longer fail");
+    expect(step1.textContent).toContain("The cut is counted in first-parent commits, never by date.");
+    expect([...step1.querySelectorAll("ol[aria-label=Files] li")].map((li) => li.getAttribute("title"))).toEqual([
+      "src/neura_review/runner/mirror_trim.py",
+      "tests/runner/test_mirror_trim.py",
+    ]);
+    expect(q("review-tour-step-3")?.textContent).toContain("Every poll sends caps=shallow-mirror.");
+    expect(q("review-narrative-byline")?.textContent).toContain("Generated summary");
+    act(() => (q("review-tour-scope-2") as HTMLButtonElement).click());
+    expect(onScope).toHaveBeenCalledWith("bc-2");
+  });
+
+  it("draws the diagram's groups, nodes, chips and labelled edges", () => {
+    act(() => root.render(<DiagramPanel diagram={narrative().diagram!} />));
+    for (const id of ["full-mirror", "trim", "launcher", "bundle"]) {
+      expect(q(`review-diagram-node-${id}`)).not.toBeNull();
+    }
+    expect(q("review-diagram-group-neura")?.textContent).toContain("Neura review worker");
+    expect(q("review-diagram-group-sandbox")).not.toBeNull();
+    expect(q("review-diagram-node-trim")?.getAttribute("data-focus")).toBe("true");
+    expect(q("review-diagram-node-trim")?.textContent).toContain("128 MiB budget");
+    expect(q("review-diagram-edge-full-mirror-trim")).not.toBeNull();
+    expect(q("review-diagram-edge-trim-launcher")).not.toBeNull();
+    expect(q("review-diagram-edge-launcher-bundle")).not.toBeNull();
+    const labels = [...container.querySelectorAll('[data-testid="review-diagram-edge-label"]')].map((e) => e.textContent);
+    expect(labels).toEqual(["borrowed objects", "wire payload"]);
+  });
+
+  it.each([
+    ["a behavior change without files", (n: ReviewNarrative) => {
+      n.behavior_changes = [{ ...n.behavior_changes[0], files: undefined as never }];
+    }],
+    ["a null tour step", (n: ReviewNarrative) => {
+      n.tour = [null as never, ...n.tour];
+    }],
+    ["a non-string rationale", (n: ReviewNarrative) => {
+      n.risk = { level: "high", rationale: [{ x: 1 } as never, 7 as never] };
+    }],
+    ["a malformed diagram node", (n: ReviewNarrative) => {
+      n.diagram = { nodes: [{ id: "a", label: { x: 1 } as never, kind: "ui", focus: true, chips: [] }], edges: [] };
+    }],
+    ["null behavior changes", (n: ReviewNarrative) => {
+      n.behavior_changes = null as never;
+    }],
+  ] as const)("keeps the verdict and findings with %s", (_name, mutate) => {
+    const n = narrative();
+    mutate(n);
+    const p = panel([finding()], { narrative: n, narrative_status: "ready" });
+    render(p);
+    expect(q("review-merge-status-card")).not.toBeNull();
+    expect(q("review-issue-f1")).not.toBeNull();
+    expect(q("review-narrative")).not.toBeNull();
+    expect(() => visibleTabs(p)).not.toThrow();
+  });
+
+  it("drops a malformed diagram but keeps the rest of the narrative", () => {
+    const n = narrative();
+    n.diagram = { nodes: [{ id: "a", label: "A", kind: "ui", focus: "yes" as never, chips: [] }], edges: [] };
+    n.tour = [null as never, ...n.tour];
+    render(panel([finding()], { narrative: n, narrative_status: "ready" }));
+    expect(q("review-narrative-risk")).not.toBeNull();
+    expect(q("review-narrative-diagram")).toBeNull();
+    expect(visibleTabs({ narrative: n }).map((t) => t.value)).toContain("tour");
+  });
+
+  it("falls back to Summary unavailable when reading the narrative throws", () => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const hostile = {
+        get head_sha(): string {
+          throw new Error("boom");
+        },
+      };
+      const p = panel([finding()], { narrative: hostile as never, narrative_status: "ready" });
+      render(p);
+      expect(q("review-narrative-unavailable")?.textContent).toBe("Summary unavailable");
+      expect(q("review-merge-status-card")).not.toBeNull();
+      expect(q("review-issue-f1")).not.toBeNull();
+      expect(visibleTabs(p).map((t) => t.value)).toEqual(["overview", "code", "pr"]);
+
+      const Boom = () => {
+        throw new Error("render failed");
+      };
+      act(() =>
+        root.render(
+          <div>
+            <p data-testid="outside">verdict</p>
+            <NarrativeBoundary resetKey={1}>
+              <Boom />
+            </NarrativeBoundary>
+          </div>
+        )
+      );
+      expect(q("outside")?.textContent).toBe("verdict");
+      expect(q("review-narrative-unavailable")).not.toBeNull();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it.each([
+    ["pending", "Summary in progress"],
+    ["failed", "Summary unavailable"],
+    ["unavailable", "Summary unavailable"],
+  ] as const)("shows the Tour tab's %s state", (status, text) => {
+    act(() => root.render(<TourTab panel={panel([], { narrative: null, narrative_status: status })} />));
+    expect(q("review-tour-empty")?.textContent).toBe(text);
+    expect(q("review-tour")).toBeNull();
+  });
+});
+
+describe("CodeTab scope", () => {
+  const scope = { id: "bc-1", headline: "Large histories no longer fail", paths: ["a.py", "a_test.py"] };
+  const renderCode = (over: Partial<React.ComponentProps<typeof CodeTab>> = {}) =>
+    act(() =>
+      root.render(
+        <CodeTab owner="o" repo="r" prNumber={7} panel={panel([finding()])} focusFindingId={null} {...over} />
+      )
+    );
+
+  it("shows the scoped change and clears it", () => {
+    const onClear = vi.fn();
+    renderCode({ scope, onClearScope: onClear });
+    expect(q("review-code-scope")?.textContent).toContain("Large histories no longer fail");
+    // The count waits for the loaded diff (stubbed out here).
+    expect(q("review-code-scope-count")?.textContent).toBe("Files for");
+    expect(q("review-code-scope-empty")).toBeNull();
+    act(() => (q("review-code-scope-clear") as HTMLButtonElement).click());
+    expect(onClear).toHaveBeenCalledTimes(1);
+  });
+
+  it("notes a scope cleared because the summary changed", () => {
+    const onClear = vi.fn();
+    renderCode({ scope: null, scopeCleared: true, onClearScope: onClear });
+    expect(q("review-code-scope")).toBeNull();
+    expect(q("review-code-scope-cleared")?.textContent).toContain("Summary updated; file scope cleared.");
+    act(() => (q("review-code-scope-dismiss") as HTMLButtonElement).click());
+    expect(onClear).toHaveBeenCalledTimes(1);
+  });
+
+  it("drops a scope that would hide the focused finding", () => {
+    renderCode({ scope, focusFindingId: "f1" });
+    expect(q("review-code-scope")).toBeNull();
+    renderCode({ scope: { ...scope, paths: ["apps/api/imap/client.py"] }, focusFindingId: "f1" });
+    expect(q("review-code-scope")).not.toBeNull();
   });
 });
