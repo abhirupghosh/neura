@@ -63,14 +63,14 @@ def bridge(tmp_path, history, monkeypatch):
 
     monkeypatch.setattr(rb, "fetch_mirror", local_fetch)
     calls: list[dict] = []
-    real_run = subprocess.run
+    real_run = rb.procs.run
 
-    def recording_run(argv, *args, **kwargs):
+    def recording_run(argv, **kwargs):
         if "neura_review.packer" in argv:
             calls.append({"argv": list(argv), "timeout": kwargs.get("timeout")})
-        return real_run(argv, *args, **kwargs)
+        return real_run(argv, **kwargs)
 
-    monkeypatch.setattr(rb.subprocess, "run", recording_run)
+    monkeypatch.setattr(rb.procs, "run", recording_run)
 
     async def token(installation_id, repo):
         return "unused"

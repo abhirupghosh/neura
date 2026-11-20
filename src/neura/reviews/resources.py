@@ -28,11 +28,12 @@ PRESSURE_RATIO = 0.8
 # Zombies are reaped by the container's init; this many means nothing is reaping them.
 ZOMBIE_LIMIT = 200
 
+# Fork and thread-start failures only. Memory errors are left out: one job's large repo can
+# exhaust memory every time, and a restart would not help it.
 _MARKERS = (
     "cannot fork",
     "resource temporarily unavailable",
     "can't start new thread",
-    "cannot allocate memory",
 )
 
 
@@ -136,7 +137,7 @@ def is_exhaustion(exc: BaseException) -> bool:
     cur: BaseException | None = exc
     while cur is not None and id(cur) not in seen:
         seen.add(id(cur))
-        if isinstance(cur, OSError) and cur.errno in (errno.EAGAIN, errno.ENOMEM):
+        if isinstance(cur, OSError) and cur.errno == errno.EAGAIN:
             return True
         text = str(cur)
         if isinstance(cur, subprocess.CalledProcessError) and cur.stderr:

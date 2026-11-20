@@ -59,6 +59,8 @@ async def test_worker_uses_database_app_credentials_and_cleans_up(monkeypatch, f
             assert kw["runner"].__class__.__name__ == "RemoteRunnerBridge"
             assert kw["reaper"] is None
 
+        exit_code = 0
+
         def stop(self):
             pass
 

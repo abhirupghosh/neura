@@ -33,10 +33,10 @@ def bridge(tmp_path, stack, monkeypatch):
 
     monkeypatch.setattr(rb, "fetch_mirror", local_fetch)
     packs: list[list[str]] = []
-    real_run = subprocess.run
+    real_run = rb.procs.run
     manifest_files: list[str] = []
 
-    def fake_run(argv, *args, **kwargs):
+    def fake_run(argv, **kwargs):
         if "neura_review.packer" in argv:
             out = Path(argv[argv.index("--out") + 1])
             out.mkdir(parents=True, exist_ok=True)
@@ -46,9 +46,9 @@ def bridge(tmp_path, stack, monkeypatch):
             )
             packs.append(list(argv))
             return subprocess.CompletedProcess(argv, 0, b"{}", b"")
-        return real_run(argv, *args, **kwargs)
+        return real_run(argv, **kwargs)
 
-    monkeypatch.setattr(rb.subprocess, "run", fake_run)
+    monkeypatch.setattr(rb.procs, "run", fake_run)
 
     async def token(installation_id, repo):
         return "unused"
@@ -189,10 +189,10 @@ async def test_a_failing_pack_narrowing_leaves_the_pack_whole(bridge, stack, mon
 
 async def test_an_ensemble_pack_has_every_pass_narrowed(bridge, stack, monkeypatch) -> None:
     """A stacked staging child rebased under an ensemble policy: all pass packs are scoped."""
-    real = rb.subprocess.run
+    real = rb.procs.run
 
-    def with_passes(argv, *a, **kw):
-        out = real(argv, *a, **kw)
+    def with_passes(argv, **kw):
+        out = real(argv, **kw)
         if "neura_review.packer" in argv:
             root = Path(argv[argv.index("--out") + 1])
             for i in range(2):
@@ -204,7 +204,7 @@ async def test_an_ensemble_pack_has_every_pass_narrowed(bridge, stack, monkeypat
                 )
         return out
 
-    monkeypatch.setattr(rb.subprocess, "run", with_passes)
+    monkeypatch.setattr(rb.procs, "run", with_passes)
     new_base = stack.squash_parent()
     stack.rebase_child_onto(new_base)
     head = commit(stack.repo, "fix", b__py=edit(stack.child_lines, 20, "b more"))

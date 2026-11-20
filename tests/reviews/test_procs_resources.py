@@ -30,7 +30,8 @@ def test_run_returns_output() -> None:
 
 
 def test_failure_names_the_redacted_stderr_and_is_a_called_process_error() -> None:
-    script = "import sys; sys.stderr.write('fatal: https://x-access-token:ghs_abcdefghijkl@github.com/a ghp_1234567890ab'); sys.exit(255)"
+    leak = "fatal: https://x-access-token:ghs_abcdefghijkl@github.com/a ghp_1234567890ab"
+    script = f"import sys; sys.stderr.write({leak!r}); sys.exit(255)"
     with pytest.raises(subprocess.CalledProcessError) as caught:
         procs.run([sys.executable, "-c", script], timeout=10)
     text = str(caught.value)
@@ -145,6 +146,11 @@ def test_is_exhaustion_follows_the_cause_chain() -> None:
 
 def test_ordinary_failures_are_not_exhaustion() -> None:
     assert not resources.is_exhaustion(RuntimeError("sandbox died"))
+    # Memory errors are one job's problem (a huge repo), not the container's: no restart.
+    assert not resources.is_exhaustion(OSError(errno.ENOMEM, "Cannot allocate memory"))
+    assert not resources.is_exhaustion(
+        procs.ProcessFailed(128, ["git", "fetch"], b"", b"fatal: Cannot allocate memory")
+    )
     assert not resources.is_exhaustion(
         procs.ProcessFailed(128, ["git", "fetch"], b"", b"fatal: couldn't find remote ref")
     )
@@ -162,8 +168,23 @@ async def test_a_fork_failure_defers_the_job_keeps_the_run_and_drains() -> None:
     assert (result.status, result.reason) == ("deferred", "worker_resources")
     job = jobs.jobs[0]
     assert job["status"] == "pending" and job["deferred_s"] > 0
+    assert job["attempts"] == 1  # the attempt stays spent
     assert jobs.runs["run-1"]["status"] != "failed"
     assert worker.exit_code == EXIT_RESTART and worker._stop.is_set()
+
+
+@pytest.mark.asyncio
+async def test_a_job_that_keeps_failing_to_fork_ends_failed_at_max_attempts() -> None:
+    worker, jobs, _, _, _, _ = await _setup(
+        fail=procs.ProcessFailed(255, ["git", "fetch"], b"", FORK_STDERR)
+    )
+    jobs.jobs[0]["max_attempts"] = 2
+    first = await worker.poll_once()
+    assert first.status == "deferred"
+    second = await worker.poll_once()
+    assert (second.status, second.reason) == ("failed", "worker_resources")
+    assert jobs.jobs[0]["attempts"] == 2
+    assert jobs.runs["run-1"]["status"] == "failed"
 
 
 @pytest.mark.asyncio
@@ -193,6 +214,20 @@ async def test_pressure_drains_and_exits_for_a_restart() -> None:
         snapshot=lambda: resources.Snapshot(10, 0, 10, 95, 100, None), health_s=0.01
     )
     await asyncio.wait_for(worker.run_forever(), 2)
+    assert worker.exit_code == EXIT_RESTART
+
+
+@pytest.mark.asyncio
+async def test_the_health_loop_drains_only_from_its_second_check() -> None:
+    calls = []
+
+    def pressured() -> resources.Snapshot:
+        calls.append(worker.exit_code)
+        return resources.Snapshot(10, 0, 10, 95, 100, None)
+
+    worker = _idle_worker(snapshot=pressured, health_s=0.01)
+    await asyncio.wait_for(worker.run_forever(), 2)
+    assert len(calls) >= 2 and calls[0] == 0 and calls[1] == 0
     assert worker.exit_code == EXIT_RESTART
 
 

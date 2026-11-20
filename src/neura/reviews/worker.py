@@ -137,7 +137,7 @@ class ReviewWorker:
         self._stop.set()
 
     def drain(self, reason: str, **fields: Any) -> None:
-        """Stop claiming and exit with ``EXIT_RESTART`` once running jobs finish (or ``drain_s``)."""
+        """Stop claiming; exit with ``EXIT_RESTART`` once running jobs finish (or ``drain_s``)."""
         if self.exit_code:
             return
         self.exit_code = EXIT_RESTART
@@ -224,11 +224,20 @@ class ReviewWorker:
         except Exception as exc:
             if resources.is_exhaustion(exc):
                 # Out of process slots: the job is fine, this container is not. A fresh worker
-                # retries it; the run row is left as it is for that retry.
-                bound.error("reviews.worker_job_exhausted", error=str(exc)[:300])
-                result = JobResult(
-                    "deferred", "worker_resources", result={"defer_s": EXHAUSTED_DEFER_S}
+                # retries it, spending an attempt each time, so a job that keeps failing this way
+                # still ends failed at max_attempts instead of restarting workers forever.
+                spent = int(job.get("attempts") or 0) >= int(job.get("max_attempts") or 1)
+                bound.error(
+                    "reviews.worker_job_exhausted", error=str(exc)[:300], attempts_spent=spent
                 )
+                if spent:
+                    result = JobResult("failed", "worker_resources", result={"error": "exhausted"})
+                else:
+                    result = JobResult(
+                        "deferred",
+                        "worker_resources",
+                        result={"defer_s": EXHAUSTED_DEFER_S, "refund_attempt": False},
+                    )
                 self.drain("job_exhausted", job_id=job_id)
             else:
                 bound.warning("reviews.worker_job_crashed", exc_info=True)
@@ -277,6 +286,8 @@ class ReviewWorker:
         if not callable(defer):
             return False
         seconds = int((result.result or {}).get("defer_s") or 120)
+        refund = (result.result or {}).get("refund_attempt", True)
+        extra = {} if refund else {"refund_attempt": False}
         try:
             return bool(
                 await defer(
@@ -285,6 +296,7 @@ class ReviewWorker:
                     seconds=seconds,
                     reason=result.reason or "deferred",
                     tenant_id=self.tenant_id,
+                    **extra,
                 )
             )
         except Exception:
@@ -403,10 +415,9 @@ async def _main() -> int:  # pragma: no cover - process entry point
     from neura.db.repositories.review_repo import ReviewRepository
     from neura.db.repositories.review_sessions_repo import ReviewSessionsRepository
     from neura.github.app_auth import load_app_credentials, set_config_repo_getter
+    from neura.logging_config import setup_logging
     from neura.reviews.handlers import build_poster
     from neura.reviews.session_store import SessionStore
-
-    from neura.logging_config import setup_logging
 
     settings = get_settings()
     # JSON lines with plain tracebacks. Without this structlog's dev renderer prints every

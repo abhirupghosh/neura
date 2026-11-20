@@ -50,7 +50,7 @@ class ProcessFailed(subprocess.CalledProcessError):
 
     def __str__(self) -> str:
         argv = self.cmd if isinstance(self.cmd, (list, tuple)) else [str(self.cmd)]
-        head = " ".join(str(a) for a in argv[:3])
+        head = redact(" ".join(str(a) for a in argv[:3]))[:200]
         tail = stderr_tail(self.stderr)
         return f"{head} exited {self.returncode}" + (f": {tail}" if tail else "")
 
