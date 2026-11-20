@@ -102,6 +102,7 @@ Handler = Callable[[JobContext], Awaitable[JobResult]]
 EXTERNAL_HANDLERS: dict[str, str] = {
     "reply": "neura.reviews.conversation",
     "recheck": "neura.reviews.recheck",
+    "narrate": "neura.reviews.narrate",
 }
 
 
@@ -521,6 +522,12 @@ async def _run_and_publish(
     if posted_run is not None:
         carried = (extra.get("rescope") or {}).get("carried") or []
         await staging.publish_run(ctx, posted_run, skip_inline=carried)
+        # A7.1: the narrative follows the posted findings and never delays them. Held and
+        # combined runs are not narrated yet.
+        from neura.reviews import narrate
+
+        if await narrate.maybe_enqueue(ctx, run_id=str(posted_run), status=document.get("status")):
+            extra["narrate"] = "queued"
     return JobResult(
         "succeeded",
         getattr(result, "status", None),

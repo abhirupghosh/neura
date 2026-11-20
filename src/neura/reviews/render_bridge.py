@@ -70,10 +70,19 @@ def labelled(body: str) -> str:
     return label_line(first) + sep + rest
 
 
-def render_review_doc(doc: Mapping[str, Any], *, max_inline: int | None = None) -> RenderedPost:
-    """Inline comments (P0-P2, non-noise, D7) and the sticky summary for one review document."""
+def render_review_doc(
+    doc: Mapping[str, Any],
+    *,
+    max_inline: int | None = None,
+    narrative: Mapping[str, Any] | None = None,
+) -> RenderedPost:
+    """Inline comments (P0-P2, non-noise, D7) and the sticky summary for one review document.
+
+    ``narrative`` (LIVE-CONTRACT A7.1, N4) adds the collapsed "What this PR changes" block to the
+    summary when neura-review accepts it for this run; None renders the summary without it.
+    """
     _, _, summary = _render()
-    rendered = summary.render_review(doc, max_inline=max_inline)
+    rendered = summary.render_review(doc, max_inline=max_inline, narrative=narrative)
     posts = tuple(
         InlinePost(
             finding_id=c.finding_id,
@@ -89,7 +98,12 @@ def render_review_doc(doc: Mapping[str, Any], *, max_inline: int | None = None) 
     return RenderedPost(inline=posts, summary=rendered.summary, score=doc.get("confidence_score"))
 
 
-def render_updated_summary(doc: Mapping[str, Any], statuses: Mapping[str, str]) -> str:
+def render_updated_summary(
+    doc: Mapping[str, Any],
+    statuses: Mapping[str, str],
+    *,
+    narrative: Mapping[str, Any] | None = None,
+) -> str:
     """The sticky summary re-rendered from current finding statuses (keyed by fingerprint).
 
     Cleared findings leave the open table and are listed in a short "Since the review" section
@@ -102,7 +116,9 @@ def render_updated_summary(doc: Mapping[str, Any], statuses: Mapping[str, str]) 
     ]
     cleared = [f for f in findings if statuses.get(f["fingerprint"], "open") in CLEARED_STATUSES]
     body = summary.render_summary(
-        {**doc, "findings": open_findings}, max_chars=summary.SUMMARY_MAX_CHARS - SUMMARY_RESERVE
+        {**doc, "findings": open_findings},
+        max_chars=summary.SUMMARY_MAX_CHARS - SUMMARY_RESERVE,
+        narrative=narrative,
     )
     if not cleared:
         return body

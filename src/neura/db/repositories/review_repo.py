@@ -463,6 +463,16 @@ def _encode_json(value: Any) -> str | None:
     return None if value is None else json.dumps(value)
 
 
+def _missing_table(exc: BaseException) -> bool:
+    """A table a later migration creates is not there yet (the worker runs no Alembic).
+
+    Used only for ``review_narratives`` (migration 100); remove once 100 is applied everywhere.
+    """
+    import asyncpg
+
+    return isinstance(exc, asyncpg.exceptions.UndefinedTableError)
+
+
 def _decode(row: Any, json_columns: Iterable[str]) -> dict[str, Any]:
     out = dict(row)
     for col in json_columns:
@@ -1311,6 +1321,102 @@ class ReviewRepository(BaseRepository):
         if not rows:
             return None
         return _decode(rows[0], ("pack_inputs",))["pack_inputs"]
+
+    # ``review_narratives`` (migration 100, LIVE-CONTRACT A7.1) is read and written only through
+    # the three methods below. The worker does not run Alembic, so before neura-api applies 100
+    # a write is refused (False) and a read answers None instead of failing the caller.
+
+    NARRATIVES = "review_narratives"
+    _NARRATIVE_FIELDS = (
+        "repo",
+        "pr_number",
+        "head_sha",
+        "status",
+        "doc",
+        "generator",
+        "created_at",
+    )
+    _NARRATIVE_COLUMNS = "run_id::text AS run_id, " + ", ".join(_NARRATIVE_FIELDS)
+
+    async def save_narrative(
+        self,
+        *,
+        run_id: str,
+        repo: str,
+        pr_number: int,
+        head_sha: str,
+        status: str,
+        doc: Mapping[str, Any],
+        generator: Mapping[str, Any],
+        tenant_id: str = DEFAULT_TENANT_ID,
+    ) -> bool:
+        """Store the validated narrative of one run (a rerun replaces it)."""
+        try:
+            async with self._scoped(tenant_id) as conn:
+                rows = await self._fetch(
+                    conn,
+                    f"INSERT INTO {self.NARRATIVES} (tenant_id, run_id, repo, pr_number, "
+                    "head_sha, status, doc, generator) "
+                    "VALUES (%s, %s::uuid, %s, %s, %s, %s, %s::jsonb, %s::jsonb) "
+                    "ON CONFLICT (run_id) DO UPDATE SET head_sha = EXCLUDED.head_sha, "
+                    "status = EXCLUDED.status, doc = EXCLUDED.doc, generator = EXCLUDED.generator "
+                    "RETURNING id",
+                    tenant_id,
+                    run_id,
+                    repo.lower(),
+                    pr_number,
+                    head_sha,
+                    status,
+                    _encode_json(sanitize_pg_text(dict(doc))),
+                    _encode_json(sanitize_pg_text(dict(generator))),
+                )
+        except Exception as exc:
+            if not _missing_table(exc):
+                raise
+            return False
+        return bool(rows)
+
+    async def get_narrative(
+        self, run_id: str, *, tenant_id: str = DEFAULT_TENANT_ID
+    ) -> dict[str, Any] | None:
+        """The stored narrative row of one run, or None."""
+        return await self._narrative_row(
+            f"SELECT {self._NARRATIVE_COLUMNS} FROM {self.NARRATIVES} "
+            "WHERE tenant_id = %s AND run_id = %s::uuid",
+            tenant_id,
+            run_id,
+            tenant_id=tenant_id,
+        )
+
+    async def latest_narrative(
+        self, *, repo: str, pr_number: int, tenant_id: str = DEFAULT_TENANT_ID
+    ) -> dict[str, Any] | None:
+        """The narrative of the PR's newest narrated run, any head (an older head's stays visible).
+
+        Ordered by the run's age, not by when the narrative was written, so a late or regenerated
+        narrative of an older run never outranks a newer run's.
+        """
+        return await self._narrative_row(
+            f"SELECT {', '.join('n.' + c for c in self._NARRATIVE_FIELDS)}, "
+            f"n.run_id::text AS run_id FROM {self.NARRATIVES} n JOIN {self.RUNS} r "
+            "ON r.id = n.run_id AND r.tenant_id = n.tenant_id "
+            "WHERE n.tenant_id = %s AND n.repo = %s AND n.pr_number = %s "
+            "ORDER BY r.created_at DESC, n.created_at DESC LIMIT 1",
+            tenant_id,
+            repo.lower(),
+            pr_number,
+            tenant_id=tenant_id,
+        )
+
+    async def _narrative_row(self, sql: str, *args: Any, tenant_id: str) -> dict[str, Any] | None:
+        try:
+            async with self._scoped(tenant_id) as conn:
+                rows = await self._fetch(conn, sql, *args)
+        except Exception as exc:
+            if not _missing_table(exc):
+                raise
+            return None
+        return _decode(rows[0], ("doc", "generator")) if rows else None
 
     async def get_review_doc(
         self, run_id: str, *, tenant_id: str = DEFAULT_TENANT_ID

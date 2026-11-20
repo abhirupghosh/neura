@@ -48,7 +48,10 @@ def test_non_postgres_is_a_no_op(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_literals_match_check_lists() -> None:
     m = _migration()
-    assert set(get_args(models.ReviewJobKind)) == set(m.JOB_KINDS)
+    # 100_review_narratives adds "narrate" (LIVE-CONTRACT A7.1) to 089's kinds.
+    narratives = importlib.import_module("neura.db.migrations.versions.100_review_narratives")
+    assert narratives.OLD_KINDS == m.JOB_KINDS
+    assert set(get_args(models.ReviewJobKind)) == set(narratives.KINDS)
     assert set(get_args(models.ReviewJobStatus)) == set(m.JOB_STATUSES)
     assert set(models.LIVE_JOB_STATUSES) == set(m.LIVE_JOB_STATUSES)
     assert set(get_args(models.InboxKind)) == set(m.INBOX_KINDS)

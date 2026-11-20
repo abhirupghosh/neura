@@ -35,7 +35,8 @@ from referencing.jsonschema import DRAFT202012
 
 from neura.reviews.fingerprint import fingerprint as compute_fingerprint
 
-SCHEMA_FILES = ("finding.schema.json", "review.schema.json")
+SCHEMA_FILES = ("finding.schema.json", "review.schema.json", "narrative.schema.json")
+NARRATIVE_SCHEMA = "narrative.schema.json"
 
 # Ingest bounds. Generous next to real runs (tens of findings, hundreds of
 # files) but finite, so a single POST stays a bounded transaction.
@@ -58,7 +59,7 @@ def _schema_text(name: str) -> str:
 
 @cache
 def load_schema(name: str) -> dict[str, Any]:
-    """Return one vendored schema (``finding.schema.json`` or ``review.schema.json``)."""
+    """Return one vendored schema (a name in ``SCHEMA_FILES``)."""
     if name not in SCHEMA_FILES:
         raise ValueError(f"unknown review schema {name!r}")
     return json.loads(_schema_text(name))
@@ -97,6 +98,23 @@ def _validator() -> Any:
     schema = load_schema("review.schema.json")
     Draft202012Validator.check_schema(schema)
     return _StrictIntegerValidator(schema, registry=_registry())
+
+
+@cache
+def _narrative_validator() -> Any:
+    schema = load_schema(NARRATIVE_SCHEMA)
+    Draft202012Validator.check_schema(schema)
+    return _StrictIntegerValidator(schema, registry=_registry())
+
+
+def narrative_errors(doc: Any, *, limit: int = 20) -> list[str]:
+    """Schema errors of a ``narrative-1`` document (LIVE-CONTRACT A7.1); empty when it is valid.
+
+    Neura validates every ``NarrateResult.narrative`` with this before storing it, on top of the
+    validation neura-review's harness already ran.
+    """
+    errors = sorted(_narrative_validator().iter_errors(doc), key=lambda e: list(e.absolute_path))
+    return [_format(e) for e in errors[:limit]]
 
 
 def _format(error: ValidationError) -> str:

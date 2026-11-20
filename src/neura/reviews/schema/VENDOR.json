@@ -1,10 +1,11 @@
 {
   "source_repo": "abhirupghosh/neura-review",
   "source_path": "src/neura_review/schema/",
-  "source_commit": "32c3559639c8a5db2fe2087b98d2df10b46deb1a",
+  "source_commit": "99db47bb30f9248ae5695be4d0ff07e594a1c66c",
   "fingerprint_version": "v1",
   "files": {
     "finding.schema.json": "0c89d7fb10c101c8e882aedd2b183658f9e1d0215989929440d2611a5eff21d3",
-    "review.schema.json": "3a17ba742f25c27d7e4245093178f25a88bc0849ab53f53c73fa9faa74d0be64"
+    "review.schema.json": "3a17ba742f25c27d7e4245093178f25a88bc0849ab53f53c73fa9faa74d0be64",
+    "narrative.schema.json": "f5e2108d13e43180ed1b6f1d1a018198e1e43f44e9ae3b21b4ef5ca257c322e3"
   }
 }

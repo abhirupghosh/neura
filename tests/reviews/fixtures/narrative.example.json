@@ -1,0 +1,95 @@
+{
+  "schema_version": "narrative-1",
+  "run_id": "sr-example-27",
+  "pr": {"repo": "abhirupghosh/neura-review", "number": 27},
+  "head_sha": "60124c3451b207db41634d2ef3773f3bbe8ab2e1",
+  "base_sha": "4f13b70a07af421b47b82ded783ece537cb5eac2",
+  "generator": {"agent": "claude", "model": "claude-sonnet-5-5", "effort": "low", "prompt_version": "v1-draft"},
+  "status": "completed",
+  "input": {
+    "files_total": 10,
+    "files_in_input": 10,
+    "changed_lines_total": 808,
+    "changed_lines_in_input": 808,
+    "truncated": false,
+    "finding_fingerprints": []
+  },
+  "validation_notes": null,
+  "behavior_changes": [
+    {
+      "id": "bc-1",
+      "headline": "Reviews of repositories with a large history no longer fail before they start",
+      "previous": "A repository whose full git history was over the 256 MiB wire limit failed every review with a wire error.",
+      "updated": "Neura can ship a trimmed copy that keeps the head, the base and up to 200 commits before the merge base, which fits the limit.",
+      "risk": "high",
+      "files": ["src/neura_review/runner/mirror_trim.py"],
+      "test_files": ["tests/runner/test_mirror_trim.py"]
+    },
+    {
+      "id": "bc-2",
+      "headline": "Review sandboxes work on a trimmed history",
+      "previous": "The replay bundle assumed the mirror held the full history.",
+      "updated": "The bundle fetches with --update-shallow, so log, diff, show and merge-base work down to the cut.",
+      "risk": "medium",
+      "files": ["src/neura_review/runner/bundle.py"],
+      "test_files": null
+    },
+    {
+      "id": "bc-3",
+      "headline": "Only launchers that can read a trimmed history are sent one",
+      "previous": "Neura could not tell what a launcher was able to handle.",
+      "updated": "The launcher advertises shallow-mirror on every poll, and Neura sends a trimmed copy only when a fresh launcher advertised it.",
+      "risk": "medium",
+      "files": ["src/neura_review/launcher/service.py"],
+      "test_files": ["tests/agent/test_launcher.py"]
+    }
+  ],
+  "risk": {
+    "level": "high",
+    "rationale": [
+      "Every review of a flagged repository now runs on a history copy built by new code on the request path.",
+      "A wrong cut would hide history the reviewer reads, but any build error falls back to the full mirror."
+    ]
+  },
+  "tour": [
+    {
+      "behavior_change_id": "bc-1",
+      "claims": [
+        "The cut is counted in first-parent commits, never by date.",
+        "The full mirror is never written; temporary refs live in a scratch repository."
+      ],
+      "files": ["src/neura_review/runner/mirror_trim.py", "tests/runner/test_mirror_trim.py"]
+    },
+    {
+      "behavior_change_id": "bc-2",
+      "claims": [
+        "The bundle is shallow at the same boundary as the mirror.",
+        "A full mirror produces the same bundle as before."
+      ],
+      "files": ["src/neura_review/runner/bundle.py"]
+    },
+    {
+      "behavior_change_id": "bc-3",
+      "claims": [
+        "Every poll sends caps=shallow-mirror.",
+        "An older launcher keeps receiving the full mirror."
+      ],
+      "files": ["src/neura_review/launcher/service.py", "tests/agent/test_launcher.py"]
+    }
+  ],
+  "diagram": {
+    "nodes": [
+      {"id": "neura", "label": "Neura review worker", "kind": "group", "focus": false, "chips": [], "parent": null},
+      {"id": "full-mirror", "label": "Full bare mirror", "kind": "store", "focus": false, "chips": ["Packer and fix log read it"], "parent": "neura"},
+      {"id": "trim", "label": "trim_mirror", "kind": "component", "focus": true, "chips": ["200/100/50/0 commits", "128 MiB budget", "Full mirror on error"], "parent": "neura"},
+      {"id": "launcher", "label": "Launcher", "kind": "service", "focus": false, "chips": ["caps=shallow-mirror"], "parent": null},
+      {"id": "sandbox", "label": "Review sandbox", "kind": "group", "focus": false, "chips": [], "parent": null},
+      {"id": "bundle", "label": "Replay bundle", "kind": "component", "focus": false, "chips": ["--update-shallow"], "parent": "sandbox"}
+    ],
+    "edges": [
+      {"from": "full-mirror", "to": "trim", "label": "borrowed objects"},
+      {"from": "trim", "to": "launcher", "label": "wire payload"},
+      {"from": "launcher", "to": "bundle", "label": null}
+    ]
+  }
+}
