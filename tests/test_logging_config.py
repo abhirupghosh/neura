@@ -41,3 +41,11 @@ class TestSetupLogging:
 
     def test_setup_logging_accepts_debug(self) -> None:
         setup_logging("DEBUG")
+
+    def test_tracebacks_render_as_plain_text_without_locals(self) -> None:
+        import structlog
+
+        setup_logging("INFO")
+        processors = structlog.get_config()["processors"]
+        assert structlog.processors.format_exc_info in processors
+        assert processors.index(structlog.processors.format_exc_info) < len(processors) - 1
