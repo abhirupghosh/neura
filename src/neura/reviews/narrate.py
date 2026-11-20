@@ -183,6 +183,9 @@ async def handle(ctx: Any) -> JobResult:
     # because the sticky block is shown only for a narrative of the run's own repo and PR.
     doc = await _review_doc(ctx, run_id)
     doc_repo = str(((doc or {}).get("pr") or {}).get("repo") or "")
+    # The narrative names its run as review.json does (narrative.schema.json `run_id`), which is
+    # not the database id: that one keys storage, findings and the summary re-render.
+    doc_run_id = str((doc or {}).get("run_id") or run_id)
     spec = {
         "repo": doc_repo if doc_repo.lower() == repo.lower() else repo,
         "pr_number": pr,
@@ -190,7 +193,7 @@ async def handle(ctx: Any) -> JobResult:
         # block is shown only for a narrative of the document's own base.
         "base_sha": str((doc or {}).get("base_sha") or run["base_sha"]),
         "head_sha": head,
-        "run_id": run_id,
+        "run_id": doc_run_id,
         "job_id": str(job["id"]),
         "agent": spec_model.agent,
         "model": spec_model.model,
@@ -212,7 +215,7 @@ async def handle(ctx: Any) -> JobResult:
     if errors:
         logger.warning("review.narrate.invalid", job_id=str(job["id"]), errors=errors[:3])
         return JobResult(status="failed", reason="narrative_invalid", usage=usage)
-    if narrative.get("head_sha") != head or narrative.get("run_id") != run_id:
+    if narrative.get("head_sha") != head or narrative.get("run_id") != doc_run_id:
         return JobResult(status="failed", reason="narrative_mismatch", usage=usage)
     stored = await ctx.review_repo.save_narrative(
         run_id=run_id,
@@ -240,6 +243,8 @@ async def handle(ctx: Any) -> JobResult:
         except Exception:
             logger.warning("review.narrate.summary_failed", run_id=run_id, exc_info=True)
             summary_skipped = "summary_failed"
+        else:
+            await _restore_newer_summary(ctx, repo, pr, run_id)
     return JobResult(
         status="succeeded",
         usage=usage,
@@ -251,15 +256,37 @@ async def handle(ctx: Any) -> JobResult:
     )
 
 
-async def _is_newest_reviewed_run(ctx: Any, repo: str, pr: int, run_id: str) -> bool:
-    """Whether ``run_id`` is still the PR's newest completed or degraded run (False when unsure)."""
+async def _newest_reviewed_run(ctx: Any, repo: str, pr: int, run_id: str) -> str | None:
+    """The id of the PR's newest completed or degraded run, or None when unknown."""
     lister = getattr(ctx.review_repo, "list_runs", None)
     if not callable(lister):
-        return False
+        return None
     try:
         runs = await lister(repo=repo, pr_number=pr, tenant_id=ctx.tenant_id)
     except Exception:
         logger.warning("review.narrate.runs_unreadable", run_id=run_id, exc_info=True)
-        return False
+        return None
     newest = next((r for r in runs if r.get("status") in NARRATED_RUN_STATUSES), None)
-    return newest is not None and str(newest.get("id")) == run_id
+    return None if newest is None else str(newest.get("id"))
+
+
+async def _is_newest_reviewed_run(ctx: Any, repo: str, pr: int, run_id: str) -> bool:
+    """Whether ``run_id`` is still the PR's newest completed or degraded run (False when unsure)."""
+    return await _newest_reviewed_run(ctx, repo, pr, run_id) == run_id
+
+
+async def _restore_newer_summary(ctx: Any, repo: str, pr: int, run_id: str) -> None:
+    """Re-render the newest run's summary when one ingested while this job's write was in flight.
+
+    A newer review that posted during that write may have been overwritten by it. That review
+    ingested before posting, so it is visible here once the write has returned; re-rendering it
+    leaves the sticky describing the newest run whichever write landed last.
+    """
+    newest = await _newest_reviewed_run(ctx, repo, pr, run_id)
+    if newest is None or newest == run_id:
+        return
+    logger.info("review.narrate.newer_run_restored", run_id=run_id, newest=newest)
+    try:
+        await ctx.poster.update_summary(newest)
+    except Exception:
+        logger.warning("review.narrate.restore_failed", run_id=newest, exc_info=True)
