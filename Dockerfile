@@ -54,7 +54,7 @@ WORKDIR /app
 # gosu lets the entrypoint drop privileges from root -> neura after fixing
 # Railway-volume ownership. See scripts/docker-entrypoint.sh.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends gosu ffmpeg git python3 make g++ ca-certificates \
+    && apt-get install -y --no-install-recommends gosu tini ffmpeg git python3 make g++ ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
     && ln -s /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
     && ln -s /usr/local/lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
@@ -88,6 +88,9 @@ ENV UVICORN_HOST=0.0.0.0
 
 # NOTE: no `USER neura` here — the entrypoint runs as root, chowns the
 # volume mount, then execs CMD as neura via gosu.
+# tini is PID 1: it reaps orphaned children (git's helpers, detached maintenance) and forwards
+# SIGTERM. Without it the app is PID 1, never reaps them, and the zombies use up the container's
+# process slots until every fork fails (the likely cause of the 2026-11-20 review outage).
 EXPOSE ${PORT:-8080}
-ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/docker-entrypoint.sh"]
 CMD ["sh", "-c", "if [ \"${NEURA_SKIP_DB_LIFESPAN:-0}\" = \"1\" ] || [ \"${NEURA_SKIP_ALEMBIC:-0}\" = \"1\" ]; then echo '[startup] alembic skipped for this deployment'; else timeout 180 python -m alembic -c src/neura/db/migrations/alembic.ini upgrade head 2>&1 || { echo '[startup] alembic upgrade failed - refusing to start uvicorn so the bad deploy is visible'; exit 1; }; if [ -n \"${TELEMETRY_DATABASE_URL:-}\" ]; then timeout 90 python -m alembic -c alembic_telemetry.ini upgrade head 2>&1 || { echo '[startup] telemetry alembic upgrade failed - refusing to start uvicorn'; exit 1; }; else echo '[startup] telemetry alembic skipped (TELEMETRY_DATABASE_URL unset)'; fi; fi; exec python -m uvicorn neura.main:app --host ${UVICORN_HOST:-0.0.0.0} --port ${PORT:-8080} --proxy-headers --forwarded-allow-ips '*'"]

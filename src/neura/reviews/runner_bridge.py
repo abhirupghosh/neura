@@ -51,6 +51,7 @@ from typing import Any
 
 import structlog
 
+from neura.reviews import procs
 from neura.reviews.live_model_policy import LiveReviewChoice, choose_live_review
 from neura.reviews.review_policy import ReviewerPin, reviewer_pin
 
@@ -335,12 +336,12 @@ def _git(
     env: Mapping[str, str] | None = None,
     timeout: int = 600,
 ) -> None:
-    subprocess.run(  # noqa: S603 - fixed argv, no shell
-        ["git", *args],
+    # No background gc or maintenance: git detaches those into their own session, outside
+    # procs.run's process group, and nothing would ever reap them.
+    procs.run(
+        ["git", "-c", "gc.auto=0", "-c", "maintenance.auto=false", *args],
         cwd=cwd,
-        env=dict(env) if env else None,
-        check=True,
-        capture_output=True,
+        env=env,
         timeout=timeout,
     )
 
@@ -400,7 +401,7 @@ def _author_commits(
     mirror: Path, base_sha: str, head_sha: str
 ) -> tuple[list[tuple[str, str]], bool]:
     """Read PR-only non-merge trailers from the existing mirror, capped at 250 commits."""
-    out = subprocess.run(  # noqa: S603 - fixed argv, object ids from the queued review
+    out = procs.run(
         [
             "git",
             "log",
@@ -412,8 +413,6 @@ def _author_commits(
             "--",
         ],
         cwd=mirror,
-        check=True,
-        capture_output=True,
         timeout=30,
     )
     fields = out.stdout.decode("utf-8", errors="replace").split("\0")
@@ -629,10 +628,9 @@ class RunnerBridge:
             ]
             if policy is not None:
                 argv += ["--policy", str(policy.name)]
-            packed = subprocess.run(  # noqa: S603 - fixed argv
+            packed = procs.run(
                 argv,
                 check=False,
-                capture_output=True,
                 timeout=POLICY_PACKER_TIMEOUT_S if policy is not None else PACKER_TIMEOUT_S,
             )
             if packed.returncode != 0:
