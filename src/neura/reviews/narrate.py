@@ -146,8 +146,38 @@ async def _review_doc(ctx: Any, run_id: str) -> dict[str, Any] | None:
     return doc if isinstance(doc, Mapping) else None
 
 
-def _findings_of_run(findings: list[Mapping[str, Any]], run_id: str) -> list[dict[str, Any]]:
-    """The findings this run saw last (its final findings as ingested), without bodies."""
+def _findings_of_run(
+    findings: list[Mapping[str, Any]], run_id: str, doc: Mapping[str, Any] | None
+) -> list[dict[str, Any]]:
+    """This run's final findings, without bodies.
+
+    Read from the run's own review document, which never changes: the PR's finding rows hold the
+    latest content and ``last_run_id``, so once a newer review ingests they no longer say which
+    findings this run had. A row's current status is used where its fingerprint matches, else
+    ``open``. Without a document, the rows this run saw last.
+    """
+    listed = doc.get("findings") if isinstance(doc, Mapping) else None
+    if isinstance(listed, list):
+        status = {str(f.get("fingerprint")): f.get("status") for f in findings}
+        out = []
+        for f in listed:
+            if not isinstance(f, Mapping):
+                continue
+            anchor = f.get("anchor") if isinstance(f.get("anchor"), Mapping) else {}
+            out.append(
+                {
+                    "fingerprint": f.get("fingerprint"),
+                    "severity": f.get("severity"),
+                    "category": f.get("category"),
+                    "taxonomy_class": f.get("taxonomy_class"),
+                    "title": f.get("title"),
+                    "path": anchor.get("path"),
+                    "start_line": anchor.get("start_line"),
+                    "end_line": anchor.get("end_line"),
+                    "status": status.get(str(f.get("fingerprint"))) or "open",
+                }
+            )
+        return out
     keep = (
         "fingerprint",
         "severity",
@@ -200,7 +230,7 @@ async def handle(ctx: Any) -> JobResult:
         "effort": spec_model.effort,
         "title": meta.get("title") or "",
         "description": meta.get("body"),
-        "findings": _findings_of_run(list(ctx.findings or ()), run_id),
+        "findings": _findings_of_run(list(ctx.findings or ()), run_id, doc),
     }
     result = await ctx.runner.run_narrate(
         spec, installation_id=installation_id, labels=sandbox_labels(repo, pr, str(job["id"]))
@@ -244,7 +274,7 @@ async def handle(ctx: Any) -> JobResult:
             logger.warning("review.narrate.summary_failed", run_id=run_id, exc_info=True)
             summary_skipped = "summary_failed"
         else:
-            await _restore_newer_summary(ctx, repo, pr, run_id)
+            await _settle_summary(ctx, repo, pr, run_id)
     return JobResult(
         status="succeeded",
         usage=usage,
@@ -275,17 +305,20 @@ async def _is_newest_reviewed_run(ctx: Any, repo: str, pr: int, run_id: str) -> 
     return await _newest_reviewed_run(ctx, repo, pr, run_id) == run_id
 
 
-async def _restore_newer_summary(ctx: Any, repo: str, pr: int, run_id: str) -> None:
-    """Re-render the newest run's summary when one ingested while this job's write was in flight.
+async def _settle_summary(ctx: Any, repo: str, pr: int, run_id: str) -> None:
+    """Re-render the newest run's summary once this job's write has returned.
 
-    A newer review that posted during that write may have been overwritten by it. That review
-    ingested before posting, so it is visible here once the write has returned; re-rendering it
-    leaves the sticky describing the newest run whichever write landed last.
+    Another summary writer can run alongside this job: a newer review posting, or a recheck
+    changing this run's finding statuses. Its write may land before this job's, whose body was
+    rendered from what it read earlier. Both read their state before writing, so by the time this
+    job's write returns, whatever such a writer changed is in the database; rendering once more
+    leaves the sticky on the newest run and its current statuses whichever write landed last.
     """
     newest = await _newest_reviewed_run(ctx, repo, pr, run_id)
-    if newest is None or newest == run_id:
+    if newest is None:
         return
-    logger.info("review.narrate.newer_run_restored", run_id=run_id, newest=newest)
+    if newest != run_id:
+        logger.info("review.narrate.newer_run_restored", run_id=run_id, newest=newest)
     try:
         await ctx.poster.update_summary(newest)
     except Exception:

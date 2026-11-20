@@ -61,6 +61,7 @@ class ReviewRepo:
     runs: list[dict[str, Any]] = field(default_factory=lambda: [{"id": RUN, "status": "completed"}])
     doc_base: str = BASE
     doc_run_id: str | None = None
+    doc_findings: list[dict[str, Any]] | None = None
 
     async def list_runs(self, *, repo, pr_number, tenant_id):  # type: ignore[no-untyped-def]
         return self.runs
@@ -75,6 +76,8 @@ class ReviewRepo:
         }
         if self.doc_run_id:
             doc["run_id"] = self.doc_run_id
+        if self.doc_findings is not None:
+            doc["findings"] = self.doc_findings
         return doc
 
     async def save_narrative(self, **kw: Any) -> bool:
@@ -88,9 +91,12 @@ class Poster:
 
     fail: bool = False
     during_write: Any = None
+    statuses: dict[str, str] = field(default_factory=dict)
+    rendered: list[dict[str, str]] = field(default_factory=list)
 
     async def update_summary(self, run_id: str) -> int:
         self.calls.append(run_id)
+        self.rendered.append(dict(self.statuses))  # what this render read before writing
         if self.during_write is not None:
             self.during_write()
             self.during_write = None
@@ -160,7 +166,7 @@ async def test_success_stores_and_rerenders_the_summary() -> None:
         stored["run_id"] == RUN and stored["head_sha"] == HEAD and stored["status"] == "completed"
     )
     assert stored["generator"]["model"] == "claude-sonnet-5-5"
-    assert ctx.poster.calls == [RUN]
+    assert ctx.poster.calls == [RUN, RUN]  # the write, then the settle re-render
     spec = ctx.runner.specs[0]
     assert (
         spec["agent"] == "claude"
@@ -304,7 +310,7 @@ async def test_the_narrative_names_the_review_documents_run() -> None:
     res = await narrate.handle(ctx)
     assert res.status == "succeeded", res.reason
     assert ctx.runner.specs[0]["run_id"] == ext
-    assert ctx.review_repo.stored[0]["run_id"] == RUN and ctx.poster.calls == [RUN]
+    assert ctx.review_repo.stored[0]["run_id"] == RUN and ctx.poster.calls == [RUN, RUN]
 
     by_db_id = Ctx(
         Runner(Result("succeeded", narrative=_narrative(run_id=RUN))),
@@ -352,3 +358,54 @@ async def test_older_narrate_jobs_are_superseded_even_at_the_same_head() -> None
     assert first is not None and second is not None and first["id"] != second["id"]
     statuses = {j["run_id"]: j["status"] for j in ctx.jobs_repo.jobs}
     assert statuses[RUN] == "superseded" and statuses[second["run_id"]] == "pending"
+
+
+async def test_findings_come_from_the_runs_own_review_document() -> None:
+    """A newer review re-seeing a finding moves its row's last_run_id; the narrator still gets
+    every finding of the run it narrates, from that run's review document."""
+    doc_finding = {
+        "id": "f-1",
+        "fingerprint": "2" * 16,
+        "severity": "P2",
+        "category": "logic",
+        "taxonomy_class": "wrong-condition",
+        "title": "Off by one",
+        "body": "secret body",
+        "fix_prompt": "do",
+        "anchor": {"path": "b.py", "start_line": 3, "end_line": 4, "side": "RIGHT"},
+    }
+    row = {"fingerprint": "2" * 16, "status": "fixed", "last_run_id": "newer-run"}
+    ctx = Ctx(
+        Runner(Result("succeeded", narrative=_narrative())),
+        findings=[row],
+        review_repo=ReviewRepo(doc_findings=[doc_finding]),
+    )
+    assert (await narrate.handle(ctx)).status == "succeeded"
+    assert ctx.runner.specs[0]["findings"] == [
+        {
+            "fingerprint": "2" * 16,
+            "severity": "P2",
+            "category": "logic",
+            "taxonomy_class": "wrong-condition",
+            "title": "Off by one",
+            "path": "b.py",
+            "start_line": 3,
+            "end_line": 4,
+            "status": "fixed",
+        }
+    ]
+
+
+async def test_a_recheck_during_the_rerender_is_not_undone() -> None:
+    """A recheck that changes statuses while this job's write is in flight may land first; the
+    settle re-render reads the new statuses after this job's write returned."""
+    ctx = Ctx(Runner(Result("succeeded", narrative=_narrative())))
+    ctx.poster.statuses["f"] = "open"
+
+    def recheck_marks_fixed() -> None:
+        ctx.poster.statuses["f"] = "fixed"
+
+    ctx.poster.during_write = recheck_marks_fixed
+    res = await narrate.handle(ctx)
+    assert res.status == "succeeded" and ctx.poster.calls == [RUN, RUN]
+    assert ctx.poster.rendered == [{"f": "open"}, {"f": "fixed"}]  # the last write is current
