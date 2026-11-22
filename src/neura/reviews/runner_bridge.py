@@ -902,8 +902,10 @@ def _narrator_label(request: Any) -> str:
 def _same_narrator(row: Mapping[str, Any], narrator: str) -> bool:
     """Whether a job's existing narrate row ran ``narrator``. Rows from before the label are
     Claude Sonnet narrations (the only narrator then)."""
+    from neura.db.repositories.review_launcher_repo import LEGACY_NARRATOR
+
     labels = row.get("labels") if isinstance(row.get("labels"), Mapping) else {}
-    return str(labels.get("narrator") or "claude/claude-sonnet-5-5") == narrator
+    return str(labels.get("narrator") or LEGACY_NARRATOR) == narrator
 
 
 Codec = Callable[[Any], dict[str, Any]]
@@ -962,13 +964,18 @@ class RemoteRunnerBridge(RunnerBridge):
         narrator = _narrator_label(obj) if kind == NARRATE_KIND else None
         if job_uuid and callable(finder):
             try:
-                existing = await finder(job_uuid, kind)
+                existing = await (
+                    finder(job_uuid, kind, narrator=narrator)
+                    if narrator is not None
+                    else finder(job_uuid, kind)
+                )
             except Exception:
                 log.warning("reviews.launcher_reattach_failed", job=job_uuid, exc_info=True)
                 existing = None
             if existing and narrator is not None and not _same_narrator(existing, narrator):
-                # A7.1 fallback: the job's earlier request ran another narrator (its stored
-                # result is the failure the fallback exists for), so this run gets its own row.
+                # A7.1 fallback: never reattach a narrator to another narrator's request (its
+                # stored result is the failure the fallback exists for). The repository already
+                # filters on the label; this keeps the rule for any finder that does not.
                 existing = None
             if existing:
                 log.info(

@@ -82,7 +82,7 @@ class Queue:
         self.caps = caps
         self.created: list[dict[str, Any]] = []
 
-    async def find_for_job(self, job_id: str, kind: str) -> None:
+    async def find_for_job(self, job_id: str, kind: str, **kw: Any) -> None:
         return None
 
     async def latest_launcher_caps(self) -> list[str] | None:
@@ -125,7 +125,8 @@ class PriorQueue(Queue):
         labels = {"job": "j"} | ({"narrator": narrator} if narrator else {})
         self.prior = {"id": "prior", "status": "succeeded", "labels": labels}
 
-    async def find_for_job(self, job_id: str, kind: str) -> dict[str, Any]:  # type: ignore[override]
+    async def find_for_job(self, job_id: str, kind: str, **kw: Any) -> dict[str, Any]:  # type: ignore[override]
+        self.asked = kw.get("narrator")
         return self.prior
 
 
@@ -160,6 +161,7 @@ async def test_a_narrate_request_reattaches_only_to_the_same_narrator(
         job_uuid=labels["job"],
     )
     assert (row["id"] == "prior") is reattached
+    assert queue.asked == f"{agent}/{model}"  # the repository is asked for this narrator's rows
     if not reattached:
         assert queue.created[0]["labels"]["narrator"] == f"{agent}/{model}"
 
