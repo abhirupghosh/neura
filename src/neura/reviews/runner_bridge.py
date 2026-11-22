@@ -894,6 +894,18 @@ def _env_seconds(name: str, default: int) -> int:
     return value if value > 0 else default
 
 
+def _narrator_label(request: Any) -> str:
+    """``agent/model`` of a narrate request, kept in its launcher row's labels."""
+    return f"{getattr(request, 'agent', '')}/{getattr(request, 'model', '')}"
+
+
+def _same_narrator(row: Mapping[str, Any], narrator: str) -> bool:
+    """Whether a job's existing narrate row ran ``narrator``. Rows from before the label are
+    Claude Sonnet narrations (the only narrator then)."""
+    labels = row.get("labels") if isinstance(row.get("labels"), Mapping) else {}
+    return str(labels.get("narrator") or "claude/claude-sonnet-5-5") == narrator
+
+
 Codec = Callable[[Any], dict[str, Any]]
 Decoder = Callable[[Mapping[str, Any], Path], Any]
 
@@ -947,11 +959,16 @@ class RemoteRunnerBridge(RunnerBridge):
     ) -> dict[str, Any]:
         """Reattach to this job's live (or finished, unread) request, else create one."""
         finder = getattr(self.launcher_repo, "find_for_job", None)
+        narrator = _narrator_label(obj) if kind == NARRATE_KIND else None
         if job_uuid and callable(finder):
             try:
                 existing = await finder(job_uuid, kind)
             except Exception:
                 log.warning("reviews.launcher_reattach_failed", job=job_uuid, exc_info=True)
+                existing = None
+            if existing and narrator is not None and not _same_narrator(existing, narrator):
+                # A7.1 fallback: the job's earlier request ran another narrator (its stored
+                # result is the failure the fallback exists for), so this run gets its own row.
                 existing = None
             if existing:
                 log.info(
@@ -977,6 +994,7 @@ class RemoteRunnerBridge(RunnerBridge):
             # A7.1: only a launcher that advertised ``narrate`` may claim it. A narrate request
             # carries no mirror, so it never also needs ``shallow-mirror``.
             row_labels["requires"] = NARRATE_CAP
+            row_labels["narrator"] = str(narrator)
         return await self.launcher_repo.create(
             kind=kind,
             repo=repo,

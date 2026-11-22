@@ -117,6 +117,53 @@ async def test_narrate_request_requires_the_narrate_capability() -> None:
     )
 
 
+class PriorQueue(Queue):
+    """A job whose earlier narrate request (finished, result unread) ran ``narrator``."""
+
+    def __init__(self, narrator: str | None) -> None:
+        super().__init__(["narrate"])
+        labels = {"job": "j"} | ({"narrator": narrator} if narrator else {})
+        self.prior = {"id": "prior", "status": "succeeded", "labels": labels}
+
+    async def find_for_job(self, job_id: str, kind: str) -> dict[str, Any]:  # type: ignore[override]
+        return self.prior
+
+
+class _Narrate(_Request):
+    def __init__(self, agent: str, model: str) -> None:
+        self.agent, self.model = agent, model
+
+
+@pytest.mark.parametrize(
+    ("prior", "agent", "model", "reattached"),
+    [
+        ("codex/gpt-6-luna", "codex", "gpt-6-luna", True),  # a retried attempt reads its result
+        ("codex/gpt-6-luna", "claude", "claude-sonnet-5-5", False),  # the fallback runs anew
+        (None, "claude", "claude-sonnet-5-5", True),  # a row from before the label
+        (None, "codex", "gpt-6-luna", False),
+    ],
+)
+async def test_a_narrate_request_reattaches_only_to_the_same_narrator(
+    prior: str | None, agent: str, model: str, reattached: bool
+) -> None:
+    queue = PriorQueue(prior)
+    bridge = rb.RemoteRunnerBridge(
+        launcher_repo=queue, codec=(lambda obj: {"encoded": True}, lambda r, w: r)
+    )
+    labels = {"repo": "abhirupghosh.x", "pr": "7", "job": "11111111-1111-4111-8111-111111111111"}
+    row = await bridge._attach_or_create(
+        "narrate",
+        _Narrate(agent, model),
+        repo="abhirupghosh/x",
+        pr_number=7,
+        labels=labels,
+        job_uuid=labels["job"],
+    )
+    assert (row["id"] == "prior") is reattached
+    if not reattached:
+        assert queue.created[0]["labels"]["narrator"] == f"{agent}/{model}"
+
+
 @pytest.mark.parametrize(
     ("caps", "want"),
     [

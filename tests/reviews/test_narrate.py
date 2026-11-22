@@ -458,7 +458,10 @@ class SeqRunner(Runner):
 async def test_a_plan_or_login_failure_runs_the_fallback_narrator_once(reason: str) -> None:
     runner = SeqRunner(
         Result("failed", narrative=None, reason=reason),
-        results=[Result("failed", narrative=None, reason=reason), Result("succeeded", narrative=_narrative())],
+        results=[
+            Result("failed", narrative=None, reason=reason),
+            Result("succeeded", narrative=_narrative()),
+        ],
     )
     ctx = Ctx(runner)
     res = await narrate.handle(ctx)
@@ -483,7 +486,10 @@ async def test_a_failure_about_the_pr_does_not_run_the_fallback(reason: str) -> 
 async def test_a_failed_fallback_fails_the_job_with_its_own_reason() -> None:
     runner = SeqRunner(
         Result("failed", narrative=None, reason="rate_limited"),
-        results=[Result("failed", narrative=None, reason="rate_limited"), Result("failed", narrative=None, reason="timeout")],
+        results=[
+            Result("failed", narrative=None, reason="rate_limited"),
+            Result("failed", narrative=None, reason="timeout"),
+        ],
     )
     res = await narrate.handle(Ctx(runner))
     assert res.status == "failed" and res.reason == "timeout" and len(runner.specs) == 2
