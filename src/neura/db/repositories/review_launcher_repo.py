@@ -35,6 +35,9 @@ TERMINAL = ("succeeded", "failed", "cancelled")
 PRUNED_PAYLOAD = json.dumps({"pruned": True})
 # A payload above this logs a warning at create; the row is still written.
 PAYLOAD_WARN_BYTES = 64 * 1024 * 1024
+LEGACY_NARRATOR = "claude/claude-sonnet-5-5"
+"""The narrator of narrate rows written before the ``narrator`` label (A7.1's first narrator)."""
+
 _PUBLIC = (
     "id, job_id, kind, repo, pr_number, labels, status, status_reason, attempts, "
     "claim_token, claimed_by, lease_expires_at, cancel_requested, error, created_at, updated_at"
@@ -114,7 +117,12 @@ class ReviewLauncherRepository(BaseRepository):
         return row
 
     async def find_for_job(
-        self, job_id: str, kind: str, *, tenant_id: str = DEFAULT_TENANT_ID
+        self,
+        job_id: str,
+        kind: str,
+        *,
+        narrator: str | None = None,
+        tenant_id: str = DEFAULT_TENANT_ID,
     ) -> dict[str, Any] | None:
         """The newest request of ``job_id`` a retried job can wait on instead of a new run.
 
@@ -122,15 +130,21 @@ class ReviewLauncherRepository(BaseRepository):
         the launcher; the job's next attempt reattaches to it, or reads its stored result,
         rather than starting the same review twice. Failed and cancelled requests are not
         reused. ``result`` is not read here (:meth:`get` reads it when the wait ends).
+
+        ``narrator`` (``agent/model``, narrate requests only) limits the search to that
+        narrator's rows, so a job that ran its fallback (A7.1) finds each narrator's own
+        request on a retry. Rows from before the ``narrator`` label are Claude Sonnet's.
         """
+        sql = (
+            f"SELECT {_PUBLIC} FROM {self.TABLE} WHERE job_id = $1 AND kind = $2 "
+            "AND status IN ('pending', 'claimed', 'succeeded') AND NOT cancel_requested "
+        )
+        args: list[Any] = [uuid.UUID(str(job_id)), kind]
+        if narrator is not None:
+            sql += f"AND COALESCE(labels->>'narrator', '{LEGACY_NARRATOR}') = $3 "
+            args.append(narrator)
         async with self._scoped(tenant_id) as conn:
-            record = await conn.fetchrow(
-                f"SELECT {_PUBLIC} FROM {self.TABLE} WHERE job_id = $1 AND kind = $2 "
-                "AND status IN ('pending', 'claimed', 'succeeded') AND NOT cancel_requested "
-                "ORDER BY created_at DESC LIMIT 1",
-                uuid.UUID(str(job_id)),
-                kind,
-            )
+            record = await conn.fetchrow(sql + "ORDER BY created_at DESC LIMIT 1", *args)
         return _row(record)
 
     async def request_cancel(self, request_id: str, *, tenant_id: str = DEFAULT_TENANT_ID) -> None:

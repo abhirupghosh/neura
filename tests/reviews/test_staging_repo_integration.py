@@ -209,6 +209,40 @@ async def test_find_for_job_reuses_live_or_finished_requests_only(db, repo_name)
     assert await queue.find_for_job(job_id, "review") is None
 
 
+async def test_find_for_job_finds_each_narrators_own_request(db, repo_name) -> None:
+    """A7.1 fallback: after a crash, the retried job finds the codex request and the newer
+    Sonnet fallback request separately, instead of the newest row for both."""
+    queue = ReviewLauncherRepository(db)
+    job_id = str((await _claimed(ReviewJobsRepository(db), repo_name, H1))["id"])
+    legacy = await queue.create(
+        kind="narrate", repo=repo_name, pr_number=1, payload={}, labels={}, job_id=job_id
+    )
+    luna = await queue.create(
+        kind="narrate",
+        repo=repo_name,
+        pr_number=1,
+        payload={},
+        labels={"narrator": "codex/gpt-6-luna"},
+        job_id=job_id,
+    )
+    sonnet = await queue.create(
+        kind="narrate",
+        repo=repo_name,
+        pr_number=1,
+        payload={},
+        labels={"narrator": "claude/claude-sonnet-5-5"},
+        job_id=job_id,
+    )
+    got = await queue.find_for_job(job_id, "narrate", narrator="codex/gpt-6-luna")
+    assert got is not None and str(got["id"]) == str(luna["id"])
+    got = await queue.find_for_job(job_id, "narrate", narrator="claude/claude-sonnet-5-5")
+    assert got is not None and str(got["id"]) == str(sonnet["id"])
+    await queue.request_cancel(str(sonnet["id"]))
+    got = await queue.find_for_job(job_id, "narrate", narrator="claude/claude-sonnet-5-5")
+    assert got is not None and str(got["id"]) == str(legacy["id"])  # unlabelled rows are Sonnet's
+    assert await queue.find_for_job(job_id, "narrate", narrator="codex/other") is None
+
+
 async def test_a_combined_run_ingests_beside_the_follow_up_and_moves_the_carried_row(
     db, repo_name
 ) -> None:

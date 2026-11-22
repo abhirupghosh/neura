@@ -77,7 +77,7 @@ dev = [
 axon-harness = { git = "https://github.com/abhirupghosh/neura-harness.git", tag = "v0.5.0", subdirectory = "packages/sdk" }
 # neura-review with the A7.1 narrate job (#34 core, #35 run and sticky block; draft branch
 # feat/narrate-run). Repin to the merge commit on main before this merges.
-neura-review = { git = "https://github.com/abhirupghosh/neura-review.git", rev = "99db47bb30f9248ae5695be4d0ff07e594a1c66c" }
+neura-review = { git = "https://github.com/abhirupghosh/neura-review.git", rev = "b71885f85d4d493aeb61e06124cf4401977874f8" }
 
 [build-system]
 requires = ["hatchling"]

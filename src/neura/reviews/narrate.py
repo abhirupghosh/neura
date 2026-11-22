@@ -54,6 +54,13 @@ def narrator_spec() -> Any:
     return default_model_map().narrator
 
 
+def _fallback_reasons() -> frozenset[str]:
+    """Narrate failures that the fallback narrator is worth one run for (neura-review A7.1)."""
+    from neura_review.router.model_map import NARRATOR_FALLBACK_REASONS
+
+    return NARRATOR_FALLBACK_REASONS
+
+
 async def _launcher_supports_narrate(runner: Any) -> bool:
     probe = getattr(runner, "supports_capability", None)
     if not callable(probe):
@@ -235,9 +242,25 @@ async def handle(ctx: Any) -> JobResult:
         "description": meta.get("body"),
         "findings": _findings_of_run(list(ctx.findings or ()), run_id, doc),
     }
-    result = await ctx.runner.run_narrate(
-        spec, installation_id=installation_id, labels=sandbox_labels(repo, pr, str(job["id"]))
-    )
+    labels = sandbox_labels(repo, pr, str(job["id"]))
+    result = await ctx.runner.run_narrate(spec, installation_id=installation_id, labels=labels)
+    fallback = getattr(spec_model, "fallback", None)
+    first_reason = str(_get(result, "reason") or "")
+    if (
+        fallback is not None
+        and _get(result, "status") != "succeeded"
+        and first_reason in _fallback_reasons()
+    ):
+        # The plan's usage limit or the login, not the PR: run the fallback narrator once.
+        logger.info(
+            "review.narrate.fallback",
+            job_id=str(job["id"]),
+            reason=first_reason,
+            agent=fallback.agent,
+            model=fallback.model,
+        )
+        spec = {**spec, "agent": fallback.agent, "model": fallback.model, "effort": fallback.effort}
+        result = await ctx.runner.run_narrate(spec, installation_id=installation_id, labels=labels)
     usage = _usage(result)
     narrative = _get(result, "narrative")
     if _get(result, "status") != "succeeded" or not isinstance(narrative, Mapping):

@@ -165,14 +165,11 @@ async def test_success_stores_and_rerenders_the_summary() -> None:
     assert (
         stored["run_id"] == RUN and stored["head_sha"] == HEAD and stored["status"] == "completed"
     )
-    assert stored["generator"]["model"] == "claude-sonnet-5-5"
+    assert stored["generator"]["model"] == "claude-sonnet-5-5"  # the example document's generator
     assert ctx.poster.calls == [RUN, RUN]  # the write, then the settle re-render
+    assert len(ctx.runner.specs) == 1
     spec = ctx.runner.specs[0]
-    assert (
-        spec["agent"] == "claude"
-        and spec["model"] == "claude-sonnet-5-5"
-        and spec["effort"] == "low"
-    )
+    assert spec["agent"] == "codex" and spec["model"] == "gpt-6-luna" and spec["effort"] == "low"
     assert spec["title"] == "Shallow wire mirror" and spec["base_sha"] == BASE
     assert (
         spec["repo"] == "abhirupghosh/neura-review"
@@ -442,3 +439,57 @@ async def test_a_reconciled_fingerprint_reads_its_rows_status(
     assert (await narrate.handle(ctx)).status == "succeeded"
     assert ctx.runner.specs[0]["findings"][0]["status"] == "dismissed"
     assert seen and seen[0][1] == [row]
+
+
+@dataclass
+class SeqRunner(Runner):
+    """Answers each run_narrate call with the next result."""
+
+    results: list[Result] = field(default_factory=list)
+
+    async def run_narrate(self, spec, *, installation_id, labels=None):  # type: ignore[no-untyped-def]
+        self.specs.append(spec)
+        return self.results.pop(0)
+
+
+@pytest.mark.parametrize(
+    "reason", ["rate_limited", "auth_failed", "codex_reauth_required", "agent_unsupported"]
+)
+async def test_a_plan_or_login_failure_runs_the_fallback_narrator_once(reason: str) -> None:
+    runner = SeqRunner(
+        Result("failed", narrative=None, reason=reason),
+        results=[
+            Result("failed", narrative=None, reason=reason),
+            Result("succeeded", narrative=_narrative()),
+        ],
+    )
+    ctx = Ctx(runner)
+    res = await narrate.handle(ctx)
+    assert res.status == "succeeded", res.reason
+    assert [(s["agent"], s["model"], s["effort"]) for s in runner.specs] == [
+        ("codex", "gpt-6-luna", "low"),
+        ("claude", "claude-sonnet-5-5", "low"),
+    ]
+    assert runner.specs[0]["run_id"] == runner.specs[1]["run_id"]
+
+
+@pytest.mark.parametrize("reason", ["budget", "timeout", "no_behavior_change", "sandbox_error"])
+async def test_a_failure_about_the_pr_does_not_run_the_fallback(reason: str) -> None:
+    runner = SeqRunner(
+        Result("failed", narrative=None, reason=reason),
+        results=[Result("failed", narrative=None, reason=reason)],
+    )
+    res = await narrate.handle(Ctx(runner))
+    assert res.status == "failed" and res.reason == reason and len(runner.specs) == 1
+
+
+async def test_a_failed_fallback_fails_the_job_with_its_own_reason() -> None:
+    runner = SeqRunner(
+        Result("failed", narrative=None, reason="rate_limited"),
+        results=[
+            Result("failed", narrative=None, reason="rate_limited"),
+            Result("failed", narrative=None, reason="timeout"),
+        ],
+    )
+    res = await narrate.handle(Ctx(runner))
+    assert res.status == "failed" and res.reason == "timeout" and len(runner.specs) == 2

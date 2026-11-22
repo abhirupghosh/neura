@@ -1,7 +1,7 @@
 {
   "source_repo": "abhirupghosh/neura-review",
   "source_path": "src/neura_review/schema/",
-  "source_commit": "99db47bb30f9248ae5695be4d0ff07e594a1c66c",
+  "source_commit": "b71885f85d4d493aeb61e06124cf4401977874f8",
   "fingerprint_version": "v1",
   "files": {
     "finding.schema.json": "0c89d7fb10c101c8e882aedd2b183658f9e1d0215989929440d2611a5eff21d3",
