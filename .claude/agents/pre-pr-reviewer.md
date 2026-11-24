@@ -48,13 +48,6 @@ You are an internal code review agent for a Python async-first codebase (FastAPI
 - Verify that all d=1 (direct caller) dependencies are accounted for in the diff
 - Run `gitnexus detect_changes` to confirm the change scope matches expectations
 
-### 7. PR Lens evidence
-- Follow `.github/PR_LENS.md` and run `bash scripts/pr-lens-pre-pr.sh <actual-base-ref>`.
-- Does graph provenance match the merge base and final HEAD under review?
-- Does the architecture view show changed components and unchanged neighbours accurately?
-- Have the rendered SVGs been visually inspected and attached through a reviewer-accessible link?
-- Missing/stale evidence or local-only links block marking the PR ready for review.
-
 ## How to Review
 
 1. Get the diff: `git diff main...HEAD`

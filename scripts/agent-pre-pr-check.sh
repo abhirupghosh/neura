@@ -73,12 +73,6 @@ else
     "$AGENT_DEPLOY" deploy "$SLOT"
 fi
 
-# With an explicit source, deploy copies that worktree; otherwise it pulls the
-# slot branch. Check after deploy so evidence covers any newly pulled commit.
-SOURCE_WORKTREE="${FROM_WORKTREE:-$AGENTS_ROOT/$SLOT}"
-echo "Checking PR Lens evidence for the deployed source..."
-(cd "$SOURCE_WORKTREE" && bash "$SCRIPT_DIR/pr-lens-pre-pr.sh" "${PR_LENS_BASE_REF:-origin/main}")
-
 # ---------------------------------------------------------------------------
 # Step 3: Read port info from registry
 # ---------------------------------------------------------------------------

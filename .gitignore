@@ -57,7 +57,7 @@ coverage.xml
 # Prototype / shotgun local asset cache (e.g. LocalFilesystemImageStorage root).
 var/
 
-# Rebuilt PR Lens graphs and rendered evidence
+# Leftover local .pr-lens/ directories (retired tool).
 /.pr-lens/
 
 # Removed generated docs agent index (2026-10-03); keep stale local builds out of git
