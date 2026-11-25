@@ -52,6 +52,7 @@ function Overview({ ctx }: { ctx: ProductivityContext }) {
       </section>
 
       <Panel
+        plain={!!single}
         title={single ? "All measures" : "Comparison"}
         description={
           single

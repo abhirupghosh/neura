@@ -174,6 +174,7 @@ function UploadPanel({
   onVisibilityChange,
   onUpload,
   onDraggingChange,
+  layout = "card",
 }: {
   uploadState: UploadState;
   uploadVisibility: FileVisibility;
@@ -183,7 +184,80 @@ function UploadPanel({
   onVisibilityChange: (v: FileVisibility) => void;
   onUpload: (file: File) => void;
   onDraggingChange: (dragging: boolean) => void;
+  layout?: "card" | "bar";
 }) {
+  if (layout === "bar") {
+    return (
+      <div
+        className={cn(
+          "flex flex-wrap items-center justify-between gap-3 rounded-md border bg-card px-4 py-3 transition-colors",
+          isDragging && "border-primary bg-accent/40",
+        )}
+        onDragOver={(event) => {
+          event.preventDefault();
+          if (!isDragging) onDraggingChange(true);
+        }}
+        onDragLeave={(event) => {
+          event.preventDefault();
+          onDraggingChange(false);
+        }}
+        onDrop={(event) => {
+          event.preventDefault();
+          onDraggingChange(false);
+          const dropped = event.dataTransfer.files?.[0];
+          if (dropped && !uploadState.uploading) onUpload(dropped);
+        }}
+      >
+        <div className="min-w-0">
+          <div className="text-sm font-medium text-foreground">Add file</div>
+          <p className="text-xs text-muted-foreground">
+            {uploadVisibility === "public"
+              ? "Anyone with the link can download."
+              : "Accessible only via signed link."}{" "}
+            Drop a file here, max {formatBytes(MAX_UPLOAD_BYTES)}.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {(["private", "public"] as const).map((value) => (
+            <button
+              key={value}
+              type="button"
+              onClick={() => onVisibilityChange(value)}
+              className={cn(
+                "rounded-md border px-3 py-1.5 text-xs font-medium capitalize transition-colors",
+                uploadVisibility === value
+                  ? "border-primary bg-primary/10 text-foreground"
+                  : "border-border text-muted-foreground hover:text-foreground",
+              )}
+            >
+              {value}
+            </button>
+          ))}
+          <input
+            ref={fileInputRef}
+            type="file"
+            aria-label="Upload artifact file"
+            className="hidden"
+            onChange={(event) => {
+              const selected = event.target.files?.[0];
+              if (selected) onUpload(selected);
+            }}
+          />
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={uploadState.uploading}
+            onClick={() => fileInputRef.current?.click()}
+          >
+            <Upload className="mr-2 size-4" />
+            {uploadState.uploading ? "Uploading…" : "Upload file"}
+          </Button>
+        </div>
+        {error ? <p className="w-full text-sm text-destructive">{error}</p> : null}
+      </div>
+    );
+  }
   return (
     <div
       className={cn(
@@ -570,9 +644,20 @@ export function ArtifactLibrary({
         ))}
       </div>
 
-      <div className="grid items-start gap-5 xl:grid-cols-[1fr_360px]">
-        {showFiles ? (
-          <div className="overflow-hidden rounded-md border bg-card">
+      {showFiles ? (
+        <div className="flex flex-col gap-4">
+          <UploadPanel
+            uploadState={uploadState}
+            uploadVisibility={uploadVisibility}
+            isDragging={isDragging}
+            error={error}
+            fileInputRef={fileInputRef}
+            onVisibilityChange={setUploadVisibility}
+            onUpload={(file) => void handleUpload(file)}
+            onDraggingChange={setIsDragging}
+            layout="bar"
+          />
+          <div className="w-full overflow-hidden rounded-md border bg-card">
             <div className="grid grid-cols-[1fr_90px_110px_96px] border-b bg-muted px-4 py-2 text-xs font-medium text-muted-foreground">
               <span>Name</span>
               <span>Size</span>
@@ -610,7 +695,9 @@ export function ArtifactLibrary({
               ))
             )}
           </div>
-        ) : (
+        </div>
+      ) : (
+        <div className="grid items-start gap-5 xl:grid-cols-[1fr_360px]">
           <div className="overflow-hidden rounded-md border bg-card">
             <div className="grid grid-cols-[1fr_110px_48px] border-b bg-muted px-4 py-2 text-xs font-medium text-muted-foreground">
               <span>Name</span>
@@ -636,21 +723,7 @@ export function ArtifactLibrary({
               ))
             )}
           </div>
-        )}
-
-        <div className="space-y-5">
-          {showFiles ? (
-            <UploadPanel
-              uploadState={uploadState}
-              uploadVisibility={uploadVisibility}
-              isDragging={isDragging}
-              error={error}
-              fileInputRef={fileInputRef}
-              onVisibilityChange={setUploadVisibility}
-              onUpload={(file) => void handleUpload(file)}
-              onDraggingChange={setIsDragging}
-            />
-          ) : (
+          <div className="space-y-5">
             <PromptFormPanel
               name={name}
               content={content}
@@ -660,17 +733,16 @@ export function ArtifactLibrary({
               onContentChange={setContent}
               onSave={handleCreate}
             />
-          )}
-
-          {showPrompts && scope === "project" && availablePersonal.length > 0 && (
-            <PersonalPromptsPanel
-              kind={kind}
-              artifacts={availablePersonal}
-              onPromote={promote}
-            />
-          )}
+            {showPrompts && scope === "project" && availablePersonal.length > 0 && (
+              <PersonalPromptsPanel
+                kind={kind}
+                artifacts={availablePersonal}
+                onPromote={promote}
+              />
+            )}
+          </div>
         </div>
-      </div>
+      )}
     </div>
   );
 }

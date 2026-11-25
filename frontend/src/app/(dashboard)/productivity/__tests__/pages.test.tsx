@@ -137,6 +137,9 @@ describe("overview", () => {
     expect(labels).not.toContain("Human prompts");
     expect(labels).not.toContain("Active days");
     expect(labels).toContain("Prompts / active day");
+    const measures = container.querySelector("[aria-label='All measures']");
+    expect(measures?.className ?? "").not.toContain("rounded-2xl");
+    expect(measures?.querySelector(".bg-card")).not.toBeNull();
     expect(container.textContent).toContain("Data through");
     for (const u of productivityRequests("summary")) expect(u).not.toContain("user_ids");
   });
