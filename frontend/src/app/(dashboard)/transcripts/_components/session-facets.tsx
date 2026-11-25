@@ -413,7 +413,7 @@ export function SessionFacets({
       </button>
 
       <div
-        className={cn(mobileOpen ? "block" : "hidden", "space-y-5 lg:block")}
+        className={cn(mobileOpen ? "block" : "hidden", "space-y-3 lg:block")}
       >
         {/* ---------------- Repo ---------------- */}
         <FacetSection title="Repo">
@@ -738,12 +738,10 @@ function FacetSection({
   children: React.ReactNode;
 }) {
   return (
-    <section className="space-y-1.5">
-      <h2 className="px-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
-        {title}
-      </h2>
+    <div className="space-y-1">
+      <p className="px-2 text-xs text-muted-foreground">{title}</p>
       <div className="space-y-0.5">{children}</div>
-    </section>
+    </div>
   );
 }
 
