@@ -46,7 +46,7 @@ function Overview({ ctx }: { ctx: ProductivityContext }) {
         <SummaryCards person={single} keys={HEADLINE_KEYS} catalogue={catalogue?.metrics} />
       ) : null}
 
-      <section aria-label="Insights" className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-2">
+      <section aria-label="Insights" className="grid min-w-0 grid-cols-1 items-start gap-4 lg:grid-cols-2">
         <InsightPanel panel="clarity" compact {...insightProps(ctx)} />
         <InsightPanel panel="sessions" compact {...insightProps(ctx)} />
       </section>

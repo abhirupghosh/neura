@@ -329,7 +329,7 @@ describe("InsightPanel", () => {
     expect(shares.length).toBeGreaterThan(0);
     expect(shares[0]?.style.backgroundColor).toBe("var(--chart-4)");
     expect(shares[1]?.style.backgroundColor).toBe("var(--chart-1)");
-    expect(shares[0]?.parentElement?.className ?? "").toContain("h-2");
+    expect(shares[0]?.parentElement?.className ?? "").toContain("h-1.5");
     expect(shares.every((el) => !el.style.backgroundColor.includes("chart-person"))).toBe(true);
     expect(insightRequests().every((u) => u.includes("compare=none"))).toBe(true);
   });

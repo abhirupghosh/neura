@@ -135,7 +135,7 @@ export function ShareBar({
           return (
           <div key={name} className={rowCls}>
             {nameEl}
-            <div className={cn("flex w-full overflow-hidden rounded-md bg-muted", dense ? "h-2" : "h-5")}>
+            <div className={cn("flex w-full overflow-hidden bg-muted", dense ? "h-1.5 rounded-sm" : "h-5 rounded-md")}>
               {segments.map((seg, i) => {
                 const w = pcts[i];
                 if (w === null || w <= 0) return null;
