@@ -27,6 +27,7 @@ interface Props {
 export function ProductivityTabs({ query }: Props) {
   const pathname = usePathname();
   return (
+    <div className="border-b">
     <nav
       aria-label="Productivity sections"
       className="-mx-3 flex items-center gap-0.5 overflow-x-auto text-sm [scrollbar-width:none]"
@@ -58,5 +59,6 @@ export function ProductivityTabs({ query }: Props) {
         );
       })}
     </nav>
+    </div>
   );
 }

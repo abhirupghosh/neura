@@ -667,7 +667,7 @@ export function ArtifactLibrary({
             layout="bar"
           />
           <div className="w-full overflow-hidden rounded-md border bg-card">
-            <div className="grid grid-cols-[1fr_90px_110px_96px] gap-3 border-b bg-muted px-4 py-2 text-xs font-medium text-muted-foreground">
+            <div className="grid grid-cols-[1fr_90px_110px_96px] gap-3 border-b bg-muted px-4 py-2 text-xs font-normal text-muted-foreground">
               <span className="flex items-center gap-3">
                 <span className="size-4 shrink-0" aria-hidden />
                 Name
@@ -711,7 +711,7 @@ export function ArtifactLibrary({
       ) : (
         <div className="grid items-start gap-5 xl:grid-cols-[1fr_360px]">
           <div className="overflow-hidden rounded-md border bg-card">
-            <div className="grid grid-cols-[1fr_110px_48px] gap-3 border-b bg-muted px-4 py-2 text-xs font-medium text-muted-foreground">
+            <div className="grid grid-cols-[1fr_110px_48px] gap-3 border-b bg-muted px-4 py-2 text-xs font-normal text-muted-foreground">
               <span className="flex items-center gap-3">
                 <span className="size-4 shrink-0" aria-hidden />
                 Name

@@ -91,25 +91,25 @@ export function RepoPRList({
         <table className="w-full min-w-[40rem]">
           <thead>
             <tr className="border-b bg-muted/50">
-              <th className="px-4 py-2 text-left text-xs font-medium text-muted-foreground">
+              <th className="px-4 py-2 text-left text-xs font-normal text-muted-foreground">
                 Repo
               </th>
-              <th className="px-4 py-2 text-left text-xs font-medium text-muted-foreground">
+              <th className="px-4 py-2 text-left text-xs font-normal text-muted-foreground">
                 #
               </th>
-              <th className="px-4 py-2 text-left text-xs font-medium text-muted-foreground">
+              <th className="px-4 py-2 text-left text-xs font-normal text-muted-foreground">
                 Title
               </th>
-              <th className="px-4 py-2 text-left text-xs font-medium text-muted-foreground">
+              <th className="px-4 py-2 text-left text-xs font-normal text-muted-foreground">
                 State
               </th>
-              <th className="px-4 py-2 text-left text-xs font-medium text-muted-foreground">
+              <th className="px-4 py-2 text-left text-xs font-normal text-muted-foreground">
                 Author
               </th>
-              <th className="px-4 py-2 text-left text-xs font-medium text-muted-foreground">
+              <th className="px-4 py-2 text-left text-xs font-normal text-muted-foreground">
                 Comments
               </th>
-              <th className="px-4 py-2 text-left text-xs font-medium text-muted-foreground">
+              <th className="px-4 py-2 text-left text-xs font-normal text-muted-foreground">
                 Updated
               </th>
             </tr>

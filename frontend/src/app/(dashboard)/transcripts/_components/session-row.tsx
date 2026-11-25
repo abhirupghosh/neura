@@ -277,7 +277,7 @@ export function SessionRow({
         // clears the 44px minimum pointer target, which is the floor here.
         depth > 0
           ? "relative ml-6 rounded-none border-0 border-l-2 border-l-border bg-transparent py-1 pl-3 transition-colors hover:bg-accent/40"
-          : "relative rounded-lg border p-3 transition-colors hover:bg-accent/50",
+          : "relative rounded-lg border bg-card p-3 transition-colors hover:bg-accent/50",
       )}
       data-testid="transcripts-session-row"
       data-depth={depth}
