@@ -247,10 +247,27 @@ export function DiagramPanel({ diagram }: { diagram: NarrativeDiagram }) {
   const layout = useMemo(() => layoutDiagram(diagram), [diagram]);
   const markerId = `review-diagram-arrow-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
   return (
-    <figure className="m-0" data-testid="review-narrative-diagram">
+    <figure className="m-0 min-w-0" data-testid="review-narrative-diagram">
       <figcaption className="text-sm font-medium">Diagram</figcaption>
-      <div className="mt-2 overflow-x-auto rounded-lg border bg-background">
-        <div className="relative" style={{ width: layout.width, height: layout.height }}>
+      <div
+        className="relative mt-2 w-full min-w-0 overflow-hidden rounded-lg border bg-background"
+        data-testid="review-diagram-frame"
+        style={{
+          containerType: "inline-size",
+          ["--diagram-w" as string]: `${layout.width}px`,
+          ["--diagram-h" as string]: `${layout.height}px`,
+        }}
+      >
+        <div style={{ height: "calc(var(--diagram-h) * min(1, 100cqw / var(--diagram-w)))" }} />
+        <div
+          className="absolute top-0 left-0 origin-top-left"
+          data-testid="review-diagram-canvas"
+          style={{
+            width: layout.width,
+            height: layout.height,
+            transform: "scale(min(1, 100cqw / var(--diagram-w)))",
+          }}
+        >
           {layout.groups.map((g) => (
             <div
               key={g.node.id}
