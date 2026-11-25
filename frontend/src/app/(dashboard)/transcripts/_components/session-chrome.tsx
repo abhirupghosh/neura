@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 import { useMemo, useState } from "react";
 import { Check, ChevronRight, Copy, FileText, X } from "lucide-react";
 
+import { ToolMark, toolMarkLabel } from "@/components/tool-mark";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -263,9 +264,10 @@ export function SessionNetworkChrome({
         {current && (
           <Badge
             variant="outline"
-            className={cn("text-xs capitalize", toolBadgeClass(current.tool))}
+            aria-label={toolMarkLabel(current.tool)}
+            className={cn("h-5 px-1", toolBadgeClass(current.tool))}
           >
-            {current.tool}
+            <ToolMark tool={current.tool} />
           </Badge>
         )}
         {current?.kind && (

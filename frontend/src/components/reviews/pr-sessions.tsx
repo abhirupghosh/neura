@@ -9,6 +9,7 @@ import { useEffect } from "react";
 import Link from "next/link";
 
 import { sessionDisplayTitle } from "@/app/(dashboard)/transcripts/_components/session-title";
+import { ToolMark } from "@/components/tool-mark";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   prSessionKey,
@@ -126,7 +127,7 @@ function SessionRow({ session }: { session: ReviewPrSession }) {
       </Link>
       <p className="mt-0.5 flex flex-wrap items-center gap-x-2 font-mono text-xs text-muted-foreground">
         {session.owner_name ? <span>{session.owner_name}</span> : null}
-        {session.tool ? <span>{session.tool}</span> : null}
+        {session.tool ? <ToolMark tool={session.tool} /> : null}
         <span>{linkReason(session)}</span>
         {session.linked_session_count > 1 ? (
           <span>{session.linked_session_count} runs in this thread</span>

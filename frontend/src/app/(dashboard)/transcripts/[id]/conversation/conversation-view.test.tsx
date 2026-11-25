@@ -1189,8 +1189,8 @@ describe("ConversationView", () => {
       header?.querySelector("[data-testid='conversation-header-branch']")?.textContent,
     ).toContain("feat/reader");
     expect(
-      header?.querySelector("[data-testid='conversation-header-tool']")?.textContent,
-    ).toBe("claude");
+      header?.querySelector("[data-testid='tool-mark']")?.getAttribute("alt"),
+    ).toBe("Claude");
     // last_event_at − started_at = 1h 12m.
     expect(
       header?.querySelector("[data-testid='conversation-header-duration']")?.textContent,

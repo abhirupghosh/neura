@@ -13,6 +13,7 @@ import { Fragment, type ReactNode } from "react";
 import Link from "next/link";
 import { ChevronRight, TriangleAlert } from "lucide-react";
 
+import { ToolMark, toolMarkLabel } from "@/components/tool-mark";
 import { Badge } from "@/components/ui/badge";
 import {
   type TelemetryOrphanReason,
@@ -293,9 +294,10 @@ export function SessionRow({
         {showTool && (
           <Badge
             variant="outline"
-            className={cn("shrink-0 text-xs capitalize", toolBadgeClass(session.tool))}
+            aria-label={toolMarkLabel(session.tool)}
+            className={cn("h-5 shrink-0 px-1", toolBadgeClass(session.tool))}
           >
-            {session.tool}
+            <ToolMark tool={session.tool} />
           </Badge>
         )}
         {showKind && (

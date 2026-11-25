@@ -94,7 +94,7 @@ describe("SessionRow anatomy", () => {
         session={makeRow({ duration_sec: 3900, turn_count: 12, outcome: "ended" })}
       />,
     );
-    expect(text()).toContain("claude");
+    expect(container.querySelector("[data-testid='tool-mark']")?.getAttribute("alt")).toBe("Claude");
     expect(text()).toContain("Fix the failing telemetry test");
     expect(text()).toContain("abhirupghosh/neura");
     expect(text()).toContain("1h 5m");
@@ -443,7 +443,7 @@ describe("SessionRow inherited fields", () => {
         parent={parent}
       />,
     );
-    expect(text()).not.toContain("claude");
+    expect(container.querySelector("[data-testid='tool-mark']")).toBeNull();
   });
 
   it("keeps the tool badge when the child runs on a different tool", async () => {
@@ -454,7 +454,7 @@ describe("SessionRow inherited fields", () => {
         parent={parent}
       />,
     );
-    expect(text()).toContain("codex");
+    expect(container.querySelector("[data-testid='tool-mark']")?.getAttribute("alt")).toBe("ChatGPT");
   });
 
   it("drops the repo span when the child shares the parent's repo label", async () => {
@@ -487,7 +487,7 @@ describe("SessionRow inherited fields", () => {
     await mount(
       <SessionRow session={makeRow({ kind: "spawned_subagent" })} depth={1} />,
     );
-    expect(text()).toContain("claude");
+    expect(container.querySelector("[data-testid='tool-mark']")?.getAttribute("alt")).toBe("Claude");
     expect(container.querySelector("[data-testid='session-row-repo']")).not.toBeNull();
   });
 });

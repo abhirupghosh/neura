@@ -27,6 +27,7 @@ import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import { ArrowLeft, Boxes, ChevronRight, CornerLeftUp, GitBranch, Users } from "lucide-react";
 
+import { ToolMark, toolMarkLabel } from "@/components/tool-mark";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { formatRelative } from "@/lib/format-relative";
@@ -510,10 +511,11 @@ export function SessionHeader({
             {current?.tool ? (
               <Badge
                 variant="outline"
-                className={cn("h-5 px-1.5 text-[10px]", toolBadgeClass(current.tool))}
+                aria-label={toolMarkLabel(current.tool)}
+                className={cn("h-5 px-1", toolBadgeClass(current.tool))}
                 data-testid="conversation-header-tool"
               >
-                {current.tool}
+                <ToolMark tool={current.tool} />
               </Badge>
             ) : null}
             {/* Hidden below `sm` with started / duration: same budget. */}
