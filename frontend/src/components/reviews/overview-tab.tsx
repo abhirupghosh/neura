@@ -268,7 +268,7 @@ function IssuesPanel({
             {tab === "unresolved" ? "No open issues." : "Nothing resolved yet."}
           </p>
         ) : (
-          <div className="grid min-h-[16rem] md:grid-cols-[minmax(0,16rem)_minmax(0,1fr)]">
+          <div className="grid min-h-[16rem] min-w-0 max-w-full md:grid-cols-[minmax(0,16rem)_minmax(0,1fr)]">
             <ul className="border-b md:border-r md:border-b-0" aria-label={`${tab} issues`}>
               {list.map((f) => (
                 <li key={f.id}>
@@ -289,7 +289,7 @@ function IssuesPanel({
                 </li>
               ))}
             </ul>
-            <div className="min-w-0 p-4">
+            <div className="min-w-0 max-w-full overflow-hidden p-4">
               {selected ? (
                 <FindingReport finding={selected} pr={pr} onViewInDiff={() => onViewInDiff(selected)} />
               ) : null}

@@ -174,8 +174,15 @@ describe("OverviewTab", () => {
     expect(report.textContent).toContain("Verified by re-check");
     expect(report.textContent).toContain("confidence 75%");
     expect(report.querySelector('[data-testid="review-security-shield"]')).not.toBeNull();
+    const title = report.querySelector("h3 .truncate");
+    expect(title?.className).toContain("min-w-0");
+    expect(title?.textContent).toBe("Mail fetches have no cap");
     expect(q("review-code-excerpt")?.textContent).toContain("255def fetch(self, uid):");
+    const quote = report.querySelector("pre.break-all");
+    expect(quote?.className).toContain("whitespace-pre-wrap");
+    expect(quote?.className).not.toContain("overflow-x-auto");
     expect(report.textContent).toContain("grep-absent pattern=BODY.PEEK");
+    expect(report.querySelector("li.break-all")).not.toBeNull();
     expect(q("review-reply-i1")?.textContent).toContain("fix 5145072");
 
     act(() => (q("review-issues-tab-resolved") as HTMLButtonElement).click());
