@@ -312,6 +312,15 @@ describe("InsightPanel", () => {
       expect(card.querySelector("a[href^='" + href + "']")).not.toBeNull();
     }
     expect(q("[data-testid=insight-review]")).toBeNull();
+    const clarity = q("[data-testid=insight-clarity] [data-testid=insight-headline]")!;
+    const clarityText = clarity.textContent ?? "";
+    expect(clarity.querySelector("[data-testid=insight-takeaway]")).toBeNull();
+    expect(clarityText.indexOf("clarity score")).toBeGreaterThanOrEqual(0);
+    expect(clarityText.indexOf("clarity score")).toBeLessThan(clarityText.indexOf("54"));
+    const sessions = q("[data-testid=insight-sessions] [data-testid=insight-headline]")!;
+    const sessionsText = sessions.textContent ?? "";
+    expect(sessions.querySelector("[data-testid=insight-takeaway]")).toBeNull();
+    expect(sessionsText.indexOf("ended satisfied")).toBeLessThan(sessionsText.indexOf("48"));
     expect(insightRequests().every((u) => u.includes("compare=none"))).toBe(true);
   });
 

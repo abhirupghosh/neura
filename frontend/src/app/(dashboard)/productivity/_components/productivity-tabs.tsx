@@ -28,7 +28,7 @@ export function ProductivityTabs({ query }: Props) {
   return (
     <nav
       aria-label="Productivity sections"
-      className="-mx-1 flex items-center gap-1 overflow-x-auto border-b px-1 text-sm [scrollbar-width:none]"
+      className="-mx-1 flex items-center gap-0.5 overflow-x-auto px-1 text-xs [scrollbar-width:none]"
     >
       {PRODUCTIVITY_TABS.map((tab) => {
         const active = pathname === tab.href;
@@ -38,7 +38,7 @@ export function ProductivityTabs({ query }: Props) {
             href={query ? `${tab.href}?${query}` : tab.href}
             aria-current={active ? "page" : undefined}
             className={cn(
-              "relative inline-flex h-10 shrink-0 items-center justify-center rounded-t-md px-3 text-body-sm whitespace-nowrap",
+              "relative inline-flex h-8 shrink-0 items-center justify-center rounded-t-md px-2.5 text-xs whitespace-nowrap",
               "active:scale-[0.96] transition-[color,transform] duration-150",
               active ? "text-foreground" : "text-muted-foreground hover:text-foreground/80",
             )}

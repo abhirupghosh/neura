@@ -66,7 +66,12 @@ function Overview({ ctx }: { ctx: ProductivityContext }) {
         emptyDescription="No telemetry for this scope and range yet."
         skeletonClassName="h-96"
       >
-        <ComparisonTable people={people} labelFor={labelFor} catalogue={catalogue?.metrics} />
+        <ComparisonTable
+          people={people}
+          labelFor={labelFor}
+          catalogue={catalogue?.metrics}
+          omit={single ? HEADLINE_KEYS : undefined}
+        />
       </Panel>
     </div>
   );

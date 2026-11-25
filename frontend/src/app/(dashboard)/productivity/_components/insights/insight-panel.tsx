@@ -238,27 +238,39 @@ function SampleBadges({ data, noun }: { data: InsightResponse; noun: [string, st
 function Headline({ data, compare, compact }: { data: InsightResponse; compare: InsightCompare; compact: boolean }) {
   const h = data.headline;
   const showTeam = !compact && compare === "team" && h.team_median !== null;
+  const figure = (
+    <span
+      className={cn("feel-tabular font-heading leading-none", compact ? "text-h3" : "text-h1")}
+      style={{ fontVariantNumeric: "tabular-nums" }}
+    >
+      {formatInsight(h.value, h.unit)}
+    </span>
+  );
+  const label = (
+    <span className={cn(compact ? "text-caption text-muted-foreground" : "text-sm text-muted-foreground")}>
+      {h.label}
+    </span>
+  );
   return (
     <div className="flex min-w-0 flex-col gap-1" data-testid="insight-headline">
-      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-        <span
-          className={cn("font-heading leading-none", compact ? "text-h2" : "text-h1")}
-          style={{ fontVariantNumeric: "tabular-nums" }}
-        >
-          {formatInsight(h.value, h.unit)}
-        </span>
-        <span className="text-sm text-muted-foreground">{h.label}</span>
-        {showTeam ? (
-          <span className="text-xs text-muted-foreground/80" data-testid="headline-team">
-            Team median {formatInsight(h.team_median, h.unit)}
-          </span>
-        ) : null}
-      </div>
-      {data.takeaway ? (
-        <p
-          data-testid="insight-takeaway"
-          className={cn("text-sm text-foreground/85 [text-wrap:pretty]", compact && "line-clamp-3")}
-        >
+      {compact ? (
+        <div className="flex flex-col gap-1">
+          {label}
+          {figure}
+        </div>
+      ) : (
+        <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+          {figure}
+          {label}
+          {showTeam ? (
+            <span className="text-xs text-muted-foreground/80" data-testid="headline-team">
+              Team median {formatInsight(h.team_median, h.unit)}
+            </span>
+          ) : null}
+        </div>
+      )}
+      {!compact && data.takeaway ? (
+        <p data-testid="insight-takeaway" className="text-sm text-foreground/85 [text-wrap:pretty]">
           {data.takeaway}
         </p>
       ) : null}

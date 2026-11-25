@@ -28,6 +28,8 @@ interface Props {
   labelFor: (userId: string) => string;
   /** Restrict to these keys (in order); default: every summary key, grouped. */
   keys?: readonly string[];
+  /** Drop keys already shown as headline cards, so the table does not repeat them. */
+  omit?: readonly string[];
   catalogue?: ProductivityMetricDef[];
 }
 
@@ -35,15 +37,18 @@ interface Props {
  * Metrics as rows, people as columns — the workbook's summary sheet.
  * The metric column is sticky so wide teams scroll sideways on mobile.
  */
-export function ComparisonTable({ people, labelFor, keys, catalogue }: Props) {
-  const groups: { group: SummaryGroup | null; keys: string[] }[] = keys
-    ? [{ group: null, keys: [...keys] }]
-    : SUMMARY_GROUPS.map((g) => ({
-        group: g,
-        keys: Object.entries(SUMMARY_METRICS)
-          .filter(([, m]) => m.group === g)
-          .map(([k]) => k),
-      }));
+export function ComparisonTable({ people, labelFor, keys, catalogue, omit }: Props) {
+  const hidden = new Set(omit ?? []);
+  const groups: { group: SummaryGroup | null; keys: string[] }[] = (
+    keys
+      ? [{ group: null, keys: [...keys].filter((k) => !hidden.has(k)) }]
+      : SUMMARY_GROUPS.map((g) => ({
+          group: g,
+          keys: Object.entries(SUMMARY_METRICS)
+            .filter(([k, m]) => m.group === g && !hidden.has(k))
+            .map(([k]) => k),
+        }))
+  ).filter((g) => g.keys.length > 0);
 
   return (
     <Table data-testid="comparison-table">

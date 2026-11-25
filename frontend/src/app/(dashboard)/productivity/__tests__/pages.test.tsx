@@ -128,6 +128,12 @@ describe("overview", () => {
     await render(OverviewPage, { path: "/productivity" });
     expect(container.querySelector("[data-testid=people-picker]")).toBeNull();
     expect(container.querySelector("[data-testid=card-human_prompts]")?.textContent).toContain("412");
+    const labels = Array.from(
+      container.querySelectorAll("[data-testid=comparison-table] tbody span.truncate"),
+    ).map((node) => node.textContent);
+    expect(labels).not.toContain("Human prompts");
+    expect(labels).not.toContain("Active days");
+    expect(labels).toContain("Prompts / active day");
     expect(container.textContent).toContain("Data through");
     for (const u of productivityRequests("summary")) expect(u).not.toContain("user_ids");
   });
@@ -156,6 +162,8 @@ describe("overview", () => {
     expect(table).not.toBeNull();
     const headers = Array.from(table!.querySelectorAll("thead th")).map((th) => th.textContent);
     expect(headers).toEqual(["Metric", "You", "Ada"]);
+    const labels = Array.from(table!.querySelectorAll("tbody span.truncate")).map((node) => node.textContent);
+    expect(labels).toContain("Human prompts");
     expect(productivityRequests("summary").at(-1)).toContain(
       `user_ids=${encodeURIComponent([OWN_ID, OTHER_ID].sort().join(","))}`,
     );

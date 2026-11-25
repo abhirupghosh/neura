@@ -253,6 +253,7 @@ function UploadPanel({
 
       <Button
         type="button"
+        variant="outline"
         className="w-full"
         disabled={uploadState.uploading}
         onClick={() => fileInputRef.current?.click()}
