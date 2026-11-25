@@ -112,6 +112,8 @@ const selectedCount = () =>
 describe("ReviewsInbox", () => {
   it("sends the typed text to the server, debounced, so other pages are searched", async () => {
     await act(async () => root.render(<ReviewsInbox />));
+    const headers = [...container.querySelectorAll("th")].map((th) => th.textContent?.trim());
+    expect(headers).not.toContain("Sessions");
     await type("beta");
     expect(inbox.params.at(-1)?.text).toBe("beta");
     expect(inbox.params.at(-1)?.offset).toBe(0);
@@ -125,9 +127,9 @@ describe("ReviewsInbox", () => {
     await act(async () => box.click());
     expect(selectedCount()).toBe("1 selected");
     await type("beta");
-    expect(selectedCount()).toBe("0 selected");
+    expect(selectedCount()).toBeUndefined();
     await type("");
-    expect(selectedCount()).toBe("0 selected");
+    expect(selectedCount()).toBeUndefined();
   });
 
   it("links a pull request to the coding session that worked on it", async () => {
@@ -160,6 +162,8 @@ describe("ReviewsInbox", () => {
       ],
     };
     await act(async () => root.render(<ReviewsInbox />));
+    const headers = [...container.querySelectorAll("th")].map((th) => th.textContent?.trim());
+    expect(headers).toContain("Sessions");
     const link = container.querySelector('[data-testid="review-session-link"]') as HTMLAnchorElement;
     expect(link.getAttribute("href")).toBe("/transcripts/sess-1");
     expect(link.textContent).toBe("Refresh the connections UI");

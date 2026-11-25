@@ -121,7 +121,7 @@ describe("GitHubUserConnectionPanel", () => {
     await render();
     expect(container.textContent).toContain("Not connected");
     expect(button("Disconnect")).toBeUndefined();
-    await act(async () => button("Connect GitHub")!.click());
+    await act(async () => button("Enable actions")!.click());
     await flush();
     expect(open).toHaveBeenCalled();
   });
@@ -323,7 +323,7 @@ describe("GitHubUserConnectionPanel", () => {
     expect(container.textContent).toContain("GitHub connection expired");
     expect(window.location.hash).toBe("");
     expect(button("Finish connecting")).toBeUndefined();
-    expect(button("Connect GitHub")).toBeDefined();
+    expect(button("Enable actions")).toBeDefined();
   });
 
   it("maps a callback error code to a fixed message", async () => {

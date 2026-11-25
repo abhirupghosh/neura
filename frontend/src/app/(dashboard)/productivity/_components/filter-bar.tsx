@@ -87,7 +87,7 @@ export function FilterBar({
     <div
       role="group"
       aria-label="Filters"
-      className="flex flex-wrap items-center gap-x-4 gap-y-3 rounded-2xl border bg-card/50 p-3 sm:p-4"
+      className="flex flex-wrap items-center gap-x-4 gap-y-3"
     >
       {canViewOthers ? (
         <PeoplePicker

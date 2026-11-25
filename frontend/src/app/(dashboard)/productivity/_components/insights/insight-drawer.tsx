@@ -77,7 +77,7 @@ export function InsightDrawer({
           <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
             {PANEL_META[panel].name} · {meta.label}
           </p>
-          <SheetTitle className="font-serif text-lg [text-wrap:balance]">{title}</SheetTitle>
+          <SheetTitle className="font-heading text-h6 [text-wrap:balance]">{title}</SheetTitle>
           <SheetDescription className="text-xs">{drawerDescription(panel, lens)}</SheetDescription>
         </SheetHeader>
         {open && selectedKey ? (

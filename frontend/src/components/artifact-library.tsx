@@ -11,6 +11,7 @@ import {
   Trash2,
   Upload,
 } from "lucide-react";
+import { PageHeader } from "@/components/page-header";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
@@ -173,6 +174,7 @@ function UploadPanel({
   onVisibilityChange,
   onUpload,
   onDraggingChange,
+  layout = "card",
 }: {
   uploadState: UploadState;
   uploadVisibility: FileVisibility;
@@ -182,7 +184,83 @@ function UploadPanel({
   onVisibilityChange: (v: FileVisibility) => void;
   onUpload: (file: File) => void;
   onDraggingChange: (dragging: boolean) => void;
+  layout?: "card" | "bar";
 }) {
+  if (layout === "bar") {
+    return (
+      <div
+        className={cn(
+          "flex flex-wrap items-center justify-between gap-3 rounded-md border bg-card px-4 py-3 transition-colors",
+          isDragging && "border-primary bg-accent/40",
+        )}
+        onDragOver={(event) => {
+          event.preventDefault();
+          if (!isDragging) onDraggingChange(true);
+        }}
+        onDragLeave={(event) => {
+          event.preventDefault();
+          onDraggingChange(false);
+        }}
+        onDrop={(event) => {
+          event.preventDefault();
+          onDraggingChange(false);
+          const dropped = event.dataTransfer.files?.[0];
+          if (dropped && !uploadState.uploading) onUpload(dropped);
+        }}
+      >
+        <div className="min-w-0">
+          <div className="text-sm font-medium text-foreground">Add file</div>
+          <p className="text-xs text-muted-foreground">
+            {uploadVisibility === "public"
+              ? "Anyone with the link can download."
+              : "Accessible only via signed link."}{" "}
+            Drop a file here, max {formatBytes(MAX_UPLOAD_BYTES)}.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <div role="group" aria-label="Visibility" className="inline-flex h-8 items-center rounded-md border p-0.5">
+            {(["private", "public"] as const).map((value) => (
+              <button
+                key={value}
+                type="button"
+                aria-pressed={uploadVisibility === value}
+                onClick={() => onVisibilityChange(value)}
+                className={cn(
+                  "h-full rounded px-3 text-sm font-medium capitalize",
+                  uploadVisibility === value
+                    ? "bg-button-cta-bg text-button-cta-fg"
+                    : "text-muted-foreground hover:bg-accent hover:text-foreground",
+                )}
+              >
+                {value}
+              </button>
+            ))}
+          </div>
+          <input
+            ref={fileInputRef}
+            type="file"
+            aria-label="Upload artifact file"
+            className="hidden"
+            onChange={(event) => {
+              const selected = event.target.files?.[0];
+              if (selected) onUpload(selected);
+            }}
+          />
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={uploadState.uploading}
+            onClick={() => fileInputRef.current?.click()}
+          >
+            <Upload className="mr-2 size-4" />
+            {uploadState.uploading ? "Uploading…" : "Upload file"}
+          </Button>
+        </div>
+        {error ? <p className="w-full text-sm text-destructive">{error}</p> : null}
+      </div>
+    );
+  }
   return (
     <div
       className={cn(
@@ -213,17 +291,18 @@ function UploadPanel({
 
       <div className="space-y-2">
         <div className="text-xs font-medium uppercase text-muted-foreground">Visibility</div>
-        <div className="flex gap-2">
+        <div role="group" aria-label="Visibility" className="inline-flex h-8 items-center rounded-md border p-0.5">
           {(["private", "public"] as const).map((value) => (
             <button
               key={value}
               type="button"
+              aria-pressed={uploadVisibility === value}
               onClick={() => onVisibilityChange(value)}
               className={cn(
-                "flex-1 rounded-md border px-3 py-1.5 text-xs font-medium capitalize transition-colors",
+                "h-full rounded px-3 text-sm font-medium capitalize",
                 uploadVisibility === value
-                  ? "border-primary bg-primary/10 text-foreground"
-                  : "border-border text-muted-foreground hover:text-foreground"
+                  ? "bg-button-cta-bg text-button-cta-fg"
+                  : "text-muted-foreground hover:bg-accent hover:text-foreground",
               )}
             >
               {value}
@@ -252,6 +331,7 @@ function UploadPanel({
 
       <Button
         type="button"
+        variant="outline"
         className="w-full"
         disabled={uploadState.uploading}
         onClick={() => fileInputRef.current?.click()}
@@ -540,39 +620,62 @@ export function ArtifactLibrary({
   const promptListEmpty = artifacts.length === 0;
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-col gap-1">
-        <h1 className="text-xl font-semibold text-foreground">Library</h1>
-        <p className="text-sm text-muted-foreground">
-          {scope === "project"
+    <div className="mx-auto w-full max-w-6xl space-y-6">
+      <PageHeader
+        title="Library"
+        description={
+          scope === "project"
             ? "Shared files and prompts available to project members."
-            : "Personal files and prompts available across your chats."}
-        </p>
-      </div>
+            : "Personal files and prompts available across your chats."
+        }
+      />
 
-      <div className="flex gap-1 border-b">
+      <div className="border-b">
+      <div className="-mx-4 flex gap-1">
         {KINDS.map((entry) => (
           <button
             key={entry.value}
             type="button"
             className={cn(
-              "border-b-2 px-4 py-2 text-sm font-medium transition-colors",
+              "relative inline-flex h-10 items-center px-4 text-sm font-medium transition-colors",
               kind === entry.value
-                ? "border-primary text-foreground"
-                : "border-transparent text-muted-foreground hover:text-foreground"
+                ? "text-foreground"
+                : "text-muted-foreground hover:text-foreground"
             )}
             onClick={() => setKind(entry.value)}
           >
             {entry.label}
+            <span
+              aria-hidden
+              className={cn(
+                "absolute -bottom-px left-4 right-4 h-0.5 rounded-full bg-foreground",
+                kind === entry.value ? "opacity-100" : "opacity-0",
+              )}
+            />
           </button>
         ))}
       </div>
+      </div>
 
-      <div className="grid gap-5 xl:grid-cols-[1fr_360px]">
-        {showFiles ? (
-          <div className="overflow-hidden rounded-md border bg-card">
-            <div className="grid grid-cols-[1fr_90px_110px_96px] border-b bg-muted px-4 py-2 text-xs font-medium text-muted-foreground">
-              <span>Name</span>
+      {showFiles ? (
+        <div className="flex flex-col gap-4">
+          <UploadPanel
+            uploadState={uploadState}
+            uploadVisibility={uploadVisibility}
+            isDragging={isDragging}
+            error={error}
+            fileInputRef={fileInputRef}
+            onVisibilityChange={setUploadVisibility}
+            onUpload={(file) => void handleUpload(file)}
+            onDraggingChange={setIsDragging}
+            layout="bar"
+          />
+          <div className="w-full overflow-hidden rounded-md border bg-card">
+            <div className="grid grid-cols-[1fr_90px_110px_96px] gap-3 border-b bg-muted px-4 py-2 text-xs font-normal text-muted-foreground">
+              <span className="flex items-center gap-3">
+                <span className="size-4 shrink-0" aria-hidden />
+                Name
+              </span>
               <span>Size</span>
               <span>Visibility</span>
               <span className="text-right">Actions</span>
@@ -608,10 +711,15 @@ export function ArtifactLibrary({
               ))
             )}
           </div>
-        ) : (
+        </div>
+      ) : (
+        <div className="grid items-start gap-5 xl:grid-cols-[1fr_360px]">
           <div className="overflow-hidden rounded-md border bg-card">
-            <div className="grid grid-cols-[1fr_110px_48px] border-b bg-muted px-4 py-2 text-xs font-medium text-muted-foreground">
-              <span>Name</span>
+            <div className="grid grid-cols-[1fr_110px_48px] gap-3 border-b bg-muted px-4 py-2 text-xs font-normal text-muted-foreground">
+              <span className="flex items-center gap-3">
+                <span className="size-4 shrink-0" aria-hidden />
+                Name
+              </span>
               <span>Scope</span>
               <span className="text-right">Delete</span>
             </div>
@@ -634,21 +742,7 @@ export function ArtifactLibrary({
               ))
             )}
           </div>
-        )}
-
-        <div className="space-y-5">
-          {showFiles ? (
-            <UploadPanel
-              uploadState={uploadState}
-              uploadVisibility={uploadVisibility}
-              isDragging={isDragging}
-              error={error}
-              fileInputRef={fileInputRef}
-              onVisibilityChange={setUploadVisibility}
-              onUpload={(file) => void handleUpload(file)}
-              onDraggingChange={setIsDragging}
-            />
-          ) : (
+          <div className="space-y-5">
             <PromptFormPanel
               name={name}
               content={content}
@@ -658,17 +752,16 @@ export function ArtifactLibrary({
               onContentChange={setContent}
               onSave={handleCreate}
             />
-          )}
-
-          {showPrompts && scope === "project" && availablePersonal.length > 0 && (
-            <PersonalPromptsPanel
-              kind={kind}
-              artifacts={availablePersonal}
-              onPromote={promote}
-            />
-          )}
+            {showPrompts && scope === "project" && availablePersonal.length > 0 && (
+              <PersonalPromptsPanel
+                kind={kind}
+                artifacts={availablePersonal}
+                onPromote={promote}
+              />
+            )}
+          </div>
         </div>
-      </div>
+      )}
     </div>
   );
 }

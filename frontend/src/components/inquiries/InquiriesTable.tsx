@@ -43,14 +43,14 @@ export function InquiriesTable({
       <Table>
         <TableHeader>
           <TableRow>
-            <TableHead>Received</TableHead>
-            <TableHead>Form</TableHead>
-            <TableHead>Name</TableHead>
-            <TableHead>Company</TableHead>
-            <TableHead>Work email</TableHead>
+            <TableHead className="w-px">Received</TableHead>
+            <TableHead className="w-px">Form</TableHead>
+            <TableHead className="w-px">Name</TableHead>
+            <TableHead className="w-px">Company</TableHead>
+            <TableHead className="w-px">Work email</TableHead>
             <TableHead>Details</TableHead>
-            <TableHead>Snapshot</TableHead>
-            <TableHead>PostHog</TableHead>
+            <TableHead className="w-px">Snapshot</TableHead>
+            <TableHead className="w-px">PostHog</TableHead>
             <TableHead className="w-8" aria-label="Open inquiry" />
           </TableRow>
         </TableHeader>
@@ -76,7 +76,7 @@ export function InquiriesTable({
                   isActive && "bg-accent/60",
                 )}
               >
-                <TableCell className="whitespace-nowrap text-muted-foreground">
+                <TableCell className="w-px whitespace-nowrap text-muted-foreground">
                   <time
                     dateTime={inquiry.received_at}
                     title={new Date(inquiry.received_at).toLocaleString()}
@@ -84,33 +84,31 @@ export function InquiriesTable({
                     {formatRelative(new Date(inquiry.received_at))}
                   </time>
                 </TableCell>
-                <TableCell>
+                <TableCell className="w-px">
                   <Badge variant="secondary" className="font-normal">
                     {inquiry.form_type}
                   </Badge>
                 </TableCell>
-                <TableCell className="font-medium text-foreground">
+                <TableCell className="w-px font-medium text-foreground">
                   {inquiry.name}
                 </TableCell>
-                <TableCell className="text-foreground">{inquiry.company}</TableCell>
-                <TableCell className="text-muted-foreground">
+                <TableCell className="w-px text-foreground">{inquiry.company}</TableCell>
+                <TableCell className="w-px text-muted-foreground">
                   {inquiry.work_email}
                 </TableCell>
-                <TableCell className="max-w-xs">
+                <TableCell className="whitespace-nowrap">
                   {excerpt ? (
-                    <span className="line-clamp-2 text-muted-foreground" title={excerpt}>
-                      {excerpt}
-                    </span>
+                    <span className="text-muted-foreground">{excerpt}</span>
                   ) : (
                     <span className="text-muted-foreground">—</span>
                   )}
                 </TableCell>
-                <TableCell>
+                <TableCell className="w-px">
                   <StatusBadge tone={processingStatusTone(inquiry.processing_status)}>
                     {processingStatusLabel(inquiry.processing_status)}
                   </StatusBadge>
                 </TableCell>
-                <TableCell>
+                <TableCell className="w-px">
                   <PostHogLinks inquiry={inquiry} />
                 </TableCell>
                 <TableCell>

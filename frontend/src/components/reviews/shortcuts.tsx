@@ -80,7 +80,7 @@ export function ShortcutStrip({
 }) {
   return (
     <div
-      className="sticky bottom-0 z-10 -mx-4 -mb-4 mt-auto hidden border-t bg-background/95 px-4 py-2 backdrop-blur md:-mx-6 md:-mb-6 md:flex md:px-6"
+      className="sticky bottom-0 z-10 mt-auto hidden border-t border-border bg-bg-canvas py-2 md:flex"
       data-testid="review-shortcut-strip"
     >
       <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">

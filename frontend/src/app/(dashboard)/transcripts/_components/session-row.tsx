@@ -13,6 +13,7 @@ import { Fragment, type ReactNode } from "react";
 import Link from "next/link";
 import { ChevronRight, TriangleAlert } from "lucide-react";
 
+import { ToolMark, toolMarkLabel } from "@/components/tool-mark";
 import { Badge } from "@/components/ui/badge";
 import {
   type TelemetryOrphanReason,
@@ -277,7 +278,7 @@ export function SessionRow({
         // clears the 44px minimum pointer target, which is the floor here.
         depth > 0
           ? "relative ml-6 rounded-none border-0 border-l-2 border-l-border bg-transparent py-1 pl-3 transition-colors hover:bg-accent/40"
-          : "relative rounded-lg border p-3 transition-colors hover:bg-accent/50",
+          : "relative rounded-lg border bg-card p-3 transition-colors hover:bg-accent/50",
       )}
       data-testid="transcripts-session-row"
       data-depth={depth}
@@ -293,9 +294,10 @@ export function SessionRow({
         {showTool && (
           <Badge
             variant="outline"
-            className={cn("shrink-0 text-xs capitalize", toolBadgeClass(session.tool))}
+            aria-label={toolMarkLabel(session.tool)}
+            className={cn("h-5 shrink-0 px-1", toolBadgeClass(session.tool))}
           >
-            {session.tool}
+            <ToolMark tool={session.tool} />
           </Badge>
         )}
         {showKind && (

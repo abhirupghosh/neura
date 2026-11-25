@@ -18,6 +18,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { GitPullRequest, GitPullRequestClosed } from "lucide-react";
 
+import { PageHeader } from "@/components/page-header";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
@@ -104,14 +105,29 @@ export function ReviewsInbox() {
     }
     return map;
   }, [sessions.data]);
-  // Hide the column when session storage cannot be read, so a miss is not "no session".
-  const showSessions = sessions.error == null && sessions.data?.available !== false;
-  const columns = showSessions ? 5 : 4;
+  // Hide the column when session storage cannot be read, and when no visible
+  // row has a thread. An empty column is a wide blank, not a status.
+  const showSessions =
+    sessions.error == null &&
+    sessions.data?.available !== false &&
+    items.some((item) => {
+      const group = sessionGroups.get(prSessionKey(item.repo, item.pr_number));
+      return (group?.session_count ?? 0) > 0 && (group?.sessions.length ?? 0) > 0;
+    });
   const keys = useMemo(() => items.map(rowKey), [items]);
   const verdicts = useMemo(
     () => new Map(items.map((i) => [rowKey(i), deriveVerdict(verdictInputFromInbox(i))])),
     [items]
   );
+  const showActions = useMemo(
+    () =>
+      items.some((item) => {
+        const verdict = verdicts.get(rowKey(item));
+        return verdict?.kind === "blocked" && item.open_total > 0;
+      }),
+    [items, verdicts],
+  );
+  const columns = 3 + (showSessions ? 1 : 0) + (showActions ? 1 : 0);
   const known = useMemo(
     () => ({
       authors: (data?.items ?? []).flatMap((i) => (i.author ? [i.author] : [])),
@@ -219,15 +235,11 @@ export function ReviewsInbox() {
   const allSelected = keys.length > 0 && keys.every((k) => list.selected.has(k));
 
   return (
-    <div className="mx-auto flex min-h-full w-full max-w-[1280px] flex-col gap-4">
-      <header className="flex flex-wrap items-end justify-between gap-2">
-        <div>
-          <h1 className="text-h4">Reviews</h1>
-          <p className="text-sm text-muted-foreground">
-            Pull requests reviewed by neura-review, verdict first.
-          </p>
-        </div>
-      </header>
+    <div className="mx-auto flex min-h-full w-full max-w-[1280px] flex-col gap-6">
+      <PageHeader
+        title="Reviews"
+        description="Pull requests reviewed by neura-review, verdict first."
+      />
 
       <div className="flex flex-wrap items-start gap-2">
         <FilterBar
@@ -241,11 +253,11 @@ export function ReviewsInbox() {
         <StateToggle value={query.state} onChange={query.setState} />
       </div>
 
-      <div className="flex min-h-8 items-center justify-between gap-2 text-sm">
-        <span className="text-muted-foreground" data-testid="review-selected-count">
-          {list.selected.size} selected
-        </span>
-        {selectedItems.length > 0 ? (
+      {list.selected.size > 0 ? (
+        <div className="flex min-h-8 items-center justify-between gap-2 text-sm">
+          <span className="text-muted-foreground" data-testid="review-selected-count">
+            {list.selected.size} selected
+          </span>
           <CopyFixButton
             label="Copy fixes"
             count={selectedItems.length}
@@ -255,14 +267,14 @@ export function ReviewsInbox() {
               (await Promise.all(selectedItems.map(fetchFixPrompt))).filter(Boolean).join("\n\n---\n\n")
             }
           />
-        ) : null}
-      </div>
+        </div>
+      ) : null}
 
-      <div className="overflow-x-auto rounded-lg border">
+      <div className="overflow-x-auto rounded-lg border bg-card">
         <table className="w-full min-w-[720px] border-collapse text-sm" data-testid="review-inbox-table">
           <thead>
-            <tr className="border-b bg-muted/40 text-left font-mono text-[11px] tracking-wide text-muted-foreground uppercase">
-              <th className="w-10 px-3 py-2">
+            <tr className="border-b text-left text-xs text-muted-foreground [&>th]:font-normal">
+              <th className="w-12 px-3 py-2">
                 <input
                   type="checkbox"
                   aria-label="Select all"
@@ -271,17 +283,17 @@ export function ReviewsInbox() {
                   className="size-3.5 accent-primary"
                 />
               </th>
-              <th className="px-3 py-2 font-normal">Pull request</th>
+              <th className="px-3 py-2">Pull request</th>
               {showSessions ? (
-                <th className="w-[24%] px-3 py-2 font-normal">Sessions</th>
+                <th className="w-[24%] px-3 py-2">Sessions</th>
               ) : null}
-              <th className="w-[30%] px-3 py-2 font-normal">Merge status</th>
-              <th className="w-32 px-3 py-2 font-normal">Actions</th>
+              <th className="w-[30%] px-3 py-2">Merge status</th>
+              {showActions ? <th className="w-32 px-3 py-2">Actions</th> : null}
             </tr>
           </thead>
           <tbody>
             {isLoading && !data ? (
-              <SkeletonRows columns={columns} />
+              <SkeletonRows showSessions={showSessions} showActions={showActions} />
             ) : error && !data ? (
               <tr>
                 <td colSpan={columns} className="bg-surface-error px-3 py-6 text-center text-surface-error-foreground">
@@ -319,6 +331,7 @@ export function ReviewsInbox() {
                     selected={list.selected.has(key)}
                     onToggle={() => dispatch({ type: "toggle", key })}
                     onFocusRow={() => dispatch({ type: "set-cursor", index })}
+                    showActions={showActions}
                     rowRef={(node) => {
                       if (node) rowRefs.current.set(key, node);
                       else rowRefs.current.delete(key);
@@ -382,8 +395,8 @@ function StateToggle({ value, onChange }: { value: InboxState; onChange: (s: Inb
     { value: "closed", label: "Closed", Icon: GitPullRequestClosed },
   ];
   return (
-    <div className="inline-flex h-9 overflow-hidden rounded-md border" role="radiogroup" aria-label="PR state">
-      {options.map(({ value: v, label, Icon }, i) => (
+    <div className="inline-flex h-9 items-center rounded-md border p-0.5" role="radiogroup" aria-label="PR state">
+      {options.map(({ value: v, label, Icon }) => (
         <button
           key={v}
           type="button"
@@ -392,9 +405,8 @@ function StateToggle({ value, onChange }: { value: InboxState; onChange: (s: Inb
           onClick={() => onChange(v)}
           data-testid={`review-state-${v}`}
           className={cn(
-            "inline-flex items-center gap-1.5 px-3 text-sm hover:bg-bg-hover focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none",
-            i > 0 && "border-l",
-            value === v ? "bg-bg-selected font-medium" : "text-muted-foreground"
+            "inline-flex h-full items-center gap-1.5 rounded px-2.5 text-sm whitespace-nowrap focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none",
+            value === v ? "bg-primary font-medium text-primary-foreground" : "text-muted-foreground hover:bg-accent"
           )}
         >
           <Icon className="size-3.5" aria-hidden />
@@ -414,6 +426,7 @@ function InboxRow({
   selected,
   onToggle,
   onFocusRow,
+  showActions,
   rowRef,
 }: {
   item: ReviewInboxItem;
@@ -425,6 +438,7 @@ function InboxRow({
   selected: boolean;
   onToggle: () => void;
   onFocusRow: () => void;
+  showActions: boolean;
   rowRef: (node: HTMLTableRowElement | null) => void;
 }) {
   return (
@@ -505,20 +519,28 @@ function InboxRow({
           </div>
         ) : null}
       </td>
-      <td className="px-3 py-3 align-top">
-        {verdict.kind === "blocked" && item.open_total > 0 ? (
-          <CopyFixButton
-            prompt={() => fetchFixPrompt(item)}
-            variant="ghost"
-            testId={`review-copy-fix-${item.pr_number}`}
-          />
-        ) : null}
-      </td>
+      {showActions ? (
+        <td className="px-3 py-3 align-top">
+          {verdict.kind === "blocked" && item.open_total > 0 ? (
+            <CopyFixButton
+              prompt={() => fetchFixPrompt(item)}
+              variant="ghost"
+              testId={`review-copy-fix-${item.pr_number}`}
+            />
+          ) : null}
+        </td>
+      ) : null}
     </tr>
   );
 }
 
-function SkeletonRows({ columns }: { columns: number }) {
+function SkeletonRows({
+  showSessions,
+  showActions,
+}: {
+  showSessions: boolean;
+  showActions: boolean;
+}) {
   return (
     <>
       {Array.from({ length: 6 }, (_, i) => (
@@ -528,7 +550,7 @@ function SkeletonRows({ columns }: { columns: number }) {
             <Skeleton className="h-4 w-2/3" />
             <Skeleton className="mt-2 h-3 w-1/3" />
           </td>
-          {columns > 4 ? (
+          {showSessions ? (
             <td className="px-3 py-3">
               <Skeleton className="h-4 w-28" />
             </td>
@@ -536,7 +558,7 @@ function SkeletonRows({ columns }: { columns: number }) {
           <td className="px-3 py-3">
             <Skeleton className="h-4 w-32" />
           </td>
-          <td className="px-3 py-3" />
+          {showActions ? <td className="px-3 py-3" /> : null}
         </tr>
       ))}
     </>

@@ -8,6 +8,7 @@ import {
   InquiriesTableSkeleton,
 } from "@/components/inquiries/InquiriesTable";
 import { InquiryDetailPanel } from "@/components/inquiries/InquiryDetailPanel";
+import { PageHeader } from "@/components/page-header";
 import { Button } from "@/components/ui/button";
 import { DataLoadError } from "@/components/ui/data-load-error";
 import { EmptyState } from "@/components/ui/empty-state";
@@ -117,24 +118,19 @@ export default function InquiriesPage() {
 
   return (
     <div className="mx-auto flex w-full max-w-6xl flex-col gap-6">
-      <header className="flex flex-wrap items-end justify-between gap-3">
-        <div className="space-y-1">
-          <h1 className="font-serif text-2xl font-medium text-foreground">
-            Website inquiries
-          </h1>
-          <p className="text-sm text-muted-foreground">
-            Demo and contact requests from abhirupghosh.com, newest first — with the
-            visitor&rsquo;s PostHog session where we have one.
-          </p>
-        </div>
-        {total > 0 && (
-          <p className="feel-tabular text-sm text-muted-foreground">
-            {total} {total === 1 ? "inquiry" : "inquiries"}
-          </p>
-        )}
-      </header>
+      <PageHeader
+        title="Inquiries"
+        description="Demo and contact requests from abhirupghosh.com, newest first."
+        actions={
+          total > 0 ? (
+            <p className="feel-tabular text-body-sm text-muted-foreground">
+              {total} {total === 1 ? "inquiry" : "inquiries"}
+            </p>
+          ) : null
+        }
+      />
 
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="flex flex-wrap items-center gap-x-8 gap-y-2">
         <FilterGroup
           label="Status"
           options={STATUS_FILTERS}
@@ -236,26 +232,29 @@ function FilterGroup<T extends string | null>({
   onChange: (next: T) => void;
 }) {
   return (
-    <div className="flex items-center gap-1" role="group" aria-label={label}>
-      {options.map((option) => {
-        const active = option.value === value;
-        return (
-          <button
-            key={option.label}
-            type="button"
-            aria-pressed={active}
-            onClick={() => onChange(option.value)}
-            className={cn(
-              "rounded-full border px-2.5 py-1 text-xs transition-colors",
-              active
-                ? "border-transparent bg-primary text-primary-foreground"
-                : "border-border text-muted-foreground hover:bg-muted hover:text-foreground",
-            )}
-          >
-            {option.label}
-          </button>
-        );
-      })}
+    <div className="flex items-center gap-2" role="group" aria-label={label}>
+      <span className="text-caption text-muted-foreground">{label}</span>
+      <div className="flex h-8 items-center rounded-md border p-0.5">
+        {options.map((option) => {
+          const active = option.value === value;
+          return (
+            <button
+              key={option.label}
+              type="button"
+              aria-pressed={active}
+              onClick={() => onChange(option.value)}
+              className={cn(
+                "h-full rounded px-2.5 text-sm font-medium whitespace-nowrap",
+                active
+                  ? "bg-primary text-primary-foreground"
+                  : "text-muted-foreground hover:bg-accent hover:text-accent-foreground",
+              )}
+            >
+              {option.label}
+            </button>
+          );
+        })}
+      </div>
     </div>
   );
 }

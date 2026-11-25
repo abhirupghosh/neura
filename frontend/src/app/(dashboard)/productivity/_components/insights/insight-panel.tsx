@@ -37,6 +37,8 @@ import {
 } from "./insight-meta";
 import { usePanelInsightState } from "./use-insight-state";
 
+const SHARE_GREY = ["var(--chart-4)", "var(--chart-1)", "var(--chart-3)", "var(--chart-2)"];
+
 interface Props {
   panel: InsightPanelKey;
   scope: UserScope;
@@ -52,12 +54,39 @@ interface Props {
   href?: string;
   /** Query string appended to `href` (the shared filters). */
   hrefQuery?: string;
-  /** Overview card: headline, takeaway and top rows only, no controls. */
+  /** Overview card: headline and the rows that explain it, no controls. */
   compact?: boolean;
   className?: string;
 }
 
 const COMPACT_ROWS = 3;
+/** A bar this close to the scale reads as full. Compact mode hides those when a lower bar exists. */
+const FULL_BAR = 99.5;
+
+/** Compact cards show the gaps that explain a score, not a prefix of full bars. */
+export function compactBarRows(data: InsightResponse): InsightResponse["rows"] {
+  const scored = data.rows.filter((row) => typeof row.value === "number");
+  const gaps = scored
+    .filter((row) => (row.value as number) < FULL_BAR)
+    .sort((a, b) => (a.value as number) - (b.value as number) || a.key.localeCompare(b.key));
+  if (gaps.length > 0) return gaps.slice(0, COMPACT_ROWS);
+  const headline = data.headline.value;
+  if (typeof headline === "number" && headline < FULL_BAR) {
+    return [
+      {
+        key: "headline",
+        label: data.headline.label,
+        value: headline,
+        n: data.n,
+        compare_value: null,
+        team_median: null,
+        lift: null,
+        estimated: data.estimated,
+      },
+    ];
+  }
+  return scored.slice(0, COMPACT_ROWS);
+}
 /** Rows outside the preventable-rate population (no session; invalid or not acted on). */
 const MUTED_ROWS = new Set(["not_linked", "noise"]);
 
@@ -184,7 +213,7 @@ export function InsightPanel({
       {compact ? (
         <Link
           href={hrefQuery ? `${link}?${hrefQuery}` : link}
-          className="mt-auto inline-flex items-center gap-1 self-start text-xs text-interactive underline-offset-2 hover:underline"
+          className="inline-flex items-center gap-1 self-start text-xs text-interactive underline-offset-2 hover:underline"
         >
           See details in {meta.homeTab}
           <ArrowRight aria-hidden className="size-3" />
@@ -238,27 +267,39 @@ function SampleBadges({ data, noun }: { data: InsightResponse; noun: [string, st
 function Headline({ data, compare, compact }: { data: InsightResponse; compare: InsightCompare; compact: boolean }) {
   const h = data.headline;
   const showTeam = !compact && compare === "team" && h.team_median !== null;
+  const figure = (
+    <span
+      className={cn("feel-tabular font-heading leading-none", compact ? "text-h3" : "text-h1")}
+      style={{ fontVariantNumeric: "tabular-nums" }}
+    >
+      {formatInsight(h.value, h.unit)}
+    </span>
+  );
+  const label = (
+    <span className={cn(compact ? "text-caption text-muted-foreground" : "text-sm text-muted-foreground")}>
+      {h.label}
+    </span>
+  );
   return (
     <div className="flex min-w-0 flex-col gap-1" data-testid="insight-headline">
-      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-        <span
-          className={cn("font-serif font-medium leading-none", compact ? "text-3xl" : "text-4xl")}
-          style={{ fontVariantNumeric: "tabular-nums" }}
-        >
-          {formatInsight(h.value, h.unit)}
-        </span>
-        <span className="text-sm text-muted-foreground">{h.label}</span>
-        {showTeam ? (
-          <span className="text-xs text-muted-foreground/80" data-testid="headline-team">
-            Team median {formatInsight(h.team_median, h.unit)}
-          </span>
-        ) : null}
-      </div>
-      {data.takeaway ? (
-        <p
-          data-testid="insight-takeaway"
-          className={cn("text-sm text-foreground/85 [text-wrap:pretty]", compact && "line-clamp-3")}
-        >
+      {compact ? (
+        <div className="flex flex-col gap-1">
+          {label}
+          {figure}
+        </div>
+      ) : (
+        <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+          {figure}
+          {label}
+          {showTeam ? (
+            <span className="text-xs text-muted-foreground/80" data-testid="headline-team">
+              Team median {formatInsight(h.team_median, h.unit)}
+            </span>
+          ) : null}
+        </div>
+      )}
+      {!compact && data.takeaway ? (
+        <p data-testid="insight-takeaway" className="text-sm text-foreground/85 [text-wrap:pretty]">
           {data.takeaway}
         </p>
       ) : null}
@@ -282,6 +323,10 @@ function InsightChart({ data, lens, lm, compare, compact, selectedKey, onSelect 
     const values = (pick: (r: InsightResponse["rows"][number]) => number | null) =>
       Object.fromEntries(data.rows.map((r) => [r.key, pick(r)]));
     // "By clarity" is itself a thirds comparison: both series always show.
+    const shareRows =
+      compact && data.rows.some((r) => (r.value ?? 0) > 0)
+        ? data.rows.filter((r) => (r.value ?? 0) > 0)
+        : data.rows;
     const series: ShareSeries[] =
       lens === "by_clarity"
         ? [
@@ -300,15 +345,34 @@ function InsightChart({ data, lens, lm, compare, compact, selectedKey, onSelect 
       <ShareBar
         data-testid="insight-share"
         label={lm.label}
-        segments={data.rows.map((r) => ({ key: r.key, label: r.label, muted: MUTED_ROWS.has(r.key) }))}
+        dense={compact}
+        segments={shareRows.map((r) => ({ key: r.key, label: r.label, muted: MUTED_ROWS.has(r.key) }))}
         series={series}
         onSelect={onSelect}
         selectedKey={selectedKey}
+        colorFor={(index, segment) =>
+          segment.muted ? "var(--muted-foreground)" : SHARE_GREY[index % SHARE_GREY.length]
+        }
       />
     );
   }
 
-  const rows = compact ? data.rows.slice(0, COMPACT_ROWS) : data.rows;
+  const rows = compact ? compactBarRows(data) : data.rows;
+  const meter = rows.length === 1 && rows[0]?.key === "headline" ? rows[0].value : null;
+  if (typeof meter === "number") {
+    const width = Math.max(0, Math.min(100, meter));
+    return (
+      <div data-testid="insight-bars" aria-hidden className="flex h-8 items-center">
+        <span className="relative block h-1.5 w-full rounded-sm bg-muted">
+          <span
+            data-slot="bar"
+            className="block h-full rounded-sm"
+            style={{ width: `${width}%`, backgroundColor: "var(--chart-2)" }}
+          />
+        </span>
+      </div>
+    );
+  }
   const items: BarListItem[] = rows.map((r) => {
     const thin = r.n < MIN_N;
     const lift = lens === "impact" ? formatLift(r.lift) : null;
@@ -343,6 +407,7 @@ function InsightChart({ data, lens, lm, compare, compact, selectedKey, onSelect 
       valueName={names.value}
       compareName={names.compare}
       ghostName="Team median"
+      color="var(--chart-2)"
       dense={compact}
       legend={!compact}
     />
@@ -351,16 +416,13 @@ function InsightChart({ data, lens, lm, compare, compact, selectedKey, onSelect 
 
 function NotEnoughData({ n, noun }: { n: number; noun: [string, string] }) {
   return (
-    <div
+    <p
       data-testid="insight-not-enough"
-      className="flex flex-col gap-1 rounded-xl border border-dashed px-4 py-6 text-center"
+      className="text-pretty text-body-sm text-muted-foreground"
     >
-      <p className="text-sm font-medium">Not enough data yet</p>
-      <p className="text-xs text-muted-foreground [text-wrap:pretty]">
-        Results appear once there are at least {MIN_N} {noun[1]} in this window
-        {n > 0 ? ` (${n} so far)` : ""}. Try a longer date range.
-      </p>
-    </div>
+      Results appear once there are at least {MIN_N} {noun[1]} in this window
+      {n > 0 ? ` (${n} so far)` : ""}. Try a longer date range.
+    </p>
   );
 }
 

@@ -106,10 +106,6 @@ export const HEADLINE_KEYS: readonly SummaryKey[] = [
   "active_days",
   "engaged_hours",
   "agent_hours_all_sessions",
-  "agent_hours_per_engaged_hour",
-  "prompt_chars_median",
-  "prs_merged",
-  "agent_questions_asked",
 ];
 
 const NUMBER = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });

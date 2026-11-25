@@ -20,8 +20,8 @@ interface RepoFilterSelectProps {
  * 35+ GitHub-App-accessible repos, the strip was unusable on desktop and
  * overflowed on mobile. This is a typeahead-filterable `Popover` listbox built
  * on the repo's radix `Popover` primitive (no `cmdk` dependency in this
- * codebase). The trigger spans the full width and stacks cleanly on narrow
- * screens, so there is no horizontal scroll at 320px.
+ * codebase). On a narrow screen the trigger spans the row. From sm up it
+ * sizes to its label, so a short label does not leave an empty bar.
  *
  * The first option is always "All repositories" (selected when
  * `selected === null`), which clears the `?repo=` filter. Each repo option
@@ -78,7 +78,7 @@ export function RepoFilterSelect({ repos, selected, onSelect }: RepoFilterSelect
           aria-controls={listboxId}
           aria-label="Filter by repository"
           className={cn(
-            "feel-press flex h-10 w-full items-center justify-between gap-2 rounded-md border bg-background px-3 text-sm",
+            "feel-press flex h-10 w-full items-center justify-between gap-2 rounded-md border bg-background px-3 text-sm sm:w-fit sm:max-w-md",
             "transition-colors duration-150 ease-out hover:bg-accent",
             "focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px] focus-visible:outline-none"
           )}

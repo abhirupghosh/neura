@@ -6,6 +6,8 @@ import { useMemo, type ReactNode } from "react";
 import { useProductivityBreakdown, useProductivityPeople } from "@/lib/api/productivity";
 
 import { categoricalColor, ORG_TOTAL_COLOR } from "./chart-data";
+import { PageHeader } from "@/components/page-header";
+
 import { FilterBar, type FilterBarShow } from "./filter-bar";
 import { ProductivityTabs } from "./productivity-tabs";
 import {
@@ -65,15 +67,14 @@ export function ProductivityShell({ show = NO_SHOW, children }: Props) {
 
   return (
     <div className="flex min-w-0 flex-col gap-4">
-      <header>
-        <h1 className="font-serif text-2xl font-medium">Productivity</h1>
-        <p className="text-sm text-muted-foreground [text-wrap:pretty]">
-          {api.canViewOthers
+      <PageHeader
+        title="Productivity"
+        description={
+          api.canViewOthers
             ? "AI-assisted engineering effort and output, for you or anyone on the team."
-            : "Your AI-assisted engineering effort and output over time."}
-        </p>
-      </header>
-
+            : "Your AI-assisted engineering effort and output over time."
+        }
+      />
       <ProductivityTabs query={api.sharedQuery} />
 
       <FilterBar

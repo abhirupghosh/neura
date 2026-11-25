@@ -300,19 +300,83 @@ describe("InsightPanel", () => {
     expect(draft.textContent).toContain("Copied");
   });
 
-  it("overview: three compact cards linking to their home tabs, no controls", async () => {
+  it("overview: two compact cards linking to their home tabs, no controls", async () => {
     await render(OverviewPage, "/productivity");
     for (const [panel, href] of [
       ["clarity", "/productivity/prompts"],
       ["sessions", "/productivity/sessions"],
-      ["review", "/productivity/output"],
     ]) {
       const card = q(`[data-testid=insight-${panel}]`)!;
       expect(card).not.toBeNull();
       expect(card.querySelector("[data-testid=insight-controls]")).toBeNull();
       expect(card.querySelector("a[href^='" + href + "']")).not.toBeNull();
     }
+    expect(q("[data-testid=insight-review]")).toBeNull();
+    const clarity = q("[data-testid=insight-clarity] [data-testid=insight-headline]")!;
+    const clarityText = clarity.textContent ?? "";
+    expect(clarity.querySelector("[data-testid=insight-takeaway]")).toBeNull();
+    expect(clarityText.indexOf("clarity score")).toBeGreaterThanOrEqual(0);
+    expect(clarityText.indexOf("clarity score")).toBeLessThan(clarityText.indexOf("54"));
+    const sessions = q("[data-testid=insight-sessions] [data-testid=insight-headline]")!;
+    const sessionsText = sessions.textContent ?? "";
+    expect(sessions.querySelector("[data-testid=insight-takeaway]")).toBeNull();
+    expect(sessionsText.indexOf("ended satisfied")).toBeLessThan(sessionsText.indexOf("48"));
+    const bar = q("[data-testid=insight-clarity] [data-slot=bar]") as HTMLElement | null;
+    expect(bar?.style.backgroundColor).toBe("var(--chart-2)");
+    const shares = Array.from(
+      q("[data-testid=insight-sessions]")!.querySelectorAll("[data-slot=share-segment]"),
+    ) as HTMLElement[];
+    expect(shares.length).toBeGreaterThan(0);
+    expect(shares[0]?.style.backgroundColor).toBe("var(--chart-4)");
+    expect(shares[1]?.style.backgroundColor).toBe("var(--chart-1)");
+    expect(shares[0]?.parentElement?.className ?? "").toContain("h-1.5");
+    expect(shares.every((el) => !el.style.backgroundColor.includes("chart-person"))).toBe(true);
     expect(insightRequests().every((u) => u.includes("compare=none"))).toBe(true);
+  });
+
+  it("overview: compact clarity bars are the gaps under the score, not a row of full bars", async () => {
+    override = (url) => {
+      if (!url.includes("/insights?") || !url.includes("panel=clarity")) return undefined;
+      const base = insightFor("clarity", "coverage", "none");
+      return {
+        ...base,
+        headline: { ...base.headline, value: 74 },
+        rows: [
+          { ...base.rows[0], key: "names_components", label: "Names components", value: 100, n: 40 },
+          { ...base.rows[1], key: "states_done_criteria", label: "States done criteria", value: 100, n: 40 },
+          { ...base.rows[2], key: "says_how_to_verify", label: "Says how to verify", value: 100, n: 40 },
+          { ...base.rows[3], key: "states_constraints", label: "States constraints", value: 40, n: 40 },
+          { ...base.rows[4], key: "gives_context", label: "Gives context", value: 30, n: 40 },
+        ],
+      };
+    };
+    await render(OverviewPage, "/productivity");
+    const card = q("[data-testid=insight-clarity]")!;
+    const text = card.textContent ?? "";
+    expect(text).toContain("Gives context");
+    expect(text).toContain("States constraints");
+    expect(text).not.toContain("Names components");
+    const bars = qa("[data-testid=insight-clarity] [data-slot=bar]") as HTMLElement[];
+    expect(bars.length).toBeGreaterThan(0);
+    expect(bars.every((bar) => bar.style.width !== "100%")).toBe(true);
+  });
+
+  it("overview: full breakdown bars under a lower score become one meter", async () => {
+    override = (url) => {
+      if (!url.includes("/insights?") || !url.includes("panel=clarity")) return undefined;
+      const base = insightFor("clarity", "coverage", "none");
+      return {
+        ...base,
+        headline: { ...base.headline, value: 74, label: "Clarity score" },
+        rows: base.rows.map((row) => ({ ...row, value: 100, n: 40 })),
+      };
+    };
+    await render(OverviewPage, "/productivity");
+    const card = q("[data-testid=insight-clarity]")!;
+    expect(card.textContent?.match(/Clarity score/g)?.length).toBe(1);
+    expect(card.textContent).not.toContain("Names the parts");
+    const bar = q("[data-testid=insight-clarity] [data-slot=bar]") as HTMLElement;
+    expect(bar.style.width).toBe("74%");
   });
 
   it("admin viewing someone else: neutral copy and the scope in the request", async () => {

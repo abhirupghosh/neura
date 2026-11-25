@@ -18,6 +18,7 @@ import Link from "next/link";
 import { mutate as globalMutate } from "swr";
 import { Activity, ArrowRight } from "lucide-react";
 
+import { ToolMark, toolMarkLabel } from "@/components/tool-mark";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -499,8 +500,12 @@ function FamilyHitCard({ hit, query }: { hit: TelemetryMessageSearchHit; query: 
       data-testid="transcripts-message-search-hit"
     >
       <div className="mb-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
-        <Badge variant="outline" className={cn("text-xs capitalize", toolBadgeClass(session.tool))}>
-          {session.tool}
+        <Badge
+          variant="outline"
+          aria-label={toolMarkLabel(session.tool)}
+          className={cn("h-5 px-1", toolBadgeClass(session.tool))}
+        >
+          <ToolMark tool={session.tool} />
         </Badge>
         {session.owner_name && (
           <span className="font-medium text-foreground/80" data-testid="search-hit-owner">

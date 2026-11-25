@@ -4,8 +4,10 @@ import { Suspense, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { GitHubConnectButton } from "@/components/github/connect-button";
+import { PageHeader } from "@/components/page-header";
 import { GitHubUserConnectionPanel } from "@/components/settings/github-user-connection";
 import { IdentityConnectPanel } from "@/components/settings/identity-connect";
+import { Button } from "@/components/ui/button";
 import {
   GitHubReposList,
   SlackChannelsList,
@@ -81,70 +83,64 @@ function GitHubConnectionPanel() {
   return (
     <>
       <GitHubAppToast key={githubKey} />
-      <section className="space-y-4">
-        <h2 className="text-lg font-semibold">GitHub Integration</h2>
-        <div className="rounded-lg border p-6 space-y-6">
-          <div>
-            <h3 className="text-sm font-medium mb-2">Your Connection</h3>
-            <p className="mb-3 text-sm text-muted-foreground">
-              Connect your GitHub account to access repository contents.
+      <div className="divide-y divide-border">
+        <div className="flex items-center justify-between gap-4 py-3">
+          <div className="min-w-0">
+            <div className="text-sm font-medium text-foreground">GitHub App</div>
+            <p className="text-sm text-muted-foreground">
+              Install it so Neura can read repository contents.
             </p>
+          </div>
+          <div className="shrink-0">
             <GitHubConnectButton key={githubKey} />
           </div>
-          <div className="border-t pt-4">
-            <h3 className="text-sm font-medium mb-2">Available Repositories</h3>
-            <GitHubReposList />
-          </div>
         </div>
-      </section>
+        <div className="py-3">
+          <div className="text-sm font-medium text-foreground">Repositories</div>
+          <GitHubReposList />
+        </div>
+      </div>
     </>
   );
 }
 
 export default function SettingsPage() {
   return (
-    <div className="space-y-8">
-      <h1 className="text-2xl font-bold">Settings</h1>
+    <div className="mx-auto flex w-full max-w-6xl flex-col gap-6">
+      <PageHeader
+        title="Settings"
+        description="Accounts, integrations, and the tokens agents use to call Neura."
+      />
 
-      <IdentityConnectPanel />
-
-      <GitHubUserConnectionPanel />
-
-      <section className="space-y-4">
-        <h2 className="text-lg font-semibold">Slack Integration</h2>
-        <div className="rounded-lg border p-6 space-y-6">
-          <div>
-            <h3 className="text-sm font-medium mb-2">Available Channels</h3>
-            <p className="mb-3 text-sm text-muted-foreground">
-              Channels the Neura bot can post to in your workspace.
+      <div className="divide-y divide-border rounded-lg border bg-card px-3">
+        <IdentityConnectPanel />
+        <div className="py-3">
+          <GitHubUserConnectionPanel />
+        </div>
+        <div className="py-3">
+          <div className="text-sm font-medium text-foreground">Slack channels</div>
+          <SlackChannelsList />
+        </div>
+        <Suspense>
+          <GitHubConnectionPanel />
+        </Suspense>
+        <div className="flex items-center justify-between gap-4 py-3">
+          <div className="min-w-0">
+            <div className="text-sm font-medium text-foreground">Personal API tokens</div>
+            <p className="text-sm text-muted-foreground">
+              For the REST API and hosted MCP servers.
             </p>
-            <SlackChannelsList />
           </div>
-        </div>
-      </section>
-
-      <Suspense>
-        <GitHubConnectionPanel />
-      </Suspense>
-
-      <section className="space-y-4">
-        <h2 className="text-lg font-semibold">API Access</h2>
-        <div className="rounded-lg border p-6 space-y-3">
-          <h3 className="text-sm font-medium">Personal API tokens</h3>
-          <p className="text-sm text-muted-foreground">
-            Mint or revoke personal tokens used by the Neura REST API and
-            hosted MCP servers (agent-workbench, docs, todo). You can keep
-            several at once — one per laptop, agent, or CI job.
-          </p>
-          <Link
-            href="/settings/api-keys"
-            className="inline-flex items-center text-sm underline underline-offset-2"
+          <Button
+            variant="outline"
+            size="sm"
+            className="shrink-0"
+            render={<Link href="/settings/api-keys" />}
           >
-            Manage API keys →
-          </Link>
+            Manage API keys
+          </Button>
         </div>
-      </section>
-
+      </div>
     </div>
   );
 }

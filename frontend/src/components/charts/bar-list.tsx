@@ -121,7 +121,7 @@ export function BarList({
                 {item.label}
               </span>
               <span className="relative flex flex-col justify-center gap-0.5" aria-hidden>
-                <span className={cn("relative block rounded-sm bg-muted", dense ? "h-2.5" : "h-3")}>
+                <span className={cn("relative block rounded-sm bg-muted", dense ? "h-1.5" : "h-3")}>
                   {finite(item.value) && !item.muted ? (
                     <span
                       data-slot="bar"

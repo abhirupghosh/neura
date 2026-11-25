@@ -87,29 +87,29 @@ export function RepoPRList({
       </div>
 
       {/* ── Desktop table (≥ sm) ─────────────────────────────────────────── */}
-      <div className="hidden overflow-x-auto rounded-lg border sm:block">
+      <div className="hidden overflow-x-auto rounded-lg border bg-card sm:block">
         <table className="w-full min-w-[40rem]">
           <thead>
             <tr className="border-b bg-muted/50">
-              <th className="px-4 py-2 text-left text-xs font-medium text-muted-foreground">
+              <th className="px-4 py-2 text-left text-xs font-normal text-muted-foreground">
                 Repo
               </th>
-              <th className="px-4 py-2 text-left text-xs font-medium text-muted-foreground">
+              <th className="px-4 py-2 text-left text-xs font-normal text-muted-foreground">
                 #
               </th>
-              <th className="px-4 py-2 text-left text-xs font-medium text-muted-foreground">
+              <th className="px-4 py-2 text-left text-xs font-normal text-muted-foreground">
                 Title
               </th>
-              <th className="px-4 py-2 text-left text-xs font-medium text-muted-foreground">
+              <th className="px-4 py-2 text-left text-xs font-normal text-muted-foreground">
                 State
               </th>
-              <th className="px-4 py-2 text-left text-xs font-medium text-muted-foreground">
+              <th className="px-4 py-2 text-left text-xs font-normal text-muted-foreground">
                 Author
               </th>
-              <th className="px-4 py-2 text-left text-xs font-medium text-muted-foreground">
+              <th className="px-4 py-2 text-left text-xs font-normal text-muted-foreground">
                 Comments
               </th>
-              <th className="px-4 py-2 text-left text-xs font-medium text-muted-foreground">
+              <th className="px-4 py-2 text-left text-xs font-normal text-muted-foreground">
                 Updated
               </th>
             </tr>
@@ -207,7 +207,7 @@ function PRRow({ pr }: PRRowProps) {
   const shortRepo = pr.repo_full_name.split("/")[1] ?? pr.repo_full_name;
 
   return (
-    <tr className="border-b [transition:background-color_150ms_ease-out] hover:bg-accent/50">
+    <tr className="border-b last:border-b-0 [transition:background-color_150ms_ease-out] hover:bg-accent/50">
       <td className="px-4 py-2 text-sm text-muted-foreground">
         <Link
           href={`/repos/${pr.repo_full_name.split("/").map(encodeURIComponent).join("/")}`}

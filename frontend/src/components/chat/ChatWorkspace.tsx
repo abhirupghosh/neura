@@ -436,7 +436,6 @@ export function ChatWorkspace({
               />
             ) : (
               <ChatEmptyState
-                ScopeIcon={ScopeIcon}
                 userName={userName}
                 scopeDescription={scopeDescription}
                 composer={composer}
@@ -504,10 +503,10 @@ function ChatHeader({
         </Sheet>
         <div className="flex min-w-0 items-center gap-3">
           <ScopeIcon className="size-4 shrink-0 text-muted-foreground" />
-          <div className="min-w-0 truncate text-sm font-semibold text-foreground">
+          <div className="min-w-0 truncate font-heading text-h6 text-foreground">
             {headerTitle}
           </div>
-          <span className="hidden shrink-0 rounded-full border px-2 py-0.5 text-[11px] font-medium uppercase tracking-wide text-muted-foreground sm:inline-block">
+          <span className="hidden shrink-0 font-mono text-caption uppercase text-muted-foreground sm:inline">
             {scopeLabel}
           </span>
         </div>
@@ -527,24 +526,20 @@ function ChatHeader({
 }
 
 interface ChatEmptyStateProps {
-  ScopeIcon: React.ElementType;
   userName: string;
   scopeDescription: string;
   composer: React.ReactNode;
 }
 
-function ChatEmptyState({ ScopeIcon, userName, scopeDescription, composer }: ChatEmptyStateProps) {
+function ChatEmptyState({ userName, scopeDescription, composer }: ChatEmptyStateProps) {
   return (
     <div className="flex flex-1 items-center justify-center px-4 pb-safe">
       <div className="w-full max-w-3xl">
-        <div className="mb-6 text-center">
-          <div className="mx-auto mb-3 flex size-10 items-center justify-center rounded-md border bg-card text-muted-foreground shadow-sm">
-            <ScopeIcon className="size-5" />
-          </div>
-          <div className="text-2xl font-semibold text-foreground">
+        <div className="mb-8 text-center">
+          <div className="font-heading text-h2 text-foreground">
             Good to see you, {userName}.
           </div>
-          <p className="mt-2 text-sm text-muted-foreground">{scopeDescription}</p>
+          <p className="mt-2 text-body-sm text-muted-foreground">{scopeDescription}</p>
         </div>
         {composer}
       </div>

@@ -24,6 +24,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 
+import { PageHeader } from "@/components/page-header";
 import { Button } from "@/components/ui/button";
 import { SearchField } from "@/components/ui/search-field";
 import {
@@ -146,24 +147,24 @@ export default function TranscriptsPage() {
   }
 
   return (
-    <div className="flex h-full flex-col gap-4">
+    <div className="flex h-full flex-col gap-6">
       {/* Header */}
-      <div className="flex items-start justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-semibold">Sessions</h1>
-          <p className="text-sm text-muted-foreground">
-            {scope === "team"
-              ? "Coding sessions from everyone on the team — Claude Code, Codex, and Grok."
-              : "Your recent coding sessions from Claude Code, Codex, and Grok."}
-          </p>
-        </div>
-        <Link
-          href="/transcripts/all"
-          className="shrink-0 text-sm font-medium text-primary underline-offset-4 hover:underline"
-        >
-          Open as table
-        </Link>
-      </div>
+      <PageHeader
+        title="Sessions"
+        description={
+          scope === "team"
+            ? "Coding sessions from everyone on the team — Claude Code, Codex, and Grok."
+            : "Your recent coding sessions from Claude Code, Codex, and Grok."
+        }
+        actions={
+          <Link
+            href="/transcripts/all"
+            className="text-body-sm text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
+          >
+            Open as table
+          </Link>
+        }
+      />
 
       <div className="flex flex-wrap items-center gap-2" role="search">
         <ScopeToggle value={scope} onChange={changeScope} />
@@ -175,7 +176,7 @@ export default function TranscriptsPage() {
           value={query}
           onValueChange={setQuery}
           data-testid="transcripts-message-search"
-          className="w-full max-w-xl"
+          className="min-w-0 flex-1"
           type="search"
           onKeyDown={(event) => {
             if (event.key === "Escape") {
@@ -188,7 +189,7 @@ export default function TranscriptsPage() {
 
       <TranscriptsTabs />
 
-      <div className="grid min-h-0 flex-1 gap-4 lg:grid-cols-[240px_minmax(0,1fr)]">
+      <div className="grid min-h-0 flex-1 gap-6 lg:grid-cols-[300px_minmax(0,1fr)]">
         <SessionFacets
           repos={repos}
           value={railValue}
@@ -210,7 +211,7 @@ export default function TranscriptsPage() {
             void mutateTeam?.();
           }}
           orphanCount={orphanCount?.count ?? null}
-          className="lg:border-r lg:pr-4"
+          className="lg:pr-4"
         />
         <div className="flex min-h-0 flex-col gap-3">
           {/* The session list is the page. It has its own hook and its own

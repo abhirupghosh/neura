@@ -127,7 +127,15 @@ describe("overview", () => {
   it("non-admin: no people picker, headline cards for self, no user_ids sent", async () => {
     await render(OverviewPage, { path: "/productivity" });
     expect(container.querySelector("[data-testid=people-picker]")).toBeNull();
-    expect(container.querySelector("[data-testid=card-human_prompts]")?.textContent).toContain("412");
+    const prompts = container.querySelector("[data-testid=card-human_prompts]");
+    expect(prompts?.textContent).toContain("412");
+    expect(prompts?.querySelector(".text-h1")).toBeNull();
+    expect(prompts?.querySelector(".text-h3")).not.toBeNull();
+    expect(container.querySelector("[data-testid=card-active_days] .text-h3")).not.toBeNull();
+    expect(container.querySelector("[aria-label='All measures']")).toBeNull();
+    expect(container.querySelector("[data-testid=comparison-table]")).toBeNull();
+    expect(container.querySelector("[data-testid=insight-clarity]")).not.toBeNull();
+    expect(container.querySelector("[data-testid=insight-sessions]")).not.toBeNull();
     expect(container.textContent).toContain("Data through");
     for (const u of productivityRequests("summary")) expect(u).not.toContain("user_ids");
   });
@@ -156,6 +164,8 @@ describe("overview", () => {
     expect(table).not.toBeNull();
     const headers = Array.from(table!.querySelectorAll("thead th")).map((th) => th.textContent);
     expect(headers).toEqual(["Metric", "You", "Ada"]);
+    const labels = Array.from(table!.querySelectorAll("tbody span.truncate")).map((node) => node.textContent);
+    expect(labels).toContain("Human prompts");
     expect(productivityRequests("summary").at(-1)).toContain(
       `user_ids=${encodeURIComponent([OWN_ID, OTHER_ID].sort().join(","))}`,
     );

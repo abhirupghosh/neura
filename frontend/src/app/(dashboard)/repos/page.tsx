@@ -8,6 +8,7 @@ import { listAllPRs, listRepos } from "@/lib/api/github";
 import type { GitHubPRSummary, RepoSummary } from "@/lib/types";
 import { RepoFilterSelect } from "@/components/github/repo-filter-select";
 import { RepoPRList } from "@/components/github/repo-pr-list";
+import { PageHeader } from "@/components/page-header";
 
 type StateFilter = "open" | "closed" | "merged" | "all";
 const STATE_TABS: { value: StateFilter; label: string }[] = [
@@ -189,24 +190,21 @@ function ReposPageInner() {
   ]);
 
   return (
-    <div className="mx-auto w-full max-w-6xl space-y-6 p-6">
-      <header className="space-y-1">
-        <h1 className="text-2xl font-semibold tracking-tight">Repositories</h1>
-        <p className="text-sm text-muted-foreground">
-          PRs across all linked repos. Open a repository to see coding transcripts
-          and its GitNexus graph.
+    <div className="mx-auto w-full max-w-6xl space-y-6">
+      <PageHeader
+        title="Repositories"
+        description="Pull requests across linked repos. Open a repository for its transcripts and graph."
+      />
+      {repoFilter ? (
+        <p>
+          <a
+            href={`/repos/${repoFilter.split("/").map(encodeURIComponent).join("/")}`}
+            className="text-body-sm text-text-link underline-offset-4 hover:underline"
+          >
+            Open {repoFilter}
+          </a>
         </p>
-        {repoFilter ? (
-          <p className="pt-2">
-            <a
-              href={`/repos/${repoFilter.split("/").map(encodeURIComponent).join("/")}`}
-              className="text-sm font-medium text-primary underline-offset-4 hover:underline"
-            >
-              Open {repoFilter} repository view
-            </a>
-          </p>
-        ) : null}
-      </header>
+      ) : null}
 
       {/*
         Filter controls. Stack vertically on mobile (no horizontal scroll at

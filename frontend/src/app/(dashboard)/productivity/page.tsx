@@ -46,29 +46,26 @@ function Overview({ ctx }: { ctx: ProductivityContext }) {
         <SummaryCards person={single} keys={HEADLINE_KEYS} catalogue={catalogue?.metrics} />
       ) : null}
 
-      <section aria-label="Insights" className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-3">
-        {(["clarity", "sessions", "review"] as const).map((panel) => (
-          <InsightPanel key={panel} panel={panel} compact {...insightProps(ctx)} />
-        ))}
+      <section aria-label="Insights" className="grid min-w-0 grid-cols-1 items-start gap-4 lg:grid-cols-2">
+        <InsightPanel panel="clarity" compact {...insightProps(ctx)} />
+        <InsightPanel panel="sessions" compact {...insightProps(ctx)} />
       </section>
 
-      <Panel
-        title={single ? "All measures" : "Comparison"}
-        description={
-          single
-            ? undefined
-            : "Metrics as rows, people as columns. Hover the (i) for each definition."
-        }
-        loading={!ready || (isLoading && !data)}
-        error={error ?? null}
-        what="the productivity summary"
-        onRetry={() => void mutate()}
-        empty={!!data && people.length === 0}
-        emptyDescription="No telemetry for this scope and range yet."
-        skeletonClassName="h-96"
-      >
-        <ComparisonTable people={people} labelFor={labelFor} catalogue={catalogue?.metrics} />
-      </Panel>
+      {single ? null : (
+        <Panel
+          title="Comparison"
+          description="Metrics as rows, people as columns. Hover the (i) for each definition."
+          loading={!ready || (isLoading && !data)}
+          error={error ?? null}
+          what="the productivity summary"
+          onRetry={() => void mutate()}
+          empty={!!data && people.length === 0}
+          emptyDescription="No telemetry for this scope and range yet."
+          skeletonClassName="h-96"
+        >
+          <ComparisonTable people={people} labelFor={labelFor} catalogue={catalogue?.metrics} />
+        </Panel>
+      )}
     </div>
   );
 }

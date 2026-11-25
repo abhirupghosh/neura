@@ -9,7 +9,6 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { cn } from "@/lib/utils";
 
 interface PickerProps<T extends string> {
@@ -70,7 +69,6 @@ interface SegmentedProps<T extends string> {
   onChange: (next: T) => void;
 }
 
-/** Labelled segmented control over the shared toggle-group. */
 export function Segmented<T extends string>({
   label,
   value,
@@ -81,22 +79,28 @@ export function Segmented<T extends string>({
   return (
     <div className="flex min-w-0 items-center gap-2">
       <span className="shrink-0 text-xs text-muted-foreground">{label}</span>
-      <ToggleGroup
-        aria-label={label}
-        variant="outline"
-        size="sm"
-        value={[value]}
-        onValueChange={(next: unknown[]) => {
-          const v = next[0];
-          if (typeof v === "string" && v !== value) onChange(v as T);
-        }}
-      >
-        {options.map((opt) => (
-          <ToggleGroupItem key={opt} value={opt} aria-label={optionLabel(opt)} className="px-2.5 text-xs">
-            {optionLabel(opt)}
-          </ToggleGroupItem>
-        ))}
-      </ToggleGroup>
+      <div role="group" aria-label={label} className="inline-flex h-8 items-center rounded-md border p-0.5">
+        {options.map((opt) => {
+          const active = opt === value;
+          return (
+            <button
+              key={opt}
+              type="button"
+              aria-pressed={active}
+              aria-label={optionLabel(opt)}
+              onClick={() => onChange(opt)}
+              className={cn(
+                "h-full rounded px-2.5 text-sm font-medium whitespace-nowrap",
+                active
+                  ? "bg-foreground text-background"
+                  : "text-muted-foreground hover:bg-accent hover:text-foreground",
+              )}
+            >
+              {optionLabel(opt)}
+            </button>
+          );
+        })}
+      </div>
     </div>
   );
 }

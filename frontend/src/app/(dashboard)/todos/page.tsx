@@ -13,6 +13,7 @@ import {
   listTodos,
   snoozeTodo,
 } from "@/lib/api";
+import { PageHeader } from "@/components/page-header";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Input } from "@/components/ui/input";
@@ -140,12 +141,11 @@ export default function TodosPage() {
   }
 
   return (
-    <div className="space-y-6">
-      <header className="flex items-center justify-between gap-4">
-        <div className="flex items-center gap-2">
-          <ListTodo className="size-5 text-muted-foreground" aria-hidden />
-          <h1 className="text-xl font-semibold text-foreground">To-dos</h1>
-        </div>
+    <div className="mx-auto w-full max-w-6xl space-y-6">
+      <PageHeader
+        title="Todos"
+        description="What you owe next. One list, newest activity first."
+        actions={
         <Dialog open={dialog.open} onOpenChange={(open) => dispatch({ type: open ? "open" : "close" })}>
           <DialogTrigger asChild>
             <Button type="button" size="sm">
@@ -208,7 +208,8 @@ export default function TodosPage() {
             </div>
           </DialogContent>
         </Dialog>
-      </header>
+        }
+      />
 
       {error && (
         <p className="rounded-md border border-destructive/40 bg-destructive/10 p-3 text-sm text-destructive">

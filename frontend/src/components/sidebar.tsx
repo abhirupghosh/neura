@@ -17,11 +17,11 @@ import {
   MessageSquareText,
   Settings,
   Target,
+  type LucideIcon,
 } from "lucide-react";
 import { useSession, signOut } from "@/lib/auth/client";
 import { Button } from "@/components/ui/button";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
-import { Separator } from "@/components/ui/separator";
 import {
   Sheet,
   SheetContent,
@@ -32,37 +32,86 @@ import { ProjectPicker } from "@/components/project-picker";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { cn } from "@/lib/utils";
 
-/** Deployment-plane global nav (project 029). Legacy surfaces stay routable until later PRs. */
-const GLOBAL_NAV_ITEMS = [
-  { href: "/chat", label: "Chat", icon: MessageSquare },
-  { href: "/todos", label: "Todos", icon: ListChecks },
-  { href: "/repos", label: "Repositories", icon: FolderGit2 },
-  { href: "/reviews", label: "Reviews", icon: GitPullRequestArrow },
-  { href: "/sales", label: "Sales", icon: Target },
-  { href: "/inquiries", label: "Inquiries", icon: Inbox },
-  { href: "/leads", label: "Leads", icon: Users },
-  { href: "/transcripts", label: "Sessions", icon: MessageSquareText },
-  { href: "/productivity", label: "Productivity", icon: Gauge },
-  { href: "/library", label: "Library", icon: BookOpen },
-  { href: "/settings", label: "Settings", icon: Settings },
+interface NavItem {
+  href: string;
+  label: string;
+  icon: LucideIcon;
+}
+
+/** Same destinations as before, grouped so the rail can be scanned in three passes. */
+const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
+  {
+    label: "Work",
+    items: [
+      { href: "/chat", label: "Chat", icon: MessageSquare },
+      { href: "/todos", label: "Todos", icon: ListChecks },
+      { href: "/library", label: "Library", icon: BookOpen },
+    ],
+  },
+  {
+    label: "Code",
+    items: [
+      { href: "/repos", label: "Repositories", icon: FolderGit2 },
+      { href: "/reviews", label: "Reviews", icon: GitPullRequestArrow },
+      { href: "/transcripts", label: "Sessions", icon: MessageSquareText },
+      { href: "/productivity", label: "Productivity", icon: Gauge },
+    ],
+  },
+  {
+    label: "Network",
+    items: [
+      { href: "/sales", label: "Sales", icon: Target },
+      { href: "/inquiries", label: "Inquiries", icon: Inbox },
+      { href: "/leads", label: "Leads", icon: Users },
+    ],
+  },
 ];
+
+const SETTINGS_ITEM: NavItem = {
+  href: "/settings",
+  label: "Settings",
+  icon: Settings,
+};
+
+function isCurrent(pathname: string, href: string): boolean {
+  return pathname === href || pathname.startsWith(href + "/");
+}
 
 function NeuraWordmark() {
   return (
-    <div className="flex items-center gap-2">
-      <div className="flex size-8 items-center justify-center rounded-lg bg-foreground text-background text-sm font-bold">
-        N
-      </div>
-      <span className="font-heading text-h6 text-text-primary">Neura</span>
-    </div>
+    <span className="font-heading text-h5 text-foreground">Neura</span>
   );
 }
 
-/**
- * Sidebar nav contents, rendered identically inside the desktop rail and
- * the mobile Sheet. Receives an `onNavigate` callback so the mobile Sheet
- * can close itself after a link is followed.
- */
+function NavLink({
+  item,
+  pathname,
+  onNavigate,
+}: {
+  item: NavItem;
+  pathname: string;
+  onNavigate?: () => void;
+}) {
+  const active = isCurrent(pathname, item.href);
+  const Icon = item.icon;
+  return (
+    <Link
+      href={item.href}
+      onClick={onNavigate}
+      aria-current={active ? "page" : undefined}
+      className={cn(
+        "relative flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-body-sm transition-colors duration-150 ease-out",
+        active
+          ? "feel-nav-active bg-sidebar-accent text-sidebar-accent-foreground"
+          : "text-sidebar-foreground/70 hover:bg-sidebar-accent/50 hover:text-sidebar-accent-foreground",
+      )}
+    >
+      <Icon className="size-4 shrink-0" />
+      {item.label}
+    </Link>
+  );
+}
+
 function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
   const pathname = usePathname();
   const { data: session } = useSession();
@@ -78,89 +127,77 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
 
   return (
     <>
-      {/* Logo */}
-      <div className="flex h-14 items-center gap-2 px-4">
+      <div className="flex h-14 items-center px-4.5">
         <NeuraWordmark />
       </div>
 
-      <Separator />
-
-      {/* Project Picker */}
-      <div className="p-2">
+      <div className="px-2 pb-1">
         <ProjectPicker />
       </div>
 
-      <Separator />
-
-      {/* Primary navigation (project sections live in the in-project tab bar) */}
-      <nav className="min-h-0 flex-1 space-y-1 overflow-y-auto px-2 py-3">
-        {GLOBAL_NAV_ITEMS.map((item) => {
-          const isActive =
-            pathname === item.href || pathname.startsWith(item.href + "/");
-          return (
-            <Link
-              key={item.href}
-              href={item.href}
-              onClick={onNavigate}
-              aria-current={isActive ? "page" : undefined}
-              className={cn(
-                "relative flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium transition-colors duration-150 ease-out",
-                isActive
-                  ? "feel-nav-active bg-sidebar-accent text-sidebar-accent-foreground"
-                  : "text-sidebar-foreground/70 hover:bg-sidebar-accent/50 hover:text-sidebar-accent-foreground"
-              )}
-            >
-              <item.icon className="size-4" />
-              {item.label}
-            </Link>
-          );
-        })}
+      <nav className="min-h-0 flex-1 space-y-4 overflow-y-auto px-2 py-3">
+        {NAV_GROUPS.map((group) => (
+          <div key={group.label} className="space-y-0.5">
+            <p className="px-2.5 pb-1 font-mono text-overline uppercase text-muted-foreground">
+              {group.label}
+            </p>
+            {group.items.map((item) => (
+              <NavLink
+                key={item.href}
+                item={item}
+                pathname={pathname}
+                onNavigate={onNavigate}
+              />
+            ))}
+          </div>
+        ))}
       </nav>
 
-      <Separator />
-
-      {/* User */}
-      <div className="flex shrink-0 items-center gap-2 p-3 pb-[max(env(safe-area-inset-bottom),0.5rem)]">
-        <Avatar className="size-8">
-          <AvatarFallback className="text-xs">{initials}</AvatarFallback>
-        </Avatar>
-        <div className="flex-1 truncate">
-          <p className="truncate text-sm font-medium">{user?.name}</p>
-          <p className="truncate text-xs text-muted-foreground">
-            {user?.email}
-          </p>
+      <div className="shrink-0 border-t border-sidebar-border px-2 py-3 pb-[max(env(safe-area-inset-bottom),0.75rem)]">
+        <NavLink
+          item={SETTINGS_ITEM}
+          pathname={pathname}
+          onNavigate={onNavigate}
+        />
+        <div className="mt-3 flex items-center gap-2">
+          <Avatar className="size-7">
+            <AvatarFallback className="text-caption">{initials}</AvatarFallback>
+          </Avatar>
+          <div className="min-w-0 flex-1">
+            <p className="truncate text-body-sm text-foreground">
+              {user?.name}
+            </p>
+            <p className="truncate text-caption text-muted-foreground">
+              {user?.email}
+            </p>
+          </div>
         </div>
-        <ThemeToggle className="size-8 shrink-0" />
-        <Button
-          variant="ghost"
-          size="icon"
-          className="size-8 shrink-0"
-          onClick={async () => {
-            await signOut();
-            window.location.href = "/login";
-          }}
-          title="Sign out"
-        >
-          <LogOut className="size-4" />
-        </Button>
+        <div className="mt-1 flex items-center justify-between gap-1 px-0.5">
+          <ThemeToggle className="size-8 shrink-0" />
+          <Button
+            variant="ghost"
+            size="sm"
+            className="shrink-0"
+            onClick={async () => {
+              await signOut();
+              window.location.href = "/login";
+            }}
+          >
+            <LogOut className="size-3.5" />
+            Sign out
+          </Button>
+        </div>
       </div>
     </>
   );
 }
 
-/**
- * Top app bar for mobile (`<md`). Sticky to the top of the viewport, contains
- * the Neura wordmark and a hamburger trigger that opens the sidebar Sheet.
- *
- * Mirrors the established mobile pattern from
- * `frontend/src/components/chat/ChatWorkspace.tsx:275-289`.
- */
 function MobileTopBar() {
   const [open, setOpen] = useState(false);
 
   return (
     <header
-      className="sticky top-0 z-40 flex h-14 shrink-0 items-center gap-2 border-b border-sidebar-border bg-sidebar px-3 text-sidebar-foreground pt-safe md:hidden"
+      className="sticky top-0 z-40 flex h-14 shrink-0 items-center gap-2 border-b border-sidebar-border bg-sidebar px-3 pt-safe text-sidebar-foreground md:hidden"
       data-mobile-topbar
     >
       <Sheet open={open} onOpenChange={setOpen}>
@@ -191,16 +228,6 @@ function MobileTopBar() {
   );
 }
 
-/**
- * Responsive sidebar.
- *
- * - `≥md`: renders a fixed `w-56` rail on the left of the viewport.
- * - `<md`: renders a sticky top app bar with a hamburger that opens a `Sheet`
- *   containing the same nav contents.
- *
- * Both branches share `SidebarContent` so the project picker, project nav,
- * global nav, and user footer stay identical between the rail and the Sheet.
- */
 export function Sidebar() {
   return (
     <>
