@@ -1432,3 +1432,31 @@ class ReviewRepository(BaseRepository):
         if not rows:
             return None
         return _decode(rows[0], ("review_doc",))["review_doc"]
+
+    async def merged_with_open_blocking_guardrail(
+        self,
+        *,
+        repo: str | None = None,
+        since: datetime | None = None,
+        until: datetime | None = None,
+        limit: int = 100,
+        tenant_id: str = DEFAULT_TENANT_ID,
+    ) -> Any:
+        """Day-1 stop-the-line guardrail: PRs merged with an open blocking P0/P1 finding."""
+        from neura.reviews.telemetry import (
+            merged_reviewed_prs_count_query,
+            merged_with_open_blocking_query,
+            summarize_merged_with_open_blocking,
+        )
+
+        rows_sql, rows_args = merged_with_open_blocking_query(
+            tenant_id, repo=repo, since=since, until=until, limit=limit
+        )
+        count_sql, count_args = merged_reviewed_prs_count_query(
+            tenant_id, repo=repo, since=since, until=until
+        )
+        async with self._scoped(tenant_id) as conn:
+            rows = await self._fetch(conn, rows_sql, *rows_args)
+            counts = await self._fetch(conn, count_sql, *count_args)
+        total = int(counts[0]["total_merged_reviewed"]) if counts else 0
+        return summarize_merged_with_open_blocking(rows, total_merged_reviewed=total)

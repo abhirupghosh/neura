@@ -315,3 +315,18 @@ async def test_a_cancelled_wait_cancels_the_request() -> None:
     with pytest.raises(asyncio.CancelledError):
         await task
     assert queue.cancelled == ["new"]
+
+
+@pytest.mark.asyncio
+async def test_severity_version_env_kill_switch_pins_packer(bridge, history, monkeypatch) -> None:
+    monkeypatch.setenv("NEURA_REVIEW_SEVERITY_VERSION", "v1")
+    prepared = await _prepare(bridge, history)
+    try:
+        (call,) = bridge.packer_calls
+        argv = call["argv"]
+        pins = [argv[i + 1] for i, tok in enumerate(argv) if tok == "--pin"]
+        assert "severity=v1" in pins
+        manifest = json.loads((prepared.job.pack_dir / "context-pack.manifest.json").read_text())
+        assert manifest["prompt_versions"]["severity"] == "v1"
+    finally:
+        prepared.cleanup()

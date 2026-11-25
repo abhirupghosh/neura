@@ -633,6 +633,9 @@ class RunnerBridge:
             ]
             if policy is not None:
                 argv += ["--policy", str(policy.name)]
+            severity_override = (os.environ.get("NEURA_REVIEW_SEVERITY_VERSION") or "").strip()
+            if severity_override:
+                argv += ["--pin", f"severity={severity_override}"]
             packed = procs.run(
                 argv,
                 check=False,

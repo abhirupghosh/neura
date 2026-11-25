@@ -21,16 +21,19 @@ def make(env=None):
 async def test_publish_posts_one_review_summary_and_neutral_check():
     store, gh, poster = make()
     result = await poster.publish_review(RUN_ID)
-    assert result.posted and result.inline_posted == 2
+    # Golden review has 1 P1 (inline) and 1 P2 (summary-only under default P0+P1 inline contract).
+    assert result.posted and result.inline_posted == 1
     assert gh.calls.count("create_review") == 1
     body = gh.review_comments[0]["body"]
     assert body.startswith("**neura-review** · [P")
-    assert rb.finding_fingerprint_of(body) in GOLDEN_FINGERPRINTS
+    assert rb.finding_fingerprint_of(body) == GOLDEN_FINGERPRINTS[0]
     assert gh.issue_comments[0]["body"].startswith("<!-- neura-review:summary ")
     (check,) = gh.checks.values()
     assert check["conclusion"] == "neutral" and check["title"].startswith("neura-review")
-    for f in store.findings.values():
-        assert f["github_comment_id"] and f["github_thread_id"].startswith("PRRT_")
+    p1 = store.by_fp(GOLDEN_FINGERPRINTS[0])
+    p2 = store.by_fp(GOLDEN_FINGERPRINTS[1])
+    assert p1["github_comment_id"] and p1["github_thread_id"].startswith("PRRT_")
+    assert not p2["github_comment_id"]
     assert store.run["posted_at"] and store.run["github_review_id"] == result.review_id
 
 
@@ -38,7 +41,7 @@ async def test_publish_is_idempotent():
     store, gh, poster = make()
     await poster.publish_review(RUN_ID)
     again = await poster.publish_review(RUN_ID)
-    assert again.inline_posted == 0 and again.inline_skipped == 2
+    assert again.inline_posted == 0 and again.inline_skipped == 1
     assert gh.calls.count("create_review") == 1
     assert gh.calls.count("create_issue_comment") == 1 and "update_issue_comment" in gh.calls
     assert gh.calls.count("create_check_run") == 1 and "update_check_run" in gh.calls
@@ -79,7 +82,8 @@ async def test_publish_finds_existing_comments_by_marker_when_db_lost_ids():
     again = await poster.publish_review(RUN_ID)
     assert again.inline_posted == 0
     assert gh.calls.count("create_issue_comment") == 1
-    assert all(f["github_comment_id"] for f in store.findings.values())
+    assert store.by_fp(GOLDEN_FINGERPRINTS[0])["github_comment_id"]
+    assert not store.by_fp(GOLDEN_FINGERPRINTS[1])["github_comment_id"]
 
 
 @pytest.mark.parametrize("flag", ["repo", "env"])
@@ -254,7 +258,7 @@ async def test_one_unanchorable_comment_does_not_lose_the_review():
     GitHub's 422 for that one anchor failed the whole job; the other comments now post."""
     from neura.github.client import GitHubAPIError
 
-    store, gh, poster = make()
+    store, gh, poster = make(env={"NEURA_REVIEW_INLINE_P2": "1"})
     real = gh.create_review
     bad_fp = GOLDEN_FINGERPRINTS[1]
 
@@ -277,7 +281,7 @@ async def test_publish_stacked_posts_inline_and_summary_without_a_check():
     """A stacked child's findings on its parent PR (decision 4): no second check run."""
     store, gh, poster = make()
     result = await poster.publish_stacked(RUN_ID)
-    assert result.posted and result.inline_posted == 2
+    assert result.posted and result.inline_posted == 1
     assert gh.issue_comments and result.check_run_id is None and not gh.checks
 
 
@@ -290,7 +294,7 @@ async def test_publish_stacked_respects_the_posting_flag():
 
 async def test_carried_findings_are_never_posted_inline_again():
     """A narrowed review's carried-forward findings stay in the summary only (decision 3)."""
-    store, gh, poster = make()
+    store, gh, poster = make(env={"NEURA_REVIEW_INLINE_P2": "1"})
     fps = [f["fingerprint"] for f in store.findings.values()]
     result = await poster.publish_review(RUN_ID, skip_inline=fps[:1])
     assert result.inline_posted == 1 and result.inline_skipped == 1
@@ -315,5 +319,6 @@ async def test_link_landed_comments_links_rows_to_live_comments_by_marker():
         f["github_comment_id"] = None  # the link step never ran
     run = store.run
     landed = await poster.link_landed_comments(run["repo"], int(run["pr_number"]), run_id=RUN_ID)
-    assert sorted(landed) == sorted(f["fingerprint"] for f in store.findings.values())
-    assert all(f["github_comment_id"] for f in store.findings.values())
+    assert landed == [GOLDEN_FINGERPRINTS[0]]
+    assert store.by_fp(GOLDEN_FINGERPRINTS[0])["github_comment_id"]
+    assert not store.by_fp(GOLDEN_FINGERPRINTS[1])["github_comment_id"]

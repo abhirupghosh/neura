@@ -1,9 +1,11 @@
 """Live review poster (LIVE-CONTRACT 3.6, WP-B).
 
 ``ReviewPoster`` is the only code that writes review output to GitHub. It publishes a run (one
-``COMMENT`` review carrying the P0-P2 inline comments, the sticky summary, the advisory
-``neura-review`` check run), posts threaded replies for the conversation and recheck paths,
-and resolves or unresolves finding threads.
+``COMMENT`` review carrying the P0-P1 inline comments, or P0-P2 when
+``NEURA_REVIEW_INLINE_P2=1``, capped by ``NEURA_REVIEW_MAX_INLINE`` with default 8 while
+never dropping blocking P0/P1 findings; the sticky summary with stable IDs and dispositions for
+summary-only P2s; the advisory ``neura-review`` check run), posts threaded replies for the
+conversation and recheck paths, and resolves or unresolves finding threads.
 
 Guarantees:
 
@@ -222,7 +224,12 @@ class ReviewPoster:
                 return await self._publish_oversized(run, result)
             result.reason = "no_review_doc"
             return result
-        rendered = rb.render_review_doc(doc, narrative=await self._narrative(run_id))
+        rendered = rb.render_review_doc(
+            doc,
+            max_inline=rb.max_inline_from_env(self._env),
+            narrative=await self._narrative(run_id),
+            env=self._env,
+        )
         result.payload = {
             "inline": [p.github_payload() for p in rendered.inline],
             "summary": rendered.summary,
@@ -461,6 +468,8 @@ class ReviewPoster:
             doc,
             {f["fingerprint"]: f["status"] for f in findings},
             narrative=await self._narrative(run_id),
+            env=self._env,
+            max_inline=rb.max_inline_from_env(self._env),
         )
         if not await self._may_post(run["repo"], "update_summary", {"summary": body}):
             return 0

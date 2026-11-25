@@ -7,7 +7,9 @@ imports it lazily, adds the F3 ``**neura-review**`` label line, and owns the bot
 
 from __future__ import annotations
 
+import inspect
 import json
+import os
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -20,8 +22,55 @@ _REPLY_MARKER = re.compile(r"<!-- neura-review:reply (\{[^<>]*\}) -->\s*\Z")
 _SUMMARY_MARKER = re.compile(r"\A<!-- neura-review:summary ([^\s<>]+) -->")
 SUMMARY_RESERVE = 4_000
 
+DEFAULT_MAX_INLINE = 8
+MAX_INLINE_ENV = "NEURA_REVIEW_MAX_INLINE"
+INLINE_P2_ENV = "NEURA_REVIEW_INLINE_P2"
+SEVERITY_VERSION_ENV = "NEURA_REVIEW_SEVERITY_VERSION"
+DEFAULT_SEVERITY_VERSION = "v2"
+_TRUTHY = frozenset({"1", "true", "on", "yes", "enabled"})
+
 # Statuses that remove a finding from the "open" table of an updated summary.
 CLEARED_STATUSES = frozenset({"fixed", "dismissed", "withdrawn", "deferred", "superseded", "stale"})
+
+
+def max_inline_from_env(env: Mapping[str, str] | None = None) -> int:
+    """Configured inline comment cap (`NEURA_REVIEW_MAX_INLINE`, default 8).
+
+    Blocking P0/P1 findings are never dropped by this cap.
+    """
+    source = os.environ if env is None else env
+    raw = (source.get(MAX_INLINE_ENV) or "").strip()
+    if not raw:
+        return DEFAULT_MAX_INLINE
+    try:
+        value = int(raw)
+    except ValueError:
+        return DEFAULT_MAX_INLINE
+    return value if value >= 0 else DEFAULT_MAX_INLINE
+
+
+def inline_p2_from_env(env: Mapping[str, str] | None = None) -> bool:
+    """Kill switch (`NEURA_REVIEW_INLINE_P2=1`) restoring P2 inline posting."""
+    source = os.environ if env is None else env
+    return (source.get(INLINE_P2_ENV) or "").strip().lower() in _TRUTHY
+
+
+def severity_version_from_env(env: Mapping[str, str] | None = None) -> str:
+    """Active severity rubric version (`NEURA_REVIEW_SEVERITY_VERSION`, default `v2`)."""
+    source = os.environ if env is None else env
+    raw = (source.get(SEVERITY_VERSION_ENV) or "").strip()
+    return raw or DEFAULT_SEVERITY_VERSION
+
+
+def _supported_kwargs(fn: Any, candidates: Mapping[str, Any]) -> dict[str, Any]:
+    """Pass optional kwargs only when the installed neura-review version accepts them."""
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return {}
+    if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+        return dict(candidates)
+    return {k: v for k, v in candidates.items() if k in params}
 
 
 @dataclass(frozen=True)
@@ -75,14 +124,30 @@ def render_review_doc(
     *,
     max_inline: int | None = None,
     narrative: Mapping[str, Any] | None = None,
+    env: Mapping[str, str] | None = None,
+    statuses: Mapping[str, str] | None = None,
 ) -> RenderedPost:
-    """Inline comments (P0-P2, non-noise, D7) and the sticky summary for one review document.
+    """Inline comments (P0-P1 default; P0-P2 when NEURA_REVIEW_INLINE_P2=1) and sticky summary.
+
+    ``max_inline`` defaults to ``NEURA_REVIEW_MAX_INLINE`` (default 8); blocking P0/P1 findings
+    are never dropped. Summary-only P2s carry stable finding IDs and structured dispositions so
+    Neura can track author outcomes.
 
     ``narrative`` (LIVE-CONTRACT A7.1, N4) adds the collapsed "What this PR changes" block to the
     summary when neura-review accepts it for this run; None renders the summary without it.
     """
     _, _, summary = _render()
-    rendered = summary.render_review(doc, max_inline=max_inline, narrative=narrative)
+    effective_max_inline = max_inline_from_env(env) if max_inline is None else max_inline
+    extra = _supported_kwargs(
+        summary.render_review,
+        {"inline_p2": inline_p2_from_env(env), "statuses": statuses},
+    )
+    rendered = summary.render_review(
+        doc,
+        max_inline=effective_max_inline,
+        narrative=narrative,
+        **extra,
+    )
     posts = tuple(
         InlinePost(
             finding_id=c.finding_id,
@@ -103,6 +168,8 @@ def render_updated_summary(
     statuses: Mapping[str, str],
     *,
     narrative: Mapping[str, Any] | None = None,
+    env: Mapping[str, str] | None = None,
+    max_inline: int | None = None,
 ) -> str:
     """The sticky summary re-rendered from current finding statuses (keyed by fingerprint).
 
@@ -115,10 +182,20 @@ def render_updated_summary(
         f for f in findings if statuses.get(f["fingerprint"], "open") not in CLEARED_STATUSES
     ]
     cleared = [f for f in findings if statuses.get(f["fingerprint"], "open") in CLEARED_STATUSES]
+    effective_max_inline = max_inline_from_env(env) if max_inline is None else max_inline
+    extra = _supported_kwargs(
+        summary.render_summary,
+        {
+            "max_inline": effective_max_inline,
+            "inline_p2": inline_p2_from_env(env),
+            "statuses": statuses,
+        },
+    )
     body = summary.render_summary(
         {**doc, "findings": open_findings},
         max_chars=summary.SUMMARY_MAX_CHARS - SUMMARY_RESERVE,
         narrative=narrative,
+        **extra,
     )
     if not cleared:
         return body
@@ -129,6 +206,19 @@ def render_updated_summary(
     if len(cleared) > 40:
         lines.append(f"- and {len(cleared) - 40} more")
     return body.rstrip("\n") + "\n\n" + "\n".join(lines) + "\n"
+
+
+def summary_dispositions_of(body: str | None) -> dict[str, dict[str, Any]]:
+    """Structured summary-only finding dispositions parsed from a sticky summary comment."""
+    _, markers, _ = _render()
+    parser = getattr(markers, "parse_summary_dispositions", None)
+    if callable(parser):
+        return dict(parser(body or ""))
+    parsed = markers.parse_summary_markers(body or "")
+    if parsed is None:
+        return {}
+    raw = parsed.state.get("summary_dispositions")
+    return dict(raw) if isinstance(raw, dict) else {}
 
 
 def render_oversized_summary(repo: str, pr_number: int, head: str) -> str:
