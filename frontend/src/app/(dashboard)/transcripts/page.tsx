@@ -147,7 +147,7 @@ export default function TranscriptsPage() {
   }
 
   return (
-    <div className="flex h-full flex-col gap-4">
+    <div className="flex h-full flex-col gap-6">
       {/* Header */}
       <PageHeader
         title="Sessions"

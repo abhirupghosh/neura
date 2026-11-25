@@ -213,7 +213,7 @@ export function InsightPanel({
       {compact ? (
         <Link
           href={hrefQuery ? `${link}?${hrefQuery}` : link}
-          className="mt-auto inline-flex items-center gap-1 self-start text-xs text-interactive underline-offset-2 hover:underline"
+          className="inline-flex items-center gap-1 self-start text-xs text-interactive underline-offset-2 hover:underline"
         >
           See details in {meta.homeTab}
           <ArrowRight aria-hidden className="size-3" />

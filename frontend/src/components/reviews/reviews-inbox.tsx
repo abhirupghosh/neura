@@ -235,7 +235,7 @@ export function ReviewsInbox() {
   const allSelected = keys.length > 0 && keys.every((k) => list.selected.has(k));
 
   return (
-    <div className="mx-auto flex min-h-full w-full max-w-[1280px] flex-col gap-4">
+    <div className="mx-auto flex min-h-full w-full max-w-[1280px] flex-col gap-6">
       <PageHeader
         title="Reviews"
         description="Pull requests reviewed by neura-review, verdict first."
