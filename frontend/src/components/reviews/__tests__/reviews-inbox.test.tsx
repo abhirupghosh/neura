@@ -7,9 +7,14 @@ import React, { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRoot, type Root } from "react-dom/client";
 
-import type { ReviewInboxItem, ReviewInboxParams } from "@/lib/api/reviews";
+import type { ReviewInboxItem, ReviewInboxParams, ReviewPrSessionGroup } from "@/lib/api/reviews";
 
 const inbox = vi.hoisted(() => ({ params: [] as ReviewInboxParams[] }));
+const prSessions = vi.hoisted(() => ({
+  data: { available: true, items: [] as ReviewPrSessionGroup[] },
+  error: undefined as Error | undefined,
+  isLoading: false,
+}));
 
 function item(n: number, title: string): ReviewInboxItem {
   return {
@@ -63,6 +68,7 @@ vi.mock("../use-review-data", async (importOriginal) => {
         isLoading: false,
       };
     },
+    useReviewPrSessions: () => prSessions,
   };
 });
 
@@ -75,6 +81,9 @@ let root: Root;
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
   inbox.params = [];
+  prSessions.data = { available: true, items: [] };
+  prSessions.error = undefined;
+  prSessions.isLoading = false;
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
@@ -119,5 +128,42 @@ describe("ReviewsInbox", () => {
     expect(selectedCount()).toBe("0 selected");
     await type("");
     expect(selectedCount()).toBe("0 selected");
+  });
+
+  it("links a pull request to the coding session that worked on it", async () => {
+    prSessions.data = {
+      available: true,
+      items: [
+        {
+          repo: "o/r",
+          pr_number: 1,
+          session_count: 2,
+          sessions: [
+            {
+              session_id: "sess-1",
+              user_id: "u",
+              owner_name: "Ada",
+              digest_title: "Refresh the connections UI",
+              first_prompt_preview: "ignored when a digest exists",
+              tool: "claude",
+              kind: "human_root",
+              parent_external_id: null,
+              started_at: null,
+              last_event_at: null,
+              source: "url",
+              confidence: "high",
+              evidence: "gh_pr_create",
+              linked_session_count: 4,
+            },
+          ],
+        },
+      ],
+    };
+    await act(async () => root.render(<ReviewsInbox />));
+    const link = container.querySelector('[data-testid="review-session-link"]') as HTMLAnchorElement;
+    expect(link.getAttribute("href")).toBe("/transcripts/sess-1");
+    expect(link.textContent).toBe("Refresh the connections UI");
+    expect(container.textContent).toContain("2 sessions");
+    expect(container.querySelector('a[href="/reviews/o/r/1#sessions"]')).not.toBeNull();
   });
 });

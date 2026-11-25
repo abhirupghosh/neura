@@ -331,6 +331,68 @@ export function reviewInboxPath(params: ReviewInboxParams = {}): string {
   return `/api/proxy/reviews/inbox${qs ? `?${qs}` : ""}`;
 }
 
+/** One coding thread involved in a pull request. `session_id` is the family root. */
+export interface ReviewPrSession {
+  session_id: string;
+  user_id: string | null;
+  owner_name: string | null;
+  digest_title: string | null;
+  first_prompt_preview: string | null;
+  tool: string | null;
+  kind: string | null;
+  parent_external_id: string | null;
+  started_at: string | null;
+  last_event_at: string | null;
+  source: string;
+  confidence: string;
+  evidence: string;
+  /** Sessions in this family that touched the PR, including the root. */
+  linked_session_count: number;
+}
+
+export interface ReviewPrSessionGroup {
+  repo: string;
+  pr_number: number;
+  /** Family roots involved, including ones the response omitted. */
+  session_count: number;
+  sessions: ReviewPrSession[];
+}
+
+export interface ReviewPrSessionsResponse {
+  /** False when session storage could not be read. Empty items then means "unknown". */
+  available: boolean;
+  items: ReviewPrSessionGroup[];
+}
+
+export function prSessionKey(repo: string, prNumber: number): string {
+  return `${repo.toLowerCase()}#${prNumber}`;
+}
+
+export function reviewPrSessionsPath(
+  prs: { repo: string; pr_number: number }[],
+  perPr?: number,
+): string {
+  const q = new URLSearchParams();
+  for (const pr of prs) q.append("pr", `${pr.repo}/${pr.pr_number}`);
+  if (perPr != null) q.set("per_pr", String(perPr));
+  const qs = q.toString();
+  return `/api/proxy/reviews/pr-sessions${qs ? `?${qs}` : ""}`;
+}
+
+export async function fetchReviewPrSessions(
+  prs: { repo: string; pr_number: number }[],
+  perPr?: number,
+): Promise<ReviewPrSessionsResponse> {
+  const res = await fetch(`${API_BASE}${reviewPrSessionsPath(prs, perPr)}`, {
+    headers: { "Content-Type": "application/json" },
+  });
+  if (!res.ok) {
+    const body = await res.text().catch(() => "");
+    throw new Error(body || `API error ${res.status}`);
+  }
+  return res.json() as Promise<ReviewPrSessionsResponse>;
+}
+
 export async function fetchReviewInbox(
   params: ReviewInboxParams = {}
 ): Promise<ReviewInboxResponse> {

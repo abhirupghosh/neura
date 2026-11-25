@@ -13,9 +13,11 @@ import useSWR from "swr";
 import {
   fetchReviewInbox,
   fetchReviewPanel,
+  fetchReviewPrSessions,
   type ReviewInboxParams,
   type ReviewInboxResponse,
   type ReviewPanelResponse,
+  type ReviewPrSessionsResponse,
 } from "@/lib/api/reviews";
 import {
   formatToken,
@@ -103,6 +105,16 @@ export function useReviewInbox(params: ReviewInboxParams | null) {
 
 export function inboxParams(tokens: FilterToken[], state: InboxState, extra: Partial<ReviewInboxParams> = {}) {
   return { ...tokensToParams(tokens, state), ...extra };
+}
+
+export function useReviewPrSessions(
+  prs: { repo: string; pr_number: number }[],
+  perPr = 8,
+) {
+  const key = prs.length
+    ? (["review-pr-sessions", perPr, prs.map((p) => `${p.repo}#${p.pr_number}`).join("\n")] as const)
+    : null;
+  return useSWR<ReviewPrSessionsResponse>(key, () => fetchReviewPrSessions(prs, perPr));
 }
 
 export function useReviewPanel(owner: string, repo: string, prNumber: number) {
