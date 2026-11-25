@@ -52,6 +52,8 @@ per-user token minted at ``/api/me/api-tokens``; the bearer *is* the identity):
   stream for one session in ``seq ASC`` order.
 * ``GET /api/telemetry/sessions/{session_id}/search`` — Server-side
   search over one session's natural-language text.
+* ``GET /api/telemetry/sessions/{session_id}/turns`` — Human turns in
+  one session (``seq`` ASC) with a one-line assistant preview.
 * ``GET /api/telemetry/sessions/{session_id}/digest`` — The digest of the
   session's family (any member resolves to the family root), redacted.
 
@@ -889,6 +891,27 @@ class SessionEventSearchResponse(BaseModel):
     scan: SessionSearchScan = "skipped"
 
 
+class SessionTurn(BaseModel):
+    """One human turn and the assistant reply that follows it.
+
+    ``parent_agent`` is not a user turn. ``text`` and ``assistant_text`` are
+    the stored redacted projection, collapsed to one line and capped.
+    ``assistant_text`` is null when no assistant unit sits before the next
+    human turn.
+    """
+
+    seq: int
+    occurred_at: datetime | None = None
+    speaker: Literal["human"] = "human"
+    text: str
+    assistant_text: str | None = None
+
+
+class SessionTurnsResponse(BaseModel):
+    turns: list[SessionTurn]
+    next_after_seq: int | None
+
+
 class DigestDecision(BaseModel):
     what: str
     why: str = ""
@@ -1690,6 +1713,7 @@ def _set_route_metrics_headers(
         | SessionBranchMapResponse
         | SessionMessageSearchResponse
         | SessionEventSearchResponse
+        | SessionTurnsResponse
     ),
     *,
     started_at: float,
@@ -5049,7 +5073,10 @@ async def get_session_branches(
         "briefs, assistant text, compaction summaries, reasoning — by full "
         "text (``plainto_tsquery``: every word, any order, no operators) or literal "
         "substring, so JSON keys "
-        "and tool output no longer match. Events the projection has not "
+        "and tool output no longer match. ``speaker``, repeated, keeps only "
+        "those speakers on both the projected text and the not-yet-projected "
+        "tail (human, parent_agent, assistant, compaction, reasoning); omit "
+        "it to search every speaker. Events the projection has not "
         "reached yet are matched in their raw message text, redacted. One "
         "hit per event, keyset-paginated on ``seq`` via ``after_seq``; "
         "``snippet_offset`` / ``match_length`` locate the highlight. Queries "
@@ -5066,6 +5093,7 @@ async def search_session_events(
     q: str = Query(default="", max_length=200),
     after_seq: int = Query(default=-1, ge=-1),
     limit: int = Query(default=50, ge=1, le=200),
+    speaker: Annotated[list[Speaker] | None, Query()] = None,
 ) -> SessionEventSearchResponse:
     started_at = perf_counter()
     text_repo = _session_text_repo(request)
@@ -5073,13 +5101,18 @@ async def search_session_events(
     # Readability check before any search work.
     await _readable_session(request, session_id)
 
-    found = await text_repo.search_in_session(
-        session_id=session_id,
-        query=q,
-        after_seq=after_seq,
+    search_args: dict[str, Any] = {
+        "session_id": session_id,
+        "query": q,
+        "after_seq": after_seq,
         # Over-fetch one to detect more.
-        limit=limit + 1,
-    )
+        "limit": limit + 1,
+    }
+    # Omitted speaker stays the repo's default (every speaker). An empty
+    # list is the same as omitted; repeats collapse.
+    if speaker:
+        search_args["speakers"] = tuple(dict.fromkeys(speaker))
+    found = await text_repo.search_in_session(**search_args)
     rows = found.rows
     has_more = len(rows) > limit
     page = rows[:limit]
@@ -5112,6 +5145,69 @@ async def search_session_events(
         started_at=started_at,
         row_count=len(page),
         projection_mode="events:search",
+        cursor_present=next_after_seq is not None,
+    )
+    return body
+
+
+@telemetry_read_router.get(
+    "/sessions/{session_id}/turns",
+    response_model=SessionTurnsResponse,
+    summary="Human turns in one session, oldest first, with the assistant reply.",
+    description=(
+        "Reads the redacted L1 session text. One turn per human ``seq`` (the "
+        "lowest unit at that seq). ``parent_agent`` is not a user turn and is "
+        "not returned. ``text`` is the stored text collapsed to one line and "
+        "capped; it is not redacted again. ``assistant_text`` is that same "
+        "preview of the first assistant unit after the turn and before the "
+        "next human turn, or null. Keyset-paginated on ``seq`` via "
+        "``after_seq``. A session with nothing projected is an empty list, "
+        "not a 404."
+    ),
+)
+async def list_session_turns(
+    request: Request,
+    response: Response,
+    session_id: str,
+    after_seq: int = Query(default=-1, ge=-1),
+    limit: int = Query(default=200, ge=1, le=500),
+) -> SessionTurnsResponse:
+    started_at = perf_counter()
+    text_repo = _session_text_repo(request)
+
+    # Readability check before any projection read. A missing projection is
+    # an empty rail, not a missing session.
+    await _readable_session(request, session_id)
+
+    rows = await text_repo.list_turns(
+        session_id=session_id,
+        after_seq=after_seq,
+        # Over-fetch one to detect another page.
+        limit=limit + 1,
+    )
+    has_more = len(rows) > limit
+    page = rows[:limit]
+    next_after_seq = int(page[-1]["seq"]) if has_more and page else None
+    body = SessionTurnsResponse(
+        turns=[
+            SessionTurn(
+                seq=int(row["seq"]),
+                occurred_at=row.get("occurred_at"),
+                speaker="human",
+                text=str(row.get("text") or ""),
+                assistant_text=row.get("assistant_text"),
+            )
+            for row in page
+            if row.get("speaker", "human") == "human"
+        ],
+        next_after_seq=next_after_seq,
+    )
+    _set_route_metrics_headers(
+        response,
+        body,
+        started_at=started_at,
+        row_count=len(body.turns),
+        projection_mode="events:turns",
         cursor_present=next_after_seq is not None,
     )
     return body
