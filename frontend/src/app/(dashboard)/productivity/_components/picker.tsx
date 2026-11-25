@@ -87,6 +87,7 @@ export function Segmented<T extends string>({
               key={opt}
               type="button"
               aria-pressed={active}
+              aria-label={optionLabel(opt)}
               onClick={() => onChange(opt)}
               className={cn(
                 "h-full rounded px-2.5 text-sm font-medium whitespace-nowrap",
