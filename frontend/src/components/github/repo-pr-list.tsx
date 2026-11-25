@@ -87,7 +87,7 @@ export function RepoPRList({
       </div>
 
       {/* ── Desktop table (≥ sm) ─────────────────────────────────────────── */}
-      <div className="hidden overflow-x-auto rounded-lg border sm:block">
+      <div className="hidden overflow-x-auto rounded-lg border bg-card sm:block">
         <table className="w-full min-w-[40rem]">
           <thead>
             <tr className="border-b bg-muted/50">
