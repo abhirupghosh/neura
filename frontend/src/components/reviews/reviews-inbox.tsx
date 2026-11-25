@@ -270,7 +270,7 @@ export function ReviewsInbox() {
         </div>
       ) : null}
 
-      <div className="-mx-3 w-[calc(100%+1.5rem)] overflow-x-auto rounded-lg border">
+      <div className="overflow-x-auto rounded-lg border">
         <table className="w-full min-w-[720px] border-collapse text-sm" data-testid="review-inbox-table">
           <thead>
             <tr className="border-b bg-muted/40 text-left font-mono text-[11px] tracking-wide text-muted-foreground uppercase">

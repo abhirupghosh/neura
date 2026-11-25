@@ -39,7 +39,7 @@ export function InquiriesTable({
   onSelect: (inquiry: WebsiteInquiry) => void;
 }) {
   return (
-    <div className="-mx-3 w-[calc(100%+1.5rem)] overflow-hidden rounded-lg border border-border bg-card shadow-sm">
+    <div className="overflow-hidden rounded-lg border border-border bg-card shadow-sm">
       <Table>
         <TableHeader>
           <TableRow>
@@ -225,7 +225,7 @@ function PostHogLink({
 /** Skeleton rows while the first page loads. */
 export function InquiriesTableSkeleton() {
   return (
-    <div className="-mx-3 w-[calc(100%+1.5rem)] overflow-hidden rounded-lg border border-border bg-card shadow-sm">
+    <div className="overflow-hidden rounded-lg border border-border bg-card shadow-sm">
       {[0, 1, 2, 3, 4].map((i) => (
         <div
           key={i}
