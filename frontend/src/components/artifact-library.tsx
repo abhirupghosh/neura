@@ -226,7 +226,7 @@ function UploadPanel({
               className={cn(
                 "rounded-md border px-3 py-1.5 text-xs font-medium capitalize transition-colors",
                 uploadVisibility === value
-                  ? "border-primary bg-primary/10 text-foreground"
+                  ? "border-transparent bg-button-cta-bg text-button-cta-fg"
                   : "border-border text-muted-foreground hover:text-foreground",
               )}
             >
@@ -297,7 +297,7 @@ function UploadPanel({
               className={cn(
                 "flex-1 rounded-md border px-3 py-1.5 text-xs font-medium capitalize transition-colors",
                 uploadVisibility === value
-                  ? "border-primary bg-primary/10 text-foreground"
+                  ? "border-transparent bg-button-cta-bg text-button-cta-fg"
                   : "border-border text-muted-foreground hover:text-foreground"
               )}
             >
