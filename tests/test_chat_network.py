@@ -150,8 +150,8 @@ def test_subagent_shapes_that_are_not_a_person() -> None:
     assert classify_speaker(peer) == "parent_agent"
     other_session = _claude_user("Another Claude session sent a message: look at the tests")
     assert classify_speaker(other_session) == "parent_agent"
-    task = _claude_user("Your task is to audit the ingest path.")
-    assert classify_speaker(task) == "parent_agent"
+    brief = _claude_user("Your task is to audit the ingest path.")
+    assert classify_speaker(brief) == "parent_agent"
     assert classify_speaker(_claude_user("You are wrong about the speaker.")) == "human"
     wrapped = _claude_user(
         "<system-reminder>do not leak this</system-reminder>\n\n" + task,

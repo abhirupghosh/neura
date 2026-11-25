@@ -728,11 +728,7 @@ def classify_speaker(
     lowered = body.lower()
     if lowered.startswith(_ANOTHER_SESSION_PREFIX) or lowered.startswith(_BRIEF_PREFIXES):
         return "parent_agent"
-    child = (
-        agent_driven
-        or kind in _CHILD_KINDS
-        or _line_from_subagent(payload, inner)
-    )
+    child = agent_driven or kind in _CHILD_KINDS or _line_from_subagent(payload, inner)
     if child and _origin_kind(payload, inner) != "human":
         return "parent_agent"
     if raw_injected:
@@ -1049,9 +1045,7 @@ def session_identity_from_payloads(
             parent_external_id=ident.get("parent_external_id"),
             originator=ident.get("originator"),
         ).agent_driven
-        final = classify_speaker(
-            first_user_payload, kind=ident["kind"], agent_driven=driven
-        )
+        final = classify_speaker(first_user_payload, kind=ident["kind"], agent_driven=driven)
         if final == "human":
             ident["first_speaker"] = "human"
         elif final == "parent_agent":

@@ -80,6 +80,7 @@ export function applyReadingLens(
       }
       return;
     }
+    if (row.kind !== "wall") return;
     for (const entry of row.wall.entries) {
       for (const member of entry.members) {
         noteSeq(rowIndexBySeq, member.seq, index);

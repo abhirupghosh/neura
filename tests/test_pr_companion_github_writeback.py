@@ -162,9 +162,7 @@ def test_github_comment_body_keeps_scope_narrow() -> None:
         "https://neura.abhirupghosh.com/reviews/abhirupghosh/neura/42"
     )
 
-    assert (
-        body == "Neura review: https://neura.abhirupghosh.com/reviews/abhirupghosh/neura/42"
-    )
+    assert body == "Neura review: https://neura.abhirupghosh.com/reviews/abhirupghosh/neura/42"
 
 
 def test_companion_link_uses_repo_aware_frontend_pr_page(
