@@ -127,7 +127,10 @@ describe("overview", () => {
   it("non-admin: no people picker, headline cards for self, no user_ids sent", async () => {
     await render(OverviewPage, { path: "/productivity" });
     expect(container.querySelector("[data-testid=people-picker]")).toBeNull();
-    expect(container.querySelector("[data-testid=card-human_prompts]")?.textContent).toContain("412");
+    const prompts = container.querySelector("[data-testid=card-human_prompts]");
+    expect(prompts?.textContent).toContain("412");
+    expect(prompts?.querySelector(".text-h2")).not.toBeNull();
+    expect(container.querySelector("[data-testid=card-active_days] .text-h3")).not.toBeNull();
     const labels = Array.from(
       container.querySelectorAll("[data-testid=comparison-table] tbody span.truncate"),
     ).map((node) => node.textContent);

@@ -85,15 +85,15 @@ function GitHubConnectionPanel() {
       <GitHubAppToast key={githubKey} />
       <section className="space-y-3">
         <h2 className="font-heading text-h5 text-foreground">GitHub App</h2>
-        <div className="space-y-6 rounded-lg border border-border bg-bg-surface p-5">
-          <div>
-            <p className="mb-3 text-body-sm text-muted-foreground">
+        <div className="divide-y divide-border rounded-lg border border-border bg-bg-surface">
+          <div className="space-y-3 p-5">
+            <p className="text-body-sm text-muted-foreground">
               Install the GitHub App so Neura can read repository contents.
             </p>
             <GitHubConnectButton key={githubKey} />
           </div>
-          <div className="border-t border-border pt-4">
-            <h3 className="mb-2 font-heading text-h6 text-foreground">Available Repositories</h3>
+          <div className="space-y-2 p-5">
+            <h3 className="font-heading text-h6 text-foreground">Available Repositories</h3>
             <GitHubReposList />
           </div>
         </div>

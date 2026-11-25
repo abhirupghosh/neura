@@ -1,5 +1,6 @@
 "use client";
 
+import { Fragment } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
@@ -30,26 +31,30 @@ export function ProductivityTabs({ query }: Props) {
       aria-label="Productivity sections"
       className="-mx-1 flex items-center gap-0.5 overflow-x-auto px-1 text-xs [scrollbar-width:none]"
     >
-      {PRODUCTIVITY_TABS.map((tab) => {
+      {PRODUCTIVITY_TABS.map((tab, index) => {
         const active = pathname === tab.href;
         return (
-          <Link
-            key={tab.href}
-            href={query ? `${tab.href}?${query}` : tab.href}
-            aria-current={active ? "page" : undefined}
-            className={cn(
-              "relative inline-flex h-8 shrink-0 items-center justify-center rounded-t-md px-2.5 text-xs whitespace-nowrap",
-              "active:scale-[0.96] transition-[color,transform] duration-150",
-              active ? "text-foreground" : "text-muted-foreground hover:text-foreground/80",
-            )}
-          >
-            {tab.label}
-            <span
-              aria-hidden
-              className="absolute -bottom-px left-2 right-2 h-0.5 rounded-full bg-foreground transition-opacity duration-200"
-              style={{ opacity: active ? 1 : 0 }}
-            />
-          </Link>
+          <Fragment key={tab.href}>
+            {index === 3 || index === 6 ? (
+              <span aria-hidden className="mx-1 h-3 w-px shrink-0 bg-border" />
+            ) : null}
+            <Link
+              href={query ? `${tab.href}?${query}` : tab.href}
+              aria-current={active ? "page" : undefined}
+              className={cn(
+                "relative inline-flex h-8 shrink-0 items-center justify-center rounded-t-md px-2.5 text-xs whitespace-nowrap",
+                "active:scale-[0.96] transition-[color,transform] duration-150",
+                active ? "text-foreground" : "text-muted-foreground hover:text-foreground/80",
+              )}
+            >
+              {tab.label}
+              <span
+                aria-hidden
+                className="absolute -bottom-px left-2 right-2 h-0.5 rounded-full bg-foreground transition-opacity duration-200"
+                style={{ opacity: active ? 1 : 0 }}
+              />
+            </Link>
+          </Fragment>
         );
       })}
     </nav>
