@@ -31,6 +31,7 @@ import {
 } from "react";
 
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 import {
   useTelemetrySession,
   useTelemetrySessionTree,
@@ -43,6 +44,13 @@ import { TextBlockView, ThinkingBlockView } from "./block-views";
 import { ConversationList } from "./conversation-list";
 import { DisclosureProvider } from "./disclosure";
 import { FindBar } from "./find-bar";
+import {
+  READING_LENSES,
+  applyReadingLens,
+  emptyLensCopy,
+  readingLensCounts,
+  type ReadingLens,
+} from "./reading-lens";
 import { InlineMarker, RewindGroup } from "./markers";
 import {
   buildConversation,
@@ -254,6 +262,7 @@ export function ConversationView({
   } = useSessionEvents(sessionId, { live: isSessionLive(session) });
 
   const [showPlumbing, setShowPlumbing] = useState(false);
+  const [lens, setLens] = useState<ReadingLens>("all");
   const [expandedRewinds, setExpandedRewinds] = useState<Record<string, boolean>>({});
   const [expandedWalls, setExpandedWalls] = useState<Record<string, boolean>>({});
   const toggleWall = useCallback((id: string) => {
@@ -316,10 +325,17 @@ export function ConversationView({
     () => buildConversation(events, { tool, groupRewinds }),
     [events, tool, groupRewinds],
   );
-  const { rows, rowIndexBySeq } = useMemo(
+  const flat = useMemo(
     () => flattenConversation(model, { showPlumbing }),
     [model, showPlumbing],
   );
+  const lensed = useMemo(() => applyReadingLens(flat.rows, lens), [flat.rows, lens]);
+  const rows = lensed.rows;
+  const rowIndexBySeq = lensed.rowIndexBySeq;
+  // Filtering must not look like a missing page. The refetch below asks
+  // whether the seq was loaded at all, not whether the lens is hiding it.
+  const loadedIndex = flat.rowIndexBySeq;
+  const lensCounts = useMemo(() => readingLensCounts(model), [model]);
 
   const subagentHrefs = useMemo(
     () => subagentHrefByBlockId(model, tree?.children ?? []),
@@ -379,11 +395,11 @@ export function ConversationView({
   useEffect(() => {
     if (targetSeq === null || targetKey === null) return;
     if (events.length === 0) return;
-    if (rowIndexBySeq.has(targetSeq)) return;
+    if (loadedIndex.has(targetSeq)) return;
     if (targetFetched.current === targetKey) return;
     targetFetched.current = targetKey;
     jumpTo(targetSeq);
-  }, [targetSeq, targetKey, events, rowIndexBySeq, jumpTo]);
+  }, [targetSeq, targetKey, events, loadedIndex, jumpTo]);
 
   /*
    * ⌘F / Ctrl+F focuses the session search rather than the browser's own
@@ -649,6 +665,35 @@ export function ConversationView({
       ) : null}
 
       <div className="flex shrink-0 flex-wrap items-center gap-2">
+        <div
+          role="group"
+          aria-label="Show in this session"
+          data-testid="transcripts-reading-lens"
+          className="inline-flex h-8 items-center rounded-md border p-0.5"
+        >
+          {READING_LENSES.map((option) => {
+            const active = lens === option.id;
+            const count = option.id === "all" ? null : lensCounts[option.id];
+            return (
+              <button
+                key={option.id}
+                type="button"
+                aria-pressed={active}
+                data-testid={`transcripts-reading-lens-${option.id}`}
+                onClick={() => setLens(option.id)}
+                className={cn(
+                  "h-full rounded px-2.5 text-sm font-medium whitespace-nowrap tabular-nums transition-[color,background-color] duration-150 ease-out",
+                  active
+                    ? "bg-foreground text-background"
+                    : "text-muted-foreground hover:bg-accent hover:text-foreground",
+                )}
+              >
+                {option.label}
+                {count != null ? <span className="ml-1 text-xs opacity-70">{count}</span> : null}
+              </button>
+            );
+          })}
+        </div>
         <Button
           type="button"
           variant={showPlumbing ? "secondary" : "outline"}
@@ -670,80 +715,95 @@ export function ConversationView({
       </div>
 
       <div className="relative flex min-h-0 flex-1 flex-col">
-      {/*
-        Server-side, over the UNTRUNCATED payloads. The bar steps through
-        hits; it does not replace the transcript with a result list.
-      */}
-      <FindBar
-        sessionId={sessionId}
-        query={query}
-        debouncedQuery={debouncedQuery}
-        onQueryChange={setQuery}
-        onJump={scrollToSeq}
-        inputRef={searchRef}
-        className="absolute right-2 top-2 z-30"
-      />
+        {/*
+          Server-side, over the UNTRUNCATED payloads. The bar steps through
+          hits; it does not replace the transcript with a result list.
+        */}
+        <FindBar
+          sessionId={sessionId}
+          query={query}
+          debouncedQuery={debouncedQuery}
+          onQueryChange={setQuery}
+          onJump={(seq) => {
+            // A hit can sit outside the lens. Show the whole session, then land.
+            setLens("all");
+            scrollToSeq(seq);
+          }}
+          inputRef={searchRef}
+          className="absolute right-2 top-2 z-30"
+        />
 
-      {error ? (
-        <div className="flex flex-col items-center gap-3 py-12 text-center text-sm text-destructive">
-          <p>{error.message}</p>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={retryEvents}
-            data-testid="transcripts-events-error-retry"
+        {error ? (
+          <div className="flex flex-col items-center gap-3 py-12 text-center text-sm text-destructive">
+            <p>{error.message}</p>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={retryEvents}
+              data-testid="transcripts-events-error-retry"
+            >
+              Retry
+            </Button>
+          </div>
+        ) : isLoading && events.length === 0 ? (
+          <div className="py-12 text-center text-sm text-muted-foreground">
+            Loading events…
+          </div>
+        ) : events.length === 0 ? (
+          <div className="py-12 text-center text-sm text-muted-foreground">
+            No events recorded yet.
+          </div>
+        ) : lens !== "all" && rows.length === 0 ? (
+          <p
+            className="px-1 py-12 text-center text-sm text-muted-foreground"
+            data-testid="transcripts-reading-lens-empty"
           >
-            Retry
-          </Button>
-        </div>
-      ) : isLoading && events.length === 0 ? (
-        <div className="py-12 text-center text-sm text-muted-foreground">
-          Loading events…
-        </div>
-      ) : events.length === 0 ? (
-        <div className="py-12 text-center text-sm text-muted-foreground">
-          No events recorded yet.
-        </div>
-      ) : (
-        <>
-          {humanTurns.length >= 2 ? (
-            <TurnRail
-              turns={humanTurns}
-              visibleSeq={visibleSeq}
-              onSelect={scrollToSeq}
-              onWheel={onRailWheel}
+            {emptyLensCopy(lens, lensCounts)}
+          </p>
+        ) : (
+          <>
+            {(lens === "all" || lens === "human") && humanTurns.length >= 2 ? (
+              <TurnRail
+                turns={humanTurns}
+                visibleSeq={visibleSeq}
+                onSelect={scrollToSeq}
+                onWheel={onRailWheel}
+              />
+            ) : null}
+            <ConversationList
+              rows={rows}
+              renderRow={renderRow}
+              scrollToIndex={targetIndex ?? null}
+              scrollNonce={jump?.nonce ?? 0}
+              onReachEnd={handleReachEnd}
+              // The window is what identifies the current row list: `reset()`
+              // and `jumpTo()` are the only two things that REPLACE it rather
+              // than appending, and both move this.
+              pagingToken={windowAnchor}
+              viewportHeight={viewportHeight}
+              scrollerRef={listRef}
+              onVisibleSeq={onVisibleSeq}
+              className={
+                (lens === "all" || lens === "human") && humanTurns.length >= 2
+                  ? "pt-14 pl-8"
+                  : "pt-14"
+              }
+              data-testid="transcripts-conversation-list"
             />
-          ) : null}
-          <ConversationList
-            rows={rows}
-            renderRow={renderRow}
-            scrollToIndex={targetIndex ?? null}
-            scrollNonce={jump?.nonce ?? 0}
-            onReachEnd={handleReachEnd}
-            // The window is what identifies the current row list: `reset()`
-            // and `jumpTo()` are the only two things that REPLACE it rather
-            // than appending, and both move this.
-            pagingToken={windowAnchor}
-            viewportHeight={viewportHeight}
-            scrollerRef={listRef}
-            onVisibleSeq={onVisibleSeq}
-            className={humanTurns.length >= 2 ? "pt-14 pl-8" : "pt-14"}
-            data-testid="transcripts-conversation-list"
-          />
-          {nextAfterSeq !== null && (pagingStalled || !scrollPagingSupported) ? (
-            <div className="flex shrink-0 justify-center pt-1">
-              <Button
-                variant="outline"
-                onClick={handleReachEnd}
-                // `loadMore` early-returns while a page is in flight, so an
-                // enabled button there would be a control that does nothing.
-                disabled={isLoading}
-                data-testid="transcripts-conversation-load-more-fallback"
-              >
-                Load more
-              </Button>
-            </div>
-          ) : null}
+            {nextAfterSeq !== null && (pagingStalled || !scrollPagingSupported) ? (
+              <div className="flex shrink-0 justify-center pt-1">
+                <Button
+                  variant="outline"
+                  onClick={handleReachEnd}
+                  // `loadMore` early-returns while a page is in flight, so an
+                  // enabled button there would be a control that does nothing.
+                  disabled={isLoading}
+                  data-testid="transcripts-conversation-load-more-fallback"
+                >
+                  Load more
+                </Button>
+              </div>
+            ) : null}
           </>
         )}
       </div>

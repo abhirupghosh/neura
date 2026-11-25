@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncpg
 import pytest
 
+import neura.telemetry.session_prompt as session_prompt
 import neura.telemetry.session_text as session_text
 import neura.telemetry.session_text_derivation as std
 from neura.telemetry.rule_fingerprint import fingerprint
@@ -128,13 +129,17 @@ def test_past_deadline(deadline: float | None, past: bool) -> None:
 def test_session_context_rule_is_pinned_to_the_extraction_version() -> None:
     """Changed who a session's prompts are attributed to? Bump EXTRACTION_VERSION, then re-pin.
 
-    ``TextSession.context`` (and the UUID shape that tells a Claude main
-    session from a subagent) decides human vs parent-agent attribution. It
-    lives outside :mod:`~neura.telemetry.session_text`, so
+    ``TextSession.context`` delegates to :func:`session_prompt.session_prompt_context`.
+    That rule (and the UUID shape that tells a Claude main session from a
+    subagent) decides human vs parent-agent attribution. It lives outside
+    :mod:`~neura.telemetry.session_text`, so
     :func:`~neura.telemetry.session_text.extraction_fingerprint` does not see
     it; stored sessions are only re-projected when the rule version moves.
     """
-    assert (EXTRACTION_VERSION, fingerprint(std.TextSession, std._UUID_RE)) == (
+    assert (
+        EXTRACTION_VERSION,
+        fingerprint(std.TextSession, session_prompt.session_prompt_context),
+    ) == (
         "7",
-        "555af216ddf105d4",
+        "3b105394897e9dc2",
     )

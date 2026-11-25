@@ -641,7 +641,58 @@ def is_task_notification(payload: dict[str, Any], text: str | None = None) -> bo
     return bool(_TASK_NOTIFICATION_RE.match(body))
 
 
-def classify_speaker(payload: dict[str, Any], *, kind: SessionKind | None = None) -> Speaker:
+_CHILD_KINDS = frozenset({"spawned_subagent", "workflow_agent", "workflow_run"})
+_SYSTEM_REMINDER_RE = re.compile(r"<system-reminder\b[^>]*>.*?</system-reminder>", re.S | re.I)
+_ANOTHER_SESSION_PREFIX = "another claude session sent a message"
+# Briefs that are not a person's, on any session. "You are …" is not in
+# this list: a person opens with "you are wrong" often enough that only a
+# child session may treat that shape as a spawn.
+_BRIEF_PREFIXES = (
+    "your task is",
+    "<subagent",
+    "the following is the codex agent history",
+)
+
+
+def _origin_kind(payload: dict[str, Any], inner: dict[str, Any]) -> str | None:
+    for source in (payload, inner):
+        origin = source.get("origin")
+        if isinstance(origin, dict):
+            kind = origin.get("kind")
+            if isinstance(kind, str) and kind.strip():
+                return kind.strip().lower()
+    return None
+
+
+def _flag_true(value: Any) -> bool:
+    return value is True or (isinstance(value, str) and value.strip().lower() == "true")
+
+
+def _line_from_subagent(payload: dict[str, Any], inner: dict[str, Any]) -> bool:
+    """A parent-transcript echo of a subagent, not the parent's own prompt."""
+    if _flag_true(payload.get("isSidechain")) or _flag_true(inner.get("isSidechain")):
+        return True
+    return bool(payload.get("agentId") or inner.get("agentId"))
+
+
+def _starts_injected(text: str) -> bool:
+    return text.startswith(INJECT_PREFIXES) or text.startswith(("/clear", "/compact", "/help"))
+
+
+def classify_speaker(
+    payload: dict[str, Any],
+    *,
+    kind: SessionKind | None = None,
+    agent_driven: bool = False,
+) -> Speaker:
+    """Who produced a user-role line.
+
+    A person is ``userType`` ``external`` / ``human`` on a session a person
+    is steering, or ``origin.kind == "human"`` anywhere. The opening line of
+    a subagent, workflow, or sidechain is the spawning agent's brief. Claude
+    stamps that line ``userType: "external"`` too, so the type alone is not
+    enough, and the brief rarely starts with "You are".
+    """
     inner = inner_payload(payload)
     if payload.get("synthetic_reason") or inner.get("synthetic_reason"):
         return "injected"
@@ -662,13 +713,29 @@ def classify_speaker(payload: dict[str, Any], *, kind: SessionKind | None = None
         return "system"
     if "<teammate-message" in text or payload.get("userType") == "teammate":
         return "teammate"
+    if _origin_kind(payload, inner) == "peer" or text.lower().startswith("<agent-message"):
+        return "parent_agent"
     if "<codex_delegation>" in text or "<source_thread_id>" in text:
         return "parent_agent"
-    if kind == "spawned_subagent" and (
-        text.lower().startswith("you are ") or "parent is orchestrator" in text.lower()
-    ):
+    # Claude prepends a reminder to real prompts. A reminder-only line stays
+    # injected. A reminder wrapped around a subagent's task is the brief.
+    visible = _SYSTEM_REMINDER_RE.sub("", text).strip()
+    raw_injected = _starts_injected(text)
+    visible_injected = bool(visible) and _starts_injected(visible)
+    if raw_injected and (not visible or visible_injected):
+        return "injected"
+    body = visible or text
+    lowered = body.lower()
+    if lowered.startswith(_ANOTHER_SESSION_PREFIX) or lowered.startswith(_BRIEF_PREFIXES):
         return "parent_agent"
-    if text.startswith(INJECT_PREFIXES) or text.startswith(("/clear", "/compact", "/help")):
+    child = (
+        agent_driven
+        or kind in _CHILD_KINDS
+        or _line_from_subagent(payload, inner)
+    )
+    if child and _origin_kind(payload, inner) != "human":
+        return "parent_agent"
+    if raw_injected:
         return "injected"
     # Empty userType (Grok / Cursor / Codex, and some Claude lines) is
     # unknown — never default to human. Claude humans arrive as
@@ -878,6 +945,7 @@ def session_identity_from_payloads(
     payload says (:func:`session_kind_from_payload`), ranked by
     :func:`stronger_kind` — so the id can only raise it.
     """
+    first_user_payload: dict[str, Any] | None = None
     ident: dict[str, Any] = {
         "family_id": None,
         "parent_external_id": None,
@@ -941,6 +1009,8 @@ def session_identity_from_payloads(
             if speaker in {"human", "parent_agent", "unknown"}:
                 subject = subject_preview_from_text(text)
                 if subject:
+                    if first_user_payload is None:
+                        first_user_payload = payload
                     if speaker != "unknown":
                         ident["first_speaker"] = speaker
                     ident["first_prompt_preview"] = subject
@@ -966,6 +1036,28 @@ def session_identity_from_payloads(
         ident["kind"] = "human_root" if not ident["parent_external_id"] else "spawned_subagent"
     if ident["family_id"] is None:
         ident["family_id"] = atomic_id
+    # Kind and parent are often on a later line than the opening prompt.
+    # Classifying that prompt in the loop above uses whatever was known
+    # then, so a subagent's task lands as ``human`` when it arrives first.
+    if first_user_payload is not None:
+        from neura.telemetry.session_prompt import session_prompt_context
+
+        driven = session_prompt_context(
+            tool=tool or "",
+            kind=ident["kind"],
+            external_session_id=atomic_id,
+            parent_external_id=ident.get("parent_external_id"),
+            originator=ident.get("originator"),
+        ).agent_driven
+        final = classify_speaker(
+            first_user_payload, kind=ident["kind"], agent_driven=driven
+        )
+        if final == "human":
+            ident["first_speaker"] = "human"
+        elif final == "parent_agent":
+            ident["first_speaker"] = "parent_agent"
+        elif ident["first_speaker"] == "human":
+            ident["first_speaker"] = None
     return ident
 
 

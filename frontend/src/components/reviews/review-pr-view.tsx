@@ -12,7 +12,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useParams, usePathname, useRouter, useSearchParams } from "next/navigation";
-import { ArrowLeft, ExternalLink, GitBranch, PanelsTopLeft } from "lucide-react";
+import { ArrowLeft, ExternalLink, GitBranch } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -276,8 +276,8 @@ function PrBody({
     <>
       <header className="flex flex-wrap items-start justify-between gap-3" data-testid="review-pr-header">
         <div className="min-w-0 space-y-1">
-          <h1 className="text-h5">
-            <span className="text-muted-foreground">#{prNumber}</span>{" "}
+          <h1 className="text-h5 [text-wrap:balance]">
+            <span className="text-muted-foreground tabular-nums">#{prNumber}</span>{" "}
             {meta?.title || `${owner}/${repo}`}
           </h1>
           <p className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-xs text-muted-foreground">
@@ -302,8 +302,8 @@ function PrBody({
             {meta?.additions != null ? (
               <>
                 <span aria-hidden>·</span>
-                <span className="text-surface-success-foreground">+{meta.additions}</span>
-                <span className="text-surface-error-foreground">-{meta.deletions ?? 0}</span>
+                <span className="text-surface-success-foreground tabular-nums">+{meta.additions}</span>
+                <span className="text-surface-error-foreground tabular-nums">-{meta.deletions ?? 0}</span>
               </>
             ) : null}
             {meta?.updated_at ? (
@@ -318,12 +318,6 @@ function PrBody({
           </p>
         </div>
         <div className="flex shrink-0 flex-wrap items-center gap-2">
-          <Button asChild nativeButton={false} variant="ghost" size="sm">
-            <Link href={`/pr/r/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${prNumber}`}>
-              <PanelsTopLeft aria-hidden />
-              Companion
-            </Link>
-          </Button>
           {meta?.url ? (
             <Button asChild nativeButton={false} variant="outline" size="sm">
               <a href={meta.url} target="_blank" rel="noopener noreferrer">
