@@ -232,27 +232,29 @@ function FilterGroup<T extends string | null>({
   onChange: (next: T) => void;
 }) {
   return (
-    <div className="flex items-center gap-1" role="group" aria-label={label}>
-      <span className="mr-1 text-caption text-muted-foreground">{label}</span>
-      {options.map((option) => {
-        const active = option.value === value;
-        return (
-          <button
-            key={option.label}
-            type="button"
-            aria-pressed={active}
-            onClick={() => onChange(option.value)}
-            className={cn(
-              "rounded-full border px-2.5 py-1 text-xs transition-colors",
-              active
-                ? "border-transparent bg-primary text-primary-foreground"
-                : "border-border text-muted-foreground hover:bg-muted hover:text-foreground",
-            )}
-          >
-            {option.label}
-          </button>
-        );
-      })}
+    <div className="flex items-center gap-2" role="group" aria-label={label}>
+      <span className="text-caption text-muted-foreground">{label}</span>
+      <div className="flex h-8 items-center rounded-md border p-0.5">
+        {options.map((option) => {
+          const active = option.value === value;
+          return (
+            <button
+              key={option.label}
+              type="button"
+              aria-pressed={active}
+              onClick={() => onChange(option.value)}
+              className={cn(
+                "h-full rounded px-2 text-xs font-medium whitespace-nowrap",
+                active
+                  ? "bg-primary text-primary-foreground"
+                  : "text-muted-foreground hover:bg-accent hover:text-accent-foreground",
+              )}
+            >
+              {option.label}
+            </button>
+          );
+        })}
+      </div>
     </div>
   );
 }
