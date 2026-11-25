@@ -400,7 +400,7 @@ function StateToggle({ value, onChange }: { value: InboxState; onChange: (s: Inb
           className={cn(
             "inline-flex items-center gap-1.5 px-3 text-sm hover:bg-bg-hover focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none",
             i > 0 && "border-l",
-            value === v ? "bg-bg-selected font-medium" : "text-muted-foreground"
+            value === v ? "bg-primary font-medium text-primary-foreground" : "text-muted-foreground"
           )}
         >
           <Icon className="size-3.5" aria-hidden />

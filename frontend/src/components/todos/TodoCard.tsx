@@ -16,7 +16,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 
 const STATUS_VARIANT: Record<string, "default" | "secondary" | "outline"> = {
-  active: "default",
+  active: "outline",
   snoozed: "secondary",
   suggested: "outline",
   done: "secondary",

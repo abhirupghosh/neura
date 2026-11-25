@@ -632,7 +632,7 @@ export function ArtifactLibrary({
             key={entry.value}
             type="button"
             className={cn(
-              "border-b-2 px-4 py-2 text-sm font-medium transition-colors",
+              "inline-flex h-10 items-center border-b-2 px-4 text-sm font-medium transition-colors",
               kind === entry.value
                 ? "border-primary text-foreground"
                 : "border-transparent text-muted-foreground hover:text-foreground"

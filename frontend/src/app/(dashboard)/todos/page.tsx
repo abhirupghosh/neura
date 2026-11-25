@@ -141,7 +141,7 @@ export default function TodosPage() {
   }
 
   return (
-    <div className="mx-auto w-full max-w-3xl space-y-6">
+    <div className="mx-auto w-full max-w-6xl space-y-6">
       <PageHeader
         title="Todos"
         description="What you owe next. One list, newest activity first."

@@ -176,7 +176,7 @@ export default function TranscriptsPage() {
           value={query}
           onValueChange={setQuery}
           data-testid="transcripts-message-search"
-          className="w-full max-w-xl"
+          className="min-w-0 flex-1"
           type="search"
           onKeyDown={(event) => {
             if (event.key === "Escape") {
