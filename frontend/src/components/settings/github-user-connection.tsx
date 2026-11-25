@@ -186,10 +186,10 @@ export function GitHubUserConnectionPanel() {
   const login = data?.github_login;
 
   return (
-    <section className="space-y-4" data-testid="github-user-connection">
-      <h2 className="text-lg font-semibold">Act on GitHub as yourself</h2>
-      <div className="rounded-lg border p-6 space-y-4">
-        <p className="text-sm text-muted-foreground">
+    <section className="space-y-3" data-testid="github-user-connection">
+      <h2 className="font-heading text-h5 text-foreground">Act on GitHub as yourself</h2>
+      <div className="space-y-4 rounded-lg border border-border bg-bg-surface p-5">
+        <p className="text-body-sm text-muted-foreground">
           Lets PR screens comment, reply, resolve threads, approve, request changes and merge
           as you, so approvals count as your own reviews. Neura uses the Neura GitHub App on
           your behalf: it can only do what your GitHub account can do, on repositories where

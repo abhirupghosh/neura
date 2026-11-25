@@ -18,6 +18,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { GitPullRequest, GitPullRequestClosed } from "lucide-react";
 
+import { PageHeader } from "@/components/page-header";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
@@ -220,14 +221,10 @@ export function ReviewsInbox() {
 
   return (
     <div className="mx-auto flex min-h-full w-full max-w-[1280px] flex-col gap-4">
-      <header className="flex flex-wrap items-end justify-between gap-2">
-        <div>
-          <h1 className="text-h4">Reviews</h1>
-          <p className="text-sm text-muted-foreground">
-            Pull requests reviewed by neura-review, verdict first.
-          </p>
-        </div>
-      </header>
+      <PageHeader
+        title="Reviews"
+        description="Pull requests reviewed by neura-review, verdict first."
+      />
 
       <div className="flex flex-wrap items-start gap-2">
         <FilterBar

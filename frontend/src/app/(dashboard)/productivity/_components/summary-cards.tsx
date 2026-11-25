@@ -16,11 +16,11 @@ export function SummaryCards({ person, keys, catalogue }: Props) {
   return (
     <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
       {keys.map((key) => (
-        <div key={key} data-testid={`card-${key}`} className="min-w-0 rounded-2xl border bg-card p-4">
-          <div className="text-xs text-muted-foreground">
+        <div key={key} data-testid={`card-${key}`} className="min-w-0 rounded-lg border border-border bg-bg-surface p-4">
+          <div className="text-caption text-muted-foreground">
             <MetricInfo label={summaryLabel(key)} description={describe(key, catalogue)} wrap />
           </div>
-          <div className="mt-1 text-2xl font-semibold" style={{ fontVariantNumeric: "tabular-nums" }}>
+          <div className="feel-tabular mt-1 font-heading text-h3 text-foreground">
             {formatValue(person.metrics[key], summaryUnit(key))}
           </div>
         </div>

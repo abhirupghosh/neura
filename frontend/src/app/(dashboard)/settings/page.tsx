@@ -4,8 +4,10 @@ import { Suspense, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { GitHubConnectButton } from "@/components/github/connect-button";
+import { PageHeader } from "@/components/page-header";
 import { GitHubUserConnectionPanel } from "@/components/settings/github-user-connection";
 import { IdentityConnectPanel } from "@/components/settings/identity-connect";
+import { Button } from "@/components/ui/button";
 import {
   GitHubReposList,
   SlackChannelsList,
@@ -81,18 +83,18 @@ function GitHubConnectionPanel() {
   return (
     <>
       <GitHubAppToast key={githubKey} />
-      <section className="space-y-4">
-        <h2 className="text-lg font-semibold">GitHub Integration</h2>
-        <div className="rounded-lg border p-6 space-y-6">
+      <section className="space-y-3">
+        <h2 className="font-heading text-h5 text-foreground">GitHub Integration</h2>
+        <div className="space-y-6 rounded-lg border border-border bg-bg-surface p-5">
           <div>
-            <h3 className="text-sm font-medium mb-2">Your Connection</h3>
-            <p className="mb-3 text-sm text-muted-foreground">
+            <h3 className="mb-2 font-heading text-h6 text-foreground">Your Connection</h3>
+            <p className="mb-3 text-body-sm text-muted-foreground">
               Connect your GitHub account to access repository contents.
             </p>
             <GitHubConnectButton key={githubKey} />
           </div>
-          <div className="border-t pt-4">
-            <h3 className="text-sm font-medium mb-2">Available Repositories</h3>
+          <div className="border-t border-border pt-4">
+            <h3 className="mb-2 font-heading text-h6 text-foreground">Available Repositories</h3>
             <GitHubReposList />
           </div>
         </div>
@@ -103,19 +105,22 @@ function GitHubConnectionPanel() {
 
 export default function SettingsPage() {
   return (
-    <div className="space-y-8">
-      <h1 className="text-2xl font-bold">Settings</h1>
+    <div className="mx-auto flex w-full max-w-3xl flex-col gap-8">
+      <PageHeader
+        title="Settings"
+        description="Accounts, integrations, and the tokens agents use to call Neura."
+      />
 
       <IdentityConnectPanel />
 
       <GitHubUserConnectionPanel />
 
-      <section className="space-y-4">
-        <h2 className="text-lg font-semibold">Slack Integration</h2>
-        <div className="rounded-lg border p-6 space-y-6">
+      <section className="space-y-3">
+        <h2 className="font-heading text-h5 text-foreground">Slack Integration</h2>
+        <div className="space-y-4 rounded-lg border border-border bg-bg-surface p-5">
           <div>
-            <h3 className="text-sm font-medium mb-2">Available Channels</h3>
-            <p className="mb-3 text-sm text-muted-foreground">
+            <h3 className="mb-2 font-heading text-h6 text-foreground">Available Channels</h3>
+            <p className="mb-3 text-body-sm text-muted-foreground">
               Channels the Neura bot can post to in your workspace.
             </p>
             <SlackChannelsList />
@@ -127,21 +132,18 @@ export default function SettingsPage() {
         <GitHubConnectionPanel />
       </Suspense>
 
-      <section className="space-y-4">
-        <h2 className="text-lg font-semibold">API Access</h2>
-        <div className="rounded-lg border p-6 space-y-3">
-          <h3 className="text-sm font-medium">Personal API tokens</h3>
-          <p className="text-sm text-muted-foreground">
+      <section className="space-y-3">
+        <h2 className="font-heading text-h5 text-foreground">API Access</h2>
+        <div className="space-y-3 rounded-lg border border-border bg-bg-surface p-5">
+          <h3 className="font-heading text-h6 text-foreground">Personal API tokens</h3>
+          <p className="text-body-sm text-muted-foreground">
             Mint or revoke personal tokens used by the Neura REST API and
             hosted MCP servers (agent-workbench, docs, todo). You can keep
             several at once — one per laptop, agent, or CI job.
           </p>
-          <Link
-            href="/settings/api-keys"
-            className="inline-flex items-center text-sm underline underline-offset-2"
-          >
-            Manage API keys →
-          </Link>
+          <Button variant="outline" size="sm" render={<Link href="/settings/api-keys" />}>
+            Manage API keys
+          </Button>
         </div>
       </section>
 

@@ -8,6 +8,7 @@ import {
   InquiriesTableSkeleton,
 } from "@/components/inquiries/InquiriesTable";
 import { InquiryDetailPanel } from "@/components/inquiries/InquiryDetailPanel";
+import { PageHeader } from "@/components/page-header";
 import { Button } from "@/components/ui/button";
 import { DataLoadError } from "@/components/ui/data-load-error";
 import { EmptyState } from "@/components/ui/empty-state";
@@ -117,22 +118,17 @@ export default function InquiriesPage() {
 
   return (
     <div className="mx-auto flex w-full max-w-6xl flex-col gap-6">
-      <header className="flex flex-wrap items-end justify-between gap-3">
-        <div className="space-y-1">
-          <h1 className="font-serif text-2xl font-medium text-foreground">
-            Website inquiries
-          </h1>
-          <p className="text-sm text-muted-foreground">
-            Demo and contact requests from abhirupghosh.com, newest first — with the
-            visitor&rsquo;s PostHog session where we have one.
-          </p>
-        </div>
-        {total > 0 && (
-          <p className="feel-tabular text-sm text-muted-foreground">
-            {total} {total === 1 ? "inquiry" : "inquiries"}
-          </p>
-        )}
-      </header>
+      <PageHeader
+        title="Inquiries"
+        description="Demo and contact requests from abhirupghosh.com, newest first, with the visitor’s PostHog session when we have one."
+        actions={
+          total > 0 ? (
+            <p className="feel-tabular text-body-sm text-muted-foreground">
+              {total} {total === 1 ? "inquiry" : "inquiries"}
+            </p>
+          ) : null
+        }
+      />
 
       <div className="flex flex-wrap items-center gap-2">
         <FilterGroup

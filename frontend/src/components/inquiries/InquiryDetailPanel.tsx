@@ -55,7 +55,7 @@ export function InquiryDetailPanel({
         className="flex w-full flex-col gap-0 p-0 sm:max-w-md md:max-w-lg"
       >
         <SheetHeader className="border-b border-border p-5">
-          <SheetTitle className="font-serif text-xl">
+          <SheetTitle className="font-heading text-xl">
             {inquiry?.name ?? "Inquiry"}
           </SheetTitle>
           <SheetDescription>
@@ -182,7 +182,7 @@ function ContextSection({
   if (!hasAny) return null;
   return (
     <section className="space-y-3 border-t border-border pt-5">
-      <h3 className="font-serif text-base text-foreground">Where they came from</h3>
+      <h3 className="font-heading text-base text-foreground">Where they came from</h3>
       {detail.page_path && <Field label="Page" value={detail.page_path} />}
       {detail.referrer && <Field label="Referrer" value={detail.referrer} />}
       {utm.length > 0 && (
@@ -218,7 +218,7 @@ function SnapshotSection({
   if (!snapshot) {
     return (
       <section className="space-y-2 border-t border-border pt-5">
-        <h3 className="font-serif text-base text-foreground">Interaction set</h3>
+        <h3 className="font-heading text-base text-foreground">Interaction set</h3>
         <p className="text-sm text-muted-foreground">
           {detail.processing_status === "pending"
             ? "Not pulled yet — PostHog is queried about 30 minutes after a submission so recordings have time to land."
@@ -236,7 +236,7 @@ function SnapshotSection({
   return (
     <section className="space-y-4 border-t border-border pt-5">
       <div className="flex items-center justify-between gap-2">
-        <h3 className="font-serif text-base text-foreground">Interaction set</h3>
+        <h3 className="font-heading text-base text-foreground">Interaction set</h3>
         {snapshot.hasSessionRecording && (
           <StatusBadge tone="info">Replay available</StatusBadge>
         )}

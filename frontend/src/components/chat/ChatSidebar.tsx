@@ -1,6 +1,6 @@
 "use client";
 
-import { MessageSquare, MessageSquarePlus, PanelLeft } from "lucide-react";
+import { MessageSquarePlus, PanelLeft } from "lucide-react";
 import type { Conversation } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -45,13 +45,9 @@ export function ChatSidebar({
           aria-label="Chat conversations"
         >
           {conversations.length === 0 ? (
-            <div className="rounded-md border border-dashed bg-card px-3 py-6 text-center">
-              <MessageSquare className="mx-auto mb-2 size-4 text-muted-foreground" />
-              <p className="text-xs font-medium text-muted-foreground">No chats yet</p>
-              <p className="mt-1 text-[11px] leading-4 text-muted-foreground">
-                Start a message to create one.
-              </p>
-            </div>
+            <p className="px-2 py-6 text-center text-body-sm text-pretty text-muted-foreground">
+              No chats yet. Start a message to create one.
+            </p>
           ) : (
             conversations.map((conversation) => (
               <button

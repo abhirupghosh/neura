@@ -111,10 +111,10 @@ export function IdentityConnectPanel() {
   };
 
   return (
-    <section className="space-y-4">
-      <h2 className="text-lg font-semibold">Your accounts</h2>
-      <div className="rounded-lg border p-6 space-y-5">
-        <p className="text-sm text-muted-foreground">
+    <section className="space-y-3">
+      <h2 className="font-heading text-h5 text-foreground">Your accounts</h2>
+      <div className="space-y-5 rounded-lg border border-border bg-bg-surface p-5">
+        <p className="text-body-sm text-muted-foreground">
           Connect the Slack and GitHub accounts that belong to your
           @abhirupghosh.com email. One click opens the provider&apos;s own window.
           Neura stores the login, not the token.

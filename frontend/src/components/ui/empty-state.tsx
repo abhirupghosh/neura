@@ -7,7 +7,7 @@ import { cn } from "@/lib/utils";
  * The single empty-state language for the app (see frontend/DESIGN.md). The
  * audit found three competing styles — carded+iconic (Sessions), bare centered
  * text (Issues "No issues found"), and uncarded free-floating (Workspaces).
- * This replaces all of them: an editorial serif headline, a muted one-line
+ * This replaces all of them: a quiet Ronzino headline, a muted one-line
  * body, and an optional single action, in a dashed-border card.
  */
 export interface EmptyStateProps
@@ -34,9 +34,9 @@ export function EmptyState({
     <div
       data-slot="empty-state"
       className={cn(
-        "flex flex-col items-center justify-center gap-3 px-6 py-12 text-center",
+        "flex flex-col items-center justify-center gap-3 px-6 py-14 text-center",
         variant === "card" &&
-          "rounded-lg border border-dashed border-border bg-card/40",
+          "rounded-lg border border-dashed border-border bg-bg-surface",
         className,
       )}
       {...props}
@@ -47,7 +47,7 @@ export function EmptyState({
         </div>
       )}
       <div className="space-y-1">
-        <h3 className="font-serif text-lg font-medium text-foreground text-balance">
+        <h3 className="text-balance font-heading text-h5 text-foreground">
           {title}
         </h3>
         {description && (

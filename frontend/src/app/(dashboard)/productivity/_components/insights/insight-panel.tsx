@@ -242,7 +242,7 @@ function Headline({ data, compare, compact }: { data: InsightResponse; compare: 
     <div className="flex min-w-0 flex-col gap-1" data-testid="insight-headline">
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
         <span
-          className={cn("font-serif font-medium leading-none", compact ? "text-3xl" : "text-4xl")}
+          className={cn("font-heading leading-none", compact ? "text-h2" : "text-h1")}
           style={{ fontVariantNumeric: "tabular-nums" }}
         >
           {formatInsight(h.value, h.unit)}
@@ -351,16 +351,13 @@ function InsightChart({ data, lens, lm, compare, compact, selectedKey, onSelect 
 
 function NotEnoughData({ n, noun }: { n: number; noun: [string, string] }) {
   return (
-    <div
+    <p
       data-testid="insight-not-enough"
-      className="flex flex-col gap-1 rounded-xl border border-dashed px-4 py-6 text-center"
+      className="text-pretty text-body-sm text-muted-foreground"
     >
-      <p className="text-sm font-medium">Not enough data yet</p>
-      <p className="text-xs text-muted-foreground [text-wrap:pretty]">
-        Results appear once there are at least {MIN_N} {noun[1]} in this window
-        {n > 0 ? ` (${n} so far)` : ""}. Try a longer date range.
-      </p>
-    </div>
+      Results appear once there are at least {MIN_N} {noun[1]} in this window
+      {n > 0 ? ` (${n} so far)` : ""}. Try a longer date range.
+    </p>
   );
 }
 

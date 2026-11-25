@@ -11,6 +11,7 @@ import {
   Trash2,
   Upload,
 } from "lucide-react";
+import { PageHeader } from "@/components/page-header";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
@@ -540,15 +541,15 @@ export function ArtifactLibrary({
   const promptListEmpty = artifacts.length === 0;
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-col gap-1">
-        <h1 className="text-xl font-semibold text-foreground">Library</h1>
-        <p className="text-sm text-muted-foreground">
-          {scope === "project"
+    <div className="mx-auto w-full max-w-6xl space-y-6">
+      <PageHeader
+        title="Library"
+        description={
+          scope === "project"
             ? "Shared files and prompts available to project members."
-            : "Personal files and prompts available across your chats."}
-        </p>
-      </div>
+            : "Personal files and prompts available across your chats."
+        }
+      />
 
       <div className="flex gap-1 border-b">
         {KINDS.map((entry) => (

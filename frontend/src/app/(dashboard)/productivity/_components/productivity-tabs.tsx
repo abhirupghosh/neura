@@ -38,7 +38,7 @@ export function ProductivityTabs({ query }: Props) {
             href={query ? `${tab.href}?${query}` : tab.href}
             aria-current={active ? "page" : undefined}
             className={cn(
-              "relative inline-flex h-10 shrink-0 items-center justify-center rounded-t-md px-3 font-medium whitespace-nowrap",
+              "relative inline-flex h-10 shrink-0 items-center justify-center rounded-t-md px-3 text-body-sm whitespace-nowrap",
               "active:scale-[0.96] transition-[color,transform] duration-150",
               active ? "text-foreground" : "text-muted-foreground hover:text-foreground/80",
             )}

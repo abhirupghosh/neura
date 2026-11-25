@@ -24,6 +24,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 
+import { PageHeader } from "@/components/page-header";
 import { Button } from "@/components/ui/button";
 import { SearchField } from "@/components/ui/search-field";
 import {
@@ -148,22 +149,22 @@ export default function TranscriptsPage() {
   return (
     <div className="flex h-full flex-col gap-4">
       {/* Header */}
-      <div className="flex items-start justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-semibold">Sessions</h1>
-          <p className="text-sm text-muted-foreground">
-            {scope === "team"
-              ? "Coding sessions from everyone on the team — Claude Code, Codex, and Grok."
-              : "Your recent coding sessions from Claude Code, Codex, and Grok."}
-          </p>
-        </div>
-        <Link
-          href="/transcripts/all"
-          className="shrink-0 text-sm font-medium text-primary underline-offset-4 hover:underline"
-        >
-          Open as table
-        </Link>
-      </div>
+      <PageHeader
+        title="Sessions"
+        description={
+          scope === "team"
+            ? "Coding sessions from everyone on the team — Claude Code, Codex, and Grok."
+            : "Your recent coding sessions from Claude Code, Codex, and Grok."
+        }
+        actions={
+          <Link
+            href="/transcripts/all"
+            className="text-body-sm text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
+          >
+            Open as table
+          </Link>
+        }
+      />
 
       <div className="flex flex-wrap items-center gap-2" role="search">
         <ScopeToggle value={scope} onChange={changeScope} />
