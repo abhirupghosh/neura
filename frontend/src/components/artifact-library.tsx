@@ -633,14 +633,21 @@ export function ArtifactLibrary({
             key={entry.value}
             type="button"
             className={cn(
-              "inline-flex h-10 items-center border-b-2 px-4 text-sm font-medium transition-colors",
+              "relative inline-flex h-10 items-center px-4 text-sm font-medium transition-colors",
               kind === entry.value
-                ? "border-primary text-foreground"
-                : "border-transparent text-muted-foreground hover:text-foreground"
+                ? "text-foreground"
+                : "text-muted-foreground hover:text-foreground"
             )}
             onClick={() => setKind(entry.value)}
           >
             {entry.label}
+            <span
+              aria-hidden
+              className={cn(
+                "absolute -bottom-px left-4 right-4 h-0.5 rounded-full bg-foreground",
+                kind === entry.value ? "opacity-100" : "opacity-0",
+              )}
+            />
           </button>
         ))}
       </div>

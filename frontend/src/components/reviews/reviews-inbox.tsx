@@ -105,8 +105,15 @@ export function ReviewsInbox() {
     }
     return map;
   }, [sessions.data]);
-  // Hide the column when session storage cannot be read, so a miss is not "no session".
-  const showSessions = sessions.error == null && sessions.data?.available !== false;
+  // Hide the column when session storage cannot be read, and when no visible
+  // row has a thread. An empty column is a wide blank, not a status.
+  const showSessions =
+    sessions.error == null &&
+    sessions.data?.available !== false &&
+    items.some((item) => {
+      const group = sessionGroups.get(prSessionKey(item.repo, item.pr_number));
+      return (group?.session_count ?? 0) > 0 && (group?.sessions.length ?? 0) > 0;
+    });
   const keys = useMemo(() => items.map(rowKey), [items]);
   const verdicts = useMemo(
     () => new Map(items.map((i) => [rowKey(i), deriveVerdict(verdictInputFromInbox(i))])),
@@ -263,11 +270,11 @@ export function ReviewsInbox() {
         </div>
       ) : null}
 
-      <div className="overflow-x-auto rounded-lg border">
+      <div className="-mx-3 w-[calc(100%+1.5rem)] overflow-x-auto rounded-lg border">
         <table className="w-full min-w-[720px] border-collapse text-sm" data-testid="review-inbox-table">
           <thead>
             <tr className="border-b bg-muted/40 text-left font-mono text-[11px] tracking-wide text-muted-foreground uppercase">
-              <th className="w-10 py-2 pl-0 pr-3">
+              <th className="w-12 px-3 py-2">
                 <input
                   type="checkbox"
                   aria-label="Select all"
@@ -448,7 +455,7 @@ function InboxRow({
         selected && "bg-bg-selected/40"
       )}
     >
-      <td className="py-3 pl-0 pr-3 align-top">
+      <td className="px-3 py-3 align-top">
         <input
           type="checkbox"
           aria-label={`Select #${item.pr_number}`}
@@ -539,7 +546,7 @@ function SkeletonRows({
     <>
       {Array.from({ length: 6 }, (_, i) => (
         <tr key={i} className="border-b last:border-b-0">
-          <td className="py-3 pl-0 pr-3" />
+          <td className="px-3 py-3" />
           <td className="px-3 py-3">
             <Skeleton className="h-4 w-2/3" />
             <Skeleton className="mt-2 h-3 w-1/3" />
