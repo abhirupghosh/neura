@@ -170,4 +170,59 @@ describe("ReviewsInbox", () => {
     expect(container.textContent).toContain("2 sessions");
     expect(container.querySelector('a[href="/reviews/o/r/1#sessions"]')).not.toBeNull();
   });
+
+  it("names the person's session when a more recent row is an agent run", async () => {
+    const role = "<multi_agent_role>You are `/root`, the primary agent";
+    prSessions.data = {
+      available: true,
+      items: [
+        {
+          repo: "o/r",
+          pr_number: 1,
+          session_count: 2,
+          sessions: [
+            {
+              session_id: "agent-1",
+              user_id: "u",
+              owner_name: "Ada",
+              digest_title: null,
+              first_prompt_preview: role,
+              tool: "codex",
+              kind: "human_root",
+              parent_external_id: null,
+              orphan_reason: "automated",
+              started_at: null,
+              last_event_at: null,
+              source: "url",
+              confidence: "medium",
+              evidence: "tool_output",
+              linked_session_count: 1,
+            },
+            {
+              session_id: "sess-1",
+              user_id: "u",
+              owner_name: "Ada",
+              digest_title: "Refresh the connections UI",
+              first_prompt_preview: "clean up nav",
+              tool: "claude",
+              kind: "human_root",
+              parent_external_id: null,
+              orphan_reason: null,
+              started_at: null,
+              last_event_at: null,
+              source: "url",
+              confidence: "high",
+              evidence: "gh_pr_create",
+              linked_session_count: 1,
+            },
+          ],
+        },
+      ],
+    };
+    await act(async () => root.render(<ReviewsInbox />));
+    const link = container.querySelector('[data-testid="review-session-link"]') as HTMLAnchorElement;
+    expect(link.getAttribute("href")).toBe("/transcripts/sess-1");
+    expect(link.textContent).toBe("Refresh the connections UI");
+    expect(container.textContent).not.toContain("multi_agent_role");
+  });
 });

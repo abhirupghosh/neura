@@ -115,6 +115,17 @@ session start, which then fed a 56-year duration (BUG-031). The rule:
 
 <!-- New entries go below this line. Keep newest at the top. -->
 
+### BUG-045: A wide review diagram is clipped at the card edge
+- **Date**: 2026-11-26
+- **Commit**: 151cb531 (`feat/pr-session-collapse`)
+- **File(s)**: `frontend/src/components/reviews/narrative-panels.tsx`
+- **Root cause**: `layoutDiagram` paints nodes at a fixed pixel width (a four-column diagram is 1184px). The panel wrapped that canvas in `overflow-x-auto`. On the review page the column is about 720px, and an overlay scrollbar does not show, so the last node is cut off flush with the card. The page itself does not scroll sideways because the clip is inside the card.
+- **Fix**: The canvas is absolutely positioned inside a container-query frame and scaled with `min(1, 100cqw / var(--diagram-w))`. A spacer reserves the scaled height. A diagram narrower than the column stays at scale 1. Layout coordinates are unchanged.
+- **Lesson**: A fixed-pixel drawing inside `overflow-x-auto` still looks clipped when the scrollbar is an overlay. Scale it to the column, keep the wide box out of flow (`overflow: hidden` on the frame) so an ancestor with `overflow-y: auto` does not grow the page, and never scale above 1.
+- **Triggered by**: Abhirup, on https://neura.abhirupghosh.com/reviews/abhirupghosh/platform/3410 (the "Field changes trigger" node read "Field cha").
+- **Tags**: reviews, diagram, layout, overflow, css
+- **Issue**: No linked issue
+
 ### BUG-043: Every backfill run and watcher restart re-sent begin for every native session on disk, paced to about 2/s by the begin sub-limit
 - **Date**: 2026-10-12
 - **Commit**: see `feat/native-session-upload-ledger`

@@ -518,6 +518,11 @@ describe("PR narrative", () => {
     expect(q("review-diagram-edge-launcher-bundle")).not.toBeNull();
     const labels = [...container.querySelectorAll('[data-testid="review-diagram-edge-label"]')].map((e) => e.textContent);
     expect(labels).toEqual(["borrowed objects", "wire payload"]);
+    const frame = q("review-diagram-frame") as HTMLElement;
+    expect(frame.style.containerType).toBe("inline-size");
+    expect(q("review-diagram-canvas")?.getAttribute("style")).toContain(
+      "scale(min(1, 100cqw / var(--diagram-w)))",
+    );
   });
 
   it.each([

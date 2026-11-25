@@ -317,7 +317,7 @@ export function looksLikeSystemPrompt(text: string | null | undefined): boolean 
   if (!text) return false;
   const trimmed = text.trim();
   if (!trimmed) return false;
-  if (trimmed.startsWith("<") && trimmed.includes("_mode>")) return true;
+  if (/^<\w+_(?:mode|role)>/i.test(trimmed)) return true;
   return /^(you are\b|you'?re\b|<\|)/i.test(trimmed);
 }
 
