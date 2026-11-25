@@ -769,7 +769,8 @@ describe("flattenConversation", () => {
     const shown = flattenConversation(model, { showPlumbing: true });
 
     expect(hidden.rows.map((r) => r.kind)).toEqual(["prompt", "block"]);
-    expect(shown.rows.map((r) => r.kind)).toEqual(["prompt", "block", "block", "block"]);
+    // Plumbing comes back inside the tool wall, not as its own rows.
+    expect(shown.rows.map((r) => r.kind)).toEqual(["prompt", "block", "wall"]);
     // Turn count is a property of the model, not of the filter.
     expect(new Set(hidden.rows.map((r) => r.turnIndex))).toEqual(
       new Set(shown.rows.map((r) => r.turnIndex)),
@@ -830,16 +831,18 @@ describe("flattenConversation", () => {
     ]);
 
     const { rows, rowIndexBySeq } = flattenConversation(model, { showPlumbing: true });
-    const markerRows = rows.filter((row) => row.kind === "block");
-    expect(markerRows).toHaveLength(1);
-    const [row] = markerRows;
-    expect(row.mergedCount).toBe(2);
-    expect(row.block).toMatchObject({ kind: "marker", variant: "system", mergedCount: 2 });
-    expect(row.rowId).toBe(`row-${model.turns[0].blocks[0].id}`);
+    const wall = rows.find((row) => row.kind === "wall");
+    expect(wall?.kind).toBe("wall");
+    if (wall?.kind !== "wall") throw new Error("unreachable");
+    expect(wall.wall.entries).toHaveLength(1);
+    const entry = wall.wall.entries[0];
+    expect(entry.mergedCount).toBe(2);
+    expect(entry.block).toMatchObject({ kind: "marker", variant: "system", mergedCount: 2 });
+    expect(wall.rowId).toBe(`row-wall-${model.turns[0].blocks[0].id}`);
     // Both details survive behind the one disclosure.
-    expect(row.block.kind === "marker" && row.block.detail).toBe("first note\n\nsecond note");
-    // A deep link to the swallowed seq still lands on the group's row.
-    const index = rows.indexOf(row);
+    expect(entry.block.kind === "marker" && entry.block.detail).toBe("first note\n\nsecond note");
+    // A deep link to the swallowed seq still lands on the wall.
+    const index = rows.indexOf(wall);
     expect(rowIndexBySeq.get(2)).toBe(index);
     expect(rowIndexBySeq.get(3)).toBe(index);
   });
@@ -853,17 +856,167 @@ describe("flattenConversation", () => {
     ]);
 
     const { rows } = flattenConversation(model, { showPlumbing: true });
-    const blocks = rows.filter((row) => row.kind === "block");
-    expect(blocks).toHaveLength(2);
-    expect(blocks.every((row) => row.mergedCount === undefined)).toBe(true);
+    const wall = rows.find((row) => row.kind === "wall");
+    expect(wall?.kind).toBe("wall");
+    if (wall?.kind !== "wall") throw new Error("unreachable");
+    // Different variants do not merge, but they do share the tool wall.
+    expect(wall.wall.entries).toHaveLength(2);
+    expect(wall.wall.entries.every((entry) => entry.mergedCount === undefined)).toBe(true);
   });
 
   it("flags the first and last visible block of a turn", () => {
-    const model = fixture();
-    const { rows } = flattenConversation(model, { showPlumbing: true });
+    nextSeq = 1;
+    const model = build([
+      prompt("go"),
+      ev("assistant_message", { _summary: true, blocks: [{ type: "text", text: "before" }] }),
+      ev("assistant_message", {
+        _summary: true,
+        blocks: [{ type: "tool_use", id: "t1", name: "Bash", input_summary: "ls" }],
+      }),
+      ev("assistant_message", { _summary: true, blocks: [{ type: "text", text: "after" }] }),
+    ]);
+    const { rows } = flattenConversation(model, { showPlumbing: false });
     const blocks = rows.filter((r) => r.kind === "block");
+    expect(rows.map((row) => row.kind)).toEqual(["prompt", "block", "wall", "block"]);
     expect(blocks[0]).toMatchObject({ isFirstBlock: true, isLastBlock: false });
     expect(blocks[blocks.length - 1]).toMatchObject({ isFirstBlock: false, isLastBlock: true });
+  });
+});
+
+describe("foldToolWall", () => {
+  function tool(id: string, name = "Bash") {
+    return ev("assistant_message", {
+      _summary: true,
+      blocks: [{ type: "tool_use", id, name, input_summary: "ls" }],
+    });
+  }
+
+  function result(id: string, durationMs?: number) {
+    return ev("user_message", {
+      _summary: true,
+      ...(durationMs === undefined ? {} : { duration_ms: durationMs }),
+      blocks: [{ type: "tool_result", tool_use_id: id, text: "ok" }],
+    });
+  }
+
+  it("collapses a run of tool calls into one row and keeps every seq", () => {
+    nextSeq = 1;
+    const events = [prompt("go")];
+    for (let index = 0; index < 12; index += 1) {
+      events.push(tool(`t${index}`, "Read"));
+      events.push(result(`t${index}`, index === 0 ? 4200 : undefined));
+    }
+    const model = build(events);
+    const { rows, rowIndexBySeq } = flattenConversation(model, { showPlumbing: false });
+    const wall = rows.find((row) => row.kind === "wall");
+    expect(rows.map((row) => row.kind)).toEqual(["prompt", "wall"]);
+    expect(wall?.kind === "wall" && wall.wall.label).toBe("12 tool calls · 4.2s");
+    expect(wall?.kind === "wall" && wall.wall.toolCount).toBe(12);
+    // The call and its result both land on the wall, including the last one.
+    expect(rowIndexBySeq.get(2)).toBe(1);
+    expect(rowIndexBySeq.get(3)).toBe(1);
+    expect(rowIndexBySeq.get(24)).toBe(1);
+    expect(rowIndexBySeq.get(25)).toBe(1);
+  });
+
+  it("keeps prompts, prose, compaction, and task notifications outside the wall", () => {
+    nextSeq = 1;
+    const model = build([
+      prompt("go"),
+      ev("assistant_message", {
+        _summary: true,
+        blocks: [
+          { type: "thinking", text: "hmm", duration_ms: 1000 },
+          { type: "text", text: "Reading it." },
+        ],
+      }),
+      tool("t1"),
+      ev("system", { type: "compact_boundary" }),
+      prompt(
+        [
+          "<task-notification>",
+          "<task-id>abc</task-id>",
+          "<status>completed</status>",
+          "<summary>done</summary>",
+          "</task-notification>",
+        ].join(""),
+        "task_notification",
+      ),
+      ev("attachment", { name: "shot.png" }),
+    ]);
+    const { rows } = flattenConversation(model, { showPlumbing: false });
+    expect(rows.map((row) => (row.kind === "block" ? row.block.kind : row.kind))).toEqual([
+      "prompt",
+      "wall",
+      "text",
+      "wall",
+      "marker",
+      "marker",
+      "wall",
+    ]);
+    const walls = rows.filter((row) => row.kind === "wall");
+    expect(walls.map((row) => (row.kind === "wall" ? row.wall.label : ""))).toEqual([
+      "1 thought",
+      "1 tool call",
+      "1 attachment",
+    ]);
+    const markers = rows.filter((row) => row.kind === "block" && row.block.kind === "marker");
+    expect(
+      markers.map((row) => (row.kind === "block" && row.block.kind === "marker" ? row.block.variant : "")),
+    ).toEqual(["compaction", "task_notification"]);
+  });
+
+  it("hides plumbing until asked, then folds it into the wall", () => {
+    nextSeq = 1;
+    const model = build([
+      prompt("go"),
+      tool("t1"),
+      result("t1", 1500),
+      ev("token_usage", { input_tokens: 10, duration_ms: 0 }),
+      ev("session_meta", { model: "opus" }),
+    ]);
+    const hidden = flattenConversation(model, { showPlumbing: false });
+    const shown = flattenConversation(model, { showPlumbing: true });
+    const hiddenWall = hidden.rows.find((row) => row.kind === "wall");
+    const shownWall = shown.rows.find((row) => row.kind === "wall");
+    expect(hiddenWall?.kind === "wall" && hiddenWall.wall.label).toBe("1 tool call · 1.5s");
+    expect(hidden.rows.some((row) => row.kind === "block" && row.block.kind === "marker")).toBe(
+      false,
+    );
+    expect(shown.rows.map((row) => row.kind)).toEqual(["prompt", "wall"]);
+    expect(shownWall?.kind === "wall" && shownWall.wall.plumbingCount).toBe(2);
+    expect(shownWall?.kind === "wall" && shownWall.wall.label).toBe(
+      "1 tool call, 2 events · 1.5s",
+    );
+    // A plumbing seq resolves to the wall only once it is on screen.
+    expect(hidden.rowIndexBySeq.get(4)).toBe(0);
+    expect(shown.rowIndexBySeq.get(4)).toBe(1);
+  });
+
+  it("labels a plumbing-only run as events, and hides it until asked", () => {
+    nextSeq = 1;
+    const model = build([
+      prompt("go"),
+      ev("session_meta", {}),
+      ev("token_usage", { input_tokens: 1 }),
+    ]);
+    const hidden = flattenConversation(model, { showPlumbing: false });
+    const shown = flattenConversation(model, { showPlumbing: true });
+    const wall = shown.rows.find((row) => row.kind === "wall");
+    expect(hidden.rows.map((row) => row.kind)).toEqual(["prompt"]);
+    expect(shown.rows.map((row) => row.kind)).toEqual(["prompt", "wall"]);
+    expect(wall?.kind === "wall" && wall.wall.label).toBe("2 events");
+    expect(wall?.kind === "wall" && wall.wall.plumbingCount).toBe(2);
+  });
+
+  it("does not change who counts as a speaker", () => {
+    nextSeq = 1;
+    const model = build([
+      prompt("from the orchestrator", "parent_agent"),
+      tool("t1"),
+    ]);
+    expect(model.turns[0].prompt?.speaker).toBe("parent_agent");
+    expect(model.counts.turns).toBe(1);
   });
 });
 

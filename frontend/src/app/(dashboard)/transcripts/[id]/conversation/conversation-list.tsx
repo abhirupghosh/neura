@@ -30,6 +30,7 @@ import {
   useRef,
   type KeyboardEventHandler,
   type ReactNode,
+  type Ref,
 } from "react";
 import {
   useVirtualizer,
@@ -68,8 +69,17 @@ export function estimateConversationRowSize(rows: ConversationRow[]) {
     const row = rows[index];
     if (!row) return ROW_ESTIMATE.marker;
     if (row.kind === "prompt") return ROW_ESTIMATE.prompt;
+    if (row.kind === "wall") return ROW_ESTIMATE.tool;
     return ROW_ESTIMATE[row.block.kind] ?? ROW_ESTIMATE.marker;
   };
+}
+
+/** The seq a row stands for, for "which turn is in view". */
+export function conversationRowSeq(row: ConversationRow | undefined): number | null {
+  if (!row) return null;
+  if (row.kind === "prompt") return row.turn.prompt?.seq ?? row.turn.startSeq;
+  if (row.kind === "wall") return row.wall.entries[0]?.members[0]?.seq ?? null;
+  return row.block.seq;
 }
 
 /**
@@ -109,6 +119,13 @@ export interface ConversationListProps {
   pagingToken?: string | number | null;
   /** Pin the viewport height instead of measuring it (tests, SSR). */
   viewportHeight?: number;
+  /** The list's scrollport, so a rail wheel can move it. */
+  scrollerRef?: Ref<HTMLDivElement | null>;
+  /**
+   * Seq of the first row that intersects the scrollport. A turn stays
+   * current until the next turn's seq reaches this.
+   */
+  onVisibleSeq?: (seq: number | null) => void;
   className?: string;
   onKeyDown?: KeyboardEventHandler<HTMLDivElement>;
   "data-testid"?: string;
@@ -124,6 +141,8 @@ export function ConversationList({
   endThreshold = END_THRESHOLD,
   pagingToken = null,
   viewportHeight,
+  scrollerRef,
+  onVisibleSeq,
   className,
   onKeyDown,
   "data-testid": testId,
@@ -248,6 +267,18 @@ export function ConversationList({
   }, [pagingToken]);
 
   const lastVisibleIndex = virtualItems.at(-1)?.index ?? -1;
+
+  const scrollOffset = virtualizer.scrollOffset ?? 0;
+  const firstVisible = virtualItems.find((item) => item.start + item.size > scrollOffset);
+  const visibleSeq = conversationRowSeq(rows[firstVisible?.index ?? -1]);
+  const onVisibleSeqRef = useRef(onVisibleSeq);
+  onVisibleSeqRef.current = onVisibleSeq;
+  const reportedSeq = useRef<number | null | undefined>(undefined);
+  useEffect(() => {
+    if (reportedSeq.current === visibleSeq) return;
+    reportedSeq.current = visibleSeq;
+    onVisibleSeqRef.current?.(visibleSeq);
+  }, [visibleSeq]);
   useEffect(() => {
     if (!onReachEnd) return;
     if (rows.length === 0) return;
@@ -259,7 +290,11 @@ export function ConversationList({
 
   return (
     <div
-      ref={scrollRef}
+      ref={(node) => {
+        scrollRef.current = node;
+        if (typeof scrollerRef === "function") scrollerRef(node);
+        else if (scrollerRef) scrollerRef.current = node;
+      }}
       className={cn(
         "h-full min-h-0 flex-1 overflow-auto",
         "focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
@@ -288,11 +323,13 @@ export function ConversationList({
             <div
               key={virtualItem.key}
               data-index={virtualItem.index}
-              data-row-kind={row.kind === "prompt" ? "prompt" : row.block.kind}
+              data-row-kind={
+                row.kind === "prompt" ? "prompt" : row.kind === "wall" ? "wall" : row.block.kind
+              }
               // The event this row stands for, so anything holding a `seq` —
               // a deep link, an e2e assertion, a search hit — can address the
               // reading surface directly instead of counting positions.
-              data-seq={row.kind === "prompt" ? row.turn.prompt?.seq : row.block.seq}
+              data-seq={conversationRowSeq(row) ?? undefined}
               ref={virtualizer.measureElement}
               className="pb-2"
               style={{

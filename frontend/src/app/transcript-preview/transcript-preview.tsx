@@ -148,7 +148,8 @@ function useApplyToSubtree(
 function expandAllTools(root: HTMLElement): void {
   root
     .querySelectorAll<HTMLButtonElement>(
-      '[data-testid="conversation-tool-card"] > button[aria-expanded="false"],' +
+      '[data-testid="conversation-tool-wall"] > button[aria-expanded="false"],' +
+        '[data-testid="conversation-tool-card"] > button[aria-expanded="false"],' +
         '[data-testid="conversation-subagent-card"] > button[aria-expanded="false"]',
     )
     .forEach((button) => button.click());

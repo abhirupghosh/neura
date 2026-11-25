@@ -998,6 +998,12 @@ export function useTelemetryMessageSearch(
 export interface UseTelemetrySessionEventSearchOptions {
   afterSeq?: number;
   limit?: number;
+  /**
+   * Keep hits spoken by any of these speakers. Omitted means every speaker,
+   * and the key stays free of the parameter. Repeated on the wire as
+   * `speaker`, the same way cross-session search sends it.
+   */
+  speakers?: TelemetryTextSpeaker[];
 }
 
 /**
@@ -1015,13 +1021,16 @@ export function sessionEventSearchKey(
   q: string | null | undefined,
   opts: UseTelemetrySessionEventSearchOptions = {},
 ): string | null {
-  const { afterSeq, limit = 50 } = opts;
+  const { afterSeq, limit = 50, speakers } = opts;
   const query = q?.trim() ?? "";
   if (!sessionId || query.length < 2) return null;
   const qs = new URLSearchParams();
   qs.set("q", query);
   if (typeof afterSeq === "number") qs.set("after_seq", String(afterSeq));
   qs.set("limit", String(limit));
+  // Only when the caller narrowed. An absent or empty list keeps the key
+  // identical to the unscoped search this function used to build.
+  for (const speaker of speakers ?? []) qs.append("speaker", speaker);
   return `/api/proxy/telemetry/sessions/${sessionId}/search?${qs.toString()}`;
 }
 
@@ -1044,6 +1053,58 @@ export function useTelemetrySessionEventSearch(
 ) {
   return useSWR<SessionEventSearchResponse, TelemetryApiError>(
     sessionEventSearchKey(sessionId, q, opts),
+    fetcher,
+    { revalidateOnFocus: false, dedupingInterval: 8000 },
+  );
+}
+
+/**
+ * One turn from `GET .../turns`. The rail contract is human only.
+ * `parent_agent` briefs are not ticks; callers drop any other speaker.
+ */
+export interface TelemetrySessionTurn {
+  seq: number;
+  occurred_at: string;
+  speaker: "human" | (string & {});
+  text: string;
+  assistant_text: string | null;
+}
+
+export interface TelemetrySessionTurnsResponse {
+  turns: TelemetrySessionTurn[];
+  next_after_seq: number | null;
+}
+
+export interface UseTelemetrySessionTurnsOptions {
+  afterSeq?: number;
+  limit?: number;
+}
+
+/**
+ * SWR key for one page of human turns.
+ *
+ * `after_seq` and `limit` are omitted when unset, so the first page is just
+ * the turns path and a later page only adds the cursor it was asked with.
+ */
+export function sessionTurnsKey(
+  sessionId: string | null | undefined,
+  opts: UseTelemetrySessionTurnsOptions = {},
+): string | null {
+  if (!sessionId) return null;
+  const qs = new URLSearchParams();
+  if (typeof opts.afterSeq === "number") qs.set("after_seq", String(opts.afterSeq));
+  if (typeof opts.limit === "number") qs.set("limit", String(opts.limit));
+  const query = qs.toString();
+  return `/api/proxy/telemetry/sessions/${sessionId}/turns${query ? `?${query}` : ""}`;
+}
+
+/** One page of human turns for the conversation rail. Keyset on `seq`. */
+export function useTelemetrySessionTurns(
+  sessionId: string | null | undefined,
+  opts: UseTelemetrySessionTurnsOptions = {},
+) {
+  return useSWR<TelemetrySessionTurnsResponse, TelemetryApiError>(
+    sessionTurnsKey(sessionId, opts),
     fetcher,
     { revalidateOnFocus: false, dedupingInterval: 8000 },
   );
