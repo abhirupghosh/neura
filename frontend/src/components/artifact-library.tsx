@@ -569,7 +569,7 @@ export function ArtifactLibrary({
         ))}
       </div>
 
-      <div className="grid gap-5 xl:grid-cols-[1fr_360px]">
+      <div className="grid items-start gap-5 xl:grid-cols-[1fr_360px]">
         {showFiles ? (
           <div className="overflow-hidden rounded-md border bg-card">
             <div className="grid grid-cols-[1fr_90px_110px_96px] border-b bg-muted px-4 py-2 text-xs font-medium text-muted-foreground">

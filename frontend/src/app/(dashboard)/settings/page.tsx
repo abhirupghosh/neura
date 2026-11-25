@@ -104,22 +104,29 @@ function GitHubConnectionPanel() {
 
 export default function SettingsPage() {
   return (
-    <div className="mx-auto flex w-full max-w-3xl flex-col gap-8">
+    <div className="mx-auto flex w-full max-w-6xl flex-col gap-8">
       <PageHeader
         title="Settings"
         description="Accounts, integrations, and the tokens agents use to call Neura."
       />
 
-      <IdentityConnectPanel />
-
-      <GitHubUserConnectionPanel />
-
-      <section className="space-y-2">
-        <h2 className="text-sm font-medium text-foreground">Slack channels</h2>
-        <p className="text-body-sm text-muted-foreground">
-          Channels the Neura bot can post to in your workspace.
-        </p>
-        <SlackChannelsList />
+      <section className="space-y-3">
+        <h2 className="font-heading text-h5 text-foreground">Connections</h2>
+        <div className="divide-y divide-border rounded-lg border border-border bg-bg-surface">
+          <div className="p-5">
+            <IdentityConnectPanel />
+          </div>
+          <div className="p-5">
+            <GitHubUserConnectionPanel />
+          </div>
+          <div className="space-y-2 p-5">
+            <h3 className="text-sm font-medium text-foreground">Slack channels</h3>
+            <p className="text-body-sm text-muted-foreground">
+              Channels the Neura bot can post to in your workspace.
+            </p>
+            <SlackChannelsList />
+          </div>
+        </div>
       </section>
 
       <Suspense>

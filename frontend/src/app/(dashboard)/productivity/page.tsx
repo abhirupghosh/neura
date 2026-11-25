@@ -46,10 +46,10 @@ function Overview({ ctx }: { ctx: ProductivityContext }) {
         <SummaryCards person={single} keys={HEADLINE_KEYS} catalogue={catalogue?.metrics} />
       ) : null}
 
-      <section aria-label="Insights" className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-3">
-        {(["clarity", "sessions", "review"] as const).map((panel) => (
-          <InsightPanel key={panel} panel={panel} compact {...insightProps(ctx)} />
-        ))}
+      <section aria-label="Insights" className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-2">
+        <InsightPanel panel="clarity" compact {...insightProps(ctx)} />
+        <InsightPanel panel="sessions" compact {...insightProps(ctx)} />
+        <InsightPanel panel="review" compact className="lg:col-span-2" {...insightProps(ctx)} />
       </section>
 
       <Panel

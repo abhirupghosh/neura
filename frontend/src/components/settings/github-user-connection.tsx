@@ -186,9 +186,9 @@ export function GitHubUserConnectionPanel() {
   const login = data?.github_login;
 
   return (
-    <section className="space-y-3" data-testid="github-user-connection">
+    <div className="space-y-3" data-testid="github-user-connection">
       <div className="space-y-1">
-        <h2 className="text-sm font-medium text-foreground">Act on GitHub as yourself</h2>
+        <h3 className="text-sm font-medium text-foreground">Act on GitHub as yourself</h3>
         <p className="max-w-2xl text-body-sm text-muted-foreground">
           Comment, review, and merge as yourself. Neura only does what your GitHub account
           can do, and the token stays on the server.
@@ -199,7 +199,7 @@ export function GitHubUserConnectionPanel() {
         ) : (
           <div className="flex items-center justify-between gap-4">
             <div>
-              <div className="text-sm font-medium">GitHub</div>
+              <div className="text-sm font-medium">Pull request actions</div>
               <div className="text-sm text-muted-foreground">
                 {state === "active" && login && (
                   <>
@@ -227,7 +227,7 @@ export function GitHubUserConnectionPanel() {
               )}
               {state !== "active" && !retryToken && (
                 <Button variant="outline" size="sm" disabled={busy} onClick={connect}>
-                  {state === "reconnect_required" ? "Reconnect GitHub" : "Connect GitHub"}
+                  {state === "reconnect_required" ? "Reconnect GitHub" : "Enable actions"}
                 </Button>
               )}
               {state !== "not_connected" && (
@@ -243,6 +243,6 @@ export function GitHubUserConnectionPanel() {
             {message}
           </p>
         )}
-    </section>
+    </div>
   );
 }
