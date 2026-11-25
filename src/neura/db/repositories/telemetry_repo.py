@@ -35,6 +35,7 @@ from __future__ import annotations
 import contextlib
 import json
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -2173,6 +2174,115 @@ class TelemetrySessionRepository(BaseRepository):
             await cur.execute(reroot_sql(_SEED_IDS_SQL), (ids,))
             result["rerooted"] = len(await cur.fetchall())
         return result
+
+    async def list_pr_sessions(
+        self,
+        prs: Sequence[tuple[str, str, int]],
+        *,
+        per_pr: int = 8,
+    ) -> list[dict[str, Any]]:
+        """Sessions that opened, branched, or committed on these pull requests.
+
+        ``telemetry_session_prs`` is one row per ``(session, PR, source)``.
+        A subagent that touched the PR is not its own result: the row is the
+        family root (``lineage_root_id``, else the session itself), which is
+        the transcript a person opens. The strongest link wins (high over
+        medium, a PR URL over a commit over a branch). ``low`` links — a URL
+        only pasted in a prompt, or a branch name shared by several PRs —
+        are not involvement and are left out. ``linked_session_count`` is
+        how many sessions in that family touched the PR; ``session_count``
+        is how many families did, including ones past ``per_pr``.
+        """
+        if not prs:
+            return []
+        limit = min(25, max(1, per_pr))
+        owners = [owner for owner, _, _ in prs]
+        names = [name for _, name, _ in prs]
+        numbers = [number for _, _, number in prs]
+        return await self._execute(_PR_SESSIONS_SQL, (owners, names, numbers, limit))
+
+
+# A prompt-only or ambiguous-branch link is confidence ``low`` and is not
+# "involved". Ranked before the per-PR cap so the cap keeps the recent roots.
+_PR_SESSIONS_SQL = """
+WITH wanted(repo_owner, repo_name, pr_number) AS (
+  SELECT * FROM unnest(%s::text[], %s::text[], %s::int[])
+),
+links AS (
+  SELECT
+    pr.repo_owner,
+    pr.repo_name,
+    pr.pr_number,
+    pr.source,
+    pr.confidence,
+    pr.evidence,
+    pr.first_seen_at,
+    pr.session_id,
+    COALESCE(s.lineage_root_id, s.id) AS root_id
+  FROM telemetry_session_prs pr
+  JOIN wanted w
+    ON w.repo_owner = pr.repo_owner
+   AND w.repo_name = pr.repo_name
+   AND w.pr_number = pr.pr_number
+  JOIN telemetry_sessions s ON s.id = pr.session_id
+  WHERE pr.confidence <> 'low'
+),
+best AS (
+  SELECT DISTINCT ON (repo_owner, repo_name, pr_number, root_id)
+    repo_owner, repo_name, pr_number, root_id, source, confidence, evidence, first_seen_at
+  FROM links
+  ORDER BY
+    repo_owner, repo_name, pr_number, root_id,
+    CASE confidence WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END,
+    CASE source WHEN 'url' THEN 0 WHEN 'sha' THEN 1 ELSE 2 END,
+    first_seen_at ASC,
+    session_id
+),
+sizes AS (
+  SELECT repo_owner, repo_name, pr_number, root_id,
+         count(DISTINCT session_id)::int AS linked_session_count
+  FROM links
+  GROUP BY repo_owner, repo_name, pr_number, root_id
+),
+joined AS (
+  SELECT
+    b.repo_owner,
+    b.repo_name,
+    b.pr_number,
+    root.id::text AS session_id,
+    root.user_id,
+    root.tool,
+    root.kind,
+    root.parent_external_id,
+    root.started_at,
+    root.last_event_at,
+    root.first_prompt_preview,
+    d.title AS digest_title,
+    b.source,
+    b.confidence,
+    b.evidence,
+    b.first_seen_at,
+    sizes.linked_session_count,
+    count(*) OVER (
+      PARTITION BY b.repo_owner, b.repo_name, b.pr_number
+    )::int AS session_count,
+    row_number() OVER (
+      PARTITION BY b.repo_owner, b.repo_name, b.pr_number
+      ORDER BY root.last_event_at DESC NULLS LAST, b.first_seen_at DESC, root.id
+    )::int AS pr_rank
+  FROM best b
+  JOIN sizes USING (repo_owner, repo_name, pr_number, root_id)
+  JOIN telemetry_sessions root ON root.id = b.root_id
+  LEFT JOIN telemetry_session_digests d ON d.family_root_session_id = root.id
+)
+SELECT
+  repo_owner, repo_name, pr_number, session_id, user_id, tool, kind, parent_external_id,
+  started_at, last_event_at, first_prompt_preview, digest_title, source, confidence,
+  evidence, first_seen_at, linked_session_count, session_count
+FROM joined
+WHERE pr_rank <= %s
+ORDER BY repo_owner, repo_name, pr_number, pr_rank
+"""
 
 
 # ---------------------------------------------------------------------------

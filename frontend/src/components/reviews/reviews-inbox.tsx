@@ -22,7 +22,12 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import { formatTimeAgo } from "@/lib/utils/time";
-import { fetchReviewPanel, type ReviewInboxItem } from "@/lib/api/reviews";
+import {
+  fetchReviewPanel,
+  prSessionKey,
+  type ReviewInboxItem,
+  type ReviewPrSessionGroup,
+} from "@/lib/api/reviews";
 import { fixPromptForFindings } from "@/lib/reviews/fix-prompt";
 import { matchesText, searchText as toSearchText, type InboxState } from "@/lib/reviews/filters";
 import {
@@ -41,7 +46,8 @@ import { CopyFixButton, copyFixPrompt } from "./copy-fix-button";
 import { FilterBar, draftText } from "./filter-bar";
 import { VerdictIcon } from "./review-glyphs";
 import { ShortcutSheet, ShortcutStrip } from "./shortcuts";
-import { inboxParams, prHref, useInboxQuery, useReviewInbox } from "./use-review-data";
+import { PrSessionLinks } from "./pr-sessions";
+import { inboxParams, prHref, useInboxQuery, useReviewInbox, useReviewPrSessions } from "./use-review-data";
 
 const PAGE_SIZE = 50;
 const SEARCH_DEBOUNCE_MS = 250;
@@ -86,6 +92,21 @@ export function ReviewsInbox() {
     () => (data?.items ?? []).filter((i) => matchesText(i, text)),
     [data, text]
   );
+  const sessionQuery = useMemo(
+    () => items.map((item) => ({ repo: item.repo, pr_number: item.pr_number })),
+    [items],
+  );
+  const sessions = useReviewPrSessions(sessionQuery);
+  const sessionGroups = useMemo(() => {
+    const map = new Map<string, ReviewPrSessionGroup>();
+    for (const group of sessions.data?.items ?? []) {
+      map.set(prSessionKey(group.repo, group.pr_number), group);
+    }
+    return map;
+  }, [sessions.data]);
+  // Hide the column when session storage cannot be read, so a miss is not "no session".
+  const showSessions = sessions.error == null && sessions.data?.available !== false;
+  const columns = showSessions ? 5 : 4;
   const keys = useMemo(() => items.map(rowKey), [items]);
   const verdicts = useMemo(
     () => new Map(items.map((i) => [rowKey(i), deriveVerdict(verdictInputFromInbox(i))])),
@@ -251,22 +272,25 @@ export function ReviewsInbox() {
                 />
               </th>
               <th className="px-3 py-2 font-normal">Pull request</th>
+              {showSessions ? (
+                <th className="w-[24%] px-3 py-2 font-normal">Sessions</th>
+              ) : null}
               <th className="w-[30%] px-3 py-2 font-normal">Merge status</th>
               <th className="w-32 px-3 py-2 font-normal">Actions</th>
             </tr>
           </thead>
           <tbody>
             {isLoading && !data ? (
-              <SkeletonRows />
+              <SkeletonRows columns={columns} />
             ) : error && !data ? (
               <tr>
-                <td colSpan={4} className="bg-surface-error px-3 py-6 text-center text-surface-error-foreground">
+                <td colSpan={columns} className="bg-surface-error px-3 py-6 text-center text-surface-error-foreground">
                   Could not load reviews. {error instanceof Error ? error.message.slice(0, 200) : ""}
                 </td>
               </tr>
             ) : items.length === 0 ? (
               <tr>
-                <td colSpan={4} className="px-3 py-10 text-center text-muted-foreground">
+                <td colSpan={columns} className="px-3 py-10 text-center text-muted-foreground">
                   {query.tokens.length || text
                     ? "No reviewed pull requests match these filters."
                     : query.state === "closed"
@@ -283,6 +307,14 @@ export function ReviewsInbox() {
                     item={item}
                     verdict={verdicts.get(key)!}
                     href={prHref(item, query.carry)}
+                    sessions={
+                      showSessions
+                        ? {
+                            loading: sessions.isLoading && !sessions.data,
+                            group: sessionGroups.get(prSessionKey(item.repo, item.pr_number)),
+                          }
+                        : null
+                    }
                     focused={index === list.cursor}
                     selected={list.selected.has(key)}
                     onToggle={() => dispatch({ type: "toggle", key })}
@@ -377,6 +409,7 @@ function InboxRow({
   item,
   verdict,
   href,
+  sessions,
   focused,
   selected,
   onToggle,
@@ -386,6 +419,8 @@ function InboxRow({
   item: ReviewInboxItem;
   verdict: Verdict;
   href: string;
+  /** Null hides the column. A group is this PR's coding threads. */
+  sessions: { loading: boolean; group: ReviewPrSessionGroup | undefined } | null;
   focused: boolean;
   selected: boolean;
   onToggle: () => void;
@@ -447,6 +482,15 @@ function InboxRow({
           ) : null}
         </div>
       </td>
+      {sessions ? (
+        <td className="max-w-56 px-3 py-3 align-top">
+          {sessions.loading ? (
+            <Skeleton className="h-4 w-28" />
+          ) : (
+            <PrSessionLinks group={sessions.group} prHref={href} />
+          )}
+        </td>
+      ) : null}
       <td className="px-3 py-3 align-top">
         <span className="inline-flex items-center gap-2" data-testid="review-merge-status">
           <VerdictIcon kind={verdict.kind} />
@@ -474,7 +518,7 @@ function InboxRow({
   );
 }
 
-function SkeletonRows() {
+function SkeletonRows({ columns }: { columns: number }) {
   return (
     <>
       {Array.from({ length: 6 }, (_, i) => (
@@ -484,6 +528,11 @@ function SkeletonRows() {
             <Skeleton className="h-4 w-2/3" />
             <Skeleton className="mt-2 h-3 w-1/3" />
           </td>
+          {columns > 4 ? (
+            <td className="px-3 py-3">
+              <Skeleton className="h-4 w-28" />
+            </td>
+          ) : null}
           <td className="px-3 py-3">
             <Skeleton className="h-4 w-32" />
           </td>

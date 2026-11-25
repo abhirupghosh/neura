@@ -9,6 +9,10 @@ the PR's title, description and branches from the GitHub cache.
 ``GET /api/reviews/inbox`` lists the PRs that have a review run, one row per PR
 built on its latest run that is not superseded, for the Neura Reviews inbox.
 
+``GET /api/reviews/pr-sessions?pr=owner/repo/number`` lists the coding
+sessions involved in those PRs (telemetry ``telemetry_session_prs``), one
+row per family root, so the review page can open the transcript.
+
 Read-only by construction: this module only issues ``SELECT`` statements
 against ``review_runs``, ``review_findings``, ``review_finding_events``,
 ``review_jobs``, ``review_inbox`` and ``github_prs``. It never calls GitHub or
@@ -22,7 +26,8 @@ refused, like the other PR Companion reads.
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+import re
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Annotated, Any, Literal, Protocol
@@ -245,6 +250,41 @@ class InboxResponse(BaseModel):
     total: int
     limit: int
     offset: int
+
+
+class ReviewPrSession(BaseModel):
+    """One coding thread involved in a pull request. The id is the family root."""
+
+    session_id: str
+    user_id: str | None = None
+    owner_name: str | None = None
+    digest_title: str | None = None
+    first_prompt_preview: str | None = None
+    tool: str | None = None
+    kind: str | None = None
+    parent_external_id: str | None = None
+    started_at: datetime | None = None
+    last_event_at: datetime | None = None
+    source: str
+    confidence: str
+    evidence: str = ""
+    #: Sessions in this family that touched the PR, including the root.
+    linked_session_count: int = 1
+
+
+class ReviewPrSessionGroup(BaseModel):
+    repo: str
+    pr_number: int
+    #: Family roots involved, including ones omitted by the per-PR cap.
+    session_count: int
+    sessions: list[ReviewPrSession]
+
+
+class ReviewPrSessionsResponse(BaseModel):
+    #: False when session storage is missing or the read failed. An empty
+    #: ``items`` with ``available`` true means none of these PRs has a session.
+    available: bool
+    items: list[ReviewPrSessionGroup]
 
 
 # --------------------------------------------------------------------- storage
@@ -861,3 +901,126 @@ async def get_review_inbox(
     return InboxResponse(
         items=[inbox_item(r) for r in rows], total=total, limit=limit, offset=offset
     )
+
+
+# ``owner/repo/number``. Names match GitHub's; the number is a Postgres int.
+_PR_REF = re.compile(
+    rf"^({GITHUB_NAME_PATTERN[1:-1]})/({GITHUB_NAME_PATTERN[1:-1]})/([1-9]\d{{0,9}})$"
+)
+MAX_PR_SESSION_REFS = 100
+MAX_SESSIONS_PER_PR = 25
+
+
+def parse_pr_refs(raw: Sequence[str]) -> list[tuple[str, str, int]]:
+    """``owner/repo/number`` query values, lower-cased and de-duplicated, in order."""
+    if len(raw) > MAX_PR_SESSION_REFS:
+        raise HTTPException(422, f"at most {MAX_PR_SESSION_REFS} pr values")
+    seen: set[tuple[str, str, int]] = set()
+    parsed: list[tuple[str, str, int]] = []
+    for item in raw:
+        match = _PR_REF.fullmatch(item.strip())
+        if match is None:
+            raise HTTPException(422, "pr must be owner/repo/number")
+        number = int(match.group(3))
+        if number > MAX_PG_INTEGER:
+            raise HTTPException(422, "pr number is out of range")
+        key = (match.group(1).lower(), match.group(2).lower(), number)
+        if key in seen:
+            continue
+        seen.add(key)
+        parsed.append(key)
+    return parsed
+
+
+def group_pr_session_rows(rows: Sequence[Mapping[str, Any]]) -> list[ReviewPrSessionGroup]:
+    """Shape ``TelemetrySessionRepository.list_pr_sessions`` rows, PR by PR."""
+    order: list[tuple[str, int]] = []
+    grouped: dict[tuple[str, int], list[ReviewPrSession]] = {}
+    counts: dict[tuple[str, int], int] = {}
+    for row in rows:
+        repo = f"{row['repo_owner']}/{row['repo_name']}"
+        number = int(row["pr_number"])
+        key = (repo, number)
+        if key not in grouped:
+            order.append(key)
+            grouped[key] = []
+            counts[key] = int(row["session_count"])
+        grouped[key].append(
+            ReviewPrSession(
+                session_id=str(row["session_id"]),
+                user_id=row.get("user_id"),
+                digest_title=row.get("digest_title"),
+                first_prompt_preview=row.get("first_prompt_preview"),
+                tool=row.get("tool"),
+                kind=row.get("kind"),
+                parent_external_id=row.get("parent_external_id"),
+                started_at=row.get("started_at"),
+                last_event_at=row.get("last_event_at"),
+                source=str(row["source"]),
+                confidence=str(row["confidence"]),
+                evidence=str(row.get("evidence") or ""),
+                linked_session_count=int(row.get("linked_session_count") or 1),
+            )
+        )
+    return [
+        ReviewPrSessionGroup(
+            repo=repo,
+            pr_number=number,
+            session_count=counts[(repo, number)],
+            sessions=grouped[(repo, number)],
+        )
+        for repo, number in order
+    ]
+
+
+def _telemetry_sessions(request: Request) -> Any:
+    ctx = _ctx(request)
+    return getattr(ctx, "telemetry_session_repo", None) if ctx else None
+
+
+async def _name_session_owners(request: Request, groups: Sequence[ReviewPrSessionGroup]) -> None:
+    """Fill ``owner_name`` from the main DB. A miss leaves the row unnamed."""
+    from neura.server.api_telemetry import transcript_owner_names
+
+    names = await transcript_owner_names(
+        _ctx(request), (s.user_id for group in groups for s in group.sessions)
+    )
+    for group in groups:
+        for session in group.sessions:
+            if session.user_id:
+                session.owner_name = names.get(session.user_id)
+
+
+@reviews_panel_router.get(
+    "/api/reviews/pr-sessions",
+    response_model=ReviewPrSessionsResponse,
+    dependencies=[Depends(read_rate_limit_dependency)],
+)
+async def get_review_pr_sessions(
+    request: Request,
+    pr: Annotated[list[str] | None, Query()] = None,
+    per_pr: Annotated[int, Query(ge=1, le=MAX_SESSIONS_PER_PR)] = 8,
+) -> ReviewPrSessionsResponse:
+    """Coding sessions involved in the given pull requests.
+
+    Repeat ``pr=owner/repo/number`` (the inbox's current page, or one PR).
+    Each session is the family root — open it as that transcript. Agent runs
+    inside the thread are counted on ``linked_session_count`` and are not
+    separate rows. ``available`` is false when session storage cannot be read;
+    the review page still renders.
+    """
+    _require_user(request)
+    refs = parse_pr_refs(pr or [])
+    if not refs:
+        return ReviewPrSessionsResponse(available=True, items=[])
+    repo = _telemetry_sessions(request)
+    if repo is None:
+        return ReviewPrSessionsResponse(available=False, items=[])
+    try:
+        rows = await repo.list_pr_sessions(refs, per_pr=per_pr)
+    except Exception:
+        log.warning("reviews.pr_sessions_failed", exc_info=True)
+        return ReviewPrSessionsResponse(available=False, items=[])
+    groups = group_pr_session_rows(rows)
+    await _name_session_owners(request, groups)
+    return ReviewPrSessionsResponse(available=True, items=groups)

@@ -123,7 +123,13 @@ class _FakeBackfill:
 
 
 def _client(
-    repo, jobs=(), *, token: str | None = _VIEWER, backfill: _FakeBackfill | None = None
+    repo,
+    jobs=(),
+    *,
+    token: str | None = _VIEWER,
+    backfill: _FakeBackfill | None = None,
+    sessions=None,
+    users=None,
 ) -> TestClient:
     app = FastAPI()
     app.include_router(reviews_panel_router)
@@ -132,6 +138,8 @@ def _client(
         review_jobs_reader=_FakeJobs(list(jobs)),
         db_pool=object(),
         review_pr_backfill=backfill,
+        telemetry_session_repo=sessions,
+        user_repo=users,
     )
     headers = {"Authorization": f"Bearer {token}"} if token else {}
     return TestClient(app, headers=headers)
@@ -777,3 +785,107 @@ def test_changes_past_the_reply_cap_still_correct_the_bot_event_copy(
     thread = _client(repo).get(_URL).json()["findings"][0]["replies"]
     assert [r["body"] for r in thread] == shown
     assert all(r["kind"] == "bot_reply" for r in thread)
+
+
+# ------------------------------------------------- sessions involved in a PR
+
+
+class _FakeSessions:
+    def __init__(self, rows=(), error: Exception | None = None) -> None:
+        self.rows = list(rows)
+        self.error = error
+        self.calls: list[tuple[list, int]] = []
+
+    async def list_pr_sessions(self, prs, *, per_pr):
+        self.calls.append((list(prs), per_pr))
+        if self.error is not None:
+            raise self.error
+        return list(self.rows)
+
+
+class _FakeUsers:
+    async def list_profiles(self, user_ids):
+        return [{"id": uid, "name": "Ada Lovelace", "email": "ada@x"} for uid in user_ids]
+
+
+def _session_row(**over: Any) -> dict[str, Any]:
+    base = {
+        "repo_owner": "abhirupghosh",
+        "repo_name": "neura",
+        "pr_number": 7,
+        "session_id": "sess-1",
+        "user_id": "u1",
+        "tool": "claude",
+        "kind": "human_root",
+        "parent_external_id": None,
+        "started_at": _T0,
+        "last_event_at": _T0,
+        "first_prompt_preview": "fix the thing",
+        "digest_title": "Fix the thing",
+        "source": "url",
+        "confidence": "high",
+        "evidence": "gh_pr_create",
+        "first_seen_at": _T0,
+        "linked_session_count": 3,
+        "session_count": 1,
+    }
+    return {**base, **over}
+
+
+def test_pr_sessions_require_an_active_user() -> None:
+    sessions = _FakeSessions()
+    client = _client(_FakeRepo([], [], []), token=None, sessions=sessions)
+    assert client.get("/api/reviews/pr-sessions?pr=a/b/1").status_code == 401
+    assert sessions.calls == []
+
+
+def test_pr_sessions_reject_a_bad_ref() -> None:
+    client = _client(_FakeRepo([], [], []), sessions=_FakeSessions())
+    assert client.get("/api/reviews/pr-sessions?pr=not-a-pr").status_code == 422
+    assert client.get("/api/reviews/pr-sessions?pr=a/b/0").status_code == 422
+
+
+def test_pr_sessions_are_unavailable_without_session_storage() -> None:
+    body = _client(_FakeRepo([], [], [])).get("/api/reviews/pr-sessions?pr=a/b/1").json()
+    assert body == {"available": False, "items": []}
+
+
+def test_pr_sessions_group_a_family_root_and_name_its_owner() -> None:
+    sessions = _FakeSessions([_session_row(), _session_row(pr_number=8, session_id="sess-2")])
+    body = (
+        _client(_FakeRepo([], [], []), sessions=sessions, users=_FakeUsers())
+        .get(
+            "/api/reviews/pr-sessions?pr=abhirupghosh/Neura/7&pr=abhirupghosh/neura/7&pr=a/b/8"
+            "&per_pr=25"
+        )
+        .json()
+    )
+    assert sessions.calls == [([("abhirupghosh", "neura", 7), ("a", "b", 8)], 25)]
+    assert body["available"] is True
+    first, second = body["items"]
+    assert first["repo"] == "abhirupghosh/neura"
+    assert first["pr_number"] == 7
+    assert first["session_count"] == 1
+    assert first["sessions"][0]["session_id"] == "sess-1"
+    assert first["sessions"][0]["owner_name"] == "Ada Lovelace"
+    assert first["sessions"][0]["linked_session_count"] == 3
+    assert first["sessions"][0]["digest_title"] == "Fix the thing"
+    assert second["pr_number"] == 8
+    assert second["sessions"][0]["session_id"] == "sess-2"
+
+
+def test_pr_sessions_read_failure_hides_the_column_instead_of_failing_reviews() -> None:
+    sessions = _FakeSessions(error=RuntimeError("telemetry down"))
+    body = (
+        _client(_FakeRepo([], [], []), sessions=sessions)
+        .get("/api/reviews/pr-sessions?pr=a/b/1")
+        .json()
+    )
+    assert body == {"available": False, "items": []}
+
+
+def test_pr_session_query_keeps_family_roots_and_drops_prompt_only_links() -> None:
+    from neura.db.repositories.telemetry_repo import _PR_SESSIONS_SQL
+
+    assert "lineage_root_id" in _PR_SESSIONS_SQL
+    assert "confidence <> 'low'" in _PR_SESSIONS_SQL

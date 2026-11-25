@@ -32,6 +32,7 @@ import { ReviewQueue, queueEntries } from "./review-queue";
 import { ShortcutSheet } from "./shortcuts";
 import { NarrativeBoundary } from "./narrative-boundary";
 import { TourTab } from "./tour-tab";
+import { PrSessionsPanel } from "./pr-sessions";
 import { inboxParams, prHref, useInboxQuery, useReviewInbox, useReviewPanel } from "./use-review-data";
 
 export type ReviewTab = "overview" | "code" | "tour" | "pr";
@@ -344,6 +345,8 @@ function PrBody({
           ) : null}
         </div>
       </header>
+
+      <PrSessionsPanel owner={owner} repo={repo} prNumber={prNumber} />
 
       <Tabs
         value={shownTab}
