@@ -99,8 +99,11 @@ export function ShareBar({
     showNames ? "grid-cols-[minmax(0,6.5rem)_minmax(0,1fr)]" : "grid-cols-1",
   );
   return (
-    <div className={cn("flex min-w-0 flex-col gap-3", className)} data-testid={testId}>
-      <div role="group" aria-label={label} className="flex flex-col gap-2">
+    <div
+      className={cn("flex min-w-0", dense ? "h-8 flex-row items-center gap-3" : "flex-col gap-3", className)}
+      data-testid={testId}
+    >
+      <div role="group" aria-label={label} className={cn("flex min-w-0 flex-col gap-2", dense && "flex-1")}>
         {perSeries.map(({ name, pcts, reference }) => {
           const nameEl = showNames ? <span className="truncate text-muted-foreground" title={name}>{name}</span> : null;
           if (reference) {
@@ -166,7 +169,10 @@ export function ShareBar({
           );
         })}
       </div>
-      <ul className="flex flex-wrap gap-x-1 gap-y-1 text-xs" aria-label={`${label} legend`}>
+      <ul
+        className={cn("flex gap-x-1 gap-y-1 text-xs", dense ? "shrink-0 flex-nowrap" : "flex-wrap")}
+        aria-label={`${label} legend`}
+      >
         {segments.map((seg, i) => {
           const bars = perSeries.filter((s) => !s.reference);
           const values = bars

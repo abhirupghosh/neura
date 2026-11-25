@@ -362,8 +362,8 @@ function InsightChart({ data, lens, lm, compare, compact, selectedKey, onSelect 
   if (typeof meter === "number") {
     const width = Math.max(0, Math.min(100, meter));
     return (
-      <div data-testid="insight-bars" aria-hidden className="pt-1">
-        <span className="relative block h-1.5 rounded-sm bg-muted">
+      <div data-testid="insight-bars" aria-hidden className="flex h-8 items-center">
+        <span className="relative block h-1.5 w-full rounded-sm bg-muted">
           <span
             data-slot="bar"
             className="block h-full rounded-sm"
