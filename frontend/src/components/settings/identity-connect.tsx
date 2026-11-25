@@ -111,16 +111,15 @@ export function IdentityConnectPanel() {
   };
 
   return (
-    <div className="space-y-5">
-      <p className="text-body-sm text-muted-foreground">
-        Connect the Slack and GitHub accounts that belong to your
-        @abhirupghosh.com email. One click opens the provider&apos;s own window.
-        Neura stores the login, not the token.
+    <div>
+      <p className="py-4 text-sm text-muted-foreground">
+        Use the GitHub and Slack accounts for your @abhirupghosh.com email.
       </p>
-        {isLoading ? (
-          <p className="text-sm text-muted-foreground">Checking links</p>
-        ) : (
-          <div className="space-y-4">
+      {isLoading ? (
+        <p className="pb-4 text-sm text-muted-foreground">Checking links</p>
+      ) : (
+        <div className="divide-y divide-border border-t border-border">
+          <div className="py-4">
             <IdentityRow
               label="GitHub"
               connected={github?.external_id}
@@ -128,6 +127,8 @@ export function IdentityConnectPanel() {
               onConnect={() => openIdentityPopup("github")}
               onDisconnect={() => disconnect("github")}
             />
+          </div>
+          <div className="py-4">
             <IdentityRow
               label="Slack"
               connected={slack?.external_id}
@@ -136,8 +137,9 @@ export function IdentityConnectPanel() {
               onDisconnect={() => disconnect("slack")}
             />
           </div>
-        )}
-        {message && <p className="text-sm text-muted-foreground">{message}</p>}
+        </div>
+      )}
+      {message && <p className="pb-4 text-sm text-muted-foreground">{message}</p>}
     </div>
   );
 }

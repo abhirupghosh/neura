@@ -83,73 +83,67 @@ function GitHubConnectionPanel() {
   return (
     <>
       <GitHubAppToast key={githubKey} />
-      <section className="space-y-3">
-        <h2 className="font-heading text-h5 text-foreground">GitHub App</h2>
-        <div className="divide-y divide-border rounded-lg border border-border bg-bg-surface">
-          <div className="flex items-start justify-between gap-4 p-5">
-            <p className="max-w-xl text-body-sm text-muted-foreground">
-              Install the GitHub App so Neura can read repository contents.
+      <div className="divide-y divide-border">
+        <div className="flex items-center justify-between gap-4 py-3">
+          <div className="min-w-0">
+            <div className="text-sm font-medium text-foreground">GitHub App</div>
+            <p className="text-sm text-muted-foreground">
+              Install it so Neura can read repository contents.
             </p>
-            <div className="shrink-0">
-              <GitHubConnectButton key={githubKey} />
-            </div>
           </div>
-          <div className="space-y-2 p-5">
-            <h3 className="font-heading text-h6 text-foreground">Available Repositories</h3>
-            <GitHubReposList />
+          <div className="shrink-0">
+            <GitHubConnectButton key={githubKey} />
           </div>
         </div>
-      </section>
+        <div className="py-3">
+          <div className="text-sm font-medium text-foreground">Repositories</div>
+          <GitHubReposList />
+        </div>
+      </div>
     </>
   );
 }
 
 export default function SettingsPage() {
   return (
-    <div className="mx-auto flex w-full max-w-6xl flex-col gap-8">
+    <div className="mx-auto flex w-full max-w-6xl flex-col gap-6">
       <PageHeader
         title="Settings"
         description="Accounts, integrations, and the tokens agents use to call Neura."
       />
 
-      <section className="space-y-3">
-        <h2 className="font-heading text-h5 text-foreground">Connections</h2>
-        <div className="divide-y divide-border rounded-lg border border-border bg-bg-surface">
-          <div className="p-5">
-            <IdentityConnectPanel />
-          </div>
-          <div className="p-5">
-            <GitHubUserConnectionPanel />
-          </div>
-          <div className="space-y-2 p-5">
-            <h3 className="text-sm font-medium text-foreground">Slack channels</h3>
-            <p className="text-body-sm text-muted-foreground">
-              Channels the Neura bot can post to in your workspace.
-            </p>
-            <SlackChannelsList />
-          </div>
+      <div className="rounded-lg border border-border bg-bg-surface px-5">
+        <IdentityConnectPanel />
+      </div>
+
+      <div className="divide-y divide-border">
+        <div className="py-3">
+          <GitHubUserConnectionPanel />
         </div>
-      </section>
-
-      <Suspense>
-        <GitHubConnectionPanel />
-      </Suspense>
-
-      <section className="space-y-3">
-        <h2 className="font-heading text-h5 text-foreground">API Access</h2>
-        <div className="space-y-3 rounded-lg border border-border bg-bg-surface p-5">
-          <h3 className="font-heading text-h6 text-foreground">Personal API tokens</h3>
-          <p className="text-body-sm text-muted-foreground">
-            Mint or revoke personal tokens used by the Neura REST API and
-            hosted MCP servers (agent-workbench, docs, todo). You can keep
-            several at once — one per laptop, agent, or CI job.
-          </p>
-          <Button variant="outline" size="sm" render={<Link href="/settings/api-keys" />}>
+        <div className="py-3">
+          <div className="text-sm font-medium text-foreground">Slack channels</div>
+          <SlackChannelsList />
+        </div>
+        <Suspense>
+          <GitHubConnectionPanel />
+        </Suspense>
+        <div className="flex items-center justify-between gap-4 py-3">
+          <div className="min-w-0">
+            <div className="text-sm font-medium text-foreground">Personal API tokens</div>
+            <p className="text-sm text-muted-foreground">
+              For the REST API and hosted MCP servers.
+            </p>
+          </div>
+          <Button
+            variant="outline"
+            size="sm"
+            className="shrink-0"
+            render={<Link href="/settings/api-keys" />}
+          >
             Manage API keys
           </Button>
         </div>
-      </section>
-
+      </div>
     </div>
   );
 }

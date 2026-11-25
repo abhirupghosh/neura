@@ -185,64 +185,62 @@ export function GitHubUserConnectionPanel() {
   const state = data?.state ?? "not_connected";
   const login = data?.github_login;
 
+  const status = isLoading
+    ? "Checking connection"
+    : state === "active" && login
+      ? null
+      : state === "reconnect_required"
+        ? `Connection for ${login ?? "your account"} expired or was revoked`
+        : "Not connected. Comments and reviews post as you.";
+
   return (
-    <div className="space-y-3" data-testid="github-user-connection">
-      <div className="space-y-1">
-        <h3 className="text-sm font-medium text-foreground">Act on GitHub as yourself</h3>
-        <p className="max-w-2xl text-body-sm text-muted-foreground">
-          Comment, review, and merge as yourself. Neura only does what your GitHub account
-          can do, and the token stays on the server.
-        </p>
-      </div>
-        {isLoading ? (
-          <p className="text-sm text-muted-foreground">Checking connection</p>
-        ) : (
-          <div className="flex items-center justify-between gap-4">
-            <div>
-              <div className="text-sm font-medium">Pull request actions</div>
-              <div className="text-sm text-muted-foreground">
-                {state === "active" && login && (
-                  <>
-                    Connected as{" "}
-                    <a
-                      href={`https://github.com/${encodeURIComponent(login)}`}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="underline underline-offset-2"
-                    >
-                      {login}
-                    </a>
-                  </>
-                )}
-                {state === "reconnect_required" &&
-                  `Connection for ${login ?? "your account"} expired or was revoked`}
-                {state === "not_connected" && "Not connected"}
-              </div>
-            </div>
-            <div className="flex gap-2">
-              {retryToken && (
-                <Button size="sm" disabled={busy} onClick={() => void finish(retryToken)}>
-                  Finish connecting
-                </Button>
-              )}
-              {state !== "active" && !retryToken && (
-                <Button variant="outline" size="sm" disabled={busy} onClick={connect}>
-                  {state === "reconnect_required" ? "Reconnect GitHub" : "Enable actions"}
-                </Button>
-              )}
-              {state !== "not_connected" && (
-                <Button variant="outline" size="sm" disabled={busy} onClick={disconnect}>
-                  Disconnect
-                </Button>
-              )}
-            </div>
+    <div data-testid="github-user-connection">
+      <div className="flex items-center justify-between gap-4">
+        <div className="min-w-0">
+          <div className="text-sm font-medium text-foreground">Pull request actions</div>
+          <div className="text-sm text-muted-foreground">
+            {state === "active" && login && !isLoading ? (
+              <>
+                Connected as{" "}
+                <a
+                  href={`https://github.com/${encodeURIComponent(login)}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="underline underline-offset-2"
+                >
+                  {login}
+                </a>
+              </>
+            ) : (
+              status
+            )}
+          </div>
+        </div>
+        {!isLoading && (
+          <div className="flex shrink-0 gap-2">
+            {retryToken && (
+              <Button size="sm" disabled={busy} onClick={() => void finish(retryToken)}>
+                Finish connecting
+              </Button>
+            )}
+            {state !== "active" && !retryToken && (
+              <Button variant="outline" size="sm" disabled={busy} onClick={connect}>
+                {state === "reconnect_required" ? "Reconnect GitHub" : "Enable actions"}
+              </Button>
+            )}
+            {state !== "not_connected" && (
+              <Button variant="outline" size="sm" disabled={busy} onClick={disconnect}>
+                Disconnect
+              </Button>
+            )}
           </div>
         )}
-        {message && (
-          <p className="text-sm text-muted-foreground" role="status">
-            {message}
-          </p>
-        )}
+      </div>
+      {message && (
+        <p className="mt-2 text-sm text-muted-foreground" role="status">
+          {message}
+        </p>
+      )}
     </div>
   );
 }
