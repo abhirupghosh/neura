@@ -273,7 +273,7 @@ export function ReviewsInbox() {
       <div className="overflow-x-auto rounded-lg border">
         <table className="w-full min-w-[720px] border-collapse text-sm" data-testid="review-inbox-table">
           <thead>
-            <tr className="border-b bg-muted/40 text-left font-mono text-[11px] tracking-wide text-muted-foreground uppercase">
+            <tr className="border-b text-left text-xs font-medium text-muted-foreground">
               <th className="w-12 px-3 py-2">
                 <input
                   type="checkbox"
@@ -283,12 +283,12 @@ export function ReviewsInbox() {
                   className="size-3.5 accent-primary"
                 />
               </th>
-              <th className="px-3 py-2 font-normal">Pull request</th>
+              <th className="px-3 py-2">Pull request</th>
               {showSessions ? (
-                <th className="w-[24%] px-3 py-2 font-normal">Sessions</th>
+                <th className="w-[24%] px-3 py-2">Sessions</th>
               ) : null}
-              <th className="w-[30%] px-3 py-2 font-normal">Merge status</th>
-              {showActions ? <th className="w-32 px-3 py-2 font-normal">Actions</th> : null}
+              <th className="w-[30%] px-3 py-2">Merge status</th>
+              {showActions ? <th className="w-32 px-3 py-2">Actions</th> : null}
             </tr>
           </thead>
           <tbody>

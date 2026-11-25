@@ -74,8 +74,8 @@ export function ProductivityShell({ show = NO_SHOW, children }: Props) {
             ? "AI-assisted engineering effort and output, for you or anyone on the team."
             : "Your AI-assisted engineering effort and output over time."
         }
-        nav={<ProductivityTabs query={api.sharedQuery} />}
       />
+      <ProductivityTabs query={api.sharedQuery} />
 
       <FilterBar
         filters={filters}
