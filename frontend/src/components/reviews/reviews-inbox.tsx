@@ -273,7 +273,7 @@ export function ReviewsInbox() {
       <div className="overflow-x-auto rounded-lg border bg-card">
         <table className="w-full min-w-[720px] border-collapse text-sm" data-testid="review-inbox-table">
           <thead>
-            <tr className="border-b text-left text-xs font-normal text-muted-foreground">
+            <tr className="border-b text-left text-xs text-muted-foreground [&>th]:font-normal">
               <th className="w-12 px-3 py-2">
                 <input
                   type="checkbox"
@@ -395,8 +395,8 @@ function StateToggle({ value, onChange }: { value: InboxState; onChange: (s: Inb
     { value: "closed", label: "Closed", Icon: GitPullRequestClosed },
   ];
   return (
-    <div className="inline-flex h-9 overflow-hidden rounded-md border" role="radiogroup" aria-label="PR state">
-      {options.map(({ value: v, label, Icon }, i) => (
+    <div className="inline-flex h-9 items-center rounded-md border p-0.5" role="radiogroup" aria-label="PR state">
+      {options.map(({ value: v, label, Icon }) => (
         <button
           key={v}
           type="button"
@@ -405,9 +405,8 @@ function StateToggle({ value, onChange }: { value: InboxState; onChange: (s: Inb
           onClick={() => onChange(v)}
           data-testid={`review-state-${v}`}
           className={cn(
-            "inline-flex items-center gap-1.5 px-3 text-sm hover:bg-bg-hover focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none",
-            i > 0 && "border-l",
-            value === v ? "bg-primary font-medium text-primary-foreground" : "text-muted-foreground"
+            "inline-flex h-full items-center gap-1.5 rounded px-2.5 text-sm whitespace-nowrap focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none",
+            value === v ? "bg-primary font-medium text-primary-foreground" : "text-muted-foreground hover:bg-accent"
           )}
         >
           <Icon className="size-3.5" aria-hidden />
