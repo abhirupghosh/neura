@@ -40,10 +40,10 @@ export function namedCommit(body: string): string | null {
 
 export function FindingTitle({ finding }: { finding: ReviewPanelFinding }) {
   return (
-    <span className="inline-flex min-w-0 items-center gap-1.5">
+    <span className="flex w-full min-w-0 max-w-full items-center gap-1.5">
       <SeverityChip severity={finding.severity} />
       <SecurityShield category={finding.category} />
-      <span className="truncate font-medium">{finding.title}</span>
+      <span className="min-w-0 flex-1 truncate font-medium">{finding.title}</span>
     </span>
   );
 }
@@ -60,9 +60,9 @@ export function FindingReport({
   const source = statusSourceLabel(finding.status_source);
   const resolved = !isUnresolved(finding);
   return (
-    <article className="min-w-0 space-y-4" data-testid={`review-finding-report-${finding.id}`}>
-      <header className="flex flex-wrap items-start justify-between gap-2">
-        <h3 className="min-w-0 text-sm">
+    <article className="min-w-0 max-w-full space-y-4" data-testid={`review-finding-report-${finding.id}`}>
+      <header className="flex min-w-0 flex-wrap items-start justify-between gap-2">
+        <h3 className="min-w-0 flex-1 text-sm">
           <FindingTitle finding={finding} />
         </h3>
         <div className="flex shrink-0 items-center gap-1">
@@ -115,7 +115,9 @@ function FindingMeta({ finding }: { finding: ReviewPanelFinding }) {
   if (finding.resolved_by_bot_sha) items.push(`fixed in ${shortSha(finding.resolved_by_bot_sha)}`);
   return (
     <div className="flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-xs text-muted-foreground">
-      <code className="rounded bg-muted px-1 py-0.5 text-foreground">{findingLocation(finding)}</code>
+      <code className="max-w-full break-all rounded bg-muted px-1 py-0.5 text-foreground">
+        {findingLocation(finding)}
+      </code>
       {items.map((t) => (
         <span key={t}>· {t}</span>
       ))}
@@ -164,13 +166,13 @@ export function CodeExcerpt({
       <figcaption className="border-b bg-muted/40 px-3 py-1.5 font-mono text-xs text-muted-foreground">
         {path}:{end && end !== start ? `${start}-${end}` : start}
       </figcaption>
-      <pre className="overflow-x-auto bg-background py-2 font-mono text-xs leading-5">
+      <pre className="max-w-full overflow-x-hidden bg-background py-2 font-mono text-xs leading-5">
         {lines.map((line, i) => (
-          <div key={i} className="flex">
+          <div key={i} className="flex min-w-0">
             <span className="w-12 shrink-0 pr-3 text-right text-muted-foreground select-none">
               {start + i}
             </span>
-            <code className="whitespace-pre pr-3">{line || " "}</code>
+            <code className="min-w-0 flex-1 pr-3 break-all whitespace-pre-wrap">{line || " "}</code>
           </div>
         ))}
       </pre>
@@ -196,7 +198,7 @@ export function FindingThread({ finding }: { finding: ReviewPanelFinding }) {
         {finding.suggestion ? (
           <section>
             <h4 className="text-xs">Suggested change</h4>
-            <pre className="mt-1 overflow-x-auto rounded-md border bg-muted/40 p-2 font-mono text-xs">
+            <pre className="mt-1 max-w-full overflow-x-hidden rounded-md border bg-muted/40 p-2 font-mono text-xs break-all whitespace-pre-wrap">
               {finding.suggestion}
             </pre>
           </section>
@@ -207,7 +209,7 @@ export function FindingThread({ finding }: { finding: ReviewPanelFinding }) {
             <h4 className="text-xs">Claims to check</h4>
             <ul className="mt-1 space-y-1">
               {claims.map((c, i) => (
-                <li key={i} className="font-mono text-xs">
+                <li key={i} className="break-all font-mono text-xs">
                   <span className="text-foreground">{c.kind}</span>
                   {c.args.map((a) => (
                     <span key={a.name} className="text-muted-foreground">
@@ -254,13 +256,15 @@ function EvidenceList({ evidence }: { evidence: ReviewEvidence[] }) {
             <li key={i} className="space-y-1 text-xs">
               <div className="flex flex-wrap items-center gap-2 font-mono text-muted-foreground">
                 <span className="rounded border px-1 text-foreground">{e.kind}</span>
-                {where ? <span>{where}</span> : null}
+                {where ? <span className="min-w-0 break-all">{where}</span> : null}
                 {e.same_violation != null ? (
                   <span>{e.same_violation ? "same defect" : "not affected"}</span>
                 ) : null}
               </div>
               {e.quote ? (
-                <pre className="overflow-x-auto rounded border bg-muted/40 p-2 font-mono">{e.quote}</pre>
+                <pre className="max-w-full overflow-x-hidden rounded border bg-muted/40 p-2 font-mono break-all whitespace-pre-wrap">
+                  {e.quote}
+                </pre>
               ) : null}
               {e.note ? <p className="text-muted-foreground">{e.note}</p> : null}
             </li>

@@ -184,7 +184,7 @@ export function ReviewPrView() {
         />
       </aside>
       <section className="min-w-0 flex-1 overflow-y-auto p-4 md:p-6" aria-label="Pull request review">
-        <div className="mx-auto max-w-[1200px] space-y-5">
+        <div className="mx-auto min-w-0 max-w-[1200px] space-y-5">
           <Button asChild nativeButton={false} variant="ghost" size="xs" className="-ml-2 lg:hidden">
             <Link href={`/reviews${query.carry}`}>
               <ArrowLeft aria-hidden />
