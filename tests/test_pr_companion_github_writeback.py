@@ -159,12 +159,10 @@ class FakeGitHubClient:
 
 def test_github_comment_body_keeps_scope_narrow() -> None:
     body = build_github_companion_comment_body(
-        "https://neura.abhirupghosh.com/pr/r/abhirupghosh/neura/42"
+        "https://neura.abhirupghosh.com/reviews/abhirupghosh/neura/42"
     )
 
-    assert (
-        body == "Neura PR Companion: https://neura.abhirupghosh.com/pr/r/abhirupghosh/neura/42"
-    )
+    assert body == "Neura review: https://neura.abhirupghosh.com/reviews/abhirupghosh/neura/42"
 
 
 def test_companion_link_uses_repo_aware_frontend_pr_page(
@@ -186,7 +184,7 @@ def test_companion_link_uses_repo_aware_frontend_pr_page(
     try:
         assert (
             companion_link(raw_event, number=42)
-            == "https://neura.abhirupghosh.com/pr/r/abhirupghosh/neura/42"
+            == "https://neura.abhirupghosh.com/reviews/abhirupghosh/neura/42"
         )
     finally:
         get_settings.cache_clear()
@@ -207,7 +205,7 @@ def test_companion_link_falls_back_to_repository_block(
     try:
         assert (
             companion_link(raw_event, number=97)
-            == "https://neura.abhirupghosh.com/pr/r/abhirupghosh/design-system-schema/97"
+            == "https://neura.abhirupghosh.com/reviews/abhirupghosh/design-system-schema/97"
         )
     finally:
         get_settings.cache_clear()
@@ -263,7 +261,7 @@ def test_companion_link_uses_public_url_not_localhost_frontend(
     }
     try:
         url = companion_link(raw_event, number=114)
-        assert url == "https://neura.abhirupghosh.com/pr/r/abhirupghosh/document-intelligence/114"
+        assert url == "https://neura.abhirupghosh.com/reviews/abhirupghosh/document-intelligence/114"
         assert "localhost" not in url
     finally:
         get_settings.cache_clear()
@@ -285,7 +283,7 @@ def test_companion_link_public_url_falls_back_to_frontend_url(
     try:
         assert (
             companion_link(raw_event, number=114)
-            == "https://staging.neura.abhirupghosh.com/pr/r/abhirupghosh/document-intelligence/114"
+            == "https://staging.neura.abhirupghosh.com/reviews/abhirupghosh/document-intelligence/114"
         )
     finally:
         get_settings.cache_clear()
@@ -329,7 +327,7 @@ async def test_writeback_posts_top_level_pr_comment_once_on_replay(
             "abhirupghosh",
             "neura",
             42,
-            "Neura PR Companion: https://neura.abhirupghosh.com/pr/42",
+            "Neura review: https://neura.abhirupghosh.com/pr/42",
         )
     ]
     # The fixture supplies an explicit ``companion_url`` so the override
@@ -348,7 +346,7 @@ async def test_writeback_emits_repo_aware_companion_url(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """When the payload omits an explicit companion_url, the bot must derive a
-    repo-prefixed URL (``/pr/r/{owner}/{repo}/{number}``) so PR numbers stay
+    repo-prefixed URL (``/reviews/{owner}/{repo}/{number}``) so PR numbers stay
     unambiguous across repos."""
     get_settings.cache_clear()
     monkeypatch.setenv("FRONTEND_URL", "https://neura.abhirupghosh.com")
@@ -411,7 +409,7 @@ async def test_writeback_emits_repo_aware_companion_url(
         call[3] for client in FakeGitHubClient.instances for call in client.post_issue_comment_calls
     ]
     assert posted_bodies == [
-        "Neura PR Companion: https://neura.abhirupghosh.com/pr/r/abhirupghosh/design-system-schema/97"
+        "Neura review: https://neura.abhirupghosh.com/reviews/abhirupghosh/design-system-schema/97"
     ]
 
 

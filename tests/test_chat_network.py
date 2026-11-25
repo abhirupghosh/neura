@@ -124,6 +124,64 @@ def test_parent_agent_spawn_prompt() -> None:
     assert classify_speaker(payload, kind="spawned_subagent") == "parent_agent"
 
 
+def test_subagent_task_with_external_user_type_is_not_human() -> None:
+    """The spawn prompt is whatever the parent wrote. It does not start with
+    "You are", and Claude stamps it userType=external, the same as a person.
+    """
+    task = _claude_user("Review the diff in src/neura/telemetry/chat_network.py")
+    assert classify_speaker(task, kind="spawned_subagent") == "parent_agent"
+    assert classify_speaker(task, agent_driven=True) == "parent_agent"
+    assert classify_speaker(task, kind="workflow_agent") == "parent_agent"
+    assert classify_speaker(task, kind="workflow_run") == "parent_agent"
+    # The same line in a person's session is still theirs.
+    assert classify_speaker(task) == "human"
+    assert classify_speaker(task, kind="human_root") == "human"
+
+
+def test_subagent_shapes_that_are_not_a_person() -> None:
+    task = "Check whether the facet focus style is reachable from the keyboard."
+    sidechain = _claude_user(task, isSidechain=True)
+    assert classify_speaker(sidechain) == "parent_agent"
+    echoed = _claude_user(task, agentId="agent-abc")
+    assert classify_speaker(echoed, kind="human_root") == "parent_agent"
+    string_flag = _claude_user(task, isSidechain="true")
+    assert classify_speaker(string_flag) == "parent_agent"
+    peer = _claude_user(task, origin={"kind": "peer"})
+    assert classify_speaker(peer) == "parent_agent"
+    other_session = _claude_user("Another Claude session sent a message: look at the tests")
+    assert classify_speaker(other_session) == "parent_agent"
+    brief = _claude_user("Your task is to audit the ingest path.")
+    assert classify_speaker(brief) == "parent_agent"
+    assert classify_speaker(_claude_user("You are wrong about the speaker.")) == "human"
+    wrapped = _claude_user(
+        "<system-reminder>do not leak this</system-reminder>\n\n" + task,
+        kind="spawned_subagent",
+    )
+    # ``kind`` on the payload is not the session kind argument.
+    assert classify_speaker(wrapped, kind="spawned_subagent") == "parent_agent"
+
+
+def test_a_person_steering_a_subagent_stays_human() -> None:
+    payload = _claude_user(
+        "stop and show me the diff",
+        origin={"kind": "human"},
+    )
+    assert classify_speaker(payload, kind="spawned_subagent", agent_driven=True) == "human"
+
+
+def test_spawn_brief_is_not_stored_as_the_human_subject() -> None:
+    meta = {
+        "agentType": "general-purpose",
+        "parentAgentId": "parent-session",
+        "spawnDepth": 1,
+    }
+    task = _claude_user("Review the open pull request and say what blocks merge.")
+    ident = session_identity_from_payloads([task, meta], atomic_id="agent-abc123", tool="claude")
+    assert ident["kind"] == "spawned_subagent"
+    assert ident["first_speaker"] == "parent_agent"
+    assert "Review the open pull request" in ident["first_prompt_preview"]
+
+
 def test_empty_user_type_is_unknown_not_human() -> None:
     grok = {"content": [{"type": "text", "text": "enable video uploads"}]}
     assert classify_speaker(grok) == "unknown"

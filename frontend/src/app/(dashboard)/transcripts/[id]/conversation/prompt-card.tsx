@@ -26,17 +26,19 @@ import { DISCLOSURE_FOCUS } from "./markers";
 import type { ConversationTurn } from "./model";
 
 /**
- * Who typed it, when that is not the reader.
+ * Who typed it.
  *
- * A `teammate` message is another engineer's or agent's actual message and
- * `parent_agent` is an orchestrator delegating — both are turns somebody
- * took, so neither is "You" and neither is harness noise. Worded to match
- * the Events view's `SPEAKER_LABEL`, which has kept them apart all along.
+ * `human` and `unknown` (Codex and Grok send no userType) are the reader.
+ * `parent_agent` is the brief that opened a subagent. Anything else that
+ * still reaches a prompt card is named, never folded into "You".
  */
 const SPEAKER_CAPTION: Record<string, string> = {
-  teammate: "teammate",
-  parent_agent: "orchestrator (A2A)",
-  tool_result: "tool output",
+  human: "You",
+  unknown: "You",
+  teammate: "Teammate",
+  parent_agent: "Agent brief",
+  tool_result: "Tool output",
+  task_notification: "Task",
 };
 
 export function PromptCard({ turn, query }: { turn: ConversationTurn; query?: string }) {
@@ -46,6 +48,7 @@ export function PromptCard({ turn, query }: { turn: ConversationTurn; query?: st
   if (!prompt) return null;
 
   const injected = prompt.injected;
+  const brief = prompt.speaker === "parent_agent";
   const caption = SPEAKER_CAPTION[prompt.speaker ?? ""] ?? "You";
 
   return (
@@ -53,8 +56,13 @@ export function PromptCard({ turn, query }: { turn: ConversationTurn; query?: st
       className={cn(
         "border-l-2 py-1 pl-3",
         // An injected prompt keeps the indent but not the accent: nobody
-        // typed it, so it should not read as loud as a human turn.
-        injected ? "border-transparent bg-muted/20" : "border-primary/60 bg-muted/40",
+        // typed it, so it should not read as loud as a human turn. A brief
+        // is the spawning agent, so it does not take the reader's accent.
+        injected
+          ? "border-transparent bg-muted/20"
+          : brief
+            ? "border-border bg-muted/25"
+            : "border-primary/60 bg-muted/40",
       )}
       data-testid="conversation-prompt-card"
     >

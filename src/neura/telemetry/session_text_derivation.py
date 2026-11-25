@@ -78,7 +78,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import re
 import time
 from collections import defaultdict, deque
 from collections.abc import Callable, Sequence
@@ -101,6 +100,7 @@ from neura.telemetry.productivity_derivation import (
     load_copied_event_ids,
     put_state,
 )
+from neura.telemetry.session_prompt import session_prompt_context
 from neura.telemetry.session_text import (
     CHILD_KINDS,
     CODEX_COPY_TYPES,
@@ -109,7 +109,6 @@ from neura.telemetry.session_text import (
     TEXT_EVENT_TYPES,
     SessionContext,
     project_event,
-    session_context,
 )
 
 logger = structlog.get_logger(__name__)
@@ -135,9 +134,6 @@ MAX_REATTRIBUTED_PER_RUN = 500
 #: Provisional family roots re-resolved per incremental run.
 MAX_ROOT_REFRESH_PER_RUN = 2000
 MAX_FAMILY_DEPTH = 16
-#: A Claude main-session transcript is named by a UUID, a subagent transcript
-#: by its hex ``agentId``.
-_UUID_RE = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.I)
 #: Wall-clock budget of one incremental run, under the cron's 1800 s arq
 #: timeout: once it is spent no new session or page starts (a pass stops
 #: between pages, resumable), and the run reports ``partial`` without moving
@@ -242,17 +238,13 @@ class TextSession:
     @property
     def context(self) -> SessionContext:
         # Claude subagent transcripts carry ``kind = human_root`` but always
-        # name their parent; for Codex a parent can also mean a user fork. A
-        # UUID-named Claude session is a main session: a parent it names was
-        # read from free text (a quoted ``<source_thread_id>``) or comes from a
-        # fork, and its prompts are still a person's.
-        parent = (
-            self.parent_external_id
-            if self.tool == "claude" and not _UUID_RE.fullmatch(self.external_session_id)
-            else None
-        )
-        return session_context(
-            tool=self.tool, kind=self.kind, parent_external_id=parent, originator=self.originator
+        # name their parent; for Codex a parent can also mean a user fork.
+        return session_prompt_context(
+            tool=self.tool,
+            kind=self.kind,
+            external_session_id=self.external_session_id,
+            parent_external_id=self.parent_external_id,
+            originator=self.originator,
         )
 
     @property

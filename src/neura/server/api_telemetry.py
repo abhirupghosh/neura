@@ -146,6 +146,7 @@ from neura.telemetry.repo_derivation import REPO_KEY_NONE_SENTINEL
 from neura.telemetry.repo_matcher import RegistryIndex, build_registry_index, match
 from neura.telemetry.resume import infer_session_resume
 from neura.telemetry.session_lineage import OrphanReason, is_lineage_child, orphan_reason
+from neura.telemetry.session_prompt import session_prompt_context
 from neura.telemetry.session_text import Speaker
 from neura.telemetry.timestamps import is_real_time, real_time_or_none
 from neura.telemetry.transcript_types import (
@@ -4910,12 +4911,28 @@ async def list_session_events(
     if payload_mode == "full":
         limit = min(limit, MAX_FULL_EVENTS_LIMIT)
 
+    prompt_ctx = session_prompt_context(
+        tool=str(session_row.get("tool") or ""),
+        kind=session_row.get("kind") if isinstance(session_row.get("kind"), str) else None,
+        external_session_id=str(session_row.get("external_session_id") or ""),
+        parent_external_id=(
+            session_row.get("parent_external_id")
+            if isinstance(session_row.get("parent_external_id"), str)
+            else None
+        ),
+        originator=(
+            session_row.get("originator")
+            if isinstance(session_row.get("originator"), str)
+            else None
+        ),
+    )
     rows = await events_repo.list_for_session(
         session_id=session_id,
         after_seq=after_seq,
         event_type=event_type,
         tool_class=tool_class,
         speaker=speaker,
+        agent_driven=prompt_ctx.agent_driven,
         # Over-fetch one to detect more.
         limit=limit + 1,
     )

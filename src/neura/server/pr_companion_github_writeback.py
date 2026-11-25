@@ -153,20 +153,17 @@ async def process_pr_companion_github_writeback(
 
 
 def build_github_companion_comment_body(companion_url: str) -> str:
-    """Build the narrowly scoped one-shot GitHub comment body."""
-    return f"Neura PR Companion: {companion_url}"
+    """Build the one-shot GitHub comment. It points at the review page."""
+    return f"Neura review: {companion_url}"
 
 
 def companion_link(raw_event: dict[str, Any], *, number: int) -> str | None:
-    """Return the Neura PR Companion URL for a GitHub PR payload.
+    """Return the Neura review URL for a GitHub PR payload.
 
-    Emits a repo-aware URL shape (``/pr/r/{owner}/{repo}/{number}``) so PR
-    numbers stay collide-free across repos. The ``/r/`` segment is a static
-    disambiguator that prevents a Next.js route-slug collision with the
-    legacy ``/pr/{number}`` route (Next refuses two sibling dynamic
-    segments with different slug names at the same depth). Falls back to
-    the legacy ``/pr/{number}`` shape only when owner or repo cannot be
-    determined from the payload, so the bot still emits a usable link.
+    The comment on every PR opens ``/reviews/{owner}/{repo}/{number}``.
+    The PR companion (``/pr/r/...``) is a separate surface and is not
+    linked from this comment. Falls back to the legacy ``/pr/{number}``
+    shape only when owner or repo cannot be determined.
     """
     for key in ("companion_url", "neura_companion_url", "pr_companion_url"):
         value = raw_event.get(key)
@@ -191,7 +188,7 @@ def companion_link(raw_event: dict[str, Any], *, number: int) -> str | None:
 
     owner, repo = _companion_link_owner_repo(raw_event)
     if owner and repo:
-        return f"{frontend_url}/pr/r/{owner}/{repo}/{number}"
+        return f"{frontend_url}/reviews/{owner}/{repo}/{number}"
 
     logger.warning(
         "pr_companion.companion_link_repo_unavailable",

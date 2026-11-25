@@ -3820,6 +3820,7 @@ class TelemetryEventRepository(BaseRepository):
         event_type: str | None = None,
         tool_class: str | None = None,
         speaker: str | None = None,
+        agent_driven: bool = False,
         limit: int = 200,
     ) -> list[dict]:
         """Return a session's events ordered by ``seq ASC``.
@@ -3827,7 +3828,10 @@ class TelemetryEventRepository(BaseRepository):
         ``after_seq`` is the keyset cursor — pass the last row's ``seq``
         to get the next page. Default ``-1`` returns from seq 0.
         ``speaker`` filters user_message authorship after classifying
-        from the payload (and the fact-table stamp when present).
+        from the payload. ``agent_driven`` is the session's own context
+        (a subagent or workflow transcript): its opening line is a brief,
+        even when the line itself carries no kind and ``userType`` is
+        ``external``.
         """
         clauses = ["session_id = %s", "seq > %s"]
         args: list[Any] = [session_id, after_seq]
@@ -3853,7 +3857,10 @@ class TelemetryEventRepository(BaseRepository):
             payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
             stamped = row.get("speaker")
             if row.get("type") == "user_message":
-                row["speaker"] = stamped or classify_speaker(payload)
+                # Recompute. ``telemetry_events`` stores no speaker, and a
+                # stamp from an older classifier called a subagent's task
+                # ``human`` because Claude sets ``userType: external`` on it.
+                row["speaker"] = classify_speaker(payload, agent_driven=agent_driven)
             elif not stamped:
                 row["speaker"] = None
             if speaker and row.get("speaker") != speaker:

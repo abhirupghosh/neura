@@ -2932,6 +2932,7 @@ class TestListSessionEvents:
             event_type="tool_call",
             tool_class=None,
             speaker=None,
+            agent_driven=False,
             limit=26,
         )
 
@@ -2955,6 +2956,7 @@ class TestListSessionEvents:
             event_type=None,
             tool_class="shell",
             speaker=None,
+            agent_driven=False,
             limit=26,
         )
 
@@ -2978,6 +2980,7 @@ class TestListSessionEvents:
             event_type=None,
             tool_class=None,
             speaker="human",
+            agent_driven=False,
             limit=26,
         )
 

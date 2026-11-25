@@ -936,7 +936,7 @@ function SessionGantt({
 // Keyed by the type so a speaker the backend adds cannot ship without a label.
 const SPEAKER_LABEL: Record<TelemetrySpeaker, string> = {
   human: "human",
-  parent_agent: "A2A",
+  parent_agent: "brief",
   teammate: "teammate",
   injected: "injected",
   system: "system",

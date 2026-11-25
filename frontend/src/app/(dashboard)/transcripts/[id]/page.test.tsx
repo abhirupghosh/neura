@@ -654,7 +654,7 @@ describe("TranscriptDetailPage", () => {
     expect(useTelemetryEventPayloadMock).toHaveBeenCalledWith("session-1", 1, true);
   });
 
-  it("labels human vs A2A user turns from speaker", async () => {
+  it("labels human vs brief user turns from speaker", async () => {
     useTelemetryEventsMock.mockReturnValue({
       data: {
         events: [
@@ -694,7 +694,7 @@ describe("TranscriptDetailPage", () => {
     });
 
     const badges = [...container.querySelectorAll("[data-testid='transcripts-speaker-badge']")];
-    expect(badges.map((badge) => badge.textContent)).toEqual(["human", "A2A"]);
+    expect(badges.map((badge) => badge.textContent)).toEqual(["human", "brief"]);
   });
 
   it("opens the right inspector when an event row is selected", async () => {
