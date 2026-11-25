@@ -27,7 +27,10 @@ here:
   redacted, and only then matched, so a live session stays searchable
   without the search becoming an oracle for redacted secrets (neither which
   rows come back, nor the resume cursor, nor how long the scan takes depends
-  on what the raw text held).
+  on what the raw text held). An optional speaker set applies to both halves.
+* :meth:`TelemetrySessionTextRepository.list_turns` — the user-turn rail.
+  Human turns only (``parent_agent`` is not a user turn), one per ``seq``,
+  with the first assistant reply before the next human turn.
 
 Snippets are plain text plus highlight spans in UTF-16 code units — the unit
 JavaScript's ``String.slice`` indexes by, matching the in-session contract
@@ -43,10 +46,11 @@ read here (team sees everything, D2).
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 import time
 import weakref
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Collection
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
@@ -60,7 +64,13 @@ from neura.telemetry.redacted_cut import drop_partial_token
 from neura.telemetry.redaction import REDACTION_VERSION, redact_text
 from neura.telemetry.repo_catalog import canonicalize, is_canonical_sql, matches_repo_sql
 from neura.telemetry.session_digest import scrub_stored_digest
-from neura.telemetry.session_text import RULE_VERSION, is_harness_text
+from neura.telemetry.session_text import (
+    RULE_VERSION,
+    SessionContext,
+    extract_units,
+    is_harness_text,
+    session_context,
+)
 from neura.telemetry.session_text_derivation import STATE_COMPUTED_THROUGH
 from neura.telemetry.transcript_types import FamilySearchScan, SessionSearchScan
 
@@ -78,6 +88,9 @@ SESSION_SEARCH_TIMEOUT_MS = 5_000
 MATCHES_PER_FAMILY = 3
 #: Shortest query either search runs; shorter returns ``scan="skipped"``.
 MIN_QUERY_CHARS = 2
+#: User-turn rail preview: stored text collapsed to one line and cut here.
+#: The text is already redacted; the cut does not redact again.
+TURN_PREVIEW_CHARS = 180
 
 #: Highlight markers handed to ``ts_headline``. Private-use code points, so
 #: they cannot collide with anything a transcript plausibly contains; they are
@@ -466,6 +479,34 @@ def _head_snippet(text: str) -> str:
     return collapsed[:WINDOW_WIDTH] + "…"
 
 
+def _one_line(text: object, *, limit: int = TURN_PREVIEW_CHARS) -> str:
+    """Stored text as one line, cut to ``limit`` characters. Does not redact."""
+    return " ".join(str(text or "").split())[:limit]
+
+
+def _payload_dict(payload: object) -> dict[str, Any]:
+    """A telemetry payload as a dict. asyncpg returns jsonb as text."""
+    if isinstance(payload, str):
+        try:
+            parsed = json.loads(payload)
+        except ValueError:
+            return {}
+        return parsed if isinstance(parsed, dict) else {}
+    if isinstance(payload, dict):
+        return payload
+    return {}
+
+
+def _unit_speakers(event_type: object, payload: object, ctx: SessionContext) -> frozenset[str]:
+    """Speakers :func:`extract_units` would store for one raw event."""
+    mapping = _payload_dict(payload)
+    if not mapping:
+        return frozenset()
+    return frozenset(
+        speaker for speaker, _text in extract_units(str(event_type or ""), mapping, ctx)
+    )
+
+
 class TelemetrySessionTextRepository(BaseRepository):
     """Reads over ``telemetry_session_text`` / ``telemetry_session_text_state``."""
 
@@ -681,6 +722,88 @@ class TelemetrySessionTextRepository(BaseRepository):
             return -1
         return int(rows[0]["projected_seq"])
 
+    async def list_turns(
+        self,
+        *,
+        session_id: str,
+        after_seq: int = -1,
+        limit: int = 200,
+    ) -> list[dict[str, Any]]:
+        """Human turns in one session, ``seq`` ASC, one row per ``seq``.
+
+        The lowest ``unit_index`` at that seq is the turn. ``text`` and
+        ``assistant_text`` are the stored redacted text, collapsed to one
+        line and cut to :data:`TURN_PREVIEW_CHARS` (not redacted again).
+        ``assistant_text`` is the first assistant unit with ``seq`` greater
+        than the turn and less than the next human turn in the session, or
+        ``None``. ``parent_agent`` is not a turn and does not end the window.
+
+        One extra human row is read so the last returned turn still stops
+        before the next human, which may sit on the following page. Rows
+        projected under an older rule version are not served: they may hold
+        text the current rules redact, and this read has no raw-tail
+        fallback. Nothing projected (or the table not migrated) is ``[]``.
+        """
+        # ``lead`` runs over the extra row; the outer filter drops it.
+        sql = f"""
+WITH human AS (
+  SELECT DISTINCT ON (t.seq) t.seq, t.occurred_at, t.text
+  FROM {self.TABLE} t
+  WHERE t.session_id = %s::uuid
+    AND t.seq > %s
+    AND t.speaker = 'human'
+    AND EXISTS (
+      SELECT 1 FROM telemetry_session_text_state st
+      WHERE st.session_id = t.session_id AND st.rule_version = %s
+    )
+  ORDER BY t.seq, t.unit_index
+  LIMIT %s
+),
+bounded AS (
+  SELECT seq, occurred_at, text,
+         lead(seq) OVER (ORDER BY seq) AS next_human_seq,
+         row_number() OVER (ORDER BY seq) AS n
+  FROM human
+)
+SELECT b.seq, b.occurred_at, b.text,
+       (
+         SELECT a.text
+         FROM {self.TABLE} a
+         WHERE a.session_id = %s::uuid
+           AND a.speaker = 'assistant'
+           AND a.seq > b.seq
+           AND (b.next_human_seq IS NULL OR a.seq < b.next_human_seq)
+         ORDER BY a.seq, a.unit_index
+         LIMIT 1
+       ) AS assistant_text
+FROM bounded b
+WHERE b.n <= %s
+ORDER BY b.seq
+"""
+        args = (session_id, after_seq, RULE_VERSION, limit + 1, session_id, limit)
+        try:
+            rows = await self._execute(sql, args)
+        except Exception as exc:
+            if _is_undefined_table(exc):
+                return []
+            raise
+        out: list[dict[str, Any]] = []
+        for row in rows:
+            assistant = row.get("assistant_text")
+            preview = _one_line(assistant) if assistant is not None else None
+            if preview == "":
+                preview = None
+            out.append(
+                {
+                    "seq": int(row["seq"]),
+                    "occurred_at": row.get("occurred_at"),
+                    "speaker": "human",
+                    "text": _one_line(row.get("text")),
+                    "assistant_text": preview,
+                }
+            )
+        return out
+
     async def search_in_session(
         self,
         *,
@@ -689,6 +812,7 @@ class TelemetrySessionTextRepository(BaseRepository):
         after_seq: int = -1,
         limit: int = 50,
         timeout_ms: int = SESSION_SEARCH_TIMEOUT_MS,
+        speakers: Collection[str] | None = None,
     ) -> InSessionSearchResult:
         """Hits in one session, one per source event, ``seq`` ASC.
 
@@ -702,6 +826,12 @@ class TelemetrySessionTextRepository(BaseRepository):
         full text or literal substring, the literal match preferred for the
         snippet. Later events have their raw user / assistant message text
         redacted, then matched by literal substring (:meth:`_tail_hits`).
+        ``speakers``, when set, keeps only those speakers on both halves.
+        The tail has no stored speaker, so each raw event is classified with
+        :func:`neura.telemetry.session_text.extract_units` (the projection's
+        rules, not a second copy). An event that extracts to nothing, or only
+        to a speaker outside the set, is not a hit. ``None`` searches every
+        speaker, tail included, exactly as before.
         ``timeout_ms`` bounds the whole request, not each statement.
         Keyset-paginated on ``after_seq`` (see
         :attr:`InSessionSearchResult.resume_after_seq`); scoping is the
@@ -710,6 +840,7 @@ class TelemetrySessionTextRepository(BaseRepository):
         needle = query.strip()
         if len(needle) < MIN_QUERY_CHARS:
             return InSessionSearchResult(rows=[], scan="skipped")
+        allowed = tuple(dict.fromkeys(speakers)) if speakers else None
         # One budget for the whole request: every statement gets what is left
         # of it, so up to MAX_TAIL_BATCHES round trips cannot each take a
         # fresh ``timeout_ms``. The wait for a search slot spends it too.
@@ -729,6 +860,7 @@ class TelemetrySessionTextRepository(BaseRepository):
                 limit=limit,
                 timeout_ms=timeout_ms,
                 deadline=deadline,
+                speakers=allowed,
             )
 
     async def _search_in_session(
@@ -740,6 +872,7 @@ class TelemetrySessionTextRepository(BaseRepository):
         limit: int,
         timeout_ms: int,
         deadline: float,
+        speakers: tuple[str, ...] | None,
     ) -> InSessionSearchResult:
         pattern = _ilike_contains_pattern(needle)
         watermark = await self.projected_seq(session_id)
@@ -756,11 +889,18 @@ class TelemetrySessionTextRepository(BaseRepository):
                         watermark=watermark,
                         limit=limit,
                         timeout_ms=_remaining_ms(deadline),
+                        speakers=speakers,
                     )
                 )
             if len(rows) < limit:
                 await self._tail_hits(
-                    rows, tail, session_id=session_id, needle=needle, limit=limit, deadline=deadline
+                    rows,
+                    tail,
+                    session_id=session_id,
+                    needle=needle,
+                    limit=limit,
+                    deadline=deadline,
+                    speakers=speakers,
                 )
         except Exception as exc:
             if not _is_query_canceled(exc):
@@ -794,6 +934,7 @@ class TelemetrySessionTextRepository(BaseRepository):
         watermark: int,
         limit: int,
         timeout_ms: int,
+        speakers: tuple[str, ...] | None = None,
     ) -> list[dict[str, Any]]:
         # Pick the unit per event first, headline only the page: ts_headline
         # is the expensive part and must not run for every candidate unit.
@@ -805,6 +946,11 @@ class TelemetrySessionTextRepository(BaseRepository):
         # A phrase parser would drop non-adjacent words and show 0 matches.
         # Its `or` / `-term` operators are not read here, so a deep link
         # carries the hit's highlighted words instead (:func:`link_query`).
+        speaker_clause = ""
+        speaker_args: tuple[Any, ...] = ()
+        if speakers:
+            speaker_clause = "\n    AND t.speaker = ANY(%s::text[])"
+            speaker_args = (list(speakers),)
         sql = f"""
 WITH p AS (SELECT plainto_tsquery('english', %s) AS tsq),
 m AS (
@@ -820,7 +966,7 @@ m AS (
     AND EXISTS (
       SELECT 1 FROM telemetry_session_text_state st
       WHERE st.session_id = t.session_id AND st.rule_version = %s
-    )
+    ){speaker_clause}
   ORDER BY t.seq, (t.text ILIKE %s ESCAPE '\\') DESC, t.unit_index
   LIMIT %s
 )
@@ -847,6 +993,7 @@ ORDER BY t.seq
             watermark,
             pattern,
             RULE_VERSION,
+            *speaker_args,
             pattern,
             limit,
             HEADLINE_OPTIONS,
@@ -888,6 +1035,7 @@ ORDER BY t.seq
         needle: str,
         limit: int,
         deadline: float,
+        speakers: tuple[str, ...] | None = None,
     ) -> None:
         """Append raw-tail hits to ``out`` until it holds ``limit`` rows.
 
@@ -908,8 +1056,12 @@ ORDER BY t.seq
         goes) so what was found before a statement timeout is still served.
         """
         types = ", ".join(["%s"] * len(_MESSAGE_EVENT_TYPES))
+        # Payload is only needed to classify a speaker filter. Omitting it
+        # keeps the unfiltered scan's statement identical.
+        payload_sql = ", e.payload" if speakers else ""
         sql = (
-            "SELECT e.id::text AS id, e.seq, e.type, e.occurred_at, msg.message_blocks "
+            "SELECT e.id::text AS id, e.seq, e.type, e.occurred_at, msg.message_blocks"
+            f"{payload_sql} "
             "FROM telemetry_events e "
             f"{_MESSAGE_TEXT_LATERAL} "
             f"WHERE e.session_id = %s::uuid AND e.seq > %s AND e.type IN ({types}) "
@@ -918,11 +1070,21 @@ ORDER BY t.seq
             "AND coalesce(e.payload->>'type', '') <> 'event_msg' "
             "ORDER BY e.seq ASC LIMIT %s"
         )
+        ctx = SessionContext(tool="")
+        seen_context = speakers is None
+        allowed = set(speakers) if speakers else set()
         for _ in range(MAX_TAIL_BATCHES):
             budget = _remaining_ms(deadline)
             if budget < MIN_BATCH_BUDGET_MS:
                 scan.resume = True
                 return
+            if not seen_context:
+                ctx = await self._speaker_context(session_id, timeout_ms=budget)
+                seen_context = True
+                budget = _remaining_ms(deadline)
+                if budget < MIN_BATCH_BUDGET_MS:
+                    scan.resume = True
+                    return
             scan.started = True
             (raw,) = await self._timed(
                 [(sql, (session_id, scan.cursor, *_MESSAGE_EVENT_TYPES, TAIL_BATCH_SIZE))],
@@ -937,6 +1099,12 @@ ORDER BY t.seq
             )
             for row, text in zip(raw, texts, strict=False):
                 scan.cursor = int(row["seq"])
+                # Speaker is decided from the raw event, not from whether the
+                # needle matched, so a filter cannot move the resume cursor.
+                if speakers is not None and not (
+                    _unit_speakers(row.get("type"), row.get("payload"), ctx) & allowed
+                ):
+                    continue
                 # Injected context (AGENTS.md, environment, system reminders)
                 # arrives as a user message; L1 drops it, so the tail does too.
                 if row.get("type") == "user_message" and is_harness_text(text):
@@ -966,6 +1134,36 @@ ORDER BY t.seq
             if len(raw) < TAIL_BATCH_SIZE:
                 return
         scan.resume = True
+
+    async def _speaker_context(self, session_id: str, *, timeout_ms: int) -> SessionContext:
+        """Who drives the session, for classifying an unprojected tail event.
+
+        The same inputs :func:`neura.telemetry.session_text.session_context`
+        gives the projection. Missing session (or an unmigrated table) is an
+        empty context, so extraction yields no speaker and a speaker filter
+        keeps nothing from the tail rather than guessing ``human``.
+        """
+        sql = (
+            "SELECT tool, kind, parent_external_id, originator "
+            "FROM telemetry_sessions WHERE id = %s::uuid"
+        )
+        try:
+            (rows,) = await self._timed([(sql, (session_id,))], timeout_ms=timeout_ms)
+        except Exception as exc:
+            if _is_undefined_table(exc):
+                return SessionContext(tool="")
+            raise
+        if not rows:
+            return SessionContext(tool="")
+        row = rows[0]
+        parent = row.get("parent_external_id")
+        originator = row.get("originator")
+        return session_context(
+            tool=str(row.get("tool") or ""),
+            kind=row.get("kind"),
+            parent_external_id=str(parent) if parent else None,
+            originator=str(originator) if originator else None,
+        )
 
 
 @dataclass
