@@ -211,7 +211,7 @@ export default function TranscriptsPage() {
             void mutateTeam?.();
           }}
           orphanCount={orphanCount?.count ?? null}
-          className="lg:border-r lg:pr-4"
+          className="lg:pr-4"
         />
         <div className="flex min-h-0 flex-col gap-3">
           {/* The session list is the page. It has its own hook and its own
