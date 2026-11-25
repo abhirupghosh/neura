@@ -132,6 +132,7 @@ export function IdentityConnectPanel() {
             />
             <IdentityRow
               label="Slack"
+              emphasis="quiet"
               connected={slack?.external_id}
               busy={busy === "slack" || busy === "confirm"}
               onConnect={() => openIdentityPopup("slack")}
@@ -147,12 +148,14 @@ export function IdentityConnectPanel() {
 
 function IdentityRow({
   label,
+  emphasis = "primary",
   connected,
   busy,
   onConnect,
   onDisconnect,
 }: {
   label: string;
+  emphasis?: "primary" | "quiet";
   connected?: string;
   busy: boolean;
   onConnect: () => void;
@@ -171,7 +174,12 @@ function IdentityRow({
           Disconnect
         </Button>
       ) : (
-        <Button size="sm" disabled={busy} onClick={onConnect}>
+        <Button
+          size="sm"
+          variant={emphasis === "quiet" ? "outline" : "default"}
+          disabled={busy}
+          onClick={onConnect}
+        >
           Connect {label}
         </Button>
       )}

@@ -84,12 +84,11 @@ function GitHubConnectionPanel() {
     <>
       <GitHubAppToast key={githubKey} />
       <section className="space-y-3">
-        <h2 className="font-heading text-h5 text-foreground">GitHub Integration</h2>
+        <h2 className="font-heading text-h5 text-foreground">GitHub App</h2>
         <div className="space-y-6 rounded-lg border border-border bg-bg-surface p-5">
           <div>
-            <h3 className="mb-2 font-heading text-h6 text-foreground">Your Connection</h3>
             <p className="mb-3 text-body-sm text-muted-foreground">
-              Connect your GitHub account to access repository contents.
+              Install the GitHub App so Neura can read repository contents.
             </p>
             <GitHubConnectButton key={githubKey} />
           </div>
@@ -115,17 +114,12 @@ export default function SettingsPage() {
 
       <GitHubUserConnectionPanel />
 
-      <section className="space-y-3">
-        <h2 className="font-heading text-h5 text-foreground">Slack Integration</h2>
-        <div className="space-y-4 rounded-lg border border-border bg-bg-surface p-5">
-          <div>
-            <h3 className="mb-2 font-heading text-h6 text-foreground">Available Channels</h3>
-            <p className="mb-3 text-body-sm text-muted-foreground">
-              Channels the Neura bot can post to in your workspace.
-            </p>
-            <SlackChannelsList />
-          </div>
-        </div>
+      <section className="space-y-2">
+        <h2 className="text-sm font-medium text-foreground">Slack channels</h2>
+        <p className="text-body-sm text-muted-foreground">
+          Channels the Neura bot can post to in your workspace.
+        </p>
+        <SlackChannelsList />
       </section>
 
       <Suspense>

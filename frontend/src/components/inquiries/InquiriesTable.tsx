@@ -96,11 +96,9 @@ export function InquiriesTable({
                 <TableCell className="text-muted-foreground">
                   {inquiry.work_email}
                 </TableCell>
-                <TableCell className="max-w-xs">
+                <TableCell className="whitespace-normal">
                   {excerpt ? (
-                    <span className="line-clamp-2 text-muted-foreground" title={excerpt}>
-                      {excerpt}
-                    </span>
+                    <span className="text-muted-foreground">{excerpt}</span>
                   ) : (
                     <span className="text-muted-foreground">—</span>
                   )}

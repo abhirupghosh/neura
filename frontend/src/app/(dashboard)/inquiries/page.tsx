@@ -130,7 +130,7 @@ export default function InquiriesPage() {
         }
       />
 
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="flex flex-wrap items-center gap-x-8 gap-y-2">
         <FilterGroup
           label="Status"
           options={STATUS_FILTERS}
@@ -233,6 +233,7 @@ function FilterGroup<T extends string | null>({
 }) {
   return (
     <div className="flex items-center gap-1" role="group" aria-label={label}>
+      <span className="mr-1 text-caption text-muted-foreground">{label}</span>
       {options.map((option) => {
         const active = option.value === value;
         return (

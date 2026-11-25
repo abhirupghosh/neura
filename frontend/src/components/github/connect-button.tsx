@@ -60,8 +60,8 @@ export function GitHubConnectButton() {
   if (!primary) {
     return (
       <div className="space-y-2">
-        <Button onClick={handleInstall} size="sm" disabled={installing}>
-          {installing ? "Redirecting" : "Connect GitHub"}
+        <Button variant="outline" onClick={handleInstall} size="sm" disabled={installing}>
+          {installing ? "Redirecting" : "Install GitHub App"}
         </Button>
         {error && <p className="text-sm text-destructive">{error}</p>}
       </div>
