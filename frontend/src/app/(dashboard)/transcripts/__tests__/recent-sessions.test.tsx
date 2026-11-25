@@ -354,7 +354,7 @@ describe("/transcripts — first paint", () => {
     expect(
       container
         .querySelector("[data-testid='session-facet-date-30']")
-        ?.getAttribute("aria-pressed"),
+        ?.getAttribute("aria-checked"),
     ).toBe("true");
   });
 });

@@ -591,10 +591,6 @@ export function SessionFacets({
           )}
         </FacetSection>
 
-        <div
-          data-testid="session-facet-narrow"
-          className="space-y-3 border-t border-border pt-4"
-        >
         {/* ---------------- Speaker (search only) ---------------- */}
         {mode === "search" && (
           <FacetSection title="Speaker">
@@ -615,17 +611,32 @@ export function SessionFacets({
 
         {/* ---------------- Tool ---------------- */}
         <FacetSection title="Tool">
-          <div className="grid grid-cols-4 gap-1.5 px-2">
-            {TOOL_FILTERS.map((filter) => (
-              <Pill
-                key={filter.label}
-                label={filter.label}
-                selected={(value.tool ?? "") === filter.value}
-                onSelect={() => patch({ tool: filter.value })}
-                testId={`session-facet-tool-${filter.value || "all"}`}
-                className="w-full"
-              />
-            ))}
+          <div
+            role="radiogroup"
+            aria-label="Tool"
+            className="mx-2 flex h-8 items-center rounded-md border p-0.5"
+          >
+            {TOOL_FILTERS.map((filter) => {
+              const selected = (value.tool ?? "") === filter.value;
+              return (
+                <button
+                  key={filter.label}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  onClick={() => patch({ tool: filter.value })}
+                  data-testid={`session-facet-tool-${filter.value || "all"}`}
+                  className={cn(
+                    "h-full flex-1 rounded px-1 text-xs font-medium whitespace-nowrap",
+                    selected
+                      ? "bg-primary text-primary-foreground"
+                      : "text-muted-foreground hover:bg-accent hover:text-accent-foreground",
+                  )}
+                >
+                  {filter.label}
+                </button>
+              );
+            })}
           </div>
         </FacetSection>
 
@@ -682,20 +693,34 @@ export function SessionFacets({
 
         {/* ---------------- Date ---------------- */}
         <FacetSection title="Date">
-          <div className="flex flex-nowrap gap-1.5 px-2">
-            {DATE_WINDOWS.map((window) => (
-              <Pill
-                key={window.label}
-                label={window.label}
-                selected={activeDays === window.days}
-                onSelect={() => patch({ since: sinceForDays(window.days) })}
-                testId={`session-facet-date-${window.days ?? "all"}`}
-                className="whitespace-nowrap"
-              />
-            ))}
+          <div
+            role="radiogroup"
+            aria-label="Date"
+            className="mx-2 flex h-8 items-center rounded-md border p-0.5"
+          >
+            {DATE_WINDOWS.map((window) => {
+              const selected = activeDays === window.days;
+              return (
+                <button
+                  key={window.label}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  onClick={() => patch({ since: sinceForDays(window.days) })}
+                  data-testid={`session-facet-date-${window.days ?? "all"}`}
+                  className={cn(
+                    "h-full flex-1 rounded px-1 text-xs font-medium whitespace-nowrap",
+                    selected
+                      ? "bg-primary text-primary-foreground"
+                      : "text-muted-foreground hover:bg-accent hover:text-accent-foreground",
+                  )}
+                >
+                  {window.label}
+                </button>
+              );
+            })}
           </div>
         </FacetSection>
-        </div>
       </div>
     </div>
   );
@@ -882,7 +907,13 @@ function Toggle({
 }) {
   return (
     <label
-      className="flex min-h-[32px] cursor-pointer items-center gap-2 px-2 text-sm text-muted-foreground"
+      className={cn(
+        "flex min-h-[32px] cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 text-sm",
+        checked
+          ? "bg-accent font-medium text-accent-foreground"
+          : "text-muted-foreground hover:bg-accent/60 hover:text-accent-foreground",
+        disabled && "pointer-events-none opacity-50",
+      )}
       title={title}
     >
       <input
@@ -891,7 +922,7 @@ function Toggle({
         disabled={disabled}
         onChange={(event) => onChange(event.target.checked)}
         data-testid={testId}
-        className="size-3.5 accent-primary"
+        className="sr-only"
       />
       <span className="min-w-0 flex-1">{label}</span>
       {count != null && (

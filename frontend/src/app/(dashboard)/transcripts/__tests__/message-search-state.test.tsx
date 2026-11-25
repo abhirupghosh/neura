@@ -999,7 +999,7 @@ describe("cross-session search — complete / skipped / unavailable", () => {
     expect(
       container
         .querySelector("[data-testid='session-facet-date-all']")
-        ?.getAttribute("aria-pressed"),
+        ?.getAttribute("aria-checked"),
     ).toBe("true");
     const empty = () =>
       container.querySelector("[data-testid='transcripts-message-search-empty']")?.textContent;
@@ -1185,7 +1185,7 @@ describe("cross-session search — the search window", () => {
     expect(
       container
         .querySelector("[data-testid='session-facet-date-all']")
-        ?.getAttribute("aria-pressed"),
+        ?.getAttribute("aria-checked"),
     ).toBe("true");
   });
 
