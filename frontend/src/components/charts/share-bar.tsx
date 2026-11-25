@@ -43,6 +43,8 @@ interface Props {
   onSelect?: (key: string) => void;
   selectedKey?: string | null;
   colorFor?: (index: number, segment: ShareSegment) => string;
+  /** Match the compact insight bars: a thin track instead of a tall slab. */
+  dense?: boolean;
   className?: string;
   "data-testid"?: string;
 }
@@ -82,6 +84,7 @@ export function ShareBar({
   onSelect,
   selectedKey,
   colorFor = defaultColor,
+  dense = false,
   className,
   "data-testid": testId,
 }: Props) {
@@ -132,7 +135,7 @@ export function ShareBar({
           return (
           <div key={name} className={rowCls}>
             {nameEl}
-            <div className="flex h-5 w-full overflow-hidden rounded-md bg-muted">
+            <div className={cn("flex w-full overflow-hidden rounded-md bg-muted", dense ? "h-2" : "h-5")}>
               {segments.map((seg, i) => {
                 const w = pcts[i];
                 if (w === null || w <= 0) return null;

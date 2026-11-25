@@ -141,8 +141,7 @@ describe("overview", () => {
     expect(measures?.className ?? "").not.toContain("rounded-2xl");
     expect(measures?.querySelector(".bg-card")).not.toBeNull();
     const sheet = measures?.querySelector("[data-testid=comparison-table]");
-    expect(sheet?.className ?? "").toContain("lg:grid-cols-2");
-    expect(sheet?.className ?? "").not.toContain("w-max");
+    expect(sheet?.querySelector(".lg\\:grid-cols-3")).not.toBeNull();
     expect(container.textContent).toContain("Data through");
     for (const u of productivityRequests("summary")) expect(u).not.toContain("user_ids");
   });

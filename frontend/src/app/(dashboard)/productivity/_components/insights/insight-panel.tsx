@@ -37,7 +37,7 @@ import {
 } from "./insight-meta";
 import { usePanelInsightState } from "./use-insight-state";
 
-const SHARE_GREY = ["var(--chart-5)", "var(--chart-1)", "var(--chart-3)", "var(--chart-2)"];
+const SHARE_GREY = ["var(--chart-4)", "var(--chart-1)", "var(--chart-3)", "var(--chart-2)"];
 
 interface Props {
   panel: InsightPanelKey;
@@ -318,6 +318,7 @@ function InsightChart({ data, lens, lm, compare, compact, selectedKey, onSelect 
       <ShareBar
         data-testid="insight-share"
         label={lm.label}
+        dense={compact}
         segments={shareRows.map((r) => ({ key: r.key, label: r.label, muted: MUTED_ROWS.has(r.key) }))}
         series={series}
         onSelect={onSelect}

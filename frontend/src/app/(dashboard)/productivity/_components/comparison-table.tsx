@@ -20,6 +20,8 @@ import {
   summaryUnit,
   type SummaryGroup,
 } from "@/lib/productivity-metrics";
+import { cn } from "@/lib/utils";
+
 import { MetricInfo } from "./metric-info";
 
 interface Props {
@@ -54,23 +56,33 @@ export function ComparisonTable({ people, labelFor, keys, catalogue, omit, fit =
   if (fit && people[0]) {
     const person = people[0];
     return (
-      <div data-testid="comparison-table" className="grid grid-cols-1 gap-x-8 px-4 lg:grid-cols-2">
+      <div data-testid="comparison-table" className="flex flex-col px-4 pb-2">
         {groups.map(({ group, keys: rowKeys }) => (
-          <Fragment key={group ?? "all"}>
+          <div key={group ?? "all"}>
             {group ? (
-              <p className="col-span-full pt-4 text-xs font-semibold uppercase tracking-wide text-muted-foreground first:pt-3">
+              <p className="pt-4 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
                 {group}
               </p>
             ) : null}
-            {rowKeys.map((key) => (
-              <div key={key} className="flex items-baseline justify-between gap-4 border-b border-border py-2">
-                <MetricInfo label={summaryLabel(key)} description={describe(key, catalogue)} />
-                <span className="shrink-0 text-sm" style={{ fontVariantNumeric: "tabular-nums" }}>
-                  {formatValue(person.metrics[key], summaryUnit(key))}
-                </span>
+            {rowsOf(rowKeys).map((row) => (
+              <div
+                key={row.join("|")}
+                className={cn(
+                  "grid grid-cols-1 gap-x-8",
+                  row.length === 3 ? "lg:grid-cols-3" : "lg:grid-cols-2",
+                )}
+              >
+                {row.map((key) => (
+                  <div key={key} className="flex items-baseline justify-between gap-4 border-b border-border py-2">
+                    <MetricInfo label={summaryLabel(key)} description={describe(key, catalogue)} />
+                    <span className="shrink-0 text-sm" style={{ fontVariantNumeric: "tabular-nums" }}>
+                      {formatValue(person.metrics[key], summaryUnit(key))}
+                    </span>
+                  </div>
+                ))}
               </div>
             ))}
-          </Fragment>
+          </div>
         ))}
       </div>
     );
@@ -122,4 +134,17 @@ export function ComparisonTable({ people, labelFor, keys, catalogue, omit, fit =
       </TableBody>
     </Table>
   );
+}
+
+/** Pack a group into full rows: pairs, or a row of three when the count is odd. */
+function rowsOf(keys: string[]): string[][] {
+  if (keys.length === 0) return [];
+  if (keys.length % 2 === 0) {
+    const rows: string[][] = [];
+    for (let i = 0; i < keys.length; i += 2) rows.push(keys.slice(i, i + 2));
+    return rows;
+  }
+  const rows: string[][] = [keys.slice(0, Math.min(3, keys.length))];
+  for (let i = 3; i < keys.length; i += 2) rows.push(keys.slice(i, i + 2));
+  return rows;
 }
