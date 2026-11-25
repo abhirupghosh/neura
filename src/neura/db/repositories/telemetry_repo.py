@@ -97,6 +97,7 @@ from neura.telemetry.session_lineage import (
     launched_sql,
     lineage_child_of_sql,
     lineage_parent_sql,
+    orphan_reason_sql,
     reclassify_codex_kinds_sql,
     reroot_sql,
 )
@@ -2192,6 +2193,9 @@ class TelemetrySessionRepository(BaseRepository):
         are not involvement and are left out. ``linked_session_count`` is
         how many sessions in that family touched the PR; ``session_count``
         is how many families did, including ones past ``per_pr``.
+        ``orphan_reason`` is set when that root was started by an agent or a
+        program (or names a launcher that was never captured). A person's
+        session has none.
         """
         if not prs:
             return []
@@ -2204,7 +2208,7 @@ class TelemetrySessionRepository(BaseRepository):
 
 # A prompt-only or ambiguous-branch link is confidence ``low`` and is not
 # "involved". Ranked before the per-PR cap so the cap keeps the recent roots.
-_PR_SESSIONS_SQL = """
+_PR_SESSIONS_SQL = f"""
 WITH wanted(repo_owner, repo_name, pr_number) AS (
   SELECT * FROM unnest(%s::text[], %s::text[], %s::int[])
 ),
@@ -2258,6 +2262,7 @@ joined AS (
     root.last_event_at,
     root.first_prompt_preview,
     d.title AS digest_title,
+    {orphan_reason_sql("root")} AS orphan_reason,
     b.source,
     b.confidence,
     b.evidence,
@@ -2277,7 +2282,8 @@ joined AS (
 )
 SELECT
   repo_owner, repo_name, pr_number, session_id, user_id, tool, kind, parent_external_id,
-  started_at, last_event_at, first_prompt_preview, digest_title, source, confidence,
+  started_at, last_event_at, first_prompt_preview, digest_title, orphan_reason,
+  source, confidence,
   evidence, first_seen_at, linked_session_count, session_count
 FROM joined
 WHERE pr_rank <= %s

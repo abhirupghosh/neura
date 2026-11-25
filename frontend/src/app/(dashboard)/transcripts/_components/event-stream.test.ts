@@ -384,6 +384,14 @@ describe("looksLikeSystemPrompt", () => {
     expect(
       looksLikeSystemPrompt("<multi_agent_mode>Proactive multi-agent"),
     ).toBe(true);
+    expect(
+      looksLikeSystemPrompt(
+        "<multi_agent_role>You are `/root`, the primary agent in a team",
+      ),
+    ).toBe(true);
+    expect(looksLikeSystemPrompt("<div>Login</div> should be centered")).toBe(
+      false,
+    );
     expect(looksLikeSystemPrompt("Route LLMs to an agent-readable site")).toBe(
       false,
     );

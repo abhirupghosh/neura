@@ -397,6 +397,12 @@ def test_context_envelopes_are_noise() -> None:
     assert subject_preview_from_text("/clear") is None
 
 
+def test_multi_agent_role_brief_is_not_a_subject() -> None:
+    text = "<multi_agent_role>You are `/root`, the primary agent in a team of agents"
+    assert subject_preview_from_text(text) is None
+    assert display_session_subject(first_prompt_preview=text) is None
+
+
 def test_task_bearing_slash_command_is_a_subject() -> None:
     assert subject_preview_from_text("/review Check auth in PR 374") == (
         "/review Check auth in PR 374"
