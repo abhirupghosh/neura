@@ -92,7 +92,12 @@ export function Segmented<T extends string>({
         }}
       >
         {options.map((opt) => (
-          <ToggleGroupItem key={opt} value={opt} aria-label={optionLabel(opt)} className="px-2.5 text-xs">
+          <ToggleGroupItem
+            key={opt}
+            value={opt}
+            aria-label={optionLabel(opt)}
+            className="px-2.5 text-xs aria-pressed:bg-foreground aria-pressed:text-background data-[state=on]:bg-foreground data-[state=on]:text-background"
+          >
             {optionLabel(opt)}
           </ToggleGroupItem>
         ))}

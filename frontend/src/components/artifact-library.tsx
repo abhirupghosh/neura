@@ -658,7 +658,7 @@ export function ArtifactLibrary({
             layout="bar"
           />
           <div className="w-full overflow-hidden rounded-md border bg-card">
-            <div className="grid grid-cols-[1fr_90px_110px_96px] border-b bg-muted px-4 py-2 text-xs font-medium text-muted-foreground">
+            <div className="grid grid-cols-[1fr_90px_110px_96px] gap-3 border-b bg-muted px-4 py-2 text-xs font-medium text-muted-foreground">
               <span>Name</span>
               <span>Size</span>
               <span>Visibility</span>
@@ -699,7 +699,7 @@ export function ArtifactLibrary({
       ) : (
         <div className="grid items-start gap-5 xl:grid-cols-[1fr_360px]">
           <div className="overflow-hidden rounded-md border bg-card">
-            <div className="grid grid-cols-[1fr_110px_48px] border-b bg-muted px-4 py-2 text-xs font-medium text-muted-foreground">
+            <div className="grid grid-cols-[1fr_110px_48px] gap-3 border-b bg-muted px-4 py-2 text-xs font-medium text-muted-foreground">
               <span>Name</span>
               <span>Scope</span>
               <span className="text-right">Delete</span>

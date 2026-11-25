@@ -64,6 +64,11 @@ export function TodoCard({
 }) {
   const [showActions, setShowActions] = useState(false);
   const overdue = isOverdue(todo);
+  const singleLine =
+    !todo.notes &&
+    !todo.due_at &&
+    !(todo.status === "snoozed" && todo.defer_until) &&
+    todo.sources.length === 0;
   // Cap the stagger so a long list doesn't visibly crawl; ~70ms reads as a
   // deliberate cascade rather than a slideshow.
   const enterDelay =
@@ -84,7 +89,7 @@ export function TodoCard({
       )}
       style={enterDelay ? { animationDelay: enterDelay } : undefined}
     >
-      <div className="flex items-start gap-3">
+      <div className={cn("flex gap-3", singleLine ? "items-center" : "items-start")}>
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
             <h3 className="truncate text-sm font-semibold text-foreground">

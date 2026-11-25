@@ -112,11 +112,8 @@ export default function SettingsPage() {
         description="Accounts, integrations, and the tokens agents use to call Neura."
       />
 
-      <div className="rounded-lg border border-border bg-bg-surface px-5">
-        <IdentityConnectPanel />
-      </div>
-
       <div className="divide-y divide-border">
+        <IdentityConnectPanel />
         <div className="py-3">
           <GitHubUserConnectionPanel />
         </div>
