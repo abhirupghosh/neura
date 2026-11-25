@@ -323,6 +323,12 @@ describe("InsightPanel", () => {
     expect(sessionsText.indexOf("ended satisfied")).toBeLessThan(sessionsText.indexOf("48"));
     const bar = q("[data-testid=insight-clarity] [data-slot=bar]") as HTMLElement | null;
     expect(bar?.style.backgroundColor).toBe("var(--chart-2)");
+    const shares = Array.from(
+      q("[data-testid=insight-sessions]")!.querySelectorAll("[data-slot=share-segment]"),
+    ) as HTMLElement[];
+    expect(shares.length).toBeGreaterThan(0);
+    expect(shares[0]?.style.backgroundColor).toBe("var(--chart-4)");
+    expect(shares.every((el) => !el.style.backgroundColor.includes("chart-person"))).toBe(true);
     expect(insightRequests().every((u) => u.includes("compare=none"))).toBe(true);
   });
 

@@ -37,6 +37,8 @@ import {
 } from "./insight-meta";
 import { usePanelInsightState } from "./use-insight-state";
 
+const SHARE_GREY = ["var(--chart-4)", "var(--chart-2)", "var(--chart-3)", "var(--chart-5)"];
+
 interface Props {
   panel: InsightPanelKey;
   scope: UserScope;
@@ -320,6 +322,9 @@ function InsightChart({ data, lens, lm, compare, compact, selectedKey, onSelect 
         series={series}
         onSelect={onSelect}
         selectedKey={selectedKey}
+        colorFor={(index, segment) =>
+          segment.muted ? "var(--muted-foreground)" : SHARE_GREY[index % SHARE_GREY.length]
+        }
       />
     );
   }
