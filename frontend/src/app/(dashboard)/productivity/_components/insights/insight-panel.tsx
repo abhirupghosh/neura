@@ -282,6 +282,10 @@ function InsightChart({ data, lens, lm, compare, compact, selectedKey, onSelect 
     const values = (pick: (r: InsightResponse["rows"][number]) => number | null) =>
       Object.fromEntries(data.rows.map((r) => [r.key, pick(r)]));
     // "By clarity" is itself a thirds comparison: both series always show.
+    const shareRows =
+      compact && data.rows.some((r) => (r.value ?? 0) > 0)
+        ? data.rows.filter((r) => (r.value ?? 0) > 0)
+        : data.rows;
     const series: ShareSeries[] =
       lens === "by_clarity"
         ? [
@@ -300,7 +304,7 @@ function InsightChart({ data, lens, lm, compare, compact, selectedKey, onSelect 
       <ShareBar
         data-testid="insight-share"
         label={lm.label}
-        segments={data.rows.map((r) => ({ key: r.key, label: r.label, muted: MUTED_ROWS.has(r.key) }))}
+        segments={shareRows.map((r) => ({ key: r.key, label: r.label, muted: MUTED_ROWS.has(r.key) }))}
         series={series}
         onSelect={onSelect}
         selectedKey={selectedKey}
@@ -343,6 +347,7 @@ function InsightChart({ data, lens, lm, compare, compact, selectedKey, onSelect 
       valueName={names.value}
       compareName={names.compare}
       ghostName="Team median"
+      color="var(--chart-4)"
       dense={compact}
       legend={!compact}
     />

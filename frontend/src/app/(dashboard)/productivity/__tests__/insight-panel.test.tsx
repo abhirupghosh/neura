@@ -300,18 +300,18 @@ describe("InsightPanel", () => {
     expect(draft.textContent).toContain("Copied");
   });
 
-  it("overview: three compact cards linking to their home tabs, no controls", async () => {
+  it("overview: two compact cards linking to their home tabs, no controls", async () => {
     await render(OverviewPage, "/productivity");
     for (const [panel, href] of [
       ["clarity", "/productivity/prompts"],
       ["sessions", "/productivity/sessions"],
-      ["review", "/productivity/output"],
     ]) {
       const card = q(`[data-testid=insight-${panel}]`)!;
       expect(card).not.toBeNull();
       expect(card.querySelector("[data-testid=insight-controls]")).toBeNull();
       expect(card.querySelector("a[href^='" + href + "']")).not.toBeNull();
     }
+    expect(q("[data-testid=insight-review]")).toBeNull();
     expect(insightRequests().every((u) => u.includes("compare=none"))).toBe(true);
   });
 

@@ -611,7 +611,7 @@ export function SessionFacets({
 
         {/* ---------------- Tool ---------------- */}
         <FacetSection title="Tool">
-          <div className="flex flex-wrap gap-1.5">
+          <div className="grid grid-cols-2 gap-1.5">
             {TOOL_FILTERS.map((filter) => (
               <Pill
                 key={filter.label}
@@ -619,6 +619,7 @@ export function SessionFacets({
                 selected={(value.tool ?? "") === filter.value}
                 onSelect={() => patch({ tool: filter.value })}
                 testId={`session-facet-tool-${filter.value || "all"}`}
+                className="w-full"
               />
             ))}
           </div>
@@ -825,12 +826,14 @@ function Pill({
   selected,
   onSelect,
   testId,
+  className,
 }: {
   label: string;
   title?: string;
   selected: boolean;
   onSelect: () => void;
   testId: string;
+  className?: string;
 }) {
   return (
     <button
@@ -841,6 +844,7 @@ function Pill({
       data-testid={testId}
       className={cn(
         "rounded-full border px-2.5 py-1 text-xs font-medium transition-colors",
+        className,
         selected
           ? "border-primary bg-primary text-primary-foreground"
           : "border-border text-muted-foreground hover:bg-accent hover:text-accent-foreground",

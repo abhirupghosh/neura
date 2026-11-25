@@ -120,7 +120,7 @@ export default function InquiriesPage() {
     <div className="mx-auto flex w-full max-w-6xl flex-col gap-6">
       <PageHeader
         title="Inquiries"
-        description="Demo and contact requests from abhirupghosh.com, newest first, with the visitor’s PostHog session when we have one."
+        description="Demo and contact requests from abhirupghosh.com, newest first."
         actions={
           total > 0 ? (
             <p className="feel-tabular text-body-sm text-muted-foreground">

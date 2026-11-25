@@ -107,12 +107,20 @@ export function ReviewsInbox() {
   }, [sessions.data]);
   // Hide the column when session storage cannot be read, so a miss is not "no session".
   const showSessions = sessions.error == null && sessions.data?.available !== false;
-  const columns = showSessions ? 5 : 4;
   const keys = useMemo(() => items.map(rowKey), [items]);
   const verdicts = useMemo(
     () => new Map(items.map((i) => [rowKey(i), deriveVerdict(verdictInputFromInbox(i))])),
     [items]
   );
+  const showActions = useMemo(
+    () =>
+      items.some((item) => {
+        const verdict = verdicts.get(rowKey(item));
+        return verdict?.kind === "blocked" && item.open_total > 0;
+      }),
+    [items, verdicts],
+  );
+  const columns = 3 + (showSessions ? 1 : 0) + (showActions ? 1 : 0);
   const known = useMemo(
     () => ({
       authors: (data?.items ?? []).flatMap((i) => (i.author ? [i.author] : [])),
@@ -273,12 +281,12 @@ export function ReviewsInbox() {
                 <th className="w-[24%] px-3 py-2 font-normal">Sessions</th>
               ) : null}
               <th className="w-[30%] px-3 py-2 font-normal">Merge status</th>
-              <th className="w-32 px-3 py-2 font-normal">Actions</th>
+              {showActions ? <th className="w-32 px-3 py-2 font-normal">Actions</th> : null}
             </tr>
           </thead>
           <tbody>
             {isLoading && !data ? (
-              <SkeletonRows columns={columns} />
+              <SkeletonRows showSessions={showSessions} showActions={showActions} />
             ) : error && !data ? (
               <tr>
                 <td colSpan={columns} className="bg-surface-error px-3 py-6 text-center text-surface-error-foreground">
@@ -316,6 +324,7 @@ export function ReviewsInbox() {
                     selected={list.selected.has(key)}
                     onToggle={() => dispatch({ type: "toggle", key })}
                     onFocusRow={() => dispatch({ type: "set-cursor", index })}
+                    showActions={showActions}
                     rowRef={(node) => {
                       if (node) rowRefs.current.set(key, node);
                       else rowRefs.current.delete(key);
@@ -411,6 +420,7 @@ function InboxRow({
   selected,
   onToggle,
   onFocusRow,
+  showActions,
   rowRef,
 }: {
   item: ReviewInboxItem;
@@ -422,6 +432,7 @@ function InboxRow({
   selected: boolean;
   onToggle: () => void;
   onFocusRow: () => void;
+  showActions: boolean;
   rowRef: (node: HTMLTableRowElement | null) => void;
 }) {
   return (
@@ -502,20 +513,28 @@ function InboxRow({
           </div>
         ) : null}
       </td>
-      <td className="px-3 py-3 align-top">
-        {verdict.kind === "blocked" && item.open_total > 0 ? (
-          <CopyFixButton
-            prompt={() => fetchFixPrompt(item)}
-            variant="ghost"
-            testId={`review-copy-fix-${item.pr_number}`}
-          />
-        ) : null}
-      </td>
+      {showActions ? (
+        <td className="px-3 py-3 align-top">
+          {verdict.kind === "blocked" && item.open_total > 0 ? (
+            <CopyFixButton
+              prompt={() => fetchFixPrompt(item)}
+              variant="ghost"
+              testId={`review-copy-fix-${item.pr_number}`}
+            />
+          ) : null}
+        </td>
+      ) : null}
     </tr>
   );
 }
 
-function SkeletonRows({ columns }: { columns: number }) {
+function SkeletonRows({
+  showSessions,
+  showActions,
+}: {
+  showSessions: boolean;
+  showActions: boolean;
+}) {
   return (
     <>
       {Array.from({ length: 6 }, (_, i) => (
@@ -525,7 +544,7 @@ function SkeletonRows({ columns }: { columns: number }) {
             <Skeleton className="h-4 w-2/3" />
             <Skeleton className="mt-2 h-3 w-1/3" />
           </td>
-          {columns > 4 ? (
+          {showSessions ? (
             <td className="px-3 py-3">
               <Skeleton className="h-4 w-28" />
             </td>
@@ -533,7 +552,7 @@ function SkeletonRows({ columns }: { columns: number }) {
           <td className="px-3 py-3">
             <Skeleton className="h-4 w-32" />
           </td>
-          <td className="px-3 py-3" />
+          {showActions ? <td className="px-3 py-3" /> : null}
         </tr>
       ))}
     </>
