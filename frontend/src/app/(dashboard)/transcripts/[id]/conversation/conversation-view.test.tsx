@@ -19,9 +19,11 @@ import {
   useTelemetrySessionBranches,
   useTelemetrySessionEventSearch,
   useTelemetrySessionTree,
+  useTelemetrySessionTurns,
   type EventListResponse,
   type SessionEventSearchResponse,
   type TelemetryEvent,
+  type TelemetrySessionTurn,
 } from "@/lib/api/telemetry";
 
 import { ConversationList } from "./conversation-list";
@@ -74,6 +76,7 @@ vi.mock("@/lib/api/telemetry", async () => {
     useTelemetrySessionDigest: vi.fn(() => ({ data: undefined })),
     useTelemetrySessionBranches: vi.fn(),
     useTelemetrySessionEventSearch: vi.fn(),
+    useTelemetrySessionTurns: vi.fn(),
   };
 });
 
@@ -83,6 +86,7 @@ const useTelemetrySessionMock = vi.mocked(useTelemetrySession);
 const useTelemetrySessionTreeMock = vi.mocked(useTelemetrySessionTree);
 const useTelemetrySessionBranchesMock = vi.mocked(useTelemetrySessionBranches);
 const useTelemetrySessionEventSearchMock = vi.mocked(useTelemetrySessionEventSearch);
+const useTelemetrySessionTurnsMock = vi.mocked(useTelemetrySessionTurns);
 
 /** Debounce the view applies before hitting the server-side session search. */
 const SEARCH_DEBOUNCE_MS = 250;
@@ -198,6 +202,31 @@ function mockSessionSearch(data: SessionEventSearchResponse | undefined) {
   } as ReturnType<typeof useTelemetrySessionEventSearch>);
 }
 
+function mockTurns(turns: TelemetrySessionTurn[]) {
+  useTelemetrySessionTurnsMock.mockReturnValue({
+    data: { turns, next_after_seq: null },
+    error: undefined,
+    isLoading: false,
+    isValidating: false,
+    mutate: vi.fn(),
+  } as ReturnType<typeof useTelemetrySessionTurns>);
+}
+
+function humanTurn(
+  seq: number,
+  text: string,
+  extra: Partial<TelemetrySessionTurn> = {},
+): TelemetrySessionTurn {
+  return {
+    seq,
+    occurred_at: "2026-06-02T12:00:00Z",
+    speaker: "human",
+    text,
+    assistant_text: null,
+    ...extra,
+  };
+}
+
 const searchHit = (seq: number): SessionEventSearchResponse["hits"][number] => ({
   event_id: `event-${seq}`,
   seq,
@@ -235,6 +264,7 @@ describe("ConversationView", () => {
       mutate: vi.fn(),
     } as unknown as ReturnType<typeof useTelemetrySessionBranches>);
     mockSessionSearch(undefined);
+    mockTurns([]);
     mockEventPayload({});
   });
 
@@ -264,6 +294,15 @@ describe("ConversationView", () => {
     return act(async () => {
       element?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     });
+  }
+
+  async function expandWalls() {
+    const buttons = Array.from(
+      container.querySelectorAll(
+        "[data-testid='conversation-tool-wall'] > button[aria-expanded='false']",
+      ),
+    );
+    for (const button of buttons) await click(button);
   }
 
   /**
@@ -300,14 +339,19 @@ describe("ConversationView", () => {
       expect.stringContaining("Prompt number 2"),
       expect.stringContaining("Prompt number 3"),
     ]);
-    expect(testIds("conversation-tool-card")).toHaveLength(3);
+    // Tool calls are one collapsed wall per turn until the reader opens them.
+    expect(testIds("conversation-tool-wall")).toHaveLength(3);
+    expect(testIds("conversation-tool-card")).toHaveLength(0);
 
     // Order is the reading contract: prompt, then the work it caused.
     const list = container.querySelector("[data-testid='transcripts-conversation-list']");
     const kinds = Array.from(list?.querySelectorAll("[data-row-kind]") ?? []).map((node) =>
       node.getAttribute("data-row-kind"),
     );
-    expect(kinds).toEqual(["prompt", "tool", "prompt", "tool", "prompt", "tool"]);
+    expect(kinds).toEqual(["prompt", "wall", "prompt", "wall", "prompt", "wall"]);
+
+    await expandWalls();
+    expect(testIds("conversation-tool-card")).toHaveLength(3);
   });
 
   /*
@@ -341,6 +385,7 @@ describe("ConversationView", () => {
       ],
     });
     await render();
+    await expandWalls();
 
     const text = container.textContent ?? "";
     // The headline deliverable: the card names the file, not just the verb.
@@ -478,6 +523,7 @@ describe("ConversationView", () => {
     });
     await render();
     await click(container.querySelector("[data-testid='transcripts-show-plumbing']"));
+    await expandWalls();
 
     const marker = () => container.querySelector("[data-testid='conversation-marker'] button");
     const plumbing = () => container.querySelector("[data-testid='transcripts-show-plumbing']");
@@ -605,6 +651,7 @@ describe("ConversationView", () => {
       ],
     });
     await render();
+    await expandWalls();
     await click(container.querySelector("[data-testid='conversation-tool-card'] button"));
 
     const notice = () => container.querySelector("[data-testid='conversation-diff-missing']");
@@ -715,6 +762,7 @@ describe("ConversationView", () => {
     const markersBefore = testIds("conversation-marker").length;
 
     await click(toggle);
+    await expandWalls();
 
     expect(testIds("conversation-prompt-card")).toHaveLength(3);
     // The two plumbing events are consecutive `system` markers, which the
@@ -756,7 +804,7 @@ describe("ConversationView", () => {
     expect(prompts).toHaveLength(4);
     expect(prompts[3].textContent).toContain("Prompt number 4");
     // The page that was retained is not also re-appended from `data`.
-    expect(testIds("conversation-tool-card")).toHaveLength(4);
+    expect(testIds("conversation-tool-wall")).toHaveLength(4);
     expect(loadMoreButtons()).toHaveLength(0);
   });
 
@@ -1192,9 +1240,11 @@ describe("ConversationView", () => {
       "[data-testid='transcripts-conversation-search']",
     ) as HTMLInputElement;
     expect(input.value).toBe("migration");
-    expect(
-      container.querySelector("[data-testid='transcripts-session-search-hit']"),
-    ).toBeTruthy();
+    expect(container.querySelector("[data-testid='transcripts-find-bar']")).toBeTruthy();
+    expect(container.querySelector("[data-testid='transcripts-find-count']")?.textContent).toBe(
+      "1/1",
+    );
+    expect(container.querySelector("[data-testid='transcripts-session-search-hit']")).toBeNull();
   });
 
   it("shows child sessions only when the tree has any", async () => {
@@ -1276,8 +1326,8 @@ describe("ConversationView", () => {
         "[data-testid='conversation-row-highlight']",
       );
       expect(highlighted).toBeTruthy();
-      // seq 12 is turn 2's tool call, so the highlight lands on that row.
-      expect(highlighted?.querySelector("[data-testid='conversation-tool-card']")).toBeTruthy();
+      // seq 12 is turn 2's tool call, folded into that turn's wall.
+      expect(highlighted?.querySelector("[data-testid='conversation-tool-wall']")).toBeTruthy();
       // Everything it needs was already in the browser.
       expect(windowCallsFor(12)).toHaveLength(0);
       expect(testIds("transcripts-window-anchor")).toHaveLength(0);
@@ -1332,14 +1382,15 @@ describe("ConversationView", () => {
       await render();
 
       await typeSearch("needle");
-      const hit = container.querySelector("[data-testid='transcripts-session-search-hit']");
-      expect(hit).toBeTruthy();
-      await click(hit);
+      expect(container.querySelector("[data-testid='transcripts-session-search-hit']")).toBeNull();
+      expect(container.querySelector("[data-testid='transcripts-find-count']")?.textContent).toBe(
+        "1/1",
+      );
 
       const highlighted = container.querySelector(
         "[data-testid='conversation-row-highlight']",
       );
-      expect(highlighted?.querySelector("[data-testid='conversation-tool-card']")).toBeTruthy();
+      expect(highlighted?.querySelector("[data-testid='conversation-tool-wall']")).toBeTruthy();
       expect(windowCallsFor(12)).toHaveLength(0);
     });
 
@@ -1359,6 +1410,205 @@ describe("ConversationView", () => {
         );
       });
       expect(document.activeElement).toBe(input);
+    });
+  });
+
+  describe("find bar", () => {
+    function searchInput() {
+      return container.querySelector(
+        "[data-testid='transcripts-conversation-search']",
+      ) as HTMLInputElement;
+    }
+
+    async function pressEnter(shiftKey = false) {
+      await act(async () => {
+        searchInput().dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Enter", shiftKey, bubbles: true }),
+        );
+      });
+    }
+
+    it("steps matches with Enter and Shift+Enter and keeps the transcript up", async () => {
+      mockEvents({ events: threeTurns() });
+      mockSessionSearch({
+        hits: [searchHit(2), searchHit(12)],
+        next_after_seq: null,
+        scan: "complete",
+      });
+      await render();
+      await typeSearch("needle");
+
+      expect(container.querySelector("[data-testid='transcripts-conversation-list']")).toBeTruthy();
+      expect(container.querySelector("[data-testid='transcripts-find-count']")?.textContent).toBe(
+        "1/2",
+      );
+      expect(
+        container
+          .querySelector("[data-testid='conversation-row-highlight']")
+          ?.closest("[data-seq]")
+          ?.getAttribute("data-seq"),
+      ).toBe("2");
+
+      await pressEnter();
+      expect(container.querySelector("[data-testid='transcripts-find-count']")?.textContent).toBe(
+        "2/2",
+      );
+      expect(
+        container
+          .querySelector("[data-testid='conversation-row-highlight']")
+          ?.closest("[data-seq]")
+          ?.getAttribute("data-seq"),
+      ).toBe("12");
+
+      await pressEnter(true);
+      expect(container.querySelector("[data-testid='transcripts-find-count']")?.textContent).toBe(
+        "1/2",
+      );
+    });
+
+    it("scopes You to human only, and close clears the query and returns to All", async () => {
+      mockEvents({ events: threeTurns() });
+      await render();
+
+      const speakersOf = () =>
+        useTelemetrySessionEventSearchMock.mock.calls.map((call) => call[2]?.speakers);
+      expect(speakersOf().every((speakers) => speakers === undefined)).toBe(true);
+
+      await click(container.querySelector("[data-testid='transcripts-find-scope-you']"));
+      expect(speakersOf().at(-1)).toEqual(["human"]);
+      expect(speakersOf().some((speakers) => speakers?.includes("parent_agent"))).toBe(false);
+
+      await click(container.querySelector("[data-testid='transcripts-find-scope-assistant']"));
+      expect(speakersOf().at(-1)).toEqual(["assistant"]);
+
+      await typeSearch("needle");
+      expect(searchInput().value).toBe("needle");
+      await click(container.querySelector("[data-testid='transcripts-find-close']"));
+
+      expect(searchInput().value).toBe("");
+      expect(
+        container
+          .querySelector("[data-testid='transcripts-find-scope-all']")
+          ?.getAttribute("aria-pressed"),
+      ).toBe("true");
+      expect(speakersOf().at(-1)).toBeUndefined();
+    });
+  });
+
+  describe("turn rail", () => {
+    function railTurns() {
+      return [
+        humanTurn(1, "Prompt number 1", { assistant_text: "first reply" }),
+        humanTurn(11, "Prompt number 2", {
+          assistant_text: "second reply\nkeeps going\nstill going\nand a fourth",
+        }),
+        humanTurn(21, "Prompt number 3"),
+        humanTurn(31, "Prompt number 4"),
+        humanTurn(41, "Prompt number 5"),
+        humanTurn(7, "from the parent", { speaker: "parent_agent" }),
+      ];
+    }
+
+    it("stays hidden below two human turns", async () => {
+      mockEvents({ events: [prompt(1, "only one")] });
+      mockTurns([humanTurn(1, "only one")]);
+      await render();
+      expect(container.querySelector("[data-testid='timeline-minimap']")).toBeNull();
+    });
+
+    it("draws one tick per human turn, fisheyes the hover, and jumps on click", async () => {
+      mockEvents({ events: threeTurns() });
+      mockTurns(railTurns());
+      await render();
+
+      const rail = container.querySelector("[data-testid='timeline-minimap']");
+      expect(rail).toBeTruthy();
+      const ticks = Array.from(rail?.querySelectorAll("button[data-seq]") ?? []);
+      expect(ticks.map((node) => node.getAttribute("data-seq"))).toEqual([
+        "1",
+        "11",
+        "21",
+        "31",
+        "41",
+      ]);
+      expect(rail?.textContent).not.toContain("from the parent");
+      expect(ticks[0]?.getAttribute("aria-label")).toBe("Jump to turn: Prompt number 1");
+      expect(ticks[0]?.getAttribute("data-current")).toBe("true");
+      expect(ticks.map((node) => (node as HTMLElement).style.top)).toEqual([
+        "0%",
+        "25%",
+        "50%",
+        "75%",
+        "100%",
+      ]);
+
+      await act(async () => {
+        ticks[2]?.dispatchEvent(
+          new MouseEvent("mouseover", { bubbles: true, relatedTarget: document.body }),
+        );
+      });
+      expect(ticks.map((node) => node.getAttribute("data-scale"))).toEqual([
+        "0.400",
+        "0.667",
+        "1.000",
+        "0.667",
+        "0.400",
+      ]);
+      const preview = container.querySelector("[data-testid='timeline-minimap-preview']");
+      expect(preview?.querySelector("p")?.className).toContain("truncate");
+      expect(preview?.textContent).toContain("Prompt number 3");
+
+      await act(async () => {
+        ticks[1]?.dispatchEvent(
+          new MouseEvent("mouseover", { bubbles: true, relatedTarget: document.body }),
+        );
+      });
+      const assistant = container.querySelector(
+        "[data-testid='timeline-minimap-preview'] p.line-clamp-3",
+      );
+      expect(assistant?.textContent).toContain("second reply");
+      expect(assistant?.className).toContain("line-clamp-3");
+
+      await click(ticks[1]);
+      expect(
+        container
+          .querySelector("[data-testid='conversation-row-highlight']")
+          ?.closest("[data-seq]")
+          ?.getAttribute("data-seq"),
+      ).toBe("11");
+    });
+
+    it("steps turns with the chevrons and scrolls the list from the wheel", async () => {
+      mockEvents({ events: threeTurns() });
+      mockTurns(railTurns());
+      await render();
+
+      const previous = container.querySelector(
+        "[aria-label='Previous turn']",
+      ) as HTMLButtonElement;
+      const next = container.querySelector("[aria-label='Next turn']") as HTMLButtonElement;
+      expect(previous.disabled).toBe(true);
+      expect(next.disabled).toBe(false);
+      await click(next);
+      expect(
+        container
+          .querySelector("[data-testid='conversation-row-highlight']")
+          ?.closest("[data-seq]")
+          ?.getAttribute("data-seq"),
+      ).toBe("11");
+
+      const list = container.querySelector(
+        "[data-testid='transcripts-conversation-list']",
+      ) as HTMLElement;
+      Object.defineProperty(list, "scrollHeight", { configurable: true, value: 4000 });
+      Object.defineProperty(list, "clientHeight", { configurable: true, value: 400 });
+      const rail = container.querySelector("[data-testid='timeline-minimap']");
+      await act(async () => {
+        rail?.dispatchEvent(
+          new WheelEvent("wheel", { deltaY: 80, bubbles: true, cancelable: true }),
+        );
+      });
+      expect(list.scrollTop).toBe(80);
     });
   });
 });

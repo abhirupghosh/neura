@@ -22,6 +22,9 @@ import {
   useTelemetrySessionSpace,
   useTelemetryMessageSearch,
   useTelemetrySessionEventSearch,
+  useTelemetrySessionTurns,
+  sessionEventSearchKey,
+  sessionTurnsKey,
   sessionCountKey,
   useTelemetrySessions,
   useTelemetrySessionTree,
@@ -209,6 +212,82 @@ describe("payload-efficient API route contracts", () => {
   it("does not fetch in-session event search before the session id is known", () => {
     useTelemetrySessionEventSearch(undefined, "foo");
 
+    expect(useSWRMock).toHaveBeenLastCalledWith(
+      null,
+      expect.any(Function),
+      expect.objectContaining({
+        dedupingInterval: 8000,
+      }),
+    );
+  });
+
+  it("keeps today's in-session search key when speakers are omitted or empty", () => {
+    expect(sessionEventSearchKey("s1", "foo")).toBe(
+      "/api/proxy/telemetry/sessions/s1/search?q=foo&limit=50",
+    );
+    expect(sessionEventSearchKey("s1", "foo", { speakers: [] })).toBe(
+      "/api/proxy/telemetry/sessions/s1/search?q=foo&limit=50",
+    );
+    useTelemetrySessionEventSearch("s1", "foo", { speakers: [] });
+    expect(useSWRMock).toHaveBeenLastCalledWith(
+      "/api/proxy/telemetry/sessions/s1/search?q=foo&limit=50",
+      expect.any(Function),
+      expect.objectContaining({
+        dedupingInterval: 8000,
+      }),
+    );
+  });
+
+  it("appends each speaker after q, after_seq, and limit", () => {
+    useTelemetrySessionEventSearch("s1", "foo", {
+      afterSeq: 120,
+      limit: 25,
+      speakers: ["human", "assistant"],
+    });
+
+    expect(useSWRMock).toHaveBeenLastCalledWith(
+      "/api/proxy/telemetry/sessions/s1/search?q=foo&after_seq=120&limit=25&speaker=human&speaker=assistant",
+      expect.any(Function),
+      expect.objectContaining({
+        dedupingInterval: 8000,
+      }),
+    );
+  });
+
+  it("pins session turns to the turns route and keysets on after_seq", () => {
+    expect(sessionTurnsKey("s1")).toBe("/api/proxy/telemetry/sessions/s1/turns");
+    useTelemetrySessionTurns("s1");
+    expect(useSWRMock).toHaveBeenLastCalledWith(
+      "/api/proxy/telemetry/sessions/s1/turns",
+      expect.any(Function),
+      expect.objectContaining({
+        dedupingInterval: 8000,
+      }),
+    );
+
+    useTelemetrySessionTurns("s1", { afterSeq: 40, limit: 100 });
+    expect(useSWRMock).toHaveBeenLastCalledWith(
+      "/api/proxy/telemetry/sessions/s1/turns?after_seq=40&limit=100",
+      expect.any(Function),
+      expect.objectContaining({
+        dedupingInterval: 8000,
+        refreshInterval: 0,
+      }),
+    );
+
+    useTelemetrySessionTurns("s1", { live: true });
+    expect(useSWRMock).toHaveBeenLastCalledWith(
+      "/api/proxy/telemetry/sessions/s1/turns",
+      expect.any(Function),
+      expect.objectContaining({
+        refreshInterval: 30000,
+      }),
+    );
+  });
+
+  it("does not fetch session turns before the session id is known", () => {
+    expect(sessionTurnsKey(undefined)).toBeNull();
+    useTelemetrySessionTurns(undefined);
     expect(useSWRMock).toHaveBeenLastCalledWith(
       null,
       expect.any(Function),

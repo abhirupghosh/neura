@@ -11,7 +11,7 @@
  * in the block components, the windowing in `ConversationList`. What is left
  * here is the state that is genuinely this view's: `showPlumbing`, the
  * expansion of rewind groups, the one-shot scroll request, and (L2-3) the
- * search box that drives the session-wide `SessionSearchPanel`.
+ * search box that drives the floating find bar.
  *
  * `initialSeq` is the `?seq=` deep link, resolved here rather than in the
  * route component so the "wait for the first page, then refetch a window
@@ -31,7 +31,6 @@ import {
 } from "react";
 
 import { Button } from "@/components/ui/button";
-import { SearchField } from "@/components/ui/search-field";
 import {
   useTelemetrySession,
   useTelemetrySessionTree,
@@ -39,16 +38,17 @@ import {
 } from "@/lib/api/telemetry";
 
 import { sessionHref } from "../../_components/session-chrome";
-import { SessionSearchPanel } from "../../_components/session-search-panel";
 
 import { TextBlockView, ThinkingBlockView } from "./block-views";
 import { ConversationList } from "./conversation-list";
 import { DisclosureProvider } from "./disclosure";
+import { FindBar } from "./find-bar";
 import { InlineMarker, RewindGroup } from "./markers";
 import {
   buildConversation,
   collapseMarkerRuns,
   flattenConversation,
+  type CollapsedBlock,
   type ConversationBlock,
   type ConversationModel,
   type ConversationRewindBlock,
@@ -59,8 +59,11 @@ import { PromptCard } from "./prompt-card";
 import { SessionDigestPanel } from "./session-digest-panel";
 import { SessionHeader } from "./session-header";
 import { SubagentCard, ToolCard, type SubagentChildSummary } from "./tool-card";
+import { ToolWallRow } from "./tool-wall";
+import { TurnRail } from "./turn-rail";
 import { isSessionLive } from "../page";
 import { useSessionEvents } from "./use-session-events";
+import { useHumanSessionTurns } from "./use-session-turns";
 
 /** The imperative surface callers drive to land on a seq they already know. */
 export interface ConversationViewHandle {
@@ -240,7 +243,6 @@ export function ConversationView({
   const {
     events,
     nextAfterSeq,
-    loadedSeqs,
     branching,
     isLoading,
     error,
@@ -253,6 +255,21 @@ export function ConversationView({
 
   const [showPlumbing, setShowPlumbing] = useState(false);
   const [expandedRewinds, setExpandedRewinds] = useState<Record<string, boolean>>({});
+  const [expandedWalls, setExpandedWalls] = useState<Record<string, boolean>>({});
+  const toggleWall = useCallback((id: string) => {
+    setExpandedWalls((current) => ({ ...current, [id]: !(current[id] ?? false) }));
+  }, []);
+  const { turns: humanTurns } = useHumanSessionTurns(sessionId, isSessionLive(session));
+  const [visibleSeq, setVisibleSeq] = useState<number | null>(null);
+  const onVisibleSeq = useCallback((seq: number | null) => {
+    setVisibleSeq((current) => (current === seq ? current : seq));
+  }, []);
+  const listRef = useRef<HTMLDivElement>(null);
+  const onRailWheel = useCallback((event: WheelEvent) => {
+    const list = listRef.current;
+    if (!list) return;
+    list.scrollTop += event.deltaY;
+  }, []);
   /*
    * Which marker disclosures are open, by block id — lifted here for exactly
    * the reason `expandedRewinds` is. The list is virtualized, so a row the
@@ -412,9 +429,6 @@ export function ConversationView({
     const handle = window.setTimeout(() => setDebouncedQuery(normalizedQuery), 250);
     return () => window.clearTimeout(handle);
   }, [normalizedQuery]);
-  // The endpoint short-circuits under two characters; asking anyway would only
-  // buy an empty round-trip.
-  const searchReady = debouncedQuery.length >= 2;
 
   /*
    * Paging is scroll-driven (`ConversationList` fires `onReachEnd` within 20
@@ -493,9 +507,24 @@ export function ConversationView({
 
   const renderRow = useCallback(
     (row: ConversationRow, index: number) => {
+      const renderWallEntry = (entry: CollapsedBlock) => (
+        <BlockView
+          block={entry.block}
+          childLink={subagentHrefs.get(entry.block.id) ?? null}
+          expandedMarkers={expandedMarkers}
+          onToggleMarker={toggleMarker}
+        />
+      );
       const body =
         row.kind === "prompt" ? (
           <PromptCard turn={row.turn} />
+        ) : row.kind === "wall" ? (
+          <ToolWallRow
+            wall={row.wall}
+            expanded={expandedWalls[row.wall.id] ?? false}
+            onToggle={() => toggleWall(row.wall.id)}
+            renderEntry={renderWallEntry}
+          />
         ) : row.block.kind === "rewind" ? (
           <RewindRow
             block={row.block}
@@ -534,10 +563,12 @@ export function ConversationView({
     [
       expandedMarkers,
       expandedRewinds,
+      expandedWalls,
       highlightIndex,
       showPlumbing,
       subagentHrefs,
       toggleMarker,
+      toggleWall,
     ],
   );
 
@@ -636,40 +667,22 @@ export function ConversationView({
             model.counts.plumbing ? ` (${model.counts.plumbing})` : ""
           }`}
         </Button>
-        <SearchField
-          ref={searchRef}
-          aria-label="Search this session"
-          placeholder="Search this session… (⌘F)"
-          value={query}
-          onValueChange={setQuery}
-          data-testid="transcripts-conversation-search"
-          className="w-full max-w-sm"
-          type="search"
-          onKeyDown={(event) => {
-            if (event.key === "Escape") {
-              event.preventDefault();
-              setQuery("");
-            }
-          }}
-        />
       </div>
 
+      <div className="relative flex min-h-0 flex-1 flex-col">
       {/*
-        Server-side, over the UNTRUNCATED payloads — the events in the browser
-        carry 500-char summaries, so a match past the cut or on a page nobody
-        loaded is invisible to any in-page filter. Keyed by the query so a new
-        search starts with a fresh page accumulator instead of appending to the
-        old one.
+        Server-side, over the UNTRUNCATED payloads. The bar steps through
+        hits; it does not replace the transcript with a result list.
       */}
-      {searchReady && sessionId ? (
-        <SessionSearchPanel
-          key={debouncedQuery}
-          sessionId={sessionId}
-          query={debouncedQuery}
-          loadedSeqs={loadedSeqs}
-          onJump={scrollToSeq}
-        />
-      ) : null}
+      <FindBar
+        sessionId={sessionId}
+        query={query}
+        debouncedQuery={debouncedQuery}
+        onQueryChange={setQuery}
+        onJump={scrollToSeq}
+        inputRef={searchRef}
+        className="absolute right-2 top-2 z-30"
+      />
 
       {error ? (
         <div className="flex flex-col items-center gap-3 py-12 text-center text-sm text-destructive">
@@ -693,6 +706,14 @@ export function ConversationView({
         </div>
       ) : (
         <>
+          {humanTurns.length >= 2 ? (
+            <TurnRail
+              turns={humanTurns}
+              visibleSeq={visibleSeq}
+              onSelect={scrollToSeq}
+              onWheel={onRailWheel}
+            />
+          ) : null}
           <ConversationList
             rows={rows}
             renderRow={renderRow}
@@ -704,6 +725,9 @@ export function ConversationView({
             // than appending, and both move this.
             pagingToken={windowAnchor}
             viewportHeight={viewportHeight}
+            scrollerRef={listRef}
+            onVisibleSeq={onVisibleSeq}
+            className={humanTurns.length >= 2 ? "pt-14 pl-8" : "pt-14"}
             data-testid="transcripts-conversation-list"
           />
           {nextAfterSeq !== null && (pagingStalled || !scrollPagingSupported) ? (
@@ -722,6 +746,7 @@ export function ConversationView({
           ) : null}
           </>
         )}
+      </div>
       </div>
     </DisclosureProvider>
   );

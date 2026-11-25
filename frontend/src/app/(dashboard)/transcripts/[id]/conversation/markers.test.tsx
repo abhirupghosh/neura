@@ -66,9 +66,16 @@ function ev(seq: number, type: string, payload: Record<string, unknown>): Teleme
 function markerRows(events: TelemetryEvent[]): ConversationMarkerBlock[] {
   const model = buildConversation(events, { tool: "claude", groupRewinds: true });
   const { rows } = flattenConversation(model, { showPlumbing: true });
-  return rows.flatMap((row) =>
-    row.kind === "block" && row.block.kind === "marker" ? [row.block] : [],
-  );
+  const markers: ConversationMarkerBlock[] = [];
+  for (const row of rows) {
+    if (row.kind === "block" && row.block.kind === "marker") markers.push(row.block);
+    if (row.kind === "wall") {
+      for (const entry of row.wall.entries) {
+        if (entry.block.kind === "marker") markers.push(entry.block);
+      }
+    }
+  }
+  return markers;
 }
 
 describe("InlineMarker — disclosures", () => {

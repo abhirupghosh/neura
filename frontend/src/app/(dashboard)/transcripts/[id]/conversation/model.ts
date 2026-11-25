@@ -997,7 +997,35 @@ export type ConversationRow =
       isLastBlock: boolean;
       /** >1 when this row stands for a run of merged markers. */
       mergedCount?: number;
+    }
+  | {
+      kind: "wall";
+      rowId: string;
+      turnIndex: number;
+      turn: ConversationTurn;
+      wall: ConversationToolWall;
     };
+
+/**
+ * One collapsed run of tool-wall rows.
+ *
+ * Prompt cards, assistant prose, compaction dividers, task notifications, and
+ * other narrative markers stay outside it. Tool cards, thinking, attachment
+ * markers, and plumbing markers (once "Show plumbing" has let them through)
+ * fold into this row and expand in place.
+ */
+export interface ConversationToolWall {
+  id: string;
+  entries: CollapsedBlock[];
+  toolCount: number;
+  thinkingCount: number;
+  attachmentCount: number;
+  plumbingCount: number;
+  /** Sum of durations the events actually carried. Null when none did. */
+  durationMs: number | null;
+  /** One line, e.g. "12 tool calls" or "12 tool calls · 4.2s". */
+  label: string;
+}
 
 /**
  * Markers that never merge into a COUNTED group. A blocked hook changed what
@@ -1130,6 +1158,129 @@ export function collapseMarkerRuns(
 }
 
 /**
+ * Rows that belong in the tool wall rather than on the spine of the turn.
+ *
+ * Compaction and task notifications are markers but they are the spine: a
+ * divider the reader has to see where it happened, and a notice that work
+ * finished. Plumbing markers are included only because `collapseMarkerRuns`
+ * has already dropped them when plumbing is hidden, so "Show plumbing" is
+ * what lets them into the wall at all.
+ */
+function isToolWallBlock(block: ConversationBlock): boolean {
+  if (block.kind === "tool" || block.kind === "thinking") return true;
+  if (block.kind !== "marker") return false;
+  if (block.event.type === "attachment") return true;
+  return block.plumbing;
+}
+
+function addDuration(total: number | null, ms: number | null): number | null {
+  if (ms === null) return total;
+  return (total ?? 0) + ms;
+}
+
+/** Same precision as a tool card's duration badge, so the two lines agree. */
+function formatWallDuration(ms: number): string {
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`;
+  const minutes = Math.floor(ms / 60_000);
+  const seconds = Math.round((ms % 60_000) / 1000);
+  return seconds > 0 ? `${minutes}m ${seconds}s` : `${minutes}m`;
+}
+
+export function toolWallLabel(counts: {
+  toolCount: number;
+  thinkingCount: number;
+  attachmentCount: number;
+  plumbingCount: number;
+  durationMs: number | null;
+}): string {
+  const parts: string[] = [];
+  if (counts.toolCount > 0) {
+    parts.push(`${counts.toolCount} tool call${counts.toolCount === 1 ? "" : "s"}`);
+  }
+  if (counts.thinkingCount > 0) {
+    parts.push(`${counts.thinkingCount} ${counts.thinkingCount === 1 ? "thought" : "thoughts"}`);
+  }
+  if (counts.attachmentCount > 0) {
+    parts.push(
+      `${counts.attachmentCount} attachment${counts.attachmentCount === 1 ? "" : "s"}`,
+    );
+  }
+  if (counts.plumbingCount > 0) {
+    parts.push(`${counts.plumbingCount} ${counts.plumbingCount === 1 ? "event" : "events"}`);
+  }
+  const label = parts.join(", ") || "Details";
+  if (counts.durationMs === null) return label;
+  return `${label} · ${formatWallDuration(counts.durationMs)}`;
+}
+
+export function summarizeToolWall(entries: CollapsedBlock[]): ConversationToolWall {
+  let toolCount = 0;
+  let thinkingCount = 0;
+  let attachmentCount = 0;
+  let plumbingCount = 0;
+  let durationMs: number | null = null;
+
+  for (const entry of entries) {
+    for (const member of entry.members) {
+      if (member.kind === "tool") {
+        toolCount += 1;
+        durationMs = addDuration(durationMs, member.result?.durationMs ?? null);
+      } else if (member.kind === "thinking") {
+        thinkingCount += 1;
+        durationMs = addDuration(durationMs, member.durationMs);
+      } else if (member.kind === "marker") {
+        if (member.event.type === "attachment") attachmentCount += 1;
+        else if (member.plumbing) plumbingCount += 1;
+        durationMs = addDuration(durationMs, extractDurationMs(member.event));
+      }
+    }
+  }
+
+  const first = entries[0]?.members[0];
+  const counts = { toolCount, thinkingCount, attachmentCount, plumbingCount, durationMs };
+  return {
+    id: `wall-${first?.id ?? "empty"}`,
+    entries,
+    ...counts,
+    label: toolWallLabel(counts),
+  };
+}
+
+export type FoldedTurnItem =
+  | { kind: "block"; entry: CollapsedBlock }
+  | { kind: "wall"; wall: ConversationToolWall };
+
+/**
+ * Fold consecutive tool-wall rows into one collapsed row.
+ *
+ * A run of one still folds: the wall is the default shape of that work, and
+ * expanding it is what puts the cards back. Anything that is not wall
+ * material ends the run and stays its own row.
+ */
+export function foldToolWall(entries: CollapsedBlock[]): FoldedTurnItem[] {
+  const folded: FoldedTurnItem[] = [];
+  let run: CollapsedBlock[] = [];
+
+  const flush = () => {
+    if (run.length === 0) return;
+    folded.push({ kind: "wall", wall: summarizeToolWall(run) });
+    run = [];
+  };
+
+  for (const entry of entries) {
+    if (isToolWallBlock(entry.block)) {
+      run.push(entry);
+      continue;
+    }
+    flush();
+    folded.push({ kind: "block", entry });
+  }
+  flush();
+  return folded;
+}
+
+/**
  * The model as the reader sees it: one entry per ROW, plus the seq → row
  * lookup every "go to this event" path needs.
  *
@@ -1160,12 +1311,32 @@ export function flattenConversation(
 
     // The plumbing filter and the marker merge both live in
     // `collapseMarkerRuns`, so the rewind disclosure applies them identically.
-    const collapsed = collapseMarkerRuns(turn.blocks, options);
-    collapsed.forEach((entry, position) => {
-      const block = entry.members[0];
+    // The tool wall is a second pass over that result: it only groups rows
+    // the reader would already have seen.
+    const collapsed = foldToolWall(collapseMarkerRuns(turn.blocks, options));
+    collapsed.forEach((item, position) => {
       const index = rows.length;
       if (!firstRowByTurn.has(turnIndex)) firstRowByTurn.set(turnIndex, index);
 
+      if (item.kind === "wall") {
+        rows.push({
+          kind: "wall",
+          rowId: `row-${item.wall.id}`,
+          turnIndex,
+          turn,
+          wall: item.wall,
+        });
+        for (const entry of item.wall.entries) {
+          for (const member of entry.members) {
+            note(member.seq, index);
+            if (member.kind === "tool" && member.result) note(member.result.seq, index);
+          }
+        }
+        return;
+      }
+
+      const entry = item.entry;
+      const block = entry.members[0];
       rows.push({
         kind: "block",
         rowId: `row-${block.id}`,

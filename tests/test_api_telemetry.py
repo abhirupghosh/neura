@@ -4509,6 +4509,8 @@ class TestSearchSessionEvents:
             after_seq=-1,
             limit=11,
         )
+        # Omitting ``speaker`` must not grow the repo call.
+        assert "speakers" not in text.search_in_session.await_args.kwargs
 
     def test_next_after_seq_populated_when_over_fetch_returns_more(self) -> None:
         sessions = AsyncMock()
@@ -4621,6 +4623,158 @@ class TestSearchSessionEvents:
         client = _client(sessions=sessions)
 
         r = client.get("/api/telemetry/sessions/s1/search?q=bash")
+
+        assert r.status_code == 503
+
+    def test_forwards_repeated_speaker(self) -> None:
+        sessions = AsyncMock()
+        sessions.get.return_value = _session_row(
+            id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC)
+        )
+        text = AsyncMock()
+        text.search_in_session.return_value = InSessionSearchResult(
+            rows=[_search_hit(3) | {"speaker": "human"}], scan="complete"
+        )
+        client = _client(sessions=sessions, session_text=text)
+
+        r = client.get(
+            "/api/telemetry/sessions/s1/search?q=bash&speaker=human&speaker=assistant&speaker=human"
+        )
+
+        assert r.status_code == 200
+        assert r.json()["hits"][0]["speaker"] == "human"
+        assert text.search_in_session.await_args.kwargs["speakers"] == ("human", "assistant")
+
+    def test_rejects_unknown_speaker(self) -> None:
+        sessions = AsyncMock()
+        sessions.get.return_value = _session_row(
+            id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC)
+        )
+        text = AsyncMock()
+        client = _client(sessions=sessions, session_text=text)
+
+        r = client.get("/api/telemetry/sessions/s1/search?q=bash&speaker=tool_result")
+
+        assert r.status_code == 422
+        text.search_in_session.assert_not_awaited()
+
+
+def _turn_row(
+    seq: int,
+    text: str = "fix the lock",
+    *,
+    speaker: str = "human",
+    assistant_text: str | None = None,
+) -> dict:
+    return {
+        "seq": seq,
+        "occurred_at": datetime(2026, 5, 29, 10, 0, tzinfo=UTC),
+        "speaker": speaker,
+        "text": text,
+        "assistant_text": assistant_text,
+    }
+
+
+class TestListSessionTurns:
+    def test_404_when_session_missing(self) -> None:
+        sessions = AsyncMock()
+        sessions.get.return_value = None
+        text = AsyncMock()
+        client = _client(sessions=sessions, session_text=text)
+
+        r = client.get("/api/telemetry/sessions/missing-uuid/turns")
+
+        assert r.status_code == 404
+        text.list_turns.assert_not_awaited()
+
+    def test_empty_projection_is_not_a_404(self) -> None:
+        sessions = AsyncMock()
+        sessions.get.return_value = _session_row(
+            id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC)
+        )
+        text = AsyncMock()
+        text.list_turns.return_value = []
+        client = _client(sessions=sessions, session_text=text)
+
+        r = client.get("/api/telemetry/sessions/s1/turns")
+
+        assert r.status_code == 200
+        assert r.json() == {"turns": [], "next_after_seq": None}
+        assert r.headers["x-neura-row-count"] == "0"
+        assert r.headers["x-neura-projection-mode"] == "events:turns"
+        assert r.headers["x-neura-cursor-present"] == "false"
+        text.list_turns.assert_awaited_once_with(session_id="s1", after_seq=-1, limit=201)
+
+    def test_parent_agent_is_not_a_turn(self) -> None:
+        sessions = AsyncMock()
+        sessions.get.return_value = _session_row(
+            id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC)
+        )
+        text = AsyncMock()
+        text.list_turns.return_value = [
+            _turn_row(1, "fix the lock", assistant_text="on it"),
+            _turn_row(2, "you are a reviewer", speaker="parent_agent"),
+            _turn_row(4, "thanks"),
+        ]
+        client = _client(sessions=sessions, session_text=text)
+
+        r = client.get("/api/telemetry/sessions/s1/turns")
+
+        assert r.status_code == 200
+        body = r.json()
+        assert [t["seq"] for t in body["turns"]] == [1, 4]
+        assert [t["speaker"] for t in body["turns"]] == ["human", "human"]
+        assert body["turns"][0]["assistant_text"] == "on it"
+        assert body["turns"][1]["assistant_text"] is None
+        assert body["next_after_seq"] is None
+        assert "parent_agent" not in r.text
+        assert "you are a reviewer" not in r.text
+
+    def test_next_after_seq_when_over_fetch_returns_more(self) -> None:
+        sessions = AsyncMock()
+        sessions.get.return_value = _session_row(
+            id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC)
+        )
+        text = AsyncMock()
+        text.list_turns.return_value = [_turn_row(seq) for seq in (3, 8, 11)]
+        client = _client(sessions=sessions, session_text=text)
+
+        r = client.get("/api/telemetry/sessions/s1/turns?limit=2&after_seq=1")
+
+        assert r.status_code == 200
+        body = r.json()
+        assert [t["seq"] for t in body["turns"]] == [3, 8]
+        assert body["next_after_seq"] == 8
+        assert r.headers["x-neura-cursor-present"] == "true"
+        assert r.headers["x-neura-projection-mode"] == "events:turns"
+        assert r.headers["x-neura-row-count"] == "2"
+        assert text.list_turns.await_args.kwargs == {
+            "session_id": "s1",
+            "after_seq": 1,
+            "limit": 3,
+        }
+
+    def test_rejects_bad_paging(self) -> None:
+        sessions = AsyncMock()
+        sessions.get.return_value = _session_row(
+            id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC)
+        )
+        text = AsyncMock()
+        client = _client(sessions=sessions, session_text=text)
+
+        assert client.get("/api/telemetry/sessions/s1/turns?limit=0").status_code == 422
+        assert client.get("/api/telemetry/sessions/s1/turns?limit=501").status_code == 422
+        assert client.get("/api/telemetry/sessions/s1/turns?after_seq=-2").status_code == 422
+        text.list_turns.assert_not_awaited()
+
+    def test_503_without_session_text_repo(self) -> None:
+        sessions = AsyncMock()
+        sessions.get.return_value = _session_row(
+            id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC)
+        )
+        client = _client(sessions=sessions)
+
+        r = client.get("/api/telemetry/sessions/s1/turns")
 
         assert r.status_code == 503
 

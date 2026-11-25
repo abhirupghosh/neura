@@ -79,6 +79,13 @@ vi.mock("@/lib/api/telemetry", async () => {
     useTelemetryRepoSpace: vi.fn(),
     useTelemetrySessionEventSearch: vi.fn(),
     useTelemetrySessionBranches: vi.fn(),
+    useTelemetrySessionTurns: vi.fn(() => ({
+      data: { turns: [], next_after_seq: null },
+      error: undefined,
+      isLoading: false,
+      isValidating: false,
+      mutate: vi.fn(),
+    })),
   };
 });
 

@@ -151,6 +151,12 @@ class _StubRepo(TelemetrySessionTextRepository):
         self.on_call = on_call
         self.calls: list[tuple[str, tuple]] = []
         self.timeouts: list[int] = []
+        self.session_row = {
+            "tool": "claude",
+            "kind": "human_root",
+            "parent_external_id": None,
+            "originator": None,
+        }
 
     async def projected_seq(self, session_id: str) -> int:
         return self.watermark
@@ -163,6 +169,8 @@ class _StubRepo(TelemetrySessionTextRepository):
             self.on_call()
         if self.raises is not None and len(self.calls) > self.raise_after:
             raise self.raises
+        if "FROM telemetry_sessions" in query:
+            return [[self.session_row]]
         if "FROM telemetry_events e" not in query.split("\n")[0]:
             return [self.l1]
         # The tail SQL: ``seq > cursor`` ... ``LIMIT n`` — honour both so the
@@ -183,14 +191,35 @@ def _l1_row(seq: int, text: str, headline: str = "") -> dict:
     }
 
 
-def _tail_row(seq: int, text: str | list[str]) -> dict:
-    return {
+def _tail_row(
+    seq: int,
+    text: str | list[str],
+    *,
+    type: str = "user_message",
+    payload: dict | None = None,
+) -> dict:
+    row = {
         "id": f"evt-{seq}",
         "seq": seq,
-        "type": "user_message",
+        "type": type,
         "occurred_at": None,
         "message_blocks": [text] if isinstance(text, str) else text,
     }
+    if payload is not None:
+        row["payload"] = payload
+    return row
+
+
+def _claude_user(text: str, **extra: object) -> dict:
+    return {
+        "userType": "external",
+        "message": {"role": "user", "content": [{"type": "text", "text": text}]},
+        **extra,
+    }
+
+
+def _claude_assistant(text: str) -> dict:
+    return {"message": {"role": "assistant", "content": [{"type": "text", "text": text}]}}
 
 
 class QueryCanceledError(Exception):  # noqa: N818 — asyncpg's name, matched by name
@@ -514,6 +543,152 @@ class TestInSessionSplit:
         assert "ghp_" not in out
         # A teammate's guessed prefix matches nothing.
         assert window_snippet(out, clipped) is None
+
+
+class TestInSessionSpeakerFilter:
+    """A speaker set applies to projected units and to the raw tail."""
+
+    async def test_omitted_speaker_does_not_change_the_statements(self) -> None:
+        repo = _StubRepo(
+            watermark=10,
+            l1=[_l1_row(3, "deploy the api")],
+            tail=[_tail_row(12, "deploy the worker")],
+        )
+        found = await repo.search_in_session(session_id="s1", query="deploy")
+        assert [r["seq"] for r in found.rows] == [3, 12]
+        l1_query, tail_query = repo.calls[0][0], repo.calls[1][0]
+        assert "t.speaker = ANY" not in l1_query
+        # The lateral already reads e.payload. The selected column is the extra.
+        assert "message_blocks, e.payload" not in tail_query
+        assert all("telemetry_sessions" not in query for query, _ in repo.calls)
+
+    async def test_human_keeps_human_only_on_l1_and_tail(self) -> None:
+        human = _tail_row(12, "deploy the worker", payload=_claude_user("deploy the worker"))
+        assistant = _tail_row(
+            13,
+            "deploy finished",
+            type="assistant_message",
+            payload=_claude_assistant("deploy finished"),
+        )
+        brief = _tail_row(
+            14,
+            "[Workflow harness — build] deploy the job",
+            payload=_claude_user("[Workflow harness — build] deploy the job"),
+        )
+        summary = _tail_row(
+            15,
+            "deploy summary kept",
+            payload=_claude_user("deploy summary kept", isCompactSummary=True),
+        )
+        repo = _StubRepo(watermark=-1, tail=[assistant, brief, summary, human])
+        found = await repo.search_in_session(session_id="s1", query="deploy", speakers=["human"])
+        assert [r["seq"] for r in found.rows] == [12]
+        assert found.rows[0]["speaker"] is None
+        # The filter is not a text predicate, and the tail still pages by seq.
+        tail_calls = [(q, a) for q, a in repo.calls if "FROM telemetry_events e" in q]
+        assert len(tail_calls) == 1
+        assert "ILIKE" not in tail_calls[0][0]
+        assert ", e.payload " in tail_calls[0][0]
+        assert tail_calls[0][1][:2] == ("s1", -1)
+        assert tail_calls[0][1][-1] == TAIL_BATCH_SIZE
+        l1_calls = [c for c in repo.calls if "plainto_tsquery" in c[0]]
+        assert l1_calls == []
+        assert any("FROM telemetry_sessions" in query for query, _ in repo.calls)
+
+    async def test_speaker_filter_is_applied_to_the_l1_statement(self) -> None:
+        repo = _StubRepo(watermark=10, l1=[_l1_row(3, "deploy the api")])
+        await repo.search_in_session(
+            session_id="s1", query="deploy", speakers=("assistant", "human", "human")
+        )
+        query, args = repo.calls[0]
+        assert "t.speaker = ANY(%s::text[])" in query
+        assert ["assistant", "human"] in args
+        # The unfiltered arg positions the existing tests pin stay put.
+        assert args[2:5] == (-1, 10, "%deploy%")
+
+    async def test_child_prompt_is_parent_agent_not_human(self) -> None:
+        repo = _StubRepo(
+            watermark=-1,
+            tail=[_tail_row(4, "deploy the worker", payload=_claude_user("deploy the worker"))],
+        )
+        repo.session_row = {
+            "tool": "claude",
+            "kind": "spawned_subagent",
+            "parent_external_id": "ext-parent",
+            "originator": None,
+        }
+        human = await repo.search_in_session(session_id="s1", query="deploy", speakers=["human"])
+        assert human.rows == []
+        # No filter: the same tail event is still a hit.
+        open_search = _StubRepo(
+            watermark=-1,
+            tail=[_tail_row(4, "deploy the worker", payload=_claude_user("deploy the worker"))],
+        )
+        open_search.session_row = repo.session_row
+        found = await open_search.search_in_session(session_id="s1", query="deploy")
+        assert [r["seq"] for r in found.rows] == [4]
+
+
+class _TurnRepo(TelemetrySessionTextRepository):
+    """Stubs ``_execute`` for the turn rail (no database)."""
+
+    def __init__(self, rows: list[dict] | None = None, error: BaseException | None = None) -> None:
+        self.rows = rows or []
+        self.error = error
+        self.calls: list[tuple[str, tuple]] = []
+
+    async def _execute(self, query, args=()):  # type: ignore[override]
+        self.calls.append((query, args))
+        if self.error is not None:
+            raise self.error
+        return self.rows
+
+
+class TestListTurns:
+    async def test_one_line_cap_and_human_speaker(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        def boom(_text: str) -> str:
+            raise AssertionError("turns must not re-redact")
+
+        monkeypatch.setattr(text_repo_module, "redact_text", boom)
+        assistant = "on\nit  " + ("y" * 200)
+        repo = _TurnRepo(
+            rows=[
+                {
+                    "seq": 4,
+                    "occurred_at": None,
+                    "text": "  fix\n\n the   lock  ",
+                    "assistant_text": assistant,
+                },
+                {"seq": 9, "occurred_at": None, "text": "thanks", "assistant_text": "  \n "},
+            ]
+        )
+        rows = await repo.list_turns(session_id="s1", after_seq=1, limit=2)
+        assert rows[0]["speaker"] == "human"
+        assert rows[0]["text"] == "fix the lock"
+        collapsed = " ".join(assistant.split())
+        assert rows[0]["assistant_text"] == collapsed[:180]
+        assert len(rows[0]["assistant_text"]) == 180
+        assert rows[1]["assistant_text"] is None
+        query, args = repo.calls[0]
+        assert "t.speaker = 'human'" in query
+        assert "DISTINCT ON (t.seq)" in query
+        assert "t.unit_index" in query
+        assert "lead(seq)" in query
+        assert "a.speaker = 'assistant'" in query
+        assert "st.rule_version = %s" in query
+        assert args[2] == RULE_VERSION
+        # One extra human row bounds the last turn's assistant preview.
+        assert args[3] == 3
+        assert args[5] == 2
+
+    async def test_missing_table_is_an_empty_rail(self) -> None:
+        repo = _TurnRepo(error=UndefinedTableError("relation does not exist"))
+        assert await repo.list_turns(session_id="s1") == []
+
+    async def test_other_errors_propagate(self) -> None:
+        repo = _TurnRepo(error=RuntimeError("boom"))
+        with pytest.raises(RuntimeError, match="boom"):
+            await repo.list_turns(session_id="s1")
 
 
 class TestRuleVersionGuards:
@@ -1049,6 +1224,7 @@ class _Seed:
         tool: str = "claude",
         at: datetime | None = None,
         with_event: bool = True,
+        unit_index: int = 0,
     ) -> None:
         if with_event:
             event_type = "user_message" if speaker == "human" else "assistant_message"
@@ -1056,9 +1232,20 @@ class _Seed:
         await self.pool.execute(
             "INSERT INTO telemetry_session_text (session_id, seq, unit_index, "
             "family_root_session_id, speaker, occurred_at, user_id, tool, repo_owner, "
-            "repo_name, branch, text) VALUES (%s::uuid, %s, 0, %s::uuid, %s, %s, %s, %s, "
+            "repo_name, branch, text) VALUES (%s::uuid, %s, %s, %s::uuid, %s, %s, %s, %s, "
             "'abhirupghosh', %s, 'main', %s)",
-            (sid, seq, family, speaker, at or T0 + timedelta(minutes=seq), user, tool, repo, text),
+            (
+                sid,
+                seq,
+                unit_index,
+                family,
+                speaker,
+                at or T0 + timedelta(minutes=seq),
+                user,
+                tool,
+                repo,
+                text,
+            ),
         )
         # Projected under the current rules, up to this unit at least.
         await self.pool.execute(
@@ -1853,3 +2040,139 @@ class TestInSessionSearchAgainstPostgres:
         sid = await seed.session()
         repo = TelemetrySessionTextRepository(db)
         assert await repo.projected_seq(sid) == -1
+
+    async def test_speaker_filter_covers_l1_and_the_raw_tail(self, db: Any) -> None:
+        """``speaker=human`` cannot return a parent, compaction, or assistant hit."""
+        seed = _Seed(db)
+        sid = await seed.session()
+        await seed.unit(sid, 1, "deploy the api", family=sid, speaker="human")
+        await seed.unit(sid, 2, "Deploy finished in the api.", family=sid, speaker="assistant")
+        await seed.unit(sid, 3, "deploy the subagent brief", family=sid, speaker="parent_agent")
+
+        def user(text: str, **extra: object) -> dict:
+            return _claude_user(text, **extra)
+
+        await seed.event(sid, 4, "user_message", user("deploy the worker"))
+        await seed.event(
+            sid, 5, "assistant_message", _claude_assistant("Deploy finished for the worker.")
+        )
+        await seed.event(sid, 6, "user_message", user("deploy summary kept", isCompactSummary=True))
+        await seed.event(
+            sid,
+            7,
+            "user_message",
+            user("[Workflow harness — build] deploy the job"),
+        )
+        child = await seed.session(parent="ext-root", ext="ext-child")
+        await seed.event(child, 1, "user_message", user("deploy the worker please"))
+
+        repo = TelemetrySessionTextRepository(db)
+        human = await repo.search_in_session(session_id=sid, query="deploy", speakers=["human"])
+        assert [r["seq"] for r in human.rows] == [1, 4]
+        assert {r["speaker"] for r in human.rows} <= {"human", None}
+
+        assistant = await repo.search_in_session(
+            session_id=sid, query="deploy", speakers=["assistant"]
+        )
+        assert [r["seq"] for r in assistant.rows] == [2, 5]
+
+        brief = await repo.search_in_session(
+            session_id=sid, query="deploy", speakers=["parent_agent"]
+        )
+        assert [r["seq"] for r in brief.rows] == [3, 7]
+
+        summary = await repo.search_in_session(
+            session_id=sid, query="deploy", speakers=["compaction"]
+        )
+        assert [r["seq"] for r in summary.rows] == [6]
+
+        # Omitted speaker is every speaker. Tail hits still have no speaker.
+        everything = await repo.search_in_session(session_id=sid, query="deploy")
+        assert [r["seq"] for r in everything.rows] == [1, 2, 3, 4, 5, 6, 7]
+        assert [r["speaker"] for r in everything.rows] == [
+            "human",
+            "assistant",
+            "parent_agent",
+            None,
+            None,
+            None,
+            None,
+        ]
+
+        child_human = await repo.search_in_session(
+            session_id=child, query="deploy", speakers=["human"]
+        )
+        assert child_human.rows == []
+        child_all = await repo.search_in_session(session_id=child, query="deploy")
+        assert [r["seq"] for r in child_all.rows] == [1]
+        assert child_all.rows[0]["speaker"] is None
+
+
+@needs_db
+class TestListTurnsAgainstPostgres:
+    async def test_human_turns_preview_and_keyset(self, db: Any) -> None:
+        seed = _Seed(db)
+        sid = await seed.session()
+        # Lowest unit_index is the turn. The later chunk is the same prompt.
+        await seed.unit(sid, 1, "  fix\n\n the   lock  ", family=sid, speaker="human")
+        await seed.unit(
+            sid,
+            1,
+            "later chunk that is not the turn",
+            family=sid,
+            speaker="human",
+            unit_index=1,
+            with_event=False,
+        )
+        # No assistant before the next human: the reply after seq 4 is not this turn's.
+        await seed.unit(sid, 4, "thanks", family=sid, speaker="human")
+        await seed.unit(sid, 2, "you are reviewing the lock", family=sid, speaker="parent_agent")
+        await seed.unit(sid, 3, "thinking about the lock", family=sid, speaker="reasoning")
+        await seed.unit(sid, 5, "reply that belongs to the second turn " + ("y" * 200), family=sid)
+        await seed.unit(
+            sid,
+            5,
+            "second assistant unit is not the preview",
+            family=sid,
+            unit_index=1,
+            with_event=False,
+        )
+        # Same seq as the human turn is not "after" it.
+        await seed.unit(
+            sid,
+            1,
+            "same seq assistant",
+            family=sid,
+            speaker="assistant",
+            unit_index=2,
+            with_event=False,
+        )
+
+        repo = TelemetrySessionTextRepository(db)
+        first = await repo.list_turns(session_id=sid, limit=1)
+        assert len(first) == 1
+        assert first[0]["seq"] == 1
+        assert first[0]["speaker"] == "human"
+        assert first[0]["text"] == "fix the lock"
+        # The next human is seq 4, which is not on this page. No assistant sits between them.
+        assert first[0]["assistant_text"] is None
+
+        rest = await repo.list_turns(session_id=sid, after_seq=1, limit=10)
+        assert [r["seq"] for r in rest] == [4]
+        assert rest[0]["text"] == "thanks"
+        preview = rest[0]["assistant_text"]
+        assert preview is not None
+        assert preview.startswith("reply that belongs to the second turn")
+        assert len(preview) == 180
+        assert "second assistant unit" not in preview
+
+        empty = await seed.session(ext="ext-empty")
+        assert await repo.list_turns(session_id=empty) == []
+
+    async def test_stale_rules_are_not_served(self, db: Any) -> None:
+        seed = _Seed(db)
+        sid = await seed.session()
+        await seed.unit(sid, 1, f"deploy with {GHP}", family=sid, speaker="human")
+        await seed.watermark(sid, sid, 1, rule_version="e1+r3")
+        repo = TelemetrySessionTextRepository(db)
+        assert await repo.list_turns(session_id=sid) == []
