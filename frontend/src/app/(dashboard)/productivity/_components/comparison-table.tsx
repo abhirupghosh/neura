@@ -20,7 +20,6 @@ import {
   summaryUnit,
   type SummaryGroup,
 } from "@/lib/productivity-metrics";
-import { cn } from "@/lib/utils";
 
 import { MetricInfo } from "./metric-info";
 
@@ -31,8 +30,6 @@ interface Props {
   keys?: readonly string[];
   /** Drop keys already shown as headline cards, so the table does not repeat them. */
   omit?: readonly string[];
-  /** One person: two columns of label and value, filling the content width. */
-  fit?: boolean;
   catalogue?: ProductivityMetricDef[];
 }
 
@@ -40,7 +37,7 @@ interface Props {
  * Metrics as rows, people as columns — the workbook's summary sheet.
  * The metric column is sticky so wide teams scroll sideways on mobile.
  */
-export function ComparisonTable({ people, labelFor, keys, catalogue, omit, fit = false }: Props) {
+export function ComparisonTable({ people, labelFor, keys, catalogue, omit }: Props) {
   const hidden = new Set(omit ?? []);
   const groups: { group: SummaryGroup | null; keys: string[] }[] = (
     keys
@@ -52,41 +49,6 @@ export function ComparisonTable({ people, labelFor, keys, catalogue, omit, fit =
             .map(([k]) => k),
         }))
   ).filter((g) => g.keys.length > 0);
-
-  if (fit && people[0]) {
-    const person = people[0];
-    return (
-      <div data-testid="comparison-table" className="flex flex-col px-4 pb-2">
-        {groups.map(({ group, keys: rowKeys }) => (
-          <div key={group ?? "all"}>
-            {group ? (
-              <p className="pt-4 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                {group}
-              </p>
-            ) : null}
-            {rowsOf(rowKeys).map((row) => (
-              <div
-                key={row.join("|")}
-                className={cn(
-                  "grid grid-cols-1 gap-x-8",
-                  row.length === 3 ? "lg:grid-cols-3" : "lg:grid-cols-2",
-                )}
-              >
-                {row.map((key) => (
-                  <div key={key} className="flex items-baseline justify-between gap-4 border-b border-border py-2">
-                    <MetricInfo label={summaryLabel(key)} description={describe(key, catalogue)} />
-                    <span className="shrink-0 text-sm" style={{ fontVariantNumeric: "tabular-nums" }}>
-                      {formatValue(person.metrics[key], summaryUnit(key))}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            ))}
-          </div>
-        ))}
-      </div>
-    );
-  }
 
   return (
     <Table data-testid="comparison-table">
@@ -134,17 +96,4 @@ export function ComparisonTable({ people, labelFor, keys, catalogue, omit, fit =
       </TableBody>
     </Table>
   );
-}
-
-/** Pack a group into full rows: pairs, or a row of three when the count is odd. */
-function rowsOf(keys: string[]): string[][] {
-  if (keys.length === 0) return [];
-  if (keys.length % 2 === 0) {
-    const rows: string[][] = [];
-    for (let i = 0; i < keys.length; i += 2) rows.push(keys.slice(i, i + 2));
-    return rows;
-  }
-  const rows: string[][] = [keys.slice(0, Math.min(3, keys.length))];
-  for (let i = 3; i < keys.length; i += 2) rows.push(keys.slice(i, i + 2));
-  return rows;
 }

@@ -21,8 +21,6 @@ interface Props {
   emptyDescription?: string;
   /** Skeleton height while loading. */
   skeletonClassName?: string;
-  /** Heading and body only, so a long table does not compete with the cards above it. */
-  plain?: boolean;
   className?: string;
   children?: ReactNode;
 }
@@ -43,7 +41,6 @@ export function Panel({
   emptyTitle = "Nothing in this window",
   emptyDescription = "Try a longer range or different filters.",
   skeletonClassName = "h-56",
-  plain = false,
   className,
   children,
 }: Props) {
@@ -66,7 +63,7 @@ export function Panel({
   return (
     <section
       aria-label={title}
-      className={cn("min-w-0", plain ? "" : "rounded-2xl border bg-card p-4", className)}
+      className={cn("min-w-0 rounded-2xl border bg-card p-4", className)}
     >
       <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
         <div className="min-w-0">
@@ -77,11 +74,7 @@ export function Panel({
         </div>
         {actions ? <div className="flex flex-wrap items-center gap-2">{actions}</div> : null}
       </div>
-      {plain ? (
-        <div className="overflow-hidden rounded-lg border border-border bg-card">{body}</div>
-      ) : (
-        body
-      )}
+      {body}
     </section>
   );
 }

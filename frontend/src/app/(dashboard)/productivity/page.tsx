@@ -51,30 +51,21 @@ function Overview({ ctx }: { ctx: ProductivityContext }) {
         <InsightPanel panel="sessions" compact {...insightProps(ctx)} />
       </section>
 
-      <Panel
-        plain={!!single}
-        title={single ? "All measures" : "Comparison"}
-        description={
-          single
-            ? undefined
-            : "Metrics as rows, people as columns. Hover the (i) for each definition."
-        }
-        loading={!ready || (isLoading && !data)}
-        error={error ?? null}
-        what="the productivity summary"
-        onRetry={() => void mutate()}
-        empty={!!data && people.length === 0}
-        emptyDescription="No telemetry for this scope and range yet."
-        skeletonClassName="h-96"
-      >
-        <ComparisonTable
-          people={people}
-          labelFor={labelFor}
-          catalogue={catalogue?.metrics}
-          omit={single ? HEADLINE_KEYS : undefined}
-          fit={!!single}
-        />
-      </Panel>
+      {single ? null : (
+        <Panel
+          title="Comparison"
+          description="Metrics as rows, people as columns. Hover the (i) for each definition."
+          loading={!ready || (isLoading && !data)}
+          error={error ?? null}
+          what="the productivity summary"
+          onRetry={() => void mutate()}
+          empty={!!data && people.length === 0}
+          emptyDescription="No telemetry for this scope and range yet."
+          skeletonClassName="h-96"
+        >
+          <ComparisonTable people={people} labelFor={labelFor} catalogue={catalogue?.metrics} />
+        </Panel>
+      )}
     </div>
   );
 }
