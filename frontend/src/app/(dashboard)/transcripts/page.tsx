@@ -189,7 +189,7 @@ export default function TranscriptsPage() {
 
       <TranscriptsTabs />
 
-      <div className="grid min-h-0 flex-1 gap-4 lg:grid-cols-[240px_minmax(0,1fr)]">
+      <div className="grid min-h-0 flex-1 gap-6 lg:grid-cols-[300px_minmax(0,1fr)]">
         <SessionFacets
           repos={repos}
           value={railValue}

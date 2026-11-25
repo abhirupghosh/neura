@@ -22,7 +22,7 @@ export function SummaryCards({ person, keys, catalogue }: Props) {
         person={person}
         metricKey={lead}
         catalogue={catalogue}
-        figureClassName="mt-1 text-h2"
+        figureClassName="mt-1 text-h1"
       />
       {rest.map((key) => (
         <MetricCard

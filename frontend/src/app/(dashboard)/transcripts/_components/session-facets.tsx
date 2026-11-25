@@ -611,7 +611,7 @@ export function SessionFacets({
 
         {/* ---------------- Tool ---------------- */}
         <FacetSection title="Tool">
-          <div className="grid grid-cols-2 gap-1.5">
+          <div className="grid grid-cols-4 gap-1.5">
             {TOOL_FILTERS.map((filter) => (
               <Pill
                 key={filter.label}
@@ -678,7 +678,7 @@ export function SessionFacets({
 
         {/* ---------------- Date ---------------- */}
         <FacetSection title="Date">
-          <div className="flex flex-wrap gap-1.5">
+          <div className="flex flex-nowrap gap-1.5">
             {DATE_WINDOWS.map((window) => (
               <Pill
                 key={window.label}
@@ -686,6 +686,7 @@ export function SessionFacets({
                 selected={activeDays === window.days}
                 onSelect={() => patch({ since: sinceForDays(window.days) })}
                 testId={`session-facet-date-${window.days ?? "all"}`}
+                className="whitespace-nowrap"
               />
             ))}
           </div>

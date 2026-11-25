@@ -129,7 +129,7 @@ describe("overview", () => {
     expect(container.querySelector("[data-testid=people-picker]")).toBeNull();
     const prompts = container.querySelector("[data-testid=card-human_prompts]");
     expect(prompts?.textContent).toContain("412");
-    expect(prompts?.querySelector(".text-h2")).not.toBeNull();
+    expect(prompts?.querySelector(".text-h1")).not.toBeNull();
     expect(container.querySelector("[data-testid=card-active_days] .text-h3")).not.toBeNull();
     expect(container.querySelector("[aria-label='All measures']")).toBeNull();
     expect(container.querySelector("[data-testid=comparison-table]")).toBeNull();
