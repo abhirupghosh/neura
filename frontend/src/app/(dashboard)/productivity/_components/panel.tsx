@@ -23,8 +23,6 @@ interface Props {
   skeletonClassName?: string;
   /** Heading and body only, so a long table does not compete with the cards above it. */
   plain?: boolean;
-  /** Shrink the plain surface to the table instead of stretching it across the page. */
-  hug?: boolean;
   className?: string;
   children?: ReactNode;
 }
@@ -46,7 +44,6 @@ export function Panel({
   emptyDescription = "Try a longer range or different filters.",
   skeletonClassName = "h-56",
   plain = false,
-  hug = false,
   className,
   children,
 }: Props) {
@@ -81,14 +78,7 @@ export function Panel({
         {actions ? <div className="flex flex-wrap items-center gap-2">{actions}</div> : null}
       </div>
       {plain ? (
-        <div
-          className={cn(
-            "overflow-hidden rounded-lg border border-border bg-card",
-            hug && "w-max max-w-full",
-          )}
-        >
-          {body}
-        </div>
+        <div className="overflow-hidden rounded-lg border border-border bg-card">{body}</div>
       ) : (
         body
       )}

@@ -53,7 +53,6 @@ function Overview({ ctx }: { ctx: ProductivityContext }) {
 
       <Panel
         plain={!!single}
-        hug={!!single}
         title={single ? "All measures" : "Comparison"}
         description={
           single

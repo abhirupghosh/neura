@@ -132,7 +132,7 @@ describe("overview", () => {
     expect(prompts?.querySelector(".text-h2")).not.toBeNull();
     expect(container.querySelector("[data-testid=card-active_days] .text-h3")).not.toBeNull();
     const labels = Array.from(
-      container.querySelectorAll("[data-testid=comparison-table] tbody span.truncate"),
+      container.querySelectorAll("[data-testid=comparison-table] span.truncate"),
     ).map((node) => node.textContent);
     expect(labels).not.toContain("Human prompts");
     expect(labels).not.toContain("Active days");
@@ -140,9 +140,9 @@ describe("overview", () => {
     const measures = container.querySelector("[aria-label='All measures']");
     expect(measures?.className ?? "").not.toContain("rounded-2xl");
     expect(measures?.querySelector(".bg-card")).not.toBeNull();
-    expect(measures?.querySelector(".w-max")).not.toBeNull();
-    expect(measures?.querySelector("table")?.className ?? "").toContain("w-max");
-    expect(measures?.querySelector("table")?.className ?? "").not.toContain("w-full");
+    const sheet = measures?.querySelector("[data-testid=comparison-table]");
+    expect(sheet?.className ?? "").toContain("lg:grid-cols-2");
+    expect(sheet?.className ?? "").not.toContain("w-max");
     expect(container.textContent).toContain("Data through");
     for (const u of productivityRequests("summary")) expect(u).not.toContain("user_ids");
   });

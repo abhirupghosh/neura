@@ -20,8 +20,6 @@ import {
   summaryUnit,
   type SummaryGroup,
 } from "@/lib/productivity-metrics";
-import { cn } from "@/lib/utils";
-
 import { MetricInfo } from "./metric-info";
 
 interface Props {
@@ -31,7 +29,7 @@ interface Props {
   keys?: readonly string[];
   /** Drop keys already shown as headline cards, so the table does not repeat them. */
   omit?: readonly string[];
-  /** One person: keep each value next to its metric instead of spanning the page. */
+  /** One person: two columns of label and value, filling the content width. */
   fit?: boolean;
   catalogue?: ProductivityMetricDef[];
 }
@@ -53,21 +51,38 @@ export function ComparisonTable({ people, labelFor, keys, catalogue, omit, fit =
         }))
   ).filter((g) => g.keys.length > 0);
 
+  if (fit && people[0]) {
+    const person = people[0];
+    return (
+      <div data-testid="comparison-table" className="grid grid-cols-1 gap-x-8 px-4 lg:grid-cols-2">
+        {groups.map(({ group, keys: rowKeys }) => (
+          <Fragment key={group ?? "all"}>
+            {group ? (
+              <p className="col-span-full pt-4 text-xs font-semibold uppercase tracking-wide text-muted-foreground first:pt-3">
+                {group}
+              </p>
+            ) : null}
+            {rowKeys.map((key) => (
+              <div key={key} className="flex items-baseline justify-between gap-4 border-b border-border py-2">
+                <MetricInfo label={summaryLabel(key)} description={describe(key, catalogue)} />
+                <span className="shrink-0 text-sm" style={{ fontVariantNumeric: "tabular-nums" }}>
+                  {formatValue(person.metrics[key], summaryUnit(key))}
+                </span>
+              </div>
+            ))}
+          </Fragment>
+        ))}
+      </div>
+    );
+  }
+
   return (
-    <Table
-      data-testid="comparison-table"
-      className={fit ? "w-max" : undefined}
-      containerClassName={fit ? "w-max max-w-full" : undefined}
-    >
+    <Table data-testid="comparison-table">
       <TableHeader>
         <TableRow>
           <TableHead className="sticky left-0 z-10 min-w-40 bg-card">Metric</TableHead>
           {people.map((p) => (
-            <TableHead
-              key={p.user_id}
-              className={cn(fit ? "w-24" : "min-w-20", "text-right")}
-              title={p.email ?? p.user_id}
-            >
+            <TableHead key={p.user_id} className="min-w-20 text-right" title={p.email ?? p.user_id}>
               {labelFor(p.user_id)}
             </TableHead>
           ))}

@@ -44,14 +44,13 @@ function Table<TRow extends RowDef = RowDef>({
   caption,
   emptyState,
   children,
-  containerClassName,
   ...props
-}: TableProps<TRow> & { containerClassName?: string }) {
+}: TableProps<TRow>) {
   const useDataMode = columns != null && rows != null
   return (
     <div
       data-slot="table-container"
-      className={cn("relative w-full overflow-x-auto", containerClassName)}
+      className="relative w-full overflow-x-auto"
     >
       <table
         data-slot="table"
