@@ -40,7 +40,7 @@ function page(turns: TelemetrySessionTurn[], next: number | null): TelemetrySess
   return { turns, next_after_seq: next };
 }
 
-function renderTurns(initialSession = "session-a") {
+function renderTurns(initialSession = "session-a", live = false) {
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root: Root = createRoot(container);
@@ -49,7 +49,7 @@ function renderTurns(initialSession = "session-a") {
     captured = state;
   }
   function Probe({ sessionId }: { sessionId: string }) {
-    remember(useHumanSessionTurns(sessionId));
+    remember(useHumanSessionTurns(sessionId, live));
     return null;
   }
   function Harness() {
@@ -138,6 +138,22 @@ describe("useHumanSessionTurns", () => {
     expect(cursors.size).toBe(TURN_PAGE_CAP);
     expect(cursors.has(TURN_PAGE_CAP)).toBe(false);
     expect(harness.current.turns).toHaveLength(TURN_PAGE_CAP);
+  });
+
+  it("asks the current page to refresh while the session is live", () => {
+    useTelemetrySessionTurnsMock.mockImplementation(() => ({
+      data: page([turn(1, "alpha")], null),
+      error: undefined,
+      isLoading: false,
+      isValidating: false,
+      mutate: vi.fn(),
+    }) as ReturnType<typeof useTelemetrySessionTurns>);
+
+    harness = renderTurns("session-a", true);
+    expect(useTelemetrySessionTurnsMock).toHaveBeenCalledWith(
+      "session-a",
+      expect.objectContaining({ live: true }),
+    );
   });
 
   it("drops the previous session's pages when the session changes", () => {

@@ -584,6 +584,55 @@ class TestContext:
         )
         assert ctx.is_child and ctx.agent_driven
 
+    def test_tail_context_keeps_forks_and_uuid_claude_sessions_human(self) -> None:
+        """The unprojected tail must use the projection's parent rule.
+
+        A raw parent id marks a Codex fork and a UUID-named Claude session
+        as a child, so speaker=human would drop prompts L1 stores as human.
+        """
+        from neura.db.repositories.telemetry_session_text_repo import tail_speaker_context
+
+        claude_uuid = "11111111-1111-4111-8111-111111111111"
+        codex_prompt = codex_message("user", "keep going")
+        claude_prompt = claude_user("keep going")
+        cases = (
+            (
+                {
+                    "tool": "codex",
+                    "external_session_id": "rollout-1",
+                    "kind": "human_root",
+                    "parent_external_id": "rollout-0",
+                },
+                codex_prompt,
+            ),
+            (
+                {
+                    "tool": "claude",
+                    "external_session_id": claude_uuid,
+                    "kind": "human_root",
+                    "parent_external_id": "22222222-2222-4222-8222-222222222222",
+                },
+                claude_prompt,
+            ),
+        )
+        for row, prompt in cases:
+            ctx = tail_speaker_context(row)
+            assert not ctx.is_child
+            assert extract_units("user_message", prompt, ctx) == [("human", "keep going")]
+
+        child = tail_speaker_context(
+            {
+                "tool": "claude",
+                "external_session_id": "agent-brief",
+                "kind": "human_root",
+                "parent_external_id": "parent-session",
+            }
+        )
+        assert child.is_child
+        assert extract_units("user_message", claude_prompt, child) == [
+            ("parent_agent", "keep going")
+        ]
+
     def test_kinds(self) -> None:
         assert session_context(
             tool="codex", kind="spawned_subagent", parent_external_id=None, originator=None

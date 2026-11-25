@@ -259,7 +259,7 @@ export function ConversationView({
   const toggleWall = useCallback((id: string) => {
     setExpandedWalls((current) => ({ ...current, [id]: !(current[id] ?? false) }));
   }, []);
-  const { turns: humanTurns } = useHumanSessionTurns(sessionId);
+  const { turns: humanTurns } = useHumanSessionTurns(sessionId, isSessionLive(session));
   const [visibleSeq, setVisibleSeq] = useState<number | null>(null);
   const onVisibleSeq = useCallback((seq: number | null) => {
     setVisibleSeq((current) => (current === seq ? current : seq));

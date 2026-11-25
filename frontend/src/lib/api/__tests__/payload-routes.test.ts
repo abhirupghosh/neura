@@ -271,6 +271,16 @@ describe("payload-efficient API route contracts", () => {
       expect.any(Function),
       expect.objectContaining({
         dedupingInterval: 8000,
+        refreshInterval: 0,
+      }),
+    );
+
+    useTelemetrySessionTurns("s1", { live: true });
+    expect(useSWRMock).toHaveBeenLastCalledWith(
+      "/api/proxy/telemetry/sessions/s1/turns",
+      expect.any(Function),
+      expect.objectContaining({
+        refreshInterval: 30000,
       }),
     );
   });

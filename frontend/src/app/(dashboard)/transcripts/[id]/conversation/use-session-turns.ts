@@ -26,8 +26,13 @@ function pageSignature(page: TelemetrySessionTurnsResponse): string {
  * Every human turn in the session, paging `after_seq` until the cursor is
  * null. Stops after {@link TURN_PAGE_CAP} pages so a stuck cursor cannot
  * walk forever. `parent_agent` rows are dropped here, not rendered as ticks.
+ * `live` re-fetches the current page so a prompt typed after the rail
+ * loaded grows a tick.
  */
-export function useHumanSessionTurns(sessionId: string | undefined): HumanSessionTurns {
+export function useHumanSessionTurns(
+  sessionId: string | undefined,
+  live = false,
+): HumanSessionTurns {
   const [afterSeq, setAfterSeq] = useState<number | undefined>(undefined);
   const [pages, setPages] = useState<Map<string, TelemetrySessionTurnsResponse>>(
     () => new Map(),
@@ -42,10 +47,10 @@ export function useHumanSessionTurns(sessionId: string | undefined): HumanSessio
     setSeenNext(new Set());
   }
 
-  const { data, error, isLoading } = useTelemetrySessionTurns(
-    sessionId,
-    afterSeq === undefined ? {} : { afterSeq },
-  );
+  const { data, error, isLoading } = useTelemetrySessionTurns(sessionId, {
+    ...(afterSeq === undefined ? {} : { afterSeq }),
+    live,
+  });
 
   const recording = seenSession === sessionId;
   const key = String(afterSeq ?? "");

@@ -1078,6 +1078,8 @@ export interface TelemetrySessionTurnsResponse {
 export interface UseTelemetrySessionTurnsOptions {
   afterSeq?: number;
   limit?: number;
+  /** Re-fetch the current page while the session is still producing turns. */
+  live?: boolean;
 }
 
 /**
@@ -1106,7 +1108,11 @@ export function useTelemetrySessionTurns(
   return useSWR<TelemetrySessionTurnsResponse, TelemetryApiError>(
     sessionTurnsKey(sessionId, opts),
     fetcher,
-    { revalidateOnFocus: false, dedupingInterval: 8000 },
+    {
+      revalidateOnFocus: false,
+      dedupingInterval: 8000,
+      refreshInterval: opts.live ? BRANCH_MAP_REFRESH_MS : 0,
+    },
   );
 }
 

@@ -69,9 +69,8 @@ from neura.telemetry.session_text import (
     SessionContext,
     extract_units,
     is_harness_text,
-    session_context,
 )
-from neura.telemetry.session_text_derivation import STATE_COMPUTED_THROUGH
+from neura.telemetry.session_text_derivation import STATE_COMPUTED_THROUGH, TextSession
 from neura.telemetry.transcript_types import FamilySearchScan, SessionSearchScan
 
 logger = structlog.get_logger(__name__)
@@ -495,6 +494,28 @@ def _payload_dict(payload: object) -> dict[str, Any]:
     if isinstance(payload, dict):
         return payload
     return {}
+
+
+def tail_speaker_context(row: dict[str, Any]) -> SessionContext:
+    """Speaker context for one unprojected tail event.
+
+    Uses :attr:`TextSession.context`, the same parent rule the projection
+    stores under. A raw ``parent_external_id`` would mark a Codex fork and a
+    UUID-named Claude session as a child, and ``speaker=human`` would drop
+    prompts the projection keeps as human.
+    """
+    parent = row.get("parent_external_id")
+    originator = row.get("originator")
+    kind = row.get("kind")
+    return TextSession(
+        id=str(row.get("id") or ""),
+        user_id="",
+        tool=str(row.get("tool") or ""),
+        external_session_id=str(row.get("external_session_id") or ""),
+        kind=kind if isinstance(kind, str) else None,
+        parent_external_id=str(parent) if parent else None,
+        originator=str(originator) if originator else None,
+    ).context
 
 
 def _unit_speakers(event_type: object, payload: object, ctx: SessionContext) -> frozenset[str]:
@@ -1138,13 +1159,14 @@ ORDER BY t.seq
     async def _speaker_context(self, session_id: str, *, timeout_ms: int) -> SessionContext:
         """Who drives the session, for classifying an unprojected tail event.
 
-        The same inputs :func:`neura.telemetry.session_text.session_context`
-        gives the projection. Missing session (or an unmigrated table) is an
-        empty context, so extraction yields no speaker and a speaker filter
-        keeps nothing from the tail rather than guessing ``human``.
+        The same context the projection stores (:meth:`TextSession.context`).
+        Missing session (or an unmigrated table) is an empty context, so
+        extraction yields no speaker and a speaker filter keeps nothing from
+        the tail rather than guessing ``human``.
         """
         sql = (
-            "SELECT tool, kind, parent_external_id, originator "
+            "SELECT id::text AS id, tool, external_session_id, kind, "
+            "parent_external_id, originator "
             "FROM telemetry_sessions WHERE id = %s::uuid"
         )
         try:
@@ -1155,15 +1177,7 @@ ORDER BY t.seq
             raise
         if not rows:
             return SessionContext(tool="")
-        row = rows[0]
-        parent = row.get("parent_external_id")
-        originator = row.get("originator")
-        return session_context(
-            tool=str(row.get("tool") or ""),
-            kind=row.get("kind"),
-            parent_external_id=str(parent) if parent else None,
-            originator=str(originator) if originator else None,
-        )
+        return tail_speaker_context(rows[0])
 
 
 @dataclass
