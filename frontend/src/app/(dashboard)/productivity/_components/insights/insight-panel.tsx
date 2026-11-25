@@ -359,7 +359,7 @@ function InsightChart({ data, lens, lm, compare, compact, selectedKey, onSelect 
       valueName={names.value}
       compareName={names.compare}
       ghostName="Team median"
-      color="var(--chart-4)"
+      color="var(--chart-2)"
       dense={compact}
       legend={!compact}
     />

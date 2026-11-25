@@ -321,6 +321,8 @@ describe("InsightPanel", () => {
     const sessionsText = sessions.textContent ?? "";
     expect(sessions.querySelector("[data-testid=insight-takeaway]")).toBeNull();
     expect(sessionsText.indexOf("ended satisfied")).toBeLessThan(sessionsText.indexOf("48"));
+    const bar = q("[data-testid=insight-clarity] [data-slot=bar]") as HTMLElement | null;
+    expect(bar?.style.backgroundColor).toBe("var(--chart-2)");
     expect(insightRequests().every((u) => u.includes("compare=none"))).toBe(true);
   });
 
