@@ -591,6 +591,10 @@ export function SessionFacets({
           )}
         </FacetSection>
 
+        <div
+          data-testid="session-facet-narrow"
+          className="space-y-3 border-t border-border pt-4"
+        >
         {/* ---------------- Speaker (search only) ---------------- */}
         {mode === "search" && (
           <FacetSection title="Speaker">
@@ -691,6 +695,7 @@ export function SessionFacets({
             ))}
           </div>
         </FacetSection>
+        </div>
       </div>
     </div>
   );
@@ -848,7 +853,7 @@ function Pill({
         className,
         selected
           ? "border-primary bg-primary text-primary-foreground"
-          : "border-border text-muted-foreground hover:bg-accent hover:text-accent-foreground",
+          : "border-transparent text-muted-foreground hover:bg-accent hover:text-accent-foreground",
       )}
     >
       {label}

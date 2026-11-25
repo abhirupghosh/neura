@@ -207,7 +207,7 @@ function PRRow({ pr }: PRRowProps) {
   const shortRepo = pr.repo_full_name.split("/")[1] ?? pr.repo_full_name;
 
   return (
-    <tr className="border-b [transition:background-color_150ms_ease-out] hover:bg-accent/50">
+    <tr className="border-b last:border-b-0 [transition:background-color_150ms_ease-out] hover:bg-accent/50">
       <td className="px-4 py-2 text-sm text-muted-foreground">
         <Link
           href={`/repos/${pr.repo_full_name.split("/").map(encodeURIComponent).join("/")}`}
