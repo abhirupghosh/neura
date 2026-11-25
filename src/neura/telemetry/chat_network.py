@@ -88,6 +88,10 @@ _VENDOR_SYSTEM_RE = re.compile(
     re.I,
 )
 _MODE_TAG_RE = re.compile(r"^<\w+_mode>", re.I)
+# ``<multi_agent_role>You are `/root`…`` is the same harness brief as a
+# ``_mode`` tag. Subject text only: speaker extraction does not consult this,
+# so recognizing it does not re-project stored turns.
+_ROLE_TAG_RE = re.compile(r"^<\w+_role>", re.I)
 _CODEX_INPUT_RE = re.compile(r"<input>(.*?)</input>", re.S | re.I)
 # A *bare* control command. ``/review Check auth in PR 374`` carries a task
 # and stays a subject; ``/clear`` alone does not.
@@ -737,7 +741,7 @@ def looks_like_noise_prompt(text: str | None) -> bool:
     if not text or not isinstance(text, str) or not text.strip():
         return True
     trimmed = text.lstrip()
-    if looks_like_system_prompt(trimmed):
+    if looks_like_system_prompt(trimmed) or _ROLE_TAG_RE.match(trimmed):
         return True
     if trimmed.startswith(INJECT_PREFIXES):
         return True

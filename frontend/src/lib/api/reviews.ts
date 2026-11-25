@@ -341,6 +341,8 @@ export interface ReviewPrSession {
   tool: string | null;
   kind: string | null;
   parent_external_id: string | null;
+  /** Set when an agent or a program started this root, or its launcher was never captured. */
+  orphan_reason?: "parent_not_captured" | "automated" | null;
   started_at: string | null;
   last_event_at: string | null;
   source: string;

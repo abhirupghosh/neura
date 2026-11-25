@@ -889,3 +889,35 @@ def test_pr_session_query_keeps_family_roots_and_drops_prompt_only_links() -> No
 
     assert "lineage_root_id" in _PR_SESSIONS_SQL
     assert "confidence <> 'low'" in _PR_SESSIONS_SQL
+    assert "orphan_reason" in _PR_SESSIONS_SQL
+    assert "'parent_not_captured'" in _PR_SESSIONS_SQL
+    assert "'automated'" in _PR_SESSIONS_SQL
+
+
+def test_pr_sessions_pass_through_an_agent_root_reason() -> None:
+    sessions = _FakeSessions(
+        [
+            _session_row(
+                orphan_reason="automated",
+                digest_title=None,
+                first_prompt_preview="<multi_agent_role>You are `/root`, the primary agent",
+            )
+        ]
+    )
+    body = (
+        _client(_FakeRepo([], [], []), sessions=sessions, users=_FakeUsers())
+        .get("/api/reviews/pr-sessions?pr=abhirupghosh/neura/7")
+        .json()
+    )
+    row = body["items"][0]["sessions"][0]
+    assert row["orphan_reason"] == "automated"
+    assert row["owner_name"] == "Ada Lovelace"
+
+
+def test_pr_sessions_leave_a_persons_session_without_an_orphan_reason() -> None:
+    body = (
+        _client(_FakeRepo([], [], []), sessions=_FakeSessions([_session_row()]), users=_FakeUsers())
+        .get("/api/reviews/pr-sessions?pr=abhirupghosh/neura/7")
+        .json()
+    )
+    assert body["items"][0]["sessions"][0]["orphan_reason"] is None

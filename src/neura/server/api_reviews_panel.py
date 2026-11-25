@@ -49,6 +49,7 @@ from neura.db.tenant_context import DEFAULT_TENANT_ID, tenant_scope
 from neura.reviews.validation import GITHUB_NAME_PATTERN, MAX_PG_INTEGER
 from neura.server.api_auth import read_rate_limit_dependency
 from neura.server.authz import user_value
+from neura.telemetry.session_lineage import OrphanReason
 
 log = structlog.get_logger(__name__)
 
@@ -263,6 +264,9 @@ class ReviewPrSession(BaseModel):
     tool: str | None = None
     kind: str | None = None
     parent_external_id: str | None = None
+    #: Set when this root was launched by an agent or a program, or names a
+    #: launcher that was never captured. Absent for a session a person started.
+    orphan_reason: OrphanReason | None = None
     started_at: datetime | None = None
     last_event_at: datetime | None = None
     source: str
@@ -932,6 +936,12 @@ def parse_pr_refs(raw: Sequence[str]) -> list[tuple[str, str, int]]:
     return parsed
 
 
+def _orphan_reason(value: Any) -> OrphanReason | None:
+    if value in ("parent_not_captured", "automated"):
+        return value
+    return None
+
+
 def group_pr_session_rows(rows: Sequence[Mapping[str, Any]]) -> list[ReviewPrSessionGroup]:
     """Shape ``TelemetrySessionRepository.list_pr_sessions`` rows, PR by PR."""
     order: list[tuple[str, int]] = []
@@ -954,6 +964,7 @@ def group_pr_session_rows(rows: Sequence[Mapping[str, Any]]) -> list[ReviewPrSes
                 tool=row.get("tool"),
                 kind=row.get("kind"),
                 parent_external_id=row.get("parent_external_id"),
+                orphan_reason=_orphan_reason(row.get("orphan_reason")),
                 started_at=row.get("started_at"),
                 last_event_at=row.get("last_event_at"),
                 source=str(row["source"]),
@@ -1004,10 +1015,11 @@ async def get_review_pr_sessions(
     """Coding sessions involved in the given pull requests.
 
     Repeat ``pr=owner/repo/number`` (the inbox's current page, or one PR).
-    Each session is the family root — open it as that transcript. Agent runs
-    inside the thread are counted on ``linked_session_count`` and are not
-    separate rows. ``available`` is false when session storage cannot be read;
-    the review page still renders.
+    Each session is the family root. Open it as that transcript. A run folded
+    under a captured parent is counted on ``linked_session_count`` and is not
+    its own row. A root an agent or a program started is still listed;
+    ``orphan_reason`` says so. ``available`` is false when session storage
+    cannot be read; the review page still renders.
     """
     _require_user(request)
     refs = parse_pr_refs(pr or [])
