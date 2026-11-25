@@ -334,6 +334,51 @@ describe("InsightPanel", () => {
     expect(insightRequests().every((u) => u.includes("compare=none"))).toBe(true);
   });
 
+  it("overview: compact clarity bars are the gaps under the score, not a row of full bars", async () => {
+    override = (url) => {
+      if (!url.includes("/insights?") || !url.includes("panel=clarity")) return undefined;
+      const base = insightFor("clarity", "coverage", "none");
+      return {
+        ...base,
+        headline: { ...base.headline, value: 74 },
+        rows: [
+          { ...base.rows[0], key: "names_components", label: "Names components", value: 100, n: 40 },
+          { ...base.rows[1], key: "states_done_criteria", label: "States done criteria", value: 100, n: 40 },
+          { ...base.rows[2], key: "says_how_to_verify", label: "Says how to verify", value: 100, n: 40 },
+          { ...base.rows[3], key: "states_constraints", label: "States constraints", value: 40, n: 40 },
+          { ...base.rows[4], key: "gives_context", label: "Gives context", value: 30, n: 40 },
+        ],
+      };
+    };
+    await render(OverviewPage, "/productivity");
+    const card = q("[data-testid=insight-clarity]")!;
+    const text = card.textContent ?? "";
+    expect(text).toContain("Gives context");
+    expect(text).toContain("States constraints");
+    expect(text).not.toContain("Names components");
+    const bars = qa("[data-testid=insight-clarity] [data-slot=bar]") as HTMLElement[];
+    expect(bars.length).toBeGreaterThan(0);
+    expect(bars.every((bar) => bar.style.width !== "100%")).toBe(true);
+  });
+
+  it("overview: full breakdown bars under a lower score become one meter", async () => {
+    override = (url) => {
+      if (!url.includes("/insights?") || !url.includes("panel=clarity")) return undefined;
+      const base = insightFor("clarity", "coverage", "none");
+      return {
+        ...base,
+        headline: { ...base.headline, value: 74, label: "Clarity score" },
+        rows: base.rows.map((row) => ({ ...row, value: 100, n: 40 })),
+      };
+    };
+    await render(OverviewPage, "/productivity");
+    const card = q("[data-testid=insight-clarity]")!;
+    expect(card.textContent?.match(/Clarity score/g)?.length).toBe(1);
+    expect(card.textContent).not.toContain("Names the parts");
+    const bar = q("[data-testid=insight-clarity] [data-slot=bar]") as HTMLElement;
+    expect(bar.style.width).toBe("74%");
+  });
+
   it("admin viewing someone else: neutral copy and the scope in the request", async () => {
     caps = adminCaps;
     await render(PromptsPage, "/productivity/prompts", `u=${OTHER_ID}`);

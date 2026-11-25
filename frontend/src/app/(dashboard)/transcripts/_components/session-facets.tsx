@@ -611,7 +611,7 @@ export function SessionFacets({
 
         {/* ---------------- Tool ---------------- */}
         <FacetSection title="Tool">
-          <div className="grid grid-cols-4 gap-1.5">
+          <div className="grid grid-cols-4 gap-1.5 px-2">
             {TOOL_FILTERS.map((filter) => (
               <Pill
                 key={filter.label}
@@ -678,7 +678,7 @@ export function SessionFacets({
 
         {/* ---------------- Date ---------------- */}
         <FacetSection title="Date">
-          <div className="flex flex-nowrap gap-1.5">
+          <div className="flex flex-nowrap gap-1.5 px-2">
             {DATE_WINDOWS.map((window) => (
               <Pill
                 key={window.label}

@@ -54,12 +54,39 @@ interface Props {
   href?: string;
   /** Query string appended to `href` (the shared filters). */
   hrefQuery?: string;
-  /** Overview card: headline, takeaway and top rows only, no controls. */
+  /** Overview card: headline and the rows that explain it, no controls. */
   compact?: boolean;
   className?: string;
 }
 
 const COMPACT_ROWS = 3;
+/** A bar this close to the scale reads as full. Compact mode hides those when a lower bar exists. */
+const FULL_BAR = 99.5;
+
+/** Compact cards show the gaps that explain a score, not a prefix of full bars. */
+export function compactBarRows(data: InsightResponse): InsightResponse["rows"] {
+  const scored = data.rows.filter((row) => typeof row.value === "number");
+  const gaps = scored
+    .filter((row) => (row.value as number) < FULL_BAR)
+    .sort((a, b) => (a.value as number) - (b.value as number) || a.key.localeCompare(b.key));
+  if (gaps.length > 0) return gaps.slice(0, COMPACT_ROWS);
+  const headline = data.headline.value;
+  if (typeof headline === "number" && headline < FULL_BAR) {
+    return [
+      {
+        key: "headline",
+        label: data.headline.label,
+        value: headline,
+        n: data.n,
+        compare_value: null,
+        team_median: null,
+        lift: null,
+        estimated: data.estimated,
+      },
+    ];
+  }
+  return scored.slice(0, COMPACT_ROWS);
+}
 /** Rows outside the preventable-rate population (no session; invalid or not acted on). */
 const MUTED_ROWS = new Set(["not_linked", "noise"]);
 
@@ -330,7 +357,22 @@ function InsightChart({ data, lens, lm, compare, compact, selectedKey, onSelect 
     );
   }
 
-  const rows = compact ? data.rows.slice(0, COMPACT_ROWS) : data.rows;
+  const rows = compact ? compactBarRows(data) : data.rows;
+  const meter = rows.length === 1 && rows[0]?.key === "headline" ? rows[0].value : null;
+  if (typeof meter === "number") {
+    const width = Math.max(0, Math.min(100, meter));
+    return (
+      <div data-testid="insight-bars" aria-hidden className="pt-1">
+        <span className="relative block h-1.5 rounded-sm bg-muted">
+          <span
+            data-slot="bar"
+            className="block h-full rounded-sm"
+            style={{ width: `${width}%`, backgroundColor: "var(--chart-2)" }}
+          />
+        </span>
+      </div>
+    );
+  }
   const items: BarListItem[] = rows.map((r) => {
     const thin = r.n < MIN_N;
     const lift = lens === "impact" ? formatLift(r.lift) : null;
