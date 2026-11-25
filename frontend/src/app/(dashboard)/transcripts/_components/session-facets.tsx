@@ -709,7 +709,7 @@ function FacetSection({
 }) {
   return (
     <section className="space-y-1.5">
-      <h2 className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+      <h2 className="px-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
         {title}
       </h2>
       <div className="space-y-0.5">{children}</div>

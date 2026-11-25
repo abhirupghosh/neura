@@ -31,8 +31,9 @@ const TABS = [
 export function TranscriptsTabs() {
   const pathname = usePathname();
   return (
+    <div className="border-b">
     <div
-      className="flex items-center gap-1 border-b text-sm"
+      className="-mx-4 flex items-center gap-1 text-sm"
       role="tablist"
       aria-label="Transcripts sections"
     >
@@ -78,6 +79,7 @@ export function TranscriptsTabs() {
           </Link>
         );
       })}
+    </div>
     </div>
   );
 }

@@ -127,7 +127,7 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
 
   return (
     <>
-      <div className="flex h-14 items-center px-4">
+      <div className="flex h-14 items-center px-4.5">
         <NeuraWordmark />
       </div>
 
@@ -159,7 +159,7 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
           pathname={pathname}
           onNavigate={onNavigate}
         />
-        <div className="mt-3 flex items-center gap-2 px-2">
+        <div className="mt-3 flex items-center gap-2">
           <Avatar className="size-7">
             <AvatarFallback className="text-caption">{initials}</AvatarFallback>
           </Avatar>

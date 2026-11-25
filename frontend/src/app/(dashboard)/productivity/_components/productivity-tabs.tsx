@@ -29,7 +29,7 @@ export function ProductivityTabs({ query }: Props) {
   return (
     <nav
       aria-label="Productivity sections"
-      className="-mx-1 flex items-center gap-0.5 overflow-x-auto px-1 text-sm [scrollbar-width:none]"
+      className="-mx-3 flex items-center gap-0.5 overflow-x-auto text-sm [scrollbar-width:none]"
     >
       {PRODUCTIVITY_TABS.map((tab, index) => {
         const active = pathname === tab.href;
@@ -50,7 +50,7 @@ export function ProductivityTabs({ query }: Props) {
               {tab.label}
               <span
                 aria-hidden
-                className="absolute -bottom-px left-2 right-2 h-0.5 rounded-full bg-foreground transition-opacity duration-200"
+                className="absolute -bottom-px left-3 right-3 h-0.5 rounded-full bg-foreground transition-opacity duration-200"
                 style={{ opacity: active ? 1 : 0 }}
               />
             </Link>

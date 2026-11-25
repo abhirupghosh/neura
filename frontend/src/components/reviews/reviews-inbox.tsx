@@ -267,7 +267,7 @@ export function ReviewsInbox() {
         <table className="w-full min-w-[720px] border-collapse text-sm" data-testid="review-inbox-table">
           <thead>
             <tr className="border-b bg-muted/40 text-left font-mono text-[11px] tracking-wide text-muted-foreground uppercase">
-              <th className="w-10 px-3 py-2">
+              <th className="w-10 py-2 pl-0 pr-3">
                 <input
                   type="checkbox"
                   aria-label="Select all"
@@ -448,7 +448,7 @@ function InboxRow({
         selected && "bg-bg-selected/40"
       )}
     >
-      <td className="px-3 py-3 align-top">
+      <td className="py-3 pl-0 pr-3 align-top">
         <input
           type="checkbox"
           aria-label={`Select #${item.pr_number}`}
@@ -539,7 +539,7 @@ function SkeletonRows({
     <>
       {Array.from({ length: 6 }, (_, i) => (
         <tr key={i} className="border-b last:border-b-0">
-          <td className="px-3 py-3" />
+          <td className="py-3 pl-0 pr-3" />
           <td className="px-3 py-3">
             <Skeleton className="h-4 w-2/3" />
             <Skeleton className="mt-2 h-3 w-1/3" />

@@ -1,6 +1,6 @@
 "use client";
 
-import { MessageSquarePlus, PanelLeft } from "lucide-react";
+import { MessageSquarePlus } from "lucide-react";
 import type { Conversation } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -32,20 +32,17 @@ export function ChatSidebar({
     >
       <div className="flex h-full min-h-0 flex-col">
         <div className="flex h-14 shrink-0 items-center justify-between border-b px-3">
-          <div className="flex items-center gap-2 text-sm font-medium text-foreground">
-            <PanelLeft className="size-4" />
-            Chats
-          </div>
+          <div className="text-sm font-medium text-foreground">Chats</div>
           <Button type="button" variant="ghost" size="icon" className="size-10" onClick={onNew}>
             <MessageSquarePlus className="size-4" />
           </Button>
         </div>
         <nav
-          className="min-h-0 flex-1 space-y-1 overflow-y-auto overscroll-contain p-2"
+          className="min-h-0 flex-1 space-y-1 overflow-y-auto overscroll-contain px-3 py-2"
           aria-label="Chat conversations"
         >
           {conversations.length === 0 ? (
-            <p className="px-2 py-6 text-center text-body-sm text-pretty text-muted-foreground">
+            <p className="py-6 text-body-sm text-pretty text-muted-foreground">
               No chats yet. Start a message to create one.
             </p>
           ) : (
@@ -54,7 +51,7 @@ export function ChatSidebar({
                 key={conversation.id}
                 type="button"
                 className={cn(
-                  "w-full rounded-md px-2 py-2 text-left text-[13px] text-foreground",
+                  "w-full rounded-md px-0 py-2 text-left text-[13px] text-foreground",
                   activeId === conversation.id
                     ? "bg-card shadow-sm ring-1 ring-border"
                     : "hover:bg-accent hover:text-accent-foreground"

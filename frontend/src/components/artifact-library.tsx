@@ -626,7 +626,8 @@ export function ArtifactLibrary({
         }
       />
 
-      <div className="flex gap-1 border-b">
+      <div className="border-b">
+      <div className="-mx-4 flex gap-1">
         {KINDS.map((entry) => (
           <button
             key={entry.value}
@@ -642,6 +643,7 @@ export function ArtifactLibrary({
             {entry.label}
           </button>
         ))}
+      </div>
       </div>
 
       {showFiles ? (
@@ -659,7 +661,10 @@ export function ArtifactLibrary({
           />
           <div className="w-full overflow-hidden rounded-md border bg-card">
             <div className="grid grid-cols-[1fr_90px_110px_96px] gap-3 border-b bg-muted px-4 py-2 text-xs font-medium text-muted-foreground">
-              <span>Name</span>
+              <span className="flex items-center gap-3">
+                <span className="size-4 shrink-0" aria-hidden />
+                Name
+              </span>
               <span>Size</span>
               <span>Visibility</span>
               <span className="text-right">Actions</span>
@@ -700,7 +705,10 @@ export function ArtifactLibrary({
         <div className="grid items-start gap-5 xl:grid-cols-[1fr_360px]">
           <div className="overflow-hidden rounded-md border bg-card">
             <div className="grid grid-cols-[1fr_110px_48px] gap-3 border-b bg-muted px-4 py-2 text-xs font-medium text-muted-foreground">
-              <span>Name</span>
+              <span className="flex items-center gap-3">
+                <span className="size-4 shrink-0" aria-hidden />
+                Name
+              </span>
               <span>Scope</span>
               <span className="text-right">Delete</span>
             </div>

@@ -60,5 +60,8 @@ var/
 # Leftover local .pr-lens/ directories (retired tool).
 /.pr-lens/
 
+# Gridlines alignment captures (probe output, not product screenshots).
+/.gridlines/
+
 # Removed generated docs agent index (2026-10-03); keep stale local builds out of git
 /docs/_agent/

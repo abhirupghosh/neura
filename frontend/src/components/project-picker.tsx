@@ -176,9 +176,9 @@ export function ProjectPicker({ onNewProject }: ProjectPickerProps) {
           aria-controls={listboxId}
           aria-expanded={open}
           aria-haspopup="listbox"
-          className="w-full justify-between gap-2 px-3 py-2 h-auto"
+          className="h-auto w-full justify-between gap-2.5 px-2.5 py-2"
         >
-          <div className="flex items-center gap-2 min-w-0">
+          <div className="flex min-w-0 items-center gap-2.5">
             <FolderKanban className="size-4 shrink-0 text-muted-foreground" />
             <div className="min-w-0 text-left">
               <p className="truncate text-sm font-medium">{displayName}</p>
