@@ -218,21 +218,24 @@ function UploadPanel({
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {(["private", "public"] as const).map((value) => (
-            <button
-              key={value}
-              type="button"
-              onClick={() => onVisibilityChange(value)}
-              className={cn(
-                "rounded-md border px-3 py-1.5 text-xs font-medium capitalize transition-colors",
-                uploadVisibility === value
-                  ? "border-transparent bg-button-cta-bg text-button-cta-fg"
-                  : "border-border text-muted-foreground hover:text-foreground",
-              )}
-            >
-              {value}
-            </button>
-          ))}
+          <div role="group" aria-label="Visibility" className="inline-flex h-8 items-center rounded-md border p-0.5">
+            {(["private", "public"] as const).map((value) => (
+              <button
+                key={value}
+                type="button"
+                aria-pressed={uploadVisibility === value}
+                onClick={() => onVisibilityChange(value)}
+                className={cn(
+                  "h-full rounded px-3 text-sm font-medium capitalize",
+                  uploadVisibility === value
+                    ? "bg-button-cta-bg text-button-cta-fg"
+                    : "text-muted-foreground hover:bg-accent hover:text-foreground",
+                )}
+              >
+                {value}
+              </button>
+            ))}
+          </div>
           <input
             ref={fileInputRef}
             type="file"
@@ -288,17 +291,18 @@ function UploadPanel({
 
       <div className="space-y-2">
         <div className="text-xs font-medium uppercase text-muted-foreground">Visibility</div>
-        <div className="flex gap-2">
+        <div role="group" aria-label="Visibility" className="inline-flex h-8 items-center rounded-md border p-0.5">
           {(["private", "public"] as const).map((value) => (
             <button
               key={value}
               type="button"
+              aria-pressed={uploadVisibility === value}
               onClick={() => onVisibilityChange(value)}
               className={cn(
-                "flex-1 rounded-md border px-3 py-1.5 text-xs font-medium capitalize transition-colors",
+                "h-full rounded px-3 text-sm font-medium capitalize",
                 uploadVisibility === value
-                  ? "border-transparent bg-button-cta-bg text-button-cta-fg"
-                  : "border-border text-muted-foreground hover:text-foreground"
+                  ? "bg-button-cta-bg text-button-cta-fg"
+                  : "text-muted-foreground hover:bg-accent hover:text-foreground",
               )}
             >
               {value}

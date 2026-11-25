@@ -244,7 +244,7 @@ function FilterGroup<T extends string | null>({
               aria-pressed={active}
               onClick={() => onChange(option.value)}
               className={cn(
-                "h-full rounded px-2 text-xs font-medium whitespace-nowrap",
+                "h-full rounded px-2.5 text-sm font-medium whitespace-nowrap",
                 active
                   ? "bg-primary text-primary-foreground"
                   : "text-muted-foreground hover:bg-accent hover:text-accent-foreground",
