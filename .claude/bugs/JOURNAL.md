@@ -115,6 +115,17 @@ session start, which then fed a 56-year duration (BUG-031). The rule:
 
 <!-- New entries go below this line. Keep newest at the top. -->
 
+### BUG-046: A review finding paints past the issues card
+- **Date**: 2026-11-26
+- **Commit**: e1d0f201 (`fix/review-finding-overflow`)
+- **File(s)**: `frontend/src/components/reviews/finding-report.tsx`, `frontend/src/components/reviews/markdown.tsx`, `frontend/src/components/reviews/overview-tab.tsx`, `frontend/src/components/reviews/review-pr-view.tsx`
+- **Root cause**: The finding title is an `inline-flex`. Its `truncate` child never gets a bounded width, so the flex item's min-content is the whole title and the heading paints past the issues card. The card is `overflow-hidden`, and the page column does not scroll sideways, so the end of the title is cut off at the window. Evidence quotes and the suggested change use `overflow-x-auto` on a `pre`, which keeps the long line one row and reads as the same clip. Measured on production at 1280px: the title box was 475px inside a 430px heading and reached x=1284, and the self-check quote was 780px inside a 415px scroller.
+- **Fix**: The title is a block flex with `min-w-0 flex-1 truncate`, so it ellipsizes inside the heading. Code excerpts, suggestions, and evidence quotes wrap (`whitespace-pre-wrap break-all`) instead of scrolling sideways. Claim lines, paths, and review markdown break long tokens. The issues grid and the detail cell are `min-w-0 max-w-full`, and the detail cell clips anything that still escapes.
+- **Lesson**: `truncate` inside `inline-flex` does not truncate. The flex item's min-content is the full string, and `min-w-0` on an ancestor does not shrink an inline-flex child. Give the text a block flex parent with `min-w-0` and `max-w-full`. A `pre` with `overflow-x-auto` still looks clipped when the scrollbar sits on the window edge. Wrap review quotes. Do not treat `scrollWidth === clientWidth` on the document as proof the card is clean. The card can clip paint while the page itself does not scroll.
+- **Triggered by**: Abhirup, on https://neura.abhirupghosh.com/reviews/abhirupghosh/neura-frontend/662 (the poster-token finding cut off at the right edge).
+- **Tags**: reviews, layout, overflow, css
+- **Issue**: No linked issue
+
 ### BUG-045: A wide review diagram is clipped at the card edge
 - **Date**: 2026-11-26
 - **Commit**: 151cb531 (`feat/pr-session-collapse`)
