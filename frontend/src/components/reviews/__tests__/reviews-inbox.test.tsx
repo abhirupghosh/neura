@@ -125,9 +125,9 @@ describe("ReviewsInbox", () => {
     await act(async () => box.click());
     expect(selectedCount()).toBe("1 selected");
     await type("beta");
-    expect(selectedCount()).toBe("0 selected");
+    expect(selectedCount()).toBeUndefined();
     await type("");
-    expect(selectedCount()).toBe("0 selected");
+    expect(selectedCount()).toBeUndefined();
   });
 
   it("links a pull request to the coding session that worked on it", async () => {

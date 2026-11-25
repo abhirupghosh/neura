@@ -12,25 +12,17 @@ interface Props {
   catalogue?: ProductivityMetricDef[];
 }
 
-/** Headline metric cards for one person. The first key is the primary figure. */
+/** Headline metric cards for one person. Every figure uses one size. */
 export function SummaryCards({ person, keys, catalogue }: Props) {
-  const [lead, ...rest] = keys;
-  if (!lead) return null;
+  if (keys.length === 0) return null;
   return (
     <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-      <MetricCard
-        person={person}
-        metricKey={lead}
-        catalogue={catalogue}
-        figureClassName="mt-1 text-h1"
-      />
-      {rest.map((key) => (
+      {keys.map((key) => (
         <MetricCard
           key={key}
           person={person}
           metricKey={key}
           catalogue={catalogue}
-          figureClassName="mt-1 text-h3"
         />
       ))}
     </div>
@@ -42,13 +34,11 @@ function MetricCard({
   metricKey,
   catalogue,
   className,
-  figureClassName,
 }: {
   person: SummaryPerson;
   metricKey: string;
   catalogue?: ProductivityMetricDef[];
   className?: string;
-  figureClassName: string;
 }) {
   return (
     <div
@@ -61,7 +51,7 @@ function MetricCard({
       <div className="text-caption text-muted-foreground">
         <MetricInfo label={summaryLabel(metricKey)} description={describe(metricKey, catalogue)} wrap />
       </div>
-      <div className={cn("feel-tabular font-heading text-foreground", figureClassName)}>
+      <div className="mt-1 feel-tabular font-heading text-h3 text-foreground">
         {formatValue(person.metrics[metricKey], summaryUnit(metricKey))}
       </div>
     </div>

@@ -246,11 +246,11 @@ export function ReviewsInbox() {
         <StateToggle value={query.state} onChange={query.setState} />
       </div>
 
-      <div className="flex min-h-8 items-center justify-between gap-2 text-sm">
-        <span className="text-muted-foreground" data-testid="review-selected-count">
-          {list.selected.size} selected
-        </span>
-        {selectedItems.length > 0 ? (
+      {list.selected.size > 0 ? (
+        <div className="flex min-h-8 items-center justify-between gap-2 text-sm">
+          <span className="text-muted-foreground" data-testid="review-selected-count">
+            {list.selected.size} selected
+          </span>
           <CopyFixButton
             label="Copy fixes"
             count={selectedItems.length}
@@ -260,8 +260,8 @@ export function ReviewsInbox() {
               (await Promise.all(selectedItems.map(fetchFixPrompt))).filter(Boolean).join("\n\n---\n\n")
             }
           />
-        ) : null}
-      </div>
+        </div>
+      ) : null}
 
       <div className="overflow-x-auto rounded-lg border">
         <table className="w-full min-w-[720px] border-collapse text-sm" data-testid="review-inbox-table">

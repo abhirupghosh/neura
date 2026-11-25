@@ -106,31 +106,33 @@ export function TodoCard({
             </p>
           )}
 
-          <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
-            {todo.due_at && (
-              <span
-                className={cn(
-                  // Rule 9: tabular-nums so the date digits don't reflow the row
-                  // as they change across todos.
-                  "feel-tabular flex items-center gap-1",
-                  overdue && "text-surface-error-foreground"
-                )}
-              >
-                <Calendar className="size-3" aria-hidden />
-                {overdue ? "overdue — due " : "due "}
-                {formatDue(todo.due_at)}
-                {todo.due_is_inferred && (
-                  <span className="text-muted-foreground/70">(inferred)</span>
-                )}
-              </span>
-            )}
-            {todo.status === "snoozed" && todo.defer_until && (
-              <span className="feel-tabular flex items-center gap-1">
-                <AlarmClock className="size-3" aria-hidden />
-                snoozed until {formatDue(todo.defer_until)}
-              </span>
-            )}
-          </div>
+          {(todo.due_at || (todo.status === "snoozed" && todo.defer_until)) && (
+            <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+              {todo.due_at && (
+                <span
+                  className={cn(
+                    // Rule 9: tabular-nums so the date digits don't reflow the row
+                    // as they change across todos.
+                    "feel-tabular flex items-center gap-1",
+                    overdue && "text-surface-error-foreground"
+                  )}
+                >
+                  <Calendar className="size-3" aria-hidden />
+                  {overdue ? "overdue — due " : "due "}
+                  {formatDue(todo.due_at)}
+                  {todo.due_is_inferred && (
+                    <span className="text-muted-foreground/70">(inferred)</span>
+                  )}
+                </span>
+              )}
+              {todo.status === "snoozed" && todo.defer_until && (
+                <span className="feel-tabular flex items-center gap-1">
+                  <AlarmClock className="size-3" aria-hidden />
+                  snoozed until {formatDue(todo.defer_until)}
+                </span>
+              )}
+            </div>
+          )}
 
           {todo.sources.length > 0 && (
             <div
