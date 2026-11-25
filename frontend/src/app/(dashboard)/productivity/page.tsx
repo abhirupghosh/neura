@@ -53,6 +53,7 @@ function Overview({ ctx }: { ctx: ProductivityContext }) {
 
       <Panel
         plain={!!single}
+        hug={!!single}
         title={single ? "All measures" : "Comparison"}
         description={
           single
@@ -72,6 +73,7 @@ function Overview({ ctx }: { ctx: ProductivityContext }) {
           labelFor={labelFor}
           catalogue={catalogue?.metrics}
           omit={single ? HEADLINE_KEYS : undefined}
+          fit={!!single}
         />
       </Panel>
     </div>

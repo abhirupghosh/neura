@@ -327,7 +327,8 @@ describe("InsightPanel", () => {
       q("[data-testid=insight-sessions]")!.querySelectorAll("[data-slot=share-segment]"),
     ) as HTMLElement[];
     expect(shares.length).toBeGreaterThan(0);
-    expect(shares[0]?.style.backgroundColor).toBe("var(--chart-4)");
+    expect(shares[0]?.style.backgroundColor).toBe("var(--chart-5)");
+    expect(shares[1]?.style.backgroundColor).toBe("var(--chart-1)");
     expect(shares.every((el) => !el.style.backgroundColor.includes("chart-person"))).toBe(true);
     expect(insightRequests().every((u) => u.includes("compare=none"))).toBe(true);
   });

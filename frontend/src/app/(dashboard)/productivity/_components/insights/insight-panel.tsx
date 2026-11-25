@@ -37,7 +37,7 @@ import {
 } from "./insight-meta";
 import { usePanelInsightState } from "./use-insight-state";
 
-const SHARE_GREY = ["var(--chart-4)", "var(--chart-2)", "var(--chart-3)", "var(--chart-5)"];
+const SHARE_GREY = ["var(--chart-5)", "var(--chart-1)", "var(--chart-3)", "var(--chart-2)"];
 
 interface Props {
   panel: InsightPanelKey;

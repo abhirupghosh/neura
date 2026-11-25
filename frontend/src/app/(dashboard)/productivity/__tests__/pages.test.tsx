@@ -140,6 +140,9 @@ describe("overview", () => {
     const measures = container.querySelector("[aria-label='All measures']");
     expect(measures?.className ?? "").not.toContain("rounded-2xl");
     expect(measures?.querySelector(".bg-card")).not.toBeNull();
+    expect(measures?.querySelector(".w-max")).not.toBeNull();
+    expect(measures?.querySelector("table")?.className ?? "").toContain("w-max");
+    expect(measures?.querySelector("table")?.className ?? "").not.toContain("w-full");
     expect(container.textContent).toContain("Data through");
     for (const u of productivityRequests("summary")) expect(u).not.toContain("user_ids");
   });
