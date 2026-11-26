@@ -468,6 +468,10 @@ async def _main() -> int:  # pragma: no cover - process entry point
     finally:
         set_config_repo_getter(None)
         await pool.disconnect()
+        from neura.db.telemetry_pool import close_telemetry_pool
+
+        with contextlib.suppress(Exception):
+            await close_telemetry_pool()
 
 
 if __name__ == "__main__":  # pragma: no cover

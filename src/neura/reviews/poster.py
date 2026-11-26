@@ -26,7 +26,7 @@ Guarantees:
 from __future__ import annotations
 
 import os
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Literal, Protocol
@@ -124,11 +124,13 @@ class ReviewPoster:
         *,
         env: Mapping[str, str] | None = None,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
+        sessions: Callable[[str, int], Awaitable[Sequence[Mapping[str, Any]]]] | None = None,
     ) -> None:
         self._store = store
         self._gh = github
         self._env = env
         self._now = now
+        self._sessions = sessions
 
     @classmethod
     def for_installation(cls, store: PosterStore, installation_id: int) -> ReviewPoster:
@@ -380,7 +382,34 @@ class ReviewPoster:
                 run_id=str(run["id"]),
             )
 
+    async def _with_coding_sessions(self, run: Mapping[str, Any], body: str) -> str:
+        """Name the sessions that produced this pull request.
+
+        A lookup miss posts the review as it was.
+        """
+        if self._sessions is None:
+            return body
+        from neura.reviews.pr_session_comment import (
+            append_coding_sessions,
+            coding_sessions_section,
+            public_origin,
+        )
+
+        try:
+            rows = await self._sessions(str(run["repo"]), int(run["pr_number"]))
+            section = coding_sessions_section(rows or [], origin=public_origin(self._env))
+        except Exception:
+            logger.warning(
+                "reviews.pr_sessions_unavailable",
+                repo=run.get("repo"),
+                pr=run.get("pr_number"),
+                exc_info=True,
+            )
+            return body
+        return append_coding_sessions(body, section)
+
     async def _upsert_summary(self, run: Mapping[str, Any], body: str) -> int:
+        body = await self._with_coding_sessions(run, body)
         repo, pr = run["repo"], int(run["pr_number"])
         locator = rb.summary_locator(repo, pr)
         comment_id = run.get("sticky_comment_id")
@@ -839,10 +868,12 @@ class InstallationRoutingPoster:
         installation_for: Callable[[str], Any],
         *,
         make: Callable[[PosterStore, int], ReviewPoster] = ReviewPoster.for_installation,
+        sessions: Callable[[str, int], Awaitable[Sequence[Mapping[str, Any]]]] | None = None,
     ) -> None:
         self._store = store
         self._installation_for = installation_for
         self._make = make
+        self._sessions = sessions
         self._posters: dict[int, ReviewPoster] = {}
 
     async def _for_repo(self, repo: str) -> ReviewPoster:
@@ -851,7 +882,10 @@ class InstallationRoutingPoster:
             raise LookupError(f"no GitHub App installation recorded for {repo}")
         key = int(installation)
         if key not in self._posters:
-            self._posters[key] = self._make(self._store, key)
+            poster = self._make(self._store, key)
+            if self._sessions is not None and isinstance(poster, ReviewPoster):
+                poster._sessions = self._sessions
+            self._posters[key] = poster
         return self._posters[key]
 
     async def _for_run(self, run_id: UUID | str) -> ReviewPoster:
@@ -909,4 +943,10 @@ class InstallationRoutingPoster:
 
 def build_review_poster(*, review_repo: Any, jobs_repo: Any, **_: Any) -> InstallationRoutingPoster:
     """The worker's poster (``handlers.build_poster`` calls this with its repositories)."""
-    return InstallationRoutingPoster(SqlPosterStore(review_repo), jobs_repo.latest_installation)
+    from neura.reviews.pr_session_comment import sessions_for_pr
+
+    return InstallationRoutingPoster(
+        SqlPosterStore(review_repo),
+        jobs_repo.latest_installation,
+        sessions=sessions_for_pr,
+    )

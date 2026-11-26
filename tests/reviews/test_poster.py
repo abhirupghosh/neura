@@ -13,9 +13,20 @@ from .poster_fakes import JOB_ID, RUN_ID, FakeGitHub, FakeStore  # noqa: E402
 SHA = "b" * 40
 
 
-def make(env=None):
+def make(env=None, sessions=None):
     store, gh = FakeStore(), FakeGitHub()
-    return store, gh, ReviewPoster(store, gh, env=env or {})
+    return store, gh, ReviewPoster(store, gh, env=env or {}, sessions=sessions)
+
+
+_SESSION = {
+    "session_id": "11111111-1111-1111-1111-111111111111",
+    "digest_title": "Refresh the connections UI",
+    "kind": "session",
+    "source": "url",
+    "evidence": "gh_pr_create",
+    "confidence": "high",
+    "session_count": 1,
+}
 
 
 async def test_publish_posts_one_review_summary_and_neutral_check():
@@ -35,6 +46,51 @@ async def test_publish_posts_one_review_summary_and_neutral_check():
     assert p1["github_comment_id"] and p1["github_thread_id"].startswith("PRRT_")
     assert not p2["github_comment_id"]
     assert store.run["posted_at"] and store.run["github_review_id"] == result.review_id
+
+
+async def test_summary_names_the_coding_session_and_links_its_transcript():
+    async def sessions(repo, pr):
+        assert repo and pr
+        return [_SESSION]
+
+    _, gh, poster = make(sessions=sessions)
+    result = await poster.publish_review(RUN_ID)
+    body = gh.issue_comments[0]["body"]
+    assert result.posted
+    assert body.startswith("<!-- neura-review:summary ")
+    assert "`11111111-1111-1111-1111-111111111111`" in body
+    assert "https://neura.abhirupghosh.com/transcripts/11111111-1111-1111-1111-111111111111" in body
+    assert "Refresh the connections UI" in body
+    assert "opened the pull request" in body
+
+
+async def test_summary_still_posts_when_the_session_lookup_fails():
+    async def sessions(repo, pr):
+        raise RuntimeError("telemetry down")
+
+    _, gh, poster = make(sessions=sessions)
+    result = await poster.publish_review(RUN_ID)
+    assert result.posted
+    assert "Coding sessions" not in gh.issue_comments[0]["body"]
+
+
+async def test_routed_poster_names_the_session_from_the_shared_lookup():
+    from neura.reviews.poster import InstallationRoutingPoster
+
+    async def sessions(repo, pr):
+        return [_SESSION]
+
+    async def installation_for(repo):
+        return 4
+
+    store, gh = FakeStore(), FakeGitHub()
+
+    def make_poster(inner_store, installation):
+        return ReviewPoster(inner_store, gh, env={})
+
+    router = InstallationRoutingPoster(store, installation_for, make=make_poster, sessions=sessions)
+    await router.publish_review(RUN_ID)
+    assert "11111111-1111-1111-1111-111111111111" in gh.issue_comments[0]["body"]
 
 
 async def test_publish_is_idempotent():
