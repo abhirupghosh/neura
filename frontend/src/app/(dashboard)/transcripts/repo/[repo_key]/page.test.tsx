@@ -118,6 +118,10 @@ describe("RepoTranscriptsPage header actions", () => {
   it("describes the list as sessions in this repository", async () => {
     await mount();
 
+    // Same page scroll as /transcripts: a height-locked root would clip the
+    // shared session list once it is no longer its own scrollport.
+    expect(container.firstElementChild?.classList.contains("h-full")).toBe(false);
+
     expect(container.textContent).toContain(
       "Sessions in this repository, newest first.",
     );

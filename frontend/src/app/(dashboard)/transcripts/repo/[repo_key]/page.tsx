@@ -62,7 +62,7 @@ export default function RepoTranscriptsPage() {
   );
 
   return (
-    <div className="flex h-full flex-col gap-4">
+    <div className="flex flex-col gap-4">
       <div>
         <nav className="mb-1 flex items-center gap-1.5 text-xs text-muted-foreground">
           <Link

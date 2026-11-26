@@ -147,7 +147,7 @@ export default function TranscriptsPage() {
   }
 
   return (
-    <div className="flex h-full flex-col gap-6">
+    <div className="flex flex-col gap-6">
       {/* Header */}
       <PageHeader
         title="Sessions"
@@ -189,7 +189,7 @@ export default function TranscriptsPage() {
 
       <TranscriptsTabs />
 
-      <div className="grid min-h-0 flex-1 gap-6 lg:grid-cols-[300px_minmax(0,1fr)]">
+      <div className="grid gap-6 lg:grid-cols-[300px_minmax(0,1fr)]">
         <SessionFacets
           repos={repos}
           value={railValue}
@@ -213,7 +213,7 @@ export default function TranscriptsPage() {
           orphanCount={orphanCount?.count ?? null}
           className="lg:pr-4"
         />
-        <div className="flex min-h-0 flex-col gap-3">
+        <div className="flex flex-col gap-3">
           {/* The session list is the page. It has its own hook and its own
               error state, so a failed `/telemetry/repos` must not stand in
               front of it: the old code rendered "Failed to load repos" (or a
