@@ -21,10 +21,12 @@ import { Textarea } from "@/components/ui/textarea";
 import {
   Dialog,
   DialogContent,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog";
+import { Label } from "@/components/ui/label";
 import { TodoCard } from "@/components/todos/TodoCard";
 
 function tomorrowISO(): string {
@@ -41,6 +43,7 @@ interface CreateDialogState {
   notes: string;
   due: string;
   creating: boolean;
+  error: string | null;
 }
 
 type CreateDialogAction =
@@ -51,7 +54,7 @@ type CreateDialogAction =
   | { type: "set_due"; value: string }
   | { type: "submit_start" }
   | { type: "submit_done" }
-  | { type: "submit_error" };
+  | { type: "submit_error"; message: string };
 
 const initialCreateDialog: CreateDialogState = {
   open: false,
@@ -59,6 +62,7 @@ const initialCreateDialog: CreateDialogState = {
   notes: "",
   due: "",
   creating: false,
+  error: null,
 };
 
 function createDialogReducer(
@@ -77,11 +81,11 @@ function createDialogReducer(
     case "set_due":
       return { ...state, due: action.value };
     case "submit_start":
-      return { ...state, creating: true };
+      return { ...state, creating: true, error: null };
     case "submit_done":
       return { ...initialCreateDialog };
     case "submit_error":
-      return { ...state, creating: false };
+      return { ...state, creating: false, error: action.message };
     default:
       return state;
   }
@@ -105,6 +109,7 @@ export default function TodosPage() {
 
   const [dialog, dispatch] = useReducer(createDialogReducer, initialCreateDialog);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   async function handleCreate() {
     if (!dialog.title.trim()) return;
@@ -119,8 +124,7 @@ export default function TodosPage() {
       mutate();
     } catch (err) {
       console.error("Failed to create to-do:", err);
-      dispatch({ type: "submit_error" });
-      alert("Failed to create to-do. Please try again.");
+      dispatch({ type: "submit_error", message: "Failed to create to-do. Please try again." });
     }
   }
 
@@ -129,12 +133,13 @@ export default function TodosPage() {
     action: (id: string) => Promise<unknown>
   ) {
     setBusyId(todo.id);
+    setActionError(null);
     try {
       await action(todo.id);
       mutate();
     } catch (err) {
       console.error("To-do action failed:", err);
-      alert("Action failed. Please try again.");
+      setActionError("Action failed. Please try again.");
     } finally {
       setBusyId(null);
     }
@@ -158,67 +163,86 @@ export default function TodosPage() {
               <DialogTitle>New to-do</DialogTitle>
             </DialogHeader>
             <div className="flex flex-col gap-3">
-              <Input
-                autoFocus
-                placeholder="What needs doing?"
-                value={dialog.title}
-                onChange={(e) => dispatch({ type: "set_title", value: e.target.value })}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.shiftKey) {
-                    e.preventDefault();
-                    handleCreate();
-                  }
-                }}
-              />
-              <Textarea
-                placeholder="Notes (optional)"
-                value={dialog.notes}
-                onChange={(e) => dispatch({ type: "set_notes", value: e.target.value })}
-                rows={3}
-              />
-              <label
-                htmlFor="new-todo-due-date"
-                className="text-xs text-muted-foreground"
-              >
-                Due date (optional)
+              <div className="flex flex-col gap-1.5">
+                <Label htmlFor="new-todo-title">Title</Label>
+                <Input
+                  id="new-todo-title"
+                  autoFocus
+                  placeholder="What needs doing?"
+                  value={dialog.title}
+                  onChange={(e) => dispatch({ type: "set_title", value: e.target.value })}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.shiftKey) {
+                      e.preventDefault();
+                      handleCreate();
+                    }
+                  }}
+                />
+              </div>
+              <div className="flex flex-col gap-1.5">
+                <Label htmlFor="new-todo-notes">Notes</Label>
+                <Textarea
+                  id="new-todo-notes"
+                  placeholder="Optional context"
+                  value={dialog.notes}
+                  onChange={(e) => dispatch({ type: "set_notes", value: e.target.value })}
+                  rows={3}
+                />
+              </div>
+              <div className="flex flex-col gap-1.5">
+                <Label htmlFor="new-todo-due-date">Due date</Label>
                 <Input
                   id="new-todo-due-date"
                   type="date"
                   value={dialog.due}
                   onChange={(e) => dispatch({ type: "set_due", value: e.target.value })}
-                  className="mt-1"
                 />
-              </label>
-              <div className="flex justify-end gap-2">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  onClick={() => dispatch({ type: "close" })}
-                >
-                  Cancel
-                </Button>
-                <Button
-                  type="button"
-                  disabled={dialog.creating || !dialog.title.trim()}
-                  onClick={handleCreate}
-                >
-                  Add
-                </Button>
               </div>
+              {dialog.error && (
+                <p role="alert" className="text-body-sm text-destructive">
+                  {dialog.error}
+                </p>
+              )}
             </div>
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="ghost"
+                onClick={() => dispatch({ type: "close" })}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                disabled={dialog.creating || !dialog.title.trim()}
+                onClick={handleCreate}
+              >
+                Add to-do
+              </Button>
+            </DialogFooter>
           </DialogContent>
         </Dialog>
         }
       />
 
       {error && (
-        <p className="rounded-md border border-destructive/40 bg-destructive/10 p-3 text-sm text-destructive">
+        <p role="alert" className="rounded-md border border-destructive/40 bg-destructive/10 p-3 text-body-sm text-destructive">
           Failed to load to-dos.
         </p>
       )}
 
+      {actionError && (
+        <p role="alert" className="rounded-md border border-destructive/40 bg-destructive/10 p-3 text-body-sm text-destructive">
+          {actionError}
+        </p>
+      )}
+
       {isLoading && (
-        <p className="text-sm text-muted-foreground">Loading…</p>
+        <ul className="flex flex-col gap-3" aria-busy="true" aria-label="Loading to-dos">
+          {Array.from({ length: 3 }, (_, index) => (
+            <li key={index} className="h-16 animate-pulse rounded-lg bg-muted" />
+          ))}
+        </ul>
       )}
 
       {todos && todos.length === 0 && (

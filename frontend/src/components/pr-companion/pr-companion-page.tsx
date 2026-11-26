@@ -544,10 +544,12 @@ function PrCompanionSurfaceInner({
 export function PrCompanionLoading({ prNumber }: { prNumber: string }) {
   return (
     <div className="mx-auto flex w-full flex-col gap-5 lg:max-w-[1480px]">
-      <div className="flex items-center gap-2 text-sm text-muted-foreground">
-        <Loader2 className="size-4 animate-spin" aria-hidden />
-        Building your companion
-        <span className="text-muted-foreground">PR #{prNumber} timeline scaffold</span>
+      <div className="flex flex-col items-start gap-1 text-sm text-muted-foreground sm:flex-row sm:items-center sm:gap-2">
+        <span className="inline-flex items-center gap-2">
+          <Loader2 className="size-4 animate-spin" aria-hidden />
+          Building your companion
+        </span>
+        <span>PR #{prNumber} timeline scaffold</span>
       </div>
       <div className="h-32 animate-pulse rounded-lg border bg-muted" />
       <div className="h-28 animate-pulse rounded-lg border bg-muted" />

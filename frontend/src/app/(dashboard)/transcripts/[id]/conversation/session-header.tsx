@@ -578,7 +578,7 @@ export function SessionHeader({
             nativeButton={false}
             variant="ghost"
             size="sm"
-            className="h-7 gap-1.5 px-2 text-xs"
+            className="h-11 gap-1.5 px-2 text-xs sm:h-7"
           >
             <Link
               href={`${baseHref}/graph`}
@@ -586,15 +586,19 @@ export function SessionHeader({
               data-testid="open-session-graph"
             >
               <Boxes aria-hidden className="size-3.5" />
-              {/*
-                Icon-only below `sm`, for the same 358px budget as the back
-                link: with the word, this row wraps to a third line and the
-                bar outgrows its 88px cap.
-              */}
-              <span className="hidden sm:inline">Graph</span>
+              <span>Graph</span>
             </Link>
           </Button>
         </div>
+      </div>
+      <div className="flex flex-wrap gap-x-2 px-1 pb-1 text-xs text-muted-foreground sm:hidden">
+        {started ? <span>{started}</span> : null}
+        {duration ? <span>{duration}</span> : null}
+        {children.length > 0 ? (
+          <span>
+            {children.length} subagent run{children.length === 1 ? "" : "s"}
+          </span>
+        ) : null}
       </div>
     </header>
   );

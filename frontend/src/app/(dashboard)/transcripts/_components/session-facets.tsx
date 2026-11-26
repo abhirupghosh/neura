@@ -491,7 +491,7 @@ export function SessionFacets({
               className="group pt-1"
               data-testid="session-facet-not-linked"
             >
-              <summary className="flex min-h-[32px] w-full cursor-pointer list-none items-center gap-1.5 rounded-md px-2 py-1 text-left text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground [&::-webkit-details-marker]:hidden">
+              <summary className="flex min-h-10 w-full cursor-pointer list-none items-center gap-1.5 rounded-md px-2 py-1 text-left text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground [&::-webkit-details-marker]:hidden">
                 <ChevronRight
                   aria-hidden
                   className="size-3.5 shrink-0 transition-transform group-open:rotate-90"
@@ -784,7 +784,7 @@ function FacetRow({
       data-testid={testId}
       data-repo-key={repoKey}
       className={cn(
-        "flex min-h-[32px] w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-sm transition-colors",
+        "flex min-h-10 w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-sm transition-colors",
         // Three distinct fills, strongest first: selected (`accent`) >
         // hovered-unselected (`accent/60`) > resting (none). Full-strength
         // `hover:bg-accent` on the unselected branch was byte-identical to the
@@ -798,7 +798,15 @@ function FacetRow({
           : "text-muted-foreground hover:bg-accent/60 hover:text-accent-foreground",
       )}
     >
-      {icon}
+      {icon ?? (
+        <span
+          aria-hidden
+          className={cn(
+            "size-4 shrink-0 rounded-sm border",
+            selected ? "border-foreground bg-foreground" : "border-muted-foreground bg-transparent",
+          )}
+        />
+      )}
       <span className="flex min-w-0 flex-1 flex-col">
         <span className="truncate">{label}</span>
         {owner && (
@@ -906,7 +914,7 @@ function Toggle({
   return (
     <label
       className={cn(
-        "flex min-h-[32px] cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 text-sm",
+        "flex min-h-10 cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 text-sm",
         checked
           ? "bg-accent font-medium text-accent-foreground"
           : "text-muted-foreground hover:bg-accent/60 hover:text-accent-foreground",
@@ -921,6 +929,13 @@ function Toggle({
         onChange={(event) => onChange(event.target.checked)}
         data-testid={testId}
         className="sr-only"
+      />
+      <span
+        aria-hidden
+        className={cn(
+          "size-4 shrink-0 rounded-sm border",
+          checked ? "border-foreground bg-foreground" : "border-muted-foreground bg-transparent",
+        )}
       />
       <span className="min-w-0 flex-1">{label}</span>
       {count != null && (

@@ -95,7 +95,7 @@ export function useOriginatingPRFiles(): Map<string, number> {
   );
 
   return useMemo(() => {
-    if (!stack || stack.entries.length <= 1) return new Map<string, number>();
+    if (!stack?.entries || stack.entries.length <= 1) return new Map<string, number>();
     const filesByPR = new Map<number, PRFile[]>();
     entries.forEach((entry) => {
       if (entry.is_current) {

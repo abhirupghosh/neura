@@ -288,7 +288,7 @@ export function SessionRow({
           because the title was the only flexible element here, so at 768 it
           was the only thing that gave up width. */}
       <div
-        className="flex min-w-0 items-center gap-2"
+        className="flex min-w-0 items-start gap-2 max-md:flex-wrap md:items-center"
         data-testid="session-row-primary"
       >
         {showTool && (
@@ -322,7 +322,10 @@ export function SessionRow({
             (issue chip, disclosure) sit above it on z-10. */}
         <Link
           href={sessionHref(session)}
-          className="min-w-0 flex-1 truncate text-sm font-medium text-foreground after:absolute after:inset-0"
+          className={cn(
+            "min-w-0 flex-1 text-sm font-medium text-foreground line-clamp-2 after:absolute after:inset-0 md:line-clamp-none md:truncate",
+            showKind && "max-md:basis-full",
+          )}
           // Carries the untruncated title, the repo label line 2 may have
           // clipped, and the short session id — so all three stay recoverable
           // without spending a column of the row on any of them. This is the
@@ -398,7 +401,7 @@ export function SessionRow({
           // the one tooltip the pointer can reach — the row link's, which now
           // carries this exact string (see `titleTooltip`).
           <span
-            className="min-w-0 flex-1 truncate text-muted-foreground/70"
+            className="min-w-0 flex-1 truncate text-muted-foreground max-md:basis-full max-md:!overflow-visible max-md:!whitespace-normal max-md:!text-clip"
             data-testid="session-row-repo"
           >
             {repoLabel}

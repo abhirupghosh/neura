@@ -32,13 +32,15 @@ export function ArtifactPicker({
 }) {
   const [open, setOpen] = useState(false);
   const isMobile = useIsMobile();
-  const { data: userArtifacts = [] } = useSWR(["artifacts", "user"], () =>
+  const { data: userData } = useSWR(["artifacts", "user"], () =>
     listArtifacts({ scope: "user" })
   );
-  const { data: projectArtifacts = [] } = useSWR(
+  const { data: projectData } = useSWR(
     projectId ? ["artifacts", "project", projectId] : null,
     () => listArtifacts({ scope: "project", projectId: projectId || undefined })
   );
+  const userArtifacts = Array.isArray(userData) ? userData : [];
+  const projectArtifacts = Array.isArray(projectData) ? projectData : [];
   const artifacts = [...projectArtifacts, ...userArtifacts];
   const selectedIds = new Set(selected.map((artifact) => artifact.id));
 
@@ -55,7 +57,7 @@ export function ArtifactPicker({
       type="button"
       variant="ghost"
       size="icon"
-      className="size-9 shrink-0 md:size-8"
+      className="size-11 shrink-0 md:size-8"
       aria-label="Attach artifact"
       disabled={disabled}
     >

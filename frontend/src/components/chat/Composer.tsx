@@ -157,7 +157,7 @@ export function Composer({
             onReasoningEffortChange={onReasoningEffortChange}
           />
         </div>
-        <div className="flex shrink-0 items-center gap-1">
+        <div className="flex shrink-0 items-center gap-2 md:gap-1">
           <MicButton onText={(text) => onChange(value ? `${value} ${text}` : text)} />
           <VoiceModePlaceholder />
           <Button

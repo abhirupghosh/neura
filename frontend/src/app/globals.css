@@ -1,3 +1,5 @@
+@layer ui-sdk;
+
 @import "tailwindcss";
 @import "tw-animate-css";
 
@@ -233,7 +235,7 @@
   /* Legacy Neura aliases used by existing app code (links / accents). */
   --color-brand-accent: var(--brand-accent, var(--foreground));
   --color-brand-accent-foreground: var(--brand-accent-foreground, var(--background));
-  --color-interactive: var(--interactive, var(--text-danger));
+  --color-interactive: var(--interactive, var(--foreground));
 
   /* Component-specific tokens. CTA bg + label bridge the theme-aware raw
      tokens in neura-tokens.css. Light fill is ink #2c2c2c with a near-white

@@ -1,4 +1,7 @@
+"use client"
+
 import * as React from "react"
+import { Textarea as TextareaPrimitive } from "@ui-sdk/react/textarea"
 import { cva, type VariantProps } from "class-variance-authority"
 
 import { cn } from "@/lib/utils"
@@ -25,10 +28,11 @@ function Textarea({
   ...props
 }: React.ComponentProps<"textarea"> & VariantProps<typeof textareaVariants>) {
   return (
-    <textarea
+    <TextareaPrimitive
       data-slot="textarea"
       className={cn(textareaVariants({ variant, className }))}
-      {...props}
+      autoResize={false}
+      {...(props as React.ComponentProps<typeof TextareaPrimitive>)}
     />
   )
 }

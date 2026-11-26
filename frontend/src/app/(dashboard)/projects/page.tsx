@@ -25,7 +25,7 @@ export default function ProjectsPage() {
 
   useEffect(() => {
     listProjects()
-      .then(setProjects)
+      .then((rows) => setProjects(Array.isArray(rows) ? rows : []))
       .catch(() => {})
       .finally(() => setLoading(false));
   }, []);
@@ -40,7 +40,7 @@ export default function ProjectsPage() {
           {[1, 2, 3].map((i) => (
             <div
               key={i}
-              className="h-32 animate-pulse rounded-lg border bg-muted"
+              className="h-32 animate-pulse rounded-lg border bg-bg-selected"
             />
           ))}
         </div>

@@ -23,27 +23,27 @@ interface Props {
   query: string;
 }
 
-/** Tab strip under `/productivity`; scrolls horizontally on narrow screens. */
+/** Tab strip under `/productivity`. One scrolling row on a narrow screen. */
 export function ProductivityTabs({ query }: Props) {
   const pathname = usePathname();
   return (
     <div className="border-b">
     <nav
       aria-label="Productivity sections"
-      className="-mx-3 flex items-center gap-0.5 overflow-x-auto text-sm [scrollbar-width:none]"
+      className="flex items-center gap-1 overflow-x-auto text-body-sm"
     >
       {PRODUCTIVITY_TABS.map((tab, index) => {
         const active = pathname === tab.href;
         return (
           <Fragment key={tab.href}>
             {index === 3 || index === 6 ? (
-              <span aria-hidden className="mx-1 h-3 w-px shrink-0 bg-border" />
+              <span aria-hidden className="mx-1 hidden h-3 w-px shrink-0 bg-border md:block" />
             ) : null}
             <Link
               href={query ? `${tab.href}?${query}` : tab.href}
               aria-current={active ? "page" : undefined}
               className={cn(
-                "relative inline-flex h-10 shrink-0 items-center justify-center rounded-t-md px-3 text-sm whitespace-nowrap",
+                "relative inline-flex h-11 shrink-0 items-center justify-center rounded-t-md px-3 text-sm whitespace-nowrap md:h-10",
                 "active:scale-[0.96] transition-[color,transform] duration-150",
                 active ? "text-foreground" : "text-muted-foreground hover:text-foreground/80",
               )}

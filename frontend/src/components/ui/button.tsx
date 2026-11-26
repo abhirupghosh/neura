@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { Button as ButtonPrimitive } from "@base-ui/react/button";
+import { Button as ButtonPrimitive } from "@ui-sdk/react/button";
 import { cva, type VariantProps } from "class-variance-authority";
 
 import { cn } from "@/lib/utils";
@@ -53,13 +53,15 @@ const buttonVariants = cva(
   },
 );
 
-type ButtonProps = ButtonPrimitive.Props &
+type ButtonProps = React.ComponentProps<typeof ButtonPrimitive> &
   VariantProps<typeof buttonVariants> & {
-    /**
-     * Radix-style composition: merge button styles/props onto the single child
-     * element (e.g. Next.js `<Link>`). Implemented via Base UI's `render` prop.
-     */
+    /** Merge the button onto the single child element, such as a Next.js link. */
     asChild?: boolean;
+    /**
+     * Base UI used this to render an anchor through `asChild`. UI SDK's
+     * `render` already does that, so the prop is accepted and dropped.
+     */
+    nativeButton?: boolean;
   };
 
 function Button({
@@ -67,13 +69,13 @@ function Button({
   variant = "default",
   size = "default",
   asChild = false,
+  nativeButton: _nativeButton,
   children,
   render,
   ...props
 }: ButtonProps) {
   const classes = cn(buttonVariants({ variant, size, className }));
 
-  // Prefer explicit `render` (base-ui native) over `asChild`.
   if (render != null) {
     return (
       <ButtonPrimitive

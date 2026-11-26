@@ -91,8 +91,8 @@ export function TodoCard({
     >
       <div className={cn("flex gap-3", singleLine ? "items-center" : "items-start")}>
         <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2">
-            <h3 className="truncate text-sm font-semibold text-foreground">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="text-pretty text-body font-normal text-foreground">
               {todo.title}
             </h3>
             <Badge
@@ -126,7 +126,7 @@ export function TodoCard({
                   {overdue ? "overdue — due " : "due "}
                   {formatDue(todo.due_at)}
                   {todo.due_is_inferred && (
-                    <span className="text-muted-foreground/70">(inferred)</span>
+                    <span className="text-muted-foreground">(inferred)</span>
                   )}
                 </span>
               )}
@@ -153,7 +153,8 @@ export function TodoCard({
                     target="_blank"
                     rel="noopener noreferrer"
                     title={source.raw_excerpt ?? undefined}
-                    className="inline-flex items-center gap-1 rounded-full border border-border bg-muted/40 px-2 py-0.5 text-[11px] font-medium text-muted-foreground [transition-property:color,transform] [transition-duration:150ms,120ms] [transition-timing-function:ease-out,cubic-bezier(0.2,0,0,1)] hover:text-foreground active:scale-[0.96]"
+                    aria-label={`${source.source_type} source, opens in a new tab`}
+                    className="inline-flex min-h-6 items-center gap-1 rounded-full border border-border bg-muted/40 px-2 text-caption font-medium text-muted-foreground [transition-property:color,transform] [transition-duration:150ms,120ms] [transition-timing-function:ease-out,cubic-bezier(0.2,0,0,1)] hover:text-foreground focus-visible:ring-1 focus-visible:ring-button-border-focus focus-visible:outline-none active:scale-[0.96]"
                   >
                     <ExternalLink className="size-3" aria-hidden />
                     {source.source_type}
@@ -163,7 +164,7 @@ export function TodoCard({
                     key={source.id}
                     data-testid="todo-source-badge"
                     title={source.raw_excerpt ?? undefined}
-                    className="inline-flex items-center gap-1 rounded-full border border-border bg-muted/40 px-2 py-0.5 text-[11px] font-medium text-muted-foreground"
+                    className="inline-flex min-h-6 items-center gap-1 rounded-full border border-border bg-muted/40 px-2 text-caption font-medium text-muted-foreground"
                   >
                     {source.source_type}
                   </span>
@@ -183,7 +184,7 @@ export function TodoCard({
             // expanded targets from colliding.
             className="feel-hit"
             disabled={busy}
-            aria-label="Complete"
+            aria-label={`Complete ${todo.title}`}
             title="Mark done"
             onClick={() => onComplete(todo)}
           >
@@ -194,7 +195,7 @@ export function TodoCard({
             variant="ghost"
             size="icon"
             className="feel-hit"
-            aria-label="More actions"
+            aria-label={`More actions for ${todo.title}`}
             aria-expanded={showActions}
             onClick={() => setShowActions((v) => !v)}
           >

@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import { ChevronRight, PlayCircle, User } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { StatusBadge } from "@/components/ui/status-badge";
 import {
   Table,
@@ -39,7 +40,38 @@ export function InquiriesTable({
   onSelect: (inquiry: WebsiteInquiry) => void;
 }) {
   return (
-    <div className="overflow-hidden rounded-lg border border-border bg-card shadow-sm">
+    <>
+    <ul className="flex flex-col gap-2 md:hidden">
+      {inquiries.map((inquiry) => {
+        const excerpt = inquiryExcerpt(inquiry);
+        return (
+          <li key={inquiry.id}>
+            <button
+              type="button"
+              onClick={() => onSelect(inquiry)}
+              className={cn(
+                "flex w-full flex-col gap-1 rounded-lg border border-border bg-card p-4 text-left shadow-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
+                activeId === inquiry.id && "bg-accent/60",
+              )}
+            >
+              <span className="flex items-start justify-between gap-3">
+                <span className="min-w-0">
+                  <span className="block text-body text-foreground">{inquiry.name}</span>
+                  <span className="block text-body-sm text-muted-foreground">{inquiry.company}</span>
+                </span>
+                <StatusBadge tone={processingStatusTone(inquiry.processing_status)}>
+                  {processingStatusLabel(inquiry.processing_status)}
+                </StatusBadge>
+              </span>
+              {excerpt ? (
+                <span className="text-pretty text-body-sm text-muted-foreground">{excerpt}</span>
+              ) : null}
+            </button>
+          </li>
+        );
+      })}
+    </ul>
+    <div className="hidden overflow-hidden rounded-lg border border-border bg-card shadow-sm md:block">
       <Table>
         <TableHeader>
           <TableRow>
@@ -62,15 +94,6 @@ export function InquiriesTable({
               <TableRow
                 key={inquiry.id}
                 onClick={() => onSelect(inquiry)}
-                tabIndex={0}
-                role="button"
-                aria-label={`Open inquiry from ${inquiry.name} at ${inquiry.company}`}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" || e.key === " ") {
-                    e.preventDefault();
-                    onSelect(inquiry);
-                  }
-                }}
                 className={cn(
                   "group cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
                   isActive && "bg-accent/60",
@@ -96,7 +119,7 @@ export function InquiriesTable({
                 <TableCell className="w-px text-muted-foreground">
                   {inquiry.work_email}
                 </TableCell>
-                <TableCell className="whitespace-nowrap">
+                <TableCell className="max-w-md whitespace-normal">
                   {excerpt ? (
                     <span className="text-muted-foreground">{excerpt}</span>
                   ) : (
@@ -112,7 +135,18 @@ export function InquiriesTable({
                   <PostHogLinks inquiry={inquiry} />
                 </TableCell>
                 <TableCell>
-                  <ChevronRight className="size-4 text-muted-foreground transition-transform feel-chevron-glide group-hover:translate-x-0.5 group-hover:text-foreground" />
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label={`Open inquiry from ${inquiry.name}`}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      onSelect(inquiry);
+                    }}
+                  >
+                    <ChevronRight className="size-4" />
+                  </Button>
                 </TableCell>
               </TableRow>
             );
@@ -120,6 +154,7 @@ export function InquiriesTable({
         </TableBody>
       </Table>
     </div>
+    </>
   );
 }
 
@@ -137,12 +172,7 @@ export function InquiriesTable({
  * but mark it provisional. The person link is unconditional either way:
  * the person page resolves regardless of whether a replay exists.
  *
- * Both `onClick` and `onKeyDown` stop propagation. Click alone is not
- * enough: the row is a `role="button"` with its own `onKeyDown` that
- * calls `preventDefault()` on Enter/Space, so a keyboard user tabbing
- * to a link and pressing Enter would have the anchor suppressed and the
- * detail Sheet opened instead — the PostHog links would be unreachable
- * without a mouse. Same fix as `RosterTable`.
+ * Clicks stop at the link so the row's open handler does not run too.
  */
 export function PostHogLinks({ inquiry }: { inquiry: WebsiteInquiry }) {
   const { posthog_replay_url: replay, posthog_person_url: person } = inquiry;

@@ -62,7 +62,7 @@ export function LoginFlowerStage({ className }: { className?: string }) {
   return (
     <div
       className={cn(
-        "login-flower-stage pointer-events-none fixed inset-0 z-40 overflow-visible",
+        "login-flower-stage pointer-events-none fixed inset-0 z-40 overflow-visible max-sm:hidden",
         className,
       )}
       aria-hidden={false}

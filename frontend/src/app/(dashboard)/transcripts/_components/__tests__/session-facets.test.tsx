@@ -202,7 +202,7 @@ describe("SessionFacets — Not linked disclosure", () => {
     // row above it — this is one more way to narrow, not fine print.
     expect(summary?.className).toContain("list-none");
     expect(summary?.className).toContain("hover:bg-accent");
-    expect(summary?.className).toContain("min-h-[32px]");
+    expect(summary?.className).toContain("min-h-10");
 
     // The count is its own element in the same w-9 column as the linked
     // rows, not glued to the label text — and it carries that column's

@@ -125,7 +125,10 @@ export function PrConversationPanel({ owner, repo, prNumber }: PrConversationPan
   );
 
   const inlineThreads = useMemo(
-    () => (commentsData ? groupCommentsIntoThreads(commentsData.inline) : []),
+    () =>
+      Array.isArray(commentsData?.inline)
+        ? groupCommentsIntoThreads(commentsData.inline)
+        : [],
     [commentsData]
   );
 

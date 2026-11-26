@@ -214,9 +214,9 @@ function SessionsListBody({
   // current page is always the *last* one, SWR re-fetches it when the
   // cursor changes, so we de-dupe by index, not by id.
   const sessions: TelemetrySessionListRow[] = useMemo(() => {
-    const collected = pages.flatMap((p) => p.sessions);
+    const collected = pages.flatMap((p) => p.sessions ?? []);
     if (data && (pages.length === 0 || pages[pages.length - 1] !== data)) {
-      return [...collected, ...data.sessions];
+      return [...collected, ...(data.sessions ?? [])];
     }
     return collected;
   }, [pages, data]);
@@ -259,7 +259,7 @@ function SessionsListBody({
                       Matching `session-row.tsx`'s `<span aria-hidden>·</span>`
                       keeps a screen reader on "TODAY, 6" rather than
                       "TODAY middle dot 6" once per date bucket. */}
-                  <span className="font-normal text-muted-foreground/60">
+                  <span className="font-normal text-muted-foreground">
                     <span aria-hidden>·</span> {group.sessions.length}
                   </span>
                 </div>

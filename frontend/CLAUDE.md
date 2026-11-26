@@ -43,3 +43,12 @@ Ronzino, Geist, IBM Plex Mono). Do not pull in marketing-site orchid or lattice.
 6. **Reuse the `feel-*` motion utilities** in `globals.css`; never `transition: all`.
 
 Before finishing UI work, run `npm run lint:tokens`. The count must not increase.
+
+## UI behavior
+
+Interactive controls in `src/components/ui` sit on UI SDK (`@ui-sdk/react`) where
+they have been moved off Base UI: button, input, textarea, checkbox, and switch.
+Before changing those, read `node_modules/@ui-sdk/react/docs/llms.txt`. The page
+bridge is `src/lib/ui-agent.ts` (`window.agent` in the browser). A control an
+agent must not run alone gets `data-agent-confirm`. Password fields are already
+secret. Popup primitives (dialog, menu, select, tabs) still use Base UI.

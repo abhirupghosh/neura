@@ -160,7 +160,7 @@ export default function InquiriesPage() {
           description={
             isFiltered
               ? "Try a different status or form type."
-              : "No inquiries yet — the form is live at abhirupghosh.com/book-a-demo."
+              : "No inquiries yet — the form is live at abhirupghosh.com/book\u2011a\u2011demo."
           }
           action={
             isFiltered ? (
@@ -232,9 +232,9 @@ function FilterGroup<T extends string | null>({
   onChange: (next: T) => void;
 }) {
   return (
-    <div className="flex items-center gap-2" role="group" aria-label={label}>
+    <div className="flex min-w-0 flex-wrap items-center gap-2" role="group" aria-label={label}>
       <span className="text-caption text-muted-foreground">{label}</span>
-      <div className="flex h-8 items-center rounded-md border p-0.5">
+      <div className="flex h-auto min-h-11 max-w-full items-center overflow-x-auto rounded-md border p-0.5">
         {options.map((option) => {
           const active = option.value === value;
           return (
@@ -244,7 +244,7 @@ function FilterGroup<T extends string | null>({
               aria-pressed={active}
               onClick={() => onChange(option.value)}
               className={cn(
-                "h-full rounded px-2.5 text-sm font-medium whitespace-nowrap",
+                "min-h-10 rounded px-2.5 py-1 text-body-sm font-medium whitespace-nowrap focus-visible:ring-1 focus-visible:ring-button-border-focus focus-visible:outline-none",
                 active
                   ? "bg-primary text-primary-foreground"
                   : "text-muted-foreground hover:bg-accent hover:text-accent-foreground",

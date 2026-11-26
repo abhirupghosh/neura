@@ -698,7 +698,7 @@ export function mergeRelatedPRs(
 ): RelatedPR[] {
   const seen = new Map<string, RelatedPR>();
   for (const response of responses) {
-    if (!response) continue;
+    if (!response || !Array.isArray(response.prs)) continue;
     for (const pr of response.prs) {
       const key = relatedPRKey(pr);
       if (key === excludeKey) continue;

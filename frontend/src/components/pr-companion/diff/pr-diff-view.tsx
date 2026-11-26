@@ -320,7 +320,10 @@ export function PrDiffView({ owner, repo, prNumber, review }: PrDiffViewProps) {
   const originatingPRByFile = useOriginatingPRFiles();
 
   const threads = useMemo<PRCommentThread[]>(
-    () => (commentsData ? groupCommentsIntoThreads(commentsData.inline) : []),
+    () =>
+      Array.isArray(commentsData?.inline)
+        ? groupCommentsIntoThreads(commentsData.inline)
+        : [],
     [commentsData]
   );
 

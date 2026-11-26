@@ -107,6 +107,7 @@ describe("mergeRelatedPRs", () => {
   it("returns empty when no responses", () => {
     expect(mergeRelatedPRs([], "x#0")).toEqual([]);
     expect(mergeRelatedPRs([undefined, undefined], "x#0")).toEqual([]);
+    expect(mergeRelatedPRs([{} as LinearPRsResponse], "x#0")).toEqual([]);
   });
 
   it("normalizes case so owner-skew doesn't leak duplicates", () => {
