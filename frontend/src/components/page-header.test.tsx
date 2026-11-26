@@ -30,7 +30,7 @@ afterEach(() => {
 });
 
 describe("PageHeader", () => {
-  it("renders one Ronzino title, a description, and a separate action", () => {
+  it("renders one display title, a description, and a separate action", () => {
     const container = render(
       <PageHeader
         title="Reviews"

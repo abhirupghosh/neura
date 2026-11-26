@@ -1,12 +1,21 @@
 import type { Metadata, Viewport } from "next";
 import Script from "next/script";
-import { Geist } from "next/font/google";
+import { Inter, JetBrains_Mono, Source_Serif_4 } from "next/font/google";
 import { Providers } from "@/components/providers";
 import "./globals.css";
 
-// Body / UI face — platform greyscale stack.
-const geistSans = Geist({
-  variable: "--font-geist-sans",
+const fontSans = Inter({
+  variable: "--font-inter",
+  subsets: ["latin"],
+});
+
+const fontDisplay = Source_Serif_4({
+  variable: "--font-source-serif",
+  subsets: ["latin"],
+});
+
+const fontMono = JetBrains_Mono({
+  variable: "--font-jetbrains",
   subsets: ["latin"],
 });
 
@@ -19,14 +28,13 @@ export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
   viewportFit: "cover",
-  // Platform greyscale theme colors (neura-tokens).
   themeColor: [
-    { media: "(prefers-color-scheme: light)", color: "#f5f5f5" },
-    { media: "(prefers-color-scheme: dark)", color: "#161616" },
+    { media: "(prefers-color-scheme: light)", color: "oklch(0.9846 0.0017 247.8389)" },
+    { media: "(prefers-color-scheme: dark)", color: "oklch(0.2188 0.0148 248.5070)" },
   ],
 };
 
-// Applies the persisted theme before first paint. Default is light greyscale.
+// Applies the persisted theme before first paint. Default is light.
 const themeScript = `(function(){try{var t=localStorage.getItem('neura-theme');var d=t==='dark'||(t==='system'&&window.matchMedia('(prefers-color-scheme:dark)').matches);document.documentElement.classList.toggle('dark',d);}catch(e){}})();`;
 
 export default function RootLayout({
@@ -35,30 +43,11 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en" className={geistSans.variable} suppressHydrationWarning>
-      <head>
-        <link
-          rel="preload"
-          href="/fonts/ronzino/Ronzino-Regular.woff2"
-          as="font"
-          type="font/woff2"
-          crossOrigin="anonymous"
-        />
-        <link
-          rel="preload"
-          href="/fonts/ibm-plex-mono/IBMPlexMono-400.woff2"
-          as="font"
-          type="font/woff2"
-          crossOrigin="anonymous"
-        />
-        <link
-          rel="preload"
-          href="/fonts/ibm-plex-mono/IBMPlexMono-500.woff2"
-          as="font"
-          type="font/woff2"
-          crossOrigin="anonymous"
-        />
-      </head>
+    <html
+      lang="en"
+      className={`${fontSans.variable} ${fontDisplay.variable} ${fontMono.variable}`}
+      suppressHydrationWarning
+    >
       <body className="font-sans antialiased">
         <Script id="neura-theme-init" strategy="beforeInteractive">
           {themeScript}

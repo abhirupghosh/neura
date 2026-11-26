@@ -579,7 +579,7 @@ function FullView({
               <span
                 className={cn(
                   "mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-md",
-                  isActive ? "bg-foreground text-background" : "bg-muted text-muted-foreground"
+                  isActive ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground"
                 )}
                 aria-hidden
               >

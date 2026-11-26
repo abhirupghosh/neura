@@ -255,7 +255,7 @@ function IssuesPanel({
               className={cn(
                 "relative px-4 py-2 text-sm hover:bg-bg-hover",
                 tab === value
-                  ? "font-medium after:absolute after:inset-x-0 after:bottom-0 after:h-0.5 after:bg-foreground"
+                  ? "font-medium after:absolute after:inset-x-0 after:bottom-0 after:h-0.5 after:bg-primary"
                   : "text-muted-foreground"
               )}
             >
