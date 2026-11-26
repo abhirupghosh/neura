@@ -283,8 +283,8 @@ export function PRDetail({ pr, projectId, onClose }: PRDetailProps) {
       <div
         className={
           isMobile
-            ? "flex h-full w-full flex-col bg-background overflow-y-auto"
-            : "w-[560px] bg-background border-l shadow-xl overflow-y-auto"
+            ? "flex h-full w-full flex-col bg-background overflow-y-auto overscroll-none"
+            : "w-[560px] bg-background border-l shadow-xl overflow-y-auto overscroll-none"
         }
         data-testid="pr-detail-content"
       >

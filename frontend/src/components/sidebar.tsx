@@ -144,7 +144,7 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
         <ProjectPicker />
       </div>
 
-      <nav className="min-h-0 flex-1 space-y-4 overflow-y-auto px-2 py-3">
+      <nav className="min-h-0 flex-1 space-y-4 overflow-y-auto px-2 py-3 md:overflow-y-hidden">
         {NAV_GROUPS.map((group) => (
           <div key={group.label} className="space-y-0.5">
             <p className="px-2.5 pb-1 font-mono text-overline uppercase text-muted-foreground">
@@ -245,7 +245,7 @@ export function Sidebar() {
     <>
       <MobileTopBar />
       <aside
-        className="hidden h-dvh w-56 shrink-0 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground md:flex"
+        className="hidden h-full min-h-0 w-56 shrink-0 flex-col overflow-hidden border-r border-sidebar-border bg-sidebar text-sidebar-foreground md:flex"
         data-testid="sidebar-rail"
       >
         <SidebarContent />

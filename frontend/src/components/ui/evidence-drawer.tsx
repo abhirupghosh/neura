@@ -55,7 +55,7 @@ export function EvidenceDrawer({
         <SheetDescription>{description}</SheetDescription>
       </SheetHeader>
 
-      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-5 py-4">
+      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto overscroll-none px-5 py-4">
         {orderedSources.map((source) => {
           const isExpanded = expandedSourceIds.has(source.id)
           const excerpt = getExcerptPreview(source.excerpt)

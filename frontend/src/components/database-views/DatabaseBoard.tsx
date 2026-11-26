@@ -87,7 +87,7 @@ function BoardColumn({
         </span>
         <span className="tabular-nums text-2xs text-muted-foreground">{group.count}</span>
       </header>
-      <div className="flex flex-col gap-2 overflow-y-auto p-2">
+      <div className="flex flex-col gap-2 overflow-y-auto overscroll-none p-2">
         {group.rows.length === 0 ? (
           <p className="px-1 py-3 text-center text-2xs text-muted-foreground">No rows on page</p>
         ) : (

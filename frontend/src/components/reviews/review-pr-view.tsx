@@ -171,8 +171,8 @@ export function ReviewPrView() {
   }, [activeKey, entries, fixAll, query.carry, router, setUrl, sheetOpen]);
 
   return (
-    <div className="flex min-h-0 flex-1 md:h-full">
-      <aside className="hidden w-72 shrink-0 border-r lg:flex lg:flex-col">
+    <div className="flex min-h-0 flex-1 overflow-hidden md:h-full">
+      <aside className="hidden h-full min-h-0 w-72 shrink-0 flex-col border-r lg:flex">
         <ReviewQueue
           entries={entries}
           loading={inbox.isLoading}
@@ -183,7 +183,7 @@ export function ReviewPrView() {
           searchRef={searchRef}
         />
       </aside>
-      <section className="min-w-0 flex-1 overflow-y-auto p-4 md:p-6" aria-label="Pull request review">
+      <section className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-none p-4 md:p-6" aria-label="Pull request review">
         <div className="mx-auto min-w-0 max-w-[1200px] space-y-5">
           <Button asChild nativeButton={false} variant="ghost" size="xs" className="-ml-2 lg:hidden">
             <Link href={`/reviews${query.carry}`}>

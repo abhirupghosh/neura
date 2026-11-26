@@ -297,7 +297,7 @@ export function ConversationList({
         else if (scrollerRef) scrollerRef.current = node;
       }}
       className={cn(
-        "h-full min-h-0 flex-1 overflow-auto",
+        "h-full min-h-0 flex-1 overflow-auto overscroll-none",
         "focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
         className,
       )}

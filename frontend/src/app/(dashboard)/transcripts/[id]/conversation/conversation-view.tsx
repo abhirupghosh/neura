@@ -758,7 +758,7 @@ export function ConversationView({
             {emptyLensCopy(lens, lensCounts)}
           </p>
         ) : (
-          <>
+          <div className="relative flex min-h-0 flex-1 flex-col">
             {(lens === "all" || lens === "human") && humanTurns.length >= 2 ? (
               <TurnRail
                 turns={humanTurns}
@@ -801,7 +801,7 @@ export function ConversationView({
                 </Button>
               </div>
             ) : null}
-          </>
+          </div>
         )}
       </div>
       </div>
