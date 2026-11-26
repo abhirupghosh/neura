@@ -20,7 +20,6 @@ import { Activity, ArrowRight } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { ScrollArea } from "@/components/ui/scroll-area";
 import {
   messageSearchKey,
   useTelemetryMessageSearch,
@@ -236,7 +235,7 @@ function FamilySearchResultsBody({
   }
 
   return (
-    <ScrollArea className="flex-1">
+    <div>
       {error && !loadMoreFailed ? (
         <ErrorState message={error.message} onRetry={handleRetry} />
       ) : isLoading && hits.length === 0 ? (
@@ -304,7 +303,7 @@ function FamilySearchResultsBody({
           )}
         </div>
       )}
-    </ScrollArea>
+    </div>
   );
 }
 

@@ -304,6 +304,34 @@ describe("/transcripts — first paint", () => {
     ).toBeNull();
   });
 
+  it("scrolls the page when the pointer is on a session card", async () => {
+    // The list used to be a height-locked ScrollArea. Its viewport has
+    // overscroll-none, so a wheel on a card moved that list and left the
+    // page where it was. A card is not a scroller, so the wheel belongs to
+    // the page.
+    mockSessionsResult.data = {
+      sessions: [makeSession({ id: "today-1", last_event_at: todayAt(11) })],
+      next_cursor: null,
+    };
+    await mount(<TranscriptsPage />);
+
+    const page = container.firstElementChild as HTMLElement;
+    expect(page.classList.contains("h-full")).toBe(false);
+    expect(page.classList.contains("min-h-0")).toBe(false);
+
+    let node = sessionRows()[0]?.parentElement ?? null;
+    while (node && node !== container) {
+      for (const token of node.className.split(/\s+/)) {
+        expect(token).not.toBe("flex-1");
+        expect(token).not.toBe("h-full");
+        expect(token).not.toBe("min-h-0");
+        expect(token).not.toMatch(/^overflow(-y)?-(auto|scroll|hidden)$/);
+        expect(token).not.toBe("overscroll-none");
+      }
+      node = node.parentElement;
+    }
+  });
+
   it("reads Sessions / the team's sessions by default, with no Graph link", async () => {
     await mount(<TranscriptsPage />);
 

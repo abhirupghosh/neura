@@ -11,7 +11,6 @@ import { useMemo, useState } from "react";
 import { Activity, MessageSquareText } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
-import { ScrollArea } from "@/components/ui/scroll-area";
 import {
   useTelemetrySessions,
   type SessionListResponse,
@@ -230,7 +229,7 @@ function SessionsListBody({
   }
 
   return (
-    <ScrollArea className="flex-1">
+    <div>
       {error ? (
         <ErrorState message={error.message} onRetry={() => void retrySessions()} />
       ) : isLoading && sessions.length === 0 ? (
@@ -288,7 +287,7 @@ function SessionsListBody({
           )}
         </div>
       )}
-    </ScrollArea>
+    </div>
   );
 }
 
