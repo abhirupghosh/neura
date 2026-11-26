@@ -143,7 +143,14 @@ export default function LoginClient() {
       {/* LEFT — plain auth form (under flowers; still clickable) */}
       <aside className="relative z-10 flex min-h-dvh w-full shrink-0 flex-col border-border-default bg-bg-surface sm:min-h-0 sm:max-w-[440px] sm:border-r">
         <div className="flex flex-1 flex-col justify-center px-8 py-10 pt-safe-bar sm:px-10">
-          <div className="mb-8">
+          <div className="mb-8 flex items-center gap-3">
+            <img
+              src="/brand/neura-logo.svg"
+              alt=""
+              width={320}
+              height={224}
+              className="h-12 w-auto"
+            />
             <div className="font-heading text-display tracking-tight text-text-primary">
               neura
             </div>

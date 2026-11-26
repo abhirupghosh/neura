@@ -79,7 +79,16 @@ function isCurrent(pathname: string, href: string): boolean {
 
 function NeuraWordmark() {
   return (
-    <span className="font-heading text-h5 text-foreground">Neura</span>
+    <span className="flex items-center gap-2">
+      <img
+        src="/brand/neura-logo.svg"
+        alt=""
+        width={320}
+        height={224}
+        className="h-5 w-auto"
+      />
+      <span className="font-heading text-h5 text-foreground">Neura</span>
+    </span>
   );
 }
 

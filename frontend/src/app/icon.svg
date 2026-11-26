@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="320" height="320" viewBox="0 -48 320 320" fill="none" role="img" aria-labelledby="nf-title nf-desc">
+  <title id="nf-title">Neura — N-FLOW</title>
+  <desc id="nf-desc">A softly folded N-shaped ribbon in muted cyan, indigo and lavender. Transparent background.</desc>
+  <defs>
+    <linearGradient id="nf-right" x1="342" y1="72" x2="259" y2="216" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#CCBEF2"/>
+      <stop offset=".30" stop-color="#B4A9E5"/>
+      <stop offset=".64" stop-color="#8582C4"/>
+      <stop offset="1" stop-color="#4D598B"/>
+    </linearGradient>
+    <linearGradient id="nf-left" x1="137" y1="237" x2="255" y2="121" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#A1DEE7"/>
+      <stop offset=".34" stop-color="#85C6DE"/>
+      <stop offset=".70" stop-color="#7B8FC8"/>
+      <stop offset="1" stop-color="#53618F"/>
+    </linearGradient>
+  </defs>
+  <g transform="translate(-90 -47)">
+    <path id="nf-ribbon-base" fill="url(#nf-right)" d="M 297 114
+  C 297 89.70 316.70 70 341 70
+  C 365.30 70 385 89.70 385 114
+  C 385 123.90 381.65 133.50 375.50 141.35
+  L 335.80 192.80
+  C 323.10 209.25 307.70 216 289 216
+  C 261 216 247 187 219 187
+  C 209.80 192.80 203.65 202.05 201.05 213.65
+  C 196.55 233.70 179.50 248 159 248
+  C 134.70 248 115 228.30 115 204
+  C 115 193.25 118.90 183.40 126.05 175.15
+  L 166.40 127.85
+  C 178.85 113.25 196.50 109.55 215 112
+  C 243 115.70 254 140 278 140
+  C 289 140 297 126.15 297 114 Z"/>
+    <path id="nf-ribbon-front" fill="url(#nf-left)" d="M 278 140
+  C 254 140 243 115.70 215 112
+  C 196.50 109.55 178.85 113.25 166.40 127.85
+  L 126.05 175.15
+  C 118.90 183.40 115 193.25 115 204
+  C 115 228.30 134.70 248 159 248
+  C 179.50 248 196.55 233.70 201.05 213.65
+  C 204.90 196.45 216.10 183.20 232.60 173.05
+  C 249.20 162.85 268.45 158.35 282.25 145.45
+  C 285.50 142.40 288.15 138.95 290.45 135.05
+  C 286.80 138.25 282.70 140 278 140 Z"/>
+  </g>
+</svg>
