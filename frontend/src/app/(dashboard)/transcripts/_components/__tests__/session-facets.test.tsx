@@ -436,6 +436,104 @@ describe("repo counts follow the list's view", () => {
   });
 });
 
+async function typeInto(testId: string, value: string): Promise<void> {
+  const input = container.querySelector(
+    `[data-testid='${testId}']`,
+  ) as HTMLInputElement | null;
+  const setter = Object.getOwnPropertyDescriptor(
+    window.HTMLInputElement.prototype,
+    "value",
+  )?.set;
+  await act(async () => {
+    setter?.call(input, value);
+    input?.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
+describe("SessionFacets — list scroll and search", () => {
+  it("keeps the rail stuck and gives the repo rows their own scroll", async () => {
+    await mountRail([makeRepo(), makeRepo({ repo_key: "glyphs", repo_full_name: "abhirupghosh/neura-glyphs" })]);
+
+    const rail = container.querySelector("[data-testid='session-facets']");
+    expect(rail?.className).toContain("lg:sticky");
+    expect(rail?.className).toContain("lg:self-start");
+    expect(rail?.className).toContain("lg:overflow-y-auto");
+
+    const list = container.querySelector("[data-testid='session-facet-repo-list']");
+    expect(list?.className).toContain("max-h-64");
+    expect(list?.className).toContain("overflow-y-auto");
+    // "All repos" stays outside the scroller so clearing the filter does not
+    // require scrolling back to the top of a long list.
+    expect(list?.contains(container.querySelector("[data-testid='session-facet-repo-all']"))).toBe(
+      false,
+    );
+  });
+
+  it("filters repos by name and opens a matching unlinked row", async () => {
+    await mountRail([
+      makeRepo(),
+      makeRepo({
+        repo_key: "glyphs",
+        repo_full_name: "abhirupghosh/neura-glyphs",
+      }),
+      makeRepo({
+        repo_key: "mystery-folder",
+        repo_full_name: null,
+        repo_owner: null,
+        matched: false,
+      }),
+    ]);
+
+    await typeInto("session-facet-repo-search", "glyphs");
+    expect(repoRow("glyphs")).not.toBeNull();
+    expect(repoRow("neura")).toBeNull();
+    expect(
+      container.querySelector("[data-testid='session-facet-repo-all']"),
+    ).not.toBeNull();
+
+    await typeInto("session-facet-repo-search", "mystery");
+    const details = container.querySelector(
+      "[data-testid='session-facet-not-linked']",
+    ) as HTMLDetailsElement | null;
+    expect(details?.open).toBe(true);
+    expect(repoRow("mystery-folder")).not.toBeNull();
+    expect(repoRow("glyphs")).toBeNull();
+
+    await typeInto("session-facet-repo-search", "no-such-repo");
+    expect(container.querySelector("[data-testid='session-facet-repo-empty']")?.textContent).toBe(
+      "No matching repos",
+    );
+  });
+
+  it("scrolls and filters the teammate list without hiding Everyone", async () => {
+    await mount(
+      <SessionFacets
+        repos={[makeRepo()]}
+        value={defaultSessionFacets()}
+        onChange={() => {}}
+        scope="team"
+        team={[
+          { user_id: "u1", name: "Abhirup" },
+          { user_id: "u2", name: "Jordan" },
+        ]}
+      />,
+    );
+
+    const list = container.querySelector("[data-testid='session-facet-person-list']");
+    expect(list?.className).toContain("max-h-64");
+    expect(list?.className).toContain("overflow-y-auto");
+    expect(
+      list?.contains(container.querySelector("[data-testid='session-facet-person-all']")),
+    ).toBe(false);
+
+    await typeInto("session-facet-person-search", "arj");
+    const members = Array.from(
+      container.querySelectorAll("[data-testid='session-facet-person-member']"),
+    );
+    expect(members.map((member) => member.textContent)).toEqual(["Jordan"]);
+  });
+});
+
 describe("SessionFacets — signal labels", () => {
   it("names what the error signal actually counts", async () => {
     // The predicate is hook blocks + tool denials + a detected stuck loop —
