@@ -166,7 +166,7 @@ describe("SessionFacets — count column", () => {
     expect(count?.className).toContain("w-9");
     expect(count?.className).toContain("shrink-0");
     expect(count?.className).toContain("text-right");
-    expect(count?.style.fontVariantNumeric).toBe("tabular-nums");
+    expect(count?.className).toContain("feel-tabular");
   });
 });
 
@@ -217,7 +217,7 @@ describe("SessionFacets — Not linked disclosure", () => {
       "15 top-level sessions across 2 unlinked repos",
     );
     expect(count?.className).toContain("w-9");
-    expect(count?.style.fontVariantNumeric).toBe("tabular-nums");
+    expect(count?.className).toContain("feel-tabular");
 
     // The unattributed bucket sorts last and is only named once opened.
     expect(repoRow(UNATTRIBUTED_REPO_KEY)?.textContent).toContain(

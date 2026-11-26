@@ -26,6 +26,22 @@ import {
 } from "@/lib/api/website-inquiries";
 import { cn } from "@/lib/utils";
 
+function InquiryCell({
+  active,
+  className,
+  children,
+}: {
+  active: boolean;
+  className?: string;
+  children: ReactNode;
+}) {
+  return (
+    <TableCell className={cn("p-0", className)}>
+      <div className={cn("px-3 py-2", active && "bg-accent/60")}>{children}</div>
+    </TableCell>
+  );
+}
+
 /**
  * The inquiries table. Presentational — the page owns fetching, paging,
  * and which row the detail drawer is showing.
@@ -94,47 +110,47 @@ export function InquiriesTable({
               <TableRow
                 key={inquiry.id}
                 onClick={() => onSelect(inquiry)}
-                className={cn(
-                  "group cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
-                  isActive && "bg-accent/60",
-                )}
+                className="group cursor-pointer"
               >
-                <TableCell className="w-px whitespace-nowrap text-muted-foreground">
+                <InquiryCell active={isActive} className="w-px whitespace-nowrap">
                   <time
+                    className="text-muted-foreground"
                     dateTime={inquiry.received_at}
                     title={new Date(inquiry.received_at).toLocaleString()}
                   >
                     {formatRelative(new Date(inquiry.received_at))}
                   </time>
-                </TableCell>
-                <TableCell className="w-px">
-                  <Badge variant="secondary" className="font-normal">
-                    {inquiry.form_type}
+                </InquiryCell>
+                <InquiryCell active={isActive} className="w-px">
+                  <Badge variant="secondary">
+                    <span className="font-normal">{inquiry.form_type}</span>
                   </Badge>
-                </TableCell>
-                <TableCell className="w-px font-medium text-foreground">
-                  {inquiry.name}
-                </TableCell>
-                <TableCell className="w-px text-foreground">{inquiry.company}</TableCell>
-                <TableCell className="w-px text-muted-foreground">
-                  {inquiry.work_email}
-                </TableCell>
-                <TableCell className="max-w-md whitespace-normal">
+                </InquiryCell>
+                <InquiryCell active={isActive} className="w-px font-medium">
+                  <span className="text-foreground">{inquiry.name}</span>
+                </InquiryCell>
+                <InquiryCell active={isActive} className="w-px">
+                  <span className="text-foreground">{inquiry.company}</span>
+                </InquiryCell>
+                <InquiryCell active={isActive} className="w-px">
+                  <span className="text-muted-foreground">{inquiry.work_email}</span>
+                </InquiryCell>
+                <InquiryCell active={isActive} className="max-w-md whitespace-normal">
                   {excerpt ? (
                     <span className="text-muted-foreground">{excerpt}</span>
                   ) : (
                     <span className="text-muted-foreground">—</span>
                   )}
-                </TableCell>
-                <TableCell className="w-px">
+                </InquiryCell>
+                <InquiryCell active={isActive} className="w-px">
                   <StatusBadge tone={processingStatusTone(inquiry.processing_status)}>
                     {processingStatusLabel(inquiry.processing_status)}
                   </StatusBadge>
-                </TableCell>
-                <TableCell className="w-px">
+                </InquiryCell>
+                <InquiryCell active={isActive} className="w-px">
                   <PostHogLinks inquiry={inquiry} />
-                </TableCell>
-                <TableCell>
+                </InquiryCell>
+                <InquiryCell active={isActive}>
                   <Button
                     type="button"
                     variant="ghost"
@@ -147,7 +163,7 @@ export function InquiriesTable({
                   >
                     <ChevronRight className="size-4" />
                   </Button>
-                </TableCell>
+                </InquiryCell>
               </TableRow>
             );
           })}
@@ -239,13 +255,9 @@ function PostHogLink({
       onClick={(e) => e.stopPropagation()}
       onKeyDown={(e) => e.stopPropagation()}
       className={cn(
-        "relative z-10 inline-flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground active:scale-[0.96]",
+        "relative z-10 inline-flex size-6 items-center justify-center rounded-md text-muted-foreground transition-color-move duration-120 hover:bg-muted hover:text-foreground active:scale-[0.96]",
         provisional && "opacity-60",
       )}
-      style={{
-        transitionProperty: "background-color, color, transform",
-        transitionDuration: "120ms",
-      }}
     >
       {icon}
     </a>

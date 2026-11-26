@@ -135,12 +135,10 @@ export function DrilldownTable<K extends DrilldownKind>({
                         {c.header}
                       </dt>
                       <dd
-                        className="min-w-0 [overflow-wrap:anywhere]"
-                        style={
-                          c.align === "right"
-                            ? { fontVariantNumeric: "tabular-nums" }
-                            : undefined
-                        }
+                        className={cn(
+                          "min-w-0 [overflow-wrap:anywhere]",
+                          c.align === "right" && "feel-tabular",
+                        )}
                       >
                         {c.cell(row)}
                       </dd>
@@ -175,14 +173,9 @@ export function DrilldownTable<K extends DrilldownKind>({
                   <TableCell
                     key={c.key}
                     className={cn(
-                      c.align === "right" && "text-right",
+                      c.align === "right" && "text-right feel-tabular",
                       c.className,
                     )}
-                    style={
-                      c.align === "right"
-                        ? { fontVariantNumeric: "tabular-nums" }
-                        : undefined
-                    }
                   >
                     {c.cell(row)}
                   </TableCell>
@@ -193,7 +186,7 @@ export function DrilldownTable<K extends DrilldownKind>({
         </Table>
       </div>
       <div className="mt-3 flex items-center justify-between gap-2 text-xs text-muted-foreground">
-        <span style={{ fontVariantNumeric: "tabular-nums" }}>
+        <span className="feel-tabular">
           Page {stack.length}
         </span>
         <div className="flex gap-2">

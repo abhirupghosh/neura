@@ -5,7 +5,7 @@
  * and PRs for one owner/name.
  */
 
-import { Suspense, useMemo } from "react";
+import { Suspense, useMemo, type CSSProperties } from "react";
 import Link from "next/link";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { Boxes, ExternalLink, GitPullRequest, MessageSquareText } from "lucide-react";
@@ -174,8 +174,8 @@ function RepoHubPageInner() {
               {item.label}
               <span
                 aria-hidden
-                className="absolute -bottom-px left-3 right-3 h-0.5 rounded-full bg-foreground"
-                style={{ opacity: active ? 1 : 0 }}
+                className="fade-var absolute -bottom-px left-3 right-3 h-0.5 rounded-full bg-foreground"
+                style={{ "--fade": active ? 1 : 0 } as CSSProperties}
               />
             </button>
           );
@@ -247,10 +247,12 @@ function GitnexusPanel({
           <Badge
             key={String(cluster.name ?? cluster.id ?? JSON.stringify(cluster))}
             variant="outline"
-            className="max-w-full truncate font-normal"
+            className="max-w-full min-w-0"
           >
-            {String(cluster.name ?? "cluster")}
-            {cluster.size != null ? ` · ${cluster.size}` : ""}
+            <span className="min-w-0 truncate font-normal">
+              {String(cluster.name ?? "cluster")}
+              {cluster.size != null ? ` · ${cluster.size}` : ""}
+            </span>
           </Badge>
         ))}
       </div>

@@ -108,7 +108,7 @@ export function PrCheckRow({ run }: PrCheckRowProps) {
       {expandable ? (
         <div className="px-3 pb-3 pt-1 text-sm">
           {run.output?.summary ? (
-            <div className="prose prose-sm dark:prose-invert max-w-none [&_pre]:rounded [&_pre]:bg-muted [&_pre]:p-2 [&_code]:text-[11px]">
+            <div className="max-w-none [&_pre]:rounded [&_pre]:bg-muted [&_pre]:p-2 [&_code]:text-2xs">
               <Streamdown plugins={{ code }} isAnimating={false}>
                 {run.output.summary}
               </Streamdown>
@@ -119,7 +119,7 @@ export function PrCheckRow({ run }: PrCheckRowProps) {
               <summary className="cursor-pointer text-muted-foreground">
                 Full output
               </summary>
-              <div className="prose prose-sm dark:prose-invert mt-2 max-w-none [&_pre]:rounded [&_pre]:bg-muted [&_pre]:p-2 [&_code]:text-[11px]">
+              <div className="mt-2 max-w-none [&_pre]:rounded [&_pre]:bg-muted [&_pre]:p-2 [&_code]:text-2xs">
                 <Streamdown plugins={{ code }} isAnimating={false}>
                   {run.output.text}
                 </Streamdown>

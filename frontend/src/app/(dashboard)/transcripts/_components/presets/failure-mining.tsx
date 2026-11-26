@@ -25,10 +25,10 @@ import {
   type FailuresMetrics,
 } from "@/lib/api/telemetry-agg";
 import { dimensionToGroupBy } from "@/lib/composer";
+import { cn } from "@/lib/utils";
 
 import { ChartEmptyState } from "@/components/charts/chart-empty-state";
 import {
-  ERROR_COLOR,
   formatMetricLabel,
   pivotAggToChart,
 } from "@/components/charts/chart-shared";
@@ -174,8 +174,7 @@ export function FailureMiningPreset({ state }: PresetProps) {
             {canReadOrg || filterUser ? null : <ScopeChip />}
           </h3>
           <span
-            className="text-xs text-muted-foreground"
-            style={{ fontVariantNumeric: "tabular-nums" }}
+            className="feel-tabular text-xs text-muted-foreground"
           >
             {formatMetricLabel(totalFailures)} total · {failuresData?.total_buckets ?? 0} buckets
           </span>
@@ -204,15 +203,12 @@ export function FailureMiningPreset({ state }: PresetProps) {
               >
                 <span
                   aria-hidden
-                  className="inline-flex size-7 items-center justify-center rounded-md"
-                  style={{
-                    backgroundColor:
-                      k === "tool_errors"
-                        ? `color-mix(in oklch, ${ERROR_COLOR} 18%, transparent)`
-                        : "color-mix(in oklch, var(--muted) 80%, transparent)",
-                    color:
-                      k === "tool_errors" ? ERROR_COLOR : "var(--foreground)",
-                  }}
+                  className={cn(
+                    "inline-flex size-7 items-center justify-center rounded-md",
+                    k === "tool_errors"
+                      ? "bg-destructive/10 text-destructive"
+                      : "bg-muted text-foreground",
+                  )}
                 >
                   <Icon className="size-3.5" />
                 </span>
@@ -220,14 +216,12 @@ export function FailureMiningPreset({ state }: PresetProps) {
                   {FAILURE_METRIC_LABELS[k]}
                 </span>
                 <span
-                  className="text-foreground"
-                  style={{ fontVariantNumeric: "tabular-nums" }}
+                  className="feel-tabular text-foreground"
                 >
                   {formatMetricLabel(value)}
                 </span>
                 <span
-                  className="text-xs text-muted-foreground"
-                  style={{ fontVariantNumeric: "tabular-nums" }}
+                  className="feel-tabular text-xs text-muted-foreground"
                 >
                   {pct.toFixed(0)}%
                 </span>

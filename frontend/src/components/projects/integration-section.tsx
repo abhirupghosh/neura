@@ -6,7 +6,6 @@ import { Trash2 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
-import { cn } from "@/lib/utils";
 
 /**
  * The shared anatomy for every per-type integration section (GitHub repos,
@@ -138,12 +137,9 @@ export function IntegrationRow({
           title={removeLabel}
           onClick={onRemove}
           disabled={removing}
-          className={cn(
-            "text-muted-foreground hover:text-surface-error-foreground",
-            removing && "opacity-50",
-          )}
+          className="group/remove"
         >
-          <Trash2 className="size-4" />
+          <Trash2 className="size-4 text-muted-foreground group-hover/remove:text-surface-error-foreground" />
         </Button>
       )}
     </li>

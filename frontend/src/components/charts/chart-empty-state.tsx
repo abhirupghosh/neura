@@ -44,7 +44,7 @@ export function ChartEmptyState({ variant, message, className }: ChartEmptyState
 
   // Loading / error → lightweight inline indicator (transient states
   // don't need the full editorial treatment).
-  const Icon = variant === "loading" ? Loader2 : AlertCircle;
+  const StatusIcon = variant === "loading" ? Loader2 : AlertCircle;
   const text =
     message ??
     (variant === "loading" ? "Loading…" : "Couldn't load this chart.");
@@ -67,7 +67,7 @@ export function ChartEmptyState({ variant, message, className }: ChartEmptyState
       )}
       aria-live="polite"
     >
-      <Icon
+      <StatusIcon
         aria-hidden
         className={cn(
           "size-6",

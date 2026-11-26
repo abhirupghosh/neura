@@ -97,10 +97,11 @@ describe("Composer", () => {
     expect(text).toContain("Measure:");
     expect(text).not.toContain("Primitive");
     expect(text).toContain(PRIMITIVE_LABELS[state.primitive]);
-    // Dimension / Window / Bucket are dropdown triggers; the
-    // measure is not one of them.
+    // Dimension / Window / Bucket are menu triggers; the measure is
+    // not one of them. UI SDK's button owns `data-slot` ("button"),
+    // so the trigger is the element Base UI marks aria-haspopup=menu.
     const triggers = Array.from(
-      container.querySelectorAll("[data-slot='dropdown-menu-trigger']"),
+      container.querySelectorAll("[aria-haspopup='menu']"),
     ).map((el) => el.textContent ?? "");
     // Dimension, Window, Bucket — and no Primitive, no Viz. (Asserting
     // the count keeps the negative assertion below from passing just
@@ -231,10 +232,8 @@ describe("Composer", () => {
     const text = container.textContent ?? "";
     expect(text).toContain("User: you");
     expect(text).not.toContain("anyone");
-    const chip = Array.from(container.querySelectorAll("*")).find(
-      (el) => el.textContent === "User: you" && el.children.length === 0,
-    );
-    expect(chip?.getAttribute("title")).toBe("Admins can filter by teammate.");
+    const chip = container.querySelector("[title='Admins can filter by teammate.']");
+    expect(chip?.textContent).toBe("User: you");
     expect(chip?.closest("button")).toBeNull();
   });
 

@@ -68,7 +68,7 @@ function DrawerContent({
       <DrawerPrimitive.Content
         data-slot="drawer-content"
         className={cn(
-          "bg-background fixed inset-x-0 bottom-0 z-50 mt-24 flex h-auto max-h-[90dvh] flex-col rounded-t-[10px] border-t shadow-lg",
+          "bg-background fixed inset-x-0 bottom-0 z-50 mt-24 flex h-auto max-h-[90dvh] flex-col rounded-t-10px border-t shadow-lg",
           "pb-[env(safe-area-inset-bottom,0)]",
           className
         )}

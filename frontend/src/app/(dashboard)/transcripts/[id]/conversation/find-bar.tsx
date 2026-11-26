@@ -142,10 +142,10 @@ export function FindBar({
             variant={scope === value ? "secondary" : "ghost"}
             aria-pressed={scope === value}
             data-testid={`transcripts-find-scope-${value}`}
-            className="h-6 px-2 text-[11px]"
+            className="h-6"
             onClick={() => setScope(value)}
           >
-            {SCOPE_LABEL[value]}
+            <span className="text-2xs">{SCOPE_LABEL[value]}</span>
           </Button>
         ))}
       </div>

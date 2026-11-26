@@ -37,7 +37,7 @@ export default function WorkPage() {
       <section className="space-y-3">
         <div className="flex items-center justify-between">
           <h2 className="text-body font-medium text-text-primary">Issues</h2>
-          <Button asChild variant="link" size="sm" className="h-auto px-0">
+          <Button asChild variant="link" size="sm" className="h-auto -mx-4">
             <Link href={`${base}/issues`}>View all</Link>
           </Button>
         </div>
@@ -49,7 +49,7 @@ export default function WorkPage() {
           <h2 className="text-body font-medium text-text-primary">
             Pull requests
           </h2>
-          <Button asChild variant="link" size="sm" className="h-auto px-0">
+          <Button asChild variant="link" size="sm" className="h-auto -mx-4">
             <Link href={`${base}/prs`}>View all</Link>
           </Button>
         </div>

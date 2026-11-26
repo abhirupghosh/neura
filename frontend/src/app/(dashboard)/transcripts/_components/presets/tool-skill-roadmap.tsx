@@ -13,7 +13,7 @@
  * from the wireframe.
  */
 
-import { useMemo } from "react";
+import { useMemo, type CSSProperties } from "react";
 import { ArrowUpRight, Sparkles } from "lucide-react";
 
 import {
@@ -218,10 +218,7 @@ export function ToolSkillRoadmapPreset({ state, onDrilldown }: PresetProps) {
             Tool calls per {state.bucket}, by canonical tool
             {canReadOrg || filterUser ? null : <ScopeChip />}
           </h3>
-          <span
-            className="text-xs text-muted-foreground"
-            style={{ fontVariantNumeric: "tabular-nums" }}
-          >
+          <span className="feel-tabular text-xs text-muted-foreground">
             {toolsData?.total_buckets ?? 0} buckets · {toolsData?.total_dimensions ?? 0} tools
           </span>
         </header>
@@ -293,25 +290,17 @@ function GrowthRail({
         {rows.slice(0, compact ? 8 : 10).map((r) => (
           <li
             key={r.key}
-            className="grid grid-cols-[1fr_auto_auto_auto] items-center gap-3 rounded-lg px-2 py-1.5 hover:bg-muted/40"
-            style={{
-              transitionProperty: "background-color",
-              transitionDuration: "120ms",
-              transitionTimingFunction: "cubic-bezier(0.2, 0, 0, 1)",
-            }}
+            className="grid grid-cols-[1fr_auto_auto_auto] items-center gap-3 rounded-lg px-2 py-1.5 transition-bg duration-120 ease-press hover:bg-muted/40"
           >
             <div className="flex min-w-0 items-center gap-2">
               <span
                 aria-hidden
-                className="inline-block size-2.5 shrink-0 rounded-[2px]"
-                style={{ backgroundColor: r.color }}
+                className="inline-block size-2.5 shrink-0 rounded-xs swatch-var"
+                style={{ "--swatch": r.color } as CSSProperties}
               />
               <span className="truncate font-medium text-foreground/90">{r.label}</span>
             </div>
-            <span
-              className="text-muted-foreground"
-              style={{ fontVariantNumeric: "tabular-nums" }}
-            >
+            <span className="feel-tabular text-muted-foreground">
               {formatMetricLabel(r.total)}
             </span>
             <GrowthBadge growthPct={r.growthPct} />
@@ -344,12 +333,11 @@ function GrowthBadge({ growthPct }: { growthPct: number | null }) {
   return (
     <span
       className={cn(
-        "inline-flex items-center gap-1 text-xs",
+        "feel-tabular inline-flex items-center gap-1 text-xs",
         positive && "text-surface-success-foreground",
         negative && "text-destructive",
         flat && "text-muted-foreground",
       )}
-      style={{ fontVariantNumeric: "tabular-nums" }}
     >
       {positive ? <ArrowUpRight aria-hidden className="size-3" /> : null}
       {flat ? "→" : `${growthPct > 0 ? "+" : ""}${Math.round(growthPct)}%`}

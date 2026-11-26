@@ -16,6 +16,11 @@ const badgeVariants = cva(
           "bg-destructive/10 text-destructive focus-visible:ring-destructive/20 dark:bg-destructive/20 dark:focus-visible:ring-destructive/40 [a]:hover:bg-destructive/20",
         outline:
           "border-border text-foreground [a]:hover:bg-muted [a]:hover:text-muted-foreground",
+        // Outline plus a muted wash, so a chip stays visible on a dark surface.
+        "outline-muted": "border-border bg-muted/40 text-foreground",
+        // Neutral metadata chip: muted ink on a hairline border. Failures stay
+        // on `destructive`. This is not a status color.
+        quiet: "border-border/60 text-muted-foreground",
         ghost:
           "hover:bg-muted hover:text-muted-foreground dark:hover:bg-muted/50",
         link: "text-primary underline-offset-4 hover:underline",
@@ -32,6 +37,16 @@ const badgeVariants = cva(
         danger: "bg-tone-danger-bg text-tone-danger-text",
         warning: "bg-tone-warning-bg text-tone-warning-text",
         info: "bg-tone-info-bg text-tone-info-text",
+        // Outline status chips. The filled tone-* variants above are a
+        // different treatment; these match the surface token triple.
+        "surface-success":
+          "border-surface-success-border bg-surface-success text-surface-success-foreground",
+        "surface-warning":
+          "border-surface-warning-border bg-surface-warning text-surface-warning-foreground",
+        "surface-error":
+          "border-surface-error-border bg-surface-error text-surface-error-foreground",
+        "surface-info":
+          "border-surface-info-border bg-surface-info text-surface-info-foreground",
         // Interactive boxed surface pill; normal-case caption; the ONE shared button
         // focus ring (reused verbatim from button.tsx: ring-1 + ring-button-border-focus).
         // Rendered-as-button via Badge's `render` prop. The focus-visible overrides
@@ -45,9 +60,16 @@ const badgeVariants = cva(
         overline:
           "bg-bg-surface text-text-secondary uppercase font-mono font-normal text-overline leading-[1.4] tracking-[0.22px] rounded-none px-2 py-1 border-0",
       },
+      size: {
+        default: "",
+        tight: "px-1 py-0",
+        /* Between tight (px-1) and the base px-2. Height stays on the caller. */
+        snug: "px-1.5",
+      },
     },
     defaultVariants: {
       variant: "default",
+      size: "default",
     },
   }
 )
@@ -55,6 +77,7 @@ const badgeVariants = cva(
 function Badge({
   className,
   variant = "default",
+  size = "default",
   render,
   ...props
 }: useRender.ComponentProps<"span"> & VariantProps<typeof badgeVariants>) {
@@ -62,7 +85,7 @@ function Badge({
     defaultTagName: "span",
     props: mergeProps<"span">(
       {
-        className: cn(badgeVariants({ variant }), className),
+        className: cn(badgeVariants({ variant, size }), className),
       },
       props
     ),

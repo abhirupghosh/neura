@@ -7,6 +7,7 @@ import {
   useReducer,
   useRef,
   useState,
+  type CSSProperties,
   type ReactNode,
 } from "react";
 import useSWR, { useSWRConfig } from "swr";
@@ -588,8 +589,8 @@ function DiffHeader({
           ) : null}
         </div>
         {hasMore ? (
-          <Badge variant="outline" className="ml-2 text-[10px]">
-            First page only
+          <Badge variant="outline" className="ml-2">
+            <span className="text-3xs">First page only</span>
           </Badge>
         ) : null}
       </div>
@@ -649,15 +650,16 @@ function MobileFileTreeSheet({
             Files
             <Badge
               variant="secondary"
-              className="ml-1 h-4 px-1.5 text-[10px] tabular-nums"
+              size="snug"
+              className="feel-tabular ml-1 h-4"
             >
-              {files.length}
+              <span className="text-3xs">{files.length}</span>
             </Badge>
           </Button>
         </SheetTrigger>
         {activeFileId ? (
           <span
-            className="min-w-0 truncate font-mono text-[11px] text-muted-foreground"
+            className="min-w-0 truncate font-mono text-2xs text-muted-foreground"
             data-testid="pr-diff-active-file-label"
           >
             {files[parseInt(activeFileId.replace("file-", ""), 10)]?.filename}
@@ -1103,8 +1105,8 @@ function FileStepper({
       </span>
       <div className="h-1 min-w-0 flex-1 overflow-hidden rounded-full bg-muted" aria-hidden>
         <div
-          className="h-full rounded-full bg-foreground/60"
-          style={{ width: total === 0 ? "0%" : `${((current + 1) / total) * 100}%` }}
+          className="h-full w-var rounded-full bg-foreground/60"
+          style={{ "--size": total === 0 ? "0%" : `${((current + 1) / total) * 100}%` } as CSSProperties}
         />
       </div>
       <Button

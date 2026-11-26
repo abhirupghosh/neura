@@ -117,8 +117,7 @@ export function Heatmap<
     <div className={className}>
       {title ? (
         <h4
-          className="mb-3 text-sm font-medium [text-wrap:balance]"
-          style={{ WebkitFontSmoothing: "antialiased" }}
+          className="mb-3 text-sm font-medium antialiased [text-wrap:balance]"
         >
           {title}
         </h4>
@@ -161,12 +160,7 @@ export function Heatmap<
                     ry={2}
                     fill={colorFor(v)}
                     opacity={isHovered ? 1 : 0.95}
-                    style={{
-                      transitionProperty: "opacity",
-                      transitionDuration: "120ms",
-                      transitionTimingFunction: "cubic-bezier(0.2, 0, 0, 1)",
-                      cursor: "default",
-                    }}
+                    className="cursor-default transition-fade duration-120 ease-press"
                     onMouseEnter={() => setHovered({ day: di, hour: hi })}
                     onMouseLeave={() => setHovered(null)}
                   >
@@ -189,7 +183,7 @@ export function Heatmap<
                 y={0}
                 fontSize={10}
                 fill={LABEL_FILL}
-                style={{ fontVariantNumeric: "tabular-nums" }}
+                className="feel-tabular"
               >
                 {`${String(h).padStart(2, "0")}h`}
               </text>

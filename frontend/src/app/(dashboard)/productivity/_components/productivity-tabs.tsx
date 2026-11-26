@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment } from "react";
+import { Fragment, type CSSProperties } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
@@ -44,15 +44,15 @@ export function ProductivityTabs({ query }: Props) {
               aria-current={active ? "page" : undefined}
               className={cn(
                 "relative inline-flex h-11 shrink-0 items-center justify-center rounded-t-md px-3 text-sm whitespace-nowrap md:h-10",
-                "active:scale-[0.96] transition-[color,transform] duration-150",
+                "active:scale-[0.96] transition-ink duration-150",
                 active ? "text-foreground" : "text-muted-foreground hover:text-foreground/80",
               )}
             >
               {tab.label}
               <span
                 aria-hidden
-                className="absolute -bottom-px left-3 right-3 h-0.5 rounded-full bg-foreground transition-opacity duration-200"
-                style={{ opacity: active ? 1 : 0 }}
+                className="fade-var absolute -bottom-px left-3 right-3 h-0.5 rounded-full bg-foreground transition-opacity duration-200"
+                style={{ "--fade": active ? 1 : 0 } as CSSProperties}
               />
             </Link>
           </Fragment>

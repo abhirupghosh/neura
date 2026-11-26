@@ -1,7 +1,6 @@
 "use client";
 
 import { Badge } from "@/components/ui/badge";
-import { cn } from "@/lib/utils";
 import type { DatabaseFieldDefinition } from "@/lib/api/database-views";
 
 import { formatFieldValue } from "./format";
@@ -24,17 +23,30 @@ export function CellValue({
 }
 
 function StatusBadge({ status }: { status: string }) {
-  const tone =
-    status === "running" || status === "waiting"
-      ? "border-surface-info-border bg-surface-info text-surface-info-foreground"
-      : status === "completed" || status === "released" || status === "pushed"
-        ? "border-surface-success-border bg-surface-success text-surface-success-foreground"
-        : status === "failed" || status === "error"
-          ? "border-surface-error-border bg-surface-error text-surface-error-foreground"
-          : "border-muted-foreground/30 text-muted-foreground";
+  if (status === "running" || status === "waiting") {
+    return (
+      <Badge variant="surface-info">
+        <span className="text-2xs">{status}</span>
+      </Badge>
+    );
+  }
+  if (status === "completed" || status === "released" || status === "pushed") {
+    return (
+      <Badge variant="surface-success">
+        <span className="text-2xs">{status}</span>
+      </Badge>
+    );
+  }
+  if (status === "failed" || status === "error") {
+    return (
+      <Badge variant="surface-error">
+        <span className="text-2xs">{status}</span>
+      </Badge>
+    );
+  }
   return (
-    <Badge variant="outline" className={cn("text-[11px]", tone)}>
-      {status}
+    <Badge variant="outline">
+      <span className="text-2xs text-muted-foreground">{status}</span>
     </Badge>
   );
 }

@@ -32,7 +32,7 @@ import { extractBlocks, inferTool } from "./payload";
  * plus heading rules.
  *
  * THE HEADING RULES ARE WRITTEN AS DESCENDANT SELECTORS ON PURPOSE. The
- * obvious spelling — `prose-h2:text-[15px]` — compiles to a `:where()`
+ * obvious spelling — `prose-h2:text-15` — compiles to a `:where()`
  * target, which Tailwind gives ZERO specificity so that a typography plugin
  * never fights an author's own class. Streamdown does not emit bare headings:
  * it renders `<h2 class="mt-6 mb-2 font-semibold text-2xl">`, and an element
@@ -46,7 +46,7 @@ import { extractBlocks, inferTool } from "./payload";
  * headline: h1 16px, h2 15px, h3 14px, all under the page title.
  */
 export const MARKDOWN_CLASS =
-  "prose prose-sm max-w-none dark:prose-invert [&_code]:text-xs [&_pre]:rounded [&_pre]:bg-muted [&_pre]:p-3 [&_table]:my-2 [&_th]:border [&_th]:px-2 [&_th]:py-1 [&_td]:border [&_td]:px-2 [&_td]:py-1 [&_h1]:text-base [&_h2]:text-[15px] [&_h3]:text-sm [&_h4]:text-sm [&_:is(h1,h2,h3,h4)]:font-semibold [&_:is(h1,h2,h3,h4)]:mt-5 [&_:is(h1,h2,h3,h4)]:mb-2";
+  "max-w-none [&_code]:text-xs [&_pre]:rounded [&_pre]:bg-muted [&_pre]:p-3 [&_table]:my-2 [&_th]:border [&_th]:px-2 [&_th]:py-1 [&_td]:border [&_td]:px-2 [&_td]:py-1 [&_h1]:text-base [&_h2]:text-15 [&_h3]:text-sm [&_h4]:text-sm [&_:is(h1,h2,h3,h4)]:font-semibold [&_:is(h1,h2,h3,h4)]:mt-5 [&_:is(h1,h2,h3,h4)]:mb-2";
 
 /**
  * A download button on every fence is noise in a transcript — the reader is
@@ -106,7 +106,7 @@ export const TextBlockView = memo(function TextBlockView({
       */}
       <span
         data-testid="conversation-row-meta"
-        className="absolute right-0 -top-4 font-mono text-[10px] text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100"
+        className="absolute right-0 -top-4 font-mono text-3xs text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100"
       >
         #{block.seq}
         {block.occurredAt ? (
@@ -159,7 +159,7 @@ function HydratedProse({
       <ConversationMarkdown text={full ?? block.text ?? ""} />
       {full === null ? (
         <p
-          className="mt-1 text-[10px] text-muted-foreground"
+          className="mt-1 text-3xs text-muted-foreground"
           data-testid="conversation-text-truncated"
         >
           {error

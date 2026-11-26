@@ -492,7 +492,7 @@ export function TranscriptsIaFixture() {
                 {groups.map((group) => (
                   <div key={group.bucket} className="mt-6 first:mt-0">
                     <div
-                      className="mb-2 flex items-baseline gap-2 border-b border-border pb-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground"
+                      className="mb-2 flex items-baseline gap-2 border-b border-border pb-2 text-2xs font-medium uppercase tracking-wide text-muted-foreground"
                       data-testid="sessions-date-heading"
                     >
                       {group.bucket}

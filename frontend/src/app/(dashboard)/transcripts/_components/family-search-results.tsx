@@ -18,7 +18,6 @@ import Link from "next/link";
 import { mutate as globalMutate } from "swr";
 import { Activity, ArrowRight } from "lucide-react";
 
-import { ToolMark, toolMarkLabel } from "@/components/tool-mark";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -32,10 +31,8 @@ import {
   type UseTelemetryMessageSearchOptions,
 } from "@/lib/api/telemetry";
 import { formatRelative } from "@/lib/format-relative";
-import { cn } from "@/lib/utils";
-
 import { DigestOutcomeBadge } from "./digest-outcome";
-import { kindLabel, sessionHref, toolBadgeClass } from "./session-chrome";
+import { kindLabel, sessionHref, ToolBadge } from "./session-chrome";
 import { ORPHAN_LABEL, ORPHAN_TITLE } from "./session-row";
 import { sessionDisplayTitle, sessionRepoLabel } from "./session-title";
 import { speakerLabel } from "./speaker-labels";
@@ -500,13 +497,7 @@ function FamilyHitCard({ hit, query }: { hit: TelemetryMessageSearchHit; query: 
       data-testid="transcripts-message-search-hit"
     >
       <div className="mb-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
-        <Badge
-          variant="outline"
-          aria-label={toolMarkLabel(session.tool)}
-          className={cn("h-5 px-1", toolBadgeClass(session.tool))}
-        >
-          <ToolMark tool={session.tool} />
-        </Badge>
+        <ToolBadge tool={session.tool} />
         {session.owner_name && (
           <span className="font-medium text-foreground/80" data-testid="search-hit-owner">
             {session.owner_name}
@@ -518,7 +509,7 @@ function FamilyHitCard({ hit, query }: { hit: TelemetryMessageSearchHit; query: 
           </span>
         )}
         {hit.hostname && (
-          <span className="truncate font-mono text-[10px]">{hit.hostname}</span>
+          <span className="truncate font-mono text-3xs">{hit.hostname}</span>
         )}
         {matchedSessions > 1 && (
           <span data-testid="search-hit-sessions">matches in {matchedSessions} sessions</span>
@@ -553,8 +544,8 @@ function FamilyHitCard({ hit, query }: { hit: TelemetryMessageSearchHit; query: 
           className="mt-2 flex min-w-0 items-start gap-2 rounded-md px-1.5 py-1 text-sm hover:bg-accent/50"
           data-testid="search-hit-digest"
         >
-          <Badge variant="secondary" className="mt-0.5 shrink-0 text-[10px]">
-            Digest
+          <Badge variant="secondary" className="mt-0.5 shrink-0">
+            <span className="text-3xs">Digest</span>
           </Badge>
           <span className="line-clamp-2 min-w-0 flex-1 break-words text-muted-foreground">
             {renderHighlights(digestMatch.snippet ?? "", digestMatch.highlights, query)}
@@ -570,9 +561,11 @@ function FamilyHitCard({ hit, query }: { hit: TelemetryMessageSearchHit; query: 
               className="group flex min-w-0 items-start gap-2 rounded-md px-1.5 py-1 text-sm hover:bg-accent/50"
               data-testid="search-hit-match"
             >
-              <Badge variant="secondary" className="mt-0.5 shrink-0 text-[10px]">
-                {speakerLabel(match.speaker)}
-                {match.is_root === false ? ` · ${childMatchLabel(match)}` : ""}
+              <Badge variant="secondary" className="mt-0.5 shrink-0">
+                <span className="text-3xs">
+                  {speakerLabel(match.speaker)}
+                  {match.is_root === false ? ` · ${childMatchLabel(match)}` : ""}
+                </span>
               </Badge>
               <span className="line-clamp-2 min-w-0 flex-1 break-words text-muted-foreground">
                 {renderHighlights(match.snippet, match.highlights, query)}
@@ -587,7 +580,7 @@ function FamilyHitCard({ hit, query }: { hit: TelemetryMessageSearchHit; query: 
       </ul>
       )}
       {extraMatches > 0 && (
-        <p className="mt-1 pl-1.5 text-[11px] text-muted-foreground">
+        <p className="mt-1 pl-1.5 text-2xs text-muted-foreground">
           {extraMatches} more matching message{extraMatches === 1 ? "" : "s"} in this session
           {matchedSessions > 1 ? " family" : ""}
         </p>

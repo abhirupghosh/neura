@@ -49,7 +49,7 @@ export function ThemeExample({ item }: Props) {
 
       {item.exemplars?.length ? (
         <div>
-          <p className="mb-1 text-[11px] font-medium text-muted-foreground">What reviewers said</p>
+          <p className="mb-1 text-2xs font-medium text-muted-foreground">What reviewers said</p>
           <ul className="flex flex-col gap-1.5">
             {item.exemplars.map((e) => (
               <li key={e.comment_id} className="rounded-lg bg-muted/60 p-2.5 text-xs leading-relaxed">
@@ -58,7 +58,7 @@ export function ThemeExample({ item }: Props) {
                   href={e.pr_url}
                   target="_blank"
                   rel="noreferrer"
-                  className="mt-1 inline-flex max-w-full items-center gap-0.5 text-[11px] text-interactive underline-offset-2 hover:underline"
+                  className="mt-1 inline-flex max-w-full items-center gap-0.5 text-2xs text-interactive underline-offset-2 hover:underline"
                 >
                   <span className="truncate font-mono">{e.path ?? prLabel(e.pr_url)}</span>
                   <ArrowUpRight aria-hidden className="size-3 shrink-0" />
@@ -115,7 +115,7 @@ export function DraftBlock({ markdown, targetLabel, path, pathGlob }: DraftProps
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="min-w-0">
           <p className="text-xs font-medium">Draft {targetLabel.toLowerCase()}</p>
-          <p className="truncate font-mono text-[11px] text-muted-foreground" title={path}>
+          <p className="truncate font-mono text-2xs text-muted-foreground" title={path}>
             {path}
             {pathGlob ? <span> · applies to {pathGlob}</span> : null}
           </p>
@@ -125,10 +125,10 @@ export function DraftBlock({ markdown, targetLabel, path, pathGlob }: DraftProps
           {copied === "done" ? "Copied" : copied === "failed" ? "Copy failed" : "Copy"}
         </Button>
       </div>
-      <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted/60 p-2.5 font-mono text-[11px] leading-relaxed">
+      <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted/60 p-2.5 font-mono text-2xs leading-relaxed">
         <code>{markdown}</code>
       </pre>
-      <p className="text-[11px] text-muted-foreground">Suggestion, review before adding.</p>
+      <p className="text-2xs text-muted-foreground">Suggestion, review before adding.</p>
       <span className="sr-only" role="status" aria-live="polite">
         {copied === "done" ? "Draft copied to clipboard" : ""}
       </span>

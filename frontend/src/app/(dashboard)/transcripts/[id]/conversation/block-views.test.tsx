@@ -156,7 +156,7 @@ describe("TextBlockView", () => {
   it("holds model headings below the page's own title size", async () => {
     /*
      * WRITTEN AS DESCENDANT SELECTORS, and that is the whole test. The
-     * obvious `prose-h2:text-[15px]` compiles to a `:where()` target with
+     * obvious `prose-h2:text-15` compiles to a `:where()` target with
      * zero specificity, and Streamdown emits `<h2 class="… text-2xl">` — an
      * element class at (0,1,0), which wins. The round-1 fix was there and
      * the headings still rendered at 24px.
@@ -166,7 +166,7 @@ describe("TextBlockView", () => {
      * runs no Tailwind; the computed 15px is pinned in the Playwright spec,
      * which has a real cascade.
      */
-    expect(MARKDOWN_CLASS).toContain("[&_h2]:text-[15px]");
+    expect(MARKDOWN_CLASS).toContain("[&_h2]:text-15");
     expect(MARKDOWN_CLASS).toContain("[&_h1]:text-base");
     expect(MARKDOWN_CLASS).toContain("[&_h3]:text-sm");
     // The dead round-1 utilities are gone rather than left to confuse.
@@ -178,7 +178,7 @@ describe("TextBlockView", () => {
     expect(heading.textContent).toContain("Findings");
     // The override has to reach THIS element: it is a descendant of the
     // Streamdown root that carries the class.
-    expect(heading.closest("[class*='[&_h2]:text-[15px]']")).not.toBeNull();
+    expect(heading.closest("[class*='[&_h2]:text-15']")).not.toBeNull();
   });
 
   it("offers copy on a code fence but no download", async () => {

@@ -236,10 +236,11 @@ export function GitHubIssueList({ projectId }: IssueListProps) {
           size="sm"
           onClick={() => void handleSync()}
           disabled={syncing}
-          className="gap-2"
         >
-          <RefreshCw className={`size-4 ${syncing ? "animate-spin" : ""}`} />
-          Sync
+          <span className="inline-flex items-center gap-2">
+            <RefreshCw className={`size-4 ${syncing ? "animate-spin" : ""}`} />
+            Sync
+          </span>
         </Button>
         {syncStatus ? (
           <span className="text-xs text-muted-foreground">{syncStatus}</span>
@@ -300,12 +301,12 @@ function IssueRow({ issue }: { issue: GitHubIssueSummary }) {
             {issue.title}
           </a>
           <span
-            className={`rounded border px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide ${STATE_BADGE[state]}`}
+            className={`rounded border px-1.5 py-0.5 text-3xs font-medium uppercase tracking-wide ${STATE_BADGE[state]}`}
           >
             {state}
           </span>
           {issue.issue_type ? (
-            <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+            <span className="rounded bg-muted px-1.5 py-0.5 text-3xs text-muted-foreground">
               {issue.issue_type}
             </span>
           ) : null}
@@ -327,7 +328,7 @@ function IssueRow({ issue }: { issue: GitHubIssueSummary }) {
             {labels.slice(0, 6).map((name) => (
               <span
                 key={name}
-                className="rounded-full bg-muted px-2 py-0.5 text-[10px] text-muted-foreground"
+                className="rounded-full bg-muted px-2 py-0.5 text-3xs text-muted-foreground"
               >
                 {name}
               </span>
@@ -341,8 +342,10 @@ function IssueRow({ issue }: { issue: GitHubIssueSummary }) {
             {issue.author_avatar_url ? (
               <AvatarImage src={issue.author_avatar_url} alt="" />
             ) : null}
-            <AvatarFallback className="text-[10px]">
-              {issue.author_login.slice(0, 2).toUpperCase()}
+            <AvatarFallback>
+              <span className="text-3xs">
+                {issue.author_login.slice(0, 2).toUpperCase()}
+              </span>
             </AvatarFallback>
           </Avatar>
         ) : null}

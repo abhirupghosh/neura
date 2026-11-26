@@ -90,11 +90,8 @@ export default function ProjectsPage() {
                   </h3>
                   <div className="flex gap-1">
                     {repoName && (
-                      <Badge
-                        variant="secondary"
-                        className="text-[10px] px-1.5"
-                      >
-                        GitHub
+                      <Badge variant="secondary">
+                        <span className="text-3xs">GitHub</span>
                       </Badge>
                     )}
                   </div>
@@ -116,7 +113,7 @@ export default function ProjectsPage() {
                   </p>
                 )}
                 {p.updated_at && (
-                  <p className="mt-2 text-[10px] text-muted-foreground">
+                  <p className="mt-2 text-3xs text-muted-foreground">
                     Updated{" "}
                     {new Date(p.updated_at).toLocaleDateString()}
                   </p>

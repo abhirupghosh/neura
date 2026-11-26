@@ -100,7 +100,7 @@ export function NotionAddWorkspace({ projectId, onAdded }: NotionAddWorkspacePro
           placeholder="secret_…"
           autoComplete="off"
         />
-        <p className="text-[11px] text-muted-foreground">
+        <p className="text-2xs text-muted-foreground">
           Stored encrypted server-side and never shown again.
         </p>
       </div>

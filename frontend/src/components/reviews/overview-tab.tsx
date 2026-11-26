@@ -186,7 +186,7 @@ function MergeStatus({
                 <button
                   type="button"
                   onClick={() => onViewInDiff(f)}
-                  className="min-w-0 truncate rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground hover:text-foreground"
+                  className="min-w-0 truncate rounded bg-muted px-1.5 py-0.5 font-mono text-2xs text-muted-foreground hover:text-foreground"
                   title={`Open ${findingLocation(f)} in the Code tab`}
                 >
                   {findingLocation(f)}

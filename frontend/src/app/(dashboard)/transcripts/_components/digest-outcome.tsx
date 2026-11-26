@@ -9,7 +9,6 @@
 
 import { Badge } from "@/components/ui/badge";
 import type { TelemetryDigestOutcome } from "@/lib/api/telemetry";
-import { cn } from "@/lib/utils";
 
 export const DIGEST_OUTCOME_LABEL: Record<TelemetryDigestOutcome, string> = {
   shipped: "Shipped",
@@ -19,14 +18,6 @@ export const DIGEST_OUTCOME_LABEL: Record<TelemetryDigestOutcome, string> = {
   unknown: "Outcome unknown",
 };
 
-const DIGEST_OUTCOME_CLASS: Record<TelemetryDigestOutcome, string> = {
-  shipped: "border-surface-success-border bg-surface-success text-surface-success-foreground",
-  partial: "border-surface-info-border bg-surface-info text-surface-info-foreground",
-  abandoned: "border-surface-warning-border bg-surface-warning text-surface-warning-foreground",
-  exploratory: "border-border bg-muted text-muted-foreground",
-  unknown: "border-border bg-muted text-muted-foreground",
-};
-
 function known(outcome: string): outcome is TelemetryDigestOutcome {
   // Own keys only: `in` would accept "toString" and friends off the prototype.
   return Object.prototype.hasOwnProperty.call(DIGEST_OUTCOME_LABEL, outcome);
@@ -34,14 +25,24 @@ function known(outcome: string): outcome is TelemetryDigestOutcome {
 
 export function DigestOutcomeBadge({ outcome }: { outcome: string }) {
   const key: TelemetryDigestOutcome = known(outcome) ? outcome : "unknown";
+  const variant =
+    key === "shipped"
+      ? "surface-success"
+      : key === "partial"
+        ? "surface-info"
+        : key === "abandoned"
+          ? "surface-warning"
+          : "outline";
   return (
     <Badge
-      variant="outline"
-      className={cn("shrink-0 text-[10px]", DIGEST_OUTCOME_CLASS[key])}
+      variant={variant}
+      className="shrink-0"
       title="How the session family ended, as its digest reads it"
       data-testid="digest-outcome"
     >
-      {DIGEST_OUTCOME_LABEL[key]}
+      <span className={variant === "outline" ? "text-3xs text-muted-foreground" : "text-3xs"}>
+        {DIGEST_OUTCOME_LABEL[key]}
+      </span>
     </Badge>
   );
 }

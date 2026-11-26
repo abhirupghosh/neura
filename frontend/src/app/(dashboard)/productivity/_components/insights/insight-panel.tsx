@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import type { CSSProperties } from "react";
 import { ArrowRight } from "lucide-react";
 
 import { BarList, type BarListItem } from "@/components/charts/bar-list";
@@ -200,7 +201,7 @@ export function InsightPanel({
       <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
         <div className="flex min-w-0 flex-col gap-1">
           {compact ? (
-            <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">{meta.name}</p>
+            <p className="text-2xs font-medium uppercase tracking-wide text-muted-foreground">{meta.name}</p>
           ) : null}
           <h2 className={cn("font-semibold [text-wrap:balance]", compact ? "text-sm" : "text-base")}>{question}</h2>
           {data && !error ? <SampleBadges data={data} noun={meta.unitNoun} /> : null}
@@ -236,7 +237,7 @@ export function InsightPanel({
 
 function SampleBadges({ data, noun }: { data: InsightResponse; noun: [string, string] }) {
   return (
-    <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+    <div className="flex flex-wrap items-center gap-2 text-2xs text-muted-foreground">
       <span
         data-testid="insight-kind"
         className={cn(
@@ -257,7 +258,7 @@ function SampleBadges({ data, noun }: { data: InsightResponse; noun: [string, st
           }
         />
       </span>
-      <span data-testid="insight-n" style={{ fontVariantNumeric: "tabular-nums" }}>
+      <span data-testid="insight-n" className="feel-tabular">
         n = {data.n.toLocaleString()} {data.n === 1 ? noun[0] : noun[1]}
       </span>
     </div>
@@ -270,7 +271,6 @@ function Headline({ data, compare, compact }: { data: InsightResponse; compare: 
   const figure = (
     <span
       className={cn("feel-tabular font-heading leading-none", compact ? "text-h3" : "text-h1")}
-      style={{ fontVariantNumeric: "tabular-nums" }}
     >
       {formatInsight(h.value, h.unit)}
     </span>
@@ -366,8 +366,8 @@ function InsightChart({ data, lens, lm, compare, compact, selectedKey, onSelect 
         <span className="relative block h-1.5 w-full rounded-sm bg-muted">
           <span
             data-slot="bar"
-            className="block h-full rounded-sm"
-            style={{ width: `${width}%`, backgroundColor: "var(--chart-2)" }}
+            className="block h-full w-var rounded-sm swatch-var"
+            style={{ "--size": `${width}%`, "--swatch": "var(--chart-2)" } as CSSProperties}
           />
         </span>
       </div>
@@ -387,7 +387,7 @@ function InsightChart({ data, lens, lm, compare, compact, selectedKey, onSelect 
       adornment:
         lift && !thin ? (
           <span
-            className="rounded-full border px-1.5 text-[10px] text-muted-foreground"
+            className="rounded-full border px-1.5 text-3xs text-muted-foreground"
             title="Satisfied rate when most prompts meet this, divided by when they don't"
           >
             {lift}

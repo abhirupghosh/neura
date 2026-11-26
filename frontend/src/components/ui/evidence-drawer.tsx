@@ -77,7 +77,7 @@ export function EvidenceDrawer({
                     {source.metadata ? ` - ${source.metadata}` : ""}
                   </p>
                 </div>
-                <time className="shrink-0 text-right text-[11px] leading-4 text-muted-foreground">
+                <time className="shrink-0 text-right text-2xs leading-4 text-muted-foreground">
                   {formatEvidenceTimestamp(source.timestamp)}
                 </time>
               </div>

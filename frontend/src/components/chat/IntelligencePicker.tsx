@@ -319,33 +319,37 @@ export function IntelligencePicker({
   }
 
   const trigger = (
-    <Button
-      type="button"
-      variant="ghost"
-      size="sm"
-      className="h-8 min-w-0 shrink gap-1.5 truncate rounded-full px-2.5 text-xs font-medium text-foreground hover:bg-accent"
-      aria-label="Model and reasoning"
-    >
-      <span
-        className={cn(
-          "size-1.5 shrink-0 rounded-full",
-          activeModel ? PROVIDER_DOT[activeModel.provider] : "bg-muted-foreground/40"
-        )}
-        aria-hidden
-      />
-      <span className="truncate">{activeModel?.label || "Model"}</span>
-      {activeModel && activeModel.efforts.length > 0 && (
-        <>
-          <span className="hidden text-muted-foreground sm:inline" aria-hidden>
-            ·
-          </span>
-          <span className="hidden truncate text-muted-foreground sm:inline">
-            {activeEffort.label}
-          </span>
-        </>
-      )}
-      <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
-    </Button>
+    <span className="inline-flex min-w-0 max-w-full [&>button]:rounded-full [&>button]:hover:bg-accent">
+      <Button
+        type="button"
+        variant="ghost"
+        size="xs"
+        className="h-8 min-w-0 shrink"
+        aria-label="Model and reasoning"
+      >
+        <span className="flex min-w-0 items-center gap-1.5 text-xs font-medium text-foreground">
+          <span
+            className={cn(
+              "size-1.5 shrink-0 rounded-full",
+              activeModel ? PROVIDER_DOT[activeModel.provider] : "bg-muted-foreground/40"
+            )}
+            aria-hidden
+          />
+          <span className="truncate">{activeModel?.label || "Model"}</span>
+          {activeModel && activeModel.efforts.length > 0 && (
+            <>
+              <span className="hidden text-muted-foreground sm:inline" aria-hidden>
+                ·
+              </span>
+              <span className="hidden truncate text-muted-foreground sm:inline">
+                {activeEffort.label}
+              </span>
+            </>
+          )}
+          <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
+        </span>
+      </Button>
+    </span>
   );
 
   const body =
@@ -419,7 +423,7 @@ function CompactView({
       <div className="flex flex-col px-1.5 pb-1.5">
         {PROVIDER_ORDER.map((provider) => (
           <div key={provider}>
-            <div className="px-2 pb-1 pt-3 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+            <div className="px-2 pb-1 pt-3 text-2xs font-medium uppercase tracking-wide text-muted-foreground">
               {PROVIDER_LABEL[provider]}
             </div>
             {MODELS.filter((entry) => entry.provider === provider).map((entry) => {
@@ -505,7 +509,7 @@ function FullView({
       <div className="flex flex-col gap-1 px-1.5 pb-2">
         {PROVIDER_ORDER.map((provider) => (
           <div key={provider}>
-            <div className="px-2 pb-1 pt-3 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+            <div className="px-2 pb-1 pt-3 text-2xs font-medium uppercase tracking-wide text-muted-foreground">
               {PROVIDER_LABEL[provider]}
             </div>
             {MODELS.filter((entry) => entry.provider === provider).map((entry) => {
@@ -547,12 +551,12 @@ function FullView({
       </div>
 
       <div className="border-t px-3 pb-1 pt-3">
-        <div className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+        <div className="text-2xs font-medium uppercase tracking-wide text-muted-foreground">
           Reasoning effort
         </div>
       </div>
       {availableEfforts.length === 0 ? (
-        <div className="px-3 py-2 text-[11px] leading-snug text-muted-foreground">
+        <div className="px-3 py-2 text-2xs leading-snug text-muted-foreground">
           This model has no reasoning-effort control. Chat omits that field.
         </div>
       ) : (
@@ -596,7 +600,7 @@ function FullView({
       </div>
       )}
       {availableEfforts.length > 0 && (
-        <div className="border-t px-3 py-2 text-[11px] leading-snug text-muted-foreground">
+        <div className="border-t px-3 py-2 text-2xs leading-snug text-muted-foreground">
           Heavier effort gives more thorough answers, but replies take longer.
         </div>
       )}

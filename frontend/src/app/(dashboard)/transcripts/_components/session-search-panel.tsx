@@ -146,12 +146,12 @@ export function SessionSearchPanel({
           <span>Scanning stopped early — narrow your search.</span>
           <Button
             variant="outline"
-            size="sm"
-            className="h-6 px-2 text-[11px]"
+            size="xs"
+            className="h-6"
             onClick={handleRetry}
             data-testid="transcripts-session-search-retry"
           >
-            Retry
+            <span className="text-2xs">Retry</span>
           </Button>
         </div>
       ) : null}
@@ -161,12 +161,12 @@ export function SessionSearchPanel({
           <span>{error.message}</span>
           <Button
             variant="outline"
-            size="sm"
-            className="h-6 px-2 text-[11px]"
+            size="xs"
+            className="h-6"
             onClick={handleRetry}
             data-testid="transcripts-session-search-error-retry"
           >
-            Retry
+            <span className="text-2xs">Retry</span>
           </Button>
         </div>
       ) : isLoading && hits.length === 0 ? (
@@ -202,24 +202,22 @@ export function SessionSearchPanel({
             <div className="flex justify-center pt-1">
               <Button
                 variant="outline"
-                size="sm"
-                className="h-7 px-3 text-xs"
+                size="xs"
                 disabled
                 data-testid="transcripts-session-search-loading-more"
               >
-                Loading…
+                <span className="text-xs">Loading…</span>
               </Button>
             </div>
           ) : nextAfterSeq !== null ? (
             <div className="flex justify-center pt-1">
               <Button
                 variant="outline"
-                size="sm"
-                className="h-7 px-3 text-xs"
+                size="xs"
                 onClick={handleLoadMore}
                 data-testid="transcripts-session-search-load-more"
               >
-                Load more
+                <span className="text-xs">Load more</span>
               </Button>
             </div>
           ) : null}
@@ -253,10 +251,10 @@ function SessionSearchHitRow({
       data-seq={hit.seq}
       data-loaded={loaded ? "true" : "false"}
     >
-      <span className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+      <span className="flex items-center gap-1.5 text-2xs text-muted-foreground">
         <span className="font-mono">#{hit.seq}</span>
-        <Badge variant="outline" className="px-1 py-0 text-[10px] font-normal">
-          {humanizeType(hit.type)}
+        <Badge variant="outline" size="tight">
+          <span className="text-3xs font-normal">{humanizeType(hit.type)}</span>
         </Badge>
       </span>
       <span className="line-clamp-2 text-xs text-foreground/90">

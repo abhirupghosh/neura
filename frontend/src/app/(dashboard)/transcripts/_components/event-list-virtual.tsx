@@ -48,6 +48,7 @@ import {
   useId,
   useMemo,
   useRef,
+  type CSSProperties,
   type KeyboardEventHandler,
   type ReactNode,
 } from "react";
@@ -298,7 +299,8 @@ export function EventListVirtual({
       data-testid={testId}
     >
       <div
-        style={{ height: `${virtualizer.getTotalSize()}px`, position: "relative", width: "100%" }}
+        className="relative h-var w-full"
+        style={{ "--size": `${virtualizer.getTotalSize()}px` } as CSSProperties}
       >
         {virtualItems.map((virtualItem) => {
           const item = items[virtualItem.index];
@@ -311,14 +313,10 @@ export function EventListVirtual({
               aria-selected={activeIndex === virtualItem.index}
               data-index={virtualItem.index}
               ref={virtualizer.measureElement}
-              className="pb-1"
-              style={{
-                position: "absolute",
-                top: 0,
-                left: 0,
-                width: "100%",
-                transform: `translateY(${virtualItem.start}px)`,
-              }}
+              className="absolute top-0 left-0 w-full shift-var pb-1"
+              style={
+                { "--shift": `translateY(${virtualItem.start}px)` } as CSSProperties
+              }
             >
               {renderItem(item, virtualItem.index, {
                 isFirstRendered: virtualItem.index === firstRenderedIndex,

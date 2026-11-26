@@ -206,7 +206,7 @@ function AdminPurgePanelInner() {
       ) : null}
 
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_360px]">
-        <Card className="rounded-lg shadow-sm">
+        <Card elevation="raised" className="rounded-lg">
           <CardHeader>
             <CardTitle>Preview purge impact</CardTitle>
             <CardDescription>
@@ -241,7 +241,7 @@ function AdminPurgePanelInner() {
                     id="purge-mode"
                     value={mode}
                     onChange={(event) => setMode(event.target.value as AdminPurgeMode)}
-                    className="h-9 rounded-md border border-input bg-background px-3 text-sm outline-none transition-colors focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50"
+                    className="h-9 rounded-md border border-input bg-background px-3 text-sm outline-none transition-colors focus-visible:border-ring focus-visible:ring-3px focus-visible:ring-ring/50"
                   >
                     {Object.entries(MODE_LABELS).map(([value, label]) => (
                       <option key={value} value={value}>
@@ -261,7 +261,7 @@ function AdminPurgePanelInner() {
                     onChange={(event) =>
                       setLegalBasis(event.target.value as AdminPurgeLegalBasis)
                     }
-                    className="h-9 rounded-md border border-input bg-background px-3 text-sm outline-none transition-colors focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50"
+                    className="h-9 rounded-md border border-input bg-background px-3 text-sm outline-none transition-colors focus-visible:border-ring focus-visible:ring-3px focus-visible:ring-ring/50"
                   >
                     {LEGAL_BASIS_OPTIONS.map((option) => (
                       <option key={option.value} value={option.value}>

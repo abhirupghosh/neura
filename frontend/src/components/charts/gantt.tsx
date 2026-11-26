@@ -114,7 +114,7 @@ export function GanttChart({
                 dominantBaseline="middle"
                 fontSize={11}
                 fill={LABEL_FILL}
-                style={{ WebkitFontSmoothing: "antialiased" }}
+                className="antialiased"
               >
                 {row.depth > 0 ? `↳ ${row.label}` : row.label}
               </text>
@@ -151,9 +151,9 @@ export function GanttChart({
                     onMouseEnter={() => setHovered(bar.eventId)}
                     onMouseLeave={() => setHovered(null)}
                     onClick={() => bar.isError && onErrorClick?.(bar.eventId)}
-                    style={{
-                      cursor: bar.isError && onErrorClick ? "pointer" : "default",
-                    }}
+                    className={
+                      bar.isError && onErrorClick ? "cursor-pointer" : "cursor-default"
+                    }
                   >
                     <rect
                       x={x}
@@ -164,11 +164,7 @@ export function GanttChart({
                       ry={2}
                       fill={baseColor}
                       opacity={isHovered ? 1 : 0.85}
-                      style={{
-                        transitionProperty: "opacity",
-                        transitionDuration: "120ms",
-                        transitionTimingFunction: "cubic-bezier(0.2, 0, 0, 1)",
-                      }}
+                      className="transition-fade duration-120 ease-press"
                     >
                       <title>{bar.title}</title>
                     </rect>
@@ -197,7 +193,7 @@ export function GanttChart({
               y={0}
               fontSize={10}
               fill={LABEL_FILL}
-              style={{ fontVariantNumeric: "tabular-nums" }}
+              className="feel-tabular"
             >
               {new Date(minMs).toLocaleTimeString()}
             </text>
@@ -207,7 +203,7 @@ export function GanttChart({
               textAnchor="end"
               fontSize={10}
               fill={LABEL_FILL}
-              style={{ fontVariantNumeric: "tabular-nums" }}
+              className="feel-tabular"
             >
               {new Date(maxMs).toLocaleTimeString()}
             </text>
@@ -216,8 +212,7 @@ export function GanttChart({
       </div>
 
       <p
-        className="mt-2 text-xs text-muted-foreground [text-wrap:pretty]"
-        style={{ fontVariantNumeric: "tabular-nums" }}
+        className="mt-2 text-xs text-muted-foreground feel-tabular [text-wrap:pretty]"
       >
         {rows.length} rows · {events.length} events
         {errorCount > 0 ? ` · ${errorCount} errors` : ""}

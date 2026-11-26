@@ -88,7 +88,7 @@ export function ColumnReorderList({ fields, onReorder, onRemove }: ColumnReorder
             }}
             className={cn(
               "group/col flex items-center gap-1.5 rounded-md border border-transparent px-1.5 py-1 text-sm",
-              "[transition-property:background-color,border-color,opacity] [transition-duration:120ms]",
+              "transition-field duration-120",
               "hover:bg-muted/60",
               isDragging && "opacity-50",
               isOver && "border-primary/40 bg-primary/5",

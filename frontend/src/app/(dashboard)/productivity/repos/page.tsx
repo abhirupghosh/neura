@@ -125,8 +125,7 @@ function Repos({ ctx }: { ctx: ProductivityContext }) {
                 {COLUMNS.map((c) => (
                   <TableCell
                     key={c.key}
-                    className="text-right"
-                    style={{ fontVariantNumeric: "tabular-nums" }}
+                    className="text-right feel-tabular"
                   >
                     {formatNumber(t.metrics[c.key], c.digits, c.digits)}
                   </TableCell>

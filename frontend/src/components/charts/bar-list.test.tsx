@@ -33,7 +33,7 @@ describe("BarList", () => {
   it("scales bars to the max and renders static rows without buttons", () => {
     render(<BarList label="Things" items={ITEMS} />);
     const bars = Array.from(container.querySelectorAll<HTMLElement>("[data-slot=bar]"));
-    expect(bars.map((b) => b.style.width)).toEqual(["100%", "50%"]);
+    expect(bars.map((b) => b.style.getPropertyValue("--size"))).toEqual(["100%", "50%"]);
     expect(container.querySelectorAll("button")).toHaveLength(0);
     expect(container.querySelector("ol")?.getAttribute("aria-label")).toBe("Things");
   });
@@ -41,7 +41,7 @@ describe("BarList", () => {
   it("honours an explicit max (percent scale)", () => {
     render(<BarList label="x" items={ITEMS} max={100} />);
     const bars = Array.from(container.querySelectorAll<HTMLElement>("[data-slot=bar]"));
-    expect(bars.map((b) => b.style.width)).toEqual(["80%", "40%"]);
+    expect(bars.map((b) => b.style.getPropertyValue("--size"))).toEqual(["80%", "40%"]);
   });
 
   it("rows are labelled buttons that report their key and mark the selection", () => {
@@ -75,8 +75,8 @@ describe("BarList", () => {
         compareName="Your bottom third"
       />,
     );
-    expect(container.querySelector<HTMLElement>("[data-slot=compare-bar]")?.style.width).toBe("30%");
-    expect(container.querySelector<HTMLElement>("[data-slot=ghost]")?.style.left).toBe("50%");
+    expect(container.querySelector<HTMLElement>("[data-slot=compare-bar]")?.style.getPropertyValue("--size")).toBe("30%");
+    expect(container.querySelector<HTMLElement>("[data-slot=ghost]")?.style.getPropertyValue("--offset")).toBe("50%");
     expect(container.querySelector("[data-slot=bar-list-legend]")?.textContent).toContain("Team median");
     expect(container.querySelector("button")?.getAttribute("aria-label")).toBe(
       "Alpha: Your top third 60, Your bottom third 30, Team median 50. Show examples",

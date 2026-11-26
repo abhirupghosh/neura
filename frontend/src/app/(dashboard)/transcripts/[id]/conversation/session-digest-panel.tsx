@@ -68,7 +68,7 @@ function DigestCard({ digest }: { digest: TelemetrySessionDigest }) {
       <div className="flex min-w-0 items-start gap-2">
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-            <span className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+            <span className="text-3xs font-medium uppercase tracking-wide text-muted-foreground">
               Digest
             </span>
             <h2
@@ -109,14 +109,14 @@ function DigestCard({ digest }: { digest: TelemetrySessionDigest }) {
           <Button
             type="button"
             variant="ghost"
-            size="sm"
-            className="h-7 shrink-0 gap-1 px-2 text-xs"
+            size="xs"
+            className="shrink-0"
             aria-expanded={open}
             aria-controls={detailsId}
             onClick={() => setOpen((value) => !value)}
             data-testid="session-digest-toggle"
           >
-            {open ? "Hide" : "Details"}
+            <span className="text-xs">{open ? "Hide" : "Details"}</span>
             <ChevronDown
               aria-hidden
               className={cn("size-3.5 transition-transform", open && "rotate-180")}
@@ -178,7 +178,7 @@ function DigestCard({ digest }: { digest: TelemetrySessionDigest }) {
               />
             ))}
           />
-          <p className="text-[11px] text-muted-foreground" data-testid="session-digest-footer">
+          <p className="text-2xs text-muted-foreground" data-testid="session-digest-footer">
             Written by a model from the redacted conversation
             {digest.source_sessions > 1 ? ` of ${digest.source_sessions} sessions` : ""}
             {!Number.isNaN(generatedAt.getTime()) && (

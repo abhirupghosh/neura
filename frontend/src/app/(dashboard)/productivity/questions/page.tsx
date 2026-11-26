@@ -84,8 +84,8 @@ function Questions({ ctx }: { ctx: ProductivityContext }) {
         r.answered ? (
           <span className="line-clamp-2">
             {r.picked_first_option ? (
-              <Badge variant="outline" className="mr-1 text-xs">
-                1st option
+              <Badge variant="outline" className="mr-1">
+                <span className="text-xs">1st option</span>
               </Badge>
             ) : null}
             {truncate(r.answer_preview, 160)}

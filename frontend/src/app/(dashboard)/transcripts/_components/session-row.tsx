@@ -13,7 +13,6 @@ import { Fragment, type ReactNode } from "react";
 import Link from "next/link";
 import { ChevronRight, TriangleAlert } from "lucide-react";
 
-import { ToolMark, toolMarkLabel } from "@/components/tool-mark";
 import { Badge } from "@/components/ui/badge";
 import {
   type TelemetryOrphanReason,
@@ -23,7 +22,7 @@ import {
 import { formatRelative } from "@/lib/format-relative";
 import { cn } from "@/lib/utils";
 
-import { kindLabel, sessionHref, toolBadgeClass } from "./session-chrome";
+import { kindLabel, sessionHref, ToolBadge } from "./session-chrome";
 import { sessionDisplayTitle, sessionRepoLabel } from "./session-title";
 
 const OUTCOME_LABEL: Record<TelemetrySessionOutcome, string> = {
@@ -36,13 +35,6 @@ const OUTCOME_LABEL: Record<TelemetrySessionOutcome, string> = {
 // No "Completed": the event stream records that a session stopped, never
 // that it succeeded. Claiming success we cannot observe is the whole reason
 // this vocabulary is fixed here rather than improvised per surface.
-const OUTCOME_CLASS: Record<TelemetrySessionOutcome, string> = {
-  active: "border-surface-success-border bg-surface-success text-surface-success-foreground",
-  interrupted: "border-surface-info-border bg-surface-info text-surface-info-foreground",
-  stuck: "border-surface-warning-border bg-surface-warning text-surface-warning-foreground",
-  ended: "border-border bg-muted text-muted-foreground",
-};
-
 /** `owner/repo#123` — the shape the daemon records in `github_issue`. */
 const ISSUE_REF = /^([^/\s]+)\/([^#\s]+)#(\d+)$/;
 
@@ -61,13 +53,19 @@ export function formatDuration(durationSec: number | null | undefined): string |
 }
 
 function OutcomePill({ outcome }: { outcome: TelemetrySessionOutcome }) {
+  const variant =
+    outcome === "active"
+      ? "surface-success"
+      : outcome === "interrupted"
+        ? "surface-info"
+        : outcome === "stuck"
+          ? "surface-warning"
+          : "outline";
   return (
-    <Badge
-      variant="outline"
-      className={cn("text-[10px]", OUTCOME_CLASS[outcome])}
-      data-testid="session-row-outcome"
-    >
-      {OUTCOME_LABEL[outcome]}
+    <Badge variant={variant} data-testid="session-row-outcome">
+      <span className={variant === "outline" ? "text-3xs text-muted-foreground" : "text-3xs"}>
+        {OUTCOME_LABEL[outcome]}
+      </span>
     </Badge>
   );
 }
@@ -77,7 +75,7 @@ function IssueChip({ issue }: { issue: string }) {
   if (!match) {
     // Unparseable refs still carry information; show them, just not as a link.
     return (
-      <span className="font-mono text-[10px] text-muted-foreground" data-testid="session-row-issue">
+      <span className="font-mono text-3xs text-muted-foreground" data-testid="session-row-issue">
         {issue}
       </span>
     );
@@ -91,7 +89,7 @@ function IssueChip({ issue }: { issue: string }) {
       target="_blank"
       rel="noopener noreferrer"
       title={issue}
-      className="relative z-10 font-mono text-[10px] text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+      className="relative z-10 font-mono text-3xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
       data-testid="session-row-issue"
     >
       #{number}
@@ -123,7 +121,7 @@ function BlockedSignal({
     : `${errorCount} hook block(s) + tool denial(s)`;
   return (
     <span
-      className="inline-flex shrink-0 items-center gap-1 text-[10px] text-foreground/80"
+      className="inline-flex shrink-0 items-center gap-1 text-3xs text-foreground/80"
       title={breakdown}
       data-testid="session-row-blocked"
     >
@@ -292,13 +290,7 @@ export function SessionRow({
         data-testid="session-row-primary"
       >
         {showTool && (
-          <Badge
-            variant="outline"
-            aria-label={toolMarkLabel(session.tool)}
-            className={cn("h-5 shrink-0 px-1", toolBadgeClass(session.tool))}
-          >
-            <ToolMark tool={session.tool} />
-          </Badge>
+          <ToolBadge tool={session.tool} />
         )}
         {showKind && (
           // Text, not a badge: two pills before the title was one pill too
@@ -306,7 +298,7 @@ export function SessionRow({
           // the indent already says. The nick is what actually tells two
           // sibling subagents apart, so it wins the slot when present.
           <span
-            className="shrink-0 font-mono text-[10px] text-muted-foreground"
+            className="shrink-0 font-mono text-3xs text-muted-foreground"
             data-testid="session-row-kind"
           >
             {session.nick ?? kindLabel(session.kind)}

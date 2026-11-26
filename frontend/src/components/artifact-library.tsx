@@ -97,31 +97,31 @@ function FileRow({
         </div>
       </button>
       <span className="text-xs text-muted-foreground">{formatBytes(file.size_bytes)}</span>
-      <Badge variant="outline" className="w-fit capitalize">
-        {file.visibility}
+      <Badge variant="outline" className="w-fit">
+        <span className="capitalize">{file.visibility}</span>
       </Badge>
       <div className="flex justify-end gap-1">
         <Button
           type="button"
           variant="ghost"
-          size="icon"
-          className="size-8 text-muted-foreground hover:text-foreground"
+          size="icon-sm"
+          className="group/file"
           onClick={() => onCopyLink(file)}
           title="Copy link"
           aria-label={`Copy link for ${file.name}`}
         >
-          <Link2 className="size-4" />
+          <Link2 className="size-4 text-muted-foreground group-hover/file:text-foreground" />
         </Button>
         <Button
           type="button"
           variant="ghost"
-          size="icon"
-          className="size-8 text-muted-foreground hover:text-foreground"
+          size="icon-sm"
+          className="group/file"
           onClick={() => onDelete(file)}
           title="Delete"
           aria-label={`Delete ${file.name}`}
         >
-          <Trash2 className="size-4" />
+          <Trash2 className="size-4 text-muted-foreground group-hover/file:text-foreground" />
         </Button>
       </div>
     </div>
@@ -148,20 +148,20 @@ function ArtifactRow({
           </div>
         </div>
       </div>
-      <Badge variant="outline" className="w-fit capitalize">
-        {artifact.scope}
+      <Badge variant="outline" className="w-fit">
+        <span className="capitalize">{artifact.scope}</span>
       </Badge>
       <div className="flex justify-end">
         <Button
           type="button"
           variant="ghost"
-          size="icon"
-          className="size-8 text-muted-foreground hover:text-foreground"
+          size="icon-sm"
+          className="group/artifact"
           disabled={saving}
           aria-label={`Delete ${artifact.name}`}
           onClick={() => onDelete(artifact)}
         >
-          <Trash2 className="size-4" />
+          <Trash2 className="size-4 text-muted-foreground group-hover/artifact:text-foreground" />
         </Button>
       </div>
     </div>

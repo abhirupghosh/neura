@@ -501,8 +501,7 @@ export function SessionFacets({
                   // Same fixed column as the linked rows above, so the two
                   // groups' counts line up down the rail — which means it
                   // has to carry the same unit they do: sessions, not repos.
-                  className="w-9 shrink-0 text-right text-xs"
-                  style={{ fontVariantNumeric: "tabular-nums" }}
+                  className="feel-tabular w-9 shrink-0 text-right text-xs"
                   title={notLinkedCountTitle(notLinked, orphanView)}
                   data-testid="session-facet-not-linked-count"
                 >
@@ -811,7 +810,7 @@ function FacetRow({
         <span className="truncate">{label}</span>
         {owner && (
           <span
-            className="truncate text-[10px] leading-tight text-muted-foreground"
+            className="truncate text-3xs leading-tight text-muted-foreground"
             data-testid="session-facet-repo-owner"
           >
             {owner}
@@ -824,8 +823,7 @@ function FacetRow({
           // Fixed, right-aligned column: without it a four-digit count
           // steals width from the label it is supposed to annotate, and
           // the counts never line up down the rail.
-          className="w-9 shrink-0 text-right text-xs text-muted-foreground"
-          style={{ fontVariantNumeric: "tabular-nums" }}
+          className="feel-tabular w-9 shrink-0 text-right text-xs text-muted-foreground"
           title={countHint}
           data-testid="session-facet-repo-count"
         >
@@ -845,7 +843,7 @@ function FacetRow({
 function NotLinkedBadge({ ambiguous }: { ambiguous: boolean }) {
   return (
     <span
-      className="shrink-0 rounded border border-border px-1 py-px text-[10px] font-medium text-muted-foreground"
+      className="shrink-0 rounded border border-border px-1 py-px text-3xs font-medium text-muted-foreground"
       title={
         ambiguous
           ? "This key matched more than one repo; pick the right one to link it."
@@ -940,8 +938,7 @@ function Toggle({
       <span className="min-w-0 flex-1">{label}</span>
       {count != null && (
         <span
-          className="w-9 shrink-0 text-right text-xs"
-          style={{ fontVariantNumeric: "tabular-nums" }}
+          className="feel-tabular w-9 shrink-0 text-right text-xs"
           data-testid={`${testId}-count`}
         >
           {count}

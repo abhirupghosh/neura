@@ -17,7 +17,7 @@
  *     the underlying numbers change.
  */
 
-import { useMemo, useState } from "react";
+import { useMemo, useState, type CSSProperties } from "react";
 
 import { ChartEmptyState } from "./chart-empty-state";
 import {
@@ -105,7 +105,7 @@ export function StackedBarChart({
           role="img"
           aria-label="Stacked bar chart"
           // No transition: all, only opacity changes on hover.
-          style={{ transitionProperty: "opacity" }}
+          className="transition-fade"
         >
           {/* Y grid + ticks */}
           <g transform={`translate(${CHART_MARGIN.left},${CHART_MARGIN.top})`}>
@@ -128,7 +128,7 @@ export function StackedBarChart({
                     dominantBaseline="middle"
                     fontSize={11}
                     fill={LABEL_FILL}
-                    style={{ fontVariantNumeric: "tabular-nums" }}
+                    className="feel-tabular"
                   >
                     {formatMetricLabel(t)}
                   </text>
@@ -174,15 +174,13 @@ export function StackedBarChart({
                         // corners.
                         rx={isTopSegment ? BAR_RADIUS : 0}
                         ry={isTopSegment ? BAR_RADIUS : 0}
-                        style={{
-                          // Cursor as click affordance, transition
-                          // only on opacity (avoid transition: all).
-                          cursor: onBarClick ? "pointer" : "default",
-                          transitionProperty: "opacity",
-                          transitionDuration: "120ms",
-                          transitionTimingFunction:
-                            "cubic-bezier(0.2, 0, 0, 1)",
-                        }}
+                        // Cursor as click affordance, transition
+                        // only on opacity (avoid transition: all).
+                        className={
+                          onBarClick
+                            ? "cursor-pointer transition-fade duration-120 ease-press"
+                            : "cursor-default transition-fade duration-120 ease-press"
+                        }
                         onMouseEnter={() => setHoveredBar({ x: xi, s: s.key })}
                         onMouseLeave={() => setHoveredBar(null)}
                         onClick={() => onBarClick?.(xi, s.key)}
@@ -209,7 +207,7 @@ export function StackedBarChart({
                   textAnchor="middle"
                   fontSize={11}
                   fill={LABEL_FILL}
-                  style={{ fontVariantNumeric: "tabular-nums" }}
+                  className="feel-tabular"
                 >
                   {formatBucketLabel(label, bucket)}
                 </text>
@@ -260,27 +258,19 @@ function Legend({ series, hovered, onHover, onClick, hideTotals = false }: Legen
                 // 40x40 hit area via vertical padding + min-h utility
                 //, keeps the legend dense visually but reachable on
                 // touch.
-                "min-h-9",
+                "min-h-9 fade-var transition-fade-move duration-150 ease-press",
                 onClick ? "cursor-pointer" : "cursor-default",
                 "active:scale-[0.96]",
               ].join(" ")}
-              style={{
-                opacity: isActive ? 1 : 0.45,
-                transitionProperty: "opacity, transform",
-                transitionDuration: "150ms",
-                transitionTimingFunction: "cubic-bezier(0.2, 0, 0, 1)",
-              }}
+              style={{ "--fade": isActive ? 1 : 0.45 } as CSSProperties}
             >
               <span
                 aria-hidden
-                className="inline-block size-2.5 rounded-[2px]"
-                style={{ backgroundColor: color }}
+                className="inline-block size-2.5 rounded-xs swatch-var"
+                style={{ "--swatch": color } as CSSProperties}
               />
               <span className="text-foreground/80">{s.label}</span>
-              <span
-                className="text-muted-foreground"
-                style={{ fontVariantNumeric: "tabular-nums" }}
-              >
+              <span className="feel-tabular text-muted-foreground">
                 {hideTotals ? null : formatMetricLabel(seriesTotal(s))}
               </span>
             </button>

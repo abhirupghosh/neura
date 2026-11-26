@@ -44,6 +44,10 @@ const buttonVariants = cva(
         "icon-xs": "size-7 [&_svg:not([class*='size-'])]:size-3",
         "icon-sm": "size-8 [&_svg:not([class*='size-'])]:size-3.5",
         "icon-lg": "size-11",
+        /* Dense text button. Callers were overriding xs (h-7 px-3) with h-6 px-1.5. */
+        tight: "h-6 gap-1 px-1.5 text-caption [&_svg:not([class*='size-'])]:size-3",
+        /* Inline link in a text row. xs padding would inset the label. */
+        inline: "h-7 gap-1 px-0 text-caption [&_svg:not([class*='size-'])]:size-3",
       },
     },
     defaultVariants: {

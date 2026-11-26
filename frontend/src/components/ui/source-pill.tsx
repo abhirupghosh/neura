@@ -54,7 +54,7 @@ export function SourcePill({
             : `Open ${label} evidence`
       }
       className={cn(
-        "inline-flex h-3.5 shrink-0 items-center gap-0.5 rounded-[3px] px-1.5 text-[11px] leading-none font-medium whitespace-nowrap outline-none transition-[box-shadow,filter] hover:brightness-95 focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px] motion-reduce:transition-none",
+        "inline-flex h-3.5 shrink-0 items-center gap-0.5 rounded-3px px-1.5 text-2xs leading-none font-medium whitespace-nowrap outline-none transition-[box-shadow,filter] hover:brightness-95 focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-3px motion-reduce:transition-none",
         sourceToneClasses[sourceTone],
         isLowConfidence && "underline decoration-dotted underline-offset-2",
         className

@@ -438,28 +438,25 @@ export function PerEngineerCoachingPreset({ state, onDrilldown }: PresetProps) {
                     {row.name}
                   </span>
                   <span
-                    className="text-foreground"
-                    style={{ fontVariantNumeric: "tabular-nums" }}
+                    className="feel-tabular text-foreground"
                   >
                     you {(row.mine * 100).toFixed(0)}%
                   </span>
                   {canReadOrg ? (
                     <>
                       <span
-                        className="text-muted-foreground"
-                        style={{ fontVariantNumeric: "tabular-nums" }}
+                        className="feel-tabular text-muted-foreground"
                       >
                         org {(row.org * 100).toFixed(0)}%
                       </span>
                       <span
                         className={
                           direction === "more"
-                            ? "text-surface-success-foreground"
+                            ? "feel-tabular text-surface-success-foreground"
                             : direction === "less"
-                              ? "text-surface-warning-foreground"
-                              : "text-muted-foreground"
+                              ? "feel-tabular text-surface-warning-foreground"
+                              : "feel-tabular text-muted-foreground"
                         }
-                        style={{ fontVariantNumeric: "tabular-nums" }}
                       >
                         {direction === "flat"
                           ? "→"

@@ -322,15 +322,16 @@ describe("InsightPanel", () => {
     expect(sessions.querySelector("[data-testid=insight-takeaway]")).toBeNull();
     expect(sessionsText.indexOf("ended satisfied")).toBeLessThan(sessionsText.indexOf("48"));
     const bar = q("[data-testid=insight-clarity] [data-slot=bar]") as HTMLElement | null;
-    expect(bar?.style.backgroundColor).toBe("var(--chart-2)");
+    expect(bar?.className).toContain("swatch-var");
+    expect(bar?.style.getPropertyValue("--swatch")).toBe("var(--chart-2)");
     const shares = Array.from(
       q("[data-testid=insight-sessions]")!.querySelectorAll("[data-slot=share-segment]"),
     ) as HTMLElement[];
     expect(shares.length).toBeGreaterThan(0);
-    expect(shares[0]?.style.backgroundColor).toBe("var(--chart-4)");
-    expect(shares[1]?.style.backgroundColor).toBe("var(--chart-1)");
+    expect(shares[0]?.style.getPropertyValue("--swatch")).toBe("var(--chart-4)");
+    expect(shares[1]?.style.getPropertyValue("--swatch")).toBe("var(--chart-1)");
     expect(shares[0]?.parentElement?.className ?? "").toContain("h-1.5");
-    expect(shares.every((el) => !el.style.backgroundColor.includes("chart-person"))).toBe(true);
+    expect(shares.every((el) => !el.style.getPropertyValue("--swatch").includes("chart-person"))).toBe(true);
     expect(insightRequests().every((u) => u.includes("compare=none"))).toBe(true);
   });
 
@@ -358,7 +359,7 @@ describe("InsightPanel", () => {
     expect(text).not.toContain("Names components");
     const bars = qa("[data-testid=insight-clarity] [data-slot=bar]") as HTMLElement[];
     expect(bars.length).toBeGreaterThan(0);
-    expect(bars.every((bar) => bar.style.width !== "100%")).toBe(true);
+    expect(bars.every((bar) => bar.style.getPropertyValue("--size") !== "100%")).toBe(true);
   });
 
   it("overview: full breakdown bars under a lower score become one meter", async () => {
@@ -376,7 +377,7 @@ describe("InsightPanel", () => {
     expect(card.textContent?.match(/Clarity score/g)?.length).toBe(1);
     expect(card.textContent).not.toContain("Names the parts");
     const bar = q("[data-testid=insight-clarity] [data-slot=bar]") as HTMLElement;
-    expect(bar.style.width).toBe("74%");
+    expect(bar.style.getPropertyValue("--size")).toBe("74%");
   });
 
   it("admin viewing someone else: neutral copy and the scope in the request", async () => {

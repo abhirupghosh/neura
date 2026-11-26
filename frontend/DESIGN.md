@@ -129,7 +129,23 @@ body-large role.
 
 - `npm run lint:tokens` (`scripts/check-design-tokens.mjs --strict`) fails on raw palette
   colors and arbitrary hex. The allowlist covers the bespoke `/login` terminal.
-- ESLint rule `shadcn/no-raw-colors` (`@shadcn/lint`) fails the same colors, including
-  raw SVG `fill` and `stroke`.
+- `@shadcn/lint` errors, all of them: `no-raw-colors` (including raw SVG `fill` and
+  `stroke`), `no-restyle`, `no-arbitrary-values`, `no-inline-styles`,
+  `no-unknown-classes`, and `require-static-classes`.
+- Callers may pass layout classes (placement, visibility, width, height). Spacing,
+  type, shape, color, and motion stay on the component. Frames (`Sheet`, `Dialog`,
+  `Drawer`, `Card`, `Popover`, `Tabs`, `ScrollArea`, `Collapsible`, `EmptyState`)
+  may also set spacing and shape (the frame around the content). Titles,
+  descriptions, and table header or body cells may also set typography and
+  spacing. `Button` may take `feel-press`, `feel-hit`, and `feel-lift`.
+  `Badge` may take `feel-tabular`. `Avatar` may take `feel-image-outline`.
+  Spacing on a closed control is a size: Button `tight` (h-6, px-1.5) and
+  `inline` (h-7, px-0), Badge `snug` (px-1.5), Input `flush` (h-10, px-0).
+  Badge `outline-muted` is the dark-surface chip. Badge `quiet` is muted
+  ink on a hairline border.
+- Dense type that is only a size: `text-2xs` 11px, `text-3xs` 10px, `text-4xs` 9px,
+  `text-5xs` 8px. Do not use `text-overline` for that; it also sets tracking.
+- `src/components/ui/**` styles itself (`no-restyle`, `no-arbitrary-values`, and
+  `require-static-classes` are off). Raw colors and inline styles stay banned.
 - `frontend/CLAUDE.md` is the agent-facing map from intent to token.
 - Do not add orchid, lattice, or other marketing-site color into app chrome.

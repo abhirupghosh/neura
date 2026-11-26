@@ -118,7 +118,7 @@ export const InlineMarker = memo(function InlineMarker({
             <button
               type="button"
               className={cn(
-                "flex items-center gap-1 text-[10px] uppercase tracking-wide text-muted-foreground hover:text-foreground",
+                "flex items-center gap-1 text-3xs uppercase tracking-wide text-muted-foreground hover:text-foreground",
                 DISCLOSURE_FOCUS,
               )}
               aria-expanded={open}
@@ -132,7 +132,7 @@ export const InlineMarker = memo(function InlineMarker({
               <span>{label}</span>
             </button>
           ) : (
-            <span className="text-[10px] uppercase tracking-wide text-muted-foreground">
+            <span className="text-3xs uppercase tracking-wide text-muted-foreground">
               {label}
             </span>
           )}
@@ -140,7 +140,7 @@ export const InlineMarker = memo(function InlineMarker({
         </div>
         <div id={bodyId} hidden={!open}>
           {open && block.detail ? (
-            <div className="mt-1.5 rounded-md border bg-muted/30 px-3 py-2 text-[11px] leading-5 whitespace-pre-wrap text-muted-foreground">
+            <div className="mt-1.5 rounded-md border bg-muted/30 px-3 py-2 text-2xs leading-5 whitespace-pre-wrap text-muted-foreground">
               {block.detail}
             </div>
           ) : null}
@@ -166,10 +166,11 @@ export const InlineMarker = memo(function InlineMarker({
         {note?.status ? (
           <Badge
             variant="outline"
-            className="h-4 shrink-0 px-1 text-[10px] font-normal"
+            size="tight"
+            className="h-4 shrink-0"
             data-testid="conversation-task-notification-status"
           >
-            {note.status}
+            <span className="text-3xs font-normal">{note.status}</span>
           </Badge>
         ) : null}
         {summary ? (
@@ -182,7 +183,7 @@ export const InlineMarker = memo(function InlineMarker({
     if (!block.detail) {
       return (
         <p
-          className="flex h-6 items-center gap-1.5 text-[11px] text-muted-foreground"
+          className="flex h-6 items-center gap-1.5 text-2xs text-muted-foreground"
           data-testid="conversation-marker"
           data-variant={block.variant}
         >
@@ -195,7 +196,7 @@ export const InlineMarker = memo(function InlineMarker({
         <button
           type="button"
           className={cn(
-            "flex h-6 w-full min-w-0 items-center gap-1.5 text-left text-[11px] text-muted-foreground hover:text-foreground",
+            "flex h-6 w-full min-w-0 items-center gap-1.5 text-left text-2xs text-muted-foreground hover:text-foreground",
             DISCLOSURE_FOCUS,
           )}
           aria-expanded={open}
@@ -217,12 +218,12 @@ export const InlineMarker = memo(function InlineMarker({
         <div id={bodyId} hidden={!open}>
           {open ? (
             <>
-              <pre className="mt-1 max-w-[72ch] overflow-x-auto border-l pl-3 text-[11px] leading-5 whitespace-pre-wrap text-muted-foreground">
+              <pre className="mt-1 max-w-[72ch] overflow-x-auto border-l pl-3 text-2xs leading-5 whitespace-pre-wrap text-muted-foreground">
                 {block.detail}
               </pre>
               {note?.truncated ? (
                 <p
-                  className="mt-1 pl-3 text-[10px] text-muted-foreground"
+                  className="mt-1 pl-3 text-3xs text-muted-foreground"
                   data-testid="conversation-task-notification-truncated"
                 >
                   Truncated by the summary payload.
@@ -248,7 +249,7 @@ export const InlineMarker = memo(function InlineMarker({
     if (!block.detail) {
       return (
         <p
-          className="truncate rounded-md border border-surface-warning-border bg-surface-warning px-2 py-1 text-[11px] text-surface-warning-foreground"
+          className="truncate rounded-md border border-surface-warning-border bg-surface-warning px-2 py-1 text-2xs text-surface-warning-foreground"
           data-testid="conversation-marker"
           data-variant={block.variant}
         >
@@ -261,7 +262,7 @@ export const InlineMarker = memo(function InlineMarker({
         <button
           type="button"
           className={cn(
-            "flex w-full items-center gap-1.5 rounded-md border border-surface-warning-border bg-surface-warning px-2 py-1 text-left text-[11px] text-surface-warning-foreground",
+            "flex w-full items-center gap-1.5 rounded-md border border-surface-warning-border bg-surface-warning px-2 py-1 text-left text-2xs text-surface-warning-foreground",
             DISCLOSURE_FOCUS,
           )}
           aria-expanded={open}
@@ -293,7 +294,7 @@ export const InlineMarker = memo(function InlineMarker({
   if (!block.detail) {
     return (
       <p
-        className="text-[11px] text-muted-foreground"
+        className="text-2xs text-muted-foreground"
         data-testid="conversation-marker"
         data-variant={block.variant}
       >
@@ -319,7 +320,7 @@ export const InlineMarker = memo(function InlineMarker({
       <button
         type="button"
         className={cn(
-          "flex h-6 items-center gap-1.5 text-[11px] text-muted-foreground hover:text-foreground",
+          "flex h-6 items-center gap-1.5 text-2xs text-muted-foreground hover:text-foreground",
           DISCLOSURE_FOCUS,
         )}
         aria-expanded={open}
@@ -368,7 +369,7 @@ function MarkerBody({ block }: { block: ConversationMarkerBlock }) {
   if (labelled.length === 0) {
     if (!block.detail) return null;
     return (
-      <pre className="mt-1 max-w-[72ch] overflow-x-auto border-l pl-3 text-[11px] leading-5 whitespace-pre-wrap text-muted-foreground">
+      <pre className="mt-1 max-w-[72ch] overflow-x-auto border-l pl-3 text-2xs leading-5 whitespace-pre-wrap text-muted-foreground">
         {block.detail}
       </pre>
     );
@@ -376,7 +377,7 @@ function MarkerBody({ block }: { block: ConversationMarkerBlock }) {
 
   return (
     <dl
-      className="mt-1 grid max-w-[72ch] grid-cols-[max-content_1fr_max-content] items-baseline gap-x-3 gap-y-1 border-l pl-3 text-[11px] leading-5"
+      className="mt-1 grid max-w-[72ch] grid-cols-[max-content_1fr_max-content] items-baseline gap-x-3 gap-y-1 border-l pl-3 text-2xs leading-5"
       data-testid="conversation-marker-entries"
     >
       {entries.map((entry) => (
@@ -385,7 +386,7 @@ function MarkerBody({ block }: { block: ConversationMarkerBlock }) {
           <dd className="min-w-0 break-words text-foreground">
             {entry.detail ?? <span className="text-muted-foreground">no payload recorded</span>}
           </dd>
-          <span className="font-mono text-[10px] text-muted-foreground/70">#{entry.seq}</span>
+          <span className="font-mono text-3xs text-muted-foreground/70">#{entry.seq}</span>
         </div>
       ))}
     </dl>
@@ -452,7 +453,7 @@ export function RewindGroup({
       <div id={bodyId} hidden={!expanded}>
         {expanded ? (
           <div className="space-y-2 border-t border-dashed border-muted-foreground/40 p-2">
-            <p className="text-[10px] text-muted-foreground">{FORK_EXPLANATION}</p>
+            <p className="text-3xs text-muted-foreground">{FORK_EXPLANATION}</p>
             {children}
           </div>
         ) : null}

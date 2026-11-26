@@ -142,7 +142,7 @@ export default function LoginClient() {
 
       {/* LEFT — plain auth form (under flowers; still clickable) */}
       <aside className="relative z-10 flex min-h-dvh w-full shrink-0 flex-col border-border-default bg-bg-surface sm:min-h-0 sm:max-w-[440px] sm:border-r">
-        <div className="flex flex-1 flex-col justify-center px-8 py-10 pt-[max(2.5rem,env(safe-area-inset-top))] sm:px-10">
+        <div className="flex flex-1 flex-col justify-center px-8 py-10 pt-safe-bar sm:px-10">
           <div className="mb-8">
             <div className="font-heading text-display tracking-tight text-text-primary">
               neura
@@ -179,7 +179,7 @@ export default function LoginClient() {
                 type="button"
                 variant="link-muted"
                 size="sm"
-                className="h-auto min-h-6 self-start px-0"
+                className="h-auto min-h-6 self-start -mx-4"
                 onClick={() => dispatchForm({ type: "mode", value: "password" })}
               >
                 Use password instead
@@ -224,7 +224,7 @@ export default function LoginClient() {
                 type="button"
                 variant="link-muted"
                 size="sm"
-                className="h-auto min-h-6 self-start px-0"
+                className="h-auto min-h-6 self-start -mx-4"
                 onClick={() =>
                   dispatchForm({ type: "mode", value: "magic-link" })
                 }
@@ -282,7 +282,7 @@ function MagicLinkSent({
         type="button"
         variant="link-muted"
         size="sm"
-        className="h-auto min-h-6 self-start px-0"
+        className="h-auto min-h-6 self-start -mx-4"
         onClick={onReset}
       >
         Use a different email

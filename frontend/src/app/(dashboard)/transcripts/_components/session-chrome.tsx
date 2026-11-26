@@ -99,6 +99,28 @@ export function toolBadgeClass(tool: TelemetryTool | string): string {
   return "border-surface-info-border bg-surface-info text-surface-info-foreground";
 }
 
+export function ToolBadge({ tool, testId }: { tool: string; testId?: string }) {
+  return (
+    <Badge
+      variant={
+        tool === "grok" ? "surface-warning" : tool === "claude" ? "outline" : "surface-info"
+      }
+      size="tight"
+      aria-label={toolMarkLabel(tool)}
+      className="h-5 shrink-0"
+      data-testid={testId}
+    >
+      {tool === "claude" ? (
+        <span className="text-primary">
+          <ToolMark tool={tool} />
+        </span>
+      ) : (
+        <ToolMark tool={tool} />
+      )}
+    </Badge>
+  );
+}
+
 /**
  * Every per-section fetch in this file is an independent SWR hook, so a failed
  * section is recoverable without a page reload — `mutate()` re-runs only that
@@ -116,12 +138,11 @@ function SectionRetry({
     <Button
       type="button"
       variant="ghost"
-      size="sm"
-      className="h-7 px-2 text-xs"
+      size="xs"
       onClick={onRetry}
       data-testid={testId}
     >
-      Retry
+      <span className="text-xs">Retry</span>
     </Button>
   );
 }
@@ -186,7 +207,6 @@ export function ResumeCopyControl({ resume }: { resume: TelemetrySessionResume }
           type="button"
           variant="outline"
           size="sm"
-          className="h-8 gap-1"
           onClick={() => void handleCopy()}
           disabled={!command}
         >
@@ -195,9 +215,9 @@ export function ResumeCopyControl({ resume }: { resume: TelemetrySessionResume }
         </Button>
       </div>
       {resume.reason && (
-        <p className="text-[11px] text-muted-foreground">{resume.reason}</p>
+        <p className="text-2xs text-muted-foreground">{resume.reason}</p>
       )}
-      <p className="break-all font-mono text-[11px] text-muted-foreground" data-testid="resume-command">
+      <p className="break-all font-mono text-2xs text-muted-foreground" data-testid="resume-command">
         {command}
       </p>
     </div>
@@ -238,7 +258,7 @@ export function SessionNetworkChrome({
 
   return (
     <div className="space-y-3 rounded-lg border p-4">
-      <div className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+      <div className="text-2xs font-medium uppercase tracking-wide text-muted-foreground">
         {onAgentPage ? "Agent" : "Session family"}
       </div>
 
@@ -262,20 +282,31 @@ export function SessionNetworkChrome({
 
       <div className="flex flex-wrap items-center gap-2">
         {current && (
-          <Badge
-            variant="outline"
-            aria-label={toolMarkLabel(current.tool)}
-            className={cn("h-5 px-1", toolBadgeClass(current.tool))}
-          >
-            <ToolMark tool={current.tool} />
-          </Badge>
+          <ToolBadge tool={current.tool} />
         )}
         {current?.kind && (
           <Badge
-            variant="outline"
-            className={cn("text-[10px]", kindClassName(current.kind))}
+            variant={
+              current.kind === "human_root"
+                ? "surface-success"
+                : current.kind === "spawned_subagent"
+                  ? "surface-info"
+                  : current.kind === "workflow_agent"
+                    ? "surface-warning"
+                    : "outline"
+            }
           >
-            {kindLabel(current.kind)}
+            <span
+              className={
+                current.kind === "human_root" ||
+                current.kind === "spawned_subagent" ||
+                current.kind === "workflow_agent"
+                  ? "text-3xs"
+                  : "text-3xs text-muted-foreground"
+              }
+            >
+              {kindLabel(current.kind)}
+            </span>
           </Badge>
         )}
         {current?.nick && (
@@ -354,7 +385,7 @@ export function SessionNetworkChrome({
 
       {!treeError && children.length > 0 && (
         <div className="space-y-1.5">
-          <div className="text-[11px] font-medium text-muted-foreground">
+          <div className="text-2xs font-medium text-muted-foreground">
             Children · one nested level
           </div>
           <div className="flex flex-wrap gap-1.5">
@@ -367,7 +398,7 @@ export function SessionNetworkChrome({
                   type="button"
                   onClick={() => setExpanded({ sessionId, id: active ? null : child.id })}
                   className={cn(
-                    "rounded-full border px-2 py-0.5 text-[11px] transition-colors",
+                    "rounded-full border px-2 py-0.5 text-2xs transition-colors",
                     active
                       ? "border-foreground bg-foreground text-background"
                       : "border-border bg-muted/40 hover:bg-muted",
@@ -433,7 +464,7 @@ function ChildPreview({ childId, href }: { childId: string; href: string }) {
   const events = error ? [] : (data?.events ?? []);
   return (
     <div className="rounded-md border bg-muted/20 p-2">
-      <div className="mb-1 flex items-center justify-between text-[11px] text-muted-foreground">
+      <div className="mb-1 flex items-center justify-between text-2xs text-muted-foreground">
         <span>One level of this child</span>
         <Link href={href} className="hover:text-foreground">
           Open agent page →
@@ -454,7 +485,7 @@ function ChildPreview({ childId, href }: { childId: string; href: string }) {
       ) : (
         <ul className="space-y-1">
           {events.map((event) => (
-            <li key={event.id} className="truncate font-mono text-[11px]">
+            <li key={event.id} className="truncate font-mono text-2xs">
               {event.type}
               {summaryLine(event) ? ` · ${summaryLine(event)}` : ""}
             </li>
@@ -477,7 +508,7 @@ function MemoryFileRail({ files }: { files: TelemetryMemoryFile[] }) {
   if (files.length === 0) return null;
   return (
     <div className="space-y-1" data-testid="session-memory-rail">
-      <div className="text-[11px] font-medium text-muted-foreground">
+      <div className="text-2xs font-medium text-muted-foreground">
         Memory · {files.length}
       </div>
       <div className="flex flex-col gap-1">
@@ -487,7 +518,7 @@ function MemoryFileRail({ files }: { files: TelemetryMemoryFile[] }) {
             <div key={file.locator} className="rounded-md border bg-card">
               <button
                 type="button"
-                className="flex w-full items-center gap-1.5 px-1.5 py-1 text-left font-mono text-[10px]"
+                className="flex w-full items-center gap-1.5 px-1.5 py-1 text-left font-mono text-3xs"
                 onClick={() => setOpen(active ? null : file.locator)}
               >
                 <FileText className="size-2.5 shrink-0" />
@@ -500,7 +531,7 @@ function MemoryFileRail({ files }: { files: TelemetryMemoryFile[] }) {
                 </span>
               </button>
               {active && (
-                <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words border-t px-2 py-1.5 font-mono text-[10px] leading-relaxed">
+                <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words border-t px-2 py-1.5 font-mono text-3xs leading-relaxed">
                   {file.content || "(no body — size/hash only)"}
                 </pre>
               )}
@@ -516,12 +547,12 @@ function FileHotspotChips({ files }: { files: TelemetryFileHotspot[] }) {
   if (files.length === 0) return null;
   return (
     <div className="space-y-1">
-      <div className="text-[11px] font-medium text-muted-foreground">Files</div>
+      <div className="text-2xs font-medium text-muted-foreground">Files</div>
       <div className="flex flex-wrap gap-1">
         {files.slice(0, 12).map((file) => (
           <span
             key={`${file.path_rel}:${file.access}`}
-            className="inline-flex items-center gap-1 rounded-md border bg-card px-1.5 py-0.5 font-mono text-[10px]"
+            className="inline-flex items-center gap-1 rounded-md border bg-card px-1.5 py-0.5 font-mono text-3xs"
             title={`${file.access} ×${file.n}`}
           >
             <FileText className="size-2.5" />
@@ -562,12 +593,12 @@ export function EventInspector({
         <div className="text-xs font-medium">
           {event.type} <span className="font-mono text-muted-foreground">#{event.seq}</span>
         </div>
-        <Button variant="ghost" size="sm" className="h-7 w-7 p-0" onClick={onClose}>
+        <Button variant="ghost" size="icon-xs" onClick={onClose}>
           <X className="size-3.5" />
         </Button>
       </header>
       <ScrollArea className="flex-1 p-3">
-        <div className="mb-2 text-[11px] text-muted-foreground">
+        <div className="mb-2 text-2xs text-muted-foreground">
           {formatRelative(new Date(event.occurred_at))}
         </div>
         {error ? (
@@ -596,7 +627,7 @@ export function EventInspector({
         ) : isLoading ? (
           <div className="text-xs text-muted-foreground">Loading full payload…</div>
         ) : (
-          <pre className="overflow-x-auto whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed">
+          <pre className="overflow-x-auto whitespace-pre-wrap break-words font-mono text-2xs leading-relaxed">
             {JSON.stringify(payload, null, 2)}
           </pre>
         )}

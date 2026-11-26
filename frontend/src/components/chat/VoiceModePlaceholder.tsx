@@ -18,7 +18,7 @@ export function VoiceModePlaceholder() {
             type="button"
             variant="ghost"
             size="icon"
-            className="size-11 shrink-0 opacity-60 md:size-8"
+            className="size-11 shrink-0 md:size-8"
             disabled
             aria-label="Voice mode"
           >

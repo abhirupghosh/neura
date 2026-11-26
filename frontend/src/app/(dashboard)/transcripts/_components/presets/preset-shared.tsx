@@ -69,7 +69,7 @@ export function ScopeNote({ canReadOrg }: { canReadOrg: boolean }) {
  */
 export function ScopeChip() {
   return (
-    <span className="ml-1.5 inline-flex shrink-0 items-center rounded-full border px-1.5 align-middle text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+    <span className="ml-1.5 inline-flex shrink-0 items-center rounded-full border px-1.5 align-middle text-3xs font-medium uppercase tracking-wide text-muted-foreground">
       You
     </span>
   );

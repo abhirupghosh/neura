@@ -31,7 +31,7 @@ export function PROriginatingPill({
       title={`This file's first change in the stack came from #${prNumber}`}
       className={cn(
         "inline-flex items-center gap-0.5 rounded border border-surface-info-border bg-surface-info/40 px-1 font-mono text-surface-info-foreground",
-        size === "xs" ? "py-0 text-[9px]" : "py-0.5 text-[10px]",
+        size === "xs" ? "py-0 text-4xs" : "py-0.5 text-3xs",
         className
       )}
     >

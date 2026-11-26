@@ -19,7 +19,7 @@
  */
 
 import { Check, ChevronDown, Copy, Share2 } from "lucide-react";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useState, type CSSProperties } from "react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -81,16 +81,12 @@ function Picker<T extends string>({
             variant="outline"
             size="sm"
             className={cn(
-              "h-9 justify-between gap-2 px-3 text-sm",
+              "h-9 justify-between",
               // Tactile press feedback per make-interfaces-feel-better.
-              "active:scale-[0.96]",
-              // No transition: all — only transform + colors.
-              "transition-[transform,background-color,border-color]",
-              "duration-150",
+              "active:scale-[0.96] feel-press",
             )}
-            style={{ transitionTimingFunction: "cubic-bezier(0.2, 0, 0, 1)" }}
           >
-            <span className="truncate font-medium">{optionLabels[value]}</span>
+            <span className="truncate text-sm font-medium">{optionLabels[value]}</span>
             <ChevronDown aria-hidden className="size-3.5 opacity-60" />
           </Button>
         </DropdownMenuTrigger>
@@ -108,9 +104,11 @@ function Picker<T extends string>({
                 key={opt}
                 disabled={isDisabled}
                 onClick={() => onChange(opt)}
-                className="flex items-center justify-between gap-3 text-sm"
+                className="flex items-center justify-between"
               >
-                <span className={isDisabled ? "opacity-50" : ""}>{optionLabels[opt]}</span>
+                <span className={isDisabled ? "text-sm opacity-50" : "text-sm"}>
+                  {optionLabels[opt]}
+                </span>
                 {isSelected ? (
                   <Check aria-hidden className="size-3.5 text-foreground/70" />
                 ) : null}
@@ -190,25 +188,25 @@ export function Composer({
       className={cn(
         // Card-style surface with a soft shadow over a 1px border —
         // shadows-over-borders for natural depth.
-        "rounded-2xl border bg-card/50 p-4 shadow-[0_1px_2px_-1px_oklch(0_0_0/0.06),0_4px_8px_-2px_oklch(0_0_0/0.04)]",
+        "rounded-2xl border bg-card/50 p-4 shadow-hair-lift",
         className,
       )}
     >
       <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
         {/* Read-only: the preset chooses the aggregate, so this is a
             statement of what you're looking at, not a control. */}
-        <Badge variant="outline" className="h-9 px-3 text-xs font-normal">
+        <Badge variant="outline" className="h-9">
           {/* "Primitive" is our word for it, not the reader's — they
               are looking at a measure. The URL key stays `primitive`. */}
-          <span className="text-muted-foreground">Measure:&nbsp;</span>
-          <span className="font-medium text-foreground">
+          <span className="text-xs font-normal text-muted-foreground">Measure:&nbsp;</span>
+          <span className="text-xs font-medium text-foreground">
             {PRIMITIVE_LABELS[state.primitive]}
           </span>
         </Badge>
         {dimensionLocked ? (
-          <Badge variant="outline" className="h-9 px-3 text-xs font-normal">
-            <span className="text-muted-foreground">Dimension:&nbsp;</span>
-            <span className="font-medium text-foreground">
+          <Badge variant="outline" className="h-9">
+            <span className="text-xs font-normal text-muted-foreground">Dimension:&nbsp;</span>
+            <span className="text-xs font-medium text-foreground">
               {DIMENSION_LABELS[state.dimension]}
             </span>
           </Badge>
@@ -279,11 +277,7 @@ export function Composer({
           type="button"
           variant={state.filters.error ? "default" : "outline"}
           size="sm"
-          className={cn(
-            "h-9 px-3 active:scale-[0.96]",
-            "transition-[transform,background-color,border-color] duration-150",
-          )}
-          style={{ transitionTimingFunction: "cubic-bezier(0.2, 0, 0, 1)" }}
+          className="h-9 active:scale-[0.96] feel-press"
           onClick={() =>
             onChange({
               ...state,
@@ -310,7 +304,7 @@ export function Composer({
             type="button"
             variant="ghost"
             size="sm"
-            className="h-9 gap-2 active:scale-[0.96]"
+            className="h-9 active:scale-[0.96]"
             onClick={handleCopyShareLink}
             aria-label="Copy share link"
           >
@@ -320,28 +314,26 @@ export function Composer({
             <span className="relative inline-flex size-3.5">
               <Share2
                 aria-hidden
-                className={cn(
-                  "absolute inset-0 size-3.5",
-                  "transition-[opacity,transform] duration-200",
-                )}
-                style={{
-                  opacity: copied ? 0 : 1,
-                  transitionTimingFunction: "cubic-bezier(0.2, 0, 0, 1)",
-                  transform: copied ? "scale(0.25)" : "scale(1)",
-                }}
+                className="absolute inset-0 size-3.5 fade-var shift-var ease-press transition-fade-move duration-200"
+                style={
+                  {
+                    "--fade": copied ? 0 : 1,
+                    "--shift": copied ? "scale(0.25)" : "scale(1)",
+                  } as CSSProperties
+                }
               />
               <Check
                 aria-hidden
                 className={cn(
-                  "absolute inset-0 size-3.5 text-surface-success-foreground",
-                  "transition-[opacity,transform] duration-200",
+                  "absolute inset-0 size-3.5 text-surface-success-foreground fade-var shift-var ease-press transition-fade-move duration-200",
+                  copied ? "blur-none" : "blur-sm",
                 )}
-                style={{
-                  opacity: copied ? 1 : 0,
-                  transitionTimingFunction: "cubic-bezier(0.2, 0, 0, 1)",
-                  transform: copied ? "scale(1)" : "scale(0.25)",
-                  filter: copied ? "blur(0px)" : "blur(4px)",
-                }}
+                style={
+                  {
+                    "--fade": copied ? 1 : 0,
+                    "--shift": copied ? "scale(1)" : "scale(0.25)",
+                  } as CSSProperties
+                }
               />
             </span>
             {copied ? "Copied" : "Share link"}
@@ -367,16 +359,12 @@ function UserPill({
     // that and explains why it can't be changed, rather than naming a
     // breadth the queries behind it never had.
     return canReadOrg ? (
-      <Badge variant="outline" className="text-xs font-normal text-muted-foreground">
-        User: anyone
+      <Badge variant="outline">
+        <span className="text-xs font-normal text-muted-foreground">User: anyone</span>
       </Badge>
     ) : (
-      <Badge
-        variant="outline"
-        className="text-xs font-normal text-muted-foreground"
-        title="Admins can filter by teammate."
-      >
-        User: you
+      <Badge variant="outline" title="Admins can filter by teammate.">
+        <span className="text-xs font-normal text-muted-foreground">User: you</span>
       </Badge>
     );
   }
@@ -389,13 +377,12 @@ function UserPill({
       onClick={onClear}
       className={cn(
         "inline-flex h-9 items-center gap-1.5 rounded-md border px-2.5 text-xs",
-        "active:scale-[0.96] transition-transform duration-150",
+        "active:scale-[0.96] transition-transform duration-150 ease-press",
       )}
-      style={{ transitionTimingFunction: "cubic-bezier(0.2, 0, 0, 1)" }}
       aria-label="Clear user filter"
     >
       <span className="text-muted-foreground">User:</span>
-      <span style={{ fontVariantNumeric: "tabular-nums" }}>{short}…</span>
+      <span className="feel-tabular">{short}…</span>
       <Copy aria-hidden className="size-3 opacity-50" />
     </button>
   );

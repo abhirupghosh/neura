@@ -1,5 +1,7 @@
 "use client";
 
+import { type CSSProperties } from "react";
+
 import { cn } from "@/lib/utils";
 
 /**
@@ -113,9 +115,9 @@ export function ShareBar({
                 <ul className="flex flex-wrap gap-x-3 gap-y-1" aria-label={`${name} (reference values, not a split)`}>
                   {segments.map((seg, i) => (
                     <li key={seg.key} className="inline-flex items-center gap-1.5" data-slot="share-reference-mark">
-                      <span aria-hidden className="inline-block h-3 w-0.5 rounded-full" style={{ backgroundColor: colorFor(i, seg) }} />
+                      <span aria-hidden className="inline-block h-3 w-0.5 rounded-full swatch-var" style={{ "--swatch": colorFor(i, seg) } as CSSProperties} />
                       <span className="text-muted-foreground">{seg.label}</span>
-                      <span className="text-foreground/85" style={{ fontVariantNumeric: "tabular-nums" }}>{fmt(pcts[i])}</span>
+                      <span className="feel-tabular text-foreground/85">{fmt(pcts[i])}</span>
                     </li>
                   ))}
                 </ul>
@@ -128,7 +130,7 @@ export function ShareBar({
                 {nameEl}
                 <div
                   data-slot="share-suppressed"
-                  className="flex h-5 w-full items-center rounded-md border border-dashed bg-muted/40 px-2 text-[11px] text-muted-foreground"
+                  className="flex h-5 w-full items-center rounded-md border border-dashed bg-muted/40 px-2 text-2xs text-muted-foreground"
                 >
                   {NOT_ENOUGH_DATA}
                 </div>
@@ -142,10 +144,13 @@ export function ShareBar({
               {segments.map((seg, i) => {
                 const w = pcts[i];
                 if (w === null || w <= 0) return null;
-                const style = { width: `${w}%`, backgroundColor: colorFor(i, seg) };
+                const segmentStyle = {
+                  "--size": `${w}%`,
+                  "--swatch": colorFor(i, seg),
+                } as CSSProperties;
                 const text = `${name}: ${seg.label} ${fmt(w)}`;
                 const cls = cn(
-                  "h-full border-r border-card last:border-r-0 transition-[opacity] duration-150",
+                  "h-full w-var swatch-var border-r border-card last:border-r-0 transition-fade duration-150",
                   selectedKey && selectedKey !== seg.key && "opacity-45",
                 );
                 return onSelect ? (
@@ -153,7 +158,7 @@ export function ShareBar({
                     key={seg.key}
                     type="button"
                     className={cn(cls, "cursor-pointer outline-none hover:opacity-85 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring")}
-                    style={style}
+                    style={segmentStyle}
                     aria-label={`${text}. Show examples`}
                     onClick={() => onSelect(seg.key)}
                     // The legend below is the keyboard path; one tab stop per segment.
@@ -161,7 +166,7 @@ export function ShareBar({
                     data-slot="share-segment"
                   />
                 ) : (
-                  <span key={seg.key} className={cls} style={style} title={text} data-slot="share-segment" />
+                  <span key={seg.key} className={cls} style={segmentStyle} title={text} data-slot="share-segment" />
                 );
               })}
             </div>
@@ -180,9 +185,9 @@ export function ShareBar({
             .join(" · ");
           const content = (
             <>
-              <span aria-hidden className="inline-block size-2.5 shrink-0 rounded-sm" style={{ backgroundColor: colorFor(i, seg) }} />
+              <span aria-hidden className="inline-block size-2.5 shrink-0 rounded-sm swatch-var" style={{ "--swatch": colorFor(i, seg) } as CSSProperties} />
               <span className={cn(seg.muted ? "text-muted-foreground" : "text-foreground/85")}>{seg.label}</span>
-              <span className="text-muted-foreground" style={{ fontVariantNumeric: "tabular-nums" }}>{values}</span>
+              <span className="feel-tabular text-muted-foreground">{values}</span>
             </>
           );
           const cls = "inline-flex items-center gap-1.5 rounded-md px-1.5 py-1";
@@ -193,7 +198,7 @@ export function ShareBar({
                   type="button"
                   onClick={() => onSelect(seg.key)}
                   aria-pressed={selectedKey === seg.key}
-                  className={cn(cls, "outline-none transition-[background-color] duration-150 hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring", selectedKey === seg.key && "bg-muted")}
+                  className={cn(cls, "outline-none transition-bg duration-150 hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring", selectedKey === seg.key && "bg-muted")}
                 >
                   {content}
                 </button>

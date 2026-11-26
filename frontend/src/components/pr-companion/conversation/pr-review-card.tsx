@@ -44,8 +44,8 @@ export function PrReviewCard({
   inlineCommentSummary,
   firstFindingThreadId,
 }: PrReviewCardProps) {
-  const style = STATE_STYLES[review.state] ?? STATE_STYLES.COMMENTED;
-  const StateIcon = style.icon;
+  const tone = STATE_STYLES[review.state] ?? STATE_STYLES.COMMENTED;
+  const StateIcon = tone.icon;
   const dismissed = review.state === "DISMISSED";
 
   const onJumpToFirstFinding = () => {
@@ -62,16 +62,16 @@ export function PrReviewCard({
       data-state={review.state}
       className={cn(
         "rounded-md border shadow-sm",
-        style.borderClass,
-        style.containerClass
+        tone.borderClass,
+        tone.containerClass
       )}
     >
-      <Header review={review} style={style} StateIcon={StateIcon} dismissed={dismissed} />
+      <Header review={review} tone={tone} StateIcon={StateIcon} dismissed={dismissed} />
       {review.body.trim().length > 0 ? (
         <div className="px-3 py-2 text-sm">
           <div
             className={cn(
-              "prose prose-sm dark:prose-invert max-w-none text-sm [&_h1]:text-base [&_h2]:text-sm [&_h3]:text-sm [&_pre]:rounded [&_pre]:bg-muted [&_pre]:p-2 [&_code]:text-[11px]",
+              "max-w-none text-sm [&_h1]:text-base [&_h2]:text-sm [&_h3]:text-sm [&_pre]:rounded [&_pre]:bg-muted [&_pre]:p-2 [&_code]:text-2xs",
               dismissed && "text-muted-foreground line-through decoration-muted-foreground/40"
             )}
           >
@@ -95,8 +95,7 @@ interface StateStyle {
   label: string;
   verb: string;
   icon: typeof Check;
-  /** Tailwind classes for the pill badge. */
-  pillClass: string;
+  badgeVariant: "surface-success" | "surface-error" | "surface-warning" | "secondary";
   /** Tailwind classes for the outer border. */
   borderClass: string;
   /** Tailwind classes for the outer container (background, etc.). */
@@ -108,8 +107,7 @@ const STATE_STYLES: Record<PRReviewState, StateStyle> = {
     label: "Approved",
     verb: "approved",
     icon: Check,
-    pillClass:
-      "border-surface-success-border bg-surface-success text-surface-success-foreground",
+    badgeVariant: "surface-success",
     borderClass: "border-surface-success-border",
     containerClass: "bg-card text-card-foreground",
   },
@@ -117,8 +115,7 @@ const STATE_STYLES: Record<PRReviewState, StateStyle> = {
     label: "Changes requested",
     verb: "requested changes",
     icon: X,
-    pillClass:
-      "border-surface-error-border bg-surface-error text-surface-error-foreground",
+    badgeVariant: "surface-error",
     borderClass: "border-surface-error-border",
     containerClass: "bg-card text-card-foreground",
   },
@@ -126,8 +123,7 @@ const STATE_STYLES: Record<PRReviewState, StateStyle> = {
     label: "Commented",
     verb: "commented",
     icon: MessageSquare,
-    pillClass:
-      "border-muted-foreground/30 bg-muted text-muted-foreground",
+    badgeVariant: "secondary",
     borderClass: "border-border",
     containerClass: "bg-card text-card-foreground",
   },
@@ -135,8 +131,7 @@ const STATE_STYLES: Record<PRReviewState, StateStyle> = {
     label: "Dismissed",
     verb: "dismissed review",
     icon: CircleSlash,
-    pillClass:
-      "border-muted-foreground/30 bg-muted text-muted-foreground",
+    badgeVariant: "secondary",
     borderClass: "border-muted-foreground/20",
     containerClass: "bg-muted/40 text-muted-foreground",
   },
@@ -144,8 +139,7 @@ const STATE_STYLES: Record<PRReviewState, StateStyle> = {
     label: "Pending",
     verb: "started a review",
     icon: PauseCircle,
-    pillClass:
-      "border-surface-warning-border bg-surface-warning text-surface-warning-foreground",
+    badgeVariant: "surface-warning",
     borderClass: "border-surface-warning-border",
     containerClass: "bg-card text-card-foreground",
   },
@@ -153,12 +147,12 @@ const STATE_STYLES: Record<PRReviewState, StateStyle> = {
 
 function Header({
   review,
-  style,
+  tone,
   StateIcon,
   dismissed,
 }: {
   review: PRReview;
-  style: StateStyle;
+  tone: StateStyle;
   StateIcon: typeof Check;
   dismissed: boolean;
 }) {
@@ -172,33 +166,37 @@ function Header({
     <div className="flex flex-wrap items-center gap-2 border-b px-3 py-1.5 text-xs">
       <Avatar className="size-5">
         {avatarUrl ? <AvatarImage src={avatarUrl} alt="" /> : null}
-        <AvatarFallback className="text-[9px]">
-          {login.slice(0, 2).toUpperCase()}
+        <AvatarFallback>
+          <span className="text-4xs">{login.slice(0, 2).toUpperCase()}</span>
         </AvatarFallback>
       </Avatar>
       <span className={cn("font-medium", dismissed && "line-through")}>
         {login.replace(/\[bot\]$/, "")}
       </span>
       {isBot ? (
-        <Badge
-          variant="outline"
-          className="border-muted-foreground/30 px-1 py-0 text-[9px] uppercase tracking-wide text-muted-foreground"
-        >
-          bot
+        <Badge variant="outline" size="tight">
+          <span className="text-4xs tracking-wide text-muted-foreground uppercase">
+            bot
+          </span>
         </Badge>
       ) : null}
-      <span className="text-muted-foreground">{style.verb}</span>
-      <Badge
-        variant="outline"
-        className={cn("inline-flex items-center gap-1 text-[10px]", style.pillClass)}
-      >
-        <StateIcon className="size-3" aria-hidden />
-        {style.label}
+      <span className="text-muted-foreground">{tone.verb}</span>
+      <Badge variant={tone.badgeVariant}>
+        <span
+          className={
+            tone.badgeVariant === "secondary"
+              ? "inline-flex items-center gap-1 text-3xs text-muted-foreground"
+              : "inline-flex items-center gap-1 text-3xs"
+          }
+        >
+          <StateIcon className="size-3" aria-hidden />
+          {tone.label}
+        </span>
       </Badge>
       <time
         dateTime={review.submitted_at}
         title={review.submitted_at}
-        className="text-[11px] text-muted-foreground"
+        className="text-2xs text-muted-foreground"
       >
         {formatTimeAgo(review.submitted_at)}
       </time>
@@ -220,7 +218,7 @@ function Footer({
   const { total, resolved, outdated } = inlineCommentSummary;
   const hasFindings = total > 0;
   return (
-    <div className="flex flex-wrap items-center gap-2 border-t px-3 py-1.5 text-[11px] text-muted-foreground">
+    <div className="flex flex-wrap items-center gap-2 border-t px-3 py-1.5 text-2xs text-muted-foreground">
       {hasFindings ? (
         <>
           <span>
@@ -232,11 +230,10 @@ function Footer({
             <Button
               type="button"
               variant="ghost"
-              size="xs"
+              size="tight"
               onClick={onJumpToFirstFinding}
-              className="h-6 px-1.5 text-[11px]"
             >
-              Jump to first finding
+              <span className="text-2xs">Jump to first finding</span>
             </Button>
           ) : null}
         </>

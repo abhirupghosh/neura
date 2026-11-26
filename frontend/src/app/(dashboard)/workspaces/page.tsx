@@ -35,23 +35,29 @@ export default function WorkspacesPage() {
       ) : (
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {workspaces.map((ws) => (
-            <Link key={ws.id} href={`/workspaces/${ws.id}`}>
-              <Card className="transition-colors hover:bg-accent/50 cursor-pointer h-full">
-                <CardHeader className="pb-3">
+            <Link key={ws.id} href={`/workspaces/${ws.id}`} className="group block h-full cursor-pointer">
+              <Card className="relative h-full">
+                <span
+                  aria-hidden
+                  className="pointer-events-none absolute inset-0 transition-colors group-hover:bg-accent/50"
+                />
+                <CardHeader className="relative pb-3">
                   <CardTitle className="text-base">{ws.name}</CardTitle>
                 </CardHeader>
-                <CardContent className="space-y-3">
+                <CardContent className="relative space-y-3">
                   <div className="flex items-center gap-2">
                     <div className="flex [&>*+*]:-ml-2">
                       {ws.participants.slice(0, 4).map((p) => (
-                        <Avatar
+                        <span
                           key={p}
-                          className="size-7 border-2 border-background"
+                          className="inline-flex size-7 rounded-full border-2 border-background"
                         >
-                          <AvatarFallback className="text-xs">
-                            {p.slice(0, 2).toUpperCase()}
-                          </AvatarFallback>
-                        </Avatar>
+                          <Avatar className="size-full">
+                            <AvatarFallback>
+                              <span className="text-xs">{p.slice(0, 2).toUpperCase()}</span>
+                            </AvatarFallback>
+                          </Avatar>
+                        </span>
                       ))}
                     </div>
                     {ws.participants.length > 4 && (
@@ -61,8 +67,8 @@ export default function WorkspacesPage() {
                     )}
                   </div>
                   <div className="flex items-center gap-2">
-                    <Badge variant="secondary" className="text-xs">
-                      {ws.thread_count} threads
+                    <Badge variant="secondary">
+                      <span className="text-xs">{ws.thread_count} threads</span>
                     </Badge>
                     <span className="text-xs text-muted-foreground">
                       {new Date(ws.created_at).toLocaleDateString()}

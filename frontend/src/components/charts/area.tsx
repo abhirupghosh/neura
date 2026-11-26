@@ -11,7 +11,7 @@
  * close the path, and filled with a 25% alpha of the series color.
  */
 
-import { useMemo, useState } from "react";
+import { useMemo, useState, type CSSProperties } from "react";
 
 import { ChartEmptyState } from "./chart-empty-state";
 import {
@@ -115,7 +115,7 @@ export function AreaChart({
                     dominantBaseline="middle"
                     fontSize={11}
                     fill={LABEL_FILL}
-                    style={{ fontVariantNumeric: "tabular-nums" }}
+                    className="feel-tabular"
                   >
                     {formatMetricLabel(t)}
                   </text>
@@ -132,11 +132,7 @@ export function AreaChart({
                 <g
                   key={s.key}
                   opacity={dim}
-                  style={{
-                    transitionProperty: "opacity",
-                    transitionDuration: "150ms",
-                    transitionTimingFunction: "cubic-bezier(0.2, 0, 0, 1)",
-                  }}
+                  className="transition-fade duration-150 ease-press"
                 >
                   <path d={areaPath(s)} fill={color} fillOpacity={0.18} />
                   <path
@@ -166,7 +162,7 @@ export function AreaChart({
                   textAnchor="middle"
                   fontSize={11}
                   fill={LABEL_FILL}
-                  style={{ fontVariantNumeric: "tabular-nums" }}
+                  className="feel-tabular"
                 >
                   {formatBucketLabel(label, bucket)}
                 </text>
@@ -189,25 +185,16 @@ export function AreaChart({
                 type="button"
                 onMouseEnter={() => setHovered(s.key)}
                 onMouseLeave={() => setHovered(null)}
-                className="inline-flex min-h-9 items-center gap-2 rounded-md px-1.5 py-1"
-                style={{
-                  opacity: isActive ? 1 : 0.45,
-                  transitionProperty: "opacity",
-                  transitionDuration: "150ms",
-                  transitionTimingFunction: "cubic-bezier(0.2, 0, 0, 1)",
-                  cursor: "default",
-                }}
+                className="inline-flex min-h-9 cursor-default items-center gap-2 rounded-md px-1.5 py-1 fade-var transition-fade duration-150 ease-press"
+                style={{ "--fade": isActive ? 1 : 0.45 } as CSSProperties}
               >
                 <span
                   aria-hidden
-                  className="inline-block size-2.5 rounded-[2px]"
-                  style={{ backgroundColor: color }}
+                  className="inline-block size-2.5 rounded-xs swatch-var"
+                  style={{ "--swatch": color } as CSSProperties}
                 />
                 <span className="text-foreground/80">{s.label}</span>
-                <span
-                  className="text-muted-foreground"
-                  style={{ fontVariantNumeric: "tabular-nums" }}
-                >
+                <span className="feel-tabular text-muted-foreground">
                   {hideTotals ? null : formatMetricLabel(seriesTotal(s))}
                 </span>
               </button>

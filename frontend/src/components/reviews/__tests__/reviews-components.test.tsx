@@ -526,7 +526,9 @@ describe("PR narrative", () => {
     const labels = [...container.querySelectorAll('[data-testid="review-diagram-edge-label"]')].map((e) => e.textContent);
     expect(labels).toEqual(["borrowed objects", "wire payload"]);
     const frame = q("review-diagram-frame") as HTMLElement;
-    expect(frame.style.containerType).toBe("inline-size");
+    expect(frame.classList.contains("@container")).toBe(true);
+    expect(frame.style.getPropertyValue("--diagram-w")).not.toBe("");
+    expect(frame.style.getPropertyValue("--diagram-h")).not.toBe("");
     expect(q("review-diagram-canvas")?.getAttribute("style")).toContain(
       "scale(min(1, 100cqw / var(--diagram-w)))",
     );

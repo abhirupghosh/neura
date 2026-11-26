@@ -76,7 +76,7 @@ export function Composer({
   return (
     <div
       data-testid="chat-composer"
-      className="relative rounded-[28px] border bg-card px-3 py-2 shadow-sm"
+      className="relative rounded-28px border bg-card px-3 py-2 shadow-sm"
     >
       <Textarea
         value={value}
@@ -115,11 +115,10 @@ export function Composer({
         aria-label="Message composer"
         placeholder="Message Neura"
         rows={1}
-        // `dark:bg-transparent` is required: the base Textarea sets
-        // `dark:bg-input/30`, and that dark: variant wins over the unprefixed
-        // `bg-transparent` in dark mode — leaving a filled, rounded-md inner box
-        // nested inside the composer card. Force it transparent in both themes.
-        className="max-h-[40dvh] min-h-11 resize-none overflow-y-auto border-0 bg-transparent dark:bg-transparent px-1 py-2 text-[16px] text-foreground shadow-none placeholder:text-muted-foreground focus-visible:ring-0 md:text-sm"
+        variant="unstyled"
+        // Base padding is px-2.5; -mx-1.5 keeps the text inset at px-1 inside
+        // the composer card without restyling the field.
+        className="max-h-[40dvh] min-h-11 -mx-1.5 resize-none overflow-y-auto"
       />
       {commandOptions.length > 0 && (
         <div className="absolute bottom-full left-3 z-20 mb-2 w-72 rounded-md border bg-popover p-1 text-sm shadow-lg">

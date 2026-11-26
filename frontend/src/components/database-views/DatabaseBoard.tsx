@@ -77,7 +77,7 @@ function BoardColumn({
 }) {
   return (
     <section
-      className="flex w-72 shrink-0 flex-col rounded-xl bg-muted/30 shadow-[inset_0_0_0_1px_hsl(var(--border)/0.6)]"
+      className="flex w-72 shrink-0 flex-col rounded-xl bg-muted/30 shadow-inset-border-60"
       data-testid="database-board-column"
       aria-label={`${group.label} column`}
     >
@@ -85,11 +85,11 @@ function BoardColumn({
         <span className="min-w-0 flex-1 truncate text-xs font-semibold text-foreground">
           {group.label}
         </span>
-        <span className="tabular-nums text-[11px] text-muted-foreground">{group.count}</span>
+        <span className="tabular-nums text-2xs text-muted-foreground">{group.count}</span>
       </header>
       <div className="flex flex-col gap-2 overflow-y-auto p-2">
         {group.rows.length === 0 ? (
-          <p className="px-1 py-3 text-center text-[11px] text-muted-foreground">No rows on page</p>
+          <p className="px-1 py-3 text-center text-2xs text-muted-foreground">No rows on page</p>
         ) : (
           group.rows.map((row) => (
             <BoardCard
@@ -128,15 +128,15 @@ function BoardCard({
       onClick={() => onOpenRow(row)}
       className={cn(
         "flex flex-col gap-1.5 rounded-lg bg-background p-2.5 text-left",
-        "shadow-[0_1px_2px_0_rgb(0_0_0/0.04),0_0_0_1px_hsl(var(--border)/0.7)]",
-        "outline-none transition-[transform,box-shadow] duration-150 motion-reduce:transition-none",
-        "hover:shadow-[0_2px_6px_0_rgb(0_0_0/0.08),0_0_0_1px_hsl(var(--border))]",
-        "active:scale-[0.98] focus-visible:ring-ring/50 focus-visible:ring-[3px]",
+        "shadow-card-edge",
+        "outline-none transition-lift duration-150 motion-reduce:transition-none",
+        "hover:shadow-card-lift",
+        "active:scale-[0.98] focus-visible:ring-ring/50 focus-visible:ring-3px",
       )}
     >
       <span className="truncate text-xs font-medium text-foreground">{title}</span>
       {detailFields.length > 0 && (
-        <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+        <div className="flex flex-wrap items-center gap-1.5 text-2xs text-muted-foreground">
           {detailFields.map((field) => (
             <span key={field.slug} className="inline-flex min-w-0 max-w-full items-center">
               <CellValue field={field} value={row.values[field.slug]} />

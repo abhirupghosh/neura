@@ -95,8 +95,8 @@ export function ArtifactPicker({
                 {artifact.scope} {artifact.kind}
               </span>
             </span>
-            <Badge variant="outline" className="shrink-0 text-[10px] capitalize">
-              {artifact.kind}
+            <Badge variant="outline" className="shrink-0">
+              <span className="text-3xs capitalize">{artifact.kind}</span>
             </Badge>
           </button>
         ))
@@ -112,15 +112,17 @@ export function ArtifactPicker({
           <SheetContent
             side="bottom"
             data-testid="artifact-picker-sheet"
-            className="max-h-[85dvh] rounded-t-[10px] px-2 pb-safe"
+            className="max-h-[85dvh] rounded-t-10px px-2"
           >
-            <SheetHeader className="pb-2">
-              <SheetTitle className="text-base">Artifacts</SheetTitle>
-              <SheetDescription className="sr-only">
-                Attach files or prompts to your message.
-              </SheetDescription>
-            </SheetHeader>
-            {list}
+            <div className="flex min-h-0 flex-col pb-safe">
+              <SheetHeader className="pb-2">
+                <SheetTitle className="text-base">Artifacts</SheetTitle>
+                <SheetDescription className="sr-only">
+                  Attach files or prompts to your message.
+                </SheetDescription>
+              </SheetHeader>
+              {list}
+            </div>
           </SheetContent>
         </Sheet>
       ) : (

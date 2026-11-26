@@ -292,8 +292,8 @@ export function DocumentLibrary({ projectId }: { projectId: string }) {
                       {doc.name}
                     </div>
                     <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                      <Badge variant="outline" className="capitalize">
-                        {doc.doc_type}
+                      <Badge variant="outline">
+                        <span className="capitalize">{doc.doc_type}</span>
                       </Badge>
                       <span>{formatDate(doc.created_at)}</span>
                     </div>
@@ -302,45 +302,45 @@ export function DocumentLibrary({ projectId }: { projectId: string }) {
                 <span className="text-xs text-muted-foreground">
                   {formatBytes(doc.size_bytes)}
                 </span>
-                <Badge variant="outline" className="w-fit capitalize">
-                  {doc.visibility}
+                <Badge variant="outline" className="w-fit">
+                  <span className="capitalize">{doc.visibility}</span>
                 </Badge>
                 <div className="flex justify-end gap-1">
                   <Button
                     type="button"
                     variant="ghost"
-                    size="icon"
-                    className="size-8 text-muted-foreground hover:text-foreground"
+                    size="icon-sm"
+                    className="group/doc"
                     onClick={() => handleOpen(doc)}
                     title="Open"
                   >
-                    <ExternalLink className="size-4" />
+                    <ExternalLink className="size-4 text-muted-foreground group-hover/doc:text-foreground" />
                   </Button>
                   <Button
                     type="button"
                     variant="ghost"
-                    size="icon"
-                    className="size-8 text-muted-foreground hover:text-foreground"
+                    size="icon-sm"
+                    className="group/doc"
                     onClick={() => handleCopyLink(doc)}
                     title="Copy link"
                   >
-                    <Link2 className="size-4" />
+                    <Link2 className="size-4 text-muted-foreground group-hover/doc:text-foreground" />
                   </Button>
                   <Button
                     type="button"
                     variant="ghost"
-                    size="icon"
-                    className="size-8 text-muted-foreground hover:text-foreground"
+                    size="icon-sm"
+                    className="group/doc"
                     onClick={() => openRename(doc)}
                     title="Rename"
                   >
-                    <Pencil className="size-4" />
+                    <Pencil className="size-4 text-muted-foreground group-hover/doc:text-foreground" />
                   </Button>
                   <Button
                     type="button"
                     variant="ghost"
-                    size="icon"
-                    className="size-8 text-muted-foreground hover:text-foreground"
+                    size="icon-sm"
+                    className="group/doc"
                     disabled={busyId === doc.id}
                     onClick={() => handleToggleVisibility(doc)}
                     title={
@@ -350,22 +350,22 @@ export function DocumentLibrary({ projectId }: { projectId: string }) {
                     }
                   >
                     {busyId === doc.id ? (
-                      <Loader2 className="size-4 animate-spin" />
+                      <Loader2 className="size-4 animate-spin text-muted-foreground group-hover/doc:text-foreground" />
                     ) : doc.visibility === "public" ? (
-                      <Lock className="size-4" />
+                      <Lock className="size-4 text-muted-foreground group-hover/doc:text-foreground" />
                     ) : (
-                      <Unlock className="size-4" />
+                      <Unlock className="size-4 text-muted-foreground group-hover/doc:text-foreground" />
                     )}
                   </Button>
                   <Button
                     type="button"
                     variant="ghost"
-                    size="icon"
-                    className="size-8 text-muted-foreground hover:text-foreground"
+                    size="icon-sm"
+                    className="group/doc"
                     onClick={() => setPendingDelete(doc)}
                     title="Delete"
                   >
-                    <Trash2 className="size-4" />
+                    <Trash2 className="size-4 text-muted-foreground group-hover/doc:text-foreground" />
                   </Button>
                 </div>
               </div>

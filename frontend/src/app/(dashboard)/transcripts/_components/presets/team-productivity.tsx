@@ -227,10 +227,7 @@ export function TeamProductivityPreset({ state }: PresetProps) {
             Active sessions per {state.bucket}
             {isTeamWide ? null : <ScopeChip />}
           </h3>
-          <span
-            className="text-xs text-muted-foreground"
-            style={{ fontVariantNumeric: "tabular-nums" }}
-          >
+          <span className="feel-tabular text-xs text-muted-foreground">
             {sessionsData?.total_buckets ?? 0} buckets
           </span>
         </header>
@@ -244,10 +241,7 @@ export function TeamProductivityPreset({ state }: PresetProps) {
               ? "Peak concurrent sessions per user-day"
               : "Your peak concurrent sessions per day"}
           </h3>
-          <p
-            className="mt-1 text-xs text-muted-foreground [text-wrap:pretty]"
-            style={{ fontVariantNumeric: "tabular-nums" }}
-          >
+          <p className="feel-tabular mt-1 text-xs text-muted-foreground [text-wrap:pretty]">
             {/* "Top 0 parallel days" is not a description of an empty
                 result, it is a broken sentence. At zero the count
                 drops and the `ChartEmptyState` below carries the
@@ -286,28 +280,16 @@ export function TeamProductivityPreset({ state }: PresetProps) {
                 key={`${row.user_id}-${row.day}`}
                 className="grid grid-cols-[1fr_auto_auto_auto] items-baseline gap-4 px-3 py-2 text-sm"
               >
-                <span
-                  className="truncate font-medium text-foreground/90"
-                  style={{ fontVariantNumeric: "tabular-nums" }}
-                >
+                <span className="feel-tabular truncate font-medium text-foreground/90">
                   {userLabel(row.user_id, ownUserId)}
                 </span>
-                <span
-                  className="text-muted-foreground"
-                  style={{ fontVariantNumeric: "tabular-nums" }}
-                >
+                <span className="feel-tabular text-muted-foreground">
                   {row.day}
                 </span>
-                <span
-                  className="text-foreground"
-                  style={{ fontVariantNumeric: "tabular-nums" }}
-                >
+                <span className="feel-tabular text-foreground">
                   peak {row.peak_concurrent_sessions}
                 </span>
-                <span
-                  className="text-muted-foreground"
-                  style={{ fontVariantNumeric: "tabular-nums" }}
-                >
+                <span className="feel-tabular text-muted-foreground">
                   {formatMetricLabel(row.total_overlap_minutes)} min
                 </span>
               </li>

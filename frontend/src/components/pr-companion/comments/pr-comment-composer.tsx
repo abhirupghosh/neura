@@ -110,12 +110,9 @@ export function PRCommentComposer({
         aria-label={placeholder}
         aria-busy={submitting || undefined}
         data-testid={`${dataTestId}-textarea`}
-        className={cn(
-          "resize-y text-sm",
-          compact ? "min-h-[60px]" : "min-h-[80px]",
-        )}
+        className={compact ? "min-h-[60px] resize-y" : "min-h-[80px] resize-y"}
       />
-      <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+      <div className="flex items-center justify-between gap-2 text-2xs text-muted-foreground">
         <span aria-hidden>
           Markdown supported{" "}
           <span className="opacity-70">· {keyHint()} to submit</span>

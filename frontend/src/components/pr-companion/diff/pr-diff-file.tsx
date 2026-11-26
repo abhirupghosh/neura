@@ -7,7 +7,6 @@ import { ChevronDown, ChevronRight, ExternalLink, FileWarning } from "lucide-rea
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { cn } from "@/lib/utils";
 import {
   extractPatchLeftLineNumbers,
   extractPatchRightLineNumbers,
@@ -140,14 +139,17 @@ interface PrDiffFileProps {
   ref?: Ref<HTMLElement>;
 }
 
-const STATUS_CLASS: Record<PRFileStatus, string> = {
-  added: "border-surface-success-border text-surface-success-foreground",
-  removed: "border-surface-error-border text-surface-error-foreground",
-  renamed: "border-surface-info-border text-surface-info-foreground",
-  copied: "border-surface-info-border text-surface-info-foreground",
-  modified: "",
-  changed: "",
-  unchanged: "",
+const STATUS_VARIANT: Record<
+  PRFileStatus,
+  "surface-success" | "surface-error" | "surface-info" | "outline"
+> = {
+  added: "surface-success",
+  removed: "surface-error",
+  renamed: "surface-info",
+  copied: "surface-info",
+  modified: "outline",
+  changed: "outline",
+  unchanged: "outline",
 };
 
 const STATUS_LABEL: Record<PRFileStatus, string> = {
@@ -330,11 +332,11 @@ function PrDiffFileImpl({
           <Button
             type="button"
             variant="ghost"
-            size="xs"
+            size="icon-xs"
             onClick={() => setOpen((prev) => !prev)}
             aria-expanded={effectiveOpen}
             aria-controls={`${fileId}-body`}
-            className="-ml-1.5 size-7 p-0"
+            className="-ml-1.5"
           >
             {effectiveOpen ? (
               <ChevronDown className="size-4" aria-hidden />
@@ -358,13 +360,10 @@ function PrDiffFileImpl({
           ) : null}
         </div>
         <div className="flex shrink-0 items-center gap-2">
-          <Badge
-            variant="outline"
-            className={cn("text-[10px]", STATUS_CLASS[file.status])}
-          >
-            {STATUS_LABEL[file.status] || file.status}
+          <Badge variant={STATUS_VARIANT[file.status]}>
+            <span className="text-3xs">{STATUS_LABEL[file.status] || file.status}</span>
           </Badge>
-          <span className="text-[11px] tabular-nums text-muted-foreground">
+          <span className="text-2xs tabular-nums text-muted-foreground">
             <span className="text-surface-success-foreground">+{file.additions}</span>{" "}
             <span className="text-surface-error-foreground">-{file.deletions}</span>
           </span>
@@ -377,7 +376,7 @@ function PrDiffFileImpl({
             </Button>
           ) : null}
           {onReviewedChange ? (
-            <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] hover:bg-muted">
+            <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-2 py-0.5 text-2xs hover:bg-muted">
               <input
                 type="checkbox"
                 checked={reviewed}

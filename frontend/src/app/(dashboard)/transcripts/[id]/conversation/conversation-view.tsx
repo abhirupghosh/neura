@@ -625,12 +625,11 @@ export function ConversationView({
           <span>{sessionError.message}</span>
           <Button
             variant="outline"
-            size="sm"
-            className="h-7 px-2 text-xs"
+            size="xs"
             onClick={() => void retrySession()}
             data-testid="transcripts-session-error-retry"
           >
-            Retry
+            <span className="text-xs">Retry</span>
           </Button>
         </div>
       ) : null}
@@ -643,8 +642,8 @@ export function ConversationView({
           <span>Showing events around #{windowAnchor}</span>
           <Button
             variant="outline"
-            size="sm"
-            className="h-6 px-2 text-[11px]"
+            size="xs"
+            className="h-6"
             onClick={() => {
               // The target is what put us in this window; dropping it with the
               // window keeps the two from disagreeing about where we are.
@@ -654,7 +653,7 @@ export function ConversationView({
             }}
             data-testid="transcripts-window-anchor-reset"
           >
-            Back to start
+            <span className="text-2xs">Back to start</span>
           </Button>
         </div>
       ) : null}
@@ -677,7 +676,7 @@ export function ConversationView({
                 data-testid={`transcripts-reading-lens-${option.id}`}
                 onClick={() => setLens(option.id)}
                 className={cn(
-                  "h-10 rounded px-2.5 text-sm font-medium whitespace-nowrap tabular-nums transition-[color,background-color] duration-150 ease-out md:h-full",
+                  "h-10 rounded px-2.5 text-sm font-medium whitespace-nowrap tabular-nums transition-ink-bg duration-150 ease-out md:h-full",
                   active
                     ? "bg-foreground text-background"
                     : "text-muted-foreground hover:bg-accent hover:text-foreground",
@@ -693,7 +692,7 @@ export function ConversationView({
           type="button"
           variant={showPlumbing ? "secondary" : "outline"}
           size="sm"
-          className="h-11 px-3 text-xs md:h-8"
+          className="h-11 md:h-8"
           onClick={() => setShowPlumbing((value) => !value)}
           data-testid="transcripts-show-plumbing"
         >
@@ -703,9 +702,11 @@ export function ConversationView({
             shown the plumbing can no longer tell whether they are looking at
             seven hidden rows or seventy.
           */}
-          {`${showPlumbing ? "Hide" : "Show"} plumbing${
-            model.counts.plumbing ? ` (${model.counts.plumbing})` : ""
-          }`}
+          <span className="text-xs">
+            {`${showPlumbing ? "Hide" : "Show"} plumbing${
+              model.counts.plumbing ? ` (${model.counts.plumbing})` : ""
+            }`}
+          </span>
         </Button>
       </div>
 
@@ -869,7 +870,7 @@ function RewindRow({
       ) : (
         <ul className="space-y-0.5" data-testid="conversation-rewind-body">
           {block.events.map((event) => (
-            <li key={event.id} className="truncate text-[11px] text-muted-foreground">
+            <li key={event.id} className="truncate text-2xs text-muted-foreground">
               #{event.seq} {event.type.replace(/_/g, " ")}
             </li>
           ))}

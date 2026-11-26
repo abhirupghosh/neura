@@ -27,8 +27,6 @@ import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import { ArrowLeft, Boxes, ChevronRight, CornerLeftUp, GitBranch, Users } from "lucide-react";
 
-import { ToolMark, toolMarkLabel } from "@/components/tool-mark";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { formatRelative } from "@/lib/format-relative";
 import { cn } from "@/lib/utils";
@@ -43,7 +41,7 @@ import {
   CHILDREN_OPEN_PARAM,
   childSessionsHref,
   sessionHref,
-  toolBadgeClass,
+  ToolBadge,
 } from "../../_components/session-chrome";
 import { ORPHAN_LABEL, ORPHAN_TITLE } from "../../_components/session-row";
 // Same module cycle `conversation-view.tsx` already relies on: both bindings
@@ -235,7 +233,7 @@ function ChildSessions({
   if (nodes.length <= INLINE_CHILD_MAX) {
     return (
       <nav
-        className="flex min-w-0 items-center gap-1 text-[11px]"
+        className="flex min-w-0 items-center gap-1 text-2xs"
         aria-label="Child sessions"
         data-testid="conversation-header-children"
       >
@@ -264,7 +262,7 @@ function ChildSessions({
         aria-label={`${nodes.length} subagent runs`}
         data-testid="conversation-header-subagents"
         onClick={() => setOpen((previous) => !previous)}
-        className="inline-flex shrink-0 items-center gap-1 rounded text-[11px] text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="inline-flex shrink-0 items-center gap-1 rounded text-2xs text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         <ChevronRight
           aria-hidden
@@ -291,7 +289,7 @@ function ChildSessions({
             shadow left the prose underneath showing through the list of
             places to go.
           */
-          className="absolute left-1 top-full z-20 mt-1 max-h-40 w-64 overflow-auto rounded-md border bg-background p-1 text-[11px] shadow-lg ring-1 ring-border"
+          className="absolute left-1 top-full z-20 mt-1 max-h-40 w-64 overflow-auto rounded-md border bg-background p-1 text-2xs shadow-lg ring-1 ring-border"
         >
           {nodes.slice(0, MAX_LISTED_CHILDREN).map((node) => {
             const state = childState(node);
@@ -315,7 +313,7 @@ function ChildSessions({
                   )}
                 />
                 <span className="min-w-0 flex-1 truncate">{childLabel(node)}</span>
-                <span className="shrink-0 font-mono text-[10px] text-muted-foreground/70">
+                <span className="shrink-0 font-mono text-3xs text-muted-foreground/70">
                   {state.duration ?? state.status}
                 </span>
               </Link>
@@ -449,7 +447,7 @@ export function SessionHeader({
               </Link>
             ) : orphanReason ? (
               <span
-                className="shrink-0 text-[10px] text-muted-foreground/80"
+                className="shrink-0 text-3xs text-muted-foreground/80"
                 title={ORPHAN_TITLE[orphanReason]}
                 data-testid="conversation-header-orphan"
               >
@@ -482,7 +480,7 @@ export function SessionHeader({
                 */}
                 {repoInferred ? (
                   <span
-                    className="hidden text-[10px] text-muted-foreground/70 sm:inline"
+                    className="hidden text-3xs text-muted-foreground/70 sm:inline"
                     data-testid="conversation-header-repo-inferred"
                   >
                     inferred
@@ -509,14 +507,7 @@ export function SessionHeader({
               </span>
             ) : null}
             {current?.tool ? (
-              <Badge
-                variant="outline"
-                aria-label={toolMarkLabel(current.tool)}
-                className={cn("h-5 px-1", toolBadgeClass(current.tool))}
-                data-testid="conversation-header-tool"
-              >
-                <ToolMark tool={current.tool} />
-              </Badge>
+              <ToolBadge tool={current.tool} testId="conversation-header-tool" />
             ) : null}
             {/* Hidden below `sm` with started / duration: same budget. */}
             {ownerName ? (
@@ -578,7 +569,7 @@ export function SessionHeader({
             nativeButton={false}
             variant="ghost"
             size="sm"
-            className="h-11 gap-1.5 px-2 text-xs sm:h-7"
+            className="h-11 sm:h-7"
           >
             <Link
               href={`${baseHref}/graph`}
@@ -586,7 +577,7 @@ export function SessionHeader({
               data-testid="open-session-graph"
             >
               <Boxes aria-hidden className="size-3.5" />
-              <span>Graph</span>
+              <span className="text-xs">Graph</span>
             </Link>
           </Button>
         </div>
@@ -640,7 +631,7 @@ function ViewToggle({
       {options.map((option) => {
         const active = option.value === view;
         const className = cn(
-          "rounded px-2 py-0.5 text-[11px] transition-colors",
+          "rounded px-2 py-0.5 text-2xs transition-colors",
           active ? "bg-muted font-medium text-foreground" : "hover:text-foreground",
         );
         return onViewChange ? (

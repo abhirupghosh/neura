@@ -120,6 +120,9 @@
   --radius-3xl: calc(var(--radius) * 2.2);
   --radius-4xl: calc(var(--radius) * 2.6);
 
+  /* Press easing used by feel-press and composer pickers. */
+  --ease-press: cubic-bezier(0.2, 0, 0, 1);
+
   /* Surfaces & canvas. These bridge the theme-aware raw tokens (neura-tokens.css
      :root/.dark) so the utilities flip per theme — a literal here would pin the
      surface to its light value even under `.dark` (F-057). Light: canvas grey /
@@ -332,6 +335,17 @@
   --text-overline--line-height: var(--fx-ui-overline-lh);
   --text-overline--letter-spacing: var(--fx-ui-overline-ls);
   --text-overline--font-weight: var(--fx-ui-overline-w);
+
+  /* Size-only steps for dense UI. No line-height, tracking, or weight,
+     so they do not restyle a line the way text-overline does. */
+  --text-2xs: 11px;
+  --text-3xs: 10px;
+  --text-4xs: 9px;
+  --text-5xs: 8px;
+  --text-12: 12px;
+  --text-13: 13px;
+  --text-15: 15px;
+  --text-16: 16px;
 
 
   --text-link: 16px;
@@ -643,6 +657,139 @@ body {
     text-wrap: balance;
   }
 }
+
+@utility ring-3px {
+  --tw-ring-shadow: var(--tw-ring-inset,) 0 0 0 calc(3px + var(--tw-ring-offset-width, 0px)) var(--tw-ring-color, currentcolor);
+  box-shadow: var(--tw-inset-shadow, 0 0 transparent), var(--tw-inset-ring-shadow, 0 0 transparent), var(--tw-ring-offset-shadow, 0 0 transparent), var(--tw-ring-shadow), var(--tw-shadow, 0 0 transparent);
+}
+@utility ring-2px {
+  --tw-ring-shadow: var(--tw-ring-inset,) 0 0 0 calc(2px + var(--tw-ring-offset-width, 0px)) var(--tw-ring-color, currentcolor);
+  box-shadow: var(--tw-inset-shadow, 0 0 transparent), var(--tw-inset-ring-shadow, 0 0 transparent), var(--tw-ring-offset-shadow, 0 0 transparent), var(--tw-ring-shadow), var(--tw-shadow, 0 0 transparent);
+}
+@utility rounded-3px { border-radius: 3px; }
+@utility rounded-5px { border-radius: 5px; }
+@utility rounded-28px { border-radius: 28px; }
+@utility rounded-t-10px {
+  border-top-left-radius: 10px;
+  border-top-right-radius: 10px;
+}
+@utility leading-18px { line-height: 18px; }
+@utility opacity-14 { opacity: 0.14; }
+@utility pt-safe-bar { padding-top: max(2.5rem, env(safe-area-inset-top)); }
+@utility pb-safe-min { padding-bottom: max(env(safe-area-inset-bottom), 0.75rem); }
+@utility no-scrollbar {
+  scrollbar-width: none;
+  &::-webkit-scrollbar { display: none; }
+}
+@utility toaster { width: auto; }
+@utility diff-line { --diff-line: 1; }
+@utility diff-add { --diff-add: 1; }
+@utility diff-del { --diff-del: 1; }
+@utility shadow-hair { box-shadow: 0 1px 2px -1px oklch(0 0 0 / 0.06); }
+@utility shadow-hair-lift { box-shadow: 0 1px 2px -1px oklch(0 0 0 / 0.06), 0 4px 8px -2px oklch(0 0 0 / 0.04); }
+@utility shadow-border-line { box-shadow: 0 1px 0 0 hsl(var(--border)); }
+@utility shadow-inset-border { box-shadow: inset 0 0 0 1px hsl(var(--border)); }
+@utility shadow-inset-border-60 { box-shadow: inset 0 0 0 1px hsl(var(--border) / 0.6); }
+@utility shadow-card-edge { box-shadow: 0 1px 2px 0 rgb(0 0 0 / 0.04), 0 0 0 1px hsl(var(--border) / 0.7); }
+@utility shadow-card-lift { box-shadow: 0 2px 6px 0 rgb(0 0 0 / 0.08), 0 0 0 1px hsl(var(--border)); }
+@utility shadow-inset-accent { box-shadow: inset 2px 0 0 var(--foreground); }
+@utility transition-press {
+  transition-property: transform, background-color, border-color;
+  transition-duration: 150ms;
+  transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
+}
+@utility transition-fade-move {
+  transition-property: opacity, transform;
+  transition-duration: 150ms;
+  transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
+}
+@utility transition-color-move {
+  transition-property: transform, background-color, color;
+  transition-duration: 150ms;
+  transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
+}
+@utility transition-width {
+  transition-property: width;
+  transition-duration: 150ms;
+  transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
+}
+@utility transition-bg {
+  transition-property: background-color;
+  transition-duration: 150ms;
+  transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
+}
+@utility transition-ink {
+  transition-property: color, transform;
+  transition-duration: 150ms;
+  transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
+}
+@utility transition-ink-bg {
+  transition-property: color, background-color;
+  transition-duration: 150ms;
+  transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
+}
+@utility transition-ink-fade {
+  transition-property: opacity, color, transform;
+  transition-duration: 150ms;
+  transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
+}
+@utility transition-fade {
+  transition-property: opacity;
+  transition-duration: 150ms;
+  transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
+}
+@utility transition-lift {
+  transition-property: transform, box-shadow;
+  transition-duration: 150ms;
+  transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
+}
+@utility transition-ink-lift {
+  transition-property: color, background-color, box-shadow;
+  transition-duration: 150ms;
+  transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
+}
+@utility transition-chip {
+  transition: background-color 150ms ease-out, color 150ms ease-out, transform 120ms cubic-bezier(0.2, 0, 0, 1);
+}
+@utility transition-ink-out { transition: color 150ms ease-out; }
+@utility transition-bg-out { transition: background-color 150ms ease-out; }
+@utility transition-field {
+  transition-property: background-color, border-color, opacity;
+  transition-duration: 150ms;
+  transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
+}
+@utility duration-120 { transition-duration: 120ms; }
+@utility transition-ink-press {
+  transition: color 150ms ease-out, border-color 150ms ease-out, transform 120ms cubic-bezier(0.2, 0, 0, 1);
+}
+@utility transition-bg-press {
+  transition: background-color 150ms ease-out, transform 120ms cubic-bezier(0.2, 0, 0, 1);
+}
+@utility transition-prop-ink { transition-property: color, transform; }
+@utility duration-150-120 { transition-duration: 150ms, 120ms; }
+@utility ease-out-press { transition-timing-function: ease-out, cubic-bezier(0.2, 0, 0, 1); }
+@utility w-var { width: var(--size); }
+@utility h-var { height: var(--size); }
+@utility top-var { top: var(--offset); }
+@utility left-var { left: var(--offset); }
+@utility shift-var { transform: var(--shift); }
+@utility fade-var { opacity: var(--fade); }
+@utility swatch-var { background-color: var(--swatch); }
+@utility swatch-dash {
+  background-color: var(--swatch);
+  background-image: repeating-linear-gradient(90deg, var(--swatch) 0 4px, transparent 4px 8px);
+}
+@utility bg-paper-dots {
+  background-image: radial-gradient(circle, rgba(44, 44, 44, 0.14) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+@utility label-tint {
+  background-color: var(--label-fill);
+  color: var(--label);
+}
+@utility delay-var { animation-delay: var(--delay); }
+@utility pad-var { padding-left: var(--pad); }
+@utility tool-other { --tool-class: other; }
 
 @layer utilities {
   .pb-safe {

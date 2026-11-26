@@ -1535,7 +1535,8 @@ describe("ConversationView", () => {
       expect(rail?.textContent).not.toContain("from the parent");
       expect(ticks[0]?.getAttribute("aria-label")).toBe("Jump to turn: Prompt number 1");
       expect(ticks[0]?.getAttribute("data-current")).toBe("true");
-      expect(ticks.map((node) => (node as HTMLElement).style.top)).toEqual([
+      expect(ticks.every((node) => (node as HTMLElement).className.includes("top-var"))).toBe(true);
+      expect(ticks.map((node) => (node as HTMLElement).style.getPropertyValue("--offset"))).toEqual([
         "0%",
         "25%",
         "50%",

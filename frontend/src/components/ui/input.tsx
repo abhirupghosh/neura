@@ -24,6 +24,8 @@ const inputVariants = cva(
         default: "h-9 text-body md:text-body-sm",
         sm: "h-8 text-body-sm",
         xs: "h-7 text-body-sm",
+        /* Search row beside an icon. The base px-3 would pad the text twice. */
+        flush: "h-10 px-0 text-body md:text-body-sm",
       },
     },
     defaultVariants: {

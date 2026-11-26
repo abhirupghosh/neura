@@ -9,7 +9,7 @@
  * Degraded states never block the page: "Summary in progress" while the
  * narrate job runs, "Summary unavailable" when it failed or never ran.
  */
-import { useId, useMemo } from "react";
+import { useId, useMemo, type ComponentProps, type CSSProperties, type ReactNode } from "react";
 import { FileCode2, Sparkles } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -35,7 +35,7 @@ export function RiskBadge({ level, className }: { level: NarrativeRiskLevel | st
   return (
     <span
       className={cn(
-        "inline-flex h-5 shrink-0 items-center rounded border px-1.5 text-[11px] leading-none font-medium",
+        "inline-flex h-5 shrink-0 items-center rounded border px-1.5 text-2xs leading-none font-medium",
         TONE_CLASS[isRiskLevel(level) ? RISK_TONE[level] : "muted"],
         className
       )}
@@ -168,7 +168,7 @@ export function FileList({
           <li
             key={path}
             className={cn(
-              "inline-flex max-w-full items-center gap-1 truncate rounded bg-muted px-1.5 py-0.5 font-mono text-[11px]",
+              "inline-flex max-w-full items-center gap-1 truncate rounded bg-muted px-1.5 py-0.5 font-mono text-2xs",
               test ? "text-muted-foreground opacity-70" : "text-foreground"
             )}
             data-test-file={test ? "true" : undefined}
@@ -243,6 +243,36 @@ const KIND_LABEL: Record<string, string> = {
   group: "group",
 };
 
+// Width and height share --size; left and top share --offset. Nest so each axis has its own variable.
+function DiagramBox({
+  x,
+  y,
+  w,
+  h,
+  className,
+  children,
+  ...rest
+}: {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  className?: string;
+  children: ReactNode;
+} & Omit<ComponentProps<"div">, "style" | "className" | "children">) {
+  return (
+    <div className="absolute top-0 left-var" style={{ "--offset": `${x}px` } as CSSProperties}>
+      <div className="absolute left-0 top-var" style={{ "--offset": `${y}px` } as CSSProperties}>
+        <div className="w-var" style={{ "--size": `${w}px` } as CSSProperties}>
+          <div className={cn("relative h-var", className)} style={{ "--size": `${h}px` } as CSSProperties} {...rest}>
+            {children}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function DiagramPanel({ diagram }: { diagram: NarrativeDiagram }) {
   const layout = useMemo(() => layoutDiagram(diagram), [diagram]);
   const markerId = `review-diagram-arrow-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
@@ -250,38 +280,44 @@ export function DiagramPanel({ diagram }: { diagram: NarrativeDiagram }) {
     <figure className="m-0 min-w-0" data-testid="review-narrative-diagram">
       <figcaption className="text-sm font-medium">Diagram</figcaption>
       <div
-        className="relative mt-2 w-full min-w-0 overflow-hidden rounded-lg border bg-background"
+        className="relative mt-2 w-full min-w-0 overflow-hidden rounded-lg border bg-background @container"
         data-testid="review-diagram-frame"
         style={{
-          containerType: "inline-size",
-          ["--diagram-w" as string]: `${layout.width}px`,
-          ["--diagram-h" as string]: `${layout.height}px`,
-        }}
+          "--diagram-w": `${layout.width}px`,
+          "--diagram-h": `${layout.height}px`,
+        } as CSSProperties}
       >
-        <div style={{ height: "calc(var(--diagram-h) * min(1, 100cqw / var(--diagram-w)))" }} />
         <div
-          className="absolute top-0 left-0 origin-top-left"
+          className="h-var"
+          style={{ "--size": "calc(var(--diagram-h) * min(1, 100cqw / var(--diagram-w)))" } as CSSProperties}
+        />
+        <div
+          className="absolute top-0 left-0 origin-top-left w-var shift-var"
           data-testid="review-diagram-canvas"
           style={{
-            width: layout.width,
-            height: layout.height,
-            transform: "scale(min(1, 100cqw / var(--diagram-w)))",
-          }}
+            "--size": `${layout.width}px`,
+            "--shift": "scale(min(1, 100cqw / var(--diagram-w)))",
+          } as CSSProperties}
         >
+          <div className="h-var" style={{ "--size": `${layout.height}px` } as CSSProperties}>
           {layout.groups.map((g) => (
-            <div
+            <DiagramBox
               key={g.node.id}
-              className={cn(
-                "absolute rounded-lg border border-dashed bg-muted/30",
-                g.node.focus ? "border-primary/60" : "border-border"
-              )}
-              style={{ left: g.x, top: g.y, width: g.w, height: g.h }}
+              x={g.x}
+              y={g.y}
+              w={g.w}
+              h={g.h}
+              className={
+                g.node.focus
+                  ? "rounded-lg border border-dashed border-primary/60 bg-muted/30"
+                  : "rounded-lg border border-dashed border-border bg-muted/30"
+              }
               data-testid={`review-diagram-group-${g.node.id}`}
             >
-              <span className="absolute top-1.5 left-2.5 max-w-[calc(100%-1.25rem)] truncate text-[11px] font-medium text-muted-foreground">
+              <span className="absolute top-1.5 left-2.5 max-w-[calc(100%-1.25rem)] truncate text-2xs font-medium text-muted-foreground">
                 {g.node.label}
               </span>
-            </div>
+            </DiagramBox>
           ))}
           <svg
             className="pointer-events-none absolute inset-0 text-muted-foreground"
@@ -307,26 +343,30 @@ export function DiagramPanel({ diagram }: { diagram: NarrativeDiagram }) {
             ))}
           </svg>
           {layout.nodes.map((n) => (
-            <div
+            <DiagramBox
               key={n.node.id}
-              className={cn(
-                "absolute flex flex-col overflow-hidden rounded-md border bg-background px-2.5 py-1.5 shadow-xs",
-                n.node.focus ? "border-primary bg-primary/5 ring-1 ring-primary/40" : "border-border"
-              )}
-              style={{ left: n.x, top: n.y, width: n.w, height: n.h }}
+              x={n.x}
+              y={n.y}
+              w={n.w}
+              h={n.h}
+              className={
+                n.node.focus
+                  ? "flex flex-col overflow-hidden rounded-md border border-primary bg-primary/5 px-2.5 py-1.5 shadow-xs ring-1 ring-primary/40"
+                  : "flex flex-col overflow-hidden rounded-md border border-border bg-background px-2.5 py-1.5 shadow-xs"
+              }
               data-testid={`review-diagram-node-${n.node.id}`}
               data-focus={n.node.focus ? "true" : undefined}
             >
               <span className="line-clamp-2 text-xs leading-tight font-medium" title={n.node.label}>
                 {n.node.label}
               </span>
-              <span className="text-[10px] text-muted-foreground">{Object.hasOwn(KIND_LABEL, n.node.kind) ? KIND_LABEL[n.node.kind] : n.node.kind}</span>
+              <span className="text-3xs text-muted-foreground">{Object.hasOwn(KIND_LABEL, n.node.kind) ? KIND_LABEL[n.node.kind] : n.node.kind}</span>
               {n.node.chips?.length ? (
                 <ul className="mt-1 space-y-0.5">
                   {n.node.chips.map((chip, i) => (
                     <li
                       key={i}
-                      className="h-[18px] truncate rounded bg-muted px-1.5 text-[10px] leading-[18px] text-muted-foreground"
+                      className="h-[18px] truncate rounded bg-muted px-1.5 text-3xs leading-18px text-muted-foreground"
                       title={chip}
                     >
                       {chip}
@@ -334,21 +374,23 @@ export function DiagramPanel({ diagram }: { diagram: NarrativeDiagram }) {
                   ))}
                 </ul>
               ) : null}
-            </div>
+            </DiagramBox>
           ))}
           {layout.edges.map((e, i) =>
             e.edge.label ? (
-              <span
-                key={i}
-                className="absolute max-w-[112px] -translate-x-1/2 -translate-y-1/2 truncate rounded bg-background px-1 text-[10px] text-muted-foreground"
-                style={{ left: e.labelX, top: e.labelY }}
-                title={e.edge.label}
-                data-testid="review-diagram-edge-label"
-              >
-                {e.edge.label}
+              <span key={i} className="absolute top-0 left-var" style={{ "--offset": `${e.labelX}px` } as CSSProperties}>
+                <span
+                  className="absolute left-0 top-var max-w-[112px] -translate-x-1/2 -translate-y-1/2 truncate rounded bg-background px-1 text-3xs text-muted-foreground"
+                  style={{ "--offset": `${e.labelY}px` } as CSSProperties}
+                  title={e.edge.label}
+                  data-testid="review-diagram-edge-label"
+                >
+                  {e.edge.label}
+                </span>
               </span>
             ) : null
           )}
+          </div>
         </div>
       </div>
       <ul className="sr-only">

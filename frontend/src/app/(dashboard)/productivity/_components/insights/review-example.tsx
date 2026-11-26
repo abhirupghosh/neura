@@ -38,7 +38,7 @@ export function ReviewExample({ item }: Props) {
           <ArrowUpRight aria-hidden className="size-3 shrink-0" />
         </a>
         <div className="flex flex-wrap items-center gap-1.5">
-          {item.ts ? <span className="text-[11px] text-muted-foreground">{when(item.ts)}</span> : null}
+          {item.ts ? <span className="text-2xs text-muted-foreground">{when(item.ts)}</span> : null}
           <Chip tone={item.cause === "not_linked" || item.cause === "noise" ? "muted" : "info"}>{humanLabel(CAUSE_LABELS, item.cause)}</Chip>
           {item.unattributed ? (
             <Chip tone="muted" title="Why no session was linked">
@@ -50,7 +50,7 @@ export function ReviewExample({ item }: Props) {
       </div>
       <div className="grid min-w-0 grid-cols-1 gap-2 md:grid-cols-2">
         <figure className="min-w-0">
-          <figcaption className="mb-1 text-[11px] font-medium text-muted-foreground">
+          <figcaption className="mb-1 text-2xs font-medium text-muted-foreground">
             Reviewer{item.reviewer_kind ? ` (${item.reviewer_kind})` : ""}
             {item.path ? <span className="font-mono font-normal"> · {item.path}</span> : null}
           </figcaption>
@@ -59,7 +59,7 @@ export function ReviewExample({ item }: Props) {
           </blockquote>
         </figure>
         <figure className="min-w-0">
-          <figcaption className="mb-1 text-[11px] font-medium text-muted-foreground">
+          <figcaption className="mb-1 text-2xs font-medium text-muted-foreground">
             Your prompt
             {item.originating_prompt_at ? <span className="font-normal"> · {when(item.originating_prompt_at)}</span> : null}
             {item.missing && item.missing !== "none" ? (
@@ -72,7 +72,7 @@ export function ReviewExample({ item }: Props) {
                 {prompt}
               </p>
               {item.originating_prompt_truncated ? (
-                <p className="mt-1 text-[11px] text-muted-foreground">Truncated: the transcript has the full prompt.</p>
+                <p className="mt-1 text-2xs text-muted-foreground">Truncated: the transcript has the full prompt.</p>
               ) : null}
             </>
           ) : (

@@ -20,7 +20,7 @@ export function SeverityChip({ severity, className }: { severity: string; classN
   return (
     <span
       className={cn(
-        "inline-flex h-4 shrink-0 items-center rounded border px-1 font-mono text-[10px] leading-none font-medium",
+        "inline-flex h-4 shrink-0 items-center rounded border px-1 font-mono text-3xs leading-none font-medium",
         severityChipClass(severity),
         className
       )}
@@ -45,7 +45,7 @@ export function Keycap({ children, className }: { children: React.ReactNode; cla
   return (
     <kbd
       className={cn(
-        "inline-flex h-5 min-w-5 items-center justify-center rounded border border-border bg-muted px-1 font-mono text-[10px] leading-none text-foreground",
+        "inline-flex h-5 min-w-5 items-center justify-center rounded border border-border bg-muted px-1 font-mono text-3xs leading-none text-foreground",
         className
       )}
     >
@@ -63,8 +63,8 @@ const VERDICT_ICON: Record<VerdictKind, { Icon: typeof XCircle; className: strin
 };
 
 export function VerdictIcon({ kind, className }: { kind: VerdictKind; className?: string }) {
-  const { Icon, className: tone } = VERDICT_ICON[kind];
-  return <Icon className={cn("size-4 shrink-0", tone, className)} aria-hidden />;
+  const { Icon: Glyph, className: tone } = VERDICT_ICON[kind];
+  return <Glyph className={cn("size-4 shrink-0", tone, className)} aria-hidden />;
 }
 
 export function verdictTextClass(kind: VerdictKind): string {

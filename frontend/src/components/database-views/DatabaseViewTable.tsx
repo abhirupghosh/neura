@@ -41,7 +41,6 @@ import {
   TableBody,
   TableCell,
   TableHead,
-  TableHeader,
   TableRow,
 } from "@/components/ui/table";
 import { cn } from "@/lib/utils";
@@ -435,8 +434,8 @@ export function DatabaseViewTable({
             {isEdited && (
               <EditedIndicator onSave={onSaveEdits} onReset={onResetEdits} />
             )}
-            <Badge variant="outline" className="hidden shrink-0 text-[11px] sm:inline-flex">
-              {formatRowCount(total ?? rows.length)}
+            <Badge variant="outline" className="hidden shrink-0 sm:inline-flex">
+              <span className="text-2xs">{formatRowCount(total ?? rows.length)}</span>
             </Badge>
           </div>
 
@@ -685,12 +684,19 @@ function DatabaseGrid({
         {/* Explicit colgroup so stored widths drive layout without per-cell style. */}
         <colgroup>
           {visibleFields.map((field) => (
-            <col key={field.slug} style={{ width: widthFor(field.slug) }} />
+            <col
+              key={field.slug}
+              className="w-var"
+              style={{ "--size": `${widthFor(field.slug)}px` } as React.CSSProperties}
+            />
           ))}
-          <col style={{ width: 44 }} />
+          <col className="w-var" style={{ "--size": "44px" } as React.CSSProperties} />
         </colgroup>
-        <TableHeader className="sticky top-0 z-10 bg-background shadow-[0_1px_0_0_hsl(var(--border))]">
-          <TableRow className="hover:bg-transparent">
+        <thead
+          data-slot="table-header"
+          className="sticky top-0 z-10 bg-background shadow-border-line [&_tr]:border-b"
+        >
+          <tr>
             {visibleFields.map((field) => (
               <ColumnHeaderCell
                 key={field.slug}
@@ -700,8 +706,8 @@ function DatabaseGrid({
               />
             ))}
             <TableHead className="w-11" aria-label="Details" />
-          </TableRow>
-        </TableHeader>
+          </tr>
+        </thead>
         <TableBody>
           {isLoading ? (
             <SkeletonRows columns={visibleFields.length + 1} />
@@ -709,9 +715,9 @@ function DatabaseGrid({
             <TableRow>
               <TableCell
                 colSpan={visibleFields.length + 1}
-                className="h-32 text-center text-sm text-muted-foreground"
+                className="h-32 text-center text-sm"
               >
-                No rows
+                <span className="text-muted-foreground">No rows</span>
               </TableCell>
             </TableRow>
           ) : (
@@ -735,18 +741,19 @@ function DatabaseGrid({
                   </TableCell>
                 ))}
                 <TableCell className="w-11 px-2">
-                  <Button
-                    size="icon-sm"
-                    variant="ghost"
-                    aria-label="Open row detail"
-                    className="size-8 opacity-100 md:opacity-0 md:group-hover/row:opacity-100 md:group-focus-within/row:opacity-100"
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      onOpenRow(row);
-                    }}
-                  >
-                    <PanelRightOpen className="size-4" />
-                  </Button>
+                  <span className="inline-flex opacity-100 md:opacity-0 md:group-hover/row:opacity-100 md:group-focus-within/row:opacity-100">
+                    <Button
+                      size="icon-sm"
+                      variant="ghost"
+                      aria-label="Open row detail"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        onOpenRow(row);
+                      }}
+                    >
+                      <PanelRightOpen className="size-4" />
+                    </Button>
+                  </span>
                 </TableCell>
               </TableRow>
             ))
@@ -804,14 +811,14 @@ function ColumnHeaderCell({
 
   return (
     <TableHead
-      className="group/col relative h-9 truncate px-3 text-[11px] font-medium uppercase text-muted-foreground"
+      className="group/col relative h-9 truncate px-3 text-2xs font-medium uppercase"
       title={field.label}
     >
       <span className="inline-flex min-w-0 items-center gap-1">
         <span className="truncate">{field.label}</span>
         {field.edit_policy === "annotation" && (
-          <Badge variant="outline" className="px-1 py-0 text-[10px]">
-            A
+          <Badge variant="outline" size="tight">
+            <span className="text-3xs">A</span>
           </Badge>
         )}
       </span>
@@ -821,7 +828,7 @@ function ColumnHeaderCell({
         data-testid="database-column-resize"
         className={cn(
           "absolute inset-y-0 right-0 z-10 flex w-2 cursor-col-resize touch-none items-center justify-center",
-          "outline-none focus-visible:ring-ring/50 focus-visible:ring-[3px]",
+          "outline-none focus-visible:ring-ring/50 focus-visible:ring-3px",
         )}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
@@ -882,9 +889,9 @@ function ViewTabs({
           <div
             key={view.id}
             className={cn(
-              "inline-flex h-8 min-w-0 shrink-0 items-center gap-1 rounded-md pl-2.5 text-sm font-medium transition-[color,background-color,box-shadow]",
+              "inline-flex h-8 min-w-0 shrink-0 items-center gap-1 rounded-md pl-2.5 text-sm font-medium transition-ink-lift",
               active
-                ? "bg-muted text-foreground shadow-[inset_0_0_0_1px_hsl(var(--border))]"
+                ? "bg-muted text-foreground shadow-inset-border"
                 : "text-muted-foreground hover:bg-muted/70 hover:text-foreground",
               active && isReal && hasManagement ? "pr-1" : "pr-2.5",
             )}
@@ -893,13 +900,13 @@ function ViewTabs({
               type="button"
               role="tab"
               aria-selected={active}
-              className="inline-flex min-w-0 items-center gap-1.5 outline-none focus-visible:ring-ring/50 focus-visible:ring-[3px] rounded-sm"
+              className="inline-flex min-w-0 items-center gap-1.5 outline-none focus-visible:ring-ring/50 focus-visible:ring-3px rounded-sm"
               onClick={() => onViewChange?.(view.id)}
             >
               <span className="max-w-[160px] truncate">{view.name}</span>
               {view.scope === "project" && (
-                <Badge variant="outline" className="hidden px-1 py-0 text-[10px] sm:inline-flex">
-                  Shared
+                <Badge variant="outline" size="tight" className="hidden sm:inline-flex">
+                  <span className="text-3xs">Shared</span>
                 </Badge>
               )}
             </button>
@@ -936,7 +943,7 @@ function EditedIndicator({
 }) {
   return (
     <span
-      className="inline-flex shrink-0 items-center gap-1 rounded-md border border-surface-warning-border bg-surface-warning pl-2 pr-1 text-[11px] font-medium text-surface-warning-foreground"
+      className="inline-flex shrink-0 items-center gap-1 rounded-md border border-surface-warning-border bg-surface-warning pl-2 pr-1 text-2xs font-medium text-surface-warning-foreground"
       data-testid="database-view-edited"
     >
       <span className="size-1.5 rounded-full bg-surface-warning-foreground" aria-hidden />
@@ -947,11 +954,17 @@ function EditedIndicator({
           size="xs"
           aria-label="Save view edits"
           data-testid="database-view-save-edits"
-          className="h-5 px-1.5 text-[11px] text-surface-warning-foreground hover:bg-surface-warning-foreground/10"
+          className="group/save relative h-5"
           onClick={onSave}
         >
-          <Save className="size-3" />
-          Save
+          <span
+            aria-hidden
+            className="absolute inset-0 rounded-md bg-surface-warning-foreground/10 opacity-0 group-hover/save:opacity-100"
+          />
+          <span className="relative -mx-1.5 inline-flex items-center gap-1 text-2xs text-surface-warning-foreground">
+            <Save className="size-3" />
+            Save
+          </span>
         </Button>
       )}
       {onReset && (
@@ -960,10 +973,14 @@ function EditedIndicator({
           size="icon-xs"
           aria-label="Discard view edits"
           data-testid="database-view-reset-edits"
-          className="size-5 text-surface-warning-foreground hover:bg-surface-warning-foreground/10"
+          className="group/reset relative size-5"
           onClick={onReset}
         >
-          <RotateCcw className="size-3" />
+          <span
+            aria-hidden
+            className="absolute inset-0 rounded-md bg-surface-warning-foreground/10 opacity-0 group-hover/reset:opacity-100"
+          />
+          <RotateCcw className="relative size-3 text-surface-warning-foreground" />
         </Button>
       )}
     </span>
@@ -993,13 +1010,14 @@ function ToolbarPopoverButton({
           size="sm"
           aria-pressed={active}
           aria-label={label}
-          className="h-8 gap-1 px-2.5 text-xs"
         >
-          {icon}
-          <span className="hidden md:inline">{label}</span>
-          {count ? (
-            <span className="ml-0.5 tabular-nums text-muted-foreground">{count}</span>
-          ) : null}
+          <span className="-mx-1.5 inline-flex items-center gap-1 text-xs">
+            {icon}
+            <span className="hidden md:inline">{label}</span>
+            {count ? (
+              <span className="ml-0.5 feel-tabular text-muted-foreground">{count}</span>
+            ) : null}
+          </span>
         </Button>
       </PopoverTrigger>
       <PopoverContent
@@ -1023,16 +1041,16 @@ function SaveViewMenu({
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
-        <Button variant="outline" size="sm" aria-label="Save view" className="h-8 text-xs">
+        <Button variant="outline" size="sm" aria-label="Save view">
           <Save className="size-4" />
-          <span className="hidden sm:inline">Save</span>
+          <span className="hidden text-xs sm:inline">Save</span>
         </Button>
       </PopoverTrigger>
       <PopoverContent align="end" className="w-52 p-1">
         <div className="px-2 py-1.5 text-xs font-medium text-muted-foreground">Save as</div>
         <button
           type="button"
-          className="flex min-h-9 w-full items-center rounded-md px-2 text-left text-sm outline-none hover:bg-muted focus-visible:ring-ring/50 focus-visible:ring-[3px]"
+          className="flex min-h-9 w-full items-center rounded-md px-2 text-left text-sm outline-none hover:bg-muted focus-visible:ring-ring/50 focus-visible:ring-3px"
           data-testid="database-create-personal-view"
           onClick={() => {
             onCreateView?.("personal");
@@ -1043,7 +1061,7 @@ function SaveViewMenu({
         </button>
         <button
           type="button"
-          className="flex min-h-9 w-full items-center rounded-md px-2 text-left text-sm outline-none hover:bg-muted focus-visible:ring-ring/50 focus-visible:ring-[3px] disabled:pointer-events-none disabled:opacity-50"
+          className="flex min-h-9 w-full items-center rounded-md px-2 text-left text-sm outline-none hover:bg-muted focus-visible:ring-ring/50 focus-visible:ring-3px disabled:pointer-events-none disabled:opacity-50"
           data-testid="database-create-project-view"
           disabled={!projectViewsAllowed}
           onClick={() => {
@@ -1140,7 +1158,7 @@ function RuleChip({
       )}
       <button
         type="button"
-        className="h-full max-w-[280px] truncate px-2 outline-none focus-visible:ring-ring/50 focus-visible:ring-[3px]"
+        className="h-full max-w-[280px] truncate px-2 outline-none focus-visible:ring-ring/50 focus-visible:ring-3px"
         onClick={onClick}
         disabled={!onClick}
       >
@@ -1149,7 +1167,7 @@ function RuleChip({
       {onRemove && (
         <button
           type="button"
-          className="flex h-full w-6 items-center justify-center border-l text-muted-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-ring/50 focus-visible:ring-[3px]"
+          className="flex h-full w-6 items-center justify-center border-l text-muted-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-ring/50 focus-visible:ring-3px"
           aria-label={`Remove ${label}`}
           onClick={onRemove}
         >
@@ -1213,7 +1231,7 @@ function FieldPanel({
 
       {visibleFields.length > 0 && (
         <div className="mt-2">
-          <p className="px-1 pb-1 text-[11px] font-medium uppercase text-muted-foreground">
+          <p className="px-1 pb-1 text-2xs font-medium uppercase text-muted-foreground">
             Shown · drag to reorder
           </p>
           <div className="max-h-44 overflow-auto rounded-md border p-1">
@@ -1226,10 +1244,11 @@ function FieldPanel({
         </div>
       )}
 
-      <div className="relative mt-3">
+      <label className="relative mt-3 flex h-9 w-full min-w-0 cursor-text items-center border border-border-default bg-bg-field-area pl-5 transition-colors has-[:focus-visible]:ring-1 has-[:focus-visible]:ring-button-border-focus">
         <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
         <Input
-          className="h-9 pl-8 text-sm"
+          variant="unstyled"
+          className="h-full min-w-0 flex-1"
           aria-label="Find property"
           value={query}
           placeholder="Find property"
@@ -1237,12 +1256,12 @@ function FieldPanel({
           autoComplete="off"
           onChange={(event) => setQuery(event.target.value)}
         />
-      </div>
+      </label>
 
       <div className="mt-2 max-h-72 overflow-auto rounded-md border">
         {fieldGroups.map(([resource, groupFields]) => (
           <div key={resource}>
-            <div className="sticky top-0 z-10 border-b bg-muted px-2 py-1 text-[11px] font-medium uppercase text-muted-foreground">
+            <div className="sticky top-0 z-10 border-b bg-muted px-2 py-1 text-2xs font-medium uppercase text-muted-foreground">
               {formatResourceFamilyLabel(resource)}
             </div>
             {groupFields.map((field) => (
@@ -1257,12 +1276,12 @@ function FieldPanel({
                   onChange={() => onToggleField(field.slug)}
                 />
                 <span className="min-w-0 flex-1 truncate">{field.label}</span>
-                <span className="shrink-0 text-[11px] text-muted-foreground">
+                <span className="shrink-0 text-2xs text-muted-foreground">
                   {formatValueType(field.value_type)}
                 </span>
                 {field.edit_policy === "annotation" && (
-                  <Badge variant="outline" className="px-1 py-0 text-[10px]">
-                    A
+                  <Badge variant="outline" size="tight">
+                    <span className="text-3xs">A</span>
                   </Badge>
                 )}
               </label>
@@ -1276,7 +1295,7 @@ function FieldPanel({
           <div className="grid gap-2 md:grid-cols-[minmax(160px,1fr)_120px_140px_120px_auto]">
             <div className="min-w-0">
               <Input
-                className="h-8 text-sm"
+                size="sm"
                 aria-label="Annotation field label"
                 value={draft.label}
                 placeholder="New annotation"
@@ -1401,10 +1420,11 @@ function SortPanel({
         ))}
       </div>
       <div className="mt-3 border-t pt-2">
-        <div className="relative">
+        <label className="relative flex h-9 w-full min-w-0 cursor-text items-center border border-border-default bg-bg-field-area pl-5 transition-colors has-[:focus-visible]:ring-1 has-[:focus-visible]:ring-button-border-focus">
           <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
           <Input
-            className="h-9 pl-8 text-sm"
+            variant="unstyled"
+            className="h-full min-w-0 flex-1"
             aria-label="Find sort property"
             value={query}
             placeholder="Sort by property"
@@ -1412,14 +1432,14 @@ function SortPanel({
             autoComplete="off"
             onChange={(event) => setQuery(event.target.value)}
           />
-        </div>
+        </label>
         <div className="mt-2 grid max-h-48 gap-1 overflow-auto sm:grid-cols-2">
           {matchingFields.map((field) => (
             <button
               type="button"
               key={field.slug}
               aria-label={`Add sort ${field.label}`}
-              className="flex min-h-10 items-center justify-between gap-3 rounded-md px-2 text-left text-sm outline-none hover:bg-muted focus-visible:ring-ring/50 focus-visible:ring-[3px]"
+              className="flex min-h-10 items-center justify-between gap-3 rounded-md px-2 text-left text-sm outline-none hover:bg-muted focus-visible:ring-ring/50 focus-visible:ring-3px"
               onClick={() => onAdd(field.slug)}
             >
               <span className="truncate">{field.label}</span>
@@ -1480,7 +1500,7 @@ function DisplayPanel({
     <div className="p-2">
       <PanelHeader title="Display" />
 
-      <p className="mt-2 text-[11px] font-medium uppercase text-muted-foreground">Layout</p>
+      <p className="mt-2 text-2xs font-medium uppercase text-muted-foreground">Layout</p>
       <div className="mt-1 grid grid-cols-2 gap-2">
         <SegmentToggle
           label="Table"
@@ -1496,7 +1516,7 @@ function DisplayPanel({
         />
       </div>
 
-      <p className="mt-3 text-[11px] font-medium uppercase text-muted-foreground">Density</p>
+      <p className="mt-3 text-2xs font-medium uppercase text-muted-foreground">Density</p>
       <div className="mt-1 grid grid-cols-2 gap-2">
         <SegmentToggle
           label="Compact"
@@ -1545,7 +1565,7 @@ function SegmentToggle({
       aria-pressed={active}
       className={cn(
         "flex h-10 items-center justify-center gap-1.5 rounded-md border text-sm font-medium outline-none",
-        "transition-colors focus-visible:ring-ring/50 focus-visible:ring-[3px]",
+        "transition-colors focus-visible:ring-ring/50 focus-visible:ring-3px",
         active ? "bg-muted" : "hover:bg-muted/70",
       )}
       onClick={onClick}
@@ -1603,10 +1623,10 @@ function LayoutSwitcherButton({
       aria-label={label}
       aria-pressed={active}
       className={cn(
-        "flex size-7 items-center justify-center rounded-[5px] outline-none",
-        "transition-colors focus-visible:ring-ring/50 focus-visible:ring-[3px]",
+        "flex size-7 items-center justify-center rounded-5px outline-none",
+        "transition-colors focus-visible:ring-ring/50 focus-visible:ring-3px",
         active
-          ? "bg-muted text-foreground shadow-[inset_0_0_0_1px_hsl(var(--border))]"
+          ? "bg-muted text-foreground shadow-inset-border"
           : "text-muted-foreground hover:text-foreground",
       )}
       onClick={onClick}
@@ -1652,8 +1672,8 @@ function PanelHeader({
       <div className="flex min-w-0 items-center gap-2">
         <span className="truncate text-sm font-medium">{title}</span>
         {typeof count === "number" && (
-          <Badge variant="outline" className="px-1.5 py-0 text-[10px] tabular-nums">
-            {count}
+          <Badge variant="outline" className="feel-tabular">
+            <span className="-mx-0.5 text-3xs">{count}</span>
           </Badge>
         )}
       </div>
@@ -1675,11 +1695,11 @@ function DirectionButton({
       variant="outline"
       size="sm"
       aria-label="Sort direction"
-      className="h-8 justify-start text-sm"
+      className="justify-start"
       onClick={() => onChange(direction === "asc" ? "desc" : "asc")}
     >
       <Icon className="size-4" />
-      {direction === "asc" ? "Asc" : "Desc"}
+      <span className="text-sm">{direction === "asc" ? "Asc" : "Desc"}</span>
     </Button>
   );
 }
@@ -1838,7 +1858,8 @@ function AnnotationValueEditor({
 
   return (
     <Input
-      className="h-8 min-w-0 text-sm"
+      size="sm"
+      className="min-w-0"
       type={inputTypeForField(field)}
       aria-label={`Edit ${field.label}`}
       defaultValue={formatEditableValue(value)}

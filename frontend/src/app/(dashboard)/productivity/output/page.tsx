@@ -50,13 +50,18 @@ const SERIES = [
   { key: "issues_opened", label: "Issues opened" },
 ];
 
-const STATE_TONE: Record<PrState, string> = {
-  open: "border-surface-info-border bg-surface-info text-surface-info-foreground",
-  merged: "border-surface-success-border bg-surface-success text-surface-success-foreground",
-  closed: "border-border bg-muted text-muted-foreground",
-};
-
 type StateFilter = "" | PrState;
+
+function StateBadge({ state }: { state: PrState }) {
+  if (state === "open") return <Badge variant="surface-info">{state}</Badge>;
+  if (state === "merged") return <Badge variant="surface-success">{state}</Badge>;
+  return (
+    <Badge variant="outline" className="relative">
+      <span aria-hidden className="absolute inset-0 bg-muted" />
+      <span className="relative text-muted-foreground">{state}</span>
+    </Badge>
+  );
+}
 
 function Output({ ctx }: { ctx: ProductivityContext }) {
   const { filters, window: win, ready, labelFor, canViewOthers } = ctx;
@@ -101,9 +106,7 @@ function Output({ ctx }: { ctx: ProductivityContext }) {
       key: "state",
       header: "State",
       cell: (r) => (
-        <Badge variant="outline" className={STATE_TONE[r.state] ?? STATE_TONE.closed}>
-          {r.state}
-        </Badge>
+        <StateBadge state={r.state} />
       ),
     },
     { key: "opened", header: "Opened", className: "whitespace-nowrap", cell: (r) => formatTimestamp(r.created_at) },

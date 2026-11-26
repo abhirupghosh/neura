@@ -54,7 +54,11 @@ export function InquiryDetailPanel({
         side="right"
         className="flex w-full flex-col gap-0 p-0 sm:max-w-md md:max-w-lg"
       >
-        <SheetHeader className="border-b border-border p-5">
+        <SheetHeader className="relative p-5">
+          <div
+            aria-hidden
+            className="pointer-events-none absolute inset-0 border-b border-border"
+          />
           <SheetTitle className="font-heading text-xl">
             {inquiry?.name ?? "Inquiry"}
           </SheetTitle>
@@ -97,8 +101,8 @@ function SummarySection({ inquiry }: { inquiry: WebsiteInquiry }) {
   return (
     <section className="space-y-3">
       <div className="flex flex-wrap items-center gap-2">
-        <Badge variant="secondary" className="font-normal">
-          {inquiry.form_type}
+        <Badge variant="secondary">
+          <span className="font-normal">{inquiry.form_type}</span>
         </Badge>
         <StatusBadge tone={processingStatusTone(inquiry.processing_status)}>
           {processingStatusLabel(inquiry.processing_status)}
@@ -190,8 +194,10 @@ function ContextSection({
           <p className="text-xs text-muted-foreground">Attribution</p>
           <div className="flex flex-wrap gap-1">
             {utm.map(([key, value]) => (
-              <Badge key={key} variant="outline" className="font-normal">
-                {key}: {value}
+              <Badge key={key} variant="outline">
+                <span className="font-normal">
+                  {key}: {value}
+                </span>
               </Badge>
             ))}
           </div>
