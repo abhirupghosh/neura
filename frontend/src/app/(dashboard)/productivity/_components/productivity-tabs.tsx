@@ -51,7 +51,7 @@ export function ProductivityTabs({ query }: Props) {
               {tab.label}
               <span
                 aria-hidden
-                className="fade-var absolute -bottom-px left-3 right-3 h-0.5 rounded-full bg-foreground transition-opacity duration-200"
+                className="fade-var absolute -bottom-px left-3 right-3 h-0.5 rounded-full bg-primary transition-opacity duration-200"
                 style={{ "--fade": active ? 1 : 0 } as CSSProperties}
               />
             </Link>

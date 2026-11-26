@@ -91,7 +91,7 @@ export function Segmented<T extends string>({
               className={cn(
                 "h-full rounded px-2.5 text-sm font-medium whitespace-nowrap",
                 active
-                  ? "bg-foreground text-background"
+                  ? "bg-primary text-primary-foreground"
                   : "text-muted-foreground hover:bg-accent hover:text-foreground",
               )}
             >

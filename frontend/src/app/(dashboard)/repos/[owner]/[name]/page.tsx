@@ -174,7 +174,7 @@ function RepoHubPageInner() {
               {item.label}
               <span
                 aria-hidden
-                className="fade-var absolute -bottom-px left-3 right-3 h-0.5 rounded-full bg-foreground"
+                className="fade-var absolute -bottom-px left-3 right-3 h-0.5 rounded-full bg-primary"
                 style={{ "--fade": active ? 1 : 0 } as CSSProperties}
               />
             </button>

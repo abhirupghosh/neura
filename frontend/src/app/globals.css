@@ -4,7 +4,7 @@
 @import "tw-animate-css";
 
 /*
- * Platform greyscale tokens, vendored from the Neura product app.
+ * Theme 1 tokens, vendored in neura-tokens.css.
  * Optional generated design-system tokens stay as a stub.
  */
 @import "./neura-tokens.css";
@@ -15,49 +15,6 @@
  * variant at the `.dark` class so utilities and token overrides flip together.
  */
 @custom-variant dark (&:where(.dark, .dark *));
-
-/* ─── Ronzino (display / brand face) ────────────────────────────────────────
-   Self-hosted from the open-source Collletttivo release (SIL OFL 1.1).
-   Files + license: public/fonts/ronzino/ (OFL.txt). Display-only — body/UI
-   stays on Geist via next/font CSS variables. */
-@font-face {
-  font-family: "Ronzino";
-  src: url("/fonts/ronzino/Ronzino-Regular.woff2") format("woff2");
-  font-weight: 400;
-  font-style: normal;
-  font-display: swap;
-}
-@font-face {
-  font-family: "Ronzino";
-  src: url("/fonts/ronzino/Ronzino-Medium.woff2") format("woff2");
-  font-weight: 500;
-  font-style: normal;
-  font-display: swap;
-}
-@font-face {
-  font-family: "Ronzino";
-  src: url("/fonts/ronzino/Ronzino-Bold.woff2") format("woff2");
-  font-weight: 700;
-  font-style: normal;
-  font-display: swap;
-}
-
-/* IBM Plex Mono (SIL OFL 1.1). Files + license: public/fonts/ibm-plex-mono/.
-   Replaces Geist Mono for code, logs, IDs, and labels. */
-@font-face {
-  font-family: "IBM Plex Mono";
-  src: url("/fonts/ibm-plex-mono/IBMPlexMono-400.woff2") format("woff2");
-  font-weight: 400;
-  font-style: normal;
-  font-display: swap;
-}
-@font-face {
-  font-family: "IBM Plex Mono";
-  src: url("/fonts/ibm-plex-mono/IBMPlexMono-500.woff2") format("woff2");
-  font-weight: 500;
-  font-style: normal;
-  font-display: swap;
-}
 
 /* Neura src-layout: paths relative to src/app/globals.css */
 @source "../**/*.{ts,tsx}";
@@ -79,8 +36,9 @@
   --color-foreground: var(--foreground);
   --font-sans: var(--fx-font-body);
   --font-mono: var(--fx-font-mono);
-  /* Headings render in the display face (Ronzino 400), matching the h1-h6 base
-     layer — so component titles that use `font-heading` get Ronzino, not Geist. */
+  --font-serif: var(--fx-font-display);
+  /* Headings render in Source Serif 4 at weight 400. `font-heading` and h1–h6
+     pick that up. Body stays Inter. */
   --font-heading: var(--font-display);
   --font-display: var(--fx-font-display);
   --color-sidebar-ring: var(--sidebar-ring);
@@ -150,14 +108,11 @@
   --color-text-tertiary: var(--muted-foreground);
   --color-text-disabled: var(--color-text-tertiary);
   --color-text-inverse: var(--background);
-  /* Links share the ONE ratified red with danger. Point the bridge at
-     --text-danger, NOT --text-link: --text-link is ALSO a font-size token
-     (16px) declared later in neura-tokens.css :root/.dark, and last-wins
-     makes `var(--text-link)` resolve to `16px` — so `.text-text-link` would
-     emit the invalid `color: 16px` (dropped) and links lose their red in both
-     themes. --text-danger is the identical red (#c41e1e light / #ff7a7a dark)
-     with no font-size twin. See docs/gotchas.md 2026-07-09. */
-  --color-text-link: var(--text-danger);
+  /* Links use the orange primary. Do not point this at --text-link: that name
+     is also a 16px font-size token later in neura-tokens.css, and last-wins
+     would make the color `16px`. --primary has no size twin. Danger text stays
+     on --text-danger. */
+  --color-text-link: var(--primary);
   --color-text-danger: var(--text-danger);
 
   /* Borders */
@@ -167,19 +122,12 @@
   --color-border-focus: var(--border-focus);
 
   /* Brand */
-  --color-brand-primary: var(--foreground);
-  --color-brand-primary-hover: oklch(0.18 0 0);
-  --color-brand-primary-pressed: oklch(0.26 0 0);
+  --color-brand-primary: var(--primary);
+  --color-brand-primary-hover: color-mix(in oklch, var(--primary) 88%, black);
+  --color-brand-primary-pressed: color-mix(in oklch, var(--primary) 76%, black);
 
-  /* Agent accent — the ONE restrained brand-intelligence hue for the chat
-     surface. This monochrome design system ships no chromatic brand accent
-     (brand-primary === foreground grey; --text-link is a danger-adjacent red),
-     so the chat redesign introduces a single low-chroma indigo used SPARINGLY:
-     the assistant identity mark, tool-entity hover/focus affordances, and the
-     streaming caret. Raw light/dark values live in the :root/.dark block below
-     (theme-aware); these entries only bridge them into Tailwind utilities
-     (bg-agent-accent, text-agent-accent, border-agent-accent, …). Kept
-     deliberately calm — depth + hierarchy carry the design, not saturation. */
+  /* Agent accent follows the orange primary, a step darker so a small mark
+     still reads on a white card. Raw values live in the :root/.dark block. */
   --color-agent-accent: var(--agent-accent);
   --color-agent-accent-hover: var(--agent-accent-hover);
   --color-agent-accent-contrast: var(--agent-accent-contrast);
@@ -240,10 +188,8 @@
   --color-brand-accent-foreground: var(--brand-accent-foreground, var(--background));
   --color-interactive: var(--interactive, var(--foreground));
 
-  /* Component-specific tokens. CTA bg + label bridge the theme-aware raw
-     tokens in neura-tokens.css. Light fill is ink #2c2c2c with a near-white
-     label; dark mode inverts to a light fill (#e5e5e5) and dark label
-     (#171717). */
+  /* Component-specific tokens. The filled action is the orange primary in
+     both themes. */
   --color-button-cta-bg: var(--button-cta-bg);
   --color-button-cta-bg-hover: var(--button-cta-bg-hover);
   --color-button-cta-bg-active: var(--button-cta-bg-active);
@@ -428,51 +374,41 @@
 }
 
 /*
- * Agent-accent raw tokens — the single hand-authored, theme-aware accent the
- * chat/intelligence surface uses (see the --color-agent-accent bridge in
- * @theme above). Defined here rather than in the generated neura-tokens.css
- * (which carries a "do not edit by hand" header). Low-chroma indigo: reads as
- * "intelligence" while staying calm in both themes.
+ * Agent accent for the chat mark. A step darker than the orange primary so a
+ * small mark still reads on a white card. Raw values live here. The Tailwind
+ * bridge is --color-agent-accent in @theme above.
  */
 :root {
-  --agent-accent: oklch(0.54 0.13 268);
-  --agent-accent-hover: oklch(0.47 0.14 268);
+  --agent-accent: oklch(0.58 0.17 32);
+  --agent-accent-hover: oklch(0.50 0.17 32);
   --agent-accent-contrast: oklch(0.99 0 0);
-  --agent-accent-subtle: oklch(0.965 0.017 268);
-  --agent-accent-border: oklch(0.9 0.035 268);
+  --agent-accent-subtle: oklch(0.96 0.02 40);
+  --agent-accent-border: oklch(0.88 0.05 40);
 }
 
 .dark {
-  --agent-accent: oklch(0.72 0.12 268);
-  --agent-accent-hover: oklch(0.79 0.12 268);
-  --agent-accent-contrast: oklch(0.17 0.03 268);
-  --agent-accent-subtle: oklch(0.28 0.045 268);
-  --agent-accent-border: oklch(0.42 0.06 268);
+  --agent-accent: oklch(0.75 0.15 32);
+  --agent-accent-hover: oklch(0.82 0.13 32);
+  --agent-accent-contrast: oklch(0.2 0.03 32);
+  --agent-accent-subtle: oklch(0.30 0.04 32);
+  --agent-accent-border: oklch(0.45 0.08 32);
 }
 
 /*
- * Categorical "person" series (productivity dashboard). The generated
- * --chart-1..5 are a greyscale ramp — fine for one series, unreadable for
- * three people on one chart. These six hues (warm, teal, sage, slate, kraft,
- * plum) each clear 3:1 against the card surface in its theme. Literal values,
- * not var(--primary): the live theme maps that to grey.
+ * People on one chart use the theme's chart ramp, plus a sixth hue so six
+ * people do not collide. chart-1..5 already flip with the theme.
  */
 :root {
-  --chart-person-1: oklch(0.62 0.12 40);
-  --chart-person-2: oklch(0.52 0.06 190);
-  --chart-person-3: oklch(0.56 0.09 135);
-  --chart-person-4: oklch(0.5 0.08 255);
-  --chart-person-5: oklch(0.55 0.08 75);
-  --chart-person-6: oklch(0.52 0.1 330);
+  --chart-person-1: var(--chart-1);
+  --chart-person-2: var(--chart-2);
+  --chart-person-3: var(--chart-3);
+  --chart-person-4: var(--chart-4);
+  --chart-person-5: var(--chart-5);
+  --chart-person-6: oklch(0.55 0.11 330);
 }
 
 .dark {
-  --chart-person-1: oklch(0.72 0.12 40);
-  --chart-person-2: oklch(0.72 0.07 190);
-  --chart-person-3: oklch(0.74 0.1 135);
-  --chart-person-4: oklch(0.72 0.08 255);
-  --chart-person-5: oklch(0.76 0.09 75);
-  --chart-person-6: oklch(0.72 0.1 330);
+  --chart-person-6: oklch(0.75 0.1 330);
 }
 
 /*
@@ -523,10 +459,9 @@ body {
 }
 
 @layer base {
-  /* Display / brand face. Every heading (h1–h6) renders Ronzino
-     (--font-display) by default — no per-component class needed. Body and UI
-     text stay on Geist (font-sans). In @layer base so an explicit font-*
-     utility can still override a specific heading. */
+  /* Display face. Every heading (h1–h6) renders Source Serif 4
+     (--font-display) at weight 400. Body stays Inter. In @layer base so an
+     explicit font-* utility can still override a specific heading. */
   h1,
   h2,
   h3,

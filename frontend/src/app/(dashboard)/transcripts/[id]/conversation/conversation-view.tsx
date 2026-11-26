@@ -678,7 +678,7 @@ export function ConversationView({
                 className={cn(
                   "h-10 rounded px-2.5 text-sm font-medium whitespace-nowrap tabular-nums transition-ink-bg duration-150 ease-out md:h-full",
                   active
-                    ? "bg-foreground text-background"
+                    ? "bg-primary text-primary-foreground"
                     : "text-muted-foreground hover:bg-accent hover:text-foreground",
                 )}
               >

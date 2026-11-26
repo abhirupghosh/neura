@@ -654,7 +654,7 @@ export function ArtifactLibrary({
             <span
               aria-hidden
               className={cn(
-                "absolute -bottom-px left-4 right-4 h-0.5 rounded-full bg-foreground",
+                "absolute -bottom-px left-4 right-4 h-0.5 rounded-full bg-primary",
                 kind === entry.value ? "opacity-100" : "opacity-0",
               )}
             />

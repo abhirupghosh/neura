@@ -7,7 +7,7 @@ import { cn } from "@/lib/utils";
  * The single empty-state language for the app (see frontend/DESIGN.md). The
  * audit found three competing styles — carded+iconic (Sessions), bare centered
  * text (Issues "No issues found"), and uncarded free-floating (Workspaces).
- * This replaces all of them: a quiet Ronzino headline, a muted one-line
+ * This replaces all of them: a quiet display headline, a muted one-line
  * body, and an optional single action, in a dashed-border card.
  */
 export interface EmptyStateProps

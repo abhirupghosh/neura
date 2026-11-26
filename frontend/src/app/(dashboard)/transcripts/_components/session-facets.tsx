@@ -802,7 +802,7 @@ function FacetRow({
           aria-hidden
           className={cn(
             "size-4 shrink-0 rounded-sm border",
-            selected ? "border-foreground bg-foreground" : "border-muted-foreground bg-transparent",
+            selected ? "border-primary bg-primary" : "border-muted-foreground bg-transparent",
           )}
         />
       )}
@@ -932,7 +932,7 @@ function Toggle({
         aria-hidden
         className={cn(
           "size-4 shrink-0 rounded-sm border",
-          checked ? "border-foreground bg-foreground" : "border-muted-foreground bg-transparent",
+          checked ? "border-primary bg-primary" : "border-muted-foreground bg-transparent",
         )}
       />
       <span className="min-w-0 flex-1">{label}</span>

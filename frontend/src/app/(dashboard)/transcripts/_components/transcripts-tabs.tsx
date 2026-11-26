@@ -67,7 +67,7 @@ export function TranscriptsTabs() {
             <span
               aria-hidden
               className={cn(
-                "absolute -bottom-px left-4 right-4 h-0.5 rounded-full bg-foreground",
+                "absolute -bottom-px left-4 right-4 h-0.5 rounded-full bg-primary",
                 "transition-opacity duration-200 ease-press",
                 isActive ? "opacity-100" : "opacity-0",
               )}

@@ -1,9 +1,10 @@
 # Neura Design System
 
-The Neura frontend follows the Neura product app: a greyscale chrome, Ronzino for
-headings, Geist for UI text, and IBM Plex Mono for code. Tokens are vendored in
-`src/app/neura-tokens.css` and bridged into Tailwind in `src/app/globals.css`.
-Neura does not depend on the `@abhirupghosh/ui` package.
+The Neura frontend uses Theme 1: cool gray surfaces, a blue wash on the selected
+rail, and an orange primary. Source Serif 4 is for headings, Inter for UI text,
+and JetBrains Mono for code. Tokens are vendored in `src/app/neura-tokens.css`
+and bridged into Tailwind in `src/app/globals.css`. Neura does not depend on the
+`@abhirupghosh/ui` package.
 
 Marketing-site treatments (orchid link colors, lattice, fluid display-3xl type)
 stay out of product chrome.
@@ -14,9 +15,9 @@ stay out of product chrome.
 
 | Principle | What it means in product UI |
 |---|---|
-| **Greyscale chrome** | Surfaces, text, and primary actions are neutral. Color is for status and external sources. |
-| **One ink** | Light-mode text and the filled CTA share `#2c2c2c`. |
-| **Quiet type** | Headings are Ronzino at weight 400. Body is Geist. Labels are IBM Plex Mono at 500. |
+| **Quiet surfaces** | Page, cards, and type stay cool gray. Color is the orange primary, the blue selected wash, status, and charts. |
+| **One primary** | The filled action, the focus ring, links, and the active tab use `--primary`. Dark mode keeps the same orange. |
+| **Quiet type** | Headings are Source Serif 4 at weight 400. Body is Inter. Labels and code are JetBrains Mono. |
 | **Quiet motion** | Short, eased, purposeful. Reuse the `feel-*` utilities. Never `transition: all`. |
 
 Light is the default. Dark is class-driven (`.dark`), toggled by `ThemeToggle` and
@@ -33,19 +34,15 @@ colors and arbitrary hex in `className`.
 
 | Token | Light | Dark | Use |
 |---|---|---|---|
-| `--foreground` | `#2c2c2c` | `oklch(0.985 0 0)` | Primary text. Same ink as the light CTA fill. |
-| `--muted-foreground` | `oklch(0.45 0 0)` | `oklch(0.708 0 0)` | Secondary text. Kept darker than the product's `0.556` so it clears WCAG AA on `#f5f5f5`. |
-| `--background` / `--bg-canvas` | white / `oklch(0.97 0 0)` | near-black canvas | Page field |
-| `--bg-surface` | white | `oklch(0.205 0 0)` | Cards |
-| `--bg-hover` | `#f5f5f5` on surface, `#ebebeb` on canvas | `#262626` | Hover wash (`bg-bg-hover`) |
-| `--bg-selected` | `#d1d1d1` | `#333` | Selected row or cell (`bg-bg-selected`) |
-| `--bg-field-area` | `transparent` | `color-mix(in oklab, var(--input) 30%, transparent)` | Inputs and textareas (`bg-bg-field-area`) |
-| `--button-cta-bg` | `#2c2c2c` | `#e5e5e5` | Filled button. Dark mode inverts to a light fill. |
-| `--button-cta-fg` | `#fafafa` | `#171717` | Label on the filled button. Flips with the fill. |
-| `--primary` | `oklch(0.205 0 0)` | `oklch(0.922 0 0)` | shadcn primary. Separate from the CTA ink. |
+| `--foreground` | `oklch(0.2809 0 0)` | `oklch(0.9189 0 0)` | Primary text. |
+| `--muted-foreground` | `oklch(0.4999 0.0154 251.68)` | `oklch(0.6993 0 0)` | Secondary text. |
+| `--background` / `--bg-canvas` | `oklch(0.9846 0.0017 247.84)` | `oklch(0.2188 0.0148 248.51)` | Page field |
+| `--bg-surface` / `--card` | white | `oklch(0.2617 0.0197 254.84)` | Cards |
+| `--bg-hover` / `--sidebar-accent` | `oklch(0.9204 0.0203 238.68)` | `oklch(0.3206 0.0396 254.68)` | Hover and the selected rail |
+| `--primary` / `--button-cta-bg` | `oklch(0.6802 0.1902 32)` | same orange | Filled button, links, focus ring. Label is white. |
+| `--secondary` | `oklch(0.9394 0.0046 258.33)` | `oklch(0.2988 0.0207 257.27)` | Secondary button fill |
 
-Hover steps on the light CTA are `#484848` then `#5d5d5d`. On the dark-mode light
-fill they are `#cecece` then `#b7b7b7`.
+Hover and press on the filled button mix the orange toward black. They do not invert in dark mode.
 
 `--logo-mark-opacity` (`0.65` / `0.85`) and `--logo-mark-filter` (`none` /
 `invert(1)`) are for a solid black logo asset, via the `.logo-mark` class. The
@@ -59,12 +56,10 @@ Dark-mode status surfaces are overridden in `globals.css` because the vendored
 
 External products use `--source-{github,linear,slack,...}-{bg,fg}`.
 
-`--chart-1..5` is a grey ramp. People on one chart use `--chart-person-1..6`
-(warm, teal, sage, slate, kraft, plum). Activity heatmaps use a neutral grey ramp,
-not a brand hue.
+`--chart-1..5` is the theme ramp: blue, orange, green, yellow, purple. People on
+one chart use `--chart-person-1..5` (those same stops) and `--chart-person-6`.
 
-Links use `--text-danger` (`#c41e1e` / `#ff7a7a`), the same red as destructive text.
-The utility is `text-text-link`.
+Links use `--primary` (utility `text-text-link`). Danger text stays `--text-danger`.
 
 ---
 
@@ -72,12 +67,11 @@ The utility is `text-text-link`.
 
 | Role | Face | Token |
 |---|---|---|
-| Headings | Ronzino, weight 400 | `--font-display` / `font-heading`. `h1`–`h6` set this in the base layer. |
-| UI / body | Geist | `--font-sans` / `font-sans` |
-| Code, IDs, labels | IBM Plex Mono | `--font-mono` / `font-mono` |
+| Headings | Source Serif 4, weight 400 | `--font-display` / `font-heading`. `h1`–`h6` set this in the base layer. |
+| UI / body | Inter | `--font-sans` / `font-sans` |
+| Code, IDs, labels | JetBrains Mono | `--font-mono` / `font-mono` |
 
-Ronzino Regular and IBM Plex Mono 400/500 are preloaded from `public/fonts/`.
-Ronzino is SIL OFL (Collletttivo). IBM Plex Mono is SIL OFL (IBM).
+The three faces load through `next/font` in `src/app/layout.tsx`.
 
 The `--text-*` ladder points at the product `--fx-*` foundations in
 `neura-tokens.css`. Sizes are the fixed app values, not the marketing fluid
@@ -106,7 +100,7 @@ body-large role.
 ## 4. Spacing, radius, elevation, motion
 
 - **Spacing:** Tailwind's 4px scale. Layout shells use `4 / 6 / 8` (16/24/32px).
-- **Radius:** `--radius` is `0.625rem`. Steps `sm` through `4xl` are the `@theme` calc chain.
+- **Radius:** `--radius` is `0.75rem`. Steps `sm` through `4xl` are the `@theme` calc chain.
 - **Elevation:** flat (border), raised (`shadow-sm` + border), overlay (`shadow-md` for popovers and sheets).
 - **Motion:** `feel-lift`, `feel-press`, `feel-fade-in-up`, `feel-nav-active`,
   `feel-chevron-glide`. Durations 120–200ms. Respect `prefers-reduced-motion`.
@@ -118,7 +112,7 @@ body-large role.
 - Primitives are the vendored shadcn / Base UI components in `src/components/ui`.
 - Every control has a visible `:focus-visible` ring (`--ring`), a hover state, and a pressed state.
 - Lists ship loading (skeleton), empty, error (`--surface-error`), and populated states.
-- Buttons: `default` / `cta` use the ink fill (light in dark mode); `secondary` is a grey wash;
+- Buttons: `default` / `cta` use the orange primary (same in dark mode); `secondary` is the theme secondary fill;
   `ghost` is transparent; `destructive` uses the danger tone. One primary action per view.
 - Inputs and textareas use `bg-bg-field-area`.
 - Icons: `lucide-react`, `size-4` by default, `size-5` in headers. They inherit `currentColor`.

@@ -23,9 +23,8 @@ export function wallClockKey(t: string): string {
 }
 
 /**
- * Categorical series colours (`--chart-person-*` in globals.css): warm,
- * teal, sage, slate-blue, kraft, plum. The app's `--chart-1..5` are a grey
- * ramp, which cannot tell three people apart.
+ * Categorical series colours (`--chart-person-*` in globals.css). Slots 1–5
+ * are the theme chart ramp. Slot 6 is an extra hue so a sixth person is distinct.
  */
 export const CATEGORICAL_SLOTS = 6;
 export function categoricalColor(index: number): string {
