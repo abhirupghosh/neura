@@ -916,7 +916,7 @@ export function useTelemetryRepos(opts: { scope?: TranscriptScope; userId?: stri
   });
 }
 
-/** Teammates whose sessions a reader can filter by (every active user). */
+/** Teammates who own at least one session, for the Person filter. */
 export function useTelemetryTeam() {
   return useSWR<TelemetryTeamResponse, TelemetryApiError>(
     "/api/proxy/telemetry/team",

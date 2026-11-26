@@ -115,6 +115,17 @@ session start, which then fed a 56-year duration (BUG-031). The rule:
 
 <!-- New entries go below this line. Keep newest at the top. -->
 
+### BUG-047: The transcripts Person filter listed signups that never uploaded a session
+- **Date**: 2026-11-26
+- **Commit**: 11c10ed5 (`fix/transcript-person-filter`)
+- **File(s)**: `src/neura/server/api_telemetry.py`, `src/neura/db/repositories/telemetry_repo.py`, `frontend/src/lib/api/telemetry.ts`, `tests/test_api_telemetry.py`
+- **Root cause**: `GET /api/telemetry/team` returned every active `users` row. First login inserts that row from the Better Auth name and never updates it. End-to-end runs sign up against production auth, so the facet filled with repeated names (35 accounts named Audit, plus the Codex E2E display names) that own zero sessions. The leads owner menu already drops those mailboxes. This list did not.
+- **Fix**: Intersect active profiles with `SELECT DISTINCT user_id` from `telemetry_sessions`. A failed lookup stays 503. The unused accounts stay in the database.
+- **Lesson**: A team-readable transcript list is not a roster of every `users` row. Filter the Person facet by session ownership. Do not treat a repeated label as a React key collision when the key is `user_id`.
+- **Triggered by**: Abhirup, on the transcripts Person filter (Everyone, then a wall of Audit).
+- **Tags**: transcripts, telemetry, users, facet
+- **Issue**: No linked issue
+
 ### BUG-046: A review finding paints past the issues card
 - **Date**: 2026-11-26
 - **Commit**: e1d0f201 (`fix/review-finding-overflow`)

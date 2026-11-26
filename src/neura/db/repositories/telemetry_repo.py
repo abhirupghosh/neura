@@ -1999,6 +1999,15 @@ class TelemetrySessionRepository(BaseRepository):
             rows = await self._execute(rollup(primary_half), (*owner_args, "memory:%"))
         return [dict(r) for r in rows]
 
+    async def list_owner_ids(self) -> list[str]:
+        """User ids that own at least one session.
+
+        The Person facet lists these accounts. A signup that never uploaded
+        a session is not a teammate there.
+        """
+        rows = await self._execute(f"SELECT DISTINCT user_id FROM {self.TABLE} WHERE user_id <> ''")
+        return [str(row["user_id"]) for row in rows if row.get("user_id")]
+
     async def count_for_user(
         self,
         *,
