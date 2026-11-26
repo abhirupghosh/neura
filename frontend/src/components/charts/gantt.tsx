@@ -178,7 +178,7 @@ export function GanttChart({
                         cy={y + h / 2}
                         r={3.5}
                         fill={ERROR_COLOR}
-                        stroke="white"
+                        stroke="var(--background)"
                         strokeWidth={1}
                       >
                         <title>{bar.title}</title>

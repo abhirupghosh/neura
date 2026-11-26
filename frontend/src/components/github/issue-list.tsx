@@ -285,7 +285,7 @@ function IssueRow({ issue }: { issue: GitHubIssueSummary }) {
     <li className="flex items-start gap-3 px-4 py-3 hover:bg-muted/40">
       <CircleDot
         className={`mt-1 size-4 shrink-0 ${
-          state === "open" ? "text-emerald-600" : "text-purple-600"
+          state === "open" ? "text-surface-success-foreground" : "text-surface-error-foreground"
         }`}
         aria-hidden
       />

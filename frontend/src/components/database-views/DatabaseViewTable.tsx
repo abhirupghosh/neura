@@ -936,10 +936,10 @@ function EditedIndicator({
 }) {
   return (
     <span
-      className="inline-flex shrink-0 items-center gap-1 rounded-md border border-amber-500/30 bg-amber-500/10 pl-2 pr-1 text-[11px] font-medium text-amber-700 dark:text-amber-300"
+      className="inline-flex shrink-0 items-center gap-1 rounded-md border border-surface-warning-border bg-surface-warning pl-2 pr-1 text-[11px] font-medium text-surface-warning-foreground"
       data-testid="database-view-edited"
     >
-      <span className="size-1.5 rounded-full bg-amber-500" aria-hidden />
+      <span className="size-1.5 rounded-full bg-surface-warning-foreground" aria-hidden />
       <span className="hidden sm:inline">Edited</span>
       {onSave && (
         <Button
@@ -947,7 +947,7 @@ function EditedIndicator({
           size="xs"
           aria-label="Save view edits"
           data-testid="database-view-save-edits"
-          className="h-5 px-1.5 text-[11px] text-amber-700 hover:bg-amber-500/15 dark:text-amber-300"
+          className="h-5 px-1.5 text-[11px] text-surface-warning-foreground hover:bg-surface-warning-foreground/10"
           onClick={onSave}
         >
           <Save className="size-3" />
@@ -960,7 +960,7 @@ function EditedIndicator({
           size="icon-xs"
           aria-label="Discard view edits"
           data-testid="database-view-reset-edits"
-          className="size-5 text-amber-700 hover:bg-amber-500/15 dark:text-amber-300"
+          className="size-5 text-surface-warning-foreground hover:bg-surface-warning-foreground/10"
           onClick={onReset}
         >
           <RotateCcw className="size-3" />

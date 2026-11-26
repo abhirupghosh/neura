@@ -127,8 +127,9 @@ body-large role.
 
 ## 6. Guardrails
 
-- `npm run lint:tokens` (`scripts/check-design-tokens.mjs`) reports raw palette colors
-  and arbitrary hex. CI runs it on frontend PRs. The allowlist covers canvas strokes,
-  the token editor, and the bespoke `/login` terminal.
+- `npm run lint:tokens` (`scripts/check-design-tokens.mjs --strict`) fails on raw palette
+  colors and arbitrary hex. The allowlist covers the bespoke `/login` terminal.
+- ESLint rule `shadcn/no-raw-colors` (`@shadcn/lint`) fails the same colors, including
+  raw SVG `fill` and `stroke`.
 - `frontend/CLAUDE.md` is the agent-facing map from intent to token.
 - Do not add orchid, lattice, or other marketing-site color into app chrome.

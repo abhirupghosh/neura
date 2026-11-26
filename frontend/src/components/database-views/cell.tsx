@@ -26,11 +26,11 @@ export function CellValue({
 function StatusBadge({ status }: { status: string }) {
   const tone =
     status === "running" || status === "waiting"
-      ? "border-blue-500/30 bg-blue-500/10 text-blue-700 dark:text-blue-300"
+      ? "border-surface-info-border bg-surface-info text-surface-info-foreground"
       : status === "completed" || status === "released" || status === "pushed"
-        ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+        ? "border-surface-success-border bg-surface-success text-surface-success-foreground"
         : status === "failed" || status === "error"
-          ? "border-red-500/30 bg-red-500/10 text-red-700 dark:text-red-300"
+          ? "border-surface-error-border bg-surface-error text-surface-error-foreground"
           : "border-muted-foreground/30 text-muted-foreground";
   return (
     <Badge variant="outline" className={cn("text-[11px]", tone)}>

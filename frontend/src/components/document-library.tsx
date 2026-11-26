@@ -52,8 +52,8 @@ function ToastBanner({
       aria-live="polite"
       className={`block rounded-md p-4 text-sm ${
         toast.type === "success"
-          ? "bg-green-50 text-green-800 border border-green-200"
-          : "bg-red-50 text-red-800 border border-red-200"
+          ? "border border-surface-success-border bg-surface-success text-surface-success-foreground"
+          : "border border-surface-error-border bg-surface-error text-surface-error-foreground"
       }`}
     >
       {toast.message}

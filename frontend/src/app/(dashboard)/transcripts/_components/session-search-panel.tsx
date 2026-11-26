@@ -140,7 +140,7 @@ export function SessionSearchPanel({
     >
       {timedOut ? (
         <div
-          className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-amber-500/40 bg-amber-500/5 px-2 py-1.5 text-xs text-muted-foreground"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-surface-warning-border bg-surface-warning px-2 py-1.5 text-xs text-surface-warning-foreground"
           data-testid="transcripts-session-search-timeout"
         >
           <span>Scanning stopped early — narrow your search.</span>

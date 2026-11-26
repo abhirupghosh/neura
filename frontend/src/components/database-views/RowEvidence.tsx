@@ -172,7 +172,7 @@ function BrowserReportSummary({ report }: { report: BrowserRunReport }) {
               <span
                 className={cn(
                   "mt-px shrink-0",
-                  assertion.passed ? "text-emerald-600 dark:text-emerald-400" : "text-destructive",
+                  assertion.passed ? "text-surface-success-foreground" : "text-destructive",
                 )}
                 aria-hidden
               >
@@ -194,7 +194,7 @@ function StepStatus({ status }: { status: string }) {
     <span
       className={cn(
         "shrink-0 text-[11px]",
-        ok && "text-emerald-600 dark:text-emerald-400",
+        ok && "text-surface-success-foreground",
         bad && "text-destructive",
         !ok && !bad && "text-muted-foreground",
       )}
@@ -393,13 +393,13 @@ function StatusPill({ status }: { status: string }) {
 function statusTone(status: string): string {
   const normalized = status.toLowerCase();
   if (/(pass|success|complete|done|merged)/.test(normalized)) {
-    return "border-emerald-500/40 text-emerald-700 dark:text-emerald-400";
+    return "border-surface-success-border bg-surface-success text-surface-success-foreground";
   }
   if (/(fail|error|cancel)/.test(normalized)) {
     return "border-destructive/40 text-destructive";
   }
   if (/(run|active|pending|queued|progress)/.test(normalized)) {
-    return "border-amber-500/40 text-amber-700 dark:text-amber-400";
+    return "border-surface-warning-border bg-surface-warning text-surface-warning-foreground";
   }
   return "text-muted-foreground";
 }

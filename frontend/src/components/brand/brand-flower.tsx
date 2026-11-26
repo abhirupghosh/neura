@@ -12,7 +12,7 @@ export function BrandPaperGarden({ className }: { className?: string }) {
     <div
       className={cn(
         "relative flex h-full min-h-0 w-full flex-1 flex-col overflow-hidden",
-        "bg-[#f5f5f5]",
+        "bg-bg-canvas",
         className,
       )}
       aria-hidden
@@ -44,7 +44,7 @@ export function BrandPaperGardenMobile({ className }: { className?: string }) {
   return (
     <div
       className={cn(
-        "flex min-h-[42dvh] w-full flex-col border-t border-border-default bg-[#f5f5f5]",
+        "flex min-h-[42dvh] w-full flex-col border-t border-border-default bg-bg-canvas",
         className,
       )}
       aria-hidden

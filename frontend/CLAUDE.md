@@ -42,7 +42,7 @@ Ronzino, Geist, IBM Plex Mono). Do not pull in marketing-site orchid or lattice.
    anywhere — `ThemeToggle` and the pre-paint script in `layout.tsx` own the class.
 6. **Reuse the `feel-*` motion utilities** in `globals.css`; never `transition: all`.
 
-Before finishing UI work, run `npm run lint:tokens`. The count must not increase.
+Before finishing UI work, run `npm run lint:tokens`. It fails if any raw color is present. `@shadcn/lint` enforces the same rule as `shadcn/no-raw-colors`.
 
 ## UI behavior
 
