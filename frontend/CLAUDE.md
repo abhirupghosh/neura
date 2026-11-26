@@ -22,7 +22,7 @@ primary, Source Serif 4, Inter, JetBrains Mono. Do not pull in marketing-site or
    |---|---|
    | Filled action | `button-cta-bg` / `button-cta-fg` (the orange primary, same in dark) |
    | shadcn primary | `primary`, `primary-foreground`, `ring` |
-   | Link | `text-link` (utility `text-text-link`, the orange primary) |
+   | Link | `text-link` (utility `text-text-link`, darker orange on light surfaces) |
    | Danger text | `text-danger` |
    | Success | `surface-success` / `-foreground` / `-border` |
    | Warning | `surface-warning` / `-foreground` / `-border` |

@@ -108,11 +108,11 @@
   --color-text-tertiary: var(--muted-foreground);
   --color-text-disabled: var(--color-text-tertiary);
   --color-text-inverse: var(--background);
-  /* Links use the orange primary. Do not point this at --text-link: that name
-     is also a 16px font-size token later in neura-tokens.css, and last-wins
-     would make the color `16px`. --primary has no size twin. Danger text stays
-     on --text-danger. */
-  --color-text-link: var(--primary);
+  /* Links use --link, a darker orange in light mode. Do not point this at
+     --text-link: that name is also a 16px font-size token later in
+     neura-tokens.css, and last-wins would make the color `16px`. Do not
+     point it at --primary either: that orange is 3.1:1 on white. */
+  --color-text-link: var(--link);
   --color-text-danger: var(--text-danger);
 
   /* Borders */

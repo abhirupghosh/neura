@@ -59,7 +59,9 @@ External products use `--source-{github,linear,slack,...}-{bg,fg}`.
 `--chart-1..5` is the theme ramp: blue, orange, green, yellow, purple. People on
 one chart use `--chart-person-1..5` (those same stops) and `--chart-person-6`.
 
-Links use `--primary` (utility `text-text-link`). Danger text stays `--text-danger`.
+Links use `--link` (utility `text-text-link`): a darker orange in light mode so
+small text clears 4.5:1, and the brighter primary orange in dark mode. Danger
+text stays `--text-danger`. The filled button stays the brighter primary.
 
 ---
 
