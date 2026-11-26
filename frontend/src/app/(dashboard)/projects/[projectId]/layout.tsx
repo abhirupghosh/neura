@@ -32,12 +32,13 @@ export default function ProjectLayout({
   return (
     <div
       className={cn(
+        "min-w-0 w-full",
         isFullBleed ? "flex h-full min-h-0 flex-col" : "space-y-4",
       )}
     >
       <nav
         className={cn(
-          "flex gap-1 overflow-x-auto border-b border-border-default bg-bg-surface",
+          "flex max-w-full gap-1 overflow-x-auto border-b border-border-default bg-bg-surface",
           isFullBleed && "shrink-0",
         )}
       >
@@ -49,6 +50,7 @@ export default function ProjectLayout({
             <Link
               key={tab.href}
               href={href}
+              aria-current={isActive ? "page" : undefined}
               className={cn(
                 "border-b-2 px-4 py-2 text-body-sm font-medium whitespace-nowrap transition-colors",
                 isActive

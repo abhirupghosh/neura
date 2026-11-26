@@ -220,7 +220,7 @@ export function GitHubReposSection({
               </span>
             }
             leading={
-              <span className="inline-flex items-center rounded-[3px] bg-source-github-bg px-1.5 py-0.5 text-[11px] font-medium text-source-github-fg">
+              <span className="inline-flex items-center rounded-3px bg-source-github-bg px-1.5 py-0.5 text-2xs font-medium text-source-github-fg">
                 GitHub
               </span>
             }

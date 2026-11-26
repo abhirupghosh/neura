@@ -206,7 +206,7 @@ export function SlackChannelsSection({
             title={binding.label || `#${name}`}
             subtitle={<span className="font-mono">{config.channel_id}</span>}
             leading={
-              <span className="inline-flex items-center rounded-[3px] bg-source-slack-bg px-1.5 py-0.5 text-[11px] font-medium text-source-slack-fg">
+              <span className="inline-flex items-center rounded-3px bg-source-slack-bg px-1.5 py-0.5 text-2xs font-medium text-source-slack-fg">
                 Slack
               </span>
             }

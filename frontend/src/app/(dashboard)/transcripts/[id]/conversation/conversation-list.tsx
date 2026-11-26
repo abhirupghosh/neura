@@ -28,6 +28,7 @@ import {
   useEffect,
   useMemo,
   useRef,
+  type CSSProperties,
   type KeyboardEventHandler,
   type ReactNode,
   type Ref,
@@ -310,11 +311,8 @@ export function ConversationList({
       data-testid={testId}
     >
       <div
-        style={{
-          height: `${virtualizer.getTotalSize()}px`,
-          position: "relative",
-          width: "100%",
-        }}
+        className="relative h-var w-full"
+        style={{ "--size": `${virtualizer.getTotalSize()}px` } as CSSProperties}
       >
         {virtualItems.map((virtualItem) => {
           const row = rows[virtualItem.index];
@@ -331,14 +329,10 @@ export function ConversationList({
               // reading surface directly instead of counting positions.
               data-seq={conversationRowSeq(row) ?? undefined}
               ref={virtualizer.measureElement}
-              className="pb-2"
-              style={{
-                position: "absolute",
-                top: 0,
-                left: 0,
-                width: "100%",
-                transform: `translateY(${virtualItem.start}px)`,
-              }}
+              className="absolute top-0 left-0 w-full shift-var pb-2"
+              style={
+                { "--shift": `translateY(${virtualItem.start}px)` } as CSSProperties
+              }
             >
               {renderRow(row, virtualItem.index)}
             </div>

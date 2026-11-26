@@ -172,37 +172,44 @@ export function ProjectPicker({ onNewProject }: ProjectPickerProps) {
       <PopoverTrigger asChild>
         <Button
           variant="ghost"
+          size="xs"
           role="combobox"
           aria-controls={listboxId}
           aria-expanded={open}
           aria-haspopup="listbox"
-          className="h-auto w-full justify-between gap-2.5 px-2.5 py-2"
+          className="h-auto w-full justify-between"
         >
-          <div className="flex min-w-0 items-center gap-2.5">
-            <FolderKanban className="size-4 shrink-0 text-muted-foreground" />
-            <div className="min-w-0 text-left">
-              <p className="truncate text-sm font-medium">{displayName}</p>
-              {displaySub && (
-                <p className="truncate text-xs text-muted-foreground">
-                  {displaySub}
-                </p>
-              )}
-            </div>
-          </div>
-          <ChevronsUpDown className="size-4 shrink-0 opacity-50" />
+          <span className="flex w-full min-w-0 items-center justify-between gap-2.5 py-2">
+            <span className="flex min-w-0 items-center gap-2.5">
+              <FolderKanban className="size-4 shrink-0 text-muted-foreground" />
+              <span className="min-w-0 text-left">
+                <span className="block truncate text-sm font-medium">{displayName}</span>
+                {displaySub && (
+                  <span className="block truncate text-xs text-muted-foreground">
+                    {displaySub}
+                  </span>
+                )}
+              </span>
+            </span>
+            <ChevronsUpDown className="size-4 shrink-0 opacity-50" />
+          </span>
         </Button>
       </PopoverTrigger>
       <PopoverContent className="w-64 p-0" align="start">
         <div className="flex items-center gap-2 border-b px-3 py-2">
           <Search className="size-4 shrink-0 text-muted-foreground" />
-          <Input
-            ref={searchRef}
-            placeholder="Search projects"
-            value={search}
-            onChange={(e) => handleSearchChange(e.target.value)}
-            onKeyDown={handleKeyDown}
-            className="h-8 border-0 p-0 shadow-none focus-visible:ring-0"
-          />
+          <div className="min-w-0 flex-1 bg-bg-field-area">
+            <Input
+              ref={searchRef}
+              placeholder="Search projects"
+              value={search}
+              onChange={(e) => handleSearchChange(e.target.value)}
+              onKeyDown={handleKeyDown}
+              variant="unstyled"
+              size="sm"
+              className="-mx-3"
+            />
+          </div>
         </div>
         <ScrollArea className="max-h-60">
           {loading ? (

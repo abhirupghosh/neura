@@ -25,7 +25,7 @@ export default function ProjectsPage() {
 
   useEffect(() => {
     listProjects()
-      .then(setProjects)
+      .then((rows) => setProjects(Array.isArray(rows) ? rows : []))
       .catch(() => {})
       .finally(() => setLoading(false));
   }, []);
@@ -40,7 +40,7 @@ export default function ProjectsPage() {
           {[1, 2, 3].map((i) => (
             <div
               key={i}
-              className="h-32 animate-pulse rounded-lg border bg-muted"
+              className="h-32 animate-pulse rounded-lg border bg-bg-selected"
             />
           ))}
         </div>
@@ -90,11 +90,8 @@ export default function ProjectsPage() {
                   </h3>
                   <div className="flex gap-1">
                     {repoName && (
-                      <Badge
-                        variant="secondary"
-                        className="text-[10px] px-1.5"
-                      >
-                        GitHub
+                      <Badge variant="secondary">
+                        <span className="text-3xs">GitHub</span>
                       </Badge>
                     )}
                   </div>
@@ -116,7 +113,7 @@ export default function ProjectsPage() {
                   </p>
                 )}
                 {p.updated_at && (
-                  <p className="mt-2 text-[10px] text-muted-foreground">
+                  <p className="mt-2 text-3xs text-muted-foreground">
                     Updated{" "}
                     {new Date(p.updated_at).toLocaleDateString()}
                   </p>

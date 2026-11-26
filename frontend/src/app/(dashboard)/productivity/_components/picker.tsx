@@ -36,11 +36,10 @@ export function Picker<T extends string>({
         <DropdownMenuTrigger asChild>
           <Button
             variant="outline"
-            size="sm"
             aria-label={`${label}: ${optionLabel(value)}`}
-            className="h-9 max-w-56 justify-between gap-2 px-3 text-sm active:scale-[0.96] transition-[transform,background-color,border-color] duration-150"
+            className="max-w-56 justify-between feel-press"
           >
-            <span className="truncate font-medium">{optionLabel(value)}</span>
+            <span className="truncate text-sm font-medium">{optionLabel(value)}</span>
             <ChevronDown aria-hidden className="size-3.5 opacity-60" />
           </Button>
         </DropdownMenuTrigger>
@@ -49,9 +48,9 @@ export function Picker<T extends string>({
             <DropdownMenuItem
               key={opt}
               onClick={() => onChange(opt)}
-              className="flex items-center justify-between gap-3 text-sm"
+              className="justify-between"
             >
-              <span className="truncate">{optionLabel(opt)}</span>
+              <span className="truncate text-sm">{optionLabel(opt)}</span>
               {opt === value ? <Check aria-hidden className="size-3.5 text-foreground/70" /> : null}
             </DropdownMenuItem>
           ))}

@@ -74,7 +74,7 @@ export function InsightDrawer({
         data-testid="insight-drawer"
       >
         <SheetHeader className="border-b pr-12">
-          <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+          <p className="text-2xs font-medium uppercase tracking-wide text-muted-foreground">
             {PANEL_META[panel].name} · {meta.label}
           </p>
           <SheetTitle className="font-heading text-h6 [text-wrap:balance]">{title}</SheetTitle>
@@ -187,7 +187,7 @@ function DrawerBody({
         >
           <ChevronLeft aria-hidden className="size-3.5" /> Previous
         </Button>
-        <span className="text-xs text-muted-foreground" style={{ fontVariantNumeric: "tabular-nums" }}>
+        <span className="feel-tabular text-xs text-muted-foreground">
           Page {page}
         </span>
         <Button

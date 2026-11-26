@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { ChevronDown, ChevronUp } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -93,8 +93,12 @@ export function TurnRail({
               data-seq={turn.seq}
               data-current={current ? "true" : "false"}
               data-scale={scale.toFixed(3)}
-              className="absolute left-1 flex h-4 w-10 -translate-y-1/2 items-center bg-transparent p-0"
-              style={{ top: `${minimapTickTopPercent(index, turns.length)}%` }}
+              className="absolute top-var left-1 flex h-4 w-10 -translate-y-1/2 items-center bg-transparent p-0"
+              style={
+                {
+                  "--offset": `${minimapTickTopPercent(index, turns.length)}%`,
+                } as CSSProperties
+              }
               onMouseEnter={() => setActiveIndex(index)}
               onFocus={() => setActiveIndex(index)}
               onBlur={() => setActiveIndex((value) => (value === index ? null : value))}
@@ -103,10 +107,10 @@ export function TurnRail({
               <span
                 aria-hidden
                 className={cn(
-                  "pointer-events-none h-0.5 w-6 origin-left rounded-full",
+                  "pointer-events-none h-0.5 w-6 origin-left shift-var rounded-full",
                   current ? "bg-foreground/80" : "bg-muted-foreground/35",
                 )}
-                style={{ transform: `scaleX(${scale})` }}
+                style={{ "--shift": `scaleX(${scale})` } as CSSProperties}
               />
             </button>
           );
@@ -114,8 +118,12 @@ export function TurnRail({
         {active ? (
           <div
             aria-hidden
-            className="pointer-events-none absolute left-10 z-30 w-72 -translate-y-1/2 rounded-md border border-border bg-popover p-3 text-popover-foreground shadow-md"
-            style={{ top: `${minimapTickTopPercent(activeIndex ?? 0, turns.length)}%` }}
+            className="pointer-events-none absolute top-var left-10 z-30 w-72 -translate-y-1/2 rounded-md border border-border bg-popover p-3 text-popover-foreground shadow-md"
+            style={
+              {
+                "--offset": `${minimapTickTopPercent(activeIndex ?? 0, turns.length)}%`,
+              } as CSSProperties
+            }
             data-testid="timeline-minimap-preview"
           >
             <p className="truncate text-sm font-medium">{active.text || "Turn"}</p>

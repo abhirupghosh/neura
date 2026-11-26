@@ -33,7 +33,7 @@ export function GitHubConnectButton() {
   const [installing, setInstalling] = useState(false);
   const [error, setError] = useState("");
 
-  const list = installations ?? [];
+  const list = Array.isArray(installations) ? installations : [];
   const primary = list.find((i) => i.is_primary) ?? list[0] ?? null;
   const others = list.filter((i) => i.id !== primary?.id);
 

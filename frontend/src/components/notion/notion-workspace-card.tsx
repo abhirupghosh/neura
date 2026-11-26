@@ -71,7 +71,7 @@ export function NotionWorkspaceCard({
       <CardHeader className="flex flex-row items-start justify-between gap-3 border-b px-4 py-3">
         <div className="min-w-0 space-y-1">
           <div className="flex items-center gap-2">
-            <span className="inline-flex items-center rounded-[3px] bg-source-notion-bg px-1.5 py-0.5 text-[11px] font-medium text-source-notion-fg">
+            <span className="inline-flex items-center rounded-3px bg-source-notion-bg px-1.5 py-0.5 text-2xs font-medium text-source-notion-fg">
               Notion
             </span>
             <h4 className="truncate text-sm font-medium text-foreground">{label}</h4>
@@ -85,9 +85,11 @@ export function NotionWorkspaceCard({
           size="xs"
           onClick={onRemove}
           disabled={removing}
-          className="text-muted-foreground hover:text-destructive"
+          className="group/remove"
         >
-          {removing ? <Loader2Icon className="animate-spin" /> : "Remove"}
+          <span className="text-muted-foreground group-hover/remove:text-destructive">
+            {removing ? <Loader2Icon className="animate-spin" /> : "Remove"}
+          </span>
         </Button>
       </CardHeader>
 

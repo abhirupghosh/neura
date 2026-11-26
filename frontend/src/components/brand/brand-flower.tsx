@@ -1,5 +1,7 @@
 "use client";
 
+import type { CSSProperties } from "react";
+
 import { LatticeFlowerGarden } from "@/components/brand/lattice/lattice-flower";
 import { cn } from "@/lib/utils";
 
@@ -12,26 +14,21 @@ export function BrandPaperGarden({ className }: { className?: string }) {
     <div
       className={cn(
         "relative flex h-full min-h-0 w-full flex-1 flex-col overflow-hidden",
-        "bg-[#f5f5f5]",
+        "bg-bg-canvas",
         className,
       )}
       aria-hidden
     >
       <div
-        className="pointer-events-none absolute inset-0 opacity-[0.14]"
-        style={{
-          backgroundImage: "url(/brand/grain.png)",
-          backgroundSize: "220px 220px",
-        }}
+        className="pointer-events-none absolute inset-0 opacity-14 [background-image:var(--grain)] [background-size:var(--grain-size)]"
+        style={
+          {
+            "--grain": "url(/brand/grain.png)",
+            "--grain-size": "220px 220px",
+          } as CSSProperties
+        }
       />
-      <div
-        className="pointer-events-none absolute inset-0 opacity-[0.4]"
-        style={{
-          backgroundImage:
-            "radial-gradient(circle, rgba(44,44,44,0.14) 1px, transparent 1px)",
-          backgroundSize: "24px 24px",
-        }}
-      />
+      <div className="pointer-events-none absolute inset-0 bg-paper-dots opacity-40" />
 
       {/* Empty flex space — flowers paint in the free-roam stage above */}
       <div className="relative z-[1] min-h-0 w-full flex-1 basis-0" />
@@ -44,7 +41,7 @@ export function BrandPaperGardenMobile({ className }: { className?: string }) {
   return (
     <div
       className={cn(
-        "flex min-h-[42dvh] w-full flex-col border-t border-border-default bg-[#f5f5f5]",
+        "flex min-h-[42dvh] w-full flex-col border-t border-border-default bg-bg-canvas",
         className,
       )}
       aria-hidden
@@ -62,7 +59,7 @@ export function LoginFlowerStage({ className }: { className?: string }) {
   return (
     <div
       className={cn(
-        "login-flower-stage pointer-events-none fixed inset-0 z-40 overflow-visible",
+        "login-flower-stage pointer-events-none fixed inset-0 z-40 overflow-visible max-sm:hidden",
         className,
       )}
       aria-hidden={false}

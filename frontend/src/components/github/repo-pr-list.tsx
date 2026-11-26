@@ -152,7 +152,7 @@ function PRCard({ pr }: PRRowProps) {
       href={pr.url}
       target="_blank"
       rel="noopener noreferrer"
-      className="flex flex-col gap-1.5 px-4 py-3 [transition:background-color_150ms_ease-out] hover:bg-accent/50"
+      className="flex flex-col gap-1.5 px-4 py-3 transition-bg-out hover:bg-accent/50"
     >
       {/* Title + draft pill */}
       <div className="flex items-start gap-2">
@@ -160,7 +160,7 @@ function PRCard({ pr }: PRRowProps) {
           {pr.title}
         </span>
         {pr.draft && (
-          <span className="mt-0.5 inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-[10px] uppercase tracking-wide text-muted-foreground">
+          <span className="mt-0.5 inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-3xs uppercase tracking-wide text-muted-foreground">
             Draft
           </span>
         )}
@@ -181,8 +181,10 @@ function PRCard({ pr }: PRRowProps) {
             {pr.author_avatar_url ? (
               <AvatarImage src={pr.author_avatar_url} alt="" />
             ) : null}
-            <AvatarFallback className="text-[8px]">
-              {pr.author_login.slice(0, 2).toUpperCase()}
+            <AvatarFallback>
+              <span className="text-5xs">
+                {pr.author_login.slice(0, 2).toUpperCase()}
+              </span>
             </AvatarFallback>
           </Avatar>
           <span className="text-xs text-muted-foreground">{pr.author_login}</span>
@@ -207,7 +209,7 @@ function PRRow({ pr }: PRRowProps) {
   const shortRepo = pr.repo_full_name.split("/")[1] ?? pr.repo_full_name;
 
   return (
-    <tr className="border-b last:border-b-0 [transition:background-color_150ms_ease-out] hover:bg-accent/50">
+    <tr className="border-b last:border-b-0 transition-bg-out hover:bg-accent/50">
       <td className="px-4 py-2 text-sm text-muted-foreground">
         <Link
           href={`/repos/${pr.repo_full_name.split("/").map(encodeURIComponent).join("/")}`}
@@ -223,7 +225,7 @@ function PRRow({ pr }: PRRowProps) {
           target="_blank"
           rel="noopener noreferrer"
           aria-label={`Open PR #${pr.pr_number} in GitHub`}
-          className="-mx-2 -my-2 inline-flex min-h-10 min-w-10 items-center gap-1 rounded-md p-2 [transition:color_150ms_ease-out] hover:text-foreground hover:underline"
+          className="-mx-2 -my-2 inline-flex min-h-10 min-w-10 items-center gap-1 rounded-md p-2 transition-ink-out hover:text-foreground hover:underline"
         >
           #{pr.pr_number}
           <ExternalLink className="size-3" aria-hidden="true" />
@@ -238,7 +240,7 @@ function PRRow({ pr }: PRRowProps) {
         >
           <span className="font-medium feel-pretty">{pr.title}</span>
           {pr.draft && (
-            <span className="inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-[10px] uppercase tracking-wide text-muted-foreground">
+            <span className="inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-3xs uppercase tracking-wide text-muted-foreground">
               Draft
             </span>
           )}
@@ -257,8 +259,10 @@ function PRRow({ pr }: PRRowProps) {
             {pr.author_avatar_url ? (
               <AvatarImage src={pr.author_avatar_url} alt="" />
             ) : null}
-            <AvatarFallback className="text-[9px]">
-              {pr.author_login.slice(0, 2).toUpperCase()}
+            <AvatarFallback>
+              <span className="text-4xs">
+                {pr.author_login.slice(0, 2).toUpperCase()}
+              </span>
             </AvatarFallback>
           </Avatar>
           <span>{pr.author_login}</span>

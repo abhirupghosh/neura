@@ -89,11 +89,11 @@ export function PrCommentThread({ thread }: PrCommentThreadProps) {
         <Button
           type="button"
           variant="ghost"
-          size="xs"
+          size="icon-xs"
           onClick={() => setExpanded((v) => !v)}
           aria-expanded={expanded}
           aria-controls={`pr-thread-body-${thread.rootId}`}
-          className="-ml-1.5 size-6 p-0"
+          className="-ml-1.5 size-6"
         >
           {expanded ? (
             <ChevronDown className="size-3.5" aria-hidden />
@@ -108,23 +108,17 @@ export function PrCommentThread({ thread }: PrCommentThreadProps) {
           {summary.count} {summary.count === 1 ? "comment" : "comments"}
         </span>
         {thread.resolved ? (
-          <Badge
-            variant="outline"
-            className="border-surface-success-border bg-surface-success text-[10px] text-surface-success-foreground"
-          >
-            Resolved
+          <Badge variant="surface-success">
+            <span className="text-3xs">Resolved</span>
           </Badge>
         ) : null}
         {thread.outdated ? (
           <TooltipProvider delayDuration={150}>
             <Tooltip>
               <TooltipTrigger asChild>
-                <Badge
-                  variant="outline"
-                  className="border-surface-warning-border bg-surface-warning text-[10px] text-surface-warning-foreground"
-                >
+                <Badge variant="surface-warning">
                   <History className="mr-0.5 size-3" aria-hidden />
-                  Outdated
+                  <span className="text-3xs">Outdated</span>
                 </Badge>
               </TooltipTrigger>
               <TooltipContent>
@@ -211,11 +205,13 @@ function ReplyForm({ thread }: { thread: PRCommentThread }) {
           variant="ghost"
           size="xs"
           onClick={() => setOpen(true)}
-          className="-ml-1.5 gap-1.5 text-xs text-muted-foreground hover:text-foreground"
+          className="-ml-1.5"
           data-testid={`pr-thread-reply-toggle-${thread.rootId}`}
         >
-          <MessageSquareReply className="size-3" aria-hidden />
-          Reply
+          <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground">
+            <MessageSquareReply className="size-3" aria-hidden />
+            Reply
+          </span>
         </Button>
       </div>
     );
@@ -349,29 +345,28 @@ function CommentHeader({
     <div className="mb-1 flex items-center gap-2">
       <Avatar className="size-5">
         {avatarUrl ? <AvatarImage src={avatarUrl} alt="" /> : null}
-        <AvatarFallback className="text-[9px]">
-          {login.slice(0, 2).toUpperCase()}
+        <AvatarFallback>
+          <span className="text-4xs">{login.slice(0, 2).toUpperCase()}</span>
         </AvatarFallback>
       </Avatar>
       <span className="text-xs font-medium">{login.replace(/\[bot\]$/, "")}</span>
       {isBot ? (
-        <Badge
-          variant="outline"
-          className="border-muted-foreground/30 px-1 py-0 text-[9px] uppercase tracking-wide text-muted-foreground"
-        >
-          bot
+        <Badge variant="outline" size="tight">
+          <span className="text-4xs tracking-wide text-muted-foreground uppercase">
+            bot
+          </span>
         </Badge>
       ) : null}
       <time
         dateTime={comment.created_at}
         title={comment.created_at}
-        className="text-[11px] text-muted-foreground"
+        className="text-2xs text-muted-foreground"
       >
         {formatTimeAgo(comment.created_at)}
       </time>
       {pending ? (
         <span
-          className="ml-1 inline-flex items-center gap-1 text-[10px] text-muted-foreground"
+          className="ml-1 inline-flex items-center gap-1 text-3xs text-muted-foreground"
           aria-live="polite"
         >
           <Loader2 className="size-3 animate-spin" aria-hidden />
@@ -394,7 +389,7 @@ function CommentBody({ body }: { body: string }) {
   // the comment body stays compact.
   const cleaned = useMemo(() => stripEmptyFencedCodeBlocks(body), [body]);
   return (
-    <div className="prose prose-sm dark:prose-invert max-w-none text-sm [&_h1]:text-base [&_h2]:text-sm [&_h3]:text-sm [&_pre]:rounded [&_pre]:bg-muted [&_pre]:p-2 [&_code]:text-[11px]">
+    <div className="max-w-none text-sm [&_h1]:text-base [&_h2]:text-sm [&_h3]:text-sm [&_pre]:rounded [&_pre]:bg-muted [&_pre]:p-2 [&_code]:text-2xs">
       <Streamdown plugins={{ code }} isAnimating={false}>
         {cleaned}
       </Streamdown>
@@ -408,7 +403,7 @@ function MinimizedBody({ comment }: { comment: PRInlineComment }) {
   if (revealed) {
     return (
       <>
-        <div className="mb-1 flex items-center gap-1 text-[11px] text-muted-foreground">
+        <div className="mb-1 flex items-center gap-1 text-2xs text-muted-foreground">
           <EyeOff className="size-3" aria-hidden />
           Hidden: {reason}.
           <button
@@ -424,7 +419,7 @@ function MinimizedBody({ comment }: { comment: PRInlineComment }) {
     );
   }
   return (
-    <div className="flex items-center gap-2 rounded border border-dashed border-muted-foreground/30 bg-muted/30 px-2 py-1.5 text-[11px] text-muted-foreground">
+    <div className="flex items-center gap-2 rounded border border-dashed border-muted-foreground/30 bg-muted/30 px-2 py-1.5 text-2xs text-muted-foreground">
       <CircleSlash className="size-3" aria-hidden />
       <span>Hidden: {reason}.</span>
       <button
@@ -444,7 +439,7 @@ function CommentFooter({ comment }: { comment: PRInlineComment }) {
     [comment.reactions]
   );
   return (
-    <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+    <div className="mt-1.5 flex flex-wrap items-center gap-2 text-2xs text-muted-foreground">
       {reactionEntries.length > 0 ? (
         <ul className="flex flex-wrap items-center gap-1" aria-label="Reactions">
           {reactionEntries.map(([key, count]) => (
@@ -462,7 +457,7 @@ function CommentFooter({ comment }: { comment: PRInlineComment }) {
         href={comment.html_url}
         target="_blank"
         rel="noreferrer"
-        className="ml-auto inline-flex items-center gap-1 text-[11px] hover:text-foreground hover:underline"
+        className="ml-auto inline-flex items-center gap-1 text-2xs hover:text-foreground hover:underline"
       >
         View on GitHub
         <ExternalLink className="size-3" aria-hidden />

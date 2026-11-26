@@ -6,7 +6,6 @@ import { authClient } from "@/lib/auth/client";
 import { destinationAfterLogin } from "@/lib/auth/safe-next";
 import {
   BrandPaperGarden,
-  BrandPaperGardenMobile,
   LoginFlowerStage,
 } from "@/components/brand/brand-flower";
 import { Button } from "@/components/ui/button";
@@ -142,9 +141,16 @@ export default function LoginClient() {
       <LoginFlowerStage />
 
       {/* LEFT — plain auth form (under flowers; still clickable) */}
-      <aside className="relative z-10 flex w-full shrink-0 flex-col border-border-default bg-bg-surface sm:max-w-[440px] sm:border-r">
-        <div className="flex flex-1 flex-col justify-center px-8 py-10 sm:px-10">
-          <div className="mb-8">
+      <aside className="relative z-10 flex min-h-dvh w-full shrink-0 flex-col border-border-default bg-bg-surface sm:min-h-0 sm:max-w-[440px] sm:border-r">
+        <div className="flex flex-1 flex-col justify-center px-8 py-10 pt-safe-bar sm:px-10">
+          <div className="mb-8 flex items-center gap-3">
+            <img
+              src="/brand/neura-logo.svg"
+              alt=""
+              width={320}
+              height={224}
+              className="h-12 w-auto"
+            />
             <div className="font-heading text-display tracking-tight text-text-primary">
               neura
             </div>
@@ -158,7 +164,7 @@ export default function LoginClient() {
           ) : mode === "magic-link" ? (
             <form onSubmit={handleMagicLink} className="flex flex-col gap-4">
               <div className="space-y-2">
-                <Label htmlFor="email">email</Label>
+                <Label htmlFor="email">Email</Label>
                 <Input
                   id="email"
                   type="email"
@@ -176,18 +182,20 @@ export default function LoginClient() {
               <Button type="submit" disabled={loading} className="w-full">
                 {loading ? "Sending link…" : "Sign in with magic link"}
               </Button>
-              <button
+              <Button
                 type="button"
+                variant="link-muted"
+                size="sm"
+                className="h-auto min-h-6 self-start -mx-4"
                 onClick={() => dispatchForm({ type: "mode", value: "password" })}
-                className="self-start text-body-sm text-text-secondary underline-offset-4 hover:text-text-primary hover:underline"
               >
                 Use password instead
-              </button>
+              </Button>
             </form>
           ) : (
             <form onSubmit={handlePassword} className="flex flex-col gap-4">
               <div className="space-y-2">
-                <Label htmlFor="email-pw">email</Label>
+                <Label htmlFor="email-pw">Email</Label>
                 <Input
                   id="email-pw"
                   type="email"
@@ -219,15 +227,17 @@ export default function LoginClient() {
               <Button type="submit" disabled={loading} className="w-full">
                 {loading ? "Signing in…" : "Sign in"}
               </Button>
-              <button
+              <Button
                 type="button"
+                variant="link-muted"
+                size="sm"
+                className="h-auto min-h-6 self-start -mx-4"
                 onClick={() =>
                   dispatchForm({ type: "mode", value: "magic-link" })
                 }
-                className="self-start text-body-sm text-text-secondary underline-offset-4 hover:text-text-primary hover:underline"
               >
                 Use magic link instead
-              </button>
+              </Button>
             </form>
           )}
         </div>
@@ -238,11 +248,7 @@ export default function LoginClient() {
         <div className="relative z-0 flex min-h-0 min-w-0 flex-1 flex-col">
           <BrandPaperGarden />
         </div>
-      ) : (
-        <div className="relative z-0 flex min-h-0 flex-col">
-          <BrandPaperGardenMobile />
-        </div>
-      )}
+      ) : null}
     </div>
   );
 }
@@ -269,7 +275,7 @@ function MagicLinkSent({
   onReset: () => void;
 }) {
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex flex-col gap-4" role="status">
       <div className="rounded-lg border border-tone-success-text/25 bg-tone-success-bg px-4 py-4">
         <div className="text-body font-medium text-tone-success-text">
           Magic link sent
@@ -279,13 +285,15 @@ function MagicLinkSent({
           Link expires in 10 minutes.
         </p>
       </div>
-      <button
+      <Button
         type="button"
+        variant="link-muted"
+        size="sm"
+        className="h-auto min-h-6 self-start -mx-4"
         onClick={onReset}
-        className="self-start text-body-sm text-text-secondary underline-offset-4 hover:text-text-primary hover:underline"
       >
         Use a different email
-      </button>
+      </Button>
     </div>
   );
 }

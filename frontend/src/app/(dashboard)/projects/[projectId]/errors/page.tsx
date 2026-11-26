@@ -60,9 +60,8 @@ export default function ErrorsPage() {
                     | "info"
                     | "muted"
                 }
-                className="capitalize"
               >
-                {err.severity}
+                <span className="capitalize">{err.severity}</span>
               </Badge>
               <div className="min-w-0 flex-1">
                 <p className="truncate text-body-sm font-medium text-text-primary">

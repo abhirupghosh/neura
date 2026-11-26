@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, type ReactNode } from "react";
+import { useMemo, type CSSProperties, type ReactNode } from "react";
 import {
   CheckCircle2,
   ChevronDown,
@@ -148,16 +148,16 @@ function FileRow({
         data-testid={`pr-file-tree-row-${node.id}`}
         onClick={() => onSelect(node.id)}
         className={cn(
-          "flex w-full min-w-0 items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-xs hover:bg-muted",
+          "flex w-full min-w-0 items-center gap-1.5 rounded-md py-1.5 pr-2 text-left text-xs pad-var hover:bg-muted",
           isActive && "bg-muted font-medium"
         )}
-        style={{ paddingLeft: `${depth * 12 + 8}px` }}
+        style={{ "--pad": `${depth * 12 + 8}px` } as CSSProperties}
         aria-current={isActive ? "true" : undefined}
       >
         <span
           aria-hidden
           className={cn(
-            "inline-flex size-4 shrink-0 items-center justify-center rounded text-[10px] font-bold",
+            "inline-flex size-4 shrink-0 items-center justify-center rounded text-3xs font-bold",
             badge.className
           )}
           title={node.file.status}
@@ -181,7 +181,7 @@ function FileRow({
           <span
             data-testid={`pr-file-tree-findings-${node.id}`}
             className={cn(
-              "inline-flex shrink-0 items-center gap-0.5 rounded border px-1 font-mono text-[10px] leading-4",
+              "inline-flex shrink-0 items-center gap-0.5 rounded border px-1 font-mono text-3xs leading-4",
               severityChipClass(findingBadge.severity)
             )}
             aria-label={`${findingBadge.count} review finding${findingBadge.count === 1 ? "" : "s"}, most severe ${findingBadge.severity}`}
@@ -194,7 +194,7 @@ function FileRow({
           <PROriginatingPill prNumber={originatingPR} className="shrink-0" />
         ) : null}
         <span
-          className="shrink-0 text-[10px] tabular-nums text-muted-foreground"
+          className="shrink-0 text-3xs tabular-nums text-muted-foreground"
           aria-label={`${node.file.additions} additions, ${node.file.deletions} deletions`}
         >
           <span className="text-surface-success-foreground">+{node.file.additions}</span>{" "}
@@ -228,8 +228,8 @@ function DirRow({
   return (
     <li>
       <div
-        className="flex items-center gap-1 px-2 py-1 text-[11px] font-medium tracking-wide text-muted-foreground uppercase"
-        style={{ paddingLeft: `${depth * 12 + 4}px` }}
+        className="flex items-center gap-1 py-1 pr-2 text-2xs font-medium tracking-wide text-muted-foreground uppercase pad-var"
+        style={{ "--pad": `${depth * 12 + 4}px` } as CSSProperties}
       >
         <ChevronDown className="size-3" aria-hidden />
         <span className="truncate" title={node.path}>
@@ -311,7 +311,7 @@ export function PrFileTree({
           <span>Files</span>
           <span className="text-xs font-normal text-muted-foreground">({files.length})</span>
         </div>
-        <span className="shrink-0 text-[10px] tabular-nums text-muted-foreground">
+        <span className="shrink-0 text-3xs tabular-nums text-muted-foreground">
           <span className="text-surface-success-foreground">+{totals.additions}</span>{" "}
           <span className="text-surface-error-foreground">-{totals.deletions}</span>
         </span>

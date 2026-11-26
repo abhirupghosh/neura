@@ -54,7 +54,10 @@ export function ComparisonTable({ people, labelFor, keys, catalogue, omit }: Pro
     <Table data-testid="comparison-table">
       <TableHeader>
         <TableRow>
-          <TableHead className="sticky left-0 z-10 min-w-40 bg-card">Metric</TableHead>
+          <TableHead className="sticky left-0 z-10 min-w-40">
+            <span aria-hidden className="absolute inset-0 bg-card" />
+            <span className="relative">Metric</span>
+          </TableHead>
           {people.map((p) => (
             <TableHead key={p.user_id} className="min-w-20 text-right" title={p.email ?? p.user_id}>
               {labelFor(p.user_id)}
@@ -66,26 +69,26 @@ export function ComparisonTable({ people, labelFor, keys, catalogue, omit }: Pro
         {groups.map(({ group, keys: rowKeys }) => (
           <Fragment key={group ?? "all"}>
             {group ? (
-              <TableRow className="hover:bg-transparent">
+              <TableRow>
                 <TableCell
                   colSpan={people.length + 1}
-                  className="sticky left-0 bg-card pt-4 text-xs font-semibold uppercase tracking-wide text-muted-foreground"
+                  className="sticky left-0 pt-4 text-xs font-semibold uppercase tracking-wide"
                 >
-                  {group}
+                  <span aria-hidden className="absolute inset-0 bg-card" />
+                  <span className="relative text-muted-foreground">{group}</span>
                 </TableCell>
               </TableRow>
             ) : null}
             {rowKeys.map((key) => (
               <TableRow key={key}>
-                <TableCell className="sticky left-0 z-10 bg-card text-sm">
-                  <MetricInfo label={summaryLabel(key)} description={describe(key, catalogue)} />
+                <TableCell className="sticky left-0 z-10 text-sm">
+                  <span aria-hidden className="absolute inset-0 bg-card" />
+                  <span className="relative">
+                    <MetricInfo label={summaryLabel(key)} description={describe(key, catalogue)} />
+                  </span>
                 </TableCell>
                 {people.map((p) => (
-                  <TableCell
-                    key={p.user_id}
-                    className="text-right"
-                    style={{ fontVariantNumeric: "tabular-nums" }}
-                  >
+                  <TableCell key={p.user_id} className="text-right feel-tabular">
                     {formatValue(p.metrics[key], summaryUnit(key))}
                   </TableCell>
                 ))}

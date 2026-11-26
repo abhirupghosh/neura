@@ -114,13 +114,14 @@ export function NotionPagePicker({
           </DialogDescription>
         </DialogHeader>
 
-        <div className="relative">
-          <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
+        <div className="flex h-9 items-center border border-border-default bg-bg-field-area focus-within:ring-1 focus-within:ring-button-border-focus">
+          <SearchIcon className="pointer-events-none ml-2.5 size-4 shrink-0 text-muted-foreground" />
           <Input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search Notion pages & databases…"
-            className="pl-8"
+            variant="unstyled"
+            className="-ml-1.5 h-full min-w-0 flex-1"
             aria-label="Search Notion pages"
           />
         </div>
@@ -165,7 +166,7 @@ export function NotionPagePicker({
                       <span className="min-w-0 flex-1 truncate text-sm text-foreground">
                         {item.title || "Untitled"}
                       </span>
-                      <span className="shrink-0 text-[11px] text-muted-foreground">
+                      <span className="shrink-0 text-2xs text-muted-foreground">
                         {item.object}
                       </span>
                     </label>

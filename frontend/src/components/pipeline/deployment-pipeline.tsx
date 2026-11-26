@@ -443,12 +443,8 @@ export function DeploymentPipeline({ projectId }: { projectId: string }) {
                 <TabsList aria-label="Deployment evidence views">
                   {["releases", "canaries", "features", "history"].map(
                     (value) => (
-                      <TabsTrigger
-                        key={value}
-                        value={value}
-                        className="capitalize"
-                      >
-                        {value}
+                      <TabsTrigger key={value} value={value}>
+                        <span className="capitalize">{value}</span>
                       </TabsTrigger>
                     ),
                   )}

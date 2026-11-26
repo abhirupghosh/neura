@@ -47,7 +47,7 @@ export function ShortcutSheet({
         <div className="space-y-4">
           {groups.map((group) => (
             <section key={group.title}>
-              <h3 className="font-mono text-[11px] tracking-wide text-muted-foreground uppercase">
+              <h3 className="font-mono text-2xs tracking-wide text-muted-foreground uppercase">
                 {group.title}
               </h3>
               <ul className="mt-1.5 space-y-1.5">
@@ -91,7 +91,7 @@ export function ShortcutStrip({
             {item.label}
           </span>
         ))}
-        <Button variant="link-muted" size="xs" className="px-0" onClick={onViewAll}>
+        <Button variant="link-muted" size="inline" onClick={onViewAll}>
           View all
         </Button>
       </div>

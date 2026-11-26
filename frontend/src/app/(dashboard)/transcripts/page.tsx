@@ -166,7 +166,7 @@ export default function TranscriptsPage() {
         }
       />
 
-      <div className="flex flex-wrap items-center gap-2" role="search">
+      <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center" role="search">
         <ScopeToggle value={scope} onChange={changeScope} />
         <SearchField
           aria-label="Search sessions and messages…"

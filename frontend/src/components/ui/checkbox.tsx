@@ -1,15 +1,18 @@
 "use client"
 
-import { Checkbox as CheckboxPrimitive } from "@base-ui/react/checkbox"
+import * as React from "react"
+import {
+  Checkbox as CheckboxPrimitive,
+  CheckboxIndicator as CheckboxIndicatorPrimitive,
+} from "@ui-sdk/react/checkbox"
 
 import { cn } from "@/lib/utils"
 import { CheckIcon } from "lucide-react"
 
-type CheckboxProps = Omit<CheckboxPrimitive.Root.Props, "checked" | "indeterminate"> & {
-  /**
-   * Radix-compat: accepts `true | false | "indeterminate"`. Mapped to Base UI's
-   * `checked` + `indeterminate` props.
-   */
+type CheckboxProps = Omit<
+  React.ComponentProps<typeof CheckboxPrimitive>,
+  "checked"
+> & {
   checked?: boolean | "indeterminate"
   indeterminate?: boolean
 }
@@ -24,10 +27,9 @@ function Checkbox({
   const isChecked = checked === "indeterminate" ? false : checked
 
   return (
-    <CheckboxPrimitive.Root
+    <CheckboxPrimitive
       data-slot="checkbox"
-      checked={isChecked}
-      indeterminate={isIndeterminate}
+      checked={isIndeterminate ? "indeterminate" : isChecked}
       className={cn(
         // Square-edged (rounded-none) to speak the flat-square container
         // language of the platform (design-lead round-2 C2). Was rounded-[4px].
@@ -36,13 +38,13 @@ function Checkbox({
       )}
       {...props}
     >
-      <CheckboxPrimitive.Indicator
+      <CheckboxIndicatorPrimitive
         data-slot="checkbox-indicator"
         className="grid place-content-center text-current transition-none [&>svg]:size-4"
       >
         <CheckIcon />
-      </CheckboxPrimitive.Indicator>
-    </CheckboxPrimitive.Root>
+      </CheckboxIndicatorPrimitive>
+    </CheckboxPrimitive>
   )
 }
 

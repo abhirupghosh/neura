@@ -106,7 +106,7 @@ function GitHubConnectionPanel() {
 
 export default function SettingsPage() {
   return (
-    <div className="mx-auto flex w-full max-w-6xl flex-col gap-6">
+    <div className="mx-auto flex w-full max-w-3xl flex-col gap-6">
       <PageHeader
         title="Settings"
         description="Accounts, integrations, and the tokens agents use to call Neura."

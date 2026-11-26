@@ -25,7 +25,7 @@ export default function TranscriptsGraphHubPage() {
             <Link
               key={row.repo_key}
               href={`/transcripts/repo/${encodeURIComponent(row.repo_key)}/graph`}
-              className="rounded-md border px-2 py-1 font-mono text-[11px] text-muted-foreground hover:text-foreground"
+              className="rounded-md border px-2 py-1 font-mono text-2xs text-muted-foreground hover:text-foreground"
             >
               {row.repo_full_name || row.repo_key}
             </Link>

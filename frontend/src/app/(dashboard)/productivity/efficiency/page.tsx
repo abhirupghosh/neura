@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useState } from "react";
+import { Suspense, useState, type CSSProperties } from "react";
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -118,7 +118,7 @@ function ScoreCard({ person, data }: { person: EfficiencyPerson; data: Efficienc
     <div className="grid gap-4 sm:grid-cols-[minmax(0,12rem)_minmax(0,1fr)]">
       <div className="flex flex-col justify-center" data-testid="efficiency-score">
         {scored ? (
-          <div className="text-5xl font-semibold" style={{ fontVariantNumeric: "tabular-nums" }}>
+          <div className="feel-tabular text-5xl font-semibold">
             {formatNumber(person.score, 0)}
           </div>
         ) : (
@@ -167,7 +167,7 @@ function Rating(props: {
     <div className="min-w-0">
       <div className="flex items-baseline justify-between gap-2 text-xs">
         <span className="font-medium">{props.label}</span>
-        <span className="text-muted-foreground" style={{ fontVariantNumeric: "tabular-nums" }}>
+        <span className="feel-tabular text-muted-foreground">
           {formatNumber(props.raw, 2)} {props.unit} · team median {formatNumber(props.median, 2)}
         </span>
       </div>
@@ -180,7 +180,12 @@ function Rating(props: {
         aria-valuenow={pct ?? undefined}
         title={props.hint}
       >
-        {pct !== null ? <div className="h-full rounded-full bg-chart-1" style={{ width: `${pct}%` }} /> : null}
+        {pct !== null ? (
+          <div
+            className="h-full w-var rounded-full bg-chart-1"
+            style={{ "--size": `${pct}%` } as CSSProperties}
+          />
+        ) : null}
       </div>
     </div>
   );
@@ -207,7 +212,7 @@ function SupportingMetrics({ person, data }: { person: EfficiencyPerson; data: E
       {tiles.map(([label, value, hint]) => (
         <div key={label} className="min-w-0 rounded-2xl border bg-card p-4" title={hint}>
           <div className="text-xs text-muted-foreground">{label}</div>
-          <div className="mt-1 text-2xl font-semibold" style={{ fontVariantNumeric: "tabular-nums" }}>
+          <div className="feel-tabular mt-1 text-2xl font-semibold">
             {value}
           </div>
         </div>
@@ -233,11 +238,11 @@ function ModelMix({ person }: { person: EfficiencyPerson }) {
             <span className="w-48 shrink-0 truncate font-mono text-xs">{model}</span>
             <span className="h-2 flex-1 overflow-hidden rounded-full bg-muted">
               <span
-                className="block h-full rounded-full bg-chart-2"
-                style={{ width: `${(cu / total) * 100}%` }}
+                className="block h-full w-var rounded-full bg-chart-2"
+                style={{ "--size": `${(cu / total) * 100}%` } as CSSProperties}
               />
             </span>
-            <span className="w-12 text-right text-xs" style={{ fontVariantNumeric: "tabular-nums" }}>
+            <span className="feel-tabular w-12 text-right text-xs">
               {Math.round((cu / total) * 100)}%
             </span>
           </li>
@@ -279,7 +284,7 @@ function PeopleTable({
               <th className="py-2 text-right font-medium">Stuck</th>
             </tr>
           </thead>
-          <tbody style={{ fontVariantNumeric: "tabular-nums" }}>
+          <tbody className="feel-tabular">
             {rows.map((p) => (
               <tr key={p.user_id} className="border-t">
                 <td className="py-2 pr-4">{truncate(labelFor(p.user_id), 40)}</td>

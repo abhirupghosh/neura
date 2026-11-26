@@ -56,8 +56,8 @@ export default function WorkspaceDetailPage() {
                 className="flex items-center gap-2 rounded-full bg-muted px-3 py-1"
               >
                 <Avatar className="size-5">
-                  <AvatarFallback className="text-[10px]">
-                    {p.slice(0, 2).toUpperCase()}
+                  <AvatarFallback>
+                    <span className="text-3xs">{p.slice(0, 2).toUpperCase()}</span>
                   </AvatarFallback>
                 </Avatar>
                 <span className="text-sm">{p}</span>

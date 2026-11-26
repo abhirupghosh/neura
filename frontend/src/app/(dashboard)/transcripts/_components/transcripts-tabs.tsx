@@ -57,24 +57,20 @@ export function TranscriptsTabs() {
               // the analytics view).
               "active:scale-[0.96]",
               // No transition: all — opacity + transform + color only.
-              "transition-[opacity,color,transform] duration-150",
+              "transition-ink-fade duration-150 ease-press",
               isActive
                 ? "text-foreground"
                 : "text-muted-foreground hover:text-foreground/80",
             )}
-            style={{ transitionTimingFunction: "cubic-bezier(0.2, 0, 0, 1)" }}
           >
             {tab.label}
             <span
               aria-hidden
               className={cn(
                 "absolute -bottom-px left-4 right-4 h-0.5 rounded-full bg-foreground",
-                "transition-opacity duration-200",
+                "transition-opacity duration-200 ease-press",
+                isActive ? "opacity-100" : "opacity-0",
               )}
-              style={{
-                opacity: isActive ? 1 : 0,
-                transitionTimingFunction: "cubic-bezier(0.2, 0, 0, 1)",
-              }}
             />
           </Link>
         );

@@ -32,7 +32,7 @@ export function Chip({ tone = "neutral", title, className, children }: ChipProps
     <span
       title={title}
       className={cn(
-        "inline-flex max-w-full items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] leading-4",
+        "inline-flex max-w-full items-center gap-1 rounded-full border px-2 py-0.5 text-2xs leading-4",
         TONE[tone],
         className,
       )}
@@ -67,7 +67,7 @@ export function OutcomeChip({ outcome, confidence }: { outcome: string | null; c
 export function MetaLine({ parts }: { parts: (string | null | undefined)[] }) {
   const shown = parts.filter((p): p is string => Boolean(p));
   return (
-    <p className="flex min-w-0 flex-wrap gap-x-1.5 text-[11px] text-muted-foreground">
+    <p className="flex min-w-0 flex-wrap gap-x-1.5 text-2xs text-muted-foreground">
       {shown.map((p, i) => (
         <span key={`${i}-${p}`} className="min-w-0 truncate">
           {i > 0 ? <span aria-hidden className="mr-1.5">·</span> : null}

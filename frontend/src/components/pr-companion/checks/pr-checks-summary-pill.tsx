@@ -79,7 +79,7 @@ export function PrChecksSummaryPill({
   className,
 }: PrChecksSummaryPillProps) {
   const variant = VARIANTS[status];
-  const { Icon } = variant;
+  const { Icon: StatusGlyph } = variant;
   return (
     <output
       data-status={status}
@@ -90,7 +90,7 @@ export function PrChecksSummaryPill({
         className
       )}
     >
-      <Icon
+      <StatusGlyph
         size={14}
         className={cn(variant.iconClass, variant.spin && "animate-spin")}
       />

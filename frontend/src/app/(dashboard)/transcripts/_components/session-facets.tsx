@@ -491,7 +491,7 @@ export function SessionFacets({
               className="group pt-1"
               data-testid="session-facet-not-linked"
             >
-              <summary className="flex min-h-[32px] w-full cursor-pointer list-none items-center gap-1.5 rounded-md px-2 py-1 text-left text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground [&::-webkit-details-marker]:hidden">
+              <summary className="flex min-h-10 w-full cursor-pointer list-none items-center gap-1.5 rounded-md px-2 py-1 text-left text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground [&::-webkit-details-marker]:hidden">
                 <ChevronRight
                   aria-hidden
                   className="size-3.5 shrink-0 transition-transform group-open:rotate-90"
@@ -501,8 +501,7 @@ export function SessionFacets({
                   // Same fixed column as the linked rows above, so the two
                   // groups' counts line up down the rail — which means it
                   // has to carry the same unit they do: sessions, not repos.
-                  className="w-9 shrink-0 text-right text-xs"
-                  style={{ fontVariantNumeric: "tabular-nums" }}
+                  className="feel-tabular w-9 shrink-0 text-right text-xs"
                   title={notLinkedCountTitle(notLinked, orphanView)}
                   data-testid="session-facet-not-linked-count"
                 >
@@ -784,7 +783,7 @@ function FacetRow({
       data-testid={testId}
       data-repo-key={repoKey}
       className={cn(
-        "flex min-h-[32px] w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-sm transition-colors",
+        "flex min-h-10 w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-sm transition-colors",
         // Three distinct fills, strongest first: selected (`accent`) >
         // hovered-unselected (`accent/60`) > resting (none). Full-strength
         // `hover:bg-accent` on the unselected branch was byte-identical to the
@@ -798,12 +797,20 @@ function FacetRow({
           : "text-muted-foreground hover:bg-accent/60 hover:text-accent-foreground",
       )}
     >
-      {icon}
+      {icon ?? (
+        <span
+          aria-hidden
+          className={cn(
+            "size-4 shrink-0 rounded-sm border",
+            selected ? "border-foreground bg-foreground" : "border-muted-foreground bg-transparent",
+          )}
+        />
+      )}
       <span className="flex min-w-0 flex-1 flex-col">
         <span className="truncate">{label}</span>
         {owner && (
           <span
-            className="truncate text-[10px] leading-tight text-muted-foreground"
+            className="truncate text-3xs leading-tight text-muted-foreground"
             data-testid="session-facet-repo-owner"
           >
             {owner}
@@ -816,8 +823,7 @@ function FacetRow({
           // Fixed, right-aligned column: without it a four-digit count
           // steals width from the label it is supposed to annotate, and
           // the counts never line up down the rail.
-          className="w-9 shrink-0 text-right text-xs text-muted-foreground"
-          style={{ fontVariantNumeric: "tabular-nums" }}
+          className="feel-tabular w-9 shrink-0 text-right text-xs text-muted-foreground"
           title={countHint}
           data-testid="session-facet-repo-count"
         >
@@ -837,7 +843,7 @@ function FacetRow({
 function NotLinkedBadge({ ambiguous }: { ambiguous: boolean }) {
   return (
     <span
-      className="shrink-0 rounded border border-border px-1 py-px text-[10px] font-medium text-muted-foreground"
+      className="shrink-0 rounded border border-border px-1 py-px text-3xs font-medium text-muted-foreground"
       title={
         ambiguous
           ? "This key matched more than one repo; pick the right one to link it."
@@ -906,7 +912,7 @@ function Toggle({
   return (
     <label
       className={cn(
-        "flex min-h-[32px] cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 text-sm",
+        "flex min-h-10 cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 text-sm",
         checked
           ? "bg-accent font-medium text-accent-foreground"
           : "text-muted-foreground hover:bg-accent/60 hover:text-accent-foreground",
@@ -922,11 +928,17 @@ function Toggle({
         data-testid={testId}
         className="sr-only"
       />
+      <span
+        aria-hidden
+        className={cn(
+          "size-4 shrink-0 rounded-sm border",
+          checked ? "border-foreground bg-foreground" : "border-muted-foreground bg-transparent",
+        )}
+      />
       <span className="min-w-0 flex-1">{label}</span>
       {count != null && (
         <span
-          className="w-9 shrink-0 text-right text-xs"
-          style={{ fontVariantNumeric: "tabular-nums" }}
+          className="feel-tabular w-9 shrink-0 text-right text-xs"
           data-testid={`${testId}-count`}
         >
           {count}

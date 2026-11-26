@@ -82,9 +82,9 @@ export function ViewTabMenu({
             size="icon-xs"
             aria-label={`View options for ${view.name}`}
             data-testid="database-view-menu-trigger"
-            className="size-6 text-muted-foreground hover:text-foreground"
+            className="group/menu size-6"
           >
-            <MoreHorizontal className="size-3.5" />
+            <MoreHorizontal className="size-3.5 text-muted-foreground group-hover/menu:text-foreground" />
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start" className="w-48">

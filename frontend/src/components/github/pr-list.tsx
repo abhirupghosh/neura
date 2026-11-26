@@ -310,7 +310,7 @@ function PRRow({ pr, onSelect }: PRRowProps) {
     `${pr.review_count} reviews`;
   return (
     <tr
-      className="feel-press border-b cursor-pointer hover:bg-accent/50 [transition:background-color_150ms_ease-out,transform_120ms_cubic-bezier(0.2,0,0,1)]"
+      className="feel-press border-b cursor-pointer hover:bg-accent/50 transition-bg-press"
       onClick={onSelect}
     >
       <td className="px-4 py-2 text-sm text-muted-foreground feel-tabular">
@@ -320,7 +320,7 @@ function PRRow({ pr, onSelect }: PRRowProps) {
           rel="noopener noreferrer"
           onClick={(e) => e.stopPropagation()}
           aria-label={`Open PR #${pr.pr_number} in GitHub`}
-          className="-mx-2 -my-2 inline-flex min-h-10 min-w-10 items-center gap-1 rounded-md p-2 [transition:color_150ms_ease-out] hover:text-foreground hover:underline"
+          className="-mx-2 -my-2 inline-flex min-h-10 min-w-10 items-center gap-1 rounded-md p-2 transition-ink-out hover:text-foreground hover:underline"
         >
           #{pr.pr_number}
           <ExternalLink className="size-3" aria-hidden="true" />
@@ -330,7 +330,7 @@ function PRRow({ pr, onSelect }: PRRowProps) {
         <div className="flex items-center gap-2">
           <span className="font-medium feel-pretty">{pr.title}</span>
           {pr.draft && (
-            <span className="inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-[10px] uppercase tracking-wide text-muted-foreground">
+            <span className="inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-3xs uppercase tracking-wide text-muted-foreground">
               Draft
             </span>
           )}
@@ -349,8 +349,10 @@ function PRRow({ pr, onSelect }: PRRowProps) {
             {pr.author_avatar_url ? (
               <AvatarImage src={pr.author_avatar_url} alt="" />
             ) : null}
-            <AvatarFallback className="text-[9px]">
-              {pr.author_login.slice(0, 2).toUpperCase()}
+            <AvatarFallback>
+              <span className="text-4xs">
+                {pr.author_login.slice(0, 2).toUpperCase()}
+              </span>
             </AvatarFallback>
           </Avatar>
           <span>{pr.author_login}</span>

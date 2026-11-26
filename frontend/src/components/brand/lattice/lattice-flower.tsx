@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, type CSSProperties } from "react";
 
 import { cn } from "@/lib/utils";
 import {
@@ -56,11 +56,11 @@ export function LatticeFlower({
   return (
     <div
       ref={seatRef}
-      className={cn("lattice-flower-seat relative", className)}
+      className={cn("lattice-flower-seat relative [z-index:var(--z)]", className)}
       role="img"
       aria-label={FLOWER_LABEL[figure]}
       data-column={columnIndex}
-      style={{ zIndex: columnIndex + 1 }}
+      style={{ "--z": columnIndex + 1 } as CSSProperties}
     />
   );
 }

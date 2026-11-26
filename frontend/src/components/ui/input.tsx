@@ -1,5 +1,7 @@
+"use client"
+
 import * as React from "react"
-import { Input as InputPrimitive } from "@base-ui/react/input"
+import { Input as InputPrimitive } from "@ui-sdk/react/input"
 import { cva, type VariantProps } from "class-variance-authority"
 
 import { cn } from "@/lib/utils"
@@ -22,6 +24,8 @@ const inputVariants = cva(
         default: "h-9 text-body md:text-body-sm",
         sm: "h-8 text-body-sm",
         xs: "h-7 text-body-sm",
+        /* Search row beside an icon. The base px-3 would pad the text twice. */
+        flush: "h-10 px-0 text-body md:text-body-sm",
       },
     },
     defaultVariants: {
@@ -44,7 +48,7 @@ function Input({
       type={type}
       data-slot="input"
       className={cn(inputVariants({ variant, size, className }))}
-      {...props}
+      {...(props as React.ComponentProps<typeof InputPrimitive>)}
     />
   )
 }

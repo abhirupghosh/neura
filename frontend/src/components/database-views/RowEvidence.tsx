@@ -172,7 +172,7 @@ function BrowserReportSummary({ report }: { report: BrowserRunReport }) {
               <span
                 className={cn(
                   "mt-px shrink-0",
-                  assertion.passed ? "text-emerald-600 dark:text-emerald-400" : "text-destructive",
+                  assertion.passed ? "text-surface-success-foreground" : "text-destructive",
                 )}
                 aria-hidden
               >
@@ -193,8 +193,8 @@ function StepStatus({ status }: { status: string }) {
   return (
     <span
       className={cn(
-        "shrink-0 text-[11px]",
-        ok && "text-emerald-600 dark:text-emerald-400",
+        "shrink-0 text-2xs",
+        ok && "text-surface-success-foreground",
         bad && "text-destructive",
         !ok && !bad && "text-muted-foreground",
       )}
@@ -249,8 +249,8 @@ function TelemetrySessionEvidence({ evidence }: { evidence: DatabaseRowEvidence 
           <StatusPill status={String(evidence.row.status)} />
         ) : null}
         {evidence.lineage === "orphan" ? (
-          <Badge variant="outline" className="text-[11px]">
-            No captured parent
+          <Badge variant="outline">
+            <span className="text-2xs">No captured parent</span>
           </Badge>
         ) : null}
         <span className="text-xs tabular-nums text-muted-foreground">
@@ -271,7 +271,7 @@ function TranscriptLink({ sessionId, childRuns }: { sessionId: string; childRuns
   return (
     <Link
       href={`/transcripts/${encodeURIComponent(sessionId)}`}
-      className="flex min-h-10 items-center gap-2 rounded-md border bg-muted/20 px-3 text-sm outline-none transition-colors hover:bg-muted/50 focus-visible:ring-ring/50 focus-visible:ring-[3px]"
+      className="flex min-h-10 items-center gap-2 rounded-md border bg-muted/20 px-3 text-sm outline-none transition-colors hover:bg-muted/50 focus-visible:ring-ring/50 focus-visible:ring-3px"
     >
       <ListTree className="size-4 shrink-0 text-muted-foreground" aria-hidden />
       <span className="min-w-0 flex-1 truncate font-medium">Open transcript</span>
@@ -292,7 +292,7 @@ function PrLink({ url }: { url: string }) {
       href={url}
       target="_blank"
       rel="noreferrer"
-      className="group/pr flex min-h-10 items-center gap-2 rounded-md border bg-muted/20 px-3 text-sm outline-none transition-colors hover:bg-muted/50 focus-visible:ring-ring/50 focus-visible:ring-[3px]"
+      className="group/pr flex min-h-10 items-center gap-2 rounded-md border bg-muted/20 px-3 text-sm outline-none transition-colors hover:bg-muted/50 focus-visible:ring-ring/50 focus-visible:ring-3px"
     >
       <GitPullRequest className="size-4 shrink-0 text-muted-foreground" aria-hidden />
       <span className="min-w-0 flex-1 truncate font-medium">{prLinkLabel(url)}</span>
@@ -318,13 +318,13 @@ function TimelineRow({ entry, defaultOpen }: { entry: TimelineEntry; defaultOpen
   const header = (
     <div className="flex min-w-0 items-center gap-2">
       {entry.seq != null ? (
-        <span className="w-6 shrink-0 text-right text-[11px] tabular-nums text-muted-foreground">
+        <span className="w-6 shrink-0 text-right text-2xs tabular-nums text-muted-foreground">
           {entry.seq}
         </span>
       ) : null}
       <span className="min-w-0 flex-1 truncate font-medium">{entry.label}</span>
       {entry.timestamp ? (
-        <time className="shrink-0 text-[11px] tabular-nums text-muted-foreground">
+        <time className="shrink-0 text-2xs tabular-nums text-muted-foreground">
           {formatTimestamp(entry.timestamp)}
         </time>
       ) : null}
@@ -338,10 +338,10 @@ function TimelineRow({ entry, defaultOpen }: { entry: TimelineEntry; defaultOpen
   return (
     <li className="overflow-hidden rounded-md border bg-muted/20 text-xs">
       <details open={defaultOpen}>
-        <summary className="flex min-h-9 cursor-pointer list-none items-center px-2.5 py-2 outline-none focus-visible:ring-ring/50 focus-visible:ring-[3px]">
+        <summary className="flex min-h-9 cursor-pointer list-none items-center px-2.5 py-2 outline-none focus-visible:ring-ring/50 focus-visible:ring-3px">
           {header}
         </summary>
-        <pre className="max-h-56 overflow-auto border-t bg-background px-2.5 py-2 text-[11px] leading-relaxed">
+        <pre className="max-h-56 overflow-auto border-t bg-background px-2.5 py-2 text-2xs leading-relaxed">
           {payloadText(entry.payload)}
         </pre>
       </details>
@@ -359,7 +359,7 @@ function ErrorBlock({ message }: { message: string }) {
         <AlertTriangle className="size-3.5" aria-hidden />
         Error
       </div>
-      <pre className="mt-1.5 max-h-40 overflow-auto whitespace-pre-wrap break-words text-[11px] leading-relaxed text-destructive/90">
+      <pre className="mt-1.5 max-h-40 overflow-auto whitespace-pre-wrap break-words text-2xs leading-relaxed text-destructive/90">
         {message}
       </pre>
     </div>
@@ -382,26 +382,33 @@ function SummaryStat({ icon, value }: { icon: React.ReactNode; value: string }) 
 }
 
 function StatusPill({ status }: { status: string }) {
-  const tone = statusTone(status);
-  return (
-    <Badge variant="outline" className={cn("text-[11px] capitalize", tone)}>
-      {status}
-    </Badge>
-  );
-}
-
-function statusTone(status: string): string {
   const normalized = status.toLowerCase();
   if (/(pass|success|complete|done|merged)/.test(normalized)) {
-    return "border-emerald-500/40 text-emerald-700 dark:text-emerald-400";
+    return (
+      <Badge variant="surface-success">
+        <span className="text-2xs capitalize">{status}</span>
+      </Badge>
+    );
   }
   if (/(fail|error|cancel)/.test(normalized)) {
-    return "border-destructive/40 text-destructive";
+    return (
+      <Badge variant="surface-error">
+        <span className="text-2xs capitalize">{status}</span>
+      </Badge>
+    );
   }
   if (/(run|active|pending|queued|progress)/.test(normalized)) {
-    return "border-amber-500/40 text-amber-700 dark:text-amber-400";
+    return (
+      <Badge variant="surface-warning">
+        <span className="text-2xs capitalize">{status}</span>
+      </Badge>
+    );
   }
-  return "text-muted-foreground";
+  return (
+    <Badge variant="outline">
+      <span className="text-2xs capitalize text-muted-foreground">{status}</span>
+    </Badge>
+  );
 }
 
 function EvidenceBlock({
@@ -417,7 +424,7 @@ function EvidenceBlock({
 }) {
   return (
     <section className="space-y-2">
-      <div className="flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+      <div className="flex items-center gap-1.5 text-2xs font-medium uppercase tracking-wide text-muted-foreground">
         {icon}
         <span>{title}</span>
         {typeof count === "number" ? (
@@ -433,12 +440,12 @@ function RawPayload({ evidence }: { evidence: DatabaseRowEvidence }) {
   return (
     <details className="rounded-md border bg-muted/10 text-xs">
       <summary
-        className="flex min-h-9 cursor-pointer list-none items-center px-3 py-2 font-medium text-muted-foreground outline-none focus-visible:ring-ring/50 focus-visible:ring-[3px]"
+        className="flex min-h-9 cursor-pointer list-none items-center px-3 py-2 font-medium text-muted-foreground outline-none focus-visible:ring-ring/50 focus-visible:ring-3px"
         data-testid="database-row-evidence-raw"
       >
         Raw payload
       </summary>
-      <pre className="max-h-72 overflow-auto border-t px-3 py-2 text-[11px] leading-relaxed">
+      <pre className="max-h-72 overflow-auto border-t px-3 py-2 text-2xs leading-relaxed">
         {JSON.stringify(evidence, null, 2)}
       </pre>
     </details>

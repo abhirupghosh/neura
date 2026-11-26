@@ -32,13 +32,15 @@ export function ArtifactPicker({
 }) {
   const [open, setOpen] = useState(false);
   const isMobile = useIsMobile();
-  const { data: userArtifacts = [] } = useSWR(["artifacts", "user"], () =>
+  const { data: userData } = useSWR(["artifacts", "user"], () =>
     listArtifacts({ scope: "user" })
   );
-  const { data: projectArtifacts = [] } = useSWR(
+  const { data: projectData } = useSWR(
     projectId ? ["artifacts", "project", projectId] : null,
     () => listArtifacts({ scope: "project", projectId: projectId || undefined })
   );
+  const userArtifacts = Array.isArray(userData) ? userData : [];
+  const projectArtifacts = Array.isArray(projectData) ? projectData : [];
   const artifacts = [...projectArtifacts, ...userArtifacts];
   const selectedIds = new Set(selected.map((artifact) => artifact.id));
 
@@ -55,7 +57,7 @@ export function ArtifactPicker({
       type="button"
       variant="ghost"
       size="icon"
-      className="size-9 shrink-0 md:size-8"
+      className="size-11 shrink-0 md:size-8"
       aria-label="Attach artifact"
       disabled={disabled}
     >
@@ -93,8 +95,8 @@ export function ArtifactPicker({
                 {artifact.scope} {artifact.kind}
               </span>
             </span>
-            <Badge variant="outline" className="shrink-0 text-[10px] capitalize">
-              {artifact.kind}
+            <Badge variant="outline" className="shrink-0">
+              <span className="text-3xs capitalize">{artifact.kind}</span>
             </Badge>
           </button>
         ))
@@ -110,15 +112,17 @@ export function ArtifactPicker({
           <SheetContent
             side="bottom"
             data-testid="artifact-picker-sheet"
-            className="max-h-[85dvh] rounded-t-[10px] px-2 pb-safe"
+            className="max-h-[85dvh] rounded-t-10px px-2"
           >
-            <SheetHeader className="pb-2">
-              <SheetTitle className="text-base">Artifacts</SheetTitle>
-              <SheetDescription className="sr-only">
-                Attach files or prompts to your message.
-              </SheetDescription>
-            </SheetHeader>
-            {list}
+            <div className="flex min-h-0 flex-col pb-safe">
+              <SheetHeader className="pb-2">
+                <SheetTitle className="text-base">Artifacts</SheetTitle>
+                <SheetDescription className="sr-only">
+                  Attach files or prompts to your message.
+                </SheetDescription>
+              </SheetHeader>
+              {list}
+            </div>
           </SheetContent>
         </Sheet>
       ) : (

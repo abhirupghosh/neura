@@ -44,7 +44,7 @@ export interface PRStackResponse {
  * exactly one `is_current` entry for a valid stack).
  */
 export function findCurrentIndex(stack: PRStackResponse | undefined): number {
-  if (!stack || stack.entries.length === 0) return -1;
+  if (!stack?.entries?.length) return -1;
   return stack.entries.findIndex((e) => e.is_current);
 }
 
@@ -79,7 +79,7 @@ export function computeOriginatingPRFiles(
   filesByPR: Map<number, PRFile[]>,
 ): Map<string, number> {
   const result = new Map<string, number>();
-  if (!stack || stack.entries.length <= 1) return result;
+  if (!stack?.entries || stack.entries.length <= 1) return result;
   const currentIndex = findCurrentIndex(stack);
   if (currentIndex < 0) return result;
 

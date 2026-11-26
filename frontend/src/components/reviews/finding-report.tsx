@@ -316,7 +316,7 @@ function Author({
       {sha ? (
         <span className="text-muted-foreground">
           {shaLabel ? `${shaLabel} ` : ""}
-          <code className="rounded bg-muted px-1 font-mono text-[11px] text-foreground">
+          <code className="rounded bg-muted px-1 font-mono text-2xs text-foreground">
             {shortSha(sha)}
           </code>
         </span>

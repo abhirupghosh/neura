@@ -450,7 +450,7 @@ function InboxRow({
       onMouseDown={onFocusRow}
       className={cn(
         "border-b last:border-b-0 hover:bg-bg-hover",
-        focused && "bg-bg-hover shadow-[inset_2px_0_0_var(--foreground)]",
+        focused && "bg-bg-hover shadow-inset-accent",
         selected && "bg-bg-selected/40"
       )}
     >

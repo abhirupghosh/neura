@@ -73,8 +73,9 @@ describe("Sidebar", () => {
     expect(rail?.querySelector("a[href='/settings']")?.textContent).toBe("Settings");
     expect(rail?.textContent).toContain("Sign out");
 
+    expect(rail?.querySelector("img[src='/brand/neura-logo.svg']")).not.toBeNull();
     const mark = [...(rail?.querySelectorAll("span") ?? [])].find(
-      (node) => node.textContent === "Neura",
+      (node) => node.childNodes.length === 1 && node.textContent === "Neura",
     );
     expect(mark?.className).toContain("font-heading");
     expect(mark?.className).not.toContain("font-bold");

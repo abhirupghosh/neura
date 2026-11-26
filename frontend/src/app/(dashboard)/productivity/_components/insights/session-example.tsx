@@ -30,7 +30,7 @@ export function SessionExample({ item }: Props) {
         </div>
       </div>
       <div>
-        <p className="mb-1 text-[11px] font-medium text-muted-foreground">First prompt</p>
+        <p className="mb-1 text-2xs font-medium text-muted-foreground">First prompt</p>
         <p className="line-clamp-4 whitespace-pre-wrap break-words rounded-lg bg-muted/60 p-2.5 font-mono text-xs leading-relaxed text-foreground/90">
           {truncate(item.first_prompt_preview, 600)}
         </p>

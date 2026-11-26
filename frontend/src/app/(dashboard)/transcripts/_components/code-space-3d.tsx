@@ -146,23 +146,23 @@ function SpaceCanvas({ forest, fill }: { forest: TelemetrySpace; fill?: boolean 
   return (
     <div
       className={cn(
-        "overflow-hidden rounded-lg border bg-[#0c1014]",
+        "overflow-hidden rounded-lg border bg-card text-card-foreground",
         fill ? "flex h-full min-h-0 flex-col" : "shrink-0",
       )}
       data-testid="code-space-3d"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 px-3 py-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-2">
         <div>
-          <div className="text-[11px] font-medium uppercase tracking-wide text-white/50">
+          <div className="text-2xs font-medium uppercase tracking-wide text-muted-foreground">
             Twin reconstruction
           </div>
-          <p className="text-[11px] text-white/60">
+          <p className="text-2xs text-muted-foreground">
             Left is the codebase the agent walked. Right is harness memory.
             Height is unique bursts — a rapid edit flurry is one; later visits
             in the session stack.
           </p>
         </div>
-        <div className="flex gap-3 font-mono text-[10px] text-white/55">
+        <div className="flex gap-3 font-mono text-3xs text-muted-foreground">
           <span>{forest.files} files</span>
           <span>{forest.memory_files} memory</span>
           <span>gap {forest.burst_gap_seconds}s</span>
@@ -170,7 +170,7 @@ function SpaceCanvas({ forest, fill }: { forest: TelemetrySpace; fill?: boolean 
       </div>
       {forest.files === 0 && forest.memory_files === 0 && (
         <div
-          className="border-b border-white/10 px-3 py-2 text-[12px] text-white/70"
+          className="border-b border-border px-3 py-2 text-12 text-muted-foreground"
           data-testid="code-space-empty"
         >
           No file or memory path in this view yet. Open a session that edited
@@ -180,7 +180,7 @@ function SpaceCanvas({ forest, fill }: { forest: TelemetrySpace; fill?: boolean 
       )}
       {forest.files > 0 && (
         <ul
-          className="flex flex-wrap gap-1.5 border-b border-white/10 px-3 py-2 font-mono text-[10px] text-white/70"
+          className="flex flex-wrap gap-1.5 border-b border-border px-3 py-2 font-mono text-3xs text-muted-foreground"
           data-testid="code-space-file-list"
         >
           {flattenFiles(forest.code)
@@ -188,7 +188,7 @@ function SpaceCanvas({ forest, fill }: { forest: TelemetrySpace; fill?: boolean 
             .map((file) => (
               <li
                 key={file.path}
-                className="rounded-md bg-white/5 px-1.5 py-0.5 text-cyan-100"
+                className="rounded-md bg-surface-info px-1.5 py-0.5 text-surface-info-foreground"
                 title={file.path}
               >
                 {file.path.split("/").slice(-2).join("/")}
@@ -229,19 +229,19 @@ function SpaceCanvas({ forest, fill }: { forest: TelemetrySpace; fill?: boolean 
             setZoom((value) => Math.max(0.45, Math.min(2.8, value * (event.deltaY > 0 ? 0.94 : 1.06))));
           }}
         />
-        <div className="pointer-events-none absolute left-3 top-3 space-y-1 text-[10px] font-medium tracking-wide text-white/70">
-          <div className="rounded-full bg-cyan-400/20 px-2 py-0.5 text-cyan-100">code</div>
-          <div className="rounded-full bg-amber-400/20 px-2 py-0.5 text-amber-100">memory</div>
+        <div className="pointer-events-none absolute left-3 top-3 space-y-1 text-3xs font-medium tracking-wide">
+          <div className="rounded-full bg-surface-info px-2 py-0.5 text-surface-info-foreground">code</div>
+          <div className="rounded-full bg-surface-warning px-2 py-0.5 text-surface-warning-foreground">memory</div>
         </div>
         {hover && (
           <div
             className={cn(
-              "pointer-events-none absolute bottom-3 left-3 right-3 rounded-md border border-white/10 bg-black/70 px-3 py-2 font-mono text-[11px] text-white/90 backdrop-blur",
+              "pointer-events-none absolute bottom-3 left-3 right-3 rounded-md border border-border bg-popover px-3 py-2 font-mono text-2xs text-popover-foreground shadow-md backdrop-blur",
             )}
             data-testid="code-space-hover"
           >
-            <div className="truncate text-white">{hover.path || hover.name}</div>
-            <div className="text-white/55">
+            <div className="truncate text-popover-foreground">{hover.path || hover.name}</div>
+            <div className="text-muted-foreground">
               {hover.island} · {hover.bursts} burst{hover.bursts === 1 ? "" : "s"} ·{" "}
               {hover.sessions} session{hover.sessions === 1 ? "" : "s"} · weight{" "}
               {hover.weight.toFixed(2)}

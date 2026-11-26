@@ -599,23 +599,18 @@ export function ConversationView({
 
   return (
     /*
-      A DEFINITE height below `md`, not just `h-full`.
+      A definite height at every width. `h-full` does not resolve: below `md`
+      the shell is only `min-h-dvh`, and above `md` this sits in a stretched
+      flex `main` whose percentage height also does not resolve. Either way
+      the virtualizer's absolute rows collapse the scrollport (a blank pane
+      on a laptop, or a list that pages forever on a phone).
 
-      The dashboard shell is `min-h-dvh` + `md:h-dvh md:overflow-hidden`, so
-      on a phone the DOCUMENT scrolls and nothing above this has a resolved
-      height — `h-full` collapsed to `auto`, the list's `overflow-auto` never
-      became a scrollport, and the virtualizer measured the ever-growing list
-      as its own viewport. Its last mounted row was then permanently past the
-      paging threshold, so page after page was fetched and mounted with the
-      reader never touching the screen.
-
-      `5.5rem` is the mobile chrome this sits under: the `h-14` sticky top bar
-      plus `main`'s `p-4`. Above `md` the flex shell resolves `h-full` as
-      before.
+      `5.5rem` is the mobile chrome this sits under: the `h-14` top bar plus
+      `main`'s vertical padding. On a laptop that leaves a small gap.
     */
     <DisclosureProvider>
       <div
-        className="flex h-[calc(100dvh-5.5rem)] min-h-0 flex-col gap-3 md:h-full"
+        className="flex h-[calc(100dvh-5.5rem)] min-h-0 flex-col gap-3"
         data-testid="transcripts-conversation"
       >
       {header}
@@ -630,12 +625,11 @@ export function ConversationView({
           <span>{sessionError.message}</span>
           <Button
             variant="outline"
-            size="sm"
-            className="h-7 px-2 text-xs"
+            size="xs"
             onClick={() => void retrySession()}
             data-testid="transcripts-session-error-retry"
           >
-            Retry
+            <span className="text-xs">Retry</span>
           </Button>
         </div>
       ) : null}
@@ -648,8 +642,8 @@ export function ConversationView({
           <span>Showing events around #{windowAnchor}</span>
           <Button
             variant="outline"
-            size="sm"
-            className="h-6 px-2 text-[11px]"
+            size="xs"
+            className="h-6"
             onClick={() => {
               // The target is what put us in this window; dropping it with the
               // window keeps the two from disagreeing about where we are.
@@ -659,7 +653,7 @@ export function ConversationView({
             }}
             data-testid="transcripts-window-anchor-reset"
           >
-            Back to start
+            <span className="text-2xs">Back to start</span>
           </Button>
         </div>
       ) : null}
@@ -669,7 +663,7 @@ export function ConversationView({
           role="group"
           aria-label="Show in this session"
           data-testid="transcripts-reading-lens"
-          className="inline-flex h-8 items-center rounded-md border p-0.5"
+          className="inline-flex h-11 flex-wrap items-center rounded-md border p-0.5 md:h-8"
         >
           {READING_LENSES.map((option) => {
             const active = lens === option.id;
@@ -682,14 +676,14 @@ export function ConversationView({
                 data-testid={`transcripts-reading-lens-${option.id}`}
                 onClick={() => setLens(option.id)}
                 className={cn(
-                  "h-full rounded px-2.5 text-sm font-medium whitespace-nowrap tabular-nums transition-[color,background-color] duration-150 ease-out",
+                  "h-10 rounded px-2.5 text-sm font-medium whitespace-nowrap tabular-nums transition-ink-bg duration-150 ease-out md:h-full",
                   active
                     ? "bg-foreground text-background"
                     : "text-muted-foreground hover:bg-accent hover:text-foreground",
                 )}
               >
                 {option.label}
-                {count != null ? <span className="ml-1 text-xs opacity-70">{count}</span> : null}
+                {count != null ? <span className="ml-1 text-xs">{count}</span> : null}
               </button>
             );
           })}
@@ -698,7 +692,7 @@ export function ConversationView({
           type="button"
           variant={showPlumbing ? "secondary" : "outline"}
           size="sm"
-          className="h-8 px-3 text-xs"
+          className="h-11 md:h-8"
           onClick={() => setShowPlumbing((value) => !value)}
           data-testid="transcripts-show-plumbing"
         >
@@ -708,16 +702,19 @@ export function ConversationView({
             shown the plumbing can no longer tell whether they are looking at
             seven hidden rows or seventy.
           */}
-          {`${showPlumbing ? "Hide" : "Show"} plumbing${
-            model.counts.plumbing ? ` (${model.counts.plumbing})` : ""
-          }`}
+          <span className="text-xs">
+            {`${showPlumbing ? "Hide" : "Show"} plumbing${
+              model.counts.plumbing ? ` (${model.counts.plumbing})` : ""
+            }`}
+          </span>
         </Button>
       </div>
 
-      <div className="relative flex min-h-0 flex-1 flex-col">
+      <div className="flex min-h-0 flex-1 flex-col">
         {/*
           Server-side, over the UNTRUNCATED payloads. The bar steps through
           hits; it does not replace the transcript with a result list.
+          It sits in the column so a wrapped field cannot cover the first turn.
         */}
         <FindBar
           sessionId={sessionId}
@@ -730,7 +727,7 @@ export function ConversationView({
             scrollToSeq(seq);
           }}
           inputRef={searchRef}
-          className="absolute right-2 top-2 z-30"
+          className="relative z-30 mb-1 w-full max-w-full shrink-0 shadow-none"
         />
 
         {error ? (
@@ -873,7 +870,7 @@ function RewindRow({
       ) : (
         <ul className="space-y-0.5" data-testid="conversation-rewind-body">
           {block.events.map((event) => (
-            <li key={event.id} className="truncate text-[11px] text-muted-foreground">
+            <li key={event.id} className="truncate text-2xs text-muted-foreground">
               #{event.seq} {event.type.replace(/_/g, " ")}
             </li>
           ))}

@@ -33,6 +33,30 @@ function roleBadgeClass(role: ProjectRole): string {
   return "border-border bg-muted text-muted-foreground";
 }
 
+function MemberRoleBadge({ role }: { role: ProjectRole }) {
+  if (role === "owner") {
+    return (
+      <Badge variant="default">
+        <ShieldCheck className="size-3" />
+        <span className="capitalize">{role}</span>
+      </Badge>
+    );
+  }
+  if (role === "editor") {
+    return (
+      <Badge variant="outline">
+        <span className="capitalize text-primary">{role}</span>
+      </Badge>
+    );
+  }
+  return (
+    <Badge variant="outline" className="relative">
+      <span aria-hidden className="absolute inset-0 bg-muted" />
+      <span className="relative capitalize text-muted-foreground">{role}</span>
+    </Badge>
+  );
+}
+
 function initials(member: Pick<ProjectMember, "name" | "email">): string {
   const label = member.name || member.email;
   return label
@@ -162,11 +186,12 @@ export default function ProjectMembersPage() {
               <label className="text-xs font-medium text-muted-foreground" htmlFor="member-search">
                 Add member
               </label>
-              <div className="relative">
-                <Search className="pointer-events-none absolute left-3 top-2.5 size-4 text-muted-foreground" />
+              <div className="flex h-9 w-full items-center border border-border-default bg-bg-field-area px-3 focus-within:ring-1 focus-within:ring-button-border-focus">
+                <Search className="pointer-events-none size-4 shrink-0 text-muted-foreground" />
                 <Input
                   id="member-search"
-                  className="pl-9"
+                  variant="unstyled"
+                  className="h-full min-w-0 flex-1"
                   placeholder="Search name or email"
                   value={query}
                   onChange={(event) => {
@@ -197,8 +222,8 @@ export default function ProjectMembersPage() {
                           {candidate.email}
                         </span>
                       </span>
-                      <Badge variant="outline" className="shrink-0 text-[10px]">
-                        {candidate.role}
+                      <Badge variant="outline" className="shrink-0">
+                        <span className="text-3xs">{candidate.role}</span>
                       </Badge>
                     </button>
                   ))}
@@ -226,7 +251,7 @@ export default function ProjectMembersPage() {
 
             <Button
               type="button"
-              className="h-9 shrink-0 gap-2"
+              className="shrink-0"
               onClick={handleAdd}
               disabled={saving || (!selectedUserId && !query.trim())}
             >
@@ -275,10 +300,7 @@ export default function ProjectMembersPage() {
                       <div className="truncate text-xs text-muted-foreground">{member.email}</div>
                     </div>
                   </div>
-                  <Badge variant="outline" className={cn("capitalize", roleBadgeClass(member.role))}>
-                    {member.role === "owner" && <ShieldCheck className="size-3" />}
-                    {member.role}
-                  </Badge>
+                  <MemberRoleBadge role={member.role} />
                   <div className="flex justify-end">
                     <Tooltip>
                       <TooltipTrigger asChild>
@@ -286,13 +308,14 @@ export default function ProjectMembersPage() {
                           <Button
                             type="button"
                             variant="ghost"
-                            size="icon"
-                            className="size-8 text-muted-foreground"
+                            size="icon-sm"
                             disabled={saving || lastOwner}
                             onClick={() => handleRemove(member)}
                             aria-label={`Remove ${member.email}`}
                           >
-                            <Trash2 className="size-4" />
+                            <span className="text-muted-foreground">
+                              <Trash2 className="size-4" />
+                            </span>
                           </Button>
                         </span>
                       </TooltipTrigger>

@@ -16,7 +16,7 @@
  *     metric range changes between fetches.
  */
 
-import { useMemo, useState } from "react";
+import { useMemo, useState, type CSSProperties } from "react";
 
 import { ChartEmptyState } from "./chart-empty-state";
 import {
@@ -142,7 +142,7 @@ export function LineChart({
                     dominantBaseline="middle"
                     fontSize={11}
                     fill={LABEL_FILL}
-                    style={{ fontVariantNumeric: "tabular-nums" }}
+                    className="feel-tabular"
                   >
                     {formatMetricLabel(t)}
                   </text>
@@ -175,11 +175,7 @@ export function LineChart({
                   <g
                     key={s.key}
                     opacity={dim}
-                    style={{
-                      transitionProperty: "opacity",
-                      transitionDuration: "150ms",
-                      transitionTimingFunction: "cubic-bezier(0.2, 0, 0, 1)",
-                    }}
+                    className="transition-fade duration-150 ease-press"
                   >
                     <path
                       d={pointPath(s)}
@@ -229,7 +225,7 @@ export function LineChart({
                   textAnchor="middle"
                   fontSize={11}
                   fill={LABEL_FILL}
-                  style={{ fontVariantNumeric: "tabular-nums" }}
+                  className="feel-tabular"
                 >
                   {formatBucketLabel(label, bucket)}
                 </text>
@@ -253,33 +249,27 @@ export function LineChart({
                 onMouseEnter={() => setHovered(s.key)}
                 onMouseLeave={() => setHovered(null)}
                 onClick={() => onLegendClick?.(s.key)}
-                className="inline-flex min-h-9 items-center gap-2 rounded-md px-1.5 py-1 active:scale-[0.96]"
-                style={{
-                  opacity: isActive ? 1 : 0.45,
-                  transitionProperty: "opacity, transform",
-                  transitionDuration: "150ms",
-                  transitionTimingFunction: "cubic-bezier(0.2, 0, 0, 1)",
-                  cursor: onLegendClick ? "pointer" : "default",
-                }}
+                className={
+                  onLegendClick
+                    ? "inline-flex min-h-9 cursor-pointer items-center gap-2 rounded-md px-1.5 py-1 fade-var transition-fade-move duration-150 ease-press active:scale-[0.96]"
+                    : "inline-flex min-h-9 cursor-default items-center gap-2 rounded-md px-1.5 py-1 fade-var transition-fade-move duration-150 ease-press active:scale-[0.96]"
+                }
+                style={{ "--fade": isActive ? 1 : 0.45 } as CSSProperties}
               >
                 <span
                   aria-hidden
-                  className="inline-block h-0.5 w-4 rounded-full"
-                  style={{
-                    backgroundColor: color,
-                    backgroundImage: s.ghost
-                      ? `repeating-linear-gradient(90deg, ${color} 0 4px, transparent 4px 8px)`
-                      : undefined,
-                  }}
+                  className={
+                    s.ghost
+                      ? "inline-block h-0.5 w-4 rounded-full swatch-dash"
+                      : "inline-block h-0.5 w-4 rounded-full swatch-var"
+                  }
+                  style={{ "--swatch": color } as CSSProperties}
                 />
                 <span className="text-foreground/80">
                   {s.label}
                   {s.ghost ? " (P50)" : ""}
                 </span>
-                <span
-                  className="text-muted-foreground"
-                  style={{ fontVariantNumeric: "tabular-nums" }}
-                >
+                <span className="feel-tabular text-muted-foreground">
                   {hideTotals ? null : formatMetricLabel(seriesTotal(s))}
                 </span>
               </button>

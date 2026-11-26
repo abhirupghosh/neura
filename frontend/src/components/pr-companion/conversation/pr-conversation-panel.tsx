@@ -125,7 +125,10 @@ export function PrConversationPanel({ owner, repo, prNumber }: PrConversationPan
   );
 
   const inlineThreads = useMemo(
-    () => (commentsData ? groupCommentsIntoThreads(commentsData.inline) : []),
+    () =>
+      Array.isArray(commentsData?.inline)
+        ? groupCommentsIntoThreads(commentsData.inline)
+        : [],
     [commentsData]
   );
 
@@ -183,11 +186,8 @@ export function PrConversationPanel({ owner, repo, prNumber }: PrConversationPan
           </div>
         </div>
         {reviewsError ? (
-          <Badge
-            variant="outline"
-            className="border-surface-error-border bg-surface-error text-[10px] text-surface-error-foreground"
-          >
-            Reviews fetch failed
+          <Badge variant="surface-error">
+            <span className="text-3xs">Reviews fetch failed</span>
           </Badge>
         ) : null}
       </header>

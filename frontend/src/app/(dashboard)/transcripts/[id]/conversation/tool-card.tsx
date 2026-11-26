@@ -610,16 +610,16 @@ function ToolStatus({
   result,
   pending,
   duration,
-  toolClass,
+  toolKind,
 }: {
   result: ConversationToolResult | null;
   /** Is a result still expected? False for a spawn, which never gets one. */
   pending: boolean;
   duration: ToolDuration | null;
-  toolClass: TelemetryToolClass;
+  toolKind: TelemetryToolClass;
 }) {
   const parts: StatusPart[] = result
-    ? statusParts(result, duration, toolClass)
+    ? statusParts(result, duration, toolKind)
     : pending
       ? [{ text: "running", kind: "state" }]
       : [];
@@ -630,16 +630,18 @@ function ToolStatus({
       {parts.map((part) => (
         <Badge
           key={part.text}
-          variant={failed ? "destructive" : "outline"}
+          variant={failed ? "destructive" : "quiet"}
+          size="tight"
           data-status-kind={part.kind}
-          className={cn(
-            "h-4 px-1 font-mono text-[10px]",
-            failed
-              ? "font-medium"
-              : "border-border/60 bg-transparent text-muted-foreground",
-          )}
+          className="h-4"
         >
-          {part.text}
+          <span
+            className={
+              failed ? "font-mono text-3xs font-medium" : "font-mono text-3xs"
+            }
+          >
+            {part.text}
+          </span>
         </Badge>
       ))}
     </span>
@@ -767,7 +769,7 @@ function ToolCardShell({
   title,
   result,
   pending = true,
-  toolClass = "other",
+  toolKind = "other",
   inputText,
   inputFields,
   diff,
@@ -787,7 +789,7 @@ function ToolCardShell({
   result: ConversationToolResult | null;
   pending?: boolean;
   /** Decides the status vocabulary: `N lines` vs `N matches` vs nothing. */
-  toolClass?: TelemetryToolClass;
+  toolKind?: TelemetryToolClass;
   /** Already rendered to text by the caller — summary mode has no JSON. */
   inputText: string;
   /** Arguments the title does NOT already say, as a label/value list. */
@@ -833,7 +835,7 @@ function ToolCardShell({
       {occurredAt ? (
         <span
           data-testid="conversation-row-meta"
-          className="absolute right-0 -top-4 font-mono text-[10px] text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100"
+          className="absolute right-0 -top-4 font-mono text-3xs text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100"
         >
           #{seq} · <EventTime iso={occurredAt} />
           {/*
@@ -880,7 +882,7 @@ function ToolCardShell({
           afford to lose, so it wears the ellipsis and the tail does not.
         */}
         <span
-          className="flex min-w-0 flex-1 items-baseline font-mono text-[11px]"
+          className="flex min-w-0 flex-1 items-baseline font-mono text-2xs"
           data-testid="conversation-tool-title"
           title={title.title}
         >
@@ -892,7 +894,7 @@ function ToolCardShell({
             result={result}
             pending={pending}
             duration={duration}
-            toolClass={toolClass}
+            toolKind={toolKind}
           />
         )}
       </button>
@@ -922,7 +924,7 @@ function ToolCardShell({
               <button
                 type="button"
                 className={cn(
-                  "rounded text-[10px] text-muted-foreground underline-offset-2 hover:underline",
+                  "rounded text-3xs text-muted-foreground underline-offset-2 hover:underline",
                   FOCUS_RING,
                 )}
                 onClick={() => onOpenEvent(seq)}
@@ -985,7 +987,7 @@ function CopyButton({ text, label }: { text: string; label: string }) {
       className={cn(
         // Revealed by hovering the CARD (the reader's actual gesture), and by
         // tabbing into the pane — never a control that only exists on hover.
-        "absolute right-1 top-1 inline-flex items-center gap-1 rounded border bg-card px-1 py-0.5 text-[10px] text-muted-foreground opacity-0 transition-opacity hover:text-foreground group-hover:opacity-100 group-focus-within/pane:opacity-100 focus-visible:opacity-100",
+        "absolute right-1 top-1 inline-flex items-center gap-1 rounded border bg-card px-1 py-0.5 text-3xs text-muted-foreground opacity-0 transition-opacity hover:text-foreground group-hover:opacity-100 group-focus-within/pane:opacity-100 focus-visible:opacity-100",
         FOCUS_RING,
       )}
     >
@@ -1006,13 +1008,13 @@ function ToolPane({
 }) {
   return (
     <div>
-      <div className="mb-0.5 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+      <div className="mb-0.5 text-3xs font-semibold uppercase tracking-wide text-muted-foreground">
         {label}
       </div>
       <div className="group/pane relative">
         <pre
           className={cn(
-            "max-h-80 overflow-auto rounded bg-muted p-2 text-[11px] leading-5 whitespace-pre-wrap",
+            "max-h-80 overflow-auto rounded bg-muted p-2 text-2xs leading-5 whitespace-pre-wrap",
             variant === "error" ? "text-destructive" : "text-muted-foreground",
           )}
         >
@@ -1045,13 +1047,13 @@ function DiffPane({ diff }: { diff: ToolDiff }) {
   const lines = diffLines(diff);
   return (
     <div>
-      <div className="mb-0.5 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+      <div className="mb-0.5 text-3xs font-semibold uppercase tracking-wide text-muted-foreground">
         Diff
       </div>
       <div className="group/pane relative">
         <pre
           data-testid="conversation-diff-pane"
-          className="max-h-80 overflow-auto rounded bg-muted p-2 font-mono text-[11px] leading-5 whitespace-pre-wrap"
+          className="max-h-80 overflow-auto rounded bg-muted p-2 font-mono text-2xs leading-5 whitespace-pre-wrap"
         >
           {lines.map((line, index) => (
             <div
@@ -1107,7 +1109,7 @@ function MissingDiffNotice({
 
   return (
     <div className="space-y-1" data-testid="conversation-diff-missing">
-      <p className="text-[10px] text-muted-foreground">
+      <p className="text-3xs text-muted-foreground">
         {error
           ? `The full payload could not be loaded: ${error.message}`
           : requested && fetched
@@ -1118,7 +1120,7 @@ function MissingDiffNotice({
         <button
           type="button"
           className={cn(
-            "text-[10px] text-muted-foreground underline-offset-2 hover:underline",
+            "text-3xs text-muted-foreground underline-offset-2 hover:underline",
             FOCUS_RING,
           )}
           onClick={() => {
@@ -1132,7 +1134,7 @@ function MissingDiffNotice({
           {error ? "Try again" : "View full diff"}
         </button>
       ) : isLoading ? (
-        <p className="text-[10px] text-muted-foreground">Loading the full payload…</p>
+        <p className="text-3xs text-muted-foreground">Loading the full payload…</p>
       ) : null}
     </div>
   );
@@ -1158,10 +1160,10 @@ function fullPayloadDiff(event: TelemetryEvent, toolUseId: string | null): ToolD
 function InputFields({ fields }: { fields: [string, string][] }) {
   return (
     <div>
-      <div className="mb-0.5 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+      <div className="mb-0.5 text-3xs font-semibold uppercase tracking-wide text-muted-foreground">
         Input
       </div>
-      <dl className="grid grid-cols-[max-content_1fr] gap-x-3 text-[11px]">
+      <dl className="grid grid-cols-[max-content_1fr] gap-x-3 text-2xs">
         {fields.map(([key, value]) => (
           <div key={key} className="contents">
             <dt className="font-mono text-muted-foreground">{key}</dt>
@@ -1196,7 +1198,7 @@ export const ToolCard = memo(function ToolCard({
       Icon={presentation.Icon}
       title={title}
       result={block.result}
-      toolClass={block.toolClass}
+      toolKind={block.toolClass}
       inputText={input.text}
       inputFields={input.fields}
       diff={input.diff}
@@ -1272,11 +1274,14 @@ export function SubagentCard({
           <span className="flex shrink-0 items-center gap-1">
             <Badge
               variant="outline"
+              size="tight"
               data-status={child.status}
               data-status-kind="state"
-              className="h-4 border-border/60 bg-transparent px-1 font-mono text-[10px] text-muted-foreground"
+              className="h-4"
             >
-              {child.duration ? `${child.status} · ${child.duration}` : child.status}
+              <span className="font-mono text-3xs text-muted-foreground">
+                {child.duration ? `${child.status} · ${child.duration}` : child.status}
+              </span>
             </Badge>
           </span>
         ) : undefined
@@ -1290,7 +1295,7 @@ export function SubagentCard({
           <Link
             href={childHref}
             className={cn(
-              "inline-block text-[10px] text-muted-foreground underline-offset-2 hover:underline",
+              "inline-block text-3xs text-muted-foreground underline-offset-2 hover:underline",
               FOCUS_RING,
             )}
             // A time-matched link is a GUESS. Several agents launched in one

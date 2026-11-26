@@ -21,8 +21,7 @@ import { join, relative } from "node:path";
 const ROOT = new URL("..", import.meta.url).pathname;
 const SRC = join(ROOT, "src");
 
-// Files where raw hex is legitimate (canvas strokes, color-picker inputs,
-// the intentionally-bespoke login terminal). Keep this list short and reasoned.
+// The bespoke login terminal is the only raw-color exception. Keep this short.
 const EXCEPTIONS = [
   "src/app/login/login-client.tsx", // bespoke terminal theme (DESIGN.md D4)
 ];

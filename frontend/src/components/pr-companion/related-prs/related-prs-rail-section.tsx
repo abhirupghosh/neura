@@ -127,33 +127,24 @@ function RelatedPRRow({ pr }: { pr: RelatedPR }) {
 function RelatedStatePill({ state }: { state: RelatedPR["state"] }) {
   if (state === "merged") {
     return (
-      <Badge
-        variant="outline"
-        className="shrink-0 border-surface-info-border text-[10px] text-surface-info-foreground"
-      >
+      <Badge variant="surface-info" className="shrink-0">
         <GitMerge className="mr-0.5 size-3" aria-hidden />
-        merged
+        <span className="text-3xs">merged</span>
       </Badge>
     );
   }
   if (state === "closed") {
     return (
-      <Badge
-        variant="outline"
-        className="shrink-0 border-surface-error-border text-[10px] text-surface-error-foreground"
-      >
+      <Badge variant="surface-error" className="shrink-0">
         <XCircle className="mr-0.5 size-3" aria-hidden />
-        closed
+        <span className="text-3xs">closed</span>
       </Badge>
     );
   }
   return (
-    <Badge
-      variant="outline"
-      className="shrink-0 border-surface-success-border text-[10px] text-surface-success-foreground"
-    >
+    <Badge variant="surface-success" className="shrink-0">
       <CheckCircle2 className="mr-0.5 size-3" aria-hidden />
-      open
+      <span className="text-3xs">open</span>
     </Badge>
   );
 }

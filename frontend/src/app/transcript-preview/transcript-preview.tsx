@@ -231,11 +231,11 @@ export function TranscriptPreview() {
     >
       {/*
         The dashboard shell's own classes, copied verbatim from
-        `(dashboard)/layout.tsx` rather than approximated. This IS the height
-        chain the reader depends on — `ConversationView`'s root is `h-full
-        min-h-0`, and the virtualised column under it is `flex-1 overflow-auto`
-        — so a preview that wrapped it in anything else would be verifying a
-        layout that does not ship.
+        `(dashboard)/layout.tsx`. ConversationView keeps a definite
+        `h-[calc(100dvh-5.5rem)]` because a percentage height does not
+        resolve against this main and the virtualizer would collapse.
+        A preview wrapped in anything else would be verifying a layout
+        that does not ship.
 
         Note what it is NOT: height-definite below `md`. The outer div is
         `min-h-dvh` and only `md:h-dvh`, so at narrow widths `main` has no

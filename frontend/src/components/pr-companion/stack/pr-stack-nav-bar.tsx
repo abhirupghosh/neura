@@ -94,7 +94,7 @@ export function PRStackNavBar() {
           >
             <ChevronLeft className="size-4 shrink-0" aria-hidden />
             <span className="min-w-0 truncate text-left">
-              <span className="text-[11px] text-muted-foreground">
+              <span className="text-2xs text-muted-foreground">
                 ← Previous in stack
               </span>
               <span className="ml-1.5 truncate text-sm font-medium">
@@ -106,7 +106,7 @@ export function PRStackNavBar() {
           <span aria-hidden />
         )}
       </div>
-      <div className="text-[10px] text-muted-foreground">
+      <div className="text-3xs text-muted-foreground">
         <kbd className="rounded border bg-muted px-1 font-mono">[</kbd>
         <span className="mx-1">/</span>
         <kbd className="rounded border bg-muted px-1 font-mono">]</kbd>
@@ -122,7 +122,7 @@ export function PRStackNavBar() {
             className="-mr-2 max-w-full justify-end"
           >
             <span className="min-w-0 truncate text-right">
-              <span className="text-[11px] text-muted-foreground">
+              <span className="text-2xs text-muted-foreground">
                 Next in stack →
               </span>
               <span className="ml-1.5 truncate text-sm font-medium">

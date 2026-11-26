@@ -39,9 +39,10 @@ async function mount(element: React.ReactElement): Promise<void> {
 }
 
 function clickButton(label: string): void {
-  const btn = Array.from(container.querySelectorAll("button")).find(
-    (b) => b.getAttribute("aria-label") === label || b.textContent?.includes(label)
-  );
+  const btn = Array.from(container.querySelectorAll("button")).find((b) => {
+    const name = b.getAttribute("aria-label") ?? "";
+    return name === label || name.startsWith(`${label} `) || b.textContent?.includes(label);
+  });
   if (!btn) throw new Error(`button not found: ${label}`);
   act(() => {
     btn.dispatchEvent(new MouseEvent("click", { bubbles: true }));
@@ -208,8 +209,8 @@ describe("TodoCard", () => {
     expect(card.className).toContain("feel-fade-in-up");
     expect(card.className).toContain("feel-lift");
     // Rule 16: the icon controls extend to a 40x40 touch target.
-    const complete = Array.from(container.querySelectorAll("button")).find(
-      (b) => b.getAttribute("aria-label") === "Complete"
+    const complete = Array.from(container.querySelectorAll("button")).find((b) =>
+      b.getAttribute("aria-label")?.startsWith("Complete ")
     )!;
     expect(complete.className).toContain("feel-hit");
   });
@@ -228,7 +229,8 @@ describe("TodoCard", () => {
       '[data-testid="todo-card"]'
     ) as HTMLElement;
     // 3 * 70ms cascade delay rides the feel-fade-in-up keyframe.
-    expect(card.style.animationDelay).toBe("210ms");
+    expect(card.className).toContain("delay-var");
+    expect(card.style.getPropertyValue("--delay")).toBe("210ms");
   });
 
   it("caps the stagger delay so long lists don't crawl (rule 5)", async () => {
@@ -245,7 +247,8 @@ describe("TodoCard", () => {
       '[data-testid="todo-card"]'
     ) as HTMLElement;
     // Capped at index 8 => 560ms regardless of how far down the list.
-    expect(card.style.animationDelay).toBe("560ms");
+    expect(card.className).toContain("delay-var");
+    expect(card.style.getPropertyValue("--delay")).toBe("560ms");
   });
 
   it("omits the entrance delay when used standalone", async () => {
@@ -260,6 +263,7 @@ describe("TodoCard", () => {
     const card = container.querySelector(
       '[data-testid="todo-card"]'
     ) as HTMLElement;
-    expect(card.style.animationDelay).toBe("");
+    expect(card.className).not.toContain("delay-var");
+    expect(card.style.getPropertyValue("--delay")).toBe("");
   });
 });

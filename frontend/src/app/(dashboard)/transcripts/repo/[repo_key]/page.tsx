@@ -82,25 +82,22 @@ export default function RepoTranscriptsPage() {
               target="_blank"
               rel="noopener noreferrer"
               aria-label={`Open ${canonicalName} on GitHub`}
-              className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground active:scale-[0.96]"
-              style={{
-                transitionProperty: "background-color, color, transform",
-                transitionDuration: "120ms",
-              }}
+              className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition-color-move duration-120 ease-press hover:bg-muted hover:text-foreground active:scale-[0.96]"
             >
               <ExternalLink aria-hidden className="size-4" />
             </a>
           ) : !isUnattributed && repo ? (
             <Badge
               variant="outline"
-              className="border-muted-foreground/30 text-[10px] font-medium uppercase tracking-wide text-muted-foreground"
               title={
                 repo.ambiguous
                   ? "This key matched more than one repo."
                   : "We couldn't match this key to a known GitHub repo."
               }
             >
-              {repo.ambiguous ? "ambiguous" : "unmatched"}
+              <span className="text-3xs font-medium uppercase tracking-wide text-muted-foreground">
+                {repo.ambiguous ? "ambiguous" : "unmatched"}
+              </span>
             </Badge>
           ) : null}
         </div>
@@ -112,7 +109,7 @@ export default function RepoTranscriptsPage() {
         {!isUnattributed ? (
           <div className="mt-3 flex flex-wrap gap-2">
             {isCanonical && canonicalName ? (
-              <Button asChild variant="outline" size="sm" className="h-8 gap-1.5">
+              <Button asChild variant="outline" size="sm">
                 <Link
                   href={`/repos/${canonicalName.split("/").map(encodeURIComponent).join("/")}?tab=prs`}
                   data-testid="open-repo-hub"
@@ -127,8 +124,7 @@ export default function RepoTranscriptsPage() {
               <DropdownMenuTrigger asChild>
                 <Button
                   variant="outline"
-                  size="sm"
-                  className="h-8 w-8 p-0"
+                  size="icon-sm"
                   aria-label="More actions"
                 >
                   <MoreHorizontal className="size-3.5" />

@@ -31,11 +31,10 @@ export function MetricPicker({ value, catalogue, onChange }: Props) {
         <DropdownMenuTrigger asChild>
           <Button
             variant="outline"
-            size="sm"
             aria-label={`Metrics: ${value.map(labelOf).join(", ")}`}
-            className="h-9 max-w-64 justify-between gap-2 px-3 text-sm active:scale-[0.96] transition-[transform,background-color,border-color] duration-150"
+            className="max-w-64 justify-between feel-press"
           >
-            <span className="truncate font-medium">{summary}</span>
+            <span className="truncate text-sm font-medium">{summary}</span>
             <ChevronDown aria-hidden className="size-3.5 opacity-60" />
           </Button>
         </DropdownMenuTrigger>

@@ -2,6 +2,7 @@
 
 import { useCallback, useSyncExternalStore } from "react";
 import { Toaster } from "@/components/ui/sonner";
+import "@/lib/ui-agent";
 
 export type Theme = "light" | "dark" | "system";
 type ResolvedTheme = "light" | "dark";

@@ -37,7 +37,6 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { useMediaQuery } from "@/components/pr-companion/diff/use-media-query";
-import { cn } from "@/lib/utils";
 import { postPRComment } from "@/lib/api/pr-diff";
 import type { PRInlineComment } from "@/lib/api/pr-diff";
 
@@ -155,11 +154,13 @@ export function PrAddCommentButton({ path, getHoveredLine }: PRAddCommentButtonP
     [ctx, handleClose, path, target],
   );
 
+  // Pierre gutter is a tight column; keep the button tiny so it
+  // doesn't push the gutter wider.
   const triggerButton = (
     <Button
       type="button"
       variant="default"
-      size="xs"
+      size="icon-xs"
       onClick={handleTriggerClick}
       aria-label="Add comment on this line"
       data-testid="pr-add-comment-trigger"
@@ -167,11 +168,7 @@ export function PrAddCommentButton({ path, getHoveredLine }: PRAddCommentButtonP
       // button is wired to so the mobile e2e suite can verify the
       // branch selection without needing to drive Pierre's hover state.
       data-surface={isMobileViewport ? "drawer" : "popover"}
-      className={cn(
-        "h-5 w-5 rounded-sm p-0 shadow-sm",
-        // Pierre gutter is a tight column; keep the button tiny so it
-        // doesn't push the gutter wider.
-      )}
+      className="h-5 w-5"
     >
       <MessageSquarePlus className="size-3" aria-hidden />
       <span className="sr-only">Add comment</span>
@@ -182,7 +179,7 @@ export function PrAddCommentButton({ path, getHoveredLine }: PRAddCommentButtonP
     <div>
       <p className="mb-2 text-xs text-muted-foreground">
         Comment on{" "}
-        <code className="rounded bg-muted px-1 py-0.5 text-[11px]">
+        <code className="rounded bg-muted px-1 py-0.5 text-2xs">
           {path}
         </code>{" "}
         line {target.line}

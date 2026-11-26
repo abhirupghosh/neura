@@ -79,7 +79,16 @@ function isCurrent(pathname: string, href: string): boolean {
 
 function NeuraWordmark() {
   return (
-    <span className="font-heading text-h5 text-foreground">Neura</span>
+    <span className="flex items-center gap-2">
+      <img
+        src="/brand/neura-logo.svg"
+        alt=""
+        width={320}
+        height={224}
+        className="h-5 w-auto"
+      />
+      <span className="font-heading text-h5 text-foreground">Neura</span>
+    </span>
   );
 }
 
@@ -153,7 +162,7 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
         ))}
       </nav>
 
-      <div className="shrink-0 border-t border-sidebar-border px-2 py-3 pb-[max(env(safe-area-inset-bottom),0.75rem)]">
+      <div className="shrink-0 border-t border-sidebar-border px-2 py-3 pb-safe-min">
         <NavLink
           item={SETTINGS_ITEM}
           pathname={pathname}
@@ -161,7 +170,7 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
         />
         <div className="mt-3 flex items-center gap-2">
           <Avatar className="size-7">
-            <AvatarFallback className="text-caption">{initials}</AvatarFallback>
+            <AvatarFallback>{initials}</AvatarFallback>
           </Avatar>
           <div className="min-w-0 flex-1">
             <p className="truncate text-body-sm text-foreground">
@@ -214,11 +223,14 @@ function MobileTopBar() {
         </SheetTrigger>
         <SheetContent
           side="left"
-          className="w-72 max-w-[85vw] bg-sidebar p-0 text-sidebar-foreground"
+          className="w-72 max-w-[85vw] p-0"
           aria-describedby={undefined}
         >
           <SheetTitle className="sr-only">Neura navigation</SheetTitle>
-          <div className="flex h-full flex-col" data-testid="mobile-sidebar-content">
+          <div
+            className="flex h-full min-h-0 flex-1 flex-col bg-sidebar text-sidebar-foreground"
+            data-testid="mobile-sidebar-content"
+          >
             <SidebarContent onNavigate={() => setOpen(false)} />
           </div>
         </SheetContent>

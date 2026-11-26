@@ -284,7 +284,8 @@ function AnalyticsPageInner() {
             dimensionLocked={PRESETS_WITH_FIXED_DIMENSION.has(activePresetKey)}
             canReadOrg={canReadOrg}
           />
-          <ScrollArea className="flex-1 rounded-2xl border bg-card/30 p-4 shadow-[0_1px_2px_-1px_oklch(0_0_0/0.06)]">
+          <div className="min-h-0 flex-1 overflow-hidden rounded-2xl border bg-card/30 shadow-hair">
+          <ScrollArea className="h-full p-4">
             <div className="mb-3 flex items-baseline justify-between gap-3">
               <h2 className="text-sm font-semibold [text-wrap:balance]">
                 {presetLabel(activePresetKey, canReadOrg)}
@@ -304,7 +305,7 @@ function AnalyticsPageInner() {
               >
                 Showing your own sessions. Viewing another engineer&apos;s
                 telemetry requires an admin role, so the{" "}
-                <span style={{ fontVariantNumeric: "tabular-nums" }}>
+                <span className="feel-tabular">
                   user = {urlState.filters.user?.slice(0, 8)}…
                 </span>{" "}
                 filter was not applied.
@@ -314,6 +315,7 @@ function AnalyticsPageInner() {
             <ScopeNote canReadOrg={canReadOrg} />
             <ActivePreset state={state} onDrilldown={onDrilldown} />
           </ScrollArea>
+          </div>
         </section>
       </div>
     </div>
@@ -377,11 +379,8 @@ function PresetRail({
                   className={cn(
                     "absolute right-1 top-1.5 inline-flex size-6 items-center justify-center rounded text-xs text-muted-foreground",
                     "opacity-0 group-hover:opacity-100 active:scale-[0.96]",
-                    "transition-[opacity,transform] duration-150",
+                    "transition-fade-move duration-150 ease-press",
                   )}
-                  style={{
-                    transitionTimingFunction: "cubic-bezier(0.2, 0, 0, 1)",
-                  }}
                   aria-label={`Delete preset ${s.name}`}
                   title="Delete"
                 >
@@ -397,8 +396,7 @@ function PresetRail({
         <Button
           variant="ghost"
           size="sm"
-          className="h-8 w-full justify-start gap-2 active:scale-[0.96]"
-          style={{ transitionTimingFunction: "cubic-bezier(0.2, 0, 0, 1)" }}
+          className="h-8 w-full justify-start active:scale-[0.96] feel-press"
           onClick={() => onSelect("team-productivity")}
         >
           <Plus aria-hidden className="size-3.5" /> Reset to default
@@ -440,13 +438,12 @@ function RailButton({
         // 0.96, matches every other tappable surface in the analytics
         // view, including the composer dropdowns and the share button).
         "active:scale-[0.96]",
-        "transition-[transform,background-color,color] duration-150",
+        "transition-color-move duration-150 ease-press",
         active
           ? "bg-muted text-foreground"
           : "text-foreground/80 hover:bg-muted/50 hover:text-foreground",
         compact ? "text-xs" : "text-sm",
       )}
-      style={{ transitionTimingFunction: "cubic-bezier(0.2, 0, 0, 1)" }}
     >
       <span className="block truncate [text-wrap:pretty]">{children}</span>
     </button>

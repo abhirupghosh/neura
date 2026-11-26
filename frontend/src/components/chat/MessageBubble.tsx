@@ -183,7 +183,7 @@ function AssistantMarkdown({
 }) {
   return (
     <Streamdown
-      className="prose prose-sm max-w-none dark:prose-invert [&_code]:text-xs [&_pre]:rounded [&_pre]:bg-background [&_pre]:p-3 [&_table]:my-2 [&_th]:border [&_th]:px-2 [&_th]:py-1 [&_td]:border [&_td]:px-2 [&_td]:py-1"
+      className="max-w-none [&_code]:text-xs [&_pre]:rounded [&_pre]:bg-background [&_pre]:p-3 [&_table]:my-2 [&_th]:border [&_th]:px-2 [&_th]:py-1 [&_td]:border [&_td]:px-2 [&_td]:py-1"
       plugins={{ code }}
       isAnimating={isAnimating}
     >

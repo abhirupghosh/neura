@@ -5,7 +5,7 @@ import useSWR from "swr";
 import {
   FolderKanban,
   GitBranch,
-  Menu,
+  MessagesSquare,
   MessageSquare,
   MessageSquarePlus,
   Network,
@@ -108,7 +108,7 @@ export function ChatWorkspace({
   projectId?: string | null;
 }) {
   const { data: session } = useSession();
-  const userName = session?.user?.name || "User";
+  const userName = session?.user?.name ?? "";
   const [state, dispatchChat] = useReducer(chatReducer, INITIAL_CHAT_STATE);
   const {
     activeId,
@@ -152,9 +152,10 @@ export function ChatWorkspace({
     defaults?.default_reasoning_effort ??
     DEFAULT_REASONING;
   const swrKey = projectId ? ["project-conversations", projectId] : ["personal-conversations"];
-  const { data: conversations = [], mutate } = useSWR(swrKey, () =>
+  const { data: conversationData, mutate } = useSWR(swrKey, () =>
     listConversations(projectId || undefined, { personalOnly: !projectId })
   );
+  const conversations = Array.isArray(conversationData) ? conversationData : [];
 
   const conversationById = useMemo(
     () =>
@@ -411,9 +412,9 @@ export function ChatWorkspace({
   );
 
   return (
-    <div className="flex size-full min-w-0 overflow-hidden">
+    <div className="flex h-[calc(100dvh-3.5rem)] w-full min-w-0 overflow-hidden md:size-full">
       {sidebar}
-      <div className="flex min-w-0 flex-1 flex-col bg-background">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
         <ChatHeader
           conversations={conversations}
           activeId={activeId}
@@ -482,8 +483,14 @@ function ChatHeader({
       <div className="flex items-center gap-2">
         <Sheet>
           <SheetTrigger asChild>
-            <Button type="button" variant="ghost" size="icon" className="lg:hidden">
-              <Menu className="size-4" />
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="size-11 lg:hidden"
+              aria-label="Conversations"
+            >
+              <MessagesSquare className="size-5" />
             </Button>
           </SheetTrigger>
           <SheetContent
@@ -533,11 +540,11 @@ interface ChatEmptyStateProps {
 
 function ChatEmptyState({ userName, scopeDescription, composer }: ChatEmptyStateProps) {
   return (
-    <div className="flex flex-1 items-center justify-center px-4 pb-safe">
-      <div className="w-full max-w-3xl">
-        <div className="mb-8 text-center">
+    <div className="flex flex-1 flex-col px-4 pb-safe md:items-center md:justify-center">
+      <div className="flex w-full max-w-3xl flex-1 flex-col md:block md:flex-none">
+        <div className="my-auto text-center md:mb-8 md:my-0">
           <div className="font-heading text-h2 text-foreground">
-            Good to see you, {userName}.
+            Good to see you{userName ? `, ${userName}` : ""}.
           </div>
           <p className="mt-2 text-body-sm text-muted-foreground">{scopeDescription}</p>
         </div>

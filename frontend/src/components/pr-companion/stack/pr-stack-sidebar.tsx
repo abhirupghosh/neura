@@ -175,14 +175,14 @@ function StackEntryRow({ entry, onClick, positionTag }: StackEntryRowProps) {
               </span>
               {entry.is_current ? (
                 <span
-                  className="text-[10px] font-semibold tracking-wide text-primary uppercase"
+                  className="text-3xs font-semibold tracking-wide text-primary uppercase"
                   data-testid="pr-stack-current-marker"
                 >
                   ● current
                 </span>
               ) : null}
               {positionTag ? (
-                <span className="text-[10px] font-medium tracking-wide text-muted-foreground uppercase">
+                <span className="text-3xs font-medium tracking-wide text-muted-foreground uppercase">
                   · {positionTag}
                 </span>
               ) : null}
@@ -191,12 +191,12 @@ function StackEntryRow({ entry, onClick, positionTag }: StackEntryRowProps) {
               {entry.title}
             </p>
             <p
-              className="mt-1 truncate font-mono text-[10px] text-muted-foreground"
+              className="mt-1 truncate font-mono text-3xs text-muted-foreground"
               title={`${entry.head_ref} → ${entry.base_ref}`}
             >
               {entry.head_ref} → {entry.base_ref}
             </p>
-            <p className="mt-1 text-[10px] text-muted-foreground">
+            <p className="mt-1 text-3xs text-muted-foreground">
               @{entry.author.login}
             </p>
           </div>
@@ -210,33 +210,24 @@ function StackEntryRow({ entry, onClick, positionTag }: StackEntryRowProps) {
 function StatePill({ state }: { state: PRStackEntry["state"] }) {
   if (state === "merged") {
     return (
-      <Badge
-        variant="outline"
-        className="shrink-0 border-surface-info-border text-[10px] text-surface-info-foreground"
-      >
+      <Badge variant="surface-info" className="shrink-0">
         <GitMerge className="mr-0.5 size-3" aria-hidden />
-        merged
+        <span className="text-3xs">merged</span>
       </Badge>
     );
   }
   if (state === "closed") {
     return (
-      <Badge
-        variant="outline"
-        className="shrink-0 border-surface-error-border text-[10px] text-surface-error-foreground"
-      >
+      <Badge variant="surface-error" className="shrink-0">
         <XCircle className="mr-0.5 size-3" aria-hidden />
-        closed
+        <span className="text-3xs">closed</span>
       </Badge>
     );
   }
   return (
-    <Badge
-      variant="outline"
-      className="shrink-0 border-surface-success-border text-[10px] text-surface-success-foreground"
-    >
+    <Badge variant="surface-success" className="shrink-0">
       <CheckCircle2 className="mr-0.5 size-3" aria-hidden />
-      open
+      <span className="text-3xs">open</span>
     </Badge>
   );
 }
@@ -248,7 +239,7 @@ function TruncationStub({ label }: { label: string }) {
         aria-hidden
         className="absolute -left-[12px] top-2.5 size-1.5 rounded-full bg-border"
       />
-      <p className="text-[11px] text-muted-foreground italic">{label}</p>
+      <p className="text-2xs text-muted-foreground italic">{label}</p>
     </li>
   );
 }

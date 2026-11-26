@@ -131,13 +131,13 @@ export function PrCheckStatusIcon({
   className,
 }: PrCheckStatusIconProps) {
   const variant = resolveCheckIconVariant(status, conclusion);
-  const { Icon } = variant;
+  const { Icon: StatusGlyph } = variant;
   return (
     <span
       data-state={variant.state}
       className={cn("inline-flex items-center justify-center", className)}
     >
-      <Icon
+      <StatusGlyph
         aria-hidden
         size={size}
         className={cn(variant.colorClass, variant.spin && "animate-spin")}

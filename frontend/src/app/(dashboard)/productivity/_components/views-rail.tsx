@@ -70,7 +70,7 @@ function ViewButton({
       aria-pressed={active}
       className={cn(
         "block w-full rounded-md px-2 py-1.5 pr-7 text-left text-sm whitespace-nowrap lg:whitespace-normal",
-        "active:scale-[0.96] transition-[transform,background-color,color] duration-150",
+        "active:scale-[0.96] transition-color-move duration-150",
         active ? "bg-muted text-foreground" : "text-foreground/80 hover:bg-muted/50 hover:text-foreground",
       )}
     >

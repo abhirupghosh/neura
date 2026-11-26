@@ -166,7 +166,7 @@ describe("SessionFacets — count column", () => {
     expect(count?.className).toContain("w-9");
     expect(count?.className).toContain("shrink-0");
     expect(count?.className).toContain("text-right");
-    expect(count?.style.fontVariantNumeric).toBe("tabular-nums");
+    expect(count?.className).toContain("feel-tabular");
   });
 });
 
@@ -202,7 +202,7 @@ describe("SessionFacets — Not linked disclosure", () => {
     // row above it — this is one more way to narrow, not fine print.
     expect(summary?.className).toContain("list-none");
     expect(summary?.className).toContain("hover:bg-accent");
-    expect(summary?.className).toContain("min-h-[32px]");
+    expect(summary?.className).toContain("min-h-10");
 
     // The count is its own element in the same w-9 column as the linked
     // rows, not glued to the label text — and it carries that column's
@@ -217,7 +217,7 @@ describe("SessionFacets — Not linked disclosure", () => {
       "15 top-level sessions across 2 unlinked repos",
     );
     expect(count?.className).toContain("w-9");
-    expect(count?.style.fontVariantNumeric).toBe("tabular-nums");
+    expect(count?.className).toContain("feel-tabular");
 
     // The unattributed bucket sorts last and is only named once opened.
     expect(repoRow(UNATTRIBUTED_REPO_KEY)?.textContent).toContain(

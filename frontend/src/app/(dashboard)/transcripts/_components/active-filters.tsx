@@ -56,13 +56,8 @@ export function ActiveFilters({
         onClick={onClearAll}
         className={cn(
           "ml-1 inline-flex items-center text-xs text-muted-foreground hover:text-foreground",
-          "active:scale-[0.96]",
+          "active:scale-[0.96] transition-prop-ink duration-120 ease-press",
         )}
-        style={{
-          transitionProperty: "color, transform",
-          transitionDuration: "120ms",
-          transitionTimingFunction: "cubic-bezier(0.2, 0, 0, 1)",
-        }}
       >
         Clear all
       </button>
@@ -83,8 +78,8 @@ function Chip({
     <span
       className={cn(
         "inline-flex h-7 items-center gap-1.5 rounded-full border bg-muted/40 pl-2.5 pr-1 text-xs",
+        tabular && "feel-tabular",
       )}
-      style={tabular ? { fontVariantNumeric: "tabular-nums" } : undefined}
     >
       <span className="text-foreground/80">{label}</span>
       <button
@@ -92,13 +87,8 @@ function Chip({
         onClick={onClear}
         className={cn(
           "inline-flex size-5 items-center justify-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground",
-          "active:scale-[0.96]",
+          "active:scale-[0.96] transition-color-move duration-120 ease-press",
         )}
-        style={{
-          transitionProperty: "background-color, color, transform",
-          transitionDuration: "120ms",
-          transitionTimingFunction: "cubic-bezier(0.2, 0, 0, 1)",
-        }}
         aria-label={`Clear ${label} filter`}
       >
         <X aria-hidden className="size-3" />

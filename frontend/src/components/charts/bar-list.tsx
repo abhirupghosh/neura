@@ -125,8 +125,8 @@ export function BarList({
                   {finite(item.value) && !item.muted ? (
                     <span
                       data-slot="bar"
-                      className="block h-full rounded-sm transition-[width] duration-300 ease-out motion-reduce:transition-none"
-                      style={{ width: pct(item.value, scaleMax), backgroundColor: color }}
+                      className="block h-full w-var rounded-sm swatch-var transition-width duration-300 ease-out motion-reduce:transition-none"
+                      style={{ "--size": pct(item.value, scaleMax), "--swatch": color } as CSSProperties}
                     />
                   ) : null}
                 </span>
@@ -135,8 +135,8 @@ export function BarList({
                     {finite(item.compareValue) && !item.muted ? (
                       <span
                         data-slot="compare-bar"
-                        className="block h-full rounded-sm opacity-70 transition-[width] duration-300 ease-out motion-reduce:transition-none"
-                        style={{ width: pct(item.compareValue, scaleMax), backgroundColor: compareColor }}
+                        className="block h-full w-var rounded-sm swatch-var opacity-70 transition-width duration-300 ease-out motion-reduce:transition-none"
+                        style={{ "--size": pct(item.compareValue, scaleMax), "--swatch": compareColor } as CSSProperties}
                       />
                     ) : null}
                   </span>
@@ -144,17 +144,16 @@ export function BarList({
                 {finite(item.ghost) ? (
                   <span
                     data-slot="ghost"
-                    className="absolute -top-0.5 -bottom-0.5 w-0.5 -translate-x-1/2 rounded-full bg-foreground/35"
-                    style={{ left: pct(item.ghost, scaleMax) } as CSSProperties}
+                    className="absolute -top-0.5 -bottom-0.5 left-var w-0.5 -translate-x-1/2 rounded-full bg-foreground/35"
+                    style={{ "--offset": pct(item.ghost, scaleMax) } as CSSProperties}
                   />
                 ) : null}
               </span>
               <span
                 className={cn(
-                  "flex items-center justify-end gap-1.5 text-right",
+                  "flex items-center justify-end gap-1.5 text-right feel-tabular",
                   item.muted && "text-muted-foreground",
                 )}
-                style={{ fontVariantNumeric: "tabular-nums" }}
               >
                 <span className="whitespace-nowrap">{valueText}</span>
                 {item.adornment}
@@ -176,7 +175,7 @@ export function BarList({
                   aria-pressed={selected}
                   className={cn(
                     rowClass,
-                    "cursor-pointer outline-none transition-[background-color] duration-150 hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring",
+                    "cursor-pointer outline-none transition-bg duration-150 hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring",
                     selected && "bg-muted",
                   )}
                 >
@@ -192,14 +191,14 @@ export function BarList({
         })}
       </ol>
       {legend && (hasCompare || hasGhost) ? (
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-muted-foreground" data-slot="bar-list-legend">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-2xs text-muted-foreground" data-slot="bar-list-legend">
           <span className="inline-flex items-center gap-1.5">
-            <span aria-hidden className="inline-block h-2 w-3 rounded-sm" style={{ backgroundColor: color }} />
+            <span aria-hidden className="inline-block h-2 w-3 rounded-sm swatch-var" style={{ "--swatch": color } as CSSProperties} />
             {valueName ?? "Value"}
           </span>
           {hasCompare ? (
             <span className="inline-flex items-center gap-1.5">
-              <span aria-hidden className="inline-block h-1.5 w-3 rounded-sm opacity-70" style={{ backgroundColor: compareColor }} />
+              <span aria-hidden className="inline-block h-1.5 w-3 rounded-sm swatch-var opacity-70" style={{ "--swatch": compareColor } as CSSProperties} />
               {compareName}
             </span>
           ) : null}

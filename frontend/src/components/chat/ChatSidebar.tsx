@@ -51,7 +51,7 @@ export function ChatSidebar({
                 key={conversation.id}
                 type="button"
                 className={cn(
-                  "w-full rounded-md px-0 py-2 text-left text-[13px] text-foreground",
+                  "w-full rounded-md px-0 py-2 text-left text-13 text-foreground",
                   activeId === conversation.id
                     ? "bg-card shadow-sm ring-1 ring-border"
                     : "hover:bg-accent hover:text-accent-foreground"
@@ -59,7 +59,7 @@ export function ChatSidebar({
                 onClick={() => onSelect(conversation.id)}
               >
                 <span className="block truncate font-medium">{conversation.title}</span>
-                <span className="mt-0.5 block truncate text-[11px] text-muted-foreground">
+                <span className="mt-0.5 block truncate text-2xs text-muted-foreground">
                   {conversation.updated_at
                     ? formatTimeAgo(conversation.updated_at)
                     : conversation.project_id

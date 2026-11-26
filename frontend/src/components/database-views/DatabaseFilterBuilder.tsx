@@ -180,7 +180,7 @@ function GroupEditor({
       {hasChildren && (
         <div className="flex items-center gap-2">
           <JoinerToggle joiner={group.joiner} onChange={(joiner) => onChangeJoiner(group.id, joiner)} />
-          <span className="text-[11px] text-muted-foreground">
+          <span className="text-2xs text-muted-foreground">
             {group.joiner === "and" ? "all conditions match" : "any condition matches"}
           </span>
           {!isRoot && (
@@ -264,7 +264,7 @@ function JoinerToggle({
         aria-label="Match all conditions"
         aria-pressed={joiner === "and"}
         className={cn(
-          "h-full px-2 outline-none transition-colors focus-visible:ring-ring/50 focus-visible:ring-[2px]",
+          "h-full px-2 outline-none transition-colors focus-visible:ring-ring/50 focus-visible:ring-2px",
           joiner === "and"
             ? "bg-muted font-medium text-foreground"
             : "text-muted-foreground hover:bg-muted/60",
@@ -278,7 +278,7 @@ function JoinerToggle({
         aria-label="Match any condition"
         aria-pressed={joiner === "or"}
         className={cn(
-          "h-full border-l px-2 outline-none transition-colors focus-visible:ring-ring/50 focus-visible:ring-[2px]",
+          "h-full border-l px-2 outline-none transition-colors focus-visible:ring-ring/50 focus-visible:ring-2px",
           joiner === "or"
             ? "bg-muted font-medium text-foreground"
             : "text-muted-foreground hover:bg-muted/60",
@@ -304,10 +304,11 @@ function FilterPropertyList({
   const matching = filterFieldsByQuery(fields, query).slice(0, 16);
   return (
     <div className="border-t pt-2">
-      <div className="relative">
+      <label className="relative flex h-9 w-full min-w-0 cursor-text items-center border border-border-default bg-bg-field-area pl-5 transition-colors has-[:focus-visible]:ring-1 has-[:focus-visible]:ring-button-border-focus">
         <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
         <Input
-          className="h-9 pl-8 text-sm"
+          variant="unstyled"
+          className="h-full min-w-0 flex-1"
           aria-label="Find filter property"
           value={query}
           placeholder="Filter by property"
@@ -315,7 +316,7 @@ function FilterPropertyList({
           autoComplete="off"
           onChange={(event) => setQuery(event.target.value)}
         />
-      </div>
+      </label>
       <div className="mt-2 grid max-h-56 gap-1 overflow-auto sm:grid-cols-2">
         {matching.map((field) => {
           const options = optionsFor(field.slug);
@@ -324,17 +325,17 @@ function FilterPropertyList({
               type="button"
               key={field.slug}
               aria-label={`Add filter ${field.label}`}
-              className="flex min-h-10 items-center justify-between gap-3 rounded-md px-2 text-left text-sm outline-none hover:bg-muted focus-visible:ring-ring/50 focus-visible:ring-[3px]"
+              className="flex min-h-10 items-center justify-between gap-3 rounded-md px-2 text-left text-sm outline-none hover:bg-muted focus-visible:ring-ring/50 focus-visible:ring-3px"
               onClick={() => onPick(field.slug)}
             >
               <span className="min-w-0">
                 <span className="block truncate font-medium">{field.label}</span>
-                <span className="block truncate text-[11px] text-muted-foreground">
+                <span className="block truncate text-2xs text-muted-foreground">
                   {formatValueType(field.value_type)}
                 </span>
               </span>
               {options.length > 0 && (
-                <span className="shrink-0 tabular-nums text-[11px] text-muted-foreground">
+                <span className="shrink-0 tabular-nums text-2xs text-muted-foreground">
                   {options.length}
                 </span>
               )}
@@ -411,17 +412,21 @@ export function FieldPickerButton({
           variant="outline"
           size="sm"
           aria-label={ariaLabel}
-          className="h-8 w-full justify-between px-2 text-sm"
+          className="w-full justify-between"
         >
-          <span className="truncate">{current?.label ?? emptyLabel}</span>
-          <ChevronDown className="size-3.5 text-muted-foreground" />
+          <span className="-mx-2 flex w-full min-w-0 items-center justify-between gap-1.5 text-sm">
+            <span className="truncate">{current?.label ?? emptyLabel}</span>
+            <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
+          </span>
         </Button>
       </PopoverTrigger>
       <PopoverContent className="w-72 p-2">
-        <div className="relative">
+        <label className="relative flex h-8 w-full min-w-0 cursor-text items-center border border-border-default bg-bg-field-area pl-5 transition-colors has-[:focus-visible]:ring-1 has-[:focus-visible]:ring-button-border-focus">
           <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
           <Input
-            className="h-8 pl-8 text-sm"
+            variant="unstyled"
+            size="sm"
+            className="h-full min-w-0 flex-1"
             aria-label={`${ariaLabel} search`}
             value={query}
             placeholder="Find property"
@@ -429,18 +434,18 @@ export function FieldPickerButton({
             autoComplete="off"
             onChange={(event) => setQuery(event.target.value)}
           />
-        </div>
+        </label>
         <div className="mt-2 max-h-60 overflow-auto">
           {filtered.map((field) => (
             <button
               type="button"
               key={field.slug}
-              className="flex min-h-9 w-full items-center justify-between gap-2 rounded-md px-2 text-left text-sm outline-none hover:bg-muted focus-visible:ring-ring/50 focus-visible:ring-[3px]"
+              className="flex min-h-9 w-full items-center justify-between gap-2 rounded-md px-2 text-left text-sm outline-none hover:bg-muted focus-visible:ring-ring/50 focus-visible:ring-3px"
               onClick={() => onChange(field.slug)}
             >
               <span className="min-w-0">
                 <span className="block truncate">{field.label}</span>
-                <span className="block truncate text-[11px] text-muted-foreground">
+                <span className="block truncate text-2xs text-muted-foreground">
                   {formatResourceFamilyLabel(field.resource_family)}
                 </span>
               </span>
@@ -469,10 +474,12 @@ function OperatorPickerButton({
           variant="outline"
           size="sm"
           aria-label="Filter operator"
-          className="h-8 w-full justify-between px-2 text-sm"
+          className="w-full justify-between"
         >
-          <span className="truncate">{operatorLabel(value, field.value_type)}</span>
-          <ChevronDown className="size-3.5 text-muted-foreground" />
+          <span className="-mx-2 flex w-full min-w-0 items-center justify-between gap-1.5 text-sm">
+            <span className="truncate">{operatorLabel(value, field.value_type)}</span>
+            <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
+          </span>
         </Button>
       </PopoverTrigger>
       <PopoverContent className="w-56 p-1">
@@ -480,7 +487,7 @@ function OperatorPickerButton({
           <button
             type="button"
             key={op}
-            className="flex min-h-9 w-full items-center justify-between rounded-md px-2 text-left text-sm outline-none hover:bg-muted focus-visible:ring-ring/50 focus-visible:ring-[3px]"
+            className="flex min-h-9 w-full items-center justify-between rounded-md px-2 text-left text-sm outline-none hover:bg-muted focus-visible:ring-ring/50 focus-visible:ring-3px"
             onClick={() => onChange(op)}
           >
             <span>{operatorLabel(op, field.value_type)}</span>
@@ -536,7 +543,7 @@ function FilterValueControl({
 
   return (
     <Input
-      className="h-8 text-sm"
+      size="sm"
       aria-label="Filter value"
       type={inputTypeForField(field)}
       value={formatEditableInput(leaf.value)}
@@ -571,10 +578,12 @@ function SingleValuePicker({
           variant="outline"
           size="sm"
           aria-label="Filter value"
-          className="h-8 w-full justify-between px-2 text-sm"
+          className="w-full justify-between"
         >
-          <span className="truncate">{formatFilterValue(value, field, options)}</span>
-          <ChevronDown className="size-3.5 text-muted-foreground" />
+          <span className="-mx-2 flex w-full min-w-0 items-center justify-between gap-1.5 text-sm">
+            <span className="truncate">{formatFilterValue(value, field, options)}</span>
+            <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
+          </span>
         </Button>
       </PopoverTrigger>
       <PopoverContent className="w-64 p-1">
@@ -582,12 +591,12 @@ function SingleValuePicker({
           <button
             type="button"
             key={optionKey(option.value)}
-            className="flex min-h-9 w-full items-center justify-between gap-2 rounded-md px-2 text-left text-sm outline-none hover:bg-muted focus-visible:ring-ring/50 focus-visible:ring-[3px]"
+            className="flex min-h-9 w-full items-center justify-between gap-2 rounded-md px-2 text-left text-sm outline-none hover:bg-muted focus-visible:ring-ring/50 focus-visible:ring-3px"
             onClick={() => onChange(option.value)}
           >
             <span className="truncate">{option.label}</span>
             <span className="flex shrink-0 items-center gap-2">
-              <span className="tabular-nums text-[11px] text-muted-foreground">{option.count}</span>
+              <span className="tabular-nums text-2xs text-muted-foreground">{option.count}</span>
               {sameFilterValue(value, option.value) && (
                 <Check className="size-4 text-muted-foreground" />
               )}
@@ -618,10 +627,12 @@ function MultiValuePicker({
           variant="outline"
           size="sm"
           aria-label="Filter value"
-          className="h-8 w-full justify-between px-2 text-sm"
+          className="w-full justify-between"
         >
-          <span className="truncate">{formatFilterValue(value, field, options)}</span>
-          <ChevronDown className="size-3.5 text-muted-foreground" />
+          <span className="-mx-2 flex w-full min-w-0 items-center justify-between gap-1.5 text-sm">
+            <span className="truncate">{formatFilterValue(value, field, options)}</span>
+            <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
+          </span>
         </Button>
       </PopoverTrigger>
       <PopoverContent className="w-64 p-1">
@@ -632,7 +643,7 @@ function MultiValuePicker({
             <button
               type="button"
               key={key}
-              className="flex min-h-9 w-full items-center justify-between gap-2 rounded-md px-2 text-left text-sm outline-none hover:bg-muted focus-visible:ring-ring/50 focus-visible:ring-[3px]"
+              className="flex min-h-9 w-full items-center justify-between gap-2 rounded-md px-2 text-left text-sm outline-none hover:bg-muted focus-visible:ring-ring/50 focus-visible:ring-3px"
               onClick={() => {
                 const next = checked
                   ? value.filter((item) => optionKey(item) !== key)
@@ -642,7 +653,7 @@ function MultiValuePicker({
             >
               <span className="truncate">{option.label}</span>
               <span className="flex shrink-0 items-center gap-2">
-                <span className="tabular-nums text-[11px] text-muted-foreground">{option.count}</span>
+                <span className="tabular-nums text-2xs text-muted-foreground">{option.count}</span>
                 {checked && <Check className="size-4 text-muted-foreground" />}
               </span>
             </button>
@@ -667,7 +678,7 @@ function PanelHeader({
       <div className="flex min-w-0 items-center gap-2">
         <span className="truncate text-sm font-medium">{title}</span>
         {typeof count === "number" && (
-          <span className="rounded-md border px-1.5 py-0 text-[10px] tabular-nums text-muted-foreground">
+          <span className="rounded-md border px-1.5 py-0 text-3xs tabular-nums text-muted-foreground">
             {count}
           </span>
         )}

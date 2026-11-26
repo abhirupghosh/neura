@@ -618,15 +618,16 @@ describe("ConversationView", () => {
      * paging threshold — page after page fetched with the reader never
      * touching the screen.
      *
-     * jsdom computes no layout, so this pins the CONTRACT: a definite height
-     * below `md`, the flex shell above it.
+     * jsdom computes no layout, so this pins the CONTRACT: the same definite
+     * calc at every width. `md:h-full` is a percentage of a stretched flex
+     * main, which does not resolve, and the virtualizer then paints nothing.
      */
     mockEvents({ events: [prompt(1, "hello")] });
     await render();
 
     const root = container.querySelector("[data-testid='transcripts-conversation']");
     const classes = root?.getAttribute("class") ?? "";
-    expect(classes).toContain("md:h-full");
+    expect(classes).not.toContain("md:h-full");
     expect(classes).toMatch(/\bh-\[calc\(100dvh-[^\]]+\)\]/);
   });
 
@@ -1534,7 +1535,8 @@ describe("ConversationView", () => {
       expect(rail?.textContent).not.toContain("from the parent");
       expect(ticks[0]?.getAttribute("aria-label")).toBe("Jump to turn: Prompt number 1");
       expect(ticks[0]?.getAttribute("data-current")).toBe("true");
-      expect(ticks.map((node) => (node as HTMLElement).style.top)).toEqual([
+      expect(ticks.every((node) => (node as HTMLElement).className.includes("top-var"))).toBe(true);
+      expect(ticks.map((node) => (node as HTMLElement).style.getPropertyValue("--offset"))).toEqual([
         "0%",
         "25%",
         "50%",

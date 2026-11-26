@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useReducer, useState } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useState, type CSSProperties } from "react";
 import { ArrowLeft, ExternalLink, X } from "lucide-react";
 import { Streamdown } from "streamdown";
 import { code } from "@streamdown/code";
@@ -345,7 +345,7 @@ function PRDetailHeader({ displayPR, isMobile, onClose }: PRDetailHeaderProps) {
             type="button"
             onClick={onClose}
             aria-label="Back"
-            className="feel-press -ml-2 flex size-11 items-center justify-center rounded-md text-muted-foreground [transition:background-color_150ms_ease-out,color_150ms_ease-out,transform_120ms_cubic-bezier(0.2,0,0,1)] hover:bg-accent hover:text-foreground"
+            className="feel-press -ml-2 flex size-11 items-center justify-center rounded-md text-muted-foreground transition-chip hover:bg-accent hover:text-foreground"
           >
             <ArrowLeft className="size-5" aria-hidden="true" />
           </button>
@@ -368,7 +368,7 @@ function PRDetailHeader({ displayPR, isMobile, onClose }: PRDetailHeaderProps) {
           target="_blank"
           rel="noopener noreferrer"
           aria-label="Open in GitHub"
-          className="feel-press flex size-11 items-center justify-center rounded-md text-muted-foreground [transition:background-color_150ms_ease-out,color_150ms_ease-out,transform_120ms_cubic-bezier(0.2,0,0,1)] hover:bg-accent hover:text-foreground"
+          className="feel-press flex size-11 items-center justify-center rounded-md text-muted-foreground transition-chip hover:bg-accent hover:text-foreground"
         >
           <ExternalLink className="size-4" aria-hidden="true" />
         </a>
@@ -377,7 +377,7 @@ function PRDetailHeader({ displayPR, isMobile, onClose }: PRDetailHeaderProps) {
             type="button"
             onClick={onClose}
             aria-label="Close"
-            className="feel-press flex size-10 items-center justify-center rounded-md text-muted-foreground [transition:background-color_150ms_ease-out,color_150ms_ease-out,transform_120ms_cubic-bezier(0.2,0,0,1)] hover:bg-accent hover:text-foreground"
+            className="feel-press flex size-10 items-center justify-center rounded-md text-muted-foreground transition-chip hover:bg-accent hover:text-foreground"
           >
             <X className="size-4" aria-hidden="true" />
           </button>
@@ -411,7 +411,7 @@ function PRMetaSummary({ displayPR, fullPR, fullPRError, labels }: PRMetaSummary
             {displayPR.state}
           </span>
           {displayPR.draft && (
-            <span className="inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] uppercase tracking-wide text-muted-foreground">
+            <span className="inline-flex items-center rounded-full border px-2 py-0.5 text-3xs uppercase tracking-wide text-muted-foreground">
               Draft
             </span>
           )}
@@ -431,8 +431,10 @@ function PRMetaSummary({ displayPR, fullPR, fullPRError, labels }: PRMetaSummary
             {displayPR.author_avatar_url ? (
               <AvatarImage src={displayPR.author_avatar_url} alt="" />
             ) : null}
-            <AvatarFallback className="text-[9px]">
-              {displayPR.author_login.slice(0, 2).toUpperCase()}
+            <AvatarFallback>
+              <span className="text-4xs">
+                {displayPR.author_login.slice(0, 2).toUpperCase()}
+              </span>
             </AvatarFallback>
           </Avatar>
           <span>{displayPR.author_login}</span>
@@ -456,13 +458,15 @@ function PRMetaSummary({ displayPR, fullPR, fullPRError, labels }: PRMetaSummary
             {labels.map((label) => (
               <span
                 key={label.name}
-                className="inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium"
-                style={{
-                  backgroundColor: label.color
-                    ? `#${label.color}20`
-                    : undefined,
-                  color: label.color ? `#${label.color}` : undefined,
-                }}
+                className="label-tint inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium"
+                style={
+                  label.color
+                    ? ({
+                        "--label": `#${label.color}`,
+                        "--label-fill": `#${label.color}20`,
+                      } as CSSProperties)
+                    : undefined
+                }
               >
                 {label.name}
               </span>
@@ -473,7 +477,7 @@ function PRMetaSummary({ displayPR, fullPR, fullPRError, labels }: PRMetaSummary
 
       {fullPR?.body && (
         <div className="rounded-md border p-3">
-          <div className="prose prose-sm dark:prose-invert max-w-none">
+          <div className="max-w-none">
             <Streamdown plugins={STREAMDOWN_PLUGINS}>
               {fullPR.body}
             </Streamdown>
@@ -583,7 +587,7 @@ function TabButton({ active, onClick, label, count }: TabButtonProps) {
       type="button"
       onClick={onClick}
       aria-pressed={active}
-      className={`feel-press -mb-px inline-flex min-h-10 items-center border-b-2 px-3 py-2 text-xs font-medium [transition:color_150ms_ease-out,border-color_150ms_ease-out,transform_120ms_cubic-bezier(0.2,0,0,1)] ${
+      className={`feel-press -mb-px inline-flex min-h-10 items-center border-b-2 px-3 py-2 text-xs font-medium transition-ink-press ${
         active
           ? "border-primary text-foreground"
           : "border-transparent text-muted-foreground hover:text-foreground"
@@ -619,8 +623,10 @@ function CommentCard({ comment }: { comment: GitHubPRComment }) {
           {comment.author_avatar_url ? (
             <AvatarImage src={comment.author_avatar_url} alt="" />
           ) : null}
-          <AvatarFallback className="text-[9px]">
-            {comment.author_login.slice(0, 2).toUpperCase()}
+          <AvatarFallback>
+            <span className="text-4xs">
+              {comment.author_login.slice(0, 2).toUpperCase()}
+            </span>
           </AvatarFallback>
         </Avatar>
         <a
@@ -642,12 +648,12 @@ function CommentCard({ comment }: { comment: GitHubPRComment }) {
         </div>
       )}
       {comment.kind === "review_comment" && comment.diff_hunk && (
-        <pre className="mb-2 overflow-x-auto rounded bg-muted p-2 text-[11px] leading-snug">
+        <pre className="mb-2 overflow-x-auto rounded bg-muted p-2 text-2xs leading-snug">
           <code>{comment.diff_hunk}</code>
         </pre>
       )}
 
-      <div className="prose prose-sm dark:prose-invert max-w-none">
+      <div className="max-w-none">
         <Streamdown plugins={STREAMDOWN_PLUGINS}>
           {comment.body}
         </Streamdown>
@@ -664,8 +670,10 @@ function ReviewCard({ review }: { review: GitHubPRReview }) {
           {review.author_avatar_url ? (
             <AvatarImage src={review.author_avatar_url} alt="" />
           ) : null}
-          <AvatarFallback className="text-[9px]">
-            {review.author_login.slice(0, 2).toUpperCase()}
+          <AvatarFallback>
+            <span className="text-4xs">
+              {review.author_login.slice(0, 2).toUpperCase()}
+            </span>
           </AvatarFallback>
         </Avatar>
         <a
@@ -677,7 +685,7 @@ function ReviewCard({ review }: { review: GitHubPRReview }) {
           {review.author_login}
         </a>
         <span
-          className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] uppercase tracking-wide ${REVIEW_STATE_BADGE[review.state]}`}
+          className={`inline-flex items-center rounded-full border px-2 py-0.5 text-3xs uppercase tracking-wide ${REVIEW_STATE_BADGE[review.state]}`}
         >
           {review.state.replace("_", " ")}
         </span>
@@ -687,7 +695,7 @@ function ReviewCard({ review }: { review: GitHubPRReview }) {
       </div>
 
       {review.body ? (
-        <div className="prose prose-sm dark:prose-invert max-w-none">
+        <div className="max-w-none">
           <Streamdown plugins={STREAMDOWN_PLUGINS}>
             {review.body}
           </Streamdown>

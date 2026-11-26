@@ -175,7 +175,7 @@ export function PrSessionsPanel({
                   <Collapsible open={agentsOpen} onOpenChange={setAgentsOpen}>
                     <CollapsibleTrigger
                       data-testid="review-agent-runs"
-                      className="flex items-center gap-1.5 text-left text-sm"
+                      className="flex items-center gap-1.5 text-left"
                     >
                       <ChevronRight
                         aria-hidden
@@ -184,7 +184,7 @@ export function PrSessionsPanel({
                           agentsOpen && "rotate-90",
                         )}
                       />
-                      Agent runs
+                      <span className="text-sm">Agent runs</span>
                       <span className="font-mono text-xs text-muted-foreground">{agents.length}</span>
                     </CollapsibleTrigger>
                     <CollapsibleContent>

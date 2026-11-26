@@ -9,7 +9,6 @@ import {
   TableBody,
   TableCell,
   TableHead,
-  TableHeader,
   TableRow,
 } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
@@ -45,35 +44,38 @@ export function GroupedGrid({
   return (
     <div className="min-h-0 flex-1 overflow-auto">
       <Table className="table-fixed">
-        <TableHeader className="sticky top-0 z-20 bg-background shadow-[0_1px_0_0_hsl(var(--border))]">
-          <TableRow className="hover:bg-transparent">
+        <thead
+          data-slot="table-header"
+          className="sticky top-0 z-20 bg-background shadow-border-line [&_tr]:border-b"
+        >
+          <tr>
             {visibleFields.map((field) => (
               <TableHead
                 key={field.slug}
-                className="h-9 w-[180px] max-w-[240px] truncate px-3 text-[11px] font-medium uppercase text-muted-foreground"
+                className="h-9 w-[180px] max-w-[240px] truncate px-3 text-2xs font-medium uppercase"
                 title={field.label}
               >
                 <span className="inline-flex min-w-0 items-center gap-1">
                   <span className="truncate">{field.label}</span>
                   {field.edit_policy === "annotation" && (
-                    <Badge variant="outline" className="px-1 py-0 text-[10px]">
-                      A
+                    <Badge variant="outline" size="tight">
+                      <span className="text-3xs">A</span>
                     </Badge>
                   )}
                 </span>
               </TableHead>
             ))}
             <TableHead className="w-11" aria-label="Details" />
-          </TableRow>
-        </TableHeader>
+          </tr>
+        </thead>
         <TableBody>
           {groups.length === 0 ? (
             <TableRow>
               <TableCell
                 colSpan={columnCount}
-                className="h-32 text-center text-sm text-muted-foreground"
+                className="h-32 text-center text-sm"
               >
-                No rows
+                <span className="text-muted-foreground">No rows</span>
               </TableCell>
             </TableRow>
           ) : (
@@ -116,7 +118,7 @@ function GroupSection({
   const headerId = `group-${group.key}`;
   return (
     <>
-      <TableRow className="hover:bg-transparent" data-testid="database-group-header">
+      <tr className="border-b" data-testid="database-group-header">
         <TableCell colSpan={columnCount} className="sticky top-9 z-10 p-0">
           <button
             type="button"
@@ -125,7 +127,7 @@ function GroupSection({
             className={cn(
               "flex h-9 w-full items-center gap-2 bg-muted/40 px-3 text-left text-xs outline-none",
               "backdrop-blur-sm transition-colors hover:bg-muted/60",
-              "focus-visible:ring-ring/50 focus-visible:ring-[3px]",
+              "focus-visible:ring-ring/50 focus-visible:ring-3px",
             )}
             onClick={onToggle}
           >
@@ -140,7 +142,7 @@ function GroupSection({
             <span className="tabular-nums text-muted-foreground">{group.count}</span>
           </button>
         </TableCell>
-      </TableRow>
+      </tr>
       {!collapsed &&
         group.rows.map((row) => (
           <TableRow
@@ -162,18 +164,19 @@ function GroupSection({
               </TableCell>
             ))}
             <TableCell className="w-11 px-2">
-              <Button
-                size="icon-sm"
-                variant="ghost"
-                aria-label="Open row detail"
-                className="size-8 opacity-100 md:opacity-0 md:group-hover/row:opacity-100 md:group-focus-within/row:opacity-100"
-                onClick={(event) => {
-                  event.stopPropagation();
-                  onOpenRow(row);
-                }}
-              >
-                <PanelRightOpen className="size-4" />
-              </Button>
+              <span className="inline-flex opacity-100 md:opacity-0 md:group-hover/row:opacity-100 md:group-focus-within/row:opacity-100">
+                <Button
+                  size="icon-sm"
+                  variant="ghost"
+                  aria-label="Open row detail"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    onOpenRow(row);
+                  }}
+                >
+                  <PanelRightOpen className="size-4" />
+                </Button>
+              </span>
             </TableCell>
           </TableRow>
         ))}

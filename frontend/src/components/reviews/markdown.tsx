@@ -28,7 +28,7 @@ export function ReviewMarkdown({
   return (
     <div
       className={cn(
-        "prose prose-sm dark:prose-invert min-w-0 max-w-none break-words text-sm [&_h1]:text-base [&_h2]:text-sm [&_h3]:text-sm [&_pre]:max-w-full [&_pre]:overflow-x-hidden [&_pre]:rounded [&_pre]:bg-muted [&_pre]:p-2 [&_pre]:break-all [&_pre]:whitespace-pre-wrap [&_code]:text-[12px] [&_code]:[overflow-wrap:anywhere]",
+        "min-w-0 max-w-none break-words text-sm [&_h1]:text-base [&_h2]:text-sm [&_h3]:text-sm [&_pre]:max-w-full [&_pre]:overflow-x-hidden [&_pre]:rounded [&_pre]:bg-muted [&_pre]:p-2 [&_pre]:break-all [&_pre]:whitespace-pre-wrap [&_code]:text-12 [&_code]:[overflow-wrap:anywhere]",
         className
       )}
     >

@@ -614,13 +614,13 @@ function TranscriptDetailBody({ sessionId }: { sessionId: string | undefined }) 
             reachable from the conversation, so the conversation must be
             reachable from here. Bare `/transcripts/<id>` IS the conversation.
           */}
-          <Button asChild variant="outline" size="sm" className="h-8 gap-1.5">
+          <Button asChild variant="outline" size="sm">
             <Link href={conversationHref} data-testid="open-session-conversation">
               <MessageSquare className="size-3.5" />
               Conversation
             </Link>
           </Button>
-          <Button asChild variant="outline" size="sm" className="h-8 gap-1.5">
+          <Button asChild variant="outline" size="sm">
             <Link href={graphHref} data-testid="open-session-graph">
               <Boxes className="size-3.5" />
               Graph
@@ -637,12 +637,11 @@ function TranscriptDetailBody({ sessionId }: { sessionId: string | undefined }) 
           <span>{sessionError.message}</span>
           <Button
             variant="outline"
-            size="sm"
-            className="h-7 px-2 text-xs"
+            size="xs"
             onClick={() => void retrySession()}
             data-testid="transcripts-session-error-retry"
           >
-            Retry
+            <span className="text-xs">Retry</span>
           </Button>
         </div>
       ) : null}
@@ -720,12 +719,12 @@ function TranscriptDetailBody({ sessionId }: { sessionId: string | undefined }) 
               <span>Showing events around #{windowAnchor}</span>
               <Button
                 variant="outline"
-                size="sm"
-                className="h-6 px-2 text-[11px]"
+                size="xs"
+                className="h-6"
                 onClick={handleBackToStart}
                 data-testid="transcripts-window-anchor-reset"
               >
-                Back to start
+                <span className="text-2xs">Back to start</span>
               </Button>
             </div>
           ) : null}
@@ -897,7 +896,7 @@ function SessionGantt({
 
   return (
     <section
-      className="rounded-xl border bg-card/40 p-3 shadow-[0_1px_2px_-1px_oklch(0_0_0/0.06)]"
+      className="rounded-xl border bg-card/40 p-3 shadow-hair"
       aria-label="Session timeline"
     >
       <header className="mb-2 flex items-center justify-between gap-2">
@@ -907,19 +906,15 @@ function SessionGantt({
         <Button
           variant="ghost"
           size="sm"
-          className="h-8 gap-1 active:scale-[0.96]"
-          style={{ transitionTimingFunction: "cubic-bezier(0.2, 0, 0, 1)" }}
+          className="h-8 feel-press"
           onClick={() => setCollapsed((v) => !v)}
         >
           <ChevronDown
             aria-hidden
-            className="size-3.5"
-            style={{
-              transform: collapsed ? "rotate(-90deg)" : "rotate(0deg)",
-              transitionProperty: "transform",
-              transitionDuration: "150ms",
-              transitionTimingFunction: "cubic-bezier(0.2, 0, 0, 1)",
-            }}
+            className={cn(
+              "size-3.5 transition-transform duration-150 ease-press",
+              collapsed && "-rotate-90",
+            )}
           />
           {collapsed ? "Show" : "Hide"}
         </Button>
@@ -1034,16 +1029,18 @@ function EventRow({
         }
       }}
     >
-      <Badge variant="secondary" className="shrink-0 text-[10px]">
-        {EVENT_TYPE_LABEL[displayType] ?? EVENT_TYPE_LABEL[event.type] ?? humanizeType(displayType)}
+      <Badge variant="secondary" className="shrink-0">
+        <span className="text-3xs">
+          {EVENT_TYPE_LABEL[displayType] ?? EVENT_TYPE_LABEL[event.type] ?? humanizeType(displayType)}
+        </span>
       </Badge>
       {speakerBadgeLabel(event) ? (
         <Badge
           variant="outline"
-          className="shrink-0 text-[10px]"
+          className="shrink-0"
           data-testid="transcripts-speaker-badge"
         >
-          {speakerBadgeLabel(event)}
+          <span className="text-3xs">{speakerBadgeLabel(event)}</span>
         </Badge>
       ) : null}
       <span className="min-w-0 flex-1 truncate text-sm">
@@ -1053,12 +1050,12 @@ function EventRow({
           <span className="text-muted-foreground">Inspect payload</span>
         )}
       </span>
-      <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
+      <span className="shrink-0 font-mono text-3xs text-muted-foreground">
         #{event.seq}
       </span>
       {!isSentinelDate(occurredAt) && (
         <span
-          className="hidden shrink-0 text-[10px] text-muted-foreground sm:inline"
+          className="hidden shrink-0 text-3xs text-muted-foreground sm:inline"
           title={occurredAt.toLocaleString()}
         >
           {formatRelative(occurredAt)}
@@ -1107,13 +1104,12 @@ function PlumbingGroupHeader({
       >
         <ChevronDown
           aria-hidden
-          className="size-3.5 shrink-0"
-          style={{ transform: expanded ? "rotate(0deg)" : "rotate(-90deg)" }}
+          className={expanded ? "size-3.5 shrink-0" : "size-3.5 shrink-0 -rotate-90"}
         />
         <span className="min-w-0 truncate">
           {plumbingGroupLabel(item.counts, { hidden })}
         </span>
-        <span className="ml-auto font-mono text-[10px]">
+        <span className="ml-auto font-mono text-3xs">
           #{item.events[0].seq}–{item.events[item.events.length - 1].seq}
         </span>
       </button>
@@ -1160,8 +1156,7 @@ function ForkGroupHeader({
       >
         <ChevronDown
           aria-hidden
-          className="size-3.5 shrink-0"
-          style={{ transform: expanded ? "rotate(0deg)" : "rotate(-90deg)" }}
+          className={expanded ? "size-3.5 shrink-0" : "size-3.5 shrink-0 -rotate-90"}
         />
         <GitBranch aria-hidden className="size-3.5 shrink-0" />
         <span className="min-w-0 truncate">
@@ -1213,7 +1208,7 @@ function GroupMemberRow({
       {/* Said once per run, on the first member, exactly as it was said once
           per expanded group before the flattening. */}
       {fork && item.isFirst ? (
-        <p className="px-1 pb-1 text-[10px] text-muted-foreground">{FORK_EXPLANATION}</p>
+        <p className="px-1 pb-1 text-3xs text-muted-foreground">{FORK_EXPLANATION}</p>
       ) : null}
       <EventRow
         event={item.event}
@@ -1333,34 +1328,42 @@ function ToolClassFilterBar({
           type="button"
           variant={value === "all" ? "secondary" : "outline"}
           size="sm"
-          className="h-8 gap-1.5 px-3 text-xs"
+          className="h-8"
           onClick={() => onChange("all")}
         >
-          <span>All</span>
-          <span className="min-w-4 rounded bg-muted px-1 font-mono text-[10px] text-muted-foreground">
-            {totalCount}
+          <span className="inline-flex items-center gap-1.5 text-xs">
+            <span>All</span>
+            <span className="min-w-4 rounded bg-muted px-1 font-mono text-3xs text-muted-foreground">
+              {totalCount}
+            </span>
           </span>
         </Button>
         {FILTER_TOOL_CLASS_KEYS.map((key) => {
           const toolClass = TOOL_CLASSES[key];
           const Icon = toolClass.Icon;
           const count = counts[key];
+          const selected = value === key;
           return (
             <Button
               key={key}
               type="button"
-              variant={value === key ? "secondary" : "outline"}
+              variant={selected ? "secondary" : "outline"}
               size="sm"
-              className={cn(
-                "h-8 gap-1.5 px-2.5 text-xs",
-                value === key && toolClass.className,
-              )}
+              className="h-8"
               onClick={() => onChange(key)}
             >
-              <Icon className="size-3" aria-hidden />
-              <span>{toolClass.label}</span>
-              <span className="min-w-4 rounded bg-muted px-1 font-mono text-[10px] text-muted-foreground">
-                {count}
+              <span
+                className={
+                  selected
+                    ? cn("inline-flex items-center gap-1.5 text-xs", toolClass.className)
+                    : "inline-flex items-center gap-1.5 text-xs"
+                }
+              >
+                <Icon className="size-3" aria-hidden />
+                <span>{toolClass.label}</span>
+                <span className="min-w-4 rounded bg-muted px-1 font-mono text-3xs text-muted-foreground">
+                  {count}
+                </span>
               </span>
             </Button>
           );
@@ -1369,22 +1372,26 @@ function ToolClassFilterBar({
           type="button"
           variant={showPlumbing ? "secondary" : "outline"}
           size="sm"
-          className="ml-auto h-8 px-3 text-xs"
+          className="ml-auto h-8"
           onClick={onTogglePlumbing}
           data-testid="transcripts-show-plumbing"
         >
-          {showPlumbing ? "Hide plumbing" : `Show plumbing${hiddenPlumbingCount ? ` (${hiddenPlumbingCount})` : ""}`}
+          <span className="text-xs">
+            {showPlumbing ? "Hide plumbing" : `Show plumbing${hiddenPlumbingCount ? ` (${hiddenPlumbingCount})` : ""}`}
+          </span>
         </Button>
         {hasForks ? (
           <Button
             type="button"
             variant={showForks ? "secondary" : "outline"}
             size="sm"
-            className="h-8 px-3 text-xs"
+            className="h-8"
             onClick={onToggleForks}
             data-testid="transcripts-show-forks"
           >
-            {showForks ? "Collapse rewound branches" : "Expand rewound branches"}
+            <span className="text-xs">
+              {showForks ? "Collapse rewound branches" : "Expand rewound branches"}
+            </span>
           </Button>
         ) : null}
       </div>

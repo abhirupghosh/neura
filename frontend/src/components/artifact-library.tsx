@@ -82,7 +82,7 @@ function FileRow({
   onDelete: (file: FileMeta) => void;
 }) {
   return (
-    <div className="grid grid-cols-[1fr_90px_110px_96px] items-center gap-3 border-b px-4 py-3 last:border-b-0">
+    <div className="grid min-w-[36rem] grid-cols-[1fr_90px_110px_96px] items-center gap-3 border-b px-4 py-3 last:border-b-0">
       <button
         type="button"
         onClick={() => onOpen(file)}
@@ -97,29 +97,31 @@ function FileRow({
         </div>
       </button>
       <span className="text-xs text-muted-foreground">{formatBytes(file.size_bytes)}</span>
-      <Badge variant="outline" className="w-fit capitalize">
-        {file.visibility}
+      <Badge variant="outline" className="w-fit">
+        <span className="capitalize">{file.visibility}</span>
       </Badge>
       <div className="flex justify-end gap-1">
         <Button
           type="button"
           variant="ghost"
-          size="icon"
-          className="size-8 text-muted-foreground hover:text-foreground"
+          size="icon-sm"
+          className="group/file"
           onClick={() => onCopyLink(file)}
           title="Copy link"
+          aria-label={`Copy link for ${file.name}`}
         >
-          <Link2 className="size-4" />
+          <Link2 className="size-4 text-muted-foreground group-hover/file:text-foreground" />
         </Button>
         <Button
           type="button"
           variant="ghost"
-          size="icon"
-          className="size-8 text-muted-foreground hover:text-foreground"
+          size="icon-sm"
+          className="group/file"
           onClick={() => onDelete(file)}
           title="Delete"
+          aria-label={`Delete ${file.name}`}
         >
-          <Trash2 className="size-4" />
+          <Trash2 className="size-4 text-muted-foreground group-hover/file:text-foreground" />
         </Button>
       </div>
     </div>
@@ -136,7 +138,7 @@ function ArtifactRow({
   onDelete: (artifact: Artifact) => void;
 }) {
   return (
-    <div className="grid grid-cols-[1fr_110px_48px] items-center gap-3 border-b px-4 py-3 last:border-b-0">
+    <div className="grid min-w-[28rem] grid-cols-[1fr_110px_48px] items-center gap-3 border-b px-4 py-3 last:border-b-0">
       <div className="flex min-w-0 items-center gap-3">
         <Library className="size-4 shrink-0 text-muted-foreground" />
         <div className="min-w-0">
@@ -146,19 +148,20 @@ function ArtifactRow({
           </div>
         </div>
       </div>
-      <Badge variant="outline" className="w-fit capitalize">
-        {artifact.scope}
+      <Badge variant="outline" className="w-fit">
+        <span className="capitalize">{artifact.scope}</span>
       </Badge>
       <div className="flex justify-end">
         <Button
           type="button"
           variant="ghost"
-          size="icon"
-          className="size-8 text-muted-foreground hover:text-foreground"
+          size="icon-sm"
+          className="group/artifact"
           disabled={saving}
+          aria-label={`Delete ${artifact.name}`}
           onClick={() => onDelete(artifact)}
         >
-          <Trash2 className="size-4" />
+          <Trash2 className="size-4 text-muted-foreground group-hover/artifact:text-foreground" />
         </Button>
       </div>
     </div>
@@ -459,13 +462,15 @@ export function ArtifactLibrary({
   // ---- Prompts (artifacts) ----
   const showPrompts = kind === "prompt";
   const promptsKey = showPrompts ? ["artifacts", scope, projectId, kind] : null;
-  const { data: artifacts = [], mutate: mutateArtifacts } = useSWR(promptsKey, () =>
+  const { data: artifactData, mutate: mutateArtifacts } = useSWR(promptsKey, () =>
     listArtifacts({ scope, projectId: projectId || undefined, kind })
   );
-  const { data: personalArtifacts = [], mutate: mutatePersonal } = useSWR(
+  const artifacts = Array.isArray(artifactData) ? artifactData : [];
+  const { data: personalData, mutate: mutatePersonal } = useSWR(
     showPrompts && scope === "project" ? ["artifacts", "user", kind] : null,
     () => listArtifacts({ scope: "user", kind })
   );
+  const personalArtifacts = Array.isArray(personalData) ? personalData : [];
 
   const availablePersonal = useMemo(() => {
     const projectNames = new Set(artifacts.map((artifact) => artifact.name));
@@ -475,12 +480,13 @@ export function ArtifactLibrary({
   // ---- Files ----
   const showFiles = kind === "file";
   const filesKey = showFiles ? ["files", scope, projectId] : null;
-  const { data: files = [], mutate: mutateFiles } = useSWR(filesKey, () =>
+  const { data: fileData, mutate: mutateFiles } = useSWR(filesKey, () =>
     listFiles({
       scope,
       projectId: scope === "project" && projectId ? projectId : undefined,
     })
   );
+  const files = Array.isArray(fileData) ? fileData : [];
 
   // File upload state
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -670,8 +676,9 @@ export function ArtifactLibrary({
             onDraggingChange={setIsDragging}
             layout="bar"
           />
-          <div className="w-full overflow-hidden rounded-md border bg-card">
-            <div className="grid grid-cols-[1fr_90px_110px_96px] gap-3 border-b bg-muted px-4 py-2 text-xs font-normal text-muted-foreground">
+          <div className="w-full min-w-0 overflow-x-auto rounded-md border bg-card">
+            {fileListEmpty ? null : (
+            <div className="grid min-w-[36rem] grid-cols-[1fr_90px_110px_96px] gap-3 border-b bg-muted px-4 py-2 text-xs font-normal text-muted-foreground">
               <span className="flex items-center gap-3">
                 <span className="size-4 shrink-0" aria-hidden />
                 Name
@@ -680,6 +687,7 @@ export function ArtifactLibrary({
               <span>Visibility</span>
               <span className="text-right">Actions</span>
             </div>
+            )}
             {fileListEmpty ? (
               <EmptyState
                 icon={EmptyIcon}
@@ -714,8 +722,8 @@ export function ArtifactLibrary({
         </div>
       ) : (
         <div className="grid items-start gap-5 xl:grid-cols-[1fr_360px]">
-          <div className="overflow-hidden rounded-md border bg-card">
-            <div className="grid grid-cols-[1fr_110px_48px] gap-3 border-b bg-muted px-4 py-2 text-xs font-normal text-muted-foreground">
+          <div className="min-w-0 overflow-x-auto rounded-md border bg-card">
+            <div className="grid min-w-[28rem] grid-cols-[1fr_110px_48px] gap-3 border-b bg-muted px-4 py-2 text-xs font-normal text-muted-foreground">
               <span className="flex items-center gap-3">
                 <span className="size-4 shrink-0" aria-hidden />
                 Name

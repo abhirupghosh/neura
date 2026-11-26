@@ -93,7 +93,7 @@ export function IdentityConnectPanel() {
     return () => window.removeEventListener("message", onMessage);
   }, [onMessage]);
 
-  const links = data ?? [];
+  const links = Array.isArray(data) ? data : [];
   const github = links.find((row) => row.provider === "github");
   const slack = links.find((row) => row.provider === "slack");
 

@@ -48,7 +48,7 @@ export function PrConversationCommentCard({ comment }: PrConversationCommentCard
           <Body body={comment.body} />
         )}
         {pending ? (
-          <p className="mt-1 text-[11px] text-muted-foreground">Posting…</p>
+          <p className="mt-1 text-2xs text-muted-foreground">Posting…</p>
         ) : (
           <Footer comment={comment} />
         )}
@@ -74,30 +74,29 @@ function Header({
     <div className="flex items-center gap-2 border-b px-3 py-1.5 text-xs">
       <Avatar className="size-5">
         {avatarUrl ? <AvatarImage src={avatarUrl} alt="" /> : null}
-        <AvatarFallback className="text-[9px]">
-          {login.slice(0, 2).toUpperCase()}
+        <AvatarFallback>
+          <span className="text-4xs">{login.slice(0, 2).toUpperCase()}</span>
         </AvatarFallback>
       </Avatar>
       <span className="font-medium">{login.replace(/\[bot\]$/, "")}</span>
       {isBot ? (
-        <Badge
-          variant="outline"
-          className="border-muted-foreground/30 px-1 py-0 text-[9px] uppercase tracking-wide text-muted-foreground"
-        >
-          bot
+        <Badge variant="outline" size="tight">
+          <span className="text-4xs tracking-wide text-muted-foreground uppercase">
+            bot
+          </span>
         </Badge>
       ) : null}
       <span className="text-muted-foreground">commented</span>
       <time
         dateTime={comment.created_at}
         title={comment.created_at}
-        className="text-[11px] text-muted-foreground"
+        className="text-2xs text-muted-foreground"
       >
         {formatTimeAgo(comment.created_at)}
       </time>
       {pending ? (
         <span
-          className="ml-1 text-[10px] text-muted-foreground"
+          className="ml-1 text-3xs text-muted-foreground"
           aria-live="polite"
         >
           · Posting…
@@ -109,7 +108,7 @@ function Header({
 
 function Body({ body }: { body: string }) {
   return (
-    <div className="prose prose-sm dark:prose-invert max-w-none text-sm [&_h1]:text-base [&_h2]:text-sm [&_h3]:text-sm [&_pre]:rounded [&_pre]:bg-muted [&_pre]:p-2 [&_code]:text-[11px]">
+    <div className="max-w-none text-sm [&_h1]:text-base [&_h2]:text-sm [&_h3]:text-sm [&_pre]:rounded [&_pre]:bg-muted [&_pre]:p-2 [&_code]:text-2xs">
       <Streamdown plugins={{ code }} isAnimating={false}>
         {body}
       </Streamdown>
@@ -123,7 +122,7 @@ function Footer({ comment }: { comment: PRConversationComment }) {
     [comment.reactions]
   );
   return (
-    <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+    <div className="mt-1.5 flex flex-wrap items-center gap-2 text-2xs text-muted-foreground">
       {reactionEntries.length > 0 ? (
         <ul className="flex flex-wrap items-center gap-1" aria-label="Reactions">
           {reactionEntries.map(([key, count]) => (

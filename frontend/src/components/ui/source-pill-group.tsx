@@ -55,7 +55,7 @@ export function SourcePillGroup({
         <button
           type="button"
           aria-label={`Open ${hiddenSources.length} more evidence sources`}
-          className="inline-flex h-3.5 shrink-0 items-center rounded-[3px] bg-source-default-bg px-1.5 text-[11px] leading-none font-medium whitespace-nowrap text-source-default-fg outline-none transition-[box-shadow,filter] hover:brightness-95 focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px] motion-reduce:transition-none"
+          className="inline-flex h-3.5 shrink-0 items-center rounded-3px bg-source-default-bg px-1.5 text-2xs leading-none font-medium whitespace-nowrap text-source-default-fg outline-none transition-[box-shadow,filter] hover:brightness-95 focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-3px motion-reduce:transition-none"
           onClick={() => openEvidence(hiddenSources[0]?.id)}
           onPointerEnter={(event) => {
             if (openOnHover && event.pointerType === "mouse") {

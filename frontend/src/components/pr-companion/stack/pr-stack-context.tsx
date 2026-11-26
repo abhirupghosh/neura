@@ -83,16 +83,16 @@ export function PRStackProvider({
   );
 
   const currentIndex = useMemo(() => findCurrentIndex(data), [data]);
-  const hasStack = Boolean(data && data.entries.length > 1);
+  const hasStack = Boolean(data?.entries && data.entries.length > 1);
 
   const goPrev = useCallback(() => {
-    if (!data || currentIndex <= 0) return;
+    if (!data?.entries || currentIndex <= 0) return;
     const prev = data.entries[currentIndex - 1];
     router.push(pathForStackEntry(owner, repo, prev));
   }, [data, currentIndex, owner, repo, router]);
 
   const goNext = useCallback(() => {
-    if (!data || currentIndex < 0) return;
+    if (!data?.entries || currentIndex < 0) return;
     if (currentIndex >= data.entries.length - 1) return;
     const next = data.entries[currentIndex + 1];
     router.push(pathForStackEntry(owner, repo, next));

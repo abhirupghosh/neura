@@ -14,8 +14,8 @@ Ronzino, Geist, IBM Plex Mono). Do not pull in marketing-site orchid or lattice.
    `text-zinc-600`, `border-rose-500`, etc. They bypass the token system and break
    theming. Use semantic tokens instead.
 2. **Never use arbitrary color literals** — no `bg-[#fff]`, `text-[rgb(...)]`,
-   `style={{ color: "#..." }}`. (Legit exceptions: SVG canvas strokes, the token
-   editor, the bespoke `/login` terminal — already allowlisted in the guardrail.)
+   `style={{ color: "#..." }}`. The token-script allowlist is only the bespoke
+   `/login` terminal.
 3. **Map by meaning, not by hue:**
 
    | Intent | Use these tokens |
@@ -42,4 +42,13 @@ Ronzino, Geist, IBM Plex Mono). Do not pull in marketing-site orchid or lattice.
    anywhere — `ThemeToggle` and the pre-paint script in `layout.tsx` own the class.
 6. **Reuse the `feel-*` motion utilities** in `globals.css`; never `transition: all`.
 
-Before finishing UI work, run `npm run lint:tokens`. The count must not increase.
+Before finishing UI work, run `npm run lint:tokens` and `npm run lint`. `lint:tokens` fails on raw colors. `@shadcn/lint` errors on `no-raw-colors`, `no-restyle` (layout only, plus the frame and text-slot contracts in `eslint.config.mjs`), `no-arbitrary-values` (layout only), `no-inline-styles`, `no-unknown-classes`, and `require-static-classes`. `src/components/ui/**` may style itself; raw colors and inline styles stay banned there.
+
+## UI behavior
+
+Interactive controls in `src/components/ui` sit on UI SDK (`@ui-sdk/react`) where
+they have been moved off Base UI: button, input, textarea, checkbox, and switch.
+Before changing those, read `node_modules/@ui-sdk/react/docs/llms.txt`. The page
+bridge is `src/lib/ui-agent.ts` (`window.agent` in the browser). A control an
+agent must not run alone gets `data-agent-confirm`. Password fields are already
+secret. Popup primitives (dialog, menu, select, tabs) still use Base UI.

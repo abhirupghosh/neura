@@ -58,13 +58,12 @@ export function PeoplePicker({ value, people, ownUserId, labelFor, onChange }: P
         <DropdownMenuTrigger asChild>
           <Button
             variant="outline"
-            size="sm"
             data-testid="people-picker"
             aria-label={`People: ${scopeSummary(value, labelFor)}`}
-            className="h-9 max-w-56 justify-between gap-2 px-3 text-sm active:scale-[0.96] transition-[transform,background-color,border-color] duration-150"
+            className="max-w-56 justify-between feel-press"
           >
             <Users aria-hidden className="size-3.5 opacity-60" />
-            <span className="truncate font-medium">{scopeSummary(value, labelFor)}</span>
+            <span className="truncate text-sm font-medium">{scopeSummary(value, labelFor)}</span>
             <ChevronDown aria-hidden className="size-3.5 opacity-60" />
           </Button>
         </DropdownMenuTrigger>

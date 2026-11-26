@@ -54,7 +54,7 @@ export function ToolCallBlock({
         <Wrench className="size-3.5" />
         <span className="font-medium">{name}</span>
         {merged?.error ? (
-          <span className="ml-auto rounded bg-destructive/10 px-1.5 py-0.5 text-[10px] font-medium text-destructive">
+          <span className="ml-auto rounded bg-destructive/10 px-1.5 py-0.5 text-3xs font-medium text-destructive">
             error
           </span>
         ) : null}
@@ -70,7 +70,7 @@ export function ToolCallBlock({
             )}
           </div>
         ) : (
-          <pre className="max-h-48 overflow-auto border-t p-2 text-[11px] leading-5 text-muted-foreground">
+          <pre className="max-h-48 overflow-auto border-t p-2 text-2xs leading-5 text-muted-foreground">
             {JSON.stringify(call, null, 2)}
           </pre>
         ))}
@@ -101,12 +101,12 @@ function ToolSection({
 }) {
   return (
     <div>
-      <div className="mb-0.5 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+      <div className="mb-0.5 text-3xs font-semibold uppercase tracking-wide text-muted-foreground">
         {label}
       </div>
       <pre
         className={cn(
-          "max-h-48 overflow-auto rounded bg-background p-2 text-[11px] leading-5",
+          "max-h-48 overflow-auto rounded bg-background p-2 text-2xs leading-5",
           variant === "error" ? "text-destructive" : "text-muted-foreground"
         )}
       >

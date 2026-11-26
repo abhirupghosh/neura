@@ -108,7 +108,7 @@ export function ReviewQueue({
                       })
                     }
                     aria-expanded={!isCollapsed}
-                    className="sticky top-0 z-[1] flex w-full items-center gap-1.5 border-b bg-background px-3 py-1.5 text-left font-mono text-[11px] tracking-wide text-muted-foreground uppercase hover:bg-bg-hover"
+                    className="sticky top-0 z-[1] flex w-full items-center gap-1.5 border-b bg-background px-3 py-1.5 text-left font-mono text-2xs tracking-wide text-muted-foreground uppercase hover:bg-bg-hover"
                   >
                     <ChevronDown
                       className={cn("size-3 transition-transform", isCollapsed && "-rotate-90")}
@@ -139,7 +139,7 @@ export function ReviewQueue({
                                   <span className="text-muted-foreground">#{item.pr_number}</span>{" "}
                                   {item.title || item.repo}
                                 </span>
-                                <span className="mt-0.5 block truncate font-mono text-[11px] text-muted-foreground">
+                                <span className="mt-0.5 block truncate font-mono text-2xs text-muted-foreground">
                                   {[
                                     item.author,
                                     item.score != null ? `${item.score}/5` : null,

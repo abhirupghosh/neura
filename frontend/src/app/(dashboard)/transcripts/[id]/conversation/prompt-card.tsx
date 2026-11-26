@@ -66,11 +66,11 @@ export function PromptCard({ turn, query }: { turn: ConversationTurn; query?: st
       )}
       data-testid="conversation-prompt-card"
     >
-      <div className="mb-1 flex items-center gap-2 text-[10px] text-muted-foreground">
+      <div className="mb-1 flex items-center gap-2 text-3xs text-muted-foreground">
         {injected ? (
           // `bg-muted/40` so the outline is visible against a dark surface.
-          <Badge variant="outline" className="bg-muted/40 text-[10px]">
-            injected by the harness
+          <Badge variant="outline-muted">
+            <span className="text-3xs">injected by the harness</span>
           </Badge>
         ) : (
           <span data-testid="conversation-prompt-speaker">{caption}</span>
@@ -92,7 +92,7 @@ export function PromptCard({ turn, query }: { turn: ConversationTurn; query?: st
         <button
           type="button"
           className={cn(
-            "mt-1 text-[10px] text-muted-foreground underline-offset-2 hover:underline",
+            "mt-1 text-3xs text-muted-foreground underline-offset-2 hover:underline",
             DISCLOSURE_FOCUS,
           )}
           aria-expanded={expanded}
