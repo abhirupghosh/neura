@@ -317,7 +317,7 @@ export function PrFileTree({
         </span>
       </header>
       {toolbar}
-      <div className="min-h-0 flex-1 overflow-y-auto py-1">
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-none py-1">
         {tree.kind === "dir" && tree.children.length === 0 ? (
           <p className="px-3 py-4 text-center text-xs text-muted-foreground">
             No files match the filter.

@@ -78,7 +78,7 @@ export function ReviewQueue({
           />
         </label>
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-none">
         {loading && entries.length === 0 ? (
           <div className="space-y-3 p-3">
             {Array.from({ length: 6 }, (_, i) => (

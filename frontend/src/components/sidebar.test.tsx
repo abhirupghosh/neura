@@ -80,5 +80,12 @@ describe("Sidebar", () => {
     expect(mark?.className).toContain("font-heading");
     expect(mark?.className).not.toContain("font-bold");
     expect(rail?.querySelector(".bg-foreground")).toBeNull();
+
+    const nav = rail?.querySelector("nav");
+    expect(nav?.className).toContain("md:overflow-y-hidden");
+    expect(nav?.className).not.toContain("md:overflow-y-auto");
+    expect(rail?.className).toContain("overflow-hidden");
+    expect(rail?.className).toContain("h-full");
+    expect(rail?.className).not.toContain("h-dvh");
   });
 });

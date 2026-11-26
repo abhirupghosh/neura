@@ -581,7 +581,7 @@ function GraphContextPanel({
   return (
     <aside
       data-testid="chat-graph-context-panel"
-      className="hidden w-80 shrink-0 overflow-y-auto border-l bg-background p-4 xl:block"
+      className="hidden w-80 shrink-0 overflow-y-auto overscroll-none border-l bg-background p-4 xl:block"
     >
       <div className="mb-4 flex items-center gap-2 text-sm font-semibold text-foreground">
         <Network className="size-4 text-muted-foreground" />

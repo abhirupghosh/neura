@@ -1524,6 +1524,9 @@ describe("ConversationView", () => {
 
       const rail = container.querySelector("[data-testid='timeline-minimap']");
       expect(rail).toBeTruthy();
+      // The ticks are absolute. Without a positioned column they anchor to the
+      // viewport and paint down the app nav.
+      expect(rail?.parentElement?.className).toContain("relative");
       const ticks = Array.from(rail?.querySelectorAll("button[data-seq]") ?? []);
       expect(ticks.map((node) => node.getAttribute("data-seq"))).toEqual([
         "1",

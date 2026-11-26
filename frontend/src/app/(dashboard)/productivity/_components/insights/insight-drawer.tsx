@@ -177,7 +177,7 @@ function DrawerBody({
           />
         </div>
       ) : null}
-      <div className="min-h-0 flex-1 overflow-y-auto p-4">{body}</div>
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-none p-4">{body}</div>
       <div className="flex items-center justify-between gap-2 border-t px-4 py-3">
         <Button
           variant="outline"

@@ -32,7 +32,7 @@ export function MessageList({
   const isAutomationChat = automationRunId !== null;
 
   return (
-    <div className="flex-1 overflow-y-auto px-4 py-5 md:px-8">
+    <div className="min-h-0 flex-1 overflow-y-auto overscroll-none px-4 py-5 md:px-8">
       <div className="mx-auto flex max-w-3xl flex-col gap-5">
         {messages.map((message) => (
           <MessageBubble

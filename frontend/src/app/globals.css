@@ -514,6 +514,9 @@
 html,
 body {
   height: 100%;
+  /* A wheel at the end of a pane must not move the document. The shell is
+     already the viewport; chaining here is the blank gap under a review. */
+  overscroll-behavior: none;
 }
 
 body {
