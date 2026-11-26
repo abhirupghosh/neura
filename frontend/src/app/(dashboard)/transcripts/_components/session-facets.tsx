@@ -18,9 +18,14 @@
  * "You" chip (there is nothing to choose, and hiding it would hide the
  * scope); under Team it lists every teammate (transcripts are team-readable,
  * D2).
+ *
+ * The rail sticks in the page scrollport, and each long list scrolls inside
+ * its own group. A repo list of a few dozen names must not push Person, Tool,
+ * and Date off the screen, and scrolling the session list must not take the
+ * filters with it.
  */
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ChevronRight, FolderGit2, Lock, SlidersHorizontal } from "lucide-react";
 
 import {
@@ -31,6 +36,7 @@ import {
   type TelemetryTool,
   type TranscriptScope,
 } from "@/lib/api/telemetry";
+import { SearchField } from "@/components/ui/search-field";
 import { cn } from "@/lib/utils";
 
 import { SPEAKER_LABELS, SPEAKER_TITLES, SPEAKERS } from "./speaker-labels";
@@ -245,6 +251,28 @@ export function repoFacetLabel(
   return { label: bare, owner: repo.repo_owner ?? full.slice(0, full.indexOf("/")) };
 }
 
+/** Haystack for the repo filter: the visible label plus the full identity. */
+function repoSearchText(repo: TelemetryRepo, pool: readonly TelemetryRepo[]): string {
+  const { label, owner } = repoFacetLabel(repo, pool);
+  const parts = [label, owner, repo.repo_full_name, repo.repo_owner, repo.repo_key];
+  if (repo.repo_key === UNATTRIBUTED_REPO_KEY) parts.push("Unattributed");
+  return parts
+    .filter((part): part is string => Boolean(part))
+    .join(" ")
+    .toLowerCase();
+}
+
+function matchesQuery(text: string, query: string): boolean {
+  const q = query.trim().toLowerCase();
+  return q.length === 0 || text.toLowerCase().includes(q);
+}
+
+/**
+ * Cap for a facet's rows. Tall enough to scan a handful of names, short
+ * enough that the groups below stay on screen.
+ */
+const FACET_LIST_CLASS = "max-h-64 space-y-0.5 overflow-y-auto overscroll-contain";
+
 /**
  * Whether the query is narrowed at all — which is *not* what
  * {@link countActiveFacets} answers, and the difference is load-bearing for
@@ -369,6 +397,9 @@ export function SessionFacets({
   // One DOM tree, hidden by class — duplicating the sections for two
   // breakpoints would duplicate every label in the accessibility tree too.
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [repoQuery, setRepoQuery] = useState("");
+  const [personQuery, setPersonQuery] = useState("");
+  const notLinkedRef = useRef<HTMLDetailsElement>(null);
   const activeCount = countActiveFacets(value, new Date(), mode);
   const activeDays = activeWindowDays(value.since);
   const searching = mode === "search";
@@ -396,8 +427,34 @@ export function SessionFacets({
     onChange({ ...value, ...next });
   }
 
+  const repoQueryActive = repoQuery.trim().length > 0;
+  const linkedVisible = linked.filter((repo) =>
+    matchesQuery(repoSearchText(repo, linked), repoQuery),
+  );
+  const notLinkedVisible = notLinked.filter((repo) =>
+    matchesQuery(repoSearchText(repo, notLinked), repoQuery),
+  );
+  const teamVisible = team.filter((member) => matchesQuery(member.name, personQuery));
+
+  // A match inside "Not linked" is invisible while the disclosure is shut.
+  // Open it for the search without taking over the control the rest of the time.
+  useEffect(() => {
+    const node = notLinkedRef.current;
+    if (!node || !repoQueryActive || notLinkedVisible.length === 0) return;
+    node.open = true;
+  }, [repoQueryActive, notLinkedVisible.length]);
+
   return (
-    <div className={cn("min-w-0", className)} data-testid="session-facets">
+    <div
+      // `self-start` is load-bearing: the grid stretches this column to the
+      // session list, and a stretched item is already as tall as its row, so
+      // sticky would have nothing to stick against.
+      className={cn(
+        "min-w-0 lg:sticky lg:top-4 lg:z-10 lg:max-h-[calc(100dvh-4rem)] lg:self-start lg:overflow-y-auto lg:overscroll-contain lg:bg-bg-canvas",
+        className,
+      )}
+      data-testid="session-facets"
+    >
       <button
         type="button"
         onClick={() => setMobileOpen((prev) => !prev)}
@@ -417,6 +474,12 @@ export function SessionFacets({
       >
         {/* ---------------- Repo ---------------- */}
         <FacetSection title="Repo">
+          <FacetSearch
+            label="Search repos"
+            value={repoQuery}
+            onValueChange={setRepoQuery}
+            testId="session-facet-repo-search"
+          />
           <FacetRow
             label="All repos"
             selected={!value.repoKey}
@@ -454,91 +517,108 @@ export function SessionFacets({
               )}
             </div>
           )}
-          {linked.map((repo) => {
-            const { label, owner } = repoFacetLabel(repo, linked);
-            return (
-              // No GitHub link here on purpose: a navigation action sitting
-              // inside a filter control steals ~20px from the label it is
-              // meant to annotate, and it fires a different verb than every
-              // other row in the rail. Repo → GitHub lives in the repo page
-              // header (`transcripts/repo/[repo_key]`), one click away.
-              <FacetRow
-                key={repo.repo_key}
-                icon={<FolderGit2 aria-hidden className="size-3.5 shrink-0" />}
-                label={label}
-                // The truncated label can never be the only copy of the
-                // full identity — hover and the a11y name both carry it.
-                labelTitle={repo.repo_full_name ?? repo.repo_key}
-                owner={owner}
-                count={repoFacetCount(repo, orphanView)}
-                countTitle={repoFacetCountTitle(repo, orphanView)}
-                selected={value.repoKey === repo.repo_key}
-                onSelect={() => patch({ repoKey: repo.repo_key })}
-                testId="session-facet-repo"
-                repoKey={repo.repo_key}
-              />
-            );
-          })}
-
-          {notLinked.length > 0 && (
-            // Shaped like a facet row, not like a caption: it *is* one more
-            // way to narrow the list, and styling it as fine print told the
-            // reader the opposite. `group` sits on the <details> so
-            // `group-open:` can rotate the chevron; `list-none` plus the
-            // explicit ::-webkit-details-marker reset kills the default
-            // disclosure triangle, since we draw our own.
-            <details
-              className="group pt-1"
-              data-testid="session-facet-not-linked"
-            >
-              <summary className="flex min-h-10 w-full cursor-pointer list-none items-center gap-1.5 rounded-md px-2 py-1 text-left text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground [&::-webkit-details-marker]:hidden">
-                <ChevronRight
-                  aria-hidden
-                  className="size-3.5 shrink-0 transition-transform group-open:rotate-90"
+          <div className={FACET_LIST_CLASS} data-testid="session-facet-repo-list">
+            {linkedVisible.map((repo) => {
+              const { label, owner } = repoFacetLabel(repo, linked);
+              return (
+                // No GitHub link here on purpose: a navigation action sitting
+                // inside a filter control steals ~20px from the label it is
+                // meant to annotate, and it fires a different verb than every
+                // other row in the rail. Repo → GitHub lives in the repo page
+                // header (`transcripts/repo/[repo_key]`), one click away.
+                <FacetRow
+                  key={repo.repo_key}
+                  icon={<FolderGit2 aria-hidden className="size-3.5 shrink-0" />}
+                  label={label}
+                  // The truncated label can never be the only copy of the
+                  // full identity — hover and the a11y name both carry it.
+                  labelTitle={repo.repo_full_name ?? repo.repo_key}
+                  owner={owner}
+                  count={repoFacetCount(repo, orphanView)}
+                  countTitle={repoFacetCountTitle(repo, orphanView)}
+                  selected={value.repoKey === repo.repo_key}
+                  onSelect={() => patch({ repoKey: repo.repo_key })}
+                  testId="session-facet-repo"
+                  repoKey={repo.repo_key}
                 />
-                <span className="min-w-0 flex-1 truncate">Not linked</span>
-                <span
-                  // Same fixed column as the linked rows above, so the two
-                  // groups' counts line up down the rail — which means it
-                  // has to carry the same unit they do: sessions, not repos.
-                  className="feel-tabular w-9 shrink-0 text-right text-xs"
-                  title={notLinkedCountTitle(notLinked, orphanView)}
-                  data-testid="session-facet-not-linked-count"
-                >
-                  {notLinkedSessionCount(notLinked, orphanView)}
-                </span>
-              </summary>
-              <div className="space-y-0.5 pt-1">
-                {notLinked.map((repo) => (
-                  <FacetRow
-                    key={repo.repo_key}
-                    label={
-                      repo.repo_key === UNATTRIBUTED_REPO_KEY
-                        ? "Unattributed"
-                        : repo.repo_key
-                    }
-                    count={repoFacetCount(repo, orphanView)}
-                    countTitle={repoFacetCountTitle(repo, orphanView)}
-                    badge={
-                      repo.repo_key === UNATTRIBUTED_REPO_KEY ? null : (
-                        <NotLinkedBadge ambiguous={repo.ambiguous} />
-                      )
-                    }
-                    selected={value.repoKey === repo.repo_key}
-                    onSelect={() => patch({ repoKey: repo.repo_key })}
-                    testId="session-facet-repo"
-                    repoKey={repo.repo_key}
+              );
+            })}
+
+            {notLinkedVisible.length > 0 && (
+              // Shaped like a facet row, not like a caption: it *is* one more
+              // way to narrow the list, and styling it as fine print told the
+              // reader the opposite. `group` sits on the <details> so
+              // `group-open:` can rotate the chevron; `list-none` plus the
+              // explicit ::-webkit-details-marker reset kills the default
+              // disclosure triangle, since we draw our own.
+              <details
+                ref={notLinkedRef}
+                className="group pt-1"
+                data-testid="session-facet-not-linked"
+              >
+                <summary className="flex min-h-10 w-full cursor-pointer list-none items-center gap-1.5 rounded-md px-2 py-1 text-left text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground [&::-webkit-details-marker]:hidden">
+                  <ChevronRight
+                    aria-hidden
+                    className="size-3.5 shrink-0 transition-transform group-open:rotate-90"
                   />
-                ))}
-              </div>
-            </details>
-          )}
+                  <span className="min-w-0 flex-1 truncate">Not linked</span>
+                  <span
+                    // Same fixed column as the linked rows above, so the two
+                    // groups' counts line up down the rail — which means it
+                    // has to carry the same unit they do: sessions, not repos.
+                    className="feel-tabular w-9 shrink-0 text-right text-xs"
+                    title={notLinkedCountTitle(notLinkedVisible, orphanView)}
+                    data-testid="session-facet-not-linked-count"
+                  >
+                    {notLinkedSessionCount(notLinkedVisible, orphanView)}
+                  </span>
+                </summary>
+                <div className="space-y-0.5 pt-1">
+                  {notLinkedVisible.map((repo) => (
+                    <FacetRow
+                      key={repo.repo_key}
+                      label={
+                        repo.repo_key === UNATTRIBUTED_REPO_KEY
+                          ? "Unattributed"
+                          : repo.repo_key
+                      }
+                      count={repoFacetCount(repo, orphanView)}
+                      countTitle={repoFacetCountTitle(repo, orphanView)}
+                      badge={
+                        repo.repo_key === UNATTRIBUTED_REPO_KEY ? null : (
+                          <NotLinkedBadge ambiguous={repo.ambiguous} />
+                        )
+                      }
+                      selected={value.repoKey === repo.repo_key}
+                      onSelect={() => patch({ repoKey: repo.repo_key })}
+                      testId="session-facet-repo"
+                      repoKey={repo.repo_key}
+                    />
+                  ))}
+                </div>
+              </details>
+            )}
+            {repoQueryActive && linkedVisible.length === 0 && notLinkedVisible.length === 0 && (
+              <p
+                className="px-2 py-1 text-xs text-muted-foreground"
+                data-testid="session-facet-repo-empty"
+              >
+                No matching repos
+              </p>
+            )}
+          </div>
         </FacetSection>
 
         {/* ---------------- Person ---------------- */}
         <FacetSection title="Person">
           {scope === "team" ? (
             <>
+              <FacetSearch
+                label="Search people"
+                value={personQuery}
+                onValueChange={setPersonQuery}
+                testId="session-facet-person-search"
+              />
               <FacetRow
                 label="Everyone"
                 selected={!value.userId}
@@ -566,16 +646,23 @@ export function SessionFacets({
                   )}
                 </div>
               )}
-              {team.map((member) => (
-                <FacetRow
-                  key={member.user_id}
-                  label={member.name}
-                  labelTitle={member.name}
-                  selected={value.userId === member.user_id}
-                  onSelect={() => patch({ userId: member.user_id })}
-                  testId="session-facet-person-member"
-                />
-              ))}
+              <div className={FACET_LIST_CLASS} data-testid="session-facet-person-list">
+                {teamVisible.map((member) => (
+                  <FacetRow
+                    key={member.user_id}
+                    label={member.name}
+                    labelTitle={member.name}
+                    selected={value.userId === member.user_id}
+                    onSelect={() => patch({ userId: member.user_id })}
+                    testId="session-facet-person-member"
+                  />
+                ))}
+                {personQuery.trim() && teamVisible.length === 0 && (
+                  <p className="px-2 py-1 text-xs text-muted-foreground">
+                    No matching people
+                  </p>
+                )}
+              </div>
             </>
           ) : (
             <span
@@ -728,6 +815,38 @@ export function SessionFacets({
 // ---------------------------------------------------------------------------
 // Pieces
 // ---------------------------------------------------------------------------
+
+function FacetSearch({
+  label,
+  value,
+  onValueChange,
+  testId,
+}: {
+  label: string;
+  value: string;
+  onValueChange: (next: string) => void;
+  testId: string;
+}) {
+  return (
+    <div className="px-2 pb-1">
+      <SearchField
+        aria-label={label}
+        placeholder={label}
+        value={value}
+        onValueChange={onValueChange}
+        data-testid={testId}
+        className="w-full"
+        type="search"
+        onKeyDown={(event) => {
+          if (event.key === "Escape") {
+            event.preventDefault();
+            onValueChange("");
+          }
+        }}
+      />
+    </div>
+  );
+}
 
 function FacetSection({
   title,
