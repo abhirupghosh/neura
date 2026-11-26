@@ -4,7 +4,7 @@
  */
 
 import React, { act } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRoot, type Root } from "react-dom/client";
 
 vi.mock("next/link", () => ({
@@ -34,20 +34,38 @@ vi.mock("@/components/project-picker", () => ({
   ProjectPicker: () => <div>Projects</div>,
 }));
 
-vi.mock("@/components/theme-toggle", () => ({
-  ThemeToggle: () => <button type="button">Theme</button>,
-}));
-
+import { signOut } from "@/lib/auth/client";
 import { Sidebar } from "./sidebar";
 
 let root: Root | null = null;
 let host: HTMLDivElement | null = null;
+
+const themeStore = new Map<string, string>();
+
+beforeEach(() => {
+  themeStore.clear();
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => themeStore.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      themeStore.set(key, value);
+    },
+    removeItem: (key: string) => {
+      themeStore.delete(key);
+    },
+    clear: () => themeStore.clear(),
+    key: () => null,
+    get length() {
+      return themeStore.size;
+    },
+  });
+});
 
 afterEach(() => {
   act(() => root?.unmount());
   host?.remove();
   root = null;
   host = null;
+  vi.unstubAllGlobals();
 });
 
 describe("Sidebar", () => {
@@ -70,8 +88,9 @@ describe("Sidebar", () => {
     expect(chat?.textContent).toBe("Chat");
     expect(chat?.getAttribute("aria-current")).toBe("page");
     expect(rail?.querySelector("a[href='/reviews']")?.textContent).toBe("Reviews");
-    expect(rail?.querySelector("a[href='/settings']")?.textContent).toBe("Settings");
-    expect(rail?.textContent).toContain("Sign out");
+    expect(rail?.textContent).toContain("Ada Lovelace");
+    expect(rail?.querySelector("a[href='/settings']")).toBeNull();
+    expect(rail?.textContent).not.toContain("Sign out");
 
     expect(rail?.querySelector("img[src='/brand/neura-logo.svg']")).not.toBeNull();
     const mark = [...(rail?.querySelectorAll("span") ?? [])].find(
@@ -87,5 +106,41 @@ describe("Sidebar", () => {
     expect(rail?.className).toContain("overflow-hidden");
     expect(rail?.className).toContain("h-full");
     expect(rail?.className).not.toContain("h-dvh");
+  });
+
+  it("opens settings, theme, and sign out from the name", async () => {
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    act(() => {
+      root?.render(<Sidebar />);
+    });
+
+    expect(document.body.querySelector("[data-slot='dropdown-menu-content']")).toBeNull();
+
+    const trigger = host.querySelector("[data-testid='account-menu']");
+    if (!(trigger instanceof HTMLElement)) throw new Error("account menu missing");
+    act(() => {
+      trigger.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      trigger.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+      trigger.click();
+    });
+
+    const settings = document.body.querySelector("a[href='/settings']");
+    expect(settings?.textContent).toContain("Settings");
+    expect(document.body.textContent).toContain("Light");
+    expect(document.body.textContent).toContain("Dark");
+    expect(document.body.textContent).toContain("System");
+
+    const signOutItem = [...document.body.querySelectorAll("[data-slot='dropdown-menu-item']")].find(
+      (el) => el.textContent?.includes("Sign out"),
+    );
+    if (!(signOutItem instanceof HTMLElement)) throw new Error("sign out missing");
+    await act(async () => {
+      signOutItem.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      signOutItem.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+      signOutItem.click();
+    });
+    expect(signOut).toHaveBeenCalledOnce();
   });
 });

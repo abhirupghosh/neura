@@ -10,6 +10,7 @@ import {
   GitPullRequestArrow,
   Inbox,
   ListChecks,
+  ChevronsUpDown,
   Users,
   LogOut,
   Menu,
@@ -29,7 +30,15 @@ import {
   SheetTrigger,
 } from "@/components/ui/sheet";
 import { ProjectPicker } from "@/components/project-picker";
-import { ThemeToggle } from "@/components/theme-toggle";
+import { ThemeMenuItems } from "@/components/theme-toggle";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuTrigger,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+} from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
 
 interface NavItem {
@@ -66,12 +75,6 @@ const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
     ],
   },
 ];
-
-const SETTINGS_ITEM: NavItem = {
-  href: "/settings",
-  label: "Settings",
-  icon: Settings,
-};
 
 function isCurrent(pathname: string, href: string): boolean {
   return pathname === href || pathname.startsWith(href + "/");
@@ -121,6 +124,71 @@ function NavLink({
   );
 }
 
+function AccountMenu({
+  initials,
+  name,
+  email,
+  pathname,
+  onNavigate,
+}: {
+  initials: string;
+  name?: string | null;
+  email?: string | null;
+  pathname: string;
+  onNavigate?: () => void;
+}) {
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button
+          type="button"
+          data-testid="account-menu"
+          aria-label={name ? `Account menu for ${name}` : "Account menu"}
+          className="flex w-full items-center gap-2 rounded-md border-0 bg-transparent px-2 py-1.5 text-left font-sans text-sidebar-foreground outline-none hover:bg-sidebar-accent/50 focus-visible:ring-1 focus-visible:ring-ring data-open:bg-sidebar-accent data-popup-open:bg-sidebar-accent"
+        >
+          <Avatar className="size-7">
+            <AvatarFallback>{initials}</AvatarFallback>
+          </Avatar>
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-body-sm text-foreground">
+              {name}
+            </span>
+            <span className="block truncate text-caption text-muted-foreground">
+              {email}
+            </span>
+          </span>
+          <ChevronsUpDown className="size-4 shrink-0 text-muted-foreground" />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent side="top" align="start" sideOffset={6}>
+        <DropdownMenuItem asChild>
+          <Link
+            href="/settings"
+            onClick={onNavigate}
+            aria-current={isCurrent(pathname, "/settings") ? "page" : undefined}
+          >
+            <Settings />
+            Settings
+          </Link>
+        </DropdownMenuItem>
+        <DropdownMenuSeparator />
+        <DropdownMenuLabel>Theme</DropdownMenuLabel>
+        <ThemeMenuItems />
+        <DropdownMenuSeparator />
+        <DropdownMenuItem
+          onClick={async () => {
+            await signOut();
+            window.location.href = "/login";
+          }}
+        >
+          <LogOut />
+          Sign out
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
 function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
   const pathname = usePathname();
   const { data: session } = useSession();
@@ -163,39 +231,13 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
       </nav>
 
       <div className="shrink-0 border-t border-sidebar-border px-2 py-3 pb-safe-min">
-        <NavLink
-          item={SETTINGS_ITEM}
+        <AccountMenu
+          initials={initials}
+          name={user?.name}
+          email={user?.email}
           pathname={pathname}
           onNavigate={onNavigate}
         />
-        <div className="mt-3 flex items-center gap-2">
-          <Avatar className="size-7">
-            <AvatarFallback>{initials}</AvatarFallback>
-          </Avatar>
-          <div className="min-w-0 flex-1">
-            <p className="truncate text-body-sm text-foreground">
-              {user?.name}
-            </p>
-            <p className="truncate text-caption text-muted-foreground">
-              {user?.email}
-            </p>
-          </div>
-        </div>
-        <div className="mt-1 flex items-center justify-between gap-1 px-0.5">
-          <ThemeToggle className="size-8 shrink-0" />
-          <Button
-            variant="ghost"
-            size="sm"
-            className="shrink-0"
-            onClick={async () => {
-              await signOut();
-              window.location.href = "/login";
-            }}
-          >
-            <LogOut className="size-3.5" />
-            Sign out
-          </Button>
-        </div>
       </div>
     </>
   );

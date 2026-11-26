@@ -39,7 +39,7 @@ primary, Source Serif 4, Inter, JetBrains Mono. Do not pull in marketing-site or
    foundations.
 5. **Theme:** light is the default. Dark keeps the same orange primary. Never
    hard-code one theme's colors. Don't add `className="dark"`
-   anywhere — `ThemeToggle` and the pre-paint script in `layout.tsx` own the class.
+   anywhere. The account menu and the pre-paint script in `layout.tsx` own the class.
 6. **Reuse the `feel-*` motion utilities** in `globals.css`; never `transition: all`.
 
 Before finishing UI work, run `npm run lint:tokens` and `npm run lint`. `lint:tokens` fails on raw colors. `@shadcn/lint` errors on `no-raw-colors`, `no-restyle` (layout only, plus the frame and text-slot contracts in `eslint.config.mjs`), `no-arbitrary-values` (layout only), `no-inline-styles`, `no-unknown-classes`, and `require-static-classes`. `src/components/ui/**` may style itself; raw colors and inline styles stay banned there.

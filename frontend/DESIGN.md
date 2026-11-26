@@ -20,8 +20,8 @@ stay out of product chrome.
 | **Quiet type** | Headings are Source Serif 4 at weight 400. Body is Inter. Labels and code are JetBrains Mono. |
 | **Quiet motion** | Short, eased, purposeful. Reuse the `feel-*` utilities. Never `transition: all`. |
 
-Light is the default. Dark is class-driven (`.dark`), toggled by `ThemeToggle` and
-applied before first paint in `layout.tsx`.
+Light is the default. Dark is class-driven (`.dark`), chosen in the account menu
+and applied before first paint in `layout.tsx`.
 
 ---
 
