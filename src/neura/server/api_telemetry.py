@@ -34,7 +34,7 @@ per-user token minted at ``/api/me/api-tokens``; the bearer *is* the identity):
   to session families (``scope=team`` default). A family can match by its
   digest alone: that hit has no unit matches, and its flat fields carry
   ``event_type='digest'`` and ``seq=-1``.
-* ``GET /api/telemetry/team`` — Active users a reader can filter by.
+* ``GET /api/telemetry/team`` — Active users who own a session.
 * ``GET /api/telemetry/sessions/{session_id}`` — One session row.
 * ``GET /api/telemetry/sessions/{session_id}/tree`` — Ancestor chain plus
   one-level children (subagents and workflow runs).
@@ -772,10 +772,11 @@ class TeamMember(BaseModel):
 
 
 class TeamResponse(BaseModel):
-    """Who a transcript reader can filter by: every active Neura user.
+    """Who a transcript reader can filter by.
 
-    Neura has no organisation model, so the team is all active users
-    (D2: transcripts are team-readable).
+    Active users who own at least one session. Transcripts stay
+    team-readable (D2). An account with no session is not a choice here:
+    end-to-end signups create ``users`` rows and never upload one.
     """
 
     members: list[TeamMember]
@@ -4535,25 +4536,36 @@ async def search_session_messages(
 @telemetry_read_router.get(
     "/team",
     response_model=TeamResponse,
-    summary="Team members whose transcripts a reader can filter by.",
+    summary="Team members who own a coding session.",
 )
 async def list_team(request: Request) -> TeamResponse:
-    """Every active Neura user (D2: transcripts are team-readable).
+    """Active users who own at least one telemetry session.
 
-    Any failure — no user repo wired, or the lookup raising — is a 503, never
-    an empty 200: the reader would cache that as an empty Person facet.
+    The Person facet filters transcripts, so a ``users`` row with no session
+    stays off it. Sign-up inserts that row on first API use, and end-to-end
+    runs do so against production.
+
+    Any failure — no user repo, no session repo, or a lookup raising — is a
+    503, never an empty 200: the reader would cache that as an empty facet.
+    A successful lookup that finds no session owners is a real empty list.
     """
     _team_reader(request)
     repo = getattr(_ctx(request), "user_repo", None)
     if repo is None:
         raise HTTPException(503, "Team members are unavailable")
+    sessions = _sessions_repo(request)
     try:
         rows = await repo.list_active_profiles()
+        owner_ids = {str(user_id) for user_id in await sessions.list_owner_ids()}
     except Exception:
         log.warning("telemetry.team_members_failed", exc_info=True)
         raise HTTPException(503, "Team members are unavailable") from None
     return TeamResponse(
-        members=[TeamMember(user_id=str(row["id"]), name=_display_name(row)) for row in rows]
+        members=[
+            TeamMember(user_id=str(row["id"]), name=_display_name(row))
+            for row in rows
+            if str(row["id"]) in owner_ids
+        ]
     )
 
 

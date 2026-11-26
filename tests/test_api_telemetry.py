@@ -2049,13 +2049,16 @@ class TestSearchSessionMessages:
 
 
 class TestListTeam:
-    def test_lists_active_members(self) -> None:
+    def test_lists_session_owners_and_skips_accounts_with_none(self) -> None:
         users = AsyncMock()
         users.list_active_profiles.return_value = [
             {"id": "user-1", "name": "Abhirup", "email": "a@example.com"},
             {"id": "user-2", "name": "", "email": "jordan@example.com"},
+            {"id": "user-3", "name": "Audit", "email": "codex-e2e-1@example.com"},
         ]
-        client = _client(user_repo=users)
+        sessions = AsyncMock()
+        sessions.list_owner_ids.return_value = ["user-1", "user-2"]
+        client = _client(user_repo=users, sessions=sessions)
 
         r = client.get("/api/telemetry/team")
 
@@ -2071,15 +2074,42 @@ class TestListTeam:
         assert r.status_code == 503
         assert "members" not in r.json()
 
+    def test_no_session_repo_is_503_not_the_unfiltered_roster(self) -> None:
+        users = AsyncMock()
+        users.list_active_profiles.return_value = [
+            {"id": "user-1", "name": "Abhirup", "email": "a@example.com"},
+        ]
+        r = _client(user_repo=users).get("/api/telemetry/team")
+
+        assert r.status_code == 503
+        assert "members" not in r.json()
+        users.list_active_profiles.assert_not_awaited()
+
     def test_lookup_failure_is_503_not_an_empty_team(self) -> None:
         users = AsyncMock()
         users.list_active_profiles.side_effect = RuntimeError("main db down")
-        client = _client(user_repo=users)
+        sessions = AsyncMock()
+        sessions.list_owner_ids.return_value = ["user-1"]
+        client = _client(user_repo=users, sessions=sessions)
 
         r = client.get("/api/telemetry/team")
 
         assert r.status_code == 503
         assert "main db down" not in r.text
+
+    def test_owner_lookup_failure_is_503_not_an_empty_team(self) -> None:
+        users = AsyncMock()
+        users.list_active_profiles.return_value = [
+            {"id": "user-1", "name": "Abhirup", "email": "a@example.com"},
+        ]
+        sessions = AsyncMock()
+        sessions.list_owner_ids.side_effect = RuntimeError("telemetry down")
+        client = _client(user_repo=users, sessions=sessions)
+
+        r = client.get("/api/telemetry/team")
+
+        assert r.status_code == 503
+        assert "telemetry down" not in r.text
 
 
 # ---------------------------------------------------------------------------
