@@ -1,5 +1,6 @@
 import pierreLight from "@pierre/theme/pierre-light";
-import { registerCustomTheme, type ThemeRegistration } from "@pierre/diffs";
+import { registerCustomTheme } from "@pierre/diffs";
+import type { ThemeRegistration } from "shiki";
 
 /** Registered light theme. Dark stays on Pierre's own dark theme. */
 export const DIFF_LIGHT_THEME = "neura-diff-light";
@@ -41,16 +42,27 @@ export const DIFF_LINE_BACKGROUNDS = {
 } as const;
 
 type TokenColor = {
-  name?: string;
-  scope?: string | string[];
-  settings: Record<string, string>;
+  readonly name?: string;
+  readonly scope?: string | string[];
+  readonly settings: Readonly<Record<string, string>>;
 };
 
+/** Pierre ships a frozen theme. Callers only need to read token colors. */
 type PierreTheme = {
+  readonly name?: string;
+  readonly type?: string;
+  readonly colors?: Readonly<Record<string, string>>;
+  readonly tokenColors: readonly TokenColor[];
+  readonly semanticTokenColors?: Readonly<
+    Record<string, string | Readonly<Record<string, string>>>
+  >;
+};
+
+type MutableTheme = {
   name: string;
-  type: string;
+  type: "light" | "dark";
   colors: Record<string, string>;
-  tokenColors: TokenColor[];
+  tokenColors: Array<TokenColor & { settings: Record<string, string> }>;
   semanticTokenColors?: Record<string, string | Record<string, string>>;
 };
 
@@ -119,8 +131,8 @@ function darkenSettings(settings: Record<string, string>): Record<string, string
   return next;
 }
 
-export function buildReadableLightTheme(): ThemeRegistration & PierreTheme {
-  const source = JSON.parse(JSON.stringify(pierreLight)) as PierreTheme;
+export function buildReadableLightTheme(): MutableTheme {
+  const source = JSON.parse(JSON.stringify(pierreLight)) as MutableTheme;
   source.name = DIFF_LIGHT_THEME;
   source.colors["editorLineNumber.foreground"] = DIFF_LINE_NUMBER;
   source.colors["editorLineNumber.activeForeground"] = DIFF_LINE_NUMBER;
@@ -154,5 +166,8 @@ let registered = false;
 export function ensureReadableDiffTheme(): void {
   if (registered) return;
   registered = true;
-  registerCustomTheme(DIFF_LIGHT_THEME, () => Promise.resolve(buildReadableLightTheme()));
+  registerCustomTheme(DIFF_LIGHT_THEME, () =>
+    // Shiki types semantic colors as flat strings. This theme nests them.
+    Promise.resolve(buildReadableLightTheme() as ThemeRegistration),
+  );
 }

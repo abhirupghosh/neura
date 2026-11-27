@@ -9,7 +9,7 @@ import { Input } from "@/components/ui/input"
 export interface SearchFieldProps
   extends Omit<
     React.ComponentProps<typeof Input>,
-    "value" | "onChange" | "className"
+    "value" | "onChange" | "className" | "variant"
   > {
   value: string
   onValueChange: (value: string) => void
