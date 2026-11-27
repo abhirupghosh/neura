@@ -311,7 +311,8 @@ describe("InsightPanel", () => {
       expect(card.querySelector("[data-testid=insight-controls]")).toBeNull();
       const link = card.querySelector("a[href^='" + href + "']");
       expect(link).not.toBeNull();
-      expect(link?.className).toContain("text-sidebar-accent-foreground");
+      expect(link?.className).toContain("border-foreground/70");
+      expect(link?.className).toContain("text-foreground");
       expect(link?.className).not.toContain("text-text-link");
     }
     expect(q("[data-testid=insight-review]")).toBeNull();
