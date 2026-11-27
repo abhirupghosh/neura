@@ -160,7 +160,7 @@ export default function InquiriesPage() {
           description={
             isFiltered
               ? "Try a different status or form type."
-              : "No inquiries yet — the form is live at abhirupghosh.com/book\u2011a\u2011demo."
+              : "The form is live at abhirupghosh.com/book\u2011a\u2011demo."
           }
           action={
             isFiltered ? (
@@ -234,7 +234,7 @@ function FilterGroup<T extends string | null>({
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-2" role="group" aria-label={label}>
       <span className="text-caption text-muted-foreground">{label}</span>
-      <div className="flex h-auto min-h-11 max-w-full items-center overflow-x-auto rounded-md border p-0.5">
+      <div className="flex max-w-full flex-wrap items-center gap-0.5 rounded-md border p-0.5">
         {options.map((option) => {
           const active = option.value === value;
           return (

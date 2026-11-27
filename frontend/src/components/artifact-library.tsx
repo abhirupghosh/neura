@@ -619,8 +619,8 @@ export function ArtifactLibrary({
   const EmptyIcon = showFiles ? FileText : Library;
   const emptyHeadline = showFiles ? "No files yet" : "No prompts yet";
   const emptyDescription = showFiles
-    ? "Upload PDFs, images, specs, or any binary. Public files get a shareable URL; private files are accessible only via signed link."
-    : "Save reusable prompts to attach across chats — code review checklists, writing templates, anything you want to reuse.";
+    ? "PDFs, images, and specs. Public files get a link. Private files stay signed."
+    : "Reusable prompts you can attach in chat.";
 
   const fileListEmpty = files.length === 0;
   const promptListEmpty = artifacts.length === 0;
@@ -694,18 +694,7 @@ export function ArtifactLibrary({
                 title={emptyHeadline}
                 description={emptyDescription}
                 variant="bare"
-                className="py-16"
-                action={
-                  <Button
-                    type="button"
-                    size="sm"
-                    disabled={uploadState.uploading}
-                    onClick={() => fileInputRef.current?.click()}
-                  >
-                    <Upload className="mr-2 size-4" />
-                    Upload file
-                  </Button>
-                }
+                className="px-5 py-10"
               />
             ) : (
               files.map((file) => (

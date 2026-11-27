@@ -4,11 +4,10 @@ import type { LucideIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 /**
- * The single empty-state language for the app (see frontend/DESIGN.md). The
- * audit found three competing styles — carded+iconic (Sessions), bare centered
- * text (Issues "No issues found"), and uncarded free-floating (Workspaces).
- * This replaces all of them: a quiet display headline, a muted one-line
- * body, and an optional single action, in a dashed-border card.
+ * The single empty-state language for the app (see frontend/DESIGN.md).
+ * One quiet headline, one muted sentence, and at most one action.
+ * Card is a hairline panel, left aligned, so the copy sits on the same
+ * edge as the other rows in that panel. Bare is the same stack with no box.
  */
 export interface EmptyStateProps
   extends Omit<React.ComponentProps<"div">, "title"> {
@@ -17,7 +16,7 @@ export interface EmptyStateProps
   description?: React.ReactNode;
   /** Primary call to action (e.g. a <Button>). Keep it to one. */
   action?: React.ReactNode;
-  /** `card` (default) draws a dashed bordered surface; `bare` omits it. */
+  /** `card` (default) draws a hairline surface; `bare` omits it. */
   variant?: "card" | "bare";
 }
 
@@ -34,16 +33,16 @@ export function EmptyState({
     <div
       data-slot="empty-state"
       className={cn(
-        "flex flex-col items-center justify-center gap-3 px-6 py-14 text-center",
-        variant === "card" &&
-          "rounded-lg border border-dashed border-border bg-bg-surface",
+        "flex flex-col items-start gap-3 px-5 py-8 text-left",
+        variant === "card" && "rounded-lg border border-border bg-card",
+        variant === "bare" && "px-0",
         className,
       )}
       {...props}
     >
       {Icon && (
-        <div className="flex size-11 items-center justify-center rounded-full bg-muted text-muted-foreground">
-          <Icon className="size-5" />
+        <div className="flex size-9 items-center justify-center rounded-full bg-muted text-muted-foreground">
+          <Icon className="size-4" />
         </div>
       )}
       <div className="space-y-1">
@@ -51,7 +50,7 @@ export function EmptyState({
           {title}
         </h3>
         {description && (
-          <p className="mx-auto max-w-sm text-sm text-muted-foreground text-pretty">
+          <p className="max-w-md text-body-sm text-pretty text-muted-foreground">
             {description}
           </p>
         )}

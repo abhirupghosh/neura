@@ -1,0 +1,142 @@
+import pierreLight from "@pierre/theme/pierre-light";
+import { registerCustomTheme, type ThemeRegistration } from "@pierre/diffs";
+
+/** Registered light theme. Dark stays on Pierre's own dark theme. */
+export const DIFF_LIGHT_THEME = "neura-diff-light";
+
+/** Line numbers use the same ink as the code, so they do not read as a pale gray column. */
+export const DIFF_LINE_NUMBER = "#141416";
+
+export const DIFF_LINE_NUMBER_OVERRIDE_CSS = `
+:host {
+  --diffs-fg-number-override: ${DIFF_LINE_NUMBER};
+}
+[data-column-number] {
+  color: ${DIFF_LINE_NUMBER} !important;
+}
+`;
+
+const MIN_CONTRAST = 8;
+const INK = "#141416";
+
+/** Backgrounds the light diff actually paints: white, plus a stronger tint than Pierre's 12% wash. */
+export const DIFF_LINE_BACKGROUNDS = {
+  paper: "#ffffff",
+  deletion: mixHex("#ffffff", "#ff2e3f", 0.2),
+  addition: mixHex("#ffffff", "#0dbe4e", 0.2),
+} as const;
+
+type TokenColor = {
+  name?: string;
+  scope?: string | string[];
+  settings: Record<string, string>;
+};
+
+type PierreTheme = {
+  name: string;
+  type: string;
+  colors: Record<string, string>;
+  tokenColors: TokenColor[];
+  semanticTokenColors?: Record<string, string | Record<string, string>>;
+};
+
+function channel(hex: string, index: number): number {
+  return Number.parseInt(hex.slice(1 + index * 2, 3 + index * 2), 16);
+}
+
+function mixHex(base: string, ink: string, inkAmount: number): string {
+  const parts = [0, 1, 2].map((index) => {
+    const value = Math.round(channel(base, index) * (1 - inkAmount) + channel(ink, index) * inkAmount);
+    return value.toString(16).padStart(2, "0");
+  });
+  return `#${parts.join("")}`;
+}
+
+function linear(channelByte: number): number {
+  const value = channelByte / 255;
+  return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+}
+
+function luminance(hex: string): number {
+  return (
+    0.2126 * linear(channel(hex, 0)) +
+    0.7152 * linear(channel(hex, 1)) +
+    0.0722 * linear(channel(hex, 2))
+  );
+}
+
+export function contrastRatio(foreground: string, background: string): number {
+  const lighter = Math.max(luminance(foreground), luminance(background));
+  const darker = Math.min(luminance(foreground), luminance(background));
+  return (lighter + 0.05) / (darker + 0.05);
+}
+
+function worstContrast(hex: string): number {
+  return Math.min(
+    contrastRatio(hex, DIFF_LINE_BACKGROUNDS.paper),
+    contrastRatio(hex, DIFF_LINE_BACKGROUNDS.deletion),
+    contrastRatio(hex, DIFF_LINE_BACKGROUNDS.addition),
+  );
+}
+
+/** Keep the hue. Add ink until the color clears the diff-line backgrounds. */
+export function darkenForDiffLine(hex: string): string {
+  if (!/^#[0-9a-fA-F]{6}$/.test(hex)) return hex;
+  if (worstContrast(hex) >= MIN_CONTRAST) return hex;
+  let low = 0;
+  let high = 1;
+  let best = INK;
+  for (let step = 0; step < 20; step += 1) {
+    const mid = (low + high) / 2;
+    const next = mixHex(hex, INK, mid);
+    if (worstContrast(next) >= MIN_CONTRAST) {
+      best = next;
+      high = mid;
+    } else {
+      low = mid;
+    }
+  }
+  return best;
+}
+
+function darkenSettings(settings: Record<string, string>): Record<string, string> {
+  const next = { ...settings };
+  if (typeof next.foreground === "string") next.foreground = darkenForDiffLine(next.foreground);
+  return next;
+}
+
+export function buildReadableLightTheme(): ThemeRegistration & PierreTheme {
+  const source = JSON.parse(JSON.stringify(pierreLight)) as PierreTheme;
+  source.name = DIFF_LIGHT_THEME;
+  source.colors["editorLineNumber.foreground"] = DIFF_LINE_NUMBER;
+  source.colors["editorLineNumber.activeForeground"] = DIFF_LINE_NUMBER;
+  source.tokenColors = source.tokenColors.map((token) => ({
+    ...token,
+    settings: darkenSettings(token.settings),
+  }));
+  if (source.semanticTokenColors) {
+    source.semanticTokenColors = Object.fromEntries(
+      Object.entries(source.semanticTokenColors).map(([key, value]) => {
+        if (typeof value === "string") return [key, darkenForDiffLine(value)];
+        return [key, darkenSettings(value)];
+      }),
+    );
+  }
+  return source;
+}
+
+export function tokenForeground(theme: PierreTheme, scope: string): string | undefined {
+  for (const token of theme.tokenColors) {
+    const scopes = Array.isArray(token.scope) ? token.scope : token.scope ? [token.scope] : [];
+    if (scopes.includes(scope) && token.settings.foreground) return token.settings.foreground;
+  }
+  return undefined;
+}
+
+let registered = false;
+
+export function ensureReadableDiffTheme(): void {
+  if (registered) return;
+  registered = true;
+  registerCustomTheme(DIFF_LIGHT_THEME, () => Promise.resolve(buildReadableLightTheme()));
+}

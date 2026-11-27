@@ -17,18 +17,18 @@ export function PageHeader({
   className?: string;
 }) {
   return (
-    <header className={cn("border-b border-border", nav ? "pb-0" : "pb-5", className)}>
-      <div className={cn("flex flex-wrap items-center justify-between gap-x-6 gap-y-3", nav && "pb-3")}>
-        <div className="min-w-0 space-y-1">
-          <h1 className="font-heading text-h3 text-foreground">{title}</h1>
+    <header className={cn("border-b border-border", nav ? "pb-0" : "pb-4", className)}>
+      <div className={cn("flex flex-wrap items-start justify-between gap-x-6 gap-y-3", nav && "pb-3")}>
+        <div className="min-w-0 flex-1 basis-full space-y-1 sm:basis-auto">
+          <h1 className="font-heading text-h3 text-balance text-foreground">{title}</h1>
           {description ? (
-            <p className="max-w-2xl text-pretty text-body-sm text-muted-foreground">
+            <p className="max-w-xl text-pretty text-body-sm text-muted-foreground">
               {description}
             </p>
           ) : null}
         </div>
         {actions ? (
-          <div className="flex shrink-0 flex-wrap items-center gap-2">{actions}</div>
+          <div className="flex w-full min-w-0 flex-wrap items-center gap-2 sm:w-auto sm:shrink-0">{actions}</div>
         ) : null}
       </div>
       {nav ? <div className="min-w-0">{nav}</div> : null}

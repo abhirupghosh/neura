@@ -26,6 +26,7 @@ import Link from "next/link";
 
 import { PageHeader } from "@/components/page-header";
 import { Button } from "@/components/ui/button";
+import { EmptyState } from "@/components/ui/empty-state";
 import { SearchField } from "@/components/ui/search-field";
 import {
   useTelemetryRepos,
@@ -349,37 +350,38 @@ function FilteredEmptyState({
   onShowAllTime: () => void;
 }) {
   return (
-    <div
-      className="flex flex-col items-center justify-center gap-3 py-16 text-center"
+    <EmptyState
+      variant="bare"
+      title={
+        windowOnly
+          ? `No sessions in the last ${DEFAULT_SINCE_DAYS} days.`
+          : "Nothing matches these filters."
+      }
       data-testid="transcripts-filtered-empty"
       data-window-only={windowOnly ? "true" : undefined}
-    >
-      <p className="text-sm font-medium">
-        {windowOnly
-          ? `No sessions in the last ${DEFAULT_SINCE_DAYS} days.`
-          : "Nothing matches these filters."}
-      </p>
-      {windowOnly ? (
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          onClick={onShowAllTime}
-          data-testid="transcripts-show-all-time"
-        >
-          Show all time
-        </Button>
-      ) : (
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          onClick={onClear}
-          data-testid="transcripts-clear-filters"
-        >
-          Clear filters
-        </Button>
-      )}
-    </div>
+      action={
+        windowOnly ? (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={onShowAllTime}
+            data-testid="transcripts-show-all-time"
+          >
+            Show all time
+          </Button>
+        ) : (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={onClear}
+            data-testid="transcripts-clear-filters"
+          >
+            Clear filters
+          </Button>
+        )
+      }
+    />
   );
 }

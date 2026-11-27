@@ -447,20 +447,21 @@ export function TranscriptsIaFixture() {
     >
       <div className="mx-auto flex max-w-6xl flex-col gap-10 p-6">
         <Section
-          caption="Recent sessions — facet rail + date-grouped list"
+          caption="Recent sessions, facet rail and date-grouped list"
           note="Real SessionRow / SessionFacets / groupSessionsByDate, synthetic rows."
+          quiet
         >
           <div className="flex flex-col gap-4">
             <div className="flex items-start justify-between gap-3">
               <div>
-                <h1 className="text-xl font-semibold">Sessions</h1>
+                <h1 className="font-heading text-h3 text-foreground">Sessions</h1>
                 <p className="text-sm text-muted-foreground">
                   Your recent coding sessions from Claude Code, Codex, and Grok.
                 </p>
               </div>
               <Link
                 href="/transcripts/all"
-                className="shrink-0 text-sm font-medium text-primary underline-offset-4 hover:underline"
+                className="shrink-0 text-body-sm text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
               >
                 Open as table
               </Link>
@@ -607,19 +608,21 @@ function FixtureChildren({
 function Section({
   caption,
   note,
+  quiet = false,
   children,
 }: {
   caption: string;
   note: string;
+  quiet?: boolean;
   children: React.ReactNode;
 }) {
   return (
     <section className="space-y-3">
-      <div className="border-b pb-2">
-        <h2 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">
+      <div className={quiet ? "sr-only" : "border-b pb-2"}>
+        <h2 className="font-mono text-overline uppercase text-muted-foreground">
           {caption}
         </h2>
-        <p className="text-xs text-muted-foreground">{note}</p>
+        <p className="text-caption text-muted-foreground">{note}</p>
       </div>
       {children}
     </section>

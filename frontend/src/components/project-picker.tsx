@@ -172,15 +172,15 @@ export function ProjectPicker({ onNewProject }: ProjectPickerProps) {
       <PopoverTrigger asChild>
         <Button
           variant="ghost"
-          size="xs"
+          size="inline"
           role="combobox"
           aria-controls={listboxId}
           aria-expanded={open}
           aria-haspopup="listbox"
-          className="h-auto w-full justify-between"
+          className="h-9 w-full justify-between"
         >
-          <span className="flex w-full min-w-0 items-center justify-between gap-2.5 py-2">
-            <span className="flex min-w-0 items-center gap-2.5">
+          <span className="flex w-full min-w-0 items-center justify-between gap-2">
+            <span className="flex min-w-0 items-center gap-2">
               <FolderKanban className="size-4 shrink-0 text-muted-foreground" />
               <span className="min-w-0 text-left">
                 <span className="block truncate text-sm font-medium">{displayName}</span>

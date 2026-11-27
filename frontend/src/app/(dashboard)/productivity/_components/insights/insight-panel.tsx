@@ -167,7 +167,11 @@ export function InsightPanel({
   if (error) {
     body = <DataLoadError what="this insight" onRetry={() => void mutate()} detail={statusOf(error)} />;
   } else if (loading || !data) {
-    body = <Skeleton data-testid="panel-skeleton" className={cn("w-full", compact ? "h-28" : "h-56")} />;
+    body = compact ? (
+      <p className="text-body-sm text-foreground/80">Checking this window.</p>
+    ) : (
+      <Skeleton data-testid="panel-skeleton" className="h-56 w-full" />
+    );
   } else if (!data.enough_data || data.n < MIN_N) {
     body = <NotEnoughData n={data.n} noun={meta.unitNoun} />;
   } else {
@@ -214,7 +218,7 @@ export function InsightPanel({
       {compact ? (
         <Link
           href={hrefQuery ? `${link}?${hrefQuery}` : link}
-          className="inline-flex items-center gap-1 self-start text-xs text-interactive underline-offset-2 hover:underline"
+          className="inline-flex items-center gap-1 self-start text-xs text-sidebar-accent-foreground underline underline-offset-2"
         >
           See details in {meta.homeTab}
           <ArrowRight aria-hidden className="size-3" />

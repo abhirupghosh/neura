@@ -44,6 +44,7 @@ import {
   ToolBadge,
 } from "../../_components/session-chrome";
 import { ORPHAN_LABEL, ORPHAN_TITLE } from "../../_components/session-row";
+import { toolMarkLabel } from "@/components/tool-mark";
 // Same module cycle `conversation-view.tsx` already relies on: both bindings
 // are hoisted declarations read at render time, never at module evaluation.
 import { isSessionLive } from "../page";
@@ -276,6 +277,7 @@ function ChildSessions({
         */}
         <Users aria-hidden className="size-3" />
         {nodes.length}
+        <span className="sm:hidden">runs</span>
         <span className="hidden sm:inline">subagent runs</span>
       </button>
       {open ? (
@@ -387,7 +389,7 @@ export function SessionHeader({
       className="sticky top-0 z-10 border-b bg-background md:bg-background/80 md:backdrop-blur md:supports-[backdrop-filter]:bg-background/60"
       data-testid="conversation-session-header"
     >
-      <div className="flex items-start gap-2 px-1 py-1.5 sm:py-2">
+      <div className="flex flex-col gap-1 px-1 py-1.5 sm:flex-row sm:items-start sm:gap-2 sm:py-2">
         {/*
           THE CLIP COVERS IDENTITY ONLY — never a control.
 
@@ -464,7 +466,7 @@ export function SessionHeader({
                 */}
                 <Separator className="hidden sm:inline" />
                 <span
-                  className="min-w-0 truncate font-medium text-foreground"
+                  className="min-w-0 truncate font-medium text-foreground max-sm:basis-full"
                   data-testid="conversation-header-repo"
                   title={
                     repoInferred
@@ -507,7 +509,10 @@ export function SessionHeader({
               </span>
             ) : null}
             {current?.tool ? (
-              <ToolBadge tool={current.tool} testId="conversation-header-tool" />
+              <span className="inline-flex shrink-0 items-center gap-1">
+                <ToolBadge tool={current.tool} testId="conversation-header-tool" />
+                <span className="sm:hidden">{toolMarkLabel(current.tool)}</span>
+              </span>
             ) : null}
             {/* Hidden below `sm` with started / duration: same budget. */}
             {ownerName ? (
@@ -550,7 +555,7 @@ export function SessionHeader({
         </div>
 
         <div
-          className="flex shrink-0 items-center gap-1"
+          className="flex max-w-full shrink-0 flex-wrap items-center gap-1"
           data-testid="conversation-header-controls"
         >
           <ViewToggle
@@ -569,7 +574,7 @@ export function SessionHeader({
             nativeButton={false}
             variant="ghost"
             size="sm"
-            className="h-11 sm:h-7"
+            className="h-9 sm:h-7"
           >
             <Link
               href={`${baseHref}/graph`}
@@ -581,15 +586,6 @@ export function SessionHeader({
             </Link>
           </Button>
         </div>
-      </div>
-      <div className="flex flex-wrap gap-x-2 px-1 pb-1 text-xs text-muted-foreground sm:hidden">
-        {started ? <span>{started}</span> : null}
-        {duration ? <span>{duration}</span> : null}
-        {children.length > 0 ? (
-          <span>
-            {children.length} subagent run{children.length === 1 ? "" : "s"}
-          </span>
-        ) : null}
       </div>
     </header>
   );

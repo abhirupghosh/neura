@@ -28,7 +28,7 @@ export function ToolWallRow({
       <button
         type="button"
         className={cn(
-          "flex h-6 w-full min-w-0 items-center gap-1.5 text-left text-2xs text-muted-foreground hover:text-foreground",
+          "flex h-7 w-full min-w-0 items-center gap-1.5 text-left text-xs text-foreground/80 hover:text-foreground",
           DISCLOSURE_FOCUS,
         )}
         aria-expanded={expanded}

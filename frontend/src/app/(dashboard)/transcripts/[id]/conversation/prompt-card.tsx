@@ -66,7 +66,7 @@ export function PromptCard({ turn, query }: { turn: ConversationTurn; query?: st
       )}
       data-testid="conversation-prompt-card"
     >
-      <div className="mb-1 flex items-center gap-2 text-3xs text-muted-foreground">
+      <div className="mb-1 flex items-center gap-2 text-xs text-foreground/80">
         {injected ? (
           // `bg-muted/40` so the outline is visible against a dark surface.
           <Badge variant="outline-muted">

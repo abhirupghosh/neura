@@ -306,22 +306,34 @@ function PrCompanionSurfaceInner({
     // `overflow-x-clip` keeps wide diffs inside the column. `hidden` would
     // compute overflow-y to auto, and this flex child would scroll inside
     // main, which is the second vertical bar on the page.
-    <div className="mx-auto flex w-full min-w-0 max-w-full flex-col gap-5 overflow-x-clip lg:max-w-[1480px]">
-      <header className="flex flex-wrap items-start justify-between gap-4 border-b pb-4">
-        <div className="min-w-0 space-y-2">
-          <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
-            <Button asChild variant="ghost" size="xs" className="-ml-2">
-              <Link href="/projects">
-                <ArrowLeft className="size-3" aria-hidden />
-                Back to PRs
-              </Link>
-            </Button>
-            <span className="text-border">/</span>
-            <span className="font-medium text-foreground">#{companion.number}</span>
-            <span className="truncate">{companion.title}</span>
-          </div>
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted-foreground">
+    <div className="mx-auto flex w-full min-w-0 max-w-full flex-col gap-3 overflow-x-clip md:gap-5 lg:max-w-[1480px]">
+      <header className="flex flex-wrap items-start justify-between gap-2 border-b pb-2 md:gap-4 md:pb-4">
+        <div className="min-w-0 space-y-1">
+          <Button asChild variant="ghost" size="xs" className="-ml-2">
+            <Link href="/projects">
+              <ArrowLeft className="size-3" aria-hidden />
+              Back to PRs
+            </Link>
+          </Button>
+          <h1 className="truncate text-xl font-semibold tracking-tight text-foreground sm:text-2xl">
+            {companion.title}
+          </h1>
+          <p className="flex flex-wrap items-center gap-x-2 text-sm text-foreground">
+            <span className="font-medium">#{companion.number}</span>
+            <span
+              className={cn(
+                "inline-flex items-center gap-1 font-medium capitalize",
+                (companion.state || "").toLowerCase() === "open"
+                  ? "text-surface-success-foreground"
+                  : "text-foreground",
+              )}
+            >
+              <span className="size-1.5 rounded-full bg-current" aria-hidden />
+              {companion.state || "Unknown"}
+            </span>
             <span>{companion.author || "Unknown author"} opened this</span>
+          </p>
+          <p className="flex flex-wrap items-center gap-x-2 text-sm text-foreground">
             <span>{formatDate(companion.opened_at)}</span>
             <span>{formatCount(companion.commit_count, "commit")}</span>
             {companion.base_branch || companion.head_branch ? (
@@ -332,14 +344,11 @@ function PrCompanionSurfaceInner({
                 </span>
               </span>
             ) : null}
-          </div>
+          </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Badge variant="outline">
-            <span className="capitalize">{companion.state || "unknown"}</span>
-          </Badge>
+        <div className="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto">
           {diffTarget ? (
-            <Button asChild nativeButton={false} variant="outline" size="sm">
+            <Button asChild nativeButton={false} variant="outline" size="sm" className="w-full sm:w-auto">
               <Link
                 href={`/reviews/${encodeURIComponent(diffTarget.owner)}/${encodeURIComponent(
                   diffTarget.repo
@@ -352,14 +361,14 @@ function PrCompanionSurfaceInner({
             </Button>
           ) : null}
           {companion.github_url ? (
-            <Button asChild variant="outline" size="sm">
+            <Button asChild variant="outline" size="sm" className="w-full sm:w-auto">
               <a href={companion.github_url} target="_blank" rel="noreferrer">
                 <Github className="size-4" aria-hidden />
                 Open in GitHub
               </a>
             </Button>
           ) : (
-            <Button variant="outline" size="sm" disabled>
+            <Button variant="outline" size="sm" disabled className="w-full sm:w-auto">
               <Github className="size-4" aria-hidden />
               Open in GitHub
             </Button>
@@ -377,12 +386,12 @@ function PrCompanionSurfaceInner({
       ) : null}
 
       <div className="grid min-w-0 max-w-full gap-5 xl:grid-cols-[minmax(0,1fr)_300px]">
-        <div className="min-w-0 space-y-5">
+        <div className="min-w-0 space-y-3 md:space-y-5">
           <section
             aria-labelledby="readiness-heading"
-            className={cn("rounded-lg border px-5 py-4", readinessStyle.className)}
+            className={cn("rounded-lg border px-3 py-2 sm:px-5 sm:py-4", readinessStyle.className)}
           >
-            <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="flex flex-wrap items-center gap-4">
               <div className="flex min-w-0 items-start gap-3">
                 <ReadinessIcon
                   className={cn("mt-0.5 size-5 shrink-0", readinessStyle.iconClassName)}
@@ -392,13 +401,16 @@ function PrCompanionSurfaceInner({
                   <p className="text-xs font-semibold tracking-wide uppercase">
                     Readiness
                   </p>
-                  <h1 id="readiness-heading" className="mt-1 text-2xl font-semibold">
+                  <h2 id="readiness-heading" className="mt-1 text-lg font-semibold sm:text-xl">
                     {readiness.title || readinessStyle.label}
-                  </h1>
+                  </h2>
                   <ReadinessBlockers blockers={readiness.blockers} />
                 </div>
               </div>
-              <div className="grid min-w-[220px] grid-cols-2 gap-2 text-xs">
+              <div
+                data-testid="readiness-metrics"
+                className="grid w-full grid-cols-2 gap-2 text-xs xl:w-auto xl:min-w-0 xl:flex-1 xl:grid-cols-4"
+              >
                 <Metric label="Approvals" value={String(readiness.approvals ?? 0)} />
                 <Metric
                   label="Changes requested"
@@ -566,7 +578,7 @@ export function PrCompanionLoading({ prNumber }: { prNumber: string }) {
 function ReadinessBlockers({ blockers }: { blockers: string[] }) {
   if (blockers.length === 0) {
     return (
-      <p className="mt-2 text-sm">
+      <p className="mt-1 text-sm sm:mt-2">
         No merge blockers are currently known.
       </p>
     );
@@ -586,11 +598,9 @@ function ReadinessBlockers({ blockers }: { blockers: string[] }) {
 
 function Metric({ label, value }: { label: string; value: string }) {
   return (
-    <div className="rounded-md border border-current/15 bg-background/45 px-2.5 py-2">
-      <p className="text-3xs font-medium tracking-wide uppercase">
-        {label}
-      </p>
-      <p className="mt-1 truncate text-sm font-semibold">{value}</p>
+    <div className="rounded-md border border-current/15 bg-background/45 px-2.5 py-1.5">
+      <p className="text-xs text-foreground/80">{label}</p>
+      <p className="truncate text-sm font-semibold text-foreground">{value}</p>
     </div>
   );
 }
@@ -1155,7 +1165,7 @@ function RowFooter({
           href={url}
           target="_blank"
           rel="noreferrer"
-          className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+          className="inline-flex items-center gap-1 text-xs font-medium text-sidebar-accent-foreground underline underline-offset-2"
         >
           {linkLabel}
           <ExternalLink className="size-3" aria-hidden />

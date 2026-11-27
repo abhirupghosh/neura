@@ -112,7 +112,7 @@ function NavLink({
       onClick={onNavigate}
       aria-current={active ? "page" : undefined}
       className={cn(
-        "relative flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-body-sm transition-colors duration-150 ease-out",
+        "relative flex items-center gap-2 rounded-md px-2 py-1.5 text-body-sm transition-colors duration-150 ease-out",
         active
           ? "feel-nav-active bg-sidebar-accent text-sidebar-accent-foreground"
           : "text-sidebar-foreground/70 hover:bg-sidebar-accent/50 hover:text-sidebar-accent-foreground",
@@ -204,18 +204,18 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
 
   return (
     <>
-      <div className="flex h-14 items-center px-4.5">
+      <div className="flex h-14 items-center px-4">
         <NeuraWordmark />
       </div>
 
-      <div className="px-2 pb-1">
+      <div className="px-4">
         <ProjectPicker />
       </div>
 
-      <nav className="min-h-0 flex-1 space-y-4 overflow-y-auto px-2 py-3 md:overflow-y-hidden">
+      <nav className="min-h-0 flex-1 space-y-5 overflow-y-auto px-2 py-3 md:overflow-y-hidden">
         {NAV_GROUPS.map((group) => (
           <div key={group.label} className="space-y-0.5">
-            <p className="px-2.5 pb-1 font-mono text-overline uppercase text-muted-foreground">
+            <p className="px-2 pb-1 font-mono text-overline uppercase text-muted-foreground">
               {group.label}
             </p>
             {group.items.map((item) => (

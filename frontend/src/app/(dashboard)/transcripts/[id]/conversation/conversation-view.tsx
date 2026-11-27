@@ -610,7 +610,7 @@ export function ConversationView({
     */
     <DisclosureProvider>
       <div
-        className="flex h-[calc(100dvh-5.5rem)] min-h-0 flex-col gap-3"
+        className="flex h-[calc(100dvh-5.5rem)] min-h-0 w-full min-w-0 max-w-full flex-col gap-2 md:gap-3"
         data-testid="transcripts-conversation"
       >
       {header}
@@ -658,12 +658,12 @@ export function ConversationView({
         </div>
       ) : null}
 
-      <div className="flex shrink-0 flex-wrap items-center gap-2">
+      <div className="flex min-w-0 shrink-0 items-center gap-1.5">
         <div
           role="group"
           aria-label="Show in this session"
           data-testid="transcripts-reading-lens"
-          className="inline-flex h-11 flex-wrap items-center rounded-md border p-0.5 md:h-8"
+          className="inline-flex h-9 min-w-0 flex-1 flex-nowrap items-center overflow-x-auto rounded-md border p-0.5 md:h-8 md:flex-none"
         >
           {READING_LENSES.map((option) => {
             const active = lens === option.id;
@@ -676,14 +676,14 @@ export function ConversationView({
                 data-testid={`transcripts-reading-lens-${option.id}`}
                 onClick={() => setLens(option.id)}
                 className={cn(
-                  "h-10 rounded px-2.5 text-sm font-medium whitespace-nowrap tabular-nums transition-ink-bg duration-150 ease-out md:h-full",
+                  "h-8 rounded px-1.5 text-xs font-medium whitespace-nowrap tabular-nums transition-ink-bg duration-150 ease-out md:h-full md:px-2.5 md:text-sm",
                   active
-                    ? "bg-primary text-primary-foreground"
-                    : "text-muted-foreground hover:bg-accent hover:text-foreground",
+                    ? "bg-accent text-sidebar-accent-foreground"
+                    : "text-foreground/80 hover:bg-accent hover:text-foreground",
                 )}
               >
                 {option.label}
-                {count != null ? <span className="ml-1 text-xs">{count}</span> : null}
+                {count != null ? <span className="ml-1 hidden text-xs md:inline">{count}</span> : null}
               </button>
             );
           })}
@@ -692,7 +692,7 @@ export function ConversationView({
           type="button"
           variant={showPlumbing ? "secondary" : "outline"}
           size="sm"
-          className="h-11 md:h-8"
+          className="h-8 shrink-0"
           onClick={() => setShowPlumbing((value) => !value)}
           data-testid="transcripts-show-plumbing"
         >
@@ -702,7 +702,10 @@ export function ConversationView({
             shown the plumbing can no longer tell whether they are looking at
             seven hidden rows or seventy.
           */}
-          <span className="text-xs">
+          <span className="text-xs md:hidden">
+            {`Plumbing${model.counts.plumbing ? ` (${model.counts.plumbing})` : ""}`}
+          </span>
+          <span className="hidden text-xs md:inline">
             {`${showPlumbing ? "Hide" : "Show"} plumbing${
               model.counts.plumbing ? ` (${model.counts.plumbing})` : ""
             }`}

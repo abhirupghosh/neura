@@ -159,7 +159,7 @@ function IdentityRow({
 }) {
   return (
     <div className="flex items-center justify-between gap-4">
-      <div>
+      <div className="min-w-0 flex-1">
         <div className="text-sm font-medium">{label}</div>
         <div className="text-sm text-muted-foreground">
           {connected ? `Connected as ${connected}` : "Not connected"}

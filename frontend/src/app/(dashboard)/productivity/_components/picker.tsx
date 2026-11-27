@@ -31,7 +31,7 @@ export function Picker<T extends string>({
 }: PickerProps<T>) {
   return (
     <div className={cn("flex min-w-0 items-center gap-2", className)}>
-      <span className="shrink-0 text-xs text-muted-foreground">{label}</span>
+      <span className="shrink-0 text-xs text-foreground/75">{label}</span>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button
@@ -77,8 +77,8 @@ export function Segmented<T extends string>({
 }: SegmentedProps<T>) {
   return (
     <div className="flex min-w-0 items-center gap-2">
-      <span className="shrink-0 text-xs text-muted-foreground">{label}</span>
-      <div role="group" aria-label={label} className="inline-flex h-8 items-center rounded-md border p-0.5">
+      <span className="shrink-0 text-xs text-foreground/75">{label}</span>
+      <div role="group" aria-label={label} className="inline-flex h-9 items-center rounded-md border p-0.5">
         {options.map((opt) => {
           const active = opt === value;
           return (
@@ -89,10 +89,10 @@ export function Segmented<T extends string>({
               aria-label={optionLabel(opt)}
               onClick={() => onChange(opt)}
               className={cn(
-                "h-full rounded px-2.5 text-sm font-medium whitespace-nowrap",
+                "relative h-full min-h-8 rounded px-2.5 text-sm font-medium whitespace-nowrap",
                 active
-                  ? "bg-primary text-primary-foreground"
-                  : "text-muted-foreground hover:bg-accent hover:text-foreground",
+                  ? "feel-nav-active bg-accent text-sidebar-accent-foreground"
+                  : "text-foreground/75 hover:bg-accent hover:text-foreground",
               )}
             >
               {optionLabel(opt)}

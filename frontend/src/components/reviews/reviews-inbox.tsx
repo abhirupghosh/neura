@@ -20,6 +20,7 @@ import { GitPullRequest, GitPullRequestClosed } from "lucide-react";
 
 import { PageHeader } from "@/components/page-header";
 import { Button } from "@/components/ui/button";
+import { EmptyState } from "@/components/ui/empty-state";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import { formatTimeAgo } from "@/lib/utils/time";
@@ -127,7 +128,6 @@ export function ReviewsInbox() {
       }),
     [items, verdicts],
   );
-  const columns = 3 + (showSessions ? 1 : 0) + (showActions ? 1 : 0);
   const known = useMemo(
     () => ({
       authors: (data?.items ?? []).flatMap((i) => (i.author ? [i.author] : [])),
@@ -241,7 +241,7 @@ export function ReviewsInbox() {
         description="Pull requests reviewed by neura-review, verdict first."
       />
 
-      <div className="flex flex-wrap items-start gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <FilterBar
           tokens={query.tokens}
           onTokensChange={(tokens, state) => query.setFilters({ tokens, state })}
@@ -270,6 +270,35 @@ export function ReviewsInbox() {
         </div>
       ) : null}
 
+      {isLoading && !data ? (
+        <div className="space-y-2" aria-busy="true" aria-label="Loading reviews">
+          <Skeleton className="h-12 w-full" />
+          <Skeleton className="h-12 w-full" />
+          <Skeleton className="h-12 w-full" />
+        </div>
+      ) : error && !data ? (
+        <EmptyState
+          icon={GitPullRequest}
+          title="Couldn't load reviews"
+          description="The inbox did not answer. Try again in a moment."
+        />
+      ) : items.length === 0 ? (
+        <EmptyState
+          icon={query.state === "closed" ? GitPullRequestClosed : GitPullRequest}
+          title={
+            query.tokens.length || text
+              ? "No reviews match these filters"
+              : query.state === "closed"
+                ? "No closed reviews"
+                : "No open reviews yet"
+          }
+          description={
+            query.tokens.length || text
+              ? "Clear a filter to see the rest of the inbox."
+              : "Pull requests show up here after neura-review finishes a pass."
+          }
+        />
+      ) : (
       <div className="overflow-x-auto rounded-lg border bg-card">
         <table className="w-full min-w-[720px] border-collapse text-sm" data-testid="review-inbox-table">
           <thead>
@@ -292,26 +321,7 @@ export function ReviewsInbox() {
             </tr>
           </thead>
           <tbody>
-            {isLoading && !data ? (
-              <SkeletonRows showSessions={showSessions} showActions={showActions} />
-            ) : error && !data ? (
-              <tr>
-                <td colSpan={columns} className="bg-surface-error px-3 py-6 text-center text-surface-error-foreground">
-                  Could not load reviews. {error instanceof Error ? error.message.slice(0, 200) : ""}
-                </td>
-              </tr>
-            ) : items.length === 0 ? (
-              <tr>
-                <td colSpan={columns} className="px-3 py-10 text-center text-muted-foreground">
-                  {query.tokens.length || text
-                    ? "No reviewed pull requests match these filters."
-                    : query.state === "closed"
-                      ? "No closed pull requests have been reviewed."
-                      : "No open pull requests have been reviewed yet."}
-                </td>
-              </tr>
-            ) : (
-              items.map((item, index) => {
+            {items.map((item, index) => {
                 const key = rowKey(item);
                 return (
                   <InboxRow
@@ -338,11 +348,11 @@ export function ReviewsInbox() {
                     }}
                   />
                 );
-              })
-            )}
+              })}
           </tbody>
         </table>
       </div>
+      )}
 
       {total > PAGE_SIZE ? (
         <div className="flex items-center justify-end gap-2 text-sm text-muted-foreground">
@@ -531,37 +541,6 @@ function InboxRow({
         </td>
       ) : null}
     </tr>
-  );
-}
-
-function SkeletonRows({
-  showSessions,
-  showActions,
-}: {
-  showSessions: boolean;
-  showActions: boolean;
-}) {
-  return (
-    <>
-      {Array.from({ length: 6 }, (_, i) => (
-        <tr key={i} className="border-b last:border-b-0">
-          <td className="px-3 py-3" />
-          <td className="px-3 py-3">
-            <Skeleton className="h-4 w-2/3" />
-            <Skeleton className="mt-2 h-3 w-1/3" />
-          </td>
-          {showSessions ? (
-            <td className="px-3 py-3">
-              <Skeleton className="h-4 w-28" />
-            </td>
-          ) : null}
-          <td className="px-3 py-3">
-            <Skeleton className="h-4 w-32" />
-          </td>
-          {showActions ? <td className="px-3 py-3" /> : null}
-        </tr>
-      ))}
-    </>
   );
 }
 

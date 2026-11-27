@@ -190,6 +190,7 @@
 
   /* Component-specific tokens. The filled action is the orange primary in
      both themes. */
+  --color-primary-strong: var(--primary-strong);
   --color-button-cta-bg: var(--button-cta-bg);
   --color-button-cta-bg-hover: var(--button-cta-bg-hover);
   --color-button-cta-bg-active: var(--button-cta-bg-active);
