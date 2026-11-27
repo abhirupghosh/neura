@@ -77,60 +77,6 @@ const DATE_WINDOWS: ReadonlyArray<{ label: string; days: number | null }> = [
   { label: "All", days: null },
 ] as const;
 
-/**
- * The Date facet, on the phone and in the rail. Same labels and the same
- * selected fill, so a 30-day window does not become a different chip on a
- * small screen.
- */
-function DateWindowControl({
-  activeDays,
-  onSelect,
-  idPrefix,
-  dense = false,
-  className,
-}: {
-  activeDays: number | null;
-  onSelect: (days: number | null) => void;
-  idPrefix: string;
-  dense?: boolean;
-  className?: string;
-}) {
-  return (
-    <div
-      role="radiogroup"
-      aria-label="Date"
-      className={cn(
-        "flex items-center rounded-md border border-foreground/70 p-0.5",
-        dense ? "h-8" : "h-11",
-        className,
-      )}
-    >
-      {DATE_WINDOWS.map((window) => {
-        const selected = activeDays === window.days;
-        return (
-          <button
-            key={window.label}
-            type="button"
-            role="radio"
-            aria-checked={selected}
-            onClick={() => onSelect(window.days)}
-            data-testid={`${idPrefix}-${window.days ?? "all"}`}
-            className={cn(
-              "h-full flex-1 rounded font-medium whitespace-nowrap",
-              dense ? "px-1 text-xs" : "px-2 text-sm",
-              selected
-                ? "bg-accent text-sidebar-accent-foreground"
-                : "text-foreground hover:bg-accent/60 hover:text-accent-foreground",
-            )}
-          >
-            {window.label}
-          </button>
-        );
-      })}
-    </div>
-  );
-}
-
 /** Mirrors `TOOL_FILTERS` in `sessions-list.tsx`. */
 const TOOL_FILTERS: ReadonlyArray<{ label: string; value: TelemetryTool | "" }> = [
   { label: "All", value: "" },
@@ -429,11 +375,6 @@ export interface SessionFacetsProps {
    * gone. Omitted or null prints no number.
    */
   orphanCount?: number | null;
-  /**
-   * Desktop starts with the rail open. The empty sessions page passes false
-   * so a list with nothing in it is not a column of unused filters.
-   */
-  initiallyOpen?: boolean;
   className?: string;
 }
 
@@ -450,12 +391,11 @@ export function SessionFacets({
   teamError = null,
   onRetryTeam,
   orphanCount = null,
-  initiallyOpen = true,
   className,
 }: SessionFacetsProps) {
-  // The rail is one disclosure. Phone starts closed. Desktop starts open
-  // unless the caller is an empty list, which would rather lead with the
-  // result than with every filter. One DOM tree, hidden by class.
+  // Below `lg` the rail is a disclosure above the list rather than a column.
+  // One DOM tree, hidden by class — duplicating the sections for two
+  // breakpoints would duplicate every label in the accessibility tree too.
   const [mobileOpen, setMobileOpen] = useState(false);
   const [repoQuery, setRepoQuery] = useState("");
   const [personQuery, setPersonQuery] = useState("");
@@ -515,33 +455,22 @@ export function SessionFacets({
       )}
       data-testid="session-facets"
     >
-      <div
+      <button
+        type="button"
+        onClick={() => setMobileOpen((prev) => !prev)}
+        aria-expanded={mobileOpen}
         className={cn(
-          "mb-3 flex flex-wrap items-center gap-2",
-          initiallyOpen && "lg:hidden",
+          "mb-3 inline-flex h-9 items-center gap-2 rounded-md border px-3 text-sm font-medium lg:hidden",
+          "text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground",
         )}
+        data-testid="session-facets-mobile-toggle"
       >
-        <button
-          type="button"
-          onClick={() => setMobileOpen((prev) => !prev)}
-          aria-expanded={mobileOpen}
-          className={cn(
-            "inline-flex h-11 items-center gap-2 rounded-md border border-foreground/70 px-3 text-sm font-medium sm:h-8",
-            "text-foreground transition-colors hover:bg-accent hover:text-accent-foreground",
-          )}
-          data-testid="session-facets-mobile-toggle"
-        >
-          <SlidersHorizontal aria-hidden className="size-3.5" />
-          {activeCount > 0 ? `Filters (${activeCount})` : "Filters"}
-        </button>
-      </div>
+        <SlidersHorizontal aria-hidden className="size-3.5" />
+        Filters ({activeCount})
+      </button>
 
       <div
-        className={cn(
-          "flex-col gap-4",
-          mobileOpen ? "flex" : "hidden",
-          initiallyOpen && "lg:flex",
-        )}
+        className={cn(mobileOpen ? "block" : "hidden", "space-y-3 lg:block")}
       >
         {/* ---------------- Repo ---------------- */}
         <FacetSection title="Repo">
@@ -551,7 +480,7 @@ export function SessionFacets({
             onValueChange={setRepoQuery}
             testId="session-facet-repo-search"
           />
-          <ClearChoice
+          <FacetRow
             label="All repos"
             selected={!value.repoKey}
             onSelect={() => patch({ repoKey: undefined })}
@@ -690,7 +619,7 @@ export function SessionFacets({
                 onValueChange={setPersonQuery}
                 testId="session-facet-person-search"
               />
-              <ClearChoice
+              <FacetRow
                 label="Everyone"
                 selected={!value.userId}
                 onSelect={() => patch({ userId: undefined })}
@@ -737,7 +666,7 @@ export function SessionFacets({
             </>
           ) : (
             <span
-              className="inline-flex h-8 items-center gap-1.5 rounded-md border border-foreground/70 bg-accent px-2.5 text-xs font-medium text-sidebar-accent-foreground"
+              className="inline-flex items-center gap-1.5 rounded-full border border-border bg-muted px-2.5 py-1 text-xs text-muted-foreground"
               aria-disabled="true"
               title="Switch to Team to see and filter by teammates."
               data-testid="session-facet-person"
@@ -771,7 +700,7 @@ export function SessionFacets({
           <div
             role="radiogroup"
             aria-label="Tool"
-            className="mx-2 flex h-8 items-center rounded-md border border-foreground/70 p-0.5"
+            className="mx-2 flex h-8 items-center rounded-md border p-0.5"
           >
             {TOOL_FILTERS.map((filter) => {
               const selected = (value.tool ?? "") === filter.value;
@@ -786,8 +715,8 @@ export function SessionFacets({
                   className={cn(
                     "h-full flex-1 rounded px-1 text-xs font-medium whitespace-nowrap",
                     selected
-                      ? "bg-accent text-sidebar-accent-foreground"
-                      : "text-muted-foreground hover:bg-accent/60 hover:text-accent-foreground",
+                      ? "bg-primary text-primary-foreground"
+                      : "text-muted-foreground hover:bg-accent hover:text-accent-foreground",
                   )}
                 >
                   {filter.label}
@@ -850,13 +779,33 @@ export function SessionFacets({
 
         {/* ---------------- Date ---------------- */}
         <FacetSection title="Date">
-          <DateWindowControl
-            activeDays={activeDays}
-            onSelect={(days) => patch({ since: sinceForDays(days) })}
-            idPrefix="session-facet-date"
-            dense
-            className="mx-2"
-          />
+          <div
+            role="radiogroup"
+            aria-label="Date"
+            className="mx-2 flex h-8 items-center rounded-md border p-0.5"
+          >
+            {DATE_WINDOWS.map((window) => {
+              const selected = activeDays === window.days;
+              return (
+                <button
+                  key={window.label}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  onClick={() => patch({ since: sinceForDays(window.days) })}
+                  data-testid={`session-facet-date-${window.days ?? "all"}`}
+                  className={cn(
+                    "h-full flex-1 rounded px-1 text-xs font-medium whitespace-nowrap",
+                    selected
+                      ? "bg-primary text-primary-foreground"
+                      : "text-muted-foreground hover:bg-accent hover:text-accent-foreground",
+                  )}
+                >
+                  {window.label}
+                </button>
+              );
+            })}
+          </div>
         </FacetSection>
       </div>
     </div>
@@ -879,14 +828,13 @@ function FacetSearch({
   testId: string;
 }) {
   return (
-    <div className="px-2">
+    <div className="px-2 pb-1">
       <SearchField
         aria-label={label}
         placeholder={label}
         value={value}
         onValueChange={onValueChange}
         data-testid={testId}
-        variant="contrast"
         className="w-full"
         type="search"
         onKeyDown={(event) => {
@@ -910,42 +858,7 @@ function FacetSection({
   return (
     <div className="space-y-1">
       <p className="px-2 text-xs text-muted-foreground">{title}</p>
-      <div className="space-y-3">{children}</div>
-    </div>
-  );
-}
-
-/**
- * The "clear this facet" control. Same segmented shell as Tool and Date,
- * sized to the label. A full-width selected row read as a primary button.
- */
-function ClearChoice({
-  label,
-  selected,
-  onSelect,
-  testId,
-}: {
-  label: string;
-  selected: boolean;
-  onSelect: () => void;
-  testId: string;
-}) {
-  return (
-    <div className="mx-2 inline-flex h-8 w-fit items-center rounded-md border border-foreground/70 p-0.5">
-      <button
-        type="button"
-        onClick={onSelect}
-        aria-pressed={selected}
-        data-testid={testId}
-        className={cn(
-          "h-full rounded px-2.5 text-sm font-medium whitespace-nowrap",
-          selected
-            ? "bg-accent font-medium text-sidebar-accent-foreground"
-            : "text-muted-foreground hover:bg-accent/60 hover:text-accent-foreground",
-        )}
-      >
-        {label}
-      </button>
+      <div className="space-y-0.5">{children}</div>
     </div>
   );
 }
@@ -990,13 +903,17 @@ function FacetRow({
       data-repo-key={repoKey}
       className={cn(
         "flex min-h-10 w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-sm transition-colors",
-        // Selected is the accent wash, the same cue as a productivity chip.
-        // Unselected hover stays at `accent/60` so a pointer on a resting row
-        // never matches the selected fill. The selected row keeps its own
-        // hover so it does not go inert under the pointer.
+        // Three distinct fills, strongest first: selected (`accent`) >
+        // hovered-unselected (`accent/60`) > resting (none). Full-strength
+        // `hover:bg-accent` on the unselected branch was byte-identical to the
+        // selected branch, which left `font-medium` at 14px as the only cue
+        // separating the active filter from whatever the pointer was over —
+        // and the selected row, carrying no hover style at all, went inert
+        // under the pointer. `accent/60` still beats the old `accent/50`
+        // resting-vs-hover contrast the rail was fixed for.
         selected
-          ? "border border-foreground/70 bg-accent font-medium text-sidebar-accent-foreground hover:bg-accent"
-          : "border border-transparent text-muted-foreground hover:bg-accent/60 hover:text-accent-foreground",
+          ? "bg-accent font-medium text-accent-foreground hover:bg-accent/80"
+          : "text-muted-foreground hover:bg-accent/60 hover:text-accent-foreground",
       )}
     >
       {icon ?? (
@@ -1004,7 +921,7 @@ function FacetRow({
           aria-hidden
           className={cn(
             "size-4 shrink-0 rounded-sm border",
-            selected ? "border-foreground bg-foreground" : "border-muted-foreground bg-transparent",
+            selected ? "border-primary bg-primary" : "border-muted-foreground bg-transparent",
           )}
         />
       )}
@@ -1012,10 +929,7 @@ function FacetRow({
         <span className="truncate">{label}</span>
         {owner && (
           <span
-            className={cn(
-              "truncate text-3xs leading-tight",
-              selected ? "text-sidebar-accent-foreground" : "text-muted-foreground",
-            )}
+            className="truncate text-3xs leading-tight text-muted-foreground"
             data-testid="session-facet-repo-owner"
           >
             {owner}
@@ -1028,10 +942,7 @@ function FacetRow({
           // Fixed, right-aligned column: without it a four-digit count
           // steals width from the label it is supposed to annotate, and
           // the counts never line up down the rail.
-          className={cn(
-            "feel-tabular w-9 shrink-0 text-right text-xs",
-            selected ? "text-sidebar-accent-foreground" : "text-muted-foreground",
-          )}
+          className="feel-tabular w-9 shrink-0 text-right text-xs text-muted-foreground"
           title={countHint}
           data-testid="session-facet-repo-count"
         >
@@ -1089,8 +1000,8 @@ function Pill({
         "rounded-full border px-2.5 py-1 text-xs font-medium transition-colors",
         className,
         selected
-          ? "border-foreground/70 bg-accent text-sidebar-accent-foreground"
-          : "border-transparent text-muted-foreground hover:bg-accent/60 hover:text-accent-foreground",
+          ? "border-primary bg-primary text-primary-foreground"
+          : "border-transparent text-muted-foreground hover:bg-accent hover:text-accent-foreground",
       )}
     >
       {label}
@@ -1139,8 +1050,8 @@ function Toggle({
       <span
         aria-hidden
         className={cn(
-          "size-6 shrink-0 rounded-sm border",
-          checked ? "border-primary bg-primary" : "border-foreground/70 bg-transparent",
+          "size-4 shrink-0 rounded-sm border",
+          checked ? "border-primary bg-primary" : "border-muted-foreground bg-transparent",
         )}
       />
       <span className="min-w-0 flex-1">{label}</span>

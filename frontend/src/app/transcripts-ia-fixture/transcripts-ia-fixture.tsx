@@ -436,6 +436,7 @@ export function TranscriptsIaFixture() {
   );
   const [expanded, setExpanded] = useState<Record<string, boolean>>({
     [EXPANDED_PARENT_ID]: true,
+    [SMALL_PARENT_ID]: true,
   });
 
   return (
@@ -446,21 +447,20 @@ export function TranscriptsIaFixture() {
     >
       <div className="mx-auto flex max-w-6xl flex-col gap-10 p-6">
         <Section
-          caption="Recent sessions, facet rail and date-grouped list"
+          caption="Recent sessions — facet rail + date-grouped list"
           note="Real SessionRow / SessionFacets / groupSessionsByDate, synthetic rows."
-          quiet
         >
           <div className="flex flex-col gap-4">
             <div className="flex items-start justify-between gap-3">
               <div>
-                <h1 className="font-heading text-h3 text-foreground">Sessions</h1>
+                <h1 className="text-xl font-semibold">Sessions</h1>
                 <p className="text-sm text-muted-foreground">
                   Your recent coding sessions from Claude Code, Codex, and Grok.
                 </p>
               </div>
               <Link
                 href="/transcripts/all"
-                className="inline-flex h-11 shrink-0 items-center justify-center rounded-md border border-foreground/70 px-3 text-sm font-medium text-foreground md:h-9"
+                className="shrink-0 text-sm font-medium text-primary underline-offset-4 hover:underline"
               >
                 Open as table
               </Link>
@@ -472,8 +472,7 @@ export function TranscriptsIaFixture() {
                 placeholder="Search sessions and messages…"
                 value=""
                 onValueChange={() => {}}
-                variant="contrast"
-                className="w-full max-md:h-11"
+                className="w-full max-w-xl"
                 type="search"
               />
             </div>
@@ -493,16 +492,18 @@ export function TranscriptsIaFixture() {
                 {groups.map((group) => (
                   <div key={group.bucket} className="mt-6 first:mt-0">
                     <div
-                      className="mb-5 flex items-baseline gap-2 border-b border-foreground/40 pb-2 text-2xs font-medium uppercase tracking-wide text-muted-foreground"
+                      className="mb-2 flex items-baseline gap-2 border-b border-border pb-2 text-2xs font-medium uppercase tracking-wide text-muted-foreground"
                       data-testid="sessions-date-heading"
                     >
                       {group.bucket}
-                      <span className="font-normal text-muted-foreground">
+                      <span className="font-normal text-muted-foreground/60">
                         <span aria-hidden>·</span> {group.sessions.length}
                       </span>
                     </div>
-                    <div className="space-y-4">
+                    <div className="space-y-1.5">
                       {group.sessions.map((session) => (
+                        // `space-y-0`: with the child rows de-carded, the left
+                        // rule is what makes the family read as one block.
                         <div key={session.id} className="space-y-0">
                           <SessionRow
                             session={session}
@@ -584,11 +585,8 @@ function FixtureChildren({
   const visible = showAll ? rows : rows.slice(0, INLINE_CHILD_CAP);
   const hidden = rows.length - visible.length;
   return (
-    // Continues the parent card. The parent drops its bottom edge when open.
-    <div
-      className="overflow-hidden rounded-b-lg border-x border-b border-foreground/70 bg-card pr-3"
-      data-testid="session-children"
-    >
+    // `space-y-0`: the family hangs off one left rule, parent included.
+    <div className="space-y-0">
       {visible.map((node) => (
         <SessionRow key={node.id} session={node} depth={1} parent={parent} />
       ))}
@@ -596,7 +594,7 @@ function FixtureChildren({
         <button
           type="button"
           onClick={() => setShowAll(true)}
-          className="ml-6 block w-full border-l-2 border-l-foreground/70 py-1.5 pl-3 text-left text-xs text-muted-foreground hover:bg-accent/40 hover:underline"
+          className="ml-6 block w-full border-l-2 border-l-border py-1.5 pl-3 text-left text-xs text-muted-foreground hover:bg-accent/40 hover:underline"
           data-testid="session-children-show-more"
         >
           Show {hidden} more subagent run{hidden === 1 ? "" : "s"}
@@ -609,21 +607,19 @@ function FixtureChildren({
 function Section({
   caption,
   note,
-  quiet = false,
   children,
 }: {
   caption: string;
   note: string;
-  quiet?: boolean;
   children: React.ReactNode;
 }) {
   return (
     <section className="space-y-3">
-      <div className={quiet ? "sr-only" : "border-b pb-2"}>
-        <h2 className="font-mono text-overline uppercase text-muted-foreground">
+      <div className="border-b pb-2">
+        <h2 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">
           {caption}
         </h2>
-        <p className="text-caption text-muted-foreground">{note}</p>
+        <p className="text-xs text-muted-foreground">{note}</p>
       </div>
       {children}
     </section>

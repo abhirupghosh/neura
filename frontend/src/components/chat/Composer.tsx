@@ -8,7 +8,7 @@ import type { Artifact } from "@/lib/types";
 import { ArtifactPicker } from "./ArtifactPicker";
 import { MicButton } from "./MicButton";
 import { IntelligencePicker, type ReasoningEffort } from "./IntelligencePicker";
-
+import { VoiceModePlaceholder } from "./VoiceModePlaceholder";
 
 const SLASH_COMMANDS = [
   { command: "/profile", label: "/profile {name}" },
@@ -76,7 +76,7 @@ export function Composer({
   return (
     <div
       data-testid="chat-composer"
-      className="relative mb-4 rounded-28px border border-foreground/70 bg-card px-3 py-2 shadow-sm"
+      className="relative rounded-28px border bg-card px-3 py-2 shadow-sm"
     >
       <Textarea
         value={value}
@@ -141,31 +141,35 @@ export function Composer({
           ))}
         </div>
       )}
-      <div className="flex flex-wrap items-center gap-2">
-        <ArtifactPicker
-          projectId={projectId}
-          selected={selectedArtifacts}
-          onChange={onSelectedArtifactsChange || (() => undefined)}
-          disabled={disabled}
-        />
-        <IntelligencePicker
-          model={model}
-          reasoningEffort={reasoningEffort}
-          onModelChange={onModelChange}
-          onReasoningEffortChange={onReasoningEffortChange}
-        />
-        <MicButton onText={(text) => onChange(value ? `${value} ${text}` : text)} />
-        <Button
-          type="button"
-          variant="send"
-          size="icon"
-          className="size-11"
-          disabled={disabled || !value.trim()}
-          onClick={onSubmit}
-          aria-label="Send message"
-        >
-          <Send className="size-4" />
-        </Button>
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex min-w-0 flex-1 items-center gap-1">
+          <ArtifactPicker
+            projectId={projectId}
+            selected={selectedArtifacts}
+            onChange={onSelectedArtifactsChange || (() => undefined)}
+            disabled={disabled}
+          />
+          <IntelligencePicker
+            model={model}
+            reasoningEffort={reasoningEffort}
+            onModelChange={onModelChange}
+            onReasoningEffortChange={onReasoningEffortChange}
+          />
+        </div>
+        <div className="flex shrink-0 items-center gap-2 md:gap-1">
+          <MicButton onText={(text) => onChange(value ? `${value} ${text}` : text)} />
+          <VoiceModePlaceholder />
+          <Button
+            type="button"
+            size="icon"
+            className="size-9 md:size-8"
+            disabled={disabled || !value.trim()}
+            onClick={onSubmit}
+            aria-label="Send message"
+          >
+            <Send className="size-4" />
+          </Button>
+        </div>
       </div>
     </div>
   );

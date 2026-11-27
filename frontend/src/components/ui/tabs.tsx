@@ -85,8 +85,6 @@ const tabsListVariants = cva(
         panel:
           "flex h-9 w-full items-stretch justify-start overflow-x-auto rounded-none border-t border-b border-border-default p-0 group-data-vertical/tabs:h-fit",
         line: "h-9 items-center justify-center gap-1 rounded-none bg-transparent p-[3px] group-data-vertical/tabs:h-fit",
-        boxed:
-          "h-11 items-center justify-start gap-2 bg-transparent p-0 md:h-10",
       },
     },
     defaultVariants: {
@@ -148,7 +146,6 @@ function TabsTrigger({ className, ...props }: TabsPrimitive.Tab.Props) {
         "group-data-[variant=line]/tabs-list:font-mono group-data-[variant=line]/tabs-list:text-label",
         "group-data-[variant=line]/tabs-list:h-[calc(100%-1px)] group-data-[variant=line]/tabs-list:flex-1 group-data-[variant=line]/tabs-list:justify-center group-data-[variant=line]/tabs-list:rounded-sm group-data-[variant=line]/tabs-list:px-3 group-data-[variant=line]/tabs-list:py-1 group-data-[variant=line]/tabs-list:text-text-secondary group-data-[variant=line]/tabs-list:hover:text-text-primary group-data-[variant=line]/tabs-list:data-active:text-text-primary",
         "group-data-[variant=line]/tabs-list:after:absolute group-data-[variant=line]/tabs-list:after:bg-text-primary group-data-[variant=line]/tabs-list:after:opacity-0 group-data-[variant=line]/tabs-list:after:transition-opacity group-data-[variant=line]/tabs-list:group-data-horizontal/tabs:after:inset-x-0 group-data-[variant=line]/tabs-list:group-data-horizontal/tabs:after:bottom-[-5px] group-data-[variant=line]/tabs-list:group-data-horizontal/tabs:after:h-0.5 group-data-[variant=line]/tabs-list:group-data-vertical/tabs:after:inset-y-0 group-data-[variant=line]/tabs-list:group-data-vertical/tabs:after:-right-1 group-data-[variant=line]/tabs-list:group-data-vertical/tabs:after:w-0.5 group-data-[variant=line]/tabs-list:data-active:after:opacity-100",
-        "group-data-[variant=boxed]/tabs-list:h-11 group-data-[variant=boxed]/tabs-list:flex-none group-data-[variant=boxed]/tabs-list:justify-start group-data-[variant=boxed]/tabs-list:rounded-md group-data-[variant=boxed]/tabs-list:border group-data-[variant=boxed]/tabs-list:border-foreground/70 group-data-[variant=boxed]/tabs-list:bg-background group-data-[variant=boxed]/tabs-list:px-3 group-data-[variant=boxed]/tabs-list:font-sans group-data-[variant=boxed]/tabs-list:text-sm group-data-[variant=boxed]/tabs-list:font-medium group-data-[variant=boxed]/tabs-list:text-foreground group-data-[variant=boxed]/tabs-list:data-active:bg-foreground group-data-[variant=boxed]/tabs-list:data-active:text-background group-data-[variant=boxed]/tabs-list:md:h-10",
         className
       )}
       {...props}

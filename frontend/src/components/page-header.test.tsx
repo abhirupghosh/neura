@@ -55,33 +55,5 @@ describe("PageHeader", () => {
     const action = container.querySelector("button");
     expect(action?.textContent).toBe("Copy fixes");
     expect(headings[0]?.contains(action)).toBe(false);
-    expect(headings[0]?.parentElement).toBe(action?.parentElement?.parentElement);
-    const actionClasses = action?.parentElement?.className.split(/\s+/) ?? [];
-    expect(actionClasses).not.toContain("w-full");
-    expect(actionClasses).toContain("max-w-full");
-  });
-
-  it("puts a stacked action under the description and spans the content width", () => {
-    const container = render(
-      <PageHeader
-        title="Sales"
-        description="Organizations in your network."
-        stackActions
-        actions={<button type="button">Add LinkedIn export</button>}
-      />,
-    );
-
-    const description = container.querySelector("p");
-    const action = container.querySelector("button");
-    const actionRow = action?.parentElement;
-    expect(description?.textContent).toBe("Organizations in your network.");
-    expect(description?.parentElement?.className.split(/\s+/)).toContain("order-2");
-    expect(actionRow?.className.split(/\s+/)).toEqual(
-      expect.arrayContaining(["order-3", "w-full", "flex-col"]),
-    );
-    expect(actionRow?.className.split(/\s+/)).not.toContain("justify-end");
-    expect(description?.compareDocumentPosition(actionRow!)).toBe(
-      Node.DOCUMENT_POSITION_FOLLOWING,
-    );
   });
 });

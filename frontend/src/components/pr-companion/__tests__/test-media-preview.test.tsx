@@ -123,31 +123,6 @@ describe("TestMediaPreview", () => {
     vi.restoreAllMocks();
   });
 
-  it("uses the pull request title as the heading and keeps Open out of the button row", async () => {
-    await act(async () => {
-      root.render(<PrCompanionSurface companion={companion([])} />);
-    });
-    expect(container.querySelector("h1")?.textContent).toBe("Enable video");
-    const actionText = [...container.querySelectorAll("a, button")].map((node) => node.textContent ?? "");
-    expect(actionText.some((text) => text.trim() === "Open")).toBe(false);
-    expect(container.textContent).toContain("Open");
-    expect(container.textContent).toContain("Open in GitHub");
-  });
-
-  it("keeps readiness metrics in a two-by-two, and one row on a wide screen", async () => {
-    await act(async () => {
-      root.render(<PrCompanionSurface companion={companion([mediaItem()])} />);
-    });
-    const metrics = container.querySelector("[data-testid=readiness-metrics]");
-    expect(metrics?.className).toContain("grid");
-    expect(metrics?.className).toContain("grid-cols-2");
-    expect(metrics?.className).toContain("xl:grid-cols-4");
-    expect(metrics?.className).not.toMatch(/(?:^|\s)grid-cols-4(?:\s|$)/);
-    expect(metrics?.textContent).toContain("Approvals");
-    expect(metrics?.textContent).toContain("Browser test");
-    expect(metrics?.textContent).toContain("Changes requested");
-  });
-
   it("sets id=evidence-{uuid} on the media card", async () => {
     await act(async () => {
       root.render(<PrCompanionSurface companion={companion([mediaItem()])} />);

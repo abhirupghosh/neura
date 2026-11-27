@@ -60,7 +60,7 @@ export function GitHubConnectButton() {
   if (!primary) {
     return (
       <div className="space-y-2">
-        <Button variant="outline-strong" onClick={handleInstall} disabled={installing}>
+        <Button variant="outline" onClick={handleInstall} size="sm" disabled={installing}>
           {installing ? "Redirecting" : "Install GitHub App"}
         </Button>
         {error && <p className="text-sm text-destructive">{error}</p>}
@@ -84,7 +84,7 @@ export function GitHubConnectButton() {
 
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button variant="outline-strong">
+            <Button variant="outline" size="sm">
               <ChevronDown className="size-4" />
             </Button>
           </DropdownMenuTrigger>

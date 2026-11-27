@@ -1,8 +1,11 @@
 "use client";
 
 /**
- * Keyboard shortcut sheet. The inbox opens it with `?`.
+ * Keyboard shortcut sheet (dialog, grouped, keycaps) and the bottom strip.
+ * Both read the same `ShortcutGroup` lists so they never drift.
  */
+import { X } from "lucide-react";
+
 import {
   Dialog,
   DialogContent,
@@ -10,6 +13,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { Button } from "@/components/ui/button";
 import type { ShortcutGroup } from "@/lib/reviews/keyboard";
 
 import { Keycap } from "./review-glyphs";
@@ -61,5 +65,39 @@ export function ShortcutSheet({
         </div>
       </DialogContent>
     </Dialog>
+  );
+}
+
+/** Pinned strip of the most used shortcuts; "View all" opens the sheet. */
+export function ShortcutStrip({
+  items,
+  onViewAll,
+  onDismiss,
+}: {
+  items: { keys: string[]; label: string }[];
+  onViewAll: () => void;
+  onDismiss: () => void;
+}) {
+  return (
+    <div
+      className="sticky bottom-0 z-10 mt-auto hidden border-t border-border bg-bg-canvas py-2 md:flex"
+      data-testid="review-shortcut-strip"
+    >
+      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+        <span className="font-mono tracking-wide uppercase">Shortcuts</span>
+        {items.map((item) => (
+          <span key={item.label} className="inline-flex items-center gap-1.5">
+            <ShortcutKeys keys={item.keys} />
+            {item.label}
+          </span>
+        ))}
+        <Button variant="link-muted" size="inline" onClick={onViewAll}>
+          View all
+        </Button>
+      </div>
+      <Button variant="ghost" size="icon-xs" onClick={onDismiss} aria-label="Hide shortcuts">
+        <X aria-hidden />
+      </Button>
+    </div>
   );
 }

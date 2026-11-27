@@ -8,7 +8,6 @@ import {
   FolderGit2,
   Gauge,
   GitPullRequestArrow,
-  Boxes,
   Inbox,
   ListChecks,
   ChevronsUpDown,
@@ -56,7 +55,6 @@ const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
       { href: "/chat", label: "Chat", icon: MessageSquare },
       { href: "/todos", label: "Todos", icon: ListChecks },
       { href: "/library", label: "Library", icon: BookOpen },
-      { href: "/projects", label: "Projects", icon: Boxes },
     ],
   },
   {
@@ -114,10 +112,10 @@ function NavLink({
       onClick={onNavigate}
       aria-current={active ? "page" : undefined}
       className={cn(
-        "relative flex min-h-8 items-center gap-2 rounded-md border border-foreground/70 px-2 py-1.5 text-body-sm transition-colors duration-150 ease-out",
+        "relative flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-body-sm transition-colors duration-150 ease-out",
         active
-          ? "bg-foreground text-background"
-          : "bg-background text-foreground hover:bg-sidebar-accent",
+          ? "feel-nav-active bg-sidebar-accent text-sidebar-accent-foreground"
+          : "text-sidebar-foreground/70 hover:bg-sidebar-accent/50 hover:text-sidebar-accent-foreground",
       )}
     >
       <Icon className="size-4 shrink-0" />
@@ -139,7 +137,6 @@ function AccountMenu({
   pathname: string;
   onNavigate?: () => void;
 }) {
-  const onSettings = isCurrent(pathname, "/settings");
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -147,26 +144,20 @@ function AccountMenu({
           type="button"
           data-testid="account-menu"
           aria-label={name ? `Account menu for ${name}` : "Account menu"}
-          aria-current={onSettings ? "page" : undefined}
-          className={cn(
-            "flex min-h-8 w-full items-center gap-2 rounded-md border border-foreground/70 px-2 py-1.5 text-left font-sans outline-none focus-visible:ring-1 focus-visible:ring-ring",
-            onSettings
-              ? "bg-foreground text-background"
-              : "bg-transparent text-sidebar-foreground hover:bg-sidebar-accent/50 data-open:bg-sidebar-accent data-popup-open:bg-sidebar-accent",
-          )}
+          className="flex w-full items-center gap-2 rounded-md border-0 bg-transparent px-2 py-1.5 text-left font-sans text-sidebar-foreground outline-none hover:bg-sidebar-accent/50 focus-visible:ring-1 focus-visible:ring-ring data-open:bg-sidebar-accent data-popup-open:bg-sidebar-accent"
         >
           <Avatar className="size-7">
             <AvatarFallback>{initials}</AvatarFallback>
           </Avatar>
           <span className="min-w-0 flex-1">
-            <span className={cn("block truncate text-body-sm", onSettings ? "text-background" : "text-foreground")}>
+            <span className="block truncate text-body-sm text-foreground">
               {name}
             </span>
-            <span className={cn("block truncate text-caption", onSettings ? "text-background/80" : "text-muted-foreground")}>
+            <span className="block truncate text-caption text-muted-foreground">
               {email}
             </span>
           </span>
-          <ChevronsUpDown className={cn("size-4 shrink-0", onSettings ? "text-background" : "text-foreground")} />
+          <ChevronsUpDown className="size-4 shrink-0 text-muted-foreground" />
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent side="top" align="start" sideOffset={6}>
@@ -210,24 +201,21 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
         .join("")
         .toUpperCase()
     : "?";
-  const onProjectIndex = pathname === "/projects";
 
   return (
     <>
-      <div className="flex h-14 items-center px-4">
+      <div className="flex h-14 items-center px-4.5">
         <NeuraWordmark />
       </div>
 
-      {onProjectIndex ? null : (
-        <div className="px-4">
-          <ProjectPicker />
-        </div>
-      )}
+      <div className="px-2 pb-1">
+        <ProjectPicker />
+      </div>
 
-      <nav className="min-h-0 space-y-5 overflow-y-auto px-4 py-3 md:flex-1 md:overflow-y-hidden">
+      <nav className="min-h-0 flex-1 space-y-4 overflow-y-auto px-2 py-3 md:overflow-y-hidden">
         {NAV_GROUPS.map((group) => (
-          <div key={group.label} className="space-y-2">
-            <p className="pb-1 text-xs font-medium uppercase tracking-wide text-foreground">
+          <div key={group.label} className="space-y-0.5">
+            <p className="px-2.5 pb-1 font-mono text-overline uppercase text-muted-foreground">
               {group.label}
             </p>
             {group.items.map((item) => (
@@ -242,7 +230,7 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
         ))}
       </nav>
 
-      <div className="shrink-0 border-t border-foreground/70 px-4 py-3 pb-safe-min">
+      <div className="shrink-0 border-t border-sidebar-border px-2 py-3 pb-safe-min">
         <AccountMenu
           initials={initials}
           name={user?.name}
@@ -260,16 +248,15 @@ function MobileTopBar() {
 
   return (
     <header
-      className="sticky top-0 z-40 flex h-14 shrink-0 items-center gap-2 border-b border-foreground/70 bg-sidebar px-4 pt-safe text-sidebar-foreground md:hidden"
+      className="sticky top-0 z-40 flex h-14 shrink-0 items-center gap-2 border-b border-sidebar-border bg-sidebar px-3 pt-safe text-sidebar-foreground md:hidden"
       data-mobile-topbar
     >
       <Sheet open={open} onOpenChange={setOpen}>
         <SheetTrigger asChild>
           <Button
             type="button"
-            variant="outline-strong"
+            variant="ghost"
             size="icon"
-            className="size-11"
             aria-label="Open navigation"
             data-testid="mobile-nav-trigger"
           >

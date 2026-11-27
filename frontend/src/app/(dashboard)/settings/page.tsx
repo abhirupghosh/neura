@@ -83,9 +83,9 @@ function GitHubConnectionPanel() {
   return (
     <>
       <GitHubAppToast key={githubKey} />
-      <div className="divide-y divide-foreground/70">
-        <div className="flex flex-col items-start gap-3 py-3 sm:flex-row sm:items-center sm:justify-between">
-          <div className="min-w-0 flex-1">
+      <div className="divide-y divide-border">
+        <div className="flex items-center justify-between gap-4 py-3">
+          <div className="min-w-0">
             <div className="text-sm font-medium text-foreground">GitHub App</div>
             <p className="text-sm text-muted-foreground">
               Install it so Neura can read repository contents.
@@ -112,32 +112,34 @@ export default function SettingsPage() {
         description="Accounts, integrations, and the tokens agents use to call Neura."
       />
 
-      <div className="divide-y divide-foreground/70 rounded-lg border border-foreground/70 bg-card px-3">
+      <div className="divide-y divide-border rounded-lg border bg-card px-3">
         <IdentityConnectPanel />
         <div className="py-3">
           <GitHubUserConnectionPanel />
         </div>
         <div className="py-3">
+          <div className="text-sm font-medium text-foreground">Slack channels</div>
           <SlackChannelsList />
         </div>
         <Suspense>
           <GitHubConnectionPanel />
         </Suspense>
-      </div>
-      <div className="flex flex-col items-start gap-3 rounded-lg border border-foreground/70 bg-card px-3 py-3 sm:flex-row sm:items-center">
-        <div className="min-w-0 flex-1">
-          <div className="text-sm font-medium text-foreground">Personal API tokens</div>
-          <p className="text-sm text-muted-foreground">
-            For the REST API and hosted MCP servers.
-          </p>
+        <div className="flex items-center justify-between gap-4 py-3">
+          <div className="min-w-0">
+            <div className="text-sm font-medium text-foreground">Personal API tokens</div>
+            <p className="text-sm text-muted-foreground">
+              For the REST API and hosted MCP servers.
+            </p>
+          </div>
+          <Button
+            variant="outline"
+            size="sm"
+            className="shrink-0"
+            render={<Link href="/settings/api-keys" />}
+          >
+            Manage API keys
+          </Button>
         </div>
-        <Button
-          variant="outline-strong"
-          className="shrink-0"
-          render={<Link href="/settings/api-keys" />}
-        >
-          Manage API keys
-        </Button>
       </div>
     </div>
   );

@@ -55,9 +55,9 @@ export function ArtifactPicker({
   const triggerButton = (
     <Button
       type="button"
-      variant="outline-strong"
+      variant="ghost"
       size="icon"
-      className="size-11 shrink-0"
+      className="size-11 shrink-0 md:size-8"
       aria-label="Attach artifact"
       disabled={disabled}
     >

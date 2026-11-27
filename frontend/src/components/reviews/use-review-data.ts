@@ -80,22 +80,15 @@ export function useInboxQuery() {
   };
 }
 
-/** How often the inbox refetches. An empty payload has no `items` array. */
-export function inboxRefreshInterval(
-  latest: { items?: { job_active?: boolean; run_status?: string | null }[] } | undefined,
-): number {
-  const live = latest?.items?.some(
-    (item) => item.job_active || item.run_status === "queued" || item.run_status === "running",
-  );
-  return live ? LIVE_REFRESH_MS : INBOX_REFRESH_MS;
-}
-
 export function useReviewInbox(params: ReviewInboxParams | null) {
   const skip = params == null || paramsMatchNothing(params);
   const key = skip ? null : (["review-inbox", JSON.stringify(params)] as const);
   const res = useSWR<ReviewInboxResponse>(key, () => fetchReviewInbox(params ?? {}), {
     keepPreviousData: true,
-    refreshInterval: inboxRefreshInterval,
+    refreshInterval: (latest) =>
+      latest?.items.some((i) => i.job_active || i.run_status === "queued" || i.run_status === "running")
+        ? LIVE_REFRESH_MS
+        : INBOX_REFRESH_MS,
   });
   // A filter that can match nothing (e.g. confidence>5) shows an empty list,
   // not the previous rows `keepPreviousData` would hold.

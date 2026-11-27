@@ -87,19 +87,6 @@ describe("Sidebar", () => {
     const chat = rail?.querySelector("a[href='/chat']");
     expect(chat?.textContent).toBe("Chat");
     expect(chat?.getAttribute("aria-current")).toBe("page");
-    expect(chat?.className).toContain("bg-foreground");
-    expect(chat?.className).toContain("text-background");
-    expect(chat?.className).toContain("min-h-8");
-    expect(chat?.className).toContain("border-foreground/70");
-    const library = rail?.querySelector("a[href='/library']");
-    expect(library?.className).toContain("min-h-8");
-    expect(library?.className).toContain("border-foreground/70");
-    expect(chat?.className).not.toContain("feel-nav-active");
-
-    const menu = host.querySelector("[data-testid='mobile-nav-trigger']");
-    const menuTokens = menu?.className.split(/\s+/) ?? [];
-    expect(menuTokens).toContain("size-11");
-    expect(menuTokens).toContain("border-foreground/70");
     expect(rail?.querySelector("a[href='/reviews']")?.textContent).toBe("Reviews");
     expect(rail?.textContent).toContain("Ada Lovelace");
     expect(rail?.querySelector("a[href='/settings']")).toBeNull();
@@ -111,10 +98,7 @@ describe("Sidebar", () => {
     );
     expect(mark?.className).toContain("font-heading");
     expect(mark?.className).not.toContain("font-bold");
-    expect(rail?.querySelector(".bg-foreground")).toBe(chat);
-    const account = rail?.querySelector("[data-testid='account-menu']");
-    expect(account?.className).toContain("min-h-8");
-    expect(account?.className).toContain("border-foreground/70");
+    expect(rail?.querySelector(".bg-foreground")).toBeNull();
 
     const nav = rail?.querySelector("nav");
     expect(nav?.className).toContain("md:overflow-y-hidden");

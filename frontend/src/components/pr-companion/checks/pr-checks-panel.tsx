@@ -83,7 +83,6 @@ export function PrChecksPanel({ owner, repo, prNumber }: PrChecksPanelProps) {
   const overall = useMemo(() => computeOverallStatus(runs), [runs]);
   const groups = useMemo(() => groupChecksByApp(runs), [runs]);
   const headerCount = buildHeaderCount(runs, overall);
-  const settledEmpty = !error && !isLoading && runs.length === 0;
 
   const checksTabUrl = `https://github.com/${owner}/${repo}/pull/${prNumber}/checks`;
 
@@ -95,7 +94,7 @@ export function PrChecksPanel({ owner, repo, prNumber }: PrChecksPanelProps) {
       className={SECTION_SHELL_CLASS}
     >
       <header className="flex flex-wrap items-center gap-3">
-        <div className="flex shrink-0 items-center gap-2">
+        <div className="flex items-center gap-2">
           <ListChecks className="size-4 text-muted-foreground" aria-hidden />
           <h2
             id="pr-checks-heading"
@@ -104,30 +103,18 @@ export function PrChecksPanel({ owner, repo, prNumber }: PrChecksPanelProps) {
             CI checks
           </h2>
         </div>
-        {settledEmpty ? (
-          <span
-            className="min-w-0 flex-1 truncate text-xs text-muted-foreground"
-            title="No checks yet for this commit."
-          >
-            No checks yet.
-          </span>
-        ) : (
-          <>
-            <PrChecksSummaryPill status={overall} />
-            <span className="text-xs text-muted-foreground">{headerCount}</span>
-          </>
-        )}
+        <PrChecksSummaryPill status={overall} />
+        <span className="text-xs text-muted-foreground">{headerCount}</span>
         <a
           href={checksTabUrl}
           target="_blank"
           rel="noopener noreferrer"
-          className="ml-auto inline-flex shrink-0 items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
+          className="ml-auto inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
         >
           View on GitHub <ExternalLink size={12} />
         </a>
       </header>
 
-      {settledEmpty ? null : (
       <div className="mt-3">
         {error ? (
           <p className="text-sm text-destructive" role="alert">
@@ -135,6 +122,10 @@ export function PrChecksPanel({ owner, repo, prNumber }: PrChecksPanelProps) {
           </p>
         ) : isLoading && runs.length === 0 ? (
           <p className="text-sm text-muted-foreground">Loading checks</p>
+        ) : groups.length === 0 ? (
+          <p className="text-sm text-muted-foreground">
+            No checks yet for this commit.
+          </p>
         ) : (
           <ul className="grid gap-2">
             {groups.map((group) => (
@@ -145,7 +136,6 @@ export function PrChecksPanel({ owner, repo, prNumber }: PrChecksPanelProps) {
           </ul>
         )}
       </div>
-      )}
     </section>
   );
 }

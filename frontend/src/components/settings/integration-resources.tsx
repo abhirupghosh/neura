@@ -18,7 +18,7 @@ export function SlackChannelsList() {
   }
   if (!channels?.length) {
     return (
-      <p className="text-sm text-muted-foreground">No Slack channels connected.</p>
+      <p className="text-sm text-muted-foreground">No channels found</p>
     );
   }
 

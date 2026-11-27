@@ -44,8 +44,6 @@ export interface StatusBadgeProps
   tone?: StatusTone;
   /** Show a leading dot. */
   dot?: boolean;
-  /** Keep the tone fill, and draw an edge that clears 3:1. */
-  contrast?: boolean;
   /** Custom label/content; defaults to a title-cased `status`. */
   children?: React.ReactNode;
 }
@@ -54,7 +52,6 @@ export function StatusBadge({
   status,
   tone,
   dot = false,
-  contrast = false,
   className,
   children,
   ...props
@@ -65,11 +62,7 @@ export function StatusBadge({
   return (
     <span
       data-slot="status-badge"
-      className={cn(
-        statusBadgeVariants({ tone: resolvedTone }),
-        contrast && "min-h-6 border-foreground/70",
-        className,
-      )}
+      className={cn(statusBadgeVariants({ tone: resolvedTone }), className)}
       {...props}
     >
       {dot && (

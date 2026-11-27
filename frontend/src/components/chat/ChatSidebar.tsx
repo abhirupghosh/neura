@@ -26,14 +26,14 @@ export function ChatSidebar({
         // for the global Neura rail; adding a 288px ChatSidebar leaves the
         // chat column ~270px wide, which crushes the composer pickers.
         // Keep the inline ChatSidebar for >=lg; tablet/phone use the Sheet.
-        "hidden h-full min-h-0 w-72 shrink-0 border-r border-foreground/70 bg-muted lg:block",
+        "hidden h-full min-h-0 w-72 shrink-0 border-r bg-muted lg:block",
         className
       )}
     >
       <div className="flex h-full min-h-0 flex-col">
-        <div className="flex h-14 shrink-0 items-center justify-between border-b border-foreground/70 px-3">
+        <div className="flex h-14 shrink-0 items-center justify-between border-b px-3">
           <div className="text-sm font-medium text-foreground">Chats</div>
-          <Button type="button" variant="outline-strong" size="icon-sm" aria-label="New chat" onClick={onNew}>
+          <Button type="button" variant="ghost" size="icon" className="size-10" onClick={onNew}>
             <MessageSquarePlus className="size-4" />
           </Button>
         </div>

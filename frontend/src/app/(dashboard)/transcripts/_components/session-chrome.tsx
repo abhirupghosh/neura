@@ -400,7 +400,7 @@ export function SessionNetworkChrome({
                   className={cn(
                     "rounded-full border px-2 py-0.5 text-2xs transition-colors",
                     active
-                      ? "border-primary-strong bg-primary-strong text-primary-foreground"
+                      ? "border-primary bg-primary text-primary-foreground"
                       : "border-border bg-muted/40 hover:bg-muted",
                   )}
                 >

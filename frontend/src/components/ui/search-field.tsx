@@ -9,14 +9,12 @@ import { Input } from "@/components/ui/input"
 export interface SearchFieldProps
   extends Omit<
     React.ComponentProps<typeof Input>,
-    "value" | "onChange" | "className" | "variant"
+    "value" | "onChange" | "className"
   > {
   value: string
   onValueChange: (value: string) => void
   /** Applied to the outer bordered box (size it here, e.g. `w-56`, `flex-1`). */
   className?: string
-  /** `contrast` darkens the outline so the field separates from a gray page. */
-  variant?: "default" | "contrast"
 }
 
 /**
@@ -32,7 +30,6 @@ export const SearchField = React.forwardRef<HTMLInputElement, SearchFieldProps>(
       onValueChange,
       className,
       placeholder = "Search…",
-      variant = "default",
       ...props
     },
     ref,
@@ -42,7 +39,6 @@ export const SearchField = React.forwardRef<HTMLInputElement, SearchFieldProps>(
         data-slot="search-field"
         className={cn(
           "flex h-8 items-center gap-2 rounded-md border border-border-default bg-bg-surface px-2.5 text-body-sm text-text-secondary focus-within:border-border-focus",
-          variant === "contrast" && "border-foreground/70",
           className,
         )}
       >

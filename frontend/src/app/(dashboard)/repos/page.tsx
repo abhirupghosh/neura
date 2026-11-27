@@ -190,7 +190,7 @@ function ReposPageInner() {
   ]);
 
   return (
-    <div className="mx-auto w-full max-w-[1280px] space-y-6">
+    <div className="mx-auto w-full max-w-6xl space-y-6">
       <PageHeader
         title="Repositories"
         description="Pull requests across linked repos. Open a repository for its transcripts and graph."
@@ -232,7 +232,7 @@ function ReposPageInner() {
           <div
             role="tablist"
             aria-label="PR state"
-            className="inline-flex w-full overflow-hidden rounded-md border border-foreground/70 bg-background p-0.5 sm:w-auto"
+            className="inline-flex w-full overflow-hidden rounded-md border bg-background p-0.5 sm:w-auto"
           >
             {STATE_TABS.map((tab) => {
               const active = stateFilter === tab.value;
@@ -250,8 +250,8 @@ function ReposPageInner() {
                   className={cn(
                     "feel-press flex-1 rounded px-2 py-1.5 text-center text-sm font-medium whitespace-nowrap transition-colors duration-150 ease-out sm:flex-none sm:px-3",
                     active
-                      ? "bg-foreground text-background"
-                      : "text-foreground/80 hover:bg-accent hover:text-foreground"
+                      ? "bg-primary text-primary-foreground"
+                      : "text-muted-foreground hover:bg-accent hover:text-foreground"
                   )}
                 >
                   {tab.label}
@@ -260,7 +260,6 @@ function ReposPageInner() {
             })}
           </div>
 
-          {authorFilter || (!isLoading && prs.length > 0) ? (
           <div
             className="flex flex-1 items-center gap-2"
           >
@@ -276,14 +275,14 @@ function ReposPageInner() {
                   updateQuery({ author: event.currentTarget.value || null });
                 }
               }}
-              className="h-10 min-w-0 flex-1 rounded-md border border-foreground/70 bg-background px-3 text-sm placeholder:text-foreground/70"
+              className="h-10 min-w-0 flex-1 rounded-md border bg-background px-3 text-sm"
             />
             <button
               type="button"
               onClick={() =>
                 updateQuery({ author: authorInputRef.current?.value || null })
               }
-              className="inline-flex h-10 shrink-0 items-center rounded-md border border-foreground/70 px-3 text-sm font-medium text-foreground hover:bg-accent"
+              className="shrink-0 rounded-md border px-3 py-2 text-sm font-medium text-foreground hover:bg-accent"
             >
               Apply
             </button>
@@ -300,7 +299,6 @@ function ReposPageInner() {
               </button>
             )}
           </div>
-          ) : null}
         </div>
       </div>
 

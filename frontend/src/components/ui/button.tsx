@@ -15,14 +15,8 @@ const buttonVariants = cva(
           "bg-button-cta-bg text-button-cta-fg hover:bg-button-cta-bg-hover active:bg-button-cta-bg-active",
         cta:
           "bg-button-cta-bg text-button-cta-fg hover:bg-button-cta-bg-hover active:bg-button-cta-bg-active",
-        // Icon mark on the light coral fails 3:1 once the shared disabled fade runs.
-        // The darker coral keeps a white glyph readable while the field is empty.
-        send:
-          "bg-primary-strong text-primary-foreground hover:bg-primary-strong/90 active:bg-primary-strong disabled:opacity-100",
         outline:
           "border-border-default bg-bg-surface text-text-primary hover:bg-button-ghost-bg-hover aria-expanded:bg-button-ghost-bg-hover",
-        "outline-strong":
-          "border-foreground/70 bg-bg-surface text-text-primary hover:bg-button-ghost-bg-hover aria-expanded:bg-button-ghost-bg-hover disabled:opacity-100",
         secondary:
           "bg-button-secondary-bg text-text-primary hover:bg-button-secondary-bg-hover active:bg-button-secondary-bg-active aria-expanded:bg-button-secondary-bg",
         ghost:
