@@ -96,6 +96,8 @@ describe("IntelligencePicker model catalog", () => {
 
     const trigger = container.querySelector("button[aria-label='Model and reasoning']");
     expect(trigger?.textContent).toContain("Sol");
+    expect(trigger?.className).toContain("border-foreground/70");
+    expect(trigger?.className).toContain("h-11");
   });
 
   it("lists every catalog model and reports the gateway id that was picked", async () => {

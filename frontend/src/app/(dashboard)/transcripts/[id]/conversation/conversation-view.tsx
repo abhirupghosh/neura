@@ -610,7 +610,7 @@ export function ConversationView({
     */
     <DisclosureProvider>
       <div
-        className="flex h-[calc(100dvh-5.5rem)] min-h-0 flex-col gap-3"
+        className="flex h-[calc(100dvh-5.5rem)] min-h-0 w-full min-w-0 max-w-full flex-col gap-2 md:gap-3"
         data-testid="transcripts-conversation"
       >
       {header}
@@ -658,12 +658,12 @@ export function ConversationView({
         </div>
       ) : null}
 
-      <div className="flex shrink-0 flex-wrap items-center gap-2">
+      <div className="mx-auto flex w-full max-w-[72ch] min-w-0 shrink-0 flex-col items-start gap-2 md:flex-row md:items-center">
         <div
           role="group"
           aria-label="Show in this session"
           data-testid="transcripts-reading-lens"
-          className="inline-flex h-11 flex-wrap items-center rounded-md border p-0.5 md:h-8"
+          className="flex w-fit flex-nowrap items-center gap-0.5 rounded-md border border-foreground/70 px-0.5 md:p-0.5"
         >
           {READING_LENSES.map((option) => {
             const active = lens === option.id;
@@ -676,41 +676,35 @@ export function ConversationView({
                 data-testid={`transcripts-reading-lens-${option.id}`}
                 onClick={() => setLens(option.id)}
                 className={cn(
-                  "h-10 rounded px-2.5 text-sm font-medium whitespace-nowrap tabular-nums transition-ink-bg duration-150 ease-out md:h-full",
+                  "inline-flex h-11 min-h-11 shrink-0 items-center justify-center rounded px-1.5 text-xs font-medium whitespace-nowrap tabular-nums transition-ink-bg duration-150 ease-out md:h-8 md:min-h-8 md:px-2.5 md:text-sm",
                   active
-                    ? "bg-primary text-primary-foreground"
-                    : "text-muted-foreground hover:bg-accent hover:text-foreground",
+                    ? "bg-accent text-sidebar-accent-foreground"
+                    : "text-foreground/80 hover:bg-accent hover:text-foreground",
                 )}
               >
                 {option.label}
-                {count != null ? <span className="ml-1 text-xs">{count}</span> : null}
+                {count != null ? <span className="ml-1 tabular-nums">{count}</span> : null}
               </button>
             );
           })}
         </div>
-        <Button
+        <button
           type="button"
-          variant={showPlumbing ? "secondary" : "outline"}
-          size="sm"
-          className="h-11 md:h-8"
+          aria-pressed={showPlumbing}
           onClick={() => setShowPlumbing((value) => !value)}
           data-testid="transcripts-show-plumbing"
+          className={cn(
+            "inline-flex h-11 min-h-11 shrink-0 items-center justify-center rounded-md border border-foreground/70 bg-card px-2.5 text-xs font-medium whitespace-nowrap text-foreground tabular-nums md:h-8 md:min-h-8 md:text-sm",
+            showPlumbing && "bg-accent text-sidebar-accent-foreground",
+          )}
         >
-          {/*
-            The count stays in BOTH states. Dropped on the way in, the label
-            stopped saying how much the toggle is about — a reader who has
-            shown the plumbing can no longer tell whether they are looking at
-            seven hidden rows or seventy.
-          */}
-          <span className="text-xs">
-            {`${showPlumbing ? "Hide" : "Show"} plumbing${
-              model.counts.plumbing ? ` (${model.counts.plumbing})` : ""
-            }`}
-          </span>
-        </Button>
+          {`${showPlumbing ? "Hide" : "Show"} plumbing${
+            model.counts.plumbing ? ` (${model.counts.plumbing})` : ""
+          }`}
+        </button>
       </div>
 
-      <div className="flex min-h-0 flex-1 flex-col">
+      <div className="mx-auto flex min-h-0 w-full max-w-[72ch] flex-1 flex-col">
         {/*
           Server-side, over the UNTRUNCATED payloads. The bar steps through
           hits; it does not replace the transcript with a result list.
@@ -727,7 +721,7 @@ export function ConversationView({
             scrollToSeq(seq);
           }}
           inputRef={searchRef}
-          className="relative z-30 mb-1 w-full max-w-full shrink-0 shadow-none"
+          className="relative z-30 mb-2 w-full max-w-[72ch] shrink-0 shadow-none"
         />
 
         {error ? (
@@ -782,8 +776,8 @@ export function ConversationView({
               onVisibleSeq={onVisibleSeq}
               className={
                 (lens === "all" || lens === "human") && humanTurns.length >= 2
-                  ? "pt-14 pl-8"
-                  : "pt-14"
+                  ? "pl-8"
+                  : undefined
               }
               data-testid="transcripts-conversation-list"
             />

@@ -167,7 +167,11 @@ export function InsightPanel({
   if (error) {
     body = <DataLoadError what="this insight" onRetry={() => void mutate()} detail={statusOf(error)} />;
   } else if (loading || !data) {
-    body = <Skeleton data-testid="panel-skeleton" className={cn("w-full", compact ? "h-28" : "h-56")} />;
+    body = compact ? (
+      <p className="text-body-sm text-foreground/80">Checking this window.</p>
+    ) : (
+      <Skeleton data-testid="panel-skeleton" className="h-56 w-full" />
+    );
   } else if (!data.enough_data || data.n < MIN_N) {
     body = <NotEnoughData n={data.n} noun={meta.unitNoun} />;
   } else {
@@ -196,12 +200,12 @@ export function InsightPanel({
       aria-label={question}
       data-testid={`insight-${panel}`}
       data-lens={lens}
-      className={cn("flex min-w-0 flex-col gap-3 rounded-2xl border bg-card p-4", className)}
+      className={cn("flex min-w-0 flex-col gap-3 rounded-2xl border border-foreground/70 bg-card p-4", className)}
     >
       <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
         <div className="flex min-w-0 flex-col gap-1">
           {compact ? (
-            <p className="text-2xs font-medium uppercase tracking-wide text-muted-foreground">{meta.name}</p>
+            <p className="text-xs font-medium uppercase tracking-wide text-foreground">{meta.name}</p>
           ) : null}
           <h2 className={cn("font-semibold [text-wrap:balance]", compact ? "text-sm" : "text-base")}>{question}</h2>
           {data && !error ? <SampleBadges data={data} noun={meta.unitNoun} /> : null}
@@ -214,10 +218,10 @@ export function InsightPanel({
       {compact ? (
         <Link
           href={hrefQuery ? `${link}?${hrefQuery}` : link}
-          className="inline-flex items-center gap-1 self-start text-xs text-interactive underline-offset-2 hover:underline"
+          className="inline-flex h-11 items-center gap-1 self-start rounded-md border border-foreground/70 bg-background px-3 text-sm font-medium text-foreground md:h-8"
         >
           See details in {meta.homeTab}
-          <ArrowRight aria-hidden className="size-3" />
+          <ArrowRight aria-hidden className="size-4" />
         </Link>
       ) : (
         <InsightDrawer

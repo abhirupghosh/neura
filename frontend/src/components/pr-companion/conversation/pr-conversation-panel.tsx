@@ -228,7 +228,8 @@ export function PrConversationPanel({ owner, repo, prNumber }: PrConversationPan
         present (no toggle); the Conversation panel is already a "discuss
         this PR" surface so an idle textarea reinforces the affordance.
       */}
-      <div className="mt-4 border-t pt-3">
+      <div className="mt-3 border-t pt-3">
+        <p className="mb-1.5 text-sm font-medium text-foreground">Comment</p>
         <PRCommentComposer
           placeholder="Leave a PR-level comment…"
           submitLabel="Comment"

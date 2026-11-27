@@ -85,7 +85,7 @@ export const TextBlockView = memo(function TextBlockView({
 }) {
   return (
     <div
-      className="group relative max-w-[72ch] text-sm leading-6 text-foreground"
+      className="group relative max-w-[72ch] border-l-2 border-foreground/40 pl-3 text-sm leading-tight text-foreground md:leading-6"
       data-testid="conversation-text-block"
     >
       {/*

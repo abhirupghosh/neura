@@ -233,15 +233,10 @@ describe("SessionFacets — Not linked disclosure", () => {
 
 describe("SessionFacets — selection vs hover", () => {
   /**
-   * A row's hover fill must never *be* the selected fill. `hover:bg-accent` on
-   * the unselected branch was byte-identical to the selected branch's
-   * `bg-accent`, so the row under the pointer painted exactly like the active
-   * filter and `font-medium` at 14px was the only cue left telling them apart
-   * — while the selected row, carrying no hover style at all, went inert.
+   * A row's hover fill must never be the selected fill. Selection is the
+   * accent wash. Unselected hover stays at accent/60.
    *
-   * jsdom resolves no Tailwind, so this reads class tokens; what it pins is
-   * the *ordering* of three distinct fills, which is a property of the
-   * strings themselves rather than of the rendered pixels.
+   * jsdom resolves no Tailwind, so this reads class tokens.
    */
   function fills(row: HTMLElement | null): {
     resting: string | undefined;
@@ -249,18 +244,17 @@ describe("SessionFacets — selection vs hover", () => {
   } {
     const classes = [...(row?.classList ?? [])];
     return {
-      resting: classes.find((c) => c.startsWith("bg-accent")),
-      hover: classes.find((c) => c.startsWith("hover:bg-accent")),
+      resting: classes.find((c) => c === "bg-primary-strong" || c === "bg-accent"),
+      hover: classes.find((c) => c.startsWith("hover:bg-")),
     };
   }
 
-  it("keeps the unselected hover a notch below the selected fill", async () => {
+  it("keeps the unselected hover off the selected coral", async () => {
     await mountRail([makeRepo()]);
     const { resting, hover } = fills(repoRow("neura"));
     expect(resting).toBeUndefined();
-    expect(hover).toBeDefined();
-    // Not the full-strength fill that selection owns.
-    expect(hover).not.toBe("hover:bg-accent");
+    expect(hover).toBe("hover:bg-accent/60");
+    expect(hover).not.toContain("primary-strong");
   });
 
   it("still responds to the pointer on the selected row", async () => {
@@ -272,9 +266,8 @@ describe("SessionFacets — selection vs hover", () => {
     expect(row?.getAttribute("aria-pressed")).toBe("true");
     const { resting, hover } = fills(row);
     expect(resting).toBe("bg-accent");
-    // A selected row with no hover step gives the pointer no feedback at all.
-    expect(hover).toBeDefined();
-    expect(hover).not.toBe("hover:bg-accent");
+    expect(hover).toBe("hover:bg-accent");
+    expect(hover).not.toBe(resting);
   });
 });
 
@@ -288,6 +281,9 @@ describe("SessionFacets — Person", () => {
     expect(person?.tagName).toBe("SPAN");
     expect(person?.textContent).toContain("You");
     expect(person?.getAttribute("aria-disabled")).toBe("true");
+    expect(person?.className).toContain("bg-accent");
+    expect(person?.className).toContain("text-sidebar-accent-foreground");
+    expect(person?.className).toContain("h-8");
     expect(person?.getAttribute("title")).toBe(
       "Switch to Team to see and filter by teammates.",
     );
@@ -319,6 +315,42 @@ describe("SessionFacets — Person", () => {
       members[1].dispatchEvent(new MouseEvent("click", { bubbles: true }));
     });
     expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ userId: "u2" }));
+  });
+
+  it("sizes All repos and Everyone to the label, like Tool and Date", async () => {
+    await mount(
+      <SessionFacets
+        repos={[makeRepo()]}
+        value={defaultSessionFacets()}
+        onChange={() => {}}
+        scope="team"
+        team={[{ user_id: "u1", name: "Abhirup" }]}
+      />,
+    );
+
+    for (const id of ["session-facet-repo-all", "session-facet-person-all"]) {
+      const choice = container.querySelector(`[data-testid='${id}']`);
+      expect(choice?.getAttribute("aria-pressed")).toBe("true");
+      expect(choice?.className).toContain("bg-accent");
+      expect(choice?.className).toContain("text-sidebar-accent-foreground");
+      expect(choice?.className).not.toContain("bg-primary-strong");
+      expect(choice?.className).not.toContain("w-full");
+      expect(choice?.parentElement?.className).toContain("w-fit");
+      expect(choice?.parentElement?.className).toContain("h-8");
+      expect(choice?.parentElement?.className).toContain("border-foreground/70");
+    }
+
+    const signal = container.querySelector("[data-testid='session-facet-has-errors']");
+    const mark = signal?.parentElement?.querySelector("span[aria-hidden]");
+    expect(mark?.className).toContain("border-foreground/70");
+    expect(mark?.className).not.toContain("border-muted-foreground");
+
+    const tool = container.querySelector("[data-testid='session-facet-tool-all']");
+    expect(tool?.className).toContain("bg-accent");
+    expect(tool?.parentElement?.className).toContain("border-foreground/70");
+
+    const filters = container.querySelector("[data-testid='session-facets-mobile-toggle']");
+    expect(filters?.className).toContain("h-11");
   });
 });
 

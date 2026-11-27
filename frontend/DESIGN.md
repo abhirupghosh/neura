@@ -102,6 +102,18 @@ body-large role.
 ## 4. Spacing, radius, elevation, motion
 
 - **Spacing:** Tailwind's 4px scale. Layout shells use `4 / 6 / 8` (16/24/32px).
+  The sidebar's bordered rows and the wordmark sit 16px from the rail. Section
+  labels share that edge. The nav icon sits 8px inside the row, and the label
+  starts one icon plus an 8px gap after the icon.
+  The sidebar mark is wider than the nav icon, so the word Neura starts after
+  the mark, not on the nav label line. The account avatar is wider than that
+  icon, so the name and email start after the avatar. On the sign-in form the
+  mark is larger again, and the word sits after it, inside the form's 32px
+  padding. A facet rail beside a list is its own column. A trailing page
+  action, such as Open as table, sits on the row's end, not on the title's
+  lead line. A description under the title wraps with the words. Its last
+  line does not stretch to the row's end. Diff and code ink keep their own
+  indent. They are not the container's text line.
 - **Radius:** `--radius` is `0.75rem`. Steps `sm` through `4xl` are the `@theme` calc chain.
 - **Elevation:** flat (border), raised (`shadow-sm` + border), overlay (`shadow-md` for popovers and sheets).
 - **Motion:** `feel-lift`, `feel-press`, `feel-fade-in-up`, `feel-nav-active`,

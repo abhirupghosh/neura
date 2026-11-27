@@ -129,7 +129,7 @@ export function SessionsList({
               className={cn(
                 "rounded-full border px-3 py-1 text-xs font-medium transition-colors",
                 toolFilter === f.value
-                  ? "border-primary bg-primary text-primary-foreground"
+                  ? "border-primary-strong bg-primary-strong text-primary-foreground"
                   : "border-border text-muted-foreground hover:bg-accent hover:text-accent-foreground",
               )}
               data-testid={`transcripts-filter-${f.value || "all"}`}
@@ -229,7 +229,7 @@ function SessionsListBody({
   }
 
   return (
-    <div>
+    <div className={sessions.length === 0 ? "flex flex-1 flex-col" : undefined}>
       {error ? (
         <ErrorState message={error.message} onRetry={() => void retrySessions()} />
       ) : isLoading && sessions.length === 0 ? (
@@ -250,7 +250,7 @@ function SessionsListBody({
             >
               {group.label && (
                 <div
-                  className="mb-2 flex items-baseline gap-2 border-b border-border pb-2 text-2xs font-medium uppercase tracking-wide text-muted-foreground"
+                  className="mb-5 flex items-baseline gap-2 border-b border-border pb-2 text-2xs font-medium uppercase tracking-wide text-muted-foreground"
                   data-testid="sessions-date-heading"
                 >
                   {group.label}
@@ -263,7 +263,7 @@ function SessionsListBody({
                   </span>
                 </div>
               )}
-              <div className="space-y-1.5">
+              <div className="space-y-4">
                 {group.sessions.map((s) => (
                   <SessionRow
                     key={s.id}

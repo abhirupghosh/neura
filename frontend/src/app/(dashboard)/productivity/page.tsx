@@ -53,8 +53,8 @@ function Overview({ ctx }: { ctx: ProductivityContext }) {
 
       {single ? null : (
         <Panel
-          title="Comparison"
-          description="Metrics as rows, people as columns. Hover the (i) for each definition."
+          kicker="Comparison"
+          title="Metrics as rows, people as columns."
           loading={!ready || (isLoading && !data)}
           error={error ?? null}
           what="the productivity summary"

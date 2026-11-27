@@ -52,20 +52,27 @@ export function formatDuration(durationSec: number | null | undefined): string |
   return rest === 0 ? `${hours}h` : `${hours}h ${rest}m`;
 }
 
-function OutcomePill({ outcome }: { outcome: TelemetrySessionOutcome }) {
+function OutcomePill({
+  outcome,
+  className,
+}: {
+  outcome: TelemetrySessionOutcome;
+  className?: string;
+}) {
   const variant =
     outcome === "active"
-      ? "surface-success"
-      : outcome === "interrupted"
-        ? "surface-info"
-        : outcome === "stuck"
-          ? "surface-warning"
-          : "outline";
+      ? "status-live"
+      : outcome === "stuck"
+        ? "surface-warning"
+        : "outline-strong";
   return (
-    <Badge variant={variant} data-testid="session-row-outcome">
-      <span className={variant === "outline" ? "text-3xs text-muted-foreground" : "text-3xs"}>
-        {OUTCOME_LABEL[outcome]}
-      </span>
+    <Badge
+      variant={variant}
+      size="status"
+      className={className}
+      data-testid="session-row-outcome"
+    >
+      {OUTCOME_LABEL[outcome]}
     </Badge>
   );
 }
@@ -75,7 +82,7 @@ function IssueChip({ issue }: { issue: string }) {
   if (!match) {
     // Unparseable refs still carry information; show them, just not as a link.
     return (
-      <span className="font-mono text-3xs text-muted-foreground" data-testid="session-row-issue">
+      <span className="font-mono text-xs text-foreground/80" data-testid="session-row-issue">
         {issue}
       </span>
     );
@@ -89,7 +96,7 @@ function IssueChip({ issue }: { issue: string }) {
       target="_blank"
       rel="noopener noreferrer"
       title={issue}
-      className="relative z-10 font-mono text-3xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+      className="relative z-10 font-mono text-xs text-foreground/80 underline-offset-2 hover:text-foreground hover:underline"
       data-testid="session-row-issue"
     >
       #{number}
@@ -202,7 +209,7 @@ export function SessionRow({
   // Inherited from the parent → already on screen one line up. Compared on
   // the rendered *label*, not the raw fields: a child recorded by cwd and a
   // parent recorded by `repo_full_name` can still print the same string.
-  const showTool = !parent || session.tool !== parent.tool;
+  const showTool = Boolean(session.tool);
   const showRepo = !parent || repoLabel !== sessionRepoLabel(parent);
 
   // Everything the row is allowed to clip, in one reachable place. The repo
@@ -275,8 +282,11 @@ export function SessionRow({
         // `py-1.5`/`mt-1` the same family was 288px and blew it. 46px still
         // clears the 44px minimum pointer target, which is the floor here.
         depth > 0
-          ? "relative ml-6 rounded-none border-0 border-l-2 border-l-border bg-transparent py-1 pl-3 transition-colors hover:bg-accent/40"
-          : "relative rounded-lg border bg-card p-3 transition-colors hover:bg-accent/50",
+          ? "relative ml-6 rounded-none border-0 border-l-2 border-l-foreground/70 bg-transparent py-1 pl-3 transition-colors hover:bg-accent/40"
+          : cn(
+              "relative rounded-lg border border-foreground/70 bg-card p-3 transition-colors hover:bg-accent/50",
+              expanded && "rounded-b-none border-b-0",
+            ),
       )}
       data-testid="transcripts-session-row"
       data-depth={depth}
@@ -286,11 +296,23 @@ export function SessionRow({
           because the title was the only flexible element here, so at 768 it
           was the only thing that gave up width. */}
       <div
-        className="flex min-w-0 items-start gap-2 max-md:flex-wrap md:items-center"
+        className={cn(
+          "min-w-0 items-start gap-x-2",
+          // A child title wraps inside its own column. A flex row let a long
+          // role push the title into the outcome badge, and the wrapped lines
+          // started at different left edges.
+          depth > 0 && showKind
+            ? "grid grid-cols-[1.25rem_auto_minmax(0,1fr)] md:grid-cols-[1.25rem_auto_minmax(0,1fr)_auto]"
+            : "flex gap-2 max-md:flex-wrap md:items-center",
+        )}
         data-testid="session-row-primary"
       >
-        {showTool && (
-          <ToolBadge tool={session.tool} />
+        {depth > 0 && showKind ? (
+          <span className="flex h-5 w-5 items-center justify-center">
+            {showTool ? <ToolBadge tool={session.tool} /> : null}
+          </span>
+        ) : (
+          showTool && <ToolBadge tool={session.tool} />
         )}
         {showKind && (
           // Text, not a badge: two pills before the title was one pill too
@@ -298,7 +320,11 @@ export function SessionRow({
           // the indent already says. The nick is what actually tells two
           // sibling subagents apart, so it wins the slot when present.
           <span
-            className="shrink-0 font-mono text-3xs text-muted-foreground"
+            className={cn(
+              "font-mono text-xs whitespace-nowrap text-foreground/80",
+              depth > 0 ? "min-w-0 max-md:max-w-[7.5rem] max-md:truncate" : "shrink-0",
+            )}
+            title={session.nick ?? kindLabel(session.kind)}
             data-testid="session-row-kind"
           >
             {session.nick ?? kindLabel(session.kind)}
@@ -315,8 +341,11 @@ export function SessionRow({
         <Link
           href={sessionHref(session)}
           className={cn(
-            "min-w-0 flex-1 text-sm font-medium text-foreground line-clamp-2 after:absolute after:inset-0 md:line-clamp-none md:truncate",
-            showKind && "max-md:basis-full",
+            "min-w-0 flex-1 text-sm font-medium text-foreground after:absolute after:inset-0",
+            // Phone: a flow root so the floated pill is contained and the
+            // lines under it use the full title width. Desktop clamps instead.
+            "max-md:flow-root",
+            depth > 0 ? "md:line-clamp-2" : "md:line-clamp-3",
           )}
           // Carries the untruncated title, the repo label line 2 may have
           // clipped, and the short session id — so all three stay recoverable
@@ -326,13 +355,27 @@ export function SessionRow({
           title={titleTooltip}
           data-testid="transcripts-session-link"
         >
+          {session.outcome ? (
+            // First line shares the row with the pill. Later lines run under
+            // it. The desktop copy stays in the trailing column below.
+            <span className="float-right ml-2 md:hidden">
+              <OutcomePill outcome={session.outcome} />
+            </span>
+          ) : null}
           {title || (
             <span className="font-normal italic text-muted-foreground">
               (no prompt captured)
             </span>
           )}
         </Link>
-        {session.outcome && <OutcomePill outcome={session.outcome} />}
+        {session.outcome && depth === 0 ? (
+          <OutcomePill outcome={session.outcome} className="max-md:hidden" />
+        ) : null}
+        {session.outcome && depth > 0 ? (
+          <span className="justify-self-end max-md:hidden">
+            <OutcomePill outcome={session.outcome} />
+          </span>
+        ) : null}
       </div>
 
       {/* Line 2, ranked: when it last moved → how long → how much work → the
@@ -340,11 +383,13 @@ export function SessionRow({
           element → the disclosure, alone in its trailing slot. */}
       <div
         className={cn(
-          "flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground",
+          "flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-foreground/80",
           // 2px inside a family, 4px on a root: see the height arithmetic on
           // the row wrapper above. The left rule already binds a child's two
           // lines together, so the gap does less work there than on a card.
-          depth > 0 ? "mt-0.5" : "mt-1",
+          // On a phone the title starts after the icon column. The times
+          // follow that same edge instead of the card's padding.
+          depth > 0 ? "mt-0.5 pl-7" : "mt-1",
         )}
         data-testid="session-row-meta"
       >
@@ -355,19 +400,22 @@ export function SessionRow({
           </Fragment>
         ))}
         {harness && (
-          <span
-            className="shrink-0 text-muted-foreground"
-            title="Relayed through an agent harness — the wrapper frame was stripped from this title."
-            data-testid="session-row-harness"
-          >
-            harness
-          </span>
+          <>
+            {metaTokens.length > 0 ? <span aria-hidden>·</span> : null}
+            <span
+              className="shrink-0"
+              title="Relayed through an agent harness — the wrapper frame was stripped from this title."
+              data-testid="session-row-harness"
+            >
+              harness
+            </span>
+          </>
         )}
         {session.orphan_reason && (
           // Text, like `harness`: provenance, not a status. It marks a row
           // that is only here because no parent page exists to hold it.
           <span
-            className="shrink-0 text-muted-foreground"
+            className="shrink-0"
             title={ORPHAN_TITLE[session.orphan_reason]}
             data-testid="session-row-orphan"
             data-orphan-reason={session.orphan_reason}
@@ -393,10 +441,21 @@ export function SessionRow({
           // the one tooltip the pointer can reach — the row link's, which now
           // carries this exact string (see `titleTooltip`).
           <span
-            className="min-w-0 flex-1 truncate text-muted-foreground max-md:basis-full max-md:!overflow-visible max-md:!whitespace-normal max-md:!text-clip"
+            className={cn(
+              "min-w-0 flex-1 truncate max-md:overflow-visible max-md:whitespace-normal",
+              depth > 0 ? "max-md:basis-full" : "basis-full",
+            )}
             data-testid="session-row-repo"
           >
-            {repoLabel}
+            {repoLabel.includes("#") ? (
+              <>
+                {repoLabel.slice(0, repoLabel.lastIndexOf("#"))}
+                <wbr />
+                {repoLabel.slice(repoLabel.lastIndexOf("#"))}
+              </>
+            ) : (
+              repoLabel
+            )}
           </span>
         )}
         {/* The count is worth showing at any depth; the *control* is only
@@ -409,13 +468,13 @@ export function SessionRow({
           // `ml-auto shrink-0` keeps the disclosure whole: it wraps as one
           // unit to the end of the line instead of trailing a separator that
           // the control then abandons on the row above.
-          <div className="ml-auto shrink-0">
+          <div className="ml-auto w-full shrink-0 md:w-auto">
             {childrenHref ? (
               // A link above the row's stretched link (`z-10`), to the page
               // that holds the children: they are not rows of this list.
               <Link
                 href={childrenHref}
-                className="relative z-10 inline-flex items-center gap-1 rounded px-1 py-0.5 hover:bg-accent hover:text-accent-foreground"
+                className="relative z-10 inline-flex min-h-8 w-full items-center gap-1 rounded-md border border-foreground/70 px-2 text-sm hover:bg-accent hover:text-accent-foreground max-md:min-h-11 md:w-auto"
                 data-testid="session-row-children-link"
               >
                 {childCount} subagent run{childCount === 1 ? "" : "s"}
@@ -426,7 +485,7 @@ export function SessionRow({
                 type="button"
                 onClick={onToggleChildren}
                 aria-expanded={expanded}
-                className="relative z-10 inline-flex items-center gap-1 rounded px-1 py-0.5 hover:bg-accent hover:text-accent-foreground"
+                className="relative z-10 inline-flex min-h-8 w-full items-center gap-1 rounded-md border border-foreground/70 px-2 text-sm hover:bg-accent hover:text-accent-foreground max-md:min-h-11 md:w-auto"
                 data-testid="session-row-children-toggle"
               >
                 <ChevronRight

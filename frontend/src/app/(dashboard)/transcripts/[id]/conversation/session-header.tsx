@@ -27,7 +27,6 @@ import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import { ArrowLeft, Boxes, ChevronRight, CornerLeftUp, GitBranch, Users } from "lucide-react";
 
-import { Button } from "@/components/ui/button";
 import { formatRelative } from "@/lib/format-relative";
 import { cn } from "@/lib/utils";
 import type {
@@ -44,6 +43,7 @@ import {
   ToolBadge,
 } from "../../_components/session-chrome";
 import { ORPHAN_LABEL, ORPHAN_TITLE } from "../../_components/session-row";
+import { toolMarkLabel } from "@/components/tool-mark";
 // Same module cycle `conversation-view.tsx` already relies on: both bindings
 // are hoisted declarations read at render time, never at module evaluation.
 import { isSessionLive } from "../page";
@@ -268,15 +268,8 @@ function ChildSessions({
           aria-hidden
           className={cn("size-3 transition-transform", open && "rotate-90")}
         />
-        {/*
-          Icon-and-count below `sm`, for the same reason the Graph link drops
-          its word there: spelled out, this control is ~120px of a ~374px bar
-          and it takes the space out of the repo name beside it. `aria-label`
-          keeps the full phrase for a screen reader at every width.
-        */}
         <Users aria-hidden className="size-3" />
-        {nodes.length}
-        <span className="hidden sm:inline">subagent runs</span>
+        {nodes.length} subagent runs
       </button>
       {open ? (
         <nav
@@ -384,10 +377,10 @@ export function SessionHeader({
         name and the subagent disclosure. A phone has no room for a
         see-through header, and nothing is gained by pretending it does.
       */
-      className="sticky top-0 z-10 border-b bg-background md:bg-background/80 md:backdrop-blur md:supports-[backdrop-filter]:bg-background/60"
+      className="sticky top-0 z-10 border-b border-foreground/70 bg-background md:bg-background/80 md:backdrop-blur md:supports-[backdrop-filter]:bg-background/60"
       data-testid="conversation-session-header"
     >
-      <div className="flex items-start gap-2 px-1 py-1.5 sm:py-2">
+      <div className="flex flex-col gap-1 px-0 py-1.5 sm:flex-row sm:items-start sm:gap-2 sm:px-1 sm:py-2">
         {/*
           THE CLIP COVERS IDENTITY ONLY — never a control.
 
@@ -421,17 +414,17 @@ export function SessionHeader({
         >
           <div className="flex min-h-7 min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
             {/*
-              Below `sm` the arrow carries the link alone: the word costs ~70px
-              of a 358px line, and a back arrow is the one label a phone reader
-              does not need spelled out. `aria-label` keeps it named anyway.
+              The word stays on the phone. The arrow alone measured 8px of ink
+              and read as unlabeled. Padding grows the hit target without
+              growing the row.
             */}
             <Link
               href="/transcripts"
               aria-label="Transcripts"
-              className="inline-flex items-center gap-1 hover:text-foreground"
+              className="inline-flex items-center justify-center gap-1 p-1.5 -m-1.5 hover:text-foreground sm:m-0 sm:justify-start sm:p-0"
             >
-              <ArrowLeft aria-hidden className="size-3" />
-              <span className="hidden sm:inline">Transcripts</span>
+              <ArrowLeft aria-hidden className="size-4" />
+              <span>Transcripts</span>
             </Link>
             {parentNode ? (
               // The transcripts list never shows an agent run, so the way back
@@ -457,22 +450,29 @@ export function SessionHeader({
             {repoLabel ? (
               <>
                 {/*
-                  Dropped below `sm` along with the back link's word: the dot
-                  plus its two gaps is 20px of a ~101px identity column, and
-                  with it there the repo cannot shrink onto the arrow's line
-                  and takes a wrapped row of its own.
+                  The dot stays off the phone. The repo row is already its own
+                  line, and that line carries the date so the meta row does
+                  not wrap into the clip.
                 */}
                 <Separator className="hidden sm:inline" />
-                <span
-                  className="min-w-0 truncate font-medium text-foreground"
-                  data-testid="conversation-header-repo"
-                  title={
-                    repoInferred
-                      ? `${repoLabel} — inferred from the transcript (no path or git evidence)`
-                      : repoLabel
-                  }
-                >
-                  {repoLabel}
+                <span className="flex min-w-0 basis-full items-baseline gap-x-2 sm:basis-auto">
+                  <span
+                    className="min-w-0 truncate text-sm font-medium text-foreground"
+                    data-testid="conversation-header-repo"
+                    title={
+                      repoInferred
+                        ? `${repoLabel} — inferred from the transcript (no path or git evidence)`
+                        : repoLabel
+                    }
+                  >
+                    {repoLabel}
+                  </span>
+                  {started ? (
+                    <span className="shrink-0 sm:hidden">{started}</span>
+                  ) : null}
+                  {duration ? (
+                    <span className="shrink-0 sm:hidden">{duration}</span>
+                  ) : null}
                 </span>
                 {/*
                   A model's reading, not an observation: say so, quietly. Hidden
@@ -507,7 +507,10 @@ export function SessionHeader({
               </span>
             ) : null}
             {current?.tool ? (
-              <ToolBadge tool={current.tool} testId="conversation-header-tool" />
+              <span className="inline-flex shrink-0 items-center gap-1">
+                <ToolBadge tool={current.tool} testId="conversation-header-tool" />
+                <span data-testid="conversation-header-tool-name">{toolMarkLabel(current.tool)}</span>
+              </span>
             ) : null}
             {/* Hidden below `sm` with started / duration: same budget. */}
             {ownerName ? (
@@ -550,7 +553,7 @@ export function SessionHeader({
         </div>
 
         <div
-          className="flex shrink-0 items-center gap-1"
+          className="flex max-w-full shrink-0 flex-wrap items-center gap-1"
           data-testid="conversation-header-controls"
         >
           <ViewToggle
@@ -559,37 +562,7 @@ export function SessionHeader({
             view={view}
             onViewChange={onViewChange}
           />
-          {/*
-            `nativeButton={false}`: the child is an anchor, and Base UI
-            otherwise logs "a component that acts as a button expected a
-            native <button>" on every load of this route.
-          */}
-          <Button
-            asChild
-            nativeButton={false}
-            variant="ghost"
-            size="sm"
-            className="h-11 sm:h-7"
-          >
-            <Link
-              href={`${baseHref}/graph`}
-              aria-label="Graph"
-              data-testid="open-session-graph"
-            >
-              <Boxes aria-hidden className="size-3.5" />
-              <span className="text-xs">Graph</span>
-            </Link>
-          </Button>
         </div>
-      </div>
-      <div className="flex flex-wrap gap-x-2 px-1 pb-1 text-xs text-muted-foreground sm:hidden">
-        {started ? <span>{started}</span> : null}
-        {duration ? <span>{duration}</span> : null}
-        {children.length > 0 ? (
-          <span>
-            {children.length} subagent run{children.length === 1 ? "" : "s"}
-          </span>
-        ) : null}
       </div>
     </header>
   );
@@ -623,7 +596,7 @@ function ViewToggle({
 
   return (
     <div
-      className="inline-flex items-center rounded-md border p-0.5"
+      className="inline-flex h-11 items-center rounded-md border border-foreground/70 p-0.5 sm:h-7"
       role="group"
       aria-label="Transcript view"
       data-testid="conversation-view-toggle"
@@ -631,8 +604,10 @@ function ViewToggle({
       {options.map((option) => {
         const active = option.value === view;
         const className = cn(
-          "rounded px-2 py-0.5 text-2xs transition-colors",
-          active ? "bg-muted font-medium text-foreground" : "hover:text-foreground",
+          "inline-flex h-full items-center rounded px-2.5 text-xs transition-colors",
+          active
+            ? "bg-accent font-medium text-sidebar-accent-foreground"
+            : "text-foreground hover:bg-accent hover:text-foreground",
         );
         return onViewChange ? (
           <button
@@ -655,6 +630,15 @@ function ViewToggle({
           </Link>
         );
       })}
+      <Link
+        href={`${baseHref}/graph`}
+        aria-label="Graph"
+        data-testid="open-session-graph"
+        className="inline-flex h-full items-center gap-1 rounded px-2.5 text-xs text-foreground hover:bg-muted"
+      >
+        <Boxes aria-hidden className="size-3.5" />
+        Graph
+      </Link>
     </div>
   );
 }

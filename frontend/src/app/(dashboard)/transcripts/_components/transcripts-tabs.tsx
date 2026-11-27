@@ -31,9 +31,8 @@ const TABS = [
 export function TranscriptsTabs() {
   const pathname = usePathname();
   return (
-    <div className="border-b">
     <div
-      className="-mx-4 flex items-center gap-1 text-sm"
+      className="flex items-center gap-2"
       role="tablist"
       aria-label="Transcripts sections"
     >
@@ -50,32 +49,17 @@ export function TranscriptsTabs() {
             role="tab"
             aria-selected={isActive}
             className={cn(
-              // 40x40 minimum touch target via h-10 + px-4.
-              "relative inline-flex h-10 items-center justify-center rounded-t-md px-4 font-medium",
-              // Tactile press feedback per make-interfaces-feel-better
-              // (exact 0.96 — matches every other tappable surface in
-              // the analytics view).
-              "active:scale-[0.96]",
-              // No transition: all — opacity + transform + color only.
-              "transition-ink-fade duration-150 ease-press",
+              "inline-flex h-11 items-center justify-center rounded-md border border-foreground/70 px-4 text-base font-medium md:h-10 md:text-sm",
+              "active:scale-[0.96] transition-ink-fade duration-150 ease-press",
               isActive
-                ? "text-foreground"
-                : "text-muted-foreground hover:text-foreground/80",
+                ? "bg-foreground text-background"
+                : "bg-background text-foreground hover:bg-accent",
             )}
           >
             {tab.label}
-            <span
-              aria-hidden
-              className={cn(
-                "absolute -bottom-px left-4 right-4 h-0.5 rounded-full bg-primary",
-                "transition-opacity duration-200 ease-press",
-                isActive ? "opacity-100" : "opacity-0",
-              )}
-            />
           </Link>
         );
       })}
-    </div>
     </div>
   );
 }

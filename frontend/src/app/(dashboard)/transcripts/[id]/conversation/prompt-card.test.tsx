@@ -43,7 +43,11 @@ async function mount(element: React.ReactElement): Promise<void> {
 
 function turn(
   occurredAt: string,
-  { injected = false, seq = 0 }: { injected?: boolean; seq?: number } = {},
+  {
+    injected = false,
+    seq = 0,
+    text = "ship the migration",
+  }: { injected?: boolean; seq?: number; text?: string } = {},
 ): ConversationTurn {
   const event = {
     id: `e${seq}`,
@@ -64,7 +68,7 @@ function turn(
     prompt: {
       event,
       seq,
-      text: "ship the migration",
+      text,
       speaker: injected ? "injected" : "human",
       injected,
       occurredAt,
@@ -145,9 +149,37 @@ describe("PromptCard injected variant", () => {
     expect(meta().textContent).not.toContain("You");
   });
 
-  it("keeps the accent bar on a human prompt", async () => {
+  it("keeps the accent bar on a human prompt and washes it darker than the page", async () => {
     await mount(<PromptCard turn={turn("2026-06-02T17:30:03Z")} />);
     const card = container.querySelector("[data-testid=conversation-prompt-card]")!;
-    expect(card.className).toContain("border-primary/60");
+    const classes = card.className.split(/\s+/);
+    expect(classes).toContain("border-primary-strong");
+    expect(classes).toContain("bg-accent");
+    expect(classes).toContain("max-w-[72ch]");
+    expect(classes).not.toContain("bg-muted");
+    expect(container.querySelector("button")).toBeNull();
+  });
+
+  it("clamps a long human prompt on the phone and keeps the text in the DOM", async () => {
+    const text = "retry ".repeat(200);
+    expect(text.length).toBeGreaterThan(960);
+    await mount(<PromptCard turn={turn("2026-06-02T17:30:03Z", { text })} />);
+    const body = container.querySelector("[data-testid=conversation-prompt-card] p")!;
+    const phone = body.querySelector("span");
+    const desktop = body.querySelectorAll("span")[1];
+    const phoneText = phone?.textContent ?? "";
+    expect(phone?.className.split(/\s+/)).toContain("md:hidden");
+    expect(phoneText.endsWith("…")).toBe(true);
+    const stem = phoneText.slice(0, -1);
+    expect(text.startsWith(stem)).toBe(true);
+    expect(text[stem.length]).toBe(" ");
+    expect(desktop?.textContent).toBe(text);
+    const toggle = Array.from(container.querySelectorAll("button")).find(
+      (button) => button.textContent === "Show full",
+    );
+    expect(toggle?.className.split(/\s+/)).toContain("md:hidden");
+    expect(toggle?.className.split(/\s+/)).toContain("min-h-11");
+    expect(toggle?.className.split(/\s+/)).toContain("text-foreground");
+    expect(toggle?.className).not.toContain("text-muted-foreground");
   });
 });

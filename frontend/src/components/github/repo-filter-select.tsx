@@ -78,7 +78,7 @@ export function RepoFilterSelect({ repos, selected, onSelect }: RepoFilterSelect
           aria-controls={listboxId}
           aria-label="Filter by repository"
           className={cn(
-            "feel-press flex h-10 w-full items-center justify-between gap-2 rounded-md border bg-background px-3 text-sm sm:w-fit sm:max-w-md",
+            "feel-press flex h-10 w-full items-center justify-between gap-2 rounded-md border border-foreground/70 bg-background px-3 text-sm sm:w-fit sm:max-w-md",
             "transition-colors duration-150 ease-out hover:bg-accent",
             "focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-3px focus-visible:outline-none"
           )}
@@ -86,7 +86,7 @@ export function RepoFilterSelect({ repos, selected, onSelect }: RepoFilterSelect
           <span className="flex min-w-0 items-center gap-2">
             <span className="truncate font-medium">{triggerLabel}</span>
             <span
-              className="inline-flex min-w-5 shrink-0 items-center justify-center rounded-full bg-muted px-1.5 text-3xs font-medium text-muted-foreground feel-tabular"
+              className="inline-flex min-h-6 min-w-6 shrink-0 items-center justify-center rounded-full border border-foreground/70 bg-background px-1.5 text-xs font-medium text-foreground feel-tabular"
               title={`${selectedRepo ? selectedRepo.open_pr_count : totalOpen} open PRs`}
             >
               {selectedRepo ? selectedRepo.open_pr_count : totalOpen}
@@ -173,7 +173,7 @@ function RepoOption({ label, count, selected, onClick }: RepoOptionProps) {
         aria-hidden="true"
       />
       <span className="min-w-0 flex-1 truncate">{label}</span>
-      <span className="inline-flex min-w-5 shrink-0 items-center justify-center rounded-full bg-muted px-1.5 text-3xs font-medium text-muted-foreground feel-tabular">
+      <span className="inline-flex min-h-6 min-w-6 shrink-0 items-center justify-center rounded-full border border-foreground/70 bg-background px-1.5 text-xs font-medium text-foreground feel-tabular">
         {count}
       </span>
     </button>

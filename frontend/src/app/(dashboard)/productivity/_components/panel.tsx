@@ -3,7 +3,6 @@
 import type { ReactNode } from "react";
 
 import { DataLoadError } from "@/components/ui/data-load-error";
-import { EmptyState } from "@/components/ui/empty-state";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 
@@ -19,6 +18,8 @@ interface Props {
   empty?: boolean;
   emptyTitle?: string;
   emptyDescription?: string;
+  /** Small uppercase label above the title, matching the insight cards. */
+  kicker?: string;
   /** Skeleton height while loading. */
   skeletonClassName?: string;
   className?: string;
@@ -40,6 +41,7 @@ export function Panel({
   empty,
   emptyTitle = "Nothing in this window",
   emptyDescription = "Try a longer range or different filters.",
+  kicker,
   skeletonClassName = "h-56",
   className,
   children,
@@ -56,17 +58,27 @@ export function Panel({
   } else if (loading) {
     body = <Skeleton data-testid="panel-skeleton" className={cn("w-full", skeletonClassName)} />;
   } else if (empty) {
-    body = <EmptyState variant="bare" title={emptyTitle} description={emptyDescription} />;
+    body = (
+      <div className="space-y-1">
+        <p className="text-body-sm text-foreground/80">{emptyTitle}</p>
+        {emptyDescription ? (
+          <p className="text-body-sm text-foreground/70">{emptyDescription}</p>
+        ) : null}
+      </div>
+    );
   } else {
     body = children;
   }
   return (
     <section
       aria-label={title}
-      className={cn("min-w-0 rounded-2xl border bg-card p-4", className)}
+      className={cn("min-w-0 rounded-2xl border border-foreground/70 bg-card p-4", className)}
     >
       <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
-        <div className="min-w-0">
+        <div className="flex min-w-0 flex-col gap-1">
+          {kicker ? (
+            <p className="text-xs font-medium uppercase tracking-wide text-foreground">{kicker}</p>
+          ) : null}
           <h2 className="text-sm font-semibold [text-wrap:balance]">{title}</h2>
           {description ? (
             <p className="text-xs text-muted-foreground [text-wrap:pretty]">{description}</p>

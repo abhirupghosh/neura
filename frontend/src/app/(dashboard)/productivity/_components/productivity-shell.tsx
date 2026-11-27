@@ -70,9 +70,11 @@ export function ProductivityShell({ show = NO_SHOW, children }: Props) {
       <PageHeader
         title="Productivity"
         description={
-          api.canViewOthers
-            ? "AI-assisted engineering effort and output, for you or anyone on the team."
-            : "Your AI-assisted engineering effort and output over time."
+          <span className="text-foreground/80">
+            {api.canViewOthers
+              ? "AI-assisted engineering effort and output, for you or anyone on the team."
+              : "Your AI-assisted engineering effort and output over time."}
+          </span>
         }
       />
       <ProductivityTabs query={api.sharedQuery} />

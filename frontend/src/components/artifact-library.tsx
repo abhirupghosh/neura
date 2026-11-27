@@ -193,8 +193,8 @@ function UploadPanel({
     return (
       <div
         className={cn(
-          "flex flex-wrap items-center justify-between gap-3 rounded-md border bg-card px-4 py-3 transition-colors",
-          isDragging && "border-primary bg-accent/40",
+          "flex flex-col items-start gap-3 md:flex-row md:flex-wrap md:items-center",
+          isDragging && "rounded-md border border-primary bg-accent/40 px-4 py-3",
         )}
         onDragOver={(event) => {
           event.preventDefault();
@@ -214,14 +214,11 @@ function UploadPanel({
         <div className="min-w-0">
           <div className="text-sm font-medium text-foreground">Add file</div>
           <p className="text-xs text-muted-foreground">
-            {uploadVisibility === "public"
-              ? "Anyone with the link can download."
-              : "Accessible only via signed link."}{" "}
-            Drop a file here, max {formatBytes(MAX_UPLOAD_BYTES)}.
+            <span className="whitespace-nowrap">max {formatBytes(MAX_UPLOAD_BYTES)}</span>
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <div role="group" aria-label="Visibility" className="inline-flex h-8 items-center rounded-md border p-0.5">
+          <div role="group" aria-label="Visibility" className="inline-flex h-11 items-center rounded-md border border-foreground/70 p-0.5 md:h-8">
             {(["private", "public"] as const).map((value) => (
               <button
                 key={value}
@@ -231,8 +228,8 @@ function UploadPanel({
                 className={cn(
                   "h-full rounded px-3 text-sm font-medium capitalize",
                   uploadVisibility === value
-                    ? "bg-button-cta-bg text-button-cta-fg"
-                    : "text-muted-foreground hover:bg-accent hover:text-foreground",
+                    ? "bg-foreground text-background"
+                    : "text-foreground hover:bg-accent",
                 )}
               >
                 {value}
@@ -251,7 +248,7 @@ function UploadPanel({
           />
           <Button
             type="button"
-            variant="outline"
+            variant="outline-strong"
             size="sm"
             disabled={uploadState.uploading}
             onClick={() => fileInputRef.current?.click()}
@@ -267,7 +264,7 @@ function UploadPanel({
   return (
     <div
       className={cn(
-        "space-y-3 rounded-md border bg-card p-4 transition-colors",
+        "space-y-3 rounded-md border border-foreground/70 bg-card p-4 transition-colors",
         isDragging && "border-primary bg-accent/40"
       )}
       onDragOver={(event) => {
@@ -294,7 +291,7 @@ function UploadPanel({
 
       <div className="space-y-2">
         <div className="text-xs font-medium uppercase text-muted-foreground">Visibility</div>
-        <div role="group" aria-label="Visibility" className="inline-flex h-8 items-center rounded-md border p-0.5">
+        <div role="group" aria-label="Visibility" className="inline-flex h-11 items-center rounded-md border border-foreground/70 p-0.5 md:h-8">
           {(["private", "public"] as const).map((value) => (
             <button
               key={value}
@@ -304,8 +301,8 @@ function UploadPanel({
               className={cn(
                 "h-full rounded px-3 text-sm font-medium capitalize",
                 uploadVisibility === value
-                  ? "bg-button-cta-bg text-button-cta-fg"
-                  : "text-muted-foreground hover:bg-accent hover:text-foreground",
+                  ? "bg-foreground text-background"
+                  : "text-foreground hover:bg-accent",
               )}
             >
               {value}
@@ -344,7 +341,8 @@ function UploadPanel({
       </Button>
 
       <p className="text-center text-xs text-muted-foreground">
-        or drop a file anywhere on this card (max {formatBytes(MAX_UPLOAD_BYTES)})
+        or drop a file anywhere on this card (max{" "}
+        <span className="whitespace-nowrap">{formatBytes(MAX_UPLOAD_BYTES)}</span>)
       </p>
 
       {uploadState.uploading && uploadState.name && (
@@ -619,14 +617,14 @@ export function ArtifactLibrary({
   const EmptyIcon = showFiles ? FileText : Library;
   const emptyHeadline = showFiles ? "No files yet" : "No prompts yet";
   const emptyDescription = showFiles
-    ? "Upload PDFs, images, specs, or any binary. Public files get a shareable URL; private files are accessible only via signed link."
-    : "Save reusable prompts to attach across chats — code review checklists, writing templates, anything you want to reuse.";
+    ? "PDFs, images, and specs. Public files get a link. Private files stay signed."
+    : "Reusable prompts you can attach in chat.";
 
   const fileListEmpty = files.length === 0;
   const promptListEmpty = artifacts.length === 0;
 
   return (
-    <div className="mx-auto w-full max-w-6xl space-y-6">
+    <div className="mx-auto w-full max-w-[1280px] space-y-6">
       <PageHeader
         title="Library"
         description={
@@ -636,31 +634,22 @@ export function ArtifactLibrary({
         }
       />
 
-      <div className="border-b">
-      <div className="-mx-4 flex gap-1">
+      <div className="flex gap-2">
         {KINDS.map((entry) => (
           <button
             key={entry.value}
             type="button"
             className={cn(
-              "relative inline-flex h-10 items-center px-4 text-sm font-medium transition-colors",
+              "inline-flex h-11 items-center rounded-md border border-foreground/70 px-4 text-sm font-medium md:h-10",
               kind === entry.value
-                ? "text-foreground"
-                : "text-muted-foreground hover:text-foreground"
+                ? "bg-foreground text-background"
+                : "bg-background text-foreground hover:bg-accent"
             )}
             onClick={() => setKind(entry.value)}
           >
             {entry.label}
-            <span
-              aria-hidden
-              className={cn(
-                "absolute -bottom-px left-4 right-4 h-0.5 rounded-full bg-primary",
-                kind === entry.value ? "opacity-100" : "opacity-0",
-              )}
-            />
           </button>
         ))}
-      </div>
       </div>
 
       {showFiles ? (
@@ -676,7 +665,7 @@ export function ArtifactLibrary({
             onDraggingChange={setIsDragging}
             layout="bar"
           />
-          <div className="w-full min-w-0 overflow-x-auto rounded-md border bg-card">
+          <div className="w-full min-w-0 overflow-x-auto rounded-md border border-foreground/70 bg-card">
             {fileListEmpty ? null : (
             <div className="grid min-w-[36rem] grid-cols-[1fr_90px_110px_96px] gap-3 border-b bg-muted px-4 py-2 text-xs font-normal text-muted-foreground">
               <span className="flex items-center gap-3">
@@ -694,18 +683,7 @@ export function ArtifactLibrary({
                 title={emptyHeadline}
                 description={emptyDescription}
                 variant="bare"
-                className="py-16"
-                action={
-                  <Button
-                    type="button"
-                    size="sm"
-                    disabled={uploadState.uploading}
-                    onClick={() => fileInputRef.current?.click()}
-                  >
-                    <Upload className="mr-2 size-4" />
-                    Upload file
-                  </Button>
-                }
+                className="px-5 py-10"
               />
             ) : (
               files.map((file) => (

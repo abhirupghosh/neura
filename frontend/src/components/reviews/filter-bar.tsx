@@ -124,7 +124,7 @@ export function FilterBar({
     <div className="relative min-w-0 flex-1">
       <div
         className={cn(
-          "flex min-h-9 flex-wrap items-center gap-1.5 rounded-md border bg-bg-field-area px-2 py-1",
+          "flex h-9 min-w-0 flex-nowrap items-center gap-1.5 rounded-md border border-foreground/70 bg-bg-field-area px-2",
           "focus-within:ring-1 focus-within:ring-ring"
         )}
         onMouseDown={(e) => {
@@ -176,7 +176,7 @@ export function FilterBar({
           aria-autocomplete="list"
           aria-activedescendant={open ? `${listId}-${active}` : undefined}
           data-testid="review-filter-input"
-          className="h-7 min-w-[10rem] flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground"
+          className="h-7 min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground"
         />
       </div>
       {open ? (

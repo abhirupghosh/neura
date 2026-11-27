@@ -3,6 +3,15 @@
 import { memo, useCallback, useMemo, useState, type ReactNode, type Ref } from "react";
 import { PatchDiff } from "@pierre/diffs/react";
 import type { DiffLineAnnotation, GetHoveredLineResult } from "@pierre/diffs";
+
+import {
+  DIFF_LIGHT_THEME,
+  DIFF_LINE_NUMBER_OVERRIDE_CSS,
+  ensureReadableDiffTheme,
+} from "./diff-readable-theme";
+import { visibleChangeCounts } from "./patch-counts";
+
+ensureReadableDiffTheme();
 import { ChevronDown, ChevronRight, ExternalLink, FileWarning } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
@@ -21,6 +30,16 @@ import type {
 import { PrAddCommentButton } from "../comments/pr-add-comment-button";
 import { PrCommentThread } from "../comments/pr-comment-thread";
 import { PROriginatingPill } from "../stack/pr-originating-pill";
+
+function ChangeCount({ file }: { file: PRFile }) {
+  const counts = visibleChangeCounts(file);
+  return (
+    <span className="text-xs tabular-nums text-foreground">
+      <span className="text-surface-error-foreground">-{counts.deletions}</span>{" "}
+      <span className="text-surface-success-foreground">+{counts.additions}</span>
+    </span>
+  );
+}
 
 export type DiffStyle = "split" | "unified";
 export type ThemeType = "system" | "light" | "dark";
@@ -59,7 +78,7 @@ type AnnotationMeta =
  * the library's own `@layer theme` rules.
  *
  * Phase 3 (NEURA-505) appends a `@media (max-width: 767px)` block that
- * tightens line-number gutter widths, drops code font-size to 11px, and
+ * tightens line-number gutter widths, keeps code at 13px, and
  * forces wrapping on long lines so 5-inch viewports don't horizontally
  * scroll the whole page. Tailwind utilities can't reach inside Pierre's
  * Shadow DOM — `unsafeCSS` is the only injection channel — so all
@@ -84,12 +103,12 @@ const PIERRE_ANNOTATION_CELL_RESET_CSS = `
    */
   [data-diffs-root],
   [data-diffs-root] * {
-    --diffs-font-size: 11px !important;
+    --diffs-font-size: 13px !important;
     --diffs-line-number-padding-x: 4px !important;
     --diffs-line-padding-x: 6px !important;
   }
   [data-diffs-root] {
-    font-size: 11px !important;
+    font-size: 13px !important;
   }
   [data-line-content],
   [data-line-content] code,
@@ -103,10 +122,13 @@ const PIERRE_ANNOTATION_CELL_RESET_CSS = `
     min-width: 1.75rem !important;
     padding-left: 4px !important;
     padding-right: 4px !important;
-    font-size: 10px !important;
+    font-size: 12px !important;
   }
 }
-`;
+[data-diffs-header] {
+  display: none !important;
+}
+${DIFF_LINE_NUMBER_OVERRIDE_CSS}`;
 
 interface PrDiffFileProps {
   fileId: string;
@@ -363,10 +385,7 @@ function PrDiffFileImpl({
           <Badge variant={STATUS_VARIANT[file.status]}>
             <span className="text-3xs">{STATUS_LABEL[file.status] || file.status}</span>
           </Badge>
-          <span className="text-2xs tabular-nums text-muted-foreground">
-            <span className="text-surface-success-foreground">+{file.additions}</span>{" "}
-            <span className="text-surface-error-foreground">-{file.deletions}</span>
-          </span>
+          <ChangeCount file={file} />
           {file.blob_url ? (
             <Button asChild nativeButton={false} variant="ghost" size="xs">
               <a href={file.blob_url} target="_blank" rel="noreferrer">
@@ -403,7 +422,7 @@ function PrDiffFileImpl({
               options={{
                 diffStyle,
                 themeType,
-                theme: { light: "pierre-light", dark: "pierre-dark" },
+                theme: { light: DIFF_LIGHT_THEME, dark: "pierre-dark" },
                 expandUnchanged: false,
                 hunkSeparators: "line-info",
                 unsafeCSS: PIERRE_ANNOTATION_CELL_RESET_CSS,

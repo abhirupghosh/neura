@@ -118,7 +118,7 @@ export function IdentityConnectPanel() {
       {isLoading ? (
         <p className="pb-4 text-sm text-muted-foreground">Checking links</p>
       ) : (
-        <div className="divide-y divide-border border-t border-border">
+        <div className="divide-y divide-foreground/70 border-t border-foreground/70">
           <div className="py-4">
             <IdentityRow
               label="GitHub"
@@ -159,7 +159,7 @@ function IdentityRow({
 }) {
   return (
     <div className="flex items-center justify-between gap-4">
-      <div>
+      <div className="min-w-0 flex-1">
         <div className="text-sm font-medium">{label}</div>
         <div className="text-sm text-muted-foreground">
           {connected ? `Connected as ${connected}` : "Not connected"}

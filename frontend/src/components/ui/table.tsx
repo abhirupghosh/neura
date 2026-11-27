@@ -144,12 +144,20 @@ function TableFooter({ className, ...props }: React.ComponentProps<"tfoot">) {
   )
 }
 
-function TableRow({ className, ...props }: React.ComponentProps<"tr">) {
+function TableRow({
+  className,
+  contrast = false,
+  ...props
+}: React.ComponentProps<"tr"> & {
+  /** Use the text color for the row rule so it clears 3:1 on the page. */
+  contrast?: boolean
+}) {
   return (
     <tr
       data-slot="table-row"
       className={cn(
         "border-b transition-colors hover:bg-muted/50 has-aria-expanded:bg-muted/50 data-[state=selected]:bg-muted",
+        contrast && "border-foreground/70",
         className
       )}
       {...props}

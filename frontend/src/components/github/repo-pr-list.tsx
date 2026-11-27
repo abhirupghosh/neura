@@ -4,6 +4,7 @@ import Link from "next/link";
 import { ExternalLink } from "lucide-react";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
+import { EmptyState } from "@/components/ui/empty-state";
 import { formatTimeAgo } from "@/lib/utils/time";
 import type { GitHubPRState, GitHubPRSummary } from "@/lib/types";
 
@@ -68,12 +69,10 @@ export function RepoPRList({
 
   if (prs.length === 0) {
     return (
-      <div className="flex flex-col items-center justify-center rounded-lg border border-dashed py-12 text-center">
-        <p className="text-sm font-medium text-foreground">{emptyLabel}</p>
-        <p className="mt-1 text-xs text-muted-foreground">
-          Try a different repository or PR state.
-        </p>
-      </div>
+      <EmptyState
+        title={emptyLabel}
+        description="Try a different repository or PR state."
+      />
     );
   }
 
