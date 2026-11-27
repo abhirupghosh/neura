@@ -240,23 +240,7 @@ describe("SessionRow harness title", () => {
     );
     expect(text()).toContain("can you parallelize more?");
     expect(text()).not.toContain("Workflow harness");
-    const harness = container.querySelector("[data-testid='session-row-harness']");
-    expect(harness).toBeTruthy();
-    expect(harness?.previousElementSibling?.getAttribute("aria-hidden")).toBe("true");
-    expect(harness?.previousElementSibling?.textContent).toBe("·");
-  });
-
-  it("opens the parent card downward when the family is expanded", async () => {
-    await mount(
-      <SessionRow
-        session={makeRow({ child_count: 2 })}
-        expanded
-        onToggleChildren={() => {}}
-      />,
-    );
-    const classes = rowEl().className.split(/\s+/);
-    expect(classes).toContain("rounded-b-none");
-    expect(classes).toContain("border-b-0");
+    expect(container.querySelector("[data-testid='session-row-harness']")).toBeTruthy();
   });
 
   it("shows no harness chip on a plain prompt", async () => {
@@ -410,7 +394,7 @@ describe("SessionRow depth", () => {
     );
     const classes = rowEl().classList;
     expect(classes.contains("border-l-2")).toBe(true);
-    expect(classes.contains("border-l-foreground/70")).toBe(true);
+    expect(classes.contains("border-l-border")).toBe(true);
     expect(classes.contains("rounded-lg")).toBe(false);
     expect(classes.contains("border")).toBe(false);
     expect(classes.contains("bg-muted/30")).toBe(false);
@@ -423,7 +407,6 @@ describe("SessionRow depth", () => {
     const classes = rowEl().classList;
     expect(classes.contains("rounded-lg")).toBe(true);
     expect(classes.contains("border")).toBe(true);
-    expect(classes.contains("border-foreground/70")).toBe(true);
     expect(classes.contains("border-l-2")).toBe(false);
   });
 
@@ -452,7 +435,7 @@ describe("SessionRow depth", () => {
 describe("SessionRow inherited fields", () => {
   const parent = makeRow({ tool: "claude" });
 
-  it("keeps a tool mark when the child runs on the parent's tool", async () => {
+  it("drops the tool badge when the child runs on the parent's tool", async () => {
     await mount(
       <SessionRow
         session={makeRow({ kind: "spawned_subagent", tool: "claude" })}
@@ -460,9 +443,7 @@ describe("SessionRow inherited fields", () => {
         parent={parent}
       />,
     );
-    expect(container.querySelector("[data-testid='tool-mark']")?.getAttribute("alt")).toBe(
-      "Claude",
-    );
+    expect(container.querySelector("[data-testid='tool-mark']")).toBeNull();
   });
 
   it("keeps the tool badge when the child runs on a different tool", async () => {
@@ -538,60 +519,6 @@ describe("SessionRow kind token", () => {
   it("renders no kind token at all for a nick-less human root", async () => {
     await mount(<SessionRow session={makeRow({ kind: "human_root", nick: null })} depth={1} />);
     expect(container.querySelector("[data-testid='session-row-kind']")).toBeNull();
-  });
-
-  it("keeps a child's outcome on the title row, the same place as a parent card", async () => {
-    await mount(
-      <SessionRow
-        session={makeRow({ kind: "spawned_subagent", nick: "explore", outcome: "active" })}
-        depth={1}
-        parent={makeRow()}
-      />,
-    );
-    const line1 = primary();
-    const link = line1.querySelector("[data-testid='transcripts-session-link']");
-    const phonePill = link?.querySelector("[data-testid='session-row-outcome']");
-    expect(link?.className.split(/\s+/)).not.toContain("max-md:basis-full");
-    expect(phonePill?.textContent).toBe("Active");
-    expect(phonePill?.parentElement?.className).toContain("float-right");
-    expect(phonePill?.parentElement?.className).toContain("md:hidden");
-    const desktopPill = line1.querySelector(
-      ":scope > .justify-self-end [data-testid='session-row-outcome']",
-    );
-    expect(desktopPill?.textContent).toBe("Active");
-    expect(desktopPill?.parentElement?.className).toContain("max-md:hidden");
-    expect(meta().querySelector("[data-testid='session-row-outcome']")).toBeNull();
-  });
-
-  it("keeps a long role in its own column so wrapped titles share a left edge", async () => {
-    await mount(
-      <SessionRow
-        session={makeRow({
-          kind: "spawned_subagent",
-          nick: "backend-testing",
-          outcome: "ended",
-        })}
-        depth={1}
-        parent={makeRow()}
-      />,
-    );
-    const classes = primary().className.split(/\s+/);
-    expect(classes).toContain("grid");
-    expect(classes).toContain("grid-cols-[1.25rem_auto_minmax(0,1fr)]");
-    expect(classes).toContain("md:grid-cols-[1.25rem_auto_minmax(0,1fr)_auto]");
-    expect(classes).not.toContain("grid-cols-[1.25rem_minmax(0,1fr)_auto]");
-    const title = container.querySelector("[data-testid='transcripts-session-link']");
-    expect(title?.className).toContain("md:line-clamp-2");
-    expect(title?.className.split(/\s+/)).not.toContain("line-clamp-3");
-    const kind = container.querySelector("[data-testid='session-row-kind']");
-    expect(kind?.className).toContain("max-md:truncate");
-    expect(kind?.className).toContain("text-foreground/80");
-    expect(kind?.getAttribute("title")).toBe("backend-testing");
-    const meta = container.querySelector("[data-testid='session-row-meta']");
-    expect(meta?.className.split(/\s+/)).toContain("pl-7");
-    const pill = container.querySelector("[data-testid='session-row-outcome']");
-    expect(pill?.className).toContain("border-foreground/60");
-    expect(pill?.className).toContain("text-foreground");
   });
 
   it("hides the token's trailing separator from assistive tech", async () => {
@@ -714,19 +641,6 @@ describe("SessionRow line ranking", () => {
     // engine.
     expect(truncating[0]?.classList.contains("flex-1")).toBe(true);
     expect(truncating[0]?.classList.contains("min-w-0")).toBe(true);
-    expect(truncating[0]?.classList.contains("whitespace-normal")).toBe(false);
-    expect(truncating[0]?.className).toContain("max-md:whitespace-normal");
-  });
-
-  it("breaks a branched ref at the hash so a phone can show the branch", async () => {
-    await mount(
-      <SessionRow
-        session={makeRow({ branch: "feat/transcripts-information-architecture" })}
-      />,
-    );
-    const repo = container.querySelector("[data-testid='session-row-repo']");
-    expect(repo?.querySelector("wbr")).not.toBeNull();
-    expect(repo?.textContent).toContain("#feat/transcripts-information-architecture");
   });
 
   it("recovers a clipped repo label through the row's own tooltip", async () => {

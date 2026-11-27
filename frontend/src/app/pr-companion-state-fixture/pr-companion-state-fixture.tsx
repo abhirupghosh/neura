@@ -80,6 +80,11 @@ type StateVariant =
 
 const variants: StateVariant[] = [
   {
+    id: "loading",
+    title: "Loading",
+    loading: true,
+  },
+  {
     id: "ready",
     title: "Ready",
     companion: makeCompanion({
@@ -89,11 +94,6 @@ const variants: StateVariant[] = [
       approvals: 2,
       testMedia: passingTestMedia,
     }),
-  },
-  {
-    id: "loading",
-    title: "Loading",
-    loading: true,
   },
   {
     id: "approved-with-comments",
@@ -221,12 +221,12 @@ export function PrCompanionStateFixture() {
   return (
     <main
       data-testid="pr-companion-state-fixture"
-      className="min-h-screen bg-background px-4 py-3 text-foreground sm:px-8 sm:py-6"
+      className="min-h-screen bg-background px-8 py-6 text-foreground"
     >
-      <div className="mx-auto max-w-[1540px] space-y-3 sm:space-y-5">
-        <header className="border-b pb-2 sm:pb-4">
-          <p className="text-sm font-medium text-foreground/80">Pull request</p>
-          <p className="sr-only">
+      <div className="mx-auto max-w-[1540px] space-y-8">
+        <header className="border-b pb-4">
+          <h1 className="text-xl font-semibold">PR Companion state matrix</h1>
+          <p className="mt-1 text-sm text-muted-foreground">
             Fixture-backed coverage for rev 7 PR Companion states until Storybook is configured.
           </p>
         </header>
@@ -239,7 +239,7 @@ export function PrCompanionStateFixture() {
           >
             <h2
               id={`pr-companion-state-${variant.id}-heading`}
-              className="sr-only"
+              className="text-sm font-semibold uppercase text-muted-foreground"
             >
               {variant.title}
             </h2>

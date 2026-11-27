@@ -28,7 +28,7 @@ const ROLES: Array<{ value: ProjectRole; label: string; description: string }> =
 ];
 
 function roleBadgeClass(role: ProjectRole): string {
-  if (role === "owner") return "border-primary-strong bg-primary-strong text-primary-foreground";
+  if (role === "owner") return "border-primary bg-primary text-primary-foreground";
   if (role === "editor") return "border-primary text-primary";
   return "border-border bg-muted text-muted-foreground";
 }
@@ -290,7 +290,7 @@ export default function ProjectMembersPage() {
                   className="grid grid-cols-[1fr_120px_52px] items-center gap-3 border-b border-border px-4 py-3 last:border-b-0"
                 >
                   <div className="flex min-w-0 items-center gap-3">
-                    <div className="flex size-9 shrink-0 items-center justify-center rounded-full bg-primary-strong text-xs font-medium text-primary-foreground">
+                    <div className="flex size-9 shrink-0 items-center justify-center rounded-full bg-primary text-xs font-medium text-primary-foreground">
                       {initials(member)}
                     </div>
                     <div className="min-w-0">

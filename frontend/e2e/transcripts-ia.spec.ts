@@ -133,12 +133,8 @@ test("recent-sessions list renders at both breakpoints in light and dark", async
  */
 const FOLD = 800;
 
-/**
- * A capped family is five child rows plus Show more. A one-line child is
- * 46px. A title that needs a second line adds about 20px, so one long title
- * in the five lands near 278px. 300 still rejects a family that uncapped.
- */
-const FAMILY_BUDGET = 300;
+/** Round-2 critique §1: a 15-child family, capped to 5, must fit in 260px. */
+const FAMILY_BUDGET = 260;
 
 test("one expanded family leaves the rest of the day above the fold", async ({
   page,
@@ -189,7 +185,7 @@ test("one expanded family leaves the rest of the day above the fold", async ({
     showMoreBox!.y + showMoreBox!.height - firstChildBox!.y;
   expect(
     familyHeight,
-    "a 15-child family capped to 5 no longer fits the family budget",
+    "a 15-child family capped to 5 no longer fits the 260px budget",
   ).toBeLessThanOrEqual(FAMILY_BUDGET);
 
   // The fold is the viewport bottom — see the note above this test.

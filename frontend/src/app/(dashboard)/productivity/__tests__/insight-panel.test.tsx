@@ -309,11 +309,7 @@ describe("InsightPanel", () => {
       const card = q(`[data-testid=insight-${panel}]`)!;
       expect(card).not.toBeNull();
       expect(card.querySelector("[data-testid=insight-controls]")).toBeNull();
-      const link = card.querySelector("a[href^='" + href + "']");
-      expect(link).not.toBeNull();
-      expect(link?.className).toContain("border-foreground/70");
-      expect(link?.className).toContain("text-foreground");
-      expect(link?.className).not.toContain("text-text-link");
+      expect(card.querySelector("a[href^='" + href + "']")).not.toBeNull();
     }
     expect(q("[data-testid=insight-review]")).toBeNull();
     const clarity = q("[data-testid=insight-clarity] [data-testid=insight-headline]")!;

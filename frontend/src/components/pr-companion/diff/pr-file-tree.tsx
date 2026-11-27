@@ -16,7 +16,6 @@ import { cn } from "@/lib/utils";
 import { severityChipClass } from "../review/review-format";
 import type { PRFile, PRFileStatus } from "@/lib/api/pr-diff";
 import { PROriginatingPill } from "../stack/pr-originating-pill";
-import { visibleChangeCounts } from "./patch-counts";
 
 interface PrFileTreeProps {
   files: PRFile[];
@@ -142,7 +141,6 @@ function FileRow({
   reviewed,
 }: FileRowProps) {
   const badge = statusBadge(node.file.status);
-  const counts = visibleChangeCounts(node.file);
   return (
     <li>
       <button
@@ -197,10 +195,10 @@ function FileRow({
         ) : null}
         <span
           className="shrink-0 text-3xs tabular-nums text-muted-foreground"
-          aria-label={`${counts.additions} additions, ${counts.deletions} deletions`}
+          aria-label={`${node.file.additions} additions, ${node.file.deletions} deletions`}
         >
-          <span className="text-surface-error-foreground">-{counts.deletions}</span>{" "}
-          <span className="text-surface-success-foreground">+{counts.additions}</span>
+          <span className="text-surface-success-foreground">+{node.file.additions}</span>{" "}
+          <span className="text-surface-error-foreground">-{node.file.deletions}</span>
         </span>
       </button>
     </li>
@@ -284,9 +282,8 @@ export function PrFileTree({
     () =>
       files.reduce(
         (acc, file) => {
-          const counts = visibleChangeCounts(file);
-          acc.additions += counts.additions;
-          acc.deletions += counts.deletions;
+          acc.additions += file.additions;
+          acc.deletions += file.deletions;
           return acc;
         },
         { additions: 0, deletions: 0 }
@@ -315,8 +312,8 @@ export function PrFileTree({
           <span className="text-xs font-normal text-muted-foreground">({files.length})</span>
         </div>
         <span className="shrink-0 text-3xs tabular-nums text-muted-foreground">
-          <span className="text-surface-error-foreground">-{totals.deletions}</span>{" "}
-          <span className="text-surface-success-foreground">+{totals.additions}</span>
+          <span className="text-surface-success-foreground">+{totals.additions}</span>{" "}
+          <span className="text-surface-error-foreground">-{totals.deletions}</span>
         </span>
       </header>
       {toolbar}

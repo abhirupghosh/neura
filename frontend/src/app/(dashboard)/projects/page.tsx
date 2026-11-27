@@ -3,7 +3,6 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { FolderKanban, GitBranch } from "lucide-react";
-import { PageHeader } from "@/components/page-header";
 import { Badge } from "@/components/ui/badge";
 import { EmptyState } from "@/components/ui/empty-state";
 import { listProjects } from "@/lib/api";
@@ -33,11 +32,10 @@ export default function ProjectsPage() {
 
   if (loading) {
     return (
-      <div className="mx-auto w-full max-w-[1280px] space-y-6">
-        <PageHeader
-          title="Projects"
-          description="A repository and its issues."
-        />
+      <div className="space-y-4">
+        <div className="flex items-center justify-between">
+          <h1 className="font-serif text-2xl font-bold">Projects</h1>
+        </div>
         <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
           {[1, 2, 3].map((i) => (
             <div
@@ -51,22 +49,26 @@ export default function ProjectsPage() {
   }
 
   return (
-    <div className="mx-auto w-full max-w-[1280px] space-y-6">
-      <PageHeader
-        title="Projects"
-        description="A repository and its issues."
-        actions={
-          <CreateProjectDialog
-            onCreated={(project) => setProjects((prev) => [project, ...prev])}
-          />
-        }
-      />
+    <div className="space-y-4">
+      <div className="flex items-center justify-between">
+        <h1 className="font-serif text-2xl font-bold">Projects</h1>
+        <CreateProjectDialog
+          onCreated={(project) => setProjects((prev) => [project, ...prev])}
+        />
+      </div>
 
       {projects.length === 0 ? (
         <EmptyState
           icon={FolderKanban}
           title="No projects yet"
-          description="Create one and link a GitHub repository."
+          description="Create a project and link a GitHub repository to track issues and PRs in one place."
+          action={
+            <CreateProjectDialog
+              onCreated={(project) =>
+                setProjects((prev) => [project, ...prev])
+              }
+            />
+          }
         />
       ) : (
         <div

@@ -19,7 +19,10 @@ import {
   ListTree,
   Maximize2,
   Minimize2,
+  Moon,
   Rows3,
+  Sun,
+  SunMoon,
 } from "lucide-react";
 import { severityRank } from "@/lib/reviews/verdict";
 import { loadReviewedFiles, saveReviewedFiles } from "@/lib/reviews/reviewed-files";
@@ -127,7 +130,7 @@ const INITIAL_DIFF_UI_STATE: DiffUiState = {
   showResolved: true,
   diffStyleOverride: null,
   fileTreeSheetOpen: false,
-  themeType: "light",
+  themeType: "dark",
   expanded: true,
   activeFileId: undefined,
 };
@@ -427,7 +430,7 @@ export function PrDiffView({ owner, repo, prNumber, review }: PrDiffViewProps) {
       ref={containerRef}
       aria-labelledby="pr-diff-heading"
       data-testid="pr-diff-view"
-      className="min-w-0 max-w-full overflow-hidden rounded-lg border bg-card p-3 text-card-foreground sm:p-4"
+      className="min-w-0 max-w-full overflow-hidden rounded-lg border bg-card p-4 text-card-foreground"
     >
       <DiffHeader
         files={files}
@@ -561,7 +564,7 @@ function DiffHeader({
   setShowResolved,
 }: DiffHeaderProps) {
   return (
-    <header className="flex flex-wrap items-start justify-between gap-2 border-b pb-2 md:gap-3 md:pb-3">
+    <header className="flex flex-wrap items-start justify-between gap-3 border-b pb-3">
       <div className="flex min-w-0 items-start gap-2">
         <div className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-md bg-muted">
           <FileText className="size-4 text-muted-foreground" aria-hidden />
@@ -571,7 +574,8 @@ function DiffHeader({
             Diff
           </h2>
           <p className="mt-0.5 text-sm text-muted-foreground">
-            {files.length} changed {files.length === 1 ? "file" : "files"}.
+            {files.length} changed {files.length === 1 ? "file" : "files"}.{" "}
+            Syntax-highlighted preview via @pierre/diffs.
           </p>
           {summary.total > 0 ? (
             <p
@@ -603,7 +607,6 @@ function DiffHeader({
         showResolved={showResolved}
         setShowResolved={setShowResolved}
         hasResolved={summary.resolved > 0}
-        fileCount={files.length}
       />
     </header>
   );
@@ -634,7 +637,7 @@ function MobileFileTreeSheet({
 }: MobileFileTreeSheetProps) {
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
-      <div className="mt-2 flex items-center justify-between gap-2 lg:hidden">
+      <div className="mt-3 flex items-center justify-between gap-2 lg:hidden">
         <SheetTrigger asChild>
           <Button
             type="button"
@@ -773,11 +776,9 @@ interface DiffToolbarProps {
   showResolved: boolean;
   setShowResolved: (next: boolean) => void;
   hasResolved: boolean;
-  /** Collapse is pointless on a single file, so it stays hidden until there is more than one. */
-  fileCount: number;
 }
 
-export function DiffToolbar({
+function DiffToolbar({
   diffStyle,
   setDiffStyle,
   diffStyleLocked = false,
@@ -788,11 +789,10 @@ export function DiffToolbar({
   showResolved,
   setShowResolved,
   hasResolved,
-  fileCount,
 }: DiffToolbarProps) {
   return (
-    <div className="flex flex-nowrap items-center gap-1 overflow-x-auto md:gap-4" role="toolbar" aria-label="Diff controls">
-      <address className="inline-flex h-7 shrink-0 overflow-hidden rounded-md border not-italic" aria-label="Diff style">
+    <div className="flex flex-wrap items-center gap-1.5" role="toolbar" aria-label="Diff controls">
+      <address className="inline-flex overflow-hidden rounded-md border not-italic" aria-label="Diff style">
         <button
           type="button"
           data-testid="diff-style-split"
@@ -802,13 +802,12 @@ export function DiffToolbar({
           aria-disabled={diffStyleLocked || undefined}
           title={diffStyleLocked ? "Split view is unavailable on phone-class viewports" : "Split"}
           className={cn(
-            "inline-flex h-full items-center gap-1 px-1.5 text-xs whitespace-nowrap hover:bg-muted md:px-2",
-            "max-md:sr-only",
+            "inline-flex items-center gap-1 px-2 py-1 text-xs hover:bg-muted",
             diffStyle === "split" && "bg-muted font-medium",
             diffStyleLocked && "cursor-not-allowed opacity-50 hover:bg-transparent"
           )}
         >
-          <Columns2 className="hidden size-3.5 md:block" aria-hidden />
+          <Columns2 className="size-3.5" aria-hidden />
           Split
         </button>
         <button
@@ -819,32 +818,37 @@ export function DiffToolbar({
           disabled={diffStyleLocked}
           aria-disabled={diffStyleLocked || undefined}
           className={cn(
-            "inline-flex h-full items-center gap-1 border-l px-1.5 text-xs whitespace-nowrap hover:bg-muted md:px-2",
+            "inline-flex items-center gap-1 border-l px-2 py-1 text-xs hover:bg-muted",
             diffStyle === "unified" && "bg-muted font-medium",
             diffStyleLocked && "cursor-not-allowed opacity-80 hover:bg-muted"
           )}
         >
-          <Rows3 className="hidden size-3.5 md:block" aria-hidden />
+          <Rows3 className="size-3.5" aria-hidden />
           Unified
         </button>
       </address>
-      <div className="flex shrink-0 flex-nowrap items-center gap-1">
-      <label className="hidden items-center gap-3 md:inline-flex">
-        <span className="text-xs text-foreground/80">Theme</span>
-        <select
-          aria-label="Theme"
-          value={themeType}
-          onChange={(event) => {
-            const value = event.target.value;
-            if (value === "light" || value === "system" || value === "dark") setThemeType(value);
-          }}
-          className="h-7 rounded-md border bg-background px-2 py-0 text-xs leading-none text-foreground"
-        >
-          <option value="light">Light</option>
-          <option value="system">System</option>
-          <option value="dark">Dark</option>
-        </select>
-      </label>
+      <address className="inline-flex overflow-hidden rounded-md border not-italic" aria-label="Theme">
+        <ThemeToggleButton
+          icon={Sun}
+          label="Light"
+          active={themeType === "light"}
+          onClick={() => setThemeType("light")}
+        />
+        <ThemeToggleButton
+          icon={SunMoon}
+          label="System"
+          active={themeType === "system"}
+          onClick={() => setThemeType("system")}
+          bordered
+        />
+        <ThemeToggleButton
+          icon={Moon}
+          label="Dark"
+          active={themeType === "dark"}
+          onClick={() => setThemeType("dark")}
+          bordered
+        />
+      </address>
       {hasResolved ? (
         <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-2 py-1 text-xs hover:bg-muted">
           <input
@@ -857,23 +861,51 @@ export function DiffToolbar({
           <span>Show resolved</span>
         </label>
       ) : null}
-      {fileCount > 1 ? (
-        <Button variant="outline" size="xs" onClick={toggleExpanded}>
-          {expanded ? (
-            <>
-              <Minimize2 className="hidden size-3.5 md:block" aria-hidden />
-              Collapse all
-            </>
-          ) : (
-            <>
-              <Maximize2 className="hidden size-3.5 md:block" aria-hidden />
-              Expand all
-            </>
-          )}
-        </Button>
-      ) : null}
-      </div>
+      <Button variant="outline" size="sm" onClick={toggleExpanded}>
+        {expanded ? (
+          <>
+            <Minimize2 className="size-3.5" aria-hidden />
+            Collapse all
+          </>
+        ) : (
+          <>
+            <Maximize2 className="size-3.5" aria-hidden />
+            Expand all
+          </>
+        )}
+      </Button>
     </div>
+  );
+}
+
+function ThemeToggleButton({
+  icon: Icon,
+  label,
+  active,
+  onClick,
+  bordered = false,
+}: {
+  icon: React.ComponentType<{ className?: string; "aria-hidden"?: boolean }>;
+  label: string;
+  active: boolean;
+  onClick: () => void;
+  bordered?: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-pressed={active}
+      title={label}
+      className={cn(
+        "inline-flex items-center gap-1 px-2 py-1 text-xs hover:bg-muted",
+        bordered && "border-l",
+        active && "bg-muted font-medium"
+      )}
+    >
+      <Icon className="size-3.5" aria-hidden />
+      <span className="sr-only">{label}</span>
+    </button>
   );
 }
 

@@ -9,16 +9,13 @@ const badgeVariants = cva(
   {
     variants: {
       variant: {
-        default: "bg-primary-strong text-primary-foreground [a]:hover:bg-primary-strong/80",
+        default: "bg-primary text-primary-foreground [a]:hover:bg-primary/80",
         secondary:
           "bg-secondary text-secondary-foreground [a]:hover:bg-secondary/80",
         destructive:
           "bg-destructive/10 text-destructive focus-visible:ring-destructive/20 dark:bg-destructive/20 dark:focus-visible:ring-destructive/40 [a]:hover:bg-destructive/20",
         outline:
           "border-border text-foreground [a]:hover:bg-muted [a]:hover:text-muted-foreground",
-        // Ended and other quiet statuses. The hairline `outline` border
-        // disappeared on a white card; this one stays readable.
-        "outline-strong": "border-foreground/60 bg-card text-foreground",
         // Outline plus a muted wash, so a chip stays visible on a dark surface.
         "outline-muted": "border-border bg-muted/40 text-foreground",
         // Neutral metadata chip: muted ink on a hairline border. Failures stay
@@ -44,11 +41,6 @@ const badgeVariants = cva(
         // different treatment; these match the surface token triple.
         "surface-success":
           "border-surface-success-border bg-surface-success text-surface-success-foreground",
-        // Live status on a white card. The pale success fill stays, and the
-        // edge is the same ink as other controls so the pill still reads as a
-        // boundary.
-        "status-live":
-          "border-foreground/70 bg-surface-success text-surface-success-foreground",
         "surface-warning":
           "border-surface-warning-border bg-surface-warning text-surface-warning-foreground",
         "surface-error":
@@ -73,8 +65,6 @@ const badgeVariants = cva(
         tight: "px-1 py-0",
         /* Between tight (px-1) and the base px-2. Height stays on the caller. */
         snug: "px-1.5",
-        /* Status pills in a session row: 24px tall, body size, so the word is not a 20px gray chip. */
-        status: "h-6 min-h-6 text-sm",
       },
     },
     defaultVariants: {

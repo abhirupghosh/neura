@@ -12,6 +12,7 @@ import {
   useReducer,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -19,7 +20,6 @@ import { GitPullRequest, GitPullRequestClosed } from "lucide-react";
 
 import { PageHeader } from "@/components/page-header";
 import { Button } from "@/components/ui/button";
-import { EmptyState } from "@/components/ui/empty-state";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import { formatTimeAgo } from "@/lib/utils/time";
@@ -46,12 +46,13 @@ import { deriveVerdict, verdictInputFromInbox, type Verdict } from "@/lib/review
 import { CopyFixButton, copyFixPrompt } from "./copy-fix-button";
 import { FilterBar, draftText } from "./filter-bar";
 import { VerdictIcon } from "./review-glyphs";
-import { ShortcutSheet } from "./shortcuts";
+import { ShortcutSheet, ShortcutStrip } from "./shortcuts";
 import { PrSessionLinks } from "./pr-sessions";
 import { inboxParams, prHref, useInboxQuery, useReviewInbox, useReviewPrSessions } from "./use-review-data";
 
 const PAGE_SIZE = 50;
 const SEARCH_DEBOUNCE_MS = 250;
+const STRIP_KEY = "neura.reviews.shortcut-strip.hidden";
 
 export function rowKey(item: Pick<ReviewInboxItem, "repo" | "pr_number">): string {
   return `${item.repo}#${item.pr_number}`;
@@ -70,6 +71,9 @@ export function ReviewsInbox() {
   const [draft, setDraft] = useState("");
   const [offset, setOffset] = useState({ key: "", value: 0 });
   const [sheetOpen, setSheetOpen] = useState(false);
+  const stripStored = useSyncExternalStore(noopSubscribe, () => readFlag(STRIP_KEY), () => false);
+  const [stripDismissed, setStripDismissed] = useState(false);
+  const stripHidden = stripStored || stripDismissed;
   const inputRef = useRef<HTMLInputElement | null>(null);
   const rowRefs = useRef(new Map<string, HTMLTableRowElement>());
 
@@ -123,6 +127,7 @@ export function ReviewsInbox() {
       }),
     [items, verdicts],
   );
+  const columns = 3 + (showSessions ? 1 : 0) + (showActions ? 1 : 0);
   const known = useMemo(
     () => ({
       authors: (data?.items ?? []).flatMap((i) => (i.author ? [i.author] : [])),
@@ -236,7 +241,7 @@ export function ReviewsInbox() {
         description="Pull requests reviewed by neura-review, verdict first."
       />
 
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="flex flex-wrap items-start gap-2">
         <FilterBar
           tokens={query.tokens}
           onTokensChange={(tokens, state) => query.setFilters({ tokens, state })}
@@ -265,35 +270,6 @@ export function ReviewsInbox() {
         </div>
       ) : null}
 
-      {isLoading && !data ? (
-        <div className="space-y-2" aria-busy="true" aria-label="Loading reviews">
-          <Skeleton className="h-12 w-full" />
-          <Skeleton className="h-12 w-full" />
-          <Skeleton className="h-12 w-full" />
-        </div>
-      ) : error && !data ? (
-        <EmptyState
-          icon={GitPullRequest}
-          title="Couldn't load reviews"
-          description="The inbox did not answer. Try again in a moment."
-        />
-      ) : items.length === 0 ? (
-        <EmptyState
-          icon={query.state === "closed" ? GitPullRequestClosed : GitPullRequest}
-          title={
-            query.tokens.length || text
-              ? "No reviews match these filters"
-              : query.state === "closed"
-                ? "No closed reviews"
-                : "No open reviews yet"
-          }
-          description={
-            query.tokens.length || text
-              ? "Clear a filter to see the rest of the inbox."
-              : "Pull requests show up here after neura-review finishes a pass."
-          }
-        />
-      ) : (
       <div className="overflow-x-auto rounded-lg border bg-card">
         <table className="w-full min-w-[720px] border-collapse text-sm" data-testid="review-inbox-table">
           <thead>
@@ -316,7 +292,26 @@ export function ReviewsInbox() {
             </tr>
           </thead>
           <tbody>
-            {items.map((item, index) => {
+            {isLoading && !data ? (
+              <SkeletonRows showSessions={showSessions} showActions={showActions} />
+            ) : error && !data ? (
+              <tr>
+                <td colSpan={columns} className="bg-surface-error px-3 py-6 text-center text-surface-error-foreground">
+                  Could not load reviews. {error instanceof Error ? error.message.slice(0, 200) : ""}
+                </td>
+              </tr>
+            ) : items.length === 0 ? (
+              <tr>
+                <td colSpan={columns} className="px-3 py-10 text-center text-muted-foreground">
+                  {query.tokens.length || text
+                    ? "No reviewed pull requests match these filters."
+                    : query.state === "closed"
+                      ? "No closed pull requests have been reviewed."
+                      : "No open pull requests have been reviewed yet."}
+                </td>
+              </tr>
+            ) : (
+              items.map((item, index) => {
                 const key = rowKey(item);
                 return (
                   <InboxRow
@@ -343,11 +338,11 @@ export function ReviewsInbox() {
                     }}
                   />
                 );
-              })}
+              })
+            )}
           </tbody>
         </table>
       </div>
-      )}
 
       {total > PAGE_SIZE ? (
         <div className="flex items-center justify-end gap-2 text-sm text-muted-foreground">
@@ -373,6 +368,22 @@ export function ReviewsInbox() {
         </div>
       ) : null}
 
+      {stripHidden ? null : (
+        <ShortcutStrip
+          items={[
+            { keys: ["J", "K"], label: "navigate" },
+            { keys: ["Space"], label: "select" },
+            { keys: ["Enter"], label: "open" },
+            { keys: ["F"], label: "copy fix" },
+            { keys: ["/"], label: "search" },
+          ]}
+          onViewAll={() => setSheetOpen(true)}
+          onDismiss={() => {
+            setStripDismissed(true);
+            writeFlag(STRIP_KEY);
+          }}
+        />
+      )}
       <ShortcutSheet open={sheetOpen} onOpenChange={setSheetOpen} groups={INBOX_SHORTCUTS} />
     </div>
   );
@@ -384,7 +395,7 @@ function StateToggle({ value, onChange }: { value: InboxState; onChange: (s: Inb
     { value: "closed", label: "Closed", Icon: GitPullRequestClosed },
   ];
   return (
-    <div className="inline-flex h-11 items-center rounded-md border border-foreground/70 p-0.5 md:h-9" role="radiogroup" aria-label="PR state">
+    <div className="inline-flex h-9 items-center rounded-md border p-0.5" role="radiogroup" aria-label="PR state">
       {options.map(({ value: v, label, Icon }) => (
         <button
           key={v}
@@ -395,7 +406,7 @@ function StateToggle({ value, onChange }: { value: InboxState; onChange: (s: Inb
           data-testid={`review-state-${v}`}
           className={cn(
             "inline-flex h-full items-center gap-1.5 rounded px-2.5 text-sm whitespace-nowrap focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none",
-            value === v ? "bg-foreground font-medium text-background" : "text-foreground hover:bg-accent"
+            value === v ? "bg-primary font-medium text-primary-foreground" : "text-muted-foreground hover:bg-accent"
           )}
         >
           <Icon className="size-3.5" aria-hidden />
@@ -521,6 +532,57 @@ function InboxRow({
       ) : null}
     </tr>
   );
+}
+
+function SkeletonRows({
+  showSessions,
+  showActions,
+}: {
+  showSessions: boolean;
+  showActions: boolean;
+}) {
+  return (
+    <>
+      {Array.from({ length: 6 }, (_, i) => (
+        <tr key={i} className="border-b last:border-b-0">
+          <td className="px-3 py-3" />
+          <td className="px-3 py-3">
+            <Skeleton className="h-4 w-2/3" />
+            <Skeleton className="mt-2 h-3 w-1/3" />
+          </td>
+          {showSessions ? (
+            <td className="px-3 py-3">
+              <Skeleton className="h-4 w-28" />
+            </td>
+          ) : null}
+          <td className="px-3 py-3">
+            <Skeleton className="h-4 w-32" />
+          </td>
+          {showActions ? <td className="px-3 py-3" /> : null}
+        </tr>
+      ))}
+    </>
+  );
+}
+
+function noopSubscribe(): () => void {
+  return () => {};
+}
+
+function readFlag(key: string): boolean {
+  try {
+    return typeof window !== "undefined" && window.localStorage.getItem(key) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function writeFlag(key: string): void {
+  try {
+    window.localStorage.setItem(key, "1");
+  } catch {
+    // Storage blocked: the strip comes back on the next visit.
+  }
 }
 
 /** `value`, once it has stayed the same for `ms`. */

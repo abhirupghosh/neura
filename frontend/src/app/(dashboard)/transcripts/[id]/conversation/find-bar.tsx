@@ -23,7 +23,7 @@ const SCOPE_SPEAKERS: Record<FindScope, TelemetryTextSpeaker[] | undefined> = {
 };
 
 const SCOPE_LABEL: Record<FindScope, string> = {
-  all: "Any",
+  all: "All",
   you: "You",
   assistant: "Assistant",
 };
@@ -99,7 +99,7 @@ export function FindBar({
     <div
       data-testid="transcripts-find-bar"
       className={cn(
-        "pointer-events-auto flex w-full max-w-[72ch] flex-wrap items-center gap-1.5 rounded-md border border-foreground/70 bg-card px-2 py-1 shadow-md max-md:min-h-11 max-md:py-0",
+        "pointer-events-auto flex max-w-[calc(100%-4.5rem)] flex-wrap items-center gap-1.5 rounded-md border border-border bg-card px-2 py-1 shadow-md",
         className,
       )}
     >
@@ -110,7 +110,7 @@ export function FindBar({
         value={query}
         onValueChange={onQueryChange}
         data-testid="transcripts-conversation-search"
-        className="min-w-0 w-full flex-1 max-md:h-11"
+        className="w-56 max-w-full"
         type="search"
         onKeyDown={(event) => {
           if (event.key === "Escape") {
@@ -123,7 +123,7 @@ export function FindBar({
           step(event.shiftKey ? -1 : 1);
         }}
       />
-      {query.trim() && count !== null ? (
+      {count !== null ? (
         <span
           data-testid="transcripts-find-count"
           aria-live="polite"
@@ -133,59 +133,52 @@ export function FindBar({
           {count}
         </span>
       ) : null}
-      {query.trim() ? (
-        <>
-          <div role="group" aria-label="Find scope" className="flex items-center gap-0.5">
-            {(Object.keys(SCOPE_LABEL) as FindScope[]).map((value) => (
-              <Button
-                key={value}
-                type="button"
-                size="xs"
-                variant={scope === value ? "secondary" : "ghost"}
-                aria-pressed={scope === value}
-                data-testid={`transcripts-find-scope-${value}`}
-                className="h-8 min-h-8"
-                onClick={() => setScope(value)}
-              >
-                <span className="text-2xs">{SCOPE_LABEL[value]}</span>
-              </Button>
-            ))}
-          </div>
+      <div role="group" aria-label="Find scope" className="flex items-center gap-0.5">
+        {(Object.keys(SCOPE_LABEL) as FindScope[]).map((value) => (
           <Button
+            key={value}
             type="button"
-            variant="ghost"
             size="xs"
-            aria-label="Previous match"
-            disabled={!ready || hits.length === 0 || safeIndex <= 0}
-            onClick={() => step(-1)}
+            variant={scope === value ? "secondary" : "ghost"}
+            aria-pressed={scope === value}
+            data-testid={`transcripts-find-scope-${value}`}
+            className="h-6"
+            onClick={() => setScope(value)}
           >
-            <ChevronUp aria-hidden className="size-3.5" />
-            <span className="text-2xs">Previous</span>
+            <span className="text-2xs">{SCOPE_LABEL[value]}</span>
           </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            aria-label="Next match"
-            disabled={!ready || hits.length === 0 || safeIndex >= hits.length - 1}
-            onClick={() => step(1)}
-          >
-            <ChevronDown aria-hidden className="size-3.5" />
-            <span className="text-2xs">Next</span>
-          </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            aria-label="Close find"
-            data-testid="transcripts-find-close"
-            onClick={close}
-          >
-            <X aria-hidden className="size-3.5" />
-            <span className="text-2xs">Clear</span>
-          </Button>
-        </>
-      ) : null}
+        ))}
+      </div>
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon-xs"
+        aria-label="Previous match"
+        disabled={!ready || hits.length === 0 || safeIndex <= 0}
+        onClick={() => step(-1)}
+      >
+        <ChevronUp aria-hidden className="size-3.5" />
+      </Button>
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon-xs"
+        aria-label="Next match"
+        disabled={!ready || hits.length === 0 || safeIndex >= hits.length - 1}
+        onClick={() => step(1)}
+      >
+        <ChevronDown aria-hidden className="size-3.5" />
+      </Button>
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon-xs"
+        aria-label="Close find"
+        data-testid="transcripts-find-close"
+        onClick={close}
+      >
+        <X aria-hidden className="size-3.5" />
+      </Button>
       {ready && error ? (
         <span data-testid="transcripts-find-error" className="text-xs text-destructive">
           {error.message}

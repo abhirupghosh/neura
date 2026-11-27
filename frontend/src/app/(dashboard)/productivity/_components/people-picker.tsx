@@ -53,18 +53,18 @@ export function PeoplePicker({ value, people, ownUserId, labelFor, onChange }: P
 
   return (
     <div className="flex min-w-0 items-center gap-2">
-      <span className="w-20 shrink-0 text-xs text-foreground/75">People</span>
+      <span className="shrink-0 text-xs text-muted-foreground">People</span>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button
-            variant="outline-strong"
+            variant="outline"
             data-testid="people-picker"
             aria-label={`People: ${scopeSummary(value, labelFor)}`}
             className="max-w-56 justify-between feel-press"
           >
-            <Users aria-hidden className="size-3.5" />
+            <Users aria-hidden className="size-3.5 opacity-60" />
             <span className="truncate text-sm font-medium">{scopeSummary(value, labelFor)}</span>
-            <ChevronDown aria-hidden className="size-3.5" />
+            <ChevronDown aria-hidden className="size-3.5 opacity-60" />
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start" className="max-h-96 min-w-60 overflow-y-auto">

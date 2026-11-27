@@ -106,7 +106,6 @@ export default function TodosPage() {
     userId ? ["todos", userId] : null,
     () => listTodos()
   );
-  const rows = Array.isArray(todos) ? todos : [];
 
   const [dialog, dispatch] = useReducer(createDialogReducer, initialCreateDialog);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -147,14 +146,14 @@ export default function TodosPage() {
   }
 
   return (
-    <div className="mx-auto w-full max-w-[1280px] space-y-6">
+    <div className="mx-auto w-full max-w-6xl space-y-6">
       <PageHeader
         title="Todos"
-        description="Open commitments, newest first."
+        description="What you owe next. One list, newest activity first."
         actions={
         <Dialog open={dialog.open} onOpenChange={(open) => dispatch({ type: open ? "open" : "close" })}>
           <DialogTrigger asChild>
-            <Button type="button" variant="outline-strong">
+            <Button type="button" size="sm">
               <Plus className="mr-1 size-4" />
               New to-do
             </Button>
@@ -246,18 +245,18 @@ export default function TodosPage() {
         </ul>
       )}
 
-      {!isLoading && !error && rows.length === 0 && (
+      {todos && todos.length === 0 && (
         <EmptyState
           data-testid="todos-empty"
           icon={ListTodo}
           title="No open to-dos"
-          description="Slack commitments land here. You can also add one yourself."
+          description="Commitments captured from Slack threads land here, or add one manually."
         />
       )}
 
-      {rows.length > 0 && (
+      {todos && todos.length > 0 && (
         <ul className="flex flex-col gap-3">
-          {rows.map((todo, index) => (
+          {todos.map((todo, index) => (
             <li key={todo.id}>
               <TodoCard
                 todo={todo}

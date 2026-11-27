@@ -42,31 +42,6 @@ const SESSION = {
   },
 };
 
-/** Selectors that mean the synthetic content is on screen, not the loading shell. */
-const CONTENT_READY = {
-  "session-fixture": "[data-testid='conversation-prompt-card']",
-  "pr-fixture": "text=src/identity/resolve.ts",
-  // Phone cards stay mounted under `sm:hidden`, so the first match is hidden
-  // on a laptop. `visible=true` waits for the roster the viewport actually shows.
-  sales: "text=Northwind Logistics >> visible=true",
-};
-
-const FIXTURE_PR_FILES = {
-  files: [
-    {
-      filename: "src/identity/resolve.ts",
-      status: "modified",
-      additions: 3,
-      deletions: 1,
-      changes: 4,
-      patch:
-        "@@ -1,3 +1,5 @@\n export function resolve(id) {\n-  return null;\n+  if (!id) return null;\n+  return lookup(id);\n }\n",
-    },
-  ],
-  has_more: false,
-  head_sha: "fixture-head",
-};
-
 function stamp() {
   return new Date().toISOString().replace(/[:.]/g, "-");
 }
@@ -98,9 +73,6 @@ function startDevServer(logPath) {
         ...process.env,
         BACKEND_URL: process.env.BACKEND_URL || "http://127.0.0.1:7892",
         NEXTAUTH_SECRET: process.env.NEXTAUTH_SECRET || "dev-secret-for-testing",
-        // Review shots show the dev roster. A live source stays on its skeleton
-        // when the proxy is stubbed, and an empty sales page is not the surface.
-        NEXT_PUBLIC_SALES_DATA_SOURCE: "mock",
       },
       stdio: ["ignore", "pipe", "pipe"],
     },
@@ -158,16 +130,9 @@ async function prepare(context, authed) {
     }
     return route.fulfill({ contentType: "application/json", body: "{}" });
   });
-  await context.route("**/api/proxy/**", (route) => {
-    const url = route.request().url();
-    if (/\/prs\/[^/]+\/[^/]+\/\d+\/files(?:\?|$)/.test(url)) {
-      return route.fulfill({
-        contentType: "application/json",
-        body: JSON.stringify(FIXTURE_PR_FILES),
-      });
-    }
-    return route.fulfill({ contentType: "application/json", body: "{}" });
-  });
+  await context.route("**/api/proxy/**", (route) =>
+    route.fulfill({ contentType: "application/json", body: "{}" }),
+  );
 }
 
 async function settle(page) {
@@ -176,7 +141,6 @@ async function settle(page) {
     await new Promise((resolve) =>
       requestAnimationFrame(() => requestAnimationFrame(resolve)),
     );
-    await new Promise((resolve) => setTimeout(resolve, 500));
   });
 }
 
@@ -215,12 +179,6 @@ async function shoot(page, item, file) {
     .first()
     .waitFor({ state: "visible", timeout: 20_000 })
     .catch(() => {});
-  // These three paint a shell before their content. A shot of that shell
-  // (empty virtualizer, "Loading diff", sales skeleton) is not the surface.
-  const content = CONTENT_READY[item.id];
-  if (content) {
-    await page.locator(content).first().waitFor({ state: "visible", timeout: 25_000 });
-  }
   await settle(page);
   if (item.openNav) {
     const trigger = page.getByTestId("mobile-nav-trigger");

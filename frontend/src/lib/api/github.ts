@@ -218,14 +218,9 @@ export async function getIssueComments(
 
 // ---------- Org-wide repos dashboard ----------
 
-/** A missing or non-list payload is an empty repo set, not a crash. */
-export function reposFromList(body: { repos?: RepoSummary[] | null } | null | undefined): RepoSummary[] {
-  return Array.isArray(body?.repos) ? body.repos : [];
-}
-
 export async function listRepos(): Promise<RepoSummary[]> {
   const res = await ghFetch<RepoListResponse>(`/api/repos`);
-  return reposFromList(res);
+  return res.repos;
 }
 
 export async function getRepoHub(owner: string, name: string): Promise<RepoHub> {

@@ -25,11 +25,11 @@
   --border-subtle: oklch(0.96 0.002 248);
   --bullet-inactive: oklch(0.88 0.004 248);
   --button-border-focus: var(--ring);
-  /* White type on the light orange is 3.1:1. Buttons and selected labels use
-     the darker step so a label clears 4.5:1. --primary itself stays put. */
-  --button-cta-bg: var(--primary-strong);
-  --button-cta-bg-active: color-mix(in oklch, var(--primary-strong) 80%, black);
-  --button-cta-bg-hover: color-mix(in oklch, var(--primary-strong) 90%, black);
+  /* Filled action is the orange primary. Hover and active step darker.
+     Dark mode keeps the same orange. It does not invert to a light fill. */
+  --button-cta-bg: var(--primary);
+  --button-cta-bg-active: color-mix(in oklch, var(--primary) 76%, black);
+  --button-cta-bg-hover: color-mix(in oklch, var(--primary) 88%, black);
   --button-cta-fg: var(--primary-foreground);
   --button-ghost-bg-active: color-mix(in oklch, var(--accent) 70%, var(--accent-foreground));
   --button-ghost-bg-hover: var(--accent);
@@ -57,10 +57,9 @@
   --popover-foreground: var(--foreground);
   --primary: oklch(0.6802 0.1902 32.0008);
   --primary-foreground: oklch(1 0 0);
-  /* The filled orange is 3.1:1 on white, too light for 12px text. Links and
-     selected chips use a darker step of the same hue so white type clears 4.5:1. */
+  /* The filled orange is 3.1:1 on white, too light for 12px text. Links use a
+     darker step of the same hue so they clear 4.5:1. */
   --link: oklch(0.54 0.17 32);
-  --primary-strong: var(--link);
   --ring: oklch(0.6802 0.1902 32.0008);
   --secondary: oklch(0.9394 0.0046 258.3251);
   --secondary-foreground: oklch(0.4489 0.0200 251.0512);
@@ -254,10 +253,10 @@
   --border-subtle: oklch(0.28 0.016 250);
   --bullet-inactive: oklch(0.45 0.015 252);
   --button-border-focus: var(--ring);
-  /* Same darker orange as light mode. Hover and active step darker, label stays white. */
-  --button-cta-bg: var(--primary-strong);
-  --button-cta-bg-active: color-mix(in oklch, var(--primary-strong) 80%, black);
-  --button-cta-bg-hover: color-mix(in oklch, var(--primary-strong) 90%, black);
+  /* Same orange as light mode. Hover and active step darker, label stays white. */
+  --button-cta-bg: var(--primary);
+  --button-cta-bg-active: color-mix(in oklch, var(--primary) 76%, black);
+  --button-cta-bg-hover: color-mix(in oklch, var(--primary) 88%, black);
   --button-cta-fg: var(--primary-foreground);
   --button-ghost-bg-active: color-mix(in oklch, var(--accent) 70%, var(--accent-foreground));
   --button-ghost-bg-hover: var(--accent);
@@ -285,7 +284,6 @@
   --primary-foreground: oklch(1 0 0);
   /* The brighter orange already clears 4.5:1 on the dark card. */
   --link: var(--primary);
-  --primary-strong: color-mix(in oklch, var(--primary) 55%, black);
   --ring: oklch(0.6802 0.1902 32.0008);
   --secondary: oklch(0.2988 0.0207 257.2741);
   --secondary-foreground: oklch(0.9006 0 0);

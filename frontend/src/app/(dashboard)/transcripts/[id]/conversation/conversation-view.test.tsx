@@ -760,26 +760,6 @@ describe("ConversationView", () => {
     expect(buildsBefore).toBeGreaterThan(0);
     const toggle = container.querySelector("[data-testid='transcripts-show-plumbing']");
     expect(toggle?.textContent).toBe("Show plumbing (2)");
-    expect(toggle?.querySelector(".md\\:hidden")).toBeNull();
-    expect(toggle?.className).toContain("border-foreground/70");
-    expect(toggle?.className).toContain("h-11");
-    expect(toggle?.className).toContain("md:h-8");
-    const lens = container.querySelector("[data-testid='transcripts-reading-lens']");
-    expect(lens?.className).toContain("border-foreground/70");
-    expect(lens?.className).toContain("w-fit");
-    expect(lens?.className).not.toContain("w-full");
-    expect(lens?.parentElement?.className).toContain("gap-2");
-    expect(
-      container.querySelector("[data-testid='conversation-view-toggle']")?.className,
-    ).toContain("h-11");
-    expect(
-      container.querySelector("[data-testid='transcripts-find-bar']")?.className,
-    ).toContain("mb-2");
-    expect(lens?.contains(toggle)).toBe(false);
-    const human = container.querySelector("[data-testid='transcripts-reading-lens-human']");
-    const count = human?.querySelector("span");
-    expect(count?.textContent).toMatch(/\d/);
-    expect(count?.className ?? "").not.toContain("hidden");
     const markersBefore = testIds("conversation-marker").length;
 
     await click(toggle);
@@ -793,7 +773,7 @@ describe("ConversationView", () => {
     expect(testIds("conversation-marker").at(-1)?.textContent).toMatch(/System \(2\)/);
     expect(
       container.querySelector("[data-testid='transcripts-show-plumbing']")?.textContent,
-    ).toContain("Hide plumbing (2)");
+    ).toBe("Hide plumbing (2)");
     // Flattening is cheap, folding is not: the toggle must not re-run it.
     expect(buildSpy.mock.calls.length).toBe(buildsBefore);
   });
@@ -1212,9 +1192,6 @@ describe("ConversationView", () => {
     expect(
       header?.querySelector("[data-testid='tool-mark']")?.getAttribute("alt"),
     ).toBe("Claude");
-    const toolName = header?.querySelector("[data-testid='conversation-header-tool-name']");
-    expect(toolName?.textContent).toBe("Claude");
-    expect(toolName?.className.split(/\s+/) ?? []).not.toContain("sm:hidden");
     // last_event_at − started_at = 1h 12m.
     expect(
       header?.querySelector("[data-testid='conversation-header-duration']")?.textContent,
@@ -1264,34 +1241,11 @@ describe("ConversationView", () => {
       "[data-testid='transcripts-conversation-search']",
     ) as HTMLInputElement;
     expect(input.value).toBe("migration");
-    const find = container.querySelector("[data-testid='transcripts-find-bar']");
-    expect(find).toBeTruthy();
-    expect(find?.className).toContain("max-w-[72ch]");
-    const lens = container.querySelector("[data-testid='transcripts-reading-lens']");
-    const lensTokens = lens?.className.split(/\s+/) ?? [];
-    expect(lensTokens).toContain("flex");
-    expect(lensTokens).toContain("flex-nowrap");
-    expect(lensTokens).not.toContain("grid");
-    expect(lensTokens).not.toContain("grid-cols-3");
-    expect(lensTokens).not.toContain("overflow-x-auto");
+    expect(container.querySelector("[data-testid='transcripts-find-bar']")).toBeTruthy();
     expect(container.querySelector("[data-testid='transcripts-find-count']")?.textContent).toBe(
       "1/1",
     );
     expect(container.querySelector("[data-testid='transcripts-session-search-hit']")).toBeNull();
-  });
-
-  it("keeps the selected lens label on a darker orange and the find scope at least 32px", async () => {
-    mockEvents({ events: threeTurns() });
-    mockSessionSearch({ hits: [searchHit(12)], next_after_seq: null, scan: "complete" });
-    await render({ initialQuery: "migration" });
-
-    const all = container.querySelector("[data-testid='transcripts-reading-lens-all']");
-    expect(all?.getAttribute("aria-pressed")).toBe("true");
-    expect(all?.className).toContain("bg-accent");
-    expect(all?.className).toContain("text-sidebar-accent-foreground");
-    const scope = container.querySelector("[data-testid='transcripts-find-scope-all']");
-    expect(scope?.className).toContain("min-h-8");
-    expect(scope?.className).toContain("h-8");
   });
 
   it("shows child sessions only when the tree has any", async () => {
@@ -1520,10 +1474,6 @@ describe("ConversationView", () => {
       const speakersOf = () =>
         useTelemetrySessionEventSearchMock.mock.calls.map((call) => call[2]?.speakers);
       expect(speakersOf().every((speakers) => speakers === undefined)).toBe(true);
-      expect(container.querySelector("[data-testid='transcripts-find-scope-you']")).toBeNull();
-
-      await typeSearch("needle");
-      expect(searchInput().value).toBe("needle");
 
       await click(container.querySelector("[data-testid='transcripts-find-scope-you']"));
       expect(speakersOf().at(-1)).toEqual(["human"]);
@@ -1532,10 +1482,16 @@ describe("ConversationView", () => {
       await click(container.querySelector("[data-testid='transcripts-find-scope-assistant']"));
       expect(speakersOf().at(-1)).toEqual(["assistant"]);
 
+      await typeSearch("needle");
+      expect(searchInput().value).toBe("needle");
       await click(container.querySelector("[data-testid='transcripts-find-close']"));
 
       expect(searchInput().value).toBe("");
-      expect(container.querySelector("[data-testid='transcripts-find-scope-all']")).toBeNull();
+      expect(
+        container
+          .querySelector("[data-testid='transcripts-find-scope-all']")
+          ?.getAttribute("aria-pressed"),
+      ).toBe("true");
       expect(speakersOf().at(-1)).toBeUndefined();
     });
   });

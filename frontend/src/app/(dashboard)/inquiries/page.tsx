@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useMemo, useState } from "react";
+import { Inbox } from "lucide-react";
 
 import {
   InquiriesTable,
@@ -11,7 +12,6 @@ import { PageHeader } from "@/components/page-header";
 import { Button } from "@/components/ui/button";
 import { DataLoadError } from "@/components/ui/data-load-error";
 import { EmptyState } from "@/components/ui/empty-state";
-import { Select } from "@/components/ui/select";
 import {
   INQUIRIES_PAGE_SIZE,
   useWebsiteInquiries,
@@ -19,6 +19,8 @@ import {
   type WebsiteInquiryFormType,
   type WebsiteInquiryProcessingStatus,
 } from "@/lib/api/website-inquiries";
+import { cn } from "@/lib/utils";
+
 const STATUS_FILTERS: { value: WebsiteInquiryProcessingStatus | null; label: string }[] = [
   { value: null, label: "All" },
   { value: "pending", label: "Pending" },
@@ -115,12 +117,10 @@ export default function InquiriesPage() {
   const showInlineError = Boolean(error) && hasRows;
 
   return (
-    <div className="mx-auto flex w-full max-w-[1280px] flex-1 flex-col gap-6">
+    <div className="mx-auto flex w-full max-w-6xl flex-col gap-6">
       <PageHeader
         title="Inquiries"
-        className="border-foreground/70"
-        descriptionClassName="text-foreground"
-        description="Demo and contact requests, newest first."
+        description="Demo and contact requests from abhirupghosh.com, newest first."
         actions={
           total > 0 ? (
             <p className="feel-tabular text-body-sm text-muted-foreground">
@@ -130,32 +130,20 @@ export default function InquiriesPage() {
         }
       />
 
-      {hasRows || isFiltered ? (
-        <div className="grid w-full grid-cols-2 gap-4 sm:max-w-md">
-          <FilterSelect
-            label="Status"
-            options={STATUS_FILTERS.map((option) => ({
-              value: option.value ?? "all",
-              label: option.label,
-            }))}
-            value={status ?? "all"}
-            onChange={(next) =>
-              applyStatus(next === "all" ? null : (next as WebsiteInquiryProcessingStatus))
-            }
-          />
-          <FilterSelect
-            label="Form"
-            options={FORM_FILTERS.map((option) => ({
-              value: option.value ?? "all",
-              label: option.label,
-            }))}
-            value={formType ?? "all"}
-            onChange={(next) =>
-              applyFormType(next === "all" ? null : (next as WebsiteInquiryFormType))
-            }
-          />
-        </div>
-      ) : null}
+      <div className="flex flex-wrap items-center gap-x-8 gap-y-2">
+        <FilterGroup
+          label="Status"
+          options={STATUS_FILTERS}
+          value={status}
+          onChange={applyStatus}
+        />
+        <FilterGroup
+          label="Form"
+          options={FORM_FILTERS}
+          value={formType}
+          onChange={applyFormType}
+        />
+      </div>
 
       {showFullScreenError ? (
         <DataLoadError
@@ -166,25 +154,19 @@ export default function InquiriesPage() {
       ) : showSkeleton ? (
         <InquiriesTableSkeleton />
       ) : isEmpty ? (
-        <div className="flex flex-col gap-4">
         <EmptyState
-          variant="bare"
-          className="w-full py-0"
+          icon={Inbox}
           title={isFiltered ? "No inquiries match this filter" : "No inquiries yet"}
           description={
-            isFiltered ? (
-              "Try a different status or form type."
-            ) : (
-              <span className="text-foreground">
-                The form is live.
-              </span>
-            )
+            isFiltered
+              ? "Try a different status or form type."
+              : "No inquiries yet — the form is live at abhirupghosh.com/book\u2011a\u2011demo."
           }
           action={
             isFiltered ? (
               <Button
                 size="sm"
-                variant="outline-strong"
+                variant="outline"
                 onClick={() => {
                   setStatus(null);
                   setFormType(null);
@@ -193,24 +175,9 @@ export default function InquiriesPage() {
               >
                 Clear filters
               </Button>
-            ) : (
-              <Button
-                variant="outline-strong"
-                size="sm"
-                nativeButton={false}
-                render={<a href="https://abhirupghosh.com/book-a-demo" />}
-              >
-                Open the form
-              </Button>
-            )
+            ) : undefined
           }
         />
-        {isFiltered ? null : (
-          <p className="rounded-lg border border-foreground/70 bg-card px-4 py-4 text-sm text-foreground">
-            A row here is a name, a company, and the message they sent.
-          </p>
-        )}
-        </div>
       ) : (
         <>
           <InquiriesTable
@@ -253,32 +220,41 @@ export default function InquiriesPage() {
   );
 }
 
-function FilterSelect({
+function FilterGroup<T extends string | null>({
   label,
   options,
   value,
   onChange,
 }: {
   label: string;
-  options: { value: string; label: string }[];
-  value: string;
-  onChange: (next: string) => void;
+  options: { value: T; label: string }[];
+  value: T;
+  onChange: (next: T) => void;
 }) {
-  // One field per facet. The long pipeline statuses stay in the menu, so a
-  // phone does not wrap five chips above an empty list.
   return (
-    <label className="flex min-w-0 flex-col gap-2 text-sm font-medium text-foreground">
-      {label}
-      <Select
-        aria-label={label}
-        variant="contrast"
-        className="max-md:min-h-11"
-        value={value}
-        options={options}
-        onValueChange={(next) => {
-          if (typeof next === "string") onChange(next);
-        }}
-      />
-    </label>
+    <div className="flex min-w-0 flex-wrap items-center gap-2" role="group" aria-label={label}>
+      <span className="text-caption text-muted-foreground">{label}</span>
+      <div className="flex h-auto min-h-11 max-w-full items-center overflow-x-auto rounded-md border p-0.5">
+        {options.map((option) => {
+          const active = option.value === value;
+          return (
+            <button
+              key={option.label}
+              type="button"
+              aria-pressed={active}
+              onClick={() => onChange(option.value)}
+              className={cn(
+                "min-h-10 rounded px-2.5 py-1 text-body-sm font-medium whitespace-nowrap focus-visible:ring-1 focus-visible:ring-button-border-focus focus-visible:outline-none",
+                active
+                  ? "bg-primary text-primary-foreground"
+                  : "text-muted-foreground hover:bg-accent hover:text-accent-foreground",
+              )}
+            >
+              {option.label}
+            </button>
+          );
+        })}
+      </div>
+    </div>
   );
 }
