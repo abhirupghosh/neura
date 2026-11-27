@@ -759,8 +759,27 @@ describe("ConversationView", () => {
     const buildsBefore = buildSpy.mock.calls.length;
     expect(buildsBefore).toBeGreaterThan(0);
     const toggle = container.querySelector("[data-testid='transcripts-show-plumbing']");
-    expect(toggle?.textContent).toContain("Show plumbing (2)");
-    expect(toggle?.textContent).toContain("Plumbing (2)");
+    expect(toggle?.textContent).toBe("Show plumbing (2)");
+    expect(toggle?.querySelector(".md\\:hidden")).toBeNull();
+    expect(toggle?.className).toContain("border-foreground/70");
+    expect(toggle?.className).toContain("h-11");
+    expect(toggle?.className).toContain("md:h-8");
+    const lens = container.querySelector("[data-testid='transcripts-reading-lens']");
+    expect(lens?.className).toContain("border-foreground/70");
+    expect(lens?.className).toContain("w-fit");
+    expect(lens?.className).not.toContain("w-full");
+    expect(lens?.parentElement?.className).toContain("gap-2");
+    expect(
+      container.querySelector("[data-testid='conversation-view-toggle']")?.className,
+    ).toContain("h-11");
+    expect(
+      container.querySelector("[data-testid='transcripts-find-bar']")?.className,
+    ).toContain("mb-2");
+    expect(lens?.contains(toggle)).toBe(false);
+    const human = container.querySelector("[data-testid='transcripts-reading-lens-human']");
+    const count = human?.querySelector("span");
+    expect(count?.textContent).toMatch(/\d/);
+    expect(count?.className ?? "").not.toContain("hidden");
     const markersBefore = testIds("conversation-marker").length;
 
     await click(toggle);
@@ -1193,6 +1212,9 @@ describe("ConversationView", () => {
     expect(
       header?.querySelector("[data-testid='tool-mark']")?.getAttribute("alt"),
     ).toBe("Claude");
+    const toolName = header?.querySelector("[data-testid='conversation-header-tool-name']");
+    expect(toolName?.textContent).toBe("Claude");
+    expect(toolName?.className.split(/\s+/) ?? []).not.toContain("sm:hidden");
     // last_event_at − started_at = 1h 12m.
     expect(
       header?.querySelector("[data-testid='conversation-header-duration']")?.textContent,
@@ -1242,7 +1264,16 @@ describe("ConversationView", () => {
       "[data-testid='transcripts-conversation-search']",
     ) as HTMLInputElement;
     expect(input.value).toBe("migration");
-    expect(container.querySelector("[data-testid='transcripts-find-bar']")).toBeTruthy();
+    const find = container.querySelector("[data-testid='transcripts-find-bar']");
+    expect(find).toBeTruthy();
+    expect(find?.className).toContain("max-w-[72ch]");
+    const lens = container.querySelector("[data-testid='transcripts-reading-lens']");
+    const lensTokens = lens?.className.split(/\s+/) ?? [];
+    expect(lensTokens).toContain("flex");
+    expect(lensTokens).toContain("flex-nowrap");
+    expect(lensTokens).not.toContain("grid");
+    expect(lensTokens).not.toContain("grid-cols-3");
+    expect(lensTokens).not.toContain("overflow-x-auto");
     expect(container.querySelector("[data-testid='transcripts-find-count']")?.textContent).toBe(
       "1/1",
     );

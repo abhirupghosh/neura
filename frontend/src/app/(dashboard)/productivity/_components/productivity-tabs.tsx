@@ -73,6 +73,7 @@ export function ProductivityTabs({ query }: Props) {
   const pathname = usePathname();
   const scroller = useRef<HTMLElement>(null);
   const [clip, setClip] = useState<number | null>(null);
+  const [expanded, setExpanded] = useState(false);
 
   useLayoutEffect(() => {
     const el = scroller.current;
@@ -100,7 +101,7 @@ export function ProductivityTabs({ query }: Props) {
   }
 
   return (
-    <div className="flex min-w-0 items-stretch border-b">
+    <div className="flex min-w-0 items-stretch border-b border-foreground/70">
       <div className="relative min-w-0 flex-1">
       <nav
         ref={scroller}
@@ -111,18 +112,19 @@ export function ProductivityTabs({ query }: Props) {
           const active = pathname === tab.href;
           return (
             <Fragment key={tab.href}>
-              {index === 3 || index === 6 ? (
+              {expanded && (index === 3 || index === 6) ? (
                 <span aria-hidden className="mx-1 hidden h-3 w-px shrink-0 bg-border md:block" />
               ) : null}
               <Link
                 href={query ? `${tab.href}?${query}` : tab.href}
                 aria-current={active ? "page" : undefined}
                 className={cn(
-                  "relative inline-flex h-11 shrink-0 items-center justify-center rounded-t-md px-1.5 text-sm whitespace-nowrap md:h-10 md:px-3",
+                  "relative inline-flex h-11 shrink-0 items-center justify-center rounded-md border border-foreground/70 bg-background px-3 text-sm whitespace-nowrap md:h-10",
                   "active:scale-[0.96] transition-ink duration-150",
+                  index >= 3 && !expanded && "md:hidden",
                   active
-                    ? "feel-nav-active bg-accent text-sidebar-accent-foreground"
-                    : "text-foreground/80 hover:bg-accent/60 hover:text-foreground",
+                    ? "bg-foreground text-background"
+                    : "text-foreground hover:bg-accent",
                 )}
               >
                 {tab.label}
@@ -143,8 +145,15 @@ export function ProductivityTabs({ query }: Props) {
       <button
         type="button"
         aria-label="More sections"
-        className="inline-flex shrink-0 items-center gap-0.5 px-1.5 text-xs font-medium text-foreground md:hidden"
-        onClick={showMore}
+        aria-expanded={expanded}
+        className="inline-flex h-11 shrink-0 items-center gap-1 rounded-md border border-foreground/70 bg-background px-3 text-sm font-medium text-foreground"
+        onClick={() => {
+          if (window.matchMedia("(min-width: 768px)").matches) {
+            setExpanded((value) => !value);
+            return;
+          }
+          showMore();
+        }}
       >
         More
         <ChevronRight aria-hidden className="size-4" />

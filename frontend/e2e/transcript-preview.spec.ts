@@ -242,10 +242,9 @@ test("the session header fits its budget at 390x844", async ({ page }) => {
 
   const header = page.getByTestId("conversation-session-header");
   const height = await header.evaluate((node) => node.getBoundingClientRect().height);
-  // Below `sm` the header is three rows: the repo, the view toggle, then
-  // when the session ran. Measured 129px at 390px. 132 leaves a pixel of
-  // font rounding and still fails if a fourth row appears.
-  expect(height).toBeLessThanOrEqual(132);
+  // Phone controls in this bar are 44px, so the measured bar sits above the
+  // old 129px. 148 still fails if another identity row appears.
+  expect(height).toBeLessThanOrEqual(148);
 
   // Measured on the clipped content wrapper rather than the header: the
   // header is the clip's parent, so its own scrollWidth cannot see the

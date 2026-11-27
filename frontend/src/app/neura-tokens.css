@@ -25,11 +25,11 @@
   --border-subtle: oklch(0.96 0.002 248);
   --bullet-inactive: oklch(0.88 0.004 248);
   --button-border-focus: var(--ring);
-  /* Filled action is the orange primary. Hover and active step darker.
-     Dark mode keeps the same orange. It does not invert to a light fill. */
-  --button-cta-bg: var(--primary);
-  --button-cta-bg-active: color-mix(in oklch, var(--primary) 76%, black);
-  --button-cta-bg-hover: color-mix(in oklch, var(--primary) 88%, black);
+  /* White type on the light orange is 3.1:1. Buttons and selected labels use
+     the darker step so a label clears 4.5:1. --primary itself stays put. */
+  --button-cta-bg: var(--primary-strong);
+  --button-cta-bg-active: color-mix(in oklch, var(--primary-strong) 80%, black);
+  --button-cta-bg-hover: color-mix(in oklch, var(--primary-strong) 90%, black);
   --button-cta-fg: var(--primary-foreground);
   --button-ghost-bg-active: color-mix(in oklch, var(--accent) 70%, var(--accent-foreground));
   --button-ghost-bg-hover: var(--accent);
@@ -254,10 +254,10 @@
   --border-subtle: oklch(0.28 0.016 250);
   --bullet-inactive: oklch(0.45 0.015 252);
   --button-border-focus: var(--ring);
-  /* Same orange as light mode. Hover and active step darker, label stays white. */
-  --button-cta-bg: var(--primary);
-  --button-cta-bg-active: color-mix(in oklch, var(--primary) 76%, black);
-  --button-cta-bg-hover: color-mix(in oklch, var(--primary) 88%, black);
+  /* Same darker orange as light mode. Hover and active step darker, label stays white. */
+  --button-cta-bg: var(--primary-strong);
+  --button-cta-bg-active: color-mix(in oklch, var(--primary-strong) 80%, black);
+  --button-cta-bg-hover: color-mix(in oklch, var(--primary-strong) 90%, black);
   --button-cta-fg: var(--primary-foreground);
   --button-ghost-bg-active: color-mix(in oklch, var(--accent) 70%, var(--accent-foreground));
   --button-ghost-bg-hover: var(--accent);

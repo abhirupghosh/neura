@@ -84,7 +84,7 @@ export function MessageBubble({
         <div
           className={
             isUser
-              ? "rounded-2xl bg-primary px-4 py-2.5 text-sm leading-6 text-primary-foreground"
+              ? "rounded-2xl bg-primary-strong px-4 py-2.5 text-sm leading-6 text-primary-foreground"
               : "rounded-2xl border bg-card px-4 py-2.5 text-sm leading-6 text-card-foreground"
           }
         >

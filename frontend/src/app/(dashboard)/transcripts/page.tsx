@@ -152,6 +152,8 @@ export default function TranscriptsPage() {
       {/* Header */}
       <PageHeader
         title="Sessions"
+        className="border-foreground/70"
+        descriptionClassName="text-foreground"
         description={
           scope === "team"
             ? "Coding sessions from everyone on the team — Claude Code, Codex, and Grok."
@@ -160,11 +162,12 @@ export default function TranscriptsPage() {
         actions={
           <Link
             href="/transcripts/all"
-            className="text-body-sm text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
+            className="inline-flex h-9 w-fit items-center self-start justify-center rounded-md border border-foreground/70 px-3 text-sm font-medium text-foreground"
           >
             Open as table
           </Link>
         }
+        nav={<TranscriptsTabs />}
       />
 
       <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center" role="search">
@@ -177,7 +180,8 @@ export default function TranscriptsPage() {
           value={query}
           onValueChange={setQuery}
           data-testid="transcripts-message-search"
-          className="min-w-0 flex-1"
+          variant="contrast"
+          className="h-11 min-w-0 w-full sm:h-8 sm:flex-1"
           type="search"
           onKeyDown={(event) => {
             if (event.key === "Escape") {
@@ -188,10 +192,9 @@ export default function TranscriptsPage() {
         />
       </div>
 
-      <TranscriptsTabs />
-
-      <div className="grid gap-6 lg:grid-cols-[300px_minmax(0,1fr)]">
+      <div className="flex flex-col gap-4">
         <SessionFacets
+          initiallyOpen={false}
           repos={repos}
           value={railValue}
           onChange={handleFacetsChange}
@@ -212,7 +215,6 @@ export default function TranscriptsPage() {
             void mutateTeam?.();
           }}
           orphanCount={orphanCount?.count ?? null}
-          className="lg:pr-4"
         />
         <div className="flex flex-col gap-3">
           {/* The session list is the page. It has its own hook and its own
@@ -304,7 +306,7 @@ function ScopeToggle({
     <div
       role="radiogroup"
       aria-label="Whose sessions"
-      className="inline-flex h-9 shrink-0 items-center rounded-md border p-0.5"
+      className="inline-flex h-11 w-fit shrink-0 items-center self-start rounded-md border border-foreground/70 p-0.5 sm:h-8"
       data-testid="transcripts-scope"
     >
       {options.map((option) => (
@@ -317,8 +319,8 @@ function ScopeToggle({
           className={cn(
             "h-full rounded px-3 text-sm font-medium transition-colors",
             value === option.value
-              ? "bg-primary text-primary-foreground"
-              : "text-muted-foreground hover:bg-accent hover:text-accent-foreground",
+              ? "bg-foreground text-background"
+              : "text-foreground hover:bg-accent",
           )}
           data-testid={`transcripts-scope-${option.value}`}
         >
@@ -351,20 +353,24 @@ function FilteredEmptyState({
 }) {
   return (
     <EmptyState
-      variant="bare"
       title={
-        windowOnly
-          ? `No sessions in the last ${DEFAULT_SINCE_DAYS} days.`
-          : "Nothing matches these filters."
+        <span className="text-h3">
+          {windowOnly
+            ? `No sessions in the last ${DEFAULT_SINCE_DAYS} days.`
+            : "Nothing matches these filters."}
+        </span>
       }
+      variant="contrast"
+      className="w-full"
       data-testid="transcripts-filtered-empty"
       data-window-only={windowOnly ? "true" : undefined}
       action={
         windowOnly ? (
           <Button
             type="button"
-            variant="outline"
+            variant="outline-strong"
             size="sm"
+            className="h-11 md:h-8"
             onClick={onShowAllTime}
             data-testid="transcripts-show-all-time"
           >
@@ -373,8 +379,9 @@ function FilteredEmptyState({
         ) : (
           <Button
             type="button"
-            variant="outline"
+            variant="outline-strong"
             size="sm"
+            className="h-11 md:h-8"
             onClick={onClear}
             data-testid="transcripts-clear-filters"
           >

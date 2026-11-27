@@ -171,8 +171,8 @@ export function ProjectPicker({ onNewProject }: ProjectPickerProps) {
     <Popover open={open} onOpenChange={handleOpenChange}>
       <PopoverTrigger asChild>
         <Button
-          variant="ghost"
-          size="inline"
+          variant="outline-strong"
+          size="sm"
           role="combobox"
           aria-controls={listboxId}
           aria-expanded={open}
@@ -181,7 +181,7 @@ export function ProjectPicker({ onNewProject }: ProjectPickerProps) {
         >
           <span className="flex w-full min-w-0 items-center justify-between gap-2">
             <span className="flex min-w-0 items-center gap-2">
-              <FolderKanban className="size-4 shrink-0 text-muted-foreground" />
+              <FolderKanban className="size-4 shrink-0 text-foreground" />
               <span className="min-w-0 text-left">
                 <span className="block truncate text-sm font-medium">{displayName}</span>
                 {displaySub && (
@@ -191,7 +191,7 @@ export function ProjectPicker({ onNewProject }: ProjectPickerProps) {
                 )}
               </span>
             </span>
-            <ChevronsUpDown className="size-4 shrink-0 opacity-50" />
+            <ChevronsUpDown className="size-4 shrink-0" />
           </span>
         </Button>
       </PopoverTrigger>

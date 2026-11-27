@@ -12,7 +12,6 @@ import {
   useReducer,
   useRef,
   useState,
-  useSyncExternalStore,
 } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -47,13 +46,12 @@ import { deriveVerdict, verdictInputFromInbox, type Verdict } from "@/lib/review
 import { CopyFixButton, copyFixPrompt } from "./copy-fix-button";
 import { FilterBar, draftText } from "./filter-bar";
 import { VerdictIcon } from "./review-glyphs";
-import { ShortcutSheet, ShortcutStrip } from "./shortcuts";
+import { ShortcutSheet } from "./shortcuts";
 import { PrSessionLinks } from "./pr-sessions";
 import { inboxParams, prHref, useInboxQuery, useReviewInbox, useReviewPrSessions } from "./use-review-data";
 
 const PAGE_SIZE = 50;
 const SEARCH_DEBOUNCE_MS = 250;
-const STRIP_KEY = "neura.reviews.shortcut-strip.hidden";
 
 export function rowKey(item: Pick<ReviewInboxItem, "repo" | "pr_number">): string {
   return `${item.repo}#${item.pr_number}`;
@@ -72,9 +70,6 @@ export function ReviewsInbox() {
   const [draft, setDraft] = useState("");
   const [offset, setOffset] = useState({ key: "", value: 0 });
   const [sheetOpen, setSheetOpen] = useState(false);
-  const stripStored = useSyncExternalStore(noopSubscribe, () => readFlag(STRIP_KEY), () => false);
-  const [stripDismissed, setStripDismissed] = useState(false);
-  const stripHidden = stripStored || stripDismissed;
   const inputRef = useRef<HTMLInputElement | null>(null);
   const rowRefs = useRef(new Map<string, HTMLTableRowElement>());
 
@@ -378,22 +373,6 @@ export function ReviewsInbox() {
         </div>
       ) : null}
 
-      {stripHidden ? null : (
-        <ShortcutStrip
-          items={[
-            { keys: ["J", "K"], label: "navigate" },
-            { keys: ["Space"], label: "select" },
-            { keys: ["Enter"], label: "open" },
-            { keys: ["F"], label: "copy fix" },
-            { keys: ["/"], label: "search" },
-          ]}
-          onViewAll={() => setSheetOpen(true)}
-          onDismiss={() => {
-            setStripDismissed(true);
-            writeFlag(STRIP_KEY);
-          }}
-        />
-      )}
       <ShortcutSheet open={sheetOpen} onOpenChange={setSheetOpen} groups={INBOX_SHORTCUTS} />
     </div>
   );
@@ -405,7 +384,7 @@ function StateToggle({ value, onChange }: { value: InboxState; onChange: (s: Inb
     { value: "closed", label: "Closed", Icon: GitPullRequestClosed },
   ];
   return (
-    <div className="inline-flex h-9 items-center rounded-md border p-0.5" role="radiogroup" aria-label="PR state">
+    <div className="inline-flex h-11 items-center rounded-md border border-foreground/70 p-0.5 md:h-9" role="radiogroup" aria-label="PR state">
       {options.map(({ value: v, label, Icon }) => (
         <button
           key={v}
@@ -416,7 +395,7 @@ function StateToggle({ value, onChange }: { value: InboxState; onChange: (s: Inb
           data-testid={`review-state-${v}`}
           className={cn(
             "inline-flex h-full items-center gap-1.5 rounded px-2.5 text-sm whitespace-nowrap focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none",
-            value === v ? "bg-primary font-medium text-primary-foreground" : "text-muted-foreground hover:bg-accent"
+            value === v ? "bg-foreground font-medium text-background" : "text-foreground hover:bg-accent"
           )}
         >
           <Icon className="size-3.5" aria-hidden />
@@ -542,26 +521,6 @@ function InboxRow({
       ) : null}
     </tr>
   );
-}
-
-function noopSubscribe(): () => void {
-  return () => {};
-}
-
-function readFlag(key: string): boolean {
-  try {
-    return typeof window !== "undefined" && window.localStorage.getItem(key) === "1";
-  } catch {
-    return false;
-  }
-}
-
-function writeFlag(key: string): void {
-  try {
-    window.localStorage.setItem(key, "1");
-  } catch {
-    // Storage blocked: the strip comes back on the next visit.
-  }
 }
 
 /** `value`, once it has stayed the same for `ms`. */

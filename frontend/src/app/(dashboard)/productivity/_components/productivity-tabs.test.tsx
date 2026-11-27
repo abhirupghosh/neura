@@ -39,12 +39,19 @@ describe("ProductivityTabs", () => {
     for (const link of links) {
       expect(link.className).toContain("whitespace-nowrap");
       expect(link.className).toContain("h-11");
+      expect(link.className).toContain("border-foreground/70");
     }
-    expect(links[0]?.className).toContain("bg-accent");
-    expect(links[0]?.className).toContain("feel-nav-active");
-    expect(links[1]?.className).toContain("text-foreground/80");
+    expect(links[0]?.className).toContain("bg-foreground");
+    expect(links[0]?.className).toContain("text-background");
+    expect(links[0]?.className).not.toContain("feel-nav-active");
+    expect(links[1]?.className).toContain("text-foreground");
     expect(container.innerHTML).not.toContain("bg-gradient-to-l");
-    expect(container.querySelector("button[aria-label='More sections']")).not.toBeNull();
+    const more = container.querySelector("button[aria-label='More sections']");
+    expect(more).not.toBeNull();
+    expect(more?.className).toContain("h-11");
+    expect(more?.className).toContain("border-foreground/70");
+    expect(more?.className).not.toContain("md:hidden");
+    expect(links[3]?.className).toContain("md:hidden");
   });
 
   it("covers a tab that would otherwise end mid-word", () => {

@@ -217,7 +217,7 @@ export function CreateProjectDialog({ onCreated }: CreateProjectDialogProps) {
       }}
     >
       <DialogTrigger asChild>
-        <Button size="sm">
+        <Button variant="outline-strong">
           <Plus className="mr-2 size-4" />
           New Project
         </Button>
@@ -327,7 +327,7 @@ function StepIndicator({ steps, currentStep, onGoToStep }: StepIndicatorProps) {
             className={cn(
               "flex size-8 items-center justify-center rounded-full text-xs font-medium transition-colors",
               i < currentStep
-                ? "bg-primary text-primary-foreground"
+                ? "bg-primary-strong text-primary-foreground"
                 : i === currentStep
                   ? "border-2 border-primary text-primary"
                   : "border-2 border-muted text-muted-foreground",

@@ -124,7 +124,7 @@ export function FilterBar({
     <div className="relative min-w-0 flex-1">
       <div
         className={cn(
-          "flex h-9 min-w-0 flex-nowrap items-center gap-1.5 rounded-md border bg-bg-field-area px-2",
+          "flex h-9 min-w-0 flex-nowrap items-center gap-1.5 rounded-md border border-foreground/70 bg-bg-field-area px-2",
           "focus-within:ring-1 focus-within:ring-ring"
         )}
         onMouseDown={(e) => {

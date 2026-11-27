@@ -31,16 +31,16 @@ export function Picker<T extends string>({
 }: PickerProps<T>) {
   return (
     <div className={cn("flex min-w-0 items-center gap-2", className)}>
-      <span className="shrink-0 text-xs text-foreground/75">{label}</span>
+      <span className="w-20 shrink-0 text-xs text-foreground/75">{label}</span>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button
-            variant="outline"
+            variant="outline-strong"
             aria-label={`${label}: ${optionLabel(value)}`}
             className="max-w-56 justify-between feel-press"
           >
             <span className="truncate text-sm font-medium">{optionLabel(value)}</span>
-            <ChevronDown aria-hidden className="size-3.5 opacity-60" />
+            <ChevronDown aria-hidden className="size-3.5" />
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start" className="max-h-80 min-w-44 overflow-y-auto">
@@ -77,8 +77,8 @@ export function Segmented<T extends string>({
 }: SegmentedProps<T>) {
   return (
     <div className="flex min-w-0 items-center gap-2">
-      <span className="shrink-0 text-xs text-foreground/75">{label}</span>
-      <div role="group" aria-label={label} className="inline-flex h-9 items-center rounded-md border p-0.5">
+      <span className="w-20 shrink-0 text-xs text-foreground/75">{label}</span>
+      <div role="group" aria-label={label} className="inline-flex h-9 items-center rounded-md border border-foreground/70 p-0.5">
         {options.map((opt) => {
           const active = opt === value;
           return (
@@ -91,8 +91,8 @@ export function Segmented<T extends string>({
               className={cn(
                 "relative h-full min-h-8 rounded px-2.5 text-sm font-medium whitespace-nowrap",
                 active
-                  ? "feel-nav-active bg-accent text-sidebar-accent-foreground"
-                  : "text-foreground/75 hover:bg-accent hover:text-foreground",
+                  ? "bg-foreground text-background"
+                  : "text-foreground hover:bg-accent",
               )}
             >
               {optionLabel(opt)}

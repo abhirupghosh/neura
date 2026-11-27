@@ -322,16 +322,16 @@ export function IntelligencePicker({
     <span className="inline-flex min-w-0 max-w-full [&>button]:rounded-full [&>button]:hover:bg-accent">
       <Button
         type="button"
-        variant="ghost"
+        variant="outline-strong"
         size="xs"
-        className="h-8 min-w-0 shrink"
+        className="h-11 min-w-0 shrink"
         aria-label="Model and reasoning"
       >
         <span className="flex min-w-0 items-center gap-1.5 text-xs font-medium text-foreground">
           <span
             className={cn(
               "size-1.5 shrink-0 rounded-full",
-              activeModel ? PROVIDER_DOT[activeModel.provider] : "bg-muted-foreground/40"
+              activeModel ? PROVIDER_DOT[activeModel.provider] : "bg-foreground"
             )}
             aria-hidden
           />
@@ -346,7 +346,7 @@ export function IntelligencePicker({
               </span>
             </>
           )}
-          <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
+          <ChevronDown className="size-3.5 shrink-0 text-foreground" />
         </span>
       </Button>
     </span>
@@ -579,7 +579,7 @@ function FullView({
               <span
                 className={cn(
                   "mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-md",
-                  isActive ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground"
+                  isActive ? "bg-primary-strong text-primary-foreground" : "bg-muted text-muted-foreground"
                 )}
                 aria-hidden
               >

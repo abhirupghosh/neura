@@ -44,7 +44,7 @@ function MetricCard({
     <div
       data-testid={`card-${metricKey}`}
       className={cn(
-        "min-w-0 rounded-lg border border-border bg-bg-surface p-4",
+        "min-w-0 rounded-lg border border-foreground/70 bg-bg-surface p-4",
         className,
       )}
     >

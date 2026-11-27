@@ -54,10 +54,11 @@ type SelectWrapperOwnProps = {
    * Trigger frame, forwarded to the rendered `SelectTrigger` in the
    * `options` (data-driven) mode. `default` is the bordered field; `ghost`
    * is borderless/transparent header chrome that paints the platform ghost
-   * wash on hover/press (see `SelectTrigger`). Ignored in compositional mode
-   * (the caller owns the trigger).
+   * wash on hover/press (see `SelectTrigger`). `contrast` keeps the field
+   * and draws the frame in foreground ink so it separates from the page.
+   * Ignored in compositional mode (the caller owns the trigger).
    */
-  variant?: "default" | "ghost"
+  variant?: "default" | "ghost" | "contrast"
 }
 
 type SelectProps<Value, Multiple extends boolean | undefined = false> =
@@ -102,7 +103,7 @@ function Select<Value, Multiple extends boolean | undefined = false>({
     )
   }
   return (
-    <SelectPrimitive.Root<Value, Multiple> {...rootProps}>
+    <SelectPrimitive.Root<Value, Multiple> {...rootProps} items={options}>
       <SelectTrigger
         className={className}
         id={id}
@@ -163,7 +164,7 @@ function SelectTrigger({
    * than a form field. Same height, typography, chevron, and focus recipe as
    * `default` — only the resting frame changes.
    */
-  variant?: "default" | "ghost"
+  variant?: "default" | "ghost" | "contrast"
 }) {
   return (
     <SelectPrimitive.Trigger
@@ -173,7 +174,9 @@ function SelectTrigger({
         "flex w-full items-center justify-between gap-2",
         variant === "ghost"
           ? "border border-transparent bg-transparent enabled:hover:bg-button-ghost-bg-hover enabled:active:bg-button-ghost-bg-active data-[popup-open]:bg-button-ghost-bg-hover"
-          : "border border-border-default bg-bg-surface",
+          : variant === "contrast"
+            ? "border border-foreground/70 bg-bg-surface [&_svg]:text-foreground"
+            : "border border-border-default bg-bg-surface",
         "px-3 text-body-sm text-text-primary whitespace-nowrap transition-colors outline-none select-none focus-visible:ring-1 focus-visible:ring-button-border-focus disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-tone-danger-text aria-invalid:ring-1 aria-invalid:ring-tone-danger-text/40 data-placeholder:text-text-tertiary data-[size=default]:h-9 data-[size=sm]:h-8 *:data-[slot=select-value]:line-clamp-1 *:data-[slot=select-value]:flex *:data-[slot=select-value]:items-center *:data-[slot=select-value]:gap-1.5 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
         className
       )}

@@ -99,7 +99,7 @@ export function FindBar({
     <div
       data-testid="transcripts-find-bar"
       className={cn(
-        "pointer-events-auto flex max-w-[calc(100%-4.5rem)] flex-wrap items-center gap-1.5 rounded-md border border-border bg-card px-2 py-1 shadow-md",
+        "pointer-events-auto flex w-full max-w-[72ch] flex-wrap items-center gap-1.5 rounded-md border border-foreground/70 bg-card px-2 py-1 shadow-md max-md:min-h-11 max-md:py-0",
         className,
       )}
     >
@@ -110,7 +110,7 @@ export function FindBar({
         value={query}
         onValueChange={onQueryChange}
         data-testid="transcripts-conversation-search"
-        className="w-56 max-w-full"
+        className="min-w-0 w-full flex-1 max-md:h-11"
         type="search"
         onKeyDown={(event) => {
           if (event.key === "Escape") {

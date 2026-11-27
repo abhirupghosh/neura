@@ -72,12 +72,12 @@ export function Panel({
   return (
     <section
       aria-label={title}
-      className={cn("min-w-0 rounded-2xl border bg-card p-4", className)}
+      className={cn("min-w-0 rounded-2xl border border-foreground/70 bg-card p-4", className)}
     >
       <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
         <div className="flex min-w-0 flex-col gap-1">
           {kicker ? (
-            <p className="text-2xs font-medium uppercase tracking-wide text-muted-foreground">{kicker}</p>
+            <p className="text-xs font-medium uppercase tracking-wide text-foreground">{kicker}</p>
           ) : null}
           <h2 className="text-sm font-semibold [text-wrap:balance]">{title}</h2>
           {description ? (

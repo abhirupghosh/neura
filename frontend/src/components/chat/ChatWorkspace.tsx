@@ -384,7 +384,7 @@ export function ChatWorkspace({
     />
   );
 
-  const headerTitle = activeConversation?.title || "New conversation";
+  const headerTitle = activeConversation?.title || "Chat";
 
   const handleFollowupSelect = useCallback((text: string) => {
     patchChat({ input: text });
@@ -479,13 +479,13 @@ function ChatHeader({
   onNew,
 }: ChatHeaderProps) {
   return (
-    <header className="flex h-14 shrink-0 items-center justify-between border-b bg-background px-4 md:px-6">
+    <header className="flex h-14 shrink-0 items-center justify-between border-b border-foreground/70 bg-background px-4 md:px-6">
       <div className="flex items-center gap-2">
         <Sheet>
           <SheetTrigger asChild>
             <Button
               type="button"
-              variant="ghost"
+              variant="outline-strong"
               size="icon"
               className="size-11 lg:hidden"
               aria-label="Conversations"
@@ -509,7 +509,7 @@ function ChatHeader({
           </SheetContent>
         </Sheet>
         <div className="flex min-w-0 items-center gap-3">
-          <ScopeIcon className="size-4 shrink-0 text-muted-foreground" />
+          <ScopeIcon className="size-4 shrink-0 text-muted-foreground max-lg:hidden" />
           <div className="min-w-0 truncate font-heading text-h6 text-foreground">
             {headerTitle}
           </div>
@@ -520,13 +520,14 @@ function ChatHeader({
       </div>
       <Button
         type="button"
-        variant="ghost"
+        variant="outline-strong"
         size="icon"
+        className="size-11 lg:hidden"
         onClick={onNew}
         aria-label={`Start new ${scopeLabel.toLowerCase()}`}
         title={`Start new ${scopeLabel.toLowerCase()}`}
       >
-        <MessageSquarePlus className="size-4" />
+        <MessageSquarePlus className="size-5" />
       </Button>
     </header>
   );
@@ -540,7 +541,7 @@ interface ChatEmptyStateProps {
 
 function ChatEmptyState({ userName, scopeDescription, composer }: ChatEmptyStateProps) {
   return (
-    <div className="flex flex-1 flex-col px-4 pb-safe md:items-center md:justify-center">
+    <div className="flex flex-1 flex-col px-4 pb-safe-min md:items-center md:justify-center">
       <div className="flex w-full max-w-3xl flex-1 flex-col md:block md:flex-none">
         <div className="my-auto text-center md:mb-8 md:my-0">
           <div className="font-heading text-h2 text-foreground">

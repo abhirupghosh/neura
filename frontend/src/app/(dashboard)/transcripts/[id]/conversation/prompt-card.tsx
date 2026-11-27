@@ -50,11 +50,18 @@ export function PromptCard({ turn, query }: { turn: ConversationTurn; query?: st
   const injected = prompt.injected;
   const brief = prompt.speaker === "parent_agent";
   const caption = SPEAKER_CAPTION[prompt.speaker ?? ""] ?? "You";
+  // A long human prompt fills a phone before the reply starts. Clamp it
+  // there and keep the full text one tap away. 960 keeps a typical brief,
+  // including its closing instruction, on the first screen. Desktop stays
+  // unclamped.
+  const longHuman = !injected && prompt.text.length > 280;
+  const phonePreview = longHuman ? clipAtWord(prompt.text, 960) : prompt.text;
+  const phoneClamped = phonePreview !== prompt.text;
 
   return (
     <div
       className={cn(
-        "border-l-2 py-1 pl-3",
+        "w-full max-w-[72ch] border-l-2 py-1 pl-3",
         // An injected prompt keeps the indent but not the accent: nobody
         // typed it, so it should not read as loud as a human turn. A brief
         // is the spawning agent, so it does not take the reader's accent.
@@ -62,11 +69,11 @@ export function PromptCard({ turn, query }: { turn: ConversationTurn; query?: st
           ? "border-transparent bg-muted/20"
           : brief
             ? "border-border bg-muted/25"
-            : "border-primary/60 bg-muted/40",
+            : "border-primary-strong bg-accent",
       )}
       data-testid="conversation-prompt-card"
     >
-      <div className="mb-1 flex items-center gap-2 text-xs text-foreground/80">
+      <div className="flex items-center gap-2 text-sm text-foreground max-md:mb-0 md:mb-1">
         {injected ? (
           // `bg-muted/40` so the outline is visible against a dark surface.
           <Badge variant="outline-muted">
@@ -81,18 +88,26 @@ export function PromptCard({ turn, query }: { turn: ConversationTurn; query?: st
       <p
         id={bodyId}
         className={cn(
-          "max-w-[72ch] whitespace-pre-wrap text-sm leading-6",
+          "max-w-[72ch] whitespace-pre-wrap text-sm leading-tight md:leading-6",
           injected ? "text-muted-foreground" : "text-foreground",
           injected && !expanded && "line-clamp-3",
         )}
       >
-        {highlight(prompt.text, query)}
+        {phoneClamped && !expanded ? (
+          <>
+            <span className="md:hidden">{highlight(phonePreview, query)}</span>
+            <span className="hidden md:inline">{highlight(prompt.text, query)}</span>
+          </>
+        ) : (
+          highlight(prompt.text, query)
+        )}
       </p>
-      {injected ? (
+      {injected || phoneClamped ? (
         <button
           type="button"
           className={cn(
-            "mt-1 text-3xs text-muted-foreground underline-offset-2 hover:underline",
+            "mt-1 inline-flex items-center text-sm font-medium text-foreground underline underline-offset-2",
+            phoneClamped && "min-h-11 md:hidden",
             DISCLOSURE_FOCUS,
           )}
           aria-expanded={expanded}
@@ -112,6 +127,17 @@ export function PromptCard({ turn, query }: { turn: ConversationTurn; query?: st
       ) : null}
     </div>
   );
+}
+
+/** Cut on a space or a newline so a phone preview never stops mid-word. */
+function clipAtWord(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  const slice = text.slice(0, maxChars);
+  const space = slice.lastIndexOf(" ");
+  const line = slice.lastIndexOf("\n");
+  const breakAt = Math.max(space, line);
+  const cut = breakAt > maxChars * 0.6 ? slice.slice(0, breakAt) : slice;
+  return `${cut.replace(/\s+$/, "")}…`;
 }
 
 /** Mark the in-page filter's match, without touching the rest of the text. */

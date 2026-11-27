@@ -7,9 +7,23 @@ export const DIFF_LIGHT_THEME = "neura-diff-light";
 /** Line numbers use the same ink as the code, so they do not read as a pale gray column. */
 export const DIFF_LINE_NUMBER = "#141416";
 
+/**
+ * Addition gutter ink. Pierre's `#00cab1` is 1.9:1 on the addition row.
+ * This step stays the same hue and clears 3:1 on the addition wash.
+ */
+export const DIFF_ADDITION_INK = "#026e56";
+
+/**
+ * Addition row wash. Pierre mixes 12% of the teal into the paper, which is
+ * 1.1:1 against a context line. This wash is the row the gutter sits on.
+ */
+export const DIFF_ADDITION_WASH = "#b9dacb";
+
 export const DIFF_LINE_NUMBER_OVERRIDE_CSS = `
 :host {
   --diffs-fg-number-override: ${DIFF_LINE_NUMBER};
+  --diffs-addition-color-override: light-dark(${DIFF_ADDITION_INK}, var(--diffs-added-dark));
+  --diffs-bg-addition-override: light-dark(${DIFF_ADDITION_WASH}, #14382c);
 }
 [data-column-number] {
   color: ${DIFF_LINE_NUMBER} !important;
@@ -19,11 +33,11 @@ export const DIFF_LINE_NUMBER_OVERRIDE_CSS = `
 const MIN_CONTRAST = 8;
 const INK = "#141416";
 
-/** Backgrounds the light diff actually paints: white, plus a stronger tint than Pierre's 12% wash. */
+/** Backgrounds the light diff actually paints: white, the deletion tint, and the addition wash. */
 export const DIFF_LINE_BACKGROUNDS = {
   paper: "#ffffff",
   deletion: mixHex("#ffffff", "#ff2e3f", 0.2),
-  addition: mixHex("#ffffff", "#0dbe4e", 0.2),
+  addition: DIFF_ADDITION_WASH,
 } as const;
 
 type TokenColor = {
@@ -110,6 +124,8 @@ export function buildReadableLightTheme(): ThemeRegistration & PierreTheme {
   source.name = DIFF_LIGHT_THEME;
   source.colors["editorLineNumber.foreground"] = DIFF_LINE_NUMBER;
   source.colors["editorLineNumber.activeForeground"] = DIFF_LINE_NUMBER;
+  source.colors["gitDecoration.addedResourceForeground"] = DIFF_ADDITION_INK;
+  source.colors["gitDecoration.untrackedResourceForeground"] = DIFF_ADDITION_INK;
   source.tokenColors = source.tokenColors.map((token) => ({
     ...token,
     settings: darkenSettings(token.settings),

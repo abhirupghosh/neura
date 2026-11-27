@@ -16,8 +16,8 @@ export interface EmptyStateProps
   description?: React.ReactNode;
   /** Primary call to action (e.g. a <Button>). Keep it to one. */
   action?: React.ReactNode;
-  /** `card` (default) draws a hairline surface; `bare` omits it. */
-  variant?: "card" | "bare";
+  /** `card` (default) draws a hairline surface; `bare` omits it. `contrast` uses a darker outline on a gray page. */
+  variant?: "card" | "bare" | "contrast";
 }
 
 export function EmptyState({
@@ -34,14 +34,15 @@ export function EmptyState({
       data-slot="empty-state"
       className={cn(
         "flex flex-col items-start gap-3 px-5 py-8 text-left",
-        variant === "card" && "rounded-lg border border-border bg-card",
+        variant === "card" && "rounded-lg border border-foreground/70 bg-card",
+        variant === "contrast" && "rounded-lg border border-foreground/70 bg-card",
         variant === "bare" && "px-0",
         className,
       )}
       {...props}
     >
       {Icon && (
-        <div className="flex size-9 items-center justify-center rounded-full bg-muted text-muted-foreground">
+        <div className="flex size-9 items-center justify-center rounded-full border border-foreground/70 bg-background text-foreground">
           <Icon className="size-4" />
         </div>
       )}

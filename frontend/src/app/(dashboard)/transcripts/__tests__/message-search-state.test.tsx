@@ -948,7 +948,7 @@ describe("cross-session search — facets and the list underneath", () => {
     expect(empty?.getAttribute("data-window-only")).toBe("true");
     expect(
       container.querySelector("[data-testid='session-facets-mobile-toggle']")?.textContent,
-    ).toBe("Filters (0)");
+    ).toBe("Filters");
   });
 
   it("counts repos for the selected teammate", async () => {
@@ -1211,7 +1211,7 @@ describe("cross-session search — the search window", () => {
 
     expect(
       container.querySelector("[data-testid='session-facets-mobile-toggle']")?.textContent,
-    ).toBe("Filters (0)");
+    ).toBe("Filters");
   });
 
   it("list-only toggles neither count nor narrow a search", async () => {
@@ -1228,7 +1228,7 @@ describe("cross-session search — the search window", () => {
 
     expect(
       container.querySelector("[data-testid='session-facets-mobile-toggle']")?.textContent,
-    ).toBe("Filters (0)");
+    ).toBe("Filters");
     expect(
       container.querySelector("[data-testid='transcripts-message-search-empty']")?.textContent,
     ).toBe("No messages match “inspect”.");

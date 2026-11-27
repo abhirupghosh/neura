@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import pierreLight from "@pierre/theme/pierre-light";
 
 import {
+  DIFF_ADDITION_INK,
+  DIFF_ADDITION_WASH,
   DIFF_LIGHT_THEME,
   DIFF_LINE_BACKGROUNDS,
   DIFF_LINE_NUMBER,
@@ -34,5 +36,12 @@ describe("readable diff theme", () => {
   it("paints line numbers dark enough to read on the paper and the tinted rows", () => {
     expect(clearsDiffLines(DIFF_LINE_NUMBER)).toBe(true);
     expect(theme.colors["editorLineNumber.foreground"]).toBe(DIFF_LINE_NUMBER);
+  });
+
+  it("keeps the addition gutter readable on a wash that separates from the paper", () => {
+    expect(contrastRatio(DIFF_ADDITION_WASH, DIFF_LINE_BACKGROUNDS.paper)).toBeGreaterThan(1.3);
+    expect(contrastRatio(DIFF_ADDITION_INK, DIFF_ADDITION_WASH)).toBeGreaterThanOrEqual(3);
+    expect(theme.colors["gitDecoration.addedResourceForeground"]).toBe(DIFF_ADDITION_INK);
+    expect(contrastRatio("#141416", DIFF_ADDITION_WASH)).toBeGreaterThanOrEqual(8);
   });
 });

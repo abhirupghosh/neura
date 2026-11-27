@@ -33,10 +33,10 @@ export default function ProjectsPage() {
 
   if (loading) {
     return (
-      <div className="mx-auto w-full max-w-6xl space-y-6">
+      <div className="mx-auto w-full max-w-[1280px] space-y-6">
         <PageHeader
           title="Projects"
-          description="A place for a repository and the issues that belong to it."
+          description="A repository and its issues."
         />
         <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
           {[1, 2, 3].map((i) => (
@@ -51,10 +51,10 @@ export default function ProjectsPage() {
   }
 
   return (
-    <div className="mx-auto w-full max-w-6xl space-y-6">
+    <div className="mx-auto w-full max-w-[1280px] space-y-6">
       <PageHeader
         title="Projects"
-        description="A place for a repository and the issues that belong to it."
+        description="A repository and its issues."
         actions={
           <CreateProjectDialog
             onCreated={(project) => setProjects((prev) => [project, ...prev])}

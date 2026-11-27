@@ -340,6 +340,17 @@ describe("/transcripts — first paint", () => {
       "Coding sessions from everyone on the team — Claude Code, Codex, and Grok.",
     );
     expect(lastSessionsCall().scope).toBe("team");
+    const scope = container.querySelector("[data-testid='transcripts-scope']");
+    const scopeClasses = scope?.className.split(/\s+/) ?? [];
+    expect(scopeClasses).toContain("w-fit");
+    expect(scopeClasses).toContain("self-start");
+    expect(scopeClasses).toContain("h-11");
+    expect(scopeClasses).toContain("border-foreground/70");
+    const team = container.querySelector("[data-testid='transcripts-scope-team']");
+    expect(team?.className).toContain("bg-foreground");
+    expect(team?.className).not.toContain("bg-primary-strong");
+    const search = container.querySelector("[data-testid='transcripts-message-search']");
+    expect(search?.parentElement?.className).toContain("border-foreground/70");
     await click(container.querySelector("[data-testid='transcripts-scope-mine']"));
     expect(container.textContent).toContain(
       "Your recent coding sessions from Claude Code, Codex, and Grok.",
@@ -350,6 +361,14 @@ describe("/transcripts — first paint", () => {
     expect(container.querySelector("a[href='/transcripts/graph']")).toBeNull();
     // "View all sessions →" became a name for what the destination is.
     expect(headerLinkTexts()).toContain("Open as table");
+    const tableLink = container.querySelector("a[href='/transcripts/all']");
+    const tableClasses = tableLink?.className.split(/\s+/) ?? [];
+    expect(tableClasses).toContain("h-9");
+    expect(tableClasses).toContain("w-fit");
+    expect(tableClasses).toContain("self-start");
+    expect(tableClasses).toContain("border");
+    expect(tableClasses).toContain("border-foreground/70");
+    expect(tableClasses).not.toContain("underline");
     expect(container.textContent).not.toContain("View all sessions →");
     expect(
       container.querySelector("a[href='/transcripts/all']"),
@@ -362,6 +381,7 @@ describe("/transcripts — first paint", () => {
       (t) => t.textContent?.trim(),
     );
     expect(tabs).toEqual(["Recent", "Analytics"]);
+    expect(container.querySelector("[role='tab']")?.className).toContain("h-11");
   });
 
   it("defaults the list to the 30-day window with children folded in", async () => {
@@ -549,7 +569,7 @@ describe("/transcripts — facet rail", () => {
     await mount(<TranscriptsPage />);
     const toggle = () =>
       container.querySelector("[data-testid='session-facets-mobile-toggle']");
-    expect(toggle()?.textContent).toContain("Filters (0)");
+    expect(toggle()?.textContent).toBe("Filters");
 
     await click(
       container.querySelector("[data-testid='session-facet-tool-grok']"),
@@ -606,6 +626,20 @@ describe("/transcripts — list states", () => {
     );
     expect(empty).not.toBeNull();
     expect(empty?.getAttribute("data-window-only")).toBe("true");
+    expect(empty?.className).toContain("bg-card");
+    expect(empty?.className).toContain("border-foreground/70");
+    const emptyClasses = empty?.className.split(/\s+/) ?? [];
+    expect(emptyClasses).not.toContain("flex-1");
+    expect(emptyClasses).not.toContain("justify-center");
+    expect(emptyClasses).not.toContain("min-h-[calc(100dvh-18rem)]");
+    expect(emptyClasses).not.toContain("md:min-h-[calc(100dvh-18rem)]");
+    expect(emptyClasses).not.toContain("max-w-md");
+    expect(
+      container.querySelector("[data-testid='session-facets-mobile-date-30']"),
+    ).toBeNull();
+    expect(
+      container.querySelector("[data-testid='session-facets-mobile-window']"),
+    ).toBeNull();
     expect(container.textContent).toContain("No sessions in the last 30 days.");
     expect(container.textContent).not.toContain("Install instructions");
 

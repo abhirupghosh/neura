@@ -118,7 +118,7 @@ export function IdentityConnectPanel() {
       {isLoading ? (
         <p className="pb-4 text-sm text-muted-foreground">Checking links</p>
       ) : (
-        <div className="divide-y divide-border border-t border-border">
+        <div className="divide-y divide-foreground/70 border-t border-foreground/70">
           <div className="py-4">
             <IdentityRow
               label="GitHub"
