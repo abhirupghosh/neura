@@ -44,6 +44,8 @@ class Settings(BaseSettings):
     SLACK_APP_TOKEN: str = ""
     SLACK_USER_MAP: str = ""  # JSON: Slack IDs to emails or [canonical, ...aliases]
     NEURA_INTELLIGENCE_ENABLED: bool = False
+    # Project 036. Mesh routes stay hidden until a later slice turns this on.
+    AGENT_MESH_ENABLED: bool = False
     NEURA_SLACK_CONTROL_ENABLED: bool = False
     NEURA_SLACK_AUTOMATION_CONTROL_ENABLED: bool = False
     NEURA_SLACK_SOURCE_REFRESH_ENABLED: bool = False
