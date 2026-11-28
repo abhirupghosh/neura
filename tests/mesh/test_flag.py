@@ -48,9 +48,12 @@ def test_sessions_404_when_flag_off(monkeypatch: pytest.MonkeyPatch) -> None:
     assert response.status_code == 404
 
 
-def test_routers_carry_the_gate_and_no_routes() -> None:
+def test_routers_carry_the_gate() -> None:
     for router in (agent_mesh_router, agent_mesh_messages_router):
         assert router.prefix == "/api/agent-mesh"
-        assert router.routes == []
         calls = [dependency.dependency for dependency in router.dependencies]
         assert calls == [require_mesh_enabled, rate_limit_dependency, api_auth_dependency]
+    assert agent_mesh_messages_router.routes == []
+    paths = {route.path: route.methods for route in agent_mesh_router.routes}
+    assert "POST" in paths["/api/agent-mesh/hosts/report"]
+    assert "GET" in paths["/api/agent-mesh/sessions"]
