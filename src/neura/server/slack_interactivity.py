@@ -112,6 +112,185 @@ def _answer_modal_view(question_id: str) -> dict[str, Any]:
     }
 
 
+def _mesh_button_message_id(payload: dict[str, Any]) -> str | None:
+    """Message id from a mesh Reply button, or None when this is not that action."""
+    if payload.get("type") != "block_actions":
+        return None
+    for action in payload.get("actions") or []:
+        if not isinstance(action, dict):
+            continue
+        if action.get("action_id") != "mesh_open_reply_modal":
+            continue
+        value = action.get("value")
+        return value if isinstance(value, str) else ""
+    return None
+
+
+def _mesh_submission_message_id(payload: dict[str, Any]) -> str | None:
+    """Message id from a mesh reply modal, or None when this is not that view."""
+    if payload.get("type") != "view_submission":
+        return None
+    view = payload.get("view") or {}
+    if view.get("callback_id") != "mesh_reply_modal":
+        return None
+    meta = view.get("private_metadata")
+    return meta if isinstance(meta, str) else ""
+
+
+def _mesh_reply_view(message_id: str) -> dict[str, Any]:
+    """Modal whose submission calls ``send_message`` with ``kind="reply"``."""
+    return {
+        "type": "modal",
+        "callback_id": "mesh_reply_modal",
+        "private_metadata": message_id,
+        "title": {"type": "plain_text", "text": "Reply"},
+        "submit": {"type": "plain_text", "text": "Send"},
+        "close": {"type": "plain_text", "text": "Cancel"},
+        "blocks": [
+            {
+                "type": "input",
+                "block_id": "reply_block",
+                "label": {"type": "plain_text", "text": "Reply"},
+                "element": {
+                    "type": "plain_text_input",
+                    "action_id": "reply_input",
+                    "multiline": True,
+                    "max_length": 8000,
+                },
+            }
+        ],
+    }
+
+
+async def _open_mesh_reply_modal(
+    request: Request, payload: dict[str, Any], message_id: str
+) -> Response:
+    """Open the mesh reply modal. Does not write a message."""
+    from neura.config import get_settings
+
+    if not get_settings().AGENT_MESH_ENABLED:
+        return JSONResponse(status_code=404, content={"error": "agent mesh disabled"})
+    trigger_id = payload.get("trigger_id")
+    ctx = getattr(request.app.state, "ctx", None)
+    slack = getattr(ctx, "slack_client", None) if ctx else None
+    opener = getattr(slack, "open_view", None)
+    if not isinstance(trigger_id, str) or not trigger_id:
+        return _modal_open_failed(message_id, status_code=400, error="missing trigger_id")
+    if not callable(opener):
+        return _modal_open_failed(message_id, status_code=503, error="slack client unavailable")
+    try:
+        opened = await opener(trigger_id, _mesh_reply_view(message_id))
+    except Exception as exc:  # noqa: BLE001 — surface to Slack, do not 200
+        logger.warning(
+            "slack_interactivity.mesh_modal_open_raised",
+            message_id=message_id,
+            error=f"{type(exc).__name__}: {exc}",
+        )
+        return _modal_open_failed(message_id, status_code=502, error="could not open reply modal")
+    if not _view_open_succeeded(opened):
+        return _modal_open_failed(message_id, status_code=502, error="could not open reply modal")
+    return Response(status_code=200)
+
+
+async def _submit_mesh_reply(
+    request: Request, payload: dict[str, Any], message_id: str
+) -> Response:
+    """Turn a mesh modal submission into a human reply to the original session."""
+    from uuid import UUID
+
+    from pydantic import ValidationError
+
+    from neura.config import get_settings
+    from neura.mesh.models import SendMessageRequest
+    from neura.mesh.routing import MeshError
+    from neura.mesh.service import send_message
+    from neura.server.api_agent_mesh_messages import _deps
+
+    if not get_settings().AGENT_MESH_ENABLED:
+        return JSONResponse(status_code=404, content={"error": "agent mesh disabled"})
+
+    answer = _extract_answer(payload)
+    if not answer:
+        return JSONResponse(
+            status_code=200,
+            content={"response_action": "errors", "errors": {"reply_block": "Empty reply"}},
+        )
+    try:
+        reply_to = UUID(message_id)
+    except ValueError:
+        return JSONResponse(
+            status_code=200,
+            content={"response_action": "errors", "errors": {"reply_block": "Unknown message"}},
+        )
+
+    ctx = getattr(request.app.state, "ctx", None)
+    identity_repo = getattr(ctx, "user_identity_link_repo", None) if ctx else None
+    db_pool = getattr(ctx, "db_pool", None) if ctx else None
+    raw_pool = getattr(db_pool, "pool", None)
+    if raw_pool is None:
+        try:
+            raw_pool = await get_pool()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "slack_interactivity.pool_unavailable",
+                error=f"{type(exc).__name__}: {exc}",
+            )
+            return JSONResponse(status_code=503, content={"error": "db unavailable"})
+
+    caller = await _lookup_neura_user_id_for_slack_user(
+        raw_pool,
+        _extract_answerer_user_id(payload) or "",
+        identity_repo=identity_repo,
+    )
+    if not caller:
+        logger.warning("slack_interactivity.unknown_slack_user", message_id=message_id)
+        return JSONResponse(
+            status_code=200,
+            content={
+                "response_action": "errors",
+                "errors": {"reply_block": "Your Slack account is not linked to a Neura user."},
+            },
+        )
+
+    view_id = (payload.get("view") or {}).get("id")
+    idem_key = f"slack-view:{view_id}" if isinstance(view_id, str) and view_id else None
+    try:
+        req = SendMessageRequest(
+            kind="reply", body=answer, reply_to=reply_to, idempotency_key=idem_key
+        )
+    except ValidationError:
+        return JSONResponse(
+            status_code=200,
+            content={
+                "response_action": "errors",
+                "errors": {"reply_block": "Reply must be between 1 and 8000 characters."},
+            },
+        )
+
+    try:
+        repo, users, claims = _deps(request)
+        await send_message(
+            repo=repo,
+            claims_repo=claims,
+            user_repo=users,
+            caller_user_id=caller,
+            request=req,
+        )
+    except MeshError as exc:
+        logger.warning(
+            "slack_interactivity.mesh_reply_rejected",
+            message_id=message_id,
+            error=exc.code,
+        )
+        return JSONResponse(
+            status_code=200,
+            content={"response_action": "errors", "errors": {"reply_block": exc.code}},
+        )
+
+    logger.info("slack_interactivity.mesh_reply_sent", message_id=message_id, user_id=caller)
+    return JSONResponse(content={"response_action": "clear"})
+
+
 def _modal_open_failed(question_id: str, *, status_code: int, error: str) -> JSONResponse:
     """Surface a Reply-button failure so Slack does not silently succeed."""
     logger.warning(
@@ -313,6 +492,18 @@ def _build_router(signing_secret: str) -> APIRouter:
         merge_response = await handle_merge_button(payload)
         if merge_response is not None:
             return JSONResponse(status_code=200, content=merge_response)
+
+        mesh_message_id = _mesh_button_message_id(payload)
+        if mesh_message_id is not None:
+            if not mesh_message_id:
+                return JSONResponse(status_code=400, content={"error": "missing message_id"})
+            return await _open_mesh_reply_modal(request, payload, mesh_message_id)
+
+        mesh_reply_id = _mesh_submission_message_id(payload)
+        if mesh_reply_id is not None:
+            if not mesh_reply_id:
+                return JSONResponse(status_code=400, content={"error": "missing message_id"})
+            return await _submit_mesh_reply(request, payload, mesh_reply_id)
 
         question_id = _extract_question_id(payload)
         if not question_id:

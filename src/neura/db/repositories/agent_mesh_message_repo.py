@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -33,6 +34,16 @@ _TIMES = frozenset(
         "delivered_at",
         "escalated_at",
     }
+)
+_MAIL = (
+    "SELECT d.id AS delivery_id, d.message_id, d.recipient_user_id, d.session_id, "
+    "d.route, d.status, d.created_at, d.escalated_at, m.kind, m.body, m.from_user_id, "
+    "m.to_type, s.tool AS session_tool, s.repo AS session_repo, p.dnd_until "
+    "FROM agent_mesh_deliveries d "
+    "JOIN agent_mesh_messages m ON m.id = d.message_id "
+    "LEFT JOIN agent_mesh_sessions s ON s.id = d.session_id "
+    "LEFT JOIN agent_mesh_prefs p ON p.tenant_id = d.tenant_id "
+    "AND p.user_id = d.recipient_user_id "
 )
 _MSG = (
     "id,tenant_id,thread_id,reply_to,depth,kind,body,from_type,from_user_id,"
@@ -87,6 +98,11 @@ class AgentMeshMessageRepository(BaseRepository):
         async with self._scoped(tenant_id) as conn:
             row = await conn.fetchrow(sql, *args)
         return int(row["n"])
+
+    async def _many(self, sql: str, *args: Any, tenant_id: str = DEFAULT_TENANT_ID) -> list[dict]:
+        async with self._scoped(tenant_id) as conn:
+            rows = await conn.fetch(sql, *args)
+        return [row for row in (_rec(item) for item in rows) if row is not None]
 
     async def get_host(self, host_id: UUID, *, tenant_id: str = DEFAULT_TENANT_ID) -> dict | None:
         sql = "SELECT * FROM agent_mesh_hosts WHERE id = $1 AND tenant_id = $2"
@@ -397,6 +413,103 @@ class AgentMeshMessageRepository(BaseRepository):
                 *session_ids,
             )
         return {UUID(str(row["session_id"])): int(row["n"]) for row in rows}
+
+    @asynccontextmanager
+    async def escalation_lock(self, *, tenant_id: str = DEFAULT_TENANT_ID) -> AsyncIterator[bool]:
+        """Non-blocking Postgres advisory lock so multi-replica deploys do not duplicate DMs."""
+        if self._db.pool is None:
+            raise PoolNotConnectedError
+        digest = hashlib.blake2b(
+            f"agent_mesh_escalation:{tenant_id}".encode(), digest_size=8
+        ).digest()
+        lock_key = int.from_bytes(digest, "big") & 0x7FFFFFFFFFFFFFFF
+        async with self._db.pool.acquire() as conn:
+            acquired = bool(await conn.fetchval("SELECT pg_try_advisory_lock($1)", lock_key))
+            try:
+                yield acquired
+            finally:
+                if acquired:
+                    await conn.fetchval("SELECT pg_advisory_unlock($1)", lock_key)
+
+    async def list_pending_slack_deliveries(
+        self, *, tenant_id: str = DEFAULT_TENANT_ID
+    ) -> list[dict]:
+        sql = (
+            _MAIL + "WHERE d.tenant_id = $1 AND d.route = 'slack' AND d.status = 'pending' "
+            "ORDER BY d.created_at"
+        )
+        return await self._many(sql, tenant_id, tenant_id=tenant_id)
+
+    async def list_unescalated_deliveries(
+        self,
+        older_than: datetime,
+        not_before: datetime,
+        *,
+        tenant_id: str = DEFAULT_TENANT_ID,
+    ) -> list[dict]:
+        """Wake or hook rows still open, unescalated, and inside the expiry window."""
+        sql = (
+            _MAIL + "WHERE d.tenant_id = $1 AND d.route IN ('wake', 'hook') "
+            "AND d.status IN ('pending', 'dispatched') AND d.escalated_at IS NULL "
+            "AND d.created_at < $2 AND d.created_at >= $3 ORDER BY d.created_at"
+        )
+        return await self._many(sql, tenant_id, older_than, not_before, tenant_id=tenant_id)
+
+    async def mark_slack_delivered(
+        self,
+        delivery_id: UUID,
+        *,
+        delivered_at: datetime,
+        slack_message_ts: str,
+        tenant_id: str = DEFAULT_TENANT_ID,
+    ) -> dict | None:
+        sql = (
+            "UPDATE agent_mesh_deliveries SET status = 'delivered', delivered_at = $2, "
+            "via = 'slack', slack_message_ts = $3 "
+            "WHERE id = $1 AND tenant_id = $4 AND status IN ('pending', 'dispatched') RETURNING *"
+        )
+        return await self._one(
+            sql, delivery_id, delivered_at, slack_message_ts, tenant_id, tenant_id=tenant_id
+        )
+
+    async def mark_slack_failed(
+        self,
+        delivery_id: UUID,
+        *,
+        detail: str,
+        tenant_id: str = DEFAULT_TENANT_ID,
+    ) -> dict | None:
+        sql = (
+            "UPDATE agent_mesh_deliveries SET status = 'failed', detail = $2 "
+            "WHERE id = $1 AND tenant_id = $3 AND status IN ('pending', 'dispatched') RETURNING *"
+        )
+        return await self._one(sql, delivery_id, detail, tenant_id, tenant_id=tenant_id)
+
+    async def mark_escalated(
+        self,
+        delivery_id: UUID,
+        escalated_at: datetime,
+        *,
+        tenant_id: str = DEFAULT_TENANT_ID,
+    ) -> dict | None:
+        sql = (
+            "UPDATE agent_mesh_deliveries SET escalated_at = $2 "
+            "WHERE id = $1 AND tenant_id = $3 AND escalated_at IS NULL RETURNING *"
+        )
+        return await self._one(sql, delivery_id, escalated_at, tenant_id, tenant_id=tenant_id)
+
+    async def expire_open_deliveries(
+        self, older_than: datetime, *, tenant_id: str = DEFAULT_TENANT_ID
+    ) -> int:
+        async with self._scoped(tenant_id) as conn:
+            rows = await conn.fetch(
+                "UPDATE agent_mesh_deliveries SET status = 'expired' "
+                "WHERE tenant_id = $1 AND status IN ('pending', 'dispatched') "
+                "AND created_at < $2 RETURNING id",
+                tenant_id,
+                older_than,
+            )
+        return len(rows)
 
     async def _deliveries(self, conn: Any, message_ids: list[UUID]) -> dict[UUID, list[dict]]:
         if not message_ids:
