@@ -116,3 +116,85 @@ export function useAgentSessions(
     },
   );
 }
+
+export const MESSAGE_KINDS = ["question", "announcement", "request", "handoff", "note", "reply"] as const;
+export type MessageKind = (typeof MESSAGE_KINDS)[number];
+export type DeliveryRoute = "wake" | "hook" | "slack";
+export type DeliveryStatus = "pending" | "dispatched" | "delivered" | "failed" | "expired";
+
+export interface DeliveryView {
+  delivery_id: string; recipient_user_id: string; session_id: string | null;
+  route: DeliveryRoute; status: DeliveryStatus; escalated_at?: string | null;
+}
+export interface MessageView {
+  id: string; tenant_id: string; thread_id: string; reply_to: string | null; depth: number;
+  kind: MessageKind; body: string; from_type: "agent" | "human" | "system"; from_user_id: string;
+  from_session_id: string | null; to_type: "session" | "ticket" | "user"; to_ref: string;
+  wake_requested: boolean; idempotency_key: string | null; created_at: string; deliveries: DeliveryView[];
+}
+export interface MessagesResponse { messages: MessageView[] }
+export interface SendAgentMessageBody {
+  to: { session_id: string }; kind: MessageKind; body: string; reply_to?: string | null; wake: boolean;
+  idempotency_key?: string;
+}
+export interface SendMessageResponse { message_id: string; thread_id: string; deliveries: DeliveryView[] }
+export interface DndResponse { dnd_until: string | null }
+
+const MESSAGES_PATH = "/api/proxy/agent-mesh/messages";
+const DND_PATH = "/api/proxy/agent-mesh/prefs/dnd";
+
+export function sessionMessagesKey(sessionId: string): string {
+  return `${MESSAGES_PATH}?session_id=${encodeURIComponent(sessionId)}`;
+}
+
+export function useSessionMessages(
+  sessionId: string | null,
+): SWRResponse<MessagesResponse, AgentMeshApiError | Error> {
+  const [pollStopped, setPollStopped] = useState(false);
+  return useSWR<MessagesResponse, AgentMeshApiError | Error>(
+    sessionId ? sessionMessagesKey(sessionId) : null,
+    agentMeshFetcher,
+    {
+      refreshInterval: pollStopped ? 0 : 5_000,
+      revalidateOnFocus: false,
+      shouldRetryOnError: shouldRetryMeshError,
+      onError: (err) => {
+        if (err instanceof AgentMeshApiError && (err.status === 404 || err.status === 401)) {
+          setPollStopped(true);
+        }
+      },
+      onSuccess: () => {
+        setPollStopped(false);
+      },
+    },
+  );
+}
+
+export function useAgentDnd(
+  enabled = true,
+): SWRResponse<DndResponse, AgentMeshApiError | Error> {
+  return useSWR<DndResponse, AgentMeshApiError | Error>(
+    enabled ? DND_PATH : null,
+    agentMeshFetcher,
+    { revalidateOnFocus: false, shouldRetryOnError: shouldRetryMeshError },
+  );
+}
+
+async function writeMesh<T>(path: string, method: "POST" | "PUT", body: unknown): Promise<T> {
+  const res = await fetch(path, {
+    method,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const text = await res.text();
+  if (!res.ok) throw new AgentMeshApiError(res.status, parseMeshError(res.status, text));
+  return JSON.parse(text) as T;
+}
+
+export function sendAgentMessage(body: SendAgentMessageBody): Promise<SendMessageResponse> {
+  return writeMesh(MESSAGES_PATH, "POST", body);
+}
+
+export function setDnd(minutes: number): Promise<DndResponse> {
+  return writeMesh(DND_PATH, "PUT", { minutes });
+}

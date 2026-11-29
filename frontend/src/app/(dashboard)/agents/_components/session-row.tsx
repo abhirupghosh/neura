@@ -1,3 +1,9 @@
+"use client";
+
+import { createContext, useContext, type ReactNode } from "react";
+
+import { Badge } from "@/components/ui/badge";
+import { TableCell, TableRow } from "@/components/ui/table";
 import {
   AGENT_REACH_LABEL,
   AGENT_REACH_TITLE,
@@ -5,7 +11,12 @@ import {
   type SessionView,
 } from "@/lib/api/agent-mesh";
 import { formatRelative } from "@/lib/format-relative";
-import { TableCell, TableRow } from "@/components/ui/table";
+
+const SelectSessionContext = createContext<(session: SessionView) => void>(() => {});
+
+export function SelectSessionProvider({ onSelect, children }: { onSelect: (session: SessionView) => void; children: ReactNode }) {
+  return <SelectSessionContext.Provider value={onSelect}>{children}</SelectSessionContext.Provider>;
+}
 
 const TICKET_ID = /^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)#([0-9]+)$/;
 
@@ -14,15 +25,36 @@ function text(value: string | null): string {
 }
 
 export function SessionRow({ session, stale = false }: { session: SessionView; stale?: boolean }) {
+  const select = useContext(SelectSessionContext);
   const ticket = session.ticket_id;
   const match = ticket ? TICKET_ID.exec(ticket) : null;
   const href = match ? `https://github.com/${match[1]}/${match[2]}/issues/${match[3]}` : null;
   const activity = session.last_activity_at ? new Date(session.last_activity_at) : null;
   const effectiveState = stale ? "unknown" : session.state;
+  const open = () => select(session);
   return (
-    <TableRow data-testid="session-row">
+    <TableRow
+      data-testid="session-row"
+      tabIndex={0}
+      className="cursor-pointer"
+      onClick={open}
+      onKeyDown={(event) => {
+        if (event.target !== event.currentTarget) return;
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          open();
+        }
+      }}
+    >
       <TableCell>{session.tool}</TableCell>
-      <TableCell>{text(session.name)}</TableCell>
+      <TableCell>
+        {text(session.name)}
+        {session.pending_messages > 0 ? (
+          <Badge variant="secondary" className="ml-2" data-testid="pending-messages">
+            {session.pending_messages}
+          </Badge>
+        ) : null}
+      </TableCell>
       <TableCell>{AGENT_STATE_LABEL[effectiveState]}</TableCell>
       <TableCell>
         <span title={AGENT_REACH_TITLE[session.reach]}>{AGENT_REACH_LABEL[session.reach]}</span>
@@ -31,7 +63,7 @@ export function SessionRow({ session, stale = false }: { session: SessionView; s
       <TableCell>{text(session.branch)}</TableCell>
       <TableCell>
         {ticket && href ? (
-          <a href={href} target="_blank" rel="noreferrer" className="underline-offset-4 hover:underline">
+          <a href={href} target="_blank" rel="noreferrer" className="underline-offset-4 hover:underline" onClick={(event) => event.stopPropagation()}>
             {ticket}
           </a>
         ) : (
