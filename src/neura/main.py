@@ -577,6 +577,32 @@ def create_app() -> FastAPI:
                 application.state.orchestrator_tasks.append(task)
                 logger.info("orchestrator.reminder_cron_started")
 
+        if settings.AGENT_MESH_ENABLED:
+            from neura.db.repositories.agent_mesh_message_repo import (
+                AgentMeshMessageRepository,
+            )
+            from neura.db.repositories.user_repo import UserRepository
+            from neura.mesh.escalation import run_escalation_cron
+
+            pool = getattr(ctx, "db_pool", None)
+            mesh_slack = getattr(ctx, "slack_client", None)
+            if pool is None or mesh_slack is None:
+                logger.warning(
+                    "agent_mesh.escalation_start_skipped",
+                    reason="no_db_pool" if pool is None else "no_slack_client",
+                )
+            else:
+                users = getattr(ctx, "user_repo", None) or UserRepository(pool)
+                task = asyncio.create_task(
+                    run_escalation_cron(
+                        AgentMeshMessageRepository(pool),
+                        users,
+                        mesh_slack,
+                    )
+                )
+                application.state.orchestrator_tasks.append(task)
+                logger.info("agent_mesh.escalation_cron_started")
+
     @application.on_event("shutdown")
     async def _stop_slack_socket_mode() -> None:
         from neura.server.slack import stop_socket_mode
