@@ -36,7 +36,7 @@ export function SessionRow({ session, stale = false }: { session: SessionView; s
     <TableRow
       data-testid="session-row"
       tabIndex={0}
-      className="cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+      className="cursor-pointer"
       onClick={open}
       onKeyDown={(event) => {
         if (event.target !== event.currentTarget) return;

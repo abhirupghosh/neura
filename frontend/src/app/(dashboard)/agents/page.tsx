@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { Bot } from "lucide-react";
 
 import { PageHeader } from "@/components/page-header";
@@ -143,57 +143,51 @@ export default function AgentsPage() {
   } | null>(null);
 
   const { data, error, isLoading, mutate } = useAgentSessions(filters);
-  const hosts = useMemo(() => data?.hosts ?? [], [data?.hosts]);
+  const hosts = data?.hosts ?? [];
   const disabled = error instanceof AgentMeshApiError && error.status === 404;
   const hasFilters = Boolean(
     filters.user_id || filters.tool || filters.state || filters.include_gone,
   );
 
-  const openSession = useCallback(
-    (session: SessionView) => {
-      const host = hosts.find((item) =>
-        item.sessions.some((row) => row.session_id === session.session_id),
-      );
-      setSelectedId(session.session_id);
-      setFallbackSelected({
-        session,
-        owner: host?.owner ?? null,
-        stale: host?.daemon_status === "stale",
-      });
-    },
-    [hosts],
-  );
+  function openSession(session: SessionView) {
+    const host = hosts.find((item) =>
+      item.sessions.some((row) => row.session_id === session.session_id),
+    );
+    setSelectedId(session.session_id);
+    setFallbackSelected({
+      session,
+      owner: host?.owner ?? null,
+      stale: host?.daemon_status === "stale",
+    });
+  }
 
-  const liveSelected = useMemo(() => {
-    if (!selectedId) return null;
+  let liveSelected: { session: SessionView; owner: HostOwner | null } | null = null;
+  if (selectedId) {
     for (const host of hosts) {
       const found = host.sessions.find((row) => row.session_id === selectedId);
       if (found) {
         const stale = host.daemon_status === "stale";
-        return {
+        liveSelected = {
           session: stale ? { ...found, state: "unknown" as const } : found,
           owner: host.owner,
         };
+        break;
       }
     }
-    if (fallbackSelected && fallbackSelected.session.session_id === selectedId) {
-      return {
+    if (!liveSelected && fallbackSelected && fallbackSelected.session.session_id === selectedId) {
+      liveSelected = {
         session: fallbackSelected.stale
           ? { ...fallbackSelected.session, state: "unknown" as const }
           : fallbackSelected.session,
         owner: fallbackSelected.owner,
       };
     }
-    return null;
-  }, [selectedId, hosts, fallbackSelected]);
+  }
 
-  const knownOwners = useMemo(() => {
-    const map = new Map<string, HostOwner>();
-    for (const host of hosts) {
-      map.set(host.owner.user_id, host.owner);
-    }
-    return map;
-  }, [hosts]);
+  const knownOwners = new Map<string, HostOwner>();
+  for (const host of hosts) {
+    knownOwners.set(host.owner.user_id, host.owner);
+  }
 
   let body;
   if (disabled) {
