@@ -51,7 +51,7 @@ def mcp(patched_pools: Any, _no_fanout: Any) -> Any:
 # ===========================================================================
 
 
-def test_tool_surface_is_24(mcp: Any) -> None:
+def test_tool_surface_is_25(mcp: Any) -> None:
     names = sorted(t.name for t in mcp._tool_manager.list_tools())
     assert names == sorted(
         [
@@ -67,6 +67,7 @@ def test_tool_surface_is_24(mcp: Any) -> None:
             "create_evidence_upload",
             "complete_evidence_upload",
             "list_evidence",
+            "list_agent_sessions",
             "get_evidence",
             "ask_user",
             "wait_for_answer",
@@ -94,6 +95,7 @@ def test_tools_use_spec_annotations(mcp: Any) -> None:
         "get_context",
         "search_learnings",
         "list_evidence",
+        "list_agent_sessions",
         "get_evidence",
         "search_company_knowledge",
         "query_neura_context",

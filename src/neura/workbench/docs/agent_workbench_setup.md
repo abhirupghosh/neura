@@ -2,7 +2,7 @@
 
 Single MCP server at `/mcp/agent-workbench` that consolidates the legacy
 `/mcp/agent-orchestrator`, `/mcp/pr-evidence`, and `/mcp/agent-memory`
-surfaces into one 24-tool API.
+surfaces into one 25-tool API.
 
 ## Quick start
 
@@ -39,7 +39,7 @@ export NEURA_API_TOKEN="$(tr -d '\n' < ~/.config/neura/api-token)"
 # aliases accepted by curl recipes: NEURA_BEARER, NEURA_API_TOKEN_FILE
 ```
 
-## Tools (24)
+## Tools (25)
 
 ### Claim lifecycle
 
@@ -150,6 +150,23 @@ curl -sS -f -X POST "${NEURA_API_ORIGIN:-https://api.neura.abhirupghosh.com}/api
 
 - `search_transcripts(query, limit=10, cursor?, scope="team", user?, repo?, branch?, tool?, speaker?, since?, until?, has_pr?, days?)` — has anyone on the team done this before? Full-text search (web-search syntax: words ANDed and stemmed, `"quoted phrases"`, `or`, `-exclude`) over every user's coding sessions, all time. Searches the redacted natural language only — prompts, subagent briefs, assistant text, compaction summaries, reasoning — never tool output. Also searches each family's digest (an LLM-written summary), so a family can match by concept alone. Returns session families (a root session plus its subagents) ranked by best match, each with a title (the digest's when there is one), outcome, owner, repo, highlighted snippets and Neura URLs for the family and every matching message (`?seq=&q=` deep links). `scope="mine"` narrows to your own sessions; `user` takes an id, email, exact name or `me`. `body_scan=timed_out` means the query matched too much — add words or filters.
 - `get_session_digest(session_id)` — the digest of a session's family: title, goal, outcome (`shipped` / `partial` / `abandoned` / `exploratory` / `unknown`), decisions with their reasons, dead ends, gotchas, follow-ups and artifacts (PRs, commits, files touched), redacted. Pass any member's id (a subagent resolves to its family) or a Neura transcript URL. `not_found` carries `error.reason`: `unknown_session` (no such session), `not_digestible` (a headless or subagent run, or no human prompt — it will never get one), `disabled` (this deployment writes no digests), `failed` (the digest job has stopped trying: writing it failed repeatedly or one of its sessions could not be indexed; do not retry, an operator can run the digest backfill with `--retry-failed`) or `pending` (not written yet — digests are written once a session has been idle for a while; retry later). Without a digest, `search_transcripts` with the session's repo / branch / user filters finds its messages.
+
+## Finding other agents
+
+`list_agent_sessions(ticket_id?, repo?, user?, tool?)` answers who is running a
+coding agent right now. It returns the same directory as
+`GET /api/agent-mesh/sessions`: owner, host, tool, state, repo, branch and
+ticket. `user` is an email. `ticket_id` is `owner/repo#number`. `repo` is
+`owner/name`.
+
+From a shell that has a personal API token:
+
+```bash
+neura mesh who --ticket abhirupghosh/neura#542
+neura mesh who --user ada@abhirupghosh.com --json
+```
+
+A server with Agent Mesh turned off answers `Agent Mesh is not enabled on this server.`
 
 ## Protocol notes (MCP 2026-07-28, dual-era)
 
