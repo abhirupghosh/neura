@@ -1,3 +1,4 @@
+import { useState } from "react";
 import useSWR, { type SWRResponse } from "swr";
 
 import { fetcherWithRetry } from "./fetcher-with-retry";
@@ -42,8 +43,28 @@ export class AgentMeshApiError extends Error {
   }
 }
 
+export function parseMeshError(status: number, body: string): string {
+  try {
+    const parsed = JSON.parse(body) as { detail?: unknown; error?: unknown };
+    if (typeof parsed.detail === "string" && parsed.detail) return parsed.detail;
+    if (Array.isArray(parsed.detail)) {
+      const msgs = parsed.detail
+        .map((item) => (item && typeof item === "object" && "msg" in item ? String(item.msg) : ""))
+        .filter(Boolean);
+      if (msgs.length > 0) return msgs.join("; ");
+    }
+    if (typeof parsed.error === "string" && parsed.error) return parsed.error;
+  } catch {
+    // Plain-text response body
+  }
+  return body.trim() || `HTTP ${status}`;
+}
+
 export function agentMeshFetcher<T>(url: string): Promise<T> {
-  return fetcherWithRetry<T, AgentMeshApiError>(url, (status, body) => new AgentMeshApiError(status, body));
+  return fetcherWithRetry<T, AgentMeshApiError>(
+    url,
+    (status, body) => new AgentMeshApiError(status, parseMeshError(status, body)),
+  );
 }
 
 const SESSIONS_PATH = "/api/proxy/agent-mesh/sessions";
@@ -65,8 +86,33 @@ export function buildSessionsUrl(filters: AgentSessionFilters = {}): string {
   return query ? `${SESSIONS_PATH}?${query}` : SESSIONS_PATH;
 }
 
-export function useAgentSessions(filters: AgentSessionFilters = {}): SWRResponse<SessionsResponse, AgentMeshApiError> {
-  return useSWR<SessionsResponse, AgentMeshApiError>(buildSessionsUrl(filters), agentMeshFetcher, {
-    refreshInterval: 5_000, revalidateOnFocus: false,
-  });
+export function shouldRetryMeshError(error: unknown): boolean {
+  if (error instanceof AgentMeshApiError) {
+    return error.status >= 500;
+  }
+  return true;
+}
+
+export function useAgentSessions(
+  filters: AgentSessionFilters = {},
+): SWRResponse<SessionsResponse, AgentMeshApiError | Error> {
+  const [pollStopped, setPollStopped] = useState(false);
+  return useSWR<SessionsResponse, AgentMeshApiError | Error>(
+    buildSessionsUrl(filters),
+    agentMeshFetcher,
+    {
+      refreshInterval: pollStopped ? 0 : 5_000,
+      revalidateOnFocus: false,
+      keepPreviousData: true,
+      shouldRetryOnError: shouldRetryMeshError,
+      onError: (err) => {
+        if (err instanceof AgentMeshApiError && (err.status === 404 || err.status === 401)) {
+          setPollStopped(true);
+        }
+      },
+      onSuccess: () => {
+        setPollStopped(false);
+      },
+    },
+  );
 }

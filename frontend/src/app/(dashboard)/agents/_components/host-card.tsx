@@ -44,7 +44,7 @@ export function HostCard({ host }: { host: HostView }) {
           </TableHeader>
           <TableBody>
             {host.sessions.map((session) => (
-              <SessionRow key={session.session_id} session={session} />
+              <SessionRow key={session.session_id} session={session} stale={stale} />
             ))}
           </TableBody>
         </Table>

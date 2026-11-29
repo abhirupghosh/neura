@@ -13,16 +13,17 @@ function text(value: string | null): string {
   return value || "\u2014";
 }
 
-export function SessionRow({ session }: { session: SessionView }) {
+export function SessionRow({ session, stale = false }: { session: SessionView; stale?: boolean }) {
   const ticket = session.ticket_id;
   const match = ticket ? TICKET_ID.exec(ticket) : null;
   const href = match ? `https://github.com/${match[1]}/${match[2]}/issues/${match[3]}` : null;
   const activity = session.last_activity_at ? new Date(session.last_activity_at) : null;
+  const effectiveState = stale ? "unknown" : session.state;
   return (
     <TableRow data-testid="session-row">
       <TableCell>{session.tool}</TableCell>
       <TableCell>{text(session.name)}</TableCell>
-      <TableCell>{AGENT_STATE_LABEL[session.state]}</TableCell>
+      <TableCell>{AGENT_STATE_LABEL[effectiveState]}</TableCell>
       <TableCell>
         <span title={AGENT_REACH_TITLE[session.reach]}>{AGENT_REACH_LABEL[session.reach]}</span>
       </TableCell>
