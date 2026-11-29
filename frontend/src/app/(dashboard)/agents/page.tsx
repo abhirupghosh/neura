@@ -1,18 +1,21 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Bot } from "lucide-react";
 
 import { PageHeader } from "@/components/page-header";
 import { Button } from "@/components/ui/button";
+import { Card, CardContent } from "@/components/ui/card";
 import { DataLoadError } from "@/components/ui/data-load-error";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Input } from "@/components/ui/input";
 import { Select, type SelectOption } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
+import { StatusBadge } from "@/components/ui/status-badge";
 import { Switch } from "@/components/ui/switch";
 import {
   AGENT_STATE_LABEL,
+  AGENT_TOOL_LABEL,
   AGENT_TOOLS,
   AgentMeshApiError,
   setDnd,
@@ -22,6 +25,7 @@ import {
   type AgentState,
   type AgentTool,
   type HostOwner,
+  type HostView,
   type SessionView,
 } from "@/lib/api/agent-mesh";
 
@@ -109,7 +113,7 @@ function DndControl({ enabled }: { enabled: boolean }) {
 
 const TOOL_OPTIONS: SelectOption[] = [
   { value: "all", label: "All tools" },
-  ...AGENT_TOOLS.map((tool) => ({ value: tool, label: tool })),
+  ...AGENT_TOOLS.map((tool) => ({ value: tool, label: AGENT_TOOL_LABEL[tool] })),
 ];
 const STATE_OPTIONS: SelectOption[] = [
   { value: "all", label: "All states" },
@@ -123,17 +127,39 @@ function chosen<T extends string>(value: string | null): T | undefined {
   return value && value !== "all" ? (value as T) : undefined;
 }
 
+function filterHosts(hosts: HostView[], ownerQuery: string, searchQuery: string): HostView[] {
+  const ownerNeedle = ownerQuery.trim().toLowerCase();
+  const searchNeedle = searchQuery.trim().toLowerCase();
+  if (!ownerNeedle && !searchNeedle) return hosts;
+  const filtered: HostView[] = [];
+  for (const host of hosts) {
+    if (ownerNeedle) {
+      const ownerHay = `${host.owner.name} ${host.owner.email} ${host.owner.user_id}`.toLowerCase();
+      if (!ownerHay.includes(ownerNeedle)) continue;
+    }
+    if (!searchNeedle) {
+      filtered.push(host);
+      continue;
+    }
+    const hostMatch = host.hostname.toLowerCase().includes(searchNeedle);
+    const matchingSessions = hostMatch
+      ? host.sessions
+      : host.sessions.filter((row) =>
+          `${row.name ?? ""} ${row.repo ?? ""} ${row.branch ?? ""} ${row.ticket_id ?? ""}`
+            .toLowerCase()
+            .includes(searchNeedle),
+        );
+    if (matchingSessions.length > 0) {
+      filtered.push({ ...host, sessions: matchingSessions });
+    }
+  }
+  return filtered;
+}
+
 export default function AgentsPage() {
   const [ownerDraft, setOwnerDraft] = useState("");
+  const [searchDraft, setSearchDraft] = useState("");
   const [filters, setFilters] = useState<AgentSessionFilters>({});
-  useEffect(() => {
-    const trimmed = ownerDraft.trim() || undefined;
-    if (trimmed === filters.user_id) return;
-    const timer = setTimeout(() => {
-      setFilters((current) => ({ ...current, user_id: trimmed }));
-    }, 250);
-    return () => clearTimeout(timer);
-  }, [ownerDraft, filters.user_id]);
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [fallbackSelected, setFallbackSelected] = useState<{
@@ -143,14 +169,32 @@ export default function AgentsPage() {
   } | null>(null);
 
   const { data, error, isLoading, mutate } = useAgentSessions(filters);
-  const hosts = data?.hosts ?? [];
+  const allHosts = data?.hosts ?? [];
+  const hosts = filterHosts(allHosts, ownerDraft, searchDraft);
   const disabled = error instanceof AgentMeshApiError && error.status === 404;
   const hasFilters = Boolean(
-    filters.user_id || filters.tool || filters.state || filters.include_gone,
+    ownerDraft.trim() || searchDraft.trim() || filters.tool || filters.state || filters.include_gone,
   );
 
+  let totalLive = 0;
+  let workingCount = 0;
+  let idleCount = 0;
+  let waitingCount = 0;
+  let onlineHosts = 0;
+  for (const host of hosts) {
+    if (host.daemon_status === "online") onlineHosts += 1;
+    const stale = host.daemon_status === "stale";
+    for (const row of host.sessions) {
+      const st = stale ? "unknown" : row.state;
+      if (st !== "gone") totalLive += 1;
+      if (st === "busy") workingCount += 1;
+      else if (st === "idle") idleCount += 1;
+      else if (st === "waiting") waitingCount += 1;
+    }
+  }
+
   function openSession(session: SessionView) {
-    const host = hosts.find((item) =>
+    const host = allHosts.find((item) =>
       item.sessions.some((row) => row.session_id === session.session_id),
     );
     setSelectedId(session.session_id);
@@ -163,7 +207,7 @@ export default function AgentsPage() {
 
   let liveSelected: { session: SessionView; owner: HostOwner | null } | null = null;
   if (selectedId) {
-    for (const host of hosts) {
+    for (const host of allHosts) {
       const found = host.sessions.find((row) => row.session_id === selectedId);
       if (found) {
         const stale = host.daemon_status === "stale";
@@ -185,7 +229,7 @@ export default function AgentsPage() {
   }
 
   const knownOwners = new Map<string, HostOwner>();
-  for (const host of hosts) {
+  for (const host of allHosts) {
     knownOwners.set(host.owner.user_id, host.owner);
   }
 
@@ -230,9 +274,51 @@ export default function AgentsPage() {
     <div className="mx-auto flex w-full max-w-6xl flex-col gap-6">
       <PageHeader
         title="Agents"
-        description="Live coding-agent sessions, grouped by host."
+        description="Live coding-agent sessions across T3 Code and terminals, grouped by host."
         actions={!disabled ? <DndControl enabled={!disabled} /> : undefined}
       />
+      {!disabled && data ? (
+        <div
+          data-testid="agents-summary"
+          className="grid grid-cols-2 gap-3 sm:grid-cols-5"
+        >
+          <Card className="py-3">
+            <CardContent className="flex flex-col gap-0.5 px-4">
+              <span className="text-caption text-muted-foreground">Live agents</span>
+              <span className="text-lg font-semibold tabular-nums">{totalLive}</span>
+            </CardContent>
+          </Card>
+          <Card className="py-3">
+            <CardContent className="flex flex-col gap-0.5 px-4">
+              <span className="text-caption text-muted-foreground">Working</span>
+              <span className="text-lg font-semibold tabular-nums">{workingCount}</span>
+            </CardContent>
+          </Card>
+          <Card className="py-3">
+            <CardContent className="flex flex-col gap-0.5 px-4">
+              <span className="text-caption text-muted-foreground">Idle</span>
+              <span className="text-lg font-semibold tabular-nums">{idleCount}</span>
+            </CardContent>
+          </Card>
+          <Card className="py-3">
+            <CardContent className="flex flex-col gap-0.5 px-4">
+              <span className="text-caption text-muted-foreground">Waiting</span>
+              <span className="text-lg font-semibold tabular-nums">{waitingCount}</span>
+            </CardContent>
+          </Card>
+          <Card className="col-span-2 py-3 sm:col-span-1">
+            <CardContent className="flex items-center justify-between gap-2 px-4">
+              <div className="flex flex-col gap-0.5">
+                <span className="text-caption text-muted-foreground">Hosts online</span>
+                <span className="text-lg font-semibold tabular-nums">{onlineHosts}</span>
+              </div>
+              <StatusBadge tone="success" dot>
+                Live
+              </StatusBadge>
+            </CardContent>
+          </Card>
+        </div>
+      ) : null}
       {!disabled ? (
         <div className="flex flex-wrap items-end gap-3">
           <label className="flex w-52 flex-col gap-1 text-body-sm text-muted-foreground">
@@ -240,9 +326,19 @@ export default function AgentsPage() {
             <Input
               size="sm"
               aria-label="Owner"
-              placeholder="User id"
+              placeholder="Name or email"
               value={ownerDraft}
               onChange={(event) => setOwnerDraft(event.target.value)}
+            />
+          </label>
+          <label className="flex w-56 flex-col gap-1 text-body-sm text-muted-foreground">
+            Search
+            <Input
+              size="sm"
+              aria-label="Search"
+              placeholder="Repo, branch, host, or name"
+              value={searchDraft}
+              onChange={(event) => setSearchDraft(event.target.value)}
             />
           </label>
           <label className="flex w-44 flex-col gap-1 text-body-sm text-muted-foreground">

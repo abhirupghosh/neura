@@ -21,6 +21,7 @@ export function HostCard({ host }: { host: HostView }) {
             <CardDescription>
               {owner}
               {host.os ? ` · ${host.os}` : ""}
+              {` · ${host.sessions.length} ${host.sessions.length === 1 ? "agent" : "agents"}`}
             </CardDescription>
           </div>
           <StatusBadge tone={stale ? "warning" : "success"} dot data-testid="daemon-status">

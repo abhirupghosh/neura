@@ -111,7 +111,7 @@ CREATE TABLE agent_mesh_sessions (
     tenant_id VARCHAR(64) NOT NULL DEFAULT 'platform',
     host_id UUID NOT NULL REFERENCES agent_mesh_hosts(id) ON DELETE CASCADE,
     user_id VARCHAR(36) NOT NULL,
-    tool TEXT NOT NULL CHECK (tool IN ('claude','codex','grok','gemini','t3','devin')),
+    tool TEXT NOT NULL CHECK (tool IN ('claude','codex','grok','gemini','antigravity','t3','devin')),
     external_session_id TEXT NOT NULL,
     surface TEXT NOT NULL CHECK (surface IN ('terminal','background','t3','app_server','hosted')),
     state TEXT NOT NULL CHECK (state IN ('busy','idle','waiting','unknown','gone')),
@@ -437,7 +437,7 @@ read by the hook.
 ## 5. On-host files
 
 Root `~/.neura/mesh/`, mode 0700. Every file 0600. A session id is used in a
-path only when it matches `^[A-Za-z0-9._-]{1,128}$`; otherwise skip it.
+path only when it matches `^[A-Za-z0-9._:-]{1,128}$`; otherwise skip it.
 
 | Path | Writer | Reader | Content |
 |---|---|---|---|

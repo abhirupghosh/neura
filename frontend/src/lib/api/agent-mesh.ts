@@ -3,7 +3,7 @@ import useSWR, { type SWRResponse } from "swr";
 
 import { fetcherWithRetry } from "./fetcher-with-retry";
 
-export const AGENT_TOOLS = ["claude", "codex", "grok", "gemini", "t3", "devin"] as const;
+export const AGENT_TOOLS = ["claude", "codex", "grok", "antigravity", "gemini", "t3", "devin"] as const;
 export type AgentTool = (typeof AGENT_TOOLS)[number];
 export type AgentSurface = "terminal" | "background" | "t3" | "app_server" | "hosted";
 export type AgentState = "busy" | "idle" | "waiting" | "unknown" | "gone";
@@ -11,6 +11,22 @@ export type AgentReach = "wake" | "next_turn" | "notify_only";
 export type HostKind = "daemon" | "hosted";
 export type DaemonStatus = "online" | "stale";
 
+export const AGENT_TOOL_LABEL: Record<AgentTool, string> = {
+  claude: "Claude",
+  codex: "Codex",
+  grok: "Grok",
+  antigravity: "Antigravity",
+  gemini: "Gemini",
+  t3: "T3 Code",
+  devin: "Devin",
+};
+export const AGENT_SURFACE_LABEL: Record<AgentSurface, string> = {
+  t3: "T3 Code",
+  terminal: "Terminal",
+  background: "Background",
+  app_server: "App Server",
+  hosted: "Hosted",
+};
 export const AGENT_STATE_LABEL: Record<AgentState, string> = {
   busy: "Working", idle: "Idle", waiting: "Waiting on owner", unknown: "Unknown", gone: "Ended",
 };

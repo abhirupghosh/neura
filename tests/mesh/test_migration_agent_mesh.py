@@ -81,3 +81,22 @@ def test_downgrade_drops_tables_in_reverse_order(monkeypatch: pytest.MonkeyPatch
 def test_non_postgres_is_a_no_op(monkeypatch: pytest.MonkeyPatch) -> None:
     assert _run(monkeypatch, "upgrade", "sqlite") == []
     assert _run(monkeypatch, "downgrade", "sqlite") == []
+
+
+def test_102_antigravity_tool_migration(monkeypatch: pytest.MonkeyPatch) -> None:
+    m102 = importlib.import_module("neura.db.migrations.versions.102_agent_mesh_antigravity")
+    assert (m102.revision, m102.down_revision) == ("102_agent_mesh_antigravity", "101_agent_mesh")
+    assert len(m102.revision) <= 32
+    rec_up = _Recorder("postgresql")
+    monkeypatch.setattr(m102, "op", rec_up)
+    m102.upgrade()
+    assert rec_up.statements[0] == "SET LOCAL lock_timeout = '5s'"
+    assert "'antigravity'" in "\n".join(rec_up.statements)
+    rec_down = _Recorder("postgresql")
+    monkeypatch.setattr(m102, "op", rec_down)
+    m102.downgrade()
+    assert "'antigravity'" not in "\n".join(rec_down.statements)
+    rec_sqlite = _Recorder("sqlite")
+    monkeypatch.setattr(m102, "op", rec_sqlite)
+    m102.upgrade()
+    assert rec_sqlite.statements == []

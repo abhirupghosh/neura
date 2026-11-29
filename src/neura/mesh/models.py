@@ -11,7 +11,7 @@ from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
-Tool = Literal["claude", "codex", "grok", "gemini", "t3", "devin"]
+Tool = Literal["claude", "codex", "grok", "gemini", "antigravity", "t3", "devin"]
 Surface = Literal["terminal", "background", "t3", "app_server", "hosted"]
 LiveState = Literal["busy", "idle", "waiting", "unknown"]
 State = Literal["busy", "idle", "waiting", "unknown", "gone"]
@@ -40,7 +40,7 @@ Repo = Annotated[str, Field(pattern=r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", max_le
 TicketId = Annotated[
     str, Field(pattern=r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+$", max_length=255)
 ]
-ExternalSessionId = Annotated[str, Field(pattern=r"^[A-Za-z0-9._-]{1,128}$")]
+ExternalSessionId = Annotated[str, Field(pattern=r"^[A-Za-z0-9._:-]{1,128}$")]
 Body = Annotated[str, Field(min_length=1, max_length=8000)]
 Capability = Annotated[str, Field(min_length=1, max_length=64)]
 

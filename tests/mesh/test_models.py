@@ -184,6 +184,18 @@ def test_ticket_id_pattern() -> None:
 
 def test_external_session_id_pattern() -> None:
     HostReportRequest.model_validate(_host(sessions=[_session(external_session_id="a" * 128)]))
+    HostReportRequest.model_validate(
+        _host(
+            sessions=[
+                _session(
+                    tool="antigravity",
+                    surface="t3",
+                    reach="wake",
+                    external_session_id="mcp:launch:84df3cb12040fbcfefbd9cca41ae675a",
+                )
+            ]
+        )
+    )
     with pytest.raises(ValidationError):
         HostReportRequest.model_validate(_host(sessions=[_session(external_session_id="a" * 129)]))
     with pytest.raises(ValidationError):

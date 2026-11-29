@@ -148,6 +148,27 @@ describe("/agents", () => {
     );
   });
 
+  it("renders live summary counts and T3 Code surface badges including antigravity", async () => {
+    payload = {
+      hosts: [
+        host("h1", "devbox", [
+          session("s1", { name: "Cross-Epic Agent Communication", tool: "antigravity", surface: "t3", state: "busy", reach: "wake" }),
+          session("s2", { name: "Terminal work", tool: "claude", surface: "terminal", state: "idle", reach: "next_turn" }),
+        ]),
+      ],
+    };
+    await render(AgentsPage);
+    const summary = container.querySelector("[data-testid=agents-summary]")?.textContent ?? "";
+    expect(summary).toContain("Live agents");
+    expect(summary).toContain("Working");
+    expect(summary).toContain("Hosts online");
+    const text = container.textContent ?? "";
+    expect(text).toContain("Antigravity");
+    expect(text).toContain("T3 Code");
+    expect(text).toContain("Terminal");
+    expect(text).toContain("2 agents");
+  });
+
   it("asks for sessions with contract query keys in a fixed order", () => {
     expect(buildSessionsUrl({
       repo: "abhirupghosh/neura", user_id: "user-1", tool: "claude", state: "idle", include_gone: true,
