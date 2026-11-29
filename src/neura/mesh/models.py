@@ -13,12 +13,14 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validato
 
 Tool = Literal["claude", "codex", "grok", "gemini", "t3", "devin"]
 Surface = Literal["terminal", "background", "t3", "app_server", "hosted"]
+LiveState = Literal["busy", "idle", "waiting", "unknown"]
 State = Literal["busy", "idle", "waiting", "unknown", "gone"]
 Reach = Literal["wake", "next_turn", "notify_only"]
 Kind = Literal["question", "announcement", "request", "handoff", "note", "reply"]
 FromType = Literal["agent", "human", "system"]
 ToType = Literal["session", "ticket", "user"]
 Route = Literal["wake", "hook", "slack"]
+InboxRoute = Literal["wake", "hook"]
 Status = Literal["pending", "dispatched", "delivered", "failed", "expired"]
 Trust = Literal["owner", "peer"]
 HostKind = Literal["daemon", "hosted"]
@@ -34,9 +36,13 @@ AckVia = Literal[
     "wake:devin",
 ]
 
-TicketId = Annotated[str, Field(pattern=r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+$")]
+Repo = Annotated[str, Field(pattern=r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", max_length=255)]
+TicketId = Annotated[
+    str, Field(pattern=r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+$", max_length=255)
+]
 ExternalSessionId = Annotated[str, Field(pattern=r"^[A-Za-z0-9._-]{1,128}$")]
 Body = Annotated[str, Field(min_length=1, max_length=8000)]
+Capability = Annotated[str, Field(min_length=1, max_length=64)]
 
 
 class MeshModel(BaseModel):
@@ -47,11 +53,11 @@ class SessionReport(MeshModel):
     tool: Tool
     external_session_id: ExternalSessionId
     surface: Surface
-    state: State
+    state: LiveState
     reach: Reach
-    name: str | None = None
-    repo: str | None = None
-    branch: str | None = None
+    name: str | None = Field(default=None, max_length=255)
+    repo: Repo | None = None
+    branch: str | None = Field(default=None, max_length=255)
     ticket_id: TicketId | None = None
     started_at: AwareDatetime | None = None
     last_activity_at: AwareDatetime | None = None
@@ -59,11 +65,21 @@ class SessionReport(MeshModel):
 
 class HostReportRequest(MeshModel):
     contract: Literal[1]
-    hostname: str
-    os: str | None = None
-    daemon_version: str | None = None
-    capabilities: list[str]
+    hostname: str = Field(min_length=1, max_length=255)
+    os: str | None = Field(default=None, max_length=64)
+    daemon_version: str | None = Field(default=None, max_length=64)
+    capabilities: list[Capability] = Field(max_length=32)
     sessions: list[SessionReport] = Field(max_length=200)
+
+    @model_validator(mode="after")
+    def unique_sessions(self) -> HostReportRequest:
+        seen: set[tuple[str, str]] = set()
+        for session in self.sessions:
+            key = (session.tool, session.external_session_id)
+            if key in seen:
+                raise ValueError(f"duplicate session {session.tool}/{session.external_session_id}")
+            seen.add(key)
+        return self
 
 
 class ReportedSessionId(MeshModel):
@@ -119,7 +135,7 @@ class SessionsResponse(MeshModel):
 class MessageTo(MeshModel):
     session_id: UUID | None = None
     ticket_id: TicketId | None = None
-    user: str | None = None
+    user: str | None = Field(default=None, min_length=1, max_length=255)
 
     @model_validator(mode="after")
     def exactly_one_target(self) -> MessageTo:
@@ -141,7 +157,7 @@ class SendMessageRequest(MeshModel):
     reply_to: UUID | None = None
     wake: bool = True
     from_session: FromSession | None = None
-    idempotency_key: str | None = None
+    idempotency_key: str | None = Field(default=None, min_length=1, max_length=255)
 
     @model_validator(mode="after")
     def to_required_without_reply(self) -> SendMessageRequest:
@@ -211,7 +227,7 @@ class Envelope(MeshModel):
 
 class InboxDelivery(MeshModel):
     delivery_id: UUID
-    route: Route
+    route: InboxRoute
     session: FromSession
     envelope: Envelope
 
@@ -224,11 +240,11 @@ class AckItem(MeshModel):
     delivery_id: UUID
     status: AckStatus
     via: AckVia
-    detail: str | None = None
+    detail: str | None = Field(default=None, max_length=2000)
 
 
 class AckRequest(MeshModel):
-    acks: list[AckItem]
+    acks: list[AckItem] = Field(max_length=200)
 
 
 class AckResponse(MeshModel):

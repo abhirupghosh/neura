@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import pytest
-from fastapi import FastAPI, HTTPException
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from neura.config import Settings
@@ -40,12 +40,10 @@ def test_require_mesh_enabled_passes_when_on(monkeypatch: pytest.MonkeyPatch) ->
 def test_sessions_404_when_flag_off(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("AGENT_MESH_ENABLED", raising=False)
     monkeypatch.setattr("neura.config.get_settings", lambda: _settings())
+    monkeypatch.setattr("neura.mesh.deps.get_settings", lambda: _settings())
     from neura.main import create_app
 
-    create_app()
-    app = FastAPI()
-    app.include_router(agent_mesh_router)
-    app.include_router(agent_mesh_messages_router)
+    app = create_app()
     response = TestClient(app).get("/api/agent-mesh/sessions")
     assert response.status_code == 404
 
@@ -55,4 +53,4 @@ def test_routers_carry_the_gate_and_no_routes() -> None:
         assert router.prefix == "/api/agent-mesh"
         assert router.routes == []
         calls = [dependency.dependency for dependency in router.dependencies]
-        assert calls == [rate_limit_dependency, api_auth_dependency, require_mesh_enabled]
+        assert calls == [require_mesh_enabled, rate_limit_dependency, api_auth_dependency]

@@ -11,8 +11,8 @@ agent_mesh_messages_router = APIRouter(
     prefix="/api/agent-mesh",
     tags=["agent-mesh"],
     dependencies=[
+        Depends(require_mesh_enabled),
         Depends(rate_limit_dependency),
         Depends(api_auth_dependency),
-        Depends(require_mesh_enabled),
     ],
 )

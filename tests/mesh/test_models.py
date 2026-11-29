@@ -207,11 +207,23 @@ def test_body_length() -> None:
 
 
 def test_host_report_bounds() -> None:
-    HostReportRequest.model_validate(_host(sessions=[_session()] * 200))
+    HostReportRequest.model_validate(
+        _host(sessions=[_session(external_session_id=f"sid-{i}") for i in range(200)])
+    )
     with pytest.raises(ValidationError):
-        HostReportRequest.model_validate(_host(sessions=[_session()] * 201))
+        HostReportRequest.model_validate(
+            _host(sessions=[_session(external_session_id=f"sid-{i}") for i in range(201)])
+        )
     with pytest.raises(ValidationError):
         HostReportRequest.model_validate(_host(contract=2))
+    with pytest.raises(ValidationError):
+        HostReportRequest.model_validate(_host(hostname=""))
+    with pytest.raises(ValidationError):
+        HostReportRequest.model_validate(_host(sessions=[_session(), _session()]))
+    with pytest.raises(ValidationError):
+        HostReportRequest.model_validate(_host(sessions=[_session(state="gone")]))
+    with pytest.raises(ValidationError):
+        HostReportRequest.model_validate(_host(sessions=[_session(repo="not-a-repo")]))
 
 
 def test_message_to_exactly_one_target() -> None:

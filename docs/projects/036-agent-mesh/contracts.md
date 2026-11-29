@@ -240,6 +240,10 @@ Rules:
   `(host_id, tool, external_session_id)` and bump its `last_seen_at`.
 - Every session of this host that is not in the report and is not `gone`
   becomes `state='gone'`, `ended_at=now()`.
+- Reported sessions must have a live state (`busy`, `idle`, `waiting`, or
+  `unknown`); `state='gone'` is derived by omission and rejected with 422.
+- Duplicate `(tool, external_session_id)` pairs in one report are rejected
+  with 422.
 - At most 200 sessions per report; reject more with 422.
 - `name`, `repo`, `branch`, `ticket_id`, `started_at`, `last_activity_at` may
   be null. No field carries prompt text or a filesystem path.
@@ -312,7 +316,7 @@ Response (201):
 {
   "message_id": "…", "thread_id": "…",
   "deliveries": [
-    {"delivery_id": "…", "recipient_user_id": "…", "session_id": "…", "route": "hook", "status": "pending"}
+    {"delivery_id": "…", "recipient_user_id": "…", "session_id": "…", "route": "hook", "status": "pending", "escalated_at": null}
   ]
 }
 ```
@@ -393,10 +397,13 @@ goes back to `pending` on the next poll.
 with status `pending`. Acks for deliveries the caller does not own are
 ignored. Response: `{"accepted": <count>}`.
 
-### 3.8 `PUT /prefs/dnd`
+### 3.8 `GET /prefs/dnd` and `PUT /prefs/dnd`
 
-`{"minutes": 120}` sets the caller's `dnd_until` to now plus that many minutes
-(max 1440). `{"minutes": 0}` clears it. Response `{"dnd_until": "…" | null}`.
+`GET /prefs/dnd` returns the caller's current DND setting as
+`{"dnd_until": "…" | null}` (returns `null` when unset or in the past).
+`PUT /prefs/dnd` with `{"minutes": 120}` sets the caller's `dnd_until` to now
+plus that many minutes (max 1440). `{"minutes": 0}` clears it. Response
+`{"dnd_until": "…" | null}`.
 
 ### 3.9 Escalation
 

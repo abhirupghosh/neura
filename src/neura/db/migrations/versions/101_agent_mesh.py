@@ -156,5 +156,6 @@ def upgrade() -> None:
 def downgrade() -> None:
     if op.get_bind().dialect.name != "postgresql":
         return
+    op.execute("SET LOCAL lock_timeout = '5s'")
     for table in reversed(TABLES):
         op.execute(f"DROP TABLE IF EXISTS {table}")
