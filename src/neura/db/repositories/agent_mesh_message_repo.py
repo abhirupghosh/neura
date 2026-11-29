@@ -31,6 +31,7 @@ _TIMES = frozenset(
         "host_last_seen_at",
         "dispatched_at",
         "delivered_at",
+        "escalated_at",
     }
 )
 _MSG = (
@@ -107,7 +108,7 @@ class AgentMeshMessageRepository(BaseRepository):
     ) -> dict | None:
         sql = (
             _SESSION + "WHERE s.user_id = $1 AND s.tool = $2 AND s.external_session_id = $3 "
-            "AND s.state <> 'gone' AND s.tenant_id = $4"
+            "AND s.state <> 'gone' AND s.tenant_id = $4 ORDER BY s.last_seen_at DESC LIMIT 1"
         )
         return await self._one(
             sql, user_id, tool, external_session_id, tenant_id, tenant_id=tenant_id
@@ -195,7 +196,8 @@ class AgentMeshMessageRepository(BaseRepository):
                 return await self._insert(conn, message, deliveries, tenant_id)
         except Exception as exc:
             key = message.get("idempotency_key")
-            if not key or "unique" not in str(exc).lower():
+            is_unique = getattr(exc, "sqlstate", None) == "23505" or "unique" in str(exc).lower()
+            if not key or not is_unique:
                 raise
             found = await self.get_by_idempotency_key(
                 message["from_user_id"], key, tenant_id=tenant_id
@@ -256,7 +258,7 @@ class AgentMeshMessageRepository(BaseRepository):
             elif thread_id is not None:
                 rows = await conn.fetch(
                     "SELECT * FROM agent_mesh_messages WHERE thread_id = $1 AND tenant_id = $2 "
-                    "ORDER BY created_at DESC LIMIT $3",
+                    "ORDER BY created_at DESC, id DESC LIMIT $3",
                     thread_id,
                     tenant_id,
                     limit,
@@ -267,7 +269,7 @@ class AgentMeshMessageRepository(BaseRepository):
                     "LEFT JOIN agent_mesh_deliveries d ON d.message_id = m.id "
                     "WHERE m.tenant_id = $3 AND (m.from_session_id = $1 OR d.session_id = $1 "
                     "OR (m.to_type = 'session' AND m.to_ref = $2)) "
-                    "ORDER BY created_at DESC LIMIT $4",
+                    "ORDER BY m.created_at DESC, m.id DESC LIMIT $4",
                     session_id,
                     str(session_id),
                     tenant_id,
@@ -288,8 +290,8 @@ class AgentMeshMessageRepository(BaseRepository):
         async with self._scoped(tenant_id) as conn:
             await conn.execute(
                 "UPDATE agent_mesh_deliveries SET status = 'pending', dispatched_at = NULL "
-                "WHERE host_id = $1 AND status = 'dispatched' AND dispatched_at < $2 "
-                "AND tenant_id = $3",
+                "WHERE host_id = $1 AND status = 'dispatched' AND route IN ('wake', 'hook') "
+                "AND dispatched_at < $2 AND tenant_id = $3",
                 host_id,
                 cutoff,
                 tenant_id,
@@ -311,13 +313,15 @@ class AgentMeshMessageRepository(BaseRepository):
                 limit,
             )
             rows = [row for row in (_rec(item) for item in fetched) if row is not None]
-            now = _now()
-            for row in rows:
+            if rows:
+                now = _now()
+                ids = [row["delivery_id"] for row in rows]
+                marks = ", ".join(f"${index + 2}" for index in range(len(ids)))
                 await conn.execute(
-                    "UPDATE agent_mesh_deliveries SET status = 'dispatched', dispatched_at = $2 "
-                    "WHERE id = $1",
-                    row["delivery_id"],
+                    "UPDATE agent_mesh_deliveries SET status = 'dispatched', dispatched_at = $1 "
+                    f"WHERE id IN ({marks})",
                     now,
+                    *ids,
                 )
             return rows
 
@@ -325,23 +329,39 @@ class AgentMeshMessageRepository(BaseRepository):
         self, user_id: str, acks: list[dict], *, tenant_id: str = DEFAULT_TENANT_ID
     ) -> list[dict]:
         accepted: list[dict] = []
+        seen: set[UUID] = set()
         async with self._scoped(tenant_id) as conn:
             for ack in acks:
+                delivery_id = ack["delivery_id"]
+                if delivery_id in seen:
+                    continue
+                seen.add(delivery_id)
                 owned = await conn.fetchrow(
-                    "SELECT d.id, d.route FROM agent_mesh_deliveries d "
-                    "JOIN agent_mesh_sessions s ON s.id = d.session_id "
-                    "WHERE d.id = $1 AND s.user_id = $2 AND d.tenant_id = $3",
-                    ack["delivery_id"],
+                    "SELECT d.id, d.route, d.status, d.via, d.detail, d.delivered_at "
+                    "FROM agent_mesh_deliveries d "
+                    "JOIN agent_mesh_hosts h ON h.id = d.host_id "
+                    "WHERE d.id = $1 AND h.user_id = $2 AND d.tenant_id = $3 "
+                    "AND d.route IN ('wake', 'hook') FOR UPDATE OF d",
+                    delivery_id,
                     user_id,
                     tenant_id,
                 )
                 if owned is None:
                     continue
+                if owned["status"] == "delivered":
+                    if ack["status"] == "delivered":
+                        row = _rec(owned)
+                        if row is not None:
+                            row["ack_status"] = ack["status"]
+                            accepted.append(row)
+                    continue
+                if owned["status"] not in ("pending", "dispatched"):
+                    continue
                 if ack["status"] == "failed" and owned["route"] == "wake":
                     updated = await conn.fetchrow(
                         "UPDATE agent_mesh_deliveries SET route = 'hook', status = 'pending', "
                         "via = $2, detail = $3, dispatched_at = NULL WHERE id = $1 RETURNING *",
-                        ack["delivery_id"],
+                        delivery_id,
                         ack["via"],
                         ack.get("detail"),
                     )
@@ -350,7 +370,7 @@ class AgentMeshMessageRepository(BaseRepository):
                         "UPDATE agent_mesh_deliveries SET status = $2, via = $3, detail = $4, "
                         "delivered_at = CASE WHEN $2 = 'delivered' THEN $5 ELSE delivered_at END "
                         "WHERE id = $1 RETURNING *",
-                        ack["delivery_id"],
+                        delivery_id,
                         ack["status"],
                         ack["via"],
                         ack.get("detail"),
@@ -371,8 +391,8 @@ class AgentMeshMessageRepository(BaseRepository):
         async with self._scoped(tenant_id) as conn:
             rows = await conn.fetch(
                 "SELECT session_id, count(*) AS n FROM agent_mesh_deliveries "
-                f"WHERE tenant_id = $1 AND status = 'pending' AND session_id IN ({marks}) "
-                "GROUP BY session_id",
+                "WHERE tenant_id = $1 AND status IN ('pending', 'dispatched') "
+                f"AND session_id IN ({marks}) GROUP BY session_id",
                 tenant_id,
                 *session_ids,
             )

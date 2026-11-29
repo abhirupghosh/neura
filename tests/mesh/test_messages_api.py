@@ -23,7 +23,7 @@ CREATE TABLE agent_mesh_hosts (
 );
 CREATE TABLE agent_mesh_sessions (
     id TEXT PRIMARY KEY, tenant_id TEXT, host_id TEXT, user_id TEXT, tool TEXT,
-    external_session_id TEXT, state TEXT, reach TEXT, ticket_id TEXT
+    external_session_id TEXT, state TEXT, reach TEXT, ticket_id TEXT, last_seen_at TEXT
 );
 CREATE TABLE agent_mesh_messages (
     id TEXT PRIMARY KEY, tenant_id TEXT, thread_id TEXT, reply_to TEXT, depth INTEGER,
@@ -34,7 +34,7 @@ CREATE TABLE agent_mesh_messages (
 CREATE TABLE agent_mesh_deliveries (
     id TEXT PRIMARY KEY, tenant_id TEXT, message_id TEXT, recipient_user_id TEXT,
     session_id TEXT, host_id TEXT, route TEXT, status TEXT, via TEXT, detail TEXT,
-    dispatched_at TEXT, delivered_at TEXT, created_at TEXT
+    dispatched_at TEXT, delivered_at TEXT, escalated_at TEXT, created_at TEXT
 );
 CREATE TABLE agent_mesh_prefs (
     tenant_id TEXT, user_id TEXT, dnd_until TEXT, updated_at TEXT,
@@ -54,7 +54,7 @@ def _bind(value):
 
 
 def _translate(query: str, args: tuple) -> tuple[str, tuple]:
-    sql = re.sub(r"FOR UPDATE OF \w+ SKIP LOCKED", "", query, flags=re.I)
+    sql = re.sub(r"FOR UPDATE OF \w+(?: SKIP LOCKED)?", "", query, flags=re.I)
     ordered: list = []
 
     def repl(match: re.Match) -> str:
@@ -363,3 +363,67 @@ def test_from_session_of_another_user_is_unknown() -> None:
             from_session={"tool": "grok", "external_session_id": "ext-theirs"},
         )
     assert response.status_code == 422 and response.json()["detail"] == "unknown_from_session"
+
+
+def test_sending_to_gone_session_returns_404() -> None:
+    db, _users, _claims, _holder, client = _world()
+    _host, session_id = _seed(db, "user-a", "ext-gone", state="gone")
+    with client:
+        response = _post(client, to={"session_id": str(session_id)}, kind="note", body="hi")
+    assert response.status_code == 404 and response.json()["detail"] == "unknown_session"
+
+
+def test_ack_guards_delivered_expired_and_slack_deliveries() -> None:
+    db, _users, _claims, holder, client = _world()
+    host_id, session_id = _seed(db, "user-a", "ext-guard", state="idle", reach="wake")
+    with client:
+        sent = _post(client, to={"session_id": str(session_id)}, kind="note", body="wake me")
+        delivery_id = sent.json()["deliveries"][0]["delivery_id"]
+        assert client.get(f"/api/agent-mesh/hosts/{host_id}/inbox?wait=0").status_code == 200
+        # Deliver once
+        ack1 = client.post(
+            "/api/agent-mesh/deliveries/ack",
+            json={"acks": [{"delivery_id": delivery_id, "status": "delivered", "via": "wake:t3"}]},
+        )
+        assert ack1.json() == {"accepted": 1}
+        # Late failed ack on already-delivered wake must NOT re-queue it
+        ack2 = client.post(
+            "/api/agent-mesh/deliveries/ack",
+            json={"acks": [{"delivery_id": delivery_id, "status": "failed", "via": "wake:t3"}]},
+        )
+        assert ack2.json() == {"accepted": 0}
+        row = db.raw.execute(
+            "SELECT route, status FROM agent_mesh_deliveries WHERE id = ?", (delivery_id,)
+        ).fetchone()
+        assert row == ("wake", "delivered")
+        # Duplicate delivered ack is idempotent and deduplicated within one batch
+        ack3 = client.post(
+            "/api/agent-mesh/deliveries/ack",
+            json={
+                "acks": [
+                    {"delivery_id": delivery_id, "status": "delivered", "via": "wake:t3"},
+                    {"delivery_id": delivery_id, "status": "delivered", "via": "wake:t3"},
+                ]
+            },
+        )
+        assert ack3.json() == {"accepted": 1}
+        # Another user cannot ack
+        holder["id"] = "user-b"
+        ack_other = client.post(
+            "/api/agent-mesh/deliveries/ack",
+            json={"acks": [{"delivery_id": delivery_id, "status": "delivered", "via": "wake:t3"}]},
+        )
+        assert ack_other.json() == {"accepted": 0}
+
+
+def test_get_and_put_dnd_preferences() -> None:
+    _db, _users, _claims, _holder, client = _world()
+    with client:
+        initial = client.get("/api/agent-mesh/prefs/dnd")
+        assert initial.status_code == 200 and initial.json() == {"dnd_until": None}
+        updated = client.put("/api/agent-mesh/prefs/dnd", json={"minutes": 60})
+        assert updated.status_code == 200 and updated.json()["dnd_until"] is not None
+        loaded = client.get("/api/agent-mesh/prefs/dnd")
+        assert loaded.status_code == 200 and loaded.json()["dnd_until"] is not None
+        cleared = client.put("/api/agent-mesh/prefs/dnd", json={"minutes": 0})
+        assert cleared.status_code == 200 and cleared.json() == {"dnd_until": None}

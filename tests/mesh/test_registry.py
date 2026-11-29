@@ -75,6 +75,8 @@ class MeshStore:
             return self._sessions_batch(args, now)
         if sql.startswith("UPDATE"):
             return self._gone(args, now)
+        if "FROM agent_mesh_deliveries" in sql:
+            return []
         if "user_id = $2" in sql:
             return self._one_host(args)
         return self._list(args, now)

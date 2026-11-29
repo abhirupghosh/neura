@@ -30,7 +30,7 @@ def choose_route(
     recent_wakes: int,
 ) -> Route:
     reach, state = session["reach"], session["state"]
-    if host_stale or reach == "notify_only" or state == "unknown":
+    if host_stale or reach == "notify_only" or state in ("unknown", "gone"):
         return "slack"
     ok = reach == "wake" and state == "idle" and wake_requested
     if ok and not dnd_active and recent_wakes < 6:

@@ -112,11 +112,17 @@ def _stale(session: dict, now: datetime) -> bool:
 
 
 async def _route_for(repo: Any, session: dict, wake: bool, now: datetime) -> str:
+    host_stale = _stale(session, now)
+    reach, state = session["reach"], session["state"]
+    if host_stale or reach == "notify_only" or state in ("unknown", "gone"):
+        return "slack"
+    if not (wake and reach == "wake" and state == "idle"):
+        return "hook"
     until = await repo.get_dnd_until(session["user_id"])
     recent = await repo.count_wakes_since(session["id"], now - _WINDOW)
     return choose_route(
         session=session,
-        host_stale=_stale(session, now),
+        host_stale=host_stale,
         wake_requested=wake,
         dnd_active=until is not None and until > now,
         recent_wakes=recent,
@@ -153,7 +159,7 @@ async def _recipients(
 ) -> tuple[str, str, list[dict]]:
     if target.session_id is not None:
         session = await repo.get_session(target.session_id)
-        if session is None:
+        if session is None or session["state"] == "gone":
             raise MeshError("unknown_session", 404)
         route = await _route_for(repo, session, wake, now)
         return "session", str(target.session_id), [_spec(session, route)]
@@ -185,8 +191,9 @@ async def send_message(
     request: SendMessageRequest,
     response: Any = None,
 ) -> SendMessageResponse:
-    if request.idempotency_key:
-        prior = await repo.get_by_idempotency_key(caller_user_id, request.idempotency_key)
+    idempotency_key = request.idempotency_key or None
+    if idempotency_key:
+        prior = await repo.get_by_idempotency_key(caller_user_id, idempotency_key)
         if prior is not None:
             if response is not None:
                 response.status_code = 200
@@ -238,12 +245,16 @@ async def send_message(
         "to_type": to_type,
         "to_ref": to_ref,
         "wake_requested": request.wake,
-        "idempotency_key": request.idempotency_key,
+        "idempotency_key": idempotency_key,
         "created_at": now,
     }
     stored = await repo.insert_message_with_deliveries(
         message, [{**spec, "id": uuid4()} for spec in specs]
     )
+    if stored["id"] != message["id"]:
+        if response is not None:
+            response.status_code = 200
+        return _sent(stored)
     log.info(
         "agent_mesh.message_sent",
         message_id=str(stored["id"]),
@@ -306,6 +317,13 @@ async def acknowledge(*, repo: Any, caller_user_id: str, acks: list[AckItem]) ->
             via=row.get("via"),
         )
     return AckResponse(accepted=len(accepted))
+
+
+async def get_preference(*, repo: Any, caller_user_id: str) -> DndResponse:
+    until = await repo.get_dnd_until(caller_user_id)
+    if until is not None and until <= _now():
+        until = None
+    return DndResponse(dnd_until=until)
 
 
 async def set_preference(*, repo: Any, caller_user_id: str, minutes: int) -> DndResponse:

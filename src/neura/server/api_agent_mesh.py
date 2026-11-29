@@ -6,6 +6,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
+from neura.db.repositories.agent_mesh_message_repo import AgentMeshMessageRepository
 from neura.db.repositories.agent_mesh_repo import AgentMeshRepository
 from neura.db.repositories.user_repo import UserRepository
 from neura.db.tenant_context import DEFAULT_TENANT_ID
@@ -95,6 +96,7 @@ async def list_sessions(
     return await list_directory(
         AgentMeshRepository(pool),
         UserRepository(pool),
+        AgentMeshMessageRepository(pool),
         ticket_id=ticket_id,
         repo=repo,
         user_id=user_id,

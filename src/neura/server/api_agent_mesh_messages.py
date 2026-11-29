@@ -9,6 +9,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 
+from neura.agent_orchestrator.pool import get_pool as get_orchestrator_pool
 from neura.agent_orchestrator.repositories import TicketClaimRepository
 from neura.db.repositories.agent_mesh_message_repo import AgentMeshMessageRepository
 from neura.db.repositories.user_repo import UserRepository
@@ -24,7 +25,14 @@ from neura.mesh.models import (
     SendMessageResponse,
 )
 from neura.mesh.routing import MeshError
-from neura.mesh.service import acknowledge, read_messages, send_message, set_preference, take_inbox
+from neura.mesh.service import (
+    acknowledge,
+    get_preference,
+    read_messages,
+    send_message,
+    set_preference,
+    take_inbox,
+)
 from neura.server.api_auth import api_auth_dependency, rate_limit_dependency
 
 agent_mesh_messages_router = APIRouter(
@@ -48,17 +56,27 @@ def _user_id(request: Request) -> str:
     return user_id
 
 
+class _LazyClaimsRepo:
+    """Resolve the JSONB-codec-enabled orchestrator pool only when ticket-claim fallback runs."""
+
+    def __init__(self, orchestrator_pool: Any = None) -> None:
+        self._pool = orchestrator_pool
+
+    async def get_active_for_issue(self, ticket_id: str) -> Any:
+        pool = self._pool if self._pool is not None else await get_orchestrator_pool()
+        return await TicketClaimRepository(pool).get_active_for_issue(ticket_id)
+
+
 def _deps(request: Request) -> tuple[Any, Any, Any]:
     ctx = getattr(request.app.state, "ctx", None)
     pool = getattr(ctx, "db_pool", None) if ctx else None
-    if pool is None:
+    if pool is None or getattr(pool, "pool", None) is None:
         raise HTTPException(status_code=503, detail="database unavailable")
     repo = AgentMeshMessageRepository(pool)
     users = getattr(ctx, "user_repo", None) or UserRepository(pool)
     claims = getattr(ctx, "claim_repo", None)
     if claims is None:
-        raw = getattr(ctx, "orchestrator_pool", None) or getattr(pool, "pool", None) or pool
-        claims = TicketClaimRepository(raw)
+        claims = _LazyClaimsRepo(getattr(ctx, "orchestrator_pool", None))
     return repo, users, claims
 
 
@@ -95,12 +113,14 @@ async def get_messages(
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
 ) -> MessagesResponse:
     repo, _users, _claims = _deps(request)
+    _user_id(request)
     return await read_messages(repo=repo, thread_id=thread_id, session_id=session_id, limit=limit)
 
 
 @agent_mesh_messages_router.get("/messages/{message_id}", response_model=MessagesResponse)
 async def get_message(message_id: UUID, request: Request) -> MessagesResponse:
     repo, _users, _claims = _deps(request)
+    _user_id(request)
     return await read_messages(repo=repo, message_id=message_id)
 
 
@@ -115,16 +135,25 @@ async def get_inbox(
         raise HTTPException(status_code=404)
     deadline = time.monotonic() + min(wait, 30)
     while True:
+        if await request.is_disconnected():
+            return InboxResponse(deliveries=[])
         deliveries = await take_inbox(repo=repo, user_repo=users, host_id=host_id)
-        if deliveries or time.monotonic() >= deadline:
+        remaining = deadline - time.monotonic()
+        if deliveries or remaining <= 0:
             return InboxResponse(deliveries=deliveries)
-        await asyncio.sleep(1)
+        await asyncio.sleep(min(1.0, remaining))
 
 
 @agent_mesh_messages_router.post("/deliveries/ack", response_model=AckResponse)
 async def post_ack(body: AckRequest, request: Request) -> AckResponse:
     repo, _users, _claims = _deps(request)
     return await acknowledge(repo=repo, caller_user_id=_user_id(request), acks=body.acks)
+
+
+@agent_mesh_messages_router.get("/prefs/dnd", response_model=DndResponse)
+async def get_dnd(request: Request) -> DndResponse:
+    repo, _users, _claims = _deps(request)
+    return await get_preference(repo=repo, caller_user_id=_user_id(request))
 
 
 @agent_mesh_messages_router.put("/prefs/dnd", response_model=DndResponse)
