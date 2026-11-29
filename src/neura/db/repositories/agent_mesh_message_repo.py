@@ -281,10 +281,15 @@ class AgentMeshMessageRepository(BaseRepository):
                 )
             elif session_id is not None:
                 rows = await conn.fetch(
-                    "SELECT DISTINCT m.* FROM agent_mesh_messages m "
-                    "LEFT JOIN agent_mesh_deliveries d ON d.message_id = m.id "
-                    "WHERE m.tenant_id = $3 AND (m.from_session_id = $1 OR d.session_id = $1 "
-                    "OR (m.to_type = 'session' AND m.to_ref = $2)) "
+                    "SELECT m.* FROM agent_mesh_messages m "
+                    "WHERE m.tenant_id = $3 AND m.thread_id IN ("
+                    "  SELECT DISTINCT m2.thread_id FROM agent_mesh_messages m2 "
+                    "  LEFT JOIN agent_mesh_deliveries d2 ON d2.message_id = m2.id "
+                    "  WHERE m2.tenant_id = $3 AND ("
+                    "    m2.from_session_id = $1 OR d2.session_id = $1 "
+                    "    OR (m2.to_type = 'session' AND m2.to_ref = $2)"
+                    "  )"
+                    ") "
                     "ORDER BY m.created_at DESC, m.id DESC LIMIT $4",
                     session_id,
                     str(session_id),

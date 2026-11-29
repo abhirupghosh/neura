@@ -452,3 +452,28 @@ def test_get_and_put_dnd_preferences() -> None:
         assert loaded.status_code == 200 and loaded.json()["dnd_until"] is not None
         cleared = client.put("/api/agent-mesh/prefs/dnd", json={"minutes": 0})
         assert cleared.status_code == 200 and cleared.json() == {"dnd_until": None}
+
+
+def test_session_messages_includes_thread_replies_without_from_session() -> None:
+    db, _users, _claims, _holder, client = _world()
+    _host_id, sid = _seed(
+        db, "user-a", "mcp:t3-thread-1", tool="antigravity", reach="wake", state="idle"
+    )
+    with client:
+        sent = client.post(
+            "/api/agent-mesh/messages",
+            json={"to": {"session_id": str(sid)}, "kind": "note", "body": "test message"},
+        )
+        assert sent.status_code == 201
+        msg_id = sent.json()["message_id"]
+        replied = client.post(
+            "/api/agent-mesh/messages",
+            json={"reply_to": msg_id, "kind": "reply", "body": "Loud and clear!"},
+        )
+        assert replied.status_code == 201
+        reply_id = replied.json()["message_id"]
+
+        listed = client.get("/api/agent-mesh/messages", params={"session_id": str(sid)})
+        assert listed.status_code == 200
+        ids = [m["id"] for m in listed.json()["messages"]]
+        assert ids == [msg_id, reply_id]
