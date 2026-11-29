@@ -29,6 +29,8 @@ from neura.reviews_mcp import register_reviews_mcp
 from neura.sales_mcp import register_sales_mcp
 from neura.security_headers import SecurityHeadersMiddleware
 from neura.server.api import api_router
+from neura.server.api_agent_mesh import agent_mesh_router
+from neura.server.api_agent_mesh_messages import agent_mesh_messages_router
 from neura.server.api_agent_orchestrator import agent_orchestrator_router
 from neura.server.api_artifacts import artifact_router
 from neura.server.api_auth import (
@@ -290,6 +292,8 @@ def create_app() -> FastAPI:
     application.include_router(telemetry_router)
     application.include_router(prompt_coach_router)
     application.include_router(telemetry_read_router)
+    application.include_router(agent_mesh_router)
+    application.include_router(agent_mesh_messages_router)
     # Session-digest export for the knowledge-base collector (telemetry 027).
     # Its own service bearer (TELEMETRY_EXPORT_TOKEN_HASH), deliberately not
     # api_auth_dependency: neither the shared token nor a person's API token
